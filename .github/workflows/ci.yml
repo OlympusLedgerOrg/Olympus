@@ -741,6 +741,13 @@ jobs:
     if: needs.changes.outputs.python-client == 'true' || needs.changes.outputs.ci == 'true'
     permissions:
       contents: read
+    env:
+      # pip runs `rustc --version` (killed after 0.5s) to build its User-Agent.
+      # In this checkout rustup's proxy turns that into an auto-install of
+      # rust-toolchain.toml, and the kill can leave a half-unpacked toolchain
+      # that the Rust step below then fails on ("detected conflict") and cannot
+      # recover from. Rust is installed explicitly here, so turn that off.
+      RUSTUP_AUTO_INSTALL: "0"
     strategy:
       fail-fast: false
       # `ubuntu-latest` moved to 26.04, and actions/setup-python's manifest has
