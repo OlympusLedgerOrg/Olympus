@@ -315,7 +315,11 @@ export function escalationTier(files, policy = loadPolicy()) {
   return files.some((file) => isCriticalPath(file, policy)) ? "top" : "mid";
 }
 
-const quote = (arg) => (/[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg);
+// MSVCRT argv rules: backslashes are literal except before a `"`, where 2n
+// backslashes then `\"` decode to n backslashes and a quote. So double each run
+// of backslashes that precedes a quote (or the closing quote), then escape it.
+export const quote = (arg) =>
+  /[\s"]/.test(arg) ? `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"` : arg;
 
 /**
  * Run one command from the repo root. `shell` only on Windows, where `pnpm`,
