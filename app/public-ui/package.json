@@ -26,7 +26,7 @@
     "poseidon-lite": "^0.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-router-dom": "^7.18.5",
+    "react-router-dom": "^7.18.7",
     "tailwindcss": "^4.3.5"
   },
   "devDependencies": {
@@ -37,7 +37,7 @@
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.13",
     "@types/babel__core": "^7.20.5",
-    "@types/node": "^26.1.2",
+    "@types/node": "^26.6.7",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
@@ -47,7 +47,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
     "globals": "^17.9.0",
-    "jsdom": "^29.1.1",
+    "jsdom": "^31.0.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.66.0",
     "vite": "^8.2.4",
