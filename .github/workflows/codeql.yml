@@ -11,7 +11,11 @@ on:
 
 concurrency:
   group: codeql-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded in-progress runs only on PRs. On main the Rust job takes
+  # ~25 min, so merges closer together than that kept killing it mid-analysis.
+  # GitHub still keeps at most one pending run per group, replacing it with the
+  # newest, so a merge burst leaves one run executing and one waiting.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:

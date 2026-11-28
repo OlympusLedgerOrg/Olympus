@@ -19,7 +19,7 @@
  * Downloads are pinned twice: the SHA-256 of the `.gz` archive and the SHA-256
  * of the binary it contains. The archive digest is checked on download; the
  * binary digest is checked on every use, so a file planted in the cache (or in
- * the temp fallback) is replaced rather than executed. `TAPLO_BIN` overrides
+ * the per-user fallback) is replaced rather than executed. `TAPLO_BIN` overrides
  * all of this with a binary the caller vouches for.
  *
  * Both digests were computed from the artifacts themselves (trust-on-first-use),
@@ -38,9 +38,9 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
@@ -95,14 +95,20 @@ export function defaultCacheDir() {
   if (existsSync(modules)) {
     return path.join(modules, ".cache", "taplo");
   }
-  return path.join(tmpdir(), `olympus-taplo-${VERSION}`);
+  // A per-user cache, never the shared OS temp dir: on a multi-user host
+  // another account could pre-create or symlink a predictable /tmp path.
+  const base =
+    process.env.XDG_CACHE_HOME ||
+    (process.platform === "win32" ? process.env.LOCALAPPDATA : undefined) ||
+    path.join(homedir(), ".cache");
+  return path.join(base, "olympus", "taplo");
 }
 
 export function cachedBinaryPath(cacheDir, platform = process.platform) {
   return path.join(cacheDir, VERSION, binaryName(platform));
 }
 
-async function download(target, dest, platform, fetchImpl, log) {
+async function download(target, dest, fetchImpl, log) {
   const url = `${BASE}/${target.asset}`;
   log(`taplo: downloading ${target.asset} (${VERSION})`);
   const response = await fetchImpl(url);
@@ -130,10 +136,17 @@ async function download(target, dest, platform, fetchImpl, log) {
     );
   }
 
-  mkdirSync(path.dirname(dest), { recursive: true });
-  writeFileSync(dest, binary);
-  if (!platform.startsWith("win32")) {
-    chmodSync(dest, 0o755);
+  // Write to a fresh name with O_EXCL (`wx`) so a pre-planted file or symlink
+  // is never written through, then rename over `dest` in one step so a reader
+  // never sees a half-written binary.
+  mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+  const staging = `${dest}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(staging, binary, { flag: "wx", mode: 0o700 });
+    renameSync(staging, dest);
+  } catch (error) {
+    rmSync(staging, { force: true });
+    throw error;
   }
 }
 
@@ -173,7 +186,7 @@ export async function resolveBinary({
     log(`taplo: cached binary at ${dest} does not match the pinned digest; replacing it`);
   }
 
-  await download(target, dest, platform, fetchImpl, log);
+  await download(target, dest, fetchImpl, log);
   return dest;
 }
 
