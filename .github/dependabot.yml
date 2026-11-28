@@ -25,6 +25,13 @@ updates:
       # that moves the Unicode version changes canonical output, so the pin
       # moves only in a deliberate, versioned canon change (#1774).
       - dependency-name: "unicode-normalization"
+      # text/minhash-120 v1 (olympus-manifest) pins its case-folding and
+      # character-class data exactly, with icu_properties as the dev-dep
+      # cross-check. They move only together, in a deliberate, versioned
+      # profile change (#1801, #1805, #1806).
+      - dependency-name: "icu_casemap"
+      - dependency-name: "icu_properties"
+      - dependency-name: "unicode-properties"
       # babyjubjub-permissive's constant-time field arithmetic is written
       # against crypto-bigint 0.5's modular::constant_mod, removed in 0.6+.
       # Moving needs a reviewed port, not a lockfile bump (#1776).
@@ -63,6 +70,13 @@ updates:
       # compile time; this lockfile must track the root Cargo.lock's
       # unicode-normalization, never move on its own.
       - dependency-name: "unicode-normalization"
+      # text/minhash-120 v1 (olympus-manifest) pins its case-folding and
+      # character-class data exactly, with icu_properties as the dev-dep
+      # cross-check. They move only together, in a deliberate, versioned
+      # profile change (#1801, #1805, #1806).
+      - dependency-name: "icu_casemap"
+      - dependency-name: "icu_properties"
+      - dependency-name: "unicode-properties"
       # olympus-crypto is a path dependency here; its num-bigint major
       # follows the root workspace (see the "/" entry, #1758).
       - dependency-name: "num-bigint"
@@ -105,6 +119,13 @@ updates:
       # compile time; this lockfile must track the root Cargo.lock's
       # unicode-normalization, never move on its own.
       - dependency-name: "unicode-normalization"
+      # text/minhash-120 v1 (olympus-manifest) pins its case-folding and
+      # character-class data exactly, with icu_properties as the dev-dep
+      # cross-check. They move only together, in a deliberate, versioned
+      # profile change (#1801, #1805, #1806).
+      - dependency-name: "icu_casemap"
+      - dependency-name: "icu_properties"
+      - dependency-name: "unicode-properties"
       # olympus-crypto is a path dependency here; its num-bigint major
       # follows the root workspace (see the "/" entry, #1758).
       - dependency-name: "num-bigint"
