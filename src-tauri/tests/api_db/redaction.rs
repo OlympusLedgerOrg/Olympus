@@ -19,7 +19,9 @@
 
 use crate::common;
 
-use serde_json::json;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use reqwest::multipart::{Form, Part};
+use serde_json::{json, Value};
 
 // ── POST /redaction/redact — auth + cheap input guards (no bundle assembly) ────
 
@@ -187,4 +189,111 @@ async fn manifest_rejects_a_key_without_redact_scope() {
         403,
         "read/verify key must not pass GET /redaction/manifest's scope gate"
     );
+}
+
+/// Two pages with one independently placed image each, with a real xref table.
+fn staging_pdf() -> Vec<u8> {
+    let paint = "q 40 0 0 60 20 30 cm /Im0 Do Q";
+    let stream = format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len());
+    let image =
+        "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /Length 1 >>\nstream\nx\nendstream";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /XObject << /Im0 7 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /XObject << /Im0 8 0 R >> >> >>",
+        &stream,
+        &stream,
+        image,
+        image,
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut entries = String::from("0000000000 65535 f \n");
+    use std::fmt::Write as _;
+    for (i, object) in objects.iter().enumerate() {
+        writeln!(entries, "{:010} 00000 n ", pdf.len()).unwrap();
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", i + 1).unwrap();
+    }
+    let xref = pdf.len();
+    let count = objects.len() + 1;
+    write!(
+        pdf,
+        "xref\n0 {count}\n{entries}trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    )
+    .unwrap();
+    pdf.into_bytes()
+}
+
+#[tokio::test]
+async fn stage_redaction_requires_listed_page_and_manifest_version() {
+    let h = common::boot().await;
+    let pdf = staging_pdf();
+    let original_base64 = STANDARD.encode(&pdf);
+    let response = h
+        .client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(
+            Form::new()
+                .part("file", Part::bytes(pdf).file_name("staging.pdf"))
+                .text("granularity", "object"),
+        )
+        .send()
+        .await
+        .expect("POST /ingest/files");
+    assert_eq!(response.status(), 201);
+    let ingested: Value = response.json().await.unwrap();
+    assert_eq!(ingested["redaction_format"], "pdf-object");
+
+    let page = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/page-objects"),
+        &h.api_key,
+        &json!({
+            "content_hash": ingested["content_hash"],
+            "original_base64": original_base64,
+            "page_num": 0,
+        }),
+    )
+    .await;
+    assert_eq!(page.status(), 200);
+    let page: Value = page.json().await.unwrap();
+    let objects = page["objects"].as_array().unwrap();
+    assert!(objects.iter().any(|object| object["objectId"] == "7"));
+    assert!(objects.iter().all(|object| object["objectId"] != "8"));
+    let version = page["manifestVersion"].as_str().unwrap();
+    let stale = version.parse::<u64>().unwrap().wrapping_add(1).to_string();
+
+    for (version, selected, status, error) in [
+        (version, &["7"][..], 200, None),
+        (&stale, &["7"][..], 422, Some("manifestVersionMismatch")),
+        (
+            version,
+            &["7", "8"][..],
+            422,
+            Some("invalidObjectSelection"),
+        ),
+    ] {
+        let response = common::post_json_with_key(
+            &h.client,
+            &common::url(h, "/redaction/stage"),
+            &h.api_key,
+            &json!({
+                "content_hash": ingested["content_hash"],
+                "original_base64": original_base64,
+                "page_num": 0,
+                "manifest_version": version,
+                "object_ids": selected,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+        let response: Value = response.json().await.unwrap();
+        if let Some(error) = error {
+            assert_eq!(response["error"], error);
+        } else {
+            assert_eq!(response["objectIds"], json!(selected));
+            assert!(response["stagingId"].is_string());
+        }
+    }
 }

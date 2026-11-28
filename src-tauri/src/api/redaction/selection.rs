@@ -111,6 +111,7 @@ pub(crate) struct PageObjectsRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PageObjectsResponse {
     content_hash: String,
+    manifest_version: String,
     #[serde(flatten)]
     page: PageObjects,
 }
@@ -175,7 +176,11 @@ pub(crate) async fn get_page_objects(
         )
     })?;
 
-    Ok(Json(PageObjectsResponse { content_hash, page }))
+    Ok(Json(PageObjectsResponse {
+        content_hash,
+        manifest_version: manifest_version_digest(&manifest).to_string(),
+        page,
+    }))
 }
 
 // ── POST /redaction/stage ──────────────────────────────────────────────────
@@ -186,6 +191,8 @@ pub(crate) struct StageRedactionRequest {
     #[serde(flatten)]
     doc: UploadedDoc,
     page_num: u32,
+    /// Decimal token returned as `manifestVersion` by `/redaction/page-objects`.
+    manifest_version: String,
     /// Proposed object ids to hide. Canonicalized (deduped, reordered by live
     /// manifest order) before staging — see
     /// [`crate::api::redaction::staging::canonicalize_object_ids`].
@@ -228,6 +235,10 @@ pub(crate) async fn stage_redaction(
         ));
     }
 
+    // Read the manifest inside the same document lock used by commit.
+    let doc_lock = state.redaction_staging.document_lock(&content_hash);
+    let _guard = doc_lock.lock().await;
+
     let manifest = load_object_manifest(
         &state,
         &content_hash,
@@ -239,22 +250,35 @@ pub(crate) async fn stage_redaction(
     .await?;
     require_object_format(manifest.format)?;
 
-    // The staging table's per-document lock serializes concurrent stage/commit
-    // pairs on the same doc_id so a version check can't race a concurrent
-    // commit into staging against a manifest that is about to change.
-    let doc_lock = state.redaction_staging.document_lock(&content_hash);
-    let _guard = doc_lock.lock().await;
+    let manifest_version = body.manifest_version.parse::<u64>().map_err(|_| {
+        err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "manifest_version must be the decimal string from /redaction/page-objects.",
+        )
+    })?;
+    let actual = manifest_version_digest(&manifest);
+    if manifest_version != actual {
+        return Err(redaction_err(RedactionError::ManifestVersionMismatch {
+            expected: manifest_version,
+            actual,
+        }));
+    }
 
+    let object_ids = super::staging::canonicalize_object_ids(&manifest, &body.object_ids)
+        .map_err(redaction_err)?;
     let regions = recover_object_regions(&original, manifest.format)?;
-    let dicts: BTreeMap<u32, &[u8]> = borrow_regions(&regions)
+    let page = page_objects(&regions, body.page_num)
+        .ok_or_else(|| redaction_err(RedactionError::InvalidObjectSelection))?;
+    let page_ids: HashSet<&str> = page.objects.iter().map(|o| o.object_id.as_str()).collect();
+    if object_ids.iter().any(|id| !page_ids.contains(id.as_str())) {
+        return Err(redaction_err(RedactionError::InvalidObjectSelection));
+    }
+
+    let borrowed = borrow_regions(&regions);
+    let dicts: BTreeMap<u32, &[u8]> = borrowed
         .iter()
         .map(|(&id, &r)| (id, dict_region(r)))
         .collect();
-    let borrowed = borrow_regions(&regions);
-
-    let manifest_version = manifest_version_digest(&manifest);
-    let object_ids = super::staging::canonicalize_object_ids(&manifest, &body.object_ids)
-        .map_err(redaction_err)?;
     let selected: Vec<u32> = object_ids
         .iter()
         .filter_map(|s| s.parse::<u32>().ok())
@@ -278,8 +302,8 @@ pub(crate) async fn stage_redaction(
                 doc_id: content_hash.clone(),
                 page_num: body.page_num,
                 manifest_version,
-                object_ids: body.object_ids,
-                warnings: warnings.clone(),
+                object_ids,
+                warnings,
             },
             Utc::now(),
         )

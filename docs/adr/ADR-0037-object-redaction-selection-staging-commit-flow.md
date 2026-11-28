@@ -73,7 +73,10 @@ Multi-page redaction sets are a future extension.
 Rust re-resolves every `object_id` against the live manifest before staging. If
 the supplied `manifest_version` does not match the live version, staging fails
 with `ManifestVersionMismatch` rather than silently staging against a stale
-snapshot.
+snapshot. The page-objects response returns `manifestVersion` as a decimal
+string so clients can preserve the full 64-bit value. The stage request must
+echo that string in `manifest_version` alongside `page_num` and `object_ids`.
+Staging accepts only IDs in the backend's selectable-object list for that page.
 
 `stage_redaction` calls `canonicalize_object_ids` before creating a staging
 entry. The helper trims, deduplicates, and reorders `object_id`s by live
