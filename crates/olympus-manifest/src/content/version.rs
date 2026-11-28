@@ -2,6 +2,7 @@
 
 //! Profile tables and the global root (RFC §5).
 
+use serde::{Deserialize, Serialize};
 use unicode_normalization::is_nfc;
 
 use super::domains::{check_lp_len, h, lp_into, Domain};
@@ -11,7 +12,7 @@ use super::error::{ContentError, Result};
 pub const TREE_FORMAT: &str = "olympus-dataset-tree/v1";
 
 /// A canonicalization-profile table entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileEntry {
     /// `profile_id`.
     pub id: String,
@@ -39,7 +40,7 @@ pub struct FpProfileEntry {
 }
 
 /// An extraction-profile table entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractionEntry {
     /// `extraction_id`.
     pub id: String,
@@ -126,7 +127,7 @@ pub fn extraction_table_bytes(t: &[ExtractionEntry]) -> Result<Vec<u8>> {
 }
 
 /// The three table digests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableDigests {
     /// `H_xtable(extraction_table)`.
     pub extraction: [u8; 32],
@@ -152,7 +153,7 @@ impl TableDigests {
 }
 
 /// Everything `global_root` binds (§5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlobalRootInput {
     /// `dataset_id`.
     pub dataset_id: String,

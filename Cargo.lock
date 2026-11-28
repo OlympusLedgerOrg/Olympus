@@ -4537,7 +4537,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -6337,6 +6337,7 @@ name = "olympus-manifest"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "ed25519-dalek",
  "getrandom 0.3.4",
  "hex",
  "icu_casemap",
@@ -6345,9 +6346,11 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.19",
  "unicode-normalization",
  "unicode-properties",
+ "uriparse",
 ]
 
 [[package]]
@@ -11592,6 +11595,16 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "uriparse"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0200d0fc04d809396c2ad43f3c95da3582a2556eba8d453c1087f4120ee352ff"
+dependencies = [
+ "fnv",
+ "lazy_static",
+]
 
 [[package]]
 name = "url"

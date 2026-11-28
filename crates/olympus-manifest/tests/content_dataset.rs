@@ -12,9 +12,36 @@ use olympus_manifest::content::dataset::{
     verify_m1_open, verify_md1, verify_n1, AddOutcome, BuiltVersion, DatasetBuilder,
 };
 use olympus_manifest::content::error::ContentError;
+use olympus_manifest::content::extract::{extract_jsonl, JsonlFields};
 use olympus_manifest::content::version::{ExtractionEntry, GlobalRootInput};
 
 const P: u8 = 2;
+
+#[test]
+fn extracted_records_are_committed_and_rejections_counted() {
+    let fields = JsonlFields {
+        field: "/text".into(),
+        uri_field: Some("/uri".into()),
+        license_field: Some("/license".into()),
+    };
+    let input = "{\"text\":\"work\",\"uri\":\"https://user:pass@host/?token=x&ok=1\",\"license\":\"e\\u0301\"}\n{}\n";
+    let mut results = extract_jsonl(input.as_bytes(), &fields)
+        .unwrap()
+        .into_iter();
+    let mut builder = DatasetBuilder::new(vec![CanonProfile::TextUtf8Nfc]).unwrap();
+    builder
+        .add_extracted(0, results.next().unwrap(), Some(meta("ignored", 0)))
+        .unwrap();
+    builder
+        .add_extracted(0, results.next().unwrap(), None)
+        .unwrap();
+    let version = builder.finish("dataset", 1, P, &extraction()).unwrap();
+    assert_eq!(version.rejected_count, 1);
+    assert_eq!(version.root_input.occurrence_total, 1);
+    let entries = version.meta_set(&text_key("work")).unwrap().entries();
+    assert_eq!(entries[0].source_uri, "https://host/?ok=1");
+    assert_eq!(entries[0].license, "\u{e9}");
+}
 
 fn extraction() -> Vec<ExtractionEntry> {
     vec![ExtractionEntry {
