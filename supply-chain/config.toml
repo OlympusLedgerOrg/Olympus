@@ -1889,7 +1889,7 @@ version = "0.7.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.keyring]]
-version = "4.1.6"
+version = "4.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.keyring-core]]
@@ -2361,7 +2361,7 @@ version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.openssl]]
-version = "0.10.81"
+version = "0.10.82"
 criteria = "safe-to-deploy"
 
 [[exemptions.openssl-macros]]
@@ -2373,7 +2373,7 @@ version = "0.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.openssl-sys]]
-version = "0.9.117"
+version = "0.9.118"
 criteria = "safe-to-deploy"
 
 [[exemptions.option-ext]]
@@ -2821,7 +2821,7 @@ version = "0.12.28"
 criteria = "safe-to-deploy"
 
 [[exemptions.reqwest]]
-version = "0.13.4"
+version = "0.13.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.retry-error]]
@@ -2989,7 +2989,7 @@ version = "0.8.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-pki-types]]
-version = "1.15.1"
+version = "1.16.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-platform-verifier]]
@@ -3533,7 +3533,7 @@ version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio]]
-version = "1.53.1"
+version = "1.54.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio-macros]]

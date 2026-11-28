@@ -5,7 +5,7 @@
 // These return structured data about the repo state WITHOUT calling the model —
 // they are fast, deterministic, and work offline.
 
-import { readFile, stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { repoRoot, resolveInRepoFollowingSymlinks, gitGrep } from "./repo.mjs";
 
@@ -59,12 +59,13 @@ const PLACEHOLDER_SENTINEL = "PLACEHOLDER";
 
 async function fileStatus(absPath) {
   try {
-    const st = await stat(absPath);
-    if (!st.isFile()) return { exists: false, size: 0, isPlaceholder: false };
-    // Only read the first 64 bytes to check for the placeholder sentinel —
-    // we do NOT want to buffer potentially large binary files.
+    // Open first and stat the handle, so the size and the 64-byte preview
+    // describe the same file (no check-then-open race). Only the first 64
+    // bytes are read — we do NOT want to buffer large binary files.
     const handle = await (await import("node:fs/promises")).open(absPath, "r");
     try {
+      const st = await handle.stat();
+      if (!st.isFile()) return { exists: false, size: 0, isPlaceholder: false };
       const buf = Buffer.alloc(64);
       await handle.read(buf, 0, 64, 0);
       const preview = buf.toString("ascii");

@@ -27,7 +27,10 @@ parallel = [ "dep:rayon" ]
 # verifiers. Never redefine the domain prefixes here.
 # `signature-envelope` supplies the authenticated Ed25519 envelope the signed
 # dataset header is wrapped in (RFC §7).
-olympus-crypto = { path = "../olympus-crypto", features = [ "smt", "signature-envelope" ] }
+olympus-crypto = { path = "../olympus-crypto", features = [
+  "smt",
+  "signature-envelope",
+] }
 ed25519-dalek = "2"
 blake3 = "1"
 hex = "0.4"
@@ -39,7 +42,7 @@ rayon = { version = "1", optional = true }
 # Unicode version this crate implements (checked at compile time in
 # content::canon), and metadata blinders come from the OS CSPRNG.
 unicode-normalization = "0.1"
-getrandom = "0.3"
+getrandom = "0.4"
 # `uri-sanitize/1` (RFC §4) parses a source URI before rewriting it.
 uriparse = "0.6.4"
 # Sidecar writes go through a named temp file and rename atomically.

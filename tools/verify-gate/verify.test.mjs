@@ -5,7 +5,27 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { GateError, escalationTier, parseArgs, planVerification, runGate } from "./verify.mjs";
+import {
+  GateError,
+  escalationTier,
+  parseArgs,
+  planVerification,
+  quote,
+  runGate,
+} from "./verify.mjs";
+
+test("quote follows MSVCRT backslash rules on Windows shell lines", () => {
+  assert.equal(quote("plain"), "plain");
+  assert.equal(quote("a b"), String.raw`"a b"`);
+  // An embedded quote is escaped.
+  assert.equal(quote(String.raw`say "hi"`), String.raw`"say \"hi\""`);
+  // Backslashes before a quote are doubled, else the escaped quote eats one.
+  assert.equal(quote(String.raw`a\"b`), String.raw`"a\\\"b"`);
+  // A trailing backslash is doubled so it cannot escape the closing quote.
+  assert.equal(quote("C:\\dir with space\\"), String.raw`"C:\dir with space\\"`);
+  // Backslashes not followed by a quote stay literal.
+  assert.equal(quote(String.raw`C:\a b\c`), String.raw`"C:\a b\c"`);
+});
 
 const commandsFor = (plan, id) =>
   plan.scopes
