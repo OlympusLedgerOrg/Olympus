@@ -22,7 +22,7 @@
     "@tauri-apps/api": "^2.11.1",
     "blake3-wasm": "^2.1.5",
     "framer-motion": "^14.14.0",
-    "pdfjs-dist": "^6.2.108",
+    "pdfjs-dist": "^6.5.438",
     "poseidon-lite": "^0.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
