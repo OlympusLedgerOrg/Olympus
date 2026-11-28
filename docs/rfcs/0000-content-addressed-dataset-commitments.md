@@ -41,6 +41,34 @@ same vector files in `verifiers/test_vectors/` as the Rust verifier. Only the
 compact exact-proof vectors (§13) are published so far. [Research notes](dataset-proof-research.md) track
 additional profiles, private proofs and measurements.
 
+## Motivation
+
+ADR-0027 already commits datasets, but it keys each record by
+`record_key("olympus.dataset-record", record_id, version)`, with `record_id`
+chosen by the committer. A rights holder does not know the committer's
+`record_id`, so "is *my work* in this dataset?" cannot be asked. Exclusion in
+ADR-0027 means "no record with this ID", not "no copy of this content".
+
+A copy also rarely matches byte for byte. It may be re-encoded, resized,
+reformatted, or embedded as an excerpt in a larger web page. An exact-hash
+commitment alone answers the question rights holders care about almost
+never.
+
+The Ligetron prototype (items 1–4) established:
+
+- Merkle membership and non-membership statements prove at depth 20.
+- BLAKE3 can be computed inside a Ligetron relation. Each additional
+  compression cost between about 0.4 s and 1.6 s on software Vulkan; these
+  are single noisy samples.
+- Proving over raw document bytes grows linearly with size, about 15 s per
+  KiB, so whole items must **never** be hashed in-circuit.
+
+The [research notes](dataset-proof-research.md#private-proof-experiments)
+record these measurements and the later depth-50 run against this RFC's tree.
+This RFC is shaped by their result: items are hashed outside any proof.
+Proofs only touch fixed-size digests and fingerprints, so proof cost depends
+on dataset size (tree depth) and never on item size.
+
 ## Terms
 
 | Term | Meaning |
@@ -693,7 +721,117 @@ opens drawn items and their source data so an auditor can check fidelity.
 The committed set documents the version that the committer identified.
 It provides no evidence by itself about which data a model used in training.
 
-Content keys are deterministic. A committer who answers arbitrary exact
-queries exposes membership information, and a plain N1 answer may expose a
-neighboring key. The committer holds the record index and supplies proofs.
-A committer who declines to answer has made no claim.
+**What a verifier must still trust.** These limits are part of what the
+format means, and are not bugs to be fixed later:
+
+1. **Honest fingerprints.** Proofs show that committed fingerprints are, or
+   are not, near the query. They do not show that a committed fingerprint
+   was computed correctly from its item. A committer could store a wrong
+   fingerprint for a work it holds. The defences are that a wrong
+   fingerprint is *attributable* (it sits under a signed header and a
+   ledger inclusion), that M1-open lets a holder of an exact copy check it,
+   and that sampled audits (3 below) check it. Removing this trust needs
+   in-circuit fingerprint recomputation from canonical bytes. That looks
+   feasible for short text and is impractical for decoded images (question 3
+   of the [research notes](dataset-proof-research.md#unresolved-questions)).
+   **Provenance metadata and occurrence counts are trusted the same way.**
+   The format proves what the committer *stated* about sources, licenses,
+   opt-out status and repetition, not that the statement is true. A false
+   statement is signed, included in the ledger and attributable, and a sampled
+   audit that re-runs extraction (§0) over the opened source files detects it.
+2. **Complete index.** N2 shows absence only from `similarity_root`. The
+   index is a deterministic function of the item set and its fingerprints,
+   so an auditor holding the record index rebuilds both roots bit for bit,
+   which the canonical-shape rule makes possible. Nobody else can check
+   completeness.
+3. **Sampled audits.** An auditor picks `k` random content keys or positions
+   from the published partition roots. The committer must open those items,
+   meaning canonical bytes and an M1-open proof, so their fingerprints and
+   bucket entries can be checked. Undetected cheating on a fraction `f` of
+   items survives with probability `(1 − f)^k`.
+4. **Ordinary transformations only.** LSH guarantees cover re-encoding,
+   resizing, formatting and light edits. A committer who deliberately alters
+   works to evade public, fixed fingerprint functions will succeed. No
+   hash-based scheme prevents that. It is misconduct the signed record
+   makes attributable after the fact.
+5. **Commitment, not training.** A signed root identifies which dataset
+   version was committed. It does not by itself say when. Timing comes only
+   from ledger inclusion order and, for V2 checkpoints, a signed time that is
+   as reliable as the checkpoint authority's clock (§6). Nor does it prove a
+   model was trained on exactly that set.
+
+**Query exposure.** Content keys are deterministic and independent of the
+dataset, which is what lets a rights holder compute one. The same property
+makes every answer an oracle. Anyone who can obtain an M1 or N1 answer for
+an arbitrary work learns whether the dataset contains it. That can reveal
+confidential contents, collection strategy, or the use of sensitive
+material. Even a non-membership proof gives away information: a plain N1
+proof discloses one neighbouring `content_key`, which a holder of that work
+can recognize. This RFC defines proofs, not a query service, and treats
+exposure as follows:
+
+- **Proofs are produced by the committer.** The committer alone holds the
+  record index. No Olympus node answers content queries for a dataset it
+  did not build, and the ledger holds only the header.
+- **A query service is a deployment decision**, and is expected to
+  authenticate requesters, rate-limit them, and log queries. A committer may
+  instead distribute proofs for a list of works, such as a rights holder's
+  catalogue, without running any interactive service.
+- **Leaked neighbours.** Where a disclosed neighbouring key is itself
+  sensitive, the committer answers with a zero-knowledge proof (once one
+  exists) instead of a plain one. The salted-key mode (question 5 of the
+  [research notes](dataset-proof-research.md#unresolved-questions)) would
+  remove the oracle for outsiders entirely, at the cost of rights holders
+  needing the committer's help to compute their key.
+- **Refusal is not denial.** A committer that declines to answer has made no
+  claim. A committer that answers must answer truthfully: the proof cannot
+  lie, and the signed header cannot be swapped.
+
+## Alternatives considered
+
+- **Reuse ADR-0027 unchanged.** Its keys are chosen by the committer, so it
+  cannot answer content questions. Its 256-level fixed-depth tree with
+  ASCII-prefixed nodes costs about 512 compressions per in-circuit path,
+  against about 39 for a whole exact statement here (§8). ADR-0027 stays the
+  right tool for "is record ID X in the set?".
+- **Sorted-leaf tree with adjacent-pair non-membership** (the prototype's
+  modes 1–3). This needs proof of global sortedness and, at the boundaries,
+  fullness. A keyed tree gets both by construction.
+- **Poseidon in-circuit tree (prototype).** Cheaper per hash in a SNARK, but
+  it would need a second tree beside the BLAKE3 one, and a proof that the two
+  agree. Prototype measurements put an extra BLAKE3 compression at 0.4–1.6 s
+  against about 1.2 s per Poseidon level (depth 8 → 20). That is close
+  enough that one BLAKE3 tree wins. To be confirmed (question 1 of the
+  [research notes](dataset-proof-research.md#unresolved-questions)).
+- **Embedding-based semantic similarity.** It catches paraphrase and style,
+  but thresholds are contestable, models change, and approximate
+  nearest-neighbour indexes have no sound non-membership. Out of scope; it
+  could be a separate profile later with weaker, clearly labelled claims.
+- **Pigeonhole banding for deterministic image recall** (`τ+1` bands). At
+  `τ = 31` the bands are 8 bits wide, so every bucket holds millions of items
+  at 10^9 scale. Rejected.
+
+## Drawbacks & risks
+
+- Zero-knowledge similar-non-membership and whole-work bundles are slow on
+  current hardware. The estimate is about 25 minutes per text segment proof
+  and about 2.6 hours per image query at 10^9 items, and the image figure
+  grows linearly with dataset size (see the
+  [research notes](dataset-proof-research.md#private-proof-experiments)).
+  Plain proofs cover most uses. Zero-knowledge is for committers who must not
+  reveal neighbouring items.
+- v1 headers are signed with Ed25519 only, until ML-DSA-65 is accepted (§7).
+  Their protection against a future quantum forger rests on ledger inclusion
+  order and on re-signing under the hybrid suite, not on the signature
+  itself.
+- Per-occurrence metadata makes the record index larger: about 100–300 bytes
+  per occurrence, depending on URI length. It lives in the committer's
+  sidecar, not in the header or the ledger.
+- Plain proofs leak: an N1 proof shows a neighbouring `content_key`, and an
+  N2 proof shows bucket contents, including other items' fingerprints.
+  Anyone holding a candidate item can test it against leaked keys.
+- Image canonicalization pins a decoder, so a decoder security fix forces a
+  new profile version and a re-commit.
+- New verifier surface: the Rust and JavaScript verifiers and the Python SDK
+  each need the tree, header and statement checks, plus cross-language
+  vectors. Only the Rust verifier exists today (§13).
