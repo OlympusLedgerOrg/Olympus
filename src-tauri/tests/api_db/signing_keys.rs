@@ -162,7 +162,9 @@ async fn register_list_revoke_round_trip() {
     // Fresh Ed25519 keypair → unique public key, so this test never collides
     // on the `account_signing_keys.public_key` UNIQUE index across the shared
     // DB / repeated runs.
-    let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
+    let mut seed = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut seed);
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(&seed);
     let pk_hex = hex::encode(signing_key.verifying_key().to_bytes());
     let label = "round-trip";
     let purpose = "dataset";

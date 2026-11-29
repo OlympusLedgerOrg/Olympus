@@ -1,0 +1,38 @@
+# Advisory IDs ignored for the ROOT workspace lockfile (./Cargo.lock) only.
+#
+# The workflow's audit step applies the repo-wide `cargo-audit-baseline.txt` to
+# every tracked lockfile, then additionally applies a `cargo-audit-ignore.txt`
+# sitting next to the lockfile being audited. Because this file sits next to
+# the root `Cargo.lock`, its entries do not apply to any other lockfile.
+#
+# Prefer fixing over listing; every entry needs a reason specific to this graph.
+
+#
+# ── curve25519-dalek AVX-512 scalar multiplication (federation only) ────
+#
+# RUSTSEC-2026-0620 — curve25519-dalek < 5.1.0: arithmetic bug in the
+# AVX-512 (IFMA) scalar-multiplication backend.
+#
+# Olympus's own Ed25519 path is fixed: ed25519-dalek 3.0.0 /
+# curve25519-dalek 5.1.0 in every tracked lockfile, including the fuzz
+# harnesses, which build on nightly and would otherwise compile the affected
+# backend.
+#
+# Why this lockfile still resolves 4.1.3: tor-llcrypto 0.31.0 (and
+# x25519-dalek 2.0.1) <- arti-client 0.31.0, behind the optional `federation`
+# feature, require `curve25519-dalek ^4.1`. Cargo resolves optional
+# dependencies into the lockfile, so the copy is present even when the feature
+# is off. The first tor-llcrypto that accepts 5.x is 0.48.0, i.e. an
+# arti-client 0.31 -> 0.48 upgrade, which is its own change.
+#
+# Why it is unreachable here: in 4.1.3 every AVX-512 code path is gated on
+# `#[cfg(all(curve25519_dalek_backend = "simd", nightly))]`, and its build.rs
+# emits `cfg(nightly)` only when rustc reports the Nightly channel. This
+# workspace builds on the pinned stable toolchain (rust-toolchain.toml,
+# 1.95.0), so the affected backend is not compiled; the serial or AVX2
+# backend is used instead.
+#
+# Unblock: upgrade arti-client (and the pinned tor-* crates) to a release on
+# tor-llcrypto >= 0.48, then delete this entry. If this workspace ever builds
+# on nightly, this entry stops being valid.
+RUSTSEC-2026-0620

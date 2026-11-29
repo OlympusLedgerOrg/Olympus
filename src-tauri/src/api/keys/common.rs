@@ -346,10 +346,16 @@ mod tests {
         assert!(result.is_err());
     }
 
+    fn random_signing_key() -> ed25519_dalek::SigningKey {
+        let mut seed = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut seed);
+        ed25519_dalek::SigningKey::from_bytes(&seed)
+    }
+
     #[test]
     fn verify_possession_roundtrip() {
         use ed25519_dalek::Signer;
-        let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
+        let signing_key = random_signing_key();
         let pk_hex = hex::encode(signing_key.verifying_key().to_bytes());
         let label = "test";
         let purpose = "dataset";
@@ -365,7 +371,7 @@ mod tests {
     #[test]
     fn verify_possession_rejects_wrong_message() {
         use ed25519_dalek::Signer;
-        let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
+        let signing_key = random_signing_key();
         let pk_hex = hex::encode(signing_key.verifying_key().to_bytes());
         // Sign the wrong message (different purpose).
         let wrong_message = signing_key_binding_payload(&pk_hex, "label", "witness");
