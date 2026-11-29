@@ -3,7 +3,7 @@
 One question, one local answer, policy first: the shell-side `local` tier.
 
 ```bash
-node tools/qwen-local/ask.mjs "how is the leaf hash built?" -f docs/adr/ADR-0005.md
+node tools/qwen-local/ask.mjs "what do I need to install first?" -f docs/quickstart.md
 node tools/qwen-local/ask.mjs --check -f README.md "summarize this repo"
 node tools/qwen-local/ask.mjs --json "what does this doc say?" -f docs/court-evidence.md
 ```
