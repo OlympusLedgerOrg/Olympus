@@ -233,7 +233,7 @@ dependencies = [
  "fnv",
  "hex",
  "num",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-traits",
  "rayon",
  "serde",
@@ -285,7 +285,7 @@ dependencies = [
  "digest 0.10.7",
  "fnv",
  "merlin",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "rayon",
  "sha2 0.10.9",
  "tracing",
@@ -317,7 +317,7 @@ dependencies = [
  "fnv",
  "hashbrown 0.15.5",
  "itertools 0.13.0",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
  "zeroize",
@@ -338,7 +338,7 @@ dependencies = [
  "fnv",
  "hashbrown 0.17.1",
  "itertools 0.14.0",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
  "rayon",
@@ -359,7 +359,7 @@ dependencies = [
  "digest 0.10.7",
  "educe 0.6.0",
  "itertools 0.13.0",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-traits",
  "paste",
  "zeroize",
@@ -377,7 +377,7 @@ dependencies = [
  "ark-std 0.6.0",
  "digest 0.10.7",
  "educe 0.6.0",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-traits",
  "rayon",
  "zeroize",
@@ -409,7 +409,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09be120733ee33f7693ceaa202ca41accd5653b779563608f1234f78ae07c4b3"
 dependencies = [
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-traits",
  "proc-macro2",
  "quote",
@@ -422,7 +422,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a0691ed21ef00ef89c1e9bda832eba493dda3ec2f8d892fb25b705f73f06bb8"
 dependencies = [
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-traits",
  "proc-macro2",
  "quote",
@@ -506,7 +506,7 @@ dependencies = [
  "ark-relations 0.5.1",
  "ark-std 0.5.0",
  "educe 0.6.0",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
  "tracing",
@@ -524,7 +524,7 @@ dependencies = [
  "ark-std 0.6.0",
  "educe 0.6.0",
  "itertools 0.14.0",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
  "tracing",
@@ -569,7 +569,7 @@ dependencies = [
  "ark-std 0.5.0",
  "arrayvec",
  "digest 0.10.7",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
 ]
 
 [[package]]
@@ -581,7 +581,7 @@ dependencies = [
  "ark-serialize-derive 0.6.0",
  "ark-std 0.6.0",
  "digest 0.10.7",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "rayon",
  "serde_with",
 ]
@@ -1149,7 +1149,7 @@ dependencies = [
  "crypto-bigint",
  "hex",
  "light-poseidon",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "proptest",
  "rand 0.8.6",
  "serde",
@@ -3181,7 +3181,7 @@ version = "3.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bf1fa3f06bbff1ea5b1a9c7b14aa992a39657db60a2759457328d7e058f49ee"
 dependencies = [
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-traits",
  "proc-macro2",
  "quote",
@@ -5294,7 +5294,7 @@ version = "0.4.0"
 dependencies = [
  "ark-bn254 0.6.0",
  "ark-ff 0.6.0",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "thiserror 2.0.19",
 ]
 
@@ -5814,7 +5814,7 @@ version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35bd024e8b2ff75562e5f34e7f4905839deb4b22955ef5e73d2fea1b9813cb23"
 dependencies = [
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-complex",
  "num-integer",
  "num-iter",
@@ -5835,9 +5835,9 @@ dependencies = [
 
 [[package]]
 name = "num-bigint"
-version = "0.4.6"
+version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5e44f723f1133c9deac646763579fdb3ac745e418f2a7af9cd0c431da1f20b9"
+checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
 dependencies = [
  "num-integer",
  "num-traits",
@@ -5912,7 +5912,7 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
 dependencies = [
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
 ]
@@ -6237,7 +6237,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "light-poseidon",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "serde",
  "serde_json",
  "thiserror 2.0.19",
@@ -6282,7 +6282,7 @@ dependencies = [
  "keyring",
  "libc",
  "light-poseidon",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "olympus-crypto",
  "olympus-verifier",
  "openssl",
@@ -6368,7 +6368,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "light-poseidon",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "risc0-zkvm",
  "serde",
  "serde_json",
@@ -7926,7 +7926,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "hex",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-traits",
  "risc0-binfmt",
  "risc0-core",
@@ -8011,7 +8011,7 @@ dependencies = [
  "hex",
  "keccak",
  "lazy-regex",
- "num-bigint 0.4.6",
+ "num-bigint 0.4.8",
  "num-traits",
  "object 0.36.7",
  "prost",
