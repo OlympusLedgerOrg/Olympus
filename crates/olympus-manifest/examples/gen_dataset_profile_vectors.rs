@@ -17,10 +17,13 @@
 use olympus_manifest::content::{
     canon::CanonProfile,
     error::ContentError,
-    extract::{check_extraction_entry, extract_jsonl, extract_whole, ExtractedItem, JsonlFields},
+    extract::{
+        check_extraction_entry, extract_jsonl, extract_whole, ExtractedItem, ExtractionRejection,
+        JsonlFields,
+    },
     fingerprint::normalize_text,
     similarity::band_keys,
-    version::{ExtractionEntry, FpProfileEntry},
+    version::{extraction_table_bytes, ExtractionEntry, FpProfileEntry},
     FpProfile,
 };
 use serde_json::{json, Map, Value};
@@ -46,42 +49,59 @@ fn set(kind: &str, id: &str, positive: Vec<Value>, negative: Vec<Value>) -> Valu
 /// Parameter `(name, value)` pairs of one extraction-table row.
 type RowParams<'a> = &'a [(&'a str, &'a str)];
 
-/// Add the table rows a profile accepts and rejects to its set.
+/// Add the table rows a profile accepts and rejects to its set. A row is
+/// rejected at one of two stages: `profile` (the definition does not allow its
+/// parameters) or `table` (§5 cannot encode it, although the profile check
+/// passes).
 fn with_rows(
     mut set: Value,
     accepted: &[RowParams<'_>],
     rejected: &[(&str, &str, RowParams<'_>, &str)],
+    unencodable: &[(&str, &str, RowParams<'_>, &str)],
 ) -> Value {
     let id = set["id"].as_str().expect("id").to_owned();
-    let check = |params: RowParams<'_>| {
-        check_extraction_entry(&ExtractionEntry {
-            id: id.clone(),
-            version: 1,
-            implementation_id: "generator=1".into(),
-            params: params.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
-        })
+    let entry = |params: RowParams<'_>| ExtractionEntry {
+        id: id.clone(),
+        version: 1,
+        implementation_id: "generator=1".into(),
+        params: params.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
     };
     let accepted: Vec<Value> = accepted
         .iter()
         .map(|&params| {
-            check(params).expect("accepted row");
+            let row = entry(params);
+            check_extraction_entry(&row).expect("accepted row");
+            extraction_table_bytes(&[row]).expect("accepted row encodes");
             json!({ "params": params })
         })
         .collect();
-    let rejected: Vec<Value> = rejected
+    let case = |stage: &str, name: &str, rule: &str, params: RowParams<'_>, error: &str| {
+        json!({
+            "name": name,
+            "rule": rule,
+            "stage": stage,
+            "params": params,
+            "error": error,
+        })
+    };
+    let mut cases: Vec<Value> = rejected
         .iter()
         .map(|&(name, rule, params, why)| {
             let error = format!("InvalidExtractionParams({why:?})");
-            assert_eq!(
-                format!("{:?}", check(params).expect_err(name)),
-                error,
-                "{name}"
-            );
-            json!({ "name": name, "rule": rule, "params": params, "error": error })
+            let got = check_extraction_entry(&entry(params)).expect_err(name);
+            assert_eq!(format!("{got:?}"), error, "{name}");
+            case("profile", name, rule, params, &error)
         })
         .collect();
+    cases.extend(unencodable.iter().map(|&(name, rule, params, error)| {
+        let row = entry(params);
+        check_extraction_entry(&row).expect(name);
+        let got = extraction_table_bytes(&[row]).expect_err(name);
+        assert_eq!(format!("{got:?}"), error, "{name}");
+        case("table", name, rule, params, error)
+    }));
     set["accepted_rows"] = accepted.into();
-    set["rejected_rows"] = rejected.into();
+    set["rejected_rows"] = cases.into();
     set
 }
 
@@ -298,6 +318,7 @@ fn file_whole() -> Value {
             &[("field", "/t")],
             "file/whole v1 takes no parameters",
         )],
+        &[],
     )
 }
 
@@ -358,11 +379,14 @@ impl Params {
 /// An expected line: `Ok((item, uri, license))` or the rejection's name.
 type Line<'a> = Result<(&'a str, &'a str, &'a str), &'a str>;
 
-fn jsonl_positive(name: &str, params: Params, input: &[u8], expected: &[Line<'_>]) -> Value {
-    let lines = extract_jsonl(input, &params.fields()).expect(name);
-    assert_eq!(lines.len(), expected.len(), "{name}: line count");
-    let lines: Vec<Value> = lines
-        .iter()
+/// Assert every line against its hand-written expectation, and record it.
+fn expect_lines(
+    name: &str,
+    got: &[Result<ExtractedItem, ExtractionRejection>],
+    expected: &[Line<'_>],
+) -> Vec<Value> {
+    assert_eq!(got.len(), expected.len(), "{name}: line count");
+    got.iter()
         .zip(expected)
         .map(|(got, want)| match (got, want) {
             (Ok(item), Ok((bytes, uri, license))) => {
@@ -377,41 +401,55 @@ fn jsonl_positive(name: &str, params: Params, input: &[u8], expected: &[Line<'_>
             }
             _ => panic!("{name}: got {got:?}, want {want:?}"),
         })
-        .collect();
+        .collect()
+}
+
+fn jsonl_positive(name: &str, params: Params, input: &[u8], expected: &[Line<'_>]) -> Value {
+    let got = extract_jsonl(input, &params.fields()).expect(name);
     json!({
         "name": name,
         "params": params.json(),
         "input": hex::encode(input),
-        "lines": lines,
+        "lines": expect_lines(name, &got, expected),
     })
 }
 
-/// One rejected line, with a control line that is accepted.
+/// A single-line input whose line is rejected.
 fn jsonl_bad_line(name: &str, rule: &str, error: &str, input: &[u8], control: &[u8]) -> Value {
-    jsonl_bad(name, rule, error, TEXT, input, TEXT, control)
+    let rejected = Rejected::Line(&[Err(error)]);
+    jsonl_bad(name, rule, error, TEXT, input, rejected, TEXT, control)
 }
 
+/// Where a negative case is rejected.
+enum Rejected<'a> {
+    /// The parameters, before any line is read.
+    Params,
+    /// One line; every line's expected result is listed.
+    Line(&'a [Line<'a>]),
+}
+
+#[allow(clippy::too_many_arguments)]
 fn jsonl_bad(
     name: &str,
     rule: &str,
     error: &str,
     params: Params,
     input: &[u8],
+    rejected: Rejected<'_>,
     control_params: Params,
     control: &[u8],
 ) -> Value {
-    // `line` is the rejected line's index; null means the parameters were.
-    let line = match extract_jsonl(input, &params.fields()) {
-        Err(e) => {
-            assert_eq!(format!("{e:?}"), error, "{name}");
+    let got = extract_jsonl(input, &params.fields());
+    // `lines` is null when the parameters are rejected.
+    let lines = match rejected {
+        Rejected::Params => {
+            assert_eq!(format!("{:?}", got.expect_err(name)), error, "{name}");
             None
         }
-        Ok(lines) => {
-            let rejected: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].is_err()).collect();
-            assert_eq!(rejected.len(), 1, "{name}: exactly one rejected line");
-            let e = lines[rejected[0]].as_ref().expect_err(name);
-            assert_eq!(format!("{e:?}"), error, "{name}");
-            Some(rejected[0])
+        Rejected::Line(expected) => {
+            let errors: Vec<&str> = expected.iter().filter_map(|l| l.err()).collect();
+            assert_eq!(errors, [error], "{name}: exactly one rejected line");
+            Some(expect_lines(name, &got.expect(name), expected))
         }
     };
     let accepted = extract_jsonl(control, &control_params.fields()).expect(name);
@@ -424,7 +462,7 @@ fn jsonl_bad(
         "rule": rule,
         "params": params.json(),
         "input": hex::encode(input),
-        "line": line,
+        "lines": lines,
         "error": error,
         "control_params": control_params.json(),
         "control_input": hex::encode(control),
@@ -581,29 +619,42 @@ fn jsonl_field() -> Value {
 
     let control: &[u8] = br#"{"t":"x"}"#;
     let mut negative = Vec::new();
-    for (name, rule, input, control) in [
+    for (name, input, lines, control_input) in [
         (
             "interior-empty-line",
-            "empty-line",
             &b"{\"t\":\"a\"}\n\n{\"t\":\"b\"}\n"[..],
+            &[ok("a"), Err("InvalidJson"), ok("b")][..],
             &b"{\"t\":\"a\"}\n{\"t\":\"b\"}\n"[..],
         ),
         (
             "second-trailing-empty-line",
-            "empty-line",
             b"{\"t\":\"a\"}\n\n",
+            &[ok("a"), Err("InvalidJson")],
             b"{\"t\":\"a\"}\n",
         ),
         (
             "cr-only-line",
-            "empty-line",
             b"{\"t\":\"a\"}\n\r\n",
+            &[ok("a"), Err("InvalidJson")],
             b"{\"t\":\"a\"}\r\n",
         ),
+    ] {
+        negative.push(jsonl_bad(
+            name,
+            "empty-line",
+            "InvalidJson",
+            TEXT,
+            input,
+            Rejected::Line(lines),
+            TEXT,
+            control_input,
+        ));
+    }
+    for (name, rule, input, control) in [
         (
             "invalid-utf8-in-content",
             "invalid-utf8",
-            b"{\"t\":\"\xff\"}",
+            &b"{\"t\":\"\xff\"}"[..],
             control,
         ),
         (
@@ -756,6 +807,7 @@ fn jsonl_field() -> Value {
             "MissingContent",
             field(pointer),
             input,
+            Rejected::Line(&[Err("MissingContent")]),
             field(control_pointer),
             input,
         ));
@@ -790,6 +842,7 @@ fn jsonl_field() -> Value {
             "InvalidPointer",
             bad,
             control,
+            Rejected::Params,
             control_params,
             control,
         ));
@@ -850,6 +903,26 @@ fn jsonl_field() -> Value {
                 "invalid-pointer",
                 &[("field", "/t"), ("license_field", "/~2")],
                 POINTER,
+            ),
+        ],
+        &[
+            (
+                "repeated-field",
+                "duplicate-parameter",
+                &[("field", "/a"), ("field", "/b")],
+                "DuplicateParam(\"field\")",
+            ),
+            (
+                "empty-pointer-value",
+                "empty-value",
+                &[("field", "")],
+                "EmptyField(\"param_value\")",
+            ),
+            (
+                "pointer-not-nfc",
+                "value-not-nfc",
+                &[("field", "/e\u{301}")],
+                "NotNfc(\"param_value\")",
             ),
         ],
     )

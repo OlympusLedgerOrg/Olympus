@@ -564,7 +564,8 @@
               "/t"
             ]
           ],
-          "rule": "unknown-parameter"
+          "rule": "unknown-parameter",
+          "stage": "profile"
         }
       ],
       "version": 1
@@ -618,7 +619,21 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2261227d0a0a7b2274223a2262227d0a",
-          "line": 1,
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "error": "InvalidJson"
+            },
+            {
+              "bytes": "62",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
           "name": "interior-empty-line",
           "params": {
             "field": "/t"
@@ -632,7 +647,16 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2261227d0a0a",
-          "line": 1,
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "second-trailing-empty-line",
           "params": {
             "field": "/t"
@@ -646,7 +670,16 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2261227d0a0d0a",
-          "line": 1,
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "cr-only-line",
           "params": {
             "field": "/t"
@@ -660,7 +693,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a22ff227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "invalid-utf8-in-content",
           "params": {
             "field": "/t"
@@ -674,7 +711,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c226e223a22eda080227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "invalid-utf8-in-unused-field",
           "params": {
             "field": "/t"
@@ -688,7 +729,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a227822",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "truncated-object",
           "params": {
             "field": "/t"
@@ -702,7 +747,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "trailing-comma",
           "params": {
             "field": "/t"
@@ -716,7 +765,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278227d207b7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "trailing-data",
           "params": {
             "field": "/t"
@@ -730,7 +783,11 @@
           },
           "error": "InvalidJson",
           "input": "efbbbf7b2274223a2278227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "leading-bom",
           "params": {
             "field": "/t"
@@ -744,7 +801,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c226e223a4e614e7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "nan-literal",
           "params": {
             "field": "/t"
@@ -758,7 +819,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a22610962227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "raw-control-character-in-string",
           "params": {
             "field": "/t"
@@ -772,7 +837,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c2274223a2279227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "duplicate-content-key",
           "params": {
             "field": "/t"
@@ -786,7 +855,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c226e223a7b2261223a312c2261223a327d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "duplicate-nested-key",
           "params": {
             "field": "/t"
@@ -800,7 +873,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c226e223a5b302c7b2261223a312c2261223a317d5d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "duplicate-key-inside-array",
           "params": {
             "field": "/t"
@@ -814,7 +891,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c2261223a312c225c7530303631223a327d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "duplicate-key-after-unescaping",
           "params": {
             "field": "/t"
@@ -828,7 +909,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a225c7564383030227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "lone-high-surrogate",
           "params": {
             "field": "/t"
@@ -842,7 +927,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c226e223a225c7564666666227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "lone-low-surrogate",
           "params": {
             "field": "/t"
@@ -856,7 +945,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c226e223a225c75643830305c7530303431227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "high-surrogate-before-non-surrogate",
           "params": {
             "field": "/t"
@@ -870,7 +963,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c225c7564383030223a317d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "surrogate-in-key",
           "params": {
             "field": "/t"
@@ -884,7 +981,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c226e223a5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b305d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "129-nested-arrays",
           "params": {
             "field": "/t"
@@ -898,7 +999,11 @@
           },
           "error": "InvalidJson",
           "input": "7b2274223a2278222c226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a307d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
           "name": "129-nested-objects",
           "params": {
             "field": "/t"
@@ -912,7 +1017,11 @@
           },
           "error": "NotObject",
           "input": "5b2278225d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
           "name": "root-array",
           "params": {
             "field": "/t"
@@ -926,7 +1035,11 @@
           },
           "error": "NotObject",
           "input": "227822",
-          "line": 0,
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
           "name": "root-string",
           "params": {
             "field": "/t"
@@ -940,7 +1053,11 @@
           },
           "error": "NotObject",
           "input": "31",
-          "line": 0,
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
           "name": "root-number",
           "params": {
             "field": "/t"
@@ -954,7 +1071,11 @@
           },
           "error": "NotObject",
           "input": "6e756c6c",
-          "line": 0,
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
           "name": "root-null",
           "params": {
             "field": "/t"
@@ -968,7 +1089,11 @@
           },
           "error": "NotObject",
           "input": "74727565",
-          "line": 0,
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
           "name": "root-boolean",
           "params": {
             "field": "/t"
@@ -982,7 +1107,11 @@
           },
           "error": "MissingContent",
           "input": "7b2254223a2278227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "field-absent",
           "params": {
             "field": "/t"
@@ -996,7 +1125,11 @@
           },
           "error": "MissingContent",
           "input": "7b2274223a317d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "content-number",
           "params": {
             "field": "/t"
@@ -1010,7 +1143,11 @@
           },
           "error": "MissingContent",
           "input": "7b2274223a6e756c6c7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "content-null",
           "params": {
             "field": "/t"
@@ -1024,7 +1161,11 @@
           },
           "error": "MissingContent",
           "input": "7b2274223a66616c73657d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "content-boolean",
           "params": {
             "field": "/t"
@@ -1038,7 +1179,11 @@
           },
           "error": "MissingContent",
           "input": "7b2274223a5b2278225d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "content-array",
           "params": {
             "field": "/t"
@@ -1052,7 +1197,11 @@
           },
           "error": "MissingContent",
           "input": "7b2274223a7b2274223a2278227d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "content-object",
           "params": {
             "field": "/t"
@@ -1066,7 +1215,11 @@
           },
           "error": "MissingContent",
           "input": "7b2261223a5b2278222c2279225d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "array-index-leading-zero",
           "params": {
             "field": "/a/01"
@@ -1080,7 +1233,11 @@
           },
           "error": "MissingContent",
           "input": "7b2261223a5b2278222c2279225d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "array-index-past-end",
           "params": {
             "field": "/a/2"
@@ -1094,7 +1251,11 @@
           },
           "error": "MissingContent",
           "input": "7b2261223a5b2278225d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "array-index-dash",
           "params": {
             "field": "/a/-"
@@ -1108,7 +1269,11 @@
           },
           "error": "MissingContent",
           "input": "7b2261223a5b2278225d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "array-index-signed",
           "params": {
             "field": "/a/+0"
@@ -1122,7 +1287,11 @@
           },
           "error": "MissingContent",
           "input": "7b2261223a5b2278225d7d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "array-index-empty",
           "params": {
             "field": "/a/"
@@ -1136,7 +1305,11 @@
           },
           "error": "MissingContent",
           "input": "7b2261223a2278227d",
-          "line": 0,
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
           "name": "pointer-through-string",
           "params": {
             "field": "/a/0"
@@ -1150,7 +1323,7 @@
           },
           "error": "InvalidPointer",
           "input": "7b2274223a2278227d",
-          "line": null,
+          "lines": null,
           "name": "field-without-slash",
           "params": {
             "field": "t"
@@ -1164,7 +1337,7 @@
           },
           "error": "InvalidPointer",
           "input": "7b2274223a2278227d",
-          "line": null,
+          "lines": null,
           "name": "field-unknown-escape",
           "params": {
             "field": "/t~2"
@@ -1178,7 +1351,7 @@
           },
           "error": "InvalidPointer",
           "input": "7b2274223a2278227d",
-          "line": null,
+          "lines": null,
           "name": "field-trailing-tilde",
           "params": {
             "field": "/t~"
@@ -1194,7 +1367,7 @@
           },
           "error": "InvalidPointer",
           "input": "7b2274223a2278227d",
-          "line": null,
+          "lines": null,
           "name": "uri-field-without-slash",
           "params": {
             "field": "/t",
@@ -1212,7 +1385,7 @@
           },
           "error": "InvalidPointer",
           "input": "7b2274223a2278227d",
-          "line": null,
+          "lines": null,
           "name": "license-field-unknown-escape",
           "params": {
             "field": "/t",
@@ -2322,7 +2495,8 @@
           "error": "InvalidExtractionParams(\"jsonl/field v1 requires field\")",
           "name": "no-parameters",
           "params": [],
-          "rule": "field-required"
+          "rule": "field-required",
+          "stage": "profile"
         },
         {
           "error": "InvalidExtractionParams(\"jsonl/field v1 requires field\")",
@@ -2333,7 +2507,8 @@
               "/u"
             ]
           ],
-          "rule": "field-required"
+          "rule": "field-required",
+          "stage": "profile"
         },
         {
           "error": "InvalidExtractionParams(\"jsonl/field v1 takes only field, uri_field and license_field\")",
@@ -2348,7 +2523,8 @@
               "/e"
             ]
           ],
-          "rule": "unknown-parameter"
+          "rule": "unknown-parameter",
+          "stage": "profile"
         },
         {
           "error": "InvalidExtractionParams(\"jsonl/field v1 takes only field, uri_field and license_field\")",
@@ -2359,7 +2535,8 @@
               "/t"
             ]
           ],
-          "rule": "unknown-parameter"
+          "rule": "unknown-parameter",
+          "stage": "profile"
         },
         {
           "error": "InvalidExtractionParams(\"jsonl/field v1 parameters must be RFC 6901 pointers\")",
@@ -2370,7 +2547,8 @@
               "t"
             ]
           ],
-          "rule": "invalid-pointer"
+          "rule": "invalid-pointer",
+          "stage": "profile"
         },
         {
           "error": "InvalidExtractionParams(\"jsonl/field v1 parameters must be RFC 6901 pointers\")",
@@ -2385,7 +2563,48 @@
               "/~2"
             ]
           ],
-          "rule": "invalid-pointer"
+          "rule": "invalid-pointer",
+          "stage": "profile"
+        },
+        {
+          "error": "DuplicateParam(\"field\")",
+          "name": "repeated-field",
+          "params": [
+            [
+              "field",
+              "/a"
+            ],
+            [
+              "field",
+              "/b"
+            ]
+          ],
+          "rule": "duplicate-parameter",
+          "stage": "table"
+        },
+        {
+          "error": "EmptyField(\"param_value\")",
+          "name": "empty-pointer-value",
+          "params": [
+            [
+              "field",
+              ""
+            ]
+          ],
+          "rule": "empty-value",
+          "stage": "table"
+        },
+        {
+          "error": "NotNfc(\"param_value\")",
+          "name": "pointer-not-nfc",
+          "params": [
+            [
+              "field",
+              "/é"
+            ]
+          ],
+          "rule": "value-not-nfc",
+          "stage": "table"
         }
       ],
       "version": 1

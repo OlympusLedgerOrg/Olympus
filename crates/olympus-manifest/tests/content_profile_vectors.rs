@@ -9,10 +9,13 @@ use std::collections::BTreeSet;
 
 use olympus_manifest::content::{
     canon::CanonProfile,
-    extract::{check_extraction_entry, extract_jsonl, extract_whole, ExtractedItem, JsonlFields},
+    extract::{
+        check_extraction_entry, extract_jsonl, extract_whole, ExtractedItem, ExtractionRejection,
+        JsonlFields,
+    },
     fingerprint::normalize_text,
     similarity::band_keys,
-    version::{ExtractionEntry, FpProfileEntry},
+    version::{extraction_table_bytes, ExtractionEntry, FpProfileEntry},
     FpProfile,
 };
 use serde_json::Value;
@@ -73,7 +76,9 @@ fn assert_rows(set: &Value, accepted: usize, rules: &[&str]) {
     };
     assert_eq!(cases(set, "accepted_rows").len(), accepted, "{}", set["id"]);
     for row in cases(set, "accepted_rows") {
-        check_extraction_entry(&entry(row)).unwrap_or_else(|e| panic!("{row}: {e:?}"));
+        let accepted = entry(row);
+        check_extraction_entry(&accepted).unwrap_or_else(|e| panic!("{row}: {e:?}"));
+        extraction_table_bytes(&[accepted]).unwrap_or_else(|e| panic!("{row}: {e:?}"));
     }
     let got: BTreeSet<&str> = cases(set, "rejected_rows")
         .iter()
@@ -82,7 +87,16 @@ fn assert_rows(set: &Value, accepted: usize, rules: &[&str]) {
     assert_eq!(got, rules.iter().copied().collect(), "{}", set["id"]);
     for row in cases(set, "rejected_rows") {
         let name = text(row, "name");
-        let err = check_extraction_entry(&entry(row)).expect_err(name);
+        let rejected = entry(row);
+        let err = match text(row, "stage") {
+            "profile" => check_extraction_entry(&rejected).expect_err(name),
+            // The profile allows the parameters; the table cannot hold them.
+            "table" => {
+                check_extraction_entry(&rejected).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                extraction_table_bytes(&[rejected]).expect_err(name)
+            }
+            other => panic!("{name}: unknown stage {other}"),
+        };
         assert_eq!(format!("{err:?}"), text(row, "error"), "{name}");
     }
 }
@@ -126,6 +140,19 @@ fn fields(params: &Value) -> JsonlFields {
     }
 }
 
+/// Every line of a result against the vector's `lines`, in order.
+fn assert_lines(got: &[Result<ExtractedItem, ExtractionRejection>], v: &Value) {
+    let name = text(v, "name");
+    let want = cases(v, "lines");
+    assert_eq!(got.len(), want.len(), "{name}: line count");
+    for (i, (got, want)) in got.iter().zip(want).enumerate() {
+        match got {
+            Ok(item) => assert_item(item, want, name),
+            Err(e) => assert_eq!(want["error"], format!("{e:?}"), "{name}: line {i}"),
+        }
+    }
+}
+
 #[test]
 fn jsonl_field_vectors() {
     let set = set("jsonl/field");
@@ -134,19 +161,19 @@ fn jsonl_field_vectors() {
         let name = text(v, "name");
         let got = extract_jsonl(&bytes(v, "input"), &fields(&v["params"]))
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        let want = cases(v, "lines");
-        assert_eq!(got.len(), want.len(), "{name}: line count");
-        for (got, want) in got.iter().zip(want) {
-            match got {
-                Ok(item) => assert_item(item, want, name),
-                Err(e) => assert_eq!(want["error"], format!("{e:?}"), "{name}"),
-            }
-        }
+        assert_lines(&got, v);
     }
     assert_rows(
         &set,
         3,
-        &["field-required", "invalid-pointer", "unknown-parameter"],
+        &[
+            "duplicate-parameter",
+            "empty-value",
+            "field-required",
+            "invalid-pointer",
+            "unknown-parameter",
+            "value-not-nfc",
+        ],
     );
     assert_rules(
         &set,
@@ -166,18 +193,19 @@ fn jsonl_field_vectors() {
     for v in cases(&set, "negative") {
         let name = text(v, "name");
         let result = extract_jsonl(&bytes(v, "input"), &fields(&v["params"]));
-        let err = match v["line"].as_u64() {
+        if v["lines"].is_null() {
             // The parameters are rejected before any line is read.
-            None => result.expect_err(name),
-            Some(line) => {
-                let lines = result.unwrap_or_else(|e| panic!("{name}: {e:?}"));
-                for (i, other) in lines.iter().enumerate() {
-                    assert_eq!(other.is_err(), i as u64 == line, "{name}: line {i}");
-                }
-                lines[line as usize].clone().expect_err(name)
-            }
-        };
-        assert_eq!(format!("{err:?}"), text(v, "error"), "{name}");
+            let err = result.expect_err(name);
+            assert_eq!(format!("{err:?}"), text(v, "error"), "{name}");
+        } else {
+            let got = result.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_lines(&got, v);
+            let errors: Vec<&Value> = cases(v, "lines")
+                .iter()
+                .filter_map(|line| line.get("error"))
+                .collect();
+            assert_eq!(errors, [&v["error"]], "{name}: one rejected line");
+        }
         let control = extract_jsonl(&bytes(v, "control_input"), &fields(&v["control_params"]))
             .unwrap_or_else(|e| panic!("{name}: control {e:?}"));
         assert!(
@@ -239,10 +267,11 @@ fn text_minhash_120_vectors() {
     let mut banded = 0;
     for v in cases(&set, "positive") {
         let name = text(v, "name");
-        let canon = match text(&v["canonicalization"], "id") {
-            "bytes/raw" => CanonProfile::BytesRaw,
-            "text/utf8-nfc" => CanonProfile::TextUtf8Nfc,
-            other => panic!("{name}: {other}"),
+        let version = v["canonicalization"]["version"].as_u64();
+        let canon = match (text(&v["canonicalization"], "id"), version) {
+            ("bytes/raw", Some(1)) => CanonProfile::BytesRaw,
+            ("text/utf8-nfc", Some(1)) => CanonProfile::TextUtf8Nfc,
+            other => panic!("{name}: unknown canonicalization {other:?}"),
         };
         let input = bytes(v, "input");
         let got = if profile.applies_to(canon) {
@@ -260,7 +289,9 @@ fn text_minhash_120_vectors() {
             .collect();
         assert_eq!(got, want, "{name}");
         if let Some(segments) = v.get("band_keys") {
-            for (fingerprint, want) in got.iter().zip(segments.as_array().unwrap()) {
+            let segments = segments.as_array().unwrap();
+            assert_eq!(segments.len(), got.len(), "{name}: band-key groups");
+            for (fingerprint, want) in got.iter().zip(segments) {
                 let keys: Vec<String> = band_keys(profile, fingerprint)
                     .unwrap()
                     .iter()
