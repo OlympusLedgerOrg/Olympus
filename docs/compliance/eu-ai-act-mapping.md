@@ -58,9 +58,12 @@ the provider's word or re-running the pipeline.
    `manifest_root` — no access to the full dataset required, preserving
    confidentiality of the rest of the corpus.
 4. **Show curation (Art. 12 / Art. 10).** For a later version, the provider
-   produces the `ManifestDiff` and version-link; the auditor confirms exactly
-   which records were added/removed and that the new version descends from the
-   documented parent.
+   produces the `ManifestDiff` and version-link; the auditor confirms with
+   `olympus link` that the new version names the documented parent and that its
+   diff summary matches the diff file. `link` is structural only: to confirm that
+   each listed record was really added or removed, the auditor also checks an
+   inclusion proof against one version and an exclusion proof against the other
+   (see [`dataset-quickstart.md`](../dataset-quickstart.md) §7).
 
 ## Limits / honest scoping
 
