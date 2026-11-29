@@ -334,16 +334,19 @@ mod tests {
 
     #[test]
     fn verify_possession_rejects_missing_signature() {
-        let result = verify_signing_key_possession("aabb", "lbl", "dataset", None);
-        assert!(result.is_err());
-        let (status, _) = result.unwrap_err();
+        let (status, body) = verify_signing_key_possession("aabb", "lbl", "dataset", None)
+            .expect_err("a missing proof must be rejected");
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body.0["code"], "SIGNING_KEY_SIGNATURE_REQUIRED");
     }
 
     #[test]
     fn verify_possession_rejects_bad_hex_key() {
-        let result = verify_signing_key_possession("not-hex!!", "lbl", "dataset", Some("aabb"));
-        assert!(result.is_err());
+        let (status, body) =
+            verify_signing_key_possession("not-hex!!", "lbl", "dataset", Some("aabb"))
+                .expect_err("a non-hex public key must be rejected");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body.0["code"], "INVALID_PUBLIC_KEY");
     }
 
     fn random_signing_key() -> ed25519_dalek::SigningKey {
