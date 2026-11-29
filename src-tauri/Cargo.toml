@@ -91,6 +91,7 @@ federation = [
   "dep:tor-rtcompat",
   "dep:tor-hsservice",
   "dep:tor-cell",
+  "dep:safelog",
   "dep:futures",
   "dep:hyper",
   "dep:hyper-util",
@@ -274,7 +275,7 @@ rand = "0.8" # CSPRNG for salts / raw key material
 # an RNG between Olympus modules, stick to the 0.6.4 surface.
 
 # Ed25519 signing-key possession proofs
-ed25519-dalek = { version = "2", features = [ "rand_core" ] }
+ed25519-dalek = { version = "3", features = [ "rand_core" ] }
 
 # ECDSA-P-256 for verifying Sigstore Rekor's signedEntryTimestamp (audit M-A2).
 # Already in the transitive lock from ethers-core; promoted to a direct dep so
@@ -336,7 +337,7 @@ tracing-subscriber = { version = "0.3", features = [ "env-filter" ] }
 
 # ── P2P federation (optional — behind `federation` feature) ────────────────
 # Pure-Rust Tor client for hidden service + outbound .onion connections.
-arti-client = { version = "0.31", optional = true, default-features = false, features = [
+arti-client = { version = "0.48", optional = true, default-features = false, features = [
   "tokio",
   "native-tls",
   "onion-service-service",
@@ -348,12 +349,15 @@ arti-client = { version = "0.31", optional = true, default-features = false, fea
 # the graph and the runtime types failed to unify. `native-tls` (matching
 # arti-client) is required for `PreferredRuntime` to exist — it's gated
 # behind `any(native-tls, rustls)`.
-tor-rtcompat = { version = "0.31", optional = true, default-features = false, features = [
+tor-rtcompat = { version = "0.48", optional = true, default-features = false, features = [
   "tokio",
   "native-tls",
 ] }
-tor-hsservice = { version = "0.31", optional = true }
-tor-cell = { version = "0.31", optional = true }
+tor-hsservice = { version = "0.48", optional = true }
+tor-cell = { version = "0.48", optional = true }
+# arti 0.48 renders `HsId` (the onion address) only through this trait;
+# same crate and version arti itself resolves, so no new code enters the graph.
+safelog = { version = "0.10", optional = true }
 futures = { version = "0.3", optional = true }
 hyper = { version = "1", optional = true, features = [ "client", "http1" ] }
 hyper-util = { version = "0.1", optional = true, features = [

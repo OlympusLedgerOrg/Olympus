@@ -333,7 +333,7 @@ RUSTSEC-2026-0344
 RUSTSEC-2026-0387
 
 #
-# ── libsqlite3-sys 0.30.1 — bundled SQLite < 3.54.0 page-cache leak ────────
+# ── libsqlite3-sys 0.38.2 — bundled SQLite < 3.54.0 page-cache leak ────────
 #
 # RUSTSEC-2026-0459 / CVE-2026-119375 — SQLite before 3.54.0 can return
 # uninitialized page-cache memory when a database is opened together with a
@@ -344,20 +344,22 @@ RUSTSEC-2026-0387
 # libsqlite3-sys 0.39.0 (sqlx-sqlite 0.9.0 capped the requirement at
 # "<0.38.0"; 0.9.1 allows ">=0.30.1, <0.41.0"), so that lockfile passes.
 #
-# Why the workspace lockfile still resolves 0.30.1: libsqlite3-sys declares
-# `links = "sqlite3"`, so a graph may contain exactly one copy, and
-# rusqlite 0.32.1 — pulled by tor-dirmgr 0.31.0 <- arti-client 0.31.0 behind
-# the optional `federation` feature — requires `^0.30.1`. Cargo resolves
+# Why the workspace lockfile still resolves an affected 0.38.2: libsqlite3-sys
+# declares `links = "sqlite3"`, so a graph may contain exactly one copy, and
+# rusqlite 0.40.2 — pulled by tor-dirmgr 0.48.0 <- arti-client 0.48.0 behind
+# the optional `federation` feature — requires `^0.38.1`. Cargo resolves
 # optional dependencies into the lockfile, so that requirement pins the shared
 # package for the whole workspace even though the feature is off:
-#     $ cargo update -p libsqlite3-sys@0.30.1 --precise 0.39.0
+#     $ cargo update -p libsqlite3-sys --precise 0.39.0
 #     error: failed to select a version for the requirement
-#            `libsqlite3-sys = "^0.30.1"` ... required by package `rusqlite`
-# arti-client 0.31.0 is the newest 0.31.x, and rusqlite has no newer
-# compatible release, so no lockfile edit resolves this.
+#            `libsqlite3-sys = "^0.38.1"` ... required by package `rusqlite v0.40.2`
+# tor-dirmgr 0.48.0 (the newest release) caps rusqlite at `<0.41.0`, and
+# rusqlite 0.41 is the first on libsqlite3-sys 0.39, so no lockfile edit
+# resolves this. (The arti 0.31 -> 0.48 upgrade for RUSTSEC-2026-0620 moved
+# this from 0.30.1 to 0.38.2; it did not reach the fixed line.)
 #
-# WARNING: blast radius is NOT zero. The resolved 0.30.1 is the copy
-# sqlx-sqlite builds (bundled SQLite 3.46.x) in the default desktop build, so
+# WARNING: blast radius is NOT zero. The resolved 0.38.2 is the copy
+# sqlx-sqlite builds (bundled SQLite) in the default desktop build, so
 # it is what ships. Exploitation needs a local db + `-wal` pair written by a
 # less trusted party and then opened by the process; Olympus opens its own
 # application database, but any path that opens a user-supplied SQLite file
@@ -367,5 +369,37 @@ RUSTSEC-2026-0387
 #   (a) drop or narrow the `federation` feature so rusqlite leaves the resolve
 #       graph — then sqlx can take 0.39.x (its trusted-setup ceremony has not
 #       been run, so the feature is not usable in production today); or
-#   (b) an Arti release whose tor-dirmgr accepts rusqlite >= 0.41.
+#   (b) an Arti release whose tor-dirmgr accepts rusqlite >= 0.41 (0.48.0
+#       still caps it at <0.41.0).
 RUSTSEC-2026-0459
+
+#
+# ── curve25519-dalek 4.1.3 — AVX-512 backend scalar-multiplication bug ─────
+#
+# RUSTSEC-2026-0620 — published 2026-11-29; fixed in curve25519-dalek >= 5.1.0.
+# On the AVX-512 backend, a scalar multiplication on an attacker-chosen
+# Edwards/Ristretto point can produce an incorrect result. For ed25519-dalek the
+# advisory's worst case is a valid signature under an attacker-chosen public
+# key appearing invalid, i.e. a false rejection rather than a forged accept.
+#
+# Why this is ignored, not fixed: the only fix is dalek 5.x, which needs
+# ed25519-dalek 3.x (ed25519-dalek 2.x pins curve25519-dalek 4.x). That is a
+# signing-dependency migration of olympus-crypto, olympus-manifest,
+# olympus-desktop and verifiers/rust (new rand_core generation, six lockfiles,
+# cargo-vet exemptions) and, per AGENTS.md, belongs in its own crypto PR.
+# Dependabot's ed25519-dalek v3 bumps are deliberately ignored until then
+# (#1834, #1835, #1851).
+#
+# Reachability (per the advisory, for 4.0.0-4.1.3): the AVX-512 backend is
+# compiled in only on NIGHTLY rustc, and runs only on a CPU with avx512ifma +
+# avx512vl. Shipped builds use stable (rust-toolchain.toml pins 1.95.0) and no
+# `curve25519_dalek_backend` cfg or `target-cpu` flag is set anywhere in the
+# repo, so release binaries use the serial/AVX2 backends, which are unaffected.
+# The nightly exposure is the cargo-fuzz harnesses (nightly-2026-07-20 in
+# ci.yml and fuzz-nightly.yml), which are dev-only and not shipped; on an
+# AVX-512 runner they could at worst misreport a fuzz result.
+#
+# Unblock: ed25519-dalek 3.x migration (pulls curve25519-dalek >= 5.1.0), then
+# delete this entry. Appears in the root, clients/cli, clients/python/native,
+# fuzz, verifiers/rust and verifiers/rust/fuzz lockfiles.
+RUSTSEC-2026-0620

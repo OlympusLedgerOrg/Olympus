@@ -334,22 +334,31 @@ mod tests {
 
     #[test]
     fn verify_possession_rejects_missing_signature() {
-        let result = verify_signing_key_possession("aabb", "lbl", "dataset", None);
-        assert!(result.is_err());
-        let (status, _) = result.unwrap_err();
+        let (status, body) = verify_signing_key_possession("aabb", "lbl", "dataset", None)
+            .expect_err("a missing proof must be rejected");
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body.0["code"], "SIGNING_KEY_SIGNATURE_REQUIRED");
     }
 
     #[test]
     fn verify_possession_rejects_bad_hex_key() {
-        let result = verify_signing_key_possession("not-hex!!", "lbl", "dataset", Some("aabb"));
-        assert!(result.is_err());
+        let (status, body) =
+            verify_signing_key_possession("not-hex!!", "lbl", "dataset", Some("aabb"))
+                .expect_err("a non-hex public key must be rejected");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body.0["code"], "INVALID_PUBLIC_KEY");
+    }
+
+    fn random_signing_key() -> ed25519_dalek::SigningKey {
+        let mut seed = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut seed);
+        ed25519_dalek::SigningKey::from_bytes(&seed)
     }
 
     #[test]
     fn verify_possession_roundtrip() {
         use ed25519_dalek::Signer;
-        let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
+        let signing_key = random_signing_key();
         let pk_hex = hex::encode(signing_key.verifying_key().to_bytes());
         let label = "test";
         let purpose = "dataset";
@@ -365,15 +374,18 @@ mod tests {
     #[test]
     fn verify_possession_rejects_wrong_message() {
         use ed25519_dalek::Signer;
-        let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
+        let signing_key = random_signing_key();
         let pk_hex = hex::encode(signing_key.verifying_key().to_bytes());
         // Sign the wrong message (different purpose).
         let wrong_message = signing_key_binding_payload(&pk_hex, "label", "witness");
         let sig = signing_key.sign(&wrong_message);
         let sig_hex = hex::encode(sig.to_bytes());
-        assert!(
-            verify_signing_key_possession(&pk_hex, "label", "dataset", Some(&sig_hex)).is_err(),
-            "proof over wrong message must fail"
-        );
+        // Assert the rejection came from signature verification, not from an
+        // earlier hex/length/key-parse check: any of those would also be Err.
+        let (status, body) =
+            verify_signing_key_possession(&pk_hex, "label", "dataset", Some(&sig_hex))
+                .expect_err("proof over wrong message must fail");
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body.0["code"], "SIGNING_KEY_SIGNATURE_INVALID");
     }
 }

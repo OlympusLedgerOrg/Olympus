@@ -127,11 +127,17 @@ pub async fn start_hidden_service(
         .nickname(nickname)
         .build()?;
 
-    let (service, rend_requests) = client.launch_onion_service(svc_config)?;
+    // arti returns `None` only when the service is disabled in its config;
+    // this config never disables it, so treat `None` as a hard failure.
+    let (service, rend_requests) = client
+        .launch_onion_service(svc_config)?
+        .ok_or("onion service config is disabled; refusing to start federation")?;
 
     let onion_address = service
         .onion_address()
-        .map(|id| id.to_string())
+        // Full (unredacted) address: peers need it to dial us. arti 0.48
+        // exposes `HsId` only through safelog's redaction-aware trait.
+        .map(|id| safelog::DisplayRedacted::display_unredacted(&id).to_string())
         .ok_or("hidden service launched but onion identity is unavailable")?;
 
     tracing::info!("federation: hidden service live at {onion_address}");
@@ -196,7 +202,7 @@ impl Unpin for TorStream {}
 /// hyper-compatible connector that routes TCP via `TorClient::connect()`.
 #[derive(Clone)]
 pub struct ArtiConnector {
-    client: TorClient<tor_rtcompat::PreferredRuntime>,
+    client: Arc<TorClient<tor_rtcompat::PreferredRuntime>>,
 }
 
 impl tower_service::Service<Uri> for ArtiConnector {

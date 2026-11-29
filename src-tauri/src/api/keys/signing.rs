@@ -483,8 +483,13 @@ pub(super) async fn dev_generate_signing_key(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    // Generate Ed25519 keypair.
-    let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
+    // Generate Ed25519 keypair. A SigningKey is its 32-byte seed
+    // (RFC 8032), so this is exactly what `SigningKey::generate` does; it is
+    // spelled out because ed25519-dalek 3 takes a rand_core 0.10 RNG and this
+    // crate's CSPRNG is rand 0.8. The seed buffer is zeroized on drop.
+    let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut *seed);
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(&seed);
     let public_key_hex = hex::encode(signing_key.verifying_key().to_bytes());
     let private_key_hex = hex::encode(signing_key.to_bytes());
 
