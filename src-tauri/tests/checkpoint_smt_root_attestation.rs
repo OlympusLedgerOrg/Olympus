@@ -132,15 +132,43 @@ async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
 
     insert_snapshot(&pool, 'c', &bjj_key, Fr::from(77u64), "2026-01-02 00:00:00").await;
 
-    // Write a leaf into the BLAKE3 SMT for the same shard before checkpointing,
-    // so the attestation describes a non-trivial (non-empty-subtree) root —
-    // proving the producer reads the actual tree state, not a placeholder.
-    let record_key = olympus_crypto::record_key("file", "smt-root-test-doc", 1);
+    let deferred = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+        .await
+        .expect("an incomplete SMT is a retryable checkpoint deferral");
+    assert!(
+        deferred.is_none(),
+        "the parser SMT has yet to commit the record"
+    );
+
+    let record_key = olympus_crypto::record_key("file", "proof-smtroot-c", 1);
     let leaf_key = olympus_crypto::smt::shard_record_key(SHARD, &record_key);
-    let value_hash = olympus_crypto::hash_bytes(b"smt root attestation test payload");
+    let value_hash = [0xcc; 32];
     let mut writer = PersistentSmt::open(PgBackend::new(pool.clone()))
         .await
         .expect("open BLAKE3 SMT writer");
+    writer
+        .update(leaf_key, [0xdd; 32], SHARD, "test-parser", "v1", "none")
+        .await
+        .expect("write a leaf with the wrong content hash");
+    let deferred = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+        .await
+        .expect("a mismatch also defers");
+    assert!(deferred.is_none(), "a matching leaf count is insufficient");
+    let checkpoints: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM own_checkpoints")
+        .fetch_one(&pool)
+        .await
+        .expect("check that no checkpoint was persisted while deferred");
+    assert_eq!(checkpoints, 0);
+
+    // Restore the fixture's SMT and complete the original ingest. Keep the
+    // bookkeeping flag false to exercise already-indexed legacy snapshots.
+    sqlx::query("TRUNCATE smt_leaves, smt_nodes")
+        .execute(&pool)
+        .await
+        .expect("clear mismatched SMT test fixture");
+    let mut writer = PersistentSmt::open(PgBackend::new(pool.clone()))
+        .await
+        .expect("reopen BLAKE3 SMT writer");
     writer
         .update(leaf_key, value_hash, SHARD, "test-parser", "v1", "none")
         .await

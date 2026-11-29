@@ -28,10 +28,11 @@
 //! `PersistentSmt::prove` witness had no signed statement to verify
 //! against.
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
+use futures_util::TryStreamExt;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -126,9 +127,8 @@ fn sign_anchor_hash_ed25519(anchor_hash: &[u8; 32]) -> Option<(String, String)> 
 
 /// Build a fresh own-checkpoint row from the latest ingest snapshot and
 /// persist it. Returns:
-///   - `Ok(None)` — the database has no ingest record with a complete
-///     Poseidon snapshot yet (fresh node, or all rows pre-migration
-///     0029).
+///   - `Ok(None)` when no complete Poseidon snapshot exists or the parser
+///     SMT covers a different record set.
 ///   - `Ok(Some(row))` — successfully built and inserted. Row id is the
 ///     `checkpoint_id` to pass downstream to `anchor_all`.
 ///   - `Err(_)` — DB or prove failure. Caller (cron) logs and skips
@@ -205,7 +205,16 @@ pub async fn build_and_persist(
         .execute(&mut *consistency_tx)
         .await
         .map_err(|e| format!("set REPEATABLE READ isolation: {e}"))?;
-    let canonical = validate_canonical_snapshot(&mut consistency_tx, &snap, bjj_pubkey).await?;
+    let Some(canonical) =
+        validate_canonical_snapshot(&mut consistency_tx, &snap, bjj_pubkey).await?
+    else {
+        tracing::debug!(
+            shard_id = %snap.shard_id,
+            tree_size = snap.snapshot_size,
+            "checkpoint deferred: parser SMT and Poseidon snapshot cover different records"
+        );
+        return Ok(None);
+    };
     let blake3_subtree_root = shard_subtree_root_in_tx(&mut consistency_tx, &snap.shard_id).await?;
     consistency_tx
         .commit()
@@ -1053,6 +1062,16 @@ struct CanonicalSnapshot {
     path_json: serde_json::Value,
 }
 
+#[derive(sqlx::FromRow)]
+struct SnapshotLeaf {
+    snapshot_index: i64,
+    original_root: String,
+    record_type: String,
+    record_id: String,
+    version: i32,
+    content_hash: String,
+}
+
 /// Rebuild the selected shard tip from its canonical ordered leaves, compare
 /// every persisted witness field, and verify the ingest-time snapshot
 /// signature before the root is checkpoint-signed or externally anchored.
@@ -1065,7 +1084,7 @@ async fn validate_canonical_snapshot(
     tx: &mut sqlx::PgConnection,
     snap: &Snapshot,
     authority: &BabyJubJubPubKey,
-) -> Result<CanonicalSnapshot, String> {
+) -> Result<Option<CanonicalSnapshot>, String> {
     use ark_ff::Zero;
 
     if snap.snapshot_size <= 0
@@ -1077,8 +1096,8 @@ async fn validate_canonical_snapshot(
         );
     }
 
-    let stored_rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT snapshot_index, original_root
+    let stored_rows: Vec<SnapshotLeaf> = sqlx::query_as(
+        "SELECT snapshot_index, original_root, record_type, record_id, version, content_hash
            FROM ingest_records
           WHERE shard_id = $1
             AND snapshot_committed = TRUE
@@ -1099,13 +1118,14 @@ async fn validate_canonical_snapshot(
     }
 
     let mut leaves = Vec::with_capacity(stored_rows.len());
-    for (expected, (index, root)) in stored_rows.iter().enumerate() {
-        if *index != expected as i64 {
+    for (expected, row) in stored_rows.iter().enumerate() {
+        if row.snapshot_index != expected as i64 {
             return Err(format!(
-                "snapshot indices are not contiguous at position {expected} (stored {index})"
+                "snapshot indices are not contiguous at position {expected} (stored {})",
+                row.snapshot_index
             ));
         }
-        leaves.push(hex_to_fr(root)?);
+        leaves.push(hex_to_fr(&row.original_root)?);
     }
     let leaf = *leaves
         .last()
@@ -1204,10 +1224,64 @@ async fn validate_canonical_snapshot(
             .collect::<Vec<_>>(),
         "path_indices": rebuilt_indices,
     });
-    Ok(CanonicalSnapshot {
+    if !parser_smt_matches_snapshot(tx, &snap.shard_id, &stored_rows).await? {
+        return Ok(None);
+    }
+
+    Ok(Some(CanonicalSnapshot {
         previous_root,
         path_json,
-    })
+    }))
+}
+
+/// File ingest commits Poseidon and the parser SMT separately. A database
+/// snapshot may contain the first write by itself. Compare the actual leaves
+/// before signing, since the bookkeeping flag can lag the SMT or be missing
+/// on legacy records that already have a leaf.
+async fn parser_smt_matches_snapshot(
+    tx: &mut sqlx::PgConnection,
+    shard_id: &str,
+    rows: &[SnapshotLeaf],
+) -> Result<bool, String> {
+    use olympus_crypto::{record_key, smt::shard_record_key};
+
+    let mut expected = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let version = u64::try_from(row.version)
+            .map_err(|_| "negative version in canonical snapshot record".to_owned())?;
+        let identity = record_key(&row.record_type, &row.record_id, version);
+        let key = shard_record_key(shard_id, &identity);
+        let mut value_hash = [0; 32];
+        hex::decode_to_slice(&row.content_hash, &mut value_hash)
+            .map_err(|e| format!("invalid content hash in canonical snapshot record: {e}"))?;
+        if expected.insert(key, value_hash).is_some() {
+            return Err("duplicate parser SMT key in canonical snapshot".to_owned());
+        }
+    }
+
+    // The primary-key range covers precisely the prefix whose root is signed.
+    let first = shard_record_key(shard_id, &[0; 32]);
+    let last = shard_record_key(shard_id, &[u8::MAX; 32]);
+    let mut leaves = sqlx::query_as::<_, (Vec<u8>, Vec<u8>, String)>(
+        "SELECT key, value_hash, shard_id FROM smt_leaves WHERE key >= $1 AND key <= $2",
+    )
+    .bind(first.as_slice())
+    .bind(last.as_slice())
+    .fetch(&mut *tx);
+    while let Some((key, value_hash, stored_shard)) = leaves
+        .try_next()
+        .await
+        .map_err(|e| format!("read parser SMT shard leaves: {e}"))?
+    {
+        if stored_shard != shard_id
+            || expected
+                .remove(key.as_slice())
+                .is_none_or(|hash| hash.as_slice() != value_hash.as_slice())
+        {
+            return Ok(false);
+        }
+    }
+    Ok(expected.is_empty())
 }
 
 /// Read the shard's BLAKE3 SMT subtree root against `tx`, so it observes the
@@ -1218,32 +1292,23 @@ async fn validate_canonical_snapshot(
 /// this checkpoint asserts — breaking ADR-0044's "both attestations describe
 /// one instant" property (found in review of PR #1631).
 ///
-/// Mirrors `smt::PersistentSmt::shard_subtree_root` exactly, but is
-/// duplicated here rather than reused: `PersistentSmt`/`PgBackend` always
-/// acquire their own pool connection per query and cannot be bound to a
-/// caller's transaction. `SHARD_PREFIX_BITS` (64) is byte-aligned, so the
-/// packed `path_bits` for the shard-prefix node is exactly
-/// `shard_prefix(shard_id)` with no bit-packing needed.
+/// Use the same node address as `smt::PersistentSmt::shard_subtree_root`.
+/// The selected snapshot is nonempty and its leaves were matched in this
+/// transaction, so a missing depth-64 node is an error.
 async fn shard_subtree_root_in_tx(
     tx: &mut sqlx::PgConnection,
     shard_id: &str,
 ) -> Result<[u8; 32], String> {
     let prefix = olympus_crypto::smt::shard_prefix(shard_id);
-    let row: Option<(Vec<u8>,)> =
-        sqlx::query_as("SELECT hash FROM smt_nodes WHERE depth = $1 AND path_bits = $2")
+    let hash: Vec<u8> =
+        sqlx::query_scalar("SELECT hash FROM smt_nodes WHERE depth = $1 AND path_bits = $2")
             .bind(olympus_crypto::smt::SHARD_PREFIX_BITS as i16)
-            .bind(&prefix[..])
-            .fetch_optional(tx)
+            .bind(prefix.as_slice())
+            .fetch_one(tx)
             .await
-            .map_err(|e| format!("read BLAKE3 SMT shard subtree root: {e}"))?;
-    match row {
-        Some((hash,)) => hash
-            .try_into()
-            .map_err(|v: Vec<u8>| format!("smt_nodes.hash is {} bytes; expected 32", v.len())),
-        None => Ok(olympus_crypto::smt::empty_subtree_hash(
-            olympus_crypto::smt::SMT_DEPTH - olympus_crypto::smt::SHARD_PREFIX_BITS,
-        )),
-    }
+            .map_err(|e| format!("read nonempty BLAKE3 SMT shard subtree root: {e}"))?;
+    hash.try_into()
+        .map_err(|v: Vec<u8>| format!("smt_nodes.hash is {} bytes; expected 32", v.len()))
 }
 
 fn parse_snapshot_path(v: &serde_json::Value) -> Result<(Vec<Fr>, Vec<u8>), String> {

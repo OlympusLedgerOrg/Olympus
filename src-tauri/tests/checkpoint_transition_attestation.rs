@@ -105,7 +105,7 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
     let (pool, _pg) = open_pool().await;
     // Isolation: this test is the sole producer of checkpoints in its binary,
     // but TRUNCATE keeps it hermetic against any seeded rows.
-    sqlx::query("TRUNCATE own_checkpoints, ingest_records CASCADE")
+    sqlx::query("TRUNCATE own_checkpoints, ingest_records, smt_leaves, smt_nodes CASCADE")
         .execute(&pool)
         .await
         .expect("clean slate");
@@ -122,6 +122,14 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
 
     let snapshot =
         insert_snapshot(&pool, 'b', &bjj_key, Fr::from(51u64), "2026-01-01 00:00:00").await;
+    let record_key = olympus_crypto::record_key("file", "proof-b", 1);
+    let leaf_key = olympus_crypto::smt::shard_record_key("files", &record_key);
+    olympus_tauri_lib::smt::PersistentSmt::open_deferred(olympus_tauri_lib::smt::PgBackend::new(
+        pool.clone(),
+    ))
+    .update(leaf_key, [0xbb; 32], "files", "test-parser", "v1", "none")
+    .await
+    .expect("write the matching parser SMT leaf");
 
     // proofs_dir = None → sign-only path (no Groth16), but the transition
     // attestation is still built + signed because a BJJ key is present.
@@ -349,7 +357,7 @@ async fn writer_and_validator_agree_on_the_canonical_leaf_set() {
 
     // Copy of `anchoring::own_checkpoint::validate_canonical_snapshot`'s query.
     let validator: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT snapshot_index, original_root
+        "SELECT snapshot_index, original_root, record_type, record_id, version, content_hash
            FROM ingest_records
           WHERE shard_id = $1
             AND snapshot_committed = TRUE

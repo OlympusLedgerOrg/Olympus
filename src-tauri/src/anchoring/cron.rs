@@ -115,10 +115,7 @@ async fn run_once(
     {
         Some(r) => r,
         None => {
-            tracing::debug!(
-                "anchor cron: no ingest record has a complete Poseidon snapshot yet; \
-                 skipping tick"
-            );
+            tracing::debug!("anchor cron: no checkpoint-ready snapshot; skipping tick");
             return Ok(());
         }
     };
