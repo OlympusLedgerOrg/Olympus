@@ -38,7 +38,8 @@ Notes:
   ~6.9 s at 100K records; the compressed builder cut that by ~5 orders of
   magnitude with byte-identical output.)
 - **Proof size is fixed at 256 SMT siblings** (~8 KB raw, ~30 KB as
-  pretty-printed JSON with provenance fields). This is the cost of sound,
+  compact JSON with provenance fields; the `olympus` CLI writes it
+  pretty-printed, one array element per line, which is ~108 KB on disk). This is the cost of sound,
   ZK-circuit-compatible non-membership; it does not grow with the dataset.
 - **Throughput is leaf-hash + node-hash bound** (BLAKE3). Seal is single-threaded
   today; the left/right subtree builds are independent and parallelize, so a

@@ -69,7 +69,7 @@ daemon. For an external database see
 | Understand the design | [ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md), [RFC-0000](rfcs/0000-content-addressed-dataset-commitments.md) |
 | Check performance | [`benchmarks/manifest-throughput.md`](benchmarks/manifest-throughput.md) |
 | Map proofs to regulation | [`compliance/eu-ai-act-mapping.md`](compliance/eu-ai-act-mapping.md) |
-| Build, prove, and verify from the command line | `olympus help` ([`clients/cli`](../clients/cli/src/main.rs)) |
+| Try it: build, prove, and verify from the command line | [`dataset-quickstart.md`](dataset-quickstart.md); `olympus help` ([`clients/cli`](../clients/cli/src/main.rs)) |
 | Verify a proof from Python | [`clients/python/README.md`](../clients/python/README.md) |
 | Verify offline in Rust/JS | [`verifiers/`](../verifiers/) |
 | Know what is trusted | [`threat-model.md`](threat-model.md) |
