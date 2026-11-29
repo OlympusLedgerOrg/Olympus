@@ -66,6 +66,11 @@ updates:
       - "dependencies"
       - "security"
     ignore:
+      # olympus-crypto and olympus-manifest are path dependencies here, so a
+      # v3 bump from this lockfile edits their shared manifests alone (see
+      # the "/" entry).
+      - dependency-name: "ed25519-dalek"
+        versions: [">=3"]
       # olympus-manifest's text/utf8-nfc canon pins a Unicode version at
       # compile time; this lockfile must track the root Cargo.lock's
       # unicode-normalization, never move on its own.
@@ -91,6 +96,12 @@ updates:
     labels:
       - "dependencies"
       - "security"
+    ignore:
+      # olympus-crypto and olympus-manifest are path dependencies here, so a
+      # v3 bump from this lockfile edits their shared manifests alone (see
+      # the "/" entry).
+      - dependency-name: "ed25519-dalek"
+        versions: [">=3"]
   - package-ecosystem: "cargo"
     directory: "/verifiers/rust/fuzz"
     schedule:
@@ -115,6 +126,11 @@ updates:
       - "dependencies"
       - "security"
     ignore:
+      # olympus-crypto and olympus-manifest are path dependencies here, so a
+      # v3 bump from this lockfile edits their shared manifests alone (see
+      # the "/" entry).
+      - dependency-name: "ed25519-dalek"
+        versions: [">=3"]
       # olympus-manifest's text/utf8-nfc canon pins a Unicode version at
       # compile time; this lockfile must track the root Cargo.lock's
       # unicode-normalization, never move on its own.
