@@ -159,6 +159,13 @@ updates:
         versions: [">=10"]
       - dependency-name: "typescript"
         versions: [">=7"]
+      # 3.0.0 cannot be installed: it pins its internal packages at 2.1.7, but
+      # only 3.0.0 of those was ever published. Scoped to that release so a
+      # repaired one is still proposed.
+      - dependency-name: "blake3"
+        versions: ["3.0.0"]
+      - dependency-name: "blake3-wasm"
+        versions: ["3.0.0"]
   - package-ecosystem: "npm"
     directory: "/proofs"
     schedule:
@@ -184,6 +191,12 @@ updates:
     labels:
       - "dependencies"
       - "security"
+    ignore:
+      # 3.0.0 cannot be installed: it pins its internal packages at 2.1.7, but
+      # only 3.0.0 of those was ever published. Scoped to that release so a
+      # repaired one is still proposed.
+      - dependency-name: "blake3-wasm"
+        versions: ["3.0.0"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
