@@ -5,7 +5,7 @@
 use uriparse::URI;
 
 mod jsonl;
-pub use jsonl::{extract_jsonl, JsonlFields, JsonlRejection};
+pub use jsonl::{extract_jsonl, ExtractionRejection, JsonlFields, JsonlRejection};
 
 /// One extracted occurrence before canonicalization and commitment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,13 +18,16 @@ pub struct ExtractedItem {
     pub license: String,
 }
 
-/// Extract a complete file as one occurrence using `file/whole` v1.
-pub fn extract_whole(path: &str, contents: &[u8]) -> ExtractedItem {
-    ExtractedItem {
+/// Extract a complete file as one occurrence using `file/whole` v1. `path` is
+/// the file's path within the dataset as stored bytes; one that is not valid
+/// UTF-8 is rejected, never repaired (RFC §0a rule 3).
+pub fn extract_whole(path: &[u8], contents: &[u8]) -> Result<ExtractedItem, ExtractionRejection> {
+    let path = std::str::from_utf8(path).map_err(|_| ExtractionRejection::NonUtf8Path)?;
+    Ok(ExtractedItem {
         bytes: contents.to_vec(),
         source_uri: sanitize_source_uri(path),
         license: String::new(),
-    }
+    })
 }
 
 const SECRET_PARAMETERS: &[&str] = &[
@@ -129,7 +132,7 @@ mod tests {
 
     #[test]
     fn whole_file_preserves_bytes_and_relative_path() {
-        let item = extract_whole("docs/file.bin", &[0, 255, 10]);
+        let item = extract_whole(b"docs/file.bin", &[0, 255, 10]).unwrap();
         assert_eq!(item.bytes, [0, 255, 10]);
         assert_eq!(item.source_uri, "docs/file.bin");
         assert!(item.license.is_empty());

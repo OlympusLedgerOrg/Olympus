@@ -11,6 +11,9 @@ use serde_json::value::RawValue;
 
 use super::{sanitize_source_uri, ExtractedItem};
 
+/// The name [`ExtractionRejection`] had when only `jsonl/field` could reject.
+pub type JsonlRejection = ExtractionRejection;
+
 /// JSON pointers selecting content and optional occurrence metadata.
 #[derive(Debug, Clone)]
 pub struct JsonlFields {
@@ -22,9 +25,11 @@ pub struct JsonlFields {
     pub license_field: Option<String>,
 }
 
-/// Why a JSONL line or extraction profile was rejected.
+/// Why a stored file, a JSONL line or extraction parameters were rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JsonlRejection {
+pub enum ExtractionRejection {
+    /// A `file/whole` path is not valid UTF-8 (RFC §0a rule 3).
+    NonUtf8Path,
     /// A profile pointer is not an RFC 6901 JSON pointer.
     InvalidPointer,
     /// The line is not valid UTF-8 or JSON, contains a duplicate key,

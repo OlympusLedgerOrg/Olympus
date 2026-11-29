@@ -10,6 +10,7 @@ use olympus_crypto::signature_envelope::{
 
 use super::domains::{h, lp_into, Domain};
 use super::error::ContentError;
+use super::fingerprint::FpProfile;
 use super::version::{
     extraction_table_bytes, fp_profile_table_bytes, profile_table_bytes, ExtractionEntry,
     FpProfileEntry, GlobalRootInput, ProfileEntry, TableDigests,
@@ -17,9 +18,24 @@ use super::version::{
 
 const HEADER_FORMAT: &str = "olympus-dataset-header/v1";
 const DOMAIN: &str = "OLY:DATASET:HEADER:V1";
-/// Fingerprint `(id, version)` pairs whose conformance vectors are published in
-/// `verifiers/test_vectors/` (RFC §0a rule 1). None are published yet.
-const PUBLISHED_FP_PROFILES: &[(&str, u32)] = &[];
+// The `(id, version)` pairs whose conformance vectors are published in
+// `verifiers/test_vectors/dataset_profile_vectors.json`. No other profile may
+// appear in a header (RFC §0a rule 1), so add a pair only with its vectors.
+const PUBLISHED_EXTRACTION_PROFILES: &[(&str, u32)] = &[("file/whole", 1), ("jsonl/field", 1)];
+const PUBLISHED_CANON_PROFILES: &[(&str, u32)] = &[("bytes/raw", 1), ("text/utf8-nfc", 1)];
+const PUBLISHED_FP_PROFILES: &[(&str, u32)] = &[("text/minhash-120", 1)];
+
+fn require_published<'a>(
+    published: &[(&str, u32)],
+    listed: impl Iterator<Item = (&'a str, u32)>,
+) -> Result<(), HeaderError> {
+    for (id, version) in listed {
+        if !published.contains(&(id, version)) {
+            return Err(HeaderError::UnpublishedProfile(format!("{id}@{version}")));
+        }
+    }
+    Ok(())
+}
 
 /// The fields of the signed header. The root input's table digests must match
 /// the supplied table preimages, and `global_root` must match the root input.
@@ -71,8 +87,8 @@ pub enum HeaderError {
     /// Suite and key identifiers have an invalid combination.
     #[error("invalid signature suite or key identifiers")]
     InvalidSuite,
-    /// A fingerprint profile has no published conformance vectors (RFC §0a).
-    #[error("fingerprint profile {0} has no published conformance vectors")]
+    /// A listed profile has no published conformance vectors (RFC §0a).
+    #[error("profile {0} has no published conformance vectors")]
     UnpublishedProfile(String),
     /// The envelope context, suite, digest, key identifier or public key differs.
     #[error("signature envelope does not match the authenticated header and key")]
@@ -224,15 +240,29 @@ impl DatasetHeader {
             SignatureSuite::HybridEd25519MlDsa65 if !self.ml_dsa_65_key_id.is_empty() => (),
             _ => return Err(HeaderError::InvalidSuite),
         }
-        if let Some(p) = self
-            .fingerprint_profiles
-            .iter()
-            .find(|p| !PUBLISHED_FP_PROFILES.contains(&(p.id.as_str(), p.version)))
-        {
-            return Err(HeaderError::UnpublishedProfile(format!(
-                "{}@{}",
-                p.id, p.version
-            )));
+        require_published(
+            PUBLISHED_EXTRACTION_PROFILES,
+            self.extraction.iter().map(|p| (p.id.as_str(), p.version)),
+        )?;
+        require_published(
+            PUBLISHED_CANON_PROFILES,
+            self.profiles.iter().map(|p| (p.id.as_str(), p.version)),
+        )?;
+        require_published(
+            PUBLISHED_FP_PROFILES,
+            self.fingerprint_profiles
+                .iter()
+                .map(|p| (p.id.as_str(), p.version)),
+        )?;
+        // A published name with other banding or threshold is not that profile.
+        for (i, row) in self.fingerprint_profiles.iter().enumerate() {
+            FpProfile::from_entry(row)?;
+            if self.fingerprint_profiles[..i]
+                .iter()
+                .any(|other| (&other.id, other.version) == (&row.id, row.version))
+            {
+                return Err(ContentError::DuplicateFpProfile(row.id.clone()).into());
+            }
         }
         let tables =
             TableDigests::compute(&self.extraction, &self.profiles, &self.fingerprint_profiles)?;
@@ -482,27 +512,159 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn rejects_unpublished_fingerprint_profiles() {
-        let plain = header();
-        let row = crate::content::FpProfile::text_minhash_120().entry();
-        let mut listed = plain.clone();
-        listed.fingerprint_profiles.push(row.clone());
-        // Consistent commitments, so publication status is the only fault.
-        listed.root.tables = TableDigests::compute(&[], &[], &listed.fingerprint_profiles).unwrap();
-        listed.global_root = listed.root.compute().unwrap();
-        let unpublished = |e: HeaderError| matches!(e, HeaderError::UnpublishedProfile(id) if id == "text/minhash-120@1");
-        assert!(unpublished(listed.encode().unwrap_err()));
-        let key = SigningKey::from_bytes(&[7; 32]);
-        assert!(unpublished(listed.sign_ed25519(&key).unwrap_err()));
+    /// `header()` with these tables and commitments consistent with them, so
+    /// the tables' contents are the only possible fault.
+    fn listing(
+        extraction: Vec<ExtractionEntry>,
+        profiles: Vec<ProfileEntry>,
+        fingerprint_profiles: Vec<FpProfileEntry>,
+    ) -> DatasetHeader {
+        let mut h = header();
+        h.root.tables =
+            TableDigests::compute(&extraction, &profiles, &fingerprint_profiles).unwrap();
+        h.global_root = h.root.compute().unwrap();
+        h.extraction = extraction;
+        h.profiles = profiles;
+        h.fingerprint_profiles = fingerprint_profiles;
+        h
+    }
 
-        // Splice the row into otherwise valid bytes. The table's count sits
-        // before `p`, four counters, three roots and the three suite strings.
-        let mut bytes = plain.encode().unwrap();
+    /// The bytes of `header()` with one empty table (0 extraction, 1
+    /// canonicalization, 2 fingerprint) replaced, bypassing the encoder.
+    fn spliced(table: usize, replacement: Vec<u8>) -> Vec<u8> {
+        let mut bytes = header().encode().unwrap();
+        // The three `u16` counts sit before `p`, four counters, three roots
+        // and the three suite strings.
         let tail = 1 + 4 * 8 + 3 * 32 + (4 + 7) + (4 + 5) + 4;
-        let at = bytes.len() - tail - 2;
-        bytes.splice(at..at + 2, fp_profile_table_bytes(&[row]).unwrap());
-        assert!(unpublished(DatasetHeader::decode(&bytes).unwrap_err()));
+        let at = bytes.len() - tail - 2 * (3 - table);
+        assert_eq!(bytes[at..at + 2], [0, 0]);
+        bytes.splice(at..at + 2, replacement);
+        bytes
+    }
+
+    fn extraction_row(id: &str, version: u32) -> ExtractionEntry {
+        ExtractionEntry {
+            id: id.into(),
+            version,
+            implementation_id: "impl=1".into(),
+            params: vec![],
+        }
+    }
+
+    fn profile_row(id: &str, version: u32) -> ProfileEntry {
+        ProfileEntry {
+            id: id.into(),
+            version,
+            implementation_id: "impl=1".into(),
+        }
+    }
+
+    #[test]
+    fn rejects_unpublished_profiles_in_every_table() {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let fp = |id: &str, version| FpProfileEntry {
+            id: id.into(),
+            version,
+            ..FpProfile::text_minhash_120().entry()
+        };
+        // An unknown id, and a published id at an unpublished version.
+        for (id, version) in [("other/profile", 1), ("", 2)] {
+            let named = |published: &str| {
+                let id = if id.is_empty() { published } else { id };
+                (id.to_owned(), version)
+            };
+            let (x, xv) = named("jsonl/field");
+            let (c, cv) = named("text/utf8-nfc");
+            let (f, fv) = named("text/minhash-120");
+            let cases = [
+                (
+                    listing(vec![extraction_row(&x, xv)], vec![], vec![]),
+                    extraction_table_bytes(&[extraction_row(&x, xv)]).unwrap(),
+                    format!("{x}@{xv}"),
+                ),
+                (
+                    listing(vec![], vec![profile_row(&c, cv)], vec![]),
+                    profile_table_bytes(&[profile_row(&c, cv)]).unwrap(),
+                    format!("{c}@{cv}"),
+                ),
+                (
+                    listing(vec![], vec![], vec![fp(&f, fv)]),
+                    fp_profile_table_bytes(&[fp(&f, fv)]).unwrap(),
+                    format!("{f}@{fv}"),
+                ),
+            ];
+            for (table, (listed, table_bytes, name)) in cases.into_iter().enumerate() {
+                for err in [
+                    listed.encode().unwrap_err(),
+                    listed.sign_ed25519(&key).unwrap_err(),
+                    DatasetHeader::decode(&spliced(table, table_bytes)).unwrap_err(),
+                ] {
+                    assert!(
+                        matches!(&err, HeaderError::UnpublishedProfile(got) if *got == name),
+                        "table {table}, {name}: {err:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn accepts_every_published_profile() {
+        let rows = |list: &[(&str, u32)]| -> Vec<ProfileEntry> {
+            list.iter().map(|&(id, v)| profile_row(id, v)).collect()
+        };
+        let listed = listing(
+            PUBLISHED_EXTRACTION_PROFILES
+                .iter()
+                .map(|&(id, v)| extraction_row(id, v))
+                .collect(),
+            rows(PUBLISHED_CANON_PROFILES),
+            vec![FpProfile::text_minhash_120().entry()],
+        );
+        let bytes = listed.encode().unwrap();
+        assert_eq!(
+            DatasetHeader::decode(&bytes).unwrap().encode().unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn rejects_other_parameters_and_repeats_of_a_published_fingerprint_profile() {
+        let row = FpProfile::text_minhash_120().entry();
+        let mut banding = row.clone();
+        banding.bands = 19;
+        assert!(matches!(
+            listing(vec![], vec![], vec![banding]).encode(),
+            Err(HeaderError::Content(ContentError::InvalidFpParams(_)))
+        ));
+        assert!(matches!(
+            listing(vec![], vec![], vec![row.clone(), row]).encode(),
+            Err(HeaderError::Content(ContentError::DuplicateFpProfile(_)))
+        ));
+    }
+
+    #[test]
+    fn every_published_profile_has_vectors() {
+        let file: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../verifiers/test_vectors/dataset_profile_vectors.json"
+        ))
+        .unwrap();
+        let sets = file["profiles"].as_array().unwrap();
+        for (kind, published) in [
+            ("extraction", PUBLISHED_EXTRACTION_PROFILES),
+            ("canonicalization", PUBLISHED_CANON_PROFILES),
+            ("fingerprint", PUBLISHED_FP_PROFILES),
+        ] {
+            let vectors: Vec<(&str, u32)> = sets
+                .iter()
+                .filter(|s| s["kind"] == kind && !s["positive"].as_array().unwrap().is_empty())
+                .map(|s| {
+                    let version = u32::try_from(s["version"].as_u64().unwrap()).unwrap();
+                    (s["id"].as_str().unwrap(), version)
+                })
+                .collect();
+            assert_eq!(vectors, published, "{kind}");
+        }
     }
 
     #[test]
@@ -518,11 +680,7 @@ mod tests {
             Err(HeaderError::EnvelopeMismatch)
         ));
         changed = header;
-        changed.profiles.push(ProfileEntry {
-            id: "other".into(),
-            version: 1,
-            implementation_id: "impl=1".into(),
-        });
+        changed.profiles.push(profile_row("bytes/raw", 1));
         assert!(matches!(
             changed.encode(),
             Err(HeaderError::CommitmentMismatch)
