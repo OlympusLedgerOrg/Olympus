@@ -12,9 +12,12 @@ against vectors generated from the Rust crate.
 
 ## Install
 
+This package is not published to PyPI yet. Install it from a checkout of the
+repository:
+
 ```bash
-pip install olympus-manifest            # verification + local hashing
-pip install 'olympus-manifest[http]'    # + commit/fetch against a node
+pip install ./clients/python            # verification + local hashing
+pip install './clients/python[http]'    # + commit/fetch against a node
 ```
 
 ## Verify a proof (the auditor path)
