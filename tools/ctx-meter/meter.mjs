@@ -71,10 +71,49 @@ const bytes = (v) => (v === undefined ? 0 : Buffer.byteLength(JSON.stringify(v))
 // Rough planning figure only; the API's own `usage` is the ground truth.
 const estTokens = (n) => Math.ceil(n / 4);
 
+/**
+ * Request-controlled text must not reach the log verbatim: reduce it to a short
+ * label from a fixed alphabet. (JSON encoding already prevents line injection;
+ * this also bounds size and keeps the log to data we chose to record.)
+ */
+export function safeLabel(value, max = 48) {
+  return String(value ?? "")
+    .replace(/[^A-Za-z0-9._:-]/g, "_")
+    .slice(0, max);
+}
+
 /** `mcp__serena__find_symbol` -> `serena`; built-ins group as `builtin`. */
 export function toolGroup(name) {
-  const m = /^mcp__(.+?)__/.exec(name ?? "");
-  return m ? m[1] : "builtin";
+  const m = /^mcp__(.+?)__/.exec(typeof name === "string" ? name : "");
+  return m ? safeLabel(m[1]) : "builtin";
+}
+
+/** Distinct tool groups kept per request; the rest fold into `other`. */
+export const MAX_TOOL_GROUPS = 64;
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** True when the Host header names this machine (blocks DNS-rebinding use). */
+export function isLoopbackHost(hostHeader) {
+  if (typeof hostHeader !== "string") return false;
+  const m = /^(\[[^\]]+\]|[^:]+)(?::\d+)?$/.exec(hostHeader.trim().toLowerCase());
+  return m !== null && LOOPBACK_HOSTS.has(m[1]);
+}
+
+/**
+ * Upstream URL for an incoming request target. Only origin-form paths are
+ * accepted, and the result must stay on the configured upstream origin:
+ * `new URL(target, base)` alone would let an absolute-form target
+ * (`http://elsewhere/...`) or `//host/...` replace the upstream host.
+ */
+export function upstreamUrl(target, base) {
+  if (typeof target !== "string" || !target.startsWith("/") || target.startsWith("//")) {
+    throw new Error("request target must be an origin-form path");
+  }
+  if (target.includes("\\")) throw new Error("backslash in request target");
+  const url = new URL(base.origin + base.pathname.replace(/\/$/, "") + target);
+  if (url.origin !== base.origin) throw new Error("request target escapes the upstream origin");
+  return url;
 }
 
 function blockList(content) {
@@ -89,7 +128,8 @@ export function measureRequest(body) {
   const tools = Array.isArray(body.tools) ? body.tools : [];
   const byGroup = {};
   for (const t of tools) {
-    const g = toolGroup(t?.name);
+    let g = toolGroup(t?.name);
+    if (!(g in byGroup) && Object.keys(byGroup).length >= MAX_TOOL_GROUPS) g = "other";
     const e = (byGroup[g] ??= { count: 0, bytes: 0 });
     e.count += 1;
     e.bytes += bytes(t);
@@ -118,7 +158,7 @@ export function measureRequest(body) {
   countBreakpoints(messages);
 
   return {
-    model: body.model ?? null,
+    model: body.model == null ? null : safeLabel(body.model, 64),
     stream: body.stream === true,
     total_bytes: bytes(body),
     tools_count: tools.length,
@@ -233,6 +273,19 @@ export function createMeter({
   const log = (rec) => appendFileSync(logPath, `${JSON.stringify(rec)}\n`);
 
   const server = http.createServer(async (req, res) => {
+    if (!isLoopbackHost(req.headers.host)) {
+      res.writeHead(403, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "ctx-meter: Host header must be loopback" }));
+      return;
+    }
+    let target;
+    try {
+      target = upstreamUrl(req.url, base);
+    } catch (err) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: `ctx-meter: ${err.message}` }));
+      return;
+    }
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const body = Buffer.concat(chunks);
@@ -259,7 +312,7 @@ export function createMeter({
     const started = Date.now();
     let upstreamRes;
     try {
-      upstreamRes = await fetchImpl(new URL(req.url, base), {
+      upstreamRes = await fetchImpl(target, {
         method: req.method,
         headers,
         body: ["GET", "HEAD"].includes(req.method) ? undefined : body,

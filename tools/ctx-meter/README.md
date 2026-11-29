@@ -42,6 +42,12 @@ the ground truth.
 
 ## Limits
 
+- Refuses (403) any request whose `Host` header is not loopback, and (400) any
+  request target that is not an origin-form path (`/v1/...`): an absolute-form
+  target or `//host/...` could otherwise redirect the forwarded request, and
+  your API key, to another host.
+- Request-controlled names (model, MCP server names) are reduced to
+  `[A-Za-z0-9._:-]` labels, at most 64 distinct tool groups per request.
 - Binds loopback only and forwards your credentials to `--upstream`, which must
   be `https` (plain `http` is accepted only on loopback, for tests).
 - Forces `accept-encoding: identity` upstream so it can read `usage` from the

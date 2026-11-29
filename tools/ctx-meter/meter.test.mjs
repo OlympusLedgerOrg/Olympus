@@ -4,16 +4,21 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import {
+  MAX_TOOL_GROUPS,
   PrefixTracker,
   TIMELINE_MAX_ROWS,
   createMeter,
   measureRequest,
+  isLoopbackHost,
   parseUsage,
+  safeLabel,
+  upstreamUrl,
   report,
   timeline,
   toolGroup,
@@ -263,4 +268,80 @@ test("unreachable upstream yields 502, not a crash", async () => {
   });
   server.close();
   assert.equal(res.status, 502);
+});
+
+test("upstreamUrl keeps requests on the upstream origin", () => {
+  const base = new URL("https://api.anthropic.com");
+  assert.equal(
+    upstreamUrl("/v1/messages?beta=1", base).href,
+    "https://api.anthropic.com/v1/messages?beta=1",
+  );
+  for (const bad of [
+    "http://evil.example/x",
+    "//evil.example/x",
+    "evil",
+    "/\\evil.example",
+    undefined,
+  ]) {
+    assert.throws(() => upstreamUrl(bad, base), /origin-form|backslash|escapes/, String(bad));
+  }
+  const prefixed = new URL("http://127.0.0.1:9/api");
+  assert.equal(upstreamUrl("/v1/messages", prefixed).href, "http://127.0.0.1:9/api/v1/messages");
+});
+
+test("isLoopbackHost accepts loopback names with ports and rejects the rest", () => {
+  for (const ok of ["127.0.0.1:8787", "localhost", "LOCALHOST:1", "[::1]:8787"]) {
+    assert.ok(isLoopbackHost(ok), ok);
+  }
+  for (const bad of ["evil.example", "127.0.0.1.evil.example", "10.0.0.5:8787", "", undefined]) {
+    assert.ok(!isLoopbackHost(bad), String(bad));
+  }
+});
+
+test("request-controlled names are reduced to safe, bounded labels", () => {
+  assert.equal(safeLabel('a b\n"c\u0000/../d'), "a_b__c__.._d");
+  assert.equal(safeLabel("x".repeat(500)).length, 48);
+  const m = measureRequest(
+    body([{ role: "user", content: "x" }], {
+      model: "evil\nmodel/../x",
+      tools: Array.from({ length: MAX_TOOL_GROUPS + 10 }, (_, i) => ({ name: `mcp__srv${i}__t` })),
+    }),
+  );
+  assert.match(m.model, /^[A-Za-z0-9._:-]+$/);
+  assert.equal(Object.keys(m.tools_by_group).length, MAX_TOOL_GROUPS + 1);
+  assert.ok(m.tools_by_group.other.count >= 10);
+});
+
+test("proxy rejects an absolute-form target (400) and a foreign Host header (403) without contacting upstream", async () => {
+  let contacted = 0;
+  const upstream = http.createServer((_req, res) => {
+    contacted += 1;
+    res.end("{}");
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const logPath = path.join(mkdtempSync(path.join(tmpdir(), "ctx-meter-")), "log.jsonl");
+  const { server } = createMeter({
+    upstream: `http://127.0.0.1:${upstream.address().port}`,
+    logPath,
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+
+  const raw = (requestLine, host) =>
+    new Promise((resolve) => {
+      const sock = net.connect(port, "127.0.0.1", () =>
+        sock.write(`${requestLine}\r\nHost: ${host}\r\nConnection: close\r\n\r\n`),
+      );
+      let out = "";
+      sock.on("data", (d) => (out += d));
+      sock.on("close", () => resolve(out));
+    });
+
+  const absolute = await raw("GET http://evil.example/steal HTTP/1.1", `127.0.0.1:${port}`);
+  assert.match(absolute, /^HTTP\/1\.1 400/, "absolute-form target must be refused");
+  const foreign = await raw("GET /v1/models HTTP/1.1", "evil.example");
+  assert.match(foreign, /^HTTP\/1\.1 403/, "non-loopback Host must be refused");
+  server.close();
+  upstream.close();
+  assert.equal(contacted, 0);
 });
