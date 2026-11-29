@@ -263,6 +263,15 @@ pub enum ContentError {
     /// A similarity bucket holds more entries than its `u32` count can frame.
     #[error("similarity bucket exceeds u32 entries")]
     BucketTooLarge,
+
+    /// The supplied partition roots are not the `2^p` of the exponent.
+    #[error("expected {expected} partition roots, got {got}")]
+    PartitionRootCount {
+        /// `2^p`.
+        expected: usize,
+        /// Roots supplied.
+        got: usize,
+    },
 }
 
 /// Result alias.

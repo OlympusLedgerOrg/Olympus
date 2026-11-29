@@ -86,6 +86,30 @@ pub fn top_hash(l: &[u8; 32], r: &[u8; 32]) -> [u8; 32] {
     h(Domain::Top, &[l, r])
 }
 
+/// `item_root` recovered from the `2^p` partition roots alone, by folding the
+/// top tree. A sidecar stores those roots; this is how it re-derives the value
+/// the header committed to without rebuilding every leaf.
+pub fn item_root_from_partitions(p: u8, roots: &[[u8; 32]]) -> Result<[u8; 32]> {
+    if p > 16 {
+        return Err(ContentError::BadPartitionExponent(p));
+    }
+    let expected = 1usize << p;
+    if roots.len() != expected {
+        return Err(ContentError::PartitionRootCount {
+            expected,
+            got: roots.len(),
+        });
+    }
+    let mut level = roots.to_vec();
+    while level.len() > 1 {
+        level = level
+            .chunks_exact(2)
+            .map(|pair| top_hash(&pair[0], &pair[1]))
+            .collect();
+    }
+    Ok(level[0])
+}
+
 /// The partition a key belongs to: its first `p` bits.
 ///
 /// Crate-private: it is only meaningful for `p <= 16`. Every caller works
@@ -391,6 +415,11 @@ impl ItemTree {
     /// `item_root`.
     pub fn root(&self) -> [u8; 32] {
         self.top[self.p as usize][0]
+    }
+
+    /// `top[0]`: the `2^p` partition roots, in partition-index order.
+    pub fn partition_roots(&self) -> &[[u8; 32]] {
+        &self.top[0]
     }
 
     /// Number of leaves.

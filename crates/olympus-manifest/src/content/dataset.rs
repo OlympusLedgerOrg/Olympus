@@ -10,12 +10,14 @@
 //! [`super::version::GlobalRootInput`]).
 
 use std::collections::{BTreeMap, HashSet};
+use unicode_normalization::UnicodeNormalization;
 
 use super::canon::CanonProfile;
 use super::commit::{
     content_digest, content_key, meta_root_from_path, ItemPreimage, MetaEntry, MetaSet,
 };
 use super::error::{ContentError, Result};
+use super::extract::{ExtractedItem, JsonlRejection};
 use super::fingerprint::{fp_set_root_from_path, FpEntry, FpProfile, FpSet};
 use super::similarity::{BucketEntry, Candidate, SimilarityIndex};
 use super::tree::{verify_membership, verify_non_membership, ItemPath, ItemTree};
@@ -30,6 +32,15 @@ pub enum AddOutcome {
     Committed([u8; 32]),
     /// Rejected by canonicalization; counted in `rejected_count`.
     Rejected(ContentError),
+}
+
+/// Outcome of offering an extracted occurrence to the builder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractedOutcome {
+    /// Extraction succeeded and canonicalization was attempted.
+    Added(AddOutcome),
+    /// Extraction rejected this occurrence and the rejection was counted.
+    Rejected(JsonlRejection),
 }
 
 /// One occurrence offered to [`DatasetBuilder::add_batch`].
@@ -139,6 +150,31 @@ impl DatasetBuilder {
             blinders: HashSet::new(),
             rejected: 0,
         })
+    }
+
+    /// Offer one occurrence produced by an extraction profile. An extraction
+    /// rejection is counted, not returned as an error; the metadata's URI and
+    /// license are replaced with the extraction profile's (NFC) values.
+    pub fn add_extracted(
+        &mut self,
+        profile_index: u16,
+        extracted: std::result::Result<ExtractedItem, JsonlRejection>,
+        meta: Option<MetaEntry>,
+    ) -> Result<ExtractedOutcome> {
+        let item = match extracted {
+            Ok(item) => item,
+            Err(reason) => {
+                self.rejected += 1;
+                return Ok(ExtractedOutcome::Rejected(reason));
+            }
+        };
+        let meta = meta.map(|mut metadata| {
+            metadata.source_uri = item.source_uri.nfc().collect();
+            metadata.license = item.license.nfc().collect();
+            metadata
+        });
+        self.add(profile_index, &item.bytes, meta)
+            .map(ExtractedOutcome::Added)
     }
 
     /// Offer one occurrence. `meta` must already be sanitized and carry a
@@ -456,6 +492,43 @@ impl BuiltVersion {
     /// The item tree.
     pub fn tree(&self) -> &ItemTree {
         &self.tree
+    }
+
+    /// Committed items, crate-internal: a sidecar capture needs the blinders.
+    pub(crate) fn committed_items(&self) -> &BTreeMap<[u8; 32], (ItemPreimage, MetaSet, FpSet)> {
+        &self.items
+    }
+
+    /// Rebuild an exact-only version from a verified sidecar. A sidecar holds
+    /// no fingerprint sets, so the similarity index is the empty one and every
+    /// item counts as unfingerprinted.
+    pub(crate) fn from_exact_parts(
+        tree: ItemTree,
+        items: BTreeMap<[u8; 32], (ItemPreimage, MetaSet)>,
+        profile_table: Vec<ProfileEntry>,
+        extraction_table: Vec<ExtractionEntry>,
+        root_input: GlobalRootInput,
+        global_root: [u8; 32],
+        rejected_count: u64,
+    ) -> Result<Self> {
+        let unfingerprinted_count = root_input.item_count;
+        let items = items
+            .into_iter()
+            .map(|(key, (preimage, meta))| Ok((key, (preimage, meta, FpSet::new(Vec::new())?))))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            tree,
+            items,
+            similarity: SimilarityIndex::build(&[], Vec::new())?,
+            fp_profiles: Vec::new(),
+            fp_table: Vec::new(),
+            unfingerprinted_count,
+            profile_table,
+            extraction_table,
+            root_input,
+            global_root,
+            rejected_count,
+        })
     }
 
     /// Path along `key` (M1 if a member, N1 otherwise).

@@ -13,12 +13,13 @@
 //! metadata, the partitioned hoisted tree, the global root, and the M1 / M1-open
 //! / N1 / MD1 statements as plain proofs. P2 (`docs/rfcs/dataset-similarity.md`):
 //! the `text/minhash-120` v1 fingerprint profile, per-item fingerprint sets,
-//! the LSH similarity index, and plain M2. Not yet here: extraction profiles
-//! and `uri-sanitize/1`, the signed header, sidecar persistence, the CLI,
-//! cross-language vectors (which RFC §0a requires before a profile may appear
-//! in a header), image fingerprints, and N2 (out of v1). The context strings
-//! and byte layouts follow the RFC draft and may still change before it is
-//! accepted; nothing here touches a ledger hash.
+//! the LSH similarity index, and plain M2. Also here: the strict JSONL
+//! extraction profile with `uri-sanitize/1`, the signed dataset header, and
+//! private sidecar persistence. Not yet here: the CLI, cross-language vectors
+//! (which RFC §0a requires before a profile may appear in a header), image
+//! fingerprints, and N2 (out of v1). The context strings and byte layouts
+//! follow the RFC draft and may still change before it is accepted; nothing
+//! here touches a ledger hash.
 //!
 //! What a result means is set by the RFC's guarantee classes: M1/N1 are class
 //! A (cryptographic commitment), M2 is class B (candidate retrieval against a
@@ -30,7 +31,10 @@ pub mod commit;
 pub mod dataset;
 pub mod domains;
 pub mod error;
+pub mod extract;
 pub mod fingerprint;
+pub mod header;
+pub mod sidecar;
 pub mod similarity;
 pub mod tree;
 pub mod version;
@@ -40,7 +44,7 @@ pub use canon::CanonProfile;
 pub use commit::{MetaEntry, OptOutStatus};
 pub use dataset::{
     verify_m1_open, verify_m2, verify_md1, verify_n1, AddOutcome, BuiltVersion, DatasetBuilder,
-    M2Match, M2Proof, MetaDisclosure, Occurrence, OpenedItem,
+    ExtractedOutcome, M2Match, M2Proof, MetaDisclosure, Occurrence, OpenedItem,
 };
 pub use error::ContentError;
 pub use fingerprint::FpProfile;

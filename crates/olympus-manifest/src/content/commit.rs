@@ -2,6 +2,7 @@
 
 //! Item commitments, content keys and blinded provenance metadata (RFC §2–3).
 
+use serde::{Deserialize, Serialize};
 use unicode_normalization::is_nfc;
 
 use super::domains::{check_lp_len, h, lp_into, Domain, CONTENT_KEY_CONTEXT};
@@ -35,7 +36,7 @@ pub fn empty_meta_root() -> [u8; 32] {
 }
 
 /// The 114-byte `item_commitment` preimage (§2). M1-open reveals it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemPreimage {
     /// Index into the version's canonicalization profile table.
     pub profile_index: u16,
@@ -104,7 +105,7 @@ impl OptOutStatus {
 }
 
 /// One per-occurrence provenance entry, including its blinder (§2).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetaEntry {
     /// 32 fresh CSPRNG bytes; secret witness material (lifecycle rules 1–6).
     pub blinding: [u8; 32],

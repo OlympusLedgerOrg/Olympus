@@ -25,11 +25,17 @@ parallel = [ "dep:rayon" ]
 # Domain-separated leaf/node hashing lives in olympus-crypto (ADR-0005/0027) so
 # the manifest commitment stays parity-compatible with the cross-language
 # verifiers. Never redefine the domain prefixes here.
-olympus-crypto = { path = "../olympus-crypto", features = [ "smt" ] }
+# `signature-envelope` supplies the authenticated Ed25519 envelope the signed
+# dataset header is wrapped in (RFC §7).
+olympus-crypto = { path = "../olympus-crypto", features = [
+  "smt",
+  "signature-envelope",
+] }
+ed25519-dalek = "2"
 blake3 = "1"
 hex = "0.4"
 serde = { version = "1", features = [ "derive" ] }
-serde_json = "1"
+serde_json = { version = "1", features = [ "raw_value" ] }
 thiserror = "2"
 rayon = { version = "1", optional = true }
 # Content-addressed commitments (RFC-0000 draft): text/utf8-nfc pins the
@@ -37,6 +43,10 @@ rayon = { version = "1", optional = true }
 # content::canon), and metadata blinders come from the OS CSPRNG.
 unicode-normalization = "0.1"
 getrandom = "0.4"
+# `uri-sanitize/1` (RFC §4) parses a source URI before rewriting it.
+uriparse = "0.6.4"
+# Sidecar writes go through a named temp file and rename atomically.
+tempfile = "3"
 # text/minhash-120 v1 (similarity companion): full case folding and the
 # L*/N* character classes at Unicode 17.0.0. Pinned exactly because they name
 # the profile's implementation_id; unicode-properties' version is checked at
