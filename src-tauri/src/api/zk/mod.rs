@@ -88,7 +88,9 @@ fn non_existence_unsupported_error() -> ApiError {
         StatusCode::NOT_IMPLEMENTED,
         "non_existence proofs are not an authenticated absence claim: \
          the circuit root is caller-supplied and is not bound to a signed \
-         ledger checkpoint; use the anchored BLAKE3 shard-root proof",
+         ledger checkpoint; use GET /monitor/proof/blake3/absence for anchored \
+         absence (read/verify scope), or GET /monitor/proof/blake3/{content_hash} \
+         for membership",
     )
 }
 
