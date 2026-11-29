@@ -7,8 +7,8 @@ the outputs shown are the real ones. For what these proofs do and do not mean,
 read [`dataset-provenance.md`](dataset-provenance.md) first.
 
 This flow is local: it needs no node and no network once you have the files.
-Anchoring the manifest to a node (`olympus commit`) is not covered here because
-it was not run.
+To anchor the manifest on a node (`olympus commit`) and pull a ledger proof
+(`olympus fetch`), see [`headless-node.md`](headless-node.md).
 
 ## 1. Build the CLI
 
@@ -107,6 +107,85 @@ error: proof did not verify: RootMismatch
 
 (exit status 1).
 
+## 7. A new version: `diff` and `link`
+
+Make version 2 by removing `train/tips.csv` and adding `train/planets.csv`
+(another file from the same public repository), then build it with
+`--version 2` and the same provenance flags:
+
+```bash
+cp -r demo demo-v2 && rm demo-v2/train/tips.csv
+curl -fsS -o demo-v2/train/planets.csv https://raw.githubusercontent.com/mwaskom/seaborn-data/master/planets.csv
+olympus build --data demo-v2 --shard-from-subdir \
+  --dataset-id demo-seaborn --version 2 \
+  --name "seaborn-data sample" --license "see upstream" \
+  --source "github.com/mwaskom/seaborn-data" \
+  --parser-id raw-bytes --parser-version v1 --model-hash none \
+  --out manifest_v2.json --index index_v2.json
+```
+
+`diff` compares the two versions and writes a diff file plus a copy of the child
+manifest that records its parent and a summary of the diff. Pass `--out-child`;
+without it, `diff` overwrites `--child-manifest`:
+
+```bash
+olympus diff \
+  --parent-manifest manifest.json --parent-index index.json \
+  --child-manifest manifest_v2.json --child-index index_v2.json \
+  --out-child manifest_v2_linked.json --out-diff diff.json
+```
+
+```text
+sealed incremental v2 on parent v1
+  added:     1
+  removed:   1
+  diff_root: 6a8e167967430be459294dea1c45928bd0c603a791c46f76cb6e24f29c2b640c
+```
+
+`link` checks that the child names the parent you expect and that its diff
+summary matches the diff file. Give it the parent's version and root from the
+anchored parent manifest:
+
+```bash
+olympus link --child manifest_v2_linked.json --diff diff.json \
+  --parent-version 1 --parent-root <manifest_root of v1>
+```
+
+```text
+VALID LINK: v2 is parent v1 − 1 + 1 (diff_root 6a8e167967430be459294dea1c45928bd0c603a791c46f76cb6e24f29c2b640c)
+```
+
+Each of these was rejected, with exit status 1:
+
+| Change | Result |
+|---|---|
+| wrong `--parent-root`, or wrong `--parent-version` | `ParentMismatch` |
+| a record's `content_hash` edited in `diff.json` | `DiffMismatch` |
+| the child from step 7's `build`, before `diff` filled in its parent | `NoParent` |
+
+### What `link` does not prove
+
+`link` is a **structural** check. It does not check that the records in the diff
+file were really removed or added, and it does not need the record index. Someone
+could write a false diff together with a matching summary and `link` would accept
+it. To check the claim itself, prove each changed record against both versions:
+
+```bash
+# removed record: in v1, absent from v2
+olympus prove --manifest manifest.json --index index.json \
+  --shard train --record train/tips.csv --out r1.json
+olympus verify --proof r1.json --manifest manifest.json              # VALID INCLUSION
+olympus prove --manifest manifest_v2_linked.json --index index_v2.json \
+  --shard train --record train/tips.csv --out r2.json
+olympus verify --proof r2.json --manifest manifest_v2_linked.json    # VALID EXCLUSION
+```
+
+Added records are the mirror image (`train/planets.csv`: exclusion against v1,
+inclusion against v2); all four checks passed. The library functions
+`verify_removed` and `verify_added` in `crates/olympus-manifest/src/diff.rs` do
+this pairing in code and also require both proofs to name the same record. The
+CLI does not expose them, so with the CLI you pair the proofs yourself.
+
 ## What `verify` trusts
 
 `olympus verify` checks the proof against the `manifest_root` in the manifest
@@ -120,6 +199,7 @@ committed to the ledger), not from the party being audited.
   pretty-printed, about 108 KB each here. Size is fixed by the 256 SMT siblings
   and does not grow with the dataset (see the
   [throughput measurements](benchmarks/manifest-throughput.md)).
-- `olympus diff` and `olympus link` (incremental versions) and
-  `olympus commit` / `olympus fetch` (need `--features server` and a node) were
-  not exercised for this page.
+- `olympus commit` and `olympus fetch` need `--features server` and a running
+  node; they were run against a local headless node and are documented in
+  [`headless-node.md`](headless-node.md), not in this local flow. The raw
+  `fetch` output is not accepted by `olympus verify`.

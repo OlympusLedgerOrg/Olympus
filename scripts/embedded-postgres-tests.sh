@@ -10,6 +10,7 @@ EMBEDDED_POSTGRES_TESTS=(
     checkpoint_transition_attestation
     checkpoint_smt_root_attestation
     federation_equivocation
+    trust_transitions
     db_init_embedded
 )
 readonly EMBEDDED_POSTGRES_TESTS

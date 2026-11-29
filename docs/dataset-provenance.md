@@ -13,7 +13,7 @@ reviewers. It links to the sources of truth rather than restating them.
 | Record X **is** in this version | Inclusion proof against `manifest_root` |
 | Record X is **not** in this version | Exclusion proof against `manifest_root` (sound against a dishonest committer: the key path is fixed by `record_id`) |
 | Each record was produced by parser P at version V with model hash M | Leaf hash binds `parser_id`, `canonical_parser_version`, `model_hash` ([ADR-0003](adr/0003-parser-version-leaf-domain-separator.md), [ADR-0004](adr/0004-model-hash-leaf-domain-separator.md)) |
-| Version v2 was derived from v1 by a stated removal/addition set | Incremental diff and link verification (`olympus diff`, `olympus link`) |
+| Version v2 was derived from v1 by a stated removal/addition set | `olympus diff` and `olympus link` check that v2 names its parent and that its diff summary matches the diff file (structure only). That each changed record really moved is shown by proving it against both versions ([quickstart §7](dataset-quickstart.md)) |
 | The data never left your machine | Only the roots and a few-hundred-byte manifest are committed, regardless of dataset size |
 
 One commit covers an arbitrarily large dataset because `manifest_root` is a
@@ -56,10 +56,10 @@ State these plainly to buyers and auditors; the cryptography does not cover them
 
 The embedded Axum server and Postgres can boot without the Tauri window using
 the headless `olympus-server` binary (`src-tauri/src/bin/olympus-server.rs`).
-It reads `OLYMPUS_DATA_DIR` and `OLYMPUS_PROOFS_DIR` from the environment. It is
-currently used by the audit harness (`docker/compose.audit.yml`) and interim
-server deployments; it is not yet documented or packaged as a production
-daemon. For an external database see
+[`headless-node.md`](headless-node.md) walks through building and starting it
+on Linux and anchoring a manifest with `olympus commit` / `olympus fetch`. It is
+a preview: the binary refuses `OLYMPUS_ENV=production` and is not a packaged
+production daemon. For an external database see
 [`external-postgresql-roles.md`](external-postgresql-roles.md).
 
 ## Where to go next

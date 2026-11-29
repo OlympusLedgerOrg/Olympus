@@ -3,6 +3,12 @@
 #
 # Last revalidated: 2026-07-18 — RISC Zero receipt dependency triage.
 #
+# Removal pass: 2026-11-28 — the six zip 2.4.2 ignores (RUSTSEC-2026-0367/
+# -0368/-0369/-0429/-0545/-0548) are gone. The RISC Zero 3.1 bump moved
+# risc0-circuit-recursion to 4.1.0, which no longer depends on zip, and every
+# `zip` left in a tracked lockfile is 9.8.2. Do not re-add them: a failure on
+# any of these IDs now means an old zip has come back.
+#
 # Audit run: 2026-11-23 — `cargo audit 0.22.2` WAS executed against every
 # tracked lockfile with the CI recipe. What the upgrades fixed, and the nine
 # entries added as a result, are documented in the dated block at the end of
@@ -186,13 +192,15 @@ RUSTSEC-2026-0173
 RUSTSEC-2026-0186
 
 #
-# ── RISC Zero 3.0.5 transitive (receipt verification) ────────────
+# ── RISC Zero transitive (receipt verification) ──────────────────
 #
 # RUSTSEC-2025-0055 — tracing-subscriber 0.2.25: ANSI escape sequences in
 # logged fields can poison terminal output.
 #
-# Why we have it: risc0-zkvm 3.0.5 → risc0-groth16 3.0.5 →
+# Why we have it: risc0-zkvm 3.1.0 → risc0-groth16 3.0.6 →
 # ark-relations 0.5.1, whose `std` feature pins tracing-subscriber 0.2.x.
+# The guest lockfile reaches the same ark-relations through its deliberate
+# 3.0.5 pin (docs/plans/risc0-3.1-receipt-migration.md).
 # The fixed-image receipt verifier requires the RISC Zero `std` surface, and
 # this dependency cannot be upgraded independently across the 0.2/0.3 API
 # boundary.
@@ -234,7 +242,7 @@ RUSTSEC-2025-0100
 RUSTSEC-2025-0098
 #
 # ═══════════════════════════════════════════════════════════════════════════
-# 2026-11-23 — audit executed; 31 advisories fixed by upgrade, 9 listed below
+# 2026-11-23 — audit executed; 31 advisories fixed by upgrade, 9 listed
 # ═══════════════════════════════════════════════════════════════════════════
 #
 # The 2026-11-22 pass above was static. This pass ran the CI recipe
@@ -263,42 +271,10 @@ RUSTSEC-2025-0098
 # url). pg-embed-local additionally moved to sqlx 0.9.1 + libsqlite3-sys
 # 0.39.0, which clears RUSTSEC-2026-0459 for that lockfile.
 #
-# Of the nine entries below, two are real exposures rather than dormant code
-# (RUSTSEC-2026-0387 and RUSTSEC-2026-0459); each says so explicitly.
-
-#
-# ── zip 2.4.2 — risc0-circuit-recursion's optional extraction path ──────────
-#
-# RUSTSEC-2026-0367 — extraction preserves SUID/SGID bits.
-# RUSTSEC-2026-0368 — extracted symlink targets escape the destination dir.
-# RUSTSEC-2026-0369 — Unix permissions applied through symlinks.
-# RUSTSEC-2026-0429 — symlink entry with a large declared size aborts.
-# RUSTSEC-2026-0545 — AES entries returned without MAC verification.
-# RUSTSEC-2026-0548 — stream extraction uses local-header names.
-#
-# Why we have it: risc0-circuit-recursion 4.0.5 declares `zip = "2.1"` as an
-# optional, `cfg(not(target_os = "zkvm"))` dependency. Olympus enables it only
-# in proofs/zkvm/canonicalization/host-tools, where the risc0-zkvm `client`
-# feature turns that edge on; in the workspace lockfile the package is recorded
-# but never resolved (`cargo tree -i zip@2.4.2` prints nothing, same for
-# ruzstd@0.7.3). Our own zip edges are on 9.8.1 and use only
-# ZipArchive::by_index / ZipWriter::start_file.
-#
-# Blast radius: the only binary that links 2.4.2 is the canonicalization
-# host-tools downloader — a local, offline fetch of RISC Zero's own release
-# archives. It never calls `extract`, `ZipStreamReader` or the AES reader, and
-# never opens an archive from an untrusted party, so all six advisories sit in
-# paths this build does not reach.
-#
-# Unblock: a risc0-circuit-recursion release that accepts zip ^9 (risc0-zkvm
-# 3.0.x pins `=4.0.5`), then bump host-tools' risc0-zkvm in the same commit
-# that refreshes the pinned guest image ID.
-RUSTSEC-2026-0367
-RUSTSEC-2026-0368
-RUSTSEC-2026-0369
-RUSTSEC-2026-0429
-RUSTSEC-2026-0545
-RUSTSEC-2026-0548
+# That pass listed nine entries; the six zip ones were removed on 2026-11-28
+# (see the header). Of the three below, two are real exposures rather than
+# dormant code (RUSTSEC-2026-0387 and RUSTSEC-2026-0459); each says so
+# explicitly.
 
 #
 # ── ruzstd — decompression bomb via object/wasmer and object/risc0 ─────────
