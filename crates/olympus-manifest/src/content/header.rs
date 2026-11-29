@@ -10,6 +10,7 @@ use olympus_crypto::signature_envelope::{
 
 use super::domains::{h, lp_into, Domain};
 use super::error::ContentError;
+use super::extract::check_extraction_entry;
 use super::fingerprint::FpProfile;
 use super::version::{
     extraction_table_bytes, fp_profile_table_bytes, profile_table_bytes, ExtractionEntry,
@@ -254,7 +255,20 @@ impl DatasetHeader {
                 .iter()
                 .map(|p| (p.id.as_str(), p.version)),
         )?;
-        // A published name with other banding or threshold is not that profile.
+        // A published name with other parameters is not that profile.
+        for row in &self.extraction {
+            check_extraction_entry(row)?;
+        }
+        // Items name a canonicalization profile by index, so one profile must
+        // not have two.
+        for (i, row) in self.profiles.iter().enumerate() {
+            if self.profiles[..i]
+                .iter()
+                .any(|other| (&other.id, other.version) == (&row.id, row.version))
+            {
+                return Err(ContentError::DuplicateProfile(row.id.clone()).into());
+            }
+        }
         for (i, row) in self.fingerprint_profiles.iter().enumerate() {
             FpProfile::from_entry(row)?;
             if self.fingerprint_profiles[..i]
@@ -542,12 +556,17 @@ mod tests {
         bytes
     }
 
+    /// A row with the parameters its profile requires.
     fn extraction_row(id: &str, version: u32) -> ExtractionEntry {
+        let params = match id {
+            "jsonl/field" => vec![("field".into(), "/text".into())],
+            _ => vec![],
+        };
         ExtractionEntry {
             id: id.into(),
             version,
             implementation_id: "impl=1".into(),
-            params: vec![],
+            params,
         }
     }
 
@@ -640,6 +659,37 @@ mod tests {
         assert!(matches!(
             listing(vec![], vec![], vec![row.clone(), row]).encode(),
             Err(HeaderError::Content(ContentError::DuplicateFpProfile(_)))
+        ));
+    }
+
+    #[test]
+    fn rejects_other_extraction_parameters_in_encode_and_decode() {
+        let mut row = extraction_row("jsonl/field", 1);
+        row.params.clear();
+        let invalid = |e: HeaderError| {
+            matches!(
+                e,
+                HeaderError::Content(ContentError::InvalidExtractionParams(
+                    "jsonl/field v1 requires field"
+                ))
+            )
+        };
+        let listed = listing(vec![row.clone()], vec![], vec![]);
+        assert!(invalid(listed.encode().unwrap_err()));
+        // Decoding recomputes the commitments from the spliced table, so the
+        // parameter check is what stops it.
+        let bytes = spliced(0, extraction_table_bytes(&[row]).unwrap());
+        assert!(invalid(DatasetHeader::decode(&bytes).unwrap_err()));
+    }
+
+    #[test]
+    fn rejects_a_repeated_canonicalization_profile() {
+        let mut other = profile_row("bytes/raw", 1);
+        other.implementation_id = "impl=2".into();
+        let listed = listing(vec![], vec![profile_row("bytes/raw", 1), other], vec![]);
+        assert!(matches!(
+            listed.encode(),
+            Err(HeaderError::Content(ContentError::DuplicateProfile(id))) if id == "bytes/raw"
         ));
     }
 

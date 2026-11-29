@@ -9,10 +9,10 @@ use std::collections::BTreeSet;
 
 use olympus_manifest::content::{
     canon::CanonProfile,
-    extract::{extract_jsonl, extract_whole, ExtractedItem, JsonlFields},
+    extract::{check_extraction_entry, extract_jsonl, extract_whole, ExtractedItem, JsonlFields},
     fingerprint::normalize_text,
     similarity::band_keys,
-    version::FpProfileEntry,
+    version::{ExtractionEntry, FpProfileEntry},
     FpProfile,
 };
 use serde_json::Value;
@@ -62,6 +62,31 @@ fn assert_item(got: &ExtractedItem, want: &Value, name: &str) {
     assert_eq!(got.license, text(want, "license"), "{name}: license");
 }
 
+/// The profile's extraction-table rows: which parameters a header may carry.
+fn assert_rows(set: &Value, accepted: usize, rules: &[&str]) {
+    let entry = |row: &Value| ExtractionEntry {
+        id: text(set, "id").into(),
+        version: 1,
+        // Not compared: any conforming implementation may extract (§0a).
+        implementation_id: "another-implementation=1".into(),
+        params: serde_json::from_value(row["params"].clone()).unwrap(),
+    };
+    assert_eq!(cases(set, "accepted_rows").len(), accepted, "{}", set["id"]);
+    for row in cases(set, "accepted_rows") {
+        check_extraction_entry(&entry(row)).unwrap_or_else(|e| panic!("{row}: {e:?}"));
+    }
+    let got: BTreeSet<&str> = cases(set, "rejected_rows")
+        .iter()
+        .map(|v| text(v, "rule"))
+        .collect();
+    assert_eq!(got, rules.iter().copied().collect(), "{}", set["id"]);
+    for row in cases(set, "rejected_rows") {
+        let name = text(row, "name");
+        let err = check_extraction_entry(&entry(row)).expect_err(name);
+        assert_eq!(format!("{err:?}"), text(row, "error"), "{name}");
+    }
+}
+
 #[test]
 fn file_whole_vectors() {
     let set = set("file/whole");
@@ -72,6 +97,7 @@ fn file_whole_vectors() {
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_item(&item, &v["item"], name);
     }
+    assert_rows(&set, 1, &["unknown-parameter"]);
     assert_rules(&set, &["path-not-utf8"]);
     for v in cases(&set, "negative") {
         let name = text(v, "name");
@@ -117,6 +143,11 @@ fn jsonl_field_vectors() {
             }
         }
     }
+    assert_rows(
+        &set,
+        3,
+        &["field-required", "invalid-pointer", "unknown-parameter"],
+    );
     assert_rules(
         &set,
         &[

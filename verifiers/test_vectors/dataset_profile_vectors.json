@@ -3,6 +3,11 @@
   "generator": "cargo run -p olympus-manifest --example gen_dataset_profile_vectors",
   "profiles": [
     {
+      "accepted_rows": [
+        {
+          "params": []
+        }
+      ],
       "id": "file/whole",
       "kind": "extraction",
       "negative": [
@@ -549,9 +554,60 @@
           "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d676f6f672d7369676e61747572653d31266b6565703d25326626582d474f4f472d5349474e41545552453d32262535382d676f6f672d7369676e61747572653d33267a2366726167"
         }
       ],
+      "rejected_rows": [
+        {
+          "error": "InvalidExtractionParams(\"file/whole v1 takes no parameters\")",
+          "name": "any-parameter",
+          "params": [
+            [
+              "field",
+              "/t"
+            ]
+          ],
+          "rule": "unknown-parameter"
+        }
+      ],
       "version": 1
     },
     {
+      "accepted_rows": [
+        {
+          "params": [
+            [
+              "field",
+              "/t"
+            ]
+          ]
+        },
+        {
+          "params": [
+            [
+              "field",
+              "/a~1b/0"
+            ],
+            [
+              "uri_field",
+              "/u"
+            ]
+          ]
+        },
+        {
+          "params": [
+            [
+              "field",
+              "/t"
+            ],
+            [
+              "license_field",
+              "/l"
+            ],
+            [
+              "uri_field",
+              "/u"
+            ]
+          ]
+        }
+      ],
       "id": "jsonl/field",
       "kind": "extraction",
       "negative": [
@@ -2259,6 +2315,77 @@
             "license_field": "/l",
             "uri_field": "/u"
           }
+        }
+      ],
+      "rejected_rows": [
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 requires field\")",
+          "name": "no-parameters",
+          "params": [],
+          "rule": "field-required"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 requires field\")",
+          "name": "only-optional-parameters",
+          "params": [
+            [
+              "uri_field",
+              "/u"
+            ]
+          ],
+          "rule": "field-required"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 takes only field, uri_field and license_field\")",
+          "name": "extra-parameter",
+          "params": [
+            [
+              "field",
+              "/t"
+            ],
+            [
+              "encoding",
+              "/e"
+            ]
+          ],
+          "rule": "unknown-parameter"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 takes only field, uri_field and license_field\")",
+          "name": "parameter-name-case",
+          "params": [
+            [
+              "Field",
+              "/t"
+            ]
+          ],
+          "rule": "unknown-parameter"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 parameters must be RFC 6901 pointers\")",
+          "name": "field-not-a-pointer",
+          "params": [
+            [
+              "field",
+              "t"
+            ]
+          ],
+          "rule": "invalid-pointer"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 parameters must be RFC 6901 pointers\")",
+          "name": "license-field-bad-escape",
+          "params": [
+            [
+              "field",
+              "/t"
+            ],
+            [
+              "license_field",
+              "/~2"
+            ]
+          ],
+          "rule": "invalid-pointer"
         }
       ],
       "version": 1

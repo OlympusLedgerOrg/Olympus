@@ -4,6 +4,9 @@
 
 use uriparse::URI;
 
+use super::error::ContentError;
+use super::version::ExtractionEntry;
+
 mod jsonl;
 pub use jsonl::{extract_jsonl, ExtractionRejection, JsonlFields, JsonlRejection};
 
@@ -28,6 +31,22 @@ pub fn extract_whole(path: &[u8], contents: &[u8]) -> Result<ExtractedItem, Extr
         source_uri: sanitize_source_uri(path),
         license: String::new(),
     })
+}
+
+/// Check that an extraction-table row carries exactly the parameters its
+/// profile defines (RFC §0). `implementation_id` is not compared (§0a rule 1).
+/// Repeated names and empty values are refused by the table encoding (§5).
+pub fn check_extraction_entry(entry: &ExtractionEntry) -> Result<(), ContentError> {
+    match (entry.id.as_str(), entry.version) {
+        ("file/whole", 1) if entry.params.is_empty() => Ok(()),
+        ("file/whole", 1) => Err(ContentError::InvalidExtractionParams(
+            "file/whole v1 takes no parameters",
+        )),
+        ("jsonl/field", 1) => jsonl::check_params(&entry.params),
+        (id, version) => Err(ContentError::UnknownExtractionProfile(format!(
+            "{id}@{version}"
+        ))),
+    }
 }
 
 const SECRET_PARAMETERS: &[&str] = &[

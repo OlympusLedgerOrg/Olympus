@@ -17,10 +17,10 @@
 use olympus_manifest::content::{
     canon::CanonProfile,
     error::ContentError,
-    extract::{extract_jsonl, extract_whole, ExtractedItem, JsonlFields},
+    extract::{check_extraction_entry, extract_jsonl, extract_whole, ExtractedItem, JsonlFields},
     fingerprint::normalize_text,
     similarity::band_keys,
-    version::FpProfileEntry,
+    version::{ExtractionEntry, FpProfileEntry},
     FpProfile,
 };
 use serde_json::{json, Map, Value};
@@ -41,6 +41,48 @@ fn set(kind: &str, id: &str, positive: Vec<Value>, negative: Vec<Value>) -> Valu
         "positive": positive,
         "negative": negative,
     })
+}
+
+/// Parameter `(name, value)` pairs of one extraction-table row.
+type RowParams<'a> = &'a [(&'a str, &'a str)];
+
+/// Add the table rows a profile accepts and rejects to its set.
+fn with_rows(
+    mut set: Value,
+    accepted: &[RowParams<'_>],
+    rejected: &[(&str, &str, RowParams<'_>, &str)],
+) -> Value {
+    let id = set["id"].as_str().expect("id").to_owned();
+    let check = |params: RowParams<'_>| {
+        check_extraction_entry(&ExtractionEntry {
+            id: id.clone(),
+            version: 1,
+            implementation_id: "generator=1".into(),
+            params: params.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
+        })
+    };
+    let accepted: Vec<Value> = accepted
+        .iter()
+        .map(|&params| {
+            check(params).expect("accepted row");
+            json!({ "params": params })
+        })
+        .collect();
+    let rejected: Vec<Value> = rejected
+        .iter()
+        .map(|&(name, rule, params, why)| {
+            let error = format!("InvalidExtractionParams({why:?})");
+            assert_eq!(
+                format!("{:?}", check(params).expect_err(name)),
+                error,
+                "{name}"
+            );
+            json!({ "name": name, "rule": rule, "params": params, "error": error })
+        })
+        .collect();
+    set["accepted_rows"] = accepted.into();
+    set["rejected_rows"] = rejected.into();
+    set
 }
 
 // ---------------------------------------------------------------------------
@@ -247,7 +289,16 @@ fn file_whole() -> Value {
         })
     })
     .collect();
-    set("extraction", "file/whole", positive, negative)
+    with_rows(
+        set("extraction", "file/whole", positive, negative),
+        &[&[]],
+        &[(
+            "any-parameter",
+            "unknown-parameter",
+            &[("field", "/t")],
+            "file/whole v1 takes no parameters",
+        )],
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -754,7 +805,54 @@ fn jsonl_field() -> Value {
             &[Ok(("x", &expected, ""))],
         ));
     }
-    set("extraction", "jsonl/field", positive, negative)
+    const UNKNOWN: &str = "jsonl/field v1 takes only field, uri_field and license_field";
+    const REQUIRED: &str = "jsonl/field v1 requires field";
+    const POINTER: &str = "jsonl/field v1 parameters must be RFC 6901 pointers";
+    with_rows(
+        set("extraction", "jsonl/field", positive, negative),
+        &[
+            &[("field", "/t")],
+            &[("field", "/a~1b/0"), ("uri_field", "/u")],
+            &[
+                ("field", "/t"),
+                ("license_field", "/l"),
+                ("uri_field", "/u"),
+            ],
+        ],
+        &[
+            ("no-parameters", "field-required", &[], REQUIRED),
+            (
+                "only-optional-parameters",
+                "field-required",
+                &[("uri_field", "/u")],
+                REQUIRED,
+            ),
+            (
+                "extra-parameter",
+                "unknown-parameter",
+                &[("field", "/t"), ("encoding", "/e")],
+                UNKNOWN,
+            ),
+            (
+                "parameter-name-case",
+                "unknown-parameter",
+                &[("Field", "/t")],
+                UNKNOWN,
+            ),
+            (
+                "field-not-a-pointer",
+                "invalid-pointer",
+                &[("field", "t")],
+                POINTER,
+            ),
+            (
+                "license-field-bad-escape",
+                "invalid-pointer",
+                &[("field", "/t"), ("license_field", "/~2")],
+                POINTER,
+            ),
+        ],
+    )
 }
 
 // ---------------------------------------------------------------------------

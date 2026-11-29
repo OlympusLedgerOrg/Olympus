@@ -183,6 +183,16 @@ pub enum ContentError {
     #[error("item opening has occurrence_count = 0")]
     ZeroOccurrences,
 
+    /// An extraction-table row names a profile this implementation does not
+    /// implement.
+    #[error("extraction profile {0:?} is not implemented")]
+    UnknownExtractionProfile(String),
+
+    /// An extraction row carries parameters its profile definition does not
+    /// allow.
+    #[error("extraction profile parameters invalid: {0}")]
+    InvalidExtractionParams(&'static str),
+
     /// A fingerprint-profile table row names a profile this implementation
     /// does not implement; it is never matched under a guessed rule.
     #[error("fingerprint profile {0:?} is not implemented")]

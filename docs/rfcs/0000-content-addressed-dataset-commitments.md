@@ -131,6 +131,8 @@ items a file holds:
   counts every enclosing array and object, the line's root object included.
 - A pointer parameter that is not valid RFC 6901 rejects the extraction as a
   whole, before any line is read.
+- A table row without `field`, or with any parameter other than the three
+  above, is invalid. So is any parameter on a `file/whole` row.
 - The item is the decoded string value, re-encoded as UTF-8 with no further
   normalization. Normalization happens in §1.
 
@@ -183,8 +185,11 @@ one set each for `file/whole`, `jsonl/field`, `bytes/raw`, `text/utf8-nfc` and
 `cargo run -p olympus-manifest --example gen_dataset_profile_vectors`. All
 binary fields are lowercase hex. A negative case names its rule and the exact
 rejection. A rejected input also carries an accepted control, so a rejection
-shared by several rules is still tied to one; the controls for rejected
-fingerprint table rows are listed in `accepted_rows`.
+shared by several rules is still tied to one. Table rows are listed
+separately: the extraction sets carry `accepted_rows` and `rejected_rows`, and
+the fingerprint set carries its rejected rows among its negative cases and its
+controls in `accepted_rows`. CI regenerates the file and fails on any
+difference.
 `bytes/raw` rejects nothing. The expected outputs are written out in the
 generator and checked against the implementation, except the MinHash bytes and
 band keys, which are recorded from the Rust implementation. No second
@@ -447,9 +452,9 @@ proof under one canonicalization cannot be replayed under another.
 *Status: partly implemented.* `olympus-manifest` encodes, decodes, signs and
 verifies headers with the §7 `ed25519` suite. It rejects any header that lists
 an extraction, canonicalization or fingerprint profile version without
-published vectors (§0a rule 1), and a fingerprint row that does not resolve to
-its profile definition or repeats a profile. It does not validate extraction
-parameters. Ledger commitment and the §10 chain check are specification only.
+published vectors (§0a rule 1). It also rejects an extraction or fingerprint
+row whose parameters its profile definition does not allow, and a
+canonicalization or fingerprint profile listed twice. Ledger commitment and the §10 chain check are specification only.
 The proof verifiers take `item_root` and the tables from a header the caller
 has already verified.
 
