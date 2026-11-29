@@ -74,7 +74,7 @@ serde = { version = "1", features = [ "derive" ], optional = true }
 babyjubjub-permissive = { path = "../babyjubjub-permissive", optional = true }
 zeroize = { version = "1.8", optional = true }
 # Ed25519 verification/signing for the opt-in signature-envelope module.
-ed25519-dalek = { version = "2", features = [ "rand_core" ], optional = true }
+ed25519-dalek = { version = "3", features = [ "rand_core" ], optional = true }
 # Canonical Stored-ZIP writer for OOXML redaction artifacts. Only compiled with
 # the `container` feature; the ADR-0040 canonicalization guest does not enable it,
 # so the pinned guest ELF/ImageID is unaffected.
