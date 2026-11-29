@@ -1,0 +1,44 @@
+# ctx-meter
+
+A **measurement-only** loopback proxy for Claude Code's `/v1/messages` traffic.
+It answers one question before anyone builds compaction: where do the input
+tokens go, and is the prompt cache actually being reused?
+
+It never edits a request or response — the body is forwarded byte-for-byte, so
+it cannot change cache behaviour. Plain Node, no dependencies.
+
+```bash
+node tools/ctx-meter/meter.mjs                      # listens on 127.0.0.1:8787
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude     # in another shell
+node tools/ctx-meter/meter.mjs --report             # summarise the log
+```
+
+Options: `--port`, `--upstream` (default `https://api.anthropic.com`), `--log`
+(default `.olympus-logs/ctx-meter.jsonl`, gitignored); env `CTX_METER_PORT`,
+`CTX_METER_UPSTREAM`, `CTX_METER_LOG`.
+
+## What is logged (per request)
+
+Sizes, counts, short hashes and API-reported `usage` only: total / `tools` /
+`system` / `messages` / `tool_result` bytes, tool count and bytes **per MCP
+server**, `cache_control` breakpoint count, and `input_tokens`,
+`cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`.
+
+It also compares each request with the previous one in the same conversation:
+`prefix_broken` (an already-sent message changed — this busts the cache),
+`tools_changed`, `system_changed`.
+
+Never logged: message text, tool results, headers, API keys. A test asserts
+this. Byte-to-token figures (`*_est_tokens`) are bytes/4 estimates; `usage` is
+the ground truth.
+
+## Limits
+
+- Binds loopback only and forwards your credentials to `--upstream`, which must
+  be `https` (plain `http` is accepted only on loopback, for tests).
+- Forces `accept-encoding: identity` upstream so it can read `usage` from the
+  stream; responses are streamed through unmodified.
+- Conversation identity is a hash of `metadata.user_id` plus the first message;
+  it is bounded to 256 conversations in memory.
+- Not a compactor, router or schema stripper. Use the report to decide whether
+  any of those are worth building.

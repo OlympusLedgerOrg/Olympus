@@ -24,6 +24,7 @@
     "pr-scope:test": "node --test scripts/check-pr-scope.test.mjs",
     "gate-integrity:test": "node --test scripts/check-gate-integrity.test.mjs",
     "qwen-local:test": "node --test tools/qwen-local/ask.test.mjs",
+    "ctx-meter:test": "node --test tools/ctx-meter/meter.test.mjs",
     "serena:test": "node --test tools/serena/test/mcp-launcher.test.mjs",
     "verify-gate:test": "node --test tools/verify-gate/verify.test.mjs",
     "route-log:test": "node --test tools/agent-policy/log.test.mjs",
