@@ -10,9 +10,10 @@ use olympus_manifest::content::commit::{
 };
 use olympus_manifest::content::dataset::{
     verify_m1_open, verify_md1, verify_n1, AddOutcome, BuiltVersion, DatasetBuilder,
+    ExtractedOutcome,
 };
 use olympus_manifest::content::error::ContentError;
-use olympus_manifest::content::extract::{extract_jsonl, JsonlFields};
+use olympus_manifest::content::extract::{extract_jsonl, JsonlFields, JsonlRejection};
 use olympus_manifest::content::version::{ExtractionEntry, GlobalRootInput};
 
 const P: u8 = 2;
@@ -32,9 +33,10 @@ fn extracted_records_are_committed_and_rejections_counted() {
     builder
         .add_extracted(0, results.next().unwrap(), Some(meta("ignored", 0)))
         .unwrap();
-    builder
-        .add_extracted(0, results.next().unwrap(), None)
-        .unwrap();
+    assert_eq!(
+        builder.add_extracted(0, results.next().unwrap(), None),
+        Ok(ExtractedOutcome::Rejected(JsonlRejection::MissingContent))
+    );
     let version = builder.finish("dataset", 1, P, &extraction()).unwrap();
     assert_eq!(version.rejected_count, 1);
     assert_eq!(version.root_input.occurrence_total, 1);

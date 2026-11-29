@@ -16,7 +16,8 @@ use super::error::ContentError;
 use super::header::{DatasetHeader, HeaderError};
 use super::tree::{item_root_from_partitions, ItemTree};
 use super::version::{
-    empty_similarity_root, ExtractionEntry, GlobalRootInput, ProfileEntry, TableDigests,
+    empty_similarity_root, extraction_table_bytes, ExtractionEntry, GlobalRootInput, ProfileEntry,
+    TableDigests,
 };
 use olympus_crypto::signature_envelope::SignatureEnvelopeV3;
 
@@ -79,7 +80,8 @@ impl Sidecar {
         if header.root != self.root
             || header.global_root != self.global_root
             || header.profiles != self.profiles
-            || header.extraction != self.extraction
+            || extraction_table_bytes(&header.extraction)?
+                != extraction_table_bytes(&self.extraction)?
             || !header.fingerprint_profiles.is_empty()
             || header.rejected_count != self.rejected_count
             || header.unfingerprinted_count != self.root.item_count
@@ -232,14 +234,19 @@ mod tests {
     use super::*;
     use crate::content::canon::CanonProfile;
     use crate::content::dataset::DatasetBuilder;
+    use ed25519_dalek::SigningKey;
+    use olympus_crypto::signature_envelope::SignatureSuite;
 
     fn fixture() -> Sidecar {
-        let extraction = vec![ExtractionEntry {
+        fixture_with(vec![ExtractionEntry {
             id: "file/whole".into(),
             version: 1,
             implementation_id: "impl=1".into(),
             params: vec![],
-        }];
+        }])
+    }
+
+    fn fixture_with(extraction: Vec<ExtractionEntry>) -> Sidecar {
         let mut builder = DatasetBuilder::new(vec![CanonProfile::BytesRaw]).unwrap();
         builder
             .add(
@@ -267,6 +274,50 @@ mod tests {
         .unwrap()
     }
 
+    fn header_for(sidecar: &Sidecar) -> DatasetHeader {
+        DatasetHeader {
+            ledger_shard_id: "files".into(),
+            parent_header_digest: None,
+            created_at_unix_s: 1,
+            parser_id: "fallback".into(),
+            canonical_parser_version: "v1".into(),
+            model_hash: "none".into(),
+            extraction: sidecar.extraction.clone(),
+            profiles: sidecar.profiles.clone(),
+            fingerprint_profiles: vec![],
+            root: sidecar.root.clone(),
+            global_root: sidecar.global_root,
+            rejected_count: sidecar.rejected_count,
+            unfingerprinted_count: sidecar.root.item_count,
+            suite: SignatureSuite::Ed25519,
+            ed25519_key_id: "key".into(),
+            ml_dsa_65_key_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn header_match_ignores_param_order_but_binds_values() {
+        let sidecar = fixture_with(vec![ExtractionEntry {
+            id: "jsonl/field".into(),
+            version: 1,
+            implementation_id: "impl=1".into(),
+            params: vec![
+                ("uri_field".into(), "/uri".into()),
+                ("field".into(), "/text".into()),
+            ],
+        }]);
+        // Decoding returns the params in committed (sorted) order.
+        let encoded = header_for(&sidecar).encode().unwrap();
+        let mut header = DatasetHeader::decode(&encoded).unwrap();
+        assert_ne!(header.extraction, sidecar.extraction);
+        sidecar.matches_header(&header).unwrap();
+        header.extraction[0].params[0].1 = "/body".into();
+        assert!(matches!(
+            sidecar.matches_header(&header),
+            Err(SidecarError::Integrity)
+        ));
+    }
+
     #[test]
     fn sidecar_roundtrips_and_refuses_overwrite() {
         let sidecar = fixture();
@@ -285,27 +336,8 @@ mod tests {
 
     #[test]
     fn authenticated_load_rejects_another_key_or_header() {
-        use ed25519_dalek::SigningKey;
-        use olympus_crypto::signature_envelope::SignatureSuite;
         let sidecar = fixture();
-        let header = DatasetHeader {
-            ledger_shard_id: "files".into(),
-            parent_header_digest: None,
-            created_at_unix_s: 1,
-            parser_id: "fallback".into(),
-            canonical_parser_version: "v1".into(),
-            model_hash: "none".into(),
-            extraction: sidecar.extraction.clone(),
-            profiles: sidecar.profiles.clone(),
-            fingerprint_profiles: vec![],
-            root: sidecar.root.clone(),
-            global_root: sidecar.global_root,
-            rejected_count: sidecar.rejected_count,
-            unfingerprinted_count: sidecar.root.item_count,
-            suite: SignatureSuite::Ed25519,
-            ed25519_key_id: "key".into(),
-            ml_dsa_65_key_id: String::new(),
-        };
+        let header = header_for(&sidecar);
         let key = SigningKey::from_bytes(&[7; 32]);
         let envelope = header.sign_ed25519(&key).unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -319,7 +351,10 @@ mod tests {
             &key.verifying_key().to_bytes()
         )
         .is_ok());
-        assert!(Sidecar::load_authenticated(&path, &header, &envelope, "key", &[9; 32]).is_err());
+        assert!(matches!(
+            Sidecar::load_authenticated(&path, &header, &envelope, "key", &[9; 32]),
+            Err(SidecarError::Header(HeaderError::EnvelopeMismatch))
+        ));
         let mut changed = header.clone();
         changed.rejected_count += 1;
         let other_envelope = changed.sign_ed25519(&key).unwrap();
@@ -339,7 +374,10 @@ mod tests {
     fn rejects_tampered_blinders_and_roots() {
         let mut sidecar = fixture();
         sidecar.items[0].metadata[0].blinding[0] ^= 1;
-        assert!(sidecar.restore().is_err());
+        assert!(matches!(
+            sidecar.restore(),
+            Err(SidecarError::Content(ContentError::MetaRootMismatch))
+        ));
         let mut sidecar = fixture();
         sidecar.partition_roots[0][0] ^= 1;
         assert!(matches!(sidecar.restore(), Err(SidecarError::Integrity)));
