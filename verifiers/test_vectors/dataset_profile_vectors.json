@@ -1,0 +1,3144 @@
+{
+  "format": "olympus-dataset-profile-vectors/v1",
+  "generator": "cargo run -p olympus-manifest --example gen_dataset_profile_vectors",
+  "profiles": [
+    {
+      "accepted_rows": [
+        {
+          "params": []
+        }
+      ],
+      "id": "file/whole",
+      "kind": "extraction",
+      "negative": [
+        {
+          "contents": "78",
+          "control_path": "612fc3a9",
+          "error": "NonUtf8Path",
+          "name": "lone-continuation-byte",
+          "path": "612f80",
+          "rule": "path-not-utf8"
+        },
+        {
+          "contents": "78",
+          "control_path": "612fc3a9",
+          "error": "NonUtf8Path",
+          "name": "invalid-byte",
+          "path": "612fff",
+          "rule": "path-not-utf8"
+        },
+        {
+          "contents": "78",
+          "control_path": "612fc3a9",
+          "error": "NonUtf8Path",
+          "name": "truncated-sequence",
+          "path": "612fc3",
+          "rule": "path-not-utf8"
+        },
+        {
+          "contents": "78",
+          "control_path": "612fc3a9",
+          "error": "NonUtf8Path",
+          "name": "encoded-surrogate",
+          "path": "612feda080",
+          "rule": "path-not-utf8"
+        },
+        {
+          "contents": "78",
+          "control_path": "612fc3a9",
+          "error": "NonUtf8Path",
+          "name": "overlong-slash",
+          "path": "61c0af",
+          "rule": "path-not-utf8"
+        }
+      ],
+      "positive": [
+        {
+          "contents": "",
+          "item": {
+            "bytes": "",
+            "license": "",
+            "source_uri": "empty"
+          },
+          "name": "empty-file",
+          "path": "656d707479"
+        },
+        {
+          "contents": "efbbbf610d0a00ff",
+          "item": {
+            "bytes": "efbbbf610d0a00ff",
+            "license": "",
+            "source_uri": "bin/all"
+          },
+          "name": "contents-unchanged",
+          "path": "62696e2f616c6c"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "docs/file.bin"
+          },
+          "name": "relative-path",
+          "path": "646f63732f66696c652e62696e"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "folder/file?token=x"
+          },
+          "name": "relative-path-with-query-kept",
+          "path": "666f6c6465722f66696c653f746f6b656e3d78"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "not a uri"
+          },
+          "name": "not-a-uri-kept",
+          "path": "6e6f74206120757269"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://host/%xx?token=x"
+          },
+          "name": "invalid-percent-escape-kept",
+          "path": "68747470733a2f2f686f73742f2578783f746f6b656e3d78"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "docs/café.txt"
+          },
+          "name": "non-ascii-path-not-normalized",
+          "path": "646f63732f63616665cc812e747874"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.com/a"
+          },
+          "name": "userinfo-removed",
+          "path": "68747470733a2f2f757365723a70617373406578616d706c652e636f6d2f61"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "ftp://example.com:21/a"
+          },
+          "name": "userinfo-without-password-removed",
+          "path": "6674703a2f2f75736572406578616d706c652e636f6d3a32312f61"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://[2001:db8::1]:8443/a?ok=1"
+          },
+          "name": "userinfo-removed-from-ipv6-authority",
+          "path": "68747470733a2f2f753a70405b323030313a6462383a3a315d3a383434332f613f6f6b3d31"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.com/a@b?x=c@d"
+          },
+          "name": "at-sign-outside-authority-kept",
+          "path": "68747470733a2f2f6578616d706c652e636f6d2f6140623f783d634064"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "HTTPS://Example.COM/A?Keep=V"
+          },
+          "name": "scheme-and-host-case-kept",
+          "path": "48545450533a2f2f55736572404578616d706c652e434f4d2f413f4b6565703d56"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p?b=%2F&a=%2f&a=2"
+          },
+          "name": "order-and-spelling-of-kept-parameters",
+          "path": "68747470733a2f2f682f703f623d25324626746f6b656e3d3126613d25326626613d32"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p?x"
+          },
+          "name": "parameter-without-equals-removed",
+          "path": "68747470733a2f2f682f703f746f6b656e2678"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p?x=c=d"
+          },
+          "name": "value-containing-equals",
+          "path": "68747470733a2f2f682f703f7369673d613d6226783d633d64"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p"
+          },
+          "name": "all-parameters-removed-drops-question-mark",
+          "path": "68747470733a2f2f682f703f746f6b656e3d31266b65793d32"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p"
+          },
+          "name": "empty-query-dropped",
+          "path": "68747470733a2f2f682f703f"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p?a&&b"
+          },
+          "name": "empty-parameter-kept-between-others",
+          "path": "68747470733a2f2f682f703f61262662"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p#access_token=2"
+          },
+          "name": "fragment-kept",
+          "path": "68747470733a2f2f682f703f746f6b656e3d31236163636573735f746f6b656e3d32"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p#f?token=1"
+          },
+          "name": "question-mark-in-fragment-is-not-a-query",
+          "path": "68747470733a2f2f682f7023663f746f6b656e3d31"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "mailto:x@y#F"
+          },
+          "name": "no-authority-uri",
+          "path": "6d61696c746f3a7840793f746f6b656e3d612346"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p?tokens=1&my_key=2"
+          },
+          "name": "longer-name-kept",
+          "path": "68747470733a2f2f682f703f746f6b656e733d31266d795f6b65793d32"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p?%2574oken=1"
+          },
+          "name": "double-percent-encoding-decoded-once",
+          "path": "68747470733a2f2f682f703f25323537346f6b656e3d31"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p?api+key=1"
+          },
+          "name": "plus-is-not-decoded",
+          "path": "68747470733a2f2f682f703f6170692b6b65793d31"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://h/p?a=1;token=2"
+          },
+          "name": "semicolon-does-not-split",
+          "path": "68747470733a2f2f682f703f613d313b746f6b656e3d32"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-access_token",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6163636573735f746f6b656e3d31266b6565703d253266264143434553535f544f4b454e3d322625343163636573735f746f6b656e3d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-api_key",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6170695f6b65793d31266b6565703d253266264150495f4b45593d322625343170695f6b65793d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-apikey",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6170696b65793d31266b6565703d253266264150494b45593d322625343170696b65793d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-auth",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f617574683d31266b6565703d25326626415554483d32262534317574683d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-auth_token",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f617574685f746f6b656e3d31266b6565703d25326626415554485f544f4b454e3d32262534317574685f746f6b656e3d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-client_secret",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f636c69656e745f7365637265743d31266b6565703d25326626434c49454e545f5345435245543d32262534336c69656e745f7365637265743d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-code",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f636f64653d31266b6565703d25326626434f44453d32262534336f64653d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-credential",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f63726564656e7469616c3d31266b6565703d2532662643524544454e5449414c3d3226253433726564656e7469616c3d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-jwt",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6a77743d31266b6565703d253266264a57543d322625344177743d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-key",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6b65793d31266b6565703d253266264b45593d322625344265793d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-passwd",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7061737377643d31266b6565703d253266265041535357443d322625353061737377643d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-password",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f70617373776f72643d31266b6565703d2532662650415353574f52443d3226253530617373776f72643d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-pwd",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7077643d31266b6565703d253266265057443d322625353077643d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-secret",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7365637265743d31266b6565703d253266265345435245543d322625353365637265743d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-session",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f73657373696f6e3d31266b6565703d2532662653455353494f4e3d3226253533657373696f6e3d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-session_id",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f73657373696f6e5f69643d31266b6565703d2532662653455353494f4e5f49443d3226253533657373696f6e5f69643d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-sessionid",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f73657373696f6e69643d31266b6565703d2532662653455353494f4e49443d3226253533657373696f6e69643d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-sig",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7369673d31266b6565703d253266265349473d322625353369673d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-signature",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7369676e61747572653d31266b6565703d253266265349474e41545552453d322625353369676e61747572653d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-token",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f746f6b656e3d31266b6565703d25326626544f4b454e3d32262535346f6b656e3d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-x-amz-credential",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d616d7a2d63726564656e7469616c3d31266b6565703d25326626582d414d5a2d43524544454e5449414c3d32262535382d616d7a2d63726564656e7469616c3d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-x-amz-security-token",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d616d7a2d73656375726974792d746f6b656e3d31266b6565703d25326626582d414d5a2d53454355524954592d544f4b454e3d32262535382d616d7a2d73656375726974792d746f6b656e3d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-x-amz-signature",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d616d7a2d7369676e61747572653d31266b6565703d25326626582d414d5a2d5349474e41545552453d32262535382d616d7a2d7369676e61747572653d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-x-goog-credential",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d676f6f672d63726564656e7469616c3d31266b6565703d25326626582d474f4f472d43524544454e5449414c3d32262535382d676f6f672d63726564656e7469616c3d33267a2366726167"
+        },
+        {
+          "contents": "78",
+          "item": {
+            "bytes": "78",
+            "license": "",
+            "source_uri": "https://example.org/p?keep=%2f&z#frag"
+          },
+          "name": "secret-parameter-x-goog-signature",
+          "path": "68747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d676f6f672d7369676e61747572653d31266b6565703d25326626582d474f4f472d5349474e41545552453d32262535382d676f6f672d7369676e61747572653d33267a2366726167"
+        }
+      ],
+      "rejected_rows": [
+        {
+          "error": "InvalidExtractionParams(\"file/whole v1 takes no parameters\")",
+          "name": "any-parameter",
+          "params": [
+            [
+              "field",
+              "/t"
+            ]
+          ],
+          "rule": "unknown-parameter",
+          "stage": "profile"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "accepted_rows": [
+        {
+          "params": [
+            [
+              "field",
+              "/t"
+            ]
+          ]
+        },
+        {
+          "params": [
+            [
+              "field",
+              "/a~1b/0"
+            ],
+            [
+              "uri_field",
+              "/u"
+            ]
+          ]
+        },
+        {
+          "params": [
+            [
+              "field",
+              "/t"
+            ],
+            [
+              "license_field",
+              "/l"
+            ],
+            [
+              "uri_field",
+              "/u"
+            ]
+          ]
+        }
+      ],
+      "id": "jsonl/field",
+      "kind": "extraction",
+      "negative": [
+        {
+          "control_input": "7b2274223a2261227d0a7b2274223a2262227d0a",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2261227d0a0a7b2274223a2262227d0a",
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "error": "InvalidJson"
+            },
+            {
+              "bytes": "62",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "interior-empty-line",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "empty-line"
+        },
+        {
+          "control_input": "7b2274223a2261227d0a",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2261227d0a0a",
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "second-trailing-empty-line",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "empty-line"
+        },
+        {
+          "control_input": "7b2274223a2261227d0d0a",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2261227d0a0d0a",
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "cr-only-line",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "empty-line"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a22ff227d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "invalid-utf8-in-content",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "invalid-utf8"
+        },
+        {
+          "control_input": "7b2274223a2278222c226e223a2279227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c226e223a22eda080227d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "invalid-utf8-in-unused-field",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "invalid-utf8"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a227822",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "truncated-object",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "invalid-json"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c7d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "trailing-comma",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "invalid-json"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278227d207b7d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "trailing-data",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "invalid-json"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "efbbbf7b2274223a2278227d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "leading-bom",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "invalid-json"
+        },
+        {
+          "control_input": "7b2274223a2278222c226e223a307d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c226e223a4e614e7d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "nan-literal",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "invalid-json"
+        },
+        {
+          "control_input": "7b2274223a22615c7462227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a22610962227d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "raw-control-character-in-string",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "invalid-json"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c2274223a2279227d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "duplicate-content-key",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "duplicate-key"
+        },
+        {
+          "control_input": "7b2274223a2278222c226e223a7b2261223a312c2262223a327d7d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c226e223a7b2261223a312c2261223a327d7d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "duplicate-nested-key",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "duplicate-key"
+        },
+        {
+          "control_input": "7b2274223a2278222c226e223a5b302c7b2261223a312c2262223a317d5d7d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c226e223a5b302c7b2261223a312c2261223a317d5d7d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "duplicate-key-inside-array",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "duplicate-key"
+        },
+        {
+          "control_input": "7b2274223a2278222c2261223a312c225c7530303632223a327d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c2261223a312c225c7530303631223a327d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "duplicate-key-after-unescaping",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "duplicate-key"
+        },
+        {
+          "control_input": "7b2274223a225c75643830305c7564633030227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a225c7564383030227d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "lone-high-surrogate",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "unpaired-surrogate"
+        },
+        {
+          "control_input": "7b2274223a2278222c226e223a225c7565303030227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c226e223a225c7564666666227d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "lone-low-surrogate",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "unpaired-surrogate"
+        },
+        {
+          "control_input": "7b2274223a2278222c226e223a225c75643830305c7564633431227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c226e223a225c75643830305c7530303431227d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "high-surrogate-before-non-surrogate",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "unpaired-surrogate"
+        },
+        {
+          "control_input": "7b2274223a2278222c225c7564376666223a317d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c225c7564383030223a317d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "surrogate-in-key",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "unpaired-surrogate"
+        },
+        {
+          "control_input": "7b2274223a2278222c226e223a5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b305d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d7d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c226e223a5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b305d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d7d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "129-nested-arrays",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "nesting-too-deep"
+        },
+        {
+          "control_input": "7b2274223a2278222c226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a307d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidJson",
+          "input": "7b2274223a2278222c226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a307d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+          "lines": [
+            {
+              "error": "InvalidJson"
+            }
+          ],
+          "name": "129-nested-objects",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "nesting-too-deep"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "NotObject",
+          "input": "5b2278225d",
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
+          "name": "root-array",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "not-an-object"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "NotObject",
+          "input": "227822",
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
+          "name": "root-string",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "not-an-object"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "NotObject",
+          "input": "31",
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
+          "name": "root-number",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "not-an-object"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "NotObject",
+          "input": "6e756c6c",
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
+          "name": "root-null",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "not-an-object"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "NotObject",
+          "input": "74727565",
+          "lines": [
+            {
+              "error": "NotObject"
+            }
+          ],
+          "name": "root-boolean",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "not-an-object"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "MissingContent",
+          "input": "7b2254223a2278227d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "field-absent",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "content-absent"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "MissingContent",
+          "input": "7b2274223a317d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "content-number",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "content-not-string"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "MissingContent",
+          "input": "7b2274223a6e756c6c7d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "content-null",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "content-not-string"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "MissingContent",
+          "input": "7b2274223a66616c73657d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "content-boolean",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "content-not-string"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "MissingContent",
+          "input": "7b2274223a5b2278225d7d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "content-array",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "content-not-string"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "MissingContent",
+          "input": "7b2274223a7b2274223a2278227d7d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "content-object",
+          "params": {
+            "field": "/t"
+          },
+          "rule": "content-not-string"
+        },
+        {
+          "control_input": "7b2261223a5b2278222c2279225d7d",
+          "control_params": {
+            "field": "/a/1"
+          },
+          "error": "MissingContent",
+          "input": "7b2261223a5b2278222c2279225d7d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "array-index-leading-zero",
+          "params": {
+            "field": "/a/01"
+          },
+          "rule": "content-absent"
+        },
+        {
+          "control_input": "7b2261223a5b2278222c2279225d7d",
+          "control_params": {
+            "field": "/a/1"
+          },
+          "error": "MissingContent",
+          "input": "7b2261223a5b2278222c2279225d7d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "array-index-past-end",
+          "params": {
+            "field": "/a/2"
+          },
+          "rule": "content-absent"
+        },
+        {
+          "control_input": "7b2261223a5b2278225d7d",
+          "control_params": {
+            "field": "/a/0"
+          },
+          "error": "MissingContent",
+          "input": "7b2261223a5b2278225d7d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "array-index-dash",
+          "params": {
+            "field": "/a/-"
+          },
+          "rule": "content-absent"
+        },
+        {
+          "control_input": "7b2261223a5b2278225d7d",
+          "control_params": {
+            "field": "/a/0"
+          },
+          "error": "MissingContent",
+          "input": "7b2261223a5b2278225d7d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "array-index-signed",
+          "params": {
+            "field": "/a/+0"
+          },
+          "rule": "content-absent"
+        },
+        {
+          "control_input": "7b2261223a5b2278225d7d",
+          "control_params": {
+            "field": "/a/0"
+          },
+          "error": "MissingContent",
+          "input": "7b2261223a5b2278225d7d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "array-index-empty",
+          "params": {
+            "field": "/a/"
+          },
+          "rule": "content-absent"
+        },
+        {
+          "control_input": "7b2261223a2278227d",
+          "control_params": {
+            "field": "/a"
+          },
+          "error": "MissingContent",
+          "input": "7b2261223a2278227d",
+          "lines": [
+            {
+              "error": "MissingContent"
+            }
+          ],
+          "name": "pointer-through-string",
+          "params": {
+            "field": "/a/0"
+          },
+          "rule": "content-absent"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidPointer",
+          "input": "7b2274223a2278227d",
+          "lines": null,
+          "name": "field-without-slash",
+          "params": {
+            "field": "t"
+          },
+          "rule": "invalid-pointer"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidPointer",
+          "input": "7b2274223a2278227d",
+          "lines": null,
+          "name": "field-unknown-escape",
+          "params": {
+            "field": "/t~2"
+          },
+          "rule": "invalid-pointer"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t"
+          },
+          "error": "InvalidPointer",
+          "input": "7b2274223a2278227d",
+          "lines": null,
+          "name": "field-trailing-tilde",
+          "params": {
+            "field": "/t~"
+          },
+          "rule": "invalid-pointer"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          },
+          "error": "InvalidPointer",
+          "input": "7b2274223a2278227d",
+          "lines": null,
+          "name": "uri-field-without-slash",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "u"
+          },
+          "rule": "invalid-pointer"
+        },
+        {
+          "control_input": "7b2274223a2278227d",
+          "control_params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          },
+          "error": "InvalidPointer",
+          "input": "7b2274223a2278227d",
+          "lines": null,
+          "name": "license-field-unknown-escape",
+          "params": {
+            "field": "/t",
+            "license_field": "/~x",
+            "uri_field": "/u"
+          },
+          "rule": "invalid-pointer"
+        }
+      ],
+      "positive": [
+        {
+          "input": "7b2274223a2268656c6c6f222c2275223a2268747470733a2f2f753a7040682f3f746f6b656e3d78266f6b3d31222c226c223a224343302d312e30227d",
+          "lines": [
+            {
+              "bytes": "68656c6c6f",
+              "license": "CC0-1.0",
+              "source_uri": "https://h/?ok=1"
+            }
+          ],
+          "name": "uri-and-license",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "absent-optional-values-are-empty",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a372c226c223a5b2261225d7d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "non-string-optional-values-are-empty",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a22612f623f746f6b656e3d31222c226c223a22227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "a/b?token=1"
+            }
+          ],
+          "name": "relative-source-uri-kept",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "",
+          "lines": [],
+          "name": "empty-input-has-no-lines",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a2261227d0a7b2274223a2262227d0a",
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "bytes": "62",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "one-trailing-empty-line-ignored",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a2261227d0a7b2274223a2262227d",
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "bytes": "62",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "last-line-without-lf",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a2261227d0d0a7b2274223a2262227d0d",
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "bytes": "62",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "one-trailing-cr-removed",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "20097b2274223a2261227d0d0d0a",
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "further-cr-is-json-whitespace",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a2261227d0a0a5b5d0a7b7d0a7b2274223a2262227d0a",
+          "lines": [
+            {
+              "bytes": "61",
+              "license": "",
+              "source_uri": ""
+            },
+            {
+              "error": "InvalidJson"
+            },
+            {
+              "error": "NotObject"
+            },
+            {
+              "error": "MissingContent"
+            },
+            {
+              "bytes": "62",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "rejected-lines-are-reported-in-place",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a22efbbbf65cc815c725c6e20227d",
+          "lines": [
+            {
+              "bytes": "efbbbf65cc810d0a20",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "item-is-not-normalized",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a225c75303034315c75643833645c75646530305c745c2f227d",
+          "lines": [
+            {
+              "bytes": "41f09f9880092f",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "escapes-and-surrogate-pair-decoded",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a22227d",
+          "lines": [
+            {
+              "bytes": "",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "empty-string-item",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b22612f62223a7b226d7e6e223a7b227e31223a2276227d7d7d",
+          "lines": [
+            {
+              "bytes": "76",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "pointer-escapes",
+          "params": {
+            "field": "/a~1b/m~0n/~01"
+          }
+        },
+        {
+          "input": "7b2261223a5b5b302c312c322c332c342c352c362c372c382c392c2274656e225d5d7d",
+          "lines": [
+            {
+              "bytes": "74656e",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "pointer-array-index",
+          "params": {
+            "field": "/a/0/10"
+          }
+        },
+        {
+          "input": "7b22223a2276227d",
+          "lines": [
+            {
+              "bytes": "76",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "pointer-empty-token",
+          "params": {
+            "field": "/"
+          }
+        },
+        {
+          "input": "7b223031223a2276227d",
+          "lines": [
+            {
+              "bytes": "76",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "pointer-numeric-object-key",
+          "params": {
+            "field": "/01"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c226e223a31653939393939392c226d223a3132333435363738393031323334353637383930313233343536373839307d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "numbers-are-not-converted",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2261223a7b226b223a317d2c2262223a5b7b226b223a327d2c7b226b223a337d5d7d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "same-key-in-sibling-objects",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c226e223a5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b305d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d7d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "nesting-128-arrays-under-limit",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a7b226e223a307d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": ""
+            }
+          ],
+          "name": "nesting-128-objects-under-limit",
+          "params": {
+            "field": "/t"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a22646f63732f66696c652e62696e227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "docs/file.bin"
+            }
+          ],
+          "name": "source-uri-relative-path",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a22666f6c6465722f66696c653f746f6b656e3d78227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "folder/file?token=x"
+            }
+          ],
+          "name": "source-uri-relative-path-with-query-kept",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a226e6f74206120757269227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "not a uri"
+            }
+          ],
+          "name": "source-uri-not-a-uri-kept",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f686f73742f2578783f746f6b656e3d78227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://host/%xx?token=x"
+            }
+          ],
+          "name": "source-uri-invalid-percent-escape-kept",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a22646f63732f63616665cc812e747874227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "docs/café.txt"
+            }
+          ],
+          "name": "source-uri-non-ascii-path-not-normalized",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a70617373406578616d706c652e636f6d2f61227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.com/a"
+            }
+          ],
+          "name": "source-uri-userinfo-removed",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a226674703a2f2f75736572406578616d706c652e636f6d3a32312f61227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "ftp://example.com:21/a"
+            }
+          ],
+          "name": "source-uri-userinfo-without-password-removed",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f753a70405b323030313a6462383a3a315d3a383434332f613f6f6b3d31227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://[2001:db8::1]:8443/a?ok=1"
+            }
+          ],
+          "name": "source-uri-userinfo-removed-from-ipv6-authority",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f6578616d706c652e636f6d2f6140623f783d634064227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.com/a@b?x=c@d"
+            }
+          ],
+          "name": "source-uri-at-sign-outside-authority-kept",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2248545450533a2f2f55736572404578616d706c652e434f4d2f413f4b6565703d56227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "HTTPS://Example.COM/A?Keep=V"
+            }
+          ],
+          "name": "source-uri-scheme-and-host-case-kept",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f623d25324626746f6b656e3d3126613d25326626613d32227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p?b=%2F&a=%2f&a=2"
+            }
+          ],
+          "name": "source-uri-order-and-spelling-of-kept-parameters",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f746f6b656e2678227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p?x"
+            }
+          ],
+          "name": "source-uri-parameter-without-equals-removed",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f7369673d613d6226783d633d64227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p?x=c=d"
+            }
+          ],
+          "name": "source-uri-value-containing-equals",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f746f6b656e3d31266b65793d32227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p"
+            }
+          ],
+          "name": "source-uri-all-parameters-removed-drops-question-mark",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p"
+            }
+          ],
+          "name": "source-uri-empty-query-dropped",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f61262662227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p?a&&b"
+            }
+          ],
+          "name": "source-uri-empty-parameter-kept-between-others",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f746f6b656e3d31236163636573735f746f6b656e3d32227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p#access_token=2"
+            }
+          ],
+          "name": "source-uri-fragment-kept",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f7023663f746f6b656e3d31227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p#f?token=1"
+            }
+          ],
+          "name": "source-uri-question-mark-in-fragment-is-not-a-query",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a226d61696c746f3a7840793f746f6b656e3d612346227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "mailto:x@y#F"
+            }
+          ],
+          "name": "source-uri-no-authority-uri",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f746f6b656e733d31266d795f6b65793d32227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p?tokens=1&my_key=2"
+            }
+          ],
+          "name": "source-uri-longer-name-kept",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f25323537346f6b656e3d31227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p?%2574oken=1"
+            }
+          ],
+          "name": "source-uri-double-percent-encoding-decoded-once",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f6170692b6b65793d31227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p?api+key=1"
+            }
+          ],
+          "name": "source-uri-plus-is-not-decoded",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f682f703f613d313b746f6b656e3d32227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://h/p?a=1;token=2"
+            }
+          ],
+          "name": "source-uri-semicolon-does-not-split",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6163636573735f746f6b656e3d31266b6565703d253266264143434553535f544f4b454e3d322625343163636573735f746f6b656e3d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-access_token",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6170695f6b65793d31266b6565703d253266264150495f4b45593d322625343170695f6b65793d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-api_key",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6170696b65793d31266b6565703d253266264150494b45593d322625343170696b65793d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-apikey",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f617574683d31266b6565703d25326626415554483d32262534317574683d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-auth",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f617574685f746f6b656e3d31266b6565703d25326626415554485f544f4b454e3d32262534317574685f746f6b656e3d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-auth_token",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f636c69656e745f7365637265743d31266b6565703d25326626434c49454e545f5345435245543d32262534336c69656e745f7365637265743d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-client_secret",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f636f64653d31266b6565703d25326626434f44453d32262534336f64653d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-code",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f63726564656e7469616c3d31266b6565703d2532662643524544454e5449414c3d3226253433726564656e7469616c3d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-credential",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6a77743d31266b6565703d253266264a57543d322625344177743d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-jwt",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f6b65793d31266b6565703d253266264b45593d322625344265793d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-key",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7061737377643d31266b6565703d253266265041535357443d322625353061737377643d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-passwd",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f70617373776f72643d31266b6565703d2532662650415353574f52443d3226253530617373776f72643d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-password",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7077643d31266b6565703d253266265057443d322625353077643d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-pwd",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7365637265743d31266b6565703d253266265345435245543d322625353365637265743d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-secret",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f73657373696f6e3d31266b6565703d2532662653455353494f4e3d3226253533657373696f6e3d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-session",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f73657373696f6e5f69643d31266b6565703d2532662653455353494f4e5f49443d3226253533657373696f6e5f69643d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-session_id",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f73657373696f6e69643d31266b6565703d2532662653455353494f4e49443d3226253533657373696f6e69643d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-sessionid",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7369673d31266b6565703d253266265349473d322625353369673d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-sig",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f7369676e61747572653d31266b6565703d253266265349474e41545552453d322625353369676e61747572653d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-signature",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f746f6b656e3d31266b6565703d25326626544f4b454e3d32262535346f6b656e3d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-token",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d616d7a2d63726564656e7469616c3d31266b6565703d25326626582d414d5a2d43524544454e5449414c3d32262535382d616d7a2d63726564656e7469616c3d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-x-amz-credential",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d616d7a2d73656375726974792d746f6b656e3d31266b6565703d25326626582d414d5a2d53454355524954592d544f4b454e3d32262535382d616d7a2d73656375726974792d746f6b656e3d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-x-amz-security-token",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d616d7a2d7369676e61747572653d31266b6565703d25326626582d414d5a2d5349474e41545552453d32262535382d616d7a2d7369676e61747572653d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-x-amz-signature",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d676f6f672d63726564656e7469616c3d31266b6565703d25326626582d474f4f472d43524544454e5449414c3d32262535382d676f6f672d63726564656e7469616c3d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-x-goog-credential",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        },
+        {
+          "input": "7b2274223a2278222c2275223a2268747470733a2f2f757365723a7077406578616d706c652e6f72672f703f782d676f6f672d7369676e61747572653d31266b6565703d25326626582d474f4f472d5349474e41545552453d32262535382d676f6f672d7369676e61747572653d33267a2366726167227d",
+          "lines": [
+            {
+              "bytes": "78",
+              "license": "",
+              "source_uri": "https://example.org/p?keep=%2f&z#frag"
+            }
+          ],
+          "name": "source-uri-secret-parameter-x-goog-signature",
+          "params": {
+            "field": "/t",
+            "license_field": "/l",
+            "uri_field": "/u"
+          }
+        }
+      ],
+      "rejected_rows": [
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 requires field\")",
+          "name": "no-parameters",
+          "params": [],
+          "rule": "field-required",
+          "stage": "profile"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 requires field\")",
+          "name": "only-optional-parameters",
+          "params": [
+            [
+              "uri_field",
+              "/u"
+            ]
+          ],
+          "rule": "field-required",
+          "stage": "profile"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 takes only field, uri_field and license_field\")",
+          "name": "extra-parameter",
+          "params": [
+            [
+              "field",
+              "/t"
+            ],
+            [
+              "encoding",
+              "/e"
+            ]
+          ],
+          "rule": "unknown-parameter",
+          "stage": "profile"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 takes only field, uri_field and license_field\")",
+          "name": "parameter-name-case",
+          "params": [
+            [
+              "Field",
+              "/t"
+            ]
+          ],
+          "rule": "unknown-parameter",
+          "stage": "profile"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 parameters must be RFC 6901 pointers\")",
+          "name": "field-not-a-pointer",
+          "params": [
+            [
+              "field",
+              "t"
+            ]
+          ],
+          "rule": "invalid-pointer",
+          "stage": "profile"
+        },
+        {
+          "error": "InvalidExtractionParams(\"jsonl/field v1 parameters must be RFC 6901 pointers\")",
+          "name": "license-field-bad-escape",
+          "params": [
+            [
+              "field",
+              "/t"
+            ],
+            [
+              "license_field",
+              "/~2"
+            ]
+          ],
+          "rule": "invalid-pointer",
+          "stage": "profile"
+        },
+        {
+          "error": "DuplicateParam(\"field\")",
+          "name": "repeated-field",
+          "params": [
+            [
+              "field",
+              "/a"
+            ],
+            [
+              "field",
+              "/b"
+            ]
+          ],
+          "rule": "duplicate-parameter",
+          "stage": "table"
+        },
+        {
+          "error": "EmptyField(\"param_value\")",
+          "name": "empty-pointer-value",
+          "params": [
+            [
+              "field",
+              ""
+            ]
+          ],
+          "rule": "empty-value",
+          "stage": "table"
+        },
+        {
+          "error": "NotNfc(\"param_value\")",
+          "name": "pointer-not-nfc",
+          "params": [
+            [
+              "field",
+              "/é"
+            ]
+          ],
+          "rule": "value-not-nfc",
+          "stage": "table"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "id": "bytes/raw",
+      "kind": "canonicalization",
+      "negative": [],
+      "positive": [
+        {
+          "input": "",
+          "name": "empty",
+          "output": ""
+        },
+        {
+          "input": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+          "name": "every-byte-value",
+          "output": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+        },
+        {
+          "input": "61ffc3",
+          "name": "invalid-utf8-kept",
+          "output": "61ffc3"
+        },
+        {
+          "input": "efbbbf610d0a620d63",
+          "name": "bom-and-newlines-kept",
+          "output": "efbbbf610d0a620d63"
+        },
+        {
+          "input": "65cc81",
+          "name": "decomposed-text-kept",
+          "output": "65cc81"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "id": "text/utf8-nfc",
+      "kind": "canonicalization",
+      "negative": [
+        {
+          "control_input": "61c3bf",
+          "error": "InvalidUtf8",
+          "input": "61ff",
+          "name": "invalid-byte",
+          "rule": "invalid-utf8"
+        },
+        {
+          "control_input": "c280",
+          "error": "InvalidUtf8",
+          "input": "80",
+          "name": "lone-continuation-byte",
+          "rule": "invalid-utf8"
+        },
+        {
+          "control_input": "61e282ac",
+          "error": "InvalidUtf8",
+          "input": "61e282",
+          "name": "truncated-sequence",
+          "rule": "invalid-utf8"
+        },
+        {
+          "control_input": "2f",
+          "error": "InvalidUtf8",
+          "input": "c0af",
+          "name": "overlong-two-bytes",
+          "rule": "invalid-utf8"
+        },
+        {
+          "control_input": "e0a080",
+          "error": "InvalidUtf8",
+          "input": "e080af",
+          "name": "overlong-three-bytes",
+          "rule": "invalid-utf8"
+        },
+        {
+          "control_input": "ed9fbf",
+          "error": "InvalidUtf8",
+          "input": "eda080",
+          "name": "encoded-surrogate",
+          "rule": "invalid-utf8"
+        },
+        {
+          "control_input": "f48fbfbf",
+          "error": "InvalidUtf8",
+          "input": "f4908080",
+          "name": "above-u-10ffff",
+          "rule": "invalid-utf8"
+        },
+        {
+          "control_input": "6100",
+          "error": "InvalidUtf8",
+          "input": "fffe6100",
+          "name": "utf16-byte-order-mark",
+          "rule": "invalid-utf8"
+        }
+      ],
+      "positive": [
+        {
+          "input": "",
+          "name": "empty",
+          "output": ""
+        },
+        {
+          "input": "412062094320200a",
+          "name": "ascii-unchanged",
+          "output": "412062094320200a"
+        },
+        {
+          "input": "efbbbf",
+          "name": "only-bom",
+          "output": ""
+        },
+        {
+          "input": "efbbbf78",
+          "name": "one-leading-bom-stripped",
+          "output": "78"
+        },
+        {
+          "input": "efbbbfefbbbf78",
+          "name": "second-bom-kept",
+          "output": "efbbbf78"
+        },
+        {
+          "input": "78efbbbf",
+          "name": "interior-bom-kept",
+          "output": "78efbbbf"
+        },
+        {
+          "input": "610d0a620d0a",
+          "name": "crlf-to-lf",
+          "output": "610a620a"
+        },
+        {
+          "input": "610d620d",
+          "name": "lone-cr-to-lf",
+          "output": "610a620a"
+        },
+        {
+          "input": "610d0d0a62",
+          "name": "cr-cr-lf",
+          "output": "610a0a62"
+        },
+        {
+          "input": "610a0d62",
+          "name": "lf-cr",
+          "output": "610a0a62"
+        },
+        {
+          "input": "efbbbf0d0a",
+          "name": "bom-then-crlf",
+          "output": "0a"
+        },
+        {
+          "input": "610b0cc285e280a8e280a962",
+          "name": "other-line-separators-kept",
+          "output": "610b0cc285e280a8e280a962"
+        },
+        {
+          "input": "20204120c2a0207a090020",
+          "name": "no-trim-case-or-whitespace-change",
+          "output": "20204120c2a0207a090020"
+        },
+        {
+          "input": "65cc81",
+          "name": "compose",
+          "output": "c3a9"
+        },
+        {
+          "input": "c3a9",
+          "name": "precomposed-unchanged",
+          "output": "c3a9"
+        },
+        {
+          "input": "e284ab",
+          "name": "singleton-angstrom",
+          "output": "c385"
+        },
+        {
+          "input": "e284a6",
+          "name": "singleton-ohm",
+          "output": "cea9"
+        },
+        {
+          "input": "e0a598",
+          "name": "composition-exclusion",
+          "output": "e0a495e0a4bc"
+        },
+        {
+          "input": "71cc87cca3",
+          "name": "canonical-reordering",
+          "output": "71cca3cc87"
+        },
+        {
+          "input": "e18480e185a1e186a8",
+          "name": "hangul-composition",
+          "output": "eab081"
+        },
+        {
+          "input": "efac81efbca1e291a0c2b2",
+          "name": "compatibility-characters-kept",
+          "output": "efac81efbca1e291a0c2b2"
+        },
+        {
+          "input": "f096849ef096849e",
+          "name": "unicode-16-composition",
+          "output": "f09684a1"
+        },
+        {
+          "input": "71e1ab8fcca3",
+          "name": "unicode-17-reordering",
+          "output": "71cca3e1ab8f"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "accepted_rows": [
+        {
+          "bands": 20,
+          "id": "text/minhash-120",
+          "rows": 6,
+          "threshold": 1,
+          "version": 1
+        },
+        {
+          "bands": 20,
+          "id": "text/minhash-120",
+          "rows": 6,
+          "threshold": 84,
+          "version": 1
+        },
+        {
+          "bands": 20,
+          "id": "text/minhash-120",
+          "rows": 6,
+          "threshold": 120,
+          "version": 1
+        }
+      ],
+      "id": "text/minhash-120",
+      "kind": "fingerprint",
+      "negative": [
+        {
+          "control_input": "6f6e652074776f20746872656520666f75722066697665",
+          "error": "InvalidUtf8",
+          "input": "6f6e652074776f20746872656520666f75722066697665ff",
+          "name": "item-not-utf8",
+          "rule": "invalid-utf8",
+          "stage": "item"
+        },
+        {
+          "error": "UnknownFpProfile(\"image/pdq-256@1\")",
+          "name": "other-profile-id",
+          "row": {
+            "bands": 20,
+            "id": "image/pdq-256",
+            "rows": 6,
+            "threshold": 84,
+            "version": 1
+          },
+          "rule": "unknown-profile",
+          "stage": "row"
+        },
+        {
+          "error": "UnknownFpProfile(\"text/minhash-120@0\")",
+          "name": "version-0",
+          "row": {
+            "bands": 20,
+            "id": "text/minhash-120",
+            "rows": 6,
+            "threshold": 84,
+            "version": 0
+          },
+          "rule": "unknown-profile",
+          "stage": "row"
+        },
+        {
+          "error": "UnknownFpProfile(\"text/minhash-120@2\")",
+          "name": "version-2",
+          "row": {
+            "bands": 20,
+            "id": "text/minhash-120",
+            "rows": 6,
+            "threshold": 84,
+            "version": 2
+          },
+          "rule": "unknown-profile",
+          "stage": "row"
+        },
+        {
+          "error": "InvalidFpParams(\"text/minhash-120 v1 requires b = 20, r = 6\")",
+          "name": "bands-19",
+          "row": {
+            "bands": 19,
+            "id": "text/minhash-120",
+            "rows": 6,
+            "threshold": 84,
+            "version": 1
+          },
+          "rule": "banding",
+          "stage": "row"
+        },
+        {
+          "error": "InvalidFpParams(\"text/minhash-120 v1 requires b = 20, r = 6\")",
+          "name": "rows-5",
+          "row": {
+            "bands": 20,
+            "id": "text/minhash-120",
+            "rows": 5,
+            "threshold": 84,
+            "version": 1
+          },
+          "rule": "banding",
+          "stage": "row"
+        },
+        {
+          "error": "InvalidFpParams(\"threshold must be 1..=120 slots\")",
+          "name": "threshold-0",
+          "row": {
+            "bands": 20,
+            "id": "text/minhash-120",
+            "rows": 6,
+            "threshold": 0,
+            "version": 1
+          },
+          "rule": "threshold",
+          "stage": "row"
+        },
+        {
+          "error": "InvalidFpParams(\"threshold must be 1..=120 slots\")",
+          "name": "threshold-121",
+          "row": {
+            "bands": 20,
+            "id": "text/minhash-120",
+            "rows": 6,
+            "threshold": 121,
+            "version": 1
+          },
+          "rule": "threshold",
+          "stage": "row"
+        }
+      ],
+      "positive": [
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [],
+          "input": "",
+          "name": "empty",
+          "normalized": ""
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [],
+          "input": "212121202d2d2d20f09f9880",
+          "name": "no-letters-or-numbers",
+          "normalized": ""
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [],
+          "input": "6f6e652074776f20746872656520666f7572",
+          "name": "four-tokens",
+          "normalized": "one two three four"
+        },
+        {
+          "band_keys": [
+            [
+              "79b6d147939ed32396936cac8a9ac35fb6b056d650ec2f5dbe7fe67420c08d6b",
+              "9e8c73b947b41a38fb2bb41d5b812169b634354ff21baacb7b5e40418f0704c8",
+              "8b33730d221057fb406fab8677ce71cc20ea223998c1efd1d7fa7fd9caaa44ff",
+              "481b5d220a7fe10689dbce6b22013b5474ccef9f781f5da8b0b7e733041ba735",
+              "35bb7a0356ee3a48ee17d074ac28dc0dbeb959267a55000895f3096f18285ea2",
+              "0ed9f5aaa7ec2a033b6d72e920699abd63f9a3af869e7090bf5cb00d2a778b1e",
+              "12c390e4e470f50861c21efddc4bf796cfe63de67979c31be21857956475ca43",
+              "69b0e50b9507722f2055418549af29075301f74b4b0085a0f468d2043360796a",
+              "500c6455a46149c813ef67779226ebd9a673100cd38ad5788ddc4b7bf6ab335c",
+              "e9f17c6aa2110386fbea2e65d5ceab0e965756ebd8074e01d1e5a6246e05ab1c",
+              "dea194749d1ad91701186bea10cfdc8af0f02d7ce72ca6422d5739b9f9e1da68",
+              "f8ffb93131520827322c20c351f5ad6a06e17840860ab9f18c8c22b9478f626e",
+              "f3d186c6b30bcdcfaf2f31c97fea317bc92f8a42a7b86754b5f140bec8a73aa8",
+              "3e9350024d7291b75a0ad4742c023ba17f558e0a034ed736b787fbfbbc5e3582",
+              "aeded061a2563339e826a931d85bd6b132bf9f0ced2665ec61df2eebab64db7e",
+              "4a3931ae175837c22e847a4792dfd6ddfe32e63fed99d4615c0a7057915eae85",
+              "7dfed3bb6991beaec8b4a61f10c18d33b824d6f2d7630264fbe124ee481d8391",
+              "979775e39ad49a247bf714da730dc6ebaf56fc4eaf3c98635dd4c601f04f561b",
+              "d2e4cfc5ed2f322bdf4a62b531db1129fa31fdc548c79564289c3182284bfa75",
+              "41c33612efabd3056df9447e32b0bb50414528e116ef0a6b66a599cfdbc28f68"
+            ]
+          ],
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "53e40a3677b2ffee4a6d583d10fcc370960575c31765f9b1cb57fa0bc3cc1fce4c8baf88afb7c229270378018f0acfeea4843c39bfb886550e60d936a2eb2b1618588ba7893cbaf3ee0e226ebce6a04d850752d72ef2dae883693c0181d2ba340e94a1943f61cd81e4da63ddf72f5fae7561dcfd173dbc1b17df9268b2d6e6c0d516f7a39809cb1f44010ca25b525228160688a3e0a760834cfffb6616b02919486682ff6faf33d633bfeef9cae20d84c61668551f920a852eb2b0bec8ff6467ce2b9a5f487df4167ea28d2db3db08c402ac9c2e4144e51b64fa3b9fbb8ad3aab3f254be1cea44fbaa7f9599ae5d44876fde5863b95bcb1a50bd74316c49e977ae1de2f039fa8fdf5c83798c074686a8af9a4db7c7c194cd257009ca21a7eba512e460da775d1febec31af2048ca36f1183fd24e0a2b6afe625117db85621b15c257800a5d329110413236ddcef4ce3e0355a5af69387493fe2e715c7ceb6a91455128d046d223e76764e5cde6888d630e555e26c5b19b670f68c91a24b4ca15d96dd8ee344593bba7c81966062ad504f57572d602c62290e1efde21215951d91a68b9b4cc074576064653157925b75ea5af39e561c4d862ad167eb1c98f54c03702f26c33e92b2257b967756be4d301c20b08667cc15f9f3e5923c02b656b7c"
+          ],
+          "input": "6f6e652074776f20746872656520666f75722066697665",
+          "name": "five-tokens",
+          "normalized": "one two three four five"
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "327dce49353435f517cc4eec28835c6c6b25cbdb56f71e14288f2db05e5e431d3a4c83a135b56ae6018f0d864697a9d0268bc9a5546be44504b8ce2c2ac2c5b33e4835144042639a8bf4c1883631bb5b515060a60fdf9d9038d01c425866682e25468ae1895298a51879d6b50bcfbe0d30fecbdd2bfe6ba98a03ce397e465e2a6b7243c21b250ad314b5d3d353e88538494270f715c3996920ff9b117cefce072fc5e26123a6ae2014a65c812224e14955b1cf0529a7d9ec05ad3cdd777e49943c4699cd2146f8491dc3ae2394b70620004dca1b008bdc3475d3dcfa0c66d6461af46aaf7cfdf1cb2994e5229833dd841e229734448d21ad4ba639c60769b56e56a6f24f325dd722d756d25341c2c99623b63a3700eab5519ec274aa77a76c8a1206891844fb131b3206499d481ec0e80e0885270d52f12b07803c69234ff343273ca494756c261c17387cec87f02c5c3879b9f950ff91e90ee8b0f229d755d3987e86ca282c9f0927de94dc3f7402cc5045dd00075c43284e9566d5289fa08071422ae25355c8085ee22b517b2fa3802b10781526a4314518ff9be2043206b73281c0d32d053102e07aaa791fdd8f8a48909d3e66423a445affda996f3865872d0bfdd91cc1b70e7558ffdb217dccde13a84c7f8a23580471f5f8f5125179b9"
+          ],
+          "input": "202054686520517569636b2d42726f776e2020464f582c0a6a756d70735f6f76657220343221",
+          "name": "ascii-case-and-separator-runs",
+          "normalized": "the quick brown fox jumps over 42"
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "6650dd27cadeb49786a516dbd7505aa3f0dda6d5088094d3a705eadabe563af4c588415953aaf154b50569ec3903cdeb39d1f266d40271e8cd5f26e1db096c9fcc134adce3fc697773297c36e6e03b6ca6c35a56503afd54c836f1e9cf50b56e7a25b819fa9ca1358a36ab8c1bf55e9788e8199db87de96264d8dbe7a2c266d762405d582ef2c00e6eaa7ff817b51ef5114a42f89d306d9f2c8c3ec35ff5b56c37e6b502bde6b0c9ffa0f270a17dc772e2c22bfdee46b7e7f442b07f47f5b573cc4b2dfb5562276517fc46c7412e022e0008dc26702190ae798a87ee225043179561fbd8452a050168a90151263dbba53eeae5b71910f1444f7b0e2743985c95c2681935d83f4647f2f93e281447c1d376c7ff6f86559f0818877eb33e0a19f2449fa32a982f4b73f8d4358637cd26c184a8d3f552be3e79239e1190a99332c7e0626d9375cbcf9558c70b8e3a20677a3e212f6aabdd850ae0f764917f60867a5ff85a0949a42a3be954b092ffa48f7748529accff174f81a967aaf7cba7a532715c281db453e9f1329d79c0b8372f82fc14d23ff4cf104bcc664ab92c034ccff32b723dbf7921c112589b2335238d1dcdf896f35eef3174d13c44cb6dabbff5d6e4567136ed109a50b5559b89f6955faf38fa9e6c20a1a8998cde316c0f8517"
+          ],
+          "input": "efac816c6520efbca6efbd95efbd8cefbd8c20e291a02078c2b220656e64",
+          "name": "nfkc-compatibility",
+          "normalized": "file full 1 x2 end"
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "2be4f53cace41d2a4daacdd52f039ee12f74f59798f2f160311c07dd987426c021f6a8e2d1d2dcf86979682f809c604e21337c8e00329ca269d8d47f0edd4d29a20fe8ae03b5b5492c90397f93218d7624fac2c8106817c5bb79b5f983db14c2868b08994894b4a10cf303bc0bd9d475a04da116e4e7b4773bcaff901ef08d3670b3d3244ff55be90880d91b4168c03d787ee85a77241e490290a55ada22d281a8fa453c51c625ae87cd39c700d272e531113ef4c7e949a2c39cb3a8a0e49ab5555f34d641e77bf7883a17143743d3af26a48dc6304ea497279376133a8bc04478536fed3947e0ccb7a36322340eb129a2db3533669c05f5d76f3355a117548369b99acd04cd543e23edaff8a36f9a4b6c80ffa708bbba4b0ff4108b1922c5528dd52abb39906004b19f4152073ae62f219a626b34191faa7ccc0ba46fe4b6fe08e567982f46311204dc57bfce387e01ba2e532984e84f8d01cc83be271c3c040a16cb956605662e20b141b5a942847e9bd7698264a624f31b932727322cb7b5138fc6f159659e3fd600744e4220089a5c63928847fb7bab046697f667562be4e7797b3258e5eeee17e9aab352f275f2201d94f0a5242d910336a64486fb359c08fce2983ba4de564bbe187073c4dda8557561251bfe9a40347d0f3611a9fa82"
+          ],
+          "input": "53747261c39f65204d4153534520c4b07374616e62756c20ce9fce94ce9fcea320656e64",
+          "name": "full-case-folding",
+          "normalized": "strasse masse i stanbul οδοσ end"
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "72eb56b51800ac70aee27868b1ad74abc23a6eb3fa4596115a1703a6ce5779044575431c00196e6c3e45a08beff81cf80caedecb0a3af3f0cb4389a1afc5d95b28a1cc5e4f338986f492ae0719dc73d4b3e178496064e00047392050ad9aab1b71181440eac9ebece31ba4d2536a109fa689f4f78131f5cfb439cf76d9072f35200eebe786c525fc20dff420559b76e209c7d6aef16f2438a4058410daf3908f9da418b94be1b6cda7b5dcf02c0bda4b8a3be4e9cd5acd2661fab6e1a6338832ab2a69d24cb1301d645310b1e4eda1e0a0a627d9d425b6a850936a62eb516db735af0e498324f5d4c7ae7f4050965ac69a4d285bdefa7445622cb402226dc0ef85ffec1e683ebbe28eef9fddee576b255ddb9fef55257b90490214f26a9398935ec66a3b5f394bf9b64471c79c5067de80b3b7024d4a3b736bd192166d1c0226ef17d90d3aceb7f4a2875d06da8cd7c461b0893e23d07c741d7de4a59885026500f42983531f90c4b90ddea69ddc25f8bba175d0e01b02f12c0f537df86fcbe016d01b96c54fb559d00617910cb1322be84474b47556696355f34309d0c03b10522e182ec443f48f1465e68a5953bcc3d3c14e5616c441ec01b5339b0ec57cd68b3f8443442f871a273c57fa07d75000ee4eb354deac9c8ef6a33c88445f3b86"
+          ],
+          "input": "636166c3a92071cc8778206f6e652074776f",
+          "name": "uncomposed-marks-separate",
+          "normalized": "café q x one two"
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "412c3ce65e43f72814ee304f5a7ad560846760ce2b78972cbabeb053a76521ab52a6f2b9fd3a6c0b761fc177367ecf9dbdfad319179e63561ec6d92fd0c7f43c6de39427f82e56db1c7f14a845d5287348dcf486aae3d40419f496e66c0cdc289bf5cea770124a656cf971bdf7e86220a189246cd725a0ce4770fd13609342db632bd746b3a1d2bb35424206c429c03dede24a861e89ea2a2ffab95f15c0da9047d265b200693f9fe7e57d5bb847967ee7fd6cb5d5a97ce79bc89ce4541228f4ebbe678917b317545caf27882cf03a59b7876fa31ff9e883e30c07f63bb7ec9a1195c71103a491404903467260c57bdd43501327b3bb8839bf855d1d8c4a4b28460ad831ce8e19ed1a7517baf32e09952dbb0446fed7643b6a5b50adf4d76273a2bc92f0db6c434b83640d95577512705d9292751bacdd68df7d4ca48df538683973854a82afe500f342ffd332cc13429aeb1b98b929c17e7edcf323701f967f8c9b006b0235ceb48f3f14da3009e9e9c37b71749f8b98041efb64134ea7c460b6a2872e68f51fb20535477132d28a868851d979ad42ab4817cd19b366aeb6b5ea8de7ed5c5c05c71b4b421cbb7737fa59da382cbe906d337df7e2791e0f8e67d80009843e2207fd0731f9e6772abec1a27f111a8fa4b129acdf59e83171b21d"
+          ],
+          "input": "f096baa0f096baa12061206220632064",
+          "name": "unicode-17-letters",
+          "normalized": "𖺻𖺼 a b c d"
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "000c587301c4c8720110ad7d0029e4ed001c1d3a005bc3f30044fb1a01a6229200b11bab008b7f160116e4a10271e111014196be010e4dd00167aaf7008b4921020132e900be9e7b00fba65a01549c9a00e294800076568302a9e2ba01bdfce10093f1080033e13d00ab2451006f417600c659770009c4a200104a6e0161ed070016078c008f20be0098823400a41bb9002ca11e004d6345006f6c5b00b19a9b03d6606c009b37050040089201118c9b00547ee4003fc1aa000c1bff0058cd280035fd2500aad4560162f96600498e0d00f4383e0029b843027d368b0038ebde007e358c01a4126301e8318d009e504d01313fd400a3061d04422bfb00e50fd400adf3a0014f865d0015ec240014978800b8564a019fa1b70032c331003ea2d900a97e9800341b440058dee200bda4b501b5d2e400a53662013049b8003ee1d601563cb8003a8ed900296efd02b530e9002aadba014319550055943f01067196010e1fbb016cbd680085c40301df825c01f374df00638c940163318f00072a2002d99977003f2d350070131102495db9015f376d00a5d55e014dcfb1003743b700ef3b63012065340102a2df00df3fc10151e7b601b8312500b9a29201ca79980182571e00bc30470032268d022a0f0e003fe8af00609c9c01e98d4900d5f104"
+          ],
+          "input": "7730207731207732207733207734207735207736207737207738207739207731302077313120773132207731332077313420773135207731362077313720773138207731392077323020773231207732322077323320773234207732352077323620773237207732382077323920773330207733312077333220773333207733342077333520773336207733372077333820773339207734302077343120773432207734332077343420773435207734362077343720773438207734392077353020773531207735322077353320773534207735352077353620773537207735382077353920773630207736312077363220773633207736342077363520773636207736372077363820773639207737302077373120773732207737332077373420773735207737362077373720773738207737392077383020773831207738322077383320773834207738352077383620773837207738382077383920773930207739312077393220773933207739342077393520773936207739372077393820773939207731303020773130312077313032207731303320773130342077313035207731303620773130372077313038207731303920773131302077313131207731313220773131332077313134207731313520773131362077313137207731313820773131392077313230207731323120773132322077313233207731323420773132352077313236207731323720773132382077313239207731333020773133312077313332207731333320773133342077313335207731333620773133372077313338207731333920773134302077313431207731343220773134332077313434207731343520773134362077313437207731343820773134392077313530207731353120773135322077313533207731353420773135352077313536207731353720773135382077313539207731363020773136312077313632207731363320773136342077313635207731363620773136372077313638207731363920773137302077313731207731373220773137332077313734207731373520773137362077313737207731373820773137392077313830207731383120773138322077313833207731383420773138352077313836207731383720773138382077313839207731393020773139312077313932207731393320773139342077313935207731393620773139372077313938207731393920773230302077323031207732303220773230332077323034207732303520773230362077323037207732303820773230392077323130207732313120773231322077323133207732313420773231352077323136207732313720773231382077323139207732323020773232312077323232207732323320773232342077323235207732323620773232372077323238207732323920773233302077323331207732333220773233332077323334207732333520773233362077323337207732333820773233392077323430207732343120773234322077323433207732343420773234352077323436207732343720773234382077323439207732353020773235312077323532207732353320773235342077323535",
+          "name": "256-tokens",
+          "normalized": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 w32 w33 w34 w35 w36 w37 w38 w39 w40 w41 w42 w43 w44 w45 w46 w47 w48 w49 w50 w51 w52 w53 w54 w55 w56 w57 w58 w59 w60 w61 w62 w63 w64 w65 w66 w67 w68 w69 w70 w71 w72 w73 w74 w75 w76 w77 w78 w79 w80 w81 w82 w83 w84 w85 w86 w87 w88 w89 w90 w91 w92 w93 w94 w95 w96 w97 w98 w99 w100 w101 w102 w103 w104 w105 w106 w107 w108 w109 w110 w111 w112 w113 w114 w115 w116 w117 w118 w119 w120 w121 w122 w123 w124 w125 w126 w127 w128 w129 w130 w131 w132 w133 w134 w135 w136 w137 w138 w139 w140 w141 w142 w143 w144 w145 w146 w147 w148 w149 w150 w151 w152 w153 w154 w155 w156 w157 w158 w159 w160 w161 w162 w163 w164 w165 w166 w167 w168 w169 w170 w171 w172 w173 w174 w175 w176 w177 w178 w179 w180 w181 w182 w183 w184 w185 w186 w187 w188 w189 w190 w191 w192 w193 w194 w195 w196 w197 w198 w199 w200 w201 w202 w203 w204 w205 w206 w207 w208 w209 w210 w211 w212 w213 w214 w215 w216 w217 w218 w219 w220 w221 w222 w223 w224 w225 w226 w227 w228 w229 w230 w231 w232 w233 w234 w235 w236 w237 w238 w239 w240 w241 w242 w243 w244 w245 w246 w247 w248 w249 w250 w251 w252 w253 w254 w255"
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "000c587301c4c8720110ad7d0029e4ed001c1d3a005bc3f30044fb1a01a6229200b11bab008b7f160116e4a10271e111014196be010e4dd00167aaf7008b4921020132e900be9e7b00fba65a01549c9a00e294800076568302a9e2ba01bdfce10093f1080033e13d00ab2451006f417600c659770009c4a200104a6e0161ed070016078c008f20be0098823400a41bb9002ca11e004d6345006f6c5b00b19a9b03d6606c009b37050040089201118c9b00547ee4003fc1aa000c1bff0058cd280035fd2500aad4560162f96600498e0d00f4383e0029b843027d368b0038ebde007e358c01a4126301e8318d009e504d01313fd400a3061d04422bfb00e50fd400adf3a0014f865d0015ec240014978800b8564a019fa1b70032c331003ea2d900a97e9800341b440058dee200bda4b501b5d2e400a53662013049b8003ee1d601563cb8003a8ed900296efd02b530e9002aadba014319550055943f01067196010e1fbb016cbd680085c40301df825c01f374df00638c940163318f00072a2002d99977003f2d350070131102495db9015f376d00a5d55e014dcfb1003743b700ef3b63012065340102a2df00df3fc10151e7b601b8312500b9a29201ca79980182571e00bc30470032268d022a0f0e003fe8af00609c9c01e98d4900d5f104",
+            "019981b501c4c8720110ad7d004db97f02cf56ab0084d7c60044fb1a01a6229200b11bab065bc0340116e4a10486f1590180e2be010e4dd00167aaf703e84180020132e900be9e7b00fba65a01549c9a00e294800450282a02a9e2ba01bdfce1023446ef0033e13d00ab245100918d4402d50a67007d387000104a6e0161ed0700b051b00179ab7d0098823400a41bb9002ca11e004d6345006f6c5b02f9834003d6606c09d0a72b0068b24c01118c9b00547ee40046de0b039da0cd00d3be7d0035fd2500aad4560162f96600498e0d00f4383e008e7e2f027d368b0038ebde0128108a01a4126301e8318d009e504d020a539600a3061d04422bfb01becba400adf3a0027cb9f4017e82ff00149788029be6cf019fa1b7010472e703b7c87800a97e9800341b440dc8f62100bda4b501b5d2e400a5366206024d62003ee1d603b1caa1014350ea0246829d02b530e900b575b601431955026ea00f0106719605c39151016cbd6800f423e7052e17ad03fdd3f200638c940181d353019489fd02d99977003f2d3500afcb7602495db9015f376d00a5d55e08beca5a02e032e500ef3b63012065340102a2df00df3fc103e0cdee021e644900b9a2920661a1b302040ed700bc304701194a7e022a0f0e009a4a1c00609c9c01f1894a0224e59f"
+          ],
+          "input": "77302077312077322077332077342077352077362077372077382077392077313020773131207731322077313320773134207731352077313620773137207731382077313920773230207732312077323220773233207732342077323520773236207732372077323820773239207733302077333120773332207733332077333420773335207733362077333720773338207733392077343020773431207734322077343320773434207734352077343620773437207734382077343920773530207735312077353220773533207735342077353520773536207735372077353820773539207736302077363120773632207736332077363420773635207736362077363720773638207736392077373020773731207737322077373320773734207737352077373620773737207737382077373920773830207738312077383220773833207738342077383520773836207738372077383820773839207739302077393120773932207739332077393420773935207739362077393720773938207739392077313030207731303120773130322077313033207731303420773130352077313036207731303720773130382077313039207731313020773131312077313132207731313320773131342077313135207731313620773131372077313138207731313920773132302077313231207731323220773132332077313234207731323520773132362077313237207731323820773132392077313330207731333120773133322077313333207731333420773133352077313336207731333720773133382077313339207731343020773134312077313432207731343320773134342077313435207731343620773134372077313438207731343920773135302077313531207731353220773135332077313534207731353520773135362077313537207731353820773135392077313630207731363120773136322077313633207731363420773136352077313636207731363720773136382077313639207731373020773137312077313732207731373320773137342077313735207731373620773137372077313738207731373920773138302077313831207731383220773138332077313834207731383520773138362077313837207731383820773138392077313930207731393120773139322077313933207731393420773139352077313936207731393720773139382077313939207732303020773230312077323032207732303320773230342077323035207732303620773230372077323038207732303920773231302077323131207732313220773231332077323134207732313520773231362077323137207732313820773231392077323230207732323120773232322077323233207732323420773232352077323236207732323720773232382077323239207732333020773233312077323332207732333320773233342077323335207732333620773233372077323338207732333920773234302077323431207732343220773234332077323434207732343520773234362077323437207732343820773234392077323530207732353120773235322077323533207732353420773235352077323536",
+          "name": "257-tokens",
+          "normalized": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 w32 w33 w34 w35 w36 w37 w38 w39 w40 w41 w42 w43 w44 w45 w46 w47 w48 w49 w50 w51 w52 w53 w54 w55 w56 w57 w58 w59 w60 w61 w62 w63 w64 w65 w66 w67 w68 w69 w70 w71 w72 w73 w74 w75 w76 w77 w78 w79 w80 w81 w82 w83 w84 w85 w86 w87 w88 w89 w90 w91 w92 w93 w94 w95 w96 w97 w98 w99 w100 w101 w102 w103 w104 w105 w106 w107 w108 w109 w110 w111 w112 w113 w114 w115 w116 w117 w118 w119 w120 w121 w122 w123 w124 w125 w126 w127 w128 w129 w130 w131 w132 w133 w134 w135 w136 w137 w138 w139 w140 w141 w142 w143 w144 w145 w146 w147 w148 w149 w150 w151 w152 w153 w154 w155 w156 w157 w158 w159 w160 w161 w162 w163 w164 w165 w166 w167 w168 w169 w170 w171 w172 w173 w174 w175 w176 w177 w178 w179 w180 w181 w182 w183 w184 w185 w186 w187 w188 w189 w190 w191 w192 w193 w194 w195 w196 w197 w198 w199 w200 w201 w202 w203 w204 w205 w206 w207 w208 w209 w210 w211 w212 w213 w214 w215 w216 w217 w218 w219 w220 w221 w222 w223 w224 w225 w226 w227 w228 w229 w230 w231 w232 w233 w234 w235 w236 w237 w238 w239 w240 w241 w242 w243 w244 w245 w246 w247 w248 w249 w250 w251 w252 w253 w254 w255 w256"
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "000c587301c4c8720110ad7d0029e4ed001c1d3a005bc3f30044fb1a01a6229200b11bab008b7f160116e4a10271e111014196be010e4dd00167aaf7008b4921020132e900be9e7b00fba65a01549c9a00e294800076568302a9e2ba01bdfce10093f1080033e13d00ab2451006f417600c659770009c4a200104a6e0161ed070016078c008f20be0098823400a41bb9002ca11e004d6345006f6c5b00b19a9b03d6606c009b37050040089201118c9b00547ee4003fc1aa000c1bff0058cd280035fd2500aad4560162f96600498e0d00f4383e0029b843027d368b0038ebde007e358c01a4126301e8318d009e504d01313fd400a3061d04422bfb00e50fd400adf3a0014f865d0015ec240014978800b8564a019fa1b70032c331003ea2d900a97e9800341b440058dee200bda4b501b5d2e400a53662013049b8003ee1d601563cb8003a8ed900296efd02b530e9002aadba014319550055943f01067196010e1fbb016cbd680085c40301df825c01f374df00638c940163318f00072a2002d99977003f2d350070131102495db9015f376d00a5d55e014dcfb1003743b700ef3b63012065340102a2df00df3fc10151e7b601b8312500b9a29201ca79980182571e00bc30470032268d022a0f0e003fe8af00609c9c01e98d4900d5f104",
+            "00ded6ac0032c6f100241c6000040f6a007b6093003e88ef0044fb1a01a62292007d6b8005a234c30029aa7d022ed2230180e2be005987d1007280aa03da2f0a0074a83700495e9900fba65a01549c9a00e29480044b025100a91a3d012e1539023446ef0033e13d0077ed65007dbec502332b25007d387000104a6e0161ed0700b051b0013c1db60098823400a41bb9002ca11e004d63450020ed1501804932015a01600201f8b30068b24c01118c9b004dc15b0046de0b007aab4500d3be7d0035fd2500aad4560162f96600446c9100f4383e008e7e2f027d368b0038ebde0128108a01a41263015a2f1a009e504d016088350066ba71004040ea0007ed6a006ad9bb027cb9f4017e82ff00149788029be6cf019fa1b700a9fb2702490ea80059cf2900341b4402461f6a004b3d040017113500a53662007c364a003ee1d603b1caa1014350ea006f469502b530e900b575b60143195501bd58ba010671960094a3c7002c05f5002c350d017f1bfb029689aa00638c94011c03bb00a14b2600707fe4003f2d3500afcb7600a86d2a005124f500a5d55e02a3f33802ceec08007167870120653400ae5a2300df3fc1017544ca0038372e003864a10083ec610018e052003fd70c0051e62c0141ae08009a4a1c005f1260005cfbb30023213d"
+          ],
+          "input": "773020773120773220773320773420773520773620773720773820773920773130207731312077313220773133207731342077313520773136207731372077313820773139207732302077323120773232207732332077323420773235207732362077323720773238207732392077333020773331207733322077333320773334207733352077333620773337207733382077333920773430207734312077343220773433207734342077343520773436207734372077343820773439207735302077353120773532207735332077353420773535207735362077353720773538207735392077363020773631207736322077363320773634207736352077363620773637207736382077363920773730207737312077373220773733207737342077373520773736207737372077373820773739207738302077383120773832207738332077383420773835207738362077383720773838207738392077393020773931207739322077393320773934207739352077393620773937207739382077393920773130302077313031207731303220773130332077313034207731303520773130362077313037207731303820773130392077313130207731313120773131322077313133207731313420773131352077313136207731313720773131382077313139207731323020773132312077313232207731323320773132342077313235207731323620773132372077313238207731323920773133302077313331207731333220773133332077313334207731333520773133362077313337207731333820773133392077313430207731343120773134322077313433207731343420773134352077313436207731343720773134382077313439207731353020773135312077313532207731353320773135342077313535207731353620773135372077313538207731353920773136302077313631207731363220773136332077313634207731363520773136362077313637207731363820773136392077313730207731373120773137322077313733207731373420773137352077313736207731373720773137382077313739207731383020773138312077313832207731383320773138342077313835207731383620773138372077313838207731383920773139302077313931207731393220773139332077313934207731393520773139362077313937207731393820773139392077323030207732303120773230322077323033207732303420773230352077323036207732303720773230382077323039207732313020773231312077323132207732313320773231342077323135207732313620773231372077323138207732313920773232302077323231207732323220773232332077323234207732323520773232362077323237207732323820773232392077323330207732333120773233322077323333207732333420773233352077323336207732333720773233382077323339207732343020773234312077323432207732343320773234342077323435207732343620773234372077323438207732343920773235302077323531207732353220773235332077323534207732353520773235362077323537207732353820773235392077323630207732363120773236322077323633207732363420773236352077323636207732363720773236382077323639207732373020773237312077323732207732373320773237342077323735207732373620773237372077323738207732373920773238302077323831207732383220773238332077323834207732383520773238362077323837207732383820773238392077323930207732393120773239322077323933207732393420773239352077323936207732393720773239382077323939207733303020773330312077333032207733303320773330342077333035207733303620773330372077333038207733303920773331302077333131207733313220773331332077333134207733313520773331362077333137207733313820773331392077333230207733323120773332322077333233207733323420773332352077333236207733323720773332382077333239207733333020773333312077333332207733333320773333342077333335207733333620773333372077333338207733333920773334302077333431207733343220773334332077333434207733343520773334362077333437207733343820773334392077333530207733353120773335322077333533207733353420773335352077333536207733353720773335382077333539207733363020773336312077333632207733363320773336342077333635207733363620773336372077333638207733363920773337302077333731207733373220773337332077333734207733373520773337362077333737207733373820773337392077333830207733383120773338322077333833",
+          "name": "384-tokens",
+          "normalized": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 w32 w33 w34 w35 w36 w37 w38 w39 w40 w41 w42 w43 w44 w45 w46 w47 w48 w49 w50 w51 w52 w53 w54 w55 w56 w57 w58 w59 w60 w61 w62 w63 w64 w65 w66 w67 w68 w69 w70 w71 w72 w73 w74 w75 w76 w77 w78 w79 w80 w81 w82 w83 w84 w85 w86 w87 w88 w89 w90 w91 w92 w93 w94 w95 w96 w97 w98 w99 w100 w101 w102 w103 w104 w105 w106 w107 w108 w109 w110 w111 w112 w113 w114 w115 w116 w117 w118 w119 w120 w121 w122 w123 w124 w125 w126 w127 w128 w129 w130 w131 w132 w133 w134 w135 w136 w137 w138 w139 w140 w141 w142 w143 w144 w145 w146 w147 w148 w149 w150 w151 w152 w153 w154 w155 w156 w157 w158 w159 w160 w161 w162 w163 w164 w165 w166 w167 w168 w169 w170 w171 w172 w173 w174 w175 w176 w177 w178 w179 w180 w181 w182 w183 w184 w185 w186 w187 w188 w189 w190 w191 w192 w193 w194 w195 w196 w197 w198 w199 w200 w201 w202 w203 w204 w205 w206 w207 w208 w209 w210 w211 w212 w213 w214 w215 w216 w217 w218 w219 w220 w221 w222 w223 w224 w225 w226 w227 w228 w229 w230 w231 w232 w233 w234 w235 w236 w237 w238 w239 w240 w241 w242 w243 w244 w245 w246 w247 w248 w249 w250 w251 w252 w253 w254 w255 w256 w257 w258 w259 w260 w261 w262 w263 w264 w265 w266 w267 w268 w269 w270 w271 w272 w273 w274 w275 w276 w277 w278 w279 w280 w281 w282 w283 w284 w285 w286 w287 w288 w289 w290 w291 w292 w293 w294 w295 w296 w297 w298 w299 w300 w301 w302 w303 w304 w305 w306 w307 w308 w309 w310 w311 w312 w313 w314 w315 w316 w317 w318 w319 w320 w321 w322 w323 w324 w325 w326 w327 w328 w329 w330 w331 w332 w333 w334 w335 w336 w337 w338 w339 w340 w341 w342 w343 w344 w345 w346 w347 w348 w349 w350 w351 w352 w353 w354 w355 w356 w357 w358 w359 w360 w361 w362 w363 w364 w365 w366 w367 w368 w369 w370 w371 w372 w373 w374 w375 w376 w377 w378 w379 w380 w381 w382 w383"
+        },
+        {
+          "canonicalization": {
+            "id": "text/utf8-nfc",
+            "version": 1
+          },
+          "fingerprints": [
+            "000c587301c4c8720110ad7d0029e4ed001c1d3a005bc3f30044fb1a01a6229200b11bab008b7f160116e4a10271e111014196be010e4dd00167aaf7008b4921020132e900be9e7b00fba65a01549c9a00e294800076568302a9e2ba01bdfce10093f1080033e13d00ab2451006f417600c659770009c4a200104a6e0161ed070016078c008f20be0098823400a41bb9002ca11e004d6345006f6c5b00b19a9b03d6606c009b37050040089201118c9b00547ee4003fc1aa000c1bff0058cd280035fd2500aad4560162f96600498e0d00f4383e0029b843027d368b0038ebde007e358c01a4126301e8318d009e504d01313fd400a3061d04422bfb00e50fd400adf3a0014f865d0015ec240014978800b8564a019fa1b70032c331003ea2d900a97e9800341b440058dee200bda4b501b5d2e400a53662013049b8003ee1d601563cb8003a8ed900296efd02b530e9002aadba014319550055943f01067196010e1fbb016cbd680085c40301df825c01f374df00638c940163318f00072a2002d99977003f2d350070131102495db9015f376d00a5d55e014dcfb1003743b700ef3b63012065340102a2df00df3fc10151e7b601b8312500b9a29201ca79980182571e00bc30470032268d022a0f0e003fe8af00609c9c01e98d4900d5f104",
+            "00ded6ac0032c6f100241c6000040f6a007b6093003e88ef0044fb1a01a62292007d6b8005a234c30029aa7d022ed2230180e2be005987d1007280aa03da2f0a0074a83700495e9900fba65a01549c9a00e29480044b025100a91a3d012e1539023446ef0033e13d0077ed65007dbec502332b25007d387000104a6e0161ed0700b051b0013c1db60098823400a41bb9002ca11e004d63450020ed1501804932015a01600201f8b30068b24c01118c9b004dc15b0046de0b007aab4500d3be7d0035fd2500aad4560162f96600446c9100f4383e008e7e2f027d368b0038ebde0128108a01a41263015a2f1a009e504d016088350066ba71004040ea0007ed6a006ad9bb027cb9f4017e82ff00149788029be6cf019fa1b700a9fb2702490ea80059cf2900341b4402461f6a004b3d040017113500a53662007c364a003ee1d603b1caa1014350ea006f469502b530e900b575b60143195501bd58ba010671960094a3c7002c05f5002c350d017f1bfb029689aa00638c94011c03bb00a14b2600707fe4003f2d3500afcb7600a86d2a005124f500a5d55e02a3f33802ceec08007167870120653400ae5a2300df3fc1017544ca0038372e003864a10083ec610018e052003fd70c0051e62c0141ae08009a4a1c005f1260005cfbb30023213d",
+            "00ded6ac0032c6f100241c6000040f6a007b6093003e88ef00b09e2806c089fb007d6b8005a234c30029aa7d022ed223020768e8005987d1007280aa03da2f0a0074a83700495e99061c96cb0387ba9c02136775044b025100a91a3d012e153903115aa80143fd360077ed65007dbec502332b2505abf7e10245b8d30415ab8d025dcdb5013c1db602fcacfd00ecc9e20196d89900875aa10020ed1501804932015a01600201f8b303924420012f0baa004dc15b01c9c1d1007aab450485f54501af1dc401e0f50302aaac8000446c9100fde000012be7fc0a713a93040794360206aca903bcb822015a2f1a068c1d54016088350066ba71004040ea0007ed6a006ad9bb035afbb403d5b8c7015cc95703962ac40475bc4300a9fb2702490ea80059cf2901f03a4202461f6a004b3d04001711350387010a007c364a005fa6270ab3b9d407abbcd5006f4695047b5be1041f23e403d0c3b301bd58ba02333b9d0094a3c7002c05f5002c350d017f1bfb029689aa02547ccd011c03bb00a14b2600707fe4036632dd00da270300a86d2a005124f500e2e57302a3f33802ceec08006f6afc0577d02600ae5a2301242026017544ca0038372e003864a10083ec610018e052003fd70c0051e62c0141ae0803118679005f1260005cfbb30023213d"
+          ],
+          "input": "7730207731207732207733207734207735207736207737207738207739207731302077313120773132207731332077313420773135207731362077313720773138207731392077323020773231207732322077323320773234207732352077323620773237207732382077323920773330207733312077333220773333207733342077333520773336207733372077333820773339207734302077343120773432207734332077343420773435207734362077343720773438207734392077353020773531207735322077353320773534207735352077353620773537207735382077353920773630207736312077363220773633207736342077363520773636207736372077363820773639207737302077373120773732207737332077373420773735207737362077373720773738207737392077383020773831207738322077383320773834207738352077383620773837207738382077383920773930207739312077393220773933207739342077393520773936207739372077393820773939207731303020773130312077313032207731303320773130342077313035207731303620773130372077313038207731303920773131302077313131207731313220773131332077313134207731313520773131362077313137207731313820773131392077313230207731323120773132322077313233207731323420773132352077313236207731323720773132382077313239207731333020773133312077313332207731333320773133342077313335207731333620773133372077313338207731333920773134302077313431207731343220773134332077313434207731343520773134362077313437207731343820773134392077313530207731353120773135322077313533207731353420773135352077313536207731353720773135382077313539207731363020773136312077313632207731363320773136342077313635207731363620773136372077313638207731363920773137302077313731207731373220773137332077313734207731373520773137362077313737207731373820773137392077313830207731383120773138322077313833207731383420773138352077313836207731383720773138382077313839207731393020773139312077313932207731393320773139342077313935207731393620773139372077313938207731393920773230302077323031207732303220773230332077323034207732303520773230362077323037207732303820773230392077323130207732313120773231322077323133207732313420773231352077323136207732313720773231382077323139207732323020773232312077323232207732323320773232342077323235207732323620773232372077323238207732323920773233302077323331207732333220773233332077323334207732333520773233362077323337207732333820773233392077323430207732343120773234322077323433207732343420773234352077323436207732343720773234382077323439207732353020773235312077323532207732353320773235342077323535207732353620773235372077323538207732353920773236302077323631207732363220773236332077323634207732363520773236362077323637207732363820773236392077323730207732373120773237322077323733207732373420773237352077323736207732373720773237382077323739207732383020773238312077323832207732383320773238342077323835207732383620773238372077323838207732383920773239302077323931207732393220773239332077323934207732393520773239362077323937207732393820773239392077333030207733303120773330322077333033207733303420773330352077333036207733303720773330382077333039207733313020773331312077333132207733313320773331342077333135207733313620773331372077333138207733313920773332302077333231207733323220773332332077333234207733323520773332362077333237207733323820773332392077333330207733333120773333322077333333207733333420773333352077333336207733333720773333382077333339207733343020773334312077333432207733343320773334342077333435207733343620773334372077333438207733343920773335302077333531207733353220773335332077333534207733353520773335362077333537207733353820773335392077333630207733363120773336322077333633207733363420773336352077333636207733363720773336382077333639207733373020773337312077333732207733373320773337342077333735207733373620773337372077333738207733373920773338302077333831207733383220773338332077333834",
+          "name": "385-tokens",
+          "normalized": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 w32 w33 w34 w35 w36 w37 w38 w39 w40 w41 w42 w43 w44 w45 w46 w47 w48 w49 w50 w51 w52 w53 w54 w55 w56 w57 w58 w59 w60 w61 w62 w63 w64 w65 w66 w67 w68 w69 w70 w71 w72 w73 w74 w75 w76 w77 w78 w79 w80 w81 w82 w83 w84 w85 w86 w87 w88 w89 w90 w91 w92 w93 w94 w95 w96 w97 w98 w99 w100 w101 w102 w103 w104 w105 w106 w107 w108 w109 w110 w111 w112 w113 w114 w115 w116 w117 w118 w119 w120 w121 w122 w123 w124 w125 w126 w127 w128 w129 w130 w131 w132 w133 w134 w135 w136 w137 w138 w139 w140 w141 w142 w143 w144 w145 w146 w147 w148 w149 w150 w151 w152 w153 w154 w155 w156 w157 w158 w159 w160 w161 w162 w163 w164 w165 w166 w167 w168 w169 w170 w171 w172 w173 w174 w175 w176 w177 w178 w179 w180 w181 w182 w183 w184 w185 w186 w187 w188 w189 w190 w191 w192 w193 w194 w195 w196 w197 w198 w199 w200 w201 w202 w203 w204 w205 w206 w207 w208 w209 w210 w211 w212 w213 w214 w215 w216 w217 w218 w219 w220 w221 w222 w223 w224 w225 w226 w227 w228 w229 w230 w231 w232 w233 w234 w235 w236 w237 w238 w239 w240 w241 w242 w243 w244 w245 w246 w247 w248 w249 w250 w251 w252 w253 w254 w255 w256 w257 w258 w259 w260 w261 w262 w263 w264 w265 w266 w267 w268 w269 w270 w271 w272 w273 w274 w275 w276 w277 w278 w279 w280 w281 w282 w283 w284 w285 w286 w287 w288 w289 w290 w291 w292 w293 w294 w295 w296 w297 w298 w299 w300 w301 w302 w303 w304 w305 w306 w307 w308 w309 w310 w311 w312 w313 w314 w315 w316 w317 w318 w319 w320 w321 w322 w323 w324 w325 w326 w327 w328 w329 w330 w331 w332 w333 w334 w335 w336 w337 w338 w339 w340 w341 w342 w343 w344 w345 w346 w347 w348 w349 w350 w351 w352 w353 w354 w355 w356 w357 w358 w359 w360 w361 w362 w363 w364 w365 w366 w367 w368 w369 w370 w371 w372 w373 w374 w375 w376 w377 w378 w379 w380 w381 w382 w383 w384"
+        },
+        {
+          "canonicalization": {
+            "id": "bytes/raw",
+            "version": 1
+          },
+          "fingerprints": [],
+          "input": "6f6e652074776f20746872656520666f75722066697665",
+          "name": "other-canonicalization-gets-no-fingerprint"
+        }
+      ],
+      "version": 1
+    }
+  ]
+}

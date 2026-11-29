@@ -15,9 +15,10 @@
 //! the `text/minhash-120` v1 fingerprint profile, per-item fingerprint sets,
 //! the LSH similarity index, and plain M2. Also here: the strict JSONL
 //! extraction profile with `uri-sanitize/1`, the signed dataset header, and
-//! private sidecar persistence. Not yet here: the CLI, cross-language vectors
-//! (which RFC §0a requires before a profile may appear in a header), image
-//! fingerprints, and N2 (out of v1). The context strings and byte layouts
+//! private sidecar persistence. The Rust conformance vectors for those
+//! profiles are published (RFC §0a), and a header may list no other profile.
+//! Not yet here: the CLI, non-Rust verifiers, image fingerprints, and N2 (out
+//! of v1). The context strings and byte layouts
 //! follow the RFC draft and may still change before it is accepted; nothing
 //! here touches a ledger hash.
 //!

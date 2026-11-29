@@ -10,6 +10,10 @@ use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
 use super::{sanitize_source_uri, ExtractedItem};
+use crate::content::error::ContentError;
+
+/// The name [`ExtractionRejection`] had when only `jsonl/field` could reject.
+pub type JsonlRejection = ExtractionRejection;
 
 /// JSON pointers selecting content and optional occurrence metadata.
 #[derive(Debug, Clone)]
@@ -22,9 +26,11 @@ pub struct JsonlFields {
     pub license_field: Option<String>,
 }
 
-/// Why a JSONL line or extraction profile was rejected.
+/// Why a stored file, a JSONL line or extraction parameters were rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JsonlRejection {
+pub enum ExtractionRejection {
+    /// A `file/whole` path is not valid UTF-8 (RFC §0a rule 3).
+    NonUtf8Path,
     /// A profile pointer is not an RFC 6901 JSON pointer.
     InvalidPointer,
     /// The line is not valid UTF-8 or JSON, contains a duplicate key,
@@ -132,6 +138,24 @@ fn pointer_tokens(pointer: &str) -> Result<Vec<String>, JsonlRejection> {
             Ok(token)
         })
         .collect()
+}
+
+/// The `jsonl/field` v1 parameter rules: `field`, optionally `uri_field` and
+/// `license_field`, each an RFC 6901 pointer.
+pub(super) fn check_params(params: &[(String, String)]) -> Result<(), ContentError> {
+    let invalid = |why| Err(ContentError::InvalidExtractionParams(why));
+    for (name, value) in params {
+        if !matches!(name.as_str(), "field" | "uri_field" | "license_field") {
+            return invalid("jsonl/field v1 takes only field, uri_field and license_field");
+        }
+        if pointer_tokens(value).is_err() {
+            return invalid("jsonl/field v1 parameters must be RFC 6901 pointers");
+        }
+    }
+    if !params.iter().any(|(name, _)| name == "field") {
+        return invalid("jsonl/field v1 requires field");
+    }
+    Ok(())
 }
 
 fn lookup<'a>(root: &'a Value, tokens: &[String]) -> Option<&'a str> {

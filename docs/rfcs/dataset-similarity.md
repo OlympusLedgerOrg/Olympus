@@ -7,8 +7,12 @@ remain gated. N2 and private proofs are [research](dataset-proof-research.md).
 **Implementation status.** `text/minhash-120` v1, fingerprint sets, the
 similarity index and plain M2 are implemented in `olympus-manifest`
 (`content::fingerprint`, `content::similarity`, `verify_m2`, and the M2 wire
-codec). The profile has no published conformance vectors yet, so RFC-0000
-§0a rule 1 still bars it from a header. The text-threshold study has not
+codec). The profile's conformance vectors are published in
+`verifiers/test_vectors/dataset_profile_vectors.json` (RFC-0000 §0a), so a
+header may list it. They pin normalization, segmentation, fingerprint bytes,
+band keys and row rejection; the fingerprint bytes and band keys are recorded
+from the Rust implementation, the only one so far. Sidecar persistence is
+still exact-only. The text-threshold study has not
 been run. The default threshold is a parameter, not a measured operating
 point.
 

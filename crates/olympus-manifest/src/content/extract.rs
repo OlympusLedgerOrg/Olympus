@@ -4,8 +4,11 @@
 
 use uriparse::URI;
 
+use super::error::ContentError;
+use super::version::ExtractionEntry;
+
 mod jsonl;
-pub use jsonl::{extract_jsonl, JsonlFields, JsonlRejection};
+pub use jsonl::{extract_jsonl, ExtractionRejection, JsonlFields, JsonlRejection};
 
 /// One extracted occurrence before canonicalization and commitment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,12 +21,31 @@ pub struct ExtractedItem {
     pub license: String,
 }
 
-/// Extract a complete file as one occurrence using `file/whole` v1.
-pub fn extract_whole(path: &str, contents: &[u8]) -> ExtractedItem {
-    ExtractedItem {
+/// Extract a complete file as one occurrence using `file/whole` v1. `path` is
+/// the file's path within the dataset as stored bytes; one that is not valid
+/// UTF-8 is rejected, never repaired (RFC §0a rule 3).
+pub fn extract_whole(path: &[u8], contents: &[u8]) -> Result<ExtractedItem, ExtractionRejection> {
+    let path = std::str::from_utf8(path).map_err(|_| ExtractionRejection::NonUtf8Path)?;
+    Ok(ExtractedItem {
         bytes: contents.to_vec(),
         source_uri: sanitize_source_uri(path),
         license: String::new(),
+    })
+}
+
+/// Check that an extraction-table row carries exactly the parameters its
+/// profile defines (RFC §0). `implementation_id` is not compared (§0a rule 1).
+/// Repeated names and empty values are refused by the table encoding (§5).
+pub fn check_extraction_entry(entry: &ExtractionEntry) -> Result<(), ContentError> {
+    match (entry.id.as_str(), entry.version) {
+        ("file/whole", 1) if entry.params.is_empty() => Ok(()),
+        ("file/whole", 1) => Err(ContentError::InvalidExtractionParams(
+            "file/whole v1 takes no parameters",
+        )),
+        ("jsonl/field", 1) => jsonl::check_params(&entry.params),
+        (id, version) => Err(ContentError::UnknownExtractionProfile(format!(
+            "{id}@{version}"
+        ))),
     }
 }
 
@@ -129,7 +151,7 @@ mod tests {
 
     #[test]
     fn whole_file_preserves_bytes_and_relative_path() {
-        let item = extract_whole("docs/file.bin", &[0, 255, 10]);
+        let item = extract_whole(b"docs/file.bin", &[0, 255, 10]).unwrap();
         assert_eq!(item.bytes, [0, 255, 10]);
         assert_eq!(item.source_uri, "docs/file.bin");
         assert!(item.license.is_empty());
