@@ -22,6 +22,11 @@
 //! * `GET /monitor/proof/blake3/{content_hash}` — (ADR-0044) the analogous
 //!   BLAKE3 CD-HS-ST parser-bound SMT membership proof, verified against the
 //!   shard's signed `SmtRootAttestation` — see `proof_blake3`'s module doc.
+//! * `GET /monitor/proof/blake3/absence` — (OLY-H2) an anchored absence proof
+//!   for one `(shard_id, record_type, record_id, version)` key, served only
+//!   against the shard's signed `SmtRootAttestation` root and `tree_size`.
+//!   Never accepts a caller-supplied root — see `proof_blake3`'s absence
+//!   section.
 //! * `GET /monitor/mmd/{content_hash}` — Maximum Merge Delay evidence: how
 //!   long after ingest the record's first covering signed checkpoint
 //!   appeared, and whether that met the configured MMD policy
@@ -43,13 +48,18 @@
 //! separate, unaddressed follow-up (ADR-0044's own "what this does not do
 //! yet").
 //!
-//! Every route here takes only `RateLimit` (no `AuthenticatedKey`) and is
+//! All routes except the anchored absence route take only `RateLimit` and are
 //! mounted on both the default loopback listener and, when the `federation`
 //! feature is compiled, the Tor-facing listener (`public_router`) — nothing
-//! served here reveals content, filenames, or holder identity, only
+//! served there reveals content, filenames, or holder identity, only
 //! already-signed/public commitments and record identifiers the caller
-//! already has (the same standard `redaction::issuer_key` and `ledger`'s
-//! `public_router` routes apply).
+//! already has.
+//!
+//! `GET /monitor/proof/blake3/absence` is the exception: it takes an
+//! `AuthenticatedKey` (`read`/`verify`/`admin`) and is deliberately **not** in
+//! `public_router`. Its input is a caller-chosen `(shard, type, id, version)`
+//! and its status distinguishes present from absent, so exposing it
+//! anonymously would be an existence oracle for record IDs.
 
 mod checkpoints;
 mod mmd;
@@ -66,6 +76,17 @@ pub use proof::MonitorProofResponse;
 pub use proof_blake3::MonitorBlake3ProofResponse;
 
 pub fn router() -> Router<AppState> {
+    public_routes().route(
+        "/monitor/proof/blake3/absence",
+        get(proof_blake3::get_blake3_absence_proof),
+    )
+}
+
+/// The unauthenticated route set both listeners share. [`router`] adds the
+/// authenticated absence route on top of this; [`public_router`] serves it
+/// as-is. Writing the five routes once is what keeps the two surfaces from
+/// drifting apart.
+fn public_routes() -> Router<AppState> {
     Router::new()
         .route("/monitor/checkpoints", get(checkpoints::list_checkpoints))
         .route(
@@ -80,50 +101,72 @@ pub fn router() -> Router<AppState> {
         .route("/monitor/mmd/{content_hash}", get(mmd::get_mmd_evidence))
 }
 
-/// Identical route set on the Tor-facing listener — every handler here is
-/// already unauthenticated and non-identity-leaking, so the full set is safe
-/// to expose to remote monitors, not just the loopback-reachable set.
-#[cfg(feature = "federation")]
+/// Tor-facing Monitor API: [`public_routes`] minus the
+/// authenticated absence route (see the module docs for why). Also compiled
+/// under `test` so the default test build can drive the real router.
+#[cfg(any(test, feature = "federation"))]
 pub fn public_router() -> Router<AppState> {
-    router()
+    public_routes()
 }
 
 #[cfg(test)]
 mod tests {
-    /// Every route this module defines must be present verbatim in
-    /// `public_router()` — a Monitor API surface that is loopback-only
-    /// defeats ADR-0021's point (a third-party monitor is, by definition,
-    /// not running on the same machine).
-    #[cfg(feature = "federation")]
-    #[test]
-    fn public_router_exposes_every_monitor_route() {
-        let src = include_str!("mod.rs");
-        let (_, after) = src
-            .split_once("pub fn router()")
-            .expect("router() must exist in this file — did it get renamed?");
-        let router_body = after
-            .split_once("\n}")
-            .expect("router() body must be brace-terminated")
-            .0;
-        let routes: Vec<&str> = router_body
-            .lines()
-            .filter(|l| l.trim_start().starts_with(".route("))
-            .collect();
-        assert_eq!(routes.len(), 5, "expected exactly 5 routes in router()");
+    use super::*;
+    use crate::state::AppState;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
 
-        let (_, after) = src
-            .split_once("pub fn public_router()")
-            .expect("public_router() must exist in this file — did it get renamed?");
-        let public_body = after
-            .split_once("\n}")
-            .expect("public_router() body must be brace-terminated")
-            .0;
-        assert!(
-            public_body.contains("router()"),
-            "public_router() must delegate to router() so this test stays \
-             meaningful without hand-listing routes twice; if it ever \
-             stops delegating, replace this assertion with a route-by-route \
-             text scan like ledger::mod's."
+    async fn status_of(uri: &str) -> StatusCode {
+        let app = public_router().with_state(AppState::new(None));
+        app.oneshot(
+            Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router is infallible")
+        .status()
+    }
+
+    /// Every route the anonymous Tor listener is expected to serve. Each
+    /// request passes its handler's input validation and then stops at the
+    /// absent pool (`503`), so a route dropped from `public_router` answers
+    /// `404` instead and fails here. The absence route is deliberately not
+    /// in this list — it is asserted `422` below.
+    const PUBLIC_MONITOR_PATHS: [&str; 5] = [
+        "/monitor/checkpoints?shard_id=s",
+        "/monitor/checkpoints/latest?shard_id=s",
+        "/monitor/proof/0000000000000000000000000000000000000000000000000000000000000000",
+        "/monitor/proof/blake3/0000000000000000000000000000000000000000000000000000000000000000",
+        "/monitor/mmd/0000000000000000000000000000000000000000000000000000000000000000",
+    ];
+
+    #[tokio::test]
+    async fn tor_surface_serves_exactly_the_public_monitor_routes() {
+        for path in PUBLIC_MONITOR_PATHS {
+            assert_eq!(
+                status_of(path).await,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{path} must stay routed on the Tor surface; a dropped route \
+                 answers 404 instead of reaching the absent-pool check"
+            );
+        }
+
+        // `absence` is a legal single path segment, so on this router it
+        // is captured by `/monitor/proof/blake3/{content_hash}` and
+        // rejected there as a malformed hash. A 422 therefore proves the
+        // request never reached the authenticated handler: a mounted
+        // absence route would match statically and answer 401 first.
+        assert_eq!(
+            status_of(
+                "/monitor/proof/blake3/absence?shard_id=s&record_type=t&record_id=r&version=0"
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the absence URL must fall through to the membership route's hash \
+             validation, not reach the authenticated absence handler"
         );
     }
 }

@@ -189,16 +189,9 @@ async fn proof_serves_an_independently_verifiable_witness() {
         .send()
         .await
         .expect("GET proof");
-    assert_eq!(resp.status(), 200, "body: {:?}", resp.text().await);
-    let proof: Value = {
-        let resp = h
-            .client
-            .get(common::url(h, &format!("/monitor/proof/{content_hash}")))
-            .send()
-            .await
-            .expect("GET proof (re-fetch for JSON)");
-        resp.json().await.expect("JSON")
-    };
+    let status = resp.status();
+    let proof: Value = resp.json().await.expect("JSON");
+    assert_eq!(status, 200, "body: {proof:?}");
 
     assert_eq!(proof["contentHash"], content_hash);
     assert_eq!(proof["shardId"], shard);
@@ -375,19 +368,9 @@ async fn blake3_proof_serves_an_independently_verifiable_witness() {
         .send()
         .await
         .expect("GET blake3 proof");
-    assert_eq!(resp.status(), 200, "body: {:?}", resp.text().await);
-    let body: Value = {
-        let resp = h
-            .client
-            .get(common::url(
-                h,
-                &format!("/monitor/proof/blake3/{content_hash}"),
-            ))
-            .send()
-            .await
-            .expect("GET blake3 proof (re-fetch for JSON)");
-        resp.json().await.expect("JSON")
-    };
+    let status = resp.status();
+    let body: Value = resp.json().await.expect("JSON");
+    assert_eq!(status, 200, "body: {body:?}");
 
     assert_eq!(body["contentHash"], content_hash);
     assert_eq!(body["shardId"], shard);
@@ -458,6 +441,222 @@ async fn blake3_proof_503s_when_shard_has_no_attestation_yet() {
         .await
         .expect("GET blake3 proof (no attestation)");
     assert_eq!(resp.status(), 503);
+}
+
+// ── GET /monitor/proof/blake3/absence ───────────────────────────────────────
+
+/// A checkpoint row that carries a BLAKE3 SMT root but **no** signature over
+/// it — the decoy the absence endpoint must never build a claim against.
+///
+/// The placeholder Poseidon `sig_*` values keep the row visible to the
+/// monitor's checkpoint list/latest queries, which filter only on those three
+/// columns. They do **not** make it a candidate for
+/// `anchoring::own_checkpoint::latest_smt_attestation_for_shard`, which also
+/// requires all three `blake3_smt_sig_*` columns to be non-NULL — an unsigned
+/// root is not something the server may serve an absence claim against. Insert
+/// it beside a signed checkpoint for the same shard; on its own it is
+/// indistinguishable from an empty shard.
+async fn insert_unsigned_smt_root_checkpoint(
+    pool: &PgPool,
+    shard_id: &str,
+    tree_size: i64,
+    checkpoint_timestamp: i64,
+    blake3_smt_root: [u8; 32],
+) {
+    sqlx::query(
+        "INSERT INTO own_checkpoints
+             (format_version, checkpoint_scope, shard_id, ledger_root, tree_size,
+              checkpoint_timestamp, authority_pubkey_hash, authority_pubkey_x,
+              authority_pubkey_y, sig_r8x, sig_r8y, sig_s, anchor_hash,
+              blake3_smt_root)
+         VALUES (2, 'shard', $1, $2, $3, $4, 'ph', 'ph', 'ph', 'ph', 'ph', 'ph', $5, $6)",
+    )
+    .bind(shard_id)
+    .bind(format!("{tree_size}"))
+    .bind(tree_size)
+    .bind(checkpoint_timestamp)
+    .bind(vec![0u8; 32])
+    .bind(hex::encode(blake3_smt_root))
+    .execute(pool)
+    .await
+    .expect("insert unsigned SMT-root checkpoint");
+}
+
+fn absence_url(h: &common::TestHarness, shard: &str) -> String {
+    common::url(
+        h,
+        &format!(
+            "/monitor/proof/blake3/absence?shard_id={shard}&record_type=contract&record_id=absent-document&version=0"
+        ),
+    )
+}
+
+#[tokio::test]
+async fn blake3_absence_requires_an_api_key() {
+    let h = common::boot().await;
+    let shard = common::unique_id("monitor-blake3-absence-auth");
+
+    let resp = h
+        .client
+        .get(absence_url(h, &shard))
+        .send()
+        .await
+        .expect("GET absence without a key");
+    assert_eq!(
+        resp.status(),
+        401,
+        "the absence route must not be anonymously reachable"
+    );
+}
+
+/// The route's scope gate is `read`/`verify`/`admin`; a key holding only
+/// `write` must be forbidden before the handler reads any checkpoint. Scopes
+/// are per-key, so minting `["write"]` on a fresh account (whose registration
+/// key carries `read`/`verify`) yields a true write-only principal.
+#[tokio::test]
+async fn blake3_absence_forbids_a_write_only_key() {
+    let h = common::boot().await;
+    let shard = common::unique_id("monitor-blake3-absence-write-only");
+    let (user_id, _) = common::register_user(h, "monitor-blake3-absence-write-only").await;
+
+    let mint = common::post_admin_json(
+        &h.client,
+        &common::url(h, &format!("/admin/users/{user_id}/keys")),
+        &h.admin_key,
+        &serde_json::json!({ "name": "write-only-absence", "scopes": ["write"] }),
+    )
+    .await;
+    assert_eq!(
+        mint.status(),
+        200,
+        "admin write-only key mint should be 200"
+    );
+    let mint_body: Value = mint.json().await.expect("JSON");
+    let raw_key = mint_body["raw_key"].as_str().expect("raw_key").to_owned();
+
+    let resp = h
+        .client
+        .get(absence_url(h, &shard))
+        .header("x-api-key", raw_key)
+        .send()
+        .await
+        .expect("GET absence with a write-only key");
+    assert_eq!(
+        resp.status(),
+        403,
+        "a key without read/verify/admin must be forbidden, not served an \
+         absence proof"
+    );
+    let body: Value = resp.json().await.expect("JSON");
+    let detail = body["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains("read") && detail.contains("verify"),
+        "the 403 must name the scopes the absence route requires, got: {detail}"
+    );
+}
+
+#[tokio::test]
+async fn blake3_absence_ignores_an_unsigned_newer_checkpoint() {
+    let h = common::boot().await;
+    let pool = PgPool::connect(&h.database_url).await.expect("pool");
+    let shard = common::unique_id("monitor-blake3-absence-unsigned");
+
+    // A properly signed attestation, and then a strictly newer row whose BLAKE3
+    // root carries no signature at all. The loader must skip the newer one and
+    // serve against the older signed root — the mixed table is the whole point:
+    // with the unsigned row as the only row this test would pass on an empty
+    // shard and prove nothing about it.
+    let signed_root_hex =
+        insert_checkpoint_with_smt_attestation(h, &pool, &shard, 1, 1_700_000_000).await;
+    insert_unsigned_smt_root_checkpoint(&pool, &shard, 7, 1_700_000_100, [0x11u8; 32]).await;
+
+    // Guard the fixture: the newest row for this shard must really be the
+    // unsigned one, otherwise a loader that never filtered would have nothing
+    // to wrongly pick and this test would prove nothing.
+    let newest_is_unsigned: bool = sqlx::query_scalar(
+        "SELECT blake3_smt_sig_r8x IS NULL
+           FROM own_checkpoints
+          WHERE shard_id = $1
+          ORDER BY checkpoint_timestamp DESC, id DESC
+          LIMIT 1",
+    )
+    .bind(&shard)
+    .fetch_one(&pool)
+    .await
+    .expect("newest root-bearing checkpoint for this shard");
+    assert!(
+        newest_is_unsigned,
+        "fixture must leave the unsigned row as the newest root-bearing checkpoint"
+    );
+
+    let resp = h
+        .client
+        .get(absence_url(h, &shard))
+        .header("x-api-key", &h.api_key)
+        .send()
+        .await
+        .expect("GET absence above an unsigned checkpoint");
+    let status = resp.status();
+    let body: Value = resp.json().await.expect("JSON");
+
+    // Three distinct ways to fail, all meaningful: an empty shard 503s, a
+    // loader that let the unsigned row through 503s in `require_signed_root`,
+    // and a loader that served the wrong root answers 200 with the wrong root.
+    assert_eq!(
+        status, 200,
+        "the signed root to serve must be found beneath the unsigned row: {body:?}"
+    );
+    assert_eq!(
+        body["blake3SmtRoot"], signed_root_hex,
+        "the unsigned row's root must never become the absence root: {body:?}"
+    );
+    assert_eq!(
+        body["treeSize"], 1,
+        "tree_size must come from the signed checkpoint, not the unsigned one"
+    );
+    // The fold-to-root property is
+    // `blake3_absence_serves_a_proof_bound_to_the_signed_root`'s job; the root
+    // and tree size above are what distinguish the two rows here.
+}
+
+#[tokio::test]
+async fn blake3_absence_serves_a_proof_bound_to_the_signed_root() {
+    let h = common::boot().await;
+    let pool = PgPool::connect(&h.database_url).await.expect("pool");
+    let shard = common::unique_id("monitor-blake3-absence-signed");
+
+    // An empty shard's BLAKE3 subtree root is well-defined; sign it so the
+    // endpoint has a real, verifiable attestation to serve against.
+    let root_hex = insert_checkpoint_with_smt_attestation(h, &pool, &shard, 1, 1_700_000_000).await;
+
+    let resp = h
+        .client
+        .get(absence_url(h, &shard))
+        .header("x-api-key", &h.api_key)
+        .send()
+        .await
+        .expect("GET absence against a signed row");
+    let status = resp.status();
+    let body: Value = resp.json().await.expect("JSON");
+    assert_eq!(status, 200, "body: {body:?}");
+
+    assert_eq!(body["shardId"], shard);
+    assert_eq!(body["blake3SmtRoot"], root_hex);
+    assert_eq!(body["treeSize"], 1);
+
+    let proof: olympus_crypto::smt::Proof =
+        serde_json::from_value(body["proof"].clone()).expect("proof deserializes");
+    let olympus_crypto::smt::Proof::NonExistence(absence) = &proof else {
+        panic!("an absent key must produce a non-existence proof");
+    };
+    let root: [u8; 32] = hex::decode(&root_hex)
+        .expect("hex")
+        .try_into()
+        .expect("32 bytes");
+    assert!(
+        olympus_crypto::smt::verify_nonexistence_proof_against_shard_root(absence, &shard, &root),
+        "the served proof must independently fold to the signed shard root"
+    );
 }
 
 // ── GET /monitor/mmd/{content_hash} ─────────────────────────────────────────
