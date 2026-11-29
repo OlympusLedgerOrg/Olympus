@@ -28,6 +28,14 @@ It also compares each request with the previous one in the same conversation:
 `prefix_broken` (an already-sent message changed — this busts the cache),
 `tools_changed`, `system_changed`.
 
+`--report` prints totals (cache-hit ratio, prefix / tools / system change
+counts, per-server tool cost from the first request) and a per-request
+timeline: messages, `tool_result` KB, cache read / created / uncached tokens,
+hit %, and flags `P` (history rewritten), `T` (tools changed), `S` (system
+changed). `c1`, `c2`, ... separate interleaved conversations such as the main
+thread and subagents; each log record carries a `conv` hash for this. The
+timeline shows the last 60 requests.
+
 Never logged: message text, tool results, headers, API keys. A test asserts
 this. Byte-to-token figures (`*_est_tokens`) are bytes/4 estimates; `usage` is
 the ground truth.

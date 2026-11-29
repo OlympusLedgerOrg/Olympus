@@ -243,10 +243,8 @@ export function createMeter({
       try {
         const parsed = JSON.parse(body.toString("utf8"));
         measured = measureRequest(parsed);
-        flow = tracker.observe(
-          PrefixTracker.sessionKey(parsed, measured._message_hashes),
-          measured,
-        );
+        const conv = PrefixTracker.sessionKey(parsed, measured._message_hashes);
+        flow = { conv, ...tracker.observe(conv, measured) };
       } catch {
         measured = { parse_error: true, total_bytes: body.length };
       }
@@ -331,10 +329,11 @@ export function report(jsonl) {
   const groups = Object.entries(first.tools_by_group ?? {}).sort((a, b) => b[1].bytes - a.bytes);
   const broken = rows.filter((r) => r.prefix_broken).length;
   const toolsChanged = rows.filter((r) => r.tools_changed).length;
+  const systemChanged = rows.filter((r) => r.system_changed).length;
   const lines = [
     `requests measured:      ${rows.length}`,
     `cache read / input:     ${denom ? ((100 * read) / denom).toFixed(1) : "n/a"}%  (read ${read}, created ${created}, uncached ${fresh})`,
-    `history prefix rewrites ${broken}   tools-array changes ${toolsChanged}   (either busts the cache)`,
+    `history prefix rewrites ${broken}   tools-array changes ${toolsChanged}   system changes ${systemChanged}   (each busts the cache)`,
     `tool_result share:      ${(
       (100 * sum((r) => r.tool_result_bytes)) /
       Math.max(
@@ -348,8 +347,51 @@ export function report(jsonl) {
       ([g, e]) =>
         `  ${g.padEnd(20)} ${String(e.count).padStart(3)} tools  ${String(e.bytes).padStart(7)} bytes  ~${estTokens(e.bytes)} tok`,
     ),
+    "",
+    ...timeline(rows),
   ];
   return `${lines.join("\n")}\n`;
+}
+
+export const TIMELINE_MAX_ROWS = 60;
+
+/**
+ * Per-request table, oldest first (the last TIMELINE_MAX_ROWS if longer).
+ * `conv` separates interleaved conversations (main thread vs subagents).
+ * Flags: P = an already-sent message changed, T = tools array changed,
+ * S = system prompt changed. The first request of a conversation has no
+ * predecessor, so it never carries a flag.
+ */
+export function timeline(rows) {
+  const shown = rows.slice(-TIMELINE_MAX_ROWS);
+  const convs = [...new Set(rows.map((r) => r.conv ?? "-"))];
+  const head = "turn  conv  msgs  tool_result_kb      read   created  uncached   hit%  flags";
+  const out = ["timeline (flags: P=history rewritten, T=tools changed, S=system changed)", head];
+  const offset = rows.length - shown.length;
+  if (offset > 0) out.push(`  ... ${offset} earlier request(s) omitted`);
+  shown.forEach((r, i) => {
+    const u = r.usage;
+    const read = u.cache_read_input_tokens ?? 0;
+    const created = u.cache_creation_input_tokens ?? 0;
+    const fresh = u.input_tokens ?? 0;
+    const total = read + created + fresh;
+    const flags =
+      (r.prefix_broken ? "P" : "") + (r.tools_changed ? "T" : "") + (r.system_changed ? "S" : "");
+    out.push(
+      [
+        String(offset + i + 1).padStart(4),
+        `c${convs.indexOf(r.conv ?? "-") + 1}`.padStart(5),
+        String(r.messages_count ?? 0).padStart(5),
+        ((r.tool_result_bytes ?? 0) / 1024).toFixed(1).padStart(14),
+        String(read).padStart(9),
+        String(created).padStart(9),
+        String(fresh).padStart(9),
+        (total ? ((100 * read) / total).toFixed(0) : "-").padStart(6),
+        `  ${flags || "-"}`,
+      ].join(" "),
+    );
+  });
+  return out;
 }
 
 export function main(argv = process.argv.slice(2), env = process.env) {
