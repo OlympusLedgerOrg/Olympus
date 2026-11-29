@@ -17,6 +17,9 @@ use super::version::{
 
 const HEADER_FORMAT: &str = "olympus-dataset-header/v1";
 const DOMAIN: &str = "OLY:DATASET:HEADER:V1";
+/// Fingerprint `(id, version)` pairs whose conformance vectors are published in
+/// `verifiers/test_vectors/` (RFC §0a rule 1). None are published yet.
+const PUBLISHED_FP_PROFILES: &[(&str, u32)] = &[];
 
 /// The fields of the signed header. The root input's table digests must match
 /// the supplied table preimages, and `global_root` must match the root input.
@@ -68,6 +71,9 @@ pub enum HeaderError {
     /// Suite and key identifiers have an invalid combination.
     #[error("invalid signature suite or key identifiers")]
     InvalidSuite,
+    /// A fingerprint profile has no published conformance vectors (RFC §0a).
+    #[error("fingerprint profile {0} has no published conformance vectors")]
+    UnpublishedProfile(String),
     /// The envelope context, suite, digest, key identifier or public key differs.
     #[error("signature envelope does not match the authenticated header and key")]
     EnvelopeMismatch,
@@ -217,6 +223,16 @@ impl DatasetHeader {
             SignatureSuite::Ed25519 if self.ml_dsa_65_key_id.is_empty() => (),
             SignatureSuite::HybridEd25519MlDsa65 if !self.ml_dsa_65_key_id.is_empty() => (),
             _ => return Err(HeaderError::InvalidSuite),
+        }
+        if let Some(p) = self
+            .fingerprint_profiles
+            .iter()
+            .find(|p| !PUBLISHED_FP_PROFILES.contains(&(p.id.as_str(), p.version)))
+        {
+            return Err(HeaderError::UnpublishedProfile(format!(
+                "{}@{}",
+                p.id, p.version
+            )));
         }
         let tables =
             TableDigests::compute(&self.extraction, &self.profiles, &self.fingerprint_profiles)?;
@@ -451,8 +467,11 @@ mod tests {
         assert_eq!(decoded.encode().unwrap(), encoded);
         for n in 0..encoded.len() {
             assert!(
-                DatasetHeader::decode(&encoded[..n]).is_err(),
-                "accepted {n} bytes"
+                matches!(
+                    DatasetHeader::decode(&encoded[..n]),
+                    Err(HeaderError::InvalidEncoding)
+                ),
+                "wrong result for {n} bytes"
             );
         }
         let mut trailing = encoded;
@@ -461,6 +480,29 @@ mod tests {
             DatasetHeader::decode(&trailing),
             Err(HeaderError::InvalidEncoding)
         ));
+    }
+
+    #[test]
+    fn rejects_unpublished_fingerprint_profiles() {
+        let plain = header();
+        let row = crate::content::FpProfile::text_minhash_120().entry();
+        let mut listed = plain.clone();
+        listed.fingerprint_profiles.push(row.clone());
+        // Consistent commitments, so publication status is the only fault.
+        listed.root.tables = TableDigests::compute(&[], &[], &listed.fingerprint_profiles).unwrap();
+        listed.global_root = listed.root.compute().unwrap();
+        let unpublished = |e: HeaderError| matches!(e, HeaderError::UnpublishedProfile(id) if id == "text/minhash-120@1");
+        assert!(unpublished(listed.encode().unwrap_err()));
+        let key = SigningKey::from_bytes(&[7; 32]);
+        assert!(unpublished(listed.sign_ed25519(&key).unwrap_err()));
+
+        // Splice the row into otherwise valid bytes. The table's count sits
+        // before `p`, four counters, three roots and the three suite strings.
+        let mut bytes = plain.encode().unwrap();
+        let tail = 1 + 4 * 8 + 3 * 32 + (4 + 7) + (4 + 5) + 4;
+        let at = bytes.len() - tail - 2;
+        bytes.splice(at..at + 2, fp_profile_table_bytes(&[row]).unwrap());
+        assert!(unpublished(DatasetHeader::decode(&bytes).unwrap_err()));
     }
 
     #[test]
