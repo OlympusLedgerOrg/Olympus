@@ -377,9 +377,12 @@ mod tests {
         let wrong_message = signing_key_binding_payload(&pk_hex, "label", "witness");
         let sig = signing_key.sign(&wrong_message);
         let sig_hex = hex::encode(sig.to_bytes());
-        assert!(
-            verify_signing_key_possession(&pk_hex, "label", "dataset", Some(&sig_hex)).is_err(),
-            "proof over wrong message must fail"
-        );
+        // Assert the rejection came from signature verification, not from an
+        // earlier hex/length/key-parse check: any of those would also be Err.
+        let (status, body) =
+            verify_signing_key_possession(&pk_hex, "label", "dataset", Some(&sig_hex))
+                .expect_err("proof over wrong message must fail");
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body.0["code"], "SIGNING_KEY_SIGNATURE_INVALID");
     }
 }
