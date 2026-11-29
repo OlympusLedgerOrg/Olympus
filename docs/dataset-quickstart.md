@@ -7,8 +7,8 @@ the outputs shown are the real ones. For what these proofs do and do not mean,
 read [`dataset-provenance.md`](dataset-provenance.md) first.
 
 This flow is local: it needs no node and no network once you have the files.
-Anchoring the manifest to a node (`olympus commit`) is not covered here because
-it was not run.
+To anchor the manifest on a node (`olympus commit`) and pull a ledger proof
+(`olympus fetch`), see [`headless-node.md`](headless-node.md).
 
 ## 1. Build the CLI
 
@@ -199,5 +199,7 @@ committed to the ledger), not from the party being audited.
   pretty-printed, about 108 KB each here. Size is fixed by the 256 SMT siblings
   and does not grow with the dataset (see the
   [throughput measurements](benchmarks/manifest-throughput.md)).
-- `olympus commit` and `olympus fetch` (they need `--features server` and a
-  node) were not exercised for this page.
+- `olympus commit` and `olympus fetch` need `--features server` and a running
+  node; they were run against a local headless node and are documented in
+  [`headless-node.md`](headless-node.md), not in this local flow. The raw
+  `fetch` output is not accepted by `olympus verify`.

@@ -18,6 +18,8 @@ Welcome to the Olympus docs. Start here based on your role.
 
 **[Dataset provenance](dataset-provenance.md)** — What Olympus proves about a dataset, what it does not, and the status of each piece. Then [ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md) and the [EU AI Act crosswalk](compliance/eu-ai-act-mapping.md).
 
+Need a node to anchor a manifest? [Running a node without the desktop app](headless-node.md) (preview, pre-v1).
+
 ### I need to verify proofs in court
 
 **[Evidence Pack](court-evidence.md)** — How to independently verify Olympus bundles without trusting any operator. Written for lawyers and expert witnesses.
