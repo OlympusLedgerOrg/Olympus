@@ -14,6 +14,10 @@ Welcome to the Olympus docs. Start here based on your role.
 2. **[Quick Start](quickstart.md)** (15 min) — Install or build from source
 3. **[Threat Model](threat-model.md)** (20 min) — What we protect against, in plain language
 
+### I need to prove what's in a training dataset
+
+**[Dataset provenance](dataset-provenance.md)** — What Olympus proves about a dataset, what it does not, and the status of each piece. Then [ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md) and the [EU AI Act crosswalk](compliance/eu-ai-act-mapping.md).
+
 ### I need to verify proofs in court
 
 **[Evidence Pack](court-evidence.md)** — How to independently verify Olympus bundles without trusting any operator. Written for lawyers and expert witnesses.

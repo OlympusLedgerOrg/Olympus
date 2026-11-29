@@ -1,8 +1,10 @@
 # Olympus
 
-Olympus is a verifiable ledger for sensitive documents.
+Olympus is a verifiable ledger for records that must hold up under challenge: **AI training datasets** and sensitive documents.
 
-It helps organizations prove three things about a record:
+For **training-data provenance**, it lets a lab commit a dataset of any size with one small commitment, then prove later which records it contained, when, and how each was processed. Verification works offline. Start with [`docs/dataset-provenance.md`](docs/dataset-provenance.md), including its list of what Olympus does *not* prove (licensing, consent, what a model was actually trained on).
+
+For **documents**, it helps organizations prove three things about a record:
 
 1. the document existed at a specific time,
 2. the document was not altered, and
@@ -40,6 +42,7 @@ Olympus is most useful if you are one of these:
 
 | I am a... | Start with |
 |-----------|-----------|
+| ML engineer, data lead, or AI-compliance reviewer | [`docs/dataset-provenance.md`](docs/dataset-provenance.md) → [`ADR-0027`](docs/adr/ADR-0027-dataset-manifest-commitments.md) → [`docs/compliance/eu-ai-act-mapping.md`](docs/compliance/eu-ai-act-mapping.md) |
 | Journalist or investigator | [`docs/court-evidence.md`](docs/court-evidence.md) |
 | Lawyer or expert witness | [`docs/court-evidence.md`](docs/court-evidence.md) → [`verifiers/`](verifiers/) |
 | Grant reviewer or outside evaluator | [`GRANTS.md`](docs/GRANTS.md) → [`DEMO.md`](docs/DEMO.md) |
@@ -50,6 +53,14 @@ Olympus is most useful if you are one of these:
 ---
 
 ## What Olympus does
+
+For training datasets:
+
+- **Commits a dataset of any size with one small commitment**, so a lab can later prove which records a dataset version contained, and which parser and model produced each one
+- **Proves a record is in, or is not in, a dataset version** with inclusion and exclusion proofs that anyone can check offline
+- **Links dataset versions** so removals and additions between releases are provable
+
+For documents:
 
 - **Proves a document existed** at a specific moment in time, anchored to Bitcoin, to a public transparency log, and to timestamps from accredited third-party services
 - **Proves the document was not altered** because any change produces a different cryptographic proof
