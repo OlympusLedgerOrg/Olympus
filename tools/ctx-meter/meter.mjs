@@ -179,7 +179,8 @@ export function measureRequest(body) {
 
 /**
  * Tracks, per conversation, how much of the previous request's message prefix
- * is byte-identical in the next one. A drop below the previous length means
+ * is identical in the next one, compared as hashes of the re-serialised parsed
+ * JSON (so whitespace or escape-form differences in the raw body are not seen). A drop below the previous length means
  * something upstream of the tail was rewritten — the thing that busts the cache.
  */
 export class PrefixTracker {

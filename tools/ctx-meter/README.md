@@ -24,7 +24,9 @@ Sizes, counts, short hashes and API-reported `usage` only: total / `tools` /
 server**, `cache_control` breakpoint count, and `input_tokens`,
 `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`.
 
-It also compares each request with the previous one in the same conversation:
+It also compares each request with the previous one in the same conversation,
+as hashes of the parsed JSON (not the raw bytes, so whitespace or escape-form
+differences are not seen):
 `prefix_broken` (an already-sent message changed — this busts the cache),
 `tools_changed`, `system_changed`.
 
@@ -33,7 +35,10 @@ counts, per-server tool cost from the first request) and a per-request
 timeline: messages, `tool_result` KB, cache read / created / uncached tokens,
 hit %, and flags `P` (history rewritten), `T` (tools changed), `S` (system
 changed). `c1`, `c2`, ... separate interleaved conversations such as the main
-thread and subagents; each log record carries a `conv` hash for this. The
+thread and subagents, and the P/T/S flags are tracked per conversation. Each
+successful `/v1/messages` record carries a `conv` hash for this (parse-error and
+upstream-unreachable records do not). The totals above the timeline aggregate
+across all conversations. The
 timeline shows the last 60 requests.
 
 Never logged: message text, tool results, headers, API keys. A test asserts
