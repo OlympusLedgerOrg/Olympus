@@ -13,8 +13,9 @@ use crate::smt::{LeafUpdate, PersistentSmt, PgBackend, WriteOnceViolation};
 /// ingest response. See ADR-0031 §2.
 pub(super) struct ParserSmtConflict;
 
-/// Commit a newly-ingested record into the parser-bound Sparse Merkle Tree
-/// (ADR-0003 / ADR-0004). This is the live consumer of the parser-version +
+/// Commit a record into the parser-bound Sparse Merkle Tree (ADR-0003 /
+/// ADR-0004): a newly-ingested one or, on re-upload, one whose earlier commit
+/// never completed. This is the live consumer of the parser-version +
 /// model-hash leaf binding: every record becomes a leaf keyed by its identity
 /// (`shard_record_key(shard_id, record_key(type, id, version))`) whose value
 /// is the committed `content_hash`, stamped with the resolved
@@ -29,6 +30,13 @@ pub(super) struct ParserSmtConflict;
 /// A **write-once conflict** (ADR-0031 §2 — the record identity already holds a
 /// different `content_hash`) is *not* transient and is returned as
 /// [`ParserSmtConflict`] so the handler can answer `409`; it is never swallowed.
+///
+/// A leaf that already holds this `content_hash` under another provenance triple
+/// is *not* a conflict: the flag can be unset on a committed leaf (a crash before
+/// the flag update, or a pre-0038 row) and the configured provenance may have
+/// changed since. The leaf keeps its provenance; only the flag is completed. A
+/// leaf *written* by a retry carries the provenance configured at the retry,
+/// because the original triple is recorded nowhere but in the leaf.
 /// Identity + content for a single parser-SMT leaf commit. Groups the
 /// record-identity fields so [`commit_to_parser_smt`] stays a 3-argument call.
 pub(super) struct ParserLeafCommit<'a> {
@@ -104,17 +112,7 @@ pub(super) async fn commit_to_parser_smt(
                 provenance.model_hash,
                 hex::encode(root),
             );
-            // Audit finding 2: flag the soft write as complete so a row with
-            // smt_committed=false is a queryable backfill target, not a
-            // silent gap between ingest_records and the parser SMT.
-            if let Err(e) =
-                sqlx::query("UPDATE ingest_records SET smt_committed = TRUE WHERE proof_id = $1")
-                    .bind(proof_id)
-                    .execute(pool)
-                    .await
-            {
-                tracing::warn!("parser-smt: set smt_committed for {content_hash}: {e}");
-            }
+            mark_smt_committed(pool, proof_id, content_hash).await;
             Ok(())
         }
         Err(e) => {
@@ -125,6 +123,16 @@ pub(super) async fn commit_to_parser_smt(
             // fire-and-forget posture (row stays smt_committed = FALSE as a
             // queryable backfill target) and let the ingest response succeed.
             if e.downcast_ref::<WriteOnceViolation>().is_some() {
+                // Leaves are never rewritten or removed, so this read cannot go
+                // stale. A failed or differing read stays a conflict.
+                if matches!(tree.get(&key).await, Ok(Some(v)) if v == value_hash) {
+                    tracing::warn!(
+                        "parser-smt: {content_hash} is already committed under another parser \
+                         provenance; keeping the existing leaf"
+                    );
+                    mark_smt_committed(pool, proof_id, content_hash).await;
+                    return Ok(());
+                }
                 tracing::info!(
                     "parser-smt: write-once conflict for {content_hash} \
                      (record identity already committed with a different content_hash)"
@@ -135,5 +143,19 @@ pub(super) async fn commit_to_parser_smt(
                 Ok(())
             }
         }
+    }
+}
+
+/// Audit finding 2: flag the soft write as complete so a row with
+/// `smt_committed = FALSE` is a queryable backfill target, not a silent gap
+/// between `ingest_records` and the parser SMT. Call only once the leaf is durable.
+async fn mark_smt_committed(pool: &sqlx::PgPool, proof_id: &str, content_hash: &str) {
+    if let Err(e) =
+        sqlx::query("UPDATE ingest_records SET smt_committed = TRUE WHERE proof_id = $1")
+            .bind(proof_id)
+            .execute(pool)
+            .await
+    {
+        tracing::warn!("parser-smt: set smt_committed for {content_hash}: {e}");
     }
 }

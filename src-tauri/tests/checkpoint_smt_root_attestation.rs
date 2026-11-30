@@ -112,6 +112,41 @@ async fn insert_snapshot(
     snapshot
 }
 
+/// Same predicate as `build_and_persist`'s snapshot selection.
+async fn assert_snapshot_is_selectable(pool: &PgPool) {
+    let selectable: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ingest_records
+         WHERE original_root IS NOT NULL
+           AND snapshot_root  IS NOT NULL
+           AND snapshot_index IS NOT NULL
+           AND snapshot_size  IS NOT NULL
+           AND snapshot_path  IS NOT NULL
+           AND snapshot_sig   IS NOT NULL
+           AND snapshot_committed = TRUE",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("count selectable snapshots");
+    assert_eq!(selectable, 1, "the snapshot must be selectable");
+}
+
+async fn stored_leaf_value(pool: &PgPool, key: &[u8; 32]) -> Option<Vec<u8>> {
+    sqlx::query_scalar("SELECT value_hash FROM smt_leaves WHERE key = $1")
+        .bind(key.as_slice())
+        .fetch_optional(pool)
+        .await
+        .expect("read SMT leaf")
+}
+
+async fn set_stored_smt_root(pool: &PgPool, id: uuid::Uuid, root: Option<&str>) {
+    sqlx::query("UPDATE own_checkpoints SET blake3_smt_root = $1 WHERE id = $2")
+        .bind(root)
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("set fixture SMT root");
+}
+
 #[tokio::test]
 async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
     let (pool, _pg) = open_pool().await;
@@ -132,15 +167,58 @@ async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
 
     insert_snapshot(&pool, 'c', &bjj_key, Fr::from(77u64), "2026-01-02 00:00:00").await;
 
-    // Write a leaf into the BLAKE3 SMT for the same shard before checkpointing,
-    // so the attestation describes a non-trivial (non-empty-subtree) root —
-    // proving the producer reads the actual tree state, not a placeholder.
-    let record_key = olympus_crypto::record_key("file", "smt-root-test-doc", 1);
+    let record_key = olympus_crypto::record_key("file", "proof-smtroot-c", 1);
     let leaf_key = olympus_crypto::smt::shard_record_key(SHARD, &record_key);
-    let value_hash = olympus_crypto::hash_bytes(b"smt root attestation test payload");
+    let value_hash = [0xcc; 32];
+
+    // `Ok(None)` also means "no snapshot selected". Pin the state before each
+    // deferral so the parser-SMT mismatch is the only remaining reason.
+    assert_snapshot_is_selectable(&pool).await;
+    assert_eq!(
+        stored_leaf_value(&pool, &leaf_key).await,
+        None,
+        "the missing-leaf case must start without the leaf"
+    );
+    let deferred = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+        .await
+        .expect("an incomplete SMT defers the checkpoint");
+    assert!(
+        deferred.is_none(),
+        "the parser SMT has yet to commit the record"
+    );
+
     let mut writer = PersistentSmt::open(PgBackend::new(pool.clone()))
         .await
         .expect("open BLAKE3 SMT writer");
+    writer
+        .update(leaf_key, [0xdd; 32], SHARD, "test-parser", "v1", "none")
+        .await
+        .expect("write a leaf with the wrong content hash");
+    assert_snapshot_is_selectable(&pool).await;
+    assert_eq!(
+        stored_leaf_value(&pool, &leaf_key).await,
+        Some(vec![0xdd; 32]),
+        "the mismatch case must hold the record's leaf with another value"
+    );
+    let deferred = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+        .await
+        .expect("a mismatch also defers");
+    assert!(deferred.is_none(), "a matching leaf count is insufficient");
+    let checkpoints: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM own_checkpoints")
+        .fetch_one(&pool)
+        .await
+        .expect("check that no checkpoint was persisted while deferred");
+    assert_eq!(checkpoints, 0);
+
+    // Restore the fixture's SMT and complete the original ingest. Keep the
+    // bookkeeping flag false to exercise already-indexed legacy snapshots.
+    sqlx::query("TRUNCATE smt_leaves, smt_nodes")
+        .execute(&pool)
+        .await
+        .expect("clear mismatched SMT test fixture");
+    let mut writer = PersistentSmt::open(PgBackend::new(pool.clone()))
+        .await
+        .expect("reopen BLAKE3 SMT writer");
     writer
         .update(leaf_key, value_hash, SHARD, "test-parser", "v1", "none")
         .await
@@ -157,6 +235,38 @@ async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
         .await
         .expect("build_and_persist ok")
         .expect("a snapshot row exists");
+
+    // Reuse of an unchanged snapshot returns the same row while the stored root
+    // matches, and is refused once it does not: a row signed before the parser
+    // SMT caught up holds another root, and a pre-ADR-0044 row holds none.
+    let reused = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+        .await
+        .expect("a matching root is reusable")
+        .expect("the snapshot resolves to its durable checkpoint");
+    assert_eq!(reused.id, row.id);
+    let stale_root = hex::encode(olympus_crypto::smt::empty_subtree_hash(
+        olympus_crypto::smt::SMT_DEPTH - olympus_crypto::smt::SHARD_PREFIX_BITS,
+    ));
+    for (stored, shown) in [
+        (Some(stale_root.as_str()), stale_root.as_str()),
+        (None, "none"),
+    ] {
+        set_stored_smt_root(&pool, row.id, stored).await;
+        let err = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+            .await
+            .expect_err("a row with a stale or absent SMT root must not be reused");
+        assert!(
+            err.contains(&format!("stores BLAKE3 SMT root {shown},"))
+                && err.contains("refusing to reuse or re-sign"),
+            "unexpected rejection: {err}"
+        );
+    }
+    let checkpoints: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM own_checkpoints")
+        .fetch_one(&pool)
+        .await
+        .expect("count checkpoints after refused reuse");
+    assert_eq!(checkpoints, 1, "refusal must not emit a second checkpoint");
+    set_stored_smt_root(&pool, row.id, row.blake3_smt_root.as_deref()).await;
 
     let blake3_smt_root_hex = row
         .blake3_smt_root
