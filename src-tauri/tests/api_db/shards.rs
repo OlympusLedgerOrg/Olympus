@@ -23,6 +23,7 @@
 
 use crate::common;
 
+use olympus_tauri_lib::smt::{PersistentSmt, PgBackend};
 use reqwest::multipart::{Form, Part};
 
 /// Build a one-field file upload for `/ingest/files` targeting `shard_id`.
@@ -392,6 +393,207 @@ async fn insert_only_record_identity_conflict_is_409() {
         "retrying the rejected payload is again a write-once 409 (B was never persisted; the \
          identity stays bound to the original content — ADR-0031)"
     );
+}
+
+/// Parser provenance of a stored SMT leaf.
+type LeafProvenance = (String, String, String);
+
+async fn stored_leaf(
+    pool: &sqlx::PgPool,
+    shard: &str,
+    record_id: &str,
+    version: u64,
+) -> Option<(Vec<u8>, LeafProvenance)> {
+    let key = olympus_crypto::smt::shard_record_key(
+        shard,
+        &olympus_crypto::record_key("file", record_id, version),
+    );
+    sqlx::query_as::<_, (Vec<u8>, String, String, String)>(
+        "SELECT value_hash, parser_id, canonical_parser_version, model_hash \
+         FROM smt_leaves WHERE key = $1",
+    )
+    .bind(key.as_slice())
+    .fetch_optional(pool)
+    .await
+    .expect("read SMT leaf")
+    .map(|(value, parser, cpv, model)| (value, (parser, cpv, model)))
+}
+
+async fn smt_committed(pool: &sqlx::PgPool, shard: &str, content_hash: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT smt_committed FROM ingest_records WHERE shard_id = $1 AND content_hash = $2",
+    )
+    .bind(shard)
+    .bind(content_hash)
+    .fetch_one(pool)
+    .await
+    .expect("read smt_committed")
+}
+
+async fn register_open_shard(h: &common::TestHarness, shard: &str) {
+    let resp = common::post_admin_json(
+        &h.client,
+        &common::url(h, "/admin/shards"),
+        &h.admin_key,
+        &serde_json::json!({ "shard_id": shard }),
+    )
+    .await;
+    assert_eq!(resp.status(), 201, "shard registration should be 201");
+}
+
+/// Make every parser-SMT leaf insert for `shard` fail, leaving the shared
+/// server's other shards alone. Returns the trigger name.
+async fn break_leaf_inserts(pool: &sqlx::PgPool, shard: &str) -> String {
+    let name = format!("t_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'injected leaf failure'; END $$; \
+         CREATE TRIGGER {name} BEFORE INSERT ON smt_leaves \
+         FOR EACH ROW WHEN (NEW.shard_id = '{shard}') EXECUTE FUNCTION {name}();"
+    )))
+    .execute(pool)
+    .await
+    .expect("install failing trigger");
+    name
+}
+
+async fn restore_leaf_inserts(pool: &sqlx::PgPool, name: &str) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {name} ON smt_leaves; DROP FUNCTION {name}();"
+    )))
+    .execute(pool)
+    .await
+    .expect("remove failing trigger");
+}
+
+/// A parser-SMT write that fails at ingest is retried when the same bytes are
+/// uploaded again, at the identity stored with the record rather than the one
+/// the re-upload names. Without the retry the shard's checkpoints stay deferred.
+#[tokio::test]
+async fn reupload_retries_a_failed_parser_smt_commit_at_the_stored_identity() {
+    let h = common::boot().await;
+    let pool = sqlx::PgPool::connect(&h.database_url).await.expect("pool");
+    let shard = common::unique_id("smt-retry");
+    register_open_shard(h, &shard).await;
+    let body = format!("retry payload {}", common::unique_id("body"));
+    let content_hash = blake3::hash(body.as_bytes());
+    let hex = content_hash.to_hex().to_string();
+
+    let trigger = break_leaf_inserts(&pool, &shard).await;
+    let first = ingest_file_with_identity(h, &h.api_key, &shard, "stored-id", 3, &body).await;
+    assert_eq!(
+        first.status(),
+        201,
+        "a soft SMT failure does not block ingest"
+    );
+    assert!(stored_leaf(&pool, &shard, "stored-id", 3).await.is_none());
+    assert!(!smt_committed(&pool, &shard, &hex).await);
+
+    // Still failing: the re-upload stays soft and does not set the flag.
+    let failing = ingest_file_with_identity(h, &h.api_key, &shard, "stored-id", 3, &body).await;
+    assert_eq!(failing.status(), 200);
+    assert!(!smt_committed(&pool, &shard, &hex).await);
+
+    restore_leaf_inserts(&pool, &trigger).await;
+    let retried = ingest_file_with_identity(h, &h.api_key, &shard, "other-id", 7, &body).await;
+    assert_eq!(retried.status(), 200, "the re-upload is still a dedup");
+    let retried: serde_json::Value = retried.json().await.expect("JSON");
+    assert_eq!(retried["deduplicated"], true);
+
+    let (value, _) = stored_leaf(&pool, &shard, "stored-id", 3)
+        .await
+        .expect("the retry writes the leaf at the stored identity");
+    assert_eq!(value, content_hash.as_bytes());
+    assert!(
+        stored_leaf(&pool, &shard, "other-id", 7).await.is_none(),
+        "the re-upload's identity must not gain a leaf"
+    );
+    assert!(smt_committed(&pool, &shard, &hex).await);
+}
+
+/// A committed leaf whose flag was never set completes the flag without being
+/// rewritten, even when the configured provenance has changed since.
+#[tokio::test]
+async fn reupload_keeps_an_existing_leafs_provenance() {
+    let h = common::boot().await;
+    let pool = sqlx::PgPool::connect(&h.database_url).await.expect("pool");
+    let shard = common::unique_id("smt-prov");
+    register_open_shard(h, &shard).await;
+    let body = format!("provenance payload {}", common::unique_id("body"));
+    let content_hash = blake3::hash(body.as_bytes());
+    let hex = content_hash.to_hex().to_string();
+
+    let trigger = break_leaf_inserts(&pool, &shard).await;
+    let first = ingest_file_with_identity(h, &h.api_key, &shard, "doc", 1, &body).await;
+    assert_eq!(first.status(), 201);
+    restore_leaf_inserts(&pool, &trigger).await;
+
+    let key = olympus_crypto::smt::shard_record_key(
+        &shard,
+        &olympus_crypto::record_key("file", "doc", 1),
+    );
+    let mut writer = PersistentSmt::open(PgBackend::new(pool.clone()))
+        .await
+        .expect("open SMT");
+    writer
+        .update(
+            key,
+            *content_hash.as_bytes(),
+            &shard,
+            "earlier-parser@0.1",
+            "v0",
+            "m0",
+        )
+        .await
+        .expect("commit a leaf under earlier provenance");
+    assert!(!smt_committed(&pool, &shard, &hex).await);
+
+    let again = ingest_file_with_identity(h, &h.api_key, &shard, "doc", 1, &body).await;
+    assert_eq!(again.status(), 200, "a provenance change is not a conflict");
+    let (value, provenance) = stored_leaf(&pool, &shard, "doc", 1).await.expect("leaf");
+    assert_eq!(value, content_hash.as_bytes());
+    assert_eq!(
+        provenance,
+        ("earlier-parser@0.1".into(), "v0".into(), "m0".into())
+    );
+    assert!(smt_committed(&pool, &shard, &hex).await);
+}
+
+/// The provenance tolerance must not swallow a real conflict: a stored identity
+/// whose leaf holds *other* content is still refused, and the flag stays unset.
+#[tokio::test]
+async fn reupload_conflicts_when_the_stored_identity_holds_other_content() {
+    let h = common::boot().await;
+    let pool = sqlx::PgPool::connect(&h.database_url).await.expect("pool");
+    let shard = common::unique_id("smt-conflict");
+    register_open_shard(h, &shard).await;
+    let body = format!("conflict payload {}", common::unique_id("body"));
+    let hex = blake3::hash(body.as_bytes()).to_hex().to_string();
+
+    let trigger = break_leaf_inserts(&pool, &shard).await;
+    let first = ingest_file_with_identity(h, &h.api_key, &shard, "doc", 1, &body).await;
+    assert_eq!(first.status(), 201);
+    restore_leaf_inserts(&pool, &trigger).await;
+
+    let key = olympus_crypto::smt::shard_record_key(
+        &shard,
+        &olympus_crypto::record_key("file", "doc", 1),
+    );
+    let mut writer = PersistentSmt::open(PgBackend::new(pool.clone()))
+        .await
+        .expect("open SMT");
+    writer
+        .update(key, [0xee; 32], &shard, "fallback@1.0.0", "v1", "none")
+        .await
+        .expect("bind the identity to other content");
+
+    // A different requested identity passes the pre-transaction identity probe,
+    // so the 409 can only come from the retry at the stored identity.
+    let again = ingest_file_with_identity(h, &h.api_key, &shard, "elsewhere", 1, &body).await;
+    assert_eq!(again.status(), 409);
+    let (value, _) = stored_leaf(&pool, &shard, "doc", 1).await.expect("leaf");
+    assert_eq!(value, [0xee; 32], "the committed leaf is never rewritten");
+    assert!(!smt_committed(&pool, &shard, &hex).await);
 }
 
 #[tokio::test]

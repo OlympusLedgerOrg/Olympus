@@ -277,6 +277,11 @@ pub(in crate::api::ingest) async fn ingest_file(
         record_id: String,
         shard_id: String,
         content_hash: String,
+        /// Stored identity and flag, not the request's: a re-upload is matched
+        /// by content alone and may name another `record_id`, `version` or type.
+        record_type: String,
+        version: i32,
+        smt_committed: bool,
         is_new: bool,
         /// True iff the row already existed AND has a NULL `original_root`.
         /// Used to back-fill the Poseidon snapshot for legacy rows
@@ -420,13 +425,16 @@ pub(in crate::api::ingest) async fn ingest_file(
             VALUES ($1, $2, $8, $3, $4, $5, $6, NULL, NULL, NULL, NULL, $9, $7)
             ON CONFLICT (content_hash, shard_id) DO NOTHING
             RETURNING proof_id, record_id, shard_id, content_hash,
+                      record_type, version, smt_committed,
                       TRUE AS is_new, FALSE AS needs_snapshot_backfill
         )
         SELECT proof_id, record_id, shard_id, content_hash,
+               record_type, version, smt_committed,
                is_new, needs_snapshot_backfill
         FROM ins
         UNION ALL
         SELECT proof_id, record_id, shard_id, content_hash,
+               record_type, version, smt_committed,
                FALSE AS is_new,
                (original_root IS NULL) AS needs_snapshot_backfill
         FROM ingest_records
@@ -517,15 +525,18 @@ pub(in crate::api::ingest) async fn ingest_file(
     // surface it as 409. Every other (transient) parser-SMT failure stays soft:
     // it leaves `smt_committed = FALSE` as a queryable backfill target and does
     // not block this response.
-    if row.is_new
+    //
+    // A re-upload of an incomplete row retries that commit: until the leaf
+    // exists, the checkpoint producer defers the whole shard.
+    if !row.smt_committed
         && commit_to_parser_smt(
             pool,
             &state.ingest_provenance,
             ParserLeafCommit {
                 shard_id: &row.shard_id,
-                record_type,
+                record_type: &row.record_type,
                 record_id: &row.record_id,
-                version,
+                version: row.version,
                 content_hash: &row.content_hash,
                 proof_id: &row.proof_id,
             },
