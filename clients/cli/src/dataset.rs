@@ -286,17 +286,38 @@ pub fn cmd_build(a: &Args) -> Result<bool, String> {
 
     // Nothing is overwritten: each output is created exclusively.
     fs::create_dir_all(out).map_err(|e| io_err("creating", out, e))?;
-    for (name, bytes) in [
-        ("header.bin", &header_bytes),
-        ("header.sig.json", &envelope_json),
-    ] {
-        let path = out.join(name);
-        create_new(&path, 0o644)
-            .and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all()))
-            .map_err(|e| io_err("writing", &path, e))?;
+    let mut created = Vec::new();
+    let result = (|| {
+        for (name, bytes) in [
+            ("header.bin", &header_bytes),
+            ("header.sig.json", &envelope_json),
+        ] {
+            let path = out.join(name);
+            let mut file = create_new(&path, 0o644).map_err(|e| io_err("writing", &path, e))?;
+            // Record ownership before write/sync, which can fail after creation.
+            created.push(name);
+            file.write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| io_err("writing", &path, e))?;
+        }
+        sidecar
+            .save_new(&out.join("sidecar.json"))
+            .map_err(|e| e.to_string())
+    })();
+    if let Err(mut err) = result {
+        for name in created.into_iter().rev() {
+            let path = out.join(name);
+            if let Err(e) = fs::remove_file(&path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    err.push_str(&format!(
+                        "; {}",
+                        io_err("removing incomplete output", &path, e)
+                    ));
+                }
+            }
+        }
+        return Err(err);
     }
-    let sidecar_path = out.join("sidecar.json");
-    sidecar.save_new(&sidecar_path).map_err(|e| e.to_string())?;
 
     println!("dataset '{}' v{version}", built.root_input.dataset_id);
     println!("  items:       {}", built.root_input.item_count);

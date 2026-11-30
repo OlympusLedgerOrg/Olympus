@@ -4,7 +4,7 @@
 //! Ed25519 suite). Each negative test asserts the reason it was rejected.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn run(args: &[&str]) -> (bool, String, String) {
@@ -25,11 +25,17 @@ fn s(p: &Path) -> &str {
 
 const JSONL: &str = "{\"text\":\"alpha\"}\n{\"text\":\"beta\"}\n{\"text\":\"alpha\"}\n{not json}\n";
 
-/// Build a JSONL dataset into `out`; returns the public key (hex).
-fn build_jsonl(dir: &Path, out: &Path, key: &Path) -> String {
+fn test_key_file(dir: &Path) -> PathBuf {
+    let key = dir.join("key");
+    #[cfg(not(unix))]
+    fs::write(&key, "ab".repeat(32)).unwrap();
+    key
+}
+
+fn run_jsonl_build(dir: &Path, out: &Path, key: &Path) -> (bool, String, String) {
     let data = dir.join("data.jsonl");
     fs::write(&data, JSONL).unwrap();
-    let (ok, stdout, stderr) = run(&[
+    run(&[
         "dataset-build",
         "--data",
         s(&data),
@@ -43,7 +49,12 @@ fn build_jsonl(dir: &Path, out: &Path, key: &Path) -> String {
         "1",
         "--key-file",
         s(key),
-    ]);
+    ])
+}
+
+/// Build a JSONL dataset into `out`; returns the public key (hex).
+fn build_jsonl(dir: &Path, out: &Path, key: &Path) -> String {
+    let (ok, stdout, stderr) = run_jsonl_build(dir, out, key);
     assert!(ok, "build failed: {stderr}");
     // Two distinct contents; the duplicate merges; the invalid line is rejected.
     assert!(stdout.contains("items:       2"), "{stdout}");
@@ -76,7 +87,7 @@ fn verify(out: &Path, pubkey: &str, extra: &[&str]) -> (bool, String, String) {
 fn jsonl_build_then_verify_with_sidecar() {
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
-    let pk = build_jsonl(tmp.path(), &out, &tmp.path().join("key"));
+    let pk = build_jsonl(tmp.path(), &out, &test_key_file(tmp.path()));
     let sidecar = out.join("sidecar.json");
     let (ok, stdout, stderr) = verify(&out, &pk, &["--sidecar", s(&sidecar)]);
     assert!(ok, "{stderr}");
@@ -90,7 +101,7 @@ fn jsonl_build_then_verify_with_sidecar() {
 fn wrong_public_key_is_rejected_as_a_key_mismatch() {
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
-    build_jsonl(tmp.path(), &out, &tmp.path().join("key"));
+    build_jsonl(tmp.path(), &out, &test_key_file(tmp.path()));
     let (ok, _, stderr) = verify(&out, &"11".repeat(32), &[]);
     assert!(!ok);
     assert!(stderr.contains("INVALID"), "{stderr}");
@@ -104,7 +115,7 @@ fn wrong_public_key_is_rejected_as_a_key_mismatch() {
 fn flipping_one_header_byte_is_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
-    let pk = build_jsonl(tmp.path(), &out, &tmp.path().join("key"));
+    let pk = build_jsonl(tmp.path(), &out, &test_key_file(tmp.path()));
     let header = out.join("header.bin");
     let mut bytes = fs::read(&header).unwrap();
     let at = bytes.len() / 2;
@@ -124,7 +135,7 @@ fn flipping_one_header_byte_is_rejected() {
 fn tampered_signature_file_is_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
-    let pk = build_jsonl(tmp.path(), &out, &tmp.path().join("key"));
+    let pk = build_jsonl(tmp.path(), &out, &test_key_file(tmp.path()));
     let sig = out.join("header.sig.json");
     let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&sig).unwrap()).unwrap();
     // Signature bytes are serialized as a number array; flip one.
@@ -140,21 +151,19 @@ fn tampered_signature_file_is_rejected() {
     assert!(stderr.contains("INVALID"), "{stderr}");
 }
 
+#[cfg(unix)]
 #[test]
-fn key_is_persisted_and_reused_across_builds() {
+fn key_is_generated_with_private_permissions_and_reused() {
+    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let key = tmp.path().join("key");
     let pk1 = build_jsonl(tmp.path(), &tmp.path().join("out1"), &key);
     let pk2 = build_jsonl(tmp.path(), &tmp.path().join("out2"), &key);
     assert_eq!(pk1, pk2, "the same key file must give the same public key");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            fs::metadata(&key).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
+    assert_eq!(
+        fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[cfg(unix)]
@@ -189,31 +198,39 @@ fn group_readable_key_file_is_refused() {
 fn build_never_overwrites_an_existing_output() {
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
-    let key = tmp.path().join("key");
+    let key = test_key_file(tmp.path());
     build_jsonl(tmp.path(), &out, &key);
     let before = fs::read(out.join("header.bin")).unwrap();
-    let data = tmp.path().join("data.jsonl");
-    let (ok, _, stderr) = run(&[
-        "dataset-build",
-        "--data",
-        s(&data),
-        "--field",
-        "/text",
-        "--out",
-        s(&out),
-        "--dataset-id",
-        "acme",
-        "--version",
-        "1",
-        "--key-file",
-        s(&key),
-    ]);
+    let (ok, _, stderr) = run_jsonl_build(tmp.path(), &out, &key);
     assert!(!ok);
     assert!(
         stderr.contains("writing") && stderr.contains("exists"),
         "{stderr}"
     );
     assert_eq!(fs::read(out.join("header.bin")).unwrap(), before);
+}
+
+#[test]
+fn build_rolls_back_new_outputs_when_a_later_output_exists() {
+    for name in ["header.sig.json", "sidecar.json"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = test_key_file(tmp.path());
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let conflict = out.join(name);
+        fs::write(&conflict, b"existing output").unwrap();
+
+        let (ok, _, stderr) = run_jsonl_build(tmp.path(), &out, &key);
+        assert!(!ok, "{name} already exists");
+        assert!(stderr.contains("exists"), "{stderr}");
+        assert_eq!(fs::read(&conflict).unwrap(), b"existing output");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+
+        fs::remove_file(conflict).unwrap();
+        let pk = build_jsonl(tmp.path(), &out, &key);
+        let (ok, _, stderr) = verify(&out, &pk, &["--sidecar", s(&out.join("sidecar.json"))]);
+        assert!(ok, "retry produced invalid outputs: {stderr}");
+    }
 }
 
 #[test]
@@ -236,7 +253,7 @@ fn directory_mode_commits_each_distinct_file_once() {
         "--version",
         "1",
         "--key-file",
-        s(&tmp.path().join("key")),
+        s(&test_key_file(tmp.path())),
     ]);
     assert!(ok, "{stderr}");
     assert!(
@@ -261,7 +278,7 @@ fn jsonl_without_field_is_a_usage_error() {
         "--version",
         "1",
         "--key-file",
-        s(&tmp.path().join("k")),
+        s(&test_key_file(tmp.path())),
     ]);
     assert!(!ok);
     assert!(stderr.contains("needs --field"), "{stderr}");
