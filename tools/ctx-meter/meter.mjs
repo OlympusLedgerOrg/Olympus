@@ -66,6 +66,15 @@ export function validateUpstream(raw) {
   return url;
 }
 
+/**
+ * JSON for hashing, without `cache_control` markers. Claude Code moves these
+ * onto the newest messages every turn; that changes the JSON of earlier
+ * messages without changing the cached content, so hashing them would report
+ * a "history rewrite" on every turn.
+ */
+export const canonicalJson = (v) =>
+  JSON.stringify(v, (k, x) => (k === "cache_control" ? undefined : x));
+
 const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 12);
 const bytes = (v) => (v === undefined ? 0 : Buffer.byteLength(JSON.stringify(v)));
 // Rough planning figure only; the API's own `usage` is the ground truth.
@@ -171,16 +180,17 @@ export function measureRequest(body) {
     tool_result_count: toolResultCount,
     tool_result_bytes: toolResultBytes,
     cache_breakpoints: cacheBreakpoints,
-    tools_hash: sha(JSON.stringify(tools)),
-    system_hash: sha(JSON.stringify(body.system ?? null)),
-    _message_hashes: messages.map((m) => sha(JSON.stringify(m))),
+    tools_hash: sha(canonicalJson(tools)),
+    system_hash: sha(canonicalJson(body.system ?? null)),
+    _message_hashes: messages.map((m) => sha(canonicalJson(m))),
   };
 }
 
 /**
  * Tracks, per conversation, how much of the previous request's message prefix
  * is identical in the next one, compared as hashes of the re-serialised parsed
- * JSON (so whitespace or escape-form differences in the raw body are not seen). A drop below the previous length means
+ * JSON, ignoring `cache_control` markers (so whitespace or escape-form
+ * differences in the raw body are not seen). A drop below the previous length means
  * something upstream of the tail was rewritten — the thing that busts the cache.
  */
 export class PrefixTracker {
@@ -379,7 +389,12 @@ export function report(jsonl) {
   const created = sum((r) => r.usage.cache_creation_input_tokens);
   const fresh = sum((r) => r.usage.input_tokens);
   const denom = read + created + fresh;
-  const first = rows[0];
+  // Side requests (title generation etc.) carry no tools array, so the first
+  // logged request is not representative: use the one with the most tools.
+  const first = rows.reduce(
+    (a, r) => ((r.tools_count ?? 0) > (a.tools_count ?? 0) ? r : a),
+    rows[0],
+  );
   const groups = Object.entries(first.tools_by_group ?? {}).sort((a, b) => b[1].bytes - a.bytes);
   const broken = rows.filter((r) => r.prefix_broken).length;
   const toolsChanged = rows.filter((r) => r.tools_changed).length;
@@ -396,7 +411,7 @@ export function report(jsonl) {
       )
     ).toFixed(1)}% of request bytes`,
     "",
-    `tools array on first request: ~${first.tools_est_tokens} est. tokens, ${first.tools_count} tools`,
+    `tools array on the request with the most tools: ~${first.tools_est_tokens} est. tokens, ${first.tools_count} tools`,
     ...groups.map(
       ([g, e]) =>
         `  ${g.padEnd(20)} ${String(e.count).padStart(3)} tools  ${String(e.bytes).padStart(7)} bytes  ~${estTokens(e.bytes)} tok`,

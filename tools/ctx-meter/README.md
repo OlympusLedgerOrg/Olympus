@@ -25,13 +25,14 @@ server**, `cache_control` breakpoint count, and `input_tokens`,
 `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`.
 
 It also compares each request with the previous one in the same conversation,
-as hashes of the parsed JSON (not the raw bytes, so whitespace or escape-form
-differences are not seen):
+as hashes of the parsed JSON, ignoring `cache_control` markers (Claude Code
+moves them between turns without changing the cached content). Raw bytes are
+not compared, so whitespace or escape-form differences are not seen:
 `prefix_broken` (an already-sent message changed — this busts the cache),
 `tools_changed`, `system_changed`.
 
 `--report` prints totals (cache-hit ratio, prefix / tools / system change
-counts, per-server tool cost from the first request) and a per-request
+counts, per-server tool cost from the request with the most tools) and a per-request
 timeline: messages, `tool_result` KB, cache read / created / uncached tokens,
 hit %, and flags `P` (history rewritten), `T` (tools changed), `S` (system
 changed). `c1`, `c2`, ... separate interleaved conversations such as the main

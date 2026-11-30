@@ -12,6 +12,7 @@ import test from "node:test";
 import {
   MAX_TOOL_GROUPS,
   PrefixTracker,
+  canonicalJson,
   TIMELINE_MAX_ROWS,
   createMeter,
   measureRequest,
@@ -344,4 +345,65 @@ test("proxy rejects an absolute-form target (400) and a foreign Host header (403
   server.close();
   upstream.close();
   assert.equal(contacted, 0);
+});
+
+test("moving cache_control markers is not a history rewrite", () => {
+  const marked = (text, on) => ({
+    role: "user",
+    content: [{ type: "text", text, ...(on ? { cache_control: { type: "ephemeral" } } : {}) }],
+  });
+  const t = new PrefixTracker();
+  // Turn 1: marker on the last message. Turn 2: same messages, marker moved to the new last one.
+  const a = [marked("one", false), marked("two", true)];
+  const b = [marked("one", false), marked("two", false), marked("three", true)];
+  t.observe("s", measureRequest(body(a)));
+  const r = t.observe("s", measureRequest(body(b)));
+  assert.equal(r.prefix_broken, false);
+  assert.equal(r.prefix_stable_msgs, 2);
+  assert.equal(canonicalJson(marked("x", true)), canonicalJson(marked("x", false)));
+  // A real content change under a marker is still caught.
+  const c = [
+    marked("one", false),
+    marked("CHANGED", false),
+    marked("three", false),
+    marked("four", true),
+  ];
+  assert.equal(t.observe("s", measureRequest(body(c))).prefix_broken, true);
+});
+
+test("tools and system hashes ignore cache_control but notice real changes", () => {
+  const sys = (text, on) => [
+    { type: "text", text, ...(on ? { cache_control: { type: "ephemeral" } } : {}) },
+  ];
+  const m = [{ role: "user", content: "hi" }];
+  const t = new PrefixTracker();
+  t.observe("s", measureRequest(body(m, { system: sys("S", true) })));
+  assert.equal(
+    t.observe("s", measureRequest(body(m, { system: sys("S", false) }))).system_changed,
+    false,
+  );
+  assert.equal(
+    t.observe("s", measureRequest(body(m, { system: sys("S2", false) }))).system_changed,
+    true,
+  );
+});
+
+test("report takes the tools breakdown from the request with the most tools, not the first", () => {
+  const side = JSON.stringify({
+    total_bytes: 1,
+    tools_count: 0,
+    tools_est_tokens: 0,
+    tools_by_group: {},
+    usage: { input_tokens: 1 },
+  });
+  const main = JSON.stringify({
+    total_bytes: 1,
+    tools_count: 144,
+    tools_est_tokens: 9999,
+    tools_by_group: { serena: { count: 23, bytes: 4000 } },
+    usage: { input_tokens: 1 },
+  });
+  const out = report(`${side}\n${main}\n`);
+  assert.match(out, /most tools: ~9999 est\. tokens, 144 tools/);
+  assert.match(out, /serena/);
 });
