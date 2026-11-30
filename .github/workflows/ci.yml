@@ -1654,6 +1654,27 @@ jobs:
           # other first-party JS.
           npm audit --prefix tools/wiserepo --audit-level=high
 
+      # ── [patch] entries must apply ───────────────────────────────────────────
+      # When a dependency requires a version a patched crate does not satisfy,
+      # cargo resolves that crate from crates.io, records the patch under
+      # [[patch.unused]] and only warns. #1836 (tauri-plugin-dialog 2.8.4) would
+      # have replaced the whole pinned Tauri fork that way. cargo-deny's source
+      # policy does not object, because crates.io is an allowed registry.
+      - name: every Cargo [patch] entry is used
+        run: |
+          mapfile -t locks < <(git ls-files '*Cargo.lock')
+          if [ "${#locks[@]}" -eq 0 ]; then
+            echo "::error::no tracked Cargo.lock found; this check cannot run"
+            exit 1
+          fi
+          status=0
+          grep -Hn -A3 -F '[[patch.unused]]' "${locks[@]}" || status=$?
+          # grep: 0 = found, 1 = not found, >1 = could not read a file.
+          if [ "$status" -ne 1 ]; then
+            echo "::error::a Cargo.lock has an unused [patch] entry (or could not be read). The patched crate is being resolved from crates.io; move the patch and its dependents together."
+            exit 1
+          fi
+
       # ── License + source policy (deny.toml) ──────────────────────────────────
       # Machine-enforced version of THIRD_PARTY_LICENSES.md. Catches a new
       # dep with an unexpected license (GPL slipping into the Cargo graph,
