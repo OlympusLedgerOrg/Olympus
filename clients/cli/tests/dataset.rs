@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! End-to-end tests for `dataset-build` / `dataset-verify` (RFC-0000 header,
+//! Ed25519 suite). Each negative test asserts the reason it was rejected.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn run(args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_olympus"))
+        .args(args)
+        .output()
+        .expect("spawn olympus");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn s(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+const JSONL: &str = "{\"text\":\"alpha\"}\n{\"text\":\"beta\"}\n{\"text\":\"alpha\"}\n{not json}\n";
+
+/// Build a JSONL dataset into `out`; returns the public key (hex).
+fn build_jsonl(dir: &Path, out: &Path, key: &Path) -> String {
+    let data = dir.join("data.jsonl");
+    fs::write(&data, JSONL).unwrap();
+    let (ok, stdout, stderr) = run(&[
+        "dataset-build",
+        "--data",
+        s(&data),
+        "--field",
+        "/text",
+        "--out",
+        s(out),
+        "--dataset-id",
+        "acme",
+        "--version",
+        "1",
+        "--key-file",
+        s(key),
+    ]);
+    assert!(ok, "build failed: {stderr}");
+    // Two distinct contents; the duplicate merges; the invalid line is rejected.
+    assert!(stdout.contains("items:       2"), "{stdout}");
+    assert!(stdout.contains("occurrences: 3"), "{stdout}");
+    assert!(stdout.contains("rejected:    1"), "{stdout}");
+    stdout
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("public key:  "))
+        .expect("public key line")
+        .to_string()
+}
+
+fn verify(out: &Path, pubkey: &str, extra: &[&str]) -> (bool, String, String) {
+    let header = out.join("header.bin");
+    let sig = out.join("header.sig.json");
+    let mut args = vec![
+        "dataset-verify",
+        "--header",
+        s(&header),
+        "--signature",
+        s(&sig),
+        "--public-key",
+        pubkey,
+    ];
+    args.extend_from_slice(extra);
+    run(&args)
+}
+
+#[test]
+fn jsonl_build_then_verify_with_sidecar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let pk = build_jsonl(tmp.path(), &out, &tmp.path().join("key"));
+    let sidecar = out.join("sidecar.json");
+    let (ok, stdout, stderr) = verify(&out, &pk, &["--sidecar", s(&sidecar)]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("VALID") && stdout.contains("sidecar bound"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn wrong_public_key_is_rejected_as_a_key_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    build_jsonl(tmp.path(), &out, &tmp.path().join("key"));
+    let (ok, _, stderr) = verify(&out, &"11".repeat(32), &[]);
+    assert!(!ok);
+    assert!(stderr.contains("INVALID"), "{stderr}");
+    assert!(
+        stderr.contains("does not match the authenticated header and key"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn flipping_one_header_byte_is_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let pk = build_jsonl(tmp.path(), &out, &tmp.path().join("key"));
+    let header = out.join("header.bin");
+    let mut bytes = fs::read(&header).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x01;
+    fs::write(&header, bytes).unwrap();
+    let (ok, _, stderr) = verify(&out, &pk, &[]);
+    assert!(!ok, "tampered header must not verify");
+    // Either the strict decoder refuses the bytes, or the signed digest no
+    // longer matches; both are a rejection of the header.
+    assert!(
+        stderr.contains("header:") || stderr.contains("INVALID"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn tampered_signature_file_is_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let pk = build_jsonl(tmp.path(), &out, &tmp.path().join("key"));
+    let sig = out.join("header.sig.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&sig).unwrap()).unwrap();
+    // Signature bytes are serialized as a number array; flip one.
+    let mut arr = json["signatures"][0]["signature"]
+        .as_array()
+        .expect("signature array")
+        .clone();
+    arr[0] = serde_json::json!(arr[0].as_u64().unwrap() ^ 1);
+    json["signatures"][0]["signature"] = serde_json::Value::Array(arr);
+    fs::write(&sig, serde_json::to_vec(&json).unwrap()).unwrap();
+    let (ok, _, stderr) = verify(&out, &pk, &[]);
+    assert!(!ok);
+    assert!(stderr.contains("INVALID"), "{stderr}");
+}
+
+#[test]
+fn key_is_persisted_and_reused_across_builds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let key = tmp.path().join("key");
+    let pk1 = build_jsonl(tmp.path(), &tmp.path().join("out1"), &key);
+    let pk2 = build_jsonl(tmp.path(), &tmp.path().join("out2"), &key);
+    assert_eq!(pk1, pk2, "the same key file must give the same public key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_readable_key_file_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let key = tmp.path().join("key");
+    fs::write(&key, format!("{}\n", "ab".repeat(32))).unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
+    let data = tmp.path().join("d");
+    fs::create_dir(&data).unwrap();
+    fs::write(data.join("f.txt"), b"x").unwrap();
+    let (ok, _, stderr) = run(&[
+        "dataset-build",
+        "--data",
+        s(&data),
+        "--out",
+        s(&tmp.path().join("o")),
+        "--dataset-id",
+        "d",
+        "--version",
+        "1",
+        "--key-file",
+        s(&key),
+    ]);
+    assert!(!ok);
+    assert!(stderr.contains("accessible by other users"), "{stderr}");
+}
+
+#[test]
+fn build_never_overwrites_an_existing_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let key = tmp.path().join("key");
+    build_jsonl(tmp.path(), &out, &key);
+    let before = fs::read(out.join("header.bin")).unwrap();
+    let data = tmp.path().join("data.jsonl");
+    let (ok, _, stderr) = run(&[
+        "dataset-build",
+        "--data",
+        s(&data),
+        "--field",
+        "/text",
+        "--out",
+        s(&out),
+        "--dataset-id",
+        "acme",
+        "--version",
+        "1",
+        "--key-file",
+        s(&key),
+    ]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("writing") && stderr.contains("exists"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(out.join("header.bin")).unwrap(), before);
+}
+
+#[test]
+fn directory_mode_commits_each_distinct_file_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("docs");
+    fs::create_dir_all(data.join("sub")).unwrap();
+    fs::write(data.join("a.txt"), b"same").unwrap();
+    fs::write(data.join("sub/b.txt"), b"same").unwrap();
+    fs::write(data.join("c.txt"), b"other").unwrap();
+    let out = tmp.path().join("out");
+    let (ok, stdout, stderr) = run(&[
+        "dataset-build",
+        "--data",
+        s(&data),
+        "--out",
+        s(&out),
+        "--dataset-id",
+        "docs",
+        "--version",
+        "1",
+        "--key-file",
+        s(&tmp.path().join("key")),
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("items:       2") && stdout.contains("occurrences: 3"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn jsonl_without_field_is_a_usage_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("d.jsonl");
+    fs::write(&data, JSONL).unwrap();
+    let (ok, _, stderr) = run(&[
+        "dataset-build",
+        "--data",
+        s(&data),
+        "--out",
+        s(&tmp.path().join("o")),
+        "--dataset-id",
+        "d",
+        "--version",
+        "1",
+        "--key-file",
+        s(&tmp.path().join("k")),
+    ]);
+    assert!(!ok);
+    assert!(stderr.contains("needs --field"), "{stderr}");
+}

@@ -998,6 +998,7 @@ dependencies = [
  "ark-bn254",
  "ark-ff",
  "blake3",
+ "ed25519-dalek",
  "hex",
  "olympus-crypto",
  "olympus-manifest",
