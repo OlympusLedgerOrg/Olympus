@@ -1028,6 +1028,10 @@ criteria = "safe-to-deploy"
 version = "0.8.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.der]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.der-parser]]
 version = "10.0.0"
 criteria = "safe-to-deploy"
@@ -1814,6 +1818,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.hyper]]
 version = "1.11.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.hyper]]
+version = "1.13.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.hyper-rustls]]
@@ -3636,6 +3644,10 @@ criteria = "safe-to-deploy"
 version = "0.8.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.spki]]
+version = "0.8.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.sponge-cursor]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
@@ -4506,6 +4518,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.want]]
 version = "0.3.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.want]]
+version = "0.3.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasi]]
