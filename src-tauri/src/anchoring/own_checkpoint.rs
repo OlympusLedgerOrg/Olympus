@@ -208,7 +208,10 @@ pub async fn build_and_persist(
     let Some(canonical) =
         validate_canonical_snapshot(&mut consistency_tx, &snap, bjj_pubkey).await?
     else {
-        tracing::debug!(
+        // Warn, not debug: this shard emits no checkpoint until the two trees
+        // agree, and a parser-SMT write that failed outright does not resolve
+        // on its own, so a stall has to be visible at the default log level.
+        tracing::warn!(
             shard_id = %snap.shard_id,
             tree_size = snap.snapshot_size,
             "checkpoint deferred: parser SMT and Poseidon snapshot cover different records"
@@ -238,6 +241,7 @@ pub async fn build_and_persist(
         fetch_existing_for_snapshot(pool, &snap.shard_id, &ledger_root_dec, snap.snapshot_size)
             .await?
     {
+        ensure_smt_root_reusable(&existing, &blake3_subtree_root, bjj_key.is_some())?;
         return Ok(Some(existing));
     }
 
@@ -469,7 +473,10 @@ pub async fn build_and_persist(
         )
         .await?
         {
-            Some(row) => Ok(Some(row)),
+            Some(row) => {
+                ensure_smt_root_reusable(&row, &blake3_subtree_root, bjj_key.is_some())?;
+                Ok(Some(row))
+            }
             None => Err(format!(
                 "own_checkpoints INSERT hit ON CONFLICT for snapshot \
                  (shard_id={}, ledger_root={}, tree_size={}) but no surviving row could be \
@@ -907,6 +914,36 @@ async fn fetch_existing_for_snapshot(
     .map_err(|e| format!("query existing own_checkpoint: {e}"))?;
 
     row.map(row_to_own_checkpoint).transpose()
+}
+
+/// Refuse to reuse a checkpoint row whose stored BLAKE3 subtree root is not the
+/// one captured for this snapshot. Such a row was signed before the parser SMT
+/// caught up (or before ADR-0044), so handing it to the anchoring path would
+/// keep publishing a root that disagrees with the matched state.
+///
+/// This is an error rather than a re-sign: the row is already durable and may
+/// be anchored, and a second signature over the same `(ledger_root, tree_size)`
+/// with another SMT root would equivocate. The next ingest advances the
+/// snapshot and yields a fresh row. A keyless build signs no SMT root, so there
+/// an absent root is the expected state.
+fn ensure_smt_root_reusable(
+    row: &OwnCheckpointRow,
+    captured_root: &[u8; 32],
+    signs_smt_root: bool,
+) -> Result<(), String> {
+    let captured_hex = hex::encode(captured_root);
+    match row.blake3_smt_root.as_deref() {
+        Some(stored) if stored == captured_hex => Ok(()),
+        None if !signs_smt_root => Ok(()),
+        stored => Err(format!(
+            "existing own_checkpoint {} for (shard_id={}, tree_size={}) stores BLAKE3 SMT root \
+             {}, but the matched parser SMT root is {captured_hex}; refusing to reuse or re-sign it",
+            row.id,
+            row.shard_id.as_deref().unwrap_or("none"),
+            row.tree_size,
+            stored.unwrap_or("none"),
+        )),
+    }
 }
 
 /// Pin the M-of-N checkpoint-quorum parameters a row was co-signed under

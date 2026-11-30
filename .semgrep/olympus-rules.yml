@@ -105,6 +105,10 @@ rules:
         # exclusions here, just a multi-table TRUNCATE rather than a
         # single-table one.
         - "**/src-tauri/tests/checkpoint_smt_root_attestation.rs"
+        # Same throwaway-database reset: the checkpoint producer now compares
+        # the shard's SMT leaves with the snapshot, so a leaf left behind by
+        # another test sharing OLYMPUS_TEST_PG_URL would defer the checkpoint.
+        - "**/src-tauri/tests/checkpoint_transition_attestation.rs"
         # Benchmark tools gated on OLYMPUS_BENCH_DATABASE_URL, explicitly
         # documented in their own headers as operating on a throwaway
         # database (histogram: measures storage-size tradeoffs; persistent
