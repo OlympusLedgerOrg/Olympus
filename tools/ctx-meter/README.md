@@ -13,6 +13,16 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude     # in another shell
 node tools/ctx-meter/meter.mjs --report             # summarise the log
 ```
 
+PowerShell does not accept `VAR=value command`; set the variable first, in the
+same window that starts `claude`:
+
+```powershell
+node tools/ctx-meter/meter.mjs                      # window 1: leave it open
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8787"   # window 2
+claude
+node tools/ctx-meter/meter.mjs --report             # window 3, same folder as window 1
+```
+
 Options: `--port`, `--upstream` (default `https://api.anthropic.com`), `--log`
 (default `.olympus-logs/ctx-meter.jsonl`, gitignored); env `CTX_METER_PORT`,
 `CTX_METER_UPSTREAM`, `CTX_METER_LOG`.
@@ -61,3 +71,23 @@ the ground truth.
   it is bounded to 256 conversations in memory.
 - Not a compactor, router or schema stripper. Use the report to decide whether
   any of those are worth building.
+
+## Troubleshooting
+
+- **The proxy looks stuck.** It prints one startup line and then waits: that is
+  normal. It logs to the file, not the terminal. Keep its window open; closing
+  it makes `claude` fail with `ECONNREFUSED` while the variable is still set.
+- **No log file.** `.olympus-logs/ctx-meter.jsonl` is relative to the folder you
+  start the proxy from, and is created when the first `POST /v1/messages` request finishes (other
+  requests are forwarded but not logged). Run
+  `--report` from that same folder, or pass `--log <path>` to both.
+- **`claude` sends nothing through the proxy.** `ANTHROPIC_BASE_URL` only
+  applies to the shell where you set it. A `claude` started without it talks to
+  the API directly and leaves no log, with no error. Print the variable back
+  before starting `claude`.
+- **Check the proxy without Claude Code.** Send a request with no API key; the
+  API answers `401` and the proxy logs one row (`status 401`):
+
+  ```powershell
+  Invoke-WebRequest http://127.0.0.1:8787/v1/messages -Method POST -ContentType "application/json" -SkipHttpErrorCheck -Body '{"model":"test","messages":[{"role":"user","content":"hi"}]}' | Select-Object StatusCode
+  ```
