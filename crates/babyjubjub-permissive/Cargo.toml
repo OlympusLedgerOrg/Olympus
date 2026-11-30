@@ -68,7 +68,7 @@ zeroize = { version = "1.8", features = [ "derive" ] }
 light-poseidon = { path = "../light-poseidon" }
 
 [dev-dependencies]
-rand = "0.8"
+rand = "0.10"
 # Pedersen-H derivation parity test (point.rs) re-runs the NUMS
 # try-and-increment with this crate's primitives and pins the result to
 # pedersen.rs's golden coords. Needs the same BLAKE3 the derivation seeds with.

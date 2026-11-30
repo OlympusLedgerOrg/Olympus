@@ -262,7 +262,7 @@ base64 = "0.23"
 # Password hashing (scrypt — identical params to Python's hashlib.scrypt)
 scrypt = "0.12"
 subtle = "2" # constant-time comparison for password verify
-rand = "0.8" # CSPRNG for salts / raw key material
+rand = "0.10" # CSPRNG for salts / raw key material
 # Audit L-21: this crate "owns" rand_core 0.6.4 (pulled transitively via
 # `rand = "0.8"` and `ark-* = 0.6`). The lockfile lists additional
 # rand_core versions (0.3.1, 0.4.2, 0.9.5, 0.10.1) brought in by
