@@ -1036,6 +1036,12 @@ jobs:
   # of them — no library unit test here spawns a cluster, and the whole suite
   # runs in ~4 s.
   #
+  # One library test does download a release: `pg_fetch::tests::fetch_postgres`,
+  # on the Windows leg only, where it is what checks the pinned Windows digest
+  # against Maven Central. It is `#[ignore]`d elsewhere because
+  # `pg-embed-integration` already downloads the Linux package from a cold cache,
+  # so on Linux this job needs no PostgreSQL download.
+  #
   # `--no-default-features --features rt_tokio` drops the optional sqlx tree,
   # which keeps the build small and skips nothing: of the test attributes in
   # `src/`, none are gated on `rt_tokio_migrate`.
@@ -1153,7 +1159,8 @@ jobs:
   # `--tests` also picks up the lib's unit tests, which `pg-embed-lib` already
   # runs. That overlap is a few seconds and is worth keeping: `pg-embed-lib`
   # runs them under `rt_tokio`, so this is the only place they are exercised
-  # with sqlx in the graph.
+  # with sqlx in the graph. The live-download unit test is `#[ignore]`d on Linux:
+  # the integration targets acquire the same package through the streaming path.
   #
   # The `#[ignore]`d `acquire_twice_reuses_the_published_cache` stays ignored
   # here. It is only meaningful against a cold cache, and a step that silently

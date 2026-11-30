@@ -382,7 +382,19 @@ impl PgFetchSettings {
 mod tests {
     use super::*;
 
+    /// Live download through the in-memory path, run on Windows only.
+    ///
+    /// Elsewhere it is redundant in CI: the `vendored pg_embed integration
+    /// tests (Linux)` job acquires the same package from a cold cache through
+    /// [`PgFetchSettings::fetch_postgres_to_file`], digest check included, and
+    /// a second download only adds a way to be rate-limited. On Windows no CI
+    /// job is designed to download cold, so this is what checks the pinned
+    /// Windows digest against the mirror on every run.
     #[tokio::test]
+    #[cfg_attr(
+        not(target_os = "windows"),
+        ignore = "downloads a real PostgreSQL release; the integration targets cover it"
+    )]
     async fn fetch_postgres() -> Result<()> {
         let pg_settings = PgFetchSettings::default();
         let content = pg_settings.fetch_postgres().await?;
