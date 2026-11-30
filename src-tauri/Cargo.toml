@@ -299,7 +299,7 @@ chrono = { version = "0.4", features = [ "serde" ] }
 uuid = { version = "1", features = [ "v4", "serde" ] }
 
 # SHA-256 for anchoring and OpenTimestamps verification.
-sha2 = "0.10"
+sha2 = "0.11"
 # SHA3-256 for Tor v3 onion hostname checksum validation.
 sha3 = "0.10"
 
