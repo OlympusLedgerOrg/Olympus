@@ -11,6 +11,10 @@ keywords = [ "cryptography", "merkle", "blake3", "dataset", "provenance" ]
 # exempts its versionless path dep on `olympus-crypto`.
 publish = false
 
+[[bin]]
+name = "olympus-dataset"
+path = "src/bin/olympus-dataset.rs"
+
 [features]
 default = [ "canonical", "parallel" ]
 # JCS / RFC 8785 canonical serialization of a manifest so its committed

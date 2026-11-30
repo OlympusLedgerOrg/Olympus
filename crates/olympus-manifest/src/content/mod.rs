@@ -17,7 +17,8 @@
 //! extraction profile with `uri-sanitize/1`, the signed dataset header, and
 //! private sidecar persistence. The Rust conformance vectors for those
 //! profiles are published (RFC §0a), and a header may list no other profile.
-//! Not yet here: the CLI, non-Rust verifiers, image fingerprints, and N2 (out
+//! The `olympus-dataset` binary drives the exact layer (keygen, build, inspect,
+//! verify-header). Not yet here: non-Rust verifiers, image fingerprints, and N2 (out
 //! of v1). The context strings and byte layouts
 //! follow the RFC draft and may still change before it is accepted; nothing
 //! here touches a ledger hash.
