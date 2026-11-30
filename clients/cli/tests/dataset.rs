@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use olympus_manifest::content::header::DatasetHeader;
+
 fn run(args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_olympus"))
         .args(args)
@@ -112,21 +114,39 @@ fn wrong_public_key_is_rejected_as_a_key_mismatch() {
 }
 
 #[test]
-fn flipping_one_header_byte_is_rejected() {
+fn an_edited_header_no_longer_matches_its_signature() {
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
     let pk = build_jsonl(tmp.path(), &out, &test_key_file(tmp.path()));
-    let header = out.join("header.bin");
-    let mut bytes = fs::read(&header).unwrap();
-    let at = bytes.len() / 2;
-    bytes[at] ^= 0x01;
-    fs::write(&header, bytes).unwrap();
+    let path = out.join("header.bin");
+    // A well-formed edit: decode, change one signed field, re-encode. The
+    // strict decoder accepts it, so only the signed digest can object.
+    let mut header = DatasetHeader::decode(&fs::read(&path).unwrap()).unwrap();
+    header.created_at_unix_s += 1;
+    fs::write(&path, header.encode().unwrap()).unwrap();
     let (ok, _, stderr) = verify(&out, &pk, &[]);
-    assert!(!ok, "tampered header must not verify");
-    // Either the strict decoder refuses the bytes, or the signed digest no
-    // longer matches; both are a rejection of the header.
+    assert!(!ok, "edited header must not verify");
     assert!(
-        stderr.contains("header:") || stderr.contains("INVALID"),
+        stderr.contains(
+            "INVALID: signature envelope does not match the authenticated header and key"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_truncated_header_is_refused_by_the_strict_decoder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let pk = build_jsonl(tmp.path(), &out, &test_key_file(tmp.path()));
+    let path = out.join("header.bin");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.pop();
+    fs::write(&path, bytes).unwrap();
+    let (ok, _, stderr) = verify(&out, &pk, &[]);
+    assert!(!ok, "truncated header must not verify");
+    assert!(
+        stderr.contains("header: invalid binary dataset header"),
         "{stderr}"
     );
 }
@@ -148,7 +168,11 @@ fn tampered_signature_file_is_rejected() {
     fs::write(&sig, serde_json::to_vec(&json).unwrap()).unwrap();
     let (ok, _, stderr) = verify(&out, &pk, &[]);
     assert!(!ok);
-    assert!(stderr.contains("INVALID"), "{stderr}");
+    // Why: the Ed25519 leg no longer verifies over the envelope message.
+    assert!(
+        stderr.contains("INVALID: signature verification failed for Ed25519"),
+        "{stderr}"
+    );
 }
 
 #[cfg(unix)]
