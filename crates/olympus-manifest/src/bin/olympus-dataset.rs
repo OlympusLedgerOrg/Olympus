@@ -100,14 +100,20 @@ fn load_key(path: &str) -> Res<SigningKey> {
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> Res<()> {
+    write_new_with(path, |f| f.write_all(bytes).and_then(|()| f.sync_all()))
+}
+
+/// Create `path` exclusively and fill it with `fill`; if filling fails, remove
+/// the file again. Removal is safe because `create_new` succeeded, so the file
+/// is ours and never a pre-existing one.
+fn write_new_with(path: &Path, fill: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> Res<()> {
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|err| format!("creating {}: {err}", path.display()))?;
-    if let Err(err) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+    if let Err(err) = fill(&mut f) {
         drop(f);
-        // `create_new` succeeded, so this file is ours, never a pre-existing one.
         let _ = fs::remove_file(path);
         return Err(format!("writing {}: {err}", path.display()));
     }
@@ -388,5 +394,34 @@ fn main() -> ExitCode {
             eprintln!("error: {msg}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_fill_removes_the_file_this_call_created() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("out");
+        let err = write_new_with(&p, |f| {
+            f.write_all(b"partial")?;
+            Err(std::io::Error::other("injected sync failure"))
+        })
+        .unwrap_err();
+        assert!(err.contains("injected sync failure"), "{err}");
+        assert!(!p.exists(), "partial file left behind");
+        write_new(&p, b"retry").unwrap(); // a retry is not blocked
+    }
+
+    #[test]
+    fn failed_creation_leaves_a_preexisting_file_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("out");
+        fs::write(&p, b"precious").unwrap();
+        let err = write_new_with(&p, |_| unreachable!("create_new must fail first")).unwrap_err();
+        assert!(err.contains("creating"), "{err}");
+        assert_eq!(fs::read(&p).unwrap(), b"precious");
     }
 }
