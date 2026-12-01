@@ -2973,6 +2973,10 @@ version = "0.8.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.rand]]
+version = "0.8.8"
+criteria = "safe-to-deploy"
+
+[[exemptions.rand]]
 version = "0.9.4"
 criteria = "safe-to-deploy"
 

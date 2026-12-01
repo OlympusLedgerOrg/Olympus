@@ -38,22 +38,25 @@ concurrency:
 
 jobs:
   mutation-test-crypto:
-    name: cargo-mutants — olympus-crypto
+    name: cargo-mutants — olympus-crypto (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Mutation testing builds + tests every mutation in series; for the
-    # current mutant surface (lib.rs + poseidon.rs + canonical.rs +
-    # smt.rs + ledger_snapshot.rs + trust_list.rs + container/{mod,pdf,
-    # ooxml}.rs) on a `ubuntu-latest` runner this fits in 120 minutes.
-    # Bump if the crate grows.
-    # (Was 90 for the ~220-mutant surface before ADR-0041's trust_list.rs
-    # added ~132 mutants. The container modules add ~56 more — measured from
-    # this PR's `--in-diff` run, which mutated them in full as new files —
-    # so the nightly/manual full pass is now ~406. That is still inside the
-    # 120-minute budget on the observed per-mutant cost, but it is the
-    # closest this has run to the cap; the next surface addition should come
-    # with a measured full-pass duration rather than another estimate.)
+    # Mutation testing rebuilds + tests every mutant in series. The unsharded
+    # full pass outgrew 120 minutes: PR #1875's run was cancelled at the cap
+    # with 766 of 875 mutants done, all caught or unviable, averaging about 9 s
+    # each (the baseline test phase is under 1 s, so the cost is the rebuild).
+    # Four shards put roughly 219 mutants on each worker at that size.
+    #
+    # Only full campaigns are sharded. An `--in-diff` pull-request run stays
+    # whole on shard 0 and shards 1-3 skip: a few diff mutants split four ways
+    # could leave one shard holding only unviable ones, which the all-unviable
+    # guard below rightly fails.
+    strategy:
+      fail-fast: false
+      matrix:
+        # cargo-mutants requires zero-based k/n shard indices (k < n).
+        shard: [0, 1, 2, 3]
     timeout-minutes: 120
 
     steps:
@@ -85,19 +88,26 @@ jobs:
             echo "Mutation config changed; running the full olympus-crypto campaign."
           else
             echo "MUTANTS_IN_DIFF=--in-diff pr.diff" >> "$GITHUB_ENV"
+            if [ "${{ matrix.shard }}" != "0" ]; then
+              echo "Diff-scoped run: shard 0 covers the whole diff; nothing to do here."
+              echo "SKIP_SHARD=true" >> "$GITHUB_ENV"
+            fi
           fi
 
       - name: Install Rust stable
+        if: env.SKIP_SHARD != 'true'
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: 1.95.0
 
       - name: Rust cache
+        if: env.SKIP_SHARD != 'true'
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           workspaces: ". -> target"
 
       - name: Cache cargo-mutants binary
+        if: env.SKIP_SHARD != 'true'
         id: cache-cargo-mutants
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -107,14 +117,18 @@ jobs:
           key: cargo-mutants-27.0.0
 
       - name: Install cargo-mutants
-        if: steps.cache-cargo-mutants.outputs.cache-hit != 'true'
+        if: env.SKIP_SHARD != 'true' && steps.cache-cargo-mutants.outputs.cache-hit != 'true'
         # Pin to the version implied by the cache key; an unpinned
         # `cargo install` could store a newer release under a key that
         # claims a specific version, drifting silently on subsequent
         # runs.
-        run: cargo install cargo-mutants --locked --version 27.0.0
+        # `--force`: rust-cache above can restore a cargo-mutants binary that
+        # cargo has no install record for; without it a miss on the pinned
+        # cache then fails with "binary already exists in destination".
+        run: cargo install cargo-mutants --locked --force --version 27.0.0
 
       - name: Run mutation testing (olympus-crypto)
+        if: env.SKIP_SHARD != 'true'
         run: |
           # Enable every feature with tests so the per-mutation test command
           # is the same one a developer runs locally.
@@ -136,17 +150,31 @@ jobs:
           #
           # Treat only 0 as success. A surviving mutant (exit 2) is a failed
           # security gate. Treat 3 as advisory only when outcomes.json confirms
-          # real mutant timeouts; other exits indicate broken infrastructure.
+          # real mutant timeouts and no survivors; other exits indicate broken
+          # infrastructure.
           set +e
           # ${MUTANTS_IN_DIFF} is `--in-diff pr.diff` on pull_request runs
           # (set by the "Scope mutation run to the PR diff" step) and empty
           # on scheduled/dispatch runs, which therefore do a full pass.
+          # A full pass runs this shard's quarter; round-robin spreads each
+          # file's mutants (and the unviable ones) across all four workers.
+          shard_args=""
+          if [ -z "${MUTANTS_IN_DIFF:-}" ]; then
+            shard_args="--shard ${{ matrix.shard }}/4 --sharding round-robin"
+          fi
+          # Some mutants loop forever while appending to a Vec (for example
+          # `i = j + 1` -> `i = j * 1` in container/pdf.rs). Uncapped, they can
+          # exhaust the runner's memory before `--timeout` fires, and the whole
+          # shard is lost. The cap covers test binaries only, not rustc; hitting
+          # it aborts the test process, so the mutant counts as caught.
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --as=4294967296"
           cargo mutants \
             -p olympus-crypto \
             --features poseidon,smt,snapshot,canonical,redaction,signature-envelope,ml-dsa,trust-list,trust-list-wire,container \
             --no-shuffle \
             --timeout 90 \
-            ${MUTANTS_IN_DIFF:-}
+            ${MUTANTS_IN_DIFF:-} \
+            ${shard_args}
           rc=$?
           set -e
           timed_out=0
@@ -162,10 +190,18 @@ jobs:
               ;;
             3)
               if [ "$timed_out" -gt 0 ]; then
+                # Exit 3 outranks exit 2, so a timeout must not hide a survivor.
+                # No `|| echo 0`: an unreadable count fails the step.
+                missed=$(jq '[.outcomes[] | select(.scenario | type == "object" and has("Mutant")) | select(.summary == "MissedMutant")] | length' \
+                           mutants.out/outcomes.json)
+                if [ "$missed" -gt 0 ]; then
+                  echo "::error::cargo-mutants found ${missed} surviving olympus-crypto mutant(s) alongside ${timed_out} timeout(s)"
+                  exit 2
+                fi
                 # Treat real cargo-mutants timeouts as advisory even when no
                 # mutants completed; PR-diff runs can legitimately time out on
                 # the first selected mutant under CI runner contention.
-                echo "::warning::cargo mutants exit=3 with ${timed_out} timeout(s) — treating as advisory; inspect mutants-out artifact"
+                echo "::warning::cargo mutants exit=3 with ${timed_out} timeout(s) — treating as advisory; inspect mutants-out-crypto-${{ matrix.shard }} artifact"
               else
                 echo "cargo mutants exit=$rc — failing the job"; exit "$rc"
               fi
@@ -212,7 +248,7 @@ jobs:
               ;;
             3)
               if [ "$timed_out" -gt 0 ]; then
-                echo "::warning::cargo-mutants timed out on ${timed_out} mutant(s) — see mutants-out artifact, mutants.out/outcomes.json, and mutants.out/log/*"
+                echo "::warning::cargo-mutants timed out on ${timed_out} mutant(s) — see mutants-out-crypto-${{ matrix.shard }} artifact, mutants.out/outcomes.json, and mutants.out/log/*"
               else
                 echo "cargo mutants exit=$rc — failing the job"
                 exit "$rc"
@@ -227,14 +263,14 @@ jobs:
           # on --in-diff pull-request runs (an in-diff run selecting zero
           # mutants has total=0 and skips it).
           if [ "$total" -gt 0 ] && [ "$viable" -eq 0 ]; then
-            echo "::error::cargo-mutants found ${total} mutants but ALL were unviable — gate validated nothing. Inspect mutants.out/log/* in the mutants-out artifact for the real cause. Common modes: (a) per-mutant build failure — scratch-dir, missing system dep, broken feature combo; (b) every return type non-constructible by cargo-mutants' default placeholders (E0599 on a default ctor / E0277 on a missing Default impl) — add an Err(...) replacement via .cargo/mutants.toml's error_values; (c) ZK artifacts not restored — see .github/actions/zk-ceremony-artifacts."
+            echo "::error::cargo-mutants found ${total} mutants but ALL were unviable — gate validated nothing. Inspect mutants.out/log/* in the mutants-out-crypto-${{ matrix.shard }} artifact for the real cause. Common modes: (a) per-mutant build failure — scratch-dir, missing system dep, broken feature combo; (b) every return type non-constructible by cargo-mutants' default placeholders (E0599 on a default ctor / E0277 on a missing Default impl) — add an Err(...) replacement via .cargo/mutants.toml's error_values; (c) ZK artifacts not restored — see .github/actions/zk-ceremony-artifacts."
             exit 1
           fi
 
       - name: Summarise mutation results
-        if: always()
+        if: always() && env.SKIP_SHARD != 'true'
         run: |
-          echo "## Mutation Testing — olympus-crypto" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Mutation Testing — olympus-crypto shard ${{ matrix.shard }}/4" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ -f mutants.out/outcomes.json ]; then
             echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -248,16 +284,16 @@ jobs:
           fi
 
       - name: Upload mutants.out
-        if: always()
+        if: always() && env.SKIP_SHARD != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-out
+          name: mutants-out-crypto-${{ matrix.shard }}
           path: mutants.out/
           retention-days: 30
           if-no-files-found: warn
 
       - name: Flag surviving mutants
-        if: always()
+        if: always() && env.SKIP_SHARD != 'true'
         run: |
           # Report survivors even when the mutation step has already failed,
           # so the artifact and job summary remain useful for test repair.
@@ -270,10 +306,10 @@ jobs:
             fi
             echo "Caught: $caught   Missed: $missed   Timed out: $timed_out"
             if [ "$missed" -gt 0 ]; then
-              echo "::warning::$missed mutant(s) survived — see mutants-out artifact, mutants.out/missed.txt"
+              echo "::warning::$missed mutant(s) survived — see mutants-out-crypto-${{ matrix.shard }} artifact, mutants.out/missed.txt"
             fi
             if [ "$timed_out" -gt 0 ]; then
-              echo "::warning::$timed_out mutant(s) timed out — see mutants-out artifact, mutants.out/outcomes.json, and mutants.out/log/*"
+              echo "::warning::$timed_out mutant(s) timed out — see mutants-out-crypto-${{ matrix.shard }} artifact, mutants.out/outcomes.json, and mutants.out/log/*"
             fi
           fi
 
@@ -379,7 +415,8 @@ jobs:
 
       - name: Install cargo-mutants
         if: steps.cache-cargo-mutants.outputs.cache-hit != 'true'
-        run: cargo install cargo-mutants --locked --version 27.0.0
+        # `--force`: see the crypto job above.
+        run: cargo install cargo-mutants --locked --force --version 27.0.0
 
       - name: Restore (or build) ZK ceremony artifacts
         # Each per-mutant test run executes the zk_prove_*.rs integration

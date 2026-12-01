@@ -276,6 +276,51 @@ mod tests {
         }
     }
 
+    /// Contiguous ids share one subsection and a gap starts the next, so the
+    /// whole table is pinned: a writer that splits or overruns a run emits a
+    /// different (if still parseable) artifact.
+    #[test]
+    fn contiguous_ids_share_one_xref_subsection() {
+        let objects = vec![
+            obj(1, 0, b"<< /Type /Catalog >>"),
+            obj(2, 0, b"(two)"),
+            obj(3, 0, b"(three)"),
+            obj(7, 0, b"(seven)"),
+            obj(8, 0, b"(eight)"),
+        ];
+        let (artifact, spans) =
+            write_traditional_xref(&objects, Some(b"1 0 R")).expect("valid fixture");
+
+        let entry = |i: usize| {
+            format!(
+                "{:010} 00000 n 
+",
+                spans[i].1
+            )
+        };
+        let expected = format!(
+            "
+xref
+0 1
+0000000000 65535 f 
+1 3
+{}{}{}7 2
+{}{}trailer
+",
+            entry(0),
+            entry(1),
+            entry(2),
+            entry(3),
+            entry(4),
+        );
+        let text = String::from_utf8_lossy(&artifact);
+        assert!(
+            text.contains(&expected),
+            "expected {expected:?} in:
+{text}"
+        );
+    }
+
     /// `/Size` is one past the largest object number even when ids are sparse —
     /// it is not the object count.
     #[test]
