@@ -150,7 +150,8 @@ jobs:
           #
           # Treat only 0 as success. A surviving mutant (exit 2) is a failed
           # security gate. Treat 3 as advisory only when outcomes.json confirms
-          # real mutant timeouts; other exits indicate broken infrastructure.
+          # real mutant timeouts and no survivors; other exits indicate broken
+          # infrastructure.
           set +e
           # ${MUTANTS_IN_DIFF} is `--in-diff pr.diff` on pull_request runs
           # (set by the "Scope mutation run to the PR diff" step) and empty
@@ -189,6 +190,14 @@ jobs:
               ;;
             3)
               if [ "$timed_out" -gt 0 ]; then
+                # Exit 3 outranks exit 2, so a timeout must not hide a survivor.
+                # No `|| echo 0`: an unreadable count fails the step.
+                missed=$(jq '[.outcomes[] | select(.scenario | type == "object" and has("Mutant")) | select(.summary == "MissedMutant")] | length' \
+                           mutants.out/outcomes.json)
+                if [ "$missed" -gt 0 ]; then
+                  echo "::error::cargo-mutants found ${missed} surviving olympus-crypto mutant(s) alongside ${timed_out} timeout(s)"
+                  exit 2
+                fi
                 # Treat real cargo-mutants timeouts as advisory even when no
                 # mutants completed; PR-diff runs can legitimately time out on
                 # the first selected mutant under CI runner contention.
