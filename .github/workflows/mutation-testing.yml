@@ -160,7 +160,7 @@ jobs:
           fi
           cargo mutants \
             -p olympus-crypto \
-            --features poseidon,smt,snapshot,canonical,redaction,signature-envelope,trust-list,trust-list-wire,container \
+            --features poseidon,smt,snapshot,canonical,redaction,signature-envelope,ml-dsa,trust-list,trust-list-wire,container \
             --no-shuffle \
             --timeout 90 \
             ${MUTANTS_IN_DIFF:-} \
