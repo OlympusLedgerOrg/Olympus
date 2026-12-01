@@ -38,23 +38,27 @@ concurrency:
 
 jobs:
   mutation-test-crypto:
-    name: cargo-mutants — olympus-crypto
+    name: cargo-mutants — olympus-crypto (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Mutation testing builds + tests every mutation in series; for the
-    # current mutant surface (lib.rs + poseidon.rs + canonical.rs +
-    # smt.rs + ledger_snapshot.rs + trust_list.rs + container/{mod,pdf,
-    # ooxml}.rs) on a `ubuntu-latest` runner this fits in 120 minutes.
-    # Bump if the crate grows.
-    # (Was 90 for the ~220-mutant surface before ADR-0041's trust_list.rs
-    # added ~132 mutants. The container modules add ~56 more — measured from
-    # this PR's `--in-diff` run, which mutated them in full as new files —
-    # so the nightly/manual full pass is now ~406. That is still inside the
-    # 120-minute budget on the observed per-mutant cost, but it is the
-    # closest this has run to the cap; the next surface addition should come
-    # with a measured full-pass duration rather than another estimate.)
+    # A full pass (nightly, manual, or a PR that changes the mutation config)
+    # outgrew a single 120-minute job: #1875's full pass found 875 mutants,
+    # and CI has measured ~17 s per mutant on `ubuntu-latest` (~4 h in all);
+    # the nightly job was being cancelled at the cap. Full passes are therefore split into 4 slices with
+    # `--shard k/4 --sharding slice` (~1 h each). PR `--in-diff` runs are small,
+    # so shard 0 tests the whole diff unsplit and shards 1-3 exit immediately;
+    # that keeps the all-unviable guard below meaningful (a tiny diff split 4
+    # ways could leave a shard holding only unviable mutants). The
+    # `cargo-mutants — olympus-crypto` aggregate job below keeps the original
+    # check name and fails unless every shard succeeded.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     timeout-minutes: 120
+    env:
+      SHARD: ${{ matrix.shard }}
 
     steps:
       # Keeps its credentials, deliberately: the diff-scoping step below runs
@@ -137,6 +141,16 @@ jobs:
           # Treat only 0 as success. A surviving mutant (exit 2) is a failed
           # security gate. Treat 3 as advisory only when outcomes.json confirms
           # real mutant timeouts; other exits indicate broken infrastructure.
+          shard_args=""
+          if [ -n "${MUTANTS_IN_DIFF:-}" ]; then
+            if [ "${SHARD}" != "0" ]; then
+              echo "--in-diff run: shard 0 tests the whole PR diff; shard ${SHARD} has nothing to do."
+              echo "MUTANTS_SHARD_IDLE=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          else
+            shard_args="--shard ${SHARD}/4 --sharding slice"
+          fi
           set +e
           # ${MUTANTS_IN_DIFF} is `--in-diff pr.diff` on pull_request runs
           # (set by the "Scope mutation run to the PR diff" step) and empty
@@ -146,7 +160,8 @@ jobs:
             --features poseidon,smt,snapshot,canonical,redaction,signature-envelope,trust-list,trust-list-wire,container \
             --no-shuffle \
             --timeout 90 \
-            ${MUTANTS_IN_DIFF:-}
+            ${MUTANTS_IN_DIFF:-} \
+            ${shard_args}
           rc=$?
           set -e
           timed_out=0
@@ -232,9 +247,9 @@ jobs:
           fi
 
       - name: Summarise mutation results
-        if: always()
+        if: always() && env.MUTANTS_SHARD_IDLE != 'true'
         run: |
-          echo "## Mutation Testing — olympus-crypto" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Mutation Testing — olympus-crypto (shard ${SHARD}/4)" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ -f mutants.out/outcomes.json ]; then
             echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -248,16 +263,16 @@ jobs:
           fi
 
       - name: Upload mutants.out
-        if: always()
+        if: always() && env.MUTANTS_SHARD_IDLE != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-out
+          name: mutants-out-crypto-${{ matrix.shard }}
           path: mutants.out/
           retention-days: 30
           if-no-files-found: warn
 
       - name: Flag surviving mutants
-        if: always()
+        if: always() && env.MUTANTS_SHARD_IDLE != 'true'
         run: |
           # Report survivors even when the mutation step has already failed,
           # so the artifact and job summary remain useful for test repair.
@@ -275,6 +290,23 @@ jobs:
             if [ "$timed_out" -gt 0 ]; then
               echo "::warning::$timed_out mutant(s) timed out — see mutants-out artifact, mutants.out/outcomes.json, and mutants.out/log/*"
             fi
+          fi
+
+  mutation-test-crypto-result:
+    name: cargo-mutants — olympus-crypto
+    if: always()
+    needs: mutation-test-crypto
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every olympus-crypto shard to pass
+        env:
+          SHARDS_RESULT: ${{ needs.mutation-test-crypto.result }}
+        run: |
+          echo "olympus-crypto mutation shards: ${SHARDS_RESULT}"
+          if [ "${SHARDS_RESULT}" != "success" ]; then
+            echo "::error::olympus-crypto mutation shards did not all succeed (${SHARDS_RESULT})"
+            exit 1
           fi
 
   mutation-test-zk:
