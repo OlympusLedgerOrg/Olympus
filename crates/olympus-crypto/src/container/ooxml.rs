@@ -444,6 +444,30 @@ mod tests {
         );
     }
 
+    /// A non-ASCII part name sets the UTF-8 flag (`0x0800`), the one permitted
+    /// flag bit, which lives in the flags field's *high* byte. The reader must
+    /// take that byte as part of the flags, not of the adjacent method field,
+    /// and accept the entry.
+    #[test]
+    fn utf8_flagged_part_names_are_accepted() {
+        let name = "word/média/图.png";
+        let payload = b"pixels".to_vec();
+        let artifact =
+            write_canonical_stored_zip(&[(name.to_string(), payload.clone())]).expect("write");
+        assert_eq!(
+            u16::from_le_bytes([artifact[6], artifact[7]]),
+            0x0800,
+            "fixture must actually carry the UTF-8 flag"
+        );
+
+        let spans = stored_data_spans(&artifact).expect("UTF-8 names are canonical");
+        let &(offset, length) = spans.get(name).expect("part present");
+        assert_eq!(
+            &artifact[offset as usize..(offset + length) as usize],
+            payload.as_slice()
+        );
+    }
+
     /// Determinism is what makes re-ingest reproduce the same commitment.
     #[test]
     fn output_is_byte_deterministic() {
