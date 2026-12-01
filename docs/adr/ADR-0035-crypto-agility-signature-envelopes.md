@@ -61,12 +61,42 @@ audits an ML-DSA implementation. Production consumers should use
 `ClassicalRequired` unless an experimental PQC build explicitly requires the
 hybrid leg.
 
+### ML-DSA-65 leg (`ml-dsa` feature, 2026-11-30)
+
+`olympus-crypto`'s `ml-dsa` feature (off by default) implements the hybrid
+leg with RustCrypto `ml-dsa` 0.1.2. Builds without it are unchanged: they still
+fail `HybridRequired` closed. With it:
+
+- `sign_hybrid_ed25519_ml_dsa_65` signs the same 32-byte v3 envelope message
+  with both keys, so stripping or relabelling either leg breaks the other's
+  binding as before. The ML-DSA leg uses FIPS 204 `ML-DSA.Sign` (deterministic
+  variant) with context string `OLY:SIGNATURE-ENVELOPE:V3`
+  (`ML_DSA_65_CONTEXT`); verification is `ML-DSA.Verify` with that context.
+  The key is the 32-byte FIPS 204 seed and must be persisted like an Ed25519
+  seed.
+- `verify(HybridRequired)` verifies the ML-DSA leg against the public key
+  *carried in the envelope*. That key is attacker-replaceable: anyone can
+  re-sign the public envelope message with their own ML-DSA key. Relying
+  parties therefore use `verify_hybrid_with_keys`, which also pins both public
+  keys to values from an authenticated key directory. Only the pinned call
+  gives the PQ leg any authenticity.
+- The PQ leg signs a BLAKE3-256 digest, so its strength is bounded by BLAKE3's
+  collision resistance (about 2^128 classically, roughly 2^85 against a
+  quantum collision search), as it already is for the Ed25519 leg.
+
+This does not make the hybrid suite production-ready. The `ml-dsa` crate is
+pinned by cargo-vet *exemption*, not audit; the suite descriptor stays
+`experimental: true`; nothing in Olympus enables the feature or emits hybrid
+envelopes yet; and neither offline verifier (`verifiers/rust`,
+`verifiers/javascript`) checks the ML-DSA leg. Those are separate decisions.
+
 ## Consequences
 
 - No database migration.
 - No verifier vector migration.
 - No ceremony or circuit change.
-- No new trust in unaudited PQC code by default.
+- No new trust in unaudited PQC code by default: the ML-DSA implementation is
+  compiled only with the opt-in `ml-dsa` feature.
 - v3 changes the signed bytes and the schema tag; envelopes produced by v2 do
   not verify and must be re-signed. There is no deployed consumer of v2.
 - Future ML-DSA or SLH-DSA support can be added behind a separate feature while
