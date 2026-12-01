@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use olympus_manifest::content::header::DatasetHeader;
+use olympus_manifest::content::sidecar::Sidecar;
 
 fn run(args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_olympus"))
@@ -109,6 +110,71 @@ fn wrong_public_key_is_rejected_as_a_key_mismatch() {
     assert!(stderr.contains("INVALID"), "{stderr}");
     assert!(
         stderr.contains("does not match the authenticated header and key"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_valid_sidecar_from_another_dataset_is_not_bound_to_this_header() {
+    // The foreign sidecar is internally consistent and loads on its own, so
+    // only the header binding (`Sidecar::matches_header`) can reject it.
+    let tmp = tempfile::tempdir().unwrap();
+    let key = test_key_file(tmp.path());
+    let out = tmp.path().join("out");
+    let pk = build_jsonl(tmp.path(), &out, &key);
+
+    let other_data = tmp.path().join("other");
+    fs::create_dir(&other_data).unwrap();
+    fs::write(other_data.join("a.txt"), b"unrelated").unwrap();
+    let other = tmp.path().join("other-out");
+    let (ok, _, stderr) = run(&[
+        "dataset-build",
+        "--data",
+        s(&other_data),
+        "--out",
+        s(&other),
+        "--dataset-id",
+        "acme",
+        "--version",
+        "1",
+        "--key-file",
+        s(&key),
+    ]);
+    assert!(ok, "{stderr}");
+
+    let foreign = other.join("sidecar.json");
+    assert!(
+        Sidecar::load(&foreign).is_ok(),
+        "precondition: the foreign sidecar is valid on its own"
+    );
+    let (ok, _, stderr) = verify(&out, &pk, &["--sidecar", s(&foreign)]);
+    assert!(!ok, "a foreign sidecar must not bind");
+    assert!(
+        stderr.contains("INVALID: sidecar integrity check failed"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_sidecar_with_an_edited_count_is_not_bound_to_this_header() {
+    // `rejected_count` is not covered by the sidecar's own commitments, so the
+    // edit survives loading and only the header binding can catch it.
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let pk = build_jsonl(tmp.path(), &out, &test_key_file(tmp.path()));
+    let path = out.join("sidecar.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let count = json["rejected_count"].as_u64().expect("rejected_count");
+    json["rejected_count"] = serde_json::json!(count + 1);
+    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(
+        Sidecar::load(&path).is_ok(),
+        "precondition: the edit must survive loading, so the binding is what rejects it"
+    );
+    let (ok, _, stderr) = verify(&out, &pk, &["--sidecar", s(&path)]);
+    assert!(!ok, "an edited sidecar must not bind");
+    assert!(
+        stderr.contains("INVALID: sidecar integrity check failed"),
         "{stderr}"
     );
 }
