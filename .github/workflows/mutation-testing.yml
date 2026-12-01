@@ -161,6 +161,12 @@ jobs:
           if [ -z "${MUTANTS_IN_DIFF:-}" ]; then
             shard_args="--shard ${{ matrix.shard }}/4 --sharding round-robin"
           fi
+          # Some mutants loop forever while appending to a Vec (for example
+          # `i = j + 1` -> `i = j * 1` in container/pdf.rs). Uncapped, they can
+          # exhaust the runner's memory before `--timeout` fires, and the whole
+          # shard is lost. The cap covers test binaries only, not rustc; hitting
+          # it aborts the test process, so the mutant counts as caught.
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --as=4294967296"
           cargo mutants \
             -p olympus-crypto \
             --features poseidon,smt,snapshot,canonical,redaction,signature-envelope,ml-dsa,trust-list,trust-list-wire,container \

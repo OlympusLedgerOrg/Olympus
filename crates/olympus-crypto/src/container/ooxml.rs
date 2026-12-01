@@ -468,6 +468,39 @@ mod tests {
         );
     }
 
+    /// A local header may carry an extra field between the name and the data;
+    /// the span must start past it. The canonical writer never emits one, so
+    /// splice it in and shift the central-directory offset to match.
+    #[test]
+    fn spans_start_past_a_local_extra_field() {
+        let name = "a.txt";
+        let payload = b"payload".to_vec();
+        let mut artifact =
+            write_canonical_stored_zip(&[(name.to_string(), payload.clone())]).expect("write");
+        assert_eq!(&artifact[28..30], &[0, 0], "fixture starts with no extra");
+
+        // One empty extra record: private-use id 0xCAFE, length 0.
+        let extra = [0xFE, 0xCA, 0x00, 0x00];
+        let eocd = artifact
+            .windows(4)
+            .rposition(|w| w == b"PK")
+            .expect("end of central directory");
+        let cd_offset = u32::from_le_bytes(artifact[eocd + 16..eocd + 20].try_into().unwrap());
+        artifact[eocd + 16..eocd + 20]
+            .copy_from_slice(&(cd_offset + extra.len() as u32).to_le_bytes());
+        artifact[28..30].copy_from_slice(&(extra.len() as u16).to_le_bytes());
+        let data = 30 + name.len();
+        artifact.splice(data..data, extra);
+
+        let spans = stored_data_spans(&artifact).expect("extra field is parseable");
+        let &(offset, length) = spans.get(name).expect("part present");
+        assert_eq!(offset as usize, data + extra.len());
+        assert_eq!(
+            &artifact[offset as usize..(offset + length) as usize],
+            payload.as_slice()
+        );
+    }
+
     /// Determinism is what makes re-ingest reproduce the same commitment.
     #[test]
     fn output_is_byte_deterministic() {
