@@ -105,9 +105,13 @@ fn write_new(path: &Path, bytes: &[u8]) -> Res<()> {
         .create_new(true)
         .open(path)
         .map_err(|err| format!("creating {}: {err}", path.display()))?;
-    f.write_all(bytes)
-        .and_then(|()| f.sync_all())
-        .map_err(e("writing"))
+    if let Err(err) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+        drop(f);
+        // `create_new` succeeded, so this file is ours, never a pre-existing one.
+        let _ = fs::remove_file(path);
+        return Err(format!("writing {}: {err}", path.display()));
+    }
+    Ok(())
 }
 
 fn keygen(a: &Args) -> Res<()> {
@@ -201,7 +205,8 @@ fn build(a: &Args) -> Res<()> {
         Some(path) => {
             let bytes = fs::read(path).map_err(e("reading parent header"))?;
             let parent = DatasetHeader::decode(&bytes).map_err(e("parent header"))?;
-            if parent.root.dataset_id != a.need("dataset-id")? || parent.root.version + 1 != version
+            if parent.root.dataset_id != a.need("dataset-id")?
+                || parent.root.version.checked_add(1) != Some(version)
             {
                 return Err("parent header must be version N-1 of the same dataset".into());
             }

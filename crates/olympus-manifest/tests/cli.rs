@@ -154,6 +154,51 @@ fn keygen_build_verify_roundtrip_and_tamper() {
         "N-1",
     );
 
+    // A parent at u64::MAX has no successor: --version 0 must be refused, not
+    // wrap around to match it (and must not panic under overflow checks).
+    let max = d.path().join("vmax");
+    ok(&[
+        "build",
+        "--key",
+        s(&key),
+        "--key-id",
+        "k1",
+        "--dataset-id",
+        "ds",
+        "--version",
+        "18446744073709551615",
+        "--extraction",
+        "jsonl/field",
+        "--field",
+        "/t",
+        "--out-dir",
+        s(&max),
+        s(&data),
+    ]);
+    let o = run(&[
+        "build",
+        "--key",
+        s(&key),
+        "--key-id",
+        "k1",
+        "--dataset-id",
+        "ds",
+        "--version",
+        "0",
+        "--extraction",
+        "jsonl/field",
+        "--field",
+        "/t",
+        "--parent-header",
+        s(&max.join("header.bin")),
+        "--out-dir",
+        s(&d.path().join("vwrap")),
+        s(&data),
+    ]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("N-1"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+
     // Mutate a committed value (first byte of `global_root`) in the sidecar;
     // it still parses, so rejection must come from the commitment check.
     let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&sc).unwrap()).unwrap();
@@ -207,6 +252,17 @@ fn whole_file_and_usage_errors() {
     fail(&args2, "header.bin");
     assert!(!out2.join("sidecar.json").exists(), "sidecar left behind");
     assert_eq!(std::fs::read(out2.join("header.bin")).unwrap(), b"precious");
+    // Failure after header.bin was created (signature path is a directory):
+    // the header and sidecar this attempt wrote must be removed again.
+    let out3 = d.path().join("o3");
+    std::fs::create_dir_all(out3.join("header.sig.json")).unwrap();
+    let args3: Vec<&str> = args
+        .iter()
+        .map(|a| if *a == s(&out) { s(&out3) } else { *a })
+        .collect();
+    fail(&args3, "header.sig.json");
+    assert!(!out3.join("header.bin").exists(), "header left behind");
+    assert!(!out3.join("sidecar.json").exists(), "sidecar left behind");
     fail(&["build", "--extraction", "bogus"], "no input files");
     fail(&["frobnicate"], "unknown command");
 }
