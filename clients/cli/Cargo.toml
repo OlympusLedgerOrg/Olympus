@@ -27,7 +27,11 @@ server = [ "dep:reqwest" ]
 olympus-manifest = { path = "../../crates/olympus-manifest" }
 olympus-crypto = { path = "../../crates/olympus-crypto", features = [
   "snapshot",
+  "signature-envelope",
 ] }
+# Signs RFC-0000 dataset headers. Same major version olympus-manifest already
+# links, so it adds no new crate to the lockfile.
+ed25519-dalek = "3"
 blake3 = "1"
 hex = "0.4"
 serde = { version = "1", features = [ "derive" ] }
