@@ -1053,6 +1053,12 @@ mod tests {
         }
 
         #[test]
+        fn signing_key_debug_never_prints_the_seed() {
+            let key = MlDsa65SigningKey::from_seed(&PQ_SEED);
+            assert_eq!(format!("{key:?}"), "MlDsa65SigningKey(..)");
+        }
+
+        #[test]
         fn deterministic_hybrid_output_is_pinned() {
             // Pinned so an ml-dsa upgrade, a context change or a message
             // change cannot alter the produced bytes without a deliberate
