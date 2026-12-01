@@ -240,8 +240,8 @@ fn whole_file_and_usage_errors() {
     ];
     assert!(ok(&args).contains("items          1"));
     // Re-running into the same directory must not overwrite a committed version.
-    fail(&args, "File exists");
-    // A later write failing must remove what this attempt created, and only that.
+    fail(&args, "writing sidecar"); // OS error text differs per platform
+                                    // A later write failing must remove what this attempt created, and only that.
     let out2 = d.path().join("o2");
     std::fs::create_dir(&out2).unwrap();
     std::fs::write(out2.join("header.bin"), b"precious").unwrap();
