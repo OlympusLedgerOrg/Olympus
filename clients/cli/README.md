@@ -46,6 +46,39 @@ olympus verify --proof proof.json --manifest manifest.json
 #  -> VALID INCLUSION: train/doc-00042.txt is committed in dataset 'acme-corpus' v1 ...
 ```
 
+## Content-addressed datasets (RFC-0000, signed header)
+
+`dataset-build` / `dataset-verify` commit a dataset keyed by *content*, so a
+rights holder can later ask whether their exact work is in it. They sit beside
+the ADR-0027 `build` / `verify` above and are independent of them. The RFC is
+still a **draft**, so the byte layouts may change before it is accepted.
+
+```bash
+# A JSONL file (one JSON object per line; --field points at the content string)
+olympus dataset-build --data train.jsonl --field /text --out ./v1 \
+    --dataset-id acme-corpus --version 1 --key-file ./signing.key
+# …or a directory (every file is one item, committed byte-for-byte)
+olympus dataset-build --data ./docs --out ./v1 --dataset-id acme-docs \
+    --version 1 --key-file ./signing.key
+
+# Anyone holding the header, the signature and the publisher's public key:
+olympus dataset-verify --header v1/header.bin --signature v1/header.sig.json \
+    --public-key <64-hex-chars>
+```
+
+`--key-file` holds an Ed25519 seed (hex). It is created with mode `0600` on first
+use and refused if other users can read it, because an ephemeral key would leave
+every signed header unverifiable. Back it up. Outputs are never overwritten.
+
+`sidecar.json` is **private witness material** (the preimages behind every
+commitment). Keep it with the publisher; pass it to `dataset-verify --sidecar`
+to check it is bound to the signed header.
+
+Not yet here: item metadata (source URI / license / blinders), M1/N1 proofs
+(`dataset-prove`), and the hybrid ML-DSA-65 signature suite, which is not
+implemented in `olympus-crypto` yet. Key generation needs `/dev/urandom`, so on
+non-Unix platforms create the key file yourself.
+
 ## Incremental versions (`v2 = v1 − removed + added`)
 
 ```bash

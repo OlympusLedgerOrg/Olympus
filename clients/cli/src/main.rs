@@ -7,6 +7,7 @@
 //! Run `olympus help` for the command list.
 
 mod args;
+mod dataset;
 mod scan;
 #[cfg(feature = "server")]
 mod server;
@@ -35,6 +36,8 @@ COMMANDS:
     diff     Seal an incremental version on top of a parent (v2 = v1 − + )
     link     Verify the structural version link between parent and child
     hash     BLAKE3-hash a file
+    dataset-build   Commit a JSONL file or directory (RFC-0000), sign the header
+    dataset-verify  Verify a dataset header's signature (and its private sidecar)
     commit   POST a manifest to an Olympus node            [requires: --features server]
     fetch    Pull a record's ledger proof from a node      [requires: --features server]
     help     Show this help
@@ -75,6 +78,8 @@ fn main() -> ExitCode {
         "diff" => cmd_diff(&args),
         "link" => cmd_link(&args),
         "hash" => cmd_hash(&args),
+        "dataset-build" => dataset::cmd_build(&args),
+        "dataset-verify" => dataset::cmd_verify(&args),
         "commit" => cmd_commit(&args),
         "fetch" => cmd_fetch(&args),
         "help" | "-h" | "--help" => {

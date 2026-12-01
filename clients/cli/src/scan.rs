@@ -35,7 +35,7 @@ pub fn hash_file(path: &Path) -> io::Result<(String, u64)> {
 }
 
 /// Recursively collect files under `root`, sorted for determinism.
-fn collect_files(root: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn collect_files(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -66,7 +66,7 @@ fn collect_files(root: &Path) -> io::Result<Vec<PathBuf>> {
 /// Fails on a non-UTF-8 path component rather than lossily replacing it: a
 /// committed record id must be unambiguous (two distinct non-UTF-8 names must
 /// not collapse to the same id).
-fn rel_record_id(root: &Path, path: &Path) -> io::Result<String> {
+pub(crate) fn rel_record_id(root: &Path, path: &Path) -> io::Result<String> {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let mut parts = Vec::new();
     for c in rel.components() {
