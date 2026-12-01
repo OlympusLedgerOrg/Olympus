@@ -187,7 +187,11 @@ impl Sidecar {
 
     /// Store in an existing private directory without replacing another version.
     /// The file is flushed before persistence. The temporary file and target
-    /// must share a filesystem. Directory durability is synchronized on Unix.
+    /// must share a filesystem. Directory durability is synchronized on Unix;
+    /// if that sync fails after the file was persisted, the file this call
+    /// created is removed before the error is returned, so a retry can succeed.
+    /// A pre-existing file is never removed: `persist_noclobber` refuses to
+    /// replace one, and only a successful persist establishes ownership.
     pub fn save_new(&self, path: &Path) -> Result<(), SidecarError> {
         self.restore()?;
         let parent = path
@@ -198,9 +202,23 @@ impl Sidecar {
         serde_json::to_writer(&mut file, self)?;
         file.flush()?;
         file.as_file().sync_all()?;
+        #[cfg(unix)]
+        let directory = std::fs::File::open(parent)?;
         file.persist_noclobber(path).map_err(|e| e.error)?;
         #[cfg(unix)]
-        std::fs::File::open(parent)?.sync_all()?;
+        if let Err(sync_err) = directory.sync_all() {
+            // Only remove the sidecar after successful exclusive persistence.
+            if let Err(remove_err) = std::fs::remove_file(path) {
+                if remove_err.kind() != std::io::ErrorKind::NotFound {
+                    return Err(std::io::Error::new(
+                        sync_err.kind(),
+                        format!("{sync_err}; removing incomplete sidecar: {remove_err}"),
+                    )
+                    .into());
+                }
+            }
+            return Err(sync_err.into());
+        }
         Ok(())
     }
 
