@@ -2,8 +2,8 @@
 
 //! `olympus-dataset`: command line for content-addressed dataset commitments
 //! (RFC-0000 draft). Exact layer only: no fingerprints, per-item metadata,
-//! M1/N1 proofs or hybrid ML-DSA-65 suite (the last is unimplemented in
-//! `olympus-crypto`).
+//! M1/N1 proofs, or the hybrid ML-DSA-65 suite (an opt-in feature of
+//! `olympus-crypto`, not wired into dataset headers here: Ed25519 only).
 
 #![forbid(unsafe_code)]
 
