@@ -9,76 +9,92 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import {
-  GATE_PATHS,
-  REQUIRED_LABEL,
-  changedGatePaths,
-  evaluateGateIntegrity,
-} from "./check-gate-integrity.mjs";
+import { GATE_PATHS, changedGatePaths, evaluateGateIntegrity } from "./check-gate-integrity.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "check-gate-integrity.mjs");
 
-function runCli({ changedFiles, labels = [] }) {
+function runCli({ changedFiles, ownerApprovals, extraArgs = [] }) {
   const dir = mkdtempSync(path.join(tmpdir(), "gate-integrity-"));
   const changed = path.join(dir, "changed.txt");
   writeFileSync(changed, changedFiles.join("\n"));
-  return spawnSync(
-    process.execPath,
-    [SCRIPT, "--changed-files-file", changed, "--labels-json", JSON.stringify(labels)],
-    { encoding: "utf8" },
-  );
+  const args = [SCRIPT, "--changed-files-file", changed, ...extraArgs];
+  if (ownerApprovals !== undefined) {
+    const approvals = path.join(dir, "approvals.json");
+    writeFileSync(approvals, JSON.stringify(ownerApprovals));
+    args.push("--owner-approvals-file", approvals);
+  }
+  return spawnSync(process.execPath, args, { encoding: "utf8" });
 }
 
 test("an unrelated diff passes", () => {
   const result = evaluateGateIntegrity({
     changedFiles: ["app/public-ui/src/App.tsx", "README.md"],
-    labels: [],
+    ownerApprovals: [],
   });
   assert.equal(result.ok, true);
   assert.deepEqual(result.touched, []);
-  assert.equal(runCli({ changedFiles: ["README.md"] }).status, 0);
+  assert.equal(runCli({ changedFiles: ["README.md"], ownerApprovals: [] }).status, 0);
 });
 
-test("editing the scope checker without the label fails", () => {
+test("editing the scope checker without an owner approval fails", () => {
   const result = evaluateGateIntegrity({
     changedFiles: ["scripts/check-pr-scope.mjs"],
-    labels: ["scope-override"],
+    ownerApprovals: [],
   });
   assert.equal(result.ok, false);
   assert.deepEqual(result.touched, ["scripts/check-pr-scope.mjs"]);
 
   const cli = runCli({
     changedFiles: ["scripts/check-pr-scope.mjs"],
-    labels: ["scope-override"],
+    ownerApprovals: [],
   });
   assert.equal(cli.status, 1);
   assert.match(cli.stdout, /FAIL/);
-  assert.match(cli.stdout, new RegExp(REQUIRED_LABEL));
+  assert.match(cli.stdout, /repository owner/);
 });
 
-test("the gate-change label allows an intentional gate edit", () => {
+test("an owner approval allows an intentional gate edit", () => {
   const result = evaluateGateIntegrity({
     changedFiles: ["scripts/check-pr-scope.mjs", "scripts/check-pr-scope.test.mjs"],
-    labels: [REQUIRED_LABEL],
+    ownerApprovals: ["OlympusLedgerOrg"],
   });
   assert.equal(result.ok, true);
   assert.equal(result.touched.length, 2);
+  assert.match(result.reason, /@OlympusLedgerOrg/);
   assert.equal(
     runCli({
       changedFiles: ["scripts/check-pr-scope.mjs"],
-      labels: [REQUIRED_LABEL],
+      ownerApprovals: ["OlympusLedgerOrg"],
     }).status,
     0,
   );
+});
+
+test("editing the workflow definition itself needs approval too", () => {
+  // This is the file that used to be able to delete the enforcing step.
+  const result = evaluateGateIntegrity({
+    changedFiles: [".github/workflows/pr-scope-drift.yml"],
+    ownerApprovals: [],
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.touched, [".github/workflows/pr-scope-drift.yml"]);
+});
+
+test("blank approvals do not count as an owner approval", () => {
+  const result = evaluateGateIntegrity({
+    changedFiles: ["scripts/check-gate-integrity.mjs"],
+    ownerApprovals: ["", "   "],
+  });
+  assert.equal(result.ok, false);
 });
 
 test("every protected gate file is actually protected", () => {
   for (const gatePath of GATE_PATHS) {
     assert.deepEqual(changedGatePaths([gatePath]), [gatePath]);
     assert.equal(
-      evaluateGateIntegrity({ changedFiles: [gatePath], labels: [] }).ok,
+      evaluateGateIntegrity({ changedFiles: [gatePath], ownerApprovals: [] }).ok,
       false,
-      `${gatePath} must require the label`,
+      `${gatePath} must require an owner approval`,
     );
   }
 });
@@ -88,13 +104,36 @@ test("path prefixes do not fool exact matching", () => {
   assert.deepEqual(changedGatePaths(["nested/.github/CODEOWNERS"]), []);
 });
 
-test("a malformed label list is an invocation error, not a pass", () => {
+test("--list-touched reports gate files and never fails", () => {
+  const cli = runCli({
+    changedFiles: ["README.md", "scripts/check-pr-scope.mjs", ".github/CODEOWNERS"],
+    extraArgs: ["--list-touched"],
+  });
+  assert.equal(cli.status, 0);
+  assert.deepEqual(cli.stdout.trim().split("\n"), [
+    "scripts/check-pr-scope.mjs",
+    ".github/CODEOWNERS",
+  ]);
+});
+
+test("--list-touched prints nothing when no gate file changed", () => {
+  const cli = runCli({
+    changedFiles: ["docs/architecture.md"],
+    extraArgs: ["--list-touched"],
+  });
+  assert.equal(cli.status, 0);
+  assert.equal(cli.stdout, "");
+});
+
+test("a malformed approvals file is an invocation error, not a pass", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "gate-integrity-"));
   const changed = path.join(dir, "changed.txt");
   writeFileSync(changed, "scripts/check-pr-scope.mjs");
+  const approvals = path.join(dir, "approvals.json");
+  writeFileSync(approvals, "{}");
   const cli = spawnSync(
     process.execPath,
-    [SCRIPT, "--changed-files-file", changed, "--labels-json", "{}"],
+    [SCRIPT, "--changed-files-file", changed, "--owner-approvals-file", approvals],
     { encoding: "utf8" },
   );
   assert.equal(cli.status, 2);
