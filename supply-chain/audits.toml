@@ -139,6 +139,18 @@ criteria = "safe-to-deploy"
 delta = "2.7.1 -> 2.7.2"
 notes = "AI-assisted complete upstream delta review. Android-only code switches to MaterialAlertDialogBuilder and updates official AndroidX AppCompat and Material versions; no Rust, permission, or system-capability expansion."
 
+[[audits.tauri-plugin-dialog]]
+who = "Claude Code (AI-assisted delta review, pending owner sign-off)"
+criteria = "safe-to-deploy"
+delta = "2.7.2 -> 2.7.3"
+notes = "Complete upstream delta review. Rust change is crate-level doc comments only; Android save dialog sets a single MIME type directly; Gradle drops the unused proguard release block for consumer-rules.pro; packaging excludes JS/test assets; tauri-plugin-fs requirement moves to ^2.5.2. No new Rust dependencies, permissions, or system-capability expansion."
+
+[[audits.tauri-plugin-fs]]
+who = "Claude Code (AI-assisted delta review, pending owner sign-off)"
+criteria = "safe-to-deploy"
+delta = "2.5.1 -> 2.5.2"
+notes = "Complete upstream delta review. commands.rs/lib.rs replace dead_code allows with cfg(mobile)/cfg(ios) gates and no logic change. Permission sets fix fs:default and read-app-specific-dirs-recursive, which granted no command scopes in 2.5.1, and make deny-webview-data effective, now denying specific WebKit paths on Linux instead of an inert APPLOCALDATA deny. Olympus does not register tauri_plugin_fs and grants only core:default and dialog:allow-open, so no fs capability reaches the app. No new dependencies."
+
 [[audits.tauri-runtime-wry]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
