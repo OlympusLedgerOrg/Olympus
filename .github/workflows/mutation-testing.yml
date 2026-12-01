@@ -122,7 +122,10 @@ jobs:
         # `cargo install` could store a newer release under a key that
         # claims a specific version, drifting silently on subsequent
         # runs.
-        run: cargo install cargo-mutants --locked --version 27.0.0
+        # `--force`: rust-cache above can restore a cargo-mutants binary that
+        # cargo has no install record for; without it a miss on the pinned
+        # cache then fails with "binary already exists in destination".
+        run: cargo install cargo-mutants --locked --force --version 27.0.0
 
       - name: Run mutation testing (olympus-crypto)
         if: env.SKIP_SHARD != 'true'
@@ -397,7 +400,8 @@ jobs:
 
       - name: Install cargo-mutants
         if: steps.cache-cargo-mutants.outputs.cache-hit != 'true'
-        run: cargo install cargo-mutants --locked --version 27.0.0
+        # `--force`: see the crypto job above.
+        run: cargo install cargo-mutants --locked --force --version 27.0.0
 
       - name: Restore (or build) ZK ceremony artifacts
         # Each per-mutant test run executes the zk_prove_*.rs integration
