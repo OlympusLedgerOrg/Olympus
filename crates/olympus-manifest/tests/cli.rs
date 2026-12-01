@@ -88,25 +88,23 @@ fn keygen_build_verify_roundtrip_and_tamper() {
         ])
     };
     assert!(v(&pubkey, "k1", &h).status.success());
-    assert!(
-        !v(&"00".repeat(32), "k1", &h).status.success(),
-        "wrong key accepted"
-    );
-    assert!(
-        !v(&pubkey, "other", &h).status.success(),
-        "wrong key id accepted"
-    );
+    let rejected = |o: Output, why: &str| {
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(!o.status.success(), "accepted; expected {why:?}");
+        assert!(err.contains(why), "stderr {err:?} lacks {why:?}");
+    };
+    let mismatch = "does not match the authenticated header and key";
+    rejected(v(&"00".repeat(32), "k1", &h), mismatch); // wrong public key
+    rejected(v(&pubkey, "other", &h), mismatch); // wrong key id
 
-    // Flip one byte inside the header: it must stop verifying.
+    // Flip one byte inside the header: the committed fields no longer hash to
+    // the committed root, so it is refused before the signature is consulted.
     let mut bytes = std::fs::read(&h).unwrap();
     let n = bytes.len();
     bytes[n - 40] ^= 1;
     let bad = d.path().join("bad.bin");
     std::fs::write(&bad, bytes).unwrap();
-    assert!(
-        !v(&pubkey, "k1", &bad).status.success(),
-        "tampered header accepted"
-    );
+    rejected(v(&pubkey, "k1", &bad), "header commitments do not match");
 
     assert!(ok(&["inspect", s(&h)]).contains("version        1"));
 
@@ -197,7 +195,18 @@ fn whole_file_and_usage_errors() {
     ];
     assert!(ok(&args).contains("items          1"));
     // Re-running into the same directory must not overwrite a committed version.
-    fail(&args, "");
+    fail(&args, "File exists");
+    // A later write failing must remove what this attempt created, and only that.
+    let out2 = d.path().join("o2");
+    std::fs::create_dir(&out2).unwrap();
+    std::fs::write(out2.join("header.bin"), b"precious").unwrap();
+    let args2: Vec<&str> = args
+        .iter()
+        .map(|a| if *a == s(&out) { s(&out2) } else { *a })
+        .collect();
+    fail(&args2, "header.bin");
+    assert!(!out2.join("sidecar.json").exists(), "sidecar left behind");
+    assert_eq!(std::fs::read(out2.join("header.bin")).unwrap(), b"precious");
     fail(&["build", "--extraction", "bogus"], "no input files");
     fail(&["frobnicate"], "unknown command");
 }

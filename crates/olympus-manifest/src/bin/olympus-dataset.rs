@@ -264,15 +264,26 @@ fn build(a: &Args) -> Res<()> {
 
     let dir = PathBuf::from(a.need("out-dir")?);
     fs::create_dir_all(&dir).map_err(e("creating out-dir"))?;
-    // Secret sidecar first; `save_new` refuses to overwrite and is 0600.
+    // Secret sidecar first; `save_new` refuses to overwrite and is 0600. If a
+    // later write fails, remove only the files this attempt created so the
+    // command can be re-run once the fault clears.
+    let sidecar_path = dir.join("sidecar.json");
     sidecar
-        .save_new(&dir.join("sidecar.json"))
+        .save_new(&sidecar_path)
         .map_err(e("writing sidecar"))?;
-    write_new(&dir.join("header.bin"), &header_bytes)?;
-    write_new(
-        &dir.join("header.sig.json"),
-        &serde_json::to_vec_pretty(&envelope).map_err(e("encoding envelope"))?,
-    )?;
+    let header_path = dir.join("header.bin");
+    let sig_path = dir.join("header.sig.json");
+    let mut created = vec![sidecar_path];
+    let written = write_new(&header_path, &header_bytes)
+        .map(|()| created.push(header_path))
+        .and_then(|()| serde_json::to_vec_pretty(&envelope).map_err(e("encoding envelope")))
+        .and_then(|sig| write_new(&sig_path, &sig));
+    if let Err(err) = written {
+        for path in &created {
+            let _ = fs::remove_file(path);
+        }
+        return Err(err);
+    }
     println!("global_root    {}", hex::encode(built.global_root));
     println!(
         "header_digest  {}",
