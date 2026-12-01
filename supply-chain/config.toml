@@ -3520,6 +3520,10 @@ criteria = "safe-to-deploy"
 version = "0.11.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.sha2]]
+version = "0.11.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.sha3]]
 version = "0.10.9"
 criteria = "safe-to-deploy"
