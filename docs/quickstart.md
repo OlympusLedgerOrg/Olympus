@@ -157,6 +157,24 @@ Outputs land under `target/release/bundle/` — `msi/` and `nsis/` on Windows,
 `deb/`, `rpm/`, `appimage/` on Linux. The `bundle.resources` glob embeds the ZK
 artifacts from `proofs/keys/`, so a fresh install needs no post-install setup.
 
+## Dataset manifests (AI training data)
+
+The desktop node is not required to build or verify a dataset manifest. The
+`olympus` CLI is a standalone crate:
+
+```bash
+cargo install --path clients/cli                         # offline build/prove/verify/diff/link/hash
+cargo install --path clients/cli --features server       # adds commit/fetch
+```
+
+Then follow [`clients/cli/README.md`](../clients/cli/README.md) for the
+build → commit → prove → verify loop. The commitment design is
+[ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md); the regulatory
+crosswalk is [`compliance/eu-ai-act-mapping.md`](compliance/eu-ai-act-mapping.md).
+The content-addressed variant in
+[RFC-0000](rfcs/0000-content-addressed-dataset-commitments.md) is a draft with
+no CLI yet.
+
 ---
 
 ## First-launch sanity checks

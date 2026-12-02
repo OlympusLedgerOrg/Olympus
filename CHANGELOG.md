@@ -6,6 +6,15 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **Content-addressed dataset commitments (RFC-0000 draft, exact P1 core).**
+  `olympus_manifest::content` implements canonicalization profiles, item
+  commitments with blinded per-occurrence provenance, the partitioned hoisted
+  tree, the global root, and M1/M1-open/N1/MD1 proofs. Compact proof vectors
+  are published in
+  `verifiers/test_vectors/dataset_compact_proof_vectors.json`. Signed headers,
+  ledger commit, sidecar persistence, the CLI and non-Rust verifiers are not
+  implemented. ADR-0027 dataset manifests remain the available layer.
+
 - **ADR-0041 trust-list state machine, first runtime increment (persistence +
   reconciliation; consumers unchanged).** Builds on the already-merged
   protocol layer (`olympus_crypto::trust_list`: data model, canonical

@@ -24,6 +24,14 @@ Need a node to anchor a manifest? [Running a node without the desktop app](headl
 
 **[Evidence Pack](court-evidence.md)** — How to independently verify Olympus bundles without trusting any operator. Written for lawyers and expert witnesses.
 
+### I'm documenting an AI training dataset
+
+1. **[Dataset provenance overview](dataset-provenance.md)** — the two layers, field semantics, guarantees and limits
+2. **[EU AI Act crosswalk](compliance/eu-ai-act-mapping.md)** — committed fields → Art. 10/11/12, GPAI Art. 53, Annex IV
+3. **[ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md)** — dataset-manifest commitments (implemented CLI/SDK)
+4. **[RFC-0000](rfcs/0000-content-addressed-dataset-commitments.md)** — content-addressed commitments (draft, exact P1 core)
+5. **[Throughput](benchmarks/manifest-throughput.md)** — what a 1M-record commit costs
+
 ### I'm running a federation node
 
 1. **[Quick Start](quickstart.md)** — Install the binary
@@ -59,7 +67,7 @@ All protocol decisions are recorded in [adr/](adr/). Key ones:
 | [ADR-0022](adr/ADR-0022-smt-lazy-deep-node-storage.md)                 | Lazy node storage for the persistent SMT        | **Accepted**              |
 | [ADR-0025](adr/ADR-0025-pdf-object-level-redaction.md)                 | PDF object-level redaction commitment           | **Accepted, amended**     |
 | [ADR-0026](adr/ADR-0026-multiformat-object-redaction-producer.md)      | Multi-format object redaction producer          | **Accepted, implemented** |
-| [ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md)               | Dataset-manifest commitments + CLI/SDK          | **Accepted**              |
+| [ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md)               | Dataset-manifest commitments + CLI/SDK          | **Accepted, implemented** |
 | [ADR-0030](adr/ADR-0030-redaction-signed-merkle-drop-groth16.md)       | Signed-Merkle redaction; drop redaction Groth16 | **Accepted, implemented** |
 | [ADR-0031](adr/ADR-0031-transition-attestations-insert-only-ledger.md) | Transition attestations + insert-only ledger    | **Accepted, implemented** |
 | [ADR-0032](adr/ADR-0032-retire-witness-over-root-cosignature.md)       | Retire witness-over-root cosignature            | **Accepted**              |
@@ -76,6 +84,15 @@ See [adr/README.md](adr/README.md) for the full index.
 - **[Executive Summary](executive-summary.md)** — High level: one global tree, shard headers, ledger chains
 - **[Threat Model](threat-model.md)** — What adversaries we assume; what we prove
 - **[Evidence Pack](court-evidence.md)** — Verification in adversarial settings (Daubert / Frye admissibility)
+
+### Dataset provenance (AI training data)
+
+- **[Dataset provenance overview](dataset-provenance.md)** — canonical summary of the implemented and draft layers, their guarantees and limits
+- **[EU AI Act crosswalk](compliance/eu-ai-act-mapping.md)** — how committed fields map to training-data documentation duties, with honest limits
+- **[ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md)** — record-keyed dataset manifests, the `olympus` CLI, and the Python SDK
+- **[RFC-0000](rfcs/0000-content-addressed-dataset-commitments.md)** — content-addressed item commitments (draft): a rights holder computes the key from their own copy
+- **[Similarity](rfcs/dataset-similarity.md)** / **[research](rfcs/dataset-proof-research.md)** — near-duplicate retrieval and private-proof work, outside v1
+- **[External audit scope](audits/manifest-external-audit-scope.md)** — the crypto-audit + legal-memo gate before regulated reliance
 
 ### Operational guides
 
@@ -141,6 +158,10 @@ A: See [../SECURITY.md](../SECURITY.md) for coordinated disclosure.
 | [coverage.md](coverage.md)                         | Developers                 | 10 min | Test coverage gates                                          |
 | [supply-chain-vetting.md](supply-chain-vetting.md) | Maintainers, auditors      | 10 min | Dependency review baseline                                   |
 | [landing-page.md](landing-page.md)                 | Maintainers                | 5 min  | What the public landing page claims, and how Pages serves it |
+| [dataset-provenance.md](dataset-provenance.md) | Dataset providers, auditors | 15 min | Canonical dataset-provenance overview |
+| [compliance/eu-ai-act-mapping.md](compliance/eu-ai-act-mapping.md) | Dataset providers, counsel | 15 min | Training-data commitment → AI Act crosswalk |
+| [benchmarks/manifest-throughput.md](benchmarks/manifest-throughput.md) | Dataset engineers | 10 min | Manifest build/commit/proof costs |
+| [../clients/cli/README.md](../clients/cli/README.md) | Dataset engineers | 10 min | Build, commit and prove dataset manifests |
 | [adr/](adr/)                                       | Architects, crypto experts | varies | Protocol design decisions                                    |
 | [plans/](plans/)                                   | Developers                 | varies | Live design references for in-flight work                    |
 | [archive/](archive/)                               | Historians                 | varies | Shipped planning/handoff docs, kept as provenance            |
@@ -173,4 +194,4 @@ See [../issues/1079](https://github.com/OlympusLedgerOrg/Olympus/issues/1079) fo
 
 ---
 
-Last updated: 2026-06-22. For the latest, see [`docs/adr/README.md`](adr/README.md).
+Last updated: 2026-11-29. For the latest, see [`docs/adr/README.md`](adr/README.md).

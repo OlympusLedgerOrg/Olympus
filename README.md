@@ -49,6 +49,7 @@ Olympus is most useful if you are one of these:
 | Security auditor | [`docs/audits/2026-07-26-security-audit-report-v6.md`](docs/audits/2026-07-26-security-audit-report-v6.md) → [`docs/threat-model.md`](docs/threat-model.md) |
 | Developer or contributor | [`docs/quickstart.md`](docs/quickstart.md) → [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | ZK or circuit reviewer | [`proofs/circuits/`](proofs/circuits/) → [`src-tauri/src/zk/`](src-tauri/src/zk/) |
+| AI dataset provider or rights holder | [`docs/compliance/eu-ai-act-mapping.md`](docs/compliance/eu-ai-act-mapping.md) → [`docs/adr/ADR-0027-dataset-manifest-commitments.md`](docs/adr/ADR-0027-dataset-manifest-commitments.md) |
 
 ---
 
@@ -72,6 +73,40 @@ For documents:
 - **Lets anyone run a node** — the more independent operators there are, the harder the system is to pressure
 
 You don't have to trust us. You can be us.
+
+---
+
+## AI training-dataset provenance
+
+Olympus also commits **AI training datasets**, not only single documents. A
+dataset version is sealed into a *dataset manifest* whose `manifest_root` is the
+global root of the existing 256-level SMT over every record; `parser_id`,
+`canonical_parser_version` and `model_hash` are bound into each leaf, so the
+parser and the parser's model artifact that produced a version are part of the
+commitment (ADR-0027; ADR-0003/0004/0005). `model_hash` names that producer
+model — not the model trained on the dataset — and `license`/`source` are
+dataset-level fields in the anchored manifest blob, not in the tree. One small
+manifest blob anchors millions of records, and a record-level **inclusion** or
+**exclusion** proof verifies offline against the anchored root.
+
+Canonical overview, including guarantees and limits:
+[`docs/dataset-provenance.md`](docs/dataset-provenance.md).
+
+- **Build and verify:** the `olympus` CLI ([`clients/cli`](clients/cli)) builds
+  manifests and verifies proofs; the Python SDK ([`clients/python`](clients/python))
+  re-verifies the same layout and can scan or commit from a pipeline. Neither
+  needs the desktop app.
+- **Rights-holder queries:** [RFC-0000](docs/rfcs/0000-content-addressed-dataset-commitments.md)
+  proposes content-addressed item keys, so a rights holder can compute the key
+  from their own copy and check exact membership or absence. It is a draft: the
+  Rust `olympus-manifest` library holds the exact P1 core, and signed headers,
+  ledger-committed bundles and non-Rust verifiers are not implemented.
+- **Regulatory mapping:** the [EU AI Act training-data crosswalk](docs/compliance/eu-ai-act-mapping.md)
+  maps the committed fields to Art. 10/11/12, GPAI Art. 53 and Annex IV duties,
+  and states the limits of each claim.
+
+It proves what was **committed** — not that the committed hashes faithfully
+represent the source files, and not which data a model actually trained on.
 
 ---
 

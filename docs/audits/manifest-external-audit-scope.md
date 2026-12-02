@@ -9,6 +9,11 @@ clear before the manifest layer is relied on in a regulated submission.
 > third-party cryptography firm and outside counsel, respectively). This file
 > defines what they must cover, what artifacts to hand them, and the acceptance
 > criteria, so the engagement can start without re-scoping.
+>
+> **Scope note (2026-11-29).** This brief covers ADR-0027. RFC-0000
+> content-addressed commitments are a separate draft; only the exact P1 layer
+> exists in `olympus_manifest::content` (no signed header or ledger commit), so
+> they are out of scope until that format is proposed for acceptance.
 
 ## In scope for the cryptography audit
 
@@ -73,4 +78,5 @@ clear before the manifest layer is relied on in a regulated submission.
 - `verifiers/{rust,javascript}` and `verifiers/test_vectors/vectors.json`.
 - ADR-0003, ADR-0004, ADR-0005, ADR-0022, **ADR-0027**.
 - `docs/benchmarks/manifest-throughput.md`, `docs/compliance/eu-ai-act-mapping.md`.
+- RFC-0000 for context only (out of scope for this engagement).
 - Prior internal audits under `docs/audits/` for threat-model context.

@@ -10,6 +10,11 @@ The cryptographic commitment (`manifest_root`) is produced by the Rust
 verifier); `tests/test_parity.py` pins every primitive and a real proof bundle
 against vectors generated from the Rust crate.
 
+**Scope.** This SDK verifies **ADR-0027** manifest proofs. The RFC-0000
+content-addressed format has no Python verifier yet — only the Rust
+`olympus_manifest::content` exact P1 core — and this package does not claim to
+verify it.
+
 ## Install
 
 This package is not published to PyPI yet. Install it from a checkout of the

@@ -9,6 +9,12 @@ no GUI. Drop it into a data pipeline.
 It is a standalone crate, **not** part of the main Olympus workspace (own release
 cadence, like `verifiers/rust`).
 
+**Scope.** This client implements the **ADR-0027** record-ID-keyed manifest
+layer. The content-addressed commitments in
+[RFC-0000](../../docs/rfcs/0000-content-addressed-dataset-commitments.md) exist
+only as the `olympus_manifest::content` library (exact P1 core); there are no
+CLI commands for them yet.
+
 ## Install / build
 
 ```bash
@@ -28,7 +34,7 @@ a node.
 # 1. Build a manifest + record index from a local dataset directory.
 #    --shard-from-subdir uses each top-level subdir as a shard id.
 olympus build --data ./dataset --dataset-id acme-corpus --version 1 \
-    --shard-from-subdir --model-hash <sha-of-training-model> \
+    --shard-from-subdir --model-hash <hash-of-parser-model> \
     --out manifest.json --index index.json
 
 # 2. Commit to an Olympus node. This uploads the full canonical manifest
@@ -38,17 +44,34 @@ olympus build --data ./dataset --dataset-id acme-corpus --version 1 \
 olympus commit --manifest manifest.json --server https://node.example --api-key $OLY_KEY
 
 # 3. Prove a record IS in the dataset (inclusion) — or is NOT (exclusion).
+#    A record id is the POSIX path relative to --data, so with --shard-from-subdir
+#    the shard name is part of it.
 olympus prove --manifest manifest.json --index index.json \
-    --shard train --record doc-00042.txt --out proof.json     # kind auto-detected
+    --shard train --record train/doc-00042.txt --out proof.json   # kind auto-detected
 
 # 4. Verify a proof offline against the manifest root.
 olympus verify --proof proof.json --manifest manifest.json
-#  -> VALID INCLUSION: train/doc-00042.txt is committed in dataset 'acme-corpus' v1 ...
+#  -> VALID INCLUSION: train/train/doc-00042.txt is committed in dataset 'acme-corpus' v1 ...
 ```
+
+> `record_id` is the POSIX path relative to `--data` (`train/doc-00042.txt`), not
+> a bare file name, and `olympus verify` prints `<shard>/<record_id>` — hence
+> the repeated `train/` above. `--kind auto` cannot tell a wrong id from an
+> absent record: an id that is not in the index yields a **valid exclusion
+> proof** for a question nobody asked, so pass `--kind inclusion` when the
+> record is expected to be there. The ids are listed in the record index
+> (`record_id` fields in `index.json`).
+
+> `--model-hash` identifies the **parser's model artifact** that produced the
+> records (for example the OCR/layout weights), not the model trained on the
+> dataset. `--license` and `--source` are dataset-level metadata inside the
+> manifest blob; they are authenticated by the blob's ledger anchor but are not
+> folded into `manifest_root` or covered by a record proof. See
+> [`docs/dataset-provenance.md`](../../docs/dataset-provenance.md).
 
 ## Content-addressed datasets (RFC-0000, signed header)
 
-`dataset-build` / `dataset-verify` commit a dataset keyed by *content*, so a
+`dataset-build` / `dataset-verify` commit a dataset keyed by _content_, so a
 rights holder can later ask whether their exact work is in it. They sit beside
 the ADR-0027 `build` / `verify` above and are independent of them. The RFC is
 still a **draft**, so the byte layouts may change before it is accepted.
@@ -95,21 +118,21 @@ olympus link --child m2_linked.json --parent-version 1 \
 ```
 
 The record-level guarantee behind a link is established with ordinary proofs:
-each *removed* record has an inclusion proof in the parent + an exclusion proof
-in the child; each *added* record, the reverse.
+each _removed_ record has an inclusion proof in the parent + an exclusion proof
+in the child; each _added_ record, the reverse.
 
 ## Commands
 
-| Command | Network? | Purpose |
-|---|---|---|
-| `build` | no | Hash a directory into a manifest + record index |
-| `prove` | no | Inclusion/exclusion proof for a record (`--kind inclusion\|exclusion\|auto`) |
-| `verify` | no | Verify a proof against a manifest's `manifest_root` |
-| `diff` | no | Seal an incremental version + emit the diff artifact |
-| `link` | no | Verify the structural version link |
-| `hash` | no | BLAKE3-hash a file |
-| `commit` | yes (`--features server`) | POST a manifest to a node (`/ingest/files`) |
-| `fetch` | yes (`--features server`) | Pull a committed blob's ledger proof by content hash |
+| Command  | Network?                  | Purpose                                                                      |
+| -------- | ------------------------- | ---------------------------------------------------------------------------- |
+| `build`  | no                        | Hash a directory into a manifest + record index                              |
+| `prove`  | no                        | Inclusion/exclusion proof for a record (`--kind inclusion\|exclusion\|auto`) |
+| `verify` | no                        | Verify a proof against a manifest's `manifest_root`                          |
+| `diff`   | no                        | Seal an incremental version + emit the diff artifact                         |
+| `link`   | no                        | Verify the structural version link                                           |
+| `hash`   | no                        | BLAKE3-hash a file                                                           |
+| `commit` | yes (`--features server`) | POST a manifest to a node (`/ingest/files`)                                  |
+| `fetch`  | yes (`--features server`) | Pull a committed blob's ledger proof by content hash                         |
 
 Run any command with no arguments to see its flags.
 
@@ -127,7 +150,8 @@ let ok     = olympus_manifest::proof::verify(&proof, &sealed.manifest_root())?.i
 
 See ADR-0027 (`docs/adr/ADR-0027-dataset-manifest-commitments.md`) for the design
 and `docs/benchmarks/manifest-throughput.md` for performance.
-# Offline proof-bundle verification
+
+## Offline proof-bundle verification
 
 Verify an exported `olympus-proof-v1` artifact without contacting an Olympus
 node:
