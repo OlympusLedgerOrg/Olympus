@@ -109,6 +109,21 @@ fn retry_delay(attempt: u32, retry_after: Option<&reqwest::header::HeaderValue>)
         .min(RETRY_MAX_DELAY)
 }
 
+/// Maven Central endpoints tried after [`PgFetchSettings::host`] keeps failing.
+///
+/// `repo.maven.apache.org` is Maven Central's own Apache-hosted front end and
+/// serves the identical `/maven2/...` tree; the SHA-256 pinned in
+/// [`PgFetchSettings::expected_sha256`] is what authenticates the artifact, so
+/// which host answered cannot change what is trusted.
+///
+/// The fallback exists because GitHub-hosted runners share egress addresses that
+/// `repo1.maven.org` rate-limits as a group. The `tauri ZK prover tests` job on
+/// PR #1880 answered `429 Too Many Requests` to 222 consecutive downloads in a
+/// row and ran 3h16m before giving up, while the same URL answered 200 to an
+/// unrelated client. The retry budget here cannot outlast a limit measured in
+/// hours; a different endpoint is not subject to it.
+pub const DEFAULT_FALLBACK_HOSTS: [&str; 1] = ["https://repo.maven.apache.org"];
+
 /// Settings that determine which PostgreSQL binary package to download.
 ///
 /// Construct with [`Default::default`] and override individual fields as
@@ -132,6 +147,12 @@ pub struct PgFetchSettings {
     /// Defaults to `https://repo1.maven.org`.  Override to point at a local
     /// mirror or artifact proxy.
     pub host: String,
+    /// Base URLs tried, in order, once `host` has spent its retries.
+    ///
+    /// Defaults to [`DEFAULT_FALLBACK_HOSTS`]. Set it to an empty vector to keep
+    /// acquisition on `host` alone — a hermetic test, or a mirror that must never
+    /// reach outside its own network.
+    pub fallback_hosts: Vec<String>,
     /// Target operating system.  Determines the package classifier used in the
     /// Maven artifact name.
     pub operating_system: OperationSystem,
@@ -146,6 +167,10 @@ impl Default for PgFetchSettings {
     fn default() -> Self {
         PgFetchSettings {
             host: "https://repo1.maven.org".to_string(),
+            fallback_hosts: DEFAULT_FALLBACK_HOSTS
+                .iter()
+                .map(|host| (*host).to_string())
+                .collect(),
             operating_system: OperationSystem::default(),
             architecture: Architecture::default(),
             version: PG_V15,
@@ -213,74 +238,110 @@ impl PgFetchSettings {
         Ok(())
     }
 
+    /// Every base URL to attempt, primary first.
+    ///
+    /// [`Self::host`] leads; each entry of [`Self::fallback_hosts`] follows in
+    /// order. An entry that merely repeats a URL already listed is dropped, so a
+    /// misconfiguration cannot buy a second round of retries against the host
+    /// that just failed.
+    fn download_hosts(&self) -> Vec<&str> {
+        let mut hosts: Vec<&str> = Vec::with_capacity(1 + self.fallback_hosts.len());
+        hosts.push(self.host.as_str());
+        for fallback in &self.fallback_hosts {
+            if !hosts.contains(&fallback.as_str()) {
+                hosts.push(fallback.as_str());
+            }
+        }
+        hosts
+    }
+
+    /// Maven artifact URL for `host` — the same path on every Maven Central
+    /// endpoint.
+    fn download_url(&self, host: &str) -> String {
+        let platform = self.platform();
+        let version = self.version.0;
+        format!(
+            "{host}/maven2/io/zonky/test/postgres/embedded-postgres-binaries-{platform}/{version}/\
+             embedded-postgres-binaries-{platform}-{version}.jar"
+        )
+    }
+
     /// Initiates an HTTP GET for the Maven artifact and checks the response
     /// status.
     ///
-    /// Constructs the full artifact URL from [`Self::host`],
-    /// [`Self::platform`], and [`Self::version`] and issues the request.
-    /// The caller streams the response body.
-    ///
-    /// # Retries
-    ///
-    /// Transient failures are retried — see [`is_retryable_status`] and
-    /// [`retry_delay`] — so a rate-limited or briefly unavailable mirror does
-    /// not fail an otherwise healthy build. The final attempt's error is what
-    /// the caller sees, and every attempt after the first logs a warning with
-    /// the status and the wait, so a retried run leaves a trace in CI.
+    /// Every host in [`Self::download_hosts`] is tried in order. Within one host
+    /// transient failures are retried — see [`is_retryable_status`] and
+    /// [`retry_delay`] — and that host is abandoned once its attempts are spent
+    /// or it answers with a status not worth retrying, at which point the next
+    /// host is tried. The final host's error is what the caller sees, and every
+    /// attempt after the first logs a warning naming the host and the wait, so a
+    /// retried run leaves a trace in CI.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::DownloadFailure`] if every attempt fails, or on the
-    /// first response whose status is permanent (e.g. 410 when the requested
-    /// PostgreSQL version was removed from the mirror).
+    /// Returns [`Error::DownloadFailure`] when no host yields a successful
+    /// response. The message names the host that failed last along with the
+    /// platform and version, which is what separates "this release was never
+    /// published" from "the mirror refused this runner".
     async fn start_download(&self) -> Result<reqwest::Response> {
         let platform = self.platform();
         let version = self.version.0;
-        let download_url = format!(
-            "{}/maven2/io/zonky/test/postgres/embedded-postgres-binaries-{}/{}/\
-             embedded-postgres-binaries-{}-{}.jar",
-            &self.host, &platform, version, &platform, version
-        );
+        let hosts = self.download_hosts();
+        let mut last_failure = None;
 
-        let mut attempt = 0u32;
-        loop {
-            attempt += 1;
-            match reqwest::get(&download_url).await {
-                Ok(response) if response.status().is_success() => return Ok(response),
-                Ok(response) => {
-                    let status = response.status();
-                    let failure = Error::DownloadFailure(format!(
-                        "HTTP {status} fetching PostgreSQL {version} for platform '{platform}'. This \
-                         version may not be available for the current OS/architecture. Note: \
-                         darwin-arm64v8 (Apple Silicon) only has binaries for PG 14 and newer.",
-                    ));
-                    if !is_retryable_status(status) || attempt >= DOWNLOAD_ATTEMPTS {
-                        return Err(failure);
+        for (index, host) in hosts.iter().copied().enumerate() {
+            let download_url = self.download_url(host);
+            let mut attempt = 0u32;
+            loop {
+                attempt += 1;
+                match reqwest::get(&download_url).await {
+                    Ok(response) if response.status().is_success() => return Ok(response),
+                    Ok(response) => {
+                        let status = response.status();
+                        let failure = Error::DownloadFailure(format!(
+                            "HTTP {status} fetching PostgreSQL {version} for platform \
+                             '{platform}' from {host}. This version may not be available for the \
+                             current OS/architecture. Note: darwin-arm64v8 (Apple Silicon) only \
+                             has binaries for PG 14 and newer."
+                        ));
+                        if !is_retryable_status(status) || attempt >= DOWNLOAD_ATTEMPTS {
+                            last_failure = Some(failure);
+                            break;
+                        }
+                        let delay = retry_delay(
+                            attempt,
+                            response.headers().get(reqwest::header::RETRY_AFTER),
+                        );
+                        log::warn!(
+                            "PostgreSQL download from {host} attempt {attempt}/{DOWNLOAD_ATTEMPTS} \
+                             failed with HTTP {status}; retrying in {delay:?}"
+                        );
+                        tokio::time::sleep(delay).await;
                     }
-                    let delay = retry_delay(
-                        attempt,
-                        response.headers().get(reqwest::header::RETRY_AFTER),
-                    );
-                    log::warn!(
-                        "PostgreSQL download attempt {attempt}/{DOWNLOAD_ATTEMPTS} failed with \
-                         HTTP {status}; retrying in {delay:?}"
-                    );
-                    tokio::time::sleep(delay).await;
-                }
-                Err(err) => {
-                    let failure = Error::DownloadFailure(err.to_string());
-                    if attempt >= DOWNLOAD_ATTEMPTS {
-                        return Err(failure);
+                    Err(err) => {
+                        let failure = Error::DownloadFailure(format!("{err} (host {host})"));
+                        if attempt >= DOWNLOAD_ATTEMPTS {
+                            last_failure = Some(failure);
+                            break;
+                        }
+                        let delay = retry_delay(attempt, None);
+                        log::warn!(
+                            "PostgreSQL download from {host} attempt {attempt}/{DOWNLOAD_ATTEMPTS} \
+                             failed ({err}); retrying in {delay:?}"
+                        );
+                        tokio::time::sleep(delay).await;
                     }
-                    let delay = retry_delay(attempt, None);
-                    log::warn!(
-                        "PostgreSQL download attempt {attempt}/{DOWNLOAD_ATTEMPTS} failed \
-                         ({err}); retrying in {delay:?}"
-                    );
-                    tokio::time::sleep(delay).await;
                 }
             }
+            if let Some(next) = hosts.get(index + 1) {
+                log::warn!(
+                    "PostgreSQL download from {host} gave up after {attempt} attempt(s); \
+                     falling back to {next}"
+                );
+            }
         }
+
+        Err(last_failure.expect("download_hosts always lists the primary host"))
     }
 
     /// Downloads the PostgreSQL binaries JAR from Maven Central.
@@ -403,6 +464,57 @@ mod tests {
             "downloaded content should not be empty"
         );
         Ok(())
+    }
+
+    #[test]
+    fn download_hosts_put_the_primary_first_and_drop_repeats() {
+        let default = PgFetchSettings::default();
+        assert_eq!(
+            default.download_hosts(),
+            vec!["https://repo1.maven.org", "https://repo.maven.apache.org"]
+        );
+
+        // A fallback that merely repeats the primary must not buy a second round
+        // of retries against the host that just failed.
+        let repeating = PgFetchSettings {
+            fallback_hosts: vec![
+                "https://repo1.maven.org".to_string(),
+                "http://127.0.0.1:9".to_string(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            repeating.download_hosts(),
+            vec!["https://repo1.maven.org", "http://127.0.0.1:9"]
+        );
+
+        // Opting out leaves exactly one host — what the disconnecting
+        // mock-server tests rely on so they cannot reach Maven Central.
+        let hermetic = PgFetchSettings {
+            host: "http://127.0.0.1:9".to_string(),
+            fallback_hosts: Vec::new(),
+            ..Default::default()
+        };
+        assert_eq!(hermetic.download_hosts(), vec!["http://127.0.0.1:9"]);
+    }
+
+    #[test]
+    fn every_host_resolves_to_the_same_pinned_artifact_path() {
+        let settings = PgFetchSettings {
+            operating_system: OperationSystem::Linux,
+            architecture: Architecture::Amd64,
+            version: PG_V15,
+            ..Default::default()
+        };
+        let suffix = "/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/\
+                      15.16.0/embedded-postgres-binaries-linux-amd64-15.16.0.jar";
+        for host in settings.download_hosts() {
+            assert_eq!(
+                settings.download_url(host),
+                format!("{host}{suffix}"),
+                "every Maven Central endpoint must serve the pinned path verbatim"
+            );
+        }
     }
 
     #[test]
