@@ -94,13 +94,18 @@ describe("<FileHasher>", () => {
     fireEvent.drop(screen.getByRole("button"), {
       dataTransfer: { files: [makeFile("done.pdf", 2 * 1024 * 1024)] },
     });
-    await waitFor(() => expect(screen.getByText("done.pdf")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    // "drop another" appears inline with the file-size text (line-broken
-    // via <br/> in the source) — use a function matcher so line breaks
-    // don't fail substring matching.
-    expect(screen.getByText((text) => /drop another/i.test(text))).toBeInTheDocument();
+    // Wait on the "drop another" hint, not the file name: the name is also
+    // rendered in the HASHING state, so waiting on it can resolve before
+    // hashFile settles and race the completed-state assertions on slow
+    // runners. The hint shares a text node with the file size, so use a
+    // function matcher rather than an exact string.
+    expect(
+      await screen.findByText((text) => /drop another/i.test(text), undefined, {
+        timeout: 3000,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/HASHING:/)).not.toBeInTheDocument();
+    expect(screen.getByText("done.pdf")).toBeInTheDocument();
     // 2 MB formatted as "2.0 MB"
     expect(screen.getByText((text) => /2\.0 MB/.test(text))).toBeInTheDocument();
   });
