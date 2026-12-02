@@ -13,7 +13,8 @@ adopting Olympus as pipeline infrastructure.
 ## What "commit" means here
 
 `seal` is the local commitment step: derive each record's SMT key + leaf hash
-(`olympus_crypto::leaf_hash`, binding shard + parser + model provenance), build
+(`olympus_crypto::leaf_hash`, binding shard + parser provenance, including the
+parser's model artifact), build
 the path-compressed SMT (`olympus_manifest::smt_batch`), and compute
 `manifest_root` (the global root) plus each shard's subtree root. Anchoring that
 root to the ledger is then a single `/ingest/files` POST of the compact manifest

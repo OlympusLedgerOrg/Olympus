@@ -50,8 +50,11 @@ original ADR-0004 draft used the legacy `OLY:LEAF:V1 || SEP || …` form without
    so there are no committed leaves to migrate. There is no dual-format window.
 2. **model_hash semantics:** An opaque, non-empty UTF-8 string identifying the
    parser's model artifact — typically a content hash of the model weights
-   (e.g. `"blake3:<hex>"`). The runtime treats it as an opaque tag; only
-   non-emptiness is enforced.
+   (e.g. `"blake3:<hex>"`). The runtime treats it as an opaque tag: the SMT
+   leaf writer enforces non-emptiness and rejects NUL bytes, and nothing else
+   is validated. It identifies the model that **produced** the committed bytes,
+   not a model trained on the dataset; linking a dataset to a downstream
+   trained model is a separate claim, documented outside the leaf.
 3. **Wire placement:** A single new length-prefixed field appended after
    `canonical_parser_version`, not encoded into the `OLY:LEAF:V1` prefix
    string. `OLY:LEAF:V1` remains a fixed static protocol marker. Reusing the

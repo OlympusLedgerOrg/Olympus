@@ -94,7 +94,9 @@ pub struct DatasetMetadata {
     pub parser_id: String,
     /// Canonical parser version bound into every leaf (ADR-0003). Non-empty.
     pub canonical_parser_version: String,
-    /// Model-artifact hash bound into every leaf (ADR-0004). Non-empty.
+    /// Parser model-artifact hash bound into every leaf (ADR-0004): the model
+    /// that produced the records, not the model trained on the dataset.
+    /// Non-empty.
     pub model_hash: String,
 }
 
