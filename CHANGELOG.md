@@ -215,6 +215,19 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Changed
 
+- **The canonicalization guest moved to RISC Zero 3.1.0; its image ID
+  changed.** The guest now pins `risc0-zkvm = "=3.1.0"` like the verifiers,
+  and is built by `cargo-risczero 3.1.0` in the digest-pinned
+  `risc0-guest-builder:r0.1.97.0` image (RISC Zero Rust 1.97.0). The accepted
+  image ID moved from `ab7f2f33…8e9d` to
+  `c39a8c6b111516cd3a8f9fbd4252393090166005596b4715ee7eb906b1ec6f30`, so a
+  receipt for the old guest is rejected even if it was proven with 3.1.0 and
+  must be re-proven against the new one; there is no path that accepts both.
+  The 96-byte `OLYCAN01` journal, the claim `version` (`1`), the commitments,
+  and every Groth16 artifact are unchanged. The receipt fixture and cycle
+  baseline were regenerated. The newer toolchain also met ruint 1.20's MSRV,
+  so the guest lockfile moved to ruint 1.21.1 and the guest-only
+  `RUSTSEC-2026-0220` audit exception was removed. See ADR-0040.
 - **Canonicalization receipts must be re-proven under RISC Zero 3.1.0;
   3.0.x proofs are rejected.** The desktop verifier, the offline Rust verifier,
   and the host-side prover tools now pin `risc0-zkvm = "=3.1.0"`
@@ -232,9 +245,10 @@ All notable changes to the Olympus protocol are documented in this file.
   artifact to invalidate. There is deliberately no dual-root path: accepting
   both control roots would let the receipt's own metadata select a trust
   configuration and would let an old-circuit proof satisfy a statement whose
-  verifier was moved off a yanked release. The guest stays on 3.0.5, so its
-  image ID, the 96-byte `OLYCAN01` journal, and the fixed-width claim are
-  unchanged; only the receipt bytes were re-proven. A prover and a verifier on
+  verifier was moved off a yanked release. That change kept the guest on 3.0.5,
+  so its image ID, the 96-byte `OLYCAN01` journal, and the fixed-width claim
+  were unchanged and only the receipt bytes were re-proven; the guest moved
+  separately afterwards (previous entry). A prover and a verifier on
   opposite sides of this change do not interoperate, so they must be upgraded
   together, and rollback is not available while the old artifacts stay yanked.
   Both verifiers pin the expected parameters digest in a regression test, so a

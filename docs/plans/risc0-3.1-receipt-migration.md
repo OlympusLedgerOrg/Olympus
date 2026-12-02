@@ -2,9 +2,12 @@
 
 **Status:** Core bump merged in [#1752](https://github.com/OlympusLedgerOrg/Olympus/pull/1752)
 (`359c7c7c`, 2026-11-27); the P1/P2/P5 slice (CHANGELOG, pinned-digest tests,
-operator note) landed in `a86c9d13` (2026-11-27). What remains: keep the guest
-rebuild canary green (P3) and, only if it starts failing, migrate the guest to
-3.1.0 (P4).
+operator note) landed in `a86c9d13` (2026-11-27). P4 was then done by choice
+rather than forced by a canary failure (branch `chore/risc0-guest-3.1`,
+2026-12-02): the guest pins `risc0-zkvm 3.1.0`, builds in the digest-pinned
+`r0.1.97.0` image, and its image ID moved from `ab7f2f33…8e9d` to
+`c39a8c6b…6f30`. Sections 0–3 below describe the verifier-only state that
+preceded it; D1's "keep the guest at 3.0.5" is superseded.
 **Scope:** ADR-0040 canonicalization receipts. No Groth16, journal, or ceremony
 change.
 
@@ -120,16 +123,17 @@ the first build that ships 3.1.0.
 
 ## 4. Work items
 
-| #   | Item                                                                                                 | Size | Status            | Files                                                                            |
-| --- | ---------------------------------------------------------------------------------------------------- | ---- | ----------------- | -------------------------------------------------------------------------------- |
-| P1  | CHANGELOG entry: verifier pin, rejected 3.0.x receipts, re-prove requirement                         | S    | Done (`a86c9d13`) | `CHANGELOG.md`                                                                   |
-| P2  | Parameters-digest regression test in both verifiers                                                  | S    | Done (`a86c9d13`) | `verifiers/rust/src/canonicalization.rs`, `src-tauri/src/zk/canonicalization.rs` |
-| P3  | Keep the existing guest rebuild canary green (no new code)                                           | —    | Existing CI       | `.github/workflows/zkvm-guest.yml` (already implemented)                         |
-| P4  | _Conditional:_ guest 3.1.0 migration (new image ID, ELF/`.id`, fixture, cycle report, ADR amendment) | L    | Conditional       | `proofs/zkvm/canonicalization/**`, `docs/adr/ADR-0040…`                          |
-| P5  | Operator note: what a parameters-digest rejection means, how to re-prove                             | S    | Done (`a86c9d13`) | `proofs/zkvm/canonicalization/README.md`                                         |
+| #   | Item                                                                                  | Size | Status            | Files                                                                            |
+| --- | ------------------------------------------------------------------------------------- | ---- | ----------------- | -------------------------------------------------------------------------------- |
+| P1  | CHANGELOG entry: verifier pin, rejected 3.0.x receipts, re-prove requirement          | S    | Done (`a86c9d13`) | `CHANGELOG.md`                                                                   |
+| P2  | Parameters-digest regression test in both verifiers                                   | S    | Done (`a86c9d13`) | `verifiers/rust/src/canonicalization.rs`, `src-tauri/src/zk/canonicalization.rs` |
+| P3  | Keep the existing guest rebuild canary green (no new code)                            | —    | Existing CI       | `.github/workflows/zkvm-guest.yml` (already implemented)                         |
+| P4  | Guest 3.1.0 migration (new image ID, ELF/`.id`, fixture, cycle report, ADR amendment) | L    | Done (2026-12)    | `proofs/zkvm/canonicalization/**`, `docs/adr/ADR-0040…`                          |
+| P5  | Operator note: what a parameters-digest rejection means, how to re-prove              | S    | Done (`a86c9d13`) | `proofs/zkvm/canonicalization/README.md`                                         |
 
 P1, P2, and P5 landed as `a86c9d13`. P3 is existing CI coverage, not a change.
-P4 is separate and only if P3 starts failing.
+P4 was originally conditional on P3 failing; it was done anyway on
+`chore/risc0-guest-3.1` so the guest no longer depends on a yanked release.
 
 **P2 shape (landed in `a86c9d13`).** `strict_verifier_context()` exists in both
 verifiers. Assert `context.succinct_verifier_parameters.digest()` equals the
@@ -138,8 +142,9 @@ pinned 3.1.0 digest and is not the 3.0.5 digest. That makes a future silent
 accepted — the exact failure #1752 had to discover through a red fixture test.
 
 **P3 shape.** Nothing to build. `zkvm-guest.yml`'s `reproducible-guest` job
-already runs `bash proofs/zkvm/build_canonicalization_guest.sh` after installing
-`cargo-risczero 3.0.5`, then `git diff --exit-code`s the ELF and `.id`. The
+runs `bash proofs/zkvm/build_canonicalization_guest.sh` after installing
+`cargo-risczero 3.1.0` and RISC Zero Rust 1.97.0 (since P4; it installed
+`cargo-risczero 3.0.5` before), then `git diff --exit-code`s the ELF and `.id`. The
 `measure-and-fixture` job consumes its artifact, so a toolchain or lockfile
 regression fails before a fixture is produced. Watch this job when touching the
 guest manifest; do not add a second canary.
@@ -164,6 +169,12 @@ boundary.
   #1752 will reject receipts from a 3.1.0 prover and vice versa, so a prover and
   verifier must be upgraded together. That is the same atomicity ADR-0040
   already requires for guest changes.
+- **P4 adds a second, separate boundary: the guest image ID.** A verifier built
+  after #1752 but before P4 pins the old image ID (`ab7f2f33…8e9d`), so it
+  rejects receipts from the P4 guest (`c39a8c6b…6f30`) even though both sides
+  run RISC Zero 3.1.0; a P4 verifier likewise rejects receipts for the old
+  image. Prover and verifier must therefore be upgraded together across P4 as
+  well, and receipts for the old image are re-proven against the new guest.
 - **Rollback is not available.** RISC Zero yanked every 3.0.x/4.0.x release and
   the 4.0.x circuit download returns 403, so re-pinning the old graph would
   break builds rather than restore verification. The forward fix for a bad
