@@ -11,9 +11,9 @@ cadence, like `verifiers/rust`).
 
 **Scope.** This client implements the **ADR-0027** record-ID-keyed manifest
 layer. The content-addressed commitments in
-[RFC-0000](../../docs/rfcs/0000-content-addressed-dataset-commitments.md) exist
-only as the `olympus_manifest::content` library (exact P1 core); there are no
-CLI commands for them yet.
+[RFC-0000](../../docs/rfcs/0000-content-addressed-dataset-commitments.md) live in
+the `olympus_manifest::content` library (exact P1 core) and the
+`dataset-build` / `dataset-verify` commands described below.
 
 ## Install / build
 
@@ -51,16 +51,17 @@ olympus prove --manifest manifest.json --index index.json \
 
 # 4. Verify a proof offline against the manifest root.
 olympus verify --proof proof.json --manifest manifest.json
-#  -> VALID INCLUSION: train/train/doc-00042.txt is committed in dataset 'acme-corpus' v1 ...
+#  -> VALID INCLUSION: train/doc-00042.txt is committed in dataset 'acme-corpus' v1 ...
 ```
 
 > `record_id` is the POSIX path relative to `--data` (`train/doc-00042.txt`), not
-> a bare file name, and `olympus verify` prints `<shard>/<record_id>` — hence
-> the repeated `train/` above. `--kind auto` cannot tell a wrong id from an
-> absent record: an id that is not in the index yields a **valid exclusion
-> proof** for a question nobody asked, so pass `--kind inclusion` when the
-> record is expected to be there. The ids are listed in the record index
-> (`record_id` fields in `index.json`).
+> a bare file name; ids are listed in `index.json`. `olympus verify` prints the
+> id once, as `<shard>/<record_id>`. `--kind auto` refuses an id that is not in
+> the index when its basename matches a committed record or the id exists under
+> another shard, and refuses a shard the index does not have — it names the real
+> id instead of returning a valid exclusion proof for a question nobody asked.
+> Pass `--kind inclusion` when the record must be present, or `--kind exclusion`
+> to assert absence anyway.
 
 > `--model-hash` identifies the **parser's model artifact** that produced the
 > records (for example the OCR/layout weights), not the model trained on the
@@ -71,7 +72,7 @@ olympus verify --proof proof.json --manifest manifest.json
 
 ## Content-addressed datasets (RFC-0000, signed header)
 
-`dataset-build` / `dataset-verify` commit a dataset keyed by _content_, so a
+`dataset-build` / `dataset-verify` commit a dataset keyed by *content*, so a
 rights holder can later ask whether their exact work is in it. They sit beside
 the ADR-0027 `build` / `verify` above and are independent of them. The RFC is
 still a **draft**, so the byte layouts may change before it is accepted.
@@ -118,21 +119,21 @@ olympus link --child m2_linked.json --parent-version 1 \
 ```
 
 The record-level guarantee behind a link is established with ordinary proofs:
-each _removed_ record has an inclusion proof in the parent + an exclusion proof
-in the child; each _added_ record, the reverse.
+each *removed* record has an inclusion proof in the parent + an exclusion proof
+in the child; each *added* record, the reverse.
 
 ## Commands
 
-| Command  | Network?                  | Purpose                                                                      |
-| -------- | ------------------------- | ---------------------------------------------------------------------------- |
-| `build`  | no                        | Hash a directory into a manifest + record index                              |
-| `prove`  | no                        | Inclusion/exclusion proof for a record (`--kind inclusion\|exclusion\|auto`) |
-| `verify` | no                        | Verify a proof against a manifest's `manifest_root`                          |
-| `diff`   | no                        | Seal an incremental version + emit the diff artifact                         |
-| `link`   | no                        | Verify the structural version link                                           |
-| `hash`   | no                        | BLAKE3-hash a file                                                           |
-| `commit` | yes (`--features server`) | POST a manifest to a node (`/ingest/files`)                                  |
-| `fetch`  | yes (`--features server`) | Pull a committed blob's ledger proof by content hash                         |
+| Command | Network? | Purpose |
+|---|---|---|
+| `build` | no | Hash a directory into a manifest + record index |
+| `prove` | no | Inclusion/exclusion proof for a record (`--kind inclusion\|exclusion\|auto`) |
+| `verify` | no | Verify a proof against a manifest's `manifest_root` |
+| `diff` | no | Seal an incremental version + emit the diff artifact |
+| `link` | no | Verify the structural version link |
+| `hash` | no | BLAKE3-hash a file |
+| `commit` | yes (`--features server`) | POST a manifest to a node (`/ingest/files`) |
+| `fetch` | yes (`--features server`) | Pull a committed blob's ledger proof by content hash |
 
 Run any command with no arguments to see its flags.
 

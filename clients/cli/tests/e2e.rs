@@ -199,6 +199,389 @@ fn full_pipeline_build_prove_verify_diff_link() {
     assert!(out.contains("VALID LINK"), "{out}");
 }
 
+/// Two shards, ids stored as paths relative to `--data`:
+/// `train/doc-1.txt` and `eval/doc-2.txt`.
+fn two_shard_fixture() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root.join("data/train/doc-1.txt"), b"alpha");
+    write(root.join("data/eval/doc-2.txt"), b"beta");
+    let (ok, _o, err) = run(
+        root,
+        &[
+            "build",
+            "--data",
+            "data",
+            "--dataset-id",
+            "demo",
+            "--version",
+            "1",
+            "--shard-from-subdir",
+            "--model-hash",
+            "blake3:test",
+            "--out",
+            "m.json",
+            "--index",
+            "i.json",
+            "--created-at",
+            "1700000000",
+        ],
+    );
+    assert!(ok, "build failed: {err}");
+    tmp
+}
+
+#[test]
+fn auto_prove_refuses_a_basename_match_instead_of_proving_absence() {
+    let tmp = two_shard_fixture();
+    let root = tmp.path();
+
+    // `doc-1.txt` is not an id in shard `train`; `train/doc-1.txt` is. `auto`
+    // must say so rather than emit a valid-looking exclusion proof.
+    let (ok, out, err) = run(
+        root,
+        &[
+            "prove",
+            "--manifest",
+            "m.json",
+            "--index",
+            "i.json",
+            "--shard",
+            "train",
+            "--record",
+            "doc-1.txt",
+            "--out",
+            "basename.json",
+        ],
+    );
+    let combined = format!("{out}{err}");
+    assert!(
+        !ok,
+        "a basename must not become an exclusion proof: {combined}"
+    );
+    assert!(
+        combined.contains("is not an id in shard") && combined.contains("train/doc-1.txt"),
+        "{combined}"
+    );
+    assert!(
+        !root.join("basename.json").exists(),
+        "no proof file may be written for a refused basename"
+    );
+
+    // The right id under the wrong --shard is the same mistake in disguise.
+    let (ok, out, err) = run(
+        root,
+        &[
+            "prove",
+            "--manifest",
+            "m.json",
+            "--index",
+            "i.json",
+            "--shard",
+            "eval",
+            "--record",
+            "train/doc-1.txt",
+            "--out",
+            "wrong_shard.json",
+        ],
+    );
+    let combined = format!("{out}{err}");
+    assert!(
+        !ok,
+        "a wrong --shard must not become an exclusion proof: {combined}"
+    );
+    assert!(combined.contains("in shard \"train\""), "{combined}");
+    assert!(!root.join("wrong_shard.json").exists(), "{combined}");
+
+    // A shard that is not in the index cannot answer an absence question.
+    let (ok, out, err) = run(
+        root,
+        &[
+            "prove",
+            "--manifest",
+            "m.json",
+            "--index",
+            "i.json",
+            "--shard",
+            "trani",
+            "--record",
+            "train/ghost.txt",
+            "--out",
+            "no_shard.json",
+        ],
+    );
+    let combined = format!("{out}{err}");
+    assert!(
+        !ok,
+        "an unknown shard must not become an exclusion proof: {combined}"
+    );
+    assert!(combined.contains("is not in the index"), "{combined}");
+
+    // A record that is genuinely absent still gets an exclusion proof.
+    let (ok, _o, err) = run(
+        root,
+        &[
+            "prove",
+            "--manifest",
+            "m.json",
+            "--index",
+            "i.json",
+            "--shard",
+            "train",
+            "--record",
+            "train/ghost.txt",
+            "--out",
+            "ghost.json",
+        ],
+    );
+    assert!(ok, "exclusion for an absent id should still work: {err}");
+}
+
+#[test]
+fn verify_prints_the_record_id_once() {
+    let tmp = two_shard_fixture();
+    let root = tmp.path();
+    let (ok, _o, err) = run(
+        root,
+        &[
+            "prove",
+            "--manifest",
+            "m.json",
+            "--index",
+            "i.json",
+            "--shard",
+            "train",
+            "--record",
+            "train/doc-1.txt",
+            "--out",
+            "p.json",
+        ],
+    );
+    assert!(ok, "prove failed: {err}");
+    assert!(
+        !err.contains("train/train/"),
+        "prove progress line repeats the shard: {err}"
+    );
+
+    let (ok, out, err) = run(
+        root,
+        &["verify", "--proof", "p.json", "--manifest", "m.json"],
+    );
+    assert!(ok, "verify failed: {err}");
+    assert!(
+        out.contains("VALID INCLUSION: train/doc-1.txt is committed"),
+        "verify must print the id once: {out}"
+    );
+    assert!(!out.contains("train/train/"), "{out}");
+}
+
+// Values quoted by `docs/dataset-provenance.md` § "Reproducing the checks".
+// Keep the fixture below byte-identical to that section's, or update both.
+const DOC_V1_ROOT: &str = "c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee";
+const DOC_V1_BLOB: &str = "964ec1bf36bb8617e3598c7e0e3f6c880fde08d79b21736b1381b3057a94945f";
+const DOC_OTHER_MODEL_ROOT: &str =
+    "1e68669b94bab12c413db0b3a178d81e6d7cb72e67696f3a577db85953720a39";
+const DOC_RELICENSED_BLOB: &str =
+    "9cf4e678ce0922f29c04890b6eae5da6065aebd025d0aed8db654e6fcb3b2383";
+const DOC_V2_ROOT: &str = "b04f3bf2c7ed8f0ac89fde4af5612cbff8f4e8b42056e701162581b89b6c8f31";
+const DOC_V2_DIFF_ROOT: &str = "c7161cc4c80adf4b0038e1222dc50adc8aae1b54fe2879e4f54d4f6b5c8b7c3e";
+
+/// The page's v1 build, with only the metadata under test substituted.
+fn v1_build_args<'a>(
+    out: &'a str,
+    index: &'a str,
+    model: &'a str,
+    license: &'a str,
+    source: &'a str,
+) -> Vec<&'a str> {
+    vec![
+        "build",
+        "--data",
+        "data",
+        "--dataset-id",
+        "acme-corpus",
+        "--version",
+        "1",
+        "--shard-from-subdir",
+        "--parser-id",
+        "docling@2.3.1",
+        "--parser-version",
+        "v1",
+        "--model-hash",
+        model,
+        "--license",
+        license,
+        "--source",
+        source,
+        "--created-at",
+        "1700000000",
+        "--out",
+        out,
+        "--index",
+        index,
+    ]
+}
+
+fn manifest_root(dir: &Path, file: &str) -> String {
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap();
+    doc["manifest_root"].as_str().unwrap().to_string()
+}
+
+/// BLAKE3 of the manifest file as written — the value `/ingest/files` anchors.
+fn blob_hash(dir: &Path, file: &str) -> String {
+    blake3::hash(&fs::read(dir.join(file)).unwrap())
+        .to_hex()
+        .to_string()
+}
+
+/// The token following `label` in command output.
+fn field<'a>(out: &'a str, label: &str) -> &'a str {
+    out.split_once(label)
+        .unwrap_or_else(|| panic!("{label:?} missing from {out:?}"))
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+}
+
+#[test]
+fn docs_dataset_provenance_fixture_matches_the_pinned_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root.join("data/train/doc-1.txt"), b"alpha record\n");
+    write(root.join("data/train/doc-2.txt"), b"beta record\n");
+    write(root.join("data/eval/doc-3.txt"), b"gamma record\n");
+
+    let (ok, _o, err) = run(
+        root,
+        &v1_build_args(
+            "m1.json",
+            "i1.json",
+            "blake3:aaaa1111",
+            "CC-BY-4.0",
+            "https://example.org/src",
+        ),
+    );
+    assert!(ok, "build v1 failed: {err}");
+    assert_eq!(
+        manifest_root(root, "m1.json"),
+        DOC_V1_ROOT,
+        "page: v1 manifest_root"
+    );
+    assert_eq!(
+        blob_hash(root, "m1.json"),
+        DOC_V1_BLOB,
+        "page: v1 blob hash"
+    );
+
+    // Same records, different parser-model weights: the root must move.
+    let (ok, _o, err) = run(
+        root,
+        &v1_build_args(
+            "m1_other_model.json",
+            "i1_other_model.json",
+            "blake3:bbbb2222",
+            "CC-BY-4.0",
+            "https://example.org/src",
+        ),
+    );
+    assert!(ok, "build with another model failed: {err}");
+    assert_eq!(
+        manifest_root(root, "m1_other_model.json"),
+        DOC_OTHER_MODEL_ROOT,
+        "page: relabelled-model manifest_root"
+    );
+
+    // Only licence and source change: root stays, blob hash does not.
+    let (ok, _o, err) = run(
+        root,
+        &v1_build_args(
+            "m1c.json",
+            "i1c.json",
+            "blake3:aaaa1111",
+            "Apache-2.0",
+            "https://other.example.org",
+        ),
+    );
+    assert!(ok, "relicensed build failed: {err}");
+    assert_eq!(
+        manifest_root(root, "m1c.json"),
+        DOC_V1_ROOT,
+        "page: licence/source must not move the root"
+    );
+    assert_eq!(
+        blob_hash(root, "m1c.json"),
+        DOC_RELICENSED_BLOB,
+        "page: relicensed blob hash"
+    );
+
+    // v2 drops train/doc-2.txt and adds train/doc-4.txt.
+    write(root.join("data2/train/doc-1.txt"), b"alpha record\n");
+    write(root.join("data2/train/doc-4.txt"), b"delta record\n");
+    write(root.join("data2/eval/doc-3.txt"), b"gamma record\n");
+    let (ok, _o, err) = run(
+        root,
+        &[
+            "build",
+            "--data",
+            "data2",
+            "--dataset-id",
+            "acme-corpus",
+            "--version",
+            "2",
+            "--shard-from-subdir",
+            "--parser-id",
+            "docling@2.3.1",
+            "--parser-version",
+            "v1",
+            "--model-hash",
+            "blake3:aaaa1111",
+            "--license",
+            "CC-BY-4.0",
+            "--source",
+            "https://example.org/src",
+            "--created-at",
+            "1700086400",
+            "--out",
+            "m2.json",
+            "--index",
+            "i2.json",
+        ],
+    );
+    assert!(ok, "build v2 failed: {err}");
+    assert_eq!(
+        manifest_root(root, "m2.json"),
+        DOC_V2_ROOT,
+        "page: v2 manifest_root"
+    );
+
+    let (ok, out, err) = run(
+        root,
+        &[
+            "diff",
+            "--parent-manifest",
+            "m1.json",
+            "--parent-index",
+            "i1.json",
+            "--child-manifest",
+            "m2.json",
+            "--child-index",
+            "i2.json",
+            "--out-child",
+            "m2_linked.json",
+            "--out-diff",
+            "diff.json",
+        ],
+    );
+    assert!(ok, "diff failed: {err}");
+    assert_eq!(
+        field(&out, "diff_root: "),
+        DOC_V2_DIFF_ROOT,
+        "page: v2 diff_root"
+    );
+}
+
 #[test]
 fn hash_matches_blake3() {
     let tmp = tempfile::tempdir().unwrap();
