@@ -21,6 +21,12 @@ name: Windows CI
 #   * Docs-only changes are skipped. Draft PRs still run because Windows-only
 #     dependency and verifier changes must be checked before they are marked
 #     ready for review.
+#   * A separate, non-blocking `zkvm-prover-probe` job answers one question: does
+#     the RISC Zero host prover (`zkvm-prover`) even COMPILE on native Windows
+#     MSVC? Upstream does not officially support Windows proving, so today
+#     proving is Linux/WSL2 only (proofs/zkvm/canonicalization/README.md). The
+#     probe is evidence, not a support claim: a pass means "compiles", never
+#     "proves correctly".
 # Not a required status check — informational, like macos-ci.yml.
 
 on:
@@ -146,3 +152,46 @@ jobs:
           --test api_cors_preflight
           --test snapshot_cross_crate_parity
           --test zk_witness_proptest
+
+  # Experimental probe — never gates a merge (continue-on-error). Compile-only:
+  # `cargo check` runs no prover, so a green result does not show that proving
+  # works on Windows, only that the host crate graph type-checks under MSVC.
+  zkvm-prover-probe:
+    name: probe zkvm-prover compiles (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+        with:
+          toolchain: 1.95.0
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.19.0"
+          cache: pnpm
+
+      # The Tauri build script embeds the frontend dist, so build it first,
+      # exactly as the main job does.
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend build
+        run: pnpm --filter public-ui build
+
+      - name: Check olympus-desktop with zkvm-prover
+        run: cargo check --locked -p olympus-desktop --no-default-features --features zkvm-prover
