@@ -97,7 +97,9 @@ record_id, version)`; an inclusion proof folds the leaf to `manifest_root`.
 - **Authenticity of the root.** There is no standalone signature over
   `manifest_root`. A verifier establishes the expected root by hashing the
   ledger-anchored manifest blob and checking that its `content_hash` is the
-  committed one. The root is only as trustworthy as that anchor.
+  committed one. The root is only as trustworthy as that anchor. One command
+  does both offline: `olympus verify <ledger-proof.json> --manifest <blob>`;
+  a node is needed only to fetch the proof.
 - **Version link.** `parent` + `diff_root` give a structural link. The
   record-level guarantee is on demand: each removed record has an inclusion
   proof in the parent and an exclusion proof in the child; each added record,
@@ -203,8 +205,13 @@ answer is evidence, not a compliance conclusion.
 
 **ADR-0027 record proof**
 
-1. Fetch the anchored manifest blob and recompute its canonical-bytes BLAKE3
-   `content_hash`; confirm it matches the ledger record.
+1. Fetch the anchored manifest blob and the ledger proof for its `content_hash`
+   (`olympus fetch --hash <content_hash> --server <url>`), then bind them
+   offline: `olympus verify <ledger-proof.json> --manifest <blob>`. The command
+   recomputes BLAKE3 over the blob and refuses it unless the digest equals the
+   proof's `content_hash` — a field the snapshot signature covers — before it
+   reports the manifest root. The Python SDK performs the same check as
+   `bind_manifest(proof, blob)` and raises `BindingError` on a mismatch.
 2. Read `manifest_root` from that authenticated blob.
 3. Verify the `RecordProofBundle` against that root. The proof re-derives the
    key from `(shard_id, record_id, version)` and folds the SMT path, so a proof
@@ -256,8 +263,11 @@ olympus build --data ./data --dataset-id acme-corpus --version 1 \
 and prints the same digest with the byte length (`964ec1bf…  640  m1.json`).
 That is the `blake3::hash(&bytes)` the node computes for `/ingest/files`
 (`src-tauri/src/api/ingest/files/route.rs`), so comparing it with the ledger
-record is the whole of the blob↔anchor check. The ledger side itself needs a
-node; everything below does not.
+record is the whole of the blob↔anchor check. Fetching the ledger proof needs a
+node, but binding it to a blob does not: `olympus verify <ledger-proof.json>
+--manifest m1.json` refuses the manifest unless its BLAKE3 equals the proof's
+`content_hash`, and only then reports `manifest_root`. Everything below needs
+no node at all.
 
 **Record ids come from the index.** `i1.json` holds `train/doc-1.txt`,
 `train/doc-2.txt` and `eval/doc-3.txt`. A bare `doc-1.txt` is not an id, and

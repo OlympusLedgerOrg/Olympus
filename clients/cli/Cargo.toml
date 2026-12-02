@@ -54,3 +54,12 @@ path = "src/main.rs"
 
 [dev-dependencies]
 tempfile = "3"
+# Test-only: sign a real BJJ snapshot so the verify binding's success path is
+# exercised end to end, not just its refusals.
+babyjubjub-permissive = { path = "../../crates/babyjubjub-permissive" }
+
+# Match the main workspace's dev profile. At opt-level 0 the unoptimized
+# BN254/Poseidon stack frames in snapshot signature verification exceed the
+# Windows 1 MiB main-thread stack, so `verify` aborts on a valid proof.
+[profile.dev]
+opt-level = 1

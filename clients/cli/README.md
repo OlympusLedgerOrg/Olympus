@@ -165,3 +165,17 @@ The command checks the canonical `bundle_hash`, reconstructs the Poseidon
 snapshot root from the explicit left/right path, and verifies the BJJ signature
 against the embedded `signature_public_key`. It returns a non-zero exit code
 for malformed or invalid artifacts.
+
+**Bind a fetched proof to its manifest blob.** Step 1 of the auditor path needs
+both halves: the proof says the blob's BLAKE3 is anchored, and the blob supplies
+the `manifest_root`. One offline command checks the join:
+
+```bash
+olympus fetch --hash <content_hash> --server https://node.example > ledger.json
+olympus verify ledger.json --manifest manifest.json
+#  -> Manifest: BOUND to content_hash <content_hash> (manifest_root <hex>)
+```
+
+The manifest bytes must hash to the proof's `content_hash` (which the snapshot
+signature covers) and must parse as an Olympus dataset manifest; a tampered or
+wrong blob is refused before any root is reported.
