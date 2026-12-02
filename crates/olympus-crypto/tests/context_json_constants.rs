@@ -116,6 +116,17 @@ fn context_json_structured_leaf_prefix_matches_the_leaf_hash_preimage() {
          structured prefix: {described:?}"
     );
 
+    // `contains` accepts the components in any order, so also pin the order the
+    // description states against the expected prefix, token by token.
+    let expected_order = format!(
+        "u8({OLY_STRUCT_MARKER:#04x}) || '{namespace}' || u8(LEAF) || u8(V1) || lp(shard_id)"
+    );
+    assert!(
+        described.ends_with(&expected_order),
+        "context.json: leaf_prefix_format components are not in ADR-0005 order \
+         (expected suffix {expected_order:?}): {described:?}"
+    );
+
     // The assertions above only prove the prose is spelled the way the
     // constants are named. Build the prefix in the stated order, append the
     // ADR-0005 body, and require that `leaf_hash` returns BLAKE3 of exactly
