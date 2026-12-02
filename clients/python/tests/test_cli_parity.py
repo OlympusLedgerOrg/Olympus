@@ -37,9 +37,9 @@ def _cli() -> str:
     if local.is_file():
         return str(local)
     found = shutil.which("olympus")
-    if found:
-        return found
-    pytest.skip("no olympus CLI: build clients/cli or set OLYMPUS_CLI")
+    if not found:
+        pytest.skip("no olympus CLI: build clients/cli or set OLYMPUS_CLI")
+    return str(found)
 
 
 def _verify(tmp_path: pathlib.Path, manifest_name: str) -> subprocess.CompletedProcess:
