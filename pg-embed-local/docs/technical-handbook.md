@@ -186,7 +186,11 @@ maintenance operation.
 
 ## Binary package format
 
-Binaries are distributed as Maven JAR files (ZIP archives) from `repo1.maven.org`.
+Binaries are distributed as Maven JAR files (ZIP archives) from Maven Central.
+Acquisition starts at `repo1.maven.org` and, when that host answers a rate limit
+after exhausting its retries, retries against `repo.maven.apache.org`
+(`DEFAULT_FALLBACK_HOSTS`). The pinned SHA-256 authenticates the bytes either
+way, so which endpoint answered cannot change what is trusted.
 URL template:
 ```
 {host}/maven2/io/zonky/test/postgres/

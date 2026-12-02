@@ -313,6 +313,9 @@ async fn download_failure() -> Result<()> {
         // Exercise the network path directly so an existing verified binary
         // cache cannot turn this into a warm-start test.
         host,
+        // The mock must be the only host: the default fallback would otherwise
+        // reach a real Maven Central endpoint and turn this into a live download.
+        fallback_hosts: Vec::new(),
         version: PG_V15,
         ..Default::default()
     };
@@ -330,6 +333,9 @@ async fn setup_download_failure_does_not_create_verified_cache() -> Result<()> {
     let (host, server) = disconnecting_mock_server().await;
     let fetch_settings = PgFetchSettings {
         host,
+        // The mock must be the only host: the default fallback would otherwise
+        // reach a real Maven Central endpoint and turn this into a live download.
+        fallback_hosts: Vec::new(),
         version: PG_V15,
         ..Default::default()
     };
