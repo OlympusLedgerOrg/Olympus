@@ -381,7 +381,7 @@ jobs:
         #
         # See ci.yml for the apt-hardening rationale (step-level timeout +
         # per-invocation timeout + retry loop).
-        timeout-minutes: 20
+        timeout-minutes: 40
         env:
           DEBIAN_FRONTEND: noninteractive
           APT_LISTCHANGES_FRONTEND: none
@@ -398,10 +398,27 @@ jobs:
               exit 1
             fi
           done
-          sudo -E timeout 600 apt-get install -y \
-            mold pkg-config libssl-dev \
-            libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
-            libwebkit2gtk-4.1-dev
+          # libwebkit2gtk-4.1-dev pulls ~170 packages. A slow mirror can need more
+          # than 600 s (exit 124), and one stalled download did the same on
+          # 26.04. apt keeps the .debs it already fetched, so a retry resumes
+          # instead of restarting: cap each attempt, fail fast on an idle
+          # socket, and try again.
+          for i in 1 2 3; do
+            if sudo -E timeout 600 apt-get install -y \
+              -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+              mold pkg-config libssl-dev \
+              libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+              libwebkit2gtk-4.1-dev; then
+              break
+            fi
+            echo "apt-get install attempt $i failed; recovering and sleeping 10 s"
+            sudo -E timeout 120 dpkg --configure -a || true
+            sleep 10
+            if [ "$i" = "3" ]; then
+              echo "apt-get install failed 3 times — aborting"
+              exit 1
+            fi
+          done
 
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
