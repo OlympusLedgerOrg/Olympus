@@ -6,6 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use ark_bn254::Fr;
+use ark_ff::{BigInteger, PrimeField};
+
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_olympus")
 }
@@ -580,6 +583,188 @@ fn docs_dataset_provenance_fixture_matches_the_pinned_values() {
         DOC_V2_DIFF_ROOT,
         "page: v2 diff_root"
     );
+}
+
+/// The `olympus-proof-v1` `bundle_hash` rule (`docs/proof-bundle-v1.md`):
+/// BLAKE3 over the compact JSON of the bundle without that member.
+fn canonical_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<_> = map.keys().collect();
+            keys.sort();
+            format!(
+                "{{{}}}",
+                keys.iter()
+                    .map(|k| format!(
+                        "{}:{}",
+                        serde_json::to_string(k).unwrap(),
+                        canonical_json(&map[*k])
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        }
+        serde_json::Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(canonical_json)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        _ => serde_json::to_string(value).unwrap(),
+    }
+}
+
+const SNAPSHOT_DEPTH: usize = 20;
+
+/// The snapshot tree's node hash, matching `verify_snapshot`'s reconstruction:
+/// `Poseidon(Poseidon(2, left), right)`.
+fn snapshot_node(left: Fr, right: Fr) -> Fr {
+    let h = olympus_crypto::poseidon::poseidon_hash;
+    h(h(Fr::from(2u64), left), right)
+}
+
+fn fr_hex(f: Fr) -> String {
+    hex::encode(f.into_bigint().to_bytes_be())
+}
+
+/// A BJJ-signed `olympus-proof-v1` bundle for `content_hash`: one leaf at index
+/// 0 with zero siblings, signed under the deterministic key used by
+/// `olympus_crypto`'s signer test. Only the fixture generator needs this.
+fn signed_ledger_bundle(content_hash: &str) -> serde_json::Value {
+    use babyjubjub_permissive::PrivateKey;
+
+    let key = PrivateKey::from_bytes(&[3u8; 32]).unwrap();
+    let (pk_x, pk_y) = key.public().coords();
+    let leaf = Fr::from(987_654_321u64);
+    let original_root = fr_hex(leaf);
+    let mut root = leaf;
+    for _ in 0..SNAPSHOT_DEPTH {
+        root = snapshot_node(root, Fr::from(0u64));
+    }
+    let snapshot_root = fr_hex(root);
+    // `verify` rebuilds the path from `merkle_proof`, so the siblings must be
+    // there with their direction.
+    let merkle_proof =
+        vec![serde_json::json!({ "hash": "00".repeat(32), "position": "left" }); SNAPSHOT_DEPTH];
+
+    let digest = olympus_crypto::ledger_snapshot::signing_digest(
+        &snapshot_root,
+        &original_root,
+        0,
+        1,
+        content_hash,
+        &original_root,
+    )
+    .expect("signing digest");
+    let sig = key.sign(digest).expect("bjj sign");
+    let s = Fr::from_le_bytes_mod_order(&sig.s.into_bigint().to_bytes_le());
+
+    let mut bundle = serde_json::json!({
+        "protocol": {
+            "name": "Olympus",
+            "network": "olympus-mainnet",
+            "schema": "olympus-proof-v1",
+        },
+        "content_hash": content_hash,
+        "original_root": original_root,
+        "commitment": { "value": snapshot_root },
+        "tree": { "leaf_index": 0, "tree_size": 1 },
+        "merkle_proof": merkle_proof,
+        "signature": {
+            "r8x": fr_hex(sig.r8.x),
+            "r8y": fr_hex(sig.r8.y),
+            "s": fr_hex(s),
+        },
+        "signature_public_key": { "x": pk_x.to_string(), "y": pk_y.to_string() },
+    });
+    let mut unhashed = bundle.as_object().unwrap().clone();
+    unhashed.remove("bundle_hash");
+    let hash = blake3::hash(canonical_json(&serde_json::Value::Object(unhashed)).as_bytes())
+        .to_hex()
+        .to_string();
+    bundle["bundle_hash"] = serde_json::Value::String(hash);
+    bundle
+}
+
+/// Rewrites the committed fixtures shared with `clients/python`. Run after a
+/// signing or hash change:
+/// `cargo test --test e2e regenerate_ledger_binding_fixtures -- --ignored`
+#[test]
+#[ignore = "rewrites tests/fixtures/ledger_{manifest,bundle}.json"]
+fn regenerate_ledger_binding_fixtures() {
+    use olympus_manifest::commit::seal;
+    use olympus_manifest::{DatasetMetadata, RecordIndex};
+
+    // A real sealed manifest, so the CLI's `verify --manifest` parses it into
+    // `DatasetManifest` rather than merely finding a `manifest_root` field.
+    let sealed = seal(
+        "ledger-binding-fixture",
+        1,
+        0,
+        DatasetMetadata::default(),
+        &RecordIndex::default(),
+    )
+    .unwrap();
+    let manifest = sealed.manifest.to_canonical_bytes().unwrap();
+    let content_hash = blake3::hash(&manifest).to_hex().to_string();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("ledger_manifest.json"), &manifest).unwrap();
+    fs::write(
+        dir.join("ledger_bundle.json"),
+        serde_json::to_vec_pretty(&signed_ledger_bundle(&content_hash)).unwrap(),
+    )
+    .unwrap();
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+    .unwrap()
+}
+
+#[test]
+fn ledger_proof_binds_the_manifest_blob() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let manifest = fixture("ledger_manifest.json");
+    let content_hash = blake3::hash(&manifest).to_hex().to_string();
+    let bound_root: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    let bound_root = bound_root["manifest_root"].as_str().unwrap();
+    write(root.join("manifest.json"), &manifest);
+    write(root.join("ledger.json"), &fixture("ledger_bundle.json"));
+
+    // Matching blob: the signed proof verifies and reports the bound root.
+    let (ok, out, err) = run(
+        root,
+        &["verify", "ledger.json", "--manifest", "manifest.json"],
+    );
+    let combined = format!("{out}{err}");
+    assert!(ok, "the signed fixture should verify: {combined}");
+    assert!(
+        out.contains(&format!(
+            "Manifest: BOUND to content_hash {content_hash} (manifest_root {bound_root})"
+        )),
+        "{out}"
+    );
+
+    // One byte changed in the blob: the same proof is refused before parsing.
+    let mut tampered = manifest.clone();
+    tampered[0] = b'[';
+    write(root.join("tampered.json"), &tampered);
+    let (ok, out, err) = run(
+        root,
+        &["verify", "ledger.json", "--manifest", "tampered.json"],
+    );
+    let combined = format!("{out}{err}");
+    assert!(!ok, "a tampered blob must be refused: {combined}");
+    assert!(combined.contains("is not the committed blob"), "{combined}");
+    assert!(combined.contains(&content_hash), "{combined}");
 }
 
 #[test]

@@ -39,6 +39,10 @@ verifiers/test_vectors/
 # zk::witness::quorum::tests::emit_circom_fixtures_for_the_witness_harness;
 # formatting them would churn against regeneration).
 proofs/test_inputs/quorum_fixtures/
+# Ledger-binding fixtures: the signed bundle commits the BLAKE3 of the
+# manifest's exact bytes (regenerate_ledger_binding_fixtures in
+# clients/cli/tests/e2e.rs).
+clients/cli/tests/fixtures/
 
 # Vendored or patched upstream trees should stay close to upstream.
 crates/glib-0.18.5-patched/

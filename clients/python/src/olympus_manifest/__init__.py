@@ -14,12 +14,15 @@ Quick start::
     assert verify(bundle, bytes.fromhex(manifest["manifest_root"])).is_valid
 """
 
+from .binding import BindingError, bind_manifest
 from .proof import Verdict, record_tree_key, verify, verify_against_manifest
 from .client import OlympusClient, hash_file, scan
 from . import hashing, smt
 
 __all__ = [
     "Verdict",
+    "BindingError",
+    "bind_manifest",
     "verify",
     "verify_against_manifest",
     "record_tree_key",
