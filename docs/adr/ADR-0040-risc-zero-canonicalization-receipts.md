@@ -67,7 +67,7 @@ pinned, committed guest ELF. The verifier also requires that computed value to
 equal the separate committed lowercase-hex `.id` file produced by the pinned
 guest build. It never accepts an image ID supplied alongside a request or
 copied from a receipt. CI deterministically rebuilds both artifacts with RISC
-Zero 3.0.5 in the guest-builder image pinned by registry digest, stages the
+Zero 3.1.0 in the guest-builder image pinned by registry digest, stages the
 combined user-and-kernel program bytes whose image ID RISC Zero reports, and
 byte-compares them with the committed release files. A rebuilt ELF is therefore
 an explicit protocol artifact rather than an ambient local build result.
@@ -84,10 +84,11 @@ guest merely because both guests call a function with the same Rust name.
 
 ### Verifier and prover version
 
-The guest and the verifier are pinned separately. The guest stays on RISC Zero
-3.0.5 as described above, so its image ID is unchanged. The desktop verifier,
-the offline Rust verifier, and the host-side prover tools pin
-`risc0-zkvm = "=3.1.0"` (`risc0-circuit-recursion` 4.1.0). RISC Zero yanked
+The guest, the desktop verifier, the offline Rust verifier, and the host-side
+prover tools all pin `risc0-zkvm = "=3.1.0"` (`risc0-circuit-recursion`
+4.1.0). The guest is built by `cargo-risczero 3.1.0` (`risc0-build` 3.0.7) in
+the `risczero/risc0-guest-builder:r0.1.97.0` image (RISC Zero Rust 1.97.0),
+pinned by registry digest. RISC Zero yanked
 every earlier 3.x and 4.x release of those crates, and the recursion-circuit
 artifacts the 4.0.x build scripts downloaded are no longer served. 4.1.0 ships
 its circuits as crates instead.
@@ -100,6 +101,18 @@ proven with RISC Zero 3.0.x therefore do not verify under this pin. The
 committed receipt fixture was re-proven with 3.1.0. Any other 3.0.x receipt,
 including one held outside the repository, has to be re-proven. There is
 deliberately no path that accepts both control roots.
+
+**Guest image change (2026-12).** The verifier-side bump above deliberately
+kept the guest on 3.0.5 so the image ID stayed `ab7f2f33…8e9d`. Moving the
+guest to 3.1.0 changed the combined user-and-kernel program bytes, so the
+accepted image ID is now
+`c39a8c6b111516cd3a8f9fbd4252393090166005596b4715ee7eb906b1ec6f30`. The
+96-byte `OLYCAN01` journal, the BLAKE3 source and canonical commitments, the
+Poseidon section-commitment derivation, and the Groth16 artifacts are
+unchanged; the claim `version` stays `1`. Under the guest-identity rule above,
+a receipt for the old image no longer verifies, even if it was proven with
+3.1.0: it must be re-proven against the new guest. As with the verifier bump,
+there is no path that accepts both image IDs.
 
 ## Canonicalization claim journal
 
@@ -248,8 +261,8 @@ new image ID plus an explicit compatibility/version decision.
 
 Every proving execution also carries the shared 1,073,741,824-user-cycle
 session limit (2^30). The committed `cycle-report.json` exercises eight
-adversarial shapes at the one-MiB boundary; the maximum is 744,183,696 user
-cycles for a reverse-key wide object, leaving roughly 30.7% of the enforced
+adversarial shapes at the one-MiB boundary; the maximum is 721,647,383 user
+cycles for a reverse-key wide object, leaving roughly 32.8% of the enforced
 ceiling unused. Changing the source bound, canonicalizer, guest toolchain, or
 guest image requires
 regenerating that report and reviewing the ceiling before release. Local

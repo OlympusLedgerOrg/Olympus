@@ -47,9 +47,10 @@ file name and the offending key. Run the tests afterwards:
 node --test tools/agent-policy/policy.test.mjs
 ```
 
-`tools/agent-policy/policy.json` is meant to be listed in
-`scripts/check-gate-integrity.mjs` (`GATE_PATHS`) so weakening the deny set
-requires the `gate-change-approved` label, like the other gate files.
+`tools/agent-policy/policy.json` is listed in
+`scripts/check-gate-integrity.mjs` (`GATE_PATHS`), so weakening the deny set
+requires an approving review from a repository owner (admin) at the PR's head
+commit, like the other gate files.
 
 ## Known over-denials
 

@@ -199,8 +199,8 @@ RUSTSEC-2026-0186
 #
 # Why we have it: risc0-zkvm 3.1.0 → risc0-groth16 3.0.6 →
 # ark-relations 0.5.1, whose `std` feature pins tracing-subscriber 0.2.x.
-# The guest lockfile reaches the same ark-relations through its deliberate
-# 3.0.5 pin (docs/plans/risc0-3.1-receipt-migration.md).
+# The canonicalization guest lockfile reaches the same ark-relations through
+# its own risc0-zkvm 3.1.0 pin.
 # The fixed-image receipt verifier requires the RISC Zero `std` surface, and
 # this dependency cannot be upgraded independently across the 0.2/0.3 API
 # boundary.

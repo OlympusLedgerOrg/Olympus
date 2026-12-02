@@ -92,6 +92,15 @@ Olympus supports cryptographic proofs for:
 - **Global state verification**
   “All shards roll up into this signed root.”
 
+- **Dataset membership and non-membership**
+  “This dataset version committed this record — or did not commit that one.”
+  A dataset manifest (ADR-0027) binds parser provenance — including the
+  parser's model artifact, not the trained model — into every leaf and commits
+  millions of records with one small anchored blob. The
+  [EU AI Act crosswalk](compliance/eu-ai-act-mapping.md) maps it to
+  training-data documentation duties; it proves what was committed, not what a
+  model actually trained on.
+
 These proofs are small, fast, and verifiable in browsers, scripts, or court filings.
 
 ---

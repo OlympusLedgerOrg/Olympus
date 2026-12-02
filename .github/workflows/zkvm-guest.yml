@@ -43,8 +43,8 @@ jobs:
         run: |
           cargo install rzup --version 0.5.1 --locked \
             --no-default-features --features cli,install
-          rzup install rust 1.88.0
-          cargo install cargo-risczero --version 3.0.5 --locked \
+          rzup install rust 1.97.0
+          cargo install cargo-risczero --version 3.1.0 --locked \
             --no-default-features --features docker
 
       - name: Rebuild canonicalization guest

@@ -5,9 +5,10 @@ This RISC Zero guest executes the canonical Rust implementation
 publishes only the fixed-width `OLYCAN01` claim defined in
 `olympus_crypto::canonical_proof`.
 
-The committed ELF is built with pinned RISC Zero `3.0.5` tooling and a running
-Docker daemon. The script also pins the `risczero/risc0-guest-builder` image to
-`r0.1.88.0@sha256:3e12f71bacd27527a61dea96fa0e53e468c99aa261d3a1019b593f6dbd943eb3`
+The committed ELF is built with pinned RISC Zero `3.1.0` tooling
+(`cargo-risczero 3.1.0`, RISC Zero Rust 1.97.0) and a running Docker daemon.
+The script also pins the `risczero/risc0-guest-builder` image to
+`r0.1.97.0@sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468`
 and stages the combined user-and-kernel `.bin` bytes that correspond to the
 reported image ID:
 
@@ -30,8 +31,8 @@ delegated to a network service.
 
 `cycle-report.json` records deterministic execution of eight adversarial inputs
 against the pinned guest. The worst case is the 1 MiB reverse-key object at
-744,183,696 user cycles. Olympus enforces a shared 1,073,741,824-user-cycle
-ceiling (2^30), leaving roughly 30.7% of the enforced ceiling unused while
+721,647,383 user cycles. Olympus enforces a shared 1,073,741,824-user-cycle
+ceiling (2^30), leaving roughly 32.8% of the enforced ceiling unused while
 keeping every proof bounded.
 
 `receipt-fixture.json` is a real succinct receipt generated with
@@ -42,8 +43,11 @@ its fixed-width journal claim.
 
 ## Receipt compatibility and re-proving
 
-The guest is pinned to RISC Zero `3.0.5`; the host-side prover and both
-verifiers are pinned to `risc0-zkvm 3.1.0` (`risc0-circuit-recursion` 4.1.0).
+The guest, the host-side prover and both verifiers are pinned to
+`risc0-zkvm 3.1.0` (`risc0-circuit-recursion` 4.1.0). The guest image ID is
+`c39a8c6b…6f30`; it replaced the 3.0.5 guest's `ab7f2f33…8e9d`, so a receipt
+for the old image is rejected even when it was proven with 3.1.0 and must be
+re-proven against the current guest.
 RISC Zero binds the succinct verifier parameters into verification: a receipt
 names the parameters digest it was produced under, and the verifier accepts
 exactly one. 4.1.0 is a different recursion circuit, so the accepted digest

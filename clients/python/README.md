@@ -10,6 +10,11 @@ The cryptographic commitment (`manifest_root`) is produced by the Rust
 verifier); `tests/test_parity.py` pins every primitive and a real proof bundle
 against vectors generated from the Rust crate.
 
+**Scope.** This SDK verifies **ADR-0027** manifest proofs. The RFC-0000
+content-addressed format has no Python verifier yet — only the Rust
+`olympus_manifest::content` exact P1 core — and this package does not claim to
+verify it.
+
 ## Install
 
 This package is not published to PyPI yet. Install it from a checkout of the
@@ -39,6 +44,23 @@ version)` and checks it against the proof — so a valid proof for one record
 cannot be relabelled as another — then folds the SMT path to `manifest_root`.
 Returned `Verdict` values: `VALID`, `ROOT_MISMATCH`, `KEY_MISMATCH`,
 `CONTENT_MISMATCH`, `KIND_MISMATCH`, `SMT_INVALID`.
+
+### Bind the manifest blob first (offline)
+
+`verify` trusts a `manifest_root` you already hold. To establish it from a
+fetched ledger proof plus the manifest bytes — the same check as
+`olympus verify <bundle> --manifest <blob>` — use `bind_manifest`:
+
+```python
+from olympus_manifest import bind_manifest
+
+ledger = json.load(open("ledger-proof.json"))  # from `olympus fetch`
+blob   = open("manifest.json", "rb").read()    # raw bytes, not re-serialized
+root   = bind_manifest(ledger, blob)           # raises BindingError on a mismatch
+```
+
+The snapshot signature itself is checked by `olympus verify`; this helper is
+the blob-to-`content_hash` half that makes `root` trustworthy.
 
 ## Build an index / commit / pull (the pipeline path)
 
@@ -83,6 +105,11 @@ cd clients/python
 pip install -e '.[dev]'
 pytest -q
 ```
+
+`tests/test_cli_parity.py` runs the real `olympus verify --manifest` against
+`clients/cli/tests/fixtures/` and compares it with `bind_manifest`. It skips
+unless a binary is built (`cargo build` in `clients/cli`) or `OLYMPUS_CLI`
+points at one.
 
 ### Optional native backend (`native/`)
 

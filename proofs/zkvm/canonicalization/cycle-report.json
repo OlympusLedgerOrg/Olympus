@@ -1,7 +1,7 @@
 {
   "format": "olympus-canonicalization-cycle-report",
   "version": 1,
-  "image_id": "ab7f2f338468c992f3654ecfc58ddafd3e8b69312add676fc3552dc1a03c8e9d",
+  "image_id": "c39a8c6b111516cd3a8f9fbd4252393090166005596b4715ee7eb906b1ec6f30",
   "per_case_user_cycle_limit": 1073741824,
   "cases": [
     {
@@ -9,9 +9,9 @@
       "source_bytes": 45,
       "canonical_bytes": 31,
       "status": "ok",
-      "user_cycles": 29555,
-      "paging_cycles": 45903,
-      "reserved_cycles": 55614,
+      "user_cycles": 29150,
+      "paging_cycles": 43753,
+      "reserved_cycles": 58169,
       "total_cycles": 131072,
       "error": null
     },
@@ -20,10 +20,10 @@
       "source_bytes": 1048573,
       "canonical_bytes": 1048573,
       "status": "ok",
-      "user_cycles": 744633084,
-      "paging_cycles": 55149272,
-      "reserved_cycles": 22825516,
-      "total_cycles": 822607872,
+      "user_cycles": 721647383,
+      "paging_cycles": 53544111,
+      "reserved_cycles": 22250554,
+      "total_cycles": 797442048,
       "error": null
     },
     {
@@ -31,10 +31,10 @@
       "source_bytes": 1048575,
       "canonical_bytes": 1048575,
       "status": "ok",
-      "user_cycles": 572039318,
-      "paging_cycles": 22419700,
-      "reserved_cycles": 16991862,
-      "total_cycles": 611450880,
+      "user_cycles": 545164920,
+      "paging_cycles": 22117168,
+      "reserved_cycles": 16250456,
+      "total_cycles": 583532544,
       "error": null
     },
     {
@@ -42,10 +42,10 @@
       "source_bytes": 1048576,
       "canonical_bytes": 1048576,
       "status": "ok",
-      "user_cycles": 525381000,
-      "paging_cycles": 18827759,
-      "reserved_cycles": 15730825,
-      "total_cycles": 559939584,
+      "user_cycles": 518953506,
+      "paging_cycles": 19099331,
+      "reserved_cycles": 15595291,
+      "total_cycles": 553648128,
       "error": null
     },
     {
@@ -53,10 +53,10 @@
       "source_bytes": 1048574,
       "canonical_bytes": 699050,
       "status": "ok",
-      "user_cycles": 424605592,
-      "paging_cycles": 16060103,
-      "reserved_cycles": 12581281,
-      "total_cycles": 453246976,
+      "user_cycles": 427310091,
+      "paging_cycles": 16235039,
+      "reserved_cycles": 12716502,
+      "total_cycles": 456261632,
       "error": null
     },
     {
@@ -64,10 +64,10 @@
       "source_bytes": 1048576,
       "canonical_bytes": 1048576,
       "status": "ok",
-      "user_cycles": 526140624,
-      "paging_cycles": 19943902,
-      "reserved_cycles": 15952210,
-      "total_cycles": 562036736,
+      "user_cycles": 519714418,
+      "paging_cycles": 20137259,
+      "reserved_cycles": 15893603,
+      "total_cycles": 555745280,
       "error": null
     },
     {
@@ -75,10 +75,10 @@
       "source_bytes": 1048574,
       "canonical_bytes": 1048574,
       "status": "ok",
-      "user_cycles": 439659482,
-      "paging_cycles": 18446001,
-      "reserved_cycles": 13229429,
-      "total_cycles": 471334912,
+      "user_cycles": 446339232,
+      "paging_cycles": 18704951,
+      "reserved_cycles": 13368617,
+      "total_cycles": 478412800,
       "error": null
     },
     {
@@ -86,10 +86,10 @@
       "source_bytes": 1048576,
       "canonical_bytes": 10,
       "status": "ok",
-      "user_cycles": 252149507,
-      "paging_cycles": 15786115,
-      "reserved_cycles": 7839866,
-      "total_cycles": 275775488,
+      "user_cycles": 250836302,
+      "paging_cycles": 15800000,
+      "reserved_cycles": 8090610,
+      "total_cycles": 274726912,
       "error": null
     }
   ]
