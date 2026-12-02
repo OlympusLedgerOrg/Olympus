@@ -260,24 +260,35 @@ record is the whole of the blob↔anchor check. The ledger side itself needs a
 node; everything below does not.
 
 **Record ids come from the index.** `i1.json` holds `train/doc-1.txt`,
-`train/doc-2.txt` and `eval/doc-3.txt`. `--kind auto` answers a _valid
-exclusion_ for an id that is merely misspelled, so a bare `doc-1.txt` does not
-fail — it proves the absence of a record nobody committed:
+`train/doc-2.txt` and `eval/doc-3.txt`. A bare `doc-1.txt` is not an id, and
+`--kind auto` refuses it instead of answering a different question — it names
+the id it found, or the shard that holds it:
 
 ```bash
 olympus prove --manifest m1.json --index i1.json --shard train \
   --record train/doc-1.txt --out p_in.json
 olympus verify --proof p_in.json --manifest m1.json
-# VALID INCLUSION: train/train/doc-1.txt is committed in dataset 'acme-corpus' v1 (root c9dc922a3d55a92a…)
+# VALID INCLUSION: train/doc-1.txt is committed in dataset 'acme-corpus' v1 (root c9dc922a3d55a92a…)
 
 olympus prove --manifest m1.json --index i1.json --shard train \
   --record train/doc-9.txt --out p_ex.json
 olympus verify --proof p_ex.json --manifest m1.json
-# VALID EXCLUSION: train/train/doc-9.txt is absent from dataset 'acme-corpus' v1 (root c9dc922a3d55a92a…)
+# VALID EXCLUSION: train/doc-9.txt is absent from dataset 'acme-corpus' v1 (root c9dc922a3d55a92a…)
+
+# a basename is refused, not answered with an exclusion proof
+olympus prove --manifest m1.json --index i1.json --shard train --record doc-1.txt
+# error: record "doc-1.txt" is not an id in shard "train"; the index has
+# "train/doc-1.txt" in shard "train" (ids must match the index exactly;
+# --kind exclusion proves absence anyway)
+# exit 1
 ```
 
-The CLI prints `<shard>/<record_id>`, which is why `train/` appears twice. The
-Python SDK reaches the same verdicts from the same two files:
+The CLI prints `<shard>/<record_id>` once, even though the id already begins
+with the shard. `train/doc-9.txt` above is genuinely absent, so it still gets an
+exclusion proof; `--kind exclusion` forces one for an id that has a basename
+match. `--kind auto` refuses the same way for the right id under the wrong
+`--shard`, and for a shard the index does not have. The Python SDK reaches the
+same verdicts from the same two files:
 
 ```python
 import json
@@ -407,6 +418,13 @@ header-substitution case in that file, which is the published-vector limit above
 in its concrete form. The second exercises M1-open, N1, MD1, the blinded metadata
 set and the builder's rejections, and confirms that a rewritten version,
 dataset id or blinder changes `global_root`.
+
+The ADR-0027 values above are pinned by
+`clients/cli/tests/e2e.rs::docs_dataset_provenance_fixture_matches_the_pinned_values`,
+which rebuilds this exact fixture and asserts the v1 root and blob hash, the
+relabelled-model root, the relicensed blob hash and the v2 root and `diff_root`.
+A change that moves any of them fails the CLI test suite instead of leaving this
+page quoting stale output.
 
 ## Running a node without the desktop app
 

@@ -258,6 +258,45 @@ olympus prove --manifest <path> --index <path> --shard <id> --record <id> [optio
     --out <path>        Write proof JSON here (default stdout)
 ";
 
+/// Render a record as `<shard>/<record_id>`, without repeating the shard when
+/// the id already starts with it. Ids produced by `--shard-from-subdir` are
+/// paths relative to `--data`, so they carry the shard prefix themselves.
+fn display_record(shard_id: &str, record_id: &str) -> String {
+    let shard_prefix = record_id.strip_prefix(shard_id);
+    if matches!(shard_prefix, Some(rest) if rest.starts_with('/')) {
+        record_id.to_string()
+    } else {
+        format!("{shard_id}/{record_id}")
+    }
+}
+
+/// Records the caller probably meant when `record` is not in `shard_id`: the
+/// same basename in that shard, or that exact id in another shard (a wrong
+/// `--shard`).
+///
+/// `--kind auto` uses this so a typo does not become a valid-looking exclusion
+/// proof: proving `doc-1.txt` absent when the index holds `train/doc-1.txt`
+/// answers a question nobody asked. The entries are rendered for the refusal
+/// message.
+fn near_misses(index: &RecordIndex, shard_id: &str, record: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for shard in &index.shards {
+        for r in &shard.records {
+            let hit = if shard.shard_id == shard_id {
+                r.record_id != record && r.record_id.rsplit('/').next() == Some(record)
+            } else {
+                r.record_id == record
+            };
+            if hit {
+                out.push(format!("{:?} in shard {:?}", r.record_id, shard.shard_id));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn cmd_prove(a: &Args) -> Result<bool, String> {
     require(a, &["manifest", "index", "shard", "record"], PROVE_USAGE)?;
     let manifest: DatasetManifest = read_json(a.req("manifest")?)?;
@@ -272,12 +311,34 @@ fn cmd_prove(a: &Args) -> Result<bool, String> {
         .map_err(|_| "bad --version")?;
     let kind = a.get_or("kind", "auto");
 
+    // An unknown shard has no records at all, so both proof kinds would answer a
+    // vacuous question in it. Fail instead of emitting that proof.
+    if !index.shards.iter().any(|s| s.shard_id == shard) {
+        let known = index
+            .shards
+            .iter()
+            .map(|s| format!("{:?}", s.shard_id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "shard {shard:?} is not in the index (index shards: {known})"
+        ));
+    }
+
     let bundle = match kind {
         "inclusion" => sealed.prove_inclusion(shard, record, version).map_err(me)?,
         "exclusion" => sealed.prove_exclusion(shard, record, version).map_err(me)?,
         "auto" => match sealed.prove_inclusion(shard, record, version) {
             Ok(b) => b,
             Err(ManifestError::RecordNotFound { .. }) => {
+                let candidates = near_misses(&index, shard, record);
+                if !candidates.is_empty() {
+                    return Err(format!(
+                        "record {record:?} is not an id in shard {shard:?}; the index has {} \
+                         (ids must match the index exactly; --kind exclusion proves absence anyway)",
+                        candidates.join(", ")
+                    ));
+                }
                 sealed.prove_exclusion(shard, record, version).map_err(me)?
             }
             Err(e) => return Err(me(e)),
@@ -289,7 +350,11 @@ fn cmd_prove(a: &Args) -> Result<bool, String> {
     match a.opt("out") {
         Some(path) => {
             write_bytes(path, &json)?;
-            eprintln!("{:?} proof for {shard}/{record} -> {path}", bundle.kind);
+            eprintln!(
+                "{:?} proof for {} -> {path}",
+                bundle.kind,
+                display_record(&bundle.shard_id, &bundle.record_id)
+            );
         }
         None => println!("{}", String::from_utf8_lossy(&json)),
     }
@@ -328,9 +393,8 @@ fn cmd_verify(a: &Args) -> Result<bool, String> {
     };
     if verdict == Verdict::Valid {
         println!(
-            "VALID {label}: {}/{} {} dataset '{}' v{} (root {}…)",
-            bundle.shard_id,
-            bundle.record_id,
+            "VALID {label}: {} {} dataset '{}' v{} (root {}…)",
+            display_record(&bundle.shard_id, &bundle.record_id),
             match bundle.kind {
                 ProofKind::Inclusion => "is committed in",
                 ProofKind::Exclusion => "is absent from",
