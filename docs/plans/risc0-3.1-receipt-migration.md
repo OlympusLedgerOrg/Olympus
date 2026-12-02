@@ -2,9 +2,12 @@
 
 **Status:** Core bump merged in [#1752](https://github.com/OlympusLedgerOrg/Olympus/pull/1752)
 (`359c7c7c`, 2026-11-27); the P1/P2/P5 slice (CHANGELOG, pinned-digest tests,
-operator note) landed in `a86c9d13` (2026-11-27). What remains: keep the guest
-rebuild canary green (P3) and, only if it starts failing, migrate the guest to
-3.1.0 (P4).
+operator note) landed in `a86c9d13` (2026-11-27). P4 was then done by choice
+rather than forced by a canary failure (branch `chore/risc0-guest-3.1`,
+2026-12-02): the guest pins `risc0-zkvm 3.1.0`, builds in the digest-pinned
+`r0.1.97.0` image, and its image ID moved from `ab7f2f33…8e9d` to
+`c39a8c6b…6f30`. Sections 0–3 below describe the verifier-only state that
+preceded it; D1's "keep the guest at 3.0.5" is superseded.
 **Scope:** ADR-0040 canonicalization receipts. No Groth16, journal, or ceremony
 change.
 
@@ -120,13 +123,13 @@ the first build that ships 3.1.0.
 
 ## 4. Work items
 
-| #   | Item                                                                                                 | Size | Status            | Files                                                                            |
-| --- | ---------------------------------------------------------------------------------------------------- | ---- | ----------------- | -------------------------------------------------------------------------------- |
-| P1  | CHANGELOG entry: verifier pin, rejected 3.0.x receipts, re-prove requirement                         | S    | Done (`a86c9d13`) | `CHANGELOG.md`                                                                   |
-| P2  | Parameters-digest regression test in both verifiers                                                  | S    | Done (`a86c9d13`) | `verifiers/rust/src/canonicalization.rs`, `src-tauri/src/zk/canonicalization.rs` |
-| P3  | Keep the existing guest rebuild canary green (no new code)                                           | —    | Existing CI       | `.github/workflows/zkvm-guest.yml` (already implemented)                         |
-| P4  | _Conditional:_ guest 3.1.0 migration (new image ID, ELF/`.id`, fixture, cycle report, ADR amendment) | L    | Conditional       | `proofs/zkvm/canonicalization/**`, `docs/adr/ADR-0040…`                          |
-| P5  | Operator note: what a parameters-digest rejection means, how to re-prove                             | S    | Done (`a86c9d13`) | `proofs/zkvm/canonicalization/README.md`                                         |
+| #   | Item                                                                                  | Size | Status            | Files                                                                            |
+| --- | ------------------------------------------------------------------------------------- | ---- | ----------------- | -------------------------------------------------------------------------------- |
+| P1  | CHANGELOG entry: verifier pin, rejected 3.0.x receipts, re-prove requirement          | S    | Done (`a86c9d13`) | `CHANGELOG.md`                                                                   |
+| P2  | Parameters-digest regression test in both verifiers                                   | S    | Done (`a86c9d13`) | `verifiers/rust/src/canonicalization.rs`, `src-tauri/src/zk/canonicalization.rs` |
+| P3  | Keep the existing guest rebuild canary green (no new code)                            | —    | Existing CI       | `.github/workflows/zkvm-guest.yml` (already implemented)                         |
+| P4  | Guest 3.1.0 migration (new image ID, ELF/`.id`, fixture, cycle report, ADR amendment) | L    | Done (2026-12)    | `proofs/zkvm/canonicalization/**`, `docs/adr/ADR-0040…`                          |
+| P5  | Operator note: what a parameters-digest rejection means, how to re-prove              | S    | Done (`a86c9d13`) | `proofs/zkvm/canonicalization/README.md`                                         |
 
 P1, P2, and P5 landed as `a86c9d13`. P3 is existing CI coverage, not a change.
 P4 is separate and only if P3 starts failing.
