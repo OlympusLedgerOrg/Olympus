@@ -35,6 +35,10 @@ src-tauri/gen/
 **/*vectors*.json
 test_vectors/
 verifiers/test_vectors/
+# Ledger-binding fixtures: the signed bundle commits the BLAKE3 of the
+# manifest's exact bytes (regenerate_ledger_binding_fixtures in
+# clients/cli/tests/e2e.rs).
+clients/cli/tests/fixtures/
 
 # Vendored or patched upstream trees should stay close to upstream.
 crates/glib-0.18.5-patched/

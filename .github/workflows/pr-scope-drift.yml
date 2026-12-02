@@ -14,16 +14,26 @@
 # aggregates those records yet; that is deliberately a separate piece of work,
 # not something this workflow claims to do.
 #
-# Trigger safety: this uses `pull_request`, not `pull_request_target`, so a
-# fork PR gets a read-only token and no repository secrets; the job declares
-# `contents: read` and references no secrets in either case. The PR body and
-# label names are attacker-influenced strings on a fork PR, so both reach the
+# Trigger safety: this uses `pull_request_target` so GitHub evaluates the
+# workflow file — and every checker script below — from the *base* branch. That
+# is the point: under the previous `pull_request` trigger a PR could edit
+# `.github/workflows/pr-scope-drift.yml` or `scripts/check-pr-scope.mjs` and the
+# job that judged it would run the PR's own, weakened copy (audit P0-1).
+#
+# `pull_request_target` gives a fork PR a read/write token by default, so the
+# job pins `contents: read` + `pull-requests: read` and **never checks out or
+# executes the PR head**. The head commit is fetched into a remote-tracking ref
+# as data for `git diff` only; every executable step is `git show
+# "$BASE_SHA:..."` from the base commit. Do not add a step that runs, sources,
+# or imports anything from `refs/remotes/pr/head`.
+#
+# The PR body and label names are attacker-influenced strings, so both reach the
 # checker through `env:` and files — never interpolated into a `run:` script,
 # where `${{ }}` substitution happens before the shell parses the line.
 name: PR Scope Drift
 
 on:
-  pull_request:
+  pull_request_target:
     # `edited` catches a body change (that is where the scope lives) and
     # `labeled`/`unlabeled` re-run the gate when the override is applied or
     # withdrawn, so the check reflects the PR's current state rather than its
@@ -32,6 +42,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: pr-scope-drift-${{ github.event.pull_request.number }}
@@ -48,11 +59,13 @@ jobs:
       github.event.pull_request.user.login != 'dependabot[bot]' &&
       github.event.pull_request.user.login != 'github-actions[bot]'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the base commit (never the PR head)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Base content, because `pull_request_target` must not run PR code.
+          ref: ${{ github.event.pull_request.base.sha }}
           # Full history so both PR endpoints resolve for the three-dot diff.
           fetch-depth: 0
-          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -64,45 +77,95 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
-          for sha in "$BASE_SHA" "$HEAD_SHA"; do
-            if ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then
-              echo "::error::commit $sha is not present in the checkout; cannot compute the PR diff"
-              exit 1
-            fi
-          done
+          case "$PR_NUMBER" in (*[!0-9]*|'') echo "::error::malformed PR number"; exit 1;; esac
+          case "$HEAD_SHA" in (*[!0-9a-f]*|'') echo "::error::malformed head sha"; exit 1;; esac
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::base commit $BASE_SHA is not present in the checkout"
+            exit 1
+          fi
+          # Fetch the PR head as *data*, into a remote-tracking ref. Nothing
+          # below executes it; the gate scripts come from BASE_SHA.
+          git fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
+          FETCHED_SHA=$(git rev-parse refs/remotes/pr/head)
+          if [ "$FETCHED_SHA" != "$HEAD_SHA" ]; then
+            echo "::error::the PR head moved while the gate was running (expected $HEAD_SHA, fetched $FETCHED_SHA); re-run the job"
+            exit 1
+          fi
           # Three dots: changes on the PR branch since the merge base, not
           # changes that landed on the base branch meanwhile.
           # --no-renames so a file moved out of the declared scope shows up as
           # a deletion plus an addition rather than only its destination path.
-          git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" \
+          git diff --name-only --no-renames "$BASE_SHA...$FETCHED_SHA" \
             > "$RUNNER_TEMP/changed-files.txt"
           echo "Changed files:"
           cat "$RUNNER_TEMP/changed-files.txt"
 
       # A PR must not be able to weaken the gate that evaluates it. This runs
-      # the base branch's checker, so editing the head copy changes nothing
-      # here, and any change to the gate's own files needs an explicit label.
-      - name: Verify the scope gate itself was not edited
+      # the base branch's checker against the PR diff and lists the gate files
+      # it touched, so the next step knows whether it needs an owner approval.
+      - name: List the gate's own files touched by this PR
         env:
-          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           if git cat-file -e "${BASE_SHA}:scripts/check-gate-integrity.mjs" 2>/dev/null; then
             git show "${BASE_SHA}:scripts/check-gate-integrity.mjs" \
               > "$RUNNER_TEMP/check-gate-integrity.mjs"
+            node "$RUNNER_TEMP/check-gate-integrity.mjs" \
+              --changed-files-file "$RUNNER_TEMP/changed-files.txt" \
+              --list-touched > "$RUNNER_TEMP/gate-touched.txt"
           else
-            # Bootstrap: the PR that first introduces the checker cannot read
-            # it from base. Run its head copy once, still requiring the label,
-            # so this path disappears as soon as the checker is merged.
-            cp scripts/check-gate-integrity.mjs "$RUNNER_TEMP/check-gate-integrity.mjs"
+            # Bootstrap: the base predates the checker. Never fall back to the
+            # PR's copy; treat any change under the gate's own directories as
+            # a gate change and let the owner-approval step decide. This branch
+            # disappears once the checker is merged to the base branch.
+            grep -E '^(\.github/|scripts/|tools/agent-policy/policy\.json$)' \
+              "$RUNNER_TEMP/changed-files.txt" > "$RUNNER_TEMP/gate-touched.txt" || true
           fi
+          if [ -s "$RUNNER_TEMP/gate-touched.txt" ]; then
+            echo "Gate files touched:"
+            cat "$RUNNER_TEMP/gate-touched.txt"
+          fi
+
+      # A gate-file change is allowed only with an approving review from a
+      # repository owner (admin) at the PR's current head. The label that used
+      # to stand in for this could be applied by any triage-level user; an
+      # admin review is an authority statement. A review submitted before the
+      # latest push is stale and does not count.
+      - name: Require an owner's approval for a gate change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ -s "$RUNNER_TEMP/gate-touched.txt" ]; then
+            case "$PR_NUMBER" in (*[!0-9]*|'') echo "::error::malformed PR number"; exit 1;; esac
+            case "$HEAD_SHA" in (*[!0-9a-f]*|'') echo "::error::malformed head sha"; exit 1;; esac
+            approvers=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews" \
+              --jq '.[] | select(.state == "APPROVED") | select(.commit_id == "'"$HEAD_SHA"'") | .user.login' \
+              | sort -u)
+            owners=''
+            for user in $approvers; do
+              case "$user" in (*[!A-Za-z0-9-]*) continue;; esac
+              permission=$(gh api "repos/$REPO/collaborators/$user/permission" \
+                --jq '.permission' 2>/dev/null || true)
+              if [ "$permission" = "admin" ]; then owners="${owners}${user}"$'\n'; fi
+            done
+            printf '%s' "$owners" | jq -R -s 'split("\n") | map(select(length > 0))' \
+              > "$RUNNER_TEMP/owner-approvals.json"
+          else
+            echo '[]' > "$RUNNER_TEMP/owner-approvals.json"
+          fi
+          cat "$RUNNER_TEMP/owner-approvals.json"
           node "$RUNNER_TEMP/check-gate-integrity.mjs" \
             --changed-files-file "$RUNNER_TEMP/changed-files.txt" \
-            --labels-json "$PR_LABELS" \
+            --owner-approvals-file "$RUNNER_TEMP/owner-approvals.json" \
             --summary-file "$GITHUB_STEP_SUMMARY"
 
       - name: Check the diff against the declared scope
@@ -113,7 +176,7 @@ jobs:
           set -euo pipefail
           # Run the base branch's checker, not the PR's copy: the file this
           # gate reads must be the reviewed one. The gate-integrity step above
-          # is what allows an intentional checker change (with its label).
+          # is what allows an intentional checker change (with owner approval).
           git show "${BASE_SHA}:scripts/check-pr-scope.mjs" \
             > "$RUNNER_TEMP/check-pr-scope.mjs"
           # Drop --require-scope to make a missing Scope block a pass instead of

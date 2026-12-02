@@ -468,7 +468,7 @@ header = lp("olympus-dataset-header/v1") ‖
          lp(ledger_shard_id) ‖ lp(dataset_id) ‖ u64_be(version) ‖
          lp(parent_header_digest)            -- 0 bytes for the first version, else 32
          u64_be(created_at_unix_s) ‖
-         lp(parser_id) ‖ lp(canonical_parser_version) ‖ lp(model_hash) ‖   -- ADR-0003/0004 provenance
+         lp(parser_id) ‖ lp(canonical_parser_version) ‖ lp(model_hash) ‖   -- ADR-0003/0004 provenance (parser, canonicalization, parser model)
          extraction_table ‖ profile_table ‖ fp_profile_table ‖              -- the exact preimages of §5's digests
          u8(p) ‖ u64_be(item_count) ‖ u64_be(occurrence_total) ‖
          u64_be(rejected_count) ‖ u64_be(unfingerprinted_count) ‖

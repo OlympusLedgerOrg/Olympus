@@ -20,8 +20,9 @@ Tauri 2 desktop binary
                                                            (src-tauri/src/zk/, proofs/)
 ```
 
-Python and Go are retired (replaced in v0.9.0). The Rust + TypeScript
-ownership boundary is the only one that matters now.
+Python and Go are retired from the runtime (replaced in v0.9.0). The Rust +
+TypeScript ownership boundary is the only one that matters now; `clients/python`
+is a verify-only SDK, not a service.
 
 Quality tooling across both halves: `cargo nextest`, `cargo test --doc`,
 `cargo clippy`, `cargo fmt`; ESLint + TypeScript on the frontend.
@@ -56,6 +57,39 @@ where `record_key = H(KEY_PREFIX || len(type) || type || len(id) || id || versio
 Both inputs are **length-prefixed** before hashing to prevent field-boundary
 collisions. This replaces the earlier two-tree model (per-shard SMT + forest
 SMT), which had TOCTOU and consistency hazards.
+
+## Dataset provenance layer (AI training data)
+
+Two commitment layers sit **above** the ledger. Neither changes a ledger hash, a
+migration, or a ceremony artifact.
+
+1. **Dataset manifests (ADR-0027, implemented).** `olympus build` hashes each
+   record with the canonical `leaf_hash` — so shard, `parser_id`,
+   `canonical_parser_version` and `model_hash` are bound into every leaf — into
+   the existing 256-level SMT. `model_hash` is the parser's model artifact that
+   produced the records, not the model trained on the dataset. `manifest_root`
+   is that tree's global root. The
+   committed manifest document is small (metadata, per-shard roots and counts),
+   so one `/ingest/files` commit anchors millions of records. `olympus prove`
+   emits an inclusion or exclusion bundle; `olympus verify` checks it offline
+   against the anchored root. The Python package re-verifies the same layout.
+2. **Content-addressed commitments (RFC-0000, draft; exact P1 core in
+   `olympus_manifest::content`).** Items are keyed by canonical content rather
+   than a committer-chosen `record_id`, so a rights holder can compute the key
+   from their own copy and ask whether a committed version contains it. The
+   library implements extraction and canonicalization tables (both bound into
+   `global_root`), item commitments with blinded per-occurrence provenance, the
+   partitioned tree, the global root, and M1/M1-open/N1/MD1 proofs, including
+   MD1's check that an entry's `extraction_index` names a row of the table.
+   `uri-sanitize/1` — the normalizer the extraction profiles specify — is not
+   implemented. The signed header, ledger commit, sidecar persistence, CLI and
+   non-Rust verifiers are not implemented.
+
+The [dataset-provenance overview](dataset-provenance.md) is the canonical summary;
+the [EU AI Act crosswalk](compliance/eu-ai-act-mapping.md) maps these fields to
+training-data documentation duties. Both layers prove what was **committed**,
+not that the committed hashes faithfully represent the source files, and not
+which data a model actually trained on.
 
 ## Service architecture
 
@@ -100,7 +134,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 | Ed25519 (ed25519-dalek) | Shard header signing, checkpoint roots |
 | Baby Jubjub + Poseidon (BN254) | ZK circuit commitments and EdDSA signatures |
 | Groth16 (native Rust / arkworks 0.6) | ZK proofs: `document_existence`, `non_existence`, `unified_section_commitment_inclusion_root` |
-| RISC Zero 3.0.5 | Fixed-image canonicalization receipt composed with Groth16 as `unified_canonicalization_inclusion_root` |
+| RISC Zero 3.1.0 | Fixed-image canonicalization receipt composed with Groth16 as `unified_canonicalization_inclusion_root` |
 | Tor (arti-client 0.31) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
 | RFC 3161 | Accredited TSA receipts on every checkpoint (`anchoring/rfc3161.rs`) |
 | Sigstore Rekor | Append-only public transparency log entry per checkpoint (`anchoring/rekor.rs`) |
@@ -133,7 +167,10 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 │   ├── src/anchoring/              RFC 3161 + Rekor + OpenTimestamps clients
 │   └── src/bin/export_ark_zkey.rs  one-shot CLI: snarkjs .zkey → arkworks .ark.zkey
 ├── crates/olympus-crypto/          shared crypto utilities (no PyO3)
+├── crates/olympus-manifest/        dataset manifests (ADR-0027) + content-addressed commitments (RFC-0000 draft)
 ├── crates/light-poseidon/          vendored upstream + arkworks 0.6 bump
+├── clients/cli/                    standalone `olympus` dataset-manifest CLI
+├── clients/python/                 verify-only Python SDK (`olympus-manifest`)
 ├── pg-embed-local/                 pg_embed fork with workspace-local patches
 ├── migrations/                     sqlx migrations (0001 … 0052)
 ├── proofs/                         Circom circuits + setup pipeline

@@ -9,6 +9,12 @@ no GUI. Drop it into a data pipeline.
 It is a standalone crate, **not** part of the main Olympus workspace (own release
 cadence, like `verifiers/rust`).
 
+**Scope.** This client implements the **ADR-0027** record-ID-keyed manifest
+layer. The content-addressed commitments in
+[RFC-0000](../../docs/rfcs/0000-content-addressed-dataset-commitments.md) live in
+the `olympus_manifest::content` library (exact P1 core) and the
+`dataset-build` / `dataset-verify` commands described below.
+
 ## Install / build
 
 ```bash
@@ -28,7 +34,7 @@ a node.
 # 1. Build a manifest + record index from a local dataset directory.
 #    --shard-from-subdir uses each top-level subdir as a shard id.
 olympus build --data ./dataset --dataset-id acme-corpus --version 1 \
-    --shard-from-subdir --model-hash <sha-of-training-model> \
+    --shard-from-subdir --model-hash <hash-of-parser-model> \
     --out manifest.json --index index.json
 
 # 2. Commit to an Olympus node. This uploads the full canonical manifest
@@ -38,13 +44,31 @@ olympus build --data ./dataset --dataset-id acme-corpus --version 1 \
 olympus commit --manifest manifest.json --server https://node.example --api-key $OLY_KEY
 
 # 3. Prove a record IS in the dataset (inclusion) — or is NOT (exclusion).
+#    A record id is the POSIX path relative to --data, so with --shard-from-subdir
+#    the shard name is part of it.
 olympus prove --manifest manifest.json --index index.json \
-    --shard train --record doc-00042.txt --out proof.json     # kind auto-detected
+    --shard train --record train/doc-00042.txt --out proof.json   # kind auto-detected
 
 # 4. Verify a proof offline against the manifest root.
 olympus verify --proof proof.json --manifest manifest.json
 #  -> VALID INCLUSION: train/doc-00042.txt is committed in dataset 'acme-corpus' v1 ...
 ```
+
+> `record_id` is the POSIX path relative to `--data` (`train/doc-00042.txt`), not
+> a bare file name; ids are listed in `index.json`. `olympus verify` prints the
+> id once, as `<shard>/<record_id>`. `--kind auto` refuses an id that is not in
+> the index when its basename matches a committed record or the id exists under
+> another shard, and refuses a shard the index does not have — it names the real
+> id instead of returning a valid exclusion proof for a question nobody asked.
+> Pass `--kind inclusion` when the record must be present, or `--kind exclusion`
+> to assert absence anyway.
+
+> `--model-hash` identifies the **parser's model artifact** that produced the
+> records (for example the OCR/layout weights), not the model trained on the
+> dataset. `--license` and `--source` are dataset-level metadata inside the
+> manifest blob; they are authenticated by the blob's ledger anchor but are not
+> folded into `manifest_root` or covered by a record proof. See
+> [`docs/dataset-provenance.md`](../../docs/dataset-provenance.md).
 
 ## Content-addressed datasets (RFC-0000, signed header)
 
@@ -127,7 +151,8 @@ let ok     = olympus_manifest::proof::verify(&proof, &sealed.manifest_root())?.i
 
 See ADR-0027 (`docs/adr/ADR-0027-dataset-manifest-commitments.md`) for the design
 and `docs/benchmarks/manifest-throughput.md` for performance.
-# Offline proof-bundle verification
+
+## Offline proof-bundle verification
 
 Verify an exported `olympus-proof-v1` artifact without contacting an Olympus
 node:
@@ -140,3 +165,17 @@ The command checks the canonical `bundle_hash`, reconstructs the Poseidon
 snapshot root from the explicit left/right path, and verifies the BJJ signature
 against the embedded `signature_public_key`. It returns a non-zero exit code
 for malformed or invalid artifacts.
+
+**Bind a fetched proof to its manifest blob.** Step 1 of the auditor path needs
+both halves: the proof says the blob's BLAKE3 is anchored, and the blob supplies
+the `manifest_root`. One offline command checks the join:
+
+```bash
+olympus fetch --hash <content_hash> --server https://node.example > ledger.json
+olympus verify ledger.json --manifest manifest.json
+#  -> Manifest: BOUND to content_hash <content_hash> (manifest_root <hex>)
+```
+
+The manifest bytes must hash to the proof's `content_hash` (which the snapshot
+signature covers) and must parse as an Olympus dataset manifest; a tampered or
+wrong blob is refused before any root is reported.

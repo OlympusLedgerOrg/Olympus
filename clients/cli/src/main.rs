@@ -258,6 +258,45 @@ olympus prove --manifest <path> --index <path> --shard <id> --record <id> [optio
     --out <path>        Write proof JSON here (default stdout)
 ";
 
+/// Render a record as `<shard>/<record_id>`, without repeating the shard when
+/// the id already starts with it. Ids produced by `--shard-from-subdir` are
+/// paths relative to `--data`, so they carry the shard prefix themselves.
+fn display_record(shard_id: &str, record_id: &str) -> String {
+    let shard_prefix = record_id.strip_prefix(shard_id);
+    if matches!(shard_prefix, Some(rest) if rest.starts_with('/')) {
+        record_id.to_string()
+    } else {
+        format!("{shard_id}/{record_id}")
+    }
+}
+
+/// Records the caller probably meant when `record` is not in `shard_id`: the
+/// same basename in that shard, or that exact id in another shard (a wrong
+/// `--shard`).
+///
+/// `--kind auto` uses this so a typo does not become a valid-looking exclusion
+/// proof: proving `doc-1.txt` absent when the index holds `train/doc-1.txt`
+/// answers a question nobody asked. The entries are rendered for the refusal
+/// message.
+fn near_misses(index: &RecordIndex, shard_id: &str, record: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for shard in &index.shards {
+        for r in &shard.records {
+            let hit = if shard.shard_id == shard_id {
+                r.record_id != record && r.record_id.rsplit('/').next() == Some(record)
+            } else {
+                r.record_id == record
+            };
+            if hit {
+                out.push(format!("{:?} in shard {:?}", r.record_id, shard.shard_id));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn cmd_prove(a: &Args) -> Result<bool, String> {
     require(a, &["manifest", "index", "shard", "record"], PROVE_USAGE)?;
     let manifest: DatasetManifest = read_json(a.req("manifest")?)?;
@@ -272,12 +311,34 @@ fn cmd_prove(a: &Args) -> Result<bool, String> {
         .map_err(|_| "bad --version")?;
     let kind = a.get_or("kind", "auto");
 
+    // An unknown shard has no records at all, so both proof kinds would answer a
+    // vacuous question in it. Fail instead of emitting that proof.
+    if !index.shards.iter().any(|s| s.shard_id == shard) {
+        let known = index
+            .shards
+            .iter()
+            .map(|s| format!("{:?}", s.shard_id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "shard {shard:?} is not in the index (index shards: {known})"
+        ));
+    }
+
     let bundle = match kind {
         "inclusion" => sealed.prove_inclusion(shard, record, version).map_err(me)?,
         "exclusion" => sealed.prove_exclusion(shard, record, version).map_err(me)?,
         "auto" => match sealed.prove_inclusion(shard, record, version) {
             Ok(b) => b,
             Err(ManifestError::RecordNotFound { .. }) => {
+                let candidates = near_misses(&index, shard, record);
+                if !candidates.is_empty() {
+                    return Err(format!(
+                        "record {record:?} is not an id in shard {shard:?}; the index has {} \
+                         (ids must match the index exactly; --kind exclusion proves absence anyway)",
+                        candidates.join(", ")
+                    ));
+                }
                 sealed.prove_exclusion(shard, record, version).map_err(me)?
             }
             Err(e) => return Err(me(e)),
@@ -289,7 +350,11 @@ fn cmd_prove(a: &Args) -> Result<bool, String> {
     match a.opt("out") {
         Some(path) => {
             write_bytes(path, &json)?;
-            eprintln!("{:?} proof for {shard}/{record} -> {path}", bundle.kind);
+            eprintln!(
+                "{:?} proof for {} -> {path}",
+                bundle.kind,
+                display_record(&bundle.shard_id, &bundle.record_id)
+            );
         }
         None => println!("{}", String::from_utf8_lossy(&json)),
     }
@@ -300,14 +365,17 @@ fn cmd_prove(a: &Args) -> Result<bool, String> {
 
 const VERIFY_USAGE: &str = "\
 olympus verify --proof <path> --manifest <path>
+olympus verify <bundle.json> [--manifest <path>]
 
-    --proof <path>      Record proof bundle to verify (required)
-    --manifest <path>   Manifest providing the trusted manifest_root (required)
+    --proof <path>      Record proof bundle to verify (record-proof mode)
+    --manifest <path>   Manifest providing the trusted manifest_root; with a
+                        positional olympus-proof-v1 bundle, binds that blob to
+                        the proof's content_hash
 ";
 
 fn cmd_verify(a: &Args) -> Result<bool, String> {
     if a.positional().len() == 1 && a.opt("proof").is_none() {
-        return cmd_verify_protocol(&a.positional()[0]);
+        return cmd_verify_protocol(&a.positional()[0], a.opt("manifest"));
     }
     require(a, &["proof", "manifest"], VERIFY_USAGE)?;
     let bundle: RecordProofBundle = read_json(a.req("proof")?)?;
@@ -328,9 +396,8 @@ fn cmd_verify(a: &Args) -> Result<bool, String> {
     };
     if verdict == Verdict::Valid {
         println!(
-            "VALID {label}: {}/{} {} dataset '{}' v{} (root {}…)",
-            bundle.shard_id,
-            bundle.record_id,
+            "VALID {label}: {} {} dataset '{}' v{} (root {}…)",
+            display_record(&bundle.shard_id, &bundle.record_id),
             match bundle.kind {
                 ProofKind::Inclusion => "is committed in",
                 ProofKind::Exclusion => "is absent from",
@@ -348,8 +415,29 @@ fn cmd_verify(a: &Args) -> Result<bool, String> {
     }
 }
 
+/// Check that the bytes at `path` are the blob the ledger proof commits, and
+/// return the manifest they contain.
+///
+/// The proof's `content_hash` is folded into the signed snapshot digest, so this
+/// equality is what makes the manifest's `manifest_root` trustworthy.
+fn bind_manifest(path: &str, content_hash: &str) -> Result<DatasetManifest, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
+    let actual = blake3::hash(&bytes).to_hex().to_string();
+    if !actual.eq_ignore_ascii_case(content_hash) {
+        return Err(format!(
+            "manifest {path} is not the committed blob: blake3 {actual}, \
+             proof content_hash {content_hash}"
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{path} is not an Olympus dataset manifest: {e}"))
+}
+
 /// Verify the portable `olympus-proof-v1` artifact without contacting a node.
-fn cmd_verify_protocol(path: &str) -> Result<bool, String> {
+///
+/// With `manifest`, the artifact is also bound to that blob: the file's BLAKE3
+/// must equal the proof's `content_hash` before the manifest root is reported.
+fn cmd_verify_protocol(path: &str, manifest: Option<&str>) -> Result<bool, String> {
     let raw: serde_json::Value = read_json(path)?;
     let obj = raw
         .as_object()
@@ -376,6 +464,13 @@ fn cmd_verify_protocol(path: &str) -> Result<bool, String> {
         .get("content_hash")
         .and_then(|v| v.as_str())
         .ok_or("content_hash is missing")?;
+
+    // Refuse before the signature check: a blob that is not the committed one
+    // cannot supply a trustworthy manifest_root whatever the snapshot says.
+    let bound = match manifest {
+        Some(path) => Some(bind_manifest(path, content_hash)?),
+        None => None,
+    };
     let original_root = obj
         .get("original_root")
         .and_then(|v| v.as_str())
@@ -463,6 +558,12 @@ fn cmd_verify_protocol(path: &str) -> Result<bool, String> {
     );
     println!("Protocol: Olympus\nNetwork: {}\n\nContent Hash: PRESENT\nMerkle Proof: {}\nCommitment: {}\nSignature: {}\nBundle Hash: VALID\n\nResult: {}", raw.pointer("/protocol/network").and_then(|v| v.as_str()).unwrap_or("unknown"), valid, valid, valid, if valid { "VALID" } else { "INVALID" });
     if valid {
+        if let Some(m) = &bound {
+            println!(
+                "Manifest: BOUND to content_hash {content_hash} (manifest_root {})",
+                m.manifest_root
+            );
+        }
         Ok(true)
     } else {
         Err("snapshot proof or signature verification failed".into())
@@ -627,4 +728,43 @@ fn cmd_commit(_a: &Args) -> Result<bool, String> {
 #[cfg(not(feature = "server"))]
 fn cmd_fetch(_a: &Args) -> Result<bool, String> {
     Err("`fetch` requires building with --features server".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_manifest_accepts_only_the_committed_manifest() {
+        let sealed = seal(
+            "ds",
+            1,
+            0,
+            DatasetMetadata::default(),
+            &RecordIndex::default(),
+        )
+        .unwrap();
+        let bytes = sealed.manifest.to_canonical_bytes().unwrap();
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.json");
+        std::fs::write(&path, &bytes).unwrap();
+        let path = path.to_str().unwrap();
+
+        let bound = bind_manifest(path, &hash).unwrap();
+        assert_eq!(bound.manifest_root, sealed.manifest.manifest_root);
+
+        let wrong = bind_manifest(path, &"00".repeat(32)).unwrap_err();
+        assert!(wrong.contains("is not the committed blob"), "{wrong}");
+
+        // A matching hash over bytes that are not a manifest is still refused.
+        let not_a_manifest = b"{}".to_vec();
+        let other_hash = blake3::hash(&not_a_manifest).to_hex().to_string();
+        std::fs::write(path, &not_a_manifest).unwrap();
+        let wrong = bind_manifest(path, &other_hash).unwrap_err();
+        assert!(
+            wrong.contains("is not an Olympus dataset manifest"),
+            "{wrong}"
+        );
+    }
 }

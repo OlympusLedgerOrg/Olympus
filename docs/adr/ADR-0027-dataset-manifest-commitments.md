@@ -1,6 +1,6 @@
 # ADR-0027: Dataset-manifest commitments + client CLI/SDK
 
-- **Status:** **Accepted — 2026-06-12.**
+- **Status:** **Accepted, implemented — 2026-06-12.**
 - **Date proposed:** 2026-06-12
 - **Builds on:** ADR-0003 (parser-version leaf binding), ADR-0004 (model-hash
   leaf binding), ADR-0005 (structured leaf prefix + shard binding), ADR-0009
@@ -135,10 +135,22 @@ in other languages only re-verify, consistent with the language-ownership rule.
   audit question, "is record X in shard S?"). Dataset-wide exclusion is the
   conjunction over shards; for many shards that is a bundle, noted as a cost.
 - **Provenance is bound.** `parser_id` / `canonical_parser_version` / `model_hash`
-  enter every leaf, so the model/parser that produced a dataset version is part
-  of `manifest_root` — directly usable for AI-Act training-data documentation
-  (`docs/compliance/eu-ai-act-mapping.md`).
+  enter every leaf, so the parser and the parser's model artifact that produced
+  a dataset version are part of `manifest_root` — directly usable for AI-Act
+  training-data documentation (`docs/compliance/eu-ai-act-mapping.md`).
+  `model_hash` names that **producer** model (ADR-0004), not the model trained
+  on the dataset. `license` and `source` are dataset-level metadata inside the
+  committed blob: authenticated by its ledger anchor, but not folded into
+  `manifest_root` and not covered by a record proof.
+  The canonical overview is
+  [`docs/dataset-provenance.md`](../dataset-provenance.md).
+- **Follow-on (RFC-0000).** [RFC-0000](../rfcs/0000-content-addressed-dataset-commitments.md)
+  proposes content-addressed item keys, so a rights holder can derive the key
+  from their own copy instead of relying on a committer-chosen `record_id`. Its
+  exact P1 layer lives in `olympus_manifest::content`; the signed header, ledger
+  commit and cross-language verifiers are not implemented. It is a separate
+  format, not a change to `manifest_root`.
 - **Future work.** Parallelize the batch build (left/right subtrees are
   independent); add a shard-subtree inclusion proof so per-shard roots are
   verifiable against `manifest_root` without the record index; ZK inclusion/
-  exclusion via the existing circuits; the Python SDK; native server endpoints.
+  exclusion via the existing circuits; native `/manifest/*` server endpoints.
