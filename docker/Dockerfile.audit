@@ -1,7 +1,7 @@
 # Olympus AUDIT / E2E harness image — NOT a production runtime artifact.
 #
 # Builds the headless `olympus-server` binary (src/bin/olympus-server.rs) with
-# the full audit feature set (prover + federation + quorum-circuit) and ships it
+# the full audit feature set (prover + federation) and ships it
 # on a slim Ubuntu runtime that carries only the shared libraries the binary
 # links. This exists to stand up the entire HTTP API in a container so every
 # endpoint can be exercised end-to-end (see docker/compose.audit.yml). The
@@ -50,8 +50,8 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 WORKDIR /build
 COPY . .
 
-# Full audit feature set: default(prover) + federation + quorum-circuit.
-RUN cargo build --locked --release --bin olympus-server --features federation,quorum-circuit \
+# Full audit feature set: default(prover) + federation.
+RUN cargo build --locked --release --bin olympus-server --features federation \
     && strip target/release/olympus-server || true
 
 # ───────────────────────── runtime ─────────────────────────

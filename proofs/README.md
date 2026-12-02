@@ -52,7 +52,6 @@ contribution transcript.
 | `document_existence` | Poseidon Merkle inclusion proof with public root, leaf index, and tree size. |
 | `non_existence` | Sparse-tree absence proof for a key and public root. |
 | `unified_canonicalization_inclusion_root_sign` | Historical artifact stem for the structured section commitment, Merkle inclusion, and ledger-root SMT inclusion proof; it proves neither canonicalization nor signatures. |
-| `federation_quorum` | Optional quorum attestation circuit for federation checkpoint policy. |
 
 The combined `unified_canonicalization_inclusion_root` protocol is not a new
 Circom circuit. Its fixed RISC Zero guest runs the exact shared Rust

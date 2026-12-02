@@ -95,13 +95,11 @@ KEYS_DIR="${SCRIPT_DIR}/keys"
 VKEYS_DIR="${KEYS_DIR}/verification_keys"
 
 # The authoritative circuits. ADR-0030 removed redaction_validity, but the
-# unified circuit remains part of the default production prove/verify surface
-# and federation_quorum remains the gated next-phase quorum circuit.
+# unified circuit remains part of the default production prove/verify surface.
 CIRCUITS=(
   "document_existence"
   "non_existence"
   "unified_canonicalization_inclusion_root_sign"
-  "federation_quorum"
 )
 
 # PTAU file — powers of tau ceremony file
@@ -245,9 +243,9 @@ else
     echo "         Production requires the Phase 1 Hermez ceremony file."
     PTAU_IS_LOCAL=1
     PTAU_SOURCE="local-dev (snarkjs powersoftau — NOT from trusted ceremony)"
-    # Use power 16 (max 65536 constraints). NOTE: non_existence (power 17),
-    # federation_quorum (power 19) and unified (power 20) are skipped below —
-    # only document_existence gets dev keys in this fallback path.
+    # Use power 16 (max 65536 constraints). NOTE: non_existence (power 17)
+    # and unified (power 20) are skipped below — only document_existence
+    # gets dev keys in this fallback path.
     PTAU_FILE="${DEV_PTAU_FILE}"
     PTAU_PATH="${DEV_PTAU_PATH}"
     PTAU_POWER=${DEV_PTAU_POWER}
@@ -411,9 +409,6 @@ for circuit in "${CIRCUITS[@]}"; do
     case "${circuit}" in
       non_existence) REQUIRED_POWER=17 ;;
       unified_canonicalization_inclusion_root_sign) REQUIRED_POWER=20 ;;
-      # ~N EdDSAPoseidonVerifiers (N=8). Conservatively sized; if
-      # `snarkjs r1cs info` later shows headroom this can be lowered.
-      federation_quorum) REQUIRED_POWER=19 ;;
     esac
     if [ "${PTAU_POWER}" -lt "${REQUIRED_POWER}" ]; then
       echo "  [SKIP] ${circuit} requires PTAU power ≥ ${REQUIRED_POWER} (max $(( 1 << REQUIRED_POWER )) constraints)."

@@ -50,7 +50,6 @@ const CIRCUITS = [
   "document_existence",
   "non_existence",
   "unified_canonicalization_inclusion_root_sign",
-  "federation_quorum",
 ];
 
 // The ~60-byte PLACEHOLDER sentinel that build.rs writes for pre-setup stubs.

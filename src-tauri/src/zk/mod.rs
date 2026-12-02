@@ -43,7 +43,7 @@ pub mod zkey;
 
 use std::path::{Path, PathBuf};
 
-/// The four supported ZK proof circuits.
+/// The supported ZK proof circuits.
 ///
 /// `wasm_path` / `r1cs_path` / `ark_zkey_path` are used by the in-process
 /// Rust prover.  `zkey_path` / `vkey_path` are used by the Node bridge.
@@ -52,8 +52,6 @@ pub enum Circuit {
     DocumentExistence,
     NonExistence,
     UnifiedCanonicalizationInclusionRootSign,
-    /// Federation M-of-N quorum proof — see `proofs/circuits/federation_quorum.circom`.
-    FederationQuorum,
 }
 
 impl Circuit {
@@ -65,7 +63,6 @@ impl Circuit {
             Self::UnifiedCanonicalizationInclusionRootSign => {
                 "unified_canonicalization_inclusion_root_sign"
             }
-            Self::FederationQuorum => "federation_quorum",
         }
     }
 
@@ -140,7 +137,6 @@ mod tests {
             Circuit::DocumentExistence,
             Circuit::NonExistence,
             Circuit::UnifiedCanonicalizationInclusionRootSign,
-            Circuit::FederationQuorum,
         ];
         let names: Vec<&str> = circuits.iter().map(|c| c.name()).collect();
         let deduped: std::collections::HashSet<_> = names.iter().collect();

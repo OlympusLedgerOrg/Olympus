@@ -140,8 +140,9 @@ artifact's structured-commitment and inclusion statement as
 nor a signature. The public `unified_canonicalization_inclusion_root` protocol
 composes that Groth16 proof with a verified fixed-image RISC Zero receipt that
 runs the shared Rust canonicalizer. Requests using the historical `_sign`
-identifier return 410 Gone. The `federation_quorum` circuit also ships for the
-next-phase quorum path behind the `quorum-circuit` feature. ADR-0030 removed
+identifier return 410 Gone. ADR-0045 removed the feature-gated
+`federation_quorum` circuit; quorums are attested by an explicit BJJ signature
+set. ADR-0030 removed
 `redaction_validity`; redaction now uses a signed Merkle fold over
 format-agnostic segment leaves, not a Groth16 proof.
 

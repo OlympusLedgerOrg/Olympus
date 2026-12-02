@@ -62,7 +62,7 @@ A fresh clone's committed ZK artifacts are placeholders. That is fine here:
 `commit` and `fetch` need no proving key, and the quickstart's one-time
 `cd proofs && bash setup_circuits.sh` is only needed for real `/zk/prove` or
 for `cargo tauri build`. `docker/Dockerfile.audit` builds with
-`--release --features federation,quorum-circuit`; the default features above
+`--release --features federation`; the default features above
 were what was tested.
 
 ## Start the node
@@ -231,7 +231,7 @@ are copied from the run (ids shortened where marked).
 
 ## Not tested
 
-- Release build, `--features federation,quorum-circuit`, or the Docker harness.
+- Release build, `--features federation`, or the Docker harness.
 - Real ZK artifacts (`setup_circuits.sh`) and `/zk/*` endpoints.
 - Federation/Tor, anchoring backends (RFC 3161, Rekor, OpenTimestamps).
 - External PostgreSQL; production mode; hard-kill recovery; concurrent clients.

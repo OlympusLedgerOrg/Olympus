@@ -274,19 +274,9 @@ pub(super) async fn issue_credential(
     } else {
         None
     };
-    let (q_threshold, q_signers, q_proof, q_signals): (
-        Option<i32>,
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-    ) = match &quorum_built {
-        Some(q) => (
-            Some(q.threshold),
-            Some(q.signers_json.clone()),
-            q.proof.clone(),
-            q.proof_signals.clone(),
-        ),
-        None => (None, None, None, None),
+    let (q_threshold, q_signers): (Option<i32>, Option<serde_json::Value>) = match &quorum_built {
+        Some(q) => (Some(q.threshold), Some(q.signers_json.clone())),
+        None => (None, None),
     };
 
     // Red-team: the UNIQUE constraint on `commit_id` (migration 0040)
@@ -305,11 +295,11 @@ pub(super) async fn issue_credential(
               issuer_pubkey_x, issuer_pubkey_y,
               issued_sig_r8x, issued_sig_r8y, issued_sig_s,
               commitment_x, commitment_y, commitment_version,
-              quorum_threshold, quorum_signers, quorum_proof, quorum_proof_signals)
+              quorum_threshold, quorum_signers)
          VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7,
                  $8, $9, $10, $11, $12,
                  $13, $14, $15,
-                 $16, $17, $18, $19)
+                 $16, $17)
          ON CONFLICT (commit_id) DO NOTHING
          RETURNING id",
     )
@@ -330,8 +320,6 @@ pub(super) async fn issue_credential(
     .bind(cv_param)
     .bind(q_threshold)
     .bind(&q_signers)
-    .bind(&q_proof)
-    .bind(&q_signals)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
