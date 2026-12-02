@@ -39,7 +39,7 @@ concurrency:
 jobs:
   mutation-test-crypto:
     name: cargo-mutants — olympus-crypto (${{ matrix.shard }}/4)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     # Mutation testing rebuilds + tests every mutant in series. The unsharded
@@ -315,7 +315,10 @@ jobs:
 
   mutation-test-zk:
     name: cargo-mutants — src-tauri zk (${{ matrix.shard }}/8)
-    runs-on: ubuntu-latest
+    # ubuntu-latest moved to 26.04, where the apt-get install below hit its
+    # 600 s timeout on several shards (exit 124) before any mutant ran. Pinned to
+    # 24.04, which ci.yml already relies on; bump deliberately.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
