@@ -135,8 +135,8 @@ CI runs this in the existing `tauri-prover-tests` job (it carries the
 ### Property-based witness validation — `tests/zk_witness_proptest.rs`
 
 [`proptest`](https://docs.rs/proptest) drives thousands of randomised inputs
-through the **witness validators** (`ExistenceWitness::new`,
-`RedactionWitness::new` and their `verify_merkle_root` helpers), asserting the *invariants over
+through the **witness validator** (`ExistenceWitness::new` and its
+`verify_merkle_root` helper), asserting the *invariants over
 the whole input space*:
 
 * any wrong array length is rejected,

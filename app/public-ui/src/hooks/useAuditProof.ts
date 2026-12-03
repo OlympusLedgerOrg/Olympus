@@ -182,8 +182,13 @@ export function useAuditProof() {
         error: null,
       }));
     } catch (e) {
+      // A rejected paste replaces the previous bundle: drop its parse and any
+      // verdict, or the tab keeps showing that verdict under the new error and
+      // `audit()` can still run the discarded bundle.
+      parsedRef.current = null;
       setState((prev) => ({
-        ...prev,
+        ...INITIAL,
+        bundleName: prev.bundleName,
         stage: "error",
         error: e instanceof Error ? e.message : String(e),
       }));

@@ -169,6 +169,58 @@ describe("useAuditProof", () => {
     expect(result.current.parsed).toBeNull();
   });
 
+  it("a rejected replacement paste clears the previous bundle's verdict", async () => {
+    mockedVerifyZkProof.mockResolvedValue({ valid: true, circuit: "document_existence" });
+    mockedVerifyAnchored.mockResolvedValue({
+      valid: true,
+      proofMathValid: true,
+      signalsBindToSnapshot: true,
+      snapshotTrusted: true,
+      detail: "ok",
+    });
+    const { result } = renderHook(() => useAuditProof());
+    act(() =>
+      result.current.onBundleText(
+        JSON.stringify({
+          circuit: "document_existence",
+          proof_json: "{}",
+          public_signals: ["a", "b"],
+          content_hash: "ab".repeat(32),
+        }),
+      ),
+    );
+    await act(async () => {
+      await result.current.audit();
+    });
+    await waitFor(() => expect(result.current.stage).toBe("done"));
+    expect(result.current.result?.valid).toBe(true);
+    expect(result.current.anchor?.valid).toBe(true);
+
+    // The tab renders `result` in every stage, so a verdict left behind here
+    // would show as the verdict for the bundle that was just rejected.
+    act(() =>
+      result.current.onBundleText(
+        JSON.stringify({
+          circuit: "non_existence",
+          proof_json: "{}",
+          public_signals: ["1", "2"],
+        }),
+      ),
+    );
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/unknown circuit/);
+    expect(result.current.parsed).toBeNull();
+    expect(result.current.result).toBeNull();
+    expect(result.current.anchor).toBeNull();
+
+    // Nor may the discarded bundle still be audited behind the error.
+    mockedVerifyZkProof.mockClear();
+    await act(async () => {
+      await result.current.audit();
+    });
+    expect(mockedVerifyZkProof).not.toHaveBeenCalled();
+  });
+
   it("onBundleText surfaces an error on malformed JSON", () => {
     const { result } = renderHook(() => useAuditProof());
     act(() => result.current.onBundleText("not-json"));
