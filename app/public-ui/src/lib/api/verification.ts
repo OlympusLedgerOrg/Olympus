@@ -141,7 +141,9 @@ export async function verifyAnchoredExistence(
 ): Promise<AnchoredVerifyResult> {
   if (bundle.circuit !== "document_existence") {
     throw new Error(
-      `verifyAnchoredExistence only supports document_existence; got ${bundle.circuit}`,
+      // Bundles arrive as untyped JSON, so the guard stays even though the
+      // type now has a single member.
+      `verifyAnchoredExistence only supports document_existence; got ${String(bundle.circuit)}`,
     );
   }
 

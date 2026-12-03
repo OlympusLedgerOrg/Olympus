@@ -75,20 +75,21 @@ fn retired_unified_canonicalization_error() -> ApiError {
     )
 }
 
-/// OLY-H2: the `non_existence` circuit proves absence from a *caller-supplied*
-/// Poseidon SMT root, and nothing binds that root to the signed BLAKE3 ledger.
-/// A valid proof therefore establishes only "this key is absent from some tree
-/// the prover chose", not absence from the authoritative ledger.
-///
-/// Both endpoints fail closed: minting a proof this node will always reject
-/// hands back a credential that reads as evidence and is not. Anchored absence
-/// is served by the BLAKE3 shard-root proof path (`api::monitor::proof_blake3`).
-fn non_existence_unsupported_error() -> ApiError {
+/// Retired circuit identifier, kept only to answer it with a precise 410.
+const RETIRED_NON_EXISTENCE_ID: &str = "non_existence";
+
+/// OLY-H2, then ADR-0045: the `non_existence` circuit proved absence from a
+/// *caller-supplied* Poseidon SMT root that nothing bound to the signed BLAKE3
+/// ledger, so a valid proof meant only "absent from some tree the prover
+/// chose". Both endpoints refused it (`501`) until ADR-0045 deleted the
+/// circuit; the identifier now answers `410 Gone`. Anchored absence is served
+/// by the BLAKE3 shard-root proof path (`api::monitor::proof_blake3`).
+fn retired_non_existence_error() -> ApiError {
     err(
-        StatusCode::NOT_IMPLEMENTED,
-        "non_existence proofs are not an authenticated absence claim: \
-         the circuit root is caller-supplied and is not bound to a signed \
-         ledger checkpoint; use GET /monitor/proof/blake3/absence for anchored \
+        StatusCode::GONE,
+        "non_existence is retired (ADR-0045): its root was caller-supplied and \
+         bound to no signed ledger checkpoint, so it was never an authenticated \
+         absence claim. Use GET /monitor/proof/blake3/absence for anchored \
          absence (read/verify scope), or GET /monitor/proof/blake3/{content_hash} \
          for membership",
     )
@@ -159,7 +160,7 @@ fn ensure_bounded(field: &'static str, actual: usize, maximum: usize) -> Result<
 fn expected_public_signal_count(circuit: &str) -> Result<usize, ApiError> {
     match circuit {
         "document_existence" => Ok(3),
-        "non_existence" => Ok(2),
+        RETIRED_NON_EXISTENCE_ID => Err(retired_non_existence_error()),
         UNIFIED_CANONICALIZATION_ID | UNIFIED_SECTION_COMMITMENT_ID => Ok(5),
         RETIRED_UNIFIED_CANONICALIZATION_ID => Err(retired_unified_canonicalization_error()),
         _ => Err(err(StatusCode::BAD_REQUEST, "unknown circuit identifier")),
@@ -327,7 +328,7 @@ async fn verify_request(
                     .verify(&proof_json, &signals)
                     .map_err(|_| err(StatusCode::BAD_REQUEST, "proof encoding is invalid"))?
             }
-            "non_existence" => return Err(non_existence_unsupported_error()),
+            RETIRED_NON_EXISTENCE_ID => return Err(retired_non_existence_error()),
             RETIRED_UNIFIED_CANONICALIZATION_ID => {
                 return Err(retired_unified_canonicalization_error())
             }
@@ -577,8 +578,8 @@ use crate::zk::proof::fr_to_decimal;
 /// and runs before any artifact lookup or native proving work.
 #[cfg(feature = "prover")]
 fn validate_prove_request(req: &ProveRequest) -> Result<(), ApiError> {
-    if req.circuit == "non_existence" {
-        return Err(non_existence_unsupported_error());
+    if req.circuit == RETIRED_NON_EXISTENCE_ID {
+        return Err(retired_non_existence_error());
     }
     Ok(())
 }
@@ -673,7 +674,7 @@ async fn prove(
 
         let circuit = match circuit_name.as_str() {
             "document_existence" => Circuit::DocumentExistence,
-            "non_existence" => Circuit::NonExistence,
+            RETIRED_NON_EXISTENCE_ID => return Err(retired_non_existence_error()),
             RETIRED_UNIFIED_CANONICALIZATION_ID => {
                 return Err(retired_unified_canonicalization_error())
             }
@@ -723,10 +724,6 @@ async fn prove(
                         .map_err(prove_err)?;
                     (output.0, output.1, None)
                 }
-                // Unreachable while `validate_prove_request` runs first, but the
-                // match must still answer with the policy error rather than fall
-                // through to "unknown circuit" if that guard is ever moved.
-                "non_existence" => return Err(non_existence_unsupported_error()),
                 UNIFIED_SECTION_COMMITMENT_ID => {
                     let w = parse::parse_unified_witness(&witness_val)?;
                     enforce_empty_tree_invariant(&w.public_signals(), 1, 3)?;
@@ -901,7 +898,6 @@ mod tests {
     fn verify_preflight_enforces_circuit_specific_signal_arity() {
         for (circuit, count) in [
             ("document_existence", 3),
-            ("non_existence", 2),
             (UNIFIED_SECTION_COMMITMENT_ID, 5),
         ] {
             assert!(validate_verify_request(&verification_request(circuit, count)).is_ok());
@@ -954,24 +950,32 @@ mod tests {
         assert!(verify_source_commitment(&"00".repeat(32), &actual).is_err());
     }
 
+    /// The retired identifier must answer 410 and name the anchored
+    /// replacement, so a caller learns where absence proofs moved instead of
+    /// reading "unknown circuit".
+    fn assert_retired_non_existence(error: &ApiError) {
+        assert_eq!(error.0, StatusCode::GONE);
+        let detail = api_error_detail(error);
+        assert!(
+            detail.contains("non_existence is retired")
+                && detail.contains("/monitor/proof/blake3/absence"),
+            "detail must say the circuit is retired and where absence moved: {detail}"
+        );
+    }
+
     #[cfg(feature = "prover")]
     #[test]
-    fn prove_rejects_the_unanchored_absence_that_verify_rejects() {
-        let unanchored = ProveRequest {
+    fn prove_answers_gone_for_the_retired_non_existence_circuit() {
+        let retired = ProveRequest {
             circuit: "non_existence".to_owned(),
             keys_dir: None,
             witness: serde_json::json!({}),
         };
-        let error = validate_prove_request(&unanchored)
-            .expect_err("minting a proof this node refuses to verify must fail closed");
-        assert_eq!(error.0, StatusCode::NOT_IMPLEMENTED);
-        assert!(
-            api_error_detail(&error).contains("not an authenticated absence claim"),
-            "detail must explain why the proof is refused: {}",
-            api_error_detail(&error)
+        assert_retired_non_existence(
+            &validate_prove_request(&retired).expect_err("a retired circuit must not be proved"),
         );
 
-        // The policy is specific to the unanchored circuit.
+        // The policy is specific to the retired circuit.
         let anchored = ProveRequest {
             circuit: "document_existence".to_owned(),
             keys_dir: None,
@@ -981,18 +985,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_existence_verification_fails_closed_as_unanchored() {
-        let request = verification_request("non_existence", 2);
-        let error = match verify_request(request, None).await {
-            Ok(_) => panic!("a caller-supplied root must never be accepted as absence"),
-            Err(error) => error,
-        };
-        assert_eq!(error.0, StatusCode::NOT_IMPLEMENTED);
-        assert!(
-            api_error_detail(&error).contains("not an authenticated absence claim"),
-            "detail must explain why the proof is rejected: {}",
-            api_error_detail(&error)
-        );
+    async fn verify_answers_gone_for_the_retired_non_existence_circuit() {
+        // Rejected in preflight, before any verifier is looked up, whatever
+        // the signal count: 2 was the old arity, 0 is a malformed request.
+        for count in [2, 0] {
+            let request = verification_request("non_existence", count);
+            assert_retired_non_existence(
+                &validate_verify_request(&request).expect_err("preflight must refuse it"),
+            );
+            match verify_request(request, None).await {
+                Ok(_) => panic!("a retired circuit must never verify"),
+                Err(error) => assert_retired_non_existence(&error),
+            }
+        }
     }
 
     #[tokio::test]

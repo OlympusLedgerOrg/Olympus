@@ -53,8 +53,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use ark_bn254::{Bn254, Fr};
 use ark_groth16::Proof;
 
-use olympus_tauri_lib::zk::prove::{prove_existence, prove_non_existence, ProveError};
-use olympus_tauri_lib::zk::verify::{existence_verifier, non_existence_verifier, CircuitVerifier};
+use olympus_tauri_lib::zk::prove::{prove_existence, ProveError};
+use olympus_tauri_lib::zk::verify::{existence_verifier, CircuitVerifier};
 
 mod zk_fixtures;
 use zk_fixtures as fx;
@@ -108,27 +108,6 @@ fn cannot_forge_existence_under_wrong_root() {
     assert_false_statement_is_unprovable(
         "existence/wrong-root",
         || prove_existence(&forged, &wasm, &r1cs, &ark_zkey),
-        verifier,
-    );
-}
-
-/// non_existence: claim a key is absent under a `root` that does not correspond
-/// to the all-empty path the witness carries. Perturbing the public `root` makes
-/// the in-circuit empty-leaf inclusion check unsatisfiable — the prover must not
-/// be able to forge a non-existence proof against an arbitrary root.
-#[test]
-fn cannot_forge_non_existence_under_wrong_root() {
-    let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("non_existence") else {
-        eprintln!("[skip] non_existence artifacts missing — run proofs/setup_circuits.sh");
-        return;
-    };
-    let mut forged = fx::non_existence_witness([0xaa; 32]);
-    forged.root += Fr::from(1u64); // false: this is not the empty-path root for the key
-
-    let verifier = non_existence_verifier().expect("non_existence verifier");
-    assert_false_statement_is_unprovable(
-        "non_existence/wrong-root",
-        || prove_non_existence(&forged, &wasm, &r1cs, &ark_zkey),
         verifier,
     );
 }

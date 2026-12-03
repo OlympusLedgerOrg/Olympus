@@ -135,13 +135,15 @@ CI runs this in the existing `tauri-prover-tests` job (it carries the
 ### Property-based witness validation — `tests/zk_witness_proptest.rs`
 
 [`proptest`](https://docs.rs/proptest) drives thousands of randomised inputs
-through the **witness validators** (`ExistenceWitness::new`,
-`NonExistenceWitness::new`, `RedactionWitness::new` and their
-`verify_merkle_root` / `path_indices` helpers), asserting the *invariants over
+through the **witness validator** (`ExistenceWitness::new` and its
+`verify_merkle_root` helper), asserting the *invariants over
 the whole input space*:
 
 * any wrong array length is rejected,
 * any non-binary path index is rejected (at the first offending position),
+* a `leaf_index` at or past `tree_size` is rejected when `tree_size > 0`;
+  when `tree_size == 0` the bounds check is off and any in-range
+  `leaf_index` with matching path bits is accepted,
 * a `leaf_index` that does not fit in `DEPTH` (20) bits is rejected as
   `ExistenceError::LeafIndexTooWide` — even when `path_indices` carry exactly
   its low 20 bits — mirroring the circuit's `Num2BitsStrict(depth)` range check,
@@ -152,8 +154,7 @@ the whole input space*:
   rests on `document_existence.circom`'s `leafIndex === indexAccum[depth]`
   constraint, which a mismatched witness fails at proving time,
 * the Merkle-root round-trip is self-consistent for arbitrary field values, and
-  any other root is a `RootMismatch`,
-* `path_indices` derivation is deterministic and key-sensitive.
+  any other root is a `RootMismatch`.
 
 These need neither the `prover` feature nor any artifact, so they run in the
 lean (`--no-default-features`) test job:

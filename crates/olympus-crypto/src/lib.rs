@@ -159,6 +159,16 @@ pub const SNAPSHOT_PERSIST_PREFIX: &[u8] = b"OLY:SNAPSHOT:PERSIST:V1";
 /// and every other domain prefix in this crate. See ADR-0044.
 pub const SMT_ROOT_ATTEST_PREFIX: &[u8] = b"OLY:SMT:ROOT:V1";
 
+/// Domain prefix for the persistence-challenge answer (ADR-0031 §4).
+///
+/// Signs the relation "at `answered_at`, for `(content_hash, shard_id)` under the
+/// live `nonce`, the signed checkpoint and the SMT say `status` for `reason`".
+/// Disjoint from `SNAPSHOT_PERSIST_PREFIX` and `SMT_ROOT_ATTEST_PREFIX` so a
+/// challenge answer can never be replayed as a checkpoint attestation, or the
+/// reverse. See ADR-0031 §4.
+#[cfg(feature = "persistence-challenge")]
+pub const PERSISTENCE_CHALLENGE_PREFIX: &[u8] = b"OLY:PERSISTENCE:CHALLENGE:V1";
+
 /// Encode `data` with a 4-byte big-endian length prefix.
 ///
 /// Panics if `data.len()` exceeds `u32::MAX`, matching the prior behavior in
@@ -423,9 +433,320 @@ impl SmtRootAttestation {
     }
 }
 
+/// The four answers a persistence challenge can produce (ADR-0031 §4).
+///
+/// Only [`Self::Unproven`] is an accusation: [`Self::Pending`] says the node cannot
+/// answer yet, and [`Self::NotFound`] is a signed denial scoped to one
+/// `(content_hash, shard_id)` pair rather than a claim about the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
+pub enum PersistenceChallengeStatus {
+    /// An inclusion proof folds to the checkpoint's signed shard root.
+    Proven,
+    /// The node cannot decide yet; [`PersistenceChallengeReason`] says why.
+    Pending,
+    /// The row says the leaf was committed, but the tree proves it is not there.
+    Unproven,
+    /// No `ingest_records` row exists for the pair: a signed denial, not a claim
+    /// about any other shard.
+    NotFound,
+}
+
+#[cfg(feature = "persistence-challenge")]
+impl PersistenceChallengeStatus {
+    /// Canonical wire string, as serialised and as signed.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Proven => "proven",
+            Self::Pending => "pending",
+            Self::Unproven => "unproven",
+            Self::NotFound => "not_found",
+        }
+    }
+}
+
+/// Why a [`PersistenceChallengeStatus::Pending`] answer cannot be decided yet.
+///
+/// A verdict carries no reason at all (`None` on the answer), which encodes as the
+/// empty string, so `reason` is always present in the framing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
+pub enum PersistenceChallengeReason {
+    /// The newest checkpoint for the shard does not cover the record yet.
+    AwaitingCheckpoint,
+    /// A checkpoint exists, but no trusted, in-window attestation vouches for it.
+    UntrustedAttestation,
+    /// `prove` returns non-existence and `smt_committed` is still `FALSE`.
+    SmtCommitPending,
+    /// The shard has no signed SMT-root attestation at all.
+    NoAttestation,
+}
+
+#[cfg(feature = "persistence-challenge")]
+impl PersistenceChallengeReason {
+    /// Canonical wire string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AwaitingCheckpoint => "awaiting_checkpoint",
+            Self::UntrustedAttestation => "untrusted_attestation",
+            Self::SmtCommitPending => "smt_commit_pending",
+            Self::NoAttestation => "no_attestation",
+        }
+    }
+}
+
+/// The signed checkpoint an answer is relative to (ADR-0031 §4).
+///
+/// `ledger_root` is the canonical decimal string the wire already carries;
+/// `blake3_smt_root` is the 32-byte shard-subtree root that checkpoint attests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
+pub struct PersistenceChallengeCheckpoint<'a> {
+    pub checkpoint_id: &'a str,
+    pub ledger_root: &'a str,
+    pub tree_size: i64,
+    pub checkpoint_timestamp: i64,
+    pub blake3_smt_root: [u8; 32],
+}
+
+/// The Poseidon commitment receipt for the record, when the node issued one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
+pub struct PersistenceChallengeReceipt<'a> {
+    pub poseidon_root: &'a str,
+    pub leaf_index: u64,
+    pub snapshot_size: u64,
+}
+
+/// A persistence-challenge answer (ADR-0031 §4).
+///
+/// The BJJ-EdDSA signature over [`Self::message`] is attached by the caller in
+/// `src-tauri`, mirroring [`TransitionAttestation`]; this type only binds the data
+/// and the signing digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
+pub struct PersistenceChallengeAnswer<'a> {
+    pub challenge_version: u16,
+    pub status: PersistenceChallengeStatus,
+    /// `None` on a verdict; `Some` only on [`PersistenceChallengeStatus::Pending`].
+    pub reason: Option<PersistenceChallengeReason>,
+    pub nonce: &'a str,
+    pub content_hash: &'a str,
+    pub shard_id: &'a str,
+    pub checkpoint: Option<PersistenceChallengeCheckpoint<'a>>,
+    pub receipt: Option<PersistenceChallengeReceipt<'a>>,
+    pub answered_at: i64,
+}
+
+/// Digest signed by a [`PersistenceChallengeAnswer`] (ADR-0031 §4).
+///
+/// ```text
+/// BLAKE3(
+///     PERSISTENCE_CHALLENGE_PREFIX ||
+///     lp(challenge_version as u16 big-endian) || lp(status) || lp(reason) ||
+///     lp(nonce) || lp(content_hash) || lp(shard_id) ||
+///     lp(u8(has_checkpoint)) || [ lp(checkpoint_id) || lp(ledger_root) ||
+///         lp(tree_size as u64 big-endian) ||
+///         lp(checkpoint_timestamp as u64 big-endian) || lp(blake3_smt_root) ] ||
+///     lp(u8(has_receipt)) || [ lp(poseidon_root) ||
+///         lp(leaf_index as u64 big-endian) || lp(snapshot_size as u64 big-endian) ] ||
+///     lp(answered_at as u64 big-endian)
+/// )
+/// ```
+///
+/// `lp` is [`length_prefixed`] (ADR-0005 framing). `content_hash` is the canonical
+/// lowercase hex the request carries. `ledger_root` and `poseidon_root` stay the
+/// canonical decimal strings the wire and the signature carry; length-prefixing
+/// them as ASCII keeps the digest reproducible without a curve stack. The presence bytes keep "absent" distinct from "present but
+/// empty" and stop an absent object from shifting the following fields.
+///
+/// A reason is only meaningful on a pending answer: a `debug_assert!` enforces that
+/// pairing in tests and debug builds, and the framing does not normalise a
+/// mispaired value — callers must pass `None` with every other status. See ADR-0031
+/// §4.
+#[cfg(feature = "persistence-challenge")]
+pub fn persistence_challenge_message(answer: &PersistenceChallengeAnswer<'_>) -> [u8; 32] {
+    debug_assert!(
+        answer.status == PersistenceChallengeStatus::Pending || answer.reason.is_none(),
+        "reason must be None unless status is Pending"
+    );
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(PERSISTENCE_CHALLENGE_PREFIX);
+    hasher.update(&length_prefixed(&answer.challenge_version.to_be_bytes()));
+    hasher.update(&length_prefixed(answer.status.as_str().as_bytes()));
+    hasher.update(&length_prefixed(
+        answer
+            .reason
+            .map_or("", |reason| reason.as_str())
+            .as_bytes(),
+    ));
+    hasher.update(&length_prefixed(answer.nonce.as_bytes()));
+    hasher.update(&length_prefixed(answer.content_hash.as_bytes()));
+    hasher.update(&length_prefixed(answer.shard_id.as_bytes()));
+    hasher.update(&length_prefixed(&[u8::from(answer.checkpoint.is_some())]));
+    if let Some(checkpoint) = &answer.checkpoint {
+        hasher.update(&length_prefixed(checkpoint.checkpoint_id.as_bytes()));
+        hasher.update(&length_prefixed(checkpoint.ledger_root.as_bytes()));
+        hasher.update(&length_prefixed(
+            &(checkpoint.tree_size as u64).to_be_bytes(),
+        ));
+        hasher.update(&length_prefixed(
+            &(checkpoint.checkpoint_timestamp as u64).to_be_bytes(),
+        ));
+        hasher.update(&length_prefixed(&checkpoint.blake3_smt_root));
+    }
+    hasher.update(&length_prefixed(&[u8::from(answer.receipt.is_some())]));
+    if let Some(receipt) = &answer.receipt {
+        hasher.update(&length_prefixed(receipt.poseidon_root.as_bytes()));
+        hasher.update(&length_prefixed(&receipt.leaf_index.to_be_bytes()));
+        hasher.update(&length_prefixed(&receipt.snapshot_size.to_be_bytes()));
+    }
+    hasher.update(&length_prefixed(&(answer.answered_at as u64).to_be_bytes()));
+    *hasher.finalize().as_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "persistence-challenge")]
+    fn challenge_fixture() -> PersistenceChallengeAnswer<'static> {
+        PersistenceChallengeAnswer {
+            challenge_version: 1,
+            status: PersistenceChallengeStatus::Proven,
+            reason: None,
+            nonce: "0123456789abcdef0123456789abcdef",
+            content_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            shard_id: "files",
+            checkpoint: Some(PersistenceChallengeCheckpoint {
+                checkpoint_id: "11111111-2222-3333-4444-555555555555",
+                ledger_root: "12345678901234567890",
+                tree_size: 9,
+                checkpoint_timestamp: 1_700_000_000,
+                blake3_smt_root: [0x44; 32],
+            }),
+            receipt: Some(PersistenceChallengeReceipt {
+                poseidon_root: "98765432109876543210",
+                leaf_index: 42,
+                snapshot_size: 43,
+            }),
+            answered_at: 1_700_000_100,
+        }
+    }
+
+    // ── persistence_challenge (ADR-0031 §4) ─────────────────────────────────
+
+    #[test]
+    #[cfg(feature = "persistence-challenge")]
+    fn persistence_challenge_status_strings_are_pinned() {
+        assert_eq!(PersistenceChallengeStatus::Proven.as_str(), "proven");
+        assert_eq!(PersistenceChallengeStatus::Pending.as_str(), "pending");
+        assert_eq!(PersistenceChallengeStatus::Unproven.as_str(), "unproven");
+        assert_eq!(PersistenceChallengeStatus::NotFound.as_str(), "not_found");
+    }
+
+    #[test]
+    #[cfg(feature = "persistence-challenge")]
+    fn persistence_challenge_reason_strings_are_pinned() {
+        assert_eq!(
+            PersistenceChallengeReason::AwaitingCheckpoint.as_str(),
+            "awaiting_checkpoint"
+        );
+        assert_eq!(
+            PersistenceChallengeReason::UntrustedAttestation.as_str(),
+            "untrusted_attestation"
+        );
+        assert_eq!(
+            PersistenceChallengeReason::SmtCommitPending.as_str(),
+            "smt_commit_pending"
+        );
+        assert_eq!(
+            PersistenceChallengeReason::NoAttestation.as_str(),
+            "no_attestation"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "persistence-challenge")]
+    fn persistence_challenge_message_is_deterministic_golden_vector() {
+        // Cross-impl conformance anchor: the route and the offline verifier must
+        // reproduce this exact digest. Do not change without updating every
+        // verifier and the pinned vector.
+        let m = persistence_challenge_message(&challenge_fixture());
+        assert_eq!(
+            hex_lower(&m),
+            "49f54c64624d5239f6e6364546c8144b45dd288fec6e1d58cb8d1885ff52fe18"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "persistence-challenge")]
+    fn persistence_challenge_message_field_sensitivity() {
+        let base = persistence_challenge_message(&challenge_fixture());
+
+        let mut a = challenge_fixture();
+        a.nonce = "fedcba9876543210fedcba9876543210";
+        assert_ne!(base, persistence_challenge_message(&a), "nonce matters");
+
+        let mut a = challenge_fixture();
+        a.content_hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        assert_ne!(
+            base,
+            persistence_challenge_message(&a),
+            "content_hash matters"
+        );
+
+        let mut a = challenge_fixture();
+        a.shard_id = "datasets";
+        assert_ne!(base, persistence_challenge_message(&a), "shard_id matters");
+
+        let mut a = challenge_fixture();
+        a.answered_at += 1;
+        assert_ne!(
+            base,
+            persistence_challenge_message(&a),
+            "answered_at matters"
+        );
+
+        let mut a = challenge_fixture();
+        a.checkpoint = None;
+        assert_ne!(
+            base,
+            persistence_challenge_message(&a),
+            "checkpoint presence matters"
+        );
+
+        let mut a = challenge_fixture();
+        a.receipt = None;
+        assert_ne!(
+            base,
+            persistence_challenge_message(&a),
+            "receipt presence matters"
+        );
+
+        let mut a = challenge_fixture();
+        a.checkpoint.as_mut().unwrap().tree_size += 1;
+        assert_ne!(
+            base,
+            persistence_challenge_message(&a),
+            "checkpoint.tree_size matters"
+        );
+
+        let mut awaiting = challenge_fixture();
+        awaiting.status = PersistenceChallengeStatus::Pending;
+        awaiting.reason = Some(PersistenceChallengeReason::AwaitingCheckpoint);
+        let awaiting = persistence_challenge_message(&awaiting);
+
+        let mut missing = challenge_fixture();
+        missing.status = PersistenceChallengeStatus::Pending;
+        missing.reason = Some(PersistenceChallengeReason::NoAttestation);
+        assert_ne!(
+            awaiting,
+            persistence_challenge_message(&missing),
+            "reason matters"
+        );
+    }
 
     #[test]
     fn record_key_and_global_key_are_stable() {
@@ -463,6 +784,11 @@ mod tests {
         assert_eq!(SBT_OPEN_PREFIX, b"OLY:SBT:OPEN:V1");
         assert_eq!(SBT_COMMIT_BIND_PREFIX, b"OLY:SBT:COMMIT:V1");
         assert_eq!(SNAPSHOT_PERSIST_PREFIX, b"OLY:SNAPSHOT:PERSIST:V1");
+        #[cfg(feature = "persistence-challenge")]
+        assert_eq!(
+            PERSISTENCE_CHALLENGE_PREFIX,
+            b"OLY:PERSISTENCE:CHALLENGE:V1"
+        );
         assert_eq!(SEP, b"|");
         assert_eq!(
             GLOBAL_SMT_KEY_CONTEXT,

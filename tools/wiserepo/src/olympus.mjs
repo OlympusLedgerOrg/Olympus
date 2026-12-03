@@ -46,11 +46,7 @@ export async function getOlympusContext() {
 // circuit_status — per-circuit artifact presence check
 // ---------------------------------------------------------------------------
 
-const CIRCUITS = [
-  "document_existence",
-  "non_existence",
-  "unified_canonicalization_inclusion_root_sign",
-];
+const CIRCUITS = ["document_existence", "unified_canonicalization_inclusion_root_sign"];
 
 // The ~60-byte PLACEHOLDER sentinel that build.rs writes for pre-setup stubs.
 // A file whose content starts with this string (ASCII) is a placeholder.
@@ -118,11 +114,7 @@ export async function getCircuitStatus() {
   }
 
   const allReady = Object.values(results).filter((c) => c.ready).length;
-  const productionCircuits = [
-    "document_existence",
-    "non_existence",
-    "unified_canonicalization_inclusion_root_sign",
-  ];
+  const productionCircuits = ["document_existence", "unified_canonicalization_inclusion_root_sign"];
   const productionReady = productionCircuits.every((c) => results[c]?.ready);
 
   return {

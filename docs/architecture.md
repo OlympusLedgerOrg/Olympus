@@ -133,7 +133,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 | BLAKE3 (domain-separated) | All ledger hashing, CD-HS-ST leaf/node hashes, global keys |
 | Ed25519 (ed25519-dalek) | Shard header signing, checkpoint roots |
 | Baby Jubjub + Poseidon (BN254) | ZK circuit commitments and EdDSA signatures |
-| Groth16 (native Rust / arkworks 0.6) | ZK proofs: `document_existence`, `non_existence`, `unified_section_commitment_inclusion_root` |
+| Groth16 (native Rust / arkworks 0.6) | ZK proofs: `document_existence`, `unified_section_commitment_inclusion_root` |
 | RISC Zero 3.1.0 | Fixed-image canonicalization receipt composed with Groth16 as `unified_canonicalization_inclusion_root` |
 | Tor (arti-client 0.31) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
 | RFC 3161 | Accredited TSA receipts on every checkpoint (`anchoring/rfc3161.rs`) |
@@ -174,7 +174,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 ├── pg-embed-local/                 pg_embed fork with workspace-local patches
 ├── migrations/                     sqlx migrations (0001 … 0052)
 ├── proofs/                         Circom circuits + setup pipeline
-│   ├── circuits/*.circom           document_existence, non_existence,
+│   ├── circuits/*.circom           document_existence,
 │   │                               unified_canonicalization_inclusion_root_sign
 │   ├── setup_circuits.sh           dev / single-contributor setup
 │   ├── phase2_ceremony.sh          multi-contributor v1.0 ceremony orchestration
@@ -279,13 +279,14 @@ for the implementation.
 
 ## ZK proof pipeline
 
-Three Circom circuits compile to Groth16 over BN254 (ADR-0045 removed
-`federation_quorum`; the explicit BJJ signature set attests quorums):
+Two Circom circuits compile to Groth16 over BN254. ADR-0045 removed
+`federation_quorum` (the explicit BJJ signature set attests quorums) and
+`non_existence` (anchored absence is `GET /monitor/proof/blake3/absence`;
+`/zk/prove` and `/zk/verify` answer the old identifier `410 Gone`):
 
 | Circuit | Purpose |
 |---|---|
 | `document_existence` | proves a document hash is in the Merkle root |
-| `non_existence` | proves a key is absent from a *caller-supplied* SMT root; no endpoint serves it until absence is anchored to the signed ledger (OLY-H2) |
 | `unified_canonicalization_inclusion_root_sign` | historical artifact stem for structured section commitment + Merkle inclusion + ledger-root SMT inclusion; it proves neither canonicalization nor signatures |
 
 The public `unified_canonicalization_inclusion_root` protocol composes a RISC

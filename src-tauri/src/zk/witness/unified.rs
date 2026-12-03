@@ -187,7 +187,7 @@ impl UnifiedWitness {
     }
 
     /// Compute the public `ledgerKeyHash = Poseidon(key_lo, key_hi)` commitment,
-    /// matching the in-circuit Σ-loop copied from `non_existence.circom`.
+    /// matching the in-circuit little-endian Σ-loop.
     pub fn ledger_key_hash(&self) -> Result<Fr, PoseidonError> {
         let lo = pack_le_bytes(&self.ledger_key[..16]);
         let hi = pack_le_bytes(&self.ledger_key[16..]);
@@ -236,7 +236,7 @@ impl UnifiedWitness {
             self.canonical_hash,
             &self.merkle_path,
             &self.merkle_indices,
-            NODE_DOMAIN, // node domain — matches existence / non_existence circuits.
+            NODE_DOMAIN, // node domain — matches the existence circuit.
         )?;
         if computed_merkle != self.merkle_root {
             return Err(UnifiedError::MerkleRootMismatch {
@@ -353,8 +353,8 @@ impl UnifiedWitness {
     }
 }
 
-/// Pack up to 16 little-endian bytes into a single Fr. Mirrors the Circom
-/// Σ-loop copied from `non_existence.circom`.
+/// Pack up to 16 little-endian bytes into a single Fr. Mirrors the circuit's
+/// Circom Σ-loop.
 fn pack_le_bytes(bytes: &[u8]) -> Fr {
     debug_assert!(bytes.len() <= 16);
     let mut acc = Fr::zero();

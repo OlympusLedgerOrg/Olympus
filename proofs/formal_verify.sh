@@ -23,7 +23,6 @@ SNARKJS="npx snarkjs"
 
 CIRCUITS=(
   "document_existence"
-  "non_existence"
 )
 
 # Parse CLI flags

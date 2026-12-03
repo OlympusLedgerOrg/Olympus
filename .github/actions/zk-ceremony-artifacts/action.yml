@@ -188,9 +188,10 @@ runs:
         set -euo pipefail
         # Build the converter once; reused for every circuit.
         cargo build --release -p olympus-desktop --bin export_ark_zkey
-        # All three circuits compiled by setup_circuits.sh. ADR-0030 removed
-        # redaction_validity; ADR-0045 removed federation_quorum.
-        for c in document_existence non_existence \
+        # Both circuits compiled by setup_circuits.sh. ADR-0030 removed
+        # redaction_validity; ADR-0045 removed federation_quorum and
+        # non_existence.
+        for c in document_existence \
                  unified_canonicalization_inclusion_root_sign; do
           in="proofs/build/${c}_final.zkey"
           out="proofs/build/${c}_final.ark.zkey"
@@ -207,7 +208,6 @@ runs:
         set -euo pipefail
         circuits=(
           document_existence
-          non_existence
           unified_canonicalization_inclusion_root_sign
         )
         for c in "${circuits[@]}"; do
