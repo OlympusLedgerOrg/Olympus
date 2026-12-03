@@ -26,6 +26,22 @@ pub struct RateLimitKey {
     pub ip: IpAddr,
 }
 
+/// Per-record bucket for the persistence-challenge route (ADR-0031 §4).
+/// Dedup is scoped per shard, so the shard is part of the key: the same hash in
+/// another shard is a different record and gets its own allowance.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ChallengeHashKey {
+    pub origin: RateLimitOrigin,
+    pub shard_id: String,
+    pub content_hash: String,
+}
+
+/// Per-origin bucket capping the route's share of the shared Tor budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChallengeOriginKey {
+    pub origin: RateLimitOrigin,
+}
+
 /// Cached result with the instant it was stored.
 pub struct Cached<T> {
     pub value: T,
@@ -62,6 +78,16 @@ pub struct AppState {
     /// default (overridable via env; see `quota_per_min` in
     /// [`AppState::new_with_error`]).
     pub reg_rate_limiter: Arc<DefaultKeyedRateLimiter<RateLimitKey>>,
+    /// Persistence-challenge per-`(origin, shard, hash)` governor (ADR-0031
+    /// §4): 6/min by default. The shared 60/min bucket is charged before this
+    /// runs, so it bounds the route rather than isolating it.
+    #[cfg(feature = "federation")]
+    pub challenge_hash_limiter: Arc<DefaultKeyedRateLimiter<ChallengeHashKey>>,
+    /// Persistence-challenge per-origin ceiling (ADR-0031 §4): 20/min by
+    /// default, leaving the bulk of the shared Tor bucket for checkpoint
+    /// gossip and cosigning.
+    #[cfg(feature = "federation")]
+    pub challenge_origin_limiter: Arc<DefaultKeyedRateLimiter<ChallengeOriginKey>>,
     /// Server-side Baby JubJub authority key for ZK unified circuit signing.
     /// Loaded from `OLYMPUS_BJJ_AUTHORITY_KEY` (32-byte hex) at startup.
     /// `None` when the env var is absent — unified proves will return 503.
@@ -199,6 +225,17 @@ impl AppState {
             30,
         )));
 
+        #[cfg(feature = "federation")]
+        let challenge_hash_limiter = Arc::new(RateLimiter::keyed(quota_per_min(
+            "OLYMPUS_CHALLENGE_PER_MIN_PER_HASH",
+            6,
+        )));
+        #[cfg(feature = "federation")]
+        let challenge_origin_limiter = Arc::new(RateLimiter::keyed(quota_per_min(
+            "OLYMPUS_CHALLENGE_PER_MIN_PER_ORIGIN",
+            20,
+        )));
+
         Self {
             pool,
             db_error,
@@ -206,6 +243,10 @@ impl AppState {
             stats_cache: Arc::new(Mutex::new(None)),
             rate_limiter,
             reg_rate_limiter,
+            #[cfg(feature = "federation")]
+            challenge_hash_limiter,
+            #[cfg(feature = "federation")]
+            challenge_origin_limiter,
             bjj_authority_key: None,
             bjj_authority_pubkey: None,
             bjj_trusted_issuers: Vec::new(),

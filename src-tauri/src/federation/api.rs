@@ -366,6 +366,12 @@ pub fn tor_router() -> Router<AppState> {
                 super::checkpoint_cosign::MAX_CHECKPOINT_COSIGN_BYTES,
             )),
         )
+        .route(
+            "/federation/persistence-challenge",
+            post(super::persistence_challenge::persistence_challenge).layer(DefaultBodyLimit::max(
+                super::persistence_challenge::MAX_CHALLENGE_BYTES,
+            )),
+        )
 }
 
 /// POST /federation/identity/rotate — wipe the persisted hidden-service

@@ -67,20 +67,10 @@ pub(super) async fn get_record(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let row = sqlx::query_as::<_, IngestRow>(
-        "SELECT proof_id, record_id, shard_id, record_type, content_hash, merkle_root,
-                ledger_entry_hash, ts, batch_id, poseidon_root, snapshot_root, canonicalization, merkle_proof_json, original_hash, snapshot_path, snapshot_sig, snapshot_index, snapshot_size, original_root
-         FROM ingest_records
-         WHERE proof_id = $1
-         LIMIT 1",
-    )
-    .bind(&proof_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Record not found."))?;
-
-    let mut response = row_to_proof_response(&row, false);
+    let mut response = proof_response_for_id(pool, &proof_id)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Record not found."))?;
     response.signature_public_key = authority_public_key_json(&state);
     Ok(Json(response))
 }
