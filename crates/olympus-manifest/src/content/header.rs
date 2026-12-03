@@ -5,7 +5,6 @@
 use ed25519_dalek::SigningKey;
 use olympus_crypto::signature_envelope::{
     DomainSeparator, SignatureEnvelopeError, SignatureEnvelopeV3, SignatureSuite,
-    SignatureVerificationMode,
 };
 
 use super::domains::{h, lp_into, Domain};
@@ -72,8 +71,8 @@ pub struct DatasetHeader {
     pub suite: SignatureSuite,
     /// Authenticated key-directory identifier for the Ed25519 key.
     pub ed25519_key_id: String,
-    /// Key-directory identifier for ML-DSA-65, empty for Ed25519.
-    pub ml_dsa_65_key_id: String,
+    /// Key-directory identifier for SLH-DSA-SHA2-256s, empty for Ed25519.
+    pub pq_key_id: String,
 }
 
 /// Header or signature verification failure.
@@ -88,6 +87,9 @@ pub enum HeaderError {
     /// Suite and key identifiers have an invalid combination.
     #[error("invalid signature suite or key identifiers")]
     InvalidSuite,
+    /// A hybrid header was verified without a pinned post-quantum key.
+    #[error("a hybrid header must be verified with a pinned post-quantum key")]
+    PinnedKeyRequired,
     /// A listed profile has no published conformance vectors (RFC §0a).
     #[error("profile {0} has no published conformance vectors")]
     UnpublishedProfile(String),
@@ -171,11 +173,11 @@ impl DatasetHeader {
         let similarity_root = r.fixed()?;
         let suite = match r.string()?.as_str() {
             "ed25519" => SignatureSuite::Ed25519,
-            "hybrid-ed25519-ml-dsa-65" => SignatureSuite::HybridEd25519MlDsa65,
+            "hybrid-ed25519-slh-dsa-sha2-256s" => SignatureSuite::HybridEd25519SlhDsaSha2_256s,
             _ => return Err(HeaderError::InvalidEncoding),
         };
         let ed25519_key_id = r.string()?;
-        let ml_dsa_65_key_id = r.string()?;
+        let pq_key_id = r.string()?;
         if r.offset != bytes.len() {
             return Err(HeaderError::InvalidEncoding);
         }
@@ -206,7 +208,7 @@ impl DatasetHeader {
             unfingerprinted_count,
             suite,
             ed25519_key_id,
-            ml_dsa_65_key_id,
+            pq_key_id,
         };
         if header.encode()?.as_slice() != bytes {
             return Err(HeaderError::InvalidEncoding);
@@ -233,12 +235,12 @@ impl DatasetHeader {
                 return Err(ContentError::FieldTooLong(name).into());
             }
         }
-        if u32::try_from(self.ml_dsa_65_key_id.len()).is_err() {
-            return Err(ContentError::FieldTooLong("ml_dsa_65_key_id").into());
+        if u32::try_from(self.pq_key_id.len()).is_err() {
+            return Err(ContentError::FieldTooLong("pq_key_id").into());
         }
         match self.suite {
-            SignatureSuite::Ed25519 if self.ml_dsa_65_key_id.is_empty() => (),
-            SignatureSuite::HybridEd25519MlDsa65 if !self.ml_dsa_65_key_id.is_empty() => (),
+            SignatureSuite::Ed25519 if self.pq_key_id.is_empty() => (),
+            SignatureSuite::HybridEd25519SlhDsaSha2_256s if !self.pq_key_id.is_empty() => (),
             _ => return Err(HeaderError::InvalidSuite),
         }
         require_published(
@@ -320,11 +322,7 @@ impl DatasetHeader {
             "signature_suite",
         )?;
         lp_into(&mut out, self.ed25519_key_id.as_bytes(), "ed25519_key_id")?;
-        lp_into(
-            &mut out,
-            self.ml_dsa_65_key_id.as_bytes(),
-            "ml_dsa_65_key_id",
-        )?;
+        lp_into(&mut out, self.pq_key_id.as_bytes(), "pq_key_id")?;
         Ok(out)
     }
 
@@ -345,13 +343,10 @@ impl DatasetHeader {
         ))
     }
 
-    /// Verify against a key resolved by the caller from an authenticated key
-    /// directory. `key_id` is the identifier used for that lookup.
-    pub fn verify(
+    fn check_envelope_binding(
         &self,
         envelope: &SignatureEnvelopeV3,
         key_id: &str,
-        trusted_key: &[u8; 32],
     ) -> Result<(), HeaderError> {
         let digest = self.digest()?;
         if envelope.suite != self.suite
@@ -361,14 +356,46 @@ impl DatasetHeader {
         {
             return Err(HeaderError::EnvelopeMismatch);
         }
-        let mode = match self.suite {
-            SignatureSuite::Ed25519 => SignatureVerificationMode::ClassicalRequired,
-            SignatureSuite::HybridEd25519MlDsa65 => SignatureVerificationMode::HybridRequired,
+        Ok(())
+    }
+
+    /// Verify an Ed25519-suite header against a key resolved by the caller
+    /// from an authenticated key directory. `key_id` is the identifier used
+    /// for that lookup. A hybrid header is refused here: its post-quantum key
+    /// must be pinned, so use [`Self::verify_hybrid`].
+    pub fn verify(
+        &self,
+        envelope: &SignatureEnvelopeV3,
+        key_id: &str,
+        trusted_key: &[u8; 32],
+    ) -> Result<(), HeaderError> {
+        self.check_envelope_binding(envelope, key_id)?;
+        let verified = match self.suite {
+            SignatureSuite::Ed25519 => envelope.verify_classical()?,
+            SignatureSuite::HybridEd25519SlhDsaSha2_256s => {
+                return Err(HeaderError::PinnedKeyRequired);
+            }
         };
-        let verified = envelope.verify(mode)?;
         if &verified.ed25519_public_key != trusted_key {
             return Err(HeaderError::EnvelopeMismatch);
         }
+        Ok(())
+    }
+
+    /// Verify a hybrid header against both public keys resolved by the caller
+    /// from an authenticated key directory (ADR-0046 key pins).
+    pub fn verify_hybrid(
+        &self,
+        envelope: &SignatureEnvelopeV3,
+        key_id: &str,
+        trusted_key: &[u8; 32],
+        trusted_pq_key: &[u8],
+    ) -> Result<(), HeaderError> {
+        self.check_envelope_binding(envelope, key_id)?;
+        if self.suite != SignatureSuite::HybridEd25519SlhDsaSha2_256s {
+            return Err(HeaderError::InvalidSuite);
+        }
+        envelope.verify_hybrid_with_keys(trusted_key, trusted_pq_key)?;
         Ok(())
     }
 }
@@ -464,7 +491,7 @@ mod tests {
             unfingerprinted_count: 1,
             suite: SignatureSuite::Ed25519,
             ed25519_key_id: "key-1".into(),
-            ml_dsa_65_key_id: String::new(),
+            pq_key_id: String::new(),
         }
     }
 
@@ -723,8 +750,8 @@ mod tests {
         let key = SigningKey::from_bytes(&[7; 32]);
         let envelope = header.sign_ed25519(&key).unwrap();
         let mut changed = header.clone();
-        changed.suite = SignatureSuite::HybridEd25519MlDsa65;
-        changed.ml_dsa_65_key_id = "pq".into();
+        changed.suite = SignatureSuite::HybridEd25519SlhDsaSha2_256s;
+        changed.pq_key_id = "pq".into();
         assert!(matches!(
             changed.verify(&envelope, "key-1", &key.verifying_key().to_bytes()),
             Err(HeaderError::EnvelopeMismatch)
@@ -734,6 +761,38 @@ mod tests {
         assert!(matches!(
             changed.encode(),
             Err(HeaderError::CommitmentMismatch)
+        ));
+    }
+
+    #[test]
+    fn hybrid_header_is_refused_without_a_pinned_pq_key() {
+        use olympus_crypto::signature_envelope::{
+            DomainSeparator, SignatureEnvelopeV3, SIGNATURE_ENVELOPE_V3_SCHEMA,
+        };
+        let mut hybrid = header();
+        hybrid.suite = SignatureSuite::HybridEd25519SlhDsaSha2_256s;
+        hybrid.pq_key_id = "pq".into();
+        let envelope = SignatureEnvelopeV3 {
+            schema: SIGNATURE_ENVELOPE_V3_SCHEMA.to_owned(),
+            suite: hybrid.suite,
+            domain_separator: DomainSeparator::new(DOMAIN).unwrap(),
+            payload_digest: hybrid.digest().unwrap(),
+            signatures: vec![],
+        };
+        // Why: the binding checks pass, so the refusal is the missing pin and
+        // not an envelope mismatch. A hybrid header carries no key of its own.
+        assert!(matches!(
+            hybrid.verify(&envelope, "key-1", &[7; 32]),
+            Err(HeaderError::PinnedKeyRequired)
+        ));
+        // A classical header is not accepted through the hybrid entry point.
+        let classical = header();
+        let classical_envelope = classical
+            .sign_ed25519(&SigningKey::from_bytes(&[7; 32]))
+            .unwrap();
+        assert!(matches!(
+            classical.verify_hybrid(&classical_envelope, "key-1", &[7; 32], &[0; 64]),
+            Err(HeaderError::InvalidSuite)
         ));
     }
 }

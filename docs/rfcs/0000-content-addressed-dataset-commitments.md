@@ -507,7 +507,7 @@ suite is a header field, so it is covered by `header_digest`:
 | Header `suite` | Envelope suite | Verification mode | Status |
 |---|---|---|---|
 | `ed25519` | `ed25519` | `ClassicalRequired` | available now; the v1 launch suite |
-| `hybrid-ed25519-ml-dsa-65` | `hybrid-ed25519-ml-dsa-65` | `HybridRequired`: both legs must verify | blocked until an ML-DSA-65 implementation is accepted and audited (prototype item 6) |
+| `hybrid-ed25519-slh-dsa-sha2-256s` | `hybrid-ed25519-slh-dsa-sha2-256s` | `verify_hybrid_with_keys`: both legs must verify against pinned keys (ADR-0046) | blocked until an SLH-DSA implementation is accepted and audited (prototype item 6) |
 
 Both cases use domain separator `OLY:DATASET:HEADER:V1` and payload digest
 `header_digest` (32 bytes).
