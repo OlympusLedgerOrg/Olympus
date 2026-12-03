@@ -196,15 +196,20 @@ submitter-scoped "is my record still in the tree you are signing?" probe.
   short-circuit, `untrusted_attestation` outranks `awaiting_checkpoint`, and the
   flag is consulted only on a *non-existence* result.
   - `proven` — `prove` returns an existence proof folding to the attested shard
-    root **and** at least one trusted `CheckpointAuthority` issuer verifies the
-    attestation with a validity window covering the checkpoint timestamp. That
-    is the same trust anchor the BLAKE3 membership route computes, including
-    its non-empty `bjj_trusted_issuers` gate; a root no third party would
-    accept is not a `proven`.
+    root, the leaf's `value_hash` equals the challenged `content_hash`, **and**
+    at least one trusted `CheckpointAuthority` issuer verifies the attestation
+    with a validity window covering the checkpoint timestamp. The value check is
+    not redundant with the fold: a leaf rewritten at the same key still folds,
+    but it is no longer the record the caller asked about. The trust anchor is
+    the same one the BLAKE3 membership route computes, including its non-empty
+    `bjj_trusted_issuers` gate; a root no third party would accept is not a
+    `proven`.
   - `pending` / `awaiting_checkpoint` — `prove` returns an existence proof, but
     it folds to the live root and not to the attested one: the latest
     checkpoint predates the leaf (the staleness the absence route answers with
-    `409`).
+    `409`). A *non-existence* proof that does not fold to the attested root also
+    answers this: absence relative to a state the checkpoint does not sign is
+    not evidence of absence, so it must not reach `unproven`.
   - `pending` / `untrusted_attestation` — no trusted in-window
     `CheckpointAuthority` key verifies the attestation. Trust is checked before
     the fold and independently of it, so this answer does not depend on the
