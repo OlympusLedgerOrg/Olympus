@@ -242,6 +242,47 @@ Its eligibility never uses a signer-claimed time.
    and Bitcoin proof of work. A high-assurance verifier requires OpenTimestamps
    evidence, and the default accepts either and reports which it used.
 
+### Non-guarantees and fail-closed behaviour
+
+The rules above are only as strong as what they rest on. Stated plainly:
+
+- **Not a signing-time window.** `T` is an upper bound on when the digest
+  existed. It does not show the signature was made at or after `valid_from`: a
+  signature made before the window, with evidence that also falls inside it,
+  passes item 3. The rule limits late use of a key, not early use.
+- **Block-header time is not a strict bound.** A Bitcoin header's time is
+  constrained against earlier blocks (it must exceed their median and may not
+  run far ahead of network time), not against when the block was published.
+  A verifier therefore compares a cutoff against `T` plus an explicit skew
+  allowance, and treats evidence whose `T` falls within that allowance of a
+  cutoff as past it. The allowance is a verifier parameter, not a constant this
+  ADR fixes (open question).
+- **A header proof is not chain membership.** Linking a proof to a block header
+  shows nothing unless the header is authenticated. A verifier must hold a
+  header chain it has checked for proof of work, or a pinned checkpoint of one,
+  and require a configured confirmation depth above the block. It must not
+  cache an accepted result across a reorganisation: evidence is re-checked at
+  each verification, and a block no longer in the best chain is no evidence.
+  Without such a chain the evidence counts as absent (item 4), never as
+  accepted.
+- **The trust chain is classical.** ADR-0041 role approvals are Baby Jubjub
+  signatures, which a quantum attacker can forge. Such an attacker could extend
+  a bundle-supplied chain with a successor that lists an attacker-held SLH-DSA
+  key, and the window and cutoff checks would accept it. So the SLH-DSA leg
+  protects keys the verifier already trusts, and is **not** quantum-resistant
+  for a key introduced through the chain alone. A verifier reports which basis
+  it used (`pinned-key` or `classical-chain`), and may claim post-quantum
+  assurance only for `pinned-key`. Anchoring the trust history with a
+  post-quantum signature is an open question.
+- **Freshness.** An exporter can supply a chain that ends before a compromise
+  cutoff was recorded. A verifier without newer state of its own therefore
+  cannot show it has the current head. Its result carries the head's sequence
+  and age, compromise-cutoff checks cover only what that chain records, and the
+  result is labelled `head-unverified`. A high-assurance verifier fails closed
+  unless it holds a head obtained over an authenticated channel whose sequence
+  is no lower than the chain it was given, and in every mode an expired
+  `expires_at` fails closed.
+
 This rule governs the SLH-DSA leg only. The BJJ legs keep their present rules,
 including the signed-time limitation above. Whether to move them onto the same
 evidence-based rule is an open question.
@@ -320,6 +361,10 @@ removed while a caller still names it.
 - How ADR-0041's `TrustedIssuer` carries a post-quantum key, which is an
   amendment to a Proposed ADR that is not yet implemented. Until it is, the
   eligibility rules apply to a statically pinned key set with no rotation.
+- The post-quantum anchor for the trust history, which decides whether
+  `classical-chain` results can ever claim post-quantum assurance, and the skew
+  allowance and confirmation depth for Bitcoin evidence. Both are policy
+  values the owner sets; the non-guarantees above hold until they are.
 - Whether to add Rekor entries as acceptable time evidence, and whether the
   BJJ legs should move onto the evidence-based eligibility rule.
 - Whether the standalone `hybrid-ed25519-slh-dsa-*` request envelope should
