@@ -313,7 +313,11 @@ impl SignatureEnvelopeV3 {
     /// its own public keys, which anyone can replace with their own, so a
     /// post-quantum leg checked against the carried key adds no authenticity.
     /// A carried key that is not the trusted one is reported as that leg's
-    /// `VerificationFailed` before any signature is checked. Without the
+    /// `VerificationFailed`. The order differs by leg: the Ed25519 signature
+    /// is first checked against the carried key (it must be internally valid),
+    /// and only then is that key compared with the trusted one. For the
+    /// SLH-DSA leg the key is compared first, so a non-pinned key is rejected
+    /// before its signature is checked. Without the
     /// `slh-dsa` feature this fails closed with `UnsupportedAlgorithm`.
     pub fn verify_hybrid_with_keys(
         &self,
@@ -1099,9 +1103,16 @@ mod tests {
 
         #[test]
         fn signing_key_decoding_rejects_wrong_lengths() {
-            assert!(SlhDsaSigningKey::from_bytes(&[0u8; 127]).is_err());
-            assert!(SlhDsaSigningKey::from_bytes(&[0u8; 129]).is_err());
-            assert!(SlhDsaSigningKey::from_bytes(&[]).is_err());
+            // Each wrong length is rejected for the length itself: a
+            // correctly sized key would decode, as `pq_key` shows.
+            for bad in [&[0u8; 127][..], &[0u8; 129][..], &[][..]] {
+                assert_eq!(
+                    SlhDsaSigningKey::from_bytes(bad).unwrap_err(),
+                    SlhDsaKeyError,
+                    "length {} must be rejected as a malformed key",
+                    bad.len()
+                );
+            }
         }
 
         #[test]
