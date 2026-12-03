@@ -141,10 +141,15 @@ the whole input space*:
 
 * any wrong array length is rejected,
 * any non-binary path index is rejected (at the first offending position),
-* an index that doesn't LSB-reconstruct its leaf position is rejected
-  (anti-leaf-reuse, audit L4-C),
+* a `leaf_index` at or past `tree_size` is rejected when `tree_size > 0`, and
+  any `leaf_index` is accepted when `tree_size == 0`,
 * the Merkle-root round-trip is self-consistent for arbitrary field values, and
   any other root is a `RootMismatch`.
+
+`ExistenceWitness::new` does not check that `path_indices` reconstruct
+`leaf_index`, so these tests do not cover it. That binding is a circuit
+constraint: `document_existence.circom` accumulates `pathIndices` into
+`indexAccum` and enforces `leafIndex === indexAccum[depth]`.
 
 These need neither the `prover` feature nor any artifact, so they run in the
 lean (`--no-default-features`) test job:

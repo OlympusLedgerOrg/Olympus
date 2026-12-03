@@ -9,7 +9,7 @@ vi.mock("../lib/storage", () => ({
   getStoredApiKey: vi.fn(() => ""),
 }));
 
-import { verifyAnchoredExistence, verifyZkProof } from "../lib/api";
+import { verifyAnchoredExistence, verifyZkProof, type ZkVerifyResponse } from "../lib/api";
 import { getStoredApiKey } from "../lib/storage";
 import { useAuditProof } from "./useAuditProof";
 
@@ -219,6 +219,53 @@ describe("useAuditProof", () => {
       await result.current.audit();
     });
     expect(mockedVerifyZkProof).not.toHaveBeenCalled();
+  });
+
+  it("a bundle replaced mid-audit discards that audit's late response", async () => {
+    // The paste field stays enabled while verifying, so the old audit's
+    // response can land after the replacement has already been rejected.
+    let resolveVerify!: (v: ZkVerifyResponse) => void;
+    mockedVerifyZkProof.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveVerify = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useAuditProof());
+    act(() =>
+      result.current.onBundleText(
+        JSON.stringify({
+          circuit: "document_existence",
+          proof_json: "{}",
+          public_signals: ["a", "b"],
+        }),
+      ),
+    );
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.audit();
+    });
+    expect(result.current.stage).toBe("verifying");
+
+    act(() =>
+      result.current.onBundleText(
+        JSON.stringify({
+          circuit: "non_existence",
+          proof_json: "{}",
+          public_signals: ["1", "2"],
+        }),
+      ),
+    );
+    expect(result.current.stage).toBe("error");
+
+    await act(async () => {
+      resolveVerify({ valid: true, circuit: "document_existence" });
+      await pending;
+    });
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/unknown circuit/);
+    expect(result.current.result).toBeNull();
+    expect(result.current.anchor).toBeNull();
   });
 
   it("onBundleText surfaces an error on malformed JSON", () => {

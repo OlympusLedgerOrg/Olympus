@@ -134,17 +134,25 @@ export function useAuditProof() {
   // state for rendering, but we mirror it in a ref so the callback can read
   // the latest value without depending on a stale closure.
   const parsedRef = useRef<ParsedBundle | null>(null);
+  // Bumped whenever the bundle changes or an audit starts. Async work
+  // (reading a dropped file, an audit round-trip) captures it and drops its
+  // result if it moved: the bundle field stays editable while verifying, so
+  // a late response would otherwise overwrite whatever replaced it.
+  const generationRef = useRef(0);
 
   const reset = useCallback(() => {
+    generationRef.current += 1;
     parsedRef.current = null;
     setState(INITIAL);
   }, []);
 
   const onBundleFile = useCallback(async (file: File) => {
+    const generation = ++generationRef.current;
     parsedRef.current = null;
     setState({ ...INITIAL, bundleName: file.name });
     try {
       const text = await file.text();
+      if (generation !== generationRef.current) return;
       const parsed = parseBundle(JSON.parse(text));
       parsedRef.current = parsed;
       setState({
@@ -156,6 +164,7 @@ export function useAuditProof() {
         error: null,
       });
     } catch (e) {
+      if (generation !== generationRef.current) return;
       setState((prev) => ({
         ...prev,
         stage: "error",
@@ -165,6 +174,7 @@ export function useAuditProof() {
   }, []);
 
   const onBundleText = useCallback((text: string) => {
+    generationRef.current += 1;
     if (!text.trim()) {
       parsedRef.current = null;
       setState(INITIAL);
@@ -198,6 +208,7 @@ export function useAuditProof() {
   const audit = useCallback(async () => {
     const parsed = parsedRef.current;
     if (!parsed) return;
+    const generation = ++generationRef.current;
     setState((prev) => ({
       ...prev,
       stage: "verifying",
@@ -242,8 +253,10 @@ export function useAuditProof() {
         }
       }
 
+      if (generation !== generationRef.current) return;
       setState((prev) => ({ ...prev, stage: "done", result, anchor }));
     } catch (e) {
+      if (generation !== generationRef.current) return;
       setState((prev) => ({
         ...prev,
         stage: "error",
