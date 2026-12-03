@@ -285,7 +285,13 @@ The rules above are only as strong as what they rest on. Stated plainly:
   protects keys the verifier already trusts, and is **not** quantum-resistant
   for a key introduced through the chain alone. A verifier reports which basis
   it used (`pinned-key` or `classical-chain`), and may claim post-quantum
-  assurance only for `pinned-key`. Anchoring the trust history with a
+  assurance only for `pinned-key`. A result is `pinned-key` only when the
+  SLH-DSA public key (or its key id) was configured out of band by the
+  verifier's operator, or was accepted from a trust-history snapshot before the
+  verifier's own cutoff for when classical signatures stop being trusted, and
+  the key was matched by exact bytes without consulting a chain supplied with
+  the artifact. Any key resolved through a chain delivered with the artifact is
+  `classical-chain`. Anchoring the trust history with a
   post-quantum signature is an open question.
 - **Freshness.** An exporter can supply a chain that ends before a compromise
   cutoff was recorded. A verifier without newer state of its own therefore
@@ -319,7 +325,9 @@ evidence-based rule is an open question.
   on the checkpoint cron, not on the ingest path. The cost has not been
   measured here and must be before the parameter set is final.
 - **Checkpoints become PQ-forgery resistant** for the first time, for the
-  statement and both attestations, at the cost of a second persisted key.
+  statement and both attestations, at the cost of a second persisted key. This
+  holds only for a verifier whose result is `pinned-key` (see "Non-guarantees
+  and fail-closed behaviour"); a `classical-chain` result does not claim it.
 - **A conservative second assumption.** The hybrid is now classical
   (Ed25519 or BJJ) plus hash-based. Neither leg depends on lattices.
 - **Dependencies.** The Rust crate for SLH-DSA, a JavaScript implementation for
