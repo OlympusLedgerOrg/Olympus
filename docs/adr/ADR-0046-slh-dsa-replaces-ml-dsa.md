@@ -272,8 +272,21 @@ The rules above are only as strong as what they rest on. Stated plainly:
   and best-chain selection by most cumulative work, not by length or by the
   first chain seen. The chain view must itself be recent: it is subject to the
   same `max_head_age` rule as the trust-chain head, since a stale view can end
-  on a branch that has since been displaced. The confirmation depth is a
-  policy value the owner sets (open question). It must not
+  on a branch that has since been displaced. The view comes from the
+  verifier's own full node or from several independently operated sources
+  whose best tips agree; one source is never enough. Its age is measured from
+  the verifier's own clock to the moment the view's best tip was last
+  confirmed against those sources, not from a time the source reports. A
+  recent query does not show the view is synchronized: the verifier also
+  requires the tip's most recent header time to be near its own clock, within a
+  verifier parameter (open question), and otherwise treats the view as stale.
+  This does not defend against an eclipse of every source the verifier asks, so
+  a verifier whose only view comes from one network path reports that
+  limitation. A missing, stale, unsynchronized, disagreeing or unverifiable
+  view fails closed, the same as no evidence (item 4). Chain validation does
+  not make header time a strict publication-time bound and does not establish
+  a UTC cutoff. The confirmation depth is a policy value the owner sets (open
+  question). It must not
   cache an accepted result across a reorganisation: evidence is re-checked at
   each verification, and a block no longer in the best chain is no evidence.
   Without such a chain the evidence counts as absent (item 4), never as
