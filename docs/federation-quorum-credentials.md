@@ -97,39 +97,23 @@ response carries `quorum: {threshold, total_signers, valid_signatures,
 satisfied}`. This is the authoritative check and needs no federation feature —
 any party with the pinned pubkeys can replicate it offline.
 
-## Optional ZK attestation (next-phase)
+## No ZK attestation (removed by ADR-0045)
 
-The `federation_quorum` Circom circuit
-(`proofs/circuits/federation_quorum.circom`) proves "**≥ M of these N pinned
-signers co-signed**" **without revealing which subset signed** — the per-slot
-`enabled` selector vector is private; the pinned pubkey set and threshold are
-public. It instantiates one `circomlib` `EdDSAPoseidonVerifier` per slot (gated
-by the selector bit) and enforces `sum(enabled) ≥ threshold`.
-
-Status — **ceremony-pending**, mirroring the `unified-circuit` gate:
-
-- The circuit, the Rust witness (`zk::witness::quorum`), the prover
-  (`prove_quorum`), and the verifier (`federation_quorum_verifier`) are all
-  authored and wired behind the `quorum-circuit` cargo feature (off by default).
-- The trusted-setup ceremony has not been run, so the vkey is a placeholder and
-  `build.rs` stubs the artifacts. Until a real vkey is staged, proof generation
-  is skipped (issuance still succeeds via the explicit signature set) and
-  verification of any stored proof fails closed.
-- `proofs/setup_circuits.sh` builds the `federation_quorum` artifacts alongside
-  the others; gating is Rust-only. `FEDERATION_QUORUM_N = 8` (a pinned set
-  larger than 8 still verifies via the explicit signature set but cannot be
-  proved by the current circuit).
-
-To bring the ZK path online: run the Phase-2 ceremony for `federation_quorum`
-(see `proofs/phase2_ceremony.sh`), stage the real vkey, and build with
-`--features quorum-circuit`.
+There used to be a feature-gated `federation_quorum` Groth16 circuit meant to
+prove "≥ M of these N pinned signers co-signed" without revealing which subset
+signed. It never had a trusted setup and nothing read its proofs, and ADR-0045
+removed it with its `quorum-circuit` feature. Its hiding goal protected
+nothing: the node stores every co-signature in clear in
+`credential_quorum_signatures`. The explicit signature set above is the only
+quorum mechanism, and there is no limit on `N` beyond what issuance validates.
 
 ## Schema (migration 0032)
 
 - `key_credentials.quorum_threshold INTEGER` — `M`; NULL on single-sig rows.
 - `key_credentials.quorum_signers JSONB` — pinned `N` set.
-- `key_credentials.quorum_proof JSONB` / `quorum_proof_signals JSONB` — optional
-  ZK proof + its public signals (NULL pre-ceremony).
+- `key_credentials.quorum_proof JSONB` / `quorum_proof_signals JSONB` — no
+  longer written (the circuit was removed by ADR-0045); dropped in ADR-0045's
+  final column migration.
 - `credential_quorum_signatures` — one row per `(credential, signer)`; the
   UNIQUE constraint makes a double-submitted signer a no-op.
 
@@ -137,14 +121,13 @@ To bring the ZK path online: run the Phase-2 ceremony for `federation_quorum`
 
 - `OLYMPUS_FEDERATION_QUORUM_THRESHOLD` — default `M`; issuance requires
   `2 ≤ M ≤ N`.
-- Build features: `federation` (peer co-sign transport) and, for the optional ZK
-  attestation, `quorum-circuit`.
+- Build features: `federation` (peer co-sign transport).
 
 ---
 
 ## Appendix: Design Rationale & Gating Decision
 
-_Folded in from the 2026-05-26 design/gating audit record (consolidated here per security audit V4). The explicit M-of-N signature-set quorum is production code — always compiled and unit-tested; the privacy-preserving ZK attestation (`federation_quorum` circuit) is gated next-phase behind the `quorum-circuit` cargo feature (off by default)._
+_Folded in from the 2026-05-26 design/gating audit record (consolidated here per security audit V4). The explicit M-of-N signature-set quorum is production code — always compiled and unit-tested. The privacy-preserving ZK attestation (`federation_quorum` circuit) that this record gated as next-phase was later removed by ADR-0045._
 
 ## Why this design (not EVM / not a new chain)
 
@@ -160,11 +143,11 @@ on-chain multisig. It works offline, has no chain dependency, and the existing
 | Layer | What it proves | Status | Trust |
 |-------|----------------|--------|-------|
 | Explicit signature set (`crate::quorum`) | `M` distinct pinned signers each produced a valid BJJ-EdDSA signature over the quorum message | **Production** — always compiled, unit-tested | Authoritative |
-| ZK quorum proof (`federation_quorum` circuit) | `≥ M of N` signed **without revealing which** | **Next-phase** — ceremony-pending, `--features quorum-circuit` | Privacy add-on; never the sole check |
+| ZK quorum proof (`federation_quorum` circuit) | `≥ M of N` signed **without revealing which** | **Removed** (ADR-0045) — never had a trusted setup | — |
 
-The explicit set is the security-critical mechanism. The ZK proof is an optional
-privacy layer (hides *which* peers signed); it is never the only thing standing
-between a holder and a valid credential.
+The explicit set is the only mechanism. The ZK proof was planned as an optional
+privacy layer hiding *which* peers signed, but the node stores every
+co-signature in clear, so it would have hidden nothing; ADR-0045 removed it.
 
 ## Security properties (explicit set)
 
@@ -186,44 +169,3 @@ between a holder and a valid credential.
   peer's local `cosign_credential_types` policy, and always recomputes
   `commit_id` itself — it never signs an opaque digest. The requester's own
   quorum signature authenticates the request.
-
-## ZK circuit soundness sketch (`federation_quorum.circom`)
-
-- `enabled[i]` constrained binary.
-- One `circomlib` `EdDSAPoseidonVerifier` per slot, gated by `enabled[i]`: a slot
-  with `enabled=1` MUST carry a signature that verifies under the public pinned
-  pubkey `(signerAx[i], signerAy[i])` over `msg`.
-- Slots bound 1:1 to the **distinct** public pinned pubkeys (host de-dupes), so
-  the enabled count = distinct members who signed.
-- `sum(enabled) ≥ threshold` enforced by an in-circuit comparator.
-- Privacy: only the `enabled[]` selector is private, so the proof reveals the
-  *count* meets threshold but not *which* members signed.
-- Padding: when the real set < `N`, trailing slots repeat the last real pubkey
-  (`enabled=0`) and borrow an on-curve `(R8, S)` from an enabled slot so the
-  unconditional in-circuit scalar-mults stay satisfiable.
-
-## Ceremony-pending caveats
-
-- No trusted setup has been run for `federation_quorum`; the committed vkey is a
-  placeholder (gitignored, stubbed by `build.rs`). Proof generation/verification
-  is therefore inert until `--features quorum-circuit` is built against a real
-  vkey.
-- The circuit and Rust witness have NOT been exercised end-to-end (no circom
-  compilation / ceremony in CI). The native pre-check (`QuorumProofWitness::
-  verify_inputs`, which uses the authoritative off-circuit verifier) IS
-  unit-tested, but in-circuit soundness must be reviewed before the ceremony.
-- `FEDERATION_QUORUM_N = 8` caps the provable set size; larger sets still verify
-  via the explicit signature set.
-
-## Constraint budget
-
-Measured at `N=8` with circom 2.2.3: **59,282 non-linear + 5,693 linear =
-64,975 constraints**, dominated by the eight `EdDSAPoseidonVerifier` instances.
-Comfortably under the `REQUIRED_POWER=19` ceiling (524,288) that
-`setup_circuits.sh` pins for this circuit.
-
-The on-curve, distinctness and threshold-range constraints added **258** of
-that total (+201 non-linear, +57 linear) — under 0.4%. Note the distinctness
-ladder is `N(N-1)/2` pairs, so it grows quadratically while the verifiers grow
-linearly; re-measure with `snarkjs r1cs info federation_quorum.r1cs` before
-adjusting `N`.

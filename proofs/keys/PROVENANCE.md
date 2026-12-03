@@ -12,22 +12,12 @@ Verification key fingerprints (SHA-256):
 - unified_canonicalization_inclusion_root_sign_vkey.json: d26d3d3077e317272391fad9c1e5177b33d62fe684af59a5fcc5d2dfdaa883b1
 - federation_quorum_vkey.json: 1e8b18a3c9376417ff49f1ba616cfb258bcb8f2af3cf8f77b73c1dbdee79cdf0
 
-## `federation_quorum` — superseded by a circuit change (2026-08-14)
+## `federation_quorum` — removed (ADR-0045)
 
-`federation_quorum.circom` gained three soundness constraints after this run
-(audit OLY-M5 / OLY-L12 / threshold range), so the R1CS changed:
-59,081 → 59,282 non-linear and 5,636 → 5,693 linear constraints. **The
-fingerprint above, and every artifact hash in
-`proofs/keys/manifests/federation_quorum_manifest.json`, therefore describe a
-circuit that no longer exists in the tree.**
-
-Nothing breaks today and no regeneration was performed, deliberately: the
-committed vkey is a placeholder (gitignored — see `.gitignore`), so
-`build.rs::verify_manifest_vkey_blake3` skips its assertion for this circuit,
-and the runtime `.ark.zkey` hash check only fires when a real zkey is loaded,
-which cannot happen before the ceremony. Regenerating a *dev* manifest would
-only replace one set of hashes nobody can verify with another.
-
-**Whoever runs the production Phase-2 ceremony for `federation_quorum` must run
-it against the post-fix circuit**, and the manifest and vkey fingerprint here
-must be regenerated in that same commit.
+The `federation_quorum` circuit, its manifest and its feature gate were
+removed by ADR-0045; the explicit BJJ signature set is the only quorum
+attestation. Its fingerprint above is kept as a historical record of this run.
+It never matched a shipped artifact: the circuit gained three soundness
+constraints after this run (audit OLY-M5 / OLY-L12 / threshold range, R1CS
+59,081 → 59,282 non-linear), and its vkey was only ever a gitignored
+placeholder, so no ceremony for it is pending any more.

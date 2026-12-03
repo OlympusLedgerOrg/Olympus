@@ -217,9 +217,8 @@ privacy-preserving ZK attestation:
   per-signer signatures live in `credential_quorum_signatures`. `POST
   /credentials/{id}/verify` re-checks the quorum and reports
   `{threshold, total_signers, valid_signatures, satisfied}`.
-- The ZK quorum proof (proving "≥ M of N signed" without revealing *which*
-  peers signed) is **next-phase**: the `federation_quorum` circuit is authored
-  and wired but its trusted-setup ceremony has not run, so proofs are only
-  produced in builds compiled with `--features quorum-circuit` once a real vkey
-  is staged. The explicit signature set is the authoritative mechanism either
-  way.
+- There is no ZK quorum proof. The `federation_quorum` circuit, which would
+  have proved "≥ M of N signed" without revealing *which* peers signed, never
+  had a trusted setup and was removed by ADR-0045: the node already stores every
+  co-signature in `credential_quorum_signatures`, so the hiding protected
+  nothing. The explicit signature set is the only quorum mechanism.

@@ -20,7 +20,7 @@
 # here). Pushing a ref other than HEAD gates HEAD's diff, not that ref's.
 #
 # What this hook deliberately does NOT cover locally (CI gates all of these):
-#   - feature-gated configurations (quorum-circuit, federation, zkvm-prover),
+#   - feature-gated configurations (federation, zkvm-prover),
 #     the lean --no-default-features desktop build, and --all-features
 #     workspace library tests (except olympus-crypto, gated below)
 #   - the Python client SDK (clients/python) and JS verifier npm deps
@@ -308,8 +308,7 @@ if [ "$GATE_CLI" = "1" ]; then
 fi
 
 if [ "$GATE_PROOFS" = "1" ]; then
-    # Fast (~15s): helper tests plus the federation_quorum witness harness,
-    # which self-skips politely when the compiled circuit is absent.
+    # Fast: the proofs helper tests.
     # Bare `node --test` (auto-discovers ./test) — an explicit `test/` dir arg
     # is treated as a module path by node 24 on Windows and MODULE_NOT_FOUNDs.
     run_check "proofs JS tests (node --test)" \

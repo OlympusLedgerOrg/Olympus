@@ -133,7 +133,7 @@ services:
         "--test",
         "e2e_http",
         "--features",
-        "federation,quorum-circuit",
+        "federation",
         "--",
         "--nocapture",
       ]
