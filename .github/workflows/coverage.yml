@@ -97,7 +97,7 @@ jobs:
         # See ci.yml for rationale; mirrors the same step-level timeout +
         # per-invocation timeout + retry pattern that closes the 6 h apt-hang
         # vector.
-        timeout-minutes: 20
+        timeout-minutes: 40
         env:
           DEBIAN_FRONTEND: noninteractive
           APT_LISTCHANGES_FRONTEND: none
@@ -114,11 +114,28 @@ jobs:
               exit 1
             fi
           done
-          sudo -E timeout 900 apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf
+          # libwebkit2gtk-4.1-dev pulls ~170 packages. On the 26.04 image a slow
+          # mirror outran a single 900 s attempt (exit 124, PR #1893). apt keeps
+          # the .debs it already fetched, so a retry resumes instead of
+          # restarting: cap each attempt, fail fast on an idle socket, and try
+          # again. Same pattern as mutation-testing.yml (#1901).
+          for i in 1 2 3; do
+            if sudo -E timeout 600 apt-get install -y \
+              -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+              libwebkit2gtk-4.1-dev \
+              libappindicator3-dev \
+              librsvg2-dev \
+              patchelf; then
+              break
+            fi
+            echo "apt-get install attempt $i failed; recovering and sleeping 10 s"
+            sudo -E timeout 120 dpkg --configure -a || true
+            sleep 10
+            if [ "$i" = "3" ]; then
+              echo "apt-get install failed 3 times — aborting"
+              exit 1
+            fi
+          done
 
       - name: Set up Node.js (for ceremony npm tooling)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
