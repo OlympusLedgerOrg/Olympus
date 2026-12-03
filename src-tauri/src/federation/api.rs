@@ -18,9 +18,10 @@ use uuid::Uuid;
 use super::checkpoint;
 use super::equivocation;
 use super::peer::{self, AddPeerError, AddPeerRequest, UpdateTrustRequest};
+use super::smt_reconcile::reconcile_smt_handler as reconcile_smt;
 use crate::api::admin_routes::{
     FEDERATION_CHECKPOINTS, FEDERATION_IDENTITY_ROTATE, FEDERATION_PEER, FEDERATION_PEERS,
-    FEDERATION_PEER_TRUST, FEDERATION_STATUS,
+    FEDERATION_PEER_TRUST, FEDERATION_SMT_RECONCILE, FEDERATION_STATUS,
 };
 use crate::api::middleware::auth::AuthenticatedKey;
 use crate::state::AppState;
@@ -425,4 +426,5 @@ pub fn admin_router() -> Router<AppState> {
         .route(FEDERATION_CHECKPOINTS, get(list_checkpoints))
         .route(FEDERATION_STATUS, get(federation_status))
         .route(FEDERATION_IDENTITY_ROTATE, post(rotate_identity))
+        .route(FEDERATION_SMT_RECONCILE, post(reconcile_smt))
 }
