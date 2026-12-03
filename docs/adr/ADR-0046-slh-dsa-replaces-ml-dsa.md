@@ -313,7 +313,19 @@ The rules above are only as strong as what they rest on. Stated plainly:
   result is labelled `head-unverified`. A high-assurance verifier fails closed
   unless it holds a head obtained over an authenticated channel whose sequence
   is no lower than the chain it was given, and in every mode an expired
-  `expires_at` fails closed. Authentication and sequence alone do not show
+  `expires_at` fails closed. When that head is newer than the supplied chain,
+  the verifier validates and uses the history through the head, matching its
+  sequence and digest, or through a proven newer descendant; if the needed
+  links are missing or conflict, it fails closed, so a compromise cutoff
+  recorded between the two cannot be skipped. The head evidence must resist
+  replay (it carries a verifier-chosen nonce or a signed time the verifier
+  checks against its own clock), and the time a stale head was fetched is not
+  proof it is current. The highest accepted sequence and digest are stored
+  outside anything the exporter supplies, as ADR-0041 requires for its trust
+  list. Remaining limits: staleness is bounded by `max_head_age`, not
+  eliminated, and the result is only as trustworthy as the source of the head.
+  With no acceptable head evidence available offline, the result stays
+  `head-unverified` and a high-assurance verifier rejects. Authentication and sequence alone do not show
   recency, so a verifier also takes a `max_head_age` parameter (a policy
   value, open question) and fails closed when the authenticated head was
   obtained longer ago than that. It persists the highest sequence and digest
