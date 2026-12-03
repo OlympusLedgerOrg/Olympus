@@ -157,6 +157,21 @@ drifts from the others.
 - **JavaScript and Python:** exact versions with integrity hashes, through the
   lockfile or hash-pinned requirements each package already uses. No range
   specifiers for these libraries.
+- **Chosen verifier libraries** (evaluated against PyPI and npm metadata and
+  package contents; not yet integrated, so no lockfile entry exists):
+  - JavaScript: `@noble/post-quantum` `0.7.1` (MIT). It has FIPS 205
+    `slh_dsa_sha2_256s` with a `context` option, and shares an author and
+    API style with `@noble/curves` and `@noble/hashes`, which
+    `verifiers/javascript` already uses.
+  - Python: `pqcrypto` `1.0.0` (Apache-2.0). It wraps Rust implementations
+    through PyO3, publishes abi3 wheels, exposes all twelve FIPS 205 sets and
+    a context string. Ruled out: `slh-dsa` (LGPL), `pyspx` (round-3 SPHINCS+,
+    wire-incompatible with FIPS 205), `cryptography` (ML-DSA only, no SLH-DSA),
+    and `liboqs-python` (MIT, but needs a separately built liboqs C library,
+    which a verify-only SDK should not require).
+  - Neither is a final decision until it reproduces the pinned vectors. A
+    library that disagrees with the Rust verifier on any vector is rejected.
+    Adding either is a new dependency and needs owner approval first.
 - A bump of any of these is a crypto-sensitive PR. It must pass the pinned
   vectors below unchanged before it merges.
 
@@ -302,7 +317,6 @@ removed while a caller still names it.
   verifiers. Nothing in Olympus depends on the choice.
 - Whether ADR-0033 quorum co-signatures should also gain a post-quantum leg.
   Left out here to keep the change to the checkpoint's own signature.
-- Which SLH-DSA libraries are acceptable in JavaScript and Python.
 - How ADR-0041's `TrustedIssuer` carries a post-quantum key, which is an
   amendment to a Proposed ADR that is not yet implemented. Until it is, the
   eligibility rules apply to a statically pinned key set with no rotation.
