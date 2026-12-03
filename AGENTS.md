@@ -228,7 +228,20 @@ follow the installed Graphify instructions first.
   relationships and focused concepts.
 - There is **no `graphify-out/wiki/index.md`** — do not send a reader to one.
   `GRAPH_REPORT.md` is the only generated prose report, ~111 KB (≈28k tokens):
-  never read it whole, `rg` the section you need.
+  never read it whole, `rg` the section you need. `graph.json` (~18 MB, ≈4.5M
+  tokens) is the CLI's input, not documentation: query it with `graphify query` /
+  `graphify path`, never `cat`, `grep` or read the file itself.
+- **Querying `graph.json` responsibly.** Start with the graph MCP tool, or a
+  read-only `python3` / `jq` script with explicit filters, hop limits and output
+  caps. Search by exact symbol, module, file or concept label first (top 10–20
+  matches), then traverse 1–2 hop neighbourhoods or shortest paths between named
+  nodes before widening. Print only node IDs, labels, edge types, provenance
+  (`EXTRACTED` vs `INFERRED`, where present) and `source_location`; never dump a
+  large subgraph. The graph is a navigation map, not ground truth: open the
+  specific source lines before reporting implementation details or security
+  invariants, and say so when the graph lacks a connection rather than guessing.
+  If the tool fails, is stale or misses a symbol, say so and fall back to
+  targeted `rg` / reads of specific paths, not a broad graph dump.
 - Dirty `graphify-out/` is expected after hooks or incremental updates; only stale
   or wrong output is a reason to skip graphify. It is gitignored: never commit it.
   `graphify update .` keeps it current (AST-only, no API cost).
@@ -259,7 +272,9 @@ implementation-critical conclusions against the source, tests and gates.
 model; mechanics live with the tools — deny-set and path rules in
 `tools/agent-policy/` (which owns the `.olympus-logs/route-report.jsonl` log),
 budget and gather limits in `tools/wiserepo/README.md` and
-`tools/qwen-local/README.md`.
+`tools/qwen-local/README.md`. That directory also holds raw CI and diagnostic
+dumps — `ci-rows.log` alone is ~1.2 MB: filter them with `rg`/`jq` and never read
+one whole.
 
 Never send Olympus source or secrets to a hosted service merely to save tokens, and
 never configure paid usage without explicit authorization — subscription access is
