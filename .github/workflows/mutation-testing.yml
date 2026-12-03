@@ -104,6 +104,9 @@ jobs:
         if: env.SKIP_SHARD != 'true'
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          # Only `main` writes Rust caches; PR runs restore main's entries
+          # (rationale at `pg-embed-warm` in ci.yml).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
 
       - name: Cache cargo-mutants binary
@@ -423,6 +426,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
           shared-key: zk-mutation-profile
 
