@@ -67,8 +67,8 @@ Findings from the source, against `origin/main` at `3bd5c5c`:
    history. A node that cannot load it emits no checkpoints, the same posture
    as a missing BJJ key.
 6. **The signature is part of the first wire v4 and bundle v5 release.**
-   Federation wire v4 and checkpoint bundle v5 are already breaking
-   (ADR-0045). They are defined to carry the SLH-DSA signature and its key id
+   ADR-0045 proposes that federation wire v4 and checkpoint bundle v5 be
+   breaking changes; this ADR does not introduce that break. They are defined to carry the SLH-DSA signature and its key id
    as required fields. A producer cannot emit a v4 or v5 artifact without
    them, and a verifier rejects one that lacks them. There is no release in
    which the new formats exist but the signature is optional or absent, so no
@@ -137,8 +137,9 @@ drifts from the others.
   unpinned key "adds no authenticity". The unpinned path is removed.
   `verify_hybrid_with_keys` becomes the only hybrid verify entry point.
 - A signature names its key by key id: the BLAKE3 of the encoded public key
-  under a domain tag, as ADR-0038 already does for ML-KEM recipient keys. The
-  key id is inside the signed digest, so a signature cannot be re-attributed to
+  under a domain tag. ADR-0038 binds a recipient key id to the public key or
+  its digest but does not define this derivation, so the domain-separated
+  BLAKE3 key-id derivation is new in this ADR. The key id is inside the signed digest, so a signature cannot be re-attributed to
   another key. The verifier resolves the id in the trust history and rejects an
   id that is absent, not eligible under "Key eligibility and historical
   verification" below, or whose key bytes do not hash to it.
@@ -214,11 +215,17 @@ Its eligibility never uses a signer-claimed time.
    algorithm. ADR-0041's `TrustedIssuer` holds a Baby Jubjub key only, so it
    needs an entry type for post-quantum keys (open question).
 2. **Time evidence.** The time used for a window is an upper bound `T` taken
-   from independent evidence over the checkpoint digest: an RFC 3161 token
-   under a pinned time-stamping authority, or an OpenTimestamps proof verified
-   to a Bitcoin block header. The evidence shows the digest existed no later
-   than `T`. It never shows how much earlier it was signed, so the rules below
-   use it only as an upper bound.
+   from independent evidence over the checkpoint digest **and its SLH-DSA
+   signature together** (a digest over the length-prefixed pair): an RFC 3161
+   token under a pinned time-stamping authority, or an OpenTimestamps proof
+   verified to a Bitcoin block header. Evidence over the checkpoint digest
+   alone dates only the digest, and a key holder could sign it later, so it
+   does not date the signature and does not count. The evidence shows the
+   signed artifact existed no later than `T`. It never shows how much earlier
+   it was signed, so the rules below use it only as an upper bound. A skew
+   allowance does not turn header time into a consensus-backed publication
+   time: a strict UTC cutoff needs independent evidence that the signed
+   artifact was observed by the cutoff.
 3. **Eligibility.** A checkpoint's SLH-DSA signature is accepted when the
    evidence gives `T`, the key is listed with `valid_from <= T < valid_until`,
    and, if a snapshot records a compromise cutoff for the key, `T` is below it.
@@ -242,6 +249,89 @@ Its eligibility never uses a signer-claimed time.
    and Bitcoin proof of work. A high-assurance verifier requires OpenTimestamps
    evidence, and the default accepts either and reports which it used.
 
+### Non-guarantees and fail-closed behaviour
+
+The rules above are only as strong as what they rest on. Stated plainly:
+
+- **Not a signing-time window.** `T` is an upper bound on when the digest
+  existed. It does not show the signature was made at or after `valid_from`: a
+  signature made before the window, with evidence that also falls inside it,
+  passes item 3. The rule limits late use of a key, not early use.
+- **Block-header time is not a strict bound.** A Bitcoin header's time is
+  constrained against earlier blocks (it must exceed their median and may not
+  run far ahead of network time), not against when the block was published.
+  A verifier therefore compares a cutoff against `T` plus an explicit skew
+  allowance, and treats evidence whose `T` falls within that allowance of a
+  cutoff as past it. The allowance is a verifier parameter, not a constant this
+  ADR fixes (open question).
+- **A header proof is not chain membership.** Linking a proof to a block header
+  shows nothing unless the header is authenticated. A verifier must hold a
+  header chain it has checked for proof of work, or a pinned checkpoint of one,
+  and require a configured confirmation depth above the block. Checking covers
+  each header's work against its target, the difficulty-retarget transitions,
+  and best-chain selection by most cumulative work, not by length or by the
+  first chain seen. The chain view must itself be recent: it is subject to the
+  same `max_head_age` rule as the trust-chain head, since a stale view can end
+  on a branch that has since been displaced. The view comes from the
+  verifier's own full node or from several independently operated sources
+  whose best tips agree; one source is never enough. Its age is measured from
+  the verifier's own clock to the moment the view's best tip was last
+  confirmed against those sources, not from a time the source reports. A
+  recent query does not show the view is synchronized: the verifier also
+  requires the tip's most recent header time to be near its own clock, within a
+  verifier parameter (open question), and otherwise treats the view as stale.
+  This does not defend against an eclipse of every source the verifier asks, so
+  a verifier whose only view comes from one network path reports that
+  limitation. A missing, stale, unsynchronized, disagreeing or unverifiable
+  view fails closed, the same as no evidence (item 4). Chain validation does
+  not make header time a strict publication-time bound and does not establish
+  a UTC cutoff. The confirmation depth is a policy value the owner sets (open
+  question). It must not
+  cache an accepted result across a reorganisation: evidence is re-checked at
+  each verification, and a block no longer in the best chain is no evidence.
+  Without such a chain the evidence counts as absent (item 4), never as
+  accepted.
+- **The trust chain is classical.** ADR-0041 role approvals are Baby Jubjub
+  signatures, which a quantum attacker can forge. Such an attacker could extend
+  a bundle-supplied chain with a successor that lists an attacker-held SLH-DSA
+  key, and the window and cutoff checks would accept it. So the SLH-DSA leg
+  protects keys the verifier already trusts, and is **not** quantum-resistant
+  for a key introduced through the chain alone. A verifier reports which basis
+  it used (`pinned-key` or `classical-chain`), and may claim post-quantum
+  assurance only for `pinned-key`. A result is `pinned-key` only when the
+  SLH-DSA public key (or its key id) was configured out of band by the
+  verifier's operator, or was accepted from a trust-history snapshot before the
+  verifier's own cutoff for when classical signatures stop being trusted, and
+  the key was matched by exact bytes without consulting a chain supplied with
+  the artifact. Any key resolved through a chain delivered with the artifact is
+  `classical-chain`. Anchoring the trust history with a
+  post-quantum signature is an open question.
+- **Freshness.** An exporter can supply a chain that ends before a compromise
+  cutoff was recorded. A verifier without newer state of its own therefore
+  cannot show it has the current head. Its result carries the head's sequence
+  and age, compromise-cutoff checks cover only what that chain records, and the
+  result is labelled `head-unverified`. A high-assurance verifier fails closed
+  unless it holds a head obtained over an authenticated channel whose sequence
+  is no lower than the chain it was given, and in every mode an expired
+  `expires_at` fails closed. When that head is newer than the supplied chain,
+  the verifier validates and uses the history through the head, matching its
+  sequence and digest, or through a proven newer descendant; if the needed
+  links are missing or conflict, it fails closed, so a compromise cutoff
+  recorded between the two cannot be skipped. The head evidence must resist
+  replay (it carries a verifier-chosen nonce or a signed time the verifier
+  checks against its own clock), and the time a stale head was fetched is not
+  proof it is current. The highest accepted sequence and digest are stored
+  outside anything the exporter supplies, as ADR-0041 requires for its trust
+  list. Remaining limits: staleness is bounded by `max_head_age`, not
+  eliminated, and the result is only as trustworthy as the source of the head.
+  With no acceptable head evidence available offline, the result stays
+  `head-unverified` and a high-assurance verifier rejects. Authentication and sequence alone do not show
+  recency, so a verifier also takes a `max_head_age` parameter (a policy
+  value, open question) and fails closed when the authenticated head was
+  obtained longer ago than that. It persists the highest sequence and digest
+  it has accepted, never moves back to a lower sequence, and rejects any chain
+  that shows a different digest at a sequence it has already accepted.
+
 This rule governs the SLH-DSA leg only. The BJJ legs keep their present rules,
 including the signed-time limitation above. Whether to move them onto the same
 evidence-based rule is an open question.
@@ -260,7 +350,9 @@ evidence-based rule is an open question.
   on the checkpoint cron, not on the ingest path. The cost has not been
   measured here and must be before the parameter set is final.
 - **Checkpoints become PQ-forgery resistant** for the first time, for the
-  statement and both attestations, at the cost of a second persisted key.
+  statement and both attestations, at the cost of a second persisted key. This
+  holds only for a verifier whose result is `pinned-key` (see "Non-guarantees
+  and fail-closed behaviour"); a `classical-chain` result does not claim it.
 - **A conservative second assumption.** The hybrid is now classical
   (Ed25519 or BJJ) plus hash-based. Neither leg depends on lattices.
 - **Dependencies.** The Rust crate for SLH-DSA, a JavaScript implementation for
@@ -320,6 +412,11 @@ removed while a caller still names it.
 - How ADR-0041's `TrustedIssuer` carries a post-quantum key, which is an
   amendment to a Proposed ADR that is not yet implemented. Until it is, the
   eligibility rules apply to a statically pinned key set with no rotation.
+- The post-quantum anchor for the trust history, which decides whether
+  `classical-chain` results can ever claim post-quantum assurance, and the skew
+  allowance, confirmation depth and `max_head_age` for Bitcoin and trust-chain
+  evidence. Both are policy
+  values the owner sets; the non-guarantees above hold until they are.
 - Whether to add Rekor entries as acceptable time evidence, and whether the
   BJJ legs should move onto the evidence-based eligibility rule.
 - Whether the standalone `hybrid-ed25519-slh-dsa-*` request envelope should
