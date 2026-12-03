@@ -68,12 +68,6 @@ pub mod trust;
 /// R3-01); a `V1` signature can never be replayed against a `V2` message.
 pub const QUORUM_COSIGN_PREFIX: &[u8] = b"OLY:SBT:QUORUM:V2";
 
-/// Maximum signer-set size `N` the ZK quorum circuit supports. MUST equal
-/// `FEDERATION_QUORUM_N()` in `proofs/circuits/parameters.circom`. A pinned
-/// signer set larger than this can still be verified by the explicit
-/// signature-set path ([`verify_quorum`]) but cannot be proved by the circuit.
-pub const FEDERATION_QUORUM_N: usize = 8;
-
 /// Environment variable holding the default quorum threshold `M`.
 pub const QUORUM_THRESHOLD_ENV: &str = "OLYMPUS_FEDERATION_QUORUM_THRESHOLD";
 

@@ -35,9 +35,9 @@ now uses a signed Merkle fold over the per-segment hiding leaves (an Ed25519
 signature + variable-depth Poseidon root, no SNARK). No ceremony artifact is
 produced for it any more — it is gone from both `setup_circuits.sh` and
 `phase2_ceremony.sh`. The remaining circuits (`document_existence`,
-`non_existence`, `unified_canonicalization_inclusion_root_sign`, and the gated
-`federation_quorum`) keep their existing manifests/vkeys and the shared
-power-20 ptau.
+`non_existence`, `unified_canonicalization_inclusion_root_sign`) keep their
+existing manifests/vkeys and the shared power-20 ptau. ADR-0045 later removed
+the gated `federation_quorum` circuit and its manifest.
 
 ## Ceremony bundle structure
 
@@ -282,9 +282,9 @@ will pass locally and fail at runtime in deployment.
 Sanity check after every setup run:
 
 ```bash
-# All four artifacts from the same ceremony will have mtimes within
+# All three artifacts from the same ceremony will have mtimes within
 # a few minutes of each other. Mismatched mtimes = mismatched ceremonies.
-for c in document_existence non_existence unified_canonicalization_inclusion_root_sign federation_quorum; do
+for c in document_existence non_existence unified_canonicalization_inclusion_root_sign; do
     echo "=== $c ==="
     ls -la "proofs/keys/${c}.ark.zkey" \
            "proofs/keys/verification_keys/${c}_vkey.json" \

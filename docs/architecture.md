@@ -133,7 +133,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 | BLAKE3 (domain-separated) | All ledger hashing, CD-HS-ST leaf/node hashes, global keys |
 | Ed25519 (ed25519-dalek) | Shard header signing, checkpoint roots |
 | Baby Jubjub + Poseidon (BN254) | ZK circuit commitments and EdDSA signatures |
-| Groth16 (native Rust / arkworks 0.6) | ZK proofs: `document_existence`, `non_existence`, `unified_section_commitment_inclusion_root`, `federation_quorum` |
+| Groth16 (native Rust / arkworks 0.6) | ZK proofs: `document_existence`, `non_existence`, `unified_section_commitment_inclusion_root` |
 | RISC Zero 3.1.0 | Fixed-image canonicalization receipt composed with Groth16 as `unified_canonicalization_inclusion_root` |
 | Tor (arti-client 0.31) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
 | RFC 3161 | Accredited TSA receipts on every checkpoint (`anchoring/rfc3161.rs`) |
@@ -279,8 +279,8 @@ for the implementation.
 
 ## ZK proof pipeline
 
-Three core Circom circuits compile to Groth16 over BN254, with
-`federation_quorum` available for quorum attestations:
+Three Circom circuits compile to Groth16 over BN254 (ADR-0045 removed
+`federation_quorum`; the explicit BJJ signature set attests quorums):
 
 | Circuit | Purpose |
 |---|---|

@@ -212,7 +212,6 @@ migrations/0049_own_checkpoints_transition_attestation.sql
 migrations/0050_signed_request_nonces.sql
 proofs/circomspect.sh
 proofs/circuits/document_existence.circom
-proofs/circuits/federation_quorum.circom
 proofs/circuits/lib/merkleProof.circom
 proofs/circuits/lib/poseidon.circom
 proofs/circuits/non_existence.circom
@@ -363,7 +362,6 @@ src-tauri/src/zk/witness/baby_jubjub.rs
 src-tauri/src/zk/witness/existence.rs
 src-tauri/src/zk/witness/mod.rs
 src-tauri/src/zk/witness/non_existence.rs
-src-tauri/src/zk/witness/quorum.rs
 src-tauri/src/zk/witness/unified.rs
 src-tauri/src/zk/zkey.rs
 src-tauri/tests/api_admin_users.rs

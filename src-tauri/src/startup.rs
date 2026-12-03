@@ -353,18 +353,6 @@ pub(crate) fn detect_placeholder_artifacts(
     proofs_dir: &std::path::Path,
 ) -> Vec<std::path::PathBuf> {
     use std::io::Read;
-    // `federation_quorum` is only required in builds compiled with the
-    // `quorum-circuit` cargo feature (next-phase, ceremony-pending — same
-    // posture as `unified-circuit`). Default builds ship without it and must
-    // not refuse to start over its placeholder artifact.
-    #[cfg(feature = "quorum-circuit")]
-    let circuits: &[&str] = &[
-        "document_existence",
-        "non_existence",
-        "unified_canonicalization_inclusion_root_sign",
-        "federation_quorum",
-    ];
-    #[cfg(not(feature = "quorum-circuit"))]
     let circuits: &[&str] = &[
         "document_existence",
         "non_existence",
@@ -580,11 +568,6 @@ pub(crate) fn verify_ceremony_manifests(
         (
             "unified_canonicalization_inclusion_root_sign",
             zk_verify::UNIFIED_MANIFEST_JSON,
-        ),
-        #[cfg(feature = "quorum-circuit")]
-        (
-            "federation_quorum",
-            zk_verify::FEDERATION_QUORUM_MANIFEST_JSON,
         ),
     ];
 

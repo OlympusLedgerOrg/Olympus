@@ -60,7 +60,6 @@ CIRCUITS=(
   "document_existence"
   "non_existence"
   "unified_canonicalization_inclusion_root_sign"
-  "federation_quorum"
 )
 
 CI_MODE=false

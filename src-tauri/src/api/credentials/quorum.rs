@@ -1,7 +1,7 @@
-//! Quorum-issuance support: signer-set assembly, local + peer co-signature
-//! collection, and the (best-effort, feature-gated) Groth16 quorum proof.
-//! Pure code-motion from `credentials/mod.rs` — digest construction lives in
-//! `crate::quorum` and is untouched.
+//! Quorum-issuance support: signer-set assembly and local + peer co-signature
+//! collection. The explicit signature set is the only quorum attestation; the
+//! feature-gated Groth16 `federation_quorum` proof was removed (ADR-0045).
+//! Digest construction lives in `crate::quorum` and is untouched.
 
 use axum::http::StatusCode;
 
@@ -21,8 +21,6 @@ pub(super) struct QuorumBuilt {
     pub(super) signers_json: serde_json::Value,
     pub(super) collected: Vec<CollectedSignature>,
     pub(super) status: QuorumStatus,
-    pub(super) proof: Option<serde_json::Value>,
-    pub(super) proof_signals: Option<serde_json::Value>,
 }
 
 /// Validate the requested quorum parameters against the pinned signer-set size
@@ -60,12 +58,13 @@ fn validate_quorum_params(threshold: usize, n: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Assemble the pinned signer set, gather the local + peer co-signatures, and
-/// (best-effort) build the ZK quorum proof. Returns a 409 if the quorum can't
-/// be reached, or a 422 if the requested threshold exceeds the signer set.
+/// Assemble the pinned signer set and gather the local + peer co-signatures.
+/// Returns a 409 if the quorum can't be reached, or a 422 if the requested
+/// threshold exceeds the signer set.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_quorum(
-    state: &AppState,
+    // Only the federation build reads `state` (peer co-signature collection).
+    #[cfg_attr(not(feature = "federation"), allow(unused_variables))] state: &AppState,
     pool: &sqlx::PgPool,
     bjj_key: &[u8; 32],
     bjj_pubkey: &BabyJubJubPubKey,
@@ -177,141 +176,12 @@ pub(super) async fn build_quorum(
         ));
     }
 
-    let (proof, proof_signals) = maybe_build_quorum_proof(
-        state,
-        commit_id_bytes,
-        &pinned,
-        threshold as u64,
-        &collected,
-    )
-    .await;
-
     Ok(QuorumBuilt {
         threshold: threshold as i32,
         signers_json: quorum::signers_to_json(&pinned),
         collected,
         status,
-        proof,
-        proof_signals,
     })
-}
-
-/// Best-effort: build a Groth16 `federation_quorum` proof. Returns
-/// `(None, None)` whenever the proof can't be produced — set too large for the
-/// circuit, `proofs_dir` unset, artifacts still placeholders (pre-ceremony), or
-/// any prove error. The explicit signature-set remains the authoritative check;
-/// the proof is an optional privacy layer.
-///
-/// Gated behind `quorum-circuit` (next-phase, ceremony-pending) AND `prover`
-/// (the Groth16 prover that pulls in `ark-circom`). The no-op stubs below keep
-/// the issuance path identical when either feature is off.
-#[cfg(all(feature = "quorum-circuit", feature = "prover"))]
-async fn maybe_build_quorum_proof(
-    state: &AppState,
-    commit_id_bytes: &[u8; 32],
-    pinned: &[QuorumSigner],
-    threshold: u64,
-    collected: &[CollectedSignature],
-) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
-    use crate::zk::witness::quorum::QuorumProofWitness;
-    use crate::zk::Circuit;
-
-    if pinned.len() > quorum::FEDERATION_QUORUM_N {
-        return (None, None);
-    }
-    let Some(proofs_dir) = state.proofs_dir.clone() else {
-        return (None, None);
-    };
-    let witness =
-        match QuorumProofWitness::from_quorum(commit_id_bytes, pinned, threshold, collected) {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::debug!("quorum proof: witness build skipped: {e}");
-                return (None, None);
-            }
-        };
-
-    let circuit = Circuit::FederationQuorum;
-    let wasm = circuit.wasm_path(&proofs_dir);
-    let r1cs = circuit.r1cs_path(&proofs_dir);
-    let zkey = circuit.ark_zkey_path(&proofs_dir);
-    // Cheap pre-flight: skip the heavy prove path when artifacts are missing or
-    // still placeholder stubs (the trusted-setup ceremony hasn't run).
-    for p in [&wasm, &r1cs, &zkey] {
-        if !p.exists() || file_is_placeholder(p) {
-            return (None, None);
-        }
-    }
-
-    let signals_for_witness = witness.public_signals();
-    let proof_res = tokio::task::spawn_blocking(move || {
-        crate::zk::prove::prove_quorum(&witness, &wasm, &r1cs, &zkey)
-    })
-    .await;
-
-    match proof_res {
-        Ok(Ok((proof, _signals))) => {
-            let proof_json = crate::zk::proof::proof_to_snarkjs_json(&proof);
-            let signals_json = serde_json::Value::Array(
-                signals_for_witness
-                    .iter()
-                    .map(|f| serde_json::Value::String(fr_to_decimal(f)))
-                    .collect(),
-            );
-            (Some(proof_json), Some(signals_json))
-        }
-        Ok(Err(e)) => {
-            tracing::warn!("quorum proof: prove_quorum failed: {e}");
-            (None, None)
-        }
-        Err(e) => {
-            tracing::warn!("quorum proof: prove join failed: {e}");
-            (None, None)
-        }
-    }
-}
-
-/// No-op stub when `quorum-circuit` is on but the `prover` feature is off:
-/// without the in-process Groth16 prover there is no prove path, so the ZK
-/// attestation is simply skipped. The explicit signature set remains
-/// authoritative, so quorum credentials still issue and verify.
-#[cfg(all(feature = "quorum-circuit", not(feature = "prover")))]
-async fn maybe_build_quorum_proof(
-    _state: &AppState,
-    _commit_id_bytes: &[u8; 32],
-    _pinned: &[QuorumSigner],
-    _threshold: u64,
-    _collected: &[CollectedSignature],
-) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
-    (None, None)
-}
-
-/// No-op stub when the `quorum-circuit` feature is off: quorum credentials
-/// still issue/verify via the explicit signature set, just without the
-/// (next-phase) ZK attestation.
-#[cfg(not(feature = "quorum-circuit"))]
-async fn maybe_build_quorum_proof(
-    _state: &AppState,
-    _commit_id_bytes: &[u8; 32],
-    _pinned: &[QuorumSigner],
-    _threshold: u64,
-    _collected: &[CollectedSignature],
-) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
-    (None, None)
-}
-
-/// Return true if the file begins with the `PLACEHOLDER` magic that
-/// `build.rs` writes for un-built ZK artifacts. Only used by the prover-side
-/// quorum proof path.
-#[cfg(all(feature = "quorum-circuit", feature = "prover"))]
-fn file_is_placeholder(p: &std::path::Path) -> bool {
-    use std::io::Read;
-    let Ok(mut f) = std::fs::File::open(p) else {
-        return false;
-    };
-    let mut head = [0u8; 11];
-    let n = f.read(&mut head).unwrap_or(0);
-    n >= 11 && &head[..11] == b"PLACEHOLDER"
 }
 
 #[cfg(test)]

@@ -60,8 +60,11 @@
       "non_existence",
       "unified_canonicalization_inclusion_root_sign"
     ],
-    "feature_gated": ["federation_quorum (quorum-circuit feature, ceremony pending)"],
-    "removed": ["redaction_validity (ADR-0030 — replaced by signed Merkle fold)"],
+    "feature_gated": [],
+    "removed": [
+      "redaction_validity (ADR-0030 — replaced by signed Merkle fold)",
+      "federation_quorum (ADR-0045 — the explicit BJJ signature set is authoritative)"
+    ],
     "artifacts_dir": "proofs/keys/",
     "manifests_dir": "proofs/keys/manifests/",
     "vkeys_dir": "proofs/keys/verification_keys/"

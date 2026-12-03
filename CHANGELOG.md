@@ -209,6 +209,19 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Removed
 
+- **The `federation_quorum` Groth16 circuit and its `quorum-circuit` feature
+  (ADR-0045, step 1).** The circuit never had a trusted setup, its vkey was a
+  gitignored placeholder, and nothing read the proofs it could produce; the
+  explicit BJJ signature set in `crate::quorum` was already the authoritative
+  quorum check and is unchanged. Removed: the circuit, its manifest, the Rust
+  witness/prover/verifier, `Circuit::FederationQuorum`, the
+  `FEDERATION_QUORUM_N` signer-slot cap (it only bounded the circuit), the
+  witness-level JS tests and fixtures, and their CI, mutation-testing, audit
+  Docker and setup-script wiring. Issuance no longer writes
+  `key_credentials.quorum_proof` / `quorum_proof_signals`; the columns stay
+  until ADR-0045's final column-drop migration, so `has_proof` in credential
+  responses now reports `false` for new rows. The other three circuits and
+  their ceremony artifacts are untouched.
 - **redaction: prune the rejected rasterized-tile subsystem (ADR-0023/0024).**
   Removed the parked `tile_redaction_validity` circuit and its entire dead
   pipeline now that ADR-0025 (PDF object-level) is the accepted redaction
