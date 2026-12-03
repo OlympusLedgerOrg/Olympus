@@ -1,6 +1,6 @@
 # ADR-0031: Transition attestations + enforced insert-only ledger (and the peer-coverage gap)
 
-- **Status:** **Accepted, implemented (2026-06-16).**
+- **Status:** **Accepted, implemented (2026-06-16); §4 decided 2026-12-03 (Option 1).**
   Hardened 2026-07-22. PR1 transition-attestation primitives and PR2
   write-once enforcement are live.
   Migration `0053` corrects the original `0049` emission semantics by storing
