@@ -141,15 +141,20 @@ the whole input space*:
 
 * any wrong array length is rejected,
 * any non-binary path index is rejected (at the first offending position),
-* a `leaf_index` at or past `tree_size` is rejected when `tree_size > 0`, and
-  any `leaf_index` is accepted when `tree_size == 0`,
+* a `leaf_index` at or past `tree_size` is rejected when `tree_size > 0`;
+  when `tree_size == 0` the bounds check is off and any in-range
+  `leaf_index` with matching path bits is accepted,
+* a `leaf_index` that does not fit in `DEPTH` (20) bits is rejected as
+  `ExistenceError::LeafIndexTooWide` — even when `path_indices` carry exactly
+  its low 20 bits — mirroring the circuit's `Num2BitsStrict(depth)` range check,
+* `path_indices` that, read LSB-first, do not reconstruct `leaf_index` are
+  rejected as `ExistenceError::IndexMismatch` — any single flipped bit, or any
+  other in-range `leaf_index` (anti-leaf-reuse, audit L4-C). This is
+  `ExistenceWitness::new` checking off-chain, defence in depth only: soundness
+  rests on `document_existence.circom`'s `leafIndex === indexAccum[depth]`
+  constraint, which a mismatched witness fails at proving time,
 * the Merkle-root round-trip is self-consistent for arbitrary field values, and
   any other root is a `RootMismatch`.
-
-`ExistenceWitness::new` does not check that `path_indices` reconstruct
-`leaf_index`, so these tests do not cover it. That binding is a circuit
-constraint: `document_existence.circom` accumulates `pathIndices` into
-`indexAccum` and enforces `leafIndex === indexAccum[depth]`.
 
 These need neither the `prover` feature nor any artifact, so they run in the
 lean (`--no-default-features`) test job:
