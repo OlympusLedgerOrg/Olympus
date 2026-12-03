@@ -294,9 +294,9 @@ mod tests {
         });
         match parse_existence_witness(&v) {
             Ok(_) => panic!("expected 400 for mismatched pathIndices, got Ok"),
-            Err((status, Json(body))) => {
+            Err((status, body)) => {
                 assert_eq!(status, StatusCode::BAD_REQUEST);
-                let msg = body["error"].as_str().unwrap_or_default();
+                let msg = body.0["error"].as_str().unwrap_or_default();
                 assert!(
                     msg.contains("reconstruct leaf index 0") && msg.contains("leaf_index is 1"),
                     "rejected for the wrong reason: {msg}"
