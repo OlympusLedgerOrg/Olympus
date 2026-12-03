@@ -116,15 +116,20 @@ fn context_json_structured_leaf_prefix_matches_the_leaf_hash_preimage() {
          structured prefix: {described:?}"
     );
 
-    // `contains` accepts the components in any order, so also pin the order the
-    // description states against the expected prefix, token by token.
+    // `contains` accepts the components in any order, and a suffix match would
+    // still accept extra components ahead of them (`lp(shard_id) || u8(0x01) ||
+    // ...` describes a different preimage). So the whole expression after the
+    // description's `<label>: ` must equal the expected prefix exactly.
     let expected_order = format!(
         "u8({OLY_STRUCT_MARKER:#04x}) || '{namespace}' || u8(LEAF) || u8(V1) || lp(shard_id)"
     );
-    assert!(
-        described.ends_with(&expected_order),
-        "context.json: leaf_prefix_format components are not in ADR-0005 order \
-         (expected suffix {expected_order:?}): {described:?}"
+    let (_label, expression) = described.split_once(": ").unwrap_or_else(|| {
+        panic!("context.json: leaf_prefix_format must read `<label>: <expression>`: {described:?}")
+    });
+    assert_eq!(
+        expression, expected_order,
+        "context.json: leaf_prefix_format does not describe exactly the ADR-0005 prefix, \
+         in order: {described:?}"
     );
 
     // The assertions above only prove the prose is spelled the way the
