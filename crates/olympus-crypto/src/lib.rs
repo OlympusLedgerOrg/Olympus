@@ -166,6 +166,7 @@ pub const SMT_ROOT_ATTEST_PREFIX: &[u8] = b"OLY:SMT:ROOT:V1";
 /// Disjoint from `SNAPSHOT_PERSIST_PREFIX` and `SMT_ROOT_ATTEST_PREFIX` so a
 /// challenge answer can never be replayed as a checkpoint attestation, or the
 /// reverse. See ADR-0031 §4.
+#[cfg(feature = "persistence-challenge")]
 pub const PERSISTENCE_CHALLENGE_PREFIX: &[u8] = b"OLY:PERSISTENCE:CHALLENGE:V1";
 
 /// Encode `data` with a 4-byte big-endian length prefix.
@@ -438,6 +439,7 @@ impl SmtRootAttestation {
 /// answer yet, and [`Self::NotFound`] is a signed denial scoped to one
 /// `(content_hash, shard_id)` pair rather than a claim about the world.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
 pub enum PersistenceChallengeStatus {
     /// An inclusion proof folds to the checkpoint's signed shard root.
     Proven,
@@ -450,6 +452,7 @@ pub enum PersistenceChallengeStatus {
     NotFound,
 }
 
+#[cfg(feature = "persistence-challenge")]
 impl PersistenceChallengeStatus {
     /// Canonical wire string, as serialised and as signed.
     pub const fn as_str(self) -> &'static str {
@@ -467,6 +470,7 @@ impl PersistenceChallengeStatus {
 /// A verdict carries no reason at all (`None` on the answer), which encodes as the
 /// empty string, so `reason` is always present in the framing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
 pub enum PersistenceChallengeReason {
     /// The newest checkpoint for the shard does not cover the record yet.
     AwaitingCheckpoint,
@@ -478,6 +482,7 @@ pub enum PersistenceChallengeReason {
     NoAttestation,
 }
 
+#[cfg(feature = "persistence-challenge")]
 impl PersistenceChallengeReason {
     /// Canonical wire string.
     pub const fn as_str(self) -> &'static str {
@@ -495,6 +500,7 @@ impl PersistenceChallengeReason {
 /// `ledger_root` is the canonical decimal string the wire already carries;
 /// `blake3_smt_root` is the 32-byte shard-subtree root that checkpoint attests.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
 pub struct PersistenceChallengeCheckpoint<'a> {
     pub checkpoint_id: &'a str,
     pub ledger_root: &'a str,
@@ -505,6 +511,7 @@ pub struct PersistenceChallengeCheckpoint<'a> {
 
 /// The Poseidon commitment receipt for the record, when the node issued one.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
 pub struct PersistenceChallengeReceipt<'a> {
     pub poseidon_root: &'a str,
     pub leaf_index: u64,
@@ -517,6 +524,7 @@ pub struct PersistenceChallengeReceipt<'a> {
 /// `src-tauri`, mirroring [`TransitionAttestation`]; this type only binds the data
 /// and the signing digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "persistence-challenge")]
 pub struct PersistenceChallengeAnswer<'a> {
     pub challenge_version: u16,
     pub status: PersistenceChallengeStatus,
@@ -556,6 +564,7 @@ pub struct PersistenceChallengeAnswer<'a> {
 /// pairing in tests and debug builds, and the framing does not normalise a
 /// mispaired value — callers must pass `None` with every other status. See ADR-0031
 /// §4.
+#[cfg(feature = "persistence-challenge")]
 pub fn persistence_challenge_message(answer: &PersistenceChallengeAnswer<'_>) -> [u8; 32] {
     debug_assert!(
         answer.status == PersistenceChallengeStatus::Pending || answer.reason.is_none(),
@@ -601,6 +610,7 @@ pub fn persistence_challenge_message(answer: &PersistenceChallengeAnswer<'_>) ->
 mod tests {
     use super::*;
 
+    #[cfg(feature = "persistence-challenge")]
     fn challenge_fixture() -> PersistenceChallengeAnswer<'static> {
         PersistenceChallengeAnswer {
             challenge_version: 1,
@@ -628,6 +638,7 @@ mod tests {
     // ── persistence_challenge (ADR-0031 §4) ─────────────────────────────────
 
     #[test]
+    #[cfg(feature = "persistence-challenge")]
     fn persistence_challenge_status_strings_are_pinned() {
         assert_eq!(PersistenceChallengeStatus::Proven.as_str(), "proven");
         assert_eq!(PersistenceChallengeStatus::Pending.as_str(), "pending");
@@ -636,6 +647,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "persistence-challenge")]
     fn persistence_challenge_reason_strings_are_pinned() {
         assert_eq!(
             PersistenceChallengeReason::AwaitingCheckpoint.as_str(),
@@ -656,6 +668,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "persistence-challenge")]
     fn persistence_challenge_message_is_deterministic_golden_vector() {
         // Cross-impl conformance anchor: the route and the offline verifier must
         // reproduce this exact digest. Do not change without updating every
@@ -668,6 +681,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "persistence-challenge")]
     fn persistence_challenge_message_field_sensitivity() {
         let base = persistence_challenge_message(&challenge_fixture());
 
@@ -770,6 +784,7 @@ mod tests {
         assert_eq!(SBT_OPEN_PREFIX, b"OLY:SBT:OPEN:V1");
         assert_eq!(SBT_COMMIT_BIND_PREFIX, b"OLY:SBT:COMMIT:V1");
         assert_eq!(SNAPSHOT_PERSIST_PREFIX, b"OLY:SNAPSHOT:PERSIST:V1");
+        #[cfg(feature = "persistence-challenge")]
         assert_eq!(
             PERSISTENCE_CHALLENGE_PREFIX,
             b"OLY:PERSISTENCE:CHALLENGE:V1"

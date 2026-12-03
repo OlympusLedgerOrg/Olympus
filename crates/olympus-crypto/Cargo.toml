@@ -11,6 +11,11 @@ license = "Apache-2.0"
 publish = false
 
 [features]
+# ADR-0031 §4 persistence-challenge status strings, answer envelope and digest.
+# Off by default for the same reason as `trust-list`: the RISC Zero
+# canonicalization guest path-depends on this crate with `canonical`, so any
+# unconditional code changes its pinned, reproducibility-checked ELF/ImageID.
+persistence-challenge = []
 # Pull in BN254 Poseidon for ZK-circuit commitment computation (e.g. redaction).
 poseidon = [ "dep:ark-bn254", "dep:ark-ff", "dep:num-bigint" ]
 # Canonical JSON (JCS / RFC 8785 + Olympus Decimal rules) for SBT commit digests.
