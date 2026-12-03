@@ -67,8 +67,8 @@ Findings from the source, against `origin/main` at `3bd5c5c`:
    history. A node that cannot load it emits no checkpoints, the same posture
    as a missing BJJ key.
 6. **The signature is part of the first wire v4 and bundle v5 release.**
-   Federation wire v4 and checkpoint bundle v5 are already breaking
-   (ADR-0045). They are defined to carry the SLH-DSA signature and its key id
+   ADR-0045 proposes that federation wire v4 and checkpoint bundle v5 be
+   breaking changes; this ADR does not introduce that break. They are defined to carry the SLH-DSA signature and its key id
    as required fields. A producer cannot emit a v4 or v5 artifact without
    them, and a verifier rejects one that lacks them. There is no release in
    which the new formats exist but the signature is optional or absent, so no
@@ -137,8 +137,9 @@ drifts from the others.
   unpinned key "adds no authenticity". The unpinned path is removed.
   `verify_hybrid_with_keys` becomes the only hybrid verify entry point.
 - A signature names its key by key id: the BLAKE3 of the encoded public key
-  under a domain tag, as ADR-0038 already does for ML-KEM recipient keys. The
-  key id is inside the signed digest, so a signature cannot be re-attributed to
+  under a domain tag. ADR-0038 binds a recipient key id to the public key or
+  its digest but does not define this derivation, so the domain-separated
+  BLAKE3 key-id derivation is new in this ADR. The key id is inside the signed digest, so a signature cannot be re-attributed to
   another key. The verifier resolves the id in the trust history and rejects an
   id that is absent, not eligible under "Key eligibility and historical
   verification" below, or whose key bytes do not hash to it.
@@ -214,11 +215,17 @@ Its eligibility never uses a signer-claimed time.
    algorithm. ADR-0041's `TrustedIssuer` holds a Baby Jubjub key only, so it
    needs an entry type for post-quantum keys (open question).
 2. **Time evidence.** The time used for a window is an upper bound `T` taken
-   from independent evidence over the checkpoint digest: an RFC 3161 token
-   under a pinned time-stamping authority, or an OpenTimestamps proof verified
-   to a Bitcoin block header. The evidence shows the digest existed no later
-   than `T`. It never shows how much earlier it was signed, so the rules below
-   use it only as an upper bound.
+   from independent evidence over the checkpoint digest **and its SLH-DSA
+   signature together** (a digest over the length-prefixed pair): an RFC 3161
+   token under a pinned time-stamping authority, or an OpenTimestamps proof
+   verified to a Bitcoin block header. Evidence over the checkpoint digest
+   alone dates only the digest, and a key holder could sign it later, so it
+   does not date the signature and does not count. The evidence shows the
+   signed artifact existed no later than `T`. It never shows how much earlier
+   it was signed, so the rules below use it only as an upper bound. A skew
+   allowance does not turn header time into a consensus-backed publication
+   time: a strict UTC cutoff needs independent evidence that the signed
+   artifact was observed by the cutoff.
 3. **Eligibility.** A checkpoint's SLH-DSA signature is accepted when the
    evidence gives `T`, the key is listed with `valid_from <= T < valid_until`,
    and, if a snapshot records a compromise cutoff for the key, `T` is below it.
