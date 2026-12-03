@@ -17,7 +17,7 @@
 //! Like the round-trip tests these gracefully skip when the ceremony artifacts
 //! produced by `bash proofs/setup_circuits.sh` are absent, unless
 //! `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` makes a missing artifact fail the test
-//! instead (CI sets it where the artifacts are restored).
+//! instead (see `zk_fixtures` for which CI jobs set it).
 //!
 //! Run with:
 //!   cargo test -p olympus-desktop --features prover,zk-test-utils \

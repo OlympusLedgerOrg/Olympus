@@ -36,8 +36,11 @@ pub fn build_dir() -> PathBuf {
 // returns). A skip is a pass, and nextest's `ci` profile hides passing
 // output, so in CI a green run could not show that any real proof ran.
 // Setting `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` turns every skip into a panic that
-// names the missing path. CI sets it on the jobs that restore the artifacts;
-// local runs leave it unset and keep skipping.
+// names the missing path. CI sets it in two jobs: `tauri-prover-tests`
+// (`ci.yml`) and `mutation-test-zk` (`mutation-testing.yml`). Other jobs that
+// restore the artifacts and run these targets (`tauri-release.yml`,
+// `coverage.yml`) do not set it, and still skip on a missing artifact. Local
+// runs leave it unset and keep skipping.
 
 /// Env var that turns a missing-artifact skip into a test failure.
 pub const REQUIRE_ARTIFACTS_ENV: &str = "OLYMPUS_REQUIRE_ZK_ARTIFACTS";
