@@ -117,6 +117,20 @@ Document → Canonicalize → Hash → Merkle Tree → Signed Checkpoint → Roo
 - **Single-operator deletion** — If the only copy of the ledger is deleted and
   no replicas exist, the audit trail is lost.  Federation (Tor hidden service +
   checkpoint gossip) addresses this.
+- **Targeted record withholding by a node** — A node can drop one record it
+  accepted while continuing to publish valid checkpoints, and no peer can see the
+  omission: federation gossip exchanges checkpoints, never records (ADR-0031
+  §3.3). A verifier who asks and is answered can get a non-existence proof
+  against the latest signed shard root — the hash route
+  (`GET /monitor/proof/blake3/{content_hash}`) returns one with a self-reported
+  `server_reports_valid` and does not itself gate on the attestation, while the
+  authenticated absence route (`GET /monitor/proof/blake3/absence`) requires
+  `read`/`verify`/`admin` and refuses untrusted or non-covering roots. But
+  nothing obliges an answer, no response is bound to a challenge or an answer
+  time, and peers never learn of it.
+  `POST /federation/persistence-challenge` (ADR-0031 §4, decided but not built) is
+  the opt-in detector for the record's own submitter, not a peer-coverage
+  mechanism.
 - **Content confidentiality** — Olympus does not encrypt documents.  Access
   controls are a separate concern. Canonicalization receipts reveal lengths and
   deterministic BLAKE3 commitments; those commitments are binding, not hiding,
@@ -264,6 +278,8 @@ Only when all three checks pass can a verifier conclude:
 ## Summary
 
 Olympus is a **tamper-evident audit trail** for sensitive records.  It cannot
-prevent a bad actor from withholding documents, but it makes it cryptographically
-impossible to alter or delete a committed document without that fact being
-detectable by any independent verifier who has the original commitment hash.
+prevent a bad actor from withholding documents, but alteration or deletion of a
+committed document is detectable — by an independent verifier who asks, is
+answered, and holds the original commitment hash. It is not detectable by
+default, and never by peers: federation exchanges checkpoints, not records
+(ADR-0031 §3.3).
