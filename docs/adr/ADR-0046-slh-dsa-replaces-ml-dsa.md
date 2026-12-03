@@ -66,10 +66,36 @@ Findings from the source, against `origin/main` at `3bd5c5c`:
    keys: it must be persisted, because a regenerated key cannot re-sign
    history. A node that cannot load it emits no checkpoints, the same posture
    as a missing BJJ key.
-6. **The checkpoint change rides ADR-0045's breaks.** Federation wire v4 and
-   checkpoint bundle v5 are already breaking. The SLH-DSA signature and key
-   id join those formats in the same release, so there is not a second break.
-   Before production there is no dual-version window to design.
+6. **The signature is part of the first wire v4 and bundle v5 release.**
+   Federation wire v4 and checkpoint bundle v5 are already breaking
+   (ADR-0045). They are defined to carry the SLH-DSA signature and its key id
+   as required fields. A producer cannot emit a v4 or v5 artifact without
+   them, and a verifier rejects one that lacks them. There is no release in
+   which the new formats exist but the signature is optional or absent, so no
+   artifact produced in a gap can fail verification when the requirement
+   starts. Checkpoint signing therefore merges before, or in the same release
+   as, the format change. If ADR-0045 step 4 is ready first, it carries this
+   change too, as stacked PRs released together.
+
+### Existing checkpoints and bundles
+
+This applies before production, where ADR-0045 already treats stored data as
+dev-only and needs no backfill.
+
+- Every checkpoint row and bundle that exists today is BJJ-only. After the
+  cutover those rows are not gossiped, not exported, and rejected by verifiers
+  of the new formats. A v5 bundle verifier does not accept a v4 bundle
+  (ADR-0045). The rows stay in the database for local audit and are not
+  verifiable under the new rules.
+- There is no retroactive signing. An SLH-DSA signature made now over an old
+  checkpoint proves only that the key holder signs it now. It carries no
+  evidence of when the checkpoint was made, so it adds nothing a verifier could
+  use (see "Key eligibility" below).
+- The append-only chain continues. The first new-format checkpoint builds on
+  the same ledger state and carries the ADR-0031 transition attestation as
+  usual.
+- After production, any change of this kind needs its own dual-version
+  decision. This ADR does not design one.
 
 ### Parameter set
 
@@ -113,9 +139,9 @@ drifts from the others.
 - A signature names its key by key id: the BLAKE3 of the encoded public key
   under a domain tag, as ADR-0038 already does for ML-KEM recipient keys. The
   key id is inside the signed digest, so a signature cannot be re-attributed to
-  another key. The verifier resolves the id in the trust list and rejects an id
-  that is absent, retired for the signing time, or whose key bytes do not hash
-  to it.
+  another key. The verifier resolves the id in the trust history and rejects an
+  id that is absent, not eligible under "Key eligibility and historical
+  verification" below, or whose key bytes do not hash to it.
 - Each suite id fixes exactly one SLH-DSA parameter set. The verifier checks the
   public-key and signature lengths for that set before verifying, and never
   infers the set from a length.
@@ -154,8 +180,63 @@ drifts from the others.
   and the missing-leg case. Each test names why it rejected, so a rejection for
   the wrong reason fails the test.
 
+## Key eligibility and historical verification
+
+ADR-0041 gives each issuer a window (`valid_from`, `valid_until`). Evaluating a
+window needs a time for the signature, and a timestamp signed by the
+checkpoint key establishes only the time the signer claims. A compromised key
+can claim any time. `docs/key-rotation.md` already evaluates BJJ snapshot
+windows against a signed `signed_at`, and says there is no in-band revocation
+for compromised old keys in v0.10. The SLH-DSA leg does not inherit that rule.
+Its eligibility never uses a signer-claimed time.
+
+1. **Trust history.** The verifier is given the ADR-0041 snapshot chain, from a
+   genesis digest it pins out of band to a current snapshot. It checks each
+   link's sequence, predecessor digest and role approvals. Checkpoint bundle v5
+   carries the chain from genesis to the newest snapshot the exporter holds. A
+   verifier that holds newer state of its own may use that instead. The key
+   must appear under the checkpoint-authority role with the SLH-DSA
+   algorithm. ADR-0041's `TrustedIssuer` holds a Baby Jubjub key only, so it
+   needs an entry type for post-quantum keys (open question).
+2. **Time evidence.** The time used for a window is an upper bound `T` taken
+   from independent evidence over the checkpoint digest: an RFC 3161 token
+   under a pinned time-stamping authority, or an OpenTimestamps proof verified
+   to a Bitcoin block header. The evidence shows the digest existed no later
+   than `T`. It never shows how much earlier it was signed, so the rules below
+   use it only as an upper bound.
+3. **Eligibility.** A checkpoint's SLH-DSA signature is accepted when the
+   evidence gives `T`, the key is listed with `valid_from <= T < valid_until`,
+   and, if a snapshot records a compromise cutoff for the key, `T` is below it.
+4. **No evidence.** A checkpoint with no time evidence is accepted only against
+   the trust state current at verification time: the key is inside its window
+   now, not revoked, and the newest snapshot is not past its `expires_at`. The
+   result is reported as present-time only. Once the key retires, such a
+   checkpoint fails closed. It is never accepted on the strength of its
+   signed time.
+5. **Revocation and compromise.** A new snapshot (ADR-0041's emergency
+   revocation path) sets the key's `valid_until` to the last moment the
+   operator can vouch for the key. After that, checkpoints with `T` below the
+   cutoff stay valid, and those with a later `T` or no evidence are rejected.
+   The limit is stated plainly: evidence does not help if an attacker obtained
+   it for a forged checkpoint before the cutoff. The cutoff must therefore be
+   the last known-good time, not the discovery time. Checkpoints between the
+   two are untrusted, and federation peers' stored checkpoints can help detect
+   a fork.
+6. **Evidence strength.** RFC 3161 tokens are signed with classical keys, so a
+   quantum adversary could forge old ones later. OpenTimestamps rests on hashes
+   and Bitcoin proof of work. A high-assurance verifier requires OpenTimestamps
+   evidence, and the default accepts either and reports which it used.
+
+This rule governs the SLH-DSA leg only. The BJJ legs keep their present rules,
+including the signed-time limitation above. Whether to move them onto the same
+evidence-based rule is an open question.
+
 ## Consequences
 
+- **Verifier inputs.** An offline verifier now needs the trust-snapshot chain,
+  a pinned genesis digest, and time evidence per checkpoint. Bundle v5 gets
+  larger and the verifier gets more complex, in exchange for not trusting a
+  time the signer chose.
 - **Size.** Each checkpoint row, gossip envelope and checkpoint bundle grows by
   one signature, about 30 KB at 256s. Every peer stores the peer rows it
   receives. ADR-0045 keeps the path data at about its current size, so nothing
@@ -188,22 +269,30 @@ drifts from the others.
 
 ## Sequencing
 
-Each step is its own PR, passes alone, and follows AGENTS.md. The crypto steps
-are separate from docs and from each other.
+Each step passes the gate and builds on its own, and follows AGENTS.md. The
+envelope change is expand, migrate, contract: the new suite is added first,
+every caller moves to it, and only then is the old variant removed. Nothing is
+removed while a caller still names it.
 
 1. This ADR.
-2. **Replace the envelope leg** in `olympus-crypto`: remove ML-DSA, add
-   SLH-DSA with the exact-version pin, remove the unpinned verify path, add the
-   shared vectors and the Rust verifier. Crypto-sensitive.
-3. **JavaScript and Python verifiers** gain SLH-DSA verification and the new
-   vectors. Separate from step 2 if the diff is large.
-4. **Clean up the callers**: manifest header field, sidecar, signed-request
-   mapping, CLI comment, supply-chain exemption, ADR-0035 and ADR-0038 status
-   lines.
-5. **Checkpoint signing** with the migration, trust-list key, wire v4 and
-   bundle v5 fields, and the mandatory verifier rule. This lands with or after
-   ADR-0045 step 4, which owns wire v4 and bundle v5. A migration that touches
-   tables must regenerate `EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3`.
+2. **Expand.** Add the SLH-DSA algorithm, suite, feature and exact-version
+   dependency to `olympus-crypto` beside ML-DSA, with `verify_hybrid_with_keys`.
+   Additive: nothing is removed. Crypto-sensitive.
+3. **Verifiers.** JavaScript and Python gain SLH-DSA verification and the
+   shared vectors. Additive.
+4. **Migrate callers.** The manifest header (suite parsing, validation,
+   verification, key-id field), sidecar, CLI, signed-request middleware and the
+   fuzz target move to the SLH-DSA suite. ML-DSA still exists, so this builds.
+5. **Contract.** Remove the ML-DSA variant, algorithm, feature, dependency,
+   supply-chain exemptions, and the unpinned `HybridRequired` path. Update the
+   ADR-0035 and ADR-0038 status lines and the vectors that name ML-DSA.
+   Steps 2, 4 and 5 may be one PR only if every commit builds and passes the
+   gate, and step 5 never comes before step 4.
+6. **Checkpoint signing** with the migration, trust-history key type, wire v4
+   and bundle v5 fields, and the mandatory verifier rule. It lands before, or in
+   the same release as, the format change that ADR-0045 step 4 owns (see
+   decision 6). A migration that touches tables must regenerate
+   `EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3`.
 
 ## Open questions
 
@@ -214,6 +303,11 @@ are separate from docs and from each other.
 - Whether ADR-0033 quorum co-signatures should also gain a post-quantum leg.
   Left out here to keep the change to the checkpoint's own signature.
 - Which SLH-DSA libraries are acceptable in JavaScript and Python.
+- How ADR-0041's `TrustedIssuer` carries a post-quantum key, which is an
+  amendment to a Proposed ADR that is not yet implemented. Until it is, the
+  eligibility rules apply to a statically pinned key set with no rotation.
+- Whether to add Rekor entries as acceptable time evidence, and whether the
+  BJJ legs should move onto the evidence-based eligibility rule.
 - Whether the standalone `hybrid-ed25519-slh-dsa-*` request envelope should
   ship at all, or only the checkpoint signature, given that nothing
   consumes a post-quantum request signature today.
