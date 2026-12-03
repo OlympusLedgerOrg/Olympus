@@ -46,6 +46,7 @@ pub mod cosign;
 pub mod equivocation;
 pub mod gossip;
 pub mod peer;
+pub mod persistence_challenge;
 pub mod tor;
 pub mod verify;
 
