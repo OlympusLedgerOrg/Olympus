@@ -634,6 +634,11 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          # Only `main` writes Rust caches; PR runs restore main's entries. One PR
+          # push wrote ~7.5 GB of Rust caches in this workflow alone, more than the
+          # repo's 10 GB cache limit with the other workflows, so LRU evicted
+          # everything, these caches included (details at `pg-embed-warm`).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: verifiers/rust -> target
 
       - name: Run Rust verifier tests
@@ -719,6 +724,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: clients/cli -> clients/cli/target
 
       - name: Run CLI unit + integration tests
@@ -873,6 +879,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
 
       - name: cargo fmt --check
@@ -956,6 +963,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
 
       - name: Install Linux system dependencies
@@ -1046,8 +1054,10 @@ jobs:
   # So this job fetches once and hands the tree to those jobs as a workflow
   # artifact. Artifacts are not subject to cache eviction, live one day, and
   # never leave this run. The `actions/cache` here is only a shortcut: on a
-  # hit the fetch is skipped, on a miss (the usual case while the cache is
-  # oversubscribed) it costs one download per run instead of four.
+  # hit the fetch is skipped, on a miss it costs one download per run
+  # instead of four. Rust caches are now written only on `main` (`save-if`
+  # on every rust-cache step), so PR pushes no longer churn the cache and
+  # `main`'s pg-embed entry, read by every run, should stay resident.
   #
   # The fetch is pg_embed's own acquisition path: the `#[ignore]`d
   # `acquire_twice_reuses_the_published_cache` test acquires PostgreSQL 15.16
@@ -1204,6 +1214,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: pg-embed-local -> target
 
       # No GTK/webkit deps: this crate links neither, so unlike the desktop
@@ -1310,6 +1321,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: pg-embed-local -> target
           key: integration
 
@@ -1382,6 +1394,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
       - name: Verify seed reproduces the committed Poseidon parameters
         run: cargo nextest run --locked --profile ci -p olympus-crypto --features poseidon seed_reproduces_light_poseidon_parameters
@@ -1473,6 +1486,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
           key: circomspect
 
@@ -1538,6 +1552,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: verifiers/rust -> target
           key: nightly
 
@@ -1587,6 +1602,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: fuzz -> fuzz/target
           key: nightly-root-fuzz
 
@@ -1955,6 +1971,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
 
       # The embedded harness needs a full PostgreSQL release. `pg-embed-warm`
@@ -2170,6 +2187,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
           shared-key: external-db-contract
 
@@ -2276,6 +2294,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
           key: prover
 
