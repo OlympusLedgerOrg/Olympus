@@ -8,9 +8,14 @@
 //!
 //! Where the existing hand-written unit tests assert *specific* rejections,
 //! these assert the *invariants over the whole input space*: any wrong length
-//! is rejected, any non-binary index is rejected, an index that doesn't
-//! reconstruct its leaf position is rejected, and the Merkle-root round-trip is
-//! self-consistent for arbitrary field values.
+//! is rejected, any non-binary index is rejected, a `leaf_index` at or past a
+//! non-zero `tree_size` is rejected (any `leaf_index` passes when `tree_size`
+//! is 0), and the Merkle-root round-trip is self-consistent for arbitrary field
+//! values.
+//!
+//! The validator does not check that `path_indices` reconstruct `leaf_index`,
+//! so nothing here tests that. The `document_existence` circuit enforces it
+//! (`leafIndex === indexAccum[depth]`).
 //!
 //! Run with:  cargo test -p olympus-desktop --test zk_witness_proptest
 
