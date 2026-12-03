@@ -5,15 +5,16 @@
   write-once enforcement are live.
   Migration `0053` corrects the original `0049` emission semantics by storing
   the actual previous snapshot root, appended leaf, and Merkle path. The
-  cross-peer coverage question (§4) remains an open
-  design question; local insert-only enforcement is no longer merely proposed.
+  cross-peer coverage question (§4) is decided — Option 1, submitter-scoped —
+  and PR3 is not yet implemented; local insert-only enforcement is no longer
+  merely proposed.
 - **Builds on:**
   - ADR-0005 (structured length-prefix framing — `lp(x)` is the normative byte
     encoding for the new `persist_message`).
   - ADR-0009 (Poseidon / BJJ-EdDSA — the attestation is signed under the BJJ
     authority key, the same key family that signs SBTs and own-checkpoints).
-  - ADR-0021 (SMT + CT-style operational hardening — the persistence-challenge
-    option in §4 is a CT-style "prove-you-still-hold-it" probe).
+  - ADR-0021 (SMT + CT-style operational hardening — the §4
+    persistence-challenge is a CT-style "prove-you-still-hold-it" probe).
   - ADR-0022 (lazy deep-node storage — the enforcement check in PR2 lives inside
     `update_batch_inner`, which already owns the H-4 write lock).
 - **Protocol change:** checkpoint bundle and peer wire formats advance to v3 to
@@ -29,7 +30,7 @@ that signs the Poseidon `snapshot_root` under the BJJ authority key, anchors a
 domain-separated digest externally (RFC 3161 / Rekor / OTS), and — under the
 `federation` feature — gossips a `PeerCheckpoint` to peers over Tor.
 
-Two properties are weaker than the threat model assumes:
+Three properties are weaker than the threat model assumes:
 
 1. **Insert-only is implied but not stated as an invariant.** The persistent
    writer (`PersistentSmt::update_batch_inner`, `src-tauri/src/smt/tree.rs:264`)
@@ -61,8 +62,8 @@ Two properties are weaker than the threat model assumes:
 
 ## Decision
 
-Ship two foundational changes now (PR1, PR2), and **decide** the coverage
-question (§4) before building the challenge path (PR3).
+Ship two foundational changes now (PR1, PR2), and answer the coverage question
+(§4) with Option 1 — submitter-scoped — which is what PR3 builds.
 
 ### 1. `TransitionAttestation` primitive (PR1 — `olympus-crypto`)
 
@@ -131,39 +132,201 @@ PR2 **imports `TransitionAttestation`, `SNAPSHOT_PERSIST_PREFIX`, and
   individual record and sign perfectly honest checkpoints + attestations over the
   records it *does* keep. That is §4.
 
-### 4. Cross-peer coverage — OPEN DECISION (do not implement before resolving)
+### 4. Cross-peer coverage — DECIDED: Option 1, submitter-scoped
 
-The withholding gap (§3.3) is a design fork, not a task. It needs a human decision
-about which world Olympus is in. Three options, with a recommendation:
+The gap in §3.3 is real: gossip exchanges `PeerCheckpoint`s, never records, so a
+node that drops a record it previously accepted and keeps checkpointing is
+invisible to every peer. No peer-side mechanism closes that without a new
+privacy-sensitive wire format (Option 2). Olympus therefore answers the question
+from the data-owner side, and states exactly how far that reaches. The design
+rationale and the rejected variants are in
+[`docs/plans/ADR-0031-PR3-submitter-challenge-decision-brief.md`](../plans/ADR-0031-PR3-submitter-challenge-decision-brief.md);
+this section is the decision of record.
 
-- **Option 1 — Submitter-challenge (recommended).** Coverage comes from the data
-  owner, not from peers. A submitter who ingested record `k` periodically calls a
-  new `POST /federation/persistence-challenge` (or queries any node) and demands a
-  current inclusion proof of `k` against the latest signed root. A node that has
-  withheld/lost `k` cannot produce one, and the failure is attributable. This is a
-  CT-style "prove you still hold it" probe (fits ADR-0021), needs **no new gossip
-  privacy machinery**, and leaks nothing to peers. Cost: only the submitter (not
-  arbitrary peers) detects withholding of their own records.
-- **Option 2 — Opt-in blinded record gossip.** Peers gossip *blinded* record-level
-  commitments (e.g. salted/Pedersen-hidden key digests) so a peer can witness the
-  *set* of another peer's records and detect omissions without learning content.
-  This gives true cross-peer coverage but adds a new privacy-sensitive wire format,
-  a new circuit/commitment scheme, and a much larger ceremony/audit surface. If
-  chosen, the useful first step is **an ADR-0021 addendum + a wire-format spec**,
-  not code.
-- **Option 3 — Accept the limitation.** Document that targeted withholding of an
-  individual record is undetectable by peers, and rely on external anchoring +
-  submitter retention for durability. No code; a threat-model note.
+**Decision.** Build PR3: `POST /federation/persistence-challenge`, a
+submitter-scoped "is my record still in the tree you are signing?" probe.
 
-**Recommendation:** Option 1 as the shipped coverage story (drives PR3 =
-`/federation/persistence-challenge`), with Option 2 recorded as a future opt-in
-behind its own ADR. PR3's exact shape (challenge wire format, proof type, rate
-limiting) is contingent on this decision and is therefore **not yet briefed**.
+- **Shape.** Request: `{ challenge_version, content_hash, shard_id, nonce }`.
+  Response: `challenge_version`, `status`, `reason`, `nonce`, `content_hash`,
+  `shard_id`, `answered_at`, `checkpoint`, `smt`, `receipt` and
+  `answer_signature`. `checkpoint` is the `CheckpointSummary` object
+  `GET /monitor/checkpoints/latest` serves — scope, shard, root, size,
+  timestamp, authority hash and the BJJ signature — so the answer is
+  independently verifiable without a second fetch. `smt` carries
+  `blake3_smt_root`, the `olympus_crypto::smt::Proof` value (untagged), and the
+  attestation tuple. `receipt` is the object `GET /ingest/records/{proof_id}`
+  returns. Both are embedded verbatim: the challenge does not re-shape or
+  re-case either one. `checkpoint` is `null` only when no attestation exists;
+  `smt` is `null` only for `not_found` and `no_attestation` — every other status
+  carries it, including `untrusted_attestation`, where the attestation is
+  exactly what a verifier must inspect and reject; `receipt` is `null` where the
+  record has no Poseidon snapshot. `not_found` still carries `checkpoint` when
+  the shard has one, so the denial is bound to a signed state.
+- **Request** (~2 KiB cap): `{ challenge_version: 1, content_hash, shard_id,
+  nonce }`. `shard_id` is **required**, not inferred: dedup is scoped per
+  `(content_hash, shard_id)` (migration `0038`, which replaced a global index
+  precisely because the same bytes can live in two shards), so a hash alone can
+  name several records, and every caller already knows its shard because
+  `POST /ingest/files` returns one. `not_found` is therefore scoped — no row for
+  *that* `(content_hash, shard_id)` — and a mistyped shard is a true denial
+  rather than a claim about another shard's copy. Bodies are JCS/RFC 8785
+  canonical, re-canonicalised and byte-compared on receive (the
+  `parse_canonical_checkpoint` pattern), and an unknown `challenge_version` is
+  rejected rather than inferred. The leaf key is built from the **stored row's**
+  `record_type`/`record_id`/`version`, never from caller input: dedup returns an
+  existing identity, so a re-upload of the same bytes can name a different
+  `record_id` than the row the hash resolves to.
+- **Exposure.** The route is unauthenticated and mounted on both the loopback
+  listener and the Tor listener (`build_tor_router`, which merges
+  `federation::api::tor_router`) — a challenge only a local process could make
+  would be useless to a remote submitter. It reveals only that someone is
+  watching a hash the node already stores, and every answer is a proof about
+  already-public commitments; nothing crosses peer gossip.
+- **Proof.** A BLAKE3 CD-HS-ST SMT membership proof for the record's leaf,
+  recomputed at answer time and folded to the **shard subtree root** attested
+  by the shard's latest own-checkpoint (`SmtRootAttestation`, ADR-0044) — not
+  to `proof.root_hash`, which is the tree's global root. The record's signed
+  Poseidon snapshot witness rides along as its *ingest receipt*, and the
+  response says which artifact is which. No new proof type, circuit, vkey or
+  ceremony.
+- **Statuses.** `pending` carries a machine-readable `reason`, and only
+  `unproven` is an accusation. Classification order is fixed — row, attestation
+  presence, attestation trust, proof fold, flag — so two implementations cannot
+  label the same state differently: `not_found` and `no_attestation`
+  short-circuit, `untrusted_attestation` outranks `awaiting_checkpoint`, and the
+  flag is consulted only on a *non-existence* result.
+  - `proven` — `prove` returns an existence proof folding to the attested shard
+    root **and** at least one trusted `CheckpointAuthority` issuer verifies the
+    attestation with a validity window covering the checkpoint timestamp. That
+    is the same trust anchor the BLAKE3 membership route computes, including
+    its non-empty `bjj_trusted_issuers` gate; a root no third party would
+    accept is not a `proven`.
+  - `pending` / `awaiting_checkpoint` — `prove` returns an existence proof, but
+    it folds to the live root and not to the attested one: the latest
+    checkpoint predates the leaf (the staleness the absence route answers with
+    `409`).
+  - `pending` / `untrusted_attestation` — no trusted in-window
+    `CheckpointAuthority` key verifies the attestation. Trust is checked before
+    the fold and independently of it, so this answer does not depend on the
+    proof; the node refuses to claim `proven`, because that would be a claim
+    nobody else can check. (The absence route refuses harder — `503` — because
+    an unverifiable root leaves it nothing honest to serve at all; here a signed
+    `pending` is the honest answer.)
+  - `pending` / `smt_commit_pending` — `prove` returns non-existence and the
+    row's `smt_committed` is `FALSE`: either the parser-SMT write never landed,
+    or it landed and the best-effort flag update was lost. The probe cannot
+    tell those apart, so it does not accuse.
+  - `pending` / `no_attestation` — the shard has no signed SMT root yet.
+  - `unproven` — `prove` returns *non-existence* while `smt_committed` is
+    `TRUE` (set only after a durable leaf, and never un-set).
+  - `not_found` — no row for that `(content_hash, shard_id)`.
+
+  **Two consequences worth stating plainly.** Rows ingested before
+  migration `0038` carry `smt_committed = FALSE` even when their leaf exists,
+  because there was no per-row trace to backfill from; the tree decides for
+  them (`proven` when the leaf proves), but a *lost* pre-0038 leaf cannot be
+  told from a never-written one and stays `pending`, so the oldest records are
+  the set `unproven` cannot reach. PR3 therefore ships the reconciliation as an
+  operator-invoked, idempotent step: walk `smt_committed = FALSE` per shard,
+  prove each key, set the flag where a leaf exists. It writes only the
+  bookkeeping column, never the tree, and it is what lets the oldest records
+  reach a verdict at all. And the flag is bookkeeping, not the tree: a `FALSE`
+  row whose leaf is live answers `proven`, so a lost flag update never turns a
+  good record into an accusation.
+- **Answer.** `status`, `reason`, `nonce`, `content_hash`, `shard_id`,
+  `answered_at`, the checkpoint it is relative to, the SMT bundle, and the
+  receipt when one exists — all covered by one BJJ-EdDSA signature over a
+  BLAKE3 digest in which `status`, `reason` and `nonce` are inside the
+  preimage, so an answer cannot be reinterpreted or replayed onto a different
+  challenge. Presence is encoded explicitly for the checkpoint and the receipt
+  (a one-byte flag each, not a missing field), because a fresh shard and a
+  non-file row legitimately have neither and two implementations must not
+  disagree about the signed bytes; `reason` is always present as a string,
+  empty when `status` is not `pending`. The prefix is
+  `OLY:PERSISTENCE:CHALLENGE:V1`, registered in `olympus-crypto` next to
+  `SNAPSHOT_PERSIST_PREFIX` and `SMT_ROOT_ATTEST_PREFIX` with the
+  pinned-equality constant test. The byte layout is normatively defined once, in
+  that crate, with a pinned digest test and a golden vector: `verifiers/rust` is
+  a separate workspace with no `olympus-crypto` dependency, so it carries its
+  own pinned copy of the prefix and framing (as it already does for
+  `OLY:SNAPSHOT:PERSIST:V1`) and must agree through the vector, never by sharing
+  code. The signature is BJJ over the digest reduced mod l — the
+  `TransitionAttestation` pattern, reusing the persisted authority key.
+  **Negative answers are signed and served as `200`**, so a signed denial held
+  against the submitter's ingest receipt for the same shard is a provable
+  contradiction; `4xx` is reserved for malformed requests (non-JCS body, bad
+  hash, unknown version) and `429` for the limiter.
+- **Rate limiting.** The Tor listener charges **every** request to one shared
+  60/min bucket (`rate_limit_auth_attempts`, keyed `{origin: Tor, ip:
+  127.0.0.1}`) before any per-route limiter runs, so a dedicated governor
+  cannot keep challenges out of the gossip budget — the charge is already
+  paid. PR3 therefore caps its own contribution instead of pretending to
+  isolate: a per-route governor at 6/min per `(origin, shard_id, content_hash)`
+  and **20/min per origin** (env-tunable), a 2 KiB body limit, and
+  single-flight `prove` per hash. Worst case a challenger spends a third of the
+  shared Tor budget and leaves 40/min for checkpoint gossip and cosigning;
+  20 `prove` walks a minute is already more than a periodic submitter needs
+  (the per-hash limit is what a poller hits). The route is not exempted from
+  the shared charge, and `build_tor_router`'s layering is left alone —
+  exempting a path there is how other paths get exempted by accident. Per-peer
+  buckets stay impossible pre-auth: a peer's identity lives in the signed
+  checkpoint body, parsed only after this guard.
+- **Ingest receipt.** `POST /ingest/files` also returns the same receipt object
+  `GET /ingest/records/{proof_id}` already serves — among other fields,
+  `original_root`, `poseidon_root`/`merkle_root`, `leaf_index`,
+  `snapshot_size`, `signature`, and `merkle_proof` as `{hash, position}` pairs —
+  with no new receipt type and no second naming of the same fields.
+  `signature.signed_at` is absent on legacy V1 rows and the receipt is `null`
+  where none exists, which is what the presence flag above covers. This adds no
+  cryptography; it makes possession of the receipt a property of submitting
+  rather than of remembering to fetch it later, which is what lets a `not_found`
+  answer be attributed.
+
+**Scope, fixed so it cannot drift.** This is *commitment persistence*: a node
+that keeps its SMT nodes and deletes the file bytes passes every challenge.
+Proving the bytes are still held would need a sampled-preimage protocol and is
+out of scope. Coverage is **submitter-scoped**: §3.3 stands unchanged, peers
+still learn nothing about each other's records, and Option 2 remains the only
+route to peer coverage. `pending` is not evidence of wrongdoing — it is the
+honest state while the latest checkpoint does not yet cover the current tree,
+or while the shard has stalled. Detection latency is therefore bounded by
+checkpoint *production*, not by the MMD policy alone: `OLYMPUS_MMD_SECONDS`
+(24 h default) is the window a challenger compares against
+(`GET /monitor/mmd/{content_hash}`), while nothing forces a checkpoint to
+arrive. A node that stops checkpointing leaves every record committed after its
+last checkpoint at `pending` indefinitely, and a single un-backfilled
+`smt_committed = FALSE` row stalls its whole shard (`build_and_persist` returns
+no row and logs `checkpoint deferred`). Both are pre-existing properties, and
+PR3 adds no checkpoint trigger to hide them: the only producer today is the
+checkpoint cron (`anchoring/cron.rs`), and a route that forces one would be a
+new admin mutation with its own ADR-0036 signed-envelope registration —
+explicitly not part of this PR.
+
+**Cost.** A stack of small PRs, ~700–1,000 lines with tests in total — the repo's
+one-concern and crypto-PR rules forbid shipping this as one diff: (1) the
+prefix, digest and signed-message helper in `olympus-crypto` with its pinned
+test; (2) the route, taxonomy, limiter and `smt_committed` reconciliation walk in
+`src-tauri` (the response envelope stays there too, per §1's boundary); (3) the
+independent digest re-derivation in `verifiers/rust` pinned to a golden vector,
+plus a `docs/federation.md` section. No hash, circuit, vkey, ceremony, key or
+migration change.
+
+**Still required.** Option 3's documentation duty is not discharged by this
+decision: a record nobody challenges is still unprotected, so
+`docs/threat-model.md` keeps the limitation on the record, narrowed to
+"authenticated absence only for whoever asks, is answered, and still holds the
+`content_hash`".
+
+**Alternatives considered.** Option 2 (opt-in blinded record gossip) is the only
+route to peer coverage and is not rejected — it needs a new commitment scheme,
+a privacy-sensitive wire format and a ceremony, so it stays behind its own ADR.
+Option 3 (accept the limitation) is rejected as *the* answer but retained as a
+documentation duty, above.
 
 ## Sequencing
 
 ```
-PR1 (olympus-crypto primitives)  →  PR2 (enforce + emit)  →  [DECIDE §4]  →  PR3 (challenge path)
+PR1 (olympus-crypto primitives)  →  PR2 (enforce + emit)  →  [§4: Option 1]  →  PR3 (challenge path)
 ```
 
 PR2 has a hard compile-time dependency on PR1 (`use olympus_crypto::{TransitionAttestation,
@@ -180,8 +343,9 @@ never PR2 alone (it would otherwise stub the constants locally, violating the
   closing the silent-overwrite window on the non-`write_once` ingest path.
 - Transition attestations make rollback/rewrite an attributable signed
   equivocation rather than an invisible state swap.
-- The peer-coverage gap is explicitly named and deferred to a human decision
-  (§4) instead of being papered over.
+- The peer-coverage gap is answered where it can be answered: a submitter can
+  demand, and hold, a signed "still in the tree" answer for their own record
+  (§4). Peers still cannot witness each other's records.
 
 ## Related: ADR-0044 (BLAKE3 SMT root attestation)
 
