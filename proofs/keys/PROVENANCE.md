@@ -21,3 +21,11 @@ It never matched a shipped artifact: the circuit gained three soundness
 constraints after this run (audit OLY-M5 / OLY-L12 / threshold range, R1CS
 59,081 → 59,282 non-linear), and its vkey was only ever a gitignored
 placeholder, so no ceremony for it is pending any more.
+
+## `non_existence` — removed (ADR-0045)
+
+The `non_existence` circuit, its vkey and its manifest were removed by
+ADR-0045. Its root was caller-supplied and bound to no signed checkpoint, so
+both `/zk/prove` and `/zk/verify` already refused it (OLY-H2); they now
+answer `410 Gone`. Anchored absence is `GET /monitor/proof/blake3/absence`.
+Its fingerprint above is kept as a historical record of this run.

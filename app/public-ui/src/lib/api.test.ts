@@ -16,7 +16,7 @@ import {
   verifyProofBundle,
   verifyZkProof,
 } from "./api";
-import type { RedactionFormat } from "./api";
+import type { RedactionFormat, ZkCircuit } from "./api";
 
 function jsonResponse(body: unknown, init: ResponseInit = { status: 200 }): Response {
   return new Response(JSON.stringify(body), {
@@ -267,7 +267,8 @@ describe("verifyAnchoredExistence", () => {
   it("rejects non-document_existence circuits", async () => {
     await expect(
       verifyAnchoredExistence({
-        circuit: "non_existence",
+        // A retired circuit name can still arrive in untyped bundle JSON.
+        circuit: "non_existence" as ZkCircuit,
         proofJson: "{}",
         publicSignals: [],
         contentHash: "ch",

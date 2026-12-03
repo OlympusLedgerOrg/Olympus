@@ -40,7 +40,6 @@ fi
 
 CIRCUITS=(
   "document_existence"
-  "non_existence"
 )
 
 PASS=0

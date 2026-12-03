@@ -105,11 +105,11 @@ describe("<AuditProofTab>", () => {
     setup({
       stage: "done",
       parsed: {
-        circuit: "non_existence",
+        circuit: "document_existence",
         proofJson: "{}",
-        publicSignals: ["r", "k"],
+        publicSignals: ["r", "l", "i", "s"],
       },
-      result: { valid: false, circuit: "non_existence" },
+      result: { valid: false, circuit: "document_existence" },
       anchor: null,
     });
     expect(screen.getByText(/PROOF_MATH_INVALID/)).toBeInTheDocument();

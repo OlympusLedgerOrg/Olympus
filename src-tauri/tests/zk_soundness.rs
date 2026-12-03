@@ -15,8 +15,9 @@
 //!   4. a truncated public-signal vector is rejected.
 //!
 //! Like the round-trip tests these gracefully skip when the ceremony artifacts
-//! produced by `bash proofs/setup_circuits.sh` are absent, unless `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` makes a missing artifact
-//! fail the test instead (CI sets it where the artifacts are restored).
+//! produced by `bash proofs/setup_circuits.sh` are absent, unless
+//! `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` makes a missing artifact fail the test
+//! instead (CI sets it where the artifacts are restored).
 //!
 //! Run with:
 //!   cargo test -p olympus-desktop --features prover,zk-test-utils \
@@ -26,8 +27,8 @@
 
 use ark_bn254::Fr;
 
-use olympus_tauri_lib::zk::prove::{prove_existence, prove_non_existence, prove_unified};
-use olympus_tauri_lib::zk::verify::{existence_verifier, non_existence_verifier, CircuitVerifier};
+use olympus_tauri_lib::zk::prove::{prove_existence, prove_unified};
+use olympus_tauri_lib::zk::verify::{existence_verifier, CircuitVerifier};
 
 mod zk_fixtures;
 use zk_fixtures as fx;
@@ -41,18 +42,6 @@ fn existence_proof_is_bound_to_its_public_inputs() {
     let (proof, signals) =
         prove_existence(&witness, &wasm, &r1cs, &ark_zkey).expect("prove_existence");
     let verifier = existence_verifier().expect("existence verifier");
-    fx::run_full_battery(verifier, &proof, &signals);
-}
-
-#[test]
-fn non_existence_proof_is_bound_to_its_public_inputs() {
-    let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("non_existence") else {
-        return;
-    };
-    let witness = fx::non_existence_witness([0xaa; 32]);
-    let (proof, signals) =
-        prove_non_existence(&witness, &wasm, &r1cs, &ark_zkey).expect("prove_non_existence");
-    let verifier = non_existence_verifier().expect("non_existence verifier");
     fx::run_full_battery(verifier, &proof, &signals);
 }
 

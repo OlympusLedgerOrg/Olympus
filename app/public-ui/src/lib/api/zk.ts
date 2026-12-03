@@ -6,7 +6,9 @@ import { apiFetch } from "./core";
 
 // ─── ZK proof verification ────────────────────────────────────────────────────
 
-export type ZkCircuit = "document_existence" | "non_existence";
+/** The Groth16 circuits `/zk/verify` still accepts. `non_existence` was removed
+ *  by ADR-0045; the server answers it `410 Gone`. */
+export type ZkCircuit = "document_existence";
 
 export interface ZkVerifyRequest {
   circuit: ZkCircuit;

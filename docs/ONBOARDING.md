@@ -132,8 +132,8 @@ installer version is published.
 
 ### ZK layer
 
-Three production Circom artifacts ship: `document_existence`, `non_existence`,
-and the historical artifact stem
+Two production Circom artifacts ship: `document_existence` and the
+historical artifact stem
 `unified_canonicalization_inclusion_root_sign`. The live API exposes the last
 artifact's structured-commitment and inclusion statement as
 `unified_section_commitment_inclusion_root`; it proves neither canonicalization

@@ -148,9 +148,10 @@ The implementation includes:
 - A signed depth-20 Poseidon ledger snapshot per record (Ed25519 over a canonical
   payload), generated at commit time and verifiable offline against the
   authority pubkey.
-- Groth16 proof generation and verification for `document_existence`,
-  `non_existence`, and `unified_section_commitment_inclusion_root`.
-  ADR-0045 removed the feature-gated `federation_quorum` circuit. ADR-0030
+- Groth16 proof generation and verification for `document_existence` and
+  `unified_section_commitment_inclusion_root`. ADR-0045 removed the
+  feature-gated `federation_quorum` circuit and the unanchored `non_existence`
+  circuit. ADR-0030
   retired the former `redaction_validity` circuit in favor of signed
   Merkle replay for redaction verification.
   The unified R1CS proves only a structured section commitment plus inclusion.

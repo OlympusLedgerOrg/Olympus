@@ -1141,7 +1141,9 @@ mod tests {
                 wasm: b"",
             },
         );
-        let err = m.require_circuit("non_existence").expect_err("must reject");
+        let err = m
+            .require_circuit("unified_canonicalization_inclusion_root_sign")
+            .expect_err("must reject");
         assert!(matches!(err, ManifestError::CircuitMismatch { .. }));
     }
 

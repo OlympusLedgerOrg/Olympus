@@ -105,7 +105,7 @@ cd ..
 cargo build --release --bin export_ark_zkey
 EXPORTER=target/release/export_ark_zkey
 
-for c in document_existence non_existence \
+for c in document_existence \
          unified_canonicalization_inclusion_root_sign; do
   cp proofs/build/${c}_js/${c}.wasm proofs/keys/${c}.wasm
   cp proofs/build/${c}.r1cs        proofs/keys/${c}.r1cs

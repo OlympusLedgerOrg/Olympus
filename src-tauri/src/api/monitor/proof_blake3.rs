@@ -222,9 +222,9 @@ pub(super) async fn get_blake3_proof(
 
 // ── Anchored non-existence (absence) proofs ─────────────────────────────────
 //
-// `/zk/prove` refuses `non_existence` (OLY-H2): that circuit's root is
-// caller-supplied, so its proof says only "absent from a tree the prover
-// chose". Absence is an authenticated claim only when the root it is proved
+// The retired `non_existence` Groth16 circuit (OLY-H2, removed by ADR-0045)
+// took a caller-supplied root, so its proof said only "absent from a tree the
+// prover chose". Absence is an authenticated claim only when the root it is proved
 // against is signed. This route is that path for the BLAKE3 CD-HS-ST tree: the
 // caller never supplies a root. The handler loads the shard's latest
 // `SmtRootAttestation`, refuses unless the attestation verifies under a trusted
