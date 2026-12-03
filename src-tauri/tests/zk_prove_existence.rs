@@ -10,12 +10,11 @@
 //!   * proofs/build/document_existence_final.ark.zkey
 //!
 //! If any of these are missing the test prints a clear instruction and exits
-//! cleanly — proving needs ceremony artifacts that aren't checked in.
+//! cleanly — proving needs ceremony artifacts that aren't checked in — unless
+//! `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` is set, which makes it fail instead.
 //!
 //! Run with:
 //!   cargo test -p olympus-tauri --test zk_prove_existence -- --nocapture
-
-use std::path::{Path, PathBuf};
 
 use ark_bn254::{Bn254, Fr};
 use ark_ff::Zero;
@@ -23,6 +22,9 @@ use olympus_tauri_lib::zk::poseidon::{compute_merkle_root, domain_node, NODE_DOM
 use olympus_tauri_lib::zk::prove::prove_existence;
 use olympus_tauri_lib::zk::verify::existence_verifier;
 use olympus_tauri_lib::zk::witness::ExistenceWitness;
+
+mod zk_fixtures;
+use zk_fixtures as fx;
 
 const DEPTH: usize = 20;
 
@@ -45,28 +47,6 @@ fn empty_subtree_hashes() -> Vec<Fr> {
             domain_node(NODE_DOMAIN, empty[d], empty[d]).expect("DomainPoseidonNode must succeed");
     }
     empty
-}
-
-fn build_dir() -> PathBuf {
-    // CARGO_MANIFEST_DIR is `src-tauri/`, so `../proofs/build` is the snarkjs
-    // output directory.
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("proofs")
-        .join("build")
-}
-
-fn artifacts_present(build: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
-    let wasm = build
-        .join("document_existence_js")
-        .join("document_existence.wasm");
-    let r1cs = build.join("document_existence.r1cs");
-    let ark_zkey = build.join("document_existence_final.ark.zkey");
-    if wasm.is_file() && r1cs.is_file() && ark_zkey.is_file() {
-        Some((wasm, r1cs, ark_zkey))
-    } else {
-        None
-    }
 }
 
 /// Build a depth-20 Merkle path where the leaf sits at `leaf_index` and
@@ -102,16 +82,11 @@ fn build_trivial_witness(leaf: Fr, leaf_index: u64, tree_size: u64) -> Existence
 
 #[test]
 fn prove_and_verify_existence_roundtrip() {
-    let build = build_dir();
-    let Some((wasm, r1cs, ark_zkey)) = artifacts_present(&build) else {
-        eprintln!(
-            "[skip] Required artifacts missing under {}.\n\
-             Run `bash proofs/setup_circuits.sh` to generate them, then run\n\
-             `cargo run --release --bin export_ark_zkey -- \\\n\
-                proofs/build/document_existence_final.zkey \\\n\
-                proofs/build/document_existence_final.ark.zkey`",
-            build.display()
-        );
+    // On a miss this prints the missing paths; the `.ark.zkey` comes from
+    // `cargo run --release --bin export_ark_zkey -- \
+    //    proofs/build/document_existence_final.zkey \
+    //    proofs/build/document_existence_final.ark.zkey`.
+    let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("document_existence") else {
         return;
     };
 
@@ -163,16 +138,15 @@ fn diag_side_by_side_pk_load() {
     use olympus_tauri_lib::zk::prove::prove_circom;
     use olympus_tauri_lib::zk::zkey::load_proving_key;
 
-    let build = build_dir();
-    let Some((wasm, r1cs, ark_zkey)) = artifacts_present(&build) else {
-        eprintln!("[skip] artifacts missing");
+    let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("document_existence") else {
         return;
     };
-    let snarkjs_zkey = build.join("document_existence_final.zkey");
-    if !snarkjs_zkey.is_file() {
-        eprintln!("[skip] snarkjs .zkey missing at {}", snarkjs_zkey.display());
+    let Some(snarkjs_zkey) = fx::require_file(
+        "snarkjs .zkey",
+        fx::build_dir().join("document_existence_final.zkey"),
+    ) else {
         return;
-    }
+    };
 
     let witness = build_trivial_witness(Fr::from(42u64), 1, 4);
     let inputs = witness.circom_inputs();
@@ -263,9 +237,7 @@ fn diag_side_by_side_pk_load() {
 
 #[test]
 fn tampered_public_inputs_fail_verification() {
-    let build = build_dir();
-    let Some((wasm, r1cs, ark_zkey)) = artifacts_present(&build) else {
-        eprintln!("[skip] artifacts missing (see prove_and_verify_existence_roundtrip)");
+    let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("document_existence") else {
         return;
     };
 

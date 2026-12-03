@@ -1,5 +1,7 @@
 //! Shared fixtures + adversarial mutation helpers for the ZK dynamic test
-//! suite (`zk_soundness.rs`).
+//! suite (`zk_soundness*.rs`), and the artifact resolution every real-proof
+//! test (`zk_prove_*.rs` too) uses, including the
+//! `OLYMPUS_REQUIRE_ZK_ARTIFACTS` skip-or-fail switch.
 //!
 //! This module lives in a *subdirectory* of `tests/`, so Cargo does NOT treat
 //! it as its own integration-test binary — it is only compiled when a sibling
@@ -10,7 +12,7 @@
 #![cfg(all(feature = "prover", feature = "zk-test-utils"))]
 #![allow(dead_code)] // each consumer uses a subset of the builders.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ark_bn254::{Bn254, Fr};
 use ark_ff::Zero;
@@ -27,16 +29,86 @@ pub fn build_dir() -> PathBuf {
         .join("build")
 }
 
-/// Resolve `(wasm, r1cs, ark_zkey)` for `stem`, or `None` if any is missing.
+// ── Artifact resolution and the skip-or-require switch ─────────────────────
+//
+// Real-proof tests need ceremony artifacts that are not checked in, so by
+// default a missing artifact *skips* the test (prints `[skip] ...` and
+// returns). A skip is a pass, and nextest's `ci` profile hides passing
+// output, so in CI a green run could not show that any real proof ran.
+// Setting `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` turns every skip into a panic that
+// names the missing path. CI sets it on the jobs that restore the artifacts;
+// local runs leave it unset and keep skipping.
+
+/// Env var that turns a missing-artifact skip into a test failure.
+pub const REQUIRE_ARTIFACTS_ENV: &str = "OLYMPUS_REQUIRE_ZK_ARTIFACTS";
+
+/// Whether `OLYMPUS_REQUIRE_ZK_ARTIFACTS` demands real artifacts.
+///
+/// Unset, empty or `0` means skip; `1` means require. Any other value panics
+/// rather than guessing, so a typo such as `true` cannot silently skip.
+pub fn artifacts_required() -> bool {
+    match std::env::var(REQUIRE_ARTIFACTS_ENV) {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(v) if v.is_empty() || v == "0" => false,
+        Ok(v) if v == "1" => true,
+        Ok(v) => panic!("{REQUIRE_ARTIFACTS_ENV} must be unset, 0 or 1, got {v:?}"),
+        Err(e) => panic!("{REQUIRE_ARTIFACTS_ENV} is not valid UTF-8: {e}"),
+    }
+}
+
+/// The skip path every real-proof test takes: panic with `reason` when
+/// artifacts are required, otherwise print `[skip] reason` so the caller can
+/// return.
+pub fn skip_or_fail(reason: &str) {
+    if artifacts_required() {
+        panic!("{REQUIRE_ARTIFACTS_ENV}=1 but {reason}");
+    }
+    eprintln!("[skip] {reason}");
+}
+
+/// `file` if it exists, else take the skip path naming it. `what` says what
+/// the file is, for the message.
+pub fn require_file(what: &str, file: PathBuf) -> Option<PathBuf> {
+    if file.is_file() {
+        return Some(file);
+    }
+    skip_or_fail(&format!(
+        "{what} missing: {} — run `bash proofs/setup_circuits.sh`",
+        file.display()
+    ));
+    None
+}
+
+/// The `(wasm, r1cs, ark_zkey)` paths for `stem`, whether or not they exist.
 /// The witness-generator `.wasm` lives under `<stem>_js/`.
-pub fn artifacts(stem: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
+pub fn artifact_paths(stem: &str) -> (PathBuf, PathBuf, PathBuf) {
     let build = build_dir();
     let wasm = build
         .join(format!("{stem}_js"))
         .join(format!("{stem}.wasm"));
     let r1cs = build.join(format!("{stem}.r1cs"));
     let ark_zkey = build.join(format!("{stem}_final.ark.zkey"));
-    (wasm.is_file() && r1cs.is_file() && ark_zkey.is_file()).then_some((wasm, r1cs, ark_zkey))
+    (wasm, r1cs, ark_zkey)
+}
+
+/// Resolve `(wasm, r1cs, ark_zkey)` for `stem`. When any is missing, takes
+/// the skip path (see [`skip_or_fail`]) naming every missing file and
+/// returns `None`.
+pub fn artifacts(stem: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let (wasm, r1cs, ark_zkey) = artifact_paths(stem);
+    let missing: Vec<String> = [&wasm, &r1cs, &ark_zkey]
+        .into_iter()
+        .filter(|p| !p.is_file())
+        .map(|p| p.display().to_string())
+        .collect();
+    if missing.is_empty() {
+        return Some((wasm, r1cs, ark_zkey));
+    }
+    skip_or_fail(&format!(
+        "{stem} artifacts missing: {} — run `bash proofs/setup_circuits.sh`",
+        missing.join(", ")
+    ));
+    None
 }
 
 // ── Adversarial mutation battery ────────────────────────────────────────────
@@ -254,9 +326,10 @@ pub fn unified_witness() -> UnifiedWitness {
     .expect("unified witness")
 }
 
-/// Resolve the unified circuit's committed vkey path (it is ceremony-produced
-/// and not part of the embedded `unified_verifier()` unless a real ceremony has
-/// run). Returns `None` when the file is absent or still a placeholder.
+/// Resolve the unified circuit's vkey path (it is ceremony-produced and not
+/// part of the embedded `unified_verifier()` unless a real ceremony has run).
+/// When the file is absent, unreadable or still a placeholder, takes the skip
+/// path (see [`skip_or_fail`]) naming it and returns `None`.
 pub fn unified_vkey_path() -> Option<PathBuf> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -264,17 +337,16 @@ pub fn unified_vkey_path() -> Option<PathBuf> {
         .join("keys")
         .join("verification_keys")
         .join("unified_canonicalization_inclusion_root_sign_vkey.json");
-    if !p.is_file() {
-        return None;
-    }
-    match std::fs::read_to_string(&p) {
-        Ok(s) if s.contains("\"placeholder\"") => None,
-        Ok(_) => Some(p),
-        Err(_) => None,
-    }
-}
-
-/// Tiny helper so consumers can `let _ = path_exists(p)` without importing Path.
-pub fn path_exists(p: &Path) -> bool {
-    p.is_file()
+    let problem = match std::fs::read_to_string(&p) {
+        Ok(s) if s.contains("\"placeholder\"") => {
+            "unified vkey is a placeholder — run a trusted setup first"
+        }
+        Ok(_) => return Some(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            "unified vkey missing — run `bash proofs/setup_circuits.sh`"
+        }
+        Err(_) => "unified vkey unreadable",
+    };
+    skip_or_fail(&format!("{problem}: {}", p.display()));
+    None
 }

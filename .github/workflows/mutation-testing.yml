@@ -328,6 +328,11 @@ jobs:
       # reduce relink cost without changing normal test/release artifacts.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       RUSTFLAGS: -C link-arg=-fuse-ld=mold
+      # A missing ceremony artifact fails the real-proof test targets instead
+      # of skipping them. Skipped tests pass, so mutants only those targets
+      # catch would otherwise be reported as surviving, blaming the code
+      # rather than the restore; with this set the baseline fails (exit 4).
+      OLYMPUS_REQUIRE_ZK_ARTIFACTS: "1"
     strategy:
       fail-fast: false
       # main.rs and lib.rs intentionally include the same desktop module tree.
@@ -441,10 +446,11 @@ jobs:
       - name: Restore (or build) ZK ceremony artifacts
         # Each per-mutant test run executes the zk_prove_*.rs integration
         # tests, which load proofs/build/<circuit>_final.ark.zkey at
-        # runtime. Without this step they `eprintln!("[skip] artifacts
-        # missing")` and return Ok — silently turning every mutation into
-        # a false negative. The composite action restores from cache when
-        # possible, falling back to a full ptau20 ceremony rebuild.
+        # runtime. Without this step they would skip — and with the job's
+        # OLYMPUS_REQUIRE_ZK_ARTIFACTS=1 they fail the baseline instead of
+        # silently turning every mutation into a false negative. The
+        # composite action restores from cache when possible, falling back to
+        # a full ptau20 ceremony rebuild.
         uses: ./.github/actions/zk-ceremony-artifacts
 
       - name: Run mutation testing (src-tauri zk module)

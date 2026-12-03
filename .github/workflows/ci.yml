@@ -2221,9 +2221,15 @@ jobs:
       # out — see scripts/embedded-postgres-tests.sh for why it cannot share a
       # parallel run, and the serial job in `tauri desktop unit tests` for
       # where it does run.
+      #
+      # OLYMPUS_REQUIRE_ZK_ARTIFACTS=1 makes a missing ceremony artifact fail
+      # the real-proof tests (zk_prove_*, zk_soundness*) instead of skipping.
+      # A skip is a pass and the `ci` nextest profile hides passing output, so
+      # without it a green job could not show that any real proof ran.
       - name: cargo nextest (olympus-desktop, prover + zk-test-utils)
         working-directory: src-tauri
         env:
+          OLYMPUS_REQUIRE_ZK_ARTIFACTS: "1"
           RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
           CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
           CARGO_PROFILE_TEST_DEBUG: "line-tables-only"

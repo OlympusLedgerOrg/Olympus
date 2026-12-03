@@ -2,7 +2,8 @@
 //!
 //! Round 4: fixture construction added; `#[ignore]` removed.
 //! The test gracefully returns (no failure) when circuit artifacts are absent —
-//! run `bash proofs/setup_circuits.sh` to materialise them.  When the artifacts
+//! run `bash proofs/setup_circuits.sh` to materialise them — unless
+//! `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` makes that a failure.  When the artifacts
 //! are present the full prove → verify round-trip executes.
 //!
 //! ## Witness ↔ circuit alignment (audit C-1 / C-2)
@@ -45,8 +46,6 @@
 //! ledgerRoot = compute_merkle_root(merkleRoot, zeros[0..256], [0;256], NODE_DOMAIN)
 //! ```
 
-use std::path::PathBuf;
-
 use ark_bn254::Fr;
 use olympus_tauri_lib::zk::poseidon::{
     compute_merkle_root, domain_node, PoseidonError, NODE_DOMAIN,
@@ -56,37 +55,8 @@ use olympus_tauri_lib::zk::verify::CircuitVerifier;
 use olympus_tauri_lib::zk::witness::unified::{MAX_SECTIONS, MERKLE_DEPTH, SMT_DEPTH};
 use olympus_tauri_lib::zk::witness::UnifiedWitness;
 
-// ---------------------------------------------------------------------------
-// Artifact resolution
-// ---------------------------------------------------------------------------
-
-fn build_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("proofs")
-        .join("build")
-}
-
-fn artifacts() -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
-    let build = build_dir();
-    let stem = "unified_canonicalization_inclusion_root_sign";
-    let wasm = build
-        .join(format!("{stem}_js"))
-        .join(format!("{stem}.wasm"));
-    let r1cs = build.join(format!("{stem}.r1cs"));
-    let ark_zkey = build.join(format!("{stem}_final.ark.zkey"));
-    let vkey = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("proofs")
-        .join("keys")
-        .join("verification_keys")
-        .join(format!("{stem}_vkey.json"));
-    if wasm.is_file() && r1cs.is_file() && ark_zkey.is_file() && vkey.is_file() {
-        Some((wasm, r1cs, ark_zkey, vkey))
-    } else {
-        None
-    }
-}
+mod zk_fixtures;
+use zk_fixtures as fx;
 
 // ---------------------------------------------------------------------------
 // Fixture helpers (mirror protocol/poseidon_tree.py + ssmf.py in Rust)
@@ -152,8 +122,12 @@ fn sparse_path_at_index_zero(leaf: Fr, zeros: &[Fr], depth: usize) -> (Fr, Vec<F
 
 #[test]
 fn prove_and_verify_unified_roundtrip() {
-    let Some((wasm, r1cs, ark_zkey, vkey_path)) = artifacts() else {
-        eprintln!("[skip] unified artifacts missing — run `bash proofs/setup_circuits.sh` first");
+    let Some((wasm, r1cs, ark_zkey)) =
+        fx::artifacts("unified_canonicalization_inclusion_root_sign")
+    else {
+        return;
+    };
+    let Some(vkey_path) = fx::unified_vkey_path() else {
         return;
     };
 

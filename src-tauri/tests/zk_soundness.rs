@@ -15,7 +15,8 @@
 //!   4. a truncated public-signal vector is rejected.
 //!
 //! Like the round-trip tests these gracefully skip when the ceremony artifacts
-//! produced by `bash proofs/setup_circuits.sh` are absent.
+//! produced by `bash proofs/setup_circuits.sh` are absent, unless `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` makes a missing artifact
+//! fail the test instead (CI sets it where the artifacts are restored).
 //!
 //! Run with:
 //!   cargo test -p olympus-desktop --features prover,zk-test-utils \
@@ -34,7 +35,6 @@ use zk_fixtures as fx;
 #[test]
 fn existence_proof_is_bound_to_its_public_inputs() {
     let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("document_existence") else {
-        eprintln!("[skip] document_existence artifacts missing — run proofs/setup_circuits.sh");
         return;
     };
     let witness = fx::existence_witness(Fr::from(42u64), 1, 4);
@@ -47,7 +47,6 @@ fn existence_proof_is_bound_to_its_public_inputs() {
 #[test]
 fn non_existence_proof_is_bound_to_its_public_inputs() {
     let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("non_existence") else {
-        eprintln!("[skip] non_existence artifacts missing — run proofs/setup_circuits.sh");
         return;
     };
     let witness = fx::non_existence_witness([0xaa; 32]);
@@ -62,13 +61,11 @@ fn unified_proof_is_bound_to_its_public_inputs() {
     let Some((wasm, r1cs, ark_zkey)) =
         fx::artifacts("unified_canonicalization_inclusion_root_sign")
     else {
-        eprintln!("[skip] unified artifacts missing — run proofs/setup_circuits.sh");
         return;
     };
     // The unified vkey is ceremony-produced and gitignored until then; only run
     // when a real (non-placeholder) vkey is on disk.
     let Some(vkey_path) = fx::unified_vkey_path() else {
-        eprintln!("[skip] unified vkey is a placeholder — run a trusted setup first");
         return;
     };
     let witness = fx::unified_witness();

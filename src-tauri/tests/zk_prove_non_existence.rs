@@ -10,9 +10,10 @@
 //!   * proofs/build/non_existence.r1cs
 //!   * proofs/build/non_existence_final.ark.zkey
 //!
+//! Skips when they are missing, unless `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` makes
+//! that a failure.
+//!
 //! Run:  cargo test -p olympus-tauri --test zk_prove_non_existence -- --nocapture
-
-use std::path::PathBuf;
 
 use ark_bn254::Fr;
 use ark_ff::Zero;
@@ -20,35 +21,14 @@ use olympus_tauri_lib::zk::prove::prove_non_existence;
 use olympus_tauri_lib::zk::verify::non_existence_verifier;
 use olympus_tauri_lib::zk::witness::NonExistenceWitness;
 
+mod zk_fixtures;
+use zk_fixtures as fx;
+
 const SMT_DEPTH: usize = 256;
-
-fn build_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("proofs")
-        .join("build")
-}
-
-fn artifacts(build: &std::path::Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
-    let wasm = build.join("non_existence_js").join("non_existence.wasm");
-    let r1cs = build.join("non_existence.r1cs");
-    let ark_zkey = build.join("non_existence_final.ark.zkey");
-    if wasm.is_file() && r1cs.is_file() && ark_zkey.is_file() {
-        Some((wasm, r1cs, ark_zkey))
-    } else {
-        None
-    }
-}
 
 #[test]
 fn prove_and_verify_non_existence_roundtrip() {
-    let build = build_dir();
-    let Some((wasm, r1cs, ark_zkey)) = artifacts(&build) else {
-        eprintln!(
-            "[skip] non_existence artifacts missing under {}.\n\
-             Run `bash proofs/setup_circuits.sh` first.",
-            build.display()
-        );
+    let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("non_existence") else {
         return;
     };
 

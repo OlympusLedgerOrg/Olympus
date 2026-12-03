@@ -40,7 +40,8 @@
 //! false claim.
 //!
 //! Like the rest of the dynamic suite these skip cleanly when the ceremony
-//! artifacts produced by `bash proofs/setup_circuits.sh` are absent.
+//! artifacts produced by `bash proofs/setup_circuits.sh` are absent, unless `OLYMPUS_REQUIRE_ZK_ARTIFACTS=1` makes a missing artifact
+//! fail the test instead (CI sets it where the artifacts are restored).
 //!
 //! Run with:
 //!   cargo test -p olympus-desktop --features prover,zk-test-utils \
@@ -98,7 +99,6 @@ where
 #[test]
 fn cannot_forge_existence_under_wrong_root() {
     let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("document_existence") else {
-        eprintln!("[skip] document_existence artifacts missing — run proofs/setup_circuits.sh");
         return;
     };
     let mut forged = fx::existence_witness(Fr::from(42u64), 1, 4);
@@ -119,7 +119,6 @@ fn cannot_forge_existence_under_wrong_root() {
 #[test]
 fn cannot_forge_non_existence_under_wrong_root() {
     let Some((wasm, r1cs, ark_zkey)) = fx::artifacts("non_existence") else {
-        eprintln!("[skip] non_existence artifacts missing — run proofs/setup_circuits.sh");
         return;
     };
     let mut forged = fx::non_existence_witness([0xaa; 32]);
