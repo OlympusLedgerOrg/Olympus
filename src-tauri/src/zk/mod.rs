@@ -50,7 +50,6 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Circuit {
     DocumentExistence,
-    NonExistence,
     UnifiedCanonicalizationInclusionRootSign,
 }
 
@@ -59,7 +58,6 @@ impl Circuit {
     pub fn name(&self) -> &'static str {
         match self {
             Self::DocumentExistence => "document_existence",
-            Self::NonExistence => "non_existence",
             Self::UnifiedCanonicalizationInclusionRootSign => {
                 "unified_canonicalization_inclusion_root_sign"
             }
@@ -135,7 +133,6 @@ mod tests {
     fn all_circuits_have_distinct_names() {
         let circuits = [
             Circuit::DocumentExistence,
-            Circuit::NonExistence,
             Circuit::UnifiedCanonicalizationInclusionRootSign,
         ];
         let names: Vec<&str> = circuits.iter().map(|c| c.name()).collect();

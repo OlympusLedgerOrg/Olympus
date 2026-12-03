@@ -55,15 +55,12 @@
   "python_vectors": "clients/python/tests/vectors.json (Python SDK parity — separate generated file)",
 
   "circuits": {
-    "production": [
-      "document_existence",
-      "non_existence",
-      "unified_canonicalization_inclusion_root_sign"
-    ],
+    "production": ["document_existence", "unified_canonicalization_inclusion_root_sign"],
     "feature_gated": [],
     "removed": [
       "redaction_validity (ADR-0030 — replaced by signed Merkle fold)",
-      "federation_quorum (ADR-0045 — the explicit BJJ signature set is authoritative)"
+      "federation_quorum (ADR-0045 — the explicit BJJ signature set is authoritative)",
+      "non_existence (ADR-0045 — anchored absence is GET /monitor/proof/blake3/absence)"
     ],
     "artifacts_dir": "proofs/keys/",
     "manifests_dir": "proofs/keys/manifests/",

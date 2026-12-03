@@ -222,6 +222,17 @@ All notable changes to the Olympus protocol are documented in this file.
   until ADR-0045's final column-drop migration, so `has_proof` in credential
   responses now reports `false` for new rows. The other three circuits and
   their ceremony artifacts are untouched.
+- **The `non_existence` Groth16 circuit (ADR-0045, step 2).** Its root was
+  caller-supplied and bound to no signed checkpoint, so `/zk/prove` and
+  `/zk/verify` already refused it with `501` (OLY-H2). Both now answer
+  `410 Gone` and point to `GET /monitor/proof/blake3/absence`, which proves
+  absence against the signed ADR-0044 shard root. Removed: the circuit, its
+  committed vkey and manifest, the Rust witness, `prove_non_existence`,
+  `non_existence_verifier`, `Circuit::NonExistence`, their tests, and the
+  CI, release, preview, mutation-testing and setup-script entries. The UI's
+  `ZkCircuit` type now names only `document_existence`, so an old
+  `non_existence` bundle is rejected as an unknown circuit. The BLAKE3
+  SMT's own non-membership proofs are a separate feature and are unchanged.
 - **redaction: prune the rejected rasterized-tile subsystem (ADR-0023/0024).**
   Removed the parked `tile_redaction_validity` circuit and its entire dead
   pipeline now that ADR-0025 (PDF object-level) is the accepted redaction

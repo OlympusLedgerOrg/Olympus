@@ -3,11 +3,11 @@
  *
  * Audits a Groth16 proof bundle against the server's embedded verification
  * keys.  No document file is required: the proof + public signals fully
- * determine validity.  Covers both circuits in the Groth16 registry (redaction
- * excluded — see below):
+ * determine validity.  Covers the one circuit left in the Groth16 registry
+ * (redaction excluded — see below):
  *   - document_existence  → "leaf X is in Merkle root Y at index N"
- *   - non_existence       → parsed for compatibility; the server refuses it 501
- *                           on both prove and verify (OLY-H2)
+ * A `non_existence` bundle is rejected as an unknown circuit: ADR-0045 removed
+ * that circuit, and the server answers it `410 Gone`.
  *
  * Redaction is no longer a Groth16 circuit (ADR-0030 V3 is signed-Merkle); the
  * Redaction tab verifies V3 bundles in-app via `verifyRedactionBundleV3`.
@@ -43,7 +43,7 @@ interface ParsedBundle {
   snapshotSize?: number;
 }
 
-const KNOWN_CIRCUITS: readonly ZkCircuit[] = ["document_existence", "non_existence"] as const;
+const KNOWN_CIRCUITS: readonly ZkCircuit[] = ["document_existence"] as const;
 
 function isCircuit(s: unknown): s is ZkCircuit {
   return typeof s === "string" && (KNOWN_CIRCUITS as readonly string[]).includes(s);

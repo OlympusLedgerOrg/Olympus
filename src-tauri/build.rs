@@ -1,11 +1,11 @@
 use std::{env, fs, path::Path};
 
-/// The three ceremony-bound circuits in current production scope.
+/// The two ceremony-bound circuits in current production scope.
 /// Centralised so placeholder dropping and manifest checks iterate the
-/// same list. (`federation_quorum` was removed by ADR-0045.)
+/// same list. (`federation_quorum` and `non_existence` were removed by
+/// ADR-0045.)
 const CIRCUITS: &[&str] = &[
     "document_existence",
-    "non_existence",
     "unified_canonicalization_inclusion_root_sign",
 ];
 

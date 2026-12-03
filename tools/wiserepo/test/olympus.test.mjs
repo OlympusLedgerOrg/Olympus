@@ -41,16 +41,12 @@ describe("olympus_context", () => {
 });
 
 describe("circuit_status", () => {
-  it("returns status for all three circuits", async () => {
+  it("returns status for both circuits", async () => {
     const result = await getCircuitStatus();
     assert.ok(result.circuits, "should have circuits key");
     assert.ok(result.summary, "should have summary key");
 
-    const expected = [
-      "document_existence",
-      "non_existence",
-      "unified_canonicalization_inclusion_root_sign",
-    ];
+    const expected = ["document_existence", "unified_canonicalization_inclusion_root_sign"];
     for (const circuit of expected) {
       assert.ok(circuit in result.circuits, `should report status for ${circuit}`);
     }
@@ -76,7 +72,7 @@ describe("circuit_status", () => {
 
   it("summary reports correct total count", async () => {
     const result = await getCircuitStatus();
-    assert.strictEqual(result.summary.total, 3, "total should be 3 circuits");
+    assert.strictEqual(result.summary.total, 2, "total should be 2 circuits");
     assert.ok(
       typeof result.summary.production_circuits_ready === "boolean",
       "production_circuits_ready should be a boolean",

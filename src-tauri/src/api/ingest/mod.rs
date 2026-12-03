@@ -333,8 +333,9 @@ pub(super) const SNAPSHOT_SIG_ALG: &str = "bjj-eddsa-poseidon";
 //   * Committing a file → POST /ingest/files (server hashes the bytes).
 //   * Re-anchoring an existing record → no API needed; the existing
 //     row is already on-ledger.
-//   * Proving non-membership of an arbitrary hash → /zk/prove with
-//     `non_existence` circuit (no commit required).
+//   * Proving non-membership of an arbitrary hash → GET
+//     /monitor/proof/blake3/absence (no commit required; the
+//     `non_existence` circuit was removed by ADR-0045).
 //
 // If a future workflow truly needs a "client-attests-to-bytes" path,
 // it MUST come with an in-circuit proof-of-preimage (the existing

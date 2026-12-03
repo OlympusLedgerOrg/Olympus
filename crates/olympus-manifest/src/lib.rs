@@ -19,9 +19,8 @@
 //!   empty-leaf sentinel cannot be forged. (A sorted-leaf tree cannot prove
 //!   non-membership without revealing the whole set.)
 //! * **Verifier reuse.** Roots and proofs are byte-identical to what the desktop
-//!   node produces, so the existing Rust/JavaScript verifiers and the
-//!   `document_existence` / `non_existence` ZK circuits validate manifest proofs
-//!   unchanged.
+//!   node produces, so the existing Rust/JavaScript verifiers validate manifest
+//!   proofs unchanged.
 //! * **Compact commit.** The committed manifest *document* carries only dataset
 //!   metadata, the per-shard subtree roots, and the `manifest_root` — never the
 //!   record list — so one small blob commits an arbitrarily large dataset. The

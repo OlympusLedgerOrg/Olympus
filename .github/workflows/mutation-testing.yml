@@ -512,7 +512,6 @@ jobs:
             --timeout 600 \
             --cargo-arg=--lib \
             --cargo-arg=--test=zk_prove_existence \
-            --cargo-arg=--test=zk_prove_non_existence \
             --cargo-arg=--test=zk_prove_unified \
             --cargo-arg=--test=zk_soundness \
             --cargo-arg=--test=zk_soundness_false_statement \

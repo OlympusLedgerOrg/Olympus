@@ -98,7 +98,6 @@ VKEYS_DIR="${KEYS_DIR}/verification_keys"
 # unified circuit remains part of the default production prove/verify surface.
 CIRCUITS=(
   "document_existence"
-  "non_existence"
   "unified_canonicalization_inclusion_root_sign"
 )
 
@@ -243,9 +242,9 @@ else
     echo "         Production requires the Phase 1 Hermez ceremony file."
     PTAU_IS_LOCAL=1
     PTAU_SOURCE="local-dev (snarkjs powersoftau — NOT from trusted ceremony)"
-    # Use power 16 (max 65536 constraints). NOTE: non_existence (power 17)
-    # and unified (power 20) are skipped below — only document_existence
-    # gets dev keys in this fallback path.
+    # Use power 16 (max 65536 constraints). NOTE: unified (power 20) is
+    # skipped below — only document_existence gets dev keys in this
+    # fallback path.
     PTAU_FILE="${DEV_PTAU_FILE}"
     PTAU_PATH="${DEV_PTAU_PATH}"
     PTAU_POWER=${DEV_PTAU_POWER}
@@ -407,7 +406,6 @@ for circuit in "${CIRCUITS[@]}"; do
   if [ "${PTAU_IS_LOCAL}" -eq 1 ]; then
     REQUIRED_POWER=16
     case "${circuit}" in
-      non_existence) REQUIRED_POWER=17 ;;
       unified_canonicalization_inclusion_root_sign) REQUIRED_POWER=20 ;;
     esac
     if [ "${PTAU_POWER}" -lt "${REQUIRED_POWER}" ]; then

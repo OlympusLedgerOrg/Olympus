@@ -103,7 +103,6 @@ jobs:
           set -euo pipefail
           circuits=(
             document_existence
-            non_existence
             unified_canonicalization_inclusion_root_sign
           )
           for c in "${circuits[@]}"; do
@@ -157,7 +156,6 @@ jobs:
           fi
           for circuit in \
             document_existence \
-            non_existence \
             unified_canonicalization_inclusion_root_sign; do
             cargo run --locked -p olympus-desktop --no-default-features \
               --bin verify_ceremony_bundle -- \
@@ -208,17 +206,12 @@ jobs:
             proofs/keys/document_existence.wasm
             proofs/keys/document_existence.r1cs
             proofs/keys/document_existence.ark.zkey
-            proofs/keys/non_existence.wasm
-            proofs/keys/non_existence.r1cs
-            proofs/keys/non_existence.ark.zkey
             proofs/keys/unified_canonicalization_inclusion_root_sign.wasm
             proofs/keys/unified_canonicalization_inclusion_root_sign.r1cs
             proofs/keys/unified_canonicalization_inclusion_root_sign.ark.zkey
             proofs/keys/verification_keys/document_existence_vkey.json
-            proofs/keys/verification_keys/non_existence_vkey.json
             proofs/keys/verification_keys/unified_canonicalization_inclusion_root_sign_vkey.json
             proofs/keys/manifests/document_existence_manifest.json
-            proofs/keys/manifests/non_existence_manifest.json
             proofs/keys/manifests/unified_canonicalization_inclusion_root_sign_manifest.json
           if-no-files-found: error
           retention-days: 7

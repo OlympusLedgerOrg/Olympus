@@ -214,7 +214,6 @@ proofs/circomspect.sh
 proofs/circuits/document_existence.circom
 proofs/circuits/lib/merkleProof.circom
 proofs/circuits/lib/poseidon.circom
-proofs/circuits/non_existence.circom
 proofs/circuits/parameters.circom
 proofs/circuits/unified_canonicalization_inclusion_root_sign.circom
 proofs/formal_verify.sh
@@ -361,7 +360,6 @@ src-tauri/src/zk/vkey.rs
 src-tauri/src/zk/witness/baby_jubjub.rs
 src-tauri/src/zk/witness/existence.rs
 src-tauri/src/zk/witness/mod.rs
-src-tauri/src/zk/witness/non_existence.rs
 src-tauri/src/zk/witness/unified.rs
 src-tauri/src/zk/zkey.rs
 src-tauri/tests/api_admin_users.rs
@@ -385,7 +383,6 @@ src-tauri/tests/smt_pg_backend.rs
 src-tauri/tests/snapshot_cross_crate_parity.rs
 src-tauri/tests/zk_fixtures/mod.rs
 src-tauri/tests/zk_prove_existence.rs
-src-tauri/tests/zk_prove_non_existence.rs
 src-tauri/tests/zk_prove_unified.rs
 src-tauri/tests/zk_soundness_false_statement.rs
 src-tauri/tests/zk_soundness.rs

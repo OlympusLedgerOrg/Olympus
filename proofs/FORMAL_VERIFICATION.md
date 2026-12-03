@@ -136,8 +136,7 @@ CI runs this in the existing `tauri-prover-tests` job (it carries the
 
 [`proptest`](https://docs.rs/proptest) drives thousands of randomised inputs
 through the **witness validators** (`ExistenceWitness::new`,
-`NonExistenceWitness::new`, `RedactionWitness::new` and their
-`verify_merkle_root` / `path_indices` helpers), asserting the *invariants over
+`RedactionWitness::new` and their `verify_merkle_root` helpers), asserting the *invariants over
 the whole input space*:
 
 * any wrong array length is rejected,
@@ -145,8 +144,7 @@ the whole input space*:
 * an index that doesn't LSB-reconstruct its leaf position is rejected
   (anti-leaf-reuse, audit L4-C),
 * the Merkle-root round-trip is self-consistent for arbitrary field values, and
-  any other root is a `RootMismatch`,
-* `path_indices` derivation is deterministic and key-sensitive.
+  any other root is a `RootMismatch`.
 
 These need neither the `prover` feature nor any artifact, so they run in the
 lean (`--no-default-features`) test job:

@@ -1,9 +1,8 @@
 //! Property-based (randomised) tests for the ZK witness *validators*.
 //!
 //! These exercise the always-compiled structural-validation layer in
-//! `zk::witness` — `ExistenceWitness::new`, `NonExistenceWitness::new`,
-//! and their `verify_merkle_root` / `path_indices`
-//! helpers — with thousands of randomised inputs per run. They need neither the
+//! `zk::witness` — `ExistenceWitness::new` and its `verify_merkle_root`
+//! helper — with thousands of randomised inputs per run. They need neither the
 //! `prover` feature nor any trusted-setup artifact, so the target builds and
 //! runs in the lean (`--no-default-features`) CI test job.
 //!
@@ -20,9 +19,6 @@ use proptest::prelude::*;
 
 use olympus_tauri_lib::zk::poseidon::{compute_merkle_root, NODE_DOMAIN};
 use olympus_tauri_lib::zk::witness::existence::{ExistenceError, ExistenceWitness, DEPTH};
-use olympus_tauri_lib::zk::witness::non_existence::{
-    NonExistenceError, NonExistenceWitness, SMT_DEPTH,
-};
 
 // ── small helpers ───────────────────────────────────────────────────────────
 
@@ -124,61 +120,5 @@ proptest! {
         let wrong = ExistenceWitness::new(root + Fr::from(1u64), 0, 1, leaf, path, bits)
             .expect("witness builds with any root");
         prop_assert!(matches!(wrong.verify_merkle_root(), Err(ExistenceError::RootMismatch)));
-    }
-}
-
-// ── non_existence validator ─────────────────────────────────────────────────
-
-proptest! {
-    /// Any `path_elements` length other than SMT_DEPTH is rejected.
-    #[test]
-    fn non_existence_rejects_wrong_depth(len in 0usize..300) {
-        prop_assume!(len != SMT_DEPTH);
-        let r = NonExistenceWitness::new(fr(0), [0u8; 32], vec![Fr::from(0u64); len]);
-        prop_assert!(matches!(r, Err(NonExistenceError::WrongDepth(n)) if n == len));
-    }
-
-    /// `path_indices()` is deterministic, always 256 binary values, and is
-    /// key-sensitive: flipping any key bit changes the derived path.
-    #[test]
-    fn non_existence_path_indices_are_binary_and_key_sensitive(
-        key in any::<[u8; 32]>(),
-        flip in 0usize..256,
-    ) {
-        let w = NonExistenceWitness::new(fr(0), key, vec![Fr::from(0u64); SMT_DEPTH])
-            .expect("witness");
-        let idx = w.path_indices();
-        prop_assert_eq!(idx.len(), SMT_DEPTH);
-        prop_assert!(idx.iter().all(|&b| b <= 1));
-        prop_assert_eq!(idx.clone(), w.path_indices(), "deterministic");
-
-        // Flip one key bit and confirm the derived index vector changes.
-        let mut key2 = key;
-        key2[flip / 8] ^= 1 << (flip % 8);
-        let w2 = NonExistenceWitness::new(fr(0), key2, vec![Fr::from(0u64); SMT_DEPTH])
-            .expect("witness2");
-        prop_assert_ne!(idx, w2.path_indices(), "distinct keys → distinct paths");
-    }
-
-    /// Round-trip over an all-empty SMT: the root computed from the key-derived
-    /// path verifies; any other root is a RootMismatch. Also `key_hash` is
-    /// deterministic and key-sensitive.
-    #[test]
-    fn non_existence_merkle_root_roundtrip(key in any::<[u8; 32]>()) {
-        let path = vec![Fr::from(0u64); SMT_DEPTH];
-        // Build once to read the derived indices, compute the matching root.
-        let probe = NonExistenceWitness::new(fr(0), key, path.clone()).expect("probe");
-        let indices = probe.path_indices();
-        let root = compute_merkle_root(Fr::from(0u64), &path, &indices, NODE_DOMAIN).expect("root");
-
-        let w = NonExistenceWitness::new(root, key, path.clone()).expect("witness");
-        prop_assert!(w.verify_merkle_root().is_ok());
-        prop_assert_eq!(w.public_signals().len(), 2);
-
-        let bad = NonExistenceWitness::new(root + Fr::from(1u64), key, path).expect("bad witness");
-        prop_assert!(matches!(bad.verify_merkle_root(), Err(NonExistenceError::RootMismatch)));
-
-        // key_hash determinism.
-        prop_assert_eq!(w.key_hash().unwrap(), probe.key_hash().unwrap());
     }
 }

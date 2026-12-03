@@ -355,7 +355,6 @@ pub(crate) fn detect_placeholder_artifacts(
     use std::io::Read;
     let circuits: &[&str] = &[
         "document_existence",
-        "non_existence",
         "unified_canonicalization_inclusion_root_sign",
     ];
     let mut offenders = Vec::new();
@@ -564,7 +563,6 @@ pub(crate) fn verify_ceremony_manifests(
 
     let circuits: &[(&'static str, &'static str)] = &[
         ("document_existence", zk_verify::EXISTENCE_MANIFEST_JSON),
-        ("non_existence", zk_verify::NON_EXISTENCE_MANIFEST_JSON),
         (
             "unified_canonicalization_inclusion_root_sign",
             zk_verify::UNIFIED_MANIFEST_JSON,
@@ -1420,7 +1418,7 @@ mod tests {
             .write_all(b"{\"placeholder\":true}")
             .unwrap();
         // A real (non-placeholder) artifact for another circuit must NOT flag.
-        let real = base.join("non_existence.r1cs");
+        let real = base.join("unified_canonicalization_inclusion_root_sign.r1cs");
         std::fs::File::create(&real)
             .unwrap()
             .write_all(b"\0asm real circuit bytes")
@@ -1776,7 +1774,6 @@ mod tests {
 
         let embedded: &[(&str, &str)] = &[
             ("document_existence", zk_verify::EXISTENCE_MANIFEST_JSON),
-            ("non_existence", zk_verify::NON_EXISTENCE_MANIFEST_JSON),
             (
                 "unified_canonicalization_inclusion_root_sign",
                 zk_verify::UNIFIED_MANIFEST_JSON,

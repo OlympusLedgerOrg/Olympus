@@ -17,7 +17,7 @@ use ark_ff::Zero;
 
 use olympus_tauri_lib::zk::poseidon::{compute_merkle_root, domain_node, hash_n, NODE_DOMAIN};
 use olympus_tauri_lib::zk::verify::CircuitVerifier;
-use olympus_tauri_lib::zk::witness::{ExistenceWitness, NonExistenceWitness, UnifiedWitness};
+use olympus_tauri_lib::zk::witness::{ExistenceWitness, UnifiedWitness};
 
 /// `proofs/build/` — where `setup_circuits.sh` stages the compiled artifacts.
 pub fn build_dir() -> PathBuf {
@@ -143,7 +143,6 @@ pub fn run_full_battery(
 // ── Per-circuit valid-witness builders ──────────────────────────────────────
 
 const EXISTENCE_DEPTH: usize = 20;
-const SMT_DEPTH: usize = 256;
 
 /// Empty-subtree hash chain for a sparse depth-`depth` tree (NODE_DOMAIN).
 /// `zeros[0] = 0` (empty-leaf sentinel); `zeros[d] = Node(zeros[d-1], zeros[d-1])`.
@@ -173,22 +172,6 @@ pub fn existence_witness(leaf: Fr, leaf_index: u64, tree_size: u64) -> Existence
         path_indices,
     )
     .expect("existence witness")
-}
-
-/// A `non_existence` witness over an all-empty SMT (the key's leaf is the
-/// empty sentinel). Mirrors `tests/zk_prove_non_existence.rs`.
-pub fn non_existence_witness(key: [u8; 32]) -> NonExistenceWitness {
-    let path_elements: Vec<Fr> = vec![Fr::zero(); SMT_DEPTH];
-    // Derive indices exactly as the witness/circuit does, to compute the root.
-    let mut idx = vec![0u8; SMT_DEPTH];
-    for (b_idx, &byte) in key.iter().enumerate() {
-        for bit_i in 0..8usize {
-            let bit = (byte >> (7 - bit_i)) & 1;
-            idx[255 - (b_idx * 8 + bit_i)] = bit;
-        }
-    }
-    let root = compute_merkle_root(Fr::zero(), &path_elements, &idx, NODE_DOMAIN).expect("root");
-    NonExistenceWitness::new(root, key, path_elements).expect("non_existence witness")
 }
 
 /// A valid `unified_canonicalization_inclusion_root_sign` witness, leaf at
