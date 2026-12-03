@@ -9,7 +9,9 @@
 //! `NODE_PREFIX` with `SEP`, so the quoted `OLY:NODE:V1|` is the preimage
 //! prefix, not the constant's value. A test that only compared quoted strings
 //! would keep passing while every consumer of the file recomputed the wrong
-//! bytes.
+//! bytes. The structured leaf layout is compared component by component in
+//! order for the same reason: the components are a byte sequence, so a token
+//! found somewhere in the prose proves nothing about the bytes it names.
 
 use olympus_crypto::{
     blake3_hash, empty_leaf, leaf_hash, length_prefixed, node_hash, EMPTY_LEAF_PREFIX,
@@ -92,44 +94,32 @@ fn context_json_structured_leaf_prefix_matches_the_leaf_hash_preimage() {
     let described = quoted_value(&context_json(), "leaf_prefix_format");
     let namespace = std::str::from_utf8(OLY_NAMESPACE).expect("OLY_NAMESPACE is ASCII");
 
-    assert!(
-        described.contains("ADR-0005"),
-        "context.json: leaf_prefix_format must name the ADR that defines it: {described:?}"
-    );
-    assert!(
-        described.contains(&format!("u8({OLY_STRUCT_MARKER:#04x})")),
-        "context.json: leaf_prefix_format quotes a marker byte that is not OLY_STRUCT_MARKER \
-         ({OLY_STRUCT_MARKER:#04x}): {described:?}"
-    );
-    assert!(
-        described.contains(&format!("'{namespace}'")),
-        "context.json: leaf_prefix_format quotes a namespace that is not OLY_NAMESPACE \
-         ({namespace:?}): {described:?}"
-    );
-    assert!(
-        described.contains("u8(LEAF)") && described.contains("u8(V1)"),
-        "context.json: leaf_prefix_format must name the object-type and version bytes: {described:?}"
-    );
-    assert!(
-        described.contains("lp(shard_id)"),
-        "context.json: leaf_prefix_format must place the length-prefixed shard after the \
-         structured prefix: {described:?}"
-    );
-
-    // `contains` accepts the components in any order, and a suffix match would
-    // still accept extra components ahead of them (`lp(shard_id) || u8(0x01) ||
-    // ...` describes a different preimage). So the whole expression after the
-    // description's `<label>: ` must equal the expected prefix exactly.
-    let expected_order = format!(
-        "u8({OLY_STRUCT_MARKER:#04x}) || '{namespace}' || u8(LEAF) || u8(V1) || lp(shard_id)"
-    );
-    let (_label, expression) = described.split_once(": ").unwrap_or_else(|| {
+    // The label and the layout are separate claims, and both are compared
+    // exactly: the label must name the ADR that defines the bytes, and the
+    // expression must list the prefix components in the order `leaf_hash`
+    // hashes them.
+    let (label, expression) = described.split_once(": ").unwrap_or_else(|| {
         panic!("context.json: leaf_prefix_format must read `<label>: <expression>`: {described:?}")
     });
     assert_eq!(
-        expression, expected_order,
-        "context.json: leaf_prefix_format does not describe exactly the ADR-0005 prefix, \
-         in order: {described:?}"
+        label, "ADR-0005 structured binary",
+        "context.json: leaf_prefix_format must name the ADR that defines the layout: {described:?}"
+    );
+    let components: Vec<String> = expression
+        .split("||")
+        .map(|component| component.trim().to_owned())
+        .collect();
+    let expected = [
+        format!("u8({OLY_STRUCT_MARKER:#04x})"),
+        format!("'{namespace}'"),
+        "u8(LEAF)".to_owned(),
+        "u8(V1)".to_owned(),
+        "lp(shard_id)".to_owned(),
+    ];
+    assert_eq!(
+        components, expected,
+        "context.json: leaf_prefix_format must describe the ADR-0005 prefix in hash order: \
+         {described:?}"
     );
 
     // The assertions above only prove the prose is spelled the way the
