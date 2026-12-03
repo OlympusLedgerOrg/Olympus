@@ -35,7 +35,7 @@
 //! failing the test.
 //!
 //! Construction note: the witness builders (`ExistenceWitness::new`, …) only
-//! validate shape (lengths, index bits, bounds), NOT root↔path / count
+//! validate shape (lengths, index bits, index↔bits agreement, bounds), NOT root↔path / count
 //! consistency, so we can hand the circuit a structurally-valid witness for a
 //! false claim.
 //!

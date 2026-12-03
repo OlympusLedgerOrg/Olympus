@@ -142,8 +142,15 @@ the whole input space*:
 
 * any wrong array length is rejected,
 * any non-binary path index is rejected (at the first offending position),
-* an index that doesn't LSB-reconstruct its leaf position is rejected
-  (anti-leaf-reuse, audit L4-C),
+* a `leaf_index` that does not fit in `DEPTH` (20) bits is rejected as
+  `ExistenceError::LeafIndexTooWide` — even when `path_indices` carry exactly
+  its low 20 bits — mirroring the circuit's `Num2BitsStrict(depth)` range check,
+* `path_indices` that, read LSB-first, do not reconstruct `leaf_index` are
+  rejected as `ExistenceError::IndexMismatch` — any single flipped bit, or any
+  other in-range `leaf_index` (anti-leaf-reuse, audit L4-C). This is
+  `ExistenceWitness::new` checking off-chain, defence in depth only: soundness
+  rests on `document_existence.circom`'s `leafIndex === indexAccum[depth]`
+  constraint, which a mismatched witness fails at proving time,
 * the Merkle-root round-trip is self-consistent for arbitrary field values, and
   any other root is a `RootMismatch`,
 * `path_indices` derivation is deterministic and key-sensitive.
