@@ -32,3 +32,18 @@
 error_values = [
   "crate::zk::prove::ProveError::WitnessInvalid(String::from(\"mutated\"))",
 ]
+
+# The same non-constructible-type problem hits the `CircomProvingKey`
+# accessors in src-tauri/src/zk/zkey.rs. Their bodies return
+# `&ProvingKey<Bn254>`, `&VerifyingKey<Bn254>` or `CircomProvingKey` itself,
+# none of which implements `Default` / `new()` / `FromIterator`, and they do
+# not return `Result`, so `error_values` cannot cover them either. Every
+# replacement cargo-mutants generates for them fails to compile, so they only
+# add Unviable noise. Worse, with `--sharding slice` a code change elsewhere
+# in the scoped files can shift the slice boundaries until one shard holds
+# nothing but these mutants, and the all-unviable gate in
+# mutation-testing.yml then fails that shard (seen on PR #1904). The rest of
+# zkey.rs (`load_proving_key`, the blake3 check) stays in the campaign.
+exclude_re = [
+  "replace CircomProvingKey::(as_inner|vk|from_proving_key_for_tests|proving_key_for_tests) ",
+]
