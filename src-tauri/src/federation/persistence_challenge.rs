@@ -1,26 +1,77 @@
-//! Request parsing, answer taxonomy and wire shape for the persistence
-//! challenge (ADR-0031 §4, Option 1, submitter-scoped).
-//!
-//! The request is parsed only from its JCS-canonical bytes, so the bytes that
-//! were signed and the bytes that were received can never disagree. The status
-//! order is fixed by the ADR — row, attestation presence, attestation trust,
-//! proof fold, commit flag — and split in two so the first stage can answer
-//! without a proof at all.
-//!
-//! The wire answer embeds the `CheckpointSummary` and `RecordProofResponse`
-//! objects that the monitor and ingest endpoints already serve, and every input
-//! of the signed digest is recoverable from it — including the attested SMT
-//! root of a `not_found` denial, because the checkpoint object does not carry
-//! that root. `smt` mirrors `checkpoint`: present whenever the shard has an
-//! attestation, with `proof: null` when there is no leaf to prove.
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
 
+//! `POST /federation/persistence-challenge` — ADR-0031 §4 (Option 1,
+//! submitter-scoped). A caller who knows a `(content_hash, shard_id)` asks
+//! whether the node's *signed* view of the ledger still contains that record,
+//! and receives a BJJ-signed answer: `proven`, `pending` (with a reason),
+//! `unproven`, or `not_found`.
+//!
+//! Three properties make the answer evidence rather than a claim:
+//!
+//! * the record key is rebuilt from the **stored row's** identity
+//!   (`record_type`/`record_id`/`version`), never from caller input — dedup can
+//!   return an identity that differs from the one a re-upload asked for;
+//! * the proof must fold to the shard subtree root the latest
+//!   `SmtRootAttestation` signs (ADR-0044), not to `proof.root_hash` (the tree's
+//!   global root), and the attestation must verify under a trusted, in-window
+//!   `CheckpointAuthority` key before the answer may say `proven`. An existence
+//!   proof must also carry the caller's `value_hash`, or a rewritten leaf at the
+//!   same key would still answer `proven`;
+//! * the whole answer — including a denial — is signed over a fresh nonce, so
+//!   it cannot be replayed from before a deletion (ADR-0031 §4 "Answer").
+//!
+//! `pending` is not an accusation, and the only accusing status is `unproven`,
+//! which requires the flag written at commit time (`smt_committed = TRUE`) and a
+//! *non-existence* proof that folds to the attested root. The flag is
+//! bookkeeping, never the tree: a `FALSE` row whose leaf is live answers
+//! `proven`.
+//!
+//! The rate-limit budget is the route's own, not isolation: the Tor listener
+//! already charged every request to the shared 60/min bucket before this
+//! handler runs, so this module caps what the route can *add* (per hash and per
+//! origin) and leaves `build_tor_router`'s layering untouched. Identical
+//! challenges are single-flighted, so concurrent duplicates share one `prove`
+//! walk instead of multiplying it six times.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+
+use axum::{
+    body::Bytes,
+    extract::State,
+    http::{request::Parts, StatusCode},
+    Json,
+};
 use serde::Deserialize;
+use sqlx::PgPool;
 
-use olympus_crypto::smt::Proof;
-use olympus_crypto::{PersistenceChallengeReason, PersistenceChallengeStatus};
+use olympus_crypto::smt::{
+    verify_existence_proof_against_shard_root, verify_nonexistence_proof_against_shard_root, Proof,
+};
+use olympus_crypto::trust_list::TrustRole;
+use olympus_crypto::{
+    PersistenceChallengeAnswer, PersistenceChallengeCheckpoint, PersistenceChallengeReason,
+    PersistenceChallengeReceipt, PersistenceChallengeStatus,
+};
 
+use crate::anchoring::{self, own_checkpoint};
 use crate::api::ingest::sanitize_shard;
+use crate::api::middleware::auth::RateLimit;
 use crate::api::monitor::CheckpointSummary;
+use crate::api::trusted_issuers::issuers_for_role;
+use crate::smt::{PersistentSmt, PgBackend};
+use crate::state::{AppState, ChallengeHashKey, ChallengeOriginKey, RateLimitOrigin};
+
+type ApiError = (StatusCode, Json<serde_json::Value>);
+
+fn err(status: StatusCode, detail: &str) -> ApiError {
+    (status, Json(serde_json::json!({ "error": detail })))
+}
+
+/// Request body cap (ADR-0031 §4: ~2 KiB). The endpoint takes no file bytes and
+/// no path, so this is generous for four short fields.
+pub const MAX_CHALLENGE_BYTES: usize = 2 * 1024;
 
 /// Shortest accepted `nonce`, in bytes. A nonce is the freshness anchor that
 /// makes an archived proof useless; too short a value is guessable and lets a
@@ -30,6 +81,68 @@ pub const MIN_NONCE_BYTES: usize = 16;
 pub const MAX_NONCE_BYTES: usize = 128;
 
 pub const CHALLENGE_VERSION: u16 = 1;
+
+/// One identical challenge in flight. Keyed by the pair the rate limiter also
+/// keys, so a client polling one record cannot multiply `prove` work.
+type Flight = Arc<tokio::sync::Mutex<()>>;
+
+fn in_flight() -> &'static StdMutex<HashMap<(String, String), Flight>> {
+    static IN_FLIGHT: OnceLock<StdMutex<HashMap<(String, String), Flight>>> = OnceLock::new();
+    IN_FLIGHT.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+/// The lock for one `(shard_id, content_hash)` pair, created on first use.
+fn challenge_flight(shard_id: &str, content_hash: &str) -> Flight {
+    let mut map = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+    let key = (shard_id.to_owned(), content_hash.to_owned());
+    map.entry(key)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// Drop an idle flight so the map does not grow with every hash a client names.
+/// Only the last holder removes the entry, which is why the count is checked
+/// both before and after taking the map lock.
+fn release_challenge_flight(flight: &Flight, shard_id: &str, content_hash: &str) {
+    if Arc::strong_count(flight) != 2 {
+        return;
+    }
+    let mut map = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+    let key = (shard_id.to_owned(), content_hash.to_owned());
+    if let Some(existing) = map.get(&key) {
+        if Arc::ptr_eq(existing, flight) && Arc::strong_count(existing) == 2 {
+            map.remove(&key);
+        }
+    }
+}
+
+/// Releases the flight entry when dropped, including when the request future is
+/// cancelled between acquiring the lock and answering.
+struct FlightGuard {
+    flight: Flight,
+    shard_id: String,
+    content_hash: String,
+}
+
+impl FlightGuard {
+    fn new(flight: Flight, shard_id: &str, content_hash: &str) -> Self {
+        Self {
+            flight,
+            shard_id: shard_id.to_owned(),
+            content_hash: content_hash.to_owned(),
+        }
+    }
+
+    fn flight(&self) -> &Flight {
+        &self.flight
+    }
+}
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        release_challenge_flight(&self.flight, &self.shard_id, &self.content_hash);
+    }
+}
 
 // ── Request ───────────────────────────────────────────────────────────────────
 
@@ -264,6 +377,448 @@ pub struct ChallengeResponse {
     pub answer_signature: AnswerSignature,
 }
 
+// ── Handler ───────────────────────────────────────────────────────────────────
+
+fn origin_of(parts: &Parts) -> RateLimitOrigin {
+    parts
+        .extensions
+        .get::<RateLimitOrigin>()
+        .copied()
+        .unwrap_or(RateLimitOrigin::Local)
+}
+
+fn too_many_requests() -> ApiError {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(serde_json::json!({
+            "error": "Rate limit exceeded.",
+            "code": "RATE_LIMITED"
+        })),
+    )
+}
+
+/// A keyed governor keeps one entry per key forever unless pruned. Hash keys are
+/// attacker-chosen, so prune on a sparse schedule: `retain_recent` walks the
+/// map, and doing that per request would cost more than the map itself.
+fn maybe_prune_limiter_state(state: &AppState) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const PRUNE_EVERY: u64 = 512;
+    static TICKS: AtomicU64 = AtomicU64::new(0);
+    if !TICKS
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(PRUNE_EVERY)
+    {
+        return;
+    }
+    state.challenge_hash_limiter.retain_recent();
+    state.challenge_origin_limiter.retain_recent();
+}
+
+/// Charge the route's own budget. The shared 60/min bucket was already charged
+/// by `rate_limit_auth_attempts` on the Tor listener (and by the `RateLimit`
+/// extractor on both), so this only bounds what this route can add: first the
+/// origin ceiling, then the per-hash bucket. Charging the origin first means a
+/// rejected flood does not burn a specific record's allowance.
+fn charge_challenge_budget(
+    state: &AppState,
+    origin: RateLimitOrigin,
+    shard_id: &str,
+    content_hash: &str,
+) -> Result<(), ApiError> {
+    state
+        .challenge_origin_limiter
+        .check_key(&ChallengeOriginKey { origin })
+        .map_err(|_| too_many_requests())?;
+    state
+        .challenge_hash_limiter
+        .check_key(&ChallengeHashKey {
+            origin,
+            shard_id: shard_id.to_owned(),
+            content_hash: content_hash.to_owned(),
+        })
+        .map_err(|_| too_many_requests())?;
+    maybe_prune_limiter_state(state);
+    Ok(())
+}
+
+fn hex_to_bytes32(h: &str) -> Result<[u8; 32], ApiError> {
+    let bytes = hex::decode(h).map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Stored blake3_smt_root is not valid hex.",
+        )
+    })?;
+    bytes.try_into().map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Stored blake3_smt_root is not 32 bytes.",
+        )
+    })
+}
+
+fn attestation_is_trusted(
+    state: &AppState,
+    checkpoint: &own_checkpoint::OwnCheckpointRow,
+    shard_id: &str,
+    root_hex: &str,
+    signature: (&str, &str, &str),
+) -> bool {
+    !state.bjj_trusted_issuers.is_empty()
+        && issuers_for_role(&state.bjj_trusted_issuers, TrustRole::CheckpointAuthority)
+            .filter(|issuer| issuer.covers(checkpoint.checkpoint_timestamp))
+            .any(|issuer| {
+                own_checkpoint::verify_smt_root_attestation(
+                    shard_id,
+                    &checkpoint.ledger_root,
+                    checkpoint.tree_size,
+                    root_hex,
+                    &issuer.pubkey,
+                    signature,
+                )
+                .is_ok()
+            })
+}
+
+/// Whether an existence proof's leaf carries the value the caller asked about.
+fn existence_value_matches(proof: &Proof, expected: &[u8; 32]) -> bool {
+    matches!(proof, Proof::Existence(p) if p.value_hash == *expected)
+}
+
+fn proof_shape_of(
+    proof: &Proof,
+    shard_id: &str,
+    root: &[u8; 32],
+    expected_value: &[u8; 32],
+) -> ProofShape {
+    match proof {
+        Proof::Existence(p) => ProofShape::Existence {
+            folds: verify_existence_proof_against_shard_root(p, shard_id, root),
+            value_matches: existence_value_matches(proof, expected_value),
+        },
+        Proof::NonExistence(p) => ProofShape::NonExistence {
+            folds: verify_nonexistence_proof_against_shard_root(p, shard_id, root),
+        },
+    }
+}
+
+/// The row a challenge answers about.
+#[derive(Debug, sqlx::FromRow)]
+struct ChallengeRow {
+    proof_id: String,
+    record_type: String,
+    record_id: String,
+    version: i32,
+    smt_committed: bool,
+}
+
+/// The answer itself, run under the per-pair flight lock so duplicates share
+/// one `prove` walk.
+async fn answer_challenge(
+    state: &AppState,
+    pool: &PgPool,
+    request: &ChallengeRequest,
+    expected_value: &[u8; 32],
+) -> Result<ChallengeResponse, ApiError> {
+    // Row lookup is scoped to the pair: dedup is per `(content_hash, shard_id)`
+    // (migration 0038), so a hash alone can name records in two shards.
+    let row = sqlx::query_as::<_, ChallengeRow>(
+        "SELECT proof_id, record_type, record_id, version, smt_committed
+         FROM ingest_records
+         WHERE content_hash = $1 AND shard_id = $2
+         LIMIT 1",
+    )
+    .bind(&request.content_hash)
+    .bind(&request.shard_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        tracing::error!("persistence-challenge: row lookup: {e}");
+        err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+    })?;
+
+    let attestation = own_checkpoint::latest_smt_attestation_for_shard(
+        pool,
+        anchoring::CHECKPOINT_SCOPE_SHARD,
+        &request.shard_id,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!("persistence-challenge: attestation lookup: {e}");
+        err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+    })?;
+
+    // The checkpoint object is embedded even for `not_found`, so a denial is
+    // bound to a signed state whenever the shard has one.
+    let checkpoint_summary = attestation.clone().map(CheckpointSummary::from);
+
+    // Copy the root + signature out before the attestation row is borrowed for
+    // the answer. `latest_smt_attestation_for_shard` filters on all four
+    // columns, so a present attestation always carries them.
+    let attested = attestation.as_ref().and_then(|checkpoint| {
+        Some((
+            checkpoint.blake3_smt_root.clone()?,
+            checkpoint.blake3_smt_sig_r8x.clone()?,
+            checkpoint.blake3_smt_sig_r8y.clone()?,
+            checkpoint.blake3_smt_sig_s.clone()?,
+        ))
+    });
+    let attested_root_bytes = match &attested {
+        Some((root, _, _, _)) => Some(hex_to_bytes32(root)?),
+        None => None,
+    };
+
+    let trust = match (&attestation, &attested) {
+        (Some(checkpoint), Some((root, r8x, r8y, s))) => {
+            if attestation_is_trusted(state, checkpoint, &request.shard_id, root, (r8x, r8y, s)) {
+                AttestationTrust::Trusted
+            } else {
+                AttestationTrust::Untrusted
+            }
+        }
+        _ => AttestationTrust::Absent,
+    };
+
+    let presence = match &row {
+        Some(row) => RowPresence::Present {
+            smt_committed: row.smt_committed,
+        },
+        None => RowPresence::Absent,
+    };
+
+    let mut smt: Option<ChallengeSmt> = None;
+    let mut proof_shape: Option<ProofShape> = None;
+
+    // `smt` mirrors `checkpoint`: present whenever the shard has an
+    // attestation. For `not_found` it carries the attested root and signature
+    // with `proof: null`, because the signed denial's digest covers that root
+    // and a verifier cannot reconstruct it from `checkpoint` alone.
+    if let (Some(checkpoint), Some((root_hex, r8x, r8y, s)), Some(root_bytes)) =
+        (&attestation, &attested, attested_root_bytes)
+    {
+        let mut proof = None;
+        if let Some(row) = &row {
+            // Key from the **stored** identity, never from caller input.
+            let version_u64 = u64::try_from(row.version).map_err(|_| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Stored record has a negative version; cannot address the parser-SMT tree.",
+                )
+            })?;
+            let record_key =
+                olympus_crypto::record_key(&row.record_type, &row.record_id, version_u64);
+            let key = olympus_crypto::smt::shard_record_key(&request.shard_id, &record_key);
+
+            let tree = PersistentSmt::open_deferred(PgBackend::new(pool.clone()));
+            let built = tree.prove(&key).await.map_err(|e| {
+                tracing::error!("persistence-challenge: prove failed: {e}");
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to build the SMT membership proof.",
+                )
+            })?;
+            proof_shape = Some(proof_shape_of(
+                &built,
+                &request.shard_id,
+                &root_bytes,
+                expected_value,
+            ));
+            proof = Some(built);
+        }
+        smt = Some(ChallengeSmt {
+            blake3_smt_root: root_hex.clone(),
+            proof,
+            checkpoint_id: checkpoint.id.to_string(),
+            ledger_root: checkpoint.ledger_root.clone(),
+            tree_size: checkpoint.tree_size,
+            signature_r8x: r8x.clone(),
+            signature_r8y: r8y.clone(),
+            signature_s: s.clone(),
+        });
+    }
+
+    let (status, reason) = match classify_without_proof(presence, trust) {
+        Some(classification) => classification,
+        None => {
+            let committed = row.as_ref().map(|r| r.smt_committed).unwrap_or(false);
+            // `classify_without_proof` returning None means present + trusted,
+            // and that pair always computed a proof above.
+            let shape = proof_shape.ok_or_else(|| {
+                tracing::error!(
+                    "persistence-challenge: present+trusted row without a proof; refusing to guess"
+                );
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Challenge could not be classified.",
+                )
+            })?;
+            classify_proof(committed, shape)
+        }
+    };
+
+    // The receipt must be the object `GET /ingest/records/{id}` serves: same
+    // snapshot-signature public key, and only rows whose Poseidon snapshot is
+    // fully described (root, index, size) can enter the digest at all. Pre-0029
+    // rows carry a root but no index/size, and embedding them would sign zeroes
+    // the wire reports as null.
+    let mut receipt = match &row {
+        Some(row) => crate::api::ingest::proof_response_for_id(pool, &row.proof_id)
+            .await
+            .map_err(|e| {
+                tracing::error!("persistence-challenge: receipt: {e}");
+                err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+            })?,
+        None => None,
+    };
+    if let Some(receipt) = receipt.as_mut() {
+        receipt.signature_public_key = crate::api::ingest::authority_public_key_json(state);
+    }
+    let receipt = receipt.filter(|receipt| {
+        receipt.poseidon_root.is_some()
+            && receipt.leaf_index.is_some()
+            && receipt.snapshot_size.is_some()
+    });
+
+    let answered_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+
+    let checkpoint_id = attestation
+        .as_ref()
+        .map(|checkpoint| checkpoint.id.to_string());
+    let (r8x, r8y, s, authority_x, authority_y) = {
+        let key = crate::state::secret_bytes(&state.bjj_authority_key).ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "No BJJ authority key is loaded; the node cannot sign an answer.",
+            )
+        })?;
+        let pubkey = state.bjj_authority_pubkey.as_ref().ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "No BJJ authority public key is loaded; the node cannot sign an answer.",
+            )
+        })?;
+
+        let checkpoint_answer = match (&attestation, &checkpoint_id, attested_root_bytes) {
+            (Some(checkpoint), Some(checkpoint_id), Some(root)) => {
+                Some(PersistenceChallengeCheckpoint {
+                    checkpoint_id,
+                    ledger_root: &checkpoint.ledger_root,
+                    tree_size: checkpoint.tree_size,
+                    checkpoint_timestamp: checkpoint.checkpoint_timestamp,
+                    blake3_smt_root: root,
+                })
+            }
+            _ => None,
+        };
+        let receipt_answer = match &receipt {
+            Some(receipt) => Some(PersistenceChallengeReceipt {
+                poseidon_root: receipt.poseidon_root.as_deref().ok_or_else(|| {
+                    err(StatusCode::INTERNAL_SERVER_ERROR, "Receipt lost its root.")
+                })?,
+                leaf_index: receipt.leaf_index.ok_or_else(|| {
+                    err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Receipt lost its leaf index.",
+                    )
+                })?,
+                snapshot_size: receipt.snapshot_size.ok_or_else(|| {
+                    err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Receipt lost its snapshot size.",
+                    )
+                })?,
+            }),
+            None => None,
+        };
+
+        let answer = PersistenceChallengeAnswer {
+            challenge_version: request.challenge_version,
+            status,
+            reason,
+            nonce: &request.nonce,
+            content_hash: &request.content_hash,
+            shard_id: &request.shard_id,
+            checkpoint: checkpoint_answer,
+            receipt: receipt_answer,
+            answered_at,
+        };
+        let (r8x, r8y, s) =
+            own_checkpoint::sign_persistence_challenge(key, &answer).map_err(|e| {
+                tracing::error!("persistence-challenge: sign: {e}");
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to sign the challenge answer.",
+                )
+            })?;
+        (
+            r8x,
+            r8y,
+            s,
+            crate::zk::proof::fr_to_decimal(&pubkey.x),
+            crate::zk::proof::fr_to_decimal(&pubkey.y),
+        )
+    };
+
+    Ok(ChallengeResponse {
+        challenge_version: request.challenge_version,
+        status: status.as_str(),
+        reason: reason.map(|r| r.as_str()).unwrap_or(""),
+        nonce: request.nonce.clone(),
+        content_hash: request.content_hash.clone(),
+        shard_id: request.shard_id.clone(),
+        answered_at,
+        checkpoint: checkpoint_summary,
+        smt,
+        receipt,
+        answer_signature: AnswerSignature {
+            r8x,
+            r8y,
+            s,
+            authority_pubkey_x: authority_x,
+            authority_pubkey_y: authority_y,
+        },
+    })
+}
+
+/// `POST /federation/persistence-challenge` (ADR-0031 §4).
+pub(crate) async fn persistence_challenge(
+    State(state): State<AppState>,
+    _rl: RateLimit,
+    parts: Parts,
+    body: Bytes,
+) -> Result<Json<ChallengeResponse>, ApiError> {
+    let request = parse_challenge_request(&body)
+        .map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e.detail()))?;
+
+    charge_challenge_budget(
+        &state,
+        origin_of(&parts),
+        &request.shard_id,
+        &request.content_hash,
+    )?;
+
+    let pool = state
+        .pool
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
+
+    let expected_value = hex_to_bytes32(&request.content_hash)?;
+    let guard = FlightGuard::new(
+        challenge_flight(&request.shard_id, &request.content_hash),
+        &request.shard_id,
+        &request.content_hash,
+    );
+    let answer = {
+        let _flight = guard.flight().lock().await;
+        answer_challenge(&state, pool, &request, &expected_value).await
+    };
+    drop(guard);
+
+    answer.map(Json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,14 +1042,46 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn existing_leaf_value_must_match_the_challenge() {
+        let proof = Proof::Existence(olympus_crypto::smt::ExistenceProof {
+            key: [1u8; 32],
+            value_hash: [7u8; 32],
+            shard_id: "files".to_owned(),
+            parser_id: "fallback".to_owned(),
+            canonical_parser_version: "v1".to_owned(),
+            model_hash: "none".to_owned(),
+            siblings: vec![[0u8; 32]; olympus_crypto::smt::SMT_DEPTH],
+            root_hash: [0u8; 32],
+        });
+        assert!(existence_value_matches(&proof, &[7u8; 32]));
+        assert!(!existence_value_matches(&proof, &[8u8; 32]));
+        assert!(!existence_value_matches(
+            &Proof::NonExistence(olympus_crypto::smt::NonExistenceProof {
+                key: [1u8; 32],
+                siblings: vec![[0u8; 32]; olympus_crypto::smt::SMT_DEPTH],
+                root_hash: [0u8; 32],
+            }),
+            &[7u8; 32]
+        ));
+    }
+
+    #[test]
+    fn identical_challenges_share_one_flight() {
+        let a = challenge_flight("files", "flight-test-hash");
+        let b = challenge_flight("files", "flight-test-hash");
+        let c = challenge_flight("files", "flight-test-other");
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &c));
+        release_challenge_flight(&a, "files", "flight-test-hash");
+        release_challenge_flight(&c, "files", "flight-test-other");
+    }
 }
 
 #[cfg(test)]
 mod wire_contract {
     use super::*;
-    use olympus_crypto::{
-        PersistenceChallengeAnswer, PersistenceChallengeCheckpoint, PersistenceChallengeReceipt,
-    };
     use serde_json::Value;
 
     const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -624,12 +1211,10 @@ mod wire_contract {
                 checkpoint_timestamp: c["checkpointTimestamp"]
                     .as_i64()
                     .expect("checkpointTimestamp"),
-                blake3_smt_root: {
-                    let raw =
-                        hex::decode(value["smt"]["blake3SmtRoot"].as_str().expect("smt root"))
-                            .expect("hex root");
-                    <[u8; 32]>::try_from(raw.as_slice()).expect("32-byte root")
-                },
+                blake3_smt_root: hex_to_bytes32(
+                    value["smt"]["blake3SmtRoot"].as_str().expect("smt root"),
+                )
+                .expect("hex root"),
             }
         });
         let receipt =

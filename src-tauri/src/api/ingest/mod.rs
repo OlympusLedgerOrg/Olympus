@@ -302,6 +302,28 @@ fn row_to_proof_response(row: &IngestRow, _for_verify: bool) -> RecordProofRespo
     }
 }
 
+/// The `GET /ingest/records/{proof_id}` receipt, shared with the
+/// persistence-challenge answer (ADR-0031 §4) so the route embeds the same
+/// object the ingest receipt endpoint serves, not a re-shaped copy.
+pub(crate) async fn proof_response_for_id(
+    pool: &sqlx::PgPool,
+    proof_id: &str,
+) -> Result<Option<RecordProofResponse>, sqlx::Error> {
+    let row = sqlx::query_as::<_, IngestRow>(
+        "SELECT proof_id, record_id, shard_id, record_type, content_hash, merkle_root,
+                ledger_entry_hash, ts, batch_id, poseidon_root, snapshot_root, canonicalization,
+                merkle_proof_json, original_hash, snapshot_path, snapshot_sig, snapshot_index,
+                snapshot_size, original_root
+         FROM ingest_records
+         WHERE proof_id = $1
+         LIMIT 1",
+    )
+    .bind(proof_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(|row| row_to_proof_response(row, false)))
+}
+
 pub(crate) fn authority_public_key_json(
     state: &crate::state::AppState,
 ) -> Option<serde_json::Value> {

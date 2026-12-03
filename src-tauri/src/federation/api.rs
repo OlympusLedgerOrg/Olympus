@@ -18,9 +18,10 @@ use uuid::Uuid;
 use super::checkpoint;
 use super::equivocation;
 use super::peer::{self, AddPeerError, AddPeerRequest, UpdateTrustRequest};
+use super::smt_reconcile::reconcile_smt_handler as reconcile_smt;
 use crate::api::admin_routes::{
     FEDERATION_CHECKPOINTS, FEDERATION_IDENTITY_ROTATE, FEDERATION_PEER, FEDERATION_PEERS,
-    FEDERATION_PEER_TRUST, FEDERATION_STATUS,
+    FEDERATION_PEER_TRUST, FEDERATION_SMT_RECONCILE, FEDERATION_STATUS,
 };
 use crate::api::middleware::auth::AuthenticatedKey;
 use crate::state::AppState;
@@ -366,6 +367,12 @@ pub fn tor_router() -> Router<AppState> {
                 super::checkpoint_cosign::MAX_CHECKPOINT_COSIGN_BYTES,
             )),
         )
+        .route(
+            "/federation/persistence-challenge",
+            post(super::persistence_challenge::persistence_challenge).layer(DefaultBodyLimit::max(
+                super::persistence_challenge::MAX_CHALLENGE_BYTES,
+            )),
+        )
 }
 
 /// POST /federation/identity/rotate — wipe the persisted hidden-service
@@ -419,4 +426,5 @@ pub fn admin_router() -> Router<AppState> {
         .route(FEDERATION_CHECKPOINTS, get(list_checkpoints))
         .route(FEDERATION_STATUS, get(federation_status))
         .route(FEDERATION_IDENTITY_ROTATE, post(rotate_identity))
+        .route(FEDERATION_SMT_RECONCILE, post(reconcile_smt))
 }
