@@ -10,10 +10,12 @@
 #   pg-embed-local <- olympus-desktop
 #
 # A change is gated in its own crate plus every dependent (downstream) crate;
-# crates nothing depends on it are skipped. Any path the map does not
-# recognise as Rust falls back to the FULL workspace gate — unknown scopes
-# fail safe, they are never silently skipped. A failed diff (no merge base,
-# shallow clone) also falls back to FULL rather than skipping.
+# crates nothing depends on it are skipped. An unrecognised Rust path (`*.rs`,
+# a nested `Cargo.toml`/`Cargo.lock`) falls back to the FULL workspace gate, so
+# unknown Rust never passes ungated. Non-Rust paths outside the scopes below
+# (docs, CI config, fixtures) are deliberately ungated — add a case when one
+# carries a claim a Rust test checks, as `context.json` does. A failed diff (no
+# merge base, shallow clone) also falls back to FULL rather than skipping.
 #
 # Assumption: this hook gates origin/main...HEAD, i.e. it assumes you are
 # pushing the currently checked-out branch (the overwhelmingly common case
@@ -107,7 +109,7 @@ fi
 # Booleans instead of associative arrays: macOS ships bash 3.2.
 IN_LP=0 IN_BJJ=0 IN_CRYPTO=0 IN_MANIFEST=0 IN_DESKTOP=0   # main-workspace members
 FULL=$FULL_FALLBACK                           # unknown Rust → whole workspace
-GATE_PGE=0 GATE_VER_RUST=0 GATE_CLI=0 GATE_PROOFS=0
+GATE_PGE=0 GATE_VER_RUST=0 GATE_CLI=0 GATE_PROOFS=0 GATE_CTX_JSON=0
 NOTE_VER_JS=0 NOTE_PY=0 NOTE_ZKVM=0 NOTE_FUZZ=0
 FE_CHANGED=0
 
@@ -145,6 +147,11 @@ while IFS= read -r f; do
         crates/olympus-manifest/*)      IN_MANIFEST=1; GATE_CLI=1 ;;
         src-tauri/*)                    IN_DESKTOP=1 ;;
         migrations/*)                   IN_DESKTOP=1 ;;
+        # context.json is not Rust, but its `critical_constants` quote the
+        # ADR-0005 prefix that crates/olympus-crypto/tests/context_json_constants.rs
+        # parses. Without this case a JSON-only edit reaches the `*)` catch-all
+        # and gates nothing: the guard would never run on the file it guards.
+        context.json)                   GATE_CTX_JSON=1 ;;
         # Root manifest / lockfile: dependency set moved — gate everything.
         Cargo.toml|Cargo.lock)          FULL=1 ;;
         # Frontend: anything under the app dir. Over-gating on a README edit
@@ -185,16 +192,18 @@ RUST_GATED=0
 [ "$NOTE_FUZZ" = "1" ]   && note "fuzz workspace changed — nightly cargo-fuzz; CI covers it"
 
 if [ "$RUST_GATED" = "0" ] && [ "$FE_CHANGED" = "0" ] && \
-   [ "$GATE_PGE$GATE_VER_RUST$GATE_CLI$GATE_PROOFS" = "0000" ]; then
+   [ "$GATE_PGE$GATE_VER_RUST$GATE_CLI$GATE_PROOFS$GATE_CTX_JSON" = "00000" ]; then
     echo "No gated scopes changed relative to origin/main — skipping local CI gate."
     exit 0
 fi
 
 echo "scope: rust=[${SCOPE_DESC:-none}] frontend=$FE_CHANGED" \
-     "pg-embed=$GATE_PGE verifiers-rust=$GATE_VER_RUST cli=$GATE_CLI proofs=$GATE_PROOFS"
+     "pg-embed=$GATE_PGE verifiers-rust=$GATE_VER_RUST cli=$GATE_CLI proofs=$GATE_PROOFS" \
+     "context-json=$GATE_CTX_JSON"
 
 if [ "${OLYMPUS_PREPUSH_PLAN:-0}" = "1" ]; then
     echo "[plan] would run:"
+    [ "$GATE_CTX_JSON" = "1" ] && echo "  cargo test -p olympus-crypto --test context_json_constants"
     if [ "$RUST_GATED" = "1" ]; then
         # SCOPE_ARGS (not SCOPE_DESC): the printed commands must be runnable
         # as-is, and the FULL description "full workspace" is not an argument.
@@ -246,6 +255,15 @@ if [ "$FE_CHANGED" = "1" ]; then
     ) >"$FE_LOG" 2>&1 &
     FE_PID=$!
     note "frontend gates running in background (log follows the Rust gates)"
+fi
+
+# ── Pinned quotes in context.json ───────────────────────────────────────────
+# One integration test, not the crate's suite: a JSON edit gives no reason to
+# rebuild four packages. The test reads context.json itself and compares each
+# quote with the constant and with the hash that constant feeds.
+if [ "$GATE_CTX_JSON" = "1" ]; then
+    run_check "cargo test -p olympus-crypto --test context_json_constants" \
+        cargo test -p olympus-crypto --test context_json_constants
 fi
 
 # ── Main-workspace Rust gates ────────────────────────────────────────────────

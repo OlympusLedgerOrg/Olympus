@@ -61,6 +61,11 @@ jobs:
               - 'migrations/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              # `context.json` quotes the ADR-0005 leaf prefix and the other
+              # pinned constants; its only guard is
+              # crates/olympus-crypto/tests/context_json_constants.rs, which no
+              # other filter reaches for a JSON-only edit.
+              - 'context.json'
               - '.cargo/**'
               - '.config/nextest.toml'
               - 'clippy.toml'

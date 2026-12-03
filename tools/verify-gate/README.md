@@ -28,6 +28,7 @@ wrong in four different ways without seeing an error. This encodes that table.
 | Touched                          | Checks                                                                                                                         |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | anything                         | `prettier --check` over the repo glob, `node scripts/check-license-headers.mjs`; `node scripts/taplo.mjs format --check` when a `.toml` changed |
+| `context.json`                   | `cargo test -p olympus-crypto --test context_json_constants` — the crate's integration test that reads this file and fails when a quote and the constant disagree |
 | `src-tauri/`, `crates/<pkg>/`    | `cargo fmt --all --check`, `cargo clippy -p <pkg> -- -D warnings`, `cargo test -p <pkg>`                                       |
 | root `Cargo.toml` / `Cargo.lock` | the same, at `--workspace`                                                                                                     |
 | `verifiers/rust/`                | fmt, clippy and tests via `--manifest-path`; the fuzz workspace gets `cargo check`                                             |
@@ -45,9 +46,12 @@ its test targets spawn a PostgreSQL cluster, so `cargo test --workspace` must no
 reach them. Only its library tests run, and its manifest is `--locked` in CI —
 regenerate `pg-embed-local/Cargo.lock` in the same commit as any manifest change.
 
-`--fast` keeps the compile, lint and type checks and drops the test suites. It
-catches a broken build, not a broken behaviour — not a substitute for a full run
-before a commit that matters.
+`--fast` keeps the compile, lint and type checks and drops the cargo and vitest
+suites (`rust`, `verifiers-rust`, `clients-cli`, `ui`). Scopes whose only check
+is a suite — `python-client`, `verifiers-javascript`, `pg-embed`, a touched
+`tools/<name>/`, and `context.json` — still run it, because skipping would leave
+the scope with no check at all. It catches a broken build, not a broken
+behaviour — not a substitute for a full run before a commit that matters.
 
 ## Why the binaries, not `pnpm`
 
