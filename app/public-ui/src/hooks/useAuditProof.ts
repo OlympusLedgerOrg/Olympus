@@ -3,11 +3,11 @@
  *
  * Audits a Groth16 proof bundle against the server's embedded verification
  * keys.  No document file is required: the proof + public signals fully
- * determine validity.  Covers both circuits in the Groth16 registry (redaction
- * excluded — see below):
+ * determine validity.  Covers the one circuit left in the Groth16 registry
+ * (redaction excluded — see below):
  *   - document_existence  → "leaf X is in Merkle root Y at index N"
- *   - non_existence       → parsed for compatibility; the server refuses it 501
- *                           on both prove and verify (OLY-H2)
+ * A `non_existence` bundle is rejected as an unknown circuit: ADR-0045 removed
+ * that circuit, and the server answers it `410 Gone`.
  *
  * Redaction is no longer a Groth16 circuit (ADR-0030 V3 is signed-Merkle); the
  * Redaction tab verifies V3 bundles in-app via `verifyRedactionBundleV3`.
@@ -43,7 +43,7 @@ interface ParsedBundle {
   snapshotSize?: number;
 }
 
-const KNOWN_CIRCUITS: readonly ZkCircuit[] = ["document_existence", "non_existence"] as const;
+const KNOWN_CIRCUITS: readonly ZkCircuit[] = ["document_existence"] as const;
 
 function isCircuit(s: unknown): s is ZkCircuit {
   return typeof s === "string" && (KNOWN_CIRCUITS as readonly string[]).includes(s);
@@ -134,17 +134,25 @@ export function useAuditProof() {
   // state for rendering, but we mirror it in a ref so the callback can read
   // the latest value without depending on a stale closure.
   const parsedRef = useRef<ParsedBundle | null>(null);
+  // Bumped whenever the bundle changes or an audit starts. Async work
+  // (reading a dropped file, an audit round-trip) captures it and drops its
+  // result if it moved: the bundle field stays editable while verifying, so
+  // a late response would otherwise overwrite whatever replaced it.
+  const generationRef = useRef(0);
 
   const reset = useCallback(() => {
+    generationRef.current += 1;
     parsedRef.current = null;
     setState(INITIAL);
   }, []);
 
   const onBundleFile = useCallback(async (file: File) => {
+    const generation = ++generationRef.current;
     parsedRef.current = null;
     setState({ ...INITIAL, bundleName: file.name });
     try {
       const text = await file.text();
+      if (generation !== generationRef.current) return;
       const parsed = parseBundle(JSON.parse(text));
       parsedRef.current = parsed;
       setState({
@@ -156,6 +164,7 @@ export function useAuditProof() {
         error: null,
       });
     } catch (e) {
+      if (generation !== generationRef.current) return;
       setState((prev) => ({
         ...prev,
         stage: "error",
@@ -165,6 +174,7 @@ export function useAuditProof() {
   }, []);
 
   const onBundleText = useCallback((text: string) => {
+    generationRef.current += 1;
     if (!text.trim()) {
       parsedRef.current = null;
       setState(INITIAL);
@@ -182,8 +192,13 @@ export function useAuditProof() {
         error: null,
       }));
     } catch (e) {
+      // A rejected paste replaces the previous bundle: drop its parse and any
+      // verdict, or the tab keeps showing that verdict under the new error and
+      // `audit()` can still run the discarded bundle.
+      parsedRef.current = null;
       setState((prev) => ({
-        ...prev,
+        ...INITIAL,
+        bundleName: prev.bundleName,
         stage: "error",
         error: e instanceof Error ? e.message : String(e),
       }));
@@ -193,6 +208,7 @@ export function useAuditProof() {
   const audit = useCallback(async () => {
     const parsed = parsedRef.current;
     if (!parsed) return;
+    const generation = ++generationRef.current;
     setState((prev) => ({
       ...prev,
       stage: "verifying",
@@ -237,8 +253,10 @@ export function useAuditProof() {
         }
       }
 
+      if (generation !== generationRef.current) return;
       setState((prev) => ({ ...prev, stage: "done", result, anchor }));
     } catch (e) {
+      if (generation !== generationRef.current) return;
       setState((prev) => ({
         ...prev,
         stage: "error",

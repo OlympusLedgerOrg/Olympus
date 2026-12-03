@@ -58,7 +58,6 @@ BASELINE_FILE="${SCRIPT_DIR}/circomspect_baseline.txt"
 # no template to analyse on its own, so it is exercised transitively).
 CIRCUITS=(
   "document_existence"
-  "non_existence"
   "unified_canonicalization_inclusion_root_sign"
 )
 

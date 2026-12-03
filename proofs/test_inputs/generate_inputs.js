@@ -63,7 +63,7 @@ async function main() {
   fs.mkdirSync(BUILD_DIR, { recursive: true });
 
   // =====================================================================
-  // 1. document_existence  (configurable depth, prove leaf at index 0)
+  // document_existence  (configurable depth, prove leaf at index 0)
   // =====================================================================
   {
     const depth = envInt("OLYMPUS_DOCUMENT_MERKLE_DEPTH", 20);
@@ -92,49 +92,6 @@ async function main() {
     const outPath = path.join(BUILD_DIR, "document_existence_input.json");
     fs.writeFileSync(outPath, JSON.stringify(input, null, 2));
     console.log(`  ✓ document_existence input -> ${outPath}`);
-  }
-
-  // =====================================================================
-  // 2. non_existence  (depth=256 sparse Merkle, prove all-zero key absent)
-  //
-  // Circuit interface: root (public), key[32] + pathElements[256] (private).
-  // pathIndices are derived internally from key bits — NOT a circuit input.
-  //
-  // We use an all-zero empty tree.  For a sparse tree where every leaf = 0
-  // the level hashes collapse: levelHash[0] = 0 (sentinel), and each higher
-  // level is domainPoseidon(NODE, levelHash[d], levelHash[d]).
-  // For the all-zero key every path bit is 0 (go left at every level), so
-  // every sibling is the right child = levelHash[d].
-  // =====================================================================
-  {
-    const SMT_DEPTH = 256;
-    // All-zero 32-byte key
-    const key = Array(SMT_DEPTH / 8).fill(0);
-
-    // Build per-level zero hashes lazily (avoids 2^256 allocation)
-    const levelHashes = [BigInt(0)]; // levelHashes[0] = leaf sentinel = 0
-    for (let d = 0; d < SMT_DEPTH; d++) {
-      levelHashes.push(
-        domainPoseidon(poseidon, F, POSEIDON_DOMAIN_NODE, levelHashes[d], levelHashes[d]),
-      );
-    }
-    const root = levelHashes[SMT_DEPTH];
-
-    // For all-zero key: all path bits are 0 (go left), sibling at level d is levelHashes[d]
-    const pathElements = [];
-    for (let d = 0; d < SMT_DEPTH; d++) {
-      pathElements.push(levelHashes[d]);
-    }
-
-    const input = {
-      root: root.toString(),
-      key: key.map((v) => v.toString()),
-      pathElements: pathElements.map((e) => e.toString()),
-    };
-
-    const outPath = path.join(BUILD_DIR, "non_existence_input.json");
-    fs.writeFileSync(outPath, JSON.stringify(input, null, 2));
-    console.log(`  ✓ non_existence input      -> ${outPath}`);
   }
 
   console.log("\n  All test inputs generated.");

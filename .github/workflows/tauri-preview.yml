@@ -119,7 +119,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for circuit in document_existence non_existence \
+          for circuit in document_existence \
                          unified_canonicalization_inclusion_root_sign; do
             manifest="proofs/keys/manifests/${circuit}_manifest.json"
             if [ ! -s "$manifest" ]; then
@@ -192,7 +192,7 @@ jobs:
             echo "::error::OLYMPUS_CEREMONY_ID is set; it would override the olympus-dev-* default"
             exit 1
           fi
-          for circuit in document_existence non_existence \
+          for circuit in document_existence \
                          unified_canonicalization_inclusion_root_sign; do
             manifest="proofs/keys/manifests/${circuit}_manifest.json"
             ceremony_id="$(jq -er '.ceremony_id' "$manifest")"
@@ -215,7 +215,7 @@ jobs:
       - name: Verify manifest chains and artifact hashes
         run: |
           set -euo pipefail
-          for circuit in document_existence non_existence \
+          for circuit in document_existence \
                          unified_canonicalization_inclusion_root_sign; do
             cargo run --locked -p olympus-desktop --no-default-features \
               --bin verify_ceremony_bundle -- \
@@ -266,17 +266,12 @@ jobs:
             proofs/keys/document_existence.wasm
             proofs/keys/document_existence.r1cs
             proofs/keys/document_existence.ark.zkey
-            proofs/keys/non_existence.wasm
-            proofs/keys/non_existence.r1cs
-            proofs/keys/non_existence.ark.zkey
             proofs/keys/unified_canonicalization_inclusion_root_sign.wasm
             proofs/keys/unified_canonicalization_inclusion_root_sign.r1cs
             proofs/keys/unified_canonicalization_inclusion_root_sign.ark.zkey
             proofs/keys/verification_keys/document_existence_vkey.json
-            proofs/keys/verification_keys/non_existence_vkey.json
             proofs/keys/verification_keys/unified_canonicalization_inclusion_root_sign_vkey.json
             proofs/keys/manifests/document_existence_manifest.json
-            proofs/keys/manifests/non_existence_manifest.json
             proofs/keys/manifests/unified_canonicalization_inclusion_root_sign_manifest.json
           if-no-files-found: error
           retention-days: 7

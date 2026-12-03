@@ -7,7 +7,7 @@
 //! Domain tags used in Olympus circuits (audit F-1 — canonical table lives in
 //! `olympus_crypto::poseidon`; keep this in sync):
 //!   1 = leaf-wrap
-//!   2 = Merkle internal node (document_existence, non_existence, unified)
+//!   2 = Merkle internal node (document_existence, unified)
 //!   3 = redaction / disclosure commitment chain
 //!   4 = reveal-mask commitment chain
 //!

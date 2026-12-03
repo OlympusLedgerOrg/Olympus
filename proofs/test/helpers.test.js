@@ -25,7 +25,7 @@ function runNode(script, { input, env } = {}) {
   return result.stdout;
 }
 
-test("document and sparse-tree input generator emits valid witness shapes", () => {
+test("document input generator emits a valid witness shape", () => {
   runNode("test_inputs/generate_inputs.js", {
     // Exercise the configurable tree logic without allocating the full 2^20
     // default tree in every lightweight helper-test run. The production-depth
@@ -39,13 +39,6 @@ test("document and sparse-tree input generator emits valid witness shapes", () =
   assert.equal(document.pathElements.length, 8);
   assert.equal(document.pathIndices.length, 8);
   assert.equal(document.treeSize, "1");
-
-  const nonExistence = JSON.parse(
-    fs.readFileSync(path.join(proofsDir, "build/non_existence_input.json"), "utf8"),
-  );
-  assert.equal(nonExistence.key.length, 32);
-  assert.equal(nonExistence.pathElements.length, 256);
-  assert.match(nonExistence.root, /^\d+$/);
 });
 
 test("unified input generator emits every fixed-width circuit field", () => {

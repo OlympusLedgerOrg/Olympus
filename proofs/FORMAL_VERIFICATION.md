@@ -135,18 +135,21 @@ CI runs this in the existing `tauri-prover-tests` job (it carries the
 ### Property-based witness validation — `tests/zk_witness_proptest.rs`
 
 [`proptest`](https://docs.rs/proptest) drives thousands of randomised inputs
-through the **witness validators** (`ExistenceWitness::new`,
-`NonExistenceWitness::new`, `RedactionWitness::new` and their
-`verify_merkle_root` / `path_indices` helpers), asserting the *invariants over
+through the **witness validator** (`ExistenceWitness::new` and its
+`verify_merkle_root` helper), asserting the *invariants over
 the whole input space*:
 
 * any wrong array length is rejected,
 * any non-binary path index is rejected (at the first offending position),
-* an index that doesn't LSB-reconstruct its leaf position is rejected
-  (anti-leaf-reuse, audit L4-C),
+* a `leaf_index` at or past `tree_size` is rejected when `tree_size > 0`, and
+  any `leaf_index` is accepted when `tree_size == 0`,
 * the Merkle-root round-trip is self-consistent for arbitrary field values, and
-  any other root is a `RootMismatch`,
-* `path_indices` derivation is deterministic and key-sensitive.
+  any other root is a `RootMismatch`.
+
+`ExistenceWitness::new` does not check that `path_indices` reconstruct
+`leaf_index`, so these tests do not cover it. That binding is a circuit
+constraint: `document_existence.circom` accumulates `pathIndices` into
+`indexAccum` and enforces `leafIndex === indexAccum[depth]`.
 
 These need neither the `prover` feature nor any artifact, so they run in the
 lean (`--no-default-features`) test job:

@@ -52,8 +52,8 @@
 //!
 //! # Edge case 8 — front-running via witness replay
 //!
-//! The `document_existence` and `non_existence` circuits do not bind a
-//! per-call nonce or node identity to their public signals.  A proof
+//! The `document_existence` circuit does not bind a per-call nonce or node
+//! identity to its public signals.  A proof
 //! `(A, B, C)` for `(root, leafIndex, treeSize)` is replayable: an
 //! eavesdropper can wrap the same proof coordinates in a new Protobuf packet
 //! addressed to themselves.  Replay protection must be enforced at the
@@ -74,7 +74,7 @@ use num_bigint::BigInt;
 use rand::{CryptoRng, RngCore};
 use thiserror::Error;
 
-use super::witness::{ExistenceWitness, NonExistenceWitness, UnifiedWitness};
+use super::witness::{ExistenceWitness, UnifiedWitness};
 use super::zkey::{load_proving_key_with_manifest, CircomProvingKey, ZkeyError};
 
 /// Maximum number of WASM witness-generator instances that may run in parallel.
@@ -377,28 +377,6 @@ pub fn prove_existence(
     )
 }
 
-/// Prove `non_existence` — SMT keyed non-membership.
-///
-/// Public signal order returned: `[root]`. The circuit declares no output
-/// signals.
-pub fn prove_non_existence(
-    witness: &NonExistenceWitness,
-    wasm_path: &Path,
-    r1cs_path: &Path,
-    zkey_path: &Path,
-) -> Result<(Proof<Bn254>, Vec<Fr>), ProveError> {
-    witness
-        .verify_merkle_root()
-        .map_err(|e| ProveError::WitnessInvalid(e.to_string()))?;
-    prove_with_inputs(
-        witness.circom_inputs(),
-        wasm_path,
-        r1cs_path,
-        zkey_path,
-        super::verify::NON_EXISTENCE_MANIFEST_JSON,
-    )
-}
-
 /// Prove the historical `unified_canonicalization_inclusion_root_sign`
 /// artifact's actual statement: structured section commitment, Merkle
 /// inclusion, and SMT-root commitment.
@@ -508,10 +486,9 @@ mod semaphore_tests {
 
 #[cfg(test)]
 mod mutation_tests {
-    use super::{prove_existence, prove_non_existence, prove_unified, ProveError};
+    use super::{prove_existence, prove_unified, ProveError};
     use crate::zk::poseidon::{compute_merkle_root, hash_n, NODE_DOMAIN};
     use crate::zk::witness::existence::{ExistenceWitness, DEPTH};
-    use crate::zk::witness::non_existence::{NonExistenceWitness, SMT_DEPTH as NONEXIST_DEPTH};
     use crate::zk::witness::unified::{
         UnifiedWitness, MAX_SECTIONS, MERKLE_DEPTH, SMT_DEPTH as UNIFIED_SMT_DEPTH,
     };
@@ -541,15 +518,6 @@ mod mutation_tests {
         let indices = vec![0u8; DEPTH];
         let root = compute_merkle_root(leaf, &path, &indices, NODE_DOMAIN).expect("root");
         ExistenceWitness::new(root, 0, 1, leaf, path, indices).unwrap()
-    }
-
-    fn consistent_non_existence_witness() -> NonExistenceWitness {
-        let key = [0u8; 32];
-        let path = vec![Fr::zero(); NONEXIST_DEPTH];
-        let template = NonExistenceWitness::new(Fr::zero(), key, path.clone()).unwrap();
-        let root =
-            compute_merkle_root(Fr::zero(), &path, &template.path_indices(), NODE_DOMAIN).unwrap();
-        NonExistenceWitness::new(root, key, path).unwrap()
     }
 
     fn consistent_unified_witness() -> UnifiedWitness {
@@ -603,18 +571,6 @@ mod mutation_tests {
     fn prove_existence_loads_zkey_before_wasm_for_good_witness() {
         let err = prove_existence(
             &consistent_existence_witness(),
-            missing("missing.wasm"),
-            missing("missing.r1cs"),
-            missing("missing.ark.zkey"),
-        )
-        .expect_err("missing zkey should fail closed");
-        assert!(matches!(err, ProveError::Zkey(_)), "got {err:?}");
-    }
-
-    #[test]
-    fn prove_non_existence_loads_zkey_for_good_witness() {
-        let err = prove_non_existence(
-            &consistent_non_existence_witness(),
             missing("missing.wasm"),
             missing("missing.r1cs"),
             missing("missing.ark.zkey"),
