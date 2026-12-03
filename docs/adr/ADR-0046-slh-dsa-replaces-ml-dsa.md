@@ -96,6 +96,64 @@ verification only: fixed `(public key, message, signature)` triples, plus
 negative cases that mutate one byte of each. The implementation PR states which
 mode the producer uses and why.
 
+## Pinning
+
+Three things are pinned, so that no signature check depends on input the
+signer controls, no upgrade changes behaviour silently, and no implementation
+drifts from the others.
+
+### Key pins
+
+- Verifiers take the Ed25519 and SLH-DSA public keys from the trust list
+  (ADR-0041), never from the envelope or the checkpoint. The current
+  `SignatureVerificationMode::HybridRequired` verifies the post-quantum leg
+  against the key carried in the envelope, and its own doc comment says an
+  unpinned key "adds no authenticity". The unpinned path is removed.
+  `verify_hybrid_with_keys` becomes the only hybrid verify entry point.
+- A signature names its key by key id: the BLAKE3 of the encoded public key
+  under a domain tag, as ADR-0038 already does for ML-KEM recipient keys. The
+  key id is inside the signed digest, so a signature cannot be re-attributed to
+  another key. The verifier resolves the id in the trust list and rejects an id
+  that is absent, retired for the signing time, or whose key bytes do not hash
+  to it.
+- Each suite id fixes exactly one SLH-DSA parameter set. The verifier checks the
+  public-key and signature lengths for that set before verifying, and never
+  infers the set from a length.
+
+### Dependency pins
+
+- **Rust:** the SLH-DSA crate is pinned to an exact `=x.y.z` version in
+  `Cargo.toml`, with `Cargo.lock` committed. Pre-1.0 crates can change behaviour
+  in a patch release, so a caret range is not enough. It gets a `cargo vet`
+  entry or an exemption with a written rationale in `supply-chain/`, replacing
+  the removed `ml-dsa` exemption, and must pass the `cargo deny` bans, licenses
+  and sources checks.
+- **JavaScript and Python:** exact versions with integrity hashes, through the
+  lockfile or hash-pinned requirements each package already uses. No range
+  specifiers for these libraries.
+- A bump of any of these is a crypto-sensitive PR. It must pass the pinned
+  vectors below unchanged before it merges.
+
+### Vector pins
+
+- **One shared vector file** under `verifiers/test_vectors/`, loaded directly by
+  the Rust verifier, the JavaScript verifier and the Python client, the way the
+  SMT vectors are. It holds fixed `(public key, context, message, signature)`
+  triples for the chosen parameter set, plus the envelope and checkpoint-digest
+  cases below.
+- **Known-answer tests** from the NIST test material for FIPS 205, where it
+  covers the chosen parameter set, so the library is checked against more than
+  Olympus's own output.
+- **The checkpoint digest preimage is pinned byte for byte**: the exact bytes of
+  `OLY:CHECKPOINT:PQ:V1`'s input for a fixed checkpoint, and the digest. Every
+  implementation must compute the same digest from the same fields. A test that
+  recomputes the preimage with the code that built it proves agreement only, so
+  the vectors are generated once and committed, not regenerated in CI.
+- **Negative cases mutate one byte** of each of: public key, key id, message,
+  context, suite id and signature, plus a truncated and an extended signature
+  and the missing-leg case. Each test names why it rejected, so a rejection for
+  the wrong reason fails the test.
+
 ## Consequences
 
 - **Size.** Each checkpoint row, gossip envelope and checkpoint bundle grows by
@@ -135,7 +193,8 @@ are separate from docs and from each other.
 
 1. This ADR.
 2. **Replace the envelope leg** in `olympus-crypto`: remove ML-DSA, add
-   SLH-DSA, regenerate vectors, add the Rust verifier. Crypto-sensitive.
+   SLH-DSA with the exact-version pin, remove the unpinned verify path, add the
+   shared vectors and the Rust verifier. Crypto-sensitive.
 3. **JavaScript and Python verifiers** gain SLH-DSA verification and the new
    vectors. Separate from step 2 if the diff is large.
 4. **Clean up the callers**: manifest header field, sidecar, signed-request
