@@ -41,9 +41,7 @@ fuzz_target!(|data: &[u8]| {
         if ed25519_carried.len() == 32 {
             ed25519_key.copy_from_slice(&ed25519_carried);
         }
-        let _ = envelope.verify_hybrid_with_keys(
-            &ed25519_key,
-            &carried(SignatureAlgorithm::SlhDsaSha2_256s),
-        );
+        let _ = envelope
+            .verify_hybrid_with_keys(&ed25519_key, &carried(SignatureAlgorithm::SlhDsaSha2_256s));
     }
 });
