@@ -170,7 +170,7 @@ jobs:
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --as=4294967296"
           cargo mutants \
             -p olympus-crypto \
-            --features poseidon,smt,snapshot,canonical,redaction,signature-envelope,ml-dsa,trust-list,trust-list-wire,container,persistence-challenge \
+            --features poseidon,smt,snapshot,canonical,redaction,signature-envelope,slh-dsa,trust-list,trust-list-wire,container,persistence-challenge \
             --no-shuffle \
             --timeout 90 \
             ${MUTANTS_IN_DIFF:-} \
