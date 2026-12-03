@@ -27,11 +27,11 @@ What that PR contains, all descriptions, no code:
 
 | Step | Change | Review | Must prove before merge |
 |------|--------|--------|-------------------------|
-| Key directory | A directory of trusted post-quantum keys, plus the per-artifact-class minimum suite carried as data. | **Crypto-sensitive — top-tier review.** | An unknown artifact class is refused; a weaker suite is refused where a stronger one is required. |
+| Key directory | An authenticated directory of trusted post-quantum keys, plus the per-artifact-class minimum suite carried as data. | **Crypto-sensitive — top-tier review.** | An unknown artifact class is refused; a weaker suite is refused where a stronger one is required. |
 | Rust header / Sidecar path | The header verifier stops trusting the key it is validating and requires the directory's key. | Crypto-sensitive — top-tier review. | A substituted post-quantum key is refused (route two). |
 | Signed-request middleware | The middleware passes the pinned key through and demands the class's suite; it keeps failing closed on a hybrid suite until the feature is enabled, and must not be left admitting a classical-only envelope. | Crypto-sensitive — top-tier review. | A classical-only envelope is refused for an evidence class (route one). |
 | JavaScript verifier | The verifier stops treating the bundle's own key as trusted and reads the same directory. | Crypto-sensitive — top-tier review. | A key not in the directory is rejected. |
-| CLI trust input and vectors | The CLI verifies against the directory rather than the key identifier the artifact carries; Rust and JavaScript agree on accept/reject vectors. | Crypto-sensitive — top-tier review. | Both vector sets agree; the accept/reject vectors are golden. |
+| CLI `dataset verify`, trust input, and vectors | The CLI's `dataset verify` and its trust input verify against the authenticated directory rather than the key identifier the artifact carries; Rust and JavaScript agree on accept/reject vectors, including a golden digest for the checked statement. | Crypto-sensitive — top-tier review. | The CLI rejects a key not in the directory; both vector sets agree, and the checked-statement digest is golden. |
 
 The whole PR is crypto-sensitive and gets top-tier review. It is larger than the
 usual PR, and the usual guidance is to keep PRs under ~400 lines: if it exceeds
