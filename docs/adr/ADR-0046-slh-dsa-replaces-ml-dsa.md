@@ -260,7 +260,13 @@ The rules above are only as strong as what they rest on. Stated plainly:
 - **A header proof is not chain membership.** Linking a proof to a block header
   shows nothing unless the header is authenticated. A verifier must hold a
   header chain it has checked for proof of work, or a pinned checkpoint of one,
-  and require a configured confirmation depth above the block. It must not
+  and require a configured confirmation depth above the block. Checking covers
+  each header's work against its target, the difficulty-retarget transitions,
+  and best-chain selection by most cumulative work, not by length or by the
+  first chain seen. The chain view must itself be recent: it is subject to the
+  same `max_head_age` rule as the trust-chain head, since a stale view can end
+  on a branch that has since been displaced. The confirmation depth is a
+  policy value the owner sets (open question). It must not
   cache an accepted result across a reorganisation: evidence is re-checked at
   each verification, and a block no longer in the best chain is no evidence.
   Without such a chain the evidence counts as absent (item 4), never as
@@ -281,7 +287,12 @@ The rules above are only as strong as what they rest on. Stated plainly:
   result is labelled `head-unverified`. A high-assurance verifier fails closed
   unless it holds a head obtained over an authenticated channel whose sequence
   is no lower than the chain it was given, and in every mode an expired
-  `expires_at` fails closed.
+  `expires_at` fails closed. Authentication and sequence alone do not show
+  recency, so a verifier also takes a `max_head_age` parameter (a policy
+  value, open question) and fails closed when the authenticated head was
+  obtained longer ago than that. It persists the highest sequence and digest
+  it has accepted, never moves back to a lower sequence, and rejects any chain
+  that shows a different digest at a sequence it has already accepted.
 
 This rule governs the SLH-DSA leg only. The BJJ legs keep their present rules,
 including the signed-time limitation above. Whether to move them onto the same
@@ -363,7 +374,8 @@ removed while a caller still names it.
   eligibility rules apply to a statically pinned key set with no rotation.
 - The post-quantum anchor for the trust history, which decides whether
   `classical-chain` results can ever claim post-quantum assurance, and the skew
-  allowance and confirmation depth for Bitcoin evidence. Both are policy
+  allowance, confirmation depth and `max_head_age` for Bitcoin and trust-chain
+  evidence. Both are policy
   values the owner sets; the non-guarantees above hold until they are.
 - Whether to add Rekor entries as acceptable time evidence, and whether the
   BJJ legs should move onto the evidence-based eligibility rule.
