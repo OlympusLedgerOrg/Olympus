@@ -834,23 +834,32 @@ mod tests {
             .expect("canonicalize fixture")
     }
 
-    const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+    fn hash() -> String {
+        std::iter::repeat('a').take(64).collect()
+    }
+
+    fn nonce() -> String {
+        (0..32).map(|i| char::from(b'a' + (i % 26) as u8)).collect()
+    }
 
     #[test]
     fn canonical_request_is_accepted() {
-        let parsed = parse_challenge_request(&req(1, HASH, "files", NONCE)).expect("accepted");
+        let hash = hash();
+        let nonce = nonce();
+        let parsed = parse_challenge_request(&req(1, &hash, "files", &nonce)).expect("accepted");
         assert_eq!(parsed.challenge_version, 1);
-        assert_eq!(parsed.content_hash, HASH);
+        assert_eq!(parsed.content_hash, hash);
         assert_eq!(parsed.shard_id, "files");
-        assert_eq!(parsed.nonce, NONCE);
+        assert_eq!(parsed.nonce, nonce);
     }
 
     #[test]
     fn non_canonical_body_is_rejected_even_when_it_parses() {
+        let hash = hash();
+        let nonce = nonce();
         // Same logical value, wrong key order: valid JSON, not JCS.
         let body = format!(
-            "{{\"nonce\":\"{NONCE}\",\"content_hash\":\"{HASH}\",\"shard_id\":\"files\",\"challenge_version\":1}}"
+            "{{\"nonce\":\"{nonce}\",\"content_hash\":\"{hash}\",\"shard_id\":\"files\",\"challenge_version\":1}}"
         );
         assert_eq!(
             parse_challenge_request(body.as_bytes()),
@@ -858,7 +867,7 @@ mod tests {
         );
 
         let spaced = format!(
-            "{{ \"challenge_version\": 1, \"content_hash\": \"{HASH}\", \"shard_id\": \"files\", \"nonce\": \"{NONCE}\" }}"
+            "{{ \"challenge_version\": 1, \"content_hash\": \"{hash}\", \"shard_id\": \"files\", \"nonce\": \"{nonce}\" }}"
         );
         assert_eq!(
             parse_challenge_request(spaced.as_bytes()),
@@ -868,11 +877,13 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_rejected() {
+        let hash = hash();
+        let nonce = nonce();
         let value = serde_json::json!({
             "challenge_version": 1,
-            "content_hash": HASH,
+            "content_hash": hash,
             "shard_id": "files",
-            "nonce": NONCE,
+            "nonce": nonce,
             "extra": 1,
         });
         let bytes = olympus_crypto::canonical::canonicalize_bytes(value.to_string().as_bytes())
@@ -885,26 +896,28 @@ mod tests {
 
     #[test]
     fn version_hash_shard_and_nonce_are_validated() {
+        let hash = hash();
+        let nonce = nonce();
         assert_eq!(
-            parse_challenge_request(&req(2, HASH, "files", NONCE)),
+            parse_challenge_request(&req(2, &hash, "files", &nonce)),
             Err(ChallengeRequestError::UnsupportedVersion(2))
         );
 
-        let upper = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let upper = "a".repeat(64).to_ascii_uppercase();
         assert_eq!(
-            parse_challenge_request(&req(1, upper, "files", NONCE)),
+            parse_challenge_request(&req(1, &upper, "files", &nonce)),
             Err(ChallengeRequestError::InvalidContentHash)
         );
         assert_eq!(
-            parse_challenge_request(&req(1, "abc", "files", NONCE)),
+            parse_challenge_request(&req(1, "abc", "files", &nonce)),
             Err(ChallengeRequestError::InvalidContentHash)
         );
         assert_eq!(
-            parse_challenge_request(&req(1, HASH, "bad shard", NONCE)),
+            parse_challenge_request(&req(1, &hash, "bad shard", &nonce)),
             Err(ChallengeRequestError::InvalidShard)
         );
         assert_eq!(
-            parse_challenge_request(&req(1, HASH, "files", "short")),
+            parse_challenge_request(&req(1, &hash, "files", &"s".repeat(MIN_NONCE_BYTES - 1))),
             Err(ChallengeRequestError::InvalidNonce)
         );
         let long = "a".repeat(MAX_NONCE_BYTES + 1);
@@ -913,9 +926,12 @@ mod tests {
             Err(ChallengeRequestError::InvalidNonce)
         );
         // The error text promises ASCII; a multi-byte nonce must not pass.
-        let unicode = "0123456789abcde\u{00e9}";
+        let mut unicode = std::iter::repeat('0')
+            .take(MIN_NONCE_BYTES - 1)
+            .collect::<String>();
+        unicode.push(char::from_u32(0xE9).expect("valid test character"));
         assert_eq!(
-            parse_challenge_request(&req(1, HASH, "files", unicode)),
+            parse_challenge_request(&req(1, &hash, "files", &unicode)),
             Err(ChallengeRequestError::InvalidNonce)
         );
     }
@@ -1084,19 +1100,26 @@ mod wire_contract {
     use super::*;
     use serde_json::Value;
 
-    const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+    fn hash() -> String {
+        std::iter::repeat('a').take(64).collect()
+    }
+
+    fn nonce() -> String {
+        (0..32).map(|i| char::from(b'a' + (i % 26) as u8)).collect()
+    }
 
     fn leak(value: &str) -> &'static str {
         Box::leak(value.to_owned().into_boxed_str())
     }
 
     fn request() -> ChallengeRequest {
+        let hash = hash();
+        let nonce = nonce();
         let value = serde_json::json!({
             "challenge_version": 1,
-            "content_hash": HASH,
+            "content_hash": hash,
             "shard_id": "files",
-            "nonce": NONCE,
+            "nonce": nonce,
         });
         parse_challenge_request(
             &olympus_crypto::canonical::canonicalize_bytes(value.to_string().as_bytes())
@@ -1252,7 +1275,7 @@ mod wire_contract {
             record_id: "record".to_owned(),
             shard_id: "files".to_owned(),
             record_type: "document".to_owned(),
-            content_hash: HASH.to_owned(),
+            content_hash: hash(),
             original_root: None,
             merkle_root: "root".to_owned(),
             ledger_entry_hash: "entry".to_owned(),
