@@ -145,6 +145,28 @@ export const TOOLS = [
 ];
 
 /**
+ * The tools this MCP server exposes, from `WISEREPO_MCP_TOOLS`.
+ *
+ * A comma-separated allowlist keeps the MCP surface small when a client pays
+ * for every tool schema on every request. Unset or empty exposes all tools, so
+ * existing clients keep working. The CLI (`bin/wiserepo.mjs`) always has all
+ * six; this only limits what the MCP client can see.
+ */
+export function mcpToolSubset(raw = process.env.WISEREPO_MCP_TOOLS) {
+  const names = String(raw ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (names.length === 0) return TOOLS;
+  const known = new Set(TOOLS.map((tool) => tool.name));
+  const unknown = names.filter((name) => !known.has(name));
+  if (unknown.length > 0) {
+    throw new Error(`WISEREPO_MCP_TOOLS names unknown tool(s): ${unknown.join(", ")}`);
+  }
+  return TOOLS.filter((tool) => names.includes(tool.name));
+}
+
+/**
  * Order files by how well their PATH matches the question.
  *
  * The budget is spent in list order, so with a small window the files named
@@ -529,12 +551,17 @@ export async function runTool(name, args = {}, { onPrompt } = {}) {
 
 const server = new Server({ name: "wiserepo", version: "0.1.0" }, { capabilities: { tools: {} } });
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcpToolSubset() }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args = {} } = request.params;
 
   try {
+    if (!mcpToolSubset().some((tool) => tool.name === name)) {
+      throw new Error(
+        `tool "${name}" is not exposed by this MCP server; set WISEREPO_MCP_TOOLS to include it`,
+      );
+    }
     return { content: [{ type: "text", text: await runTool(name, args) }] };
   } catch (err) {
     return { content: [{ type: "text", text: `wiserepo error: ${err.message}` }], isError: true };

@@ -11,6 +11,7 @@ import {
   gatherContext,
   budgetCharsFor,
   orderFilesForQuestion,
+  mcpToolSubset,
   runTool,
   withVerifiedCitations,
 } from "../src/mcp-server.mjs";
@@ -25,6 +26,31 @@ import {
 // tests need a fixture the local model may actually be shown.
 const BIG_ALLOWED_FILE = "docs/court-evidence.md";
 const SUMMARIZE = { taskClass: "summarize" };
+
+test("mcpToolSubset exposes every tool when the allowlist is unset", () => {
+  assert.deepEqual(
+    mcpToolSubset("").map((tool) => tool.name),
+    [
+      "olympus_context",
+      "circuit_status",
+      "check_invariants",
+      "repo_qa",
+      "review_diff",
+      "summarize",
+    ],
+  );
+});
+
+test("mcpToolSubset keeps only the configured tools, in catalog order", () => {
+  assert.deepEqual(
+    mcpToolSubset("olympus_context,repo_qa").map((tool) => tool.name),
+    ["olympus_context", "repo_qa"],
+  );
+});
+
+test("mcpToolSubset rejects an unknown tool name instead of silently narrowing", () => {
+  assert.throws(() => mcpToolSubset("repo_qa,nope"), /unknown tool\(s\): nope/);
+});
 
 test("gatherContext rejects a files array over the per-request cap", async () => {
   const files = Array.from({ length: 41 }, () => BIG_ALLOWED_FILE);

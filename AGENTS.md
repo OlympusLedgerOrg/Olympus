@@ -50,20 +50,20 @@ node tools/model-router/route.mjs "<task>" --paths <path,...>  # tier + model, l
 node tools/verify-gate/verify.mjs --dry-run    # the checks this diff will run
 ```
 
-Then narrow with `code_search`, Serena `find_symbol` / `find_referencing_symbols`,
-or `graphify query`, and read only the files the task touches. Before pushing,
-`node tools/verify-gate/verify.mjs` (add `--fast` while iterating) scopes the
-checks to the diff; `tools/verify-gate/README.md` owns which scope runs what.
+Then narrow with `code_search` / `rg` for a symbol, `graphify query`, or
+`node tools/qwen-local/ask.mjs "<question>" -f <path>` for an explanation, and
+read only the files the task touches.
 
 Never read whole: `graphify-out/graph.json` (18 MB), `graphify-out/GRAPH_REPORT.md`
-(118 KB — `rg` the section you need), `target/`, `node_modules/`. MCP schemas are
-part of the context budget too — wiserepo is 6 tools (~0.7k tokens), Serena 23
-(~7.7k) — so reach for Serena on symbol questions, not as a general read tool.
+(~113 KB — `rg` the section you need), `target/`, `node_modules/`.
 
-Codex does not read `.mcp.json`; register both servers per machine as shown in
-`tools/wiserepo/README.md`. Freebuff Desktop reads `~/.agents/mcp.json` only —
-never a repository's `.agents/mcp.json`, which is the CLI's — and adds servers
-through its Connectors screen.
+MCP: the committed config registers both servers; locally `.claude/settings.local.json`
+rejects Serena (23 schemas, ~7.7k tokens), while wiserepo exposes only
+`olympus_context,repo_qa` (~0.26k; `WISEREPO_MCP_TOOLS` changes it, the other four
+stay CLI-only). The same work runs free from the shell: the wiserepo CLI
+(`tools/wiserepo/README.md`) and `node tools/qwen-local/ask.mjs` (`ollama serve`
+must be running). See the tool READMEs for the switches; removing Serena from
+that rejection list turns it back on.
 
 ## Architecture
 
@@ -206,16 +206,14 @@ cargo test -p olympus-desktop --features prover,zk-test-utils --test zk_soundnes
 
 ## PR review etiquette
 
-Third-party service behaviour, observed from outside: nothing here implements or
-verifies it, and the only part this repo controls is `.coderabbit.yaml`.
-Accurate-as-observed, not invariants.
+Third-party CodeRabbit behaviour, observed from outside; only `.coderabbit.yaml`
+is under this repo's control. Accurate-as-observed, not invariants.
 
-- Reply to every finding by mentioning `@coderabbitai` — replies feed its learnings
-  database.
-- **About 10 reviews per developer per hour** (Pro Plus), rolling and *adaptive* — a
-  ceiling, not a budget; **pushing** spends it, so batch fixes into one push per
-  round (the commit cap is `.coderabbit.yaml`'s setting).
-- "Review triggered" is not confirmation — the bot *edits* it into the rate-limit
+- Reply to every finding with `@coderabbitai` (replies feed its learnings).
+- ~10 reviews/developer/hour (Pro Plus), rolling and *adaptive* — a ceiling, not
+  a budget; **pushing** spends it, so batch fixes into one push per round
+  (`.coderabbit.yaml` sets the commit cap).
+- "Review triggered" is not confirmation — the bot edits it into the rate-limit
   warning. Ask `@coderabbitai rate limit`; a blocked push costs nothing.
 
 ## graphify
@@ -227,54 +225,45 @@ follow the installed Graphify instructions first.
   `graphify-out/graph.json` exists; `graphify path` / `explain` / `section` for
   relationships and focused concepts.
 - There is **no `graphify-out/wiki/index.md`** — do not send a reader to one.
-  `GRAPH_REPORT.md` is the only generated prose report, ~111 KB (≈28k tokens):
-  never read it whole, `rg` the section you need. `graph.json` (~18 MB, ≈4.5M
-  tokens) is the CLI's input, not documentation: query it with `graphify query` /
-  `graphify path`, never `cat`, `grep` or read the file itself.
-- **Querying `graph.json` responsibly.** Start with the graph MCP tool, or a
-  read-only `python3` / `jq` script with explicit filters, hop limits and output
-  caps. Search by exact symbol, module, file or concept label first (top 10–20
-  matches), then traverse 1–2 hop neighbourhoods or shortest paths between named
-  nodes before widening. Print only node IDs, labels, edge types, provenance
-  (`EXTRACTED` vs `INFERRED`, where present) and `source_location`; never dump a
-  large subgraph. The graph is a navigation map, not ground truth: open the
-  specific source lines before reporting implementation details or security
-  invariants, and say so when the graph lacks a connection rather than guessing.
-  If the tool fails, is stale or misses a symbol, say so and fall back to
-  targeted `rg` / reads of specific paths, not a broad graph dump.
+  `GRAPH_REPORT.md` is the only generated prose report: `rg` the section you need.
+  `graph.json` is the CLI's input, not documentation: query it with
+  `graphify query` / `graphify path`, never `cat`, `grep` or read it whole.
+- **Querying `graph.json` responsibly.** Use the graph MCP tool or a read-only
+  `python3` / `jq` script with filters, hop limits and output caps. Search exact
+  symbols/modules first (top 10–20), then 1–2 hops or shortest paths; print only
+  IDs, labels, edge types, provenance and `source_location`, never a large
+  subgraph. The graph is a map, not ground truth: open the source before
+  reporting implementation or security details, and fall back to targeted `rg`
+  if it is stale, failing or missing a symbol, saying so rather than guessing.
 - Dirty `graphify-out/` is expected after hooks or incremental updates; only stale
   or wrong output is a reason to skip graphify. It is gitignored: never commit it.
   `graphify update .` keeps it current (AST-only, no API cost).
 
 ## Agent and model routing
 
-Use the least expensive capable tool without sacrificing correctness. Wiserepo/Qwen,
-Graphify and Serena are analysis aids: verify security-sensitive or
-implementation-critical conclusions against the source, tests and gates.
+Use the least expensive capable tool without sacrificing correctness. Wiserepo,
+Graphify and the shell are aids: verify security-sensitive or
+implementation-critical conclusions against source, tests and gates.
 
-- **`local`** — wiserepo/Qwen (`repo_qa`, `summarize`, `git grep`): discovery and
-  first-pass context, no paid tokens, no authority. A shared-guard refusal is final:
-  read the file at the tier it implies — do not rephrase or hand the request to
-  another tool to route around it.
+- **`local`** — wiserepo/Qwen (`node tools/wiserepo/bin/wiserepo.mjs qa|summarize`,
+  `node tools/qwen-local/ask.mjs`, `git grep`): discovery/first-pass, no paid
+  tokens, no authority. A shared-guard refusal is final: read the file at the
+  tier it implies; do not rephrase or route around it.
 - **`mid`** — implementation, debugging, test changes, ordinary review.
 - **`top`** — security, cryptography, hash/layout, migrations, authn/authz, proof
   verification, destructive operations, or a failed `mid`. Confirm by reading the
   source and running tests; never delegate the verdict to the local model or graph.
-- **Serena** (`mcp__serena__*`, LSP-backed, no model) — symbol-level navigation
-  (`find_symbol`, `find_referencing_symbols`, `get_diagnostics_for_file`) and
-  symbol-scoped edits. No tier and no paid tokens, but it answers *where* a thing is
-  defined and *who* references it, never whether the change is correct: confirm
-  security-sensitive conclusions against the source, tests and gates like any other
-  aid. Installation, the launcher's cwd pinning, the `SERENA_BIN`/`SERENA_NODE`
-  knobs and the test's skip rule: `tools/serena/README.md`.
+- **Symbol location** — `code_search` / `rg -n` (no model): *where* a symbol is
+  defined and *who* references it, never whether the change is correct. Qwen
+  explains code but is a 7B hint, not a finding; Serena stays disabled locally
+  (~7.7k tokens; `tools/serena/README.md` owns the switch).
 
 `node tools/model-router/route.mjs "<task>" [--paths <path>]` names the tier and
-model; mechanics live with the tools — deny-set and path rules in
-`tools/agent-policy/` (which owns the `.olympus-logs/route-report.jsonl` log),
-budget and gather limits in `tools/wiserepo/README.md` and
-`tools/qwen-local/README.md`. That directory also holds raw CI and diagnostic
-dumps — `ci-rows.log` alone is ~1.2 MB: filter them with `rg`/`jq` and never read
-one whole.
+model; `tools/agent-policy/` owns the deny-set/path rules and the
+`.olympus-logs/route-report.jsonl` log; `tools/wiserepo/README.md` and
+`tools/qwen-local/README.md` own budgets/gather limits. `.olympus-logs/` also
+holds raw CI/diagnostic dumps (`ci-rows.log` ~1.2 MB): filter with `rg`/`jq`,
+never read whole.
 
 Never send Olympus source or secrets to a hosted service merely to save tokens, and
 never configure paid usage without explicit authorization — subscription access is
