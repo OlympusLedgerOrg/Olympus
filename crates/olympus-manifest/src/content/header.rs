@@ -383,17 +383,23 @@ impl DatasetHeader {
     }
 
     /// Verify a hybrid header against both public keys resolved by the caller
-    /// from an authenticated key directory (ADR-0046 key pins).
+    /// from an authenticated key directory (ADR-0046 key pins). `key_id` and
+    /// `pq_key_id` are the identifiers used for those two lookups; each must
+    /// equal the identifier the header signed.
     pub fn verify_hybrid(
         &self,
         envelope: &SignatureEnvelopeV3,
         key_id: &str,
         trusted_key: &[u8; 32],
+        pq_key_id: &str,
         trusted_pq_key: &[u8],
     ) -> Result<(), HeaderError> {
         self.check_envelope_binding(envelope, key_id)?;
         if self.suite != SignatureSuite::HybridEd25519SlhDsaSha2_256s {
             return Err(HeaderError::InvalidSuite);
+        }
+        if self.pq_key_id != pq_key_id {
+            return Err(HeaderError::EnvelopeMismatch);
         }
         envelope.verify_hybrid_with_keys(trusted_key, trusted_pq_key)?;
         Ok(())
@@ -791,8 +797,19 @@ mod tests {
             .sign_ed25519(&SigningKey::from_bytes(&[7; 32]))
             .unwrap();
         assert!(matches!(
-            classical.verify_hybrid(&classical_envelope, "key-1", &[7; 32], &[0; 64]),
+            classical.verify_hybrid(&classical_envelope, "key-1", &[7; 32], "", &[0; 64]),
             Err(HeaderError::InvalidSuite)
+        ));
+        // Why: binding and suite both pass, so the only difference between
+        // these two calls is the pq key id. A different id is rejected as a
+        // mismatch; the signed id is not mere metadata.
+        assert!(matches!(
+            hybrid.verify_hybrid(&envelope, "key-1", &[7; 32], "other", &[0; 64]),
+            Err(HeaderError::EnvelopeMismatch)
+        ));
+        assert!(!matches!(
+            hybrid.verify_hybrid(&envelope, "key-1", &[7; 32], "pq", &[0; 64]),
+            Err(HeaderError::EnvelopeMismatch)
         ));
     }
 }

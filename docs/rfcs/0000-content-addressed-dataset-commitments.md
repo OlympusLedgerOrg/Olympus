@@ -474,7 +474,7 @@ header = lp("olympus-dataset-header/v1") ‖
          u64_be(rejected_count) ‖ u64_be(unfingerprinted_count) ‖
          global_root ‖ item_root ‖ similarity_root ‖
          lp(suite) ‖                                                        -- ADR-0035 suite wire name (§7)
-         lp(ed25519_key_id) ‖ lp(ml_dsa_65_key_id)                          -- ML-DSA key ID is 0 bytes for suite "ed25519"
+         lp(ed25519_key_id) ‖ lp(pq_key_id)                                  -- SLH-DSA key ID is 0 bytes for suite "ed25519"
 header_digest = H_header(header)
 ```
 
@@ -515,11 +515,15 @@ Both cases use domain separator `OLY:DATASET:HEADER:V1` and payload digest
 Verifier rules (MUST):
 
 - The envelope's suite equals the header's `suite`. Otherwise reject.
-- For `ed25519`, `ml_dsa_65_key_id` is empty. For the hybrid suite, both key
-  IDs are non-empty.
-- A hybrid-declared header is verified only with `HybridRequired`. There is
-  no Ed25519-only fallback for it, and today such a header fails closed with
-  `UnsupportedAlgorithm(MlDsa65)`.
+- For `ed25519`, `pq_key_id` is empty. For the hybrid suite, both key IDs
+  are non-empty.
+- A hybrid-declared header is verified only with the pinned-key hybrid API
+  (`verify_hybrid`, which calls `verify_hybrid_with_keys`): both legs must
+  verify against caller-pinned keys, and both `ed25519_key_id` and
+  `pq_key_id` must equal the identifiers the caller used for the lookup.
+  There is no Ed25519-only fallback for it: `verify` refuses a hybrid header
+  with `PinnedKeyRequired`, and without the `slh-dsa` feature the hybrid
+  path fails closed with `UnsupportedAlgorithm`.
 - Keys are resolved from the authenticated key directory by the key IDs in
   the header, never inferred from signature length.
 
@@ -851,7 +855,7 @@ exposure as follows:
   [research notes](dataset-proof-research.md#private-proof-experiments)).
   Plain proofs cover most uses. Zero-knowledge is for committers who must not
   reveal neighbouring items.
-- v1 headers are signed with Ed25519 only, until ML-DSA-65 is accepted (§7).
+- v1 headers are signed with Ed25519 only, until the SLH-DSA-SHA2-256s hybrid suite is accepted (§7).
   Their protection against a future quantum forger rests on ledger inclusion
   order and on re-signing under the hybrid suite, not on the signature
   itself.
