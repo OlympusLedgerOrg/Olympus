@@ -45,9 +45,9 @@ export function resolveLaunchRoot(env = process.env) {
  * picks the REPL interface, which exposes `serena_repl` instead of one tool per
  * operation, so `find_symbol` and the rest vanish while the server still starts.
  * `tools` is the default because `.mcp.json` promises the per-operation tools;
- * `SERENA_AGENT_INTERFACE=repl` opts into the REPL interface deliberately (see
- * the README section on its cost), and anything else fails instead of falling
- * back to whatever the machine configured.
+ * `SERENA_AGENT_INTERFACE=repl` opts into the REPL interface deliberately (the
+ * README section on its cost explains the trade), and anything else fails
+ * instead of falling back to whatever the machine configured.
  */
 export const AGENT_INTERFACES = ["tools", "repl"];
 
@@ -92,6 +92,10 @@ export function serenaArgs(extraArgs = [], env = process.env) {
  *
  * `stdio: "inherit"` is the transport: the client's pipes must pass straight
  * through, or the connection is dropped.
+ *
+ * Returns `null` without spawning when SERENA_AGENT_INTERFACE names an
+ * unsupported interface, after writing the reason to stderr and setting a
+ * non-zero exit code — an MCP client reads this process's exit as the server's.
  */
 export function startServer({
   root = resolveLaunchRoot(),

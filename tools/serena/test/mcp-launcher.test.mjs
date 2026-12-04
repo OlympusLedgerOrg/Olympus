@@ -20,7 +20,12 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { agentInterface, resolveLaunchRoot, serenaArgs } from "../bin/mcp-launcher.mjs";
+import {
+  AGENT_INTERFACES,
+  agentInterface,
+  resolveLaunchRoot,
+  serenaArgs,
+} from "../bin/mcp-launcher.mjs";
 
 const LAUNCHER = fileURLToPath(new URL("../bin/mcp-launcher.mjs", import.meta.url));
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -77,6 +82,41 @@ export const stopServer = async (child) => {
   child.stdout.destroy();
 };
 
+/**
+ * Correlate JSON-RPC replies from a spawned server by id.
+ *
+ * Both handshake tests send the same three messages (initialize,
+ * notifications/initialized, tools/list); this is the only part worth sharing.
+ */
+const openSession = (child) => {
+  const pending = new Map();
+  let buffer = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    let newline;
+    while ((newline = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (!line) continue;
+      const message = JSON.parse(line);
+      const resolve = pending.get(message.id);
+      if (resolve) {
+        pending.delete(message.id);
+        resolve(message);
+      }
+    }
+  });
+
+  let nextId = 1;
+  return (method, params) => {
+    const id = nextId++;
+    const reply = new Promise((resolve) => pending.set(id, resolve));
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return reply;
+  };
+};
+
 test("serenaArgs starts the stdio server in the single-project context", () => {
   // An explicit empty env, so a developer who exported
   // SERENA_AGENT_INTERFACE for their own session cannot change the assertion.
@@ -109,6 +149,10 @@ test("SERENA_AGENT_INTERFACE picks the interface, defaulting to tools", () => {
   assert.equal(agentInterface({ SERENA_AGENT_INTERFACE: "   " }), "tools");
   assert.equal(agentInterface({ SERENA_AGENT_INTERFACE: "repl" }), "repl");
   assert.equal(agentInterface({ SERENA_AGENT_INTERFACE: " repl " }), "repl");
+  // Every advertised value is accepted, so the list and the resolver cannot drift.
+  for (const value of AGENT_INTERFACES) {
+    assert.equal(agentInterface({ SERENA_AGENT_INTERFACE: value }), value);
+  }
 
   // The switch lands in the argv Serena reads; client arguments still follow.
   assert.deepEqual(serenaArgs(["--log-level", "DEBUG"], { SERENA_AGENT_INTERFACE: "repl" }), [
@@ -309,32 +353,7 @@ test(
       },
     );
 
-    const pending = new Map();
-    let buffer = "";
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      buffer += chunk;
-      let newline;
-      while ((newline = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
-        if (!line) continue;
-        const message = JSON.parse(line);
-        const resolve = pending.get(message.id);
-        if (resolve) {
-          pending.delete(message.id);
-          resolve(message);
-        }
-      }
-    });
-
-    let nextId = 1;
-    const request = (method, params) => {
-      const id = nextId++;
-      const reply = new Promise((resolve) => pending.set(id, resolve));
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-      return reply;
-    };
+    const request = openSession(child);
 
     try {
       const init = await request("initialize", {
@@ -363,6 +382,51 @@ test(
     } finally {
       // Closing the child's pipes is what turns a passing run into a prompt exit,
       // and the child must be stoppable even if it already died.
+      await stopServer(child);
+    }
+  },
+);
+
+test(
+  "SERENA_AGENT_INTERFACE=repl starts the REPL interface through the launcher",
+  {
+    timeout: 180_000,
+    skip:
+      !SERENA_BIN || !existsSync(SERENA_BIN)
+        ? HANDSHAKE_REQUIRED
+          ? false
+          : "SERENA_BIN is not set to an installed Serena executable"
+        : false,
+  },
+  async () => {
+    const child = spawn(process.execPath, [LAUNCHER], {
+      // Foreign cwd on purpose, as in the tools handshake above.
+      cwd: os.tmpdir(),
+      env: { ...process.env, SERENA_BIN, SERENA_AGENT_INTERFACE: "repl" },
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const request = openSession(child);
+
+    try {
+      const init = await request("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "serena-repl-launcher-test", version: "0.0.0" },
+      });
+      assert.equal(init.result?.serverInfo?.name, "Serena", JSON.stringify(init));
+
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`,
+      );
+
+      const listed = await request("tools/list", {});
+      const names = (listed.result?.tools ?? []).map((tool) => tool.name).sort();
+      // The point of the switch: the 23 per-operation tools are gone and the
+      // REPL pair is what the client gets. If a Serena bump renames the
+      // interface value, this fails instead of silently restoring `tools`
+      // while the README promises `repl`.
+      assert.deepEqual(names, ["initial_instructions", "serena_repl"]);
+    } finally {
       await stopServer(child);
     }
   },
