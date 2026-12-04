@@ -30,6 +30,18 @@ import {
 const LAUNCHER = fileURLToPath(new URL("../bin/mcp-launcher.mjs", import.meta.url));
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const SERENA_BIN = process.env.SERENA_BIN;
+// The pinned prefix every launch shares; only the interface element is variable.
+const BASE_ARGS = [
+  "start-mcp-server",
+  "--context",
+  "ide",
+  "--project-from-cwd",
+  "--agent-interface",
+];
+// Serena's dashboard defaults to opening on a fresh config (CI, a new
+// contributor) and on Windows its window once outlived teardown, hanging the
+// run. The usage ping is the one `.mcp.json` opts out of for this project.
+const HANDSHAKE_ARGS = ["--enable-web-dashboard", "false", "--enable-gui-log-window", "false"];
 // Any value but empty/0/false requires the handshake, so a typo in the CI job's
 // "1" still demands it rather than quietly restoring the skip.
 const HANDSHAKE_REQUIRED = !["", "0", "false"].includes(
@@ -120,23 +132,12 @@ const openSession = (child) => {
 test("serenaArgs starts the stdio server in the single-project context", () => {
   // An explicit empty env, so a developer who exported
   // SERENA_AGENT_INTERFACE for their own session cannot change the assertion.
-  assert.deepEqual(serenaArgs([], {}), [
-    "start-mcp-server",
-    "--context",
-    "ide",
-    "--project-from-cwd",
-    "--agent-interface",
-    "tools",
-  ]);
+  assert.deepEqual(serenaArgs([], {}), [...BASE_ARGS, "tools"]);
 
   // Client-supplied arguments are appended, never substituted: dropping the
   // pinned flags because a caller passed one would lose the project.
   assert.deepEqual(serenaArgs(["--log-level", "DEBUG"], {}), [
-    "start-mcp-server",
-    "--context",
-    "ide",
-    "--project-from-cwd",
-    "--agent-interface",
+    ...BASE_ARGS,
     "tools",
     "--log-level",
     "DEBUG",
@@ -156,11 +157,7 @@ test("SERENA_AGENT_INTERFACE picks the interface, defaulting to tools", () => {
 
   // The switch lands in the argv Serena reads; client arguments still follow.
   assert.deepEqual(serenaArgs(["--log-level", "DEBUG"], { SERENA_AGENT_INTERFACE: "repl" }), [
-    "start-mcp-server",
-    "--context",
-    "ide",
-    "--project-from-cwd",
-    "--agent-interface",
+    ...BASE_ARGS,
     "repl",
     "--log-level",
     "DEBUG",
@@ -343,12 +340,12 @@ test(
       // on Windows the dashboard's pywebview window can outlive the kill below
       // and keep the test runner's pipes open — observed once as a `serena:test`
       // run that printed every check and then never exited.
-      [LAUNCHER, "--enable-web-dashboard", "false", "--enable-gui-log-window", "false"],
+      [LAUNCHER, ...HANDSHAKE_ARGS],
       {
         // Deliberately NOT the repo: this is the cwd bug the launcher exists to
         // absorb (a client spawns the command in its own directory).
         cwd: os.tmpdir(),
-        env: { ...process.env, SERENA_BIN },
+        env: { ...process.env, SERENA_BIN, SERENA_USAGE_REPORTING: "false" },
         stdio: ["pipe", "pipe", "ignore"],
       },
     );
@@ -399,10 +396,15 @@ test(
         : false,
   },
   async () => {
-    const child = spawn(process.execPath, [LAUNCHER], {
+    const child = spawn(process.execPath, [LAUNCHER, ...HANDSHAKE_ARGS], {
       // Foreign cwd on purpose, as in the tools handshake above.
       cwd: os.tmpdir(),
-      env: { ...process.env, SERENA_BIN, SERENA_AGENT_INTERFACE: "repl" },
+      env: {
+        ...process.env,
+        SERENA_BIN,
+        SERENA_USAGE_REPORTING: "false",
+        SERENA_AGENT_INTERFACE: "repl",
+      },
       stdio: ["pipe", "pipe", "ignore"],
     });
     const request = openSession(child);
