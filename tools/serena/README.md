@@ -25,7 +25,7 @@ The ~7.7k quoted above and in `AGENTS.md` sits between those two serialisations
 of the same 23 schemas; the difference is tokenizer and formatting, not content.
 For scale, the median file under `src-tauri/src` is 3,319 tokens (165 files, p90
 10,460) and wiserepo's two-tool subset is 228, so **the full interface costs
-about two average Rust files — on every request**.
+about two typical (median) Rust files — on every request**.
 
 **Break-even rule.** The schema is paid per request; the saving is collected per
 call. Serena earns its place when it removes, on average per request, at least
