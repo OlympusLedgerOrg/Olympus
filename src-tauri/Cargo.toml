@@ -138,6 +138,7 @@ olympus-crypto = { path = "../crates/olympus-crypto", features = [
   "trust-list",
   "trust-list-wire",
   "container",
+  "persistence-challenge",
 ] }
 num-bigint = "0.4"
 tokio = { version = "1", features = [

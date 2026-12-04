@@ -38,6 +38,7 @@ pub const FEDERATION_PEER_TRUST: &str = "/federation/peers/{peer_id}/trust";
 pub const FEDERATION_CHECKPOINTS: &str = "/federation/checkpoints";
 pub const FEDERATION_STATUS: &str = "/federation/status";
 pub const FEDERATION_IDENTITY_ROTATE: &str = "/federation/identity/rotate";
+pub const FEDERATION_SMT_RECONCILE: &str = "/federation/smt-reconcile";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignedAdminMutationRoute {
@@ -117,6 +118,11 @@ pub const SIGNED_ADMIN_MUTATION_ROUTES: &[SignedAdminMutationRoute] = &[
         path_pattern: FEDERATION_IDENTITY_ROTATE,
         scope: ADMIN_SCOPE,
     },
+    SignedAdminMutationRoute {
+        method: "POST",
+        path_pattern: FEDERATION_SMT_RECONCILE,
+        scope: ADMIN_SCOPE,
+    },
 ];
 
 #[cfg(test)]
@@ -138,6 +144,7 @@ mod tests {
         ("DELETE", FEDERATION_PEER),
         ("PUT", FEDERATION_PEER_TRUST),
         ("POST", FEDERATION_IDENTITY_ROTATE),
+        ("POST", FEDERATION_SMT_RECONCILE),
     ];
 
     #[test]
@@ -213,6 +220,7 @@ mod tests {
         ("FEDERATION_PEERS", FEDERATION_PEERS),
         ("FEDERATION_PEER", FEDERATION_PEER),
         ("FEDERATION_PEER_TRUST", FEDERATION_PEER_TRUST),
+        ("FEDERATION_SMT_RECONCILE", FEDERATION_SMT_RECONCILE),
         ("FEDERATION_IDENTITY_ROTATE", FEDERATION_IDENTITY_ROTATE),
     ];
 
