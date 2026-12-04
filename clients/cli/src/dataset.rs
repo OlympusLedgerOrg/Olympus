@@ -6,7 +6,8 @@
 //! These sit beside the ADR-0027 `build` / `verify` commands, which commit a
 //! manifest keyed by committer-chosen record ids. Here every item is keyed by a
 //! hash of its canonical content. The signature suite is Ed25519 only; the
-//! hybrid ML-DSA-65 suite is not implemented in `olympus-crypto` yet.
+//! hybrid SLH-DSA suite needs pinned post-quantum keys, which this command
+//! does not manage.
 //!
 //! Item metadata (source URI, license, per-occurrence blinders) is not
 //! recorded: every occurrence is committed with `meta = None`.
@@ -277,7 +278,7 @@ pub fn cmd_build(a: &Args) -> Result<bool, String> {
         unfingerprinted_count: built.unfingerprinted_count,
         suite: SignatureSuite::Ed25519,
         ed25519_key_id: a.get_or("key-id", &public_key).into(),
-        ml_dsa_65_key_id: String::new(),
+        pq_key_id: String::new(),
     };
     sidecar.matches_header(&header).map_err(|e| e.to_string())?;
     let envelope = header.sign_ed25519(&key).map_err(|e| e.to_string())?;

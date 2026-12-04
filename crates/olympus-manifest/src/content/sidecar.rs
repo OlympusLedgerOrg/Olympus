@@ -309,7 +309,7 @@ mod tests {
             unfingerprinted_count: sidecar.root.item_count,
             suite: SignatureSuite::Ed25519,
             ed25519_key_id: "key".into(),
-            ml_dsa_65_key_id: String::new(),
+            pq_key_id: String::new(),
         }
     }
 
