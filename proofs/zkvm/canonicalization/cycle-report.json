@@ -1,7 +1,7 @@
 {
   "format": "olympus-canonicalization-cycle-report",
   "version": 1,
-  "image_id": "c39a8c6b111516cd3a8f9fbd4252393090166005596b4715ee7eb906b1ec6f30",
+  "image_id": "83efd7adbd4944f3654f328f663f8ace07bfcc4e41dab3d443ad298046add79e",
   "per_case_user_cycle_limit": 1073741824,
   "cases": [
     {
@@ -21,9 +21,9 @@
       "canonical_bytes": 1048573,
       "status": "ok",
       "user_cycles": 721647383,
-      "paging_cycles": 53544111,
-      "reserved_cycles": 22250554,
-      "total_cycles": 797442048,
+      "paging_cycles": 53410074,
+      "reserved_cycles": 22122447,
+      "total_cycles": 797179904,
       "error": null
     },
     {
@@ -32,9 +32,9 @@
       "canonical_bytes": 1048575,
       "status": "ok",
       "user_cycles": 545164920,
-      "paging_cycles": 22117168,
-      "reserved_cycles": 16250456,
-      "total_cycles": 583532544,
+      "paging_cycles": 21904570,
+      "reserved_cycles": 16200910,
+      "total_cycles": 583270400,
       "error": null
     },
     {
@@ -43,8 +43,8 @@
       "canonical_bytes": 1048576,
       "status": "ok",
       "user_cycles": 518953506,
-      "paging_cycles": 19099331,
-      "reserved_cycles": 15595291,
+      "paging_cycles": 19094732,
+      "reserved_cycles": 15599890,
       "total_cycles": 553648128,
       "error": null
     },
@@ -54,8 +54,8 @@
       "canonical_bytes": 699050,
       "status": "ok",
       "user_cycles": 427310091,
-      "paging_cycles": 16235039,
-      "reserved_cycles": 12716502,
+      "paging_cycles": 16230824,
+      "reserved_cycles": 12720717,
       "total_cycles": 456261632,
       "error": null
     },
@@ -65,8 +65,8 @@
       "canonical_bytes": 1048576,
       "status": "ok",
       "user_cycles": 519714418,
-      "paging_cycles": 20137259,
-      "reserved_cycles": 15893603,
+      "paging_cycles": 20132800,
+      "reserved_cycles": 15898062,
       "total_cycles": 555745280,
       "error": null
     },
@@ -76,8 +76,8 @@
       "canonical_bytes": 1048574,
       "status": "ok",
       "user_cycles": 446339232,
-      "paging_cycles": 18704951,
-      "reserved_cycles": 13368617,
+      "paging_cycles": 18699887,
+      "reserved_cycles": 13373681,
       "total_cycles": 478412800,
       "error": null
     },
@@ -87,8 +87,8 @@
       "canonical_bytes": 10,
       "status": "ok",
       "user_cycles": 250836302,
-      "paging_cycles": 15800000,
-      "reserved_cycles": 8090610,
+      "paging_cycles": 15798621,
+      "reserved_cycles": 8091989,
       "total_cycles": 274726912,
       "error": null
     }
