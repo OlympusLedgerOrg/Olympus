@@ -18,15 +18,20 @@ use libfuzzer_sys::fuzz_target;
 use olympus_crypto::signature_envelope::{SignatureAlgorithm, SignatureEnvelopeV3};
 
 fuzz_target!(|data: &[u8]| {
-    // The envelope is a small JSON sidecar; anything larger is not a realistic
-    // input and only slows the fuzzer down.
-    if data.len() > 64 * 1024 {
+    // An SLH-DSA signature is 29,792 bytes, and `Vec<u8>` serializes as a JSON
+    // array of numbers (up to 4 characters a byte, about 119 KB). The cap must
+    // admit a full-size hybrid envelope or the SLH-DSA leg is unreachable;
+    // anything larger is not a realistic input and only slows the fuzzer down.
+    if data.len() > 192 * 1024 {
         return;
     }
     if let Ok(envelope) = serde_json::from_slice::<SignatureEnvelopeV3>(data) {
         let _ = envelope.verify_classical();
         // Pin the keys the envelope itself carries, so the fuzzer gets past the
-        // pin and into the signature checks. A real caller pins keys from a
+        // pin. The Ed25519 leg is checked first and cannot be forged by
+        // mutation, so reaching the SLH-DSA verifier relies on the seed in
+        // `fuzz/corpus/fuzz_signature_envelope/` (a valid hybrid envelope from
+        // `gen_fuzz_signature_envelope_seed`). A real caller pins keys from a
         // key directory, never from the envelope.
         let carried = |algorithm| {
             envelope

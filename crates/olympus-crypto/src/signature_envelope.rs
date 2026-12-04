@@ -171,9 +171,22 @@ impl SlhDsaSigningKey {
         if bytes.len() != SLH_DSA_SHA2_256S_SIGNING_KEY_LEN {
             return Err(SlhDsaKeyError);
         }
-        slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::try_from(bytes)
-            .map(Self)
-            .map_err(|_| SlhDsaKeyError)
+        let key = slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::try_from(bytes)
+            .map_err(|_| SlhDsaKeyError)?;
+        // The crate checks the length but never recomputes `PK.root` from the
+        // seeds, so a key whose root bytes were damaged would decode, sign
+        // with a hypertree built from the seeds, and then fail against its
+        // own public key. One deterministic sign-and-verify at import turns
+        // that into an error here instead of at every later verification.
+        let verifying_key: &slh_dsa::VerifyingKey<slh_dsa::Sha2_256s> = key.as_ref();
+        let probe = [0u8; 32];
+        let signature = key
+            .try_sign_with_context(&probe, SLH_DSA_SHA2_256S_CONTEXT, None)
+            .map_err(|_| SlhDsaKeyError)?;
+        verifying_key
+            .try_verify_with_context(&probe, SLH_DSA_SHA2_256S_CONTEXT, &signature)
+            .map_err(|_| SlhDsaKeyError)?;
+        Ok(Self(key))
     }
 
     /// The encoded public key ([`SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN`] bytes).
@@ -1113,6 +1126,27 @@ mod tests {
                     bad.len()
                 );
             }
+        }
+
+        #[test]
+        fn signing_key_import_rejects_an_inconsistent_public_root() {
+            let raw = slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::slh_keygen_internal(
+                &[0x24; 32],
+                &[0x25; 32],
+                &[0x26; 32],
+            )
+            .to_bytes();
+            // Positive control: the unmodified encoding imports.
+            assert!(SlhDsaSigningKey::from_bytes(raw.as_slice()).is_ok());
+            // Why: the last 32 bytes are PK.root. Flipping one leaves the
+            // length valid, so only the import-time self-test can reject it.
+            let mut damaged = raw.as_slice().to_vec();
+            *damaged.last_mut().unwrap() ^= 1;
+            assert_eq!(
+                SlhDsaSigningKey::from_bytes(&damaged).unwrap_err(),
+                SlhDsaKeyError,
+                "a key whose PK.root disagrees with its seeds must not import"
+            );
         }
 
         #[test]

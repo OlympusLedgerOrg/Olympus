@@ -87,11 +87,13 @@ zeroize = { version = "1.8", optional = true }
 # Ed25519 verification/signing for the opt-in signature-envelope module.
 ed25519-dalek = { version = "3", features = [ "rand_core" ], optional = true }
 # RustCrypto SLH-DSA (FIPS 205) for the `slh-dsa` feature. Pinned to an exact
-# version (ADR-0046): this is a pre-1.0 release candidate, the only line that
-# exposes the FIPS 205 context-string API, and a patch bump could change
-# behaviour. A bump must pass the pinned envelope vectors unchanged. No RNG is
-# used: keys come from caller-held seeds and signing is the deterministic
-# variant (`opt_rand = None`).
+# version (ADR-0046): this is a pre-1.0 release candidate, so a patch bump
+# could change behaviour. rc.5 depends on the current RustCrypto generation
+# (digest/sha2/sha3 0.11, signature 3, rand_core 0.10) that `ed25519-dalek` 3
+# above already uses; 0.1.0 depends on the previous one (0.10, signature 2.3
+# pre-release, rand_core 0.6). A bump must pass the pinned envelope vectors
+# unchanged. No RNG is used: keys come from caller-held seeds and signing is
+# the deterministic variant (`opt_rand = None`).
 slh-dsa = { version = "=0.2.0-rc.5", features = [ "zeroize" ], optional = true }
 # Canonical Stored-ZIP writer for OOXML redaction artifacts. Only compiled with
 # the `container` feature; the ADR-0040 canonicalization guest does not enable it,
@@ -109,6 +111,10 @@ required-features = [ "smt" ]
 [[example]]
 name = "smt_benchmark"
 required-features = [ "smt" ]
+
+[[example]]
+name = "gen_fuzz_signature_envelope_seed"
+required-features = [ "slh-dsa" ]
 
 [[example]]
 name = "gen_redaction_vectors"
