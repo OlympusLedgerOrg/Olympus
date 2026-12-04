@@ -152,6 +152,7 @@ test(
 
     assert.equal(code, 1);
     assert.match(stderr, /SERENA_AGENT_INTERFACE="replish"/);
+    assert.match(stderr, /not a supported interface/);
     assert.match(stderr, /tools, repl/);
     // A config error, not a missing binary: nothing was spawned.
     assert.doesNotMatch(stderr, /cannot start/);

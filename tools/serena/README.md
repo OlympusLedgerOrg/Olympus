@@ -19,11 +19,11 @@ count is within 3%).
 
 | Interface                                            | Tools | Compact JSON | Pretty JSON |
 | ---------------------------------------------------- | ----- | ------------ | ----------- |
-| `--agent-interface tools` (what the launcher pins)   | 23    | 6,669        | 9,862       |
+| `--agent-interface tools` (the launcher's default)   | 23    | 6,669        | 9,862       |
 | `--agent-interface repl`                             | 2     | 1,052        | 1,231       |
 
-The ~7.7k quoted above and in `AGENTS.md` sits between those two serialisations
-of the same 23 schemas; the difference is tokenizer and formatting, not content.
+The ~7.7k still quoted in `AGENTS.md` sits between those two serialisations of
+the same 23 schemas; the difference is tokenizer and formatting, not content.
 For scale, the median file under `src-tauri/src` is 3,319 tokens (165 files, p90
 10,460) and wiserepo's two-tool subset is 228, so **the full interface costs
 about two typical (median) Rust files — on every request**.

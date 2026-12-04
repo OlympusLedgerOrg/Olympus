@@ -40,7 +40,7 @@ export function resolveLaunchRoot(env = process.env) {
  * pinned cwd below makes meaningful; without it Serena loads no project and
  * every symbol tool fails.
  *
- * `--agent-interface` is pinned for the same reason: it must not depend on the
+ * `--agent-interface` is defaulted for the same reason: it must not depend on the
  * machine's `~/.serena/serena_config.yml`. A fresh config (CI's clean home)
  * picks the REPL interface, which exposes `serena_repl` instead of one tool per
  * operation, so `find_symbol` and the rest vanish while the server still starts.
@@ -63,10 +63,14 @@ export function agentInterface(env = process.env) {
   const raw = (env.SERENA_AGENT_INTERFACE ?? "").trim();
   if (!raw) return "tools";
   if (!AGENT_INTERFACES.includes(raw)) {
-    throw new Error(
+    const error = new Error(
       `SERENA_AGENT_INTERFACE="${raw}" is not a supported interface ` +
         `(expected one of: ${AGENT_INTERFACES.join(", ")})`,
     );
+    // Tagged so startServer reports this known configuration failure as advice
+    // and lets anything unexpected keep its stack.
+    error.code = "SERENA_AGENT_INTERFACE";
+    throw error;
   }
   return raw;
 }
@@ -100,6 +104,7 @@ export function startServer({
   try {
     argv = serenaArgs(args, env);
   } catch (err) {
+    if (err?.code !== "SERENA_AGENT_INTERFACE") throw err;
     // A configuration error, not a crash: name the variable and the values it
     // accepts, and exit non-zero so the client reports a failed server start.
     process.stderr.write(`serena: ${err.message}\n`);
