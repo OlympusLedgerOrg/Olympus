@@ -23,34 +23,39 @@ pub const SIGNATURE_ENVELOPE_V3_SCHEMA: &str = "olympus-signature-envelope/v3";
 /// Domain prefix for the bytes signed by every envelope component.
 pub const SIGNATURE_ENVELOPE_V3_PREFIX: &[u8] = b"OLY:SIGNATURE-ENVELOPE:V3";
 
-/// FIPS 204 context string for the ML-DSA-65 leg of a hybrid envelope.
+/// FIPS 205 context string for the SLH-DSA-SHA2-256s leg of a hybrid envelope.
 ///
-/// The ML-DSA leg signs the same 32-byte [`signature_envelope_message`] as the
-/// Ed25519 leg, under this context, with `ML-DSA.Sign` (FIPS 204 Algorithm 2,
-/// deterministic variant) and `ML-DSA.Verify` (Algorithm 3). The context keeps
-/// an envelope signature from being accepted as a plain ML-DSA signature over
-/// the same bytes in some other protocol. Changing it is a wire-format change.
-pub const ML_DSA_65_CONTEXT: &[u8] = SIGNATURE_ENVELOPE_V3_PREFIX;
+/// The SLH-DSA leg signs the same 32-byte [`signature_envelope_message`] as the
+/// Ed25519 leg, under this context, with `slh_sign` (FIPS 205 Algorithm 22,
+/// deterministic variant) and `slh_verify` (Algorithm 24). The context keeps an
+/// envelope signature from being accepted as a plain SLH-DSA signature over the
+/// same bytes in some other protocol. Changing it is a wire-format change.
+pub const SLH_DSA_SHA2_256S_CONTEXT: &[u8] = SIGNATURE_ENVELOPE_V3_PREFIX;
 
-/// Encoded ML-DSA-65 public key length (FIPS 204 Table 2).
-pub const ML_DSA_65_PUBLIC_KEY_LEN: usize = 1952;
+/// Encoded SLH-DSA-SHA2-256s public key length (FIPS 205 Table 2).
+pub const SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN: usize = 64;
 
-/// Encoded ML-DSA-65 signature length (FIPS 204 Table 2).
-pub const ML_DSA_65_SIGNATURE_LEN: usize = 3309;
+/// Encoded SLH-DSA-SHA2-256s signature length (FIPS 205 Table 2).
+pub const SLH_DSA_SHA2_256S_SIGNATURE_LEN: usize = 29_792;
+
+/// Serialized SLH-DSA-SHA2-256s signing key length: `SK.seed || SK.prf ||
+/// PK.seed || PK.root`, 32 bytes each (FIPS 205 Section 9.1).
+pub const SLH_DSA_SHA2_256S_SIGNING_KEY_LEN: usize = 128;
 
 /// Algorithm identifiers used in envelope components.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SignatureAlgorithm {
     Ed25519,
-    MlDsa65,
+    #[serde(rename = "slh-dsa-sha2-256s")]
+    SlhDsaSha2_256s,
 }
 
 impl SignatureAlgorithm {
     pub const fn wire_name(self) -> &'static str {
         match self {
             Self::Ed25519 => "ed25519",
-            Self::MlDsa65 => "ml-dsa-65",
+            Self::SlhDsaSha2_256s => "slh-dsa-sha2-256s",
         }
     }
 }
@@ -60,7 +65,8 @@ impl SignatureAlgorithm {
 #[serde(rename_all = "kebab-case")]
 pub enum SignatureSuite {
     Ed25519,
-    HybridEd25519MlDsa65,
+    #[serde(rename = "hybrid-ed25519-slh-dsa-sha2-256s")]
+    HybridEd25519SlhDsaSha2_256s,
 }
 
 impl SignatureSuite {
@@ -71,7 +77,7 @@ impl SignatureSuite {
     pub const fn wire_name(self) -> &'static str {
         match self {
             Self::Ed25519 => "ed25519",
-            Self::HybridEd25519MlDsa65 => "hybrid-ed25519-ml-dsa-65",
+            Self::HybridEd25519SlhDsaSha2_256s => "hybrid-ed25519-slh-dsa-sha2-256s",
         }
     }
 
@@ -82,30 +88,16 @@ impl SignatureSuite {
                 algorithms: vec![SignatureAlgorithm::Ed25519],
                 experimental: false,
             },
-            Self::HybridEd25519MlDsa65 => SuiteDescriptor {
+            Self::HybridEd25519SlhDsaSha2_256s => SuiteDescriptor {
                 suite: self,
-                algorithms: vec![SignatureAlgorithm::Ed25519, SignatureAlgorithm::MlDsa65],
+                algorithms: vec![
+                    SignatureAlgorithm::Ed25519,
+                    SignatureAlgorithm::SlhDsaSha2_256s,
+                ],
                 experimental: true,
             },
         }
     }
-}
-
-/// Verification policy chosen by the caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignatureVerificationMode {
-    /// Verify the classical Ed25519 leg. For a hybrid envelope this is an
-    /// explicit downgrade by the *caller*; it is safe against relabelling
-    /// because the suite is inside the signed message (v3), but it still does
-    /// not verify the PQ leg.
-    ClassicalRequired,
-    /// Verify Ed25519 and every advertised hybrid leg. Without the `ml-dsa`
-    /// feature this fails closed with
-    /// [`SignatureEnvelopeError::UnsupportedAlgorithm`]. With it, the ML-DSA-65
-    /// leg is verified against the public key *carried in the envelope*; use
-    /// `SignatureEnvelopeV3::verify_hybrid_with_keys` to also pin both keys to
-    /// trusted values, since an unpinned PQ key adds no authenticity.
-    HybridRequired,
 }
 
 /// Human/auditor-readable suite metadata.
@@ -162,40 +154,67 @@ pub struct VerifiedEnvelope {
     pub ed25519_public_key: [u8; 32],
 }
 
-/// An ML-DSA-65 signing key, held as its 32-byte FIPS 204 seed `xi`.
+/// An SLH-DSA-SHA2-256s signing key, held as its 128-byte FIPS 205 encoding.
 ///
-/// The seed is the whole secret: persist it like an Ed25519 seed, since a
-/// regenerated key cannot re-sign history. The `ml-dsa` crate's types stay
-/// private so this API does not move with that crate's versions.
-#[cfg(feature = "ml-dsa")]
-pub struct MlDsa65SigningKey(ml_dsa::SigningKey<ml_dsa::MlDsa65>);
+/// The encoding is the whole secret: persist it like an Ed25519 seed, since a
+/// regenerated key cannot re-sign history. The `slh-dsa` crate's types stay
+/// private so this API does not move with that crate's versions. Key
+/// generation is deliberately not offered here: it needs an RNG, and where
+/// that comes from is decided with the key-management change (ADR-0046).
+#[cfg(feature = "slh-dsa")]
+pub struct SlhDsaSigningKey(slh_dsa::SigningKey<slh_dsa::Sha2_256s>);
 
-#[cfg(feature = "ml-dsa")]
-impl MlDsa65SigningKey {
-    /// `ML-DSA.KeyGen_internal(xi)` (FIPS 204 Algorithm 6).
-    pub fn from_seed(seed: &[u8; 32]) -> Self {
-        Self(ml_dsa::SigningKey::from_seed(&(*seed).into()))
+#[cfg(feature = "slh-dsa")]
+impl SlhDsaSigningKey {
+    /// Decode a [`SLH_DSA_SHA2_256S_SIGNING_KEY_LEN`]-byte signing key.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, SlhDsaKeyError> {
+        if bytes.len() != SLH_DSA_SHA2_256S_SIGNING_KEY_LEN {
+            return Err(SlhDsaKeyError);
+        }
+        let key = slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::try_from(bytes)
+            .map_err(|_| SlhDsaKeyError)?;
+        // The crate checks the length but never recomputes `PK.root` from the
+        // seeds, so a key whose root bytes were damaged would decode, sign
+        // with a hypertree built from the seeds, and then fail against its
+        // own public key. One deterministic sign-and-verify at import turns
+        // that into an error here instead of at every later verification.
+        let verifying_key: &slh_dsa::VerifyingKey<slh_dsa::Sha2_256s> = key.as_ref();
+        let probe = [0u8; 32];
+        let signature = key
+            .try_sign_with_context(&probe, SLH_DSA_SHA2_256S_CONTEXT, None)
+            .map_err(|_| SlhDsaKeyError)?;
+        verifying_key
+            .try_verify_with_context(&probe, SLH_DSA_SHA2_256S_CONTEXT, &signature)
+            .map_err(|_| SlhDsaKeyError)?;
+        Ok(Self(key))
     }
 
-    /// The encoded public key ([`ML_DSA_65_PUBLIC_KEY_LEN`] bytes).
+    /// The encoded public key ([`SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN`] bytes).
     pub fn public_key_bytes(&self) -> Vec<u8> {
-        self.0.expanded_key().verifying_key().encode().to_vec()
+        self.0.as_ref().to_vec()
     }
 }
 
-#[cfg(feature = "ml-dsa")]
-impl std::fmt::Debug for MlDsa65SigningKey {
+#[cfg(feature = "slh-dsa")]
+impl std::fmt::Debug for SlhDsaSigningKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MlDsa65SigningKey(..)")
+        f.write_str("SlhDsaSigningKey(..)")
     }
 }
 
-/// ML-DSA-65 signing failed. FIPS 204's rejection-sampling loop has a
-/// negligible failure probability, so this is not expected in practice.
-#[cfg(feature = "ml-dsa")]
+/// The bytes are not a valid SLH-DSA-SHA2-256s signing key.
+#[cfg(feature = "slh-dsa")]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[error("ML-DSA-65 signing failed")]
-pub struct MlDsaSigningError;
+#[error("invalid SLH-DSA-SHA2-256s signing key")]
+pub struct SlhDsaKeyError;
+
+/// SLH-DSA-SHA2-256s signing failed. The only documented failure is a context
+/// string over 255 bytes, which the fixed envelope context never is, so this
+/// is not expected in practice.
+#[cfg(feature = "slh-dsa")]
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[error("SLH-DSA-SHA2-256s signing failed")]
+pub struct SlhDsaSigningError;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SignatureEnvelopeError {
@@ -258,30 +277,31 @@ impl SignatureEnvelopeV3 {
         }
     }
 
-    /// Build a `hybrid-ed25519-ml-dsa-65` envelope: both legs sign the same
-    /// v3 envelope message, so neither can be stripped or relabelled alone.
-    #[cfg(feature = "ml-dsa")]
-    pub fn sign_hybrid_ed25519_ml_dsa_65(
+    /// Build a `hybrid-ed25519-slh-dsa-sha2-256s` envelope: both legs sign the
+    /// same v3 envelope message, so neither can be stripped or relabelled
+    /// alone. Signing is the deterministic FIPS 205 variant (`opt_rand` is
+    /// `None`), so the same inputs always give the same bytes.
+    #[cfg(feature = "slh-dsa")]
+    pub fn sign_hybrid_ed25519_slh_dsa_sha2_256s(
         domain_separator: DomainSeparator,
         payload_digest: [u8; 32],
         ed25519_key: &SigningKey,
-        ml_dsa_key: &MlDsa65SigningKey,
-    ) -> Result<Self, MlDsaSigningError> {
-        let descriptor = SignatureSuite::HybridEd25519MlDsa65.descriptor();
+        slh_dsa_key: &SlhDsaSigningKey,
+    ) -> Result<Self, SlhDsaSigningError> {
+        let descriptor = SignatureSuite::HybridEd25519SlhDsaSha2_256s.descriptor();
         let message = signature_envelope_message(
             &domain_separator,
             &payload_digest,
             descriptor.suite,
             &descriptor.algorithms,
         );
-        let pq_signature = ml_dsa_key
+        let pq_signature = slh_dsa_key
             .0
-            .expanded_key()
-            .sign_deterministic(&message, ML_DSA_65_CONTEXT)
-            .map_err(|_| MlDsaSigningError)?;
+            .try_sign_with_context(&message, SLH_DSA_SHA2_256S_CONTEXT, None)
+            .map_err(|_| SlhDsaSigningError)?;
         Ok(Self {
             schema: SIGNATURE_ENVELOPE_V3_SCHEMA.to_owned(),
-            suite: SignatureSuite::HybridEd25519MlDsa65,
+            suite: SignatureSuite::HybridEd25519SlhDsaSha2_256s,
             domain_separator,
             payload_digest,
             signatures: vec![
@@ -291,50 +311,78 @@ impl SignatureEnvelopeV3 {
                     signature: ed25519_key.sign(&message).to_bytes().to_vec(),
                 },
                 SignatureComponent {
-                    algorithm: SignatureAlgorithm::MlDsa65,
-                    public_key: ml_dsa_key.public_key_bytes(),
-                    signature: pq_signature.encode().to_vec(),
+                    algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                    public_key: slh_dsa_key.public_key_bytes(),
+                    signature: pq_signature.to_vec(),
                 },
             ],
         })
     }
 
-    /// Verify both legs of a hybrid envelope **and** pin both public keys to
-    /// values the caller resolved from an authenticated key directory.
+    /// Verify both legs of a hybrid envelope against public keys the caller
+    /// resolved from an authenticated key directory (ADR-0046 key pins).
     ///
-    /// This is the call a relying party wants. [`Self::verify`] with
-    /// [`SignatureVerificationMode::HybridRequired`] checks the ML-DSA leg
-    /// against whatever key the envelope carries, which anyone can replace with
-    /// their own; only the pin makes the post-quantum leg mean anything. A key
-    /// that does not match is reported as that leg's `VerificationFailed`.
-    #[cfg(feature = "ml-dsa")]
+    /// This is the only hybrid verification entry point. The envelope carries
+    /// its own public keys, which anyone can replace with their own, so a
+    /// post-quantum leg checked against the carried key adds no authenticity.
+    /// A carried key that is not the trusted one is reported as that leg's
+    /// `VerificationFailed`. The order differs by leg: the Ed25519 signature
+    /// is first checked against the carried key (it must be internally valid),
+    /// and only then is that key compared with the trusted one. For the
+    /// SLH-DSA leg the key is compared first, so a non-pinned key is rejected
+    /// before its signature is checked. Without the
+    /// `slh-dsa` feature this fails closed with `UnsupportedAlgorithm`.
     pub fn verify_hybrid_with_keys(
         &self,
         trusted_ed25519_public_key: &[u8; 32],
-        trusted_ml_dsa_65_public_key: &[u8],
+        trusted_slh_dsa_public_key: &[u8],
     ) -> Result<VerifiedEnvelope, SignatureEnvelopeError> {
-        let verified = self.verify(SignatureVerificationMode::HybridRequired)?;
+        #[cfg_attr(not(feature = "slh-dsa"), allow(unused_mut))]
+        let mut verified = self.verify_classical()?;
         if &verified.ed25519_public_key != trusted_ed25519_public_key {
             return Err(SignatureEnvelopeError::VerificationFailed(
                 SignatureAlgorithm::Ed25519,
             ));
         }
-        let pq = self.component(SignatureAlgorithm::MlDsa65).ok_or(
-            SignatureEnvelopeError::MissingSignature(SignatureAlgorithm::MlDsa65),
+        let pq = self.component(SignatureAlgorithm::SlhDsaSha2_256s).ok_or(
+            SignatureEnvelopeError::MissingSignature(SignatureAlgorithm::SlhDsaSha2_256s),
         )?;
-        if pq.public_key.as_slice() != trusted_ml_dsa_65_public_key {
-            return Err(SignatureEnvelopeError::VerificationFailed(
-                SignatureAlgorithm::MlDsa65,
-            ));
+        #[cfg(feature = "slh-dsa")]
+        {
+            if pq.public_key.as_slice() != trusted_slh_dsa_public_key {
+                return Err(SignatureEnvelopeError::VerificationFailed(
+                    SignatureAlgorithm::SlhDsaSha2_256s,
+                ));
+            }
+            let descriptor = self.suite.descriptor();
+            let message = signature_envelope_message(
+                &self.domain_separator,
+                &self.payload_digest,
+                descriptor.suite,
+                &descriptor.algorithms,
+            );
+            verify_slh_dsa_component(pq, &message)?;
+            verified
+                .verified_algorithms
+                .push(SignatureAlgorithm::SlhDsaSha2_256s);
+            verified.verified_algorithms.sort();
+            Ok(verified)
         }
-        Ok(verified)
+        #[cfg(not(feature = "slh-dsa"))]
+        {
+            let _ = (pq, trusted_slh_dsa_public_key, verified);
+            Err(SignatureEnvelopeError::UnsupportedAlgorithm(
+                SignatureAlgorithm::SlhDsaSha2_256s,
+            ))
+        }
     }
 
-    /// Verify according to the caller's policy.
-    pub fn verify(
-        &self,
-        mode: SignatureVerificationMode,
-    ) -> Result<VerifiedEnvelope, SignatureEnvelopeError> {
+    /// Verify the classical Ed25519 leg only. For a hybrid envelope this is an
+    /// explicit downgrade by the *caller*; it is safe against relabelling
+    /// because the suite is inside the signed message (v3), but it does not
+    /// verify the post-quantum leg. Use [`Self::verify_hybrid_with_keys`] for
+    /// that.
+    pub fn verify_classical(&self) -> Result<VerifiedEnvelope, SignatureEnvelopeError> {
         self.validate_shape()?;
         let ed25519 = self.component(SignatureAlgorithm::Ed25519).ok_or(
             SignatureEnvelopeError::MissingSignature(SignatureAlgorithm::Ed25519),
@@ -351,31 +399,11 @@ impl SignatureEnvelopeV3 {
         );
         let ed25519_public_key = verify_ed25519_component(ed25519, &message)?;
 
-        let mut verified_algorithms = vec![SignatureAlgorithm::Ed25519];
-        if mode == SignatureVerificationMode::HybridRequired {
-            let pq = self.component(SignatureAlgorithm::MlDsa65).ok_or(
-                SignatureEnvelopeError::MissingSignature(SignatureAlgorithm::MlDsa65),
-            )?;
-            #[cfg(feature = "ml-dsa")]
-            {
-                verify_ml_dsa_65_component(pq, &message)?;
-                verified_algorithms.push(SignatureAlgorithm::MlDsa65);
-            }
-            #[cfg(not(feature = "ml-dsa"))]
-            {
-                let _ = pq;
-                return Err(SignatureEnvelopeError::UnsupportedAlgorithm(
-                    SignatureAlgorithm::MlDsa65,
-                ));
-            }
-        }
-
-        verified_algorithms.sort();
         Ok(VerifiedEnvelope {
             suite: self.suite,
             domain_separator: self.domain_separator.clone(),
             payload_digest: self.payload_digest,
-            verified_algorithms,
+            verified_algorithms: vec![SignatureAlgorithm::Ed25519],
             ed25519_public_key,
         })
     }
@@ -496,39 +524,42 @@ fn verify_ed25519_component(
     Ok(public_key)
 }
 
-/// `ML-DSA.Verify(pk, message, ML_DSA_65_CONTEXT, sigma)` for one component.
-/// Length errors are reported as malformed; an encoding that FIPS 204
-/// `sigDecode` rejects (bad hint packing, `z` out of range) is a failed
-/// verification, exactly as a wrong signature is.
-#[cfg(feature = "ml-dsa")]
-fn verify_ml_dsa_65_component(
+/// `slh_verify(pk, message, SLH_DSA_SHA2_256S_CONTEXT, sigma)` for one
+/// component. Length errors are reported as malformed; a signature of the
+/// right length that does not verify is a failed verification.
+#[cfg(feature = "slh-dsa")]
+fn verify_slh_dsa_component(
     component: &SignatureComponent,
     message: &[u8; 32],
 ) -> Result<(), SignatureEnvelopeError> {
-    use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature as MlDsaSignature, VerifyingKey};
+    use slh_dsa::{Sha2_256s, Signature as SlhSignature, VerifyingKey};
 
-    let failed = SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::MlDsa65);
-    let encoded_key = EncodedVerifyingKey::<MlDsa65>::try_from(component.public_key.as_slice())
-        .map_err(|_| SignatureEnvelopeError::MalformedPublicKey {
-            algorithm: SignatureAlgorithm::MlDsa65,
-            expected: ML_DSA_65_PUBLIC_KEY_LEN,
+    let failed = SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::SlhDsaSha2_256s);
+    if component.public_key.len() != SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN {
+        return Err(SignatureEnvelopeError::MalformedPublicKey {
+            algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+            expected: SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN,
             actual: component.public_key.len(),
-        })?;
-    if component.signature.len() != ML_DSA_65_SIGNATURE_LEN {
+        });
+    }
+    if component.signature.len() != SLH_DSA_SHA2_256S_SIGNATURE_LEN {
         return Err(SignatureEnvelopeError::MalformedSignature {
-            algorithm: SignatureAlgorithm::MlDsa65,
-            expected: ML_DSA_65_SIGNATURE_LEN,
+            algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+            expected: SLH_DSA_SHA2_256S_SIGNATURE_LEN,
             actual: component.signature.len(),
         });
     }
-    let signature = MlDsaSignature::<MlDsa65>::try_from(component.signature.as_slice())
+    let verifying_key = VerifyingKey::<Sha2_256s>::try_from(component.public_key.as_slice())
+        .map_err(|_| SignatureEnvelopeError::MalformedPublicKey {
+            algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+            expected: SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN,
+            actual: component.public_key.len(),
+        })?;
+    let signature = SlhSignature::<Sha2_256s>::try_from(component.signature.as_slice())
         .map_err(|_| failed.clone())?;
-    let verifying_key = VerifyingKey::<MlDsa65>::decode(&encoded_key);
-    if verifying_key.verify_with_context(message, ML_DSA_65_CONTEXT, &signature) {
-        Ok(())
-    } else {
-        Err(failed)
-    }
+    verifying_key
+        .try_verify_with_context(message, SLH_DSA_SHA2_256S_CONTEXT, &signature)
+        .map_err(|_| failed)
 }
 
 #[cfg(test)]
@@ -539,12 +570,12 @@ mod tests {
         DomainSeparator::new("OLY:TEST:SIGNATURE-ENVELOPE").unwrap()
     }
 
-    /// Build an honestly-signed hybrid-shaped envelope for policy tests. No
-    /// ML-DSA implementation exists, so the PQ component is opaque filler; the
-    /// Ed25519 leg is real and signs the hybrid message (suite + both
-    /// algorithms), which is what makes the shape tests meaningful.
+    /// Build an honestly-signed hybrid-shaped envelope for policy tests. The PQ
+    /// component is opaque filler so these tests run without the `slh-dsa`
+    /// feature; the Ed25519 leg is real and signs the hybrid message (suite +
+    /// both algorithms), which is what makes the shape tests meaningful.
     fn signed_hybrid_fixture(sk: &SigningKey, digest: [u8; 32]) -> SignatureEnvelopeV3 {
-        let descriptor = SignatureSuite::HybridEd25519MlDsa65.descriptor();
+        let descriptor = SignatureSuite::HybridEd25519SlhDsaSha2_256s.descriptor();
         let message = signature_envelope_message(
             &domain(),
             &digest,
@@ -553,7 +584,7 @@ mod tests {
         );
         SignatureEnvelopeV3 {
             schema: SIGNATURE_ENVELOPE_V3_SCHEMA.to_owned(),
-            suite: SignatureSuite::HybridEd25519MlDsa65,
+            suite: SignatureSuite::HybridEd25519SlhDsaSha2_256s,
             domain_separator: domain(),
             payload_digest: digest,
             signatures: vec![
@@ -563,9 +594,9 @@ mod tests {
                     signature: sk.sign(&message).to_bytes().to_vec(),
                 },
                 SignatureComponent {
-                    algorithm: SignatureAlgorithm::MlDsa65,
-                    public_key: vec![0x22; 1952],
-                    signature: vec![0x33; 3309],
+                    algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                    public_key: vec![0x22; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN],
+                    signature: vec![0x33; SLH_DSA_SHA2_256S_SIGNATURE_LEN],
                 },
             ],
         }
@@ -577,9 +608,7 @@ mod tests {
         let digest = [0x11; 32];
         let envelope = SignatureEnvelopeV3::sign_ed25519(domain(), digest, &sk);
 
-        let verified = envelope
-            .verify(SignatureVerificationMode::ClassicalRequired)
-            .unwrap();
+        let verified = envelope.verify_classical().unwrap();
         assert_eq!(verified.suite, SignatureSuite::Ed25519);
         assert_eq!(verified.payload_digest, digest);
         assert_eq!(
@@ -597,9 +626,7 @@ mod tests {
         envelope.domain_separator = DomainSeparator::new("OLY:TEST:OTHER").unwrap();
 
         assert_eq!(
-            envelope
-                .verify(SignatureVerificationMode::ClassicalRequired)
-                .unwrap_err(),
+            envelope.verify_classical().unwrap_err(),
             SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::Ed25519)
         );
     }
@@ -612,9 +639,7 @@ mod tests {
         // component itself is untouched.
         let sk = SigningKey::from_bytes(&[0x42; 32]);
         let mut envelope = signed_hybrid_fixture(&sk, [0x11; 32]);
-        assert!(envelope
-            .verify(SignatureVerificationMode::ClassicalRequired)
-            .is_ok());
+        assert!(envelope.verify_classical().is_ok());
 
         envelope.suite = SignatureSuite::Ed25519;
         envelope
@@ -622,9 +647,7 @@ mod tests {
             .retain(|c| c.algorithm == SignatureAlgorithm::Ed25519);
 
         assert_eq!(
-            envelope
-                .verify(SignatureVerificationMode::ClassicalRequired)
-                .unwrap_err(),
+            envelope.verify_classical().unwrap_err(),
             SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::Ed25519)
         );
     }
@@ -633,32 +656,32 @@ mod tests {
     fn adding_a_leg_after_signing_breaks_the_signature() {
         let sk = SigningKey::from_bytes(&[0x42; 32]);
         let mut envelope = SignatureEnvelopeV3::sign_ed25519(domain(), [0x11; 32], &sk);
-        envelope.suite = SignatureSuite::HybridEd25519MlDsa65;
+        envelope.suite = SignatureSuite::HybridEd25519SlhDsaSha2_256s;
         envelope.signatures.push(SignatureComponent {
-            algorithm: SignatureAlgorithm::MlDsa65,
-            public_key: vec![0x22; 1952],
-            signature: vec![0x33; 3309],
+            algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+            public_key: vec![0x22; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN],
+            signature: vec![0x33; SLH_DSA_SHA2_256S_SIGNATURE_LEN],
         });
 
         assert_eq!(
-            envelope
-                .verify(SignatureVerificationMode::ClassicalRequired)
-                .unwrap_err(),
+            envelope.verify_classical().unwrap_err(),
             SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::Ed25519)
         );
     }
 
-    #[cfg(not(feature = "ml-dsa"))]
+    #[cfg(not(feature = "slh-dsa"))]
     #[test]
-    fn hybrid_suite_cannot_be_hybrid_verified_until_ml_dsa_exists() {
+    fn hybrid_suite_cannot_be_hybrid_verified_without_the_slh_dsa_feature() {
         let sk = SigningKey::from_bytes(&[0x42; 32]);
         let envelope = signed_hybrid_fixture(&sk, [0x11; 32]);
 
+        // Why: no SLH-DSA verifier is compiled in, so the build fails closed
+        // instead of skipping the post-quantum leg.
         assert_eq!(
             envelope
-                .verify(SignatureVerificationMode::HybridRequired)
+                .verify_hybrid_with_keys(&sk.verifying_key().to_bytes(), &[0x22; 64])
                 .unwrap_err(),
-            SignatureEnvelopeError::UnsupportedAlgorithm(SignatureAlgorithm::MlDsa65)
+            SignatureEnvelopeError::UnsupportedAlgorithm(SignatureAlgorithm::SlhDsaSha2_256s)
         );
     }
 
@@ -669,9 +692,7 @@ mod tests {
         envelope.signatures.push(envelope.signatures[0].clone());
 
         assert_eq!(
-            envelope
-                .verify(SignatureVerificationMode::ClassicalRequired)
-                .unwrap_err(),
+            envelope.verify_classical().unwrap_err(),
             SignatureEnvelopeError::DuplicateSignature(SignatureAlgorithm::Ed25519)
         );
     }
@@ -705,8 +726,10 @@ mod tests {
         let hybrid = signature_envelope_message(
             &domain(),
             &digest,
-            SignatureSuite::HybridEd25519MlDsa65,
-            &SignatureSuite::HybridEd25519MlDsa65.descriptor().algorithms,
+            SignatureSuite::HybridEd25519SlhDsaSha2_256s,
+            &SignatureSuite::HybridEd25519SlhDsaSha2_256s
+                .descriptor()
+                .algorithms,
         );
         assert_ne!(classical, hybrid, "suite must be inside the digest");
 
@@ -714,7 +737,7 @@ mod tests {
         let doctored = signature_envelope_message(
             &domain(),
             &digest,
-            SignatureSuite::HybridEd25519MlDsa65,
+            SignatureSuite::HybridEd25519SlhDsaSha2_256s,
             &[SignatureAlgorithm::Ed25519],
         );
         assert_ne!(hybrid, doctored, "algorithm list must be inside the digest");
@@ -723,11 +746,14 @@ mod tests {
     #[test]
     fn algorithm_wire_names_and_suite_descriptors_are_pinned() {
         assert_eq!(SignatureAlgorithm::Ed25519.wire_name(), "ed25519");
-        assert_eq!(SignatureAlgorithm::MlDsa65.wire_name(), "ml-dsa-65");
+        assert_eq!(
+            SignatureAlgorithm::SlhDsaSha2_256s.wire_name(),
+            "slh-dsa-sha2-256s"
+        );
         assert_eq!(SignatureSuite::Ed25519.wire_name(), "ed25519");
         assert_eq!(
-            SignatureSuite::HybridEd25519MlDsa65.wire_name(),
-            "hybrid-ed25519-ml-dsa-65"
+            SignatureSuite::HybridEd25519SlhDsaSha2_256s.wire_name(),
+            "hybrid-ed25519-slh-dsa-sha2-256s"
         );
 
         let classical = SignatureSuite::Ed25519.descriptor();
@@ -735,11 +761,14 @@ mod tests {
         assert_eq!(classical.algorithms, vec![SignatureAlgorithm::Ed25519]);
         assert!(!classical.experimental);
 
-        let hybrid = SignatureSuite::HybridEd25519MlDsa65.descriptor();
-        assert_eq!(hybrid.suite, SignatureSuite::HybridEd25519MlDsa65);
+        let hybrid = SignatureSuite::HybridEd25519SlhDsaSha2_256s.descriptor();
+        assert_eq!(hybrid.suite, SignatureSuite::HybridEd25519SlhDsaSha2_256s);
         assert_eq!(
             hybrid.algorithms,
-            vec![SignatureAlgorithm::Ed25519, SignatureAlgorithm::MlDsa65]
+            vec![
+                SignatureAlgorithm::Ed25519,
+                SignatureAlgorithm::SlhDsaSha2_256s
+            ]
         );
         assert!(hybrid.experimental);
     }
@@ -764,30 +793,24 @@ mod tests {
 
         envelope.schema = "olympus-signature-envelope/v2".to_owned();
         assert_eq!(
-            envelope
-                .verify(SignatureVerificationMode::ClassicalRequired)
-                .unwrap_err(),
+            envelope.verify_classical().unwrap_err(),
             SignatureEnvelopeError::UnsupportedSchema("olympus-signature-envelope/v2".to_owned())
         );
 
         let mut envelope = SignatureEnvelopeV3::sign_ed25519(domain(), [0x11; 32], &sk);
         envelope.signatures.clear();
         assert_eq!(
-            envelope
-                .verify(SignatureVerificationMode::ClassicalRequired)
-                .unwrap_err(),
+            envelope.verify_classical().unwrap_err(),
             SignatureEnvelopeError::MissingSignature(SignatureAlgorithm::Ed25519)
         );
 
         let mut envelope = SignatureEnvelopeV3::sign_ed25519(domain(), [0x11; 32], &sk);
-        envelope.signatures[0].algorithm = SignatureAlgorithm::MlDsa65;
+        envelope.signatures[0].algorithm = SignatureAlgorithm::SlhDsaSha2_256s;
         assert_eq!(
-            envelope
-                .verify(SignatureVerificationMode::ClassicalRequired)
-                .unwrap_err(),
+            envelope.verify_classical().unwrap_err(),
             SignatureEnvelopeError::UnexpectedSignature {
                 suite: SignatureSuite::Ed25519,
-                algorithm: SignatureAlgorithm::MlDsa65,
+                algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
             }
         );
     }
@@ -840,118 +863,125 @@ mod tests {
             SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::Ed25519)
         );
     }
-    #[cfg(feature = "ml-dsa")]
-    mod ml_dsa_65 {
+    #[cfg(feature = "slh-dsa")]
+    mod slh_dsa_sha2_256s {
         use super::*;
 
         const ED_SEED: [u8; 32] = [0x42; 32];
-        const PQ_SEED: [u8; 32] = [0x24; 32];
 
-        fn keys() -> (SigningKey, MlDsa65SigningKey) {
-            (
-                SigningKey::from_bytes(&ED_SEED),
-                MlDsa65SigningKey::from_seed(&PQ_SEED),
-            )
+        /// Build a signing key from fixed seeds through the crate's KAT entry
+        /// point, then round-trip it through the public encoding that
+        /// `SlhDsaSigningKey::from_bytes` accepts.
+        fn pq_key(seed: u8) -> SlhDsaSigningKey {
+            let raw = slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::slh_keygen_internal(
+                &[seed; 32],
+                &[seed.wrapping_add(1); 32],
+                &[seed.wrapping_add(2); 32],
+            );
+            SlhDsaSigningKey::from_bytes(raw.to_bytes().as_slice()).unwrap()
+        }
+
+        fn keys() -> (SigningKey, SlhDsaSigningKey) {
+            (SigningKey::from_bytes(&ED_SEED), pq_key(0x24))
         }
 
         fn hybrid(digest: [u8; 32]) -> SignatureEnvelopeV3 {
             let (ed, pq) = keys();
-            SignatureEnvelopeV3::sign_hybrid_ed25519_ml_dsa_65(domain(), digest, &ed, &pq).unwrap()
+            SignatureEnvelopeV3::sign_hybrid_ed25519_slh_dsa_sha2_256s(domain(), digest, &ed, &pq)
+                .unwrap()
         }
 
         fn pq_component(envelope: &mut SignatureEnvelopeV3) -> &mut SignatureComponent {
             envelope
                 .signatures
                 .iter_mut()
-                .find(|c| c.algorithm == SignatureAlgorithm::MlDsa65)
+                .find(|c| c.algorithm == SignatureAlgorithm::SlhDsaSha2_256s)
                 .unwrap()
         }
 
         fn hybrid_message(digest: [u8; 32]) -> [u8; 32] {
-            let d = SignatureSuite::HybridEd25519MlDsa65.descriptor();
+            let d = SignatureSuite::HybridEd25519SlhDsaSha2_256s.descriptor();
             signature_envelope_message(&domain(), &digest, d.suite, &d.algorithms)
         }
 
-        #[test]
-        fn hybrid_envelope_verifies_both_legs_and_pins_both_keys() {
+        fn trusted() -> ([u8; 32], Vec<u8>) {
             let (ed, pq) = keys();
-            let envelope = hybrid([0x11; 32]);
+            (ed.verifying_key().to_bytes(), pq.public_key_bytes())
+        }
 
-            let verified = envelope
-                .verify(SignatureVerificationMode::HybridRequired)
-                .unwrap();
+        #[test]
+        fn hybrid_envelope_verifies_both_legs_against_pinned_keys() {
+            let envelope = hybrid([0x11; 32]);
+            let (ed, pq) = trusted();
+
+            let verified = envelope.verify_hybrid_with_keys(&ed, &pq).unwrap();
             assert_eq!(
                 verified.verified_algorithms,
-                vec![SignatureAlgorithm::Ed25519, SignatureAlgorithm::MlDsa65]
+                vec![
+                    SignatureAlgorithm::Ed25519,
+                    SignatureAlgorithm::SlhDsaSha2_256s
+                ]
             );
-            envelope
-                .verify_hybrid_with_keys(&ed.verifying_key().to_bytes(), &pq.public_key_bytes())
-                .unwrap();
-            assert_eq!(pq.public_key_bytes().len(), ML_DSA_65_PUBLIC_KEY_LEN);
+            assert_eq!(pq.len(), SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN);
             assert_eq!(
                 pq_component(&mut envelope.clone()).signature.len(),
-                ML_DSA_65_SIGNATURE_LEN
+                SLH_DSA_SHA2_256S_SIGNATURE_LEN
             );
         }
 
         #[test]
         fn flipping_one_pq_signature_byte_fails_only_the_pq_leg() {
             let mut envelope = hybrid([0x11; 32]);
+            let (ed, pq) = trusted();
             pq_component(&mut envelope).signature[100] ^= 0x01;
 
-            // Why: the ML-DSA leg no longer verifies over the envelope message.
+            // Why: the SLH-DSA leg no longer verifies over the envelope message.
             assert_eq!(
-                envelope
-                    .verify(SignatureVerificationMode::HybridRequired)
-                    .unwrap_err(),
-                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::MlDsa65)
+                envelope.verify_hybrid_with_keys(&ed, &pq).unwrap_err(),
+                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::SlhDsaSha2_256s)
             );
             // The Ed25519 leg is untouched, so an explicit classical downgrade
-            // still passes: exactly the caller-chosen downgrade the mode names.
-            assert!(envelope
-                .verify(SignatureVerificationMode::ClassicalRequired)
-                .is_ok());
+            // still passes: exactly the caller-chosen downgrade it names.
+            assert!(envelope.verify_classical().is_ok());
         }
 
         #[test]
-        fn a_substituted_pq_key_passes_unpinned_verify_but_not_the_pin() {
-            // An attacker who cannot forge Ed25519 can still re-sign the PQ
-            // leg with their own ML-DSA key over the same public message.
-            let (ed, pq) = keys();
+        fn a_substituted_pq_key_is_rejected_by_the_pin() {
+            // An attacker who cannot forge Ed25519 can still re-sign the PQ leg
+            // with their own SLH-DSA key over the same public message. The
+            // forgery is internally valid; only the pin rejects it.
             let mut envelope = hybrid([0x11; 32]);
-            let attacker = MlDsa65SigningKey::from_seed(&[0x99; 32]);
+            let (ed, pq) = trusted();
+            let attacker = pq_key(0x99);
             let forged = attacker
                 .0
-                .expanded_key()
-                .sign_deterministic(&hybrid_message([0x11; 32]), ML_DSA_65_CONTEXT)
+                .try_sign_with_context(&hybrid_message([0x11; 32]), SLH_DSA_SHA2_256S_CONTEXT, None)
                 .unwrap();
             let leg = pq_component(&mut envelope);
             leg.public_key = attacker.public_key_bytes();
-            leg.signature = forged.encode().to_vec();
+            leg.signature = forged.to_vec();
 
-            assert!(envelope
-                .verify(SignatureVerificationMode::HybridRequired)
-                .is_ok());
             // Why: the carried PQ key is not the trusted one.
             assert_eq!(
-                envelope
-                    .verify_hybrid_with_keys(&ed.verifying_key().to_bytes(), &pq.public_key_bytes())
-                    .unwrap_err(),
-                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::MlDsa65)
+                envelope.verify_hybrid_with_keys(&ed, &pq).unwrap_err(),
+                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::SlhDsaSha2_256s)
             );
+            // Pinned to the attacker's key, the same envelope does verify,
+            // which shows the rejection above came from the pin and not from
+            // a malformed forgery.
+            assert!(envelope
+                .verify_hybrid_with_keys(&ed, &attacker.public_key_bytes())
+                .is_ok());
         }
 
         #[test]
         fn an_untrusted_ed25519_key_fails_the_pin() {
-            let (_, pq) = keys();
             let envelope = hybrid([0x11; 32]);
+            let (_, pq) = trusted();
             let other = SigningKey::from_bytes(&[0x43; 32]);
             assert_eq!(
                 envelope
-                    .verify_hybrid_with_keys(
-                        &other.verifying_key().to_bytes(),
-                        &pq.public_key_bytes()
-                    )
+                    .verify_hybrid_with_keys(&other.verifying_key().to_bytes(), &pq)
                     .unwrap_err(),
                 SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::Ed25519)
             );
@@ -959,123 +989,193 @@ mod tests {
 
         #[test]
         fn pq_leg_is_bound_to_the_envelope_message() {
-            // A valid ML-DSA signature by the right key, but over a different
+            // A valid SLH-DSA signature by the right key, but over a different
             // payload's envelope message, must not verify here.
             let (_, pq) = keys();
             let mut envelope = hybrid([0x11; 32]);
-            let elsewhere =
-                pq.0.expanded_key()
-                    .sign_deterministic(&hybrid_message([0x12; 32]), ML_DSA_65_CONTEXT)
-                    .unwrap();
-            pq_component(&mut envelope).signature = elsewhere.encode().to_vec();
+            let (ed, pq_pub) = trusted();
+            let elsewhere = pq
+                .0
+                .try_sign_with_context(&hybrid_message([0x12; 32]), SLH_DSA_SHA2_256S_CONTEXT, None)
+                .unwrap();
+            pq_component(&mut envelope).signature = elsewhere.to_vec();
             assert_eq!(
-                envelope
-                    .verify(SignatureVerificationMode::HybridRequired)
-                    .unwrap_err(),
-                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::MlDsa65)
+                envelope.verify_hybrid_with_keys(&ed, &pq_pub).unwrap_err(),
+                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::SlhDsaSha2_256s)
             );
         }
 
         #[test]
-        fn pq_leg_is_bound_to_the_fips_204_context() {
-            // Same key, same message, empty context (the generic `Signer`
-            // behaviour): must not verify under the envelope context.
+        fn pq_leg_is_bound_to_the_fips_205_context() {
+            // Same key, same message, empty context: must not verify under the
+            // envelope context.
             let (_, pq) = keys();
             let mut envelope = hybrid([0x11; 32]);
+            let (ed, pq_pub) = trusted();
             let no_context =
-                pq.0.expanded_key()
-                    .sign_deterministic(&hybrid_message([0x11; 32]), &[])
+                pq.0.try_sign_with_context(&hybrid_message([0x11; 32]), &[], None)
                     .unwrap();
-            pq_component(&mut envelope).signature = no_context.encode().to_vec();
+            pq_component(&mut envelope).signature = no_context.to_vec();
             assert_eq!(
-                envelope
-                    .verify(SignatureVerificationMode::HybridRequired)
-                    .unwrap_err(),
-                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::MlDsa65)
+                envelope.verify_hybrid_with_keys(&ed, &pq_pub).unwrap_err(),
+                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::SlhDsaSha2_256s)
             );
         }
 
         #[test]
-        fn stripping_the_pq_leg_is_reported_missing() {
+        fn stripping_the_pq_leg_is_reported_by_shape_validation() {
             let mut envelope = hybrid([0x11; 32]);
+            let (ed, pq) = trusted();
             envelope
                 .signatures
                 .retain(|c| c.algorithm == SignatureAlgorithm::Ed25519);
+            // Why: the hybrid suite requires both components, so the strip is
+            // caught before any key or signature is looked at.
+            assert_eq!(
+                envelope.verify_hybrid_with_keys(&ed, &pq).unwrap_err(),
+                SignatureEnvelopeError::MissingSignature(SignatureAlgorithm::SlhDsaSha2_256s)
+            );
+        }
+
+        #[test]
+        fn a_classical_suite_envelope_is_not_accepted_as_hybrid() {
+            let sk = SigningKey::from_bytes(&ED_SEED);
+            let envelope = SignatureEnvelopeV3::sign_ed25519(domain(), [0x11; 32], &sk);
+            let (_, pq) = keys();
             assert_eq!(
                 envelope
-                    .verify(SignatureVerificationMode::HybridRequired)
+                    .verify_hybrid_with_keys(&sk.verifying_key().to_bytes(), &pq.public_key_bytes())
                     .unwrap_err(),
-                SignatureEnvelopeError::MissingSignature(SignatureAlgorithm::MlDsa65)
+                SignatureEnvelopeError::MissingSignature(SignatureAlgorithm::SlhDsaSha2_256s)
             );
         }
 
         #[test]
         fn wrong_lengths_are_malformed_not_failed() {
-            let mut short_key = hybrid([0x11; 32]);
-            pq_component(&mut short_key).public_key.pop();
-            assert_eq!(
-                short_key
-                    .verify(SignatureVerificationMode::HybridRequired)
-                    .unwrap_err(),
-                SignatureEnvelopeError::MalformedPublicKey {
-                    algorithm: SignatureAlgorithm::MlDsa65,
-                    expected: ML_DSA_65_PUBLIC_KEY_LEN,
-                    actual: ML_DSA_65_PUBLIC_KEY_LEN - 1,
-                }
-            );
+            let (ed, pq) = trusted();
 
             let mut long_sig = hybrid([0x11; 32]);
             pq_component(&mut long_sig).signature.push(0);
             assert_eq!(
-                long_sig
-                    .verify(SignatureVerificationMode::HybridRequired)
-                    .unwrap_err(),
+                long_sig.verify_hybrid_with_keys(&ed, &pq).unwrap_err(),
                 SignatureEnvelopeError::MalformedSignature {
-                    algorithm: SignatureAlgorithm::MlDsa65,
-                    expected: ML_DSA_65_SIGNATURE_LEN,
-                    actual: ML_DSA_65_SIGNATURE_LEN + 1,
+                    algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                    expected: SLH_DSA_SHA2_256S_SIGNATURE_LEN,
+                    actual: SLH_DSA_SHA2_256S_SIGNATURE_LEN + 1,
+                }
+            );
+
+            let mut short_sig = hybrid([0x11; 32]);
+            pq_component(&mut short_sig).signature.pop();
+            assert_eq!(
+                short_sig.verify_hybrid_with_keys(&ed, &pq).unwrap_err(),
+                SignatureEnvelopeError::MalformedSignature {
+                    algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                    expected: SLH_DSA_SHA2_256S_SIGNATURE_LEN,
+                    actual: SLH_DSA_SHA2_256S_SIGNATURE_LEN - 1,
                 }
             );
         }
 
         #[test]
-        fn filler_pq_leg_is_rejected_once_ml_dsa_exists() {
-            // The pre-ML-DSA policy fixture carries opaque filler; with the
-            // feature on, HybridRequired must reject it rather than skip it.
+        fn a_short_carried_key_that_matches_the_pin_is_malformed() {
+            // The pin passes (carried key equals the trusted bytes), so the
+            // length check on the key itself is what rejects it.
+            let mut envelope = hybrid([0x11; 32]);
+            let (ed, _) = trusted();
+            let mut short = pq_key(0x24).public_key_bytes();
+            short.pop();
+            pq_component(&mut envelope).public_key = short.clone();
+            assert_eq!(
+                envelope.verify_hybrid_with_keys(&ed, &short).unwrap_err(),
+                SignatureEnvelopeError::MalformedPublicKey {
+                    algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                    expected: SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN,
+                    actual: SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN - 1,
+                }
+            );
+        }
+
+        #[test]
+        fn filler_pq_leg_is_rejected_not_skipped() {
+            // The shape-only policy fixture carries opaque filler. Pinned to
+            // that filler key, it must still fail verification rather than be
+            // skipped.
             let sk = SigningKey::from_bytes(&ED_SEED);
             let envelope = signed_hybrid_fixture(&sk, [0x11; 32]);
             assert_eq!(
                 envelope
-                    .verify(SignatureVerificationMode::HybridRequired)
+                    .verify_hybrid_with_keys(
+                        &sk.verifying_key().to_bytes(),
+                        &[0x22; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]
+                    )
                     .unwrap_err(),
-                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::MlDsa65)
+                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::SlhDsaSha2_256s)
             );
         }
 
         #[test]
-        fn signing_key_debug_never_prints_the_seed() {
-            let key = MlDsa65SigningKey::from_seed(&PQ_SEED);
-            assert_eq!(format!("{key:?}"), "MlDsa65SigningKey(..)");
+        fn signing_key_decoding_rejects_wrong_lengths() {
+            // Each wrong length is rejected for the length itself: a
+            // correctly sized key would decode, as `pq_key` shows.
+            for bad in [&[0u8; 127][..], &[0u8; 129][..], &[][..]] {
+                assert_eq!(
+                    SlhDsaSigningKey::from_bytes(bad).unwrap_err(),
+                    SlhDsaKeyError,
+                    "length {} must be rejected as a malformed key",
+                    bad.len()
+                );
+            }
+        }
+
+        #[test]
+        fn signing_key_import_rejects_an_inconsistent_public_root() {
+            let raw = slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::slh_keygen_internal(
+                &[0x24; 32],
+                &[0x25; 32],
+                &[0x26; 32],
+            )
+            .to_bytes();
+            // Positive control: the unmodified encoding imports.
+            assert!(SlhDsaSigningKey::from_bytes(raw.as_slice()).is_ok());
+            // Why: the last 32 bytes are PK.root. Flipping one leaves the
+            // length valid, so only the import-time self-test can reject it.
+            let mut damaged = raw.as_slice().to_vec();
+            *damaged.last_mut().unwrap() ^= 1;
+            assert_eq!(
+                SlhDsaSigningKey::from_bytes(&damaged).unwrap_err(),
+                SlhDsaKeyError,
+                "a key whose PK.root disagrees with its seeds must not import"
+            );
+        }
+
+        #[test]
+        fn signing_key_debug_never_prints_the_key() {
+            let key = pq_key(0x24);
+            assert_eq!(format!("{key:?}"), "SlhDsaSigningKey(..)");
         }
 
         #[test]
         fn deterministic_hybrid_output_is_pinned() {
-            // Pinned so an ml-dsa upgrade, a context change or a message
-            // change cannot alter the produced bytes without a deliberate
-            // wire-format decision. Digests of the encodings keep this short.
+            // Regression pin, NOT an independent known-answer test: these are
+            // this implementation's own outputs for fixed seeds. They stop an
+            // slh-dsa upgrade, a context change or a message change from
+            // altering the produced bytes without a deliberate wire-format
+            // decision. NIST known-answer vectors belong in the shared vector
+            // file (ADR-0046, "Vector pins").
             let envelope = hybrid([0x11; 32]);
             let pq = envelope
                 .signatures
                 .iter()
-                .find(|c| c.algorithm == SignatureAlgorithm::MlDsa65)
+                .find(|c| c.algorithm == SignatureAlgorithm::SlhDsaSha2_256s)
                 .unwrap();
             assert_eq!(
                 blake3::hash(&pq.public_key).to_hex().as_str(),
-                "2da14150e14d26b23b3c7878474fda440fee2c21ab8bb1ca1383d58bfb2e2727"
+                "4b731a8ee4598c4b0f15e95eb36617af68f1853b4229315b6fad18cf28a8e518"
             );
             assert_eq!(
                 blake3::hash(&pq.signature).to_hex().as_str(),
-                "380b57ebd1529e23983c373afef15fdf275d6feb4ddb48a8bd025ff7b48ffb67"
+                "0d4609189e3a34c103d7a5043eb4632cb2b07ca6b8e22d7df05ea4ce75daeaf7"
             );
         }
     }

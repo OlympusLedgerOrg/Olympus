@@ -50,6 +50,13 @@ concurrency:
 permissions:
   contents: read
 
+# CI-only: `line-tables-only` debuginfo keeps file:line in panic backtraces
+# while shrinking dev/test builds and their rust-cache entries (rationale at
+# the top of ci.yml). Release builds are unaffected.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 jobs:
   windows:
     name: build+test (x86_64-pc-windows-msvc)
@@ -75,6 +82,9 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          # Only `main` writes Rust caches; PR runs restore main's entries
+          # (rationale at `pg-embed-warm` in ci.yml).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
 
       - name: Install pnpm

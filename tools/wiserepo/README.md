@@ -233,6 +233,9 @@ No API key, no per-token cost, nothing to rotate or leak. Other knobs:
 
 - `WISEREPO_OLLAMA_URL` — daemon origin (default `http://localhost:11434`)
 - `WISEREPO_OLLAMA_MODEL` — model tag (default `qwen2.5-coder:7b-instruct`)
+- `WISEREPO_MCP_TOOLS` — comma-separated MCP tool allowlist (default: all six).
+  The local `.mcp.json` sets `olympus_context,repo_qa`; the other four stay
+  CLI-only, so their schemas cost no MCP prompt tokens.
 - `WISEREPO_MODEL_QA` / `WISEREPO_MODEL_REVIEW` / `WISEREPO_MODEL_SUMMARIZE` —
   per-tool model overrides, so the cheap tools can run a small tag while
   `review_diff` keeps the strong one. Unset means the default model.
@@ -612,8 +615,16 @@ only byte-exact assertions in this repo are the SSMF/SMT golden vectors, which
 no model touches.
 
 Registered as a project MCP server (`wiserepo`) by `.mcp.json` at the repo
-root, for clients that read project-scoped config. MCP servers are loaded when
-a client starts, so restart the client once after pulling it.
+root, for clients that read project-scoped config. Its full set of 6 tool
+schemas costs ~0.7k tokens on every request; the local `.mcp.json` exposes only
+`olympus_context,repo_qa` (~0.26k), and every MCP tool is also a shell command
+below (one `runTool()`, two entry points, so the shell covers the same work at
+no prompt cost). The local `.claude/settings.local.json` therefore keeps it
+**enabled** while rejecting Serena. The switch is the *local*, gitignored
+config — `disabledMcpjsonServers` in `.claude/settings.local.json`, and the
+server list in `~/.agents/mcp.json` for Freebuff — never the committed
+`.mcp.json`, which keeps the entry. MCP servers are loaded when a client
+starts, so restart the client after flipping the switch.
 
 ## Registering it and calling it
 
@@ -707,16 +718,16 @@ whatever directory Codex happens to spawn from. Serena additionally needs
 Parsing JSON is not registration. Check the host, in this order:
 
 1. **The server is listed and connected.** Claude Code: `claude mcp list`, or
-   `/mcp` in-session; VS Code: `MCP: List Servers`. Expect `wiserepo` with its
-   six tools, not a red "failed".
+   `/mcp` in-session; VS Code: `MCP: List Servers`. Expect `wiserepo` connected.
+   The local `.mcp.json` exposes only `olympus_context` and `repo_qa`; the
+   other four tools are CLI-only, not a red "failed".
 2. **It reads *this* tree.** Call `olympus_context` and check `data.version`
    matches the version this checkout declares. That is the
    cwd-independence probe: a server launched from a foreign directory still has
    to report this repo's version. A wrong or empty answer means `args` resolved
    somewhere else and the launch silently failed.
-3. **Only then** try `repo_qa`. It needs the Ollama daemon; `olympus_context`,
-   `circuit_status` and `check_invariants` do not, so they separate "registered"
-   from "model unreachable".
+3. **Only then** try `repo_qa`. It needs the Ollama daemon; `olympus_context`
+   needs none, so it separates "registered" from "model unreachable".
 
 If step 1 reports a failed server with only `MCP error -32000: Connection
 closed`, suspect the interpreter before anything else on this platform: with
@@ -748,6 +759,9 @@ backend unavailable. `--diff-args` consumes the rest of the argv, so put it
 last.
 
 ## MCP tools
+
+The local `.mcp.json` exposes only `olympus_context` and `repo_qa`; the other
+four below are CLI-only, so their schemas cost no MCP prompt tokens.
 
 - `repo_qa` — ask a question grounded in repo file contents / a git-grep search
 - `review_diff` — review a diff against `AGENTS.md`'s engineering standards. The

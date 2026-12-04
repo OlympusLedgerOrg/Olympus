@@ -16,6 +16,7 @@ arbitrary = { version = "1", features = [ "derive" ] }
 olympus-crypto = { path = "../crates/olympus-crypto", features = [
   "smt",
   "signature-envelope",
+  "slh-dsa",
 ] }
 serde_json = "1"
 

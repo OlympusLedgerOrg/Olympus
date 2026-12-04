@@ -1,4 +1,4 @@
-# ADR-0046: Post-quantum requirements per artifact class
+# ADR-0047: Post-quantum requirements per artifact class
 
 **Status:** Proposed (2026-12-03). **Decision document only** — no code, no dependency, no migration, no wire-format change.
 
@@ -11,56 +11,35 @@ root attestation), [ADR-0035](ADR-0035-crypto-agility-signature-envelopes.md)
 (leaving Groth16), and the "The Quantum Adversary" section of
 [`docs/threat-model.md`](../threat-model.md).
 
+**Related decision:** [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md) specifies
+SLH-DSA-SHA2-256s for hybrid signature envelopes and own-checkpoints. The
+algorithm candidates below remain design inputs for later review. Where they
+overlap ADR-0046 or would reintroduce ML-DSA, they require a separate decision
+before implementation.
+
 ## Context
 
-Olympus has three post-quantum surfaces in three different states, and prose
-has already blurred them.
+**The hybrid signature envelope is implemented in Rust.**
+`crates/olympus-crypto/src/signature_envelope.rs` binds the suite and ordered
+algorithm list in the signed digest. PR #1916 replaced the ML-DSA leg with
+SLH-DSA-SHA2-256s behind the optional `slh-dsa` feature. Hybrid verification
+requires both public keys through `verify_hybrid_with_keys`.
 
-**ADR-0035 is implemented and dormant.**
-`crates/olympus-crypto/src/signature_envelope.rs` has a real v3 envelope: the
-suite and the ordered algorithm list are inside the BLAKE3-256 signed digest,
-so a signed hybrid envelope cannot be relabelled and a leg cannot be stripped.
-Ed25519 is required; an ML-DSA-65 leg exists behind the `ml-dsa` feature, which
-is off by default. No workspace `Cargo.toml` enables it: `crates/olympus-manifest`
-enables `smt, signature-envelope`, and `src-tauri` enables
-`signature-envelope`. `ml-dsa` 0.1.2 is held by a cargo-vet *exemption*, not an
-audit.
+**The live consumers still enforce the classical suite.**
+`DatasetHeader::verify`, used by the authenticated sidecar and the CLI, and the
+signed-request middleware reject hybrid suites. The dataset header also has a
+separate `verify_hybrid` API that takes two trusted keys. The remaining gate
+work is to wire authenticated keys and minimum-suite policy into the relevant
+entry points before hybrid artifacts are emitted.
 
-**Two live consumers verify, and both are classical.**
-`crates/olympus-manifest/src/content/header.rs::verify` — reached through
-`Sidecar::load_authenticated` and the CLI's `dataset verify` — and
-`src-tauri/src/api/middleware/signed_request.rs` both call
-`envelope.verify(...)`. Both are classical today, and both **refuse a hybrid
-suite outright**: with `ml-dsa` off, `HybridRequired` returns
-`UnsupportedAlgorithm(MlDsa65)`
-(`hybrid_suite_cannot_be_hybrid_verified_until_ml_dsa_exists`; the v7 audit's
-A-P2-2). That refusal is fail-closed, so it is not a live hole. It is the
-state the gate in §5 exists to keep, because on the day the feature is enabled
-`header.rs::verify` would check the ML-DSA leg against the key the envelope
-carries while pinning only Ed25519, and `signed_request.rs` would do the same.
-`header.rs::verify` already takes a `trusted_key` for Ed25519; it must pin the
-post-quantum key too, or stop carrying one. The correct call,
-`verify_hybrid_with_keys`, exists and has no production caller. The
-repository's own test
-`a_substituted_pq_key_passes_unpinned_verify_but_not_the_pin` records what
-happens on that day: an attacker can replace the post-quantum key and its
-signature without touching the Ed25519 leg, and the unpinned check accepts it.
-
-**ADR-0038 is a format and a vector set, not a feature.**
-`verifiers/rust/tests/pq_envelope_vectors.rs` says it plainly: no experimental
-primitive is linked. There is no ML-KEM code, no producer and no consumer.
-**SLH-DSA is absent**; it appears once in ADR-0035 as future work.
+**ADR-0038 specifies a format and has conformance vectors.** Its ML-KEM
+producer and consumer are future work.
 
 **The offline verifiers are not equal.**
 `verifiers/javascript/verify.js` checks Ed25519 and BJJ, but its only argument
 is `--bundle`, and it reads the keys from the bundle; as invoked it proves
 internal consistency, not authorship. `clients/python` does not check
 signatures at all — its own docstring defers that to the Rust verifier.
-
-**The threat model had no quantum adversary** until this ADR added one, and
-the 2026-11-22 audit's status lines have partly aged: "no ML-DSA
-implementation" and "no ML-DSA crate in `Cargo.lock`" are now false, while "no
-shipped ML-DSA control" is still true.
 
 **The gap is time.** A format that has never shipped is cheap to change. The
 same format after the first artifact is emitted is a migration, a
@@ -96,12 +75,12 @@ must still be able to decide authenticity later), **both**, or **neither**
 | Peer checkpoint and federation gossip | Future re-verification, peer authenticity | BJJ statement plus a Tor onion identity (Ed25519) | SLH-DSA-SHA2-192s sidecar, and a post-quantum peer key in the peer registry | Federation receiver policy: a missing leg is a refusal, not a downgrade. |
 | Checkpoint bundle (`olympus-checkpoint-bundle/v4`, v5 after ADR-0045) | Future re-verification | Ed25519, BJJ statement, BLAKE3 anchor | The checkpoint's SLH-DSA leg, carried in the bundle | Bundle verifier, Rust and JavaScript. |
 | Record (zk) bundle, standalone | Future re-verification | BJJ `snapshot_sig` plus the inclusion proof | Its own SLH-DSA-SHA2-192s leg, because a standalone bundle may not carry the checkpoint | Bundle verifier. |
-| Dataset header and sidecar (`olympus-manifest`) | Future re-verification | Ed25519; hybrid suite parse-only | ML-DSA-65 operational leg plus SLH-DSA-192s archival leg; **both** keys pinned | `DatasetHeader::verify`, the CLI, and the JavaScript verifier. |
+| Dataset header and sidecar (`olympus-manifest`) | Future re-verification | Ed25519 on the live path; separate pinned hybrid API | ML-DSA-65 operational leg plus SLH-DSA-192s archival leg; **both** keys pinned | `DatasetHeader::verify`, the CLI, and the JavaScript verifier. |
 | Redaction bundle | Future re-verification of the release decision | Ed25519 over the segment table, Pedersen and Poseidon commitments | SLH-DSA-SHA2-192s over the release statement | Redaction verifier. The **confidentiality** of the hidden content is a separate requirement this ADR does not meet (§4, §"Non-goals"). |
 | SBT credential | Future re-verification and authorization | BJJ EdDSA over a `BLAKE3-XOF`-derived scalar (`m = BLAKE3-XOF(64) mod l`) | An issuer SLH-DSA-192s leg over the credential statement; ML-DSA-65 optional per signer | Trusted issuers (ADR-0041) plus the credential verifier. |
 | Trust list (`TrustListSnapshotV1`, ADR-0041) | Future re-verification | BJJ EdDSA approvals over the 32-byte `snapshot_digest` | SLH-DSA-SHA2-192s over the same digest | Trust and quorum resolution, with pinned approval signers. |
 | Federation quorum co-signature | Future re-verification | Explicit BJJ M-of-N set (the authoritative check) | ML-DSA-65 per signer (3,309 B each) **or** one issuer SLH-DSA-192s over the credential; never N × 16 KB by default | Credential verifier. |
-| Signed admin request (`SignedRequestV1`) | Neither — live authorization (five-minute freshness, replay cache) | Ed25519, plus a dormant ML-DSA leg | None. If a hybrid leg is carried, both keys must be pinned. | Signed-request middleware. |
+| Signed admin request (`SignedRequestV1`) | Neither — live authorization (five-minute freshness, replay cache) | Ed25519 | None. If a hybrid leg is carried, both keys must be pinned. | Signed-request middleware. |
 | Operator identity and API key | Neither — live authentication | API key derived from the BJJ private key; the BJJ **public** key is stored | None for the format. Identities must be re-rooted or rotated at the transition. | Authentication plus a rotation plan (open question). |
 | Ceremony and protocol manifest | Future re-verification | Manifest digests with contributor and coordinator signatures | SLH-DSA-SHA2-192s over the manifest digest | Production ceremony gate. |
 | Transferable post-quantum envelope (ADR-0038) | Confidentiality | Specification and conformance vectors only | Hybrid `X25519 + ML-KEM-768` (ML-KEM-1024 for high assurance), plus the hybrid signature | On implementation; no emission today. |
@@ -195,23 +174,16 @@ A post-quantum leg only counts if the verifier **refuses anything weaker** and
   private key from a public key recorded today, builds a fresh classical-only
   envelope over the same digest, and sends it. A verifier that accepts the
   classical suite alone accepts it, and the post-quantum leg is never seen.
-- **Route two, the day the feature is enabled.** An attacker keeps an honest
-  hybrid envelope and replaces only the post-quantum key and its signature.
-  The Ed25519 leg still verifies, because the signed message covers the suite
-  and the algorithm list but not the key bytes. A verifier that checks the
-  post-quantum leg against the key the envelope carries accepts it. This is
-  **not live today**: with `ml-dsa` off, both live paths refuse a hybrid
-  suite with `UnsupportedAlgorithm(MlDsa65)`. It becomes live the moment the
-  feature is enabled before the pinned call lands.
+- **Route two, with an unpinned hybrid verifier.** The signed message covers
+  the suite and algorithm list. The consumer must also establish that both
+  signing keys belong to the expected authority. The Rust hybrid API requires
+  both trusted keys and checks them against the envelope.
 
-So the rule has two halves, and it needs both: a **minimum suite per artifact
-class**, fail-closed, and **pinned keys** resolved from an authenticated
-source. `verify_hybrid_with_keys` is that call; the unpinned `verify` is not.
-`header.rs::verify` and `signed_request.rs` must use the pinned call before
-the `ml-dsa` feature is enabled, because enabling it first would make route
-two live on the two paths that already parse hybrid suites. The JavaScript
-verifier must gain a trusted-key argument for the same reason. In the CLI,
-`--public-key` — not the self-consistent `--key-id` — is the trust input.
+The gate requires a **minimum suite per artifact class** and **pinned keys**
+from an authenticated source. Rust consumers should call
+`verify_hybrid_with_keys` directly or through the pinned dataset-header API.
+The JavaScript verifier needs a trusted-key input as well. In the CLI,
+`--public-key` is the classical trust input.
 
 ### 5. Gates before any emission
 
@@ -223,21 +195,14 @@ hold:
    tested in every verifier named above, Rust and JavaScript;
 3. the conformance vectors exist, and Rust and JavaScript agree on them;
 4. the owner has approved each new dependency (`ml-kem`, `slh-dsa`, and any
-   JavaScript equivalent) and its audit posture is recorded, as `ml-dsa`'s is;
+   JavaScript equivalent) and its audit posture is recorded;
 5. ADR-0038 is amended to the hybrid KEM in §1, while nothing emits that
    format.
 
-Until then, the `ml-dsa` feature stays off, and the experimental suites stay
-`experimental: true`.
+Until then, the experimental suites stay `experimental: true`.
 
 ### 6. Documentation corrections
 
-- The v7 audit's "No code path signs hybrid (`sign_ed25519` is the only
-  constructor), and no ML-DSA crate appears in `Cargo.lock`" is stale on both
-  halves: `sign_hybrid_ed25519_ml_dsa_65` exists behind the feature, and
-  `ml-dsa` 0.1.2 is pinned. Its "no shipped ML-DSA control" is still true.
-  ADR-0035's "nothing in Olympus enables the feature or emits hybrid
-  envelopes yet" is still true and must stay.
 - ADR-0038's status should distinguish "format agreed, vectors exist" from
   "implemented".
 

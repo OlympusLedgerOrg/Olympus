@@ -50,20 +50,20 @@ node tools/model-router/route.mjs "<task>" --paths <path,...>  # tier + model, l
 node tools/verify-gate/verify.mjs --dry-run    # the checks this diff will run
 ```
 
-Then narrow with `code_search`, Serena `find_symbol` / `find_referencing_symbols`,
-or `graphify query`, and read only the files the task touches. Before pushing,
-`node tools/verify-gate/verify.mjs` (add `--fast` while iterating) scopes the
-checks to the diff; `tools/verify-gate/README.md` owns which scope runs what.
+Then narrow with `code_search` / `rg` for a symbol, `graphify query`, or
+`node tools/qwen-local/ask.mjs "<question>" -f <path>` for an explanation, and
+read only the files the task touches.
 
 Never read whole: `graphify-out/graph.json` (18 MB), `graphify-out/GRAPH_REPORT.md`
-(118 KB — `rg` the section you need), `target/`, `node_modules/`. MCP schemas are
-part of the context budget too — wiserepo is 6 tools (~0.7k tokens), Serena 23
-(~7.7k) — so reach for Serena on symbol questions, not as a general read tool.
+(~113 KB — `rg` the section you need), `target/`, `node_modules/`.
 
-Codex does not read `.mcp.json`; register both servers per machine as shown in
-`tools/wiserepo/README.md`. Freebuff Desktop reads `~/.agents/mcp.json` only —
-never a repository's `.agents/mcp.json`, which is the CLI's — and adds servers
-through its Connectors screen.
+MCP: the committed config registers both servers; locally `.claude/settings.local.json`
+rejects Serena (23 schemas, ~7.7k tokens), while wiserepo exposes only
+`olympus_context,repo_qa` (~0.26k; `WISEREPO_MCP_TOOLS` changes it, the other four
+stay CLI-only). The same work runs free from the shell: the wiserepo CLI
+(`tools/wiserepo/README.md`) and `node tools/qwen-local/ask.mjs` (`ollama serve`
+must be running). See the tool READMEs for the switches; removing Serena from
+that rejection list turns it back on.
 
 ## Architecture
 
@@ -103,7 +103,7 @@ returns 410 Gone.
 - **Canonical JSON**: JCS/RFC 8785 _structure_ — object keys sorted by UTF-16 code unit, strings emitted as raw UTF-8 (non-ASCII is never `\uXXXX`-escaped; `\b`, `\t`, `\n`, `\f`, `\r` use the short escapes, and only the remaining C0 controls are emitted as `\uXXXX`) — plus **two deliberate Olympus divergences** that make it non-interoperable with a stock JCS library: (1) **NFC normalization** of keys and string values (RFC 8785 performs none), and (2) **exact-decimal number rules** rather than RFC 8785's ECMAScript double serialization, so e.g. `9007199254740993` canonicalizes to itself instead of `…992`. `crates/olympus-crypto/src/canonical.rs` is authoritative — do not re-derive a digest from a conformant JCS implementation and expect a match. `verifiers/javascript/verifier.js` carries an explicit "non-authoritative for the number domain" warning for this reason.
 - **SBT scope mapping is hardcoded in `auth.rs`** — fail-closed: unknown `credential_type` grants no scopes. Treat the mapping as security policy, not config.
 - **Shard creation is operator-controlled** — first-use of a new `shard_id` is gated by the `shards` registry (migration `0039_shards.sql`). `POST /ingest/files` (the only endpoint accepting a caller-supplied `shard_id`) calls `api::shards::authorize_write` unconditionally: a `shard_id` absent or inactive in `shards` is rejected `403` (creation must go through the `x-admin-key`-gated `POST /admin/shards`), and a shard bound to `owner_user_id` accepts writes only from that account or an `admin`-scoped key. The gate is always on (fail-closed) — there is no env switch. Migration `0039` seeds the default `files` shard and backfills existing distinct `shard_id`s so enabling it never locks out current data. This operator-controlled model is what removes the need for any hard cap on shard count: the registry, not a counter, bounds shard creation. (`/ledger/ingest/simple` is unaffected — it writes the fixed `DEFAULT_SHARD` and never takes a caller-supplied shard.)
-- **The ledger is insert-only (ADR-0031 §2)** — ledger ingest commits go through the write-once guard in `smt::tree::update_batch_inner` (rejects rewriting a committed key to a *different* `value_hash`; an identical re-commit is a no-op), and there is **no** leaf-delete/tombstone path (`LeafUpdate` is the only mutation entry — no `remove`, no `DELETE FROM smt_*`). The guard raises a **typed** `smt::WriteOnceViolation` (never string-matched); `api::ingest::files::commit_to_parser_smt` classifies it as a non-retryable client conflict and `POST /ingest/files` maps it to `409`. *Transient* parser-SMT failures stay soft (row keeps `smt_committed = FALSE` as a backfill target — never a `409`/`500`). Every own-checkpoint emitted *with a BJJ authority key loaded* also carries a BJJ-signed `olympus_crypto::TransitionAttestation` (`OLY:SNAPSHOT:PERSIST:V1`, migration `0049`) binding `original_root → snapshot_root over snapshot_size`, verifiable offline against `persist_message`. (A keyless dev checkpoint would carry the attestation and its own signature both `None`; production cannot reach that path — `build_and_persist` requires the authority *public* key and the checkpoint cron supplies both key halves together, so a checkpoint is either fully signed or not emitted at all, and every consumer rejects a keyless row. A node whose BJJ authority key failed to load emits no checkpoints and returns `503` on ingest, rather than refusing to start.) A change that introduces a non-write-once ingest caller or any delete path is a security-policy change. The same row also carries a sibling attestation, `olympus_crypto::SmtRootAttestation` (`OLY:SMT:ROOT:V1`, migration `0060`, ADR-0044), BJJ-signing the shard's BLAKE3 CD-HS-ST parser-bound SMT subtree root jointly with `(ledger_root, tree_size)` — until ADR-0044 nothing signed or anchored that tree's root at all, so `PersistentSmt::prove` had no signed statement to verify against. Bundle export requires both attestations (schema `v4`); `GET /monitor/proof/blake3/{content_hash}` (`api::monitor::proof_blake3`, ADR-0044 follow-up) wires `PersistentSmt::prove` into a proof-serving endpoint, verified against the shard subtree root via the additive `olympus_crypto::smt::verify_*_proof_against_shard_root` functions (folding only the leaf-side 192 siblings — `prove()`'s own 256-sibling `root_hash` is the tree's *global* root, which does not equal the signed shard root). ADR-0044 still does not extend federation gossip — see its "What this does not do (yet)" section.
+- **The ledger is insert-only (ADR-0031 §2)** — ledger ingest commits go through the write-once guard in `smt::tree::update_batch_inner` (rejects rewriting a committed key to a *different* `value_hash`; an identical re-commit is a no-op), and there is **no** leaf-delete/tombstone path (`LeafUpdate` is the only mutation entry — no `remove`, no `DELETE FROM smt_*`). The guard raises a **typed** `smt::WriteOnceViolation` (never string-matched); `api::ingest::files::commit_to_parser_smt` classifies it as a non-retryable client conflict and `POST /ingest/files` maps it to `409`. *Transient* parser-SMT failures stay soft (row keeps `smt_committed = FALSE` as a backfill target — never a `409`/`500`). Every own-checkpoint emitted *with a BJJ authority key loaded* also carries a BJJ-signed `olympus_crypto::TransitionAttestation` (`OLY:SNAPSHOT:PERSIST:V1`, migration `0049`) binding `original_root → snapshot_root over snapshot_size`, verifiable offline against `persist_message`. (A keyless dev checkpoint would carry the attestation and its own signature both `None`; production cannot reach that path — `build_and_persist` requires the authority *public* key and the checkpoint cron supplies both key halves together, so a checkpoint is either fully signed or not emitted at all, and every consumer rejects a keyless row. A node whose BJJ authority key failed to load emits no checkpoints and returns `503` on ingest, rather than refusing to start.) A change that introduces a non-write-once ingest caller or any delete path is a security-policy change. The same row also carries a sibling attestation, `olympus_crypto::SmtRootAttestation` (`OLY:SMT:ROOT:V1`, migration `0060`, ADR-0044), BJJ-signing the shard's BLAKE3 CD-HS-ST parser-bound SMT subtree root jointly with `(ledger_root, tree_size)` — until ADR-0044 nothing signed or anchored that tree's root at all, so `PersistentSmt::prove` had no signed statement to verify against. Anchored absence now has a serving path: `GET /monitor/proof/blake3/absence` loads the shard's latest `SmtRootAttestation`, verifies it under a trusted `CheckpointAuthority` key, and refuses unless the non-existence proof folds to the attested root; it requires `read`/`verify`/`admin` and is deliberately excluded from the Tor `public_router`, because a caller-chosen record key plus a present/absent answer is an existence oracle. Bundle export requires both attestations (schema `v4`); `GET /monitor/proof/blake3/{content_hash}` (`api::monitor::proof_blake3`, ADR-0044 follow-up) wires `PersistentSmt::prove` into a proof-serving endpoint, verified against the shard subtree root via the additive `olympus_crypto::smt::verify_*_proof_against_shard_root` functions (folding only the leaf-side 192 siblings — `prove()`'s own 256-sibling `root_hash` is the tree's *global* root, which does not equal the signed shard root). ADR-0044 still does not extend federation gossip — see its "What this does not do (yet)" section.
 - **Quorum signatures are domain-separated** — quorum co-signatures sign a field element derived from a BLAKE3 digest that binds the credential **and its pinned quorum parameters** (audit R3-01). The exact preimage (`src-tauri/src/quorum/mod.rs::quorum_cosign_message`) is `"OLY:SBT:QUORUM:V2" || lp(commit_id_hex) || u32_be(threshold) || u32_be(signer_count) || Σ(lp(x) || lp(y))` over the *canonicalised, sorted* signer set, reduced into `Fr` via `from_le_bytes_mod_order`; `lp(·)` is a `u32` big-endian length prefix. Binding the threshold and signer set is what stops either being altered after issuance. **Do not implement an offline verifier from a shortened form of this formula** — omitting the threshold or signer set yields a different field element and rejects every valid signature. It is disjoint from single-issuer (signed over the `commit_id` field element with no quorum framing; the `commit_id` is itself domain-tagged `"OLY:SBT:V1"` for plaintext rows or `"OLY:SBT:COMMIT:V1"` for committed rows) and from revocation (`OLY:SBT:REVOKE:V1`), so a signature minted in one role can't be replayed in another. The M-of-N signer set and threshold are pinned on the credential row for reproducible offline verification, and `OLYMPUS_FEDERATION_QUORUM_THRESHOLD` is consulted **only at issuance**, never at verification. The explicit signature set is the only quorum attestation: the `federation_quorum` ZK circuit and its `quorum-circuit` feature were removed (ADR-0045).
 - **Ceremony manifests are atomic** — any change to a vkey JSON requires regenerating its manifest in the same commit. `cargo build` panics if `blake3(vkey.json) != manifest.artifacts.vkey.blake3`; the runtime additionally refuses to load a `.ark.zkey` whose blake3 disagrees. See `proofs/CEREMONY_INTEGRITY.md`. Never hand-edit `proofs/keys/manifests/*.json` — re-run `setup_circuits.sh`.
 - **`prove_circom` is the only sanctioned proving entry** — `src-tauri/src/zk/zkey.rs::CircomProvingKey` (M-5) seals the proving-key type so callers cannot bypass `CircomReduction` and fall back to `LibsnarkReduction` (root cause of #1011).
@@ -248,33 +248,29 @@ follow the installed Graphify instructions first.
 
 ## Agent and model routing
 
-Use the least expensive capable tool without sacrificing correctness. Wiserepo/Qwen,
-Graphify and Serena are analysis aids: verify security-sensitive or
-implementation-critical conclusions against the source, tests and gates.
+Use the least expensive capable tool without sacrificing correctness. Wiserepo,
+Graphify and the shell are aids: verify security-sensitive or
+implementation-critical conclusions against source, tests and gates.
 
-- **`local`** — wiserepo/Qwen (`repo_qa`, `summarize`, `git grep`): discovery and
-  first-pass context, no paid tokens, no authority. A shared-guard refusal is final:
-  read the file at the tier it implies — do not rephrase or hand the request to
-  another tool to route around it.
+- **`local`** — wiserepo/Qwen (`node tools/wiserepo/bin/wiserepo.mjs qa|summarize`,
+  `node tools/qwen-local/ask.mjs`, `git grep`): discovery/first-pass, no paid
+  tokens, no authority. A shared-guard refusal is final: read the file at the
+  tier it implies; do not rephrase or route around it.
 - **`mid`** — implementation, debugging, test changes, ordinary review.
 - **`top`** — security, cryptography, hash/layout, migrations, authn/authz, proof
   verification, destructive operations, or a failed `mid`. Confirm by reading the
   source and running tests; never delegate the verdict to the local model or graph.
-- **Serena** (`mcp__serena__*`, LSP-backed, no model) — symbol-level navigation
-  (`find_symbol`, `find_referencing_symbols`, `get_diagnostics_for_file`) and
-  symbol-scoped edits. No tier and no paid tokens, but it answers *where* a thing is
-  defined and *who* references it, never whether the change is correct: confirm
-  security-sensitive conclusions against the source, tests and gates like any other
-  aid. Installation, the launcher's cwd pinning, the `SERENA_BIN`/`SERENA_NODE`
-  knobs and the test's skip rule: `tools/serena/README.md`.
+- **Symbol location** — `code_search` / `rg -n` (no model): *where* a symbol is
+  defined and *who* references it, never whether the change is correct. Qwen
+  explains code but is a 7B hint, not a finding; Serena stays disabled locally
+  (~7.7k tokens; `tools/serena/README.md` owns the switch).
 
 `node tools/model-router/route.mjs "<task>" [--paths <path>]` names the tier and
-model; mechanics live with the tools — deny-set and path rules in
-`tools/agent-policy/` (which owns the `.olympus-logs/route-report.jsonl` log),
-budget and gather limits in `tools/wiserepo/README.md` and
-`tools/qwen-local/README.md`. That directory also holds raw CI and diagnostic
-dumps — `ci-rows.log` alone is ~1.2 MB: filter them with `rg`/`jq` and never read
-one whole.
+model; `tools/agent-policy/` owns the deny-set/path rules and the
+`.olympus-logs/route-report.jsonl` log; `tools/wiserepo/README.md` and
+`tools/qwen-local/README.md` own budgets/gather limits. `.olympus-logs/` also
+holds raw CI/diagnostic dumps (`ci-rows.log` ~1.2 MB): filter with `rg`/`jq`,
+never read whole.
 
 Never send Olympus source or secrets to a hosted service merely to save tokens, and
 never configure paid usage without explicit authorization — subscription access is

@@ -277,6 +277,34 @@ mod tests {
         assert_err_status(parse_existence_witness(&v), StatusCode::BAD_REQUEST);
     }
 
+    #[test]
+    fn existence_path_indices_not_encoding_leaf_index_is_400() {
+        // Full-depth, binary, in-bounds — but the bits encode position 0 while
+        // the witness claims leafIndex 1. `ExistenceWitness::new` must reject
+        // it as an index mismatch, not let it through to the prover.
+        let depth = crate::zk::witness::existence::DEPTH;
+        let path_elements: Vec<&str> = std::iter::repeat_n(FR_ONE, depth).collect();
+        let v = json!({
+            "root": FR_ONE,
+            "leaf": FR_ONE,
+            "leafIndex": 1,
+            "treeSize": 2,
+            "pathElements": path_elements,
+            "pathIndices": vec![0u8; depth],
+        });
+        match parse_existence_witness(&v) {
+            Ok(_) => panic!("expected 400 for mismatched pathIndices, got Ok"),
+            Err((status, body)) => {
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                let msg = body.0["error"].as_str().unwrap_or_default();
+                assert!(
+                    msg.contains("reconstruct leaf index 0") && msg.contains("leaf_index is 1"),
+                    "rejected for the wrong reason: {msg}"
+                );
+            }
+        }
+    }
+
     // ── parse_unified_witness ─────────────────────────────────────────────
 
     fn unified_json_with_ledger_key(ledger_key: Vec<u8>) -> serde_json::Value {

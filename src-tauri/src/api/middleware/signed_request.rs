@@ -17,8 +17,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use olympus_crypto::{
     request_envelope::{signed_request_message, REQUEST_V1_DOMAIN_SEPARATOR},
     signature_envelope::{
-        SignatureAlgorithm, SignatureEnvelopeError, SignatureEnvelopeV3, SignatureVerificationMode,
-        VerifiedEnvelope,
+        SignatureAlgorithm, SignatureEnvelopeError, SignatureEnvelopeV3, VerifiedEnvelope,
     },
 };
 use serde::de::DeserializeOwned;
@@ -253,7 +252,7 @@ async fn verify_wire_envelope(
 
     let verified = parsed
         .signature
-        .verify(SignatureVerificationMode::ClassicalRequired)
+        .verify_classical()
         .map_err(map_signature_error)?;
 
     let pool = app_state.pool.as_ref().ok_or_else(|| {
@@ -264,37 +263,24 @@ async fn verify_wire_envelope(
         reserve_nonce(pool, &parsed.request, &request_message).await?;
     }
 
+    // A hybrid suite needs a pinned post-quantum key (ADR-0046), and this
+    // middleware has no post-quantum key directory to pin one from. Refuse it,
+    // after the classical leg has authenticated the request, rather than check
+    // the carried key, which would add no authenticity.
     if parsed
         .signature
         .suite
         .descriptor()
         .algorithms
-        .contains(&SignatureAlgorithm::MlDsa65)
+        .contains(&SignatureAlgorithm::SlhDsaSha2_256s)
     {
-        let sig = parsed.signature.clone();
-        let hybrid = match tokio::task::spawn_blocking(move || {
-            sig.verify(SignatureVerificationMode::HybridRequired)
-        })
-        .await
-        {
-            Ok(result) => result,
-            Err(e) => {
-                if reserve_replay {
-                    let _ = rollback_nonce(pool, &parsed.request).await;
-                }
-                tracing::error!("signed request hybrid verifier task failed: {e}");
-                return Err(SignedRequestRejection::internal(
-                    "Hybrid verifier task failed.",
-                ));
-            }
-        };
-
-        if let Err(e) = hybrid {
-            if reserve_replay {
-                let _ = rollback_nonce(pool, &parsed.request).await;
-            }
-            return Err(map_signature_error(e));
+        if reserve_replay {
+            let _ = rollback_nonce(pool, &parsed.request).await;
         }
+        return Err(SignedRequestRejection::unauthorized(
+            "Hybrid post-quantum request signatures are not accepted: \
+             no pinned post-quantum key directory is configured.",
+        ));
     }
 
     Ok(VerifiedParsedEnvelope {
@@ -661,13 +647,8 @@ async fn reap_expired_signed_request_nonces(pool: &sqlx::PgPool) -> Result<u64, 
     .map(|result| result.rows_affected())
 }
 
-fn map_signature_error(e: SignatureEnvelopeError) -> SignedRequestRejection {
-    match e {
-        SignatureEnvelopeError::UnsupportedAlgorithm(SignatureAlgorithm::MlDsa65) => {
-            SignedRequestRejection::unauthorized("ML-DSA-65 verification is not enabled.")
-        }
-        _ => SignedRequestRejection::unauthorized("Signature verification failed."),
-    }
+fn map_signature_error(_e: SignatureEnvelopeError) -> SignedRequestRejection {
+    SignedRequestRejection::unauthorized("Signature verification failed.")
 }
 
 #[cfg(test)]
@@ -780,7 +761,7 @@ mod tests {
             nonce: "nonce-123".to_string(),
             scope: "ingest".to_string(),
         };
-        let descriptor = SignatureSuite::HybridEd25519MlDsa65.descriptor();
+        let descriptor = SignatureSuite::HybridEd25519SlhDsaSha2_256s.descriptor();
         let message = signature_envelope_message(
             &domain,
             &request.message(),
@@ -798,12 +779,12 @@ mod tests {
                     public_key: sk.verifying_key().to_bytes().to_vec(),
                     signature: sk.sign(&message).to_bytes().to_vec(),
                 },
-                // Placeholder ML-DSA leg: this build has no verifier for it,
-                // which is what the HybridRequired assertion below exercises.
+                // Placeholder SLH-DSA leg: opaque filler, which the pinned-key
+                // assertion below must still refuse.
                 SignatureComponent {
-                    algorithm: SignatureAlgorithm::MlDsa65,
-                    public_key: vec![0x22; 1952],
-                    signature: vec![0x33; 3309],
+                    algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                    public_key: vec![0x22; 64],
+                    signature: vec![0x33; 29_792],
                 },
             ],
         };
@@ -823,17 +804,26 @@ mod tests {
         }))
         .unwrap();
         let parsed = parse_wire_envelope(&body, &Method::POST, "/ingest/files").unwrap();
-        assert_eq!(parsed.signature.suite, SignatureSuite::HybridEd25519MlDsa65);
-        assert!(parsed
+        assert_eq!(
+            parsed.signature.suite,
+            SignatureSuite::HybridEd25519SlhDsaSha2_256s
+        );
+        assert!(parsed.signature.verify_classical().is_ok());
+        let hybrid_result = parsed
             .signature
-            .verify(SignatureVerificationMode::ClassicalRequired)
-            .is_ok());
+            .verify_hybrid_with_keys(&sk.verifying_key().to_bytes(), &[0x22; 64]);
+        #[cfg(not(feature = "slh-dsa"))]
         assert!(matches!(
-            parsed
-                .signature
-                .verify(SignatureVerificationMode::HybridRequired),
+            hybrid_result,
             Err(SignatureEnvelopeError::UnsupportedAlgorithm(
-                SignatureAlgorithm::MlDsa65
+                SignatureAlgorithm::SlhDsaSha2_256s
+            ))
+        ));
+        #[cfg(feature = "slh-dsa")]
+        assert!(matches!(
+            hybrid_result,
+            Err(SignatureEnvelopeError::VerificationFailed(
+                SignatureAlgorithm::SlhDsaSha2_256s
             ))
         ));
     }
@@ -847,21 +837,19 @@ mod tests {
             serde_json::from_slice(&signed_envelope_body("POST", "/ingest/files", payload))
                 .unwrap();
         let signature = body.get_mut("signature").unwrap();
-        signature["suite"] = json!("hybrid-ed25519-ml-dsa65");
+        signature["suite"] = json!("hybrid-ed25519-slh-dsa-sha2-256s");
         signature["signatures"]
             .as_array_mut()
             .unwrap()
             .push(json!(SignatureComponent {
-                algorithm: SignatureAlgorithm::MlDsa65,
-                public_key: vec![0x22; 1952],
-                signature: vec![0x33; 3309],
+                algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                public_key: vec![0x22; 64],
+                signature: vec![0x33; 29_792],
             }));
         let body = serde_json::to_vec(&body).unwrap();
         let parsed = parse_wire_envelope(&body, &Method::POST, "/ingest/files").unwrap();
         assert!(matches!(
-            parsed
-                .signature
-                .verify(SignatureVerificationMode::ClassicalRequired),
+            parsed.signature.verify_classical(),
             Err(SignatureEnvelopeError::VerificationFailed(
                 SignatureAlgorithm::Ed25519
             ))

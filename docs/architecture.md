@@ -289,6 +289,12 @@ Two Circom circuits compile to Groth16 over BN254. ADR-0045 removed
 | `document_existence` | proves a document hash is in the Merkle root |
 | `unified_canonicalization_inclusion_root_sign` | historical artifact stem for structured section commitment + Merkle inclusion + ledger-root SMT inclusion; it proves neither canonicalization nor signatures |
 
+Anchored absence uses the shard's signed `SmtRootAttestation`: the server
+verifies its signature under a trusted `CheckpointAuthority` key and checks
+that the non-existence proof folds to that root. The endpoint requires
+`read`, `verify`, or `admin` scope and is excluded from the Tor public router
+because its present/absent response would expose an existence oracle.
+
 The public `unified_canonicalization_inclusion_root` protocol composes a RISC
 Zero receipt with the last circuit. The fixed guest image executes the exact
 shared Rust JCS/NFC/decimal canonicalizer over private source bytes and commits a

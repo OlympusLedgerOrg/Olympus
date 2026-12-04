@@ -1,6 +1,6 @@
 [package]
 name = "olympus-crypto"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Shared Olympus protocol crypto primitives"
 license = "Apache-2.0"
@@ -35,11 +35,12 @@ redaction = [ "poseidon", "dep:babyjubjub-permissive", "dep:zeroize" ]
 # consensus or ledger-hash feature; callers opt in when they want typed
 # Ed25519/hybrid signature metadata around an already-domain-separated digest.
 signature-envelope = [ "dep:ed25519-dalek", "dep:serde" ]
-# ADR-0035 hybrid leg: ML-DSA-65 (FIPS 204) signing and verification for the
-# `hybrid-ed25519-ml-dsa-65` envelope suite. Separate and off by default, as
-# ADR-0035 requires, so no default build trusts PQC code. Without it,
-# `HybridRequired` keeps failing closed with `UnsupportedAlgorithm(MlDsa65)`.
-ml-dsa = [ "signature-envelope", "dep:ml-dsa" ]
+# ADR-0035 / ADR-0046 hybrid leg: SLH-DSA-SHA2-256s (FIPS 205) signing and
+# verification for the `hybrid-ed25519-slh-dsa-sha2-256s` envelope suite.
+# Separate and off by default, as ADR-0035 requires, so no default build trusts
+# PQC code. Without it, `verify_hybrid_with_keys` keeps failing closed with
+# `UnsupportedAlgorithm(SlhDsaSha2_256s)`.
+slh-dsa = [ "signature-envelope", "dep:slh-dsa" ]
 # ADR-0041 trust-list types + canonical encoders. Pulls no dependencies, but is
 # feature-gated rather than unconditional so it stays OUT of the RISC Zero
 # canonicalization guest: the guest depends on this crate (feature `canonical`)
@@ -85,11 +86,15 @@ babyjubjub-permissive = { path = "../babyjubjub-permissive", optional = true }
 zeroize = { version = "1.8", optional = true }
 # Ed25519 verification/signing for the opt-in signature-envelope module.
 ed25519-dalek = { version = "3", features = [ "rand_core" ], optional = true }
-# RustCrypto ML-DSA (FIPS 204) for the `ml-dsa` feature. No RNG features: keys
-# come from caller-held 32-byte seeds and signing uses the deterministic variant.
-ml-dsa = { version = "0.1.2", default-features = false, features = [
-  "zeroize",
-], optional = true }
+# RustCrypto SLH-DSA (FIPS 205) for the `slh-dsa` feature. Pinned to an exact
+# version (ADR-0046): this is a pre-1.0 release candidate, so a patch bump
+# could change behaviour. rc.5 depends on the current RustCrypto generation
+# (digest/sha2/sha3 0.11, signature 3, rand_core 0.10) that `ed25519-dalek` 3
+# above already uses; 0.1.0 depends on the previous one (0.10, signature 2.3
+# pre-release, rand_core 0.6). A bump must pass the pinned envelope vectors
+# unchanged. No RNG is used: keys come from caller-held seeds and signing is
+# the deterministic variant (`opt_rand = None`).
+slh-dsa = { version = "=0.2.0-rc.5", features = [ "zeroize" ], optional = true }
 # Canonical Stored-ZIP writer for OOXML redaction artifacts. Only compiled with
 # the `container` feature; the ADR-0040 canonicalization guest does not enable it,
 # so the pinned guest ELF/ImageID is unaffected.
@@ -106,6 +111,10 @@ required-features = [ "smt" ]
 [[example]]
 name = "smt_benchmark"
 required-features = [ "smt" ]
+
+[[example]]
+name = "gen_fuzz_signature_envelope_seed"
+required-features = [ "slh-dsa" ]
 
 [[example]]
 name = "gen_redaction_vectors"

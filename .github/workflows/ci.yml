@@ -11,6 +11,17 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# CI-only, not a behaviour change: `line-tables-only` debuginfo keeps file:line
+# in panic backtraces but shrinks dev/test builds (pg-embed-local's test build:
+# 774 MB of deps with full debuginfo, 546 MB with this) and with them every
+# rust-cache entry, which have to fit in the repo's 10 GB cache with the other
+# workflows. Setting it once for the whole workflow also matters: a step that
+# changed it rebuilt every dependency a second time, and the cache kept both.
+# Release builds are unaffected.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 jobs:
   # ── Detect which areas of the repo changed ───────────────────────────────────
   # Every other job below conditions on these outputs so PRs only run the
@@ -634,6 +645,11 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          # Only `main` writes Rust caches; PR runs restore main's entries. One PR
+          # push wrote ~7.5 GB of Rust caches in this workflow alone, more than the
+          # repo's 10 GB cache limit with the other workflows, so LRU evicted
+          # everything, these caches included (details at `pg-embed-warm`).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: verifiers/rust -> target
 
       - name: Run Rust verifier tests
@@ -719,6 +735,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: clients/cli -> clients/cli/target
 
       - name: Run CLI unit + integration tests
@@ -873,6 +890,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
 
       - name: cargo fmt --check
@@ -933,8 +951,9 @@ jobs:
   federation-check:
     name: federation feature compiles + tests
     runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
+    needs: [changes, pg-embed-warm]
+    # `!cancelled()` so a failed `pg-embed-warm` cannot skip this job.
+    if: ${{ !cancelled() && (needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true') }}
     permissions:
       contents: read
     steps:
@@ -955,6 +974,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
 
       - name: Install Linux system dependencies
@@ -999,24 +1019,143 @@ jobs:
       - name: cargo check (federation feature)
         run: cargo check --locked -p olympus-desktop --no-default-features --features federation
 
-      # `federation_equivocation` boots embedded PostgreSQL, and without this
-      # cache every run downloads the binaries afresh. The PR #1750 run lost
-      # all 8 tests to an HTTP 429 from that download. The cache is safe for
-      # the same reason as in the jobs below: pg_fetch verifies the restored
-      # tree against the SHA-256 digests pinned in pg_fetch.rs and fails closed
-      # on a mismatch. This job does not test the cold download path; the
-      # uncached `pg-embed-integration` job does.
-      - name: Cache embedded PostgreSQL binaries
+      # `federation_equivocation` boots embedded PostgreSQL. The PR #1750 and
+      # #1893 runs lost those tests to HTTP 429s from Maven Central, so the
+      # binaries come from `pg-embed-warm` instead (rationale there). If that
+      # job failed, these steps are skipped and pg_embed downloads as before.
+      # This job does not test the cold download path; the uncached
+      # `pg-embed-integration` job does.
+      - name: Download embedded PostgreSQL binaries
+        id: pg-bin
+        if: needs.pg-embed-warm.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pg-embed-bin-linux
+          path: ${{ runner.temp }}/pg-embed-bin
+
+      - name: Unpack embedded PostgreSQL binaries
+        if: steps.pg-bin.outcome == 'success'
+        run: mkdir -p ~/.cache && tar -C ~/.cache -xpf "$RUNNER_TEMP/pg-embed-bin/pg-embed.tar"
+
+      # Step cap for the same reason as the prover step in
+      # `tauri-prover-tests`: these tests boot embedded PostgreSQL. Normally
+      # 11-15 min, build included.
+      - name: Federation unit + equivocation tests
+        timeout-minutes: 40
+        run: >-
+          cargo nextest run --locked --profile ci -p olympus-desktop
+          --no-default-features --features federation
+          --lib --test federation_equivocation
+
+  # ── Embedded PostgreSQL binaries, fetched once per run ───────────────────────
+  # The four jobs that boot embedded PostgreSQL (`federation-check`,
+  # `tauri-unit`, `external-db-contract`, `tauri-prover-tests`) used to each
+  # restore `~/.cache/pg-embed` from `actions/cache`. That cache missed on
+  # every run, on `main` as well as on PRs, so all four downloaded from Maven
+  # Central at once and shared runner egress got throttled: #1523, #1880 and
+  # #1893 lost jobs to `429 Too Many Requests`.
+  #
+  # The cache missed because GitHub's per-repo cache limit is 10 GB and one
+  # PR push writes more than that: about 7.5 GB from this workflow's Rust
+  # caches (run 47031259582) plus ~5 GB from the macOS, Windows and coverage
+  # workflows. LRU eviction drops the 35 MB pg-embed entry within minutes. The
+  # logs show it directly: on `main` run 47019909007 `federation-check` saved
+  # the key at 03:12, two jobs were then refused it because it existed, and
+  # `tauri-unit` saved the same key again at 03:47, which only works once the
+  # first entry is gone. All four PG jobs missed it on every `main` run from
+  # 2026-12-02 to 2026-12-03 that was checked, and on PR #1893.
+  #
+  # So this job fetches once and hands the tree to those jobs as a workflow
+  # artifact. Artifacts are not subject to cache eviction, live one day, and
+  # never leave this run. The `actions/cache` here is only a shortcut: on a
+  # hit the fetch is skipped, on a miss it costs one download per run
+  # instead of four. Rust caches are now written only on `main` (`save-if`
+  # on every rust-cache step), so PR pushes no longer churn the cache and
+  # `main`'s pg-embed entry, read by every run, should stay resident.
+  #
+  # The fetch is pg_embed's own acquisition path: the `#[ignore]`d
+  # `acquire_twice_reuses_the_published_cache` test acquires PostgreSQL 15.16
+  # for linux/amd64 into the machine cache, verifying the package against the
+  # SHA-256 pinned in `pg-embed-local/src/pg_fetch.rs`. Those are the same
+  # fetch settings the Olympus harness uses (`PG_V15`, defaults), so it
+  # publishes the same tree. It runs only on a cache miss, so it always
+  # starts cold, which is the only state in which that test means anything
+  # (see `pg-embed-integration`). The artifact is no more trusted than the
+  # cache was: the same run's jobs produce and consume it, and before using
+  # a cached tree pg_embed re-hashes its archive against that pinned digest
+  # and rejects it if anything in it is writable or owned by another user.
+  #
+  # The consumers do not depend on this job succeeding: they run on
+  # `!cancelled()` and only unpack the artifact when this job succeeded. If
+  # the fetch fails, they fall back to downloading for themselves, as before.
+  pg-embed-warm:
+    name: embedded PostgreSQL binaries (fetch once)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Build scripts in the PR-controlled checkout execute below.
+          persist-credentials: false
+
+      # Keyed on the file that holds both `PG_V15` and its pinned digests, so
+      # changing either invalidates the entry rather than serving stale bytes.
+      - name: Restore embedded PostgreSQL binaries
+        id: pg-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/pg-embed
           key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
 
-      - name: Federation unit + equivocation tests
-        run: >-
-          cargo nextest run --locked --profile ci -p olympus-desktop
-          --no-default-features --features federation
-          --lib --test federation_equivocation
+      - name: Install Rust stable
+        if: steps.pg-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+        with:
+          toolchain: 1.95.0
+
+      # No rust-cache: another ~400 MB entry per run would only make the
+      # eviction described above worse, and a cold `--lib` build is ~1.5 min.
+      #
+      # Maven Central answers bursts with HTTP 429 (seen on this job's first
+      # run). Build once, then retry only a 429 with backoff: any other failure,
+      # a digest mismatch included, fails at once.
+      - name: Fetch and verify PostgreSQL
+        if: steps.pg-cache.outputs.cache-hit != 'true'
+        run: |
+          set -uo pipefail
+          args=(--locked --manifest-path pg-embed-local/Cargo.toml
+            --lib --no-default-features --features rt_tokio)
+          cargo test "${args[@]}" --no-run || exit 1
+          log="$RUNNER_TEMP/pg-fetch.log"
+          for delay in 30 60 120 0; do
+            if cargo test "${args[@]}" -- --ignored --exact \
+              pg_access::tests::acquire_twice_reuses_the_published_cache 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -q 'HTTP 429' "$log" || [ "$delay" = 0 ]; then
+              exit 1
+            fi
+            echo "Maven Central rate-limited the fetch (HTTP 429); retrying in ${delay} s"
+            sleep "$delay"
+          done
+
+      # tar, because the artifact zip drops file modes and pg_embed rejects a
+      # binary cache that is not read-only.
+      - name: Package binaries
+        run: tar -C ~/.cache -cf "$RUNNER_TEMP/pg-embed.tar" pg-embed
+
+      - name: Upload binaries for this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pg-embed-bin-linux
+          path: ${{ runner.temp }}/pg-embed.tar
+          retention-days: 1
+          if-no-files-found: error
 
   # ── Vendored pg_embed library unit tests + lints ─────────────────────────────
   # (The job's `name:` still says "unit tests" only. Left alone deliberately:
@@ -1090,7 +1229,13 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: pg-embed-local -> target
+          # `cache-targets: false`: keep the crate registry cache but not
+          # target/. This build is a couple of minutes cold, and its ~400 MB
+          # entry would compete for the repo's 10 GB cache with the desktop
+          # jobs' caches, which save far more time.
+          cache-targets: false
 
       # No GTK/webkit deps: this crate links neither, so unlike the desktop
       # jobs there is no apt step to stall on.
@@ -1196,8 +1341,11 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: pg-embed-local -> target
           key: integration
+          # As in `pg-embed-lib`: registry only, no target/.
+          cache-targets: false
 
       # `--nocapture` so the acquisition log is visible. Without it the harness
       # swallows output for passing tests, and the one property this job exists
@@ -1268,7 +1416,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
+          # As in `pg-embed-lib`: registry only, no target/ (one small test).
+          cache-targets: false
       - name: Verify seed reproduces the committed Poseidon parameters
         run: cargo nextest run --locked --profile ci -p olympus-crypto --features poseidon seed_reproduces_light_poseidon_parameters
 
@@ -1359,6 +1510,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
           key: circomspect
 
@@ -1424,6 +1576,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: verifiers/rust -> target
           key: nightly
 
@@ -1473,6 +1626,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: fuzz -> fuzz/target
           key: nightly-root-fuzz
 
@@ -1817,8 +1971,16 @@ jobs:
   tauri-unit:
     name: tauri desktop unit tests
     runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
+    needs: [changes, pg-embed-warm]
+    # `!cancelled()` so a failed `pg-embed-warm` cannot skip this job.
+    if: ${{ !cancelled() && (needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true') }}
+    # CI build-speed only, not a behavior change: `mold` slashes the link of
+    # the fat per-test-file binaries. Job-wide, not per step, because a step
+    # with different RUSTFLAGS rebuilds every dependency (and the cache keeps
+    # both copies). `mold` comes from the apt step, which precedes every cargo
+    # build in this job.
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     permissions:
       contents: read
 
@@ -1840,25 +2002,26 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
 
-      # The embedded harness downloads a full PostgreSQL release from Maven
-      # Central. Four jobs need it, and enough parallel runs get throttled:
-      # #1523 lost its prover job to
-      # "HTTP 429 Too Many Requests fetching PostgreSQL 15.16.0".
-      #
-      # This is not a trust shortcut. pg_embed verifies every acquisition
-      # against the SHA-256 digests pinned in `pg-embed-local/src/pg_fetch.rs`
-      # and refuses a tree whose retained marker does not match, so a poisoned
-      # or truncated cache fails closed exactly as a poisoned download does.
-      #
-      # Keyed on that same file, which holds both `PG_V15` and those digests, so
-      # changing either invalidates the cache rather than serving stale bytes.
-      - name: Cache embedded PostgreSQL binaries
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      # The embedded harness needs a full PostgreSQL release. `pg-embed-warm`
+      # fetches it once per run (rationale there) so the four jobs that need
+      # it do not all hit Maven Central at once: #1523 and #1893 lost jobs to
+      # "HTTP 429 Too Many Requests fetching PostgreSQL 15.16.0". If that job
+      # failed, these steps are skipped and pg_embed downloads as before.
+      - name: Download embedded PostgreSQL binaries
+        id: pg-bin
+        if: needs.pg-embed-warm.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: ${{ runner.os == 'Windows' && '~\AppData\Local\pg-embed' || '~/.cache/pg-embed' }}
-          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
+          name: pg-embed-bin-linux
+          path: ${{ runner.temp }}/pg-embed-bin
+
+      - name: Unpack embedded PostgreSQL binaries
+        if: steps.pg-bin.outcome == 'success'
+        run: mkdir -p ~/.cache && tar -C ~/.cache -xpf "$RUNNER_TEMP/pg-embed-bin/pg-embed.tar"
 
       - name: Install Linux system dependencies
         # Hardened against the apt hang that ate the full 6 h job budget on PR
@@ -1979,14 +2142,6 @@ jobs:
       # simply skipped here).
       - name: cargo nextest (olympus-desktop, lean / no prover, non-DB)
         working-directory: src-tauri
-        env:
-          # CI build-speed only — NOT a behavior change. `mold` slashes the
-          # link of the fat per-test-file binaries; `line-tables-only`
-          # debuginfo cuts codegen + link size while keeping file:line in
-          # panic backtraces.
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: |
           source ../scripts/embedded-postgres-tests.sh
           cargo nextest run --locked --profile ci --no-default-features --tests \
@@ -1995,10 +2150,6 @@ jobs:
       - name: cargo test (embedded PostgreSQL integration binaries)
         working-directory: src-tauri
         timeout-minutes: 20
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: |
           source ../scripts/embedded-postgres-tests.sh
           cargo test --locked --no-default-features \
@@ -2007,19 +2158,11 @@ jobs:
 
       - name: cargo nextest (opt-in segmenter + dev-route features)
         working-directory: src-tauri
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: >-
           cargo nextest run --locked --profile ci --no-default-features
           --features textrun-segmenter,dev-signing-route --lib
 
       - name: cargo test doctests (workspace)
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: cargo test --locked --doc --workspace
 
   # ── External PostgreSQL role contract ────────────────────────────────────────
@@ -2036,8 +2179,9 @@ jobs:
   external-db-contract:
     name: external PostgreSQL role contract (api_db)
     runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
+    needs: [changes, pg-embed-warm]
+    # `!cancelled()` so a failed `pg-embed-warm` cannot skip this job.
+    if: ${{ !cancelled() && (needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true') }}
     permissions:
       contents: read
 
@@ -2054,14 +2198,27 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
           shared-key: external-db-contract
 
-      - name: Cache embedded PostgreSQL binaries
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      # The embedded harness needs a full PostgreSQL release. `pg-embed-warm`
+      # fetches it once per run (rationale there) so the four jobs that need
+      # it do not all hit Maven Central at once: #1523 and #1893 lost jobs to
+      # "HTTP 429 Too Many Requests fetching PostgreSQL 15.16.0". If that job
+      # failed, these steps are skipped and pg_embed downloads as before.
+      - name: Download embedded PostgreSQL binaries
+        id: pg-bin
+        if: needs.pg-embed-warm.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: ${{ runner.os == 'Windows' && '~\AppData\Local\pg-embed' || '~/.cache/pg-embed' }}
-          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
+          name: pg-embed-bin-linux
+          path: ${{ runner.temp }}/pg-embed-bin
+
+      - name: Unpack embedded PostgreSQL binaries
+        if: steps.pg-bin.outcome == 'success'
+        run: mkdir -p ~/.cache && tar -C ~/.cache -xpf "$RUNNER_TEMP/pg-embed-bin/pg-embed.tar"
 
       - name: Install Linux system dependencies
         # Same retry/timeout budget as every copy of this step in this file:
@@ -2110,8 +2267,6 @@ jobs:
         timeout-minutes: 20
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: >-
           cargo test --locked --no-default-features --test api_db
           external_pg_roles -- --test-threads=1
@@ -2124,8 +2279,9 @@ jobs:
   tauri-prover-tests:
     name: tauri ZK prover tests
     runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
+    needs: [changes, pg-embed-warm]
+    # `!cancelled()` so a failed `pg-embed-warm` cannot skip this job.
+    if: ${{ !cancelled() && (needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true') }}
     permissions:
       contents: read
 
@@ -2147,26 +2303,27 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
           key: prover
 
-      # The embedded harness downloads a full PostgreSQL release from Maven
-      # Central. Four jobs need it, and enough parallel runs get throttled:
-      # #1523 lost its prover job to
-      # "HTTP 429 Too Many Requests fetching PostgreSQL 15.16.0".
-      #
-      # This is not a trust shortcut. pg_embed verifies every acquisition
-      # against the SHA-256 digests pinned in `pg-embed-local/src/pg_fetch.rs`
-      # and refuses a tree whose retained marker does not match, so a poisoned
-      # or truncated cache fails closed exactly as a poisoned download does.
-      #
-      # Keyed on that same file, which holds both `PG_V15` and those digests, so
-      # changing either invalidates the cache rather than serving stale bytes.
-      - name: Cache embedded PostgreSQL binaries
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      # The embedded harness needs a full PostgreSQL release. `pg-embed-warm`
+      # fetches it once per run (rationale there) so the four jobs that need
+      # it do not all hit Maven Central at once: #1523 and #1893 lost jobs to
+      # "HTTP 429 Too Many Requests fetching PostgreSQL 15.16.0". If that job
+      # failed, these steps are skipped and pg_embed downloads as before.
+      - name: Download embedded PostgreSQL binaries
+        id: pg-bin
+        if: needs.pg-embed-warm.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: ${{ runner.os == 'Windows' && '~\AppData\Local\pg-embed' || '~/.cache/pg-embed' }}
-          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
+          name: pg-embed-bin-linux
+          path: ${{ runner.temp }}/pg-embed-bin
+
+      - name: Unpack embedded PostgreSQL binaries
+        if: steps.pg-bin.outcome == 'success'
+        run: mkdir -p ~/.cache && tar -C ~/.cache -xpf "$RUNNER_TEMP/pg-embed-bin/pg-embed.tar"
 
       - name: Install Linux system dependencies
         timeout-minutes: 50
@@ -2221,12 +2378,15 @@ jobs:
       # out — see scripts/embedded-postgres-tests.sh for why it cannot share a
       # parallel run, and the serial job in `tauri desktop unit tests` for
       # where it does run.
+      # Step cap: this step boots embedded PostgreSQL, so a stalled PostgreSQL
+      # download or boot otherwise runs to GitHub's 6 h job limit (#1907 sat
+      # ~4.5 h on Maven Central HTTP 429s). It normally takes 19-26 min,
+      # build included; 60 min leaves room for a cold cache.
       - name: cargo nextest (olympus-desktop, prover + zk-test-utils)
         working-directory: src-tauri
+        timeout-minutes: 60
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: |
           source ../scripts/embedded-postgres-tests.sh
           cargo nextest run --locked --profile ci --features prover,zk-test-utils --tests \

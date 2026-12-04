@@ -434,7 +434,69 @@ fn pick_free_port() -> u16 {
     l.local_addr().expect("local addr").port()
 }
 
+/// Per-run record that pg_embed already failed to download PostgreSQL.
+///
+/// nextest runs every test in its own process, so the in-process `HARNESS`
+/// cache cannot carry a failed boot to the next test. Without this, every
+/// embedded-PG test repeats pg_embed's full download retry (~2 min), and the
+/// `embedded-postgres` test group runs them one at a time: one Maven Central
+/// `429` burst kept a CI job in `cargo nextest` for over four hours before it
+/// was cancelled.
+///
+/// Keyed on `NEXTEST_RUN_ID`, so the record never outlives the run that wrote
+/// it, and inert without it: under plain `cargo test` a binary is one process
+/// and `HARNESS` already replays its first failure.
+fn download_failure_record() -> Option<PathBuf> {
+    let run_id = std::env::var("NEXTEST_RUN_ID").ok()?;
+    if run_id.is_empty()
+        || !run_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return None;
+    }
+    Some(
+        std::env::temp_dir() // nosemgrep: rust.lang.security.temp-dir.temp-dir
+            .join("olympus-tests")
+            .join(format!("pg-download-failed-{run_id}")),
+    )
+}
+
+fn earlier_download_failure() -> Option<String> {
+    let path = download_failure_record()?;
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+fn record_download_failure(error: &str) {
+    use std::io::Write;
+    let Some(path) = download_failure_record() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // `create_new` is O_CREAT|O_EXCL: it never follows a pre-planted symlink,
+    // and when several tests fail at once the first one's error is kept.
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        let _ = file.write_all(error.as_bytes());
+    }
+}
+
 async fn start_embedded_pg(data_root: &std::path::Path, port: u16) -> PgEmbed {
+    if let Some(first) = earlier_download_failure() {
+        panic!(
+            "PG setup (initdb): not retrying the PostgreSQL download, because an \
+             earlier test in this nextest run already failed it: {first}"
+        );
+    }
     let data_dir = data_root.join("olympus-pg");
     let settings = PgSettings {
         database_dir: data_dir.clone(),
@@ -453,7 +515,12 @@ async fn start_embedded_pg(data_root: &std::path::Path, port: u16) -> PgEmbed {
         ..Default::default()
     };
     let mut pg = PgEmbed::new(settings, fetch).await.expect("PgEmbed::new");
-    pg.setup().await.expect("PG setup (initdb)");
+    if let Err(error) = pg.setup().await {
+        if matches!(error, pg_embed::pg_errors::Error::DownloadFailure(_)) {
+            record_download_failure(&format!("{error:?}"));
+        }
+        panic!("PG setup (initdb): {error:?}");
+    }
     // MUST mirror `src-tauri/src/db/embedded.rs::patch_pg_conf` and run BEFORE
     // `start_db()`. On Windows with Hyper-V/WSL, postgres resolving
     // "localhost" tries ::1 first, hits "Permission denied", and

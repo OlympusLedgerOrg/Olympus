@@ -8,12 +8,21 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { repoRoot } from "../src/repo.mjs";
 
 const SERVER_PATH = fileURLToPath(new URL("../src/mcp-server.mjs", import.meta.url));
+
+test(".mcp.json keeps the two-tool Ollama discovery subset", () => {
+  const config = JSON.parse(readFileSync(join(repoRoot(), ".mcp.json"), "utf8"));
+  const env = config.mcpServers.wiserepo.env;
+  assert.equal(env.WISEREPO_MCP_TOOLS, "olympus_context,repo_qa");
+  assert.equal(env.WISEREPO_OLLAMA_MODEL, "qwen2.5-coder:7b-instruct");
+});
 
 test(
   "MCP stdio server completes a handshake, lists its tools and answers a no-model call",
@@ -23,6 +32,9 @@ test(
       command: process.execPath,
       args: [SERVER_PATH],
       cwd: repoRoot(),
+      // Pin the full catalog so a WISEREPO_MCP_TOOLS inherited from the
+      // developer's shell cannot turn this test into a subset test.
+      env: { ...process.env, WISEREPO_MCP_TOOLS: "" },
       stderr: "ignore",
     });
     const client = new Client({ name: "wiserepo-test", version: "0.0.0" }, { capabilities: {} });
@@ -56,3 +68,39 @@ test(
     }
   },
 );
+
+test("MCP stdio server exposes only the configured tool subset", { timeout: 120_000 }, async () => {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [SERVER_PATH],
+    cwd: repoRoot(),
+    env: { ...process.env, WISEREPO_MCP_TOOLS: "olympus_context,repo_qa" },
+    stderr: "ignore",
+  });
+  const client = new Client(
+    { name: "wiserepo-subset-test", version: "0.0.0" },
+    { capabilities: {} },
+  );
+  try {
+    await client.connect(transport);
+
+    const { tools } = await client.listTools();
+    assert.deepEqual(
+      tools.map((tool) => tool.name),
+      ["olympus_context", "repo_qa"],
+    );
+
+    // A tool outside the allowlist is not merely hidden from tools/list: a
+    // caller that names it directly is refused rather than paying for context
+    // it was never shown.
+    const hidden = await client.callTool({ name: "circuit_status", arguments: {} });
+    assert.equal(hidden.isError, true);
+    const hiddenText = hidden.content?.[0]?.text ?? "";
+    assert.match(hiddenText, /not exposed|WISEREPO_MCP_TOOLS/);
+
+    const visible = await client.callTool({ name: "olympus_context", arguments: {} });
+    assert.ok(!visible.isError, visible.content?.[0]?.text ?? "olympus_context failed");
+  } finally {
+    await client.close();
+  }
+});

@@ -57,6 +57,16 @@ pub enum ExistenceError {
     WrongIndices(usize),
     #[error("pathIndices must be 0 or 1, got {0} at position {1}")]
     InvalidIndex(u8, usize),
+    /// Mirrors the circuit's `Num2BitsStrict(depth)` range check on
+    /// `leafIndex`: a value that does not fit in `DEPTH` bits can never be
+    /// proven, and must not be silently truncated to its low bits.
+    #[error("leaf_index {0} does not fit in {DEPTH} bits")]
+    LeafIndexTooWide(u64),
+    /// Mirrors the circuit's `leafIndex === indexAccum[depth]` constraint:
+    /// `pathIndices`, read LSB-first, must reconstruct `leafIndex`, so a path
+    /// for one leaf position cannot be presented under another's index.
+    #[error("pathIndices reconstruct leaf index {reconstructed}, but leaf_index is {leaf_index}")]
+    IndexMismatch { leaf_index: u64, reconstructed: u64 },
     #[error("leaf_index must be < tree_size when tree_size > 0")]
     IndexOutOfBounds,
     #[error("Computed Merkle root does not match claimed root")]
@@ -96,6 +106,23 @@ impl ExistenceWitness {
             if idx > 1 {
                 return Err(ExistenceError::InvalidIndex(idx, i));
             }
+        }
+        // Defence in depth — the circuit enforces both of these, so a witness
+        // failing them would only fail later, at proving time. Checking here
+        // turns that into a typed rejection at construction.
+        if leaf_index >> DEPTH != 0 {
+            return Err(ExistenceError::LeafIndexTooWide(leaf_index));
+        }
+        // LSB first, matching the circuit's `pow2` accumulation order.
+        let reconstructed = path_indices
+            .iter()
+            .enumerate()
+            .fold(0u64, |acc, (i, &bit)| acc | (u64::from(bit) << i));
+        if reconstructed != leaf_index {
+            return Err(ExistenceError::IndexMismatch {
+                leaf_index,
+                reconstructed,
+            });
         }
         if tree_size > 0 && leaf_index >= tree_size {
             return Err(ExistenceError::IndexOutOfBounds);
@@ -174,6 +201,12 @@ mod tests {
         vec![0u8; DEPTH]
     }
 
+    // LSB-first bit decomposition of `leaf_index` — the only `path_indices`
+    // `new` accepts for that index.
+    fn bits_of(leaf_index: u64) -> Vec<u8> {
+        (0..DEPTH).map(|i| ((leaf_index >> i) & 1) as u8).collect()
+    }
+
     // For the "valid Merkle path" tests we compute the root from a known leaf
     // and path so verify_merkle_root() returns Ok.
     fn root_for(leaf: Fr, path: &[Fr], indices: &[u8]) -> Fr {
@@ -216,8 +249,30 @@ mod tests {
 
     #[test]
     fn new_rejects_index_out_of_bounds_when_tree_nonempty() {
-        let r = ExistenceWitness::new(Fr::zero(), 5, 5, Fr::zero(), zero_path(), zero_indices());
+        let r = ExistenceWitness::new(Fr::zero(), 5, 5, Fr::zero(), zero_path(), bits_of(5));
         assert!(matches!(r, Err(ExistenceError::IndexOutOfBounds)));
+    }
+
+    #[test]
+    fn new_rejects_indices_that_do_not_reconstruct_leaf_index() {
+        // Bits for 5 (0b101) presented under leaf_index 4 (0b100).
+        let r = ExistenceWitness::new(Fr::zero(), 4, 10, Fr::zero(), zero_path(), bits_of(5));
+        assert!(matches!(
+            r,
+            Err(ExistenceError::IndexMismatch {
+                leaf_index: 4,
+                reconstructed: 5
+            })
+        ));
+    }
+
+    #[test]
+    fn new_rejects_leaf_index_wider_than_depth() {
+        // 2^DEPTH has all-zero low DEPTH bits: without the range check it
+        // would "reconstruct" from zero_indices() under truncation.
+        let wide = 1u64 << DEPTH;
+        let r = ExistenceWitness::new(Fr::zero(), wide, 0, Fr::zero(), zero_path(), zero_indices());
+        assert!(matches!(r, Err(ExistenceError::LeafIndexTooWide(n)) if n == wide));
     }
 
     #[test]
@@ -264,7 +319,7 @@ mod tests {
             10,
             Fr::from(7u64),
             zero_path(),
-            zero_indices(),
+            bits_of(3),
         )
         .unwrap();
         let s = w.public_signals();
@@ -282,7 +337,7 @@ mod tests {
             10,
             Fr::from(7u64),
             zero_path(),
-            zero_indices(),
+            bits_of(3),
         )
         .unwrap();
         let inputs = w.circom_inputs();

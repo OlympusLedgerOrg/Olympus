@@ -38,7 +38,8 @@ are valid history; new ADRs use the `ADR-NNNN-` form.
 | [ADR-0043](ADR-0043-local-secret-storage-and-recovery.md)              | Local secret storage and recovery — OS-keychain-first with encrypted-blob fallback | Proposed (2026-08-11; research/design only)                  |
 | [ADR-0044](ADR-0044-smt-root-attestation.md)                           | BLAKE3 CD-HS-ST SMT root attestation                                               | Accepted, implemented (2026-08-13)                           |
 | [ADR-0045](ADR-0045-leave-groth16.md)                                  | Leave Groth16: signed plain Merkle paths replace every Circom circuit              | Proposed (2026-12-02)                                        |
-| [ADR-0046](ADR-0046-post-quantum-requirements-per-artifact-class.md)   | Post-quantum requirements per artifact class                                       | Proposed (2026-12-03). Decision document only — no code, no dependency, no migration, no wire-format change |
+| [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md)                        | SLH-DSA replaces ML-DSA, and signs every checkpoint                                | Proposed (2026-12-03)                                        |
+| [ADR-0047](ADR-0047-post-quantum-requirements-per-artifact-class.md)   | Post-quantum requirements per artifact class                                       | Proposed (2026-12-03). Decision document only — no code, no dependency, no migration, no wire-format change |
 
 When adding an ADR: pick the next unused number, use the `ADR-NNNN-slug.md`
 naming form, include a Status line near the top, and add a row here in the

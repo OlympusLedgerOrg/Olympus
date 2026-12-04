@@ -1448,6 +1448,25 @@ fn sign_smt_root(
     ))
 }
 
+/// BJJ-EdDSA-sign a persistence-challenge answer (ADR-0031 §4), reduced mod l,
+/// returning `(r8x, r8y, s)` as canonical decimal `Fr` strings — the same
+/// encoding the checkpoint rows use. The digest, including the nonce and
+/// status, comes from `olympus_crypto::persistence_challenge_message`.
+#[cfg(feature = "federation")]
+pub(crate) fn sign_persistence_challenge(
+    bjj_key: &[u8; 32],
+    answer: &olympus_crypto::PersistenceChallengeAnswer<'_>,
+) -> Result<SigTriple, String> {
+    let msg = digest_to_subgroup_scalar(&olympus_crypto::persistence_challenge_message(answer));
+    let sig = crate::zk::witness::baby_jubjub::sign(bjj_key, msg)
+        .map_err(|e| format!("BJJ sign persistence challenge: {e}"))?;
+    Ok((
+        fr_to_decimal(&sig.r8x),
+        fr_to_decimal(&sig.r8y),
+        fr_to_decimal(&sig.s),
+    ))
+}
+
 /// Verify a persisted one-leaf append proof and its authority signature.
 /// Returns the exact message scalar signed by BJJ for bundle export.
 pub fn verify_append_transition(

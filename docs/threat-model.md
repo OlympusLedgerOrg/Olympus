@@ -84,11 +84,11 @@ What Olympus has today, stated plainly:
 - Federation transport is Tor, whose onion identity and handshakes are also
   elliptic-curve.  External RFC 3161 and Sigstore/Rekor timestamps are
   RSA/ECDSA and will break independently of anything Olympus does.
-- The post-quantum work that exists is **not shipped**.  ADR-0035 defines an
-  Ed25519 + ML-DSA hybrid envelope and implements it behind an `ml-dsa`
-  feature that no build enables.  ADR-0038 defines a post-quantum envelope
-  format and has conformance vectors, but no ML-KEM code exists.  SLH-DSA is
-  not implemented.
+- The Rust hybrid signature envelope supports Ed25519 and SLH-DSA-SHA2-256s
+  behind an optional feature (ADR-0046). The live dataset and signed-request
+  paths still require classical signatures. ADR-0038's post-quantum
+  encryption envelope has conformance vectors. Its ML-KEM implementation is
+  future work.
 
 What this means for a claim:
 
@@ -99,10 +99,10 @@ shipped.  No claim above roughly **85-bit** quantum collision resistance is
 made for any signed artifact built on a 32-byte digest until the ledger hash
 itself is widened, because widening only the signed digest would not raise
 record integrity.  The SBT and quorum statements use a different construction,
-and their exact bound is an open question in ADR-0046.  The
+and their exact bound is an open question in ADR-0047.  The
 per-artifact requirements, including which classes need confidentiality, which
 need future re-verification, and which need neither, are decided in
-[ADR-0046](adr/ADR-0046-post-quantum-requirements-per-artifact-class.md).
+[ADR-0047](adr/ADR-0047-post-quantum-requirements-per-artifact-class.md).
 
 ---
 
@@ -210,7 +210,7 @@ Document → Canonicalize → Hash → Merkle Tree → Signed Checkpoint → Roo
   resistance (not 128-bit), and the elliptic-curve signatures, the API-key
   derivation, the redaction and ZK privacy, and the Tor transport are not
   post-quantum.  See [The Quantum Adversary](#the-quantum-adversary) and
-  [ADR-0046](adr/ADR-0046-post-quantum-requirements-per-artifact-class.md).
+  [ADR-0047](adr/ADR-0047-post-quantum-requirements-per-artifact-class.md).
 
 ---
 

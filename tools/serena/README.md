@@ -2,9 +2,75 @@
 
 Project-scoped [Serena](https://github.com/oraios/serena) MCP server: LSP-backed
 symbol navigation and symbol-scoped edits. `.mcp.json` registers it and
-`AGENTS.md` says when to reach for it; this file owns the setup. Codex does not
-read `.mcp.json` — its registration snippet lives in `tools/wiserepo/README.md`
-and is the same shape for both servers.
+`AGENTS.md` says when to reach for it; this file owns the setup. It is
+**disabled locally** — its 23 tool schemas cost 6,669 tokens on every request
+(9,862 pretty-printed; measured below), and `code_search` / `rg` answer symbol
+location for free — through
+`disabledMcpjsonServers` in `.claude/settings.local.json` (local, gitignored;
+never the committed `.mcp.json`). Codex does not read `.mcp.json` — its
+registration snippet lives in `tools/wiserepo/README.md` and is the same shape
+for both servers.
+
+## What it costs, and when it earns it
+
+Measured 2026-12-04 against Serena 2.1.0 in this checkout: the MCP `tools/list`
+captured from the running server, tokenised with `cl100k_base` (the `o200k`
+count is within 3%).
+
+| Interface                                            | Tools | Compact JSON | Pretty JSON |
+| ---------------------------------------------------- | ----- | ------------ | ----------- |
+| `--agent-interface tools` (the launcher's default)   | 23    | 6,669        | 9,862       |
+| `--agent-interface repl`                             | 2     | 1,052        | 1,231       |
+
+The ~7.7k still quoted in `AGENTS.md` sits between those two serialisations of
+the same 23 schemas; the difference is tokenizer and formatting, not content.
+For scale, the median file under `src-tauri/src` is 3,319 tokens (165 files, p90
+10,460) and wiserepo's two-tool subset is 228, so **the full interface costs
+about two typical (median) Rust files — on every request**.
+
+**Break-even rule.** The schema is paid per request; the saving is collected per
+call. Serena earns its place when it removes, on average per request, at least
+two typical files of reading — in practice when the work is symbol-level and
+repeated:
+
+- renames and symbol-scoped edits, which change a function without reading its
+  file (`rename_symbol`, `replace_symbol_body`);
+- "who calls this" over a widely used function, where `rg` also returns comments,
+  strings and same-named items from other crates (`find_referencing_symbols`);
+- orientation in a large unfamiliar file (`get_symbols_overview`).
+
+It loses on one-off "where is X" lookups (`code_search` / `rg` are free), on
+non-code files (Markdown, YAML, SQL, generated JSON — no symbols to find), and on
+security or crypto verdicts, which read the source regardless.
+
+### The REPL interface, measured
+
+`--agent-interface repl` replaces the 23 schemas with `serena_repl` (947 tokens)
+plus `initial_instructions` (103), and runs the same engine behind a Python REPL.
+Set `SERENA_AGENT_INTERFACE=repl` in the server's environment to launch it
+through the launcher; the default stays `tools`.
+A real cross-file rename driven through it here — `configured_threshold` to
+`default_quorum_threshold`, touching `src-tauri/src/quorum/mod.rs` and
+`src-tauri/src/api/credentials/quorum.rs` — went like this:
+
+- `initial_instructions` returns the manual (7,564 chars, ≈1,900 tokens) **and
+  the session id every `serena_repl` call must pass as `session`**. Cold
+  rust-analyzer: 76 s; warm: 15 s. A session pays that once.
+- The manual's examples call bare `lsp.find_symbol`; the real namespace is one
+  entrypoint object `s` — `s.lsp.*`, `s.edit.*`, `s.fs.*`. The wrappers expose
+  only `(*args, **kwargs)`, so argument names come from the tools-mode schema
+  (`name_path`, `relative_path`, `new_name`).
+- `s.lsp.find_referencing_symbols(name_path=..., relative_path=...)` returned
+  both references in 653 chars (≈180 tokens); the first call took 38 s while the
+  language server answered.
+- `s.lsp.rename_symbol(name_path=..., relative_path=..., new_name=...)` applied
+  both references plus the definition in 469 ms and returned a 93-character
+  confirmation. `cargo check -p olympus-desktop --tests` confirms it compiles.
+
+So the REPL is ~1.1k tokens of schema instead of ~6.7k, in exchange for writing
+calls as Python, reading one manual per session, and threading a session id. In a
+long refactor session that is a clear win; for a single edit the manual costs
+more than the schema saves, and the 23-tool interface stays the default here.
 
 ## Install into its own venv
 
@@ -37,9 +103,34 @@ to <repo>\.serena\project.yml`). `.serena/` is gitignored here.
 | Variable                   | Default          | Meaning                                                                                                 |
 | -------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------- |
 | `SERENA_BIN`               | `serena` on PATH | the Serena executable the launcher spawns                                                               |
+| `SERENA_AGENT_INTERFACE`   | `tools`          | `tools` (one tool per operation) or `repl` (~1.1k schema tokens); any other value fails the launcher      |
 | `SERENA_NODE`              | `node`           | interpreter for the launcher; set it when a client's PATH lacks node (same as `WISEREPO_NODE`)          |
 | `SERENA_PROJECT_ROOT`      | this checkout    | overrides the pinned cwd; a relative value resolves against the caller's cwd                            |
 | `SERENA_REQUIRE_HANDSHAKE` | unset            | when set (any value but `0`/`false`), a run without `SERENA_BIN` fails instead of skipping; CI sets `1` |
+| `SERENA_USAGE_REPORTING`   | unset (on)       | `false` disables the startup usage ping; `.mcp.json` sets it for this project |
+
+## Network behavior
+
+Serena is local for code intelligence: indexing, symbol search and diagnostics
+run on this machine, and no source, file names, prompts or tool results are
+uploaded to Serena's authors or a model. The MCP client is separate; a cloud
+client may send tool results to its own model.
+
+Serena's own runtime requests are limited to:
+
+- a startup usage ping to `https://oraios-software.de/serena_usage.php` (OS,
+  version, language backend, context, agent interface and dashboard flag; no
+  project path or source) — `.mcp.json` sets `SERENA_USAGE_REPORTING=false`, so
+  this project skips it. Clients that do not read `.mcp.json` need the same
+  variable in their own server environment;
+- when the dashboard is enabled, a startup news fetch and PyPI version check;
+  opening the dashboard page also loads Google Fonts, jsDelivr and banner
+  metadata. The dashboard listens on 127.0.0.1, and these requests carry no
+  source. The global `web_dashboard` setting is left alone; and
+- first-use downloads of missing language-server dependencies (pinned and
+  integrity-checked where Serena manages the download). They are downloads, not
+  uploads. The language server and cargo are separate programs and may have their
+  own network behavior.
 
 ## Freebuff
 
@@ -65,12 +156,17 @@ repo. Launched that way Serena starts with no project activated (its log reads
 calls `activate_project`. `--context ide` is Serena's single-project context, so
 the project is fixed at startup rather than switched mid-session.
 
-The launcher also pins `--agent-interface tools`. That setting lives in
+The launcher also sets `--agent-interface` to `tools` by default. That setting
+lives in
 `~/.serena/serena_config.yml`; a fresh config (a CI runner's clean home) selects
 the REPL interface, which exposes `serena_repl` instead of one tool per
 operation, so `find_symbol` and the rest disappear while the server still starts.
 This repository wants the per-operation tools, so the launcher asks for them
 explicitly rather than inheriting whatever the machine configured.
+`SERENA_AGENT_INTERFACE=repl` opts into the REPL interface deliberately (see
+"The REPL interface, measured" below); any other value fails the launcher with
+a message naming the two it accepts, rather than silently falling back to the
+machine's setting.
 
 The web dashboard follows `~/.serena/serena_config.yml`, which has
 `web_dashboard: true` and `web_dashboard_open_on_launch: false`: it listens on
