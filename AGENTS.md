@@ -206,14 +206,16 @@ cargo test -p olympus-desktop --features prover,zk-test-utils --test zk_soundnes
 
 ## PR review etiquette
 
-Third-party CodeRabbit behaviour, observed from outside; only `.coderabbit.yaml`
-is under this repo's control. Accurate-as-observed, not invariants.
+Third-party service behaviour, observed from outside: nothing here implements or
+verifies it, and the only part this repo controls is `.coderabbit.yaml`.
+Accurate-as-observed, not invariants.
 
-- Reply to every finding with `@coderabbitai` (replies feed its learnings).
-- ~10 reviews/developer/hour (Pro Plus), rolling and *adaptive* — a ceiling, not
-  a budget; **pushing** spends it, so batch fixes into one push per round
-  (`.coderabbit.yaml` sets the commit cap).
-- "Review triggered" is not confirmation — the bot edits it into the rate-limit
+- Reply to every finding by mentioning `@coderabbitai` — replies feed its learnings
+  database.
+- **About 10 reviews per developer per hour** (Pro Plus), rolling and *adaptive* — a
+  ceiling, not a budget; **pushing** spends it, so batch fixes into one push per
+  round (the commit cap is `.coderabbit.yaml`'s setting).
+- "Review triggered" is not confirmation — the bot *edits* it into the rate-limit
   warning. Ask `@coderabbitai rate limit`; a blocked push costs nothing.
 
 ## graphify
@@ -225,16 +227,21 @@ follow the installed Graphify instructions first.
   `graphify-out/graph.json` exists; `graphify path` / `explain` / `section` for
   relationships and focused concepts.
 - There is **no `graphify-out/wiki/index.md`** — do not send a reader to one.
-  `GRAPH_REPORT.md` is the only generated prose report: `rg` the section you need.
-  `graph.json` is the CLI's input, not documentation: query it with
-  `graphify query` / `graphify path`, never `cat`, `grep` or read it whole.
-- **Querying `graph.json` responsibly.** Use the graph MCP tool or a read-only
-  `python3` / `jq` script with filters, hop limits and output caps. Search exact
-  symbols/modules first (top 10–20), then 1–2 hops or shortest paths; print only
-  IDs, labels, edge types, provenance and `source_location`, never a large
-  subgraph. The graph is a map, not ground truth: open the source before
-  reporting implementation or security details, and fall back to targeted `rg`
-  if it is stale, failing or missing a symbol, saying so rather than guessing.
+  `GRAPH_REPORT.md` is the only generated prose report, ~111 KB (≈28k tokens):
+  never read it whole, `rg` the section you need. `graph.json` (~18 MB, ≈4.5M
+  tokens) is the CLI's input, not documentation: query it with `graphify query` /
+  `graphify path`, never `cat`, `grep` or read the file itself.
+- **Querying `graph.json` responsibly.** Start with the graph MCP tool, or a
+  read-only `python3` / `jq` script with explicit filters, hop limits and output
+  caps. Search by exact symbol, module, file or concept label first (top 10–20
+  matches), then traverse 1–2 hop neighbourhoods or shortest paths between named
+  nodes before widening. Print only node IDs, labels, edge types, provenance
+  (`EXTRACTED` vs `INFERRED`, where present) and `source_location`; never dump a
+  large subgraph. The graph is a navigation map, not ground truth: open the
+  specific source lines before reporting implementation details or security
+  invariants, and say so when the graph lacks a connection rather than guessing.
+  If the tool fails, is stale or misses a symbol, say so and fall back to
+  targeted `rg` / reads of specific paths, not a broad graph dump.
 - Dirty `graphify-out/` is expected after hooks or incremental updates; only stale
   or wrong output is a reason to skip graphify. It is gitignored: never commit it.
   `graphify update .` keeps it current (AST-only, no API cost).
