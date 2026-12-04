@@ -44,10 +44,9 @@ its fixed-width journal claim.
 ## Receipt compatibility and re-proving
 
 The guest, the host-side prover and both verifiers are pinned to
-`risc0-zkvm 3.1.0` (`risc0-circuit-recursion` 4.1.0). The guest image ID is
-`c39a8c6b…6f30`; it replaced the 3.0.5 guest's `ab7f2f33…8e9d`, so a receipt
-for the old image is rejected even when it was proven with 3.1.0 and must be
-re-proven against the current guest.
+`risc0-zkvm 3.1.0` (`risc0-circuit-recursion` 4.1.0). The `olympus-crypto`
+0.2.0 rebuild pins guest image ID `83efd7ad…d79e`. Receipts for the earlier
+images must be re-proven against the current guest.
 RISC Zero binds the succinct verifier parameters into verification: a receipt
 names the parameters digest it was produced under, and the verifier accepts
 exactly one. 4.1.0 is a different recursion circuit, so the accepted digest

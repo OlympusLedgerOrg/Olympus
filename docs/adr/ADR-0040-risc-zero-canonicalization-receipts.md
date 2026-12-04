@@ -105,7 +105,7 @@ deliberately no path that accepts both control roots.
 **Guest image change (2026-12).** The verifier-side bump above deliberately
 kept the guest on 3.0.5 so the image ID stayed `ab7f2f33…8e9d`. Moving the
 guest to 3.1.0 changed the combined user-and-kernel program bytes, so the
-accepted image ID is now
+accepted image ID at that cutover was
 `c39a8c6b111516cd3a8f9fbd4252393090166005596b4715ee7eb906b1ec6f30`. The
 96-byte `OLYCAN01` journal, the BLAKE3 source and canonical commitments, the
 Poseidon section-commitment derivation, and the Groth16 artifacts are
@@ -113,6 +113,12 @@ unchanged; the claim `version` stays `1`. Under the guest-identity rule above,
 a receipt for the old image no longer verifies, even if it was proven with
 3.1.0: it must be re-proven against the new guest. As with the verifier bump,
 there is no path that accepts both image IDs.
+
+**SLH-DSA migration re-pin.** Rebuilding the guest with `olympus-crypto` 0.2.0
+changed the combined program image ID to
+`83efd7adbd4944f3654f328f663f8ace07bfcc4e41dab3d443ad298046add79e` using the
+same RISC Zero toolchain. Receipts from earlier images require re-proving.
+The 96-byte journal and claim version stay the same.
 
 ## Canonicalization claim journal
 

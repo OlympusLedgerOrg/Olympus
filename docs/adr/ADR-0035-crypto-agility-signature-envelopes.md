@@ -63,6 +63,11 @@ hybrid leg.
 
 ### ML-DSA-65 leg (`ml-dsa` feature, 2026-11-30)
 
+> **Replaced by ADR-0046.** The ML-DSA-65 leg described in this section was
+> removed and replaced by an SLH-DSA-SHA2-256s leg behind the `slh-dsa` feature,
+> and `verify(HybridRequired)` no longer exists: hybrid verification is
+> `verify_hybrid_with_keys` only. The text below is kept as history.
+
 `olympus-crypto`'s `ml-dsa` feature (off by default) implements the hybrid
 leg with RustCrypto `ml-dsa` 0.1.2. Builds without it are unchanged: they still
 fail `HybridRequired` closed. With it:

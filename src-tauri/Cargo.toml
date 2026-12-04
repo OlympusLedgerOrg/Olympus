@@ -42,6 +42,8 @@ default = [ "prover", "textrun-segmenter" ]
 # cutting build time. `default = ["prover"]` keeps default/production builds
 # byte-identical to before.
 prover = [ "dep:ark-circom" ]
+# Exercise the SLH-DSA verifier in signed-request tests when opted in.
+slh-dsa = [ "olympus-crypto/slh-dsa" ]
 # Linux/WSL2-only local RISC Zero prover. Receipt verification is always
 # compiled; native Windows builds intentionally omit this feature because the
 # upstream proving toolchain does not support Windows.
