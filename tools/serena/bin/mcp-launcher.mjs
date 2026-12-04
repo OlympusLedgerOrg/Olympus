@@ -40,19 +40,45 @@ export function resolveLaunchRoot(env = process.env) {
  * pinned cwd below makes meaningful; without it Serena loads no project and
  * every symbol tool fails.
  *
- * `--agent-interface tools` is pinned for the same reason: it must not depend on
- * the machine's `~/.serena/serena_config.yml`. A fresh config (CI's clean home)
+ * `--agent-interface` is pinned for the same reason: it must not depend on the
+ * machine's `~/.serena/serena_config.yml`. A fresh config (CI's clean home)
  * picks the REPL interface, which exposes `serena_repl` instead of one tool per
  * operation, so `find_symbol` and the rest vanish while the server still starts.
+ * `tools` is the default because `.mcp.json` promises the per-operation tools;
+ * `SERENA_AGENT_INTERFACE=repl` opts into the REPL interface deliberately (see
+ * the README section on its cost), and anything else fails instead of falling
+ * back to whatever the machine configured.
  */
-export function serenaArgs(extraArgs = []) {
+export const AGENT_INTERFACES = ["tools", "repl"];
+
+/**
+ * The `--agent-interface` value to launch with: `tools` unless
+ * `SERENA_AGENT_INTERFACE` names another supported interface.
+ *
+ * Throws rather than defaulting: a typo would otherwise start a server with an
+ * interface the client does not expect, which reads as "Serena has no symbol
+ * tools" instead of "the setting is wrong".
+ */
+export function agentInterface(env = process.env) {
+  const raw = (env.SERENA_AGENT_INTERFACE ?? "").trim();
+  if (!raw) return "tools";
+  if (!AGENT_INTERFACES.includes(raw)) {
+    throw new Error(
+      `SERENA_AGENT_INTERFACE="${raw}" is not a supported interface ` +
+        `(expected one of: ${AGENT_INTERFACES.join(", ")})`,
+    );
+  }
+  return raw;
+}
+
+export function serenaArgs(extraArgs = [], env = process.env) {
   return [
     "start-mcp-server",
     "--context",
     "ide",
     "--project-from-cwd",
     "--agent-interface",
-    "tools",
+    agentInterface(env),
     ...extraArgs,
   ];
 }
@@ -69,7 +95,19 @@ export function startServer({
   args = process.argv.slice(2),
 } = {}) {
   const command = env.SERENA_BIN || "serena";
-  const child = spawn(command, serenaArgs(args), {
+
+  let argv;
+  try {
+    argv = serenaArgs(args, env);
+  } catch (err) {
+    // A configuration error, not a crash: name the variable and the values it
+    // accepts, and exit non-zero so the client reports a failed server start.
+    process.stderr.write(`serena: ${err.message}\n`);
+    process.exitCode = 1;
+    return null;
+  }
+
+  const child = spawn(command, argv, {
     cwd: root,
     env,
     stdio: "inherit",

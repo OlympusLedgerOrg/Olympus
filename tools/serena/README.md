@@ -3,8 +3,9 @@
 Project-scoped [Serena](https://github.com/oraios/serena) MCP server: LSP-backed
 symbol navigation and symbol-scoped edits. `.mcp.json` registers it and
 `AGENTS.md` says when to reach for it; this file owns the setup. It is
-**disabled locally** — its 23 tool schemas cost ~7.7k tokens on every request,
-and `code_search` / `rg` answer symbol location for free — through
+**disabled locally** — its 23 tool schemas cost 6,669 tokens on every request
+(9,862 pretty-printed; measured below), and `code_search` / `rg` answer symbol
+location for free — through
 `disabledMcpjsonServers` in `.claude/settings.local.json` (local, gitignored;
 never the committed `.mcp.json`). Codex does not read `.mcp.json` — its
 registration snippet lives in `tools/wiserepo/README.md` and is the same shape
@@ -46,6 +47,8 @@ security or crypto verdicts, which read the source regardless.
 
 `--agent-interface repl` replaces the 23 schemas with `serena_repl` (947 tokens)
 plus `initial_instructions` (103), and runs the same engine behind a Python REPL.
+Set `SERENA_AGENT_INTERFACE=repl` in the server's environment to launch it
+through the launcher; the default stays `tools`.
 A real cross-file rename driven through it here — `configured_threshold` to
 `default_quorum_threshold`, touching `src-tauri/src/quorum/mod.rs` and
 `src-tauri/src/api/credentials/quorum.rs` — went like this:
@@ -100,6 +103,7 @@ to <repo>\.serena\project.yml`). `.serena/` is gitignored here.
 | Variable                   | Default          | Meaning                                                                                                 |
 | -------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------- |
 | `SERENA_BIN`               | `serena` on PATH | the Serena executable the launcher spawns                                                               |
+| `SERENA_AGENT_INTERFACE`   | `tools`          | `tools` (one tool per operation) or `repl` (~1.1k schema tokens); any other value fails the launcher      |
 | `SERENA_NODE`              | `node`           | interpreter for the launcher; set it when a client's PATH lacks node (same as `WISEREPO_NODE`)          |
 | `SERENA_PROJECT_ROOT`      | this checkout    | overrides the pinned cwd; a relative value resolves against the caller's cwd                            |
 | `SERENA_REQUIRE_HANDSHAKE` | unset            | when set (any value but `0`/`false`), a run without `SERENA_BIN` fails instead of skipping; CI sets `1` |
@@ -158,6 +162,10 @@ the REPL interface, which exposes `serena_repl` instead of one tool per
 operation, so `find_symbol` and the rest disappear while the server still starts.
 This repository wants the per-operation tools, so the launcher asks for them
 explicitly rather than inheriting whatever the machine configured.
+`SERENA_AGENT_INTERFACE=repl` opts into the REPL interface deliberately (see
+"The REPL interface, measured" below); any other value fails the launcher with
+a message naming the two it accepts, rather than silently falling back to the
+machine's setting.
 
 The web dashboard follows `~/.serena/serena_config.yml`, which has
 `web_dashboard: true` and `web_dashboard_open_on_launch: false`: it listens on

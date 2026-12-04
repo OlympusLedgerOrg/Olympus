@@ -20,7 +20,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { resolveLaunchRoot, serenaArgs } from "../bin/mcp-launcher.mjs";
+import { agentInterface, resolveLaunchRoot, serenaArgs } from "../bin/mcp-launcher.mjs";
 
 const LAUNCHER = fileURLToPath(new URL("../bin/mcp-launcher.mjs", import.meta.url));
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -78,7 +78,9 @@ export const stopServer = async (child) => {
 };
 
 test("serenaArgs starts the stdio server in the single-project context", () => {
-  assert.deepEqual(serenaArgs(), [
+  // An explicit empty env, so a developer who exported
+  // SERENA_AGENT_INTERFACE for their own session cannot change the assertion.
+  assert.deepEqual(serenaArgs([], {}), [
     "start-mcp-server",
     "--context",
     "ide",
@@ -89,7 +91,7 @@ test("serenaArgs starts the stdio server in the single-project context", () => {
 
   // Client-supplied arguments are appended, never substituted: dropping the
   // pinned flags because a caller passed one would lose the project.
-  assert.deepEqual(serenaArgs(["--log-level", "DEBUG"]), [
+  assert.deepEqual(serenaArgs(["--log-level", "DEBUG"], {}), [
     "start-mcp-server",
     "--context",
     "ide",
@@ -100,6 +102,61 @@ test("serenaArgs starts the stdio server in the single-project context", () => {
     "DEBUG",
   ]);
 });
+
+test("SERENA_AGENT_INTERFACE picks the interface, defaulting to tools", () => {
+  assert.equal(agentInterface({}), "tools");
+  assert.equal(agentInterface({ SERENA_AGENT_INTERFACE: "" }), "tools");
+  assert.equal(agentInterface({ SERENA_AGENT_INTERFACE: "   " }), "tools");
+  assert.equal(agentInterface({ SERENA_AGENT_INTERFACE: "repl" }), "repl");
+  assert.equal(agentInterface({ SERENA_AGENT_INTERFACE: " repl " }), "repl");
+
+  // The switch lands in the argv Serena reads; client arguments still follow.
+  assert.deepEqual(serenaArgs(["--log-level", "DEBUG"], { SERENA_AGENT_INTERFACE: "repl" }), [
+    "start-mcp-server",
+    "--context",
+    "ide",
+    "--project-from-cwd",
+    "--agent-interface",
+    "repl",
+    "--log-level",
+    "DEBUG",
+  ]);
+
+  // A typo must not start the tools interface while the client expects repl.
+  assert.throws(
+    () => agentInterface({ SERENA_AGENT_INTERFACE: "replish" }),
+    /SERENA_AGENT_INTERFACE="replish".*tools, repl/,
+  );
+});
+
+test(
+  "an unsupported SERENA_AGENT_INTERFACE fails before spawning Serena",
+  { timeout: 30_000 },
+  async () => {
+    const child = spawn(process.execPath, [LAUNCHER], {
+      cwd: os.tmpdir(),
+      env: { ...process.env, SERENA_AGENT_INTERFACE: "replish" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+
+    const code = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("exit", resolve);
+    });
+
+    assert.equal(code, 1);
+    assert.match(stderr, /SERENA_AGENT_INTERFACE="replish"/);
+    assert.match(stderr, /tools, repl/);
+    // A config error, not a missing binary: nothing was spawned.
+    assert.doesNotMatch(stderr, /cannot start/);
+  },
+);
 
 test("resolveLaunchRoot defaults to this checkout, not the caller's cwd", () => {
   const root = resolveLaunchRoot({});
