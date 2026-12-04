@@ -619,12 +619,14 @@ root, for clients that read project-scoped config. Its full set of 6 tool
 schemas costs ~0.7k tokens on every request; the local `.mcp.json` exposes only
 `olympus_context,repo_qa` (~0.26k), and every MCP tool is also a shell command
 below (one `runTool()`, two entry points, so the shell covers the same work at
-no prompt cost). The local `.claude/settings.local.json` therefore keeps it
-**enabled** while rejecting Serena. The switch is the *local*, gitignored
-config — `disabledMcpjsonServers` in `.claude/settings.local.json`, and the
-server list in `~/.agents/mcp.json` for Freebuff — never the committed
-`.mcp.json`, which keeps the entry. MCP servers are loaded when a client
-starts, so restart the client after flipping the switch.
+no prompt cost). It is the only server the committed `.claude/settings.json`
+pre-approves; Serena is opt-in per client, because its 23 schemas cost ~7.7k
+tokens on every request. Enabling one is a per-client choice — approve `serena`
+in the client that wants it, or reject it with `disabledMcpjsonServers` in that
+machine's `.claude/settings.local.json` (gitignored) to stop the prompt; for
+Freebuff the list lives in `~/.agents/mcp.json`. Never in the committed
+`.mcp.json`, which keeps both entries. MCP servers are loaded when a client
+starts, so restart the client after a change.
 
 ## Registering it and calling it
 

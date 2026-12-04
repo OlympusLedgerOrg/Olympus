@@ -3,11 +3,13 @@
 Project-scoped [Serena](https://github.com/oraios/serena) MCP server: LSP-backed
 symbol navigation and symbol-scoped edits. `.mcp.json` registers it and
 `AGENTS.md` says when to reach for it; this file owns the setup. It is
-**disabled locally** — its 23 tool schemas cost 6,669 tokens on every request
+**opt-in** — its 23 tool schemas cost 6,669 tokens on every request
 (9,862 pretty-printed; measured below), and `code_search` / `rg` answer symbol
-location for free — through
-`disabledMcpjsonServers` in `.claude/settings.local.json` (local, gitignored;
-never the committed `.mcp.json`). Codex does not read `.mcp.json` — its
+location for free — so `.claude/settings.json` pre-approves only wiserepo and
+Claude Code asks before starting Serena. A client that should not even ask
+rejects it with `disabledMcpjsonServers` in its own local config
+(`.claude/settings.local.json`, gitignored); the committed `.mcp.json` keeps
+the entry either way. Codex does not read `.mcp.json` — its
 registration snippet lives in `tools/wiserepo/README.md` and is the same shape
 for both servers.
 

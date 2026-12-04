@@ -57,13 +57,13 @@ read only the files the task touches.
 Never read whole: `graphify-out/graph.json` (18 MB), `graphify-out/GRAPH_REPORT.md`
 (~113 KB — `rg` the section you need), `target/`, `node_modules/`.
 
-MCP: the committed config registers both servers; locally `.claude/settings.local.json`
-rejects Serena (23 schemas, ~7.7k tokens), while wiserepo exposes only
-`olympus_context,repo_qa` (~0.26k; `WISEREPO_MCP_TOOLS` changes it, the other four
-stay CLI-only). The same work runs free from the shell: the wiserepo CLI
-(`tools/wiserepo/README.md`) and `node tools/qwen-local/ask.mjs` (`ollama serve`
-must be running). See the tool READMEs for the switches; removing Serena from
-that rejection list turns it back on.
+MCP: the committed `.mcp.json` registers both servers, but `.claude/settings.json`
+pre-approves only wiserepo, which exposes only `olympus_context,repo_qa` (~0.26k;
+`WISEREPO_MCP_TOOLS` changes it, the other four stay CLI-only). Serena is opt-in
+per client (23 schemas, ~7.7k tokens on every request), so a client that has not
+approved it does not start it. The same work runs free from the shell: the
+wiserepo CLI (`tools/wiserepo/README.md`) and `node tools/qwen-local/ask.mjs`
+(`ollama serve` must be running). The tool READMEs own the costs and the knobs.
 
 ## Architecture
 
@@ -262,8 +262,8 @@ implementation-critical conclusions against source, tests and gates.
   source and running tests; never delegate the verdict to the local model or graph.
 - **Symbol location** — `code_search` / `rg -n` (no model): *where* a symbol is
   defined and *who* references it, never whether the change is correct. Qwen
-  explains code but is a 7B hint, not a finding; Serena stays disabled locally
-  (~7.7k tokens; `tools/serena/README.md` owns the switch).
+  explains code but is a 7B hint, not a finding; Serena is opt-in per client
+  (~7.7k tokens on every request; `tools/serena/README.md` owns the cost).
 
 `node tools/model-router/route.mjs "<task>" [--paths <path>]` names the tier and
 model; `tools/agent-policy/` owns the deny-set/path rules and the

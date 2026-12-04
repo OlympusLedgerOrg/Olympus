@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "enabledMcpjsonServers": ["wiserepo", "serena"],
+  "enabledMcpjsonServers": ["wiserepo"],
   "permissions": {
     "deny": [
       "Read(./graphify-out/**)",
