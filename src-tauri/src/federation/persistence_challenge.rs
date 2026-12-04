@@ -922,7 +922,7 @@ mod tests {
         );
         let long = "a".repeat(MAX_NONCE_BYTES + 1);
         assert_eq!(
-            parse_challenge_request(&req(1, HASH, "files", &long)),
+            parse_challenge_request(&req(1, &hash, "files", &long)),
             Err(ChallengeRequestError::InvalidNonce)
         );
         // The error text promises ASCII; a multi-byte nonce must not pass.
