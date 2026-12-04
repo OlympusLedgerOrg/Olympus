@@ -156,7 +156,8 @@ repo. Launched that way Serena starts with no project activated (its log reads
 calls `activate_project`. `--context ide` is Serena's single-project context, so
 the project is fixed at startup rather than switched mid-session.
 
-The launcher also pins `--agent-interface tools`. That setting lives in
+The launcher also pins `--agent-interface`, to `tools` by default. That
+setting lives in
 `~/.serena/serena_config.yml`; a fresh config (a CI runner's clean home) selects
 the REPL interface, which exposes `serena_repl` instead of one tool per
 operation, so `find_symbol` and the rest disappear while the server still starts.
