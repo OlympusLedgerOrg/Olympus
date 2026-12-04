@@ -2,9 +2,13 @@
 
 Project-scoped [Serena](https://github.com/oraios/serena) MCP server: LSP-backed
 symbol navigation and symbol-scoped edits. `.mcp.json` registers it and
-`AGENTS.md` says when to reach for it; this file owns the setup. Codex does not
-read `.mcp.json` — its registration snippet lives in `tools/wiserepo/README.md`
-and is the same shape for both servers.
+`AGENTS.md` says when to reach for it; this file owns the setup. It is
+**disabled locally** — its 23 tool schemas cost ~7.7k tokens on every request,
+and `code_search` / `rg` answer symbol location for free — through
+`disabledMcpjsonServers` in `.claude/settings.local.json` (local, gitignored;
+never the committed `.mcp.json`). Codex does not read `.mcp.json` — its
+registration snippet lives in `tools/wiserepo/README.md` and is the same shape
+for both servers.
 
 ## Install into its own venv
 
@@ -40,6 +44,30 @@ to <repo>\.serena\project.yml`). `.serena/` is gitignored here.
 | `SERENA_NODE`              | `node`           | interpreter for the launcher; set it when a client's PATH lacks node (same as `WISEREPO_NODE`)          |
 | `SERENA_PROJECT_ROOT`      | this checkout    | overrides the pinned cwd; a relative value resolves against the caller's cwd                            |
 | `SERENA_REQUIRE_HANDSHAKE` | unset            | when set (any value but `0`/`false`), a run without `SERENA_BIN` fails instead of skipping; CI sets `1` |
+| `SERENA_USAGE_REPORTING`   | unset (on)       | `false` disables the startup usage ping; `.mcp.json` sets it for this project |
+
+## Network behavior
+
+Serena is local for code intelligence: indexing, symbol search and diagnostics
+run on this machine, and no source, file names, prompts or tool results are
+uploaded to Serena's authors or a model. The MCP client is separate; a cloud
+client may send tool results to its own model.
+
+Serena's own runtime requests are limited to:
+
+- a startup usage ping to `https://oraios-software.de/serena_usage.php` (OS,
+  version, language backend, context, agent interface and dashboard flag; no
+  project path or source) — `.mcp.json` sets `SERENA_USAGE_REPORTING=false`, so
+  this project skips it. Clients that do not read `.mcp.json` need the same
+  variable in their own server environment;
+- when the dashboard is enabled, a startup news fetch and PyPI version check;
+  opening the dashboard page also loads Google Fonts, jsDelivr and banner
+  metadata. The dashboard listens on 127.0.0.1, and these requests carry no
+  source. The global `web_dashboard` setting is left alone; and
+- first-use downloads of missing language-server dependencies (pinned and
+  integrity-checked where Serena manages the download). They are downloads, not
+  uploads. The language server and cargo are separate programs and may have their
+  own network behavior.
 
 ## Freebuff
 

@@ -50,20 +50,20 @@ node tools/model-router/route.mjs "<task>" --paths <path,...>  # tier + model, l
 node tools/verify-gate/verify.mjs --dry-run    # the checks this diff will run
 ```
 
-Then narrow with `code_search`, Serena `find_symbol` / `find_referencing_symbols`,
-or `graphify query`, and read only the files the task touches. Before pushing,
-`node tools/verify-gate/verify.mjs` (add `--fast` while iterating) scopes the
-checks to the diff; `tools/verify-gate/README.md` owns which scope runs what.
+Then narrow with `code_search` / `rg` for a symbol, `graphify query`, or
+`node tools/qwen-local/ask.mjs "<question>" -f <path>` for an explanation, and
+read only the files the task touches.
 
 Never read whole: `graphify-out/graph.json` (18 MB), `graphify-out/GRAPH_REPORT.md`
-(118 KB — `rg` the section you need), `target/`, `node_modules/`. MCP schemas are
-part of the context budget too — wiserepo is 6 tools (~0.7k tokens), Serena 23
-(~7.7k) — so reach for Serena on symbol questions, not as a general read tool.
+(~113 KB — `rg` the section you need), `target/`, `node_modules/`.
 
-Codex does not read `.mcp.json`; register both servers per machine as shown in
-`tools/wiserepo/README.md`. Freebuff Desktop reads `~/.agents/mcp.json` only —
-never a repository's `.agents/mcp.json`, which is the CLI's — and adds servers
-through its Connectors screen.
+MCP: the committed config registers both servers; locally `.claude/settings.local.json`
+rejects Serena (23 schemas, ~7.7k tokens), while wiserepo exposes only
+`olympus_context,repo_qa` (~0.26k; `WISEREPO_MCP_TOOLS` changes it, the other four
+stay CLI-only). The same work runs free from the shell: the wiserepo CLI
+(`tools/wiserepo/README.md`) and `node tools/qwen-local/ask.mjs` (`ollama serve`
+must be running). See the tool READMEs for the switches; removing Serena from
+that rejection list turns it back on.
 
 ## Architecture
 
@@ -248,33 +248,29 @@ follow the installed Graphify instructions first.
 
 ## Agent and model routing
 
-Use the least expensive capable tool without sacrificing correctness. Wiserepo/Qwen,
-Graphify and Serena are analysis aids: verify security-sensitive or
-implementation-critical conclusions against the source, tests and gates.
+Use the least expensive capable tool without sacrificing correctness. Wiserepo,
+Graphify and the shell are aids: verify security-sensitive or
+implementation-critical conclusions against source, tests and gates.
 
-- **`local`** — wiserepo/Qwen (`repo_qa`, `summarize`, `git grep`): discovery and
-  first-pass context, no paid tokens, no authority. A shared-guard refusal is final:
-  read the file at the tier it implies — do not rephrase or hand the request to
-  another tool to route around it.
+- **`local`** — wiserepo/Qwen (`node tools/wiserepo/bin/wiserepo.mjs qa|summarize`,
+  `node tools/qwen-local/ask.mjs`, `git grep`): discovery/first-pass, no paid
+  tokens, no authority. A shared-guard refusal is final: read the file at the
+  tier it implies; do not rephrase or route around it.
 - **`mid`** — implementation, debugging, test changes, ordinary review.
 - **`top`** — security, cryptography, hash/layout, migrations, authn/authz, proof
   verification, destructive operations, or a failed `mid`. Confirm by reading the
   source and running tests; never delegate the verdict to the local model or graph.
-- **Serena** (`mcp__serena__*`, LSP-backed, no model) — symbol-level navigation
-  (`find_symbol`, `find_referencing_symbols`, `get_diagnostics_for_file`) and
-  symbol-scoped edits. No tier and no paid tokens, but it answers *where* a thing is
-  defined and *who* references it, never whether the change is correct: confirm
-  security-sensitive conclusions against the source, tests and gates like any other
-  aid. Installation, the launcher's cwd pinning, the `SERENA_BIN`/`SERENA_NODE`
-  knobs and the test's skip rule: `tools/serena/README.md`.
+- **Symbol location** — `code_search` / `rg -n` (no model): *where* a symbol is
+  defined and *who* references it, never whether the change is correct. Qwen
+  explains code but is a 7B hint, not a finding; Serena stays disabled locally
+  (~7.7k tokens; `tools/serena/README.md` owns the switch).
 
 `node tools/model-router/route.mjs "<task>" [--paths <path>]` names the tier and
-model; mechanics live with the tools — deny-set and path rules in
-`tools/agent-policy/` (which owns the `.olympus-logs/route-report.jsonl` log),
-budget and gather limits in `tools/wiserepo/README.md` and
-`tools/qwen-local/README.md`. That directory also holds raw CI and diagnostic
-dumps — `ci-rows.log` alone is ~1.2 MB: filter them with `rg`/`jq` and never read
-one whole.
+model; `tools/agent-policy/` owns the deny-set/path rules and the
+`.olympus-logs/route-report.jsonl` log; `tools/wiserepo/README.md` and
+`tools/qwen-local/README.md` own budgets/gather limits. `.olympus-logs/` also
+holds raw CI/diagnostic dumps (`ci-rows.log` ~1.2 MB): filter with `rg`/`jq`,
+never read whole.
 
 Never send Olympus source or secrets to a hosted service merely to save tokens, and
 never configure paid usage without explicit authorization — subscription access is
