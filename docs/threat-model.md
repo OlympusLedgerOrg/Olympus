@@ -30,9 +30,79 @@ document was published.
 | **Database or server administrator** | Directly modify stored records in a way that bypasses application-level controls. |
 | **Malicious document submitter** | Submit a forged or altered document and claim it is the authentic original. |
 | **External attacker** | Compromise the server hosting the ledger and rewrite history. |
+| **Future quantum adversary** | Record today's public keys and signatures, then forge signatures or read key agreement once a large quantum computer exists. |
 
 Olympus does **not** assume any single party is honest.  It is designed so that
 independent observers can verify integrity without trusting the operator.
+
+---
+
+## The Quantum Adversary
+
+A large enough quantum computer changes which attacks are cheap, not which
+records exist.  A future adversary can take a public key published today and
+derive its private key, so a signature made in 2026 can be forged in 2046.
+That matters here because Olympus's promise is that someone who was not
+watching can still verify integrity later.  A verifier who checked a signature
+in 2026 and kept the result is unaffected.  A **new** verifier in 2046 is the
+one at risk, because a genuine old record and a fabricated one would look the
+same.  That is the "harvest now, forge later" problem, and it is the sharper
+half of the quantum risk for a court-evidence system.  The other half is
+"store now, decrypt later": ciphertext recorded today can be opened when the
+computer exists.
+
+Two plain facts about the mathematics:
+
+- **Signatures and key agreement break; hashes weaken.**  The elliptic-curve
+  mathematics behind Ed25519 and Baby Jubjub is exactly what a quantum computer
+  solves, so signatures become forgeable and key agreement becomes readable.
+  Hash-based integrity (BLAKE3) is not solved, but its collision strength
+  falls: a 256-bit hash gives about 128-bit collision resistance classically
+  and about **85-bit** against a quantum collision search, roughly
+  4 × 10^25 operations.  That is still far beyond any feasible attack, but it
+  is below the 128-bit bar this project otherwise targets, and it must be
+  stated rather than assumed away.  A signature scheme cannot raise it; a
+  wider hash could.
+
+What Olympus has today, stated plainly:
+
+- The ledger's leaves and tree nodes are BLAKE3, so a quantum computer weakens
+  them but does not break them outright.  The ~85-bit ceiling above is theirs.
+- Checkpoints, the file-commit snapshot root, SBT credentials, federation
+  quorum signatures and trust-list approvals use the Baby Jubjub authority key
+  (elliptic curve).  The Ed25519
+  anchor on evidence bundles, dataset headers, redaction bundles and signed
+  requests is also elliptic curve; the bundles also carry a Baby Jubjub
+  statement and a BLAKE3 anchor digest.  Both curves are forgeable by a
+  future quantum adversary.
+- The API key is derived from the Baby Jubjub private key while the Baby
+  Jubjub **public** key is stored, so one break of that curve would yield the
+  private key and the API key for an identity that still uses it.
+- The redaction and ZK privacy layer rests on elliptic-curve commitments and
+  pairings.  ADR-0045 (Proposed) would remove Groth16, which makes the proof
+  layer more transparent, but it does not make the commitments post-quantum.
+- Federation transport is Tor, whose onion identity and handshakes are also
+  elliptic-curve.  External RFC 3161 and Sigstore/Rekor timestamps are
+  RSA/ECDSA and will break independently of anything Olympus does.
+- The Rust hybrid signature envelope supports Ed25519 and SLH-DSA-SHA2-256s
+  behind an optional feature (ADR-0046). The live dataset and signed-request
+  paths still require classical signatures. ADR-0038's post-quantum
+  encryption envelope has conformance vectors. Its ML-KEM implementation is
+  future work.
+
+What this means for a claim:
+
+Olympus does **not** claim to be post-quantum.  It claims that the ledger's
+hash-based integrity is weakened, not broken, by a quantum adversary, and
+that post-quantum signatures and key establishment are designed but not yet
+shipped.  No claim above roughly **85-bit** quantum collision resistance is
+made for any signed artifact built on a 32-byte digest until the ledger hash
+itself is widened, because widening only the signed digest would not raise
+record integrity.  The SBT and quorum statements use a different construction,
+and their exact bound is an open question in ADR-0047.  The
+per-artifact requirements, including which classes need confidentiality, which
+need future re-verification, and which need neither, are decided in
+[ADR-0047](adr/ADR-0047-post-quantum-requirements-per-artifact-class.md).
 
 ---
 
@@ -135,6 +205,12 @@ Document → Canonicalize → Hash → Merkle Tree → Signed Checkpoint → Roo
   controls are a separate concern. Canonicalization receipts reveal lengths and
   deterministic BLAKE3 commitments; those commitments are binding, not hiding,
   so predictable source content remains vulnerable to offline guessing.
+- **Post-quantum guarantees** — v0.10 does not claim post-quantum security.
+  Hash-based integrity is weakened to roughly 85-bit quantum collision
+  resistance (not 128-bit), and the elliptic-curve signatures, the API-key
+  derivation, the redaction and ZK privacy, and the Tor transport are not
+  post-quantum.  See [The Quantum Adversary](#the-quantum-adversary) and
+  [ADR-0047](adr/ADR-0047-post-quantum-requirements-per-artifact-class.md).
 
 ---
 

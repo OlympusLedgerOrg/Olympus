@@ -1,8 +1,8 @@
-# Implementation plan — the ADR-0046 verifier gate
+# Implementation plan — the ADR-0047 verifier gate
 
-> **Status:** draft — **blocked** until ADR-0046 is accepted. No code here.
-> **Authority:** [ADR-0046](../adr/ADR-0046-post-quantum-requirements-per-artifact-class.md)
-> §4 and §5, and the [gate brief](ADR-0046-verifier-gate-brief.md). Where this
+> **Status:** draft — **blocked** until ADR-0047 is accepted. No code here.
+> **Authority:** [ADR-0047](../adr/ADR-0047-post-quantum-requirements-per-artifact-class.md)
+> §4 and §5, and the [gate brief](ADR-0047-verifier-gate-brief.md). Where this
 > plan and those disagree, they win.
 > **Goal:** make a post-quantum leg count only when every verifier enforces the
 > class's minimum suite *and* pins the key from an authenticated directory — in
@@ -10,7 +10,7 @@
 
 ## Non-goals
 
-- No algorithm choice (ADR-0046 §2 decides ML-KEM / ML-DSA-65 / SLH-DSA).
+- Algorithm selection follows ADR-0046 and the per-artifact policy in ADR-0047.
 - No hash widening and no 128-bit claim (`§3`: ~2^85 is the ceiling).
 - No default-on behaviour, no migration, no wire-format or hash-layout change.
 - No SLH-DSA on per-request or per-record paths; no KEM used as identity.
@@ -79,5 +79,5 @@ below). The feature stays off for the whole PR.
 - The ADR-0038 amendment: the docs gate only, since it changes no code.
 - The emission PR: the full crypto checks above, with top-tier review.
 
-This plan starts only after ADR-0046 is accepted and the dependency approval is
+This plan starts only after ADR-0047 is accepted and the dependency approval is
 in hand, so no work begins on a pending decision.

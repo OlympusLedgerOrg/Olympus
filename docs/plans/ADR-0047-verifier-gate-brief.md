@@ -1,7 +1,7 @@
-# Verifier-gate brief — ADR-0046 §4 and §5
+# Verifier-gate brief — ADR-0047 §4 and §5
 
-> **Status:** open — design input for the PR after ADR-0046 is accepted.
-> **Authority:** [ADR-0046](../adr/ADR-0046-post-quantum-requirements-per-artifact-class.md)
+> **Status:** open — design input for the PR after ADR-0047 is accepted.
+> **Authority:** [ADR-0047](../adr/ADR-0047-post-quantum-requirements-per-artifact-class.md)
 > §4 and §5; if this brief and the ADR disagree, the ADR wins.
 > **Question it answers:** what has to be true before any post-quantum leg is
 > emitted, and how do we know a verifier actually enforces it rather than
@@ -25,8 +25,8 @@ off until the gate lands.
 - **Route two, the day the feature is enabled.** An attacker keeps an honest
   hybrid envelope and replaces only the post-quantum key and its signature; the
   signed message covers the suite and the algorithm list, not the key bytes.
-  Closed by the pinned-key half. It is latent today because both live paths
-  refuse a hybrid suite outright while `ml-dsa` is off.
+  Closed by the pinned-key half. The Rust hybrid API already requires both
+  trusted keys. The live paths still reject hybrid suites.
 
 Neither half is optional: one without the other leaves one route open.
 
@@ -64,7 +64,7 @@ keys come from an authenticated directory rather than the artifact itself.
 
 ## 5. Ordering and blockers
 
-1. ADR-0046 accepted.
+1. ADR-0047 accepted.
 2. The owner approves each new dependency and its audit posture.
 3. The gate lands and its tests pass in every verifier, Rust and JavaScript.
 4. Vectors and cross-language parity pass.
