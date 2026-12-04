@@ -11,6 +11,17 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# CI-only, not a behaviour change: `line-tables-only` debuginfo keeps file:line
+# in panic backtraces but shrinks dev/test builds (pg-embed-local's test build:
+# 774 MB of deps with full debuginfo, 546 MB with this) and with them every
+# rust-cache entry, which have to fit in the repo's 10 GB cache with the other
+# workflows. Setting it once for the whole workflow also matters: a step that
+# changed it rebuilt every dependency a second time, and the cache kept both.
+# Release builds are unaffected.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 jobs:
   # ── Detect which areas of the repo changed ───────────────────────────────────
   # Every other job below conditions on these outputs so PRs only run the
@@ -1220,6 +1231,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: pg-embed-local -> target
+          # `cache-targets: false`: keep the crate registry cache but not
+          # target/. This build is a couple of minutes cold, and its ~400 MB
+          # entry would compete for the repo's 10 GB cache with the desktop
+          # jobs' caches, which save far more time.
+          cache-targets: false
 
       # No GTK/webkit deps: this crate links neither, so unlike the desktop
       # jobs there is no apt step to stall on.
@@ -1328,6 +1344,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: pg-embed-local -> target
           key: integration
+          # As in `pg-embed-lib`: registry only, no target/.
+          cache-targets: false
 
       # `--nocapture` so the acquisition log is visible. Without it the harness
       # swallows output for passing tests, and the one property this job exists
@@ -1400,6 +1418,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> target"
+          # As in `pg-embed-lib`: registry only, no target/ (one small test).
+          cache-targets: false
       - name: Verify seed reproduces the committed Poseidon parameters
         run: cargo nextest run --locked --profile ci -p olympus-crypto --features poseidon seed_reproduces_light_poseidon_parameters
 
@@ -1954,6 +1974,13 @@ jobs:
     needs: [changes, pg-embed-warm]
     # `!cancelled()` so a failed `pg-embed-warm` cannot skip this job.
     if: ${{ !cancelled() && (needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true') }}
+    # CI build-speed only, not a behavior change: `mold` slashes the link of
+    # the fat per-test-file binaries. Job-wide, not per step, because a step
+    # with different RUSTFLAGS rebuilds every dependency (and the cache keeps
+    # both copies). `mold` comes from the apt step, which precedes every cargo
+    # build in this job.
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     permissions:
       contents: read
 
@@ -2115,14 +2142,6 @@ jobs:
       # simply skipped here).
       - name: cargo nextest (olympus-desktop, lean / no prover, non-DB)
         working-directory: src-tauri
-        env:
-          # CI build-speed only — NOT a behavior change. `mold` slashes the
-          # link of the fat per-test-file binaries; `line-tables-only`
-          # debuginfo cuts codegen + link size while keeping file:line in
-          # panic backtraces.
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: |
           source ../scripts/embedded-postgres-tests.sh
           cargo nextest run --locked --profile ci --no-default-features --tests \
@@ -2131,10 +2150,6 @@ jobs:
       - name: cargo test (embedded PostgreSQL integration binaries)
         working-directory: src-tauri
         timeout-minutes: 20
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: |
           source ../scripts/embedded-postgres-tests.sh
           cargo test --locked --no-default-features \
@@ -2143,19 +2158,11 @@ jobs:
 
       - name: cargo nextest (opt-in segmenter + dev-route features)
         working-directory: src-tauri
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: >-
           cargo nextest run --locked --profile ci --no-default-features
           --features textrun-segmenter,dev-signing-route --lib
 
       - name: cargo test doctests (workspace)
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: cargo test --locked --doc --workspace
 
   # ── External PostgreSQL role contract ────────────────────────────────────────
@@ -2260,8 +2267,6 @@ jobs:
         timeout-minutes: 20
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: >-
           cargo test --locked --no-default-features --test api_db
           external_pg_roles -- --test-threads=1
@@ -2382,8 +2387,6 @@ jobs:
         timeout-minutes: 60
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
         run: |
           source ../scripts/embedded-postgres-tests.sh
           cargo nextest run --locked --profile ci --features prover,zk-test-utils --tests \

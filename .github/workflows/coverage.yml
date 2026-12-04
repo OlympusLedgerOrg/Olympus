@@ -31,6 +31,13 @@ concurrency:
   group: coverage-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# CI-only: `line-tables-only` debuginfo keeps file:line in panic backtraces
+# while shrinking dev/test builds and their rust-cache entries (rationale at
+# the top of ci.yml). Release builds are unaffected.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 jobs:
   changes:
     name: detect coverage scope
