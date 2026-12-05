@@ -22,6 +22,12 @@ This is a permanent, non-negotiable owner policy.
 ## Commands
 
 ```bash
+# Nix (optional) — devShell only; uses rustc from rust-toolchain.toml,
+# Node 22 + pnpm (via corepack) + Tauri/GTK system libs pinned in
+# flake.nix (pnpm's exact version comes from package.json's
+# packageManager field). No `nix build` package yet — see flake.nix.
+nix develop                            # or: direnv allow (picks up .envrc)
+
 cargo tauri dev                        # dev build, hot-reload frontend (primary)
 cargo tauri build                      # production binary + installers
 cargo check --workspace                # fast type/lint check
