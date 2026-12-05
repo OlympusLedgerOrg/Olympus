@@ -13,6 +13,7 @@
 
 "use strict";
 
+const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -21,6 +22,7 @@ const { execFileSync } = require("child_process");
 const { blake3 } = require("@noble/hashes/blake3.js");
 const { ed25519 } = require("@noble/curves/ed25519.js");
 const { buildEddsa, buildPoseidon } = require("./circom_compat.js");
+const { snapshotPathMatchesIndex } = require("./verifier.js");
 
 const TextEncoder_ = require("util").TextEncoder;
 const enc = new TextEncoder_();
@@ -276,7 +278,7 @@ async function buildSyntheticBundle() {
   };
 }
 
-function runVerifier(bundlePath, expectedExitCode) {
+function runVerifier(bundlePath, expectedExitCode, expectedError) {
   let result;
   try {
     execFileSync("node", ["verify.js", "verify-checkpoint", "--bundle", bundlePath], {
@@ -297,9 +299,21 @@ function runVerifier(bundlePath, expectedExitCode) {
       `Expected exit code ${expectedExitCode}, got ${result.exitCode}${result.stderr ? `\nstderr: ${result.stderr}` : ""}`,
     );
   }
+  if (expectedError && !result.stderr?.includes(expectedError)) {
+    throw new Error(`Expected ${expectedError} in stderr, got: ${result.stderr}`);
+  }
 }
 
 async function main() {
+  const indices = [1, 0, 1, ...Array(17).fill(0)];
+  assert(snapshotPathMatchesIndex(indices, 5n, 9n));
+  assert(!snapshotPathMatchesIndex(indices, 5n, 5n));
+  assert(!snapshotPathMatchesIndex(indices, 5n, (1n << 20n) + 1n));
+  indices[1] ^= 1;
+  assert(!snapshotPathMatchesIndex(indices, 5n, 9n));
+  delete indices[1];
+  assert(!snapshotPathMatchesIndex(indices, 5n, 9n));
+
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "olympus-bundle-test-"));
   const bundle = await buildSyntheticBundle();
 
@@ -340,7 +354,7 @@ async function main() {
   tTransition.append_transition.path.path_indices[0] = 1;
   const tTransitionPath = path.join(tmp, "t-transition.json");
   fs.writeFileSync(tTransitionPath, JSON.stringify(tTransition));
-  runVerifier(tTransitionPath, 1);
+  runVerifier(tTransitionPath, 1, "append transition path index does not match current_size - 1");
   console.log("PASS  tamper append-consistency path → reject");
 
   // Tamper smt_root_attestation.blake3_smt_root_hex → check 5 rejects (the
