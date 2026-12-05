@@ -504,7 +504,5 @@ export function decideTask({
 export function modelFor(client, tier, policy = loadPolicy()) {
   if (tier === "deterministic") return null;
   const table = policy.models[client] ?? policy.models.cli;
-  // The default local tag is named once, in models.defaults; a client table
-  // therefore only has to state where it differs from that default.
-  return table?.[tier] ?? policy.models.defaults?.[tier] ?? null;
+  return table?.[tier] ?? null;
 }
