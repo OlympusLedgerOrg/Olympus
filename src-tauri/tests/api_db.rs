@@ -32,6 +32,8 @@ mod admin_users;
 mod anchors;
 #[path = "api_db/authority_rotation.rs"]
 mod authority_rotation;
+#[path = "api_db/checkpoint_bundle.rs"]
+mod checkpoint_bundle;
 #[path = "api_db/credentials.rs"]
 mod credentials;
 #[path = "api_db/external_pg_roles.rs"]
