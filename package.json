@@ -25,7 +25,7 @@
     "gate-integrity:test": "node --test scripts/check-gate-integrity.test.mjs",
     "qwen-local:test": "node --test tools/qwen-local/ask.test.mjs",
     "ctx-meter:test": "node --test tools/ctx-meter/meter.test.mjs",
-    "serena:test": "node --test tools/serena/test/mcp-launcher.test.mjs",
+    "serena:test": "node --test tools/serena/test/mcp-launcher.test.mjs tools/serena/test/scout-profile.test.mjs",
     "verify-gate:test": "node --test tools/verify-gate/verify.test.mjs",
     "route-log:test": "node --test tools/agent-policy/log.test.mjs",
     "route-report:test": "python tools/agent-policy/test_route_report.py",
