@@ -22,5 +22,16 @@
     "app/public-ui/src/lib/babyJubjub.ts",
     "app/public-ui/src/lib/redactionBinding.ts"
   ],
-  "appNameMarkers": ["blake3", "jubjub", "redaction", "poseidon", "ed25519", "merkle", "hash"]
+  "appNameMarkers": [
+    "blake3",
+    "jubjub",
+    "redaction",
+    "poseidon",
+    "ed25519",
+    "merkle",
+    "hash",
+    "sha256",
+    "smt",
+    "zk"
+  ]
 }
