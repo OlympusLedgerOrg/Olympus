@@ -17,6 +17,7 @@ ignored_paths:
   - "app/public-ui/src/lib/babyJubjub.ts"
   - "app/public-ui/src/lib/blake3.test.ts"
   - "app/public-ui/src/lib/blake3.ts"
+  - "app/public-ui/src/lib/download.ts"
   - "app/public-ui/src/lib/redactionBinding.conformance.test.ts"
   - "app/public-ui/src/lib/redactionBinding.ts"
   - "app/public-ui/src/lib/redactionGeometry.vectors.json"

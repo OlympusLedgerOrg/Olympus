@@ -120,17 +120,26 @@ describe("<RecordDetailPage>", () => {
     expect(pre?.textContent).toContain('"s1"');
   });
 
-  it("DOWNLOAD_PROOF_BUNDLE creates and revokes a blob URL", async () => {
+  it("DOWNLOAD_PROOF_BUNDLE clicks an attached download link and revokes its URL", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
     const createObjectURL = vi.fn(() => "blob:fake");
     const revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      expect(document.body.contains(this)).toBe(true);
+      expect(this.download).toBe("olympus-proof-pid-1.json");
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+    });
     Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectURL });
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
 
     renderAt("/record/pid-1");
     const btn = await screen.findByRole("button", { name: /DOWNLOAD_PROOF_BUNDLE/i });
     btn.click();
-    await waitFor(() => expect(createObjectURL).toHaveBeenCalled());
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake");
+    expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+    expect(click).toHaveBeenCalledOnce();
+    expect(document.querySelector('a[download="olympus-proof-pid-1.json"]')).toBeNull();
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake"));
   });
 });

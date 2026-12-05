@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Verdict, VerdictState } from "../lib/types";
 import CopyButton from "./CopyButton";
 import { ApiError, issueZkBundle } from "../lib/api";
+import { downloadBlob } from "../lib/download";
 import { getStoredApiKey } from "../lib/storage";
 import { blake3 } from "@noble/hashes/blake3.js";
 
@@ -171,19 +172,7 @@ function copyText(value?: string) {
 }
 
 function downloadJson(filename: string, payload: string) {
-  const blob = new Blob([payload], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  // The anchor MUST be in the document for the click to register a download
-  // inside the Tauri WebView2 runtime — a detached <a>.click() is silently
-  // dropped there (works in dev-browser Chrome, fails in the bundled app).
-  a.style.display = "none";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  downloadBlob(new Blob([payload], { type: "application/json" }), filename);
 }
 
 export default function ProofResultPanel({ verdict }: { verdict: VerdictState }) {

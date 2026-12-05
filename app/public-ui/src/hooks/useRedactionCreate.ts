@@ -38,6 +38,7 @@ import {
 import type { V3Bundle } from "../lib/redactionBinding";
 import { bytesToBase64, base64ToBytes } from "../lib/bytes";
 import { hashBytes } from "../lib/blake3";
+import { downloadBlob } from "../lib/download";
 import { getStoredApiKey } from "../lib/storage";
 
 export type RedactionCreateStage = "idle" | "loading_manifest" | "redacting" | "done" | "error";
@@ -441,7 +442,7 @@ export function useRedactionCreate() {
     if (isTauri()) return; // file already on disk at savedRedactedPath
     const bytes = base64ToBytes(s.result.redactedBase64);
     const name = s.fileName ? `redacted-${s.fileName}` : "redacted.bin";
-    triggerDownload(new Blob([bytes], { type: "application/octet-stream" }), name);
+    downloadBlob(new Blob([bytes], { type: "application/octet-stream" }), name);
   }, []);
 
   /** Download the redaction bundle JSON.
@@ -456,7 +457,7 @@ export function useRedactionCreate() {
     if (isTauri()) {
       await tauriInvoke("save_text_to_disk", { content: json, filenameHint: hint });
     } else {
-      triggerDownload(new Blob([json], { type: "application/json" }), hint);
+      downloadBlob(new Blob([json], { type: "application/json" }), hint);
     }
   }, []);
 
@@ -482,17 +483,4 @@ export function useRedactionCreate() {
     downloadBundle,
     reset,
   };
-}
-
-/** Save a Blob to disk via a transient object-URL anchor click. */
-function triggerDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  // Revoke on the next tick so the click's navigation has consumed the URL.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
 }

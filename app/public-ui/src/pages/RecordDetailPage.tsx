@@ -1,6 +1,7 @@
 import { useParams, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { getRecordProof } from "../lib/api";
+import { downloadBlob } from "../lib/download";
 import { playGlitchSound } from "../lib/audio";
 import VerdictCard from "../components/VerdictCard";
 import HashDisplay from "../components/HashDisplay";
@@ -147,12 +148,7 @@ export default function RecordDetailPage() {
 
   const downloadBundle = () => {
     const blob = new Blob([proofBundle], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `olympus-proof-${data.proof_id}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, `olympus-proof-${data.proof_id}.json`);
   };
 
   return (
