@@ -246,3 +246,18 @@ never read whole.
 Never send Olympus source or secrets to a hosted service merely to save tokens, and
 never configure paid usage without explicit authorization — subscription access is
 not API access. Say when high-confidence review needs Codex or Claude.
+
+## Context documents: delegate, don't bulk-read
+
+Docs in `docs/` are long and expensive to load. Before opening one:
+
+- Under ~150 lines, or when exact wording matters (schemas, field names,
+  protocol details): read it yourself.
+- Otherwise ask the Qwen scout for the specific question. Require quoted
+  passages with line numbers plus a one-line answer, and "not found" if
+  absent. Do not accept a paraphrase-only summary.
+- Anything touching cryptography: read it yourself. The scout cannot see
+  those paths and will return a report with a section silently missing.
+
+For durable context, have the scout return the digest text, write it once
+yourself to `docs/_digest-<topic>.md`, and cite that file in later sessions.
