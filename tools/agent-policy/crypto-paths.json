@@ -1,0 +1,26 @@
+{
+  "comment": "The one list of paths the local model must not read. tools/agent-policy/policy.mjs merges `paths` and the globs expanded from `appNameMarkers` into its deny set, and tools/serena/bin/sync-ignores.mjs writes `paths` into .serena/project.yml. Add a path here once; both consumers follow. The markers are structural: each expands to `app/**/*<marker>*` (the file) and `app/**/*<marker>*/**` (a directory of them), so a new crypto file or subfolder under the app tree is denied by name without editing this list.",
+  "paths": [
+    "crates/olympus-crypto/",
+    "crates/olympus-manifest/",
+    "crates/light-poseidon/",
+    "crates/babyjubjub-permissive/",
+    "src-tauri/src/zk/",
+    "src-tauri/src/smt/",
+    "src-tauri/src/quorum/",
+    "src-tauri/src/federation/",
+    "src-tauri/src/anchoring/",
+    "src-tauri/src/api/credentials/crypto.rs",
+    "src-tauri/src/api/credentials/quorum.rs",
+    "src-tauri/src/api/middleware/signed_request.rs",
+    "proofs/",
+    "verifiers/",
+    "clients/python/src/olympus_manifest/hashing.py",
+    "clients/python/src/olympus_manifest/smt.py",
+    "clients/python/native/",
+    "app/public-ui/src/lib/blake3.ts",
+    "app/public-ui/src/lib/babyJubjub.ts",
+    "app/public-ui/src/lib/redactionBinding.ts"
+  ],
+  "appNameMarkers": ["blake3", "jubjub", "redaction", "poseidon", "ed25519", "merkle", "hash"]
+}

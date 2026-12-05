@@ -15,10 +15,12 @@ import {
   extractGrepPaths,
   extractPathMentions,
   isCriticalPath,
+  loadCryptoPaths,
   loadPolicy,
   modelFor,
   normalizeRepoPath,
 } from "./policy.mjs";
+import { rewriteIgnoredPaths } from "../serena/bin/sync-ignores.mjs";
 
 describe("normalizeRepoPath", () => {
   it("normalizes separators, leading ./ and case", () => {
@@ -281,22 +283,85 @@ describe("decideTask", () => {
   });
 });
 
-describe("app crypto files are denied to the local model", () => {
-  // The policy allows `app/public-ui/src/**` for frontend work, which used to
-  // hand the scout three cryptography files through wiserepo's repo_qa: it
-  // described blake3.ts accurately while `crates/**` stayed denied. Deny beats
-  // the task class's allow, so these stay closed for every tier.
-  for (const denied of [
-    "app/public-ui/src/lib/blake3.ts",
-    "app/public-ui/src/lib/babyJubjub.ts",
-    "app/public-ui/src/lib/redactionBinding.ts",
-  ]) {
+describe("the crypto boundary has one source of truth", () => {
+  // `crypto-paths.json` is read by this policy and written into Serena's
+  // ignored_paths by tools/serena/bin/sync-ignores.mjs. One list, two
+  // consumers; a path added there is denied here without a second edit.
+  const crypto = loadCryptoPaths();
+
+  for (const denied of crypto.paths) {
     it(`denies ${denied} even for the qa task class`, () => {
       assert.throws(() => assertPathsAllowed([denied], "qa"), PolicyError);
     });
   }
 
+  it("catches new app-side crypto files by name, not by filename list", () => {
+    // The structural half: a sibling, a test, or a worker added next year is
+    // denied without touching either list. Naming three files was the old
+    // approach, and it only held until the next file appeared.
+    for (const candidate of [
+      "app/public-ui/src/lib/blake3.test.ts",
+      "app/public-ui/src/features/crypto/blake3Worker.ts",
+      "app/public-ui/src/lib/babyJubjubV2.ts",
+      "app/public-ui/src/lib/poseidon/rounds.ts",
+      "app/public-ui/src/lib/merkleCache.ts",
+    ]) {
+      assert.throws(() => assertPathsAllowed([candidate], "qa"), PolicyError, candidate);
+    }
+  });
+
   it("still allows ordinary frontend source", () => {
-    assert.doesNotThrow(() => assertPathsAllowed(["app/public-ui/src/main.tsx"], "qa"));
+    // The point of the name globs rather than a directory rule: plain helpers
+    // stay delegable.
+    for (const allowed of [
+      "app/public-ui/src/main.tsx",
+      "app/public-ui/src/lib/audio.ts",
+      "app/public-ui/src/lib/safeJson.ts",
+    ]) {
+      assert.doesNotThrow(() => assertPathsAllowed([allowed], "qa"), allowed);
+    }
+  });
+});
+
+describe("serialise the shared list into Serena's project file", () => {
+  // `sync-ignores.mjs` is the writer half of the single source. These pin the
+  // parts that broke on the first attempt: the anchor failed on CRLF files and
+  // a rewrite had to leave every unrelated line untouched.
+  const sample = [
+    "project_name: demo",
+    "read_only: true",
+    "ignored_paths:",
+    '  - "old/"',
+    "",
+    "fixed_tools:",
+    "  - find_symbol",
+    "",
+  ].join("\n");
+
+  it("replaces the block and keeps the rest byte-for-byte", () => {
+    const { updated, changed } = rewriteIgnoredPaths(sample, ["a/", "b.rs"]);
+    assert.equal(changed, true);
+    assert.match(updated, /ignored_paths:\n  - "a\/"\n  - "b\.rs"\n\nfixed_tools:/);
+    assert.match(updated, /^read_only: true$/m);
+    assert.match(updated, /  - find_symbol/);
+  });
+
+  it("is idempotent, so --check can trust it", () => {
+    const once = rewriteIgnoredPaths(sample, ["a/"]).updated;
+    const twice = rewriteIgnoredPaths(once, ["a/"]);
+    assert.equal(twice.changed, false);
+    assert.equal(twice.updated, once);
+  });
+
+  it("handles a CRLF file without touching the line endings", () => {
+    const crlf = sample.replace(/\n/g, "\r\n");
+    const { updated, changed } = rewriteIgnoredPaths(crlf, ["a/"]);
+    assert.equal(changed, true);
+    assert.ok(updated.includes('\r\n  - "a/"\r\n'));
+    assert.ok(!updated.replace(/\r\n/g, "").includes("\n"), "no bare LF may remain");
+  });
+
+  it("refuses a file with no ignored_paths block", () => {
+    assert.throws(() => rewriteIgnoredPaths("read_only: true\n", ["a/"]), /no top-level/);
   });
 });

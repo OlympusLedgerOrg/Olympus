@@ -30,6 +30,34 @@ import { fileURLToPath } from "node:url";
 
 export const POLICY_PATH = fileURLToPath(new URL("./policy.json", import.meta.url));
 
+/**
+ * The shared crypto boundary. One list, two consumers: this module merges it
+ * into `deny`, and `tools/serena/bin/sync-ignores.mjs` writes it into
+ * `.serena/project.yml`. Keeping them apart is what let the two drift.
+ */
+export const CRYPTO_PATHS_PATH = fileURLToPath(new URL("./crypto-paths.json", import.meta.url));
+
+/**
+ * Read the shared list. A malformed file is a load error rather than an empty
+ * list: silently merging nothing would reopen the boundary the file exists to
+ * close.
+ */
+export function loadCryptoPaths(path = CRYPTO_PATHS_PATH) {
+  const parsed = JSON.parse(readFileSync(path, "utf8"));
+  const paths = parsed?.paths;
+  const markers = parsed?.appNameMarkers ?? [];
+  if (!Array.isArray(paths) || paths.length === 0 || !paths.every((p) => typeof p === "string")) {
+    throw new PolicyError(`${path}: "paths" must be a non-empty array of strings`);
+  }
+  if (!Array.isArray(markers) || !markers.every((m) => typeof m === "string" && m.length > 0)) {
+    throw new PolicyError(`${path}: "appNameMarkers" must be an array of non-empty strings`);
+  }
+  // Each marker covers the file and a directory of them: `blake3Worker.ts` and
+  // `poseidon/rounds.ts` are one entry in the list, not two patterns to forget.
+  const globs = markers.flatMap((marker) => [`app/**/*${marker}*`, `app/**/*${marker}*/**`]);
+  return { paths, globs };
+}
+
 /** Thrown when a request touches a path the local model may not see. */
 export class PolicyError extends Error {
   constructor(message, { taskClass, denied = [] } = {}) {
@@ -137,6 +165,13 @@ export function loadPolicy(path = POLICY_PATH) {
   const source = path === POLICY_PATH ? "policy.json" : path;
   const parsed = JSON.parse(readFileSync(path, "utf8"));
   validatePolicy(parsed, source);
+  // The shared crypto list extends the committed deny set rather than
+  // duplicating it. Only the project policy is extended: tests pass their own
+  // fixture path and must see exactly what the fixture says.
+  if (path === POLICY_PATH) {
+    const crypto = loadCryptoPaths();
+    parsed.deny = [...new Set([...parsed.deny, ...crypto.paths, ...crypto.globs])];
+  }
   const compiled = {
     ...parsed,
     denyGlobs: parsed.deny.map(compileGlob),
@@ -407,5 +442,7 @@ export function decideTask({
 export function modelFor(client, tier, policy = loadPolicy()) {
   if (tier === "deterministic") return null;
   const table = policy.models[client] ?? policy.models.cli;
-  return table?.[tier] ?? null;
+  // The default local tag is named once, in models.defaults; a client table
+  // therefore only has to state where it differs from that default.
+  return table?.[tier] ?? policy.models.defaults?.[tier] ?? null;
 }
