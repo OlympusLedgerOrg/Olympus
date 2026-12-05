@@ -171,8 +171,10 @@ pub enum ChallengeRequestError {
 impl ChallengeRequestError {
     pub fn detail(&self) -> String {
         match self {
-            Self::NotCanonical => "Request body is not RFC 8785 / JCS canonical \
-                 (re-canonicalisation produced different bytes)."
+            Self::NotCanonical => "Request body is not Olympus canonical JSON \
+                 (JCS/RFC 8785 structure plus NFC normalization and \
+                 exact-decimal numbers; re-canonicalisation produced \
+                 different bytes)."
                 .to_owned(),
             Self::Malformed(detail) => format!("Malformed challenge request: {detail}"),
             Self::UnsupportedVersion(version) => {
