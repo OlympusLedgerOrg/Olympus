@@ -126,8 +126,8 @@ pub fn parse_canonical_checkpoint(bytes: &[u8]) -> Result<PeerCheckpoint, String
 /// (`gossip::push_checkpoint`) and the GET-latest endpoint
 /// (`api::get_latest_checkpoint`) — so that every checkpoint that
 /// crosses the federation wire is byte-identical for the same logical
-/// content. Enforces the project-wide JCS invariant in `CLAUDE.md`
-/// ("Canonical JSON: Always JCS/RFC 8785 raw UTF-8") on this
+/// content. Enforces the project-wide Canonical JSON invariant in `AGENTS.md`
+/// (JCS/RFC 8785 structure, plus the NFC and exact-decimal divergences) on this
 /// transport. Follows the same pattern as
 /// `api::credentials::canonical_details_bytes`.
 pub fn canonical_checkpoint_bytes(cp: &PeerCheckpoint) -> Result<Vec<u8>, String> {
