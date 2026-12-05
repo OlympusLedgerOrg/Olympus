@@ -10,6 +10,16 @@
   "hooks": {
     "PreToolUse": [
       {
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR:-.}/tools/prework/prework.mjs\" --stdin --claude-json",
+            "timeout": 90
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {
