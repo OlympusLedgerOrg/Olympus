@@ -99,10 +99,12 @@ pub fn compute_commit_id_for_commitment(
 /// bytes of XOF entropy reduced mod l (≈ 2²⁵²), the residual bias is < 2⁻²⁵⁶ —
 /// indistinguishable from uniform — so no re-hash loop is needed.
 ///
-/// `details` is encoded with RFC 8785 JCS canonicalisation (via
-/// `canonical_details_bytes`), so a holder can reconstruct `m` from the
-/// cleartext using any conformant JCS implementation, independent of the field
-/// ordering they send. Only the scalar reduction and downstream Pedersen
+/// `details` is encoded with Olympus canonicalisation (via
+/// `canonical_details_bytes`): JCS/RFC 8785 structure plus two divergences —
+/// NFC normalization and exact-decimal numbers — so a holder reconstructs `m`
+/// with `olympus_crypto::canonical` or the maintained Olympus verifiers, not a
+/// stock JCS library. Field ordering still never changes the result. Only the
+/// scalar reduction and downstream Pedersen
 /// arithmetic are fixed-schedule; this function's JCS, hashing, allocation,
 /// and error paths are not claimed to be constant-time.
 pub(super) fn digest_jcs_to_subgroup_scalar(
