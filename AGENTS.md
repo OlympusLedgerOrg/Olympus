@@ -79,7 +79,7 @@ retired; `verifiers/` (Rust + JavaScript) holds the reference implementations an
 fifth implementation: it agrees with the producer by construction, so it never
 replaces the pure-Python verifier — its tests cross-check the two.
 
-**Layout.** `src-tauri/` (`startup.rs`, `server/mod.rs`), `crates/olympus-crypto` (the
+**Layout.** `src-tauri/` (`startup/`, `server/mod.rs`), `crates/olympus-crypto` (the
 authoritative hash and SMT constants), `proofs/`,
 `verifiers/`, `clients/python/`, `app/public-ui/`, `migrations/` — five workspace
 members, and seven other Cargo workspaces that need `--manifest-path`

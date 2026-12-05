@@ -336,7 +336,6 @@ src-tauri/src/server/mod.rs
 src-tauri/src/smt/backend.rs
 src-tauri/src/smt/mod.rs
 src-tauri/src/smt/tree.rs
-src-tauri/src/startup.rs
 src-tauri/src/state.rs
 src-tauri/src/zk/chunk.rs
 src-tauri/src/zk/field_validation.rs

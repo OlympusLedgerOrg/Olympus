@@ -227,7 +227,7 @@ jobs:
       # an assumption.
       #
       # Two traps this step is written around:
-      #   * `startup.rs` is declared by `main.rs`, NOT by `lib.rs`, so `--lib`
+      #   * `startup/` is declared by `main.rs`, NOT by `lib.rs`, so `--lib`
       #     contains no startup tests at all. It must be `--bin olympus-desktop`.
       #   * libtest exits 0 when a filter matches nothing. A `cargo test` that
       #     silently ran zero tests looks identical to a passing one, so the

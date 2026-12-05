@@ -45,7 +45,7 @@ impl ReleaseChannel {
     /// error surface. There is also nothing for a preview build to fail closed
     /// *about*: it is built from an `olympus-dev-*` ceremony, so an operator
     /// who does set `OLYMPUS_ENV=production` on one still gets `exit(2)` from
-    /// the A-4 gate in `startup.rs`.
+    /// the A-4 gate in `startup/artifacts.rs`.
     ///
     /// Note what this deliberately does **not** do: it does not make
     /// [`is_development`] true. A preview build with no environment is neither
@@ -249,7 +249,7 @@ mod tests {
     /// production on the preview channel too. This is what makes shipping
     /// preview installers safe — such a binary carries an `olympus-dev-*`
     /// ceremony, so reaching production mode means reaching the A-4 gate in
-    /// `startup.rs::apply_extra_prod_gates` and exiting 2. Deleting the
+    /// `startup::apply_extra_prod_gates` and exiting 2. Deleting the
     /// preview arm's production handling would break this test.
     #[test]
     fn preview_channel_keeps_explicit_production_production() {

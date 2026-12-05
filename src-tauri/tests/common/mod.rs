@@ -322,7 +322,7 @@ async fn init() -> Booted {
     )));
     state.bjj_authority_pubkey = Some(bootstrap_result.bjj_authority_pubkey);
     state.bjj_trusted_issuers = trusted;
-    // Mirrors startup.rs / bin/olympus-server.rs: without this, every
+    // Mirrors `startup/` / bin/olympus-server.rs: without this, every
     // redactable upload (any valid-UTF-8 text, PDF, or OOXML body —
     // `zk::segment::detect_format`) 503s under `requires_redaction_blind_secret`
     // because `AppState::new` defaults `redaction_blind_secret` to `None`, and

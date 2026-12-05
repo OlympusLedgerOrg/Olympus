@@ -121,7 +121,7 @@ regardless of its validity window — the pre-rotation behavior those rows were 
 > emits today) sign `created_unix`, are window-checked at that authenticated creation time,
 > and need no such exception — regenerating the manifests is the clean way out. Production
 > deployments are protected from this coupling by the startup gate that refuses a coordinator
-> key equal to the runtime authority key (`src-tauri/src/startup.rs`, audit A-3), so this
+> key equal to the runtime authority key (`src-tauri/src/startup/`, audit A-3), so this
 > exception normally applies to dev/test databases only.
 
 On **dev installs**, also update or clear the OS keychain entry (service `olympus-desktop`,

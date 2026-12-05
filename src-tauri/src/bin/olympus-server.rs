@@ -198,7 +198,7 @@ async fn main() {
                         // Fail closed here too — a registry error must not
                         // authorize use of the secret (see
                         // `ensure_redaction_blind_secret_fingerprint`'s doc
-                        // comment and the mirrored `startup.rs` call site).
+                        // comment and the mirrored `startup/` call site).
                         tracing::warn!("bootstrap: redaction blind secret registry: {e}");
                         app_state.redaction_blind_secret = None;
                     }
