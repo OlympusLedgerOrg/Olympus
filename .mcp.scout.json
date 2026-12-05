@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "serena": {
+      "type": "stdio",
+      "command": "${SERENA_NODE:-node}",
+      "args": ["tools/serena/bin/mcp-launcher.mjs"],
+      "env": {
+        "SERENA_USAGE_REPORTING": "false"
+      }
+    },
+    "repowise": {
+      "command": "repowise",
+      "args": ["mcp", "--tools", "lean"]
+    }
+  }
+}
