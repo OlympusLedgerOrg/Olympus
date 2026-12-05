@@ -9,16 +9,16 @@
 
 /// RFC 8785 JCS canonical encoding of `details` for digest binding.
 ///
-/// Canonicalises via `olympus_crypto::canonical` so the digest is reproducible
-/// off-box by the maintained Olympus verifiers (Rust/JS/Python), not only by
-/// replicating serde_json's ordering. Note this is JCS *structure* plus two
-/// Olympus divergences — NFC normalization and exact-decimal number rules — so
-/// a stock RFC 8785 library is **not** guaranteed to reproduce it; see
-/// `olympus_crypto::canonical`, which is authoritative. `details` is already a parsed
-/// `serde_json::Value`, so this round-trips Value -> JSON -> canonical, which is
-/// byte-exact for the scalar/string/object values SBT `details` carry. If the
-/// shared JCS implementation rejects it, callers must fail closed instead of
-/// minting a server-local digest.
+/// Canonicalises via `olympus_crypto::canonical`, so the bytes do not depend on
+/// serde_json's ordering. The offline verifiers do not recompute credential
+/// digests from `details`. Note this is JCS *structure* plus two Olympus
+/// divergences — NFC normalization and exact-decimal number rules — so a stock
+/// RFC 8785 library is **not** guaranteed to reproduce it; see
+/// `olympus_crypto::canonical`, which is authoritative. `details` is already a
+/// parsed `serde_json::Value`, so this round-trips Value -> JSON -> canonical;
+/// any rounding applied by that earlier parse is therefore part of the digest.
+/// If the shared JCS implementation rejects it, callers must fail closed instead
+/// of minting a server-local digest.
 fn canonical_details_bytes(
     details: &serde_json::Value,
 ) -> Result<Vec<u8>, olympus_crypto::canonical::CanonError> {
@@ -101,12 +101,23 @@ pub fn compute_commit_id_for_commitment(
 ///
 /// `details` is encoded with Olympus canonicalisation (via
 /// `canonical_details_bytes`): JCS/RFC 8785 structure plus two divergences —
-/// NFC normalization and exact-decimal numbers — so a holder reconstructs `m`
-/// with `olympus_crypto::canonical` or the maintained Olympus verifiers, not a
-/// stock JCS library. Field ordering still never changes the result. Only the
-/// scalar reduction and downstream Pedersen
-/// arithmetic are fixed-schedule; this function's JCS, hashing, allocation,
-/// and error paths are not claimed to be constant-time.
+/// NFC normalization and exact-decimal numbers — so a stock JCS library is not
+/// guaranteed to match. Field ordering still never changes the result.
+///
+/// To reconstruct `m`, a holder must follow this producer path: the offline
+/// verifiers do not derive `m` from `details`. Parse `details` into a
+/// `serde_json::Value` (without `arbitrary_precision`), re-serialise it, then
+/// canonicalise with `olympus_crypto::canonical::canonicalize_bytes`. The
+/// parse comes first, so integers outside the `i64`/`u64` range and
+/// non-integer numbers pass through `f64` and may be rounded; encode values
+/// that must stay exact as strings. Nesting beyond the canonicaliser's depth
+/// limit is rejected. The JavaScript verifier's canonicaliser is not a
+/// substitute: it parses numbers as doubles, so it can produce different bytes
+/// (e.g. for integers beyond 2^53).
+///
+/// Only the scalar reduction and downstream Pedersen arithmetic are
+/// fixed-schedule; this function's JCS, hashing, allocation, and error paths
+/// are not claimed to be constant-time.
 pub(super) fn digest_jcs_to_subgroup_scalar(
     details: &serde_json::Value,
 ) -> Result<babyjubjub_permissive::SubgroupScalar, olympus_crypto::canonical::CanonError> {
