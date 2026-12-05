@@ -172,6 +172,7 @@ Olympus is designed to be audit-friendly, and external review is encouraged.
 
 | What you want | Where to go |
 |------|------|
+| Every document, organized by audience | [`docs/README.md`](docs/README.md) — the documentation index |
 | Build and run it from source | [`docs/quickstart.md`](docs/quickstart.md) |
 | Day-to-day development workflows | [`docs/development.md`](docs/development.md) |
 | How Olympus is architected | [`docs/architecture.md`](docs/architecture.md) |
