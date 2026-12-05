@@ -137,6 +137,11 @@ pre-squash copies of two merged PRs and unreviewed crypto work.
   Summary, the Scope paths (the PR Scope Drift check enforces them), and the
   commands actually run. Never open a PR with the empty template, and never open
   one that conflicts with `main`, because conflicting PRs run no CI.
+- **A finished change is pushed and opened as a PR in the same session**: push
+  the branch and open the pull request with its description filled in, rather
+  than leaving the work on a local-only branch or on a branch nobody opened a
+  PR for. A branch that exists only on one machine, or a pushed branch with no
+  PR, has no review and runs no CI — the work is done but invisible.
 - **No new dependency without asking the owner first**, and never a telemetry,
   analytics or spend-tracking package in tooling that handles repo content (an
   `@winding-labs/griffin` wrapper was removed from wiserepo for this).
