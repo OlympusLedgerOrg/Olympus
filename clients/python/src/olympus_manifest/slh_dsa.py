@@ -96,7 +96,7 @@ _CHECKPOINT_KEY_DOMAIN = b"OLY:CHECKPOINT:PQ:KEY:V1"
 
 
 def verify_checkpoint_pq(
-    trusted_key: bytes,
+    public_key: bytes,
     key_id: bytes,
     signature: bytes,
     *,
@@ -109,7 +109,7 @@ def verify_checkpoint_pq(
 
     The caller reconstructs the unreduced BLAKE3 digests and verifies the BJJ legs.
     """
-    if not isinstance(trusted_key, bytes) or len(trusted_key) != 64:
+    if not isinstance(public_key, bytes) or len(public_key) != 64:
         raise ValueError("SLH-DSA-SHA2-256s public key must be 64 bytes")
     if not isinstance(signature, bytes) or len(signature) != 29_792:
         raise ValueError("SLH-DSA-SHA2-256s signature must be 29792 bytes")
@@ -118,7 +118,7 @@ def verify_checkpoint_pq(
         for value in (key_id, statement, transition, smt_root)
     ):
         raise ValueError("Checkpoint digests and key ID must be 32 bytes")
-    expected_id = blake3(_CHECKPOINT_KEY_DOMAIN + trusted_key).digest()
+    expected_id = blake3(_CHECKPOINT_KEY_DOMAIN + public_key).digest()
     if key_id != expected_id:
         return False
     message = blake3(
@@ -131,5 +131,5 @@ def verify_checkpoint_pq(
         + smt_root
     ).digest()
     return verify_slh_dsa_sha2_256s(
-        trusted_key, message, signature, _CHECKPOINT_CONTEXT, openssl=openssl
+        public_key, message, signature, _CHECKPOINT_CONTEXT, openssl=openssl
     )
