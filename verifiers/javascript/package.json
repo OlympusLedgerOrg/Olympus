@@ -6,17 +6,24 @@
   "types": "verifier.d.ts",
   "exports": {
     ".": "./verifier.js",
-    "./client": "./client.js"
+    "./client": "./client.js",
+    "./slh-dsa": {
+      "types": "./slh_dsa.d.ts",
+      "default": "./slh_dsa.js"
+    }
   },
   "typesVersions": {
     "*": {
       "client": [
         "client.d.ts"
+      ],
+      "slh-dsa": [
+        "slh_dsa.d.ts"
       ]
     }
   },
   "scripts": {
-    "test": "node test.js && node test_conformance.js && node test_canonical_json.js && node test_canonicalization_claim.js && node test_babyjubjub_parity.js && node test_verify_checkpoint.js && node test_redaction.js && node test_checkpoint_quorum.js && node test_sbt_quorum.js && node test_pq_envelope_vectors.js"
+    "test": "node test.js && node test_conformance.js && node test_canonical_json.js && node test_canonicalization_claim.js && node test_babyjubjub_parity.js && node test_verify_checkpoint.js && node test_redaction.js && node test_checkpoint_quorum.js && node test_sbt_quorum.js && node test_pq_envelope_vectors.js && node test_slh_dsa.js"
   },
   "keywords": [
     "olympus",
@@ -30,6 +37,7 @@
   "dependencies": {
     "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.0.1",
+    "@noble/post-quantum": "0.7.1",
     "poseidon-lite": "^0.3.0"
   },
   "devDependencies": {

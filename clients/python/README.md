@@ -62,6 +62,30 @@ root   = bind_manifest(ledger, blob)           # raises BindingError on a mismat
 The snapshot signature itself is checked by `olympus verify`; this helper is
 the blob-to-`content_hash` half that makes `root` trustworthy.
 
+## Verify an SLH-DSA signature
+
+The optional desktop verifier uses a locally installed OpenSSL 3.5+ executable
+and requires no extra Python packages. Pass the absolute path of a trusted
+OpenSSL binary, a public key resolved from a trusted source, and the expected
+nonempty message and context:
+
+```python
+from olympus_manifest.slh_dsa import verify_slh_dsa_sha2_256s
+
+valid = verify_slh_dsa_sha2_256s(
+    trusted_public_key,
+    expected_signing_message,
+    signature,
+    b"OLY:SIGNATURE-ENVELOPE:V3",
+    openssl=absolute_openssl_path,
+)
+```
+
+For an Olympus hybrid envelope, use the envelope signing message and verify the
+Ed25519 leg separately. Malformed arguments raise `ValueError`. Executable or
+configuration failures raise `OpenSSLVerificationError`. The live conformance
+tests run when `OLYMPUS_TEST_OPENSSL` points to the OpenSSL executable.
+
 ## Build an index / commit / pull (the pipeline path)
 
 ```python
