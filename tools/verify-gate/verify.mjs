@@ -145,6 +145,18 @@ export function planVerification(changedFiles, { fast = false, root = REPO_ROOT 
     add("tooling", files, commands);
   }
 
+  // `context.json` sits outside every crate directory, but its
+  // `critical_constants` quote the ADR-0005 leaf prefix and the other pinned
+  // constants. The crypto integration test reads the file and fails when a
+  // quote and the code disagree; prettier alone would pass on a stale quote,
+  // so a JSON-only edit must run it rather than fall through to `tooling`.
+  const contextJson = files.filter((file) => file === "context.json");
+  if (contextJson.length > 0) {
+    add("context-json", contextJson, [
+      { cmd: "cargo", args: ["test", "-p", "olympus-crypto", "--test", "context_json_constants"] },
+    ]);
+  }
+
   const rustFiles = files.filter((file) =>
     [...RUST_PACKAGES.keys()].some((dir) => under(file, dir)),
   );

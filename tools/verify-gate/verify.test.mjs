@@ -46,6 +46,32 @@ test("a documentation-only change runs only the tooling checks", () => {
   ]);
 });
 
+test("a context.json edit runs the crypto test that reads it", () => {
+  const plan = planVerification(["context.json"]);
+  // Not a crate, so the rust scope must not rebuild a package for a JSON file.
+  assert.deepEqual(
+    plan.scopes.map((scope) => scope.id),
+    ["tooling", "context-json"],
+  );
+  assert.deepEqual(commandsFor(plan, "context-json"), [
+    "cargo test -p olympus-crypto --test context_json_constants",
+  ]);
+
+  // `--fast` must not drop the only check this file has.
+  const fast = planVerification(["context.json"], { fast: true });
+  assert.deepEqual(commandsFor(fast, "context-json"), [
+    "cargo test -p olympus-crypto --test context_json_constants",
+  ]);
+
+  // Focused test before the package suite when the crate changed too: it names
+  // the broken quote, where `cargo test -p olympus-crypto` names a test.
+  const both = planVerification(["context.json", "crates/olympus-crypto/src/lib.rs"]);
+  assert.deepEqual(
+    both.scopes.map((scope) => scope.id),
+    ["tooling", "context-json", "rust"],
+  );
+});
+
 test("a workspace crate runs fmt, clippy and its own tests", () => {
   const plan = planVerification(["crates/olympus-crypto/src/lib.rs"]);
   assert.deepEqual(commandsFor(plan, "rust"), [
