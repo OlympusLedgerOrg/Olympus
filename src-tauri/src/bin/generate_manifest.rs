@@ -74,9 +74,12 @@ fn main() -> ExitCode {
         }
     };
 
-    // CEREMONY_INTEGRITY.md: manifest.json is JCS/RFC 8785 canonical so any
-    // future tool that hashes the file bytes (distribution-time, mirroring,
-    // external audit) gets a reproducible digest. `to_string_pretty` would
+    // proofs/CEREMONY_INTEGRITY.md § "Manifest schema": manifest.json is
+    // canonicalised by Olympus's canonicalizer — JCS structure plus NFC and
+    // exact decimals, not a stock JCS library — so a future tool that hashes
+    // the file bytes (distribution-time, mirroring, external audit) gets a
+    // reproducible digest via `olympus_crypto::canonical` or the conformance
+    // vectors, not a generic JCS implementation. `to_string_pretty` would
     // emit non-canonical whitespace + (potentially) non-canonical key order.
     let json_bytes = match serde_json::to_vec(&manifest) {
         Ok(b) => b,

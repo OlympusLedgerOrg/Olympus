@@ -197,7 +197,9 @@ async fn push_checkpoint(
     onion_address: &str,
     cp: &PeerCheckpoint,
 ) -> Result<(), String> {
-    // CLAUDE.md invariant: federation wire bytes are JCS / RFC 8785.
+    // AGENTS.md Canonical JSON invariant: federation wire bytes are Olympus
+    // canonical JSON — JCS/RFC 8785 structure plus NFC and exact decimals —
+    // not stock JCS.
     // Routed through the shared `canonical_checkpoint_bytes` helper so
     // push (here) and the GET-latest emission in `api.rs` produce
     // byte-identical encodings for the same logical checkpoint.
