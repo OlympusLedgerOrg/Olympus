@@ -99,6 +99,7 @@ jobs:
               - 'crates/olympus-crypto/**'
             python-client:
               - 'clients/python/**'
+              - 'verifiers/test_vectors/slh_dsa_sha2_256s_vectors.json'
               - 'crates/olympus-manifest/**'
               - 'crates/olympus-crypto/**'
               - 'Cargo.toml'
@@ -796,6 +797,15 @@ jobs:
       - name: Install client + test dependencies
         run: python -m pip install -e "./clients/python[dev]"
 
+      # Ubuntu 26.04 supplies OpenSSL 3.5. Keep the lower-bound Python job
+      # independent of OpenSSL, but fail this leg if the executable is absent.
+      - name: Enable live OpenSSL SLH-DSA conformance tests
+        if: matrix.python-version == '3.14'
+        shell: bash
+        run: |
+          openssl_path="$(command -v openssl)"
+          printf 'OLYMPUS_TEST_OPENSSL=%s\n' "$openssl_path" >> "$GITHUB_ENV"
+
       - name: Run Python parity and adversarial tests
         run: python -m pytest -q clients/python/tests
 
@@ -826,6 +836,10 @@ jobs:
         run: |
           python -c "import olympus_manifest_native"
           python -m pytest -q clients/python/tests/test_native_parity.py
+
+      - name: Verify shared SLH-DSA vectors with Rust
+        if: matrix.python-version == '3.14'
+        run: cargo test --locked -p olympus-crypto --features slh-dsa --test slh_dsa_vectors
 
       - name: Verify committed Python vectors match Rust
         if: matrix.python-version == '3.14'
