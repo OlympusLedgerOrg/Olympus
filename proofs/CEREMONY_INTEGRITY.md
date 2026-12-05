@@ -63,10 +63,17 @@ ceremony-<circuit>-<isoDate>-<contribCount>.tar.zst
 
 ## Manifest schema
 
-`manifest.json` is JCS-canonical (RFC 8785) JSON. Every consumer derives
-its fingerprint via `BLAKE3(canonicalize(manifest.json))`. Contributor
-signatures are structured fields embedded in their contribution rows; the
-coordinator signature is embedded in the top-level coordinator object.
+`manifest.json` is canonicalized by Olympus's canonicalizer, which follows
+JCS (RFC 8785) structure with two documented divergences: keys and string
+values are NFC-normalized, and every number is rendered as an exact decimal
+rather than an ECMAScript double. Every consumer derives its fingerprint via
+`BLAKE3(canonicalize(manifest.json))`. A generic JCS library reproduces these
+bytes only when neither rule fires; for a hand recomputation use
+`crates/olympus-crypto/src/canonical.rs` (the authoritative rule set) or the
+conformance vectors in `verifiers/test_vectors/canonicalizer_vectors.tsv`.
+Contributor signatures are structured fields embedded in their contribution
+rows; the coordinator signature is embedded in the top-level coordinator
+object.
 
 ```json
 {
