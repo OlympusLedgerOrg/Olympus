@@ -3,7 +3,6 @@
   "enabledMcpjsonServers": ["wiserepo", "serena"],
   "permissions": {
     "deny": [
-      "Read(./graphify-out/**)",
       "Read(./target/**)",
       "Read(./node_modules/**)"
     ]

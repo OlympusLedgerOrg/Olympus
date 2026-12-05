@@ -1,4 +1,3 @@
 {
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": ["graphify-opencode@1.1.1"]
+  "$schema": "https://opencode.ai/config.json"
 }

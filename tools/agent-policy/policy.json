@@ -21,7 +21,6 @@
     ".devcontainer/**",
     ".semgrep/**",
     ".vscode/**",
-    "graphify-out/**",
     "node_modules/**",
     "target/**",
     "vendor/**",
