@@ -110,9 +110,10 @@ pub fn parse_canonical_checkpoint(bytes: &[u8]) -> Result<PeerCheckpoint, String
     let canonical = olympus_crypto::canonical::canonicalize_bytes(bytes)
         .map_err(|e| format!("canonicalize received envelope: {e}"))?;
     if canonical != bytes {
-        return Err("checkpoint wire bytes are not RFC 8785 / JCS canonical \
-             (re-canonicalisation produced different bytes) — rejecting \
-             non-canonical envelope"
+        return Err("checkpoint wire bytes are not Olympus canonical JSON \
+             (JCS/RFC 8785 structure plus NFC normalization and \
+             exact-decimal numbers; re-canonicalisation produced \
+             different bytes) — rejecting non-canonical envelope"
             .to_owned());
     }
     serde_json::from_slice(&canonical).map_err(|e| format!("parse: {e}"))
@@ -494,8 +495,8 @@ mod wire_tests {
         let err = parse_canonical_checkpoint(non_canonical)
             .expect_err("non-canonical envelope must be rejected");
         assert!(
-            err.contains("not RFC 8785 / JCS canonical"),
-            "error should call out JCS violation, got: {err}"
+            err.contains("not Olympus canonical JSON"),
+            "error should call out the canonical-JSON violation, got: {err}"
         );
     }
 
