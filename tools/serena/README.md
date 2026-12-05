@@ -17,10 +17,10 @@ Measured 2026-12-04 against Serena 2.1.0 in this checkout: the MCP `tools/list`
 captured from the running server, tokenised with `cl100k_base` (the `o200k`
 count is within 3%).
 
-| Interface                                            | Tools | Compact JSON | Pretty JSON |
-| ---------------------------------------------------- | ----- | ------------ | ----------- |
-| `--agent-interface tools` (the launcher's default)   | 23    | 6,669        | 9,862       |
-| `--agent-interface repl`                             | 2     | 1,052        | 1,231       |
+| Interface                                          | Tools | Compact JSON | Pretty JSON |
+| -------------------------------------------------- | ----- | ------------ | ----------- |
+| `--agent-interface tools` (the launcher's default) | 23    | 6,669        | 9,862       |
+| `--agent-interface repl`                           | 2     | 1,052        | 1,231       |
 
 The ~7.7k still quoted in `AGENTS.md` sits between those two serialisations of
 the same 23 schemas; the difference is tokenizer and formatting, not content.
@@ -103,11 +103,11 @@ to <repo>\.serena\project.yml`). `.serena/` is gitignored here.
 | Variable                   | Default          | Meaning                                                                                                 |
 | -------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------- |
 | `SERENA_BIN`               | `serena` on PATH | the Serena executable the launcher spawns                                                               |
-| `SERENA_AGENT_INTERFACE`   | `tools`          | `tools` (one tool per operation) or `repl` (~1.1k schema tokens); any other value fails the launcher      |
+| `SERENA_AGENT_INTERFACE`   | `tools`          | `tools` (one tool per operation) or `repl` (~1.1k schema tokens); any other value fails the launcher    |
 | `SERENA_NODE`              | `node`           | interpreter for the launcher; set it when a client's PATH lacks node (same as `WISEREPO_NODE`)          |
 | `SERENA_PROJECT_ROOT`      | this checkout    | overrides the pinned cwd; a relative value resolves against the caller's cwd                            |
 | `SERENA_REQUIRE_HANDSHAKE` | unset            | when set (any value but `0`/`false`), a run without `SERENA_BIN` fails instead of skipping; CI sets `1` |
-| `SERENA_USAGE_REPORTING`   | unset (on)       | `false` disables the startup usage ping; `.mcp.json` sets it for this project |
+| `SERENA_USAGE_REPORTING`   | unset (on)       | `false` disables the startup usage ping; `.mcp.json` sets it for this project                           |
 
 ## Network behavior
 
@@ -196,10 +196,11 @@ naming both — the client reports a failed server, which is the intended outcom
 not a silent fallback to the unconfigured menu (measured: 25 tools, editing
 included).
 
-The `repowise` entry is present but dead until Repowise is installed and its
-index built: clients report it as `CONNECTION_CLOSED` and expose no tools from
-it. It stays in the file so the profile matches the intended server list once
-that tool exists.
+The `wiserepo` entry mirrors `.mcp.json` — the same launcher, model and
+two-tool subset (`olympus_context,repo_qa`) — so the scout can ask questions
+about this repo from its own local index, in one place that cannot drift from
+the project registration. It needs `ollama serve` running; see
+`tools/wiserepo/README.md`.
 
 ## Tests
 

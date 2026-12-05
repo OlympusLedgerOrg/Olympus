@@ -8,9 +8,14 @@
         "SERENA_USAGE_REPORTING": "false"
       }
     },
-    "repowise": {
-      "command": "repowise",
-      "args": ["mcp", "--tools", "lean"]
+    "wiserepo": {
+      "type": "stdio",
+      "command": "${WISEREPO_NODE:-node}",
+      "args": ["tools/wiserepo/bin/mcp-launcher.mjs"],
+      "env": {
+        "WISEREPO_OLLAMA_MODEL": "qwen2.5-coder:7b-instruct",
+        "WISEREPO_MCP_TOOLS": "olympus_context,repo_qa"
+      }
     }
   }
 }

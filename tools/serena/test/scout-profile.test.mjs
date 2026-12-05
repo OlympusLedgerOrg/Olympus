@@ -121,11 +121,16 @@ const openSession = (child) => {
 
 test("the scout profile names only the intended servers", () => {
   const servers = Object.keys(profile().mcpServers).sort();
-  assert.deepEqual(servers, ["repowise", "serena"]);
-  // `--strict-mcp-config` means the repo's `.mcp.json` is not loaded, so a
-  // server missing from this file is not reachable at all — that is how
-  // wiserepo stays out.
-  assert.ok(!servers.includes("wiserepo"), "wiserepo must stay out of the scout profile");
+  // `--strict-mcp-config` means the repo's `.mcp.json` is not loaded, so the
+  // scout's servers are exactly what this file names.
+  assert.deepEqual(servers, ["serena", "wiserepo"]);
+});
+
+test("wiserepo reaches the scout through .mcp.json's two-tool subset", () => {
+  const committed = JSON.parse(readFileSync(path.join(REPO_ROOT, ".mcp.json"), "utf8"));
+  // Same launcher, model and tool subset: a second, wider wiserepo entry here
+  // would hand the scout tools the project deliberately withholds.
+  assert.deepEqual(profile().mcpServers.wiserepo, committed.mcpServers.wiserepo);
 });
 
 test("serena runs through the repo launcher and carries no machine paths", () => {
