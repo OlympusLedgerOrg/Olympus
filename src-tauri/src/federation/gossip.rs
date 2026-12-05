@@ -263,10 +263,10 @@ async fn pull_checkpoint(
     .map_err(|e| format!("read body: {e}"))?
     .to_bytes();
 
-    // Strict JCS-on-receive: reject any envelope whose bytes are not
-    // byte-exact RFC 8785 canonical JSON. Pairs with
-    // `canonical_checkpoint_bytes` on the emit side so the federation
-    // wire is canonical end-to-end (CLAUDE.md invariant).
+    // Strict canonical-on-receive: reject any envelope whose bytes are not
+    // byte-exact Olympus canonical JSON (JCS structure, NFC-normalised, exact
+    // decimals). Pairs with `canonical_checkpoint_bytes` on the emit side so
+    // the wire is canonical end-to-end (the `AGENTS.md` invariant).
     let cp = checkpoint::parse_canonical_checkpoint(&bytes)?;
     Ok(Some(cp))
 }

@@ -161,9 +161,10 @@ async fn receive_checkpoint(
 /// GET /federation/checkpoint/latest — this node's latest checkpoint.
 ///
 /// Returns a raw `Response` (not Axum's `Json` wrapper) so the body is
-/// JCS / RFC 8785 canonical JSON — every byte that crosses the wire on
-/// the pull path is byte-identical for the same logical checkpoint
-/// (CLAUDE.md invariant). The push path in `gossip::push_checkpoint`
+/// Olympus canonical JSON (JCS structure plus the NFC and exact-decimal
+/// divergences) — every byte that crosses the wire on the pull path is
+/// byte-identical for the same logical checkpoint (the `AGENTS.md`
+/// invariant). The push path in `gossip::push_checkpoint`
 /// uses the same `canonical_checkpoint_bytes` helper.
 async fn get_latest_checkpoint(State(state): State<AppState>) -> Result<Response, ApiError> {
     let pool = db_or_503(&state)?;
