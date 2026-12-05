@@ -809,12 +809,23 @@ mod tests {
             SignatureSuite::HybridEd25519SlhDsaSha2_256s
         );
         assert!(parsed.signature.verify_classical().is_ok());
-        // Why: the leg is filler, so hybrid verification must fail whether or
-        // not an SLH-DSA verifier is compiled into this build.
-        assert!(parsed
+        let hybrid_result = parsed
             .signature
-            .verify_hybrid_with_keys(&sk.verifying_key().to_bytes(), &[0x22; 64])
-            .is_err());
+            .verify_hybrid_with_keys(&sk.verifying_key().to_bytes(), &[0x22; 64]);
+        #[cfg(not(feature = "slh-dsa"))]
+        assert!(matches!(
+            hybrid_result,
+            Err(SignatureEnvelopeError::UnsupportedAlgorithm(
+                SignatureAlgorithm::SlhDsaSha2_256s
+            ))
+        ));
+        #[cfg(feature = "slh-dsa")]
+        assert!(matches!(
+            hybrid_result,
+            Err(SignatureEnvelopeError::VerificationFailed(
+                SignatureAlgorithm::SlhDsaSha2_256s
+            ))
+        ));
     }
 
     /// The negative direction: relabelling a signed Ed25519 envelope as hybrid

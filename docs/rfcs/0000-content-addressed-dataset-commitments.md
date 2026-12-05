@@ -501,13 +501,13 @@ appears as two headers naming the same parent.
 
 ### 7. Signed-message envelope
 
-The header uses the existing `SignatureEnvelopeV3` (ADR-0035) unchanged. The
-suite is a header field, so it is covered by `header_digest`:
+The header uses `SignatureEnvelopeV3` (ADR-0035). The suite is a header field,
+so it is covered by `header_digest`:
 
-| Header `suite` | Envelope suite | Verification mode | Status |
+| Header `suite` | Envelope suite | Header verification API | Status |
 |---|---|---|---|
-| `ed25519` | `ed25519` | `ClassicalRequired` | available now; the v1 launch suite |
-| `hybrid-ed25519-slh-dsa-sha2-256s` | `hybrid-ed25519-slh-dsa-sha2-256s` | `verify_hybrid_with_keys`: both legs must verify against pinned keys (ADR-0046) | blocked until an SLH-DSA implementation is accepted and audited (prototype item 6) |
+| `ed25519` | `ed25519` | `verify` with the pinned Ed25519 key | v1 launch suite |
+| `hybrid-ed25519-slh-dsa-sha2-256s` | `hybrid-ed25519-slh-dsa-sha2-256s` | `verify_hybrid` with both pinned keys (ADR-0046) | cryptographic verification requires the `slh-dsa` feature |
 
 Both cases use domain separator `OLY:DATASET:HEADER:V1` and payload digest
 `header_digest` (32 bytes).
