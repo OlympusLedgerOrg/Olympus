@@ -92,17 +92,20 @@ pub use crate::zk::proof::fr_to_decimal;
 ///
 /// Re-canonicalises the received bytes and rejects the envelope if the
 /// canonical form differs from what was actually transmitted — i.e. the
-/// sender used a non-conformant JSON serializer. Then deserialises the
-/// canonical bytes into a `PeerCheckpoint`. Pair to
+/// sender's serializer is not Olympus's canonicalizer. That includes a
+/// fully conformant stock JCS library: NFC normalization of keys and string
+/// values, and exact-decimal numbers, both change its output. Then
+/// deserialises the canonical bytes into a `PeerCheckpoint`. Pair to
 /// [`canonical_checkpoint_bytes`]: producers emit canonical, receivers
 /// require canonical, full-stop. Closes the CodeRabbit "JCS on the wire"
 /// finding on both sides.
 ///
 /// Rejecting non-canonical envelopes is stricter than necessary for the
 /// current downstream code path (which consumes the parsed struct, not
-/// the bytes) but matches CLAUDE.md's invariant and prevents a future
-/// contributor from accidentally hashing/anchoring/persisting raw wire
-/// bytes that aren't byte-identical across federation peers.
+/// the bytes) but matches the Canonical JSON invariant in `AGENTS.md` and
+/// prevents a future contributor from accidentally hashing, anchoring or
+/// persisting raw wire bytes that aren't byte-identical across federation
+/// peers.
 pub fn parse_canonical_checkpoint(bytes: &[u8]) -> Result<PeerCheckpoint, String> {
     let canonical = olympus_crypto::canonical::canonicalize_bytes(bytes)
         .map_err(|e| format!("canonicalize received envelope: {e}"))?;
@@ -115,7 +118,8 @@ pub fn parse_canonical_checkpoint(bytes: &[u8]) -> Result<PeerCheckpoint, String
     serde_json::from_slice(&canonical).map_err(|e| format!("parse: {e}"))
 }
 
-/// Serialize a `PeerCheckpoint` to JCS / RFC 8785 canonical JSON bytes.
+/// Serialize a `PeerCheckpoint` to Olympus canonical JSON bytes — JCS
+/// structure plus the NFC and exact-decimal divergences.
 ///
 /// Used by both federation wire emission paths — gossip push
 /// (`gossip::push_checkpoint`) and the GET-latest endpoint

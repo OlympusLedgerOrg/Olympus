@@ -64,8 +64,8 @@ pub struct CheckpointSummary {
     /// BJJ-signed over `olympus_crypto::persist_message(...)` reduced mod l
     /// — verifiable offline against that primitive without trusting this
     /// server. All five fields are `None` together only for pre-migration-
-    /// 0049 rows or a keyless dev checkpoint (see CLAUDE.md's insert-only
-    /// ledger invariant); production checkpoints always carry all five.
+    /// 0049 rows or a keyless dev checkpoint (see the insert-only ledger
+    /// invariant in `AGENTS.md`); production checkpoints always carry all five.
     pub transition_original_root: Option<String>,
     pub transition_leaf: Option<String>,
     pub transition_path: Option<serde_json::Value>,
