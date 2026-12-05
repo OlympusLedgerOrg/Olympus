@@ -11,6 +11,7 @@
 import { Agent } from "undici";
 
 import { DEFAULT_NUM_CTX as BASE_NUM_CTX } from "./budget.mjs";
+import { modelFor } from "../../agent-policy/policy.mjs";
 
 // Declared before the URL validation below, not after it. These are `class`
 // declarations, so their bindings are in the temporal dead zone until their
@@ -89,7 +90,12 @@ function ollamaBaseUrl() {
 // WISEREPO_OLLAMA_MODEL to a smaller tag — e.g. qwen3.5:4b, pulled separately —
 // to trade review quality for speed; the 404 path names whichever tag is
 // configured, so a wrong value points at the fix.
-const DEFAULT_OLLAMA_MODEL = process.env.WISEREPO_OLLAMA_MODEL || "qwen2.5-coder:7b-instruct";
+// The tag is named once, in tools/agent-policy/policy.json
+// (models.defaults.local), and derived here rather than repeated: the CLI, the
+// MCP server and the policy table therefore cannot drift apart, and a 404 still
+// names whichever tag is configured because the value flows through.
+const DEFAULT_OLLAMA_MODEL =
+  (process.env.WISEREPO_OLLAMA_MODEL || "").trim() || modelFor("local", "local");
 
 // Per-tool model overrides. `summarize` does not need the review model, and on
 // CPU the difference is minutes, so a deployment can point the cheap tools at a

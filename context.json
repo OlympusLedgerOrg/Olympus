@@ -106,11 +106,11 @@
       "circuit_status",
       "check_invariants"
     ],
-    "backend": "Ollama (local, default model: qwen2.5-coder:7b-instruct)",
+    "backend": "Ollama (local; the default tag is models.defaults.local in tools/agent-policy/policy.json)",
     "env": {
       "WISEREPO_ROOT": "repo root override (auto-detected when unset)",
       "WISEREPO_OLLAMA_URL": "Ollama URL (default: http://localhost:11434)",
-      "WISEREPO_OLLAMA_MODEL": "model override (default: qwen2.5-coder:7b-instruct)"
+      "WISEREPO_OLLAMA_MODEL": "model override (default: policy.json models.defaults.local)"
     }
   },
 
