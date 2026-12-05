@@ -51,13 +51,10 @@ overrides:
   # shipped. Stays inside the declared 4.x line. Drop once that peer resolves
   # to >=4.6.6 on its own.
   zod: "^4.6.6"
-  # GHSA-g3hv-75wg-m249 (minimatch >=7 <11.0.1: globparts amplification DoS,
-  # moderate). Reached only through typescript-eslint's parser/typescript-estree
-  # matcher, which is dev/lint-scoped and never shipped. 11.x still exports the
-  # same `minimatch` function typescript-estree calls — checked by running the
-  # frontend lint gate after the bump. Drop once typescript-eslint depends on
-  # minimatch >=11.0.1 directly.
-  "minimatch@>=7 <11": "^11.0.1"
+  # GHSA-g3hv-75wg-m249 (globparts amplification) and GHSA-3924-r96c-gp9w
+  # (shared matcher cache poisoning). This copy is used by typescript-estree
+  # during linting. Drop once typescript-estree requires minimatch >=11.0.10.
+  "minimatch@>=7 <11.0.10": "^11.0.10"
   # GHSA-2v37-7h3g-55p8 (nanoid: custom generators with size 0 can loop
   # indefinitely, HIGH). Dev/build-time only — reached via vite > postcss >
   # nanoid, never shipped in the desktop binary or the frontend bundle. Drop
