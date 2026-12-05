@@ -21,7 +21,19 @@ test(".mcp.json keeps the two-tool Ollama discovery subset", () => {
   const config = JSON.parse(readFileSync(join(repoRoot(), ".mcp.json"), "utf8"));
   const env = config.mcpServers.wiserepo.env;
   assert.equal(env.WISEREPO_MCP_TOOLS, "olympus_context,repo_qa");
-  assert.equal(env.WISEREPO_OLLAMA_MODEL, "qwen2.5-coder:7b-instruct");
+  // The local tag is named once, in policy.json's models.defaults.local, and
+  // derived by the backend. A second copy pinned here could drift from the
+  // policy with no test noticing -- the drift this file used to encode.
+  assert.equal(env.WISEREPO_OLLAMA_MODEL, undefined);
+});
+
+test("the default local model is derived from the policy, not repeated", async () => {
+  const { DEFAULT_OLLAMA_MODEL } = await import("../src/backend.mjs");
+  const { modelFor, loadPolicy } = await import("../../agent-policy/policy.mjs");
+  const policy = loadPolicy();
+  assert.equal(policy.models.defaults.local, DEFAULT_OLLAMA_MODEL);
+  assert.equal(modelFor("local", "local", policy), DEFAULT_OLLAMA_MODEL);
+  assert.equal(modelFor("unknown-client", "local", policy), DEFAULT_OLLAMA_MODEL);
 });
 
 test(

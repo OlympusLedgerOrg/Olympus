@@ -162,21 +162,18 @@
     "migrations-sqlite/"
   ],
   "models": {
-    "local": {
+    "defaults": {
       "local": "qwen2.5-coder:7b-instruct"
     },
     "claude-code": {
-      "local": "qwen2.5-coder:7b-instruct",
       "mid": "claude-sonnet-5-5",
       "top": "claude-opus-5-5"
     },
     "codex": {
-      "local": "qwen2.5-coder:7b-instruct",
       "mid": "GPT-6.2 Astra",
       "top": "GPT-6.2 Sol"
     },
     "cli": {
-      "local": "qwen2.5-coder:7b-instruct",
       "mid": "mid-tier",
       "top": "top-tier"
     }
