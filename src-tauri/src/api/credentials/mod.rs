@@ -19,9 +19,12 @@
 //! )
 //! ```
 //!
-//! `details` is canonicalised with RFC 8785 JCS (via the `olympus-crypto`
-//! `canonical` module), so any conformant JCS implementation reproduces the
-//! same bytes regardless of field ordering. The signature is over the
+//! `details` is canonicalised by the `olympus-crypto` `canonical` module —
+//! JCS/RFC 8785 structure plus two Olympus divergences: NFC normalization of
+//! keys and string values, and exact-decimal numbers instead of ECMAScript
+//! doubles. A stock JCS library therefore does **not** reproduce these bytes;
+//! `crates/olympus-crypto/src/canonical.rs` is authoritative. Key ordering
+//! still never changes the digest. The signature is over the
 //! commit_id reinterpreted as a BN254 `Fr` field element (via
 //! `from_le_bytes_mod_order`), which is the same domain the in-circuit
 //! verifier expects.
