@@ -17,10 +17,10 @@ Measured 2026-12-04 against Serena 2.1.0 in this checkout: the MCP `tools/list`
 captured from the running server, tokenised with `cl100k_base` (the `o200k`
 count is within 3%).
 
-| Interface                                            | Tools | Compact JSON | Pretty JSON |
-| ---------------------------------------------------- | ----- | ------------ | ----------- |
-| `--agent-interface tools` (the launcher's default)   | 23    | 6,669        | 9,862       |
-| `--agent-interface repl`                             | 2     | 1,052        | 1,231       |
+| Interface                                          | Tools | Compact JSON | Pretty JSON |
+| -------------------------------------------------- | ----- | ------------ | ----------- |
+| `--agent-interface tools` (the launcher's default) | 23    | 6,669        | 9,862       |
+| `--agent-interface repl`                           | 2     | 1,052        | 1,231       |
 
 The ~7.7k still quoted in `AGENTS.md` sits between those two serialisations of
 the same 23 schemas; the difference is tokenizer and formatting, not content.
@@ -103,11 +103,11 @@ to <repo>\.serena\project.yml`). `.serena/` is gitignored here.
 | Variable                   | Default          | Meaning                                                                                                 |
 | -------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------- |
 | `SERENA_BIN`               | `serena` on PATH | the Serena executable the launcher spawns                                                               |
-| `SERENA_AGENT_INTERFACE`   | `tools`          | `tools` (one tool per operation) or `repl` (~1.1k schema tokens); any other value fails the launcher      |
+| `SERENA_AGENT_INTERFACE`   | `tools`          | `tools` (one tool per operation) or `repl` (~1.1k schema tokens); any other value fails the launcher    |
 | `SERENA_NODE`              | `node`           | interpreter for the launcher; set it when a client's PATH lacks node (same as `WISEREPO_NODE`)          |
 | `SERENA_PROJECT_ROOT`      | this checkout    | overrides the pinned cwd; a relative value resolves against the caller's cwd                            |
 | `SERENA_REQUIRE_HANDSHAKE` | unset            | when set (any value but `0`/`false`), a run without `SERENA_BIN` fails instead of skipping; CI sets `1` |
-| `SERENA_USAGE_REPORTING`   | unset (on)       | `false` disables the startup usage ping; `.mcp.json` sets it for this project |
+| `SERENA_USAGE_REPORTING`   | unset (on)       | `false` disables the startup usage ping; `.mcp.json` sets it for this project                           |
 
 ## Network behavior
 
@@ -171,6 +171,36 @@ machine's setting.
 The web dashboard follows `~/.serena/serena_config.yml`, which has
 `web_dashboard: true` and `web_dashboard_open_on_launch: false`: it listens on
 127.0.0.1 and opens no browser.
+
+## The scout profile (`.mcp.scout.json`)
+
+`.mcp.scout.json` is the narrowed sibling of `.mcp.json`: the same Serena entry,
+without wiserepo, for a local model used as a read-only scout. Launch it so
+nothing else registered on the machine is loaded:
+
+```bash
+claude --strict-mcp-config --mcp-config ./.mcp.scout.json --tools ""
+```
+
+`--strict-mcp-config` ignores every other registration — the project's
+`.mcp.json`, user config, plugins — and `--tools ""` removes the client's own
+file, search, shell and edit tools. That last part is what stops code being read
+outside the servers' menus, so the scout's reach is this file plus the tool lists
+behind it, and nothing else.
+
+Serena's entry points at `bin/mcp-launcher.mjs`, so the cwd pinning,
+`--project-from-cwd` and `--agent-interface tools` described above all apply.
+That means `SERENA_BIN` has to be set as in **Install into its own venv**; if it
+is unset and `serena` is not on PATH, the server fails to start with a message
+naming both — the client reports a failed server, which is the intended outcome,
+not a silent fallback to the unconfigured menu (measured: 25 tools, editing
+included).
+
+The `wiserepo` entry mirrors `.mcp.json` — the same launcher, model and
+two-tool subset (`olympus_context,repo_qa`) — so the scout can ask questions
+about this repo from its own local index, in one place that cannot drift from
+the project registration. It needs `ollama serve` running; see
+`tools/wiserepo/README.md`.
 
 ## Tests
 

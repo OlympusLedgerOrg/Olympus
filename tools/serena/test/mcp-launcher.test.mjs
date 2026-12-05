@@ -369,11 +369,11 @@ test(
       // These are the symbol-level tools the routing section promises; their
       // absence means the project/context came up wrong, not that the client
       // asked for the wrong thing.
-      for (const expected of [
-        "find_symbol",
-        "find_referencing_symbols",
-        "get_diagnostics_for_file",
-      ]) {
+      // Only tools present in both the default menu and the lockdown's fixed
+      // allowlist: a checkout with `.serena/project.yml` applied hides
+      // `get_diagnostics_for_file` on purpose, and CI has no such file at all.
+      // The exact allowlist is pinned by `scout-profile.test.mjs`.
+      for (const expected of ["find_symbol", "find_referencing_symbols", "get_symbols_overview"]) {
         assert.ok(names.includes(expected), `missing tool "${expected}" in ${names.join(", ")}`);
       }
     } finally {
