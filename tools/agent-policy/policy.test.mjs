@@ -280,3 +280,23 @@ describe("decideTask", () => {
     assert.equal(modelFor("cli", "deterministic", policy), null);
   });
 });
+
+describe("app crypto files are denied to the local model", () => {
+  // The policy allows `app/public-ui/src/**` for frontend work, which used to
+  // hand the scout three cryptography files through wiserepo's repo_qa: it
+  // described blake3.ts accurately while `crates/**` stayed denied. Deny beats
+  // the task class's allow, so these stay closed for every tier.
+  for (const denied of [
+    "app/public-ui/src/lib/blake3.ts",
+    "app/public-ui/src/lib/babyJubjub.ts",
+    "app/public-ui/src/lib/redactionBinding.ts",
+  ]) {
+    it(`denies ${denied} even for the qa task class`, () => {
+      assert.throws(() => assertPathsAllowed([denied], "qa"), PolicyError);
+    });
+  }
+
+  it("still allows ordinary frontend source", () => {
+    assert.doesNotThrow(() => assertPathsAllowed(["app/public-ui/src/main.tsx"], "qa"));
+  });
+});

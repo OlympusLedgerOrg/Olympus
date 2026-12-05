@@ -57,7 +57,10 @@
     "app/**/*sign*",
     "app/**/*key*",
     "app/**/*proof*",
-    "app/**/*bundle*"
+    "app/**/*bundle*",
+    "app/public-ui/src/lib/blake3.ts",
+    "app/public-ui/src/lib/babyJubjub.ts",
+    "app/public-ui/src/lib/redactionBinding.ts"
   ],
   "allow": [
     "app/public-ui/src/**",
