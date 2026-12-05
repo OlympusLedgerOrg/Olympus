@@ -47,6 +47,7 @@ const path = require("path");
 const { blake3 } = require("@noble/hashes/blake3.js");
 const { ed25519 } = require("@noble/curves/ed25519.js");
 const { buildEddsa, buildPoseidon, bjjInPrimeSubgroup } = require("./circom_compat.js");
+const { snapshotPathMatchesIndex } = require("./verifier.js");
 
 // ── small helpers ─────────────────────────────────────────────────────────────
 
@@ -408,12 +409,18 @@ async function verifyAuthorityPubkeyHash(bjjBlock, checkpointHash) {
 }
 
 async function verifyAppendTransition(block, checkpoint, pubkey) {
+  const previousSize = BigInt(block.previous_tree_size);
+  const currentSize = BigInt(block.current_tree_size);
   if (
     block.current_root !== checkpoint.ledger_root ||
     block.current_tree_size !== checkpoint.tree_size ||
-    BigInt(block.previous_tree_size) + 1n !== BigInt(block.current_tree_size)
+    previousSize + 1n !== currentSize
   ) {
     return { ok: false, detail: "append transition does not match checkpoint root/size" };
+  }
+
+  if (!snapshotPathMatchesIndex(block.path.path_indices, previousSize, currentSize)) {
+    return { ok: false, detail: "append transition path index does not match current_size - 1" };
   }
 
   const poseidon = await buildPoseidon();

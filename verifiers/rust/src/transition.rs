@@ -29,6 +29,26 @@
 
 use blake3;
 
+const SNAPSHOT_DEPTH: usize = 20;
+
+/// Check a record path's leaf-to-root bits against its claimed snapshot
+/// position. Callers must also authenticate the snapshot and fold the path.
+pub fn snapshot_path_matches_index(indices: &[u8], index: u64, size: u64) -> bool {
+    indices.len() == SNAPSHOT_DEPTH
+        && index < size
+        && size <= 1 << SNAPSHOT_DEPTH
+        && indices
+            .iter()
+            .enumerate()
+            .all(|(level, &bit)| u64::from(bit) == (index >> level) & 1)
+}
+
+/// Check that the path addresses the last leaf of a one-leaf append.
+pub fn append_path_matches_index(indices: &[u8], previous_size: u64, current_size: u64) -> bool {
+    current_size.checked_sub(1) == Some(previous_size)
+        && snapshot_path_matches_index(indices, previous_size, current_size)
+}
+
 /// Domain tag for the transition signing digest. Must equal
 /// `olympus_crypto::SNAPSHOT_PERSIST_PREFIX`.
 pub const SNAPSHOT_PERSIST_PREFIX: &[u8] = b"OLY:SNAPSHOT:PERSIST:V1";
@@ -123,6 +143,25 @@ pub fn verify_transition_attestation(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn snapshot_and_append_paths_bind_leaf_position() {
+        use super::{append_path_matches_index, snapshot_path_matches_index, SNAPSHOT_DEPTH};
+
+        let mut indices = [0; SNAPSHOT_DEPTH];
+        indices[0] = 1;
+        indices[2] = 1;
+        assert!(snapshot_path_matches_index(&indices, 5, 9));
+        assert!(append_path_matches_index(&indices, 5, 6));
+        assert!(!append_path_matches_index(&indices, 5, 7));
+        assert!(!snapshot_path_matches_index(&indices, 5, 5));
+        assert!(!snapshot_path_matches_index(&indices, 5, (1 << 20) + 1));
+        assert!(!snapshot_path_matches_index(&indices[..19], 5, 9));
+
+        indices[1] ^= 1;
+        assert!(!snapshot_path_matches_index(&indices, 5, 9));
+        assert!(!append_path_matches_index(&indices, 5, 6));
+    }
+
     use super::*;
 
     fn root(byte: u8) -> [u8; 32] {

@@ -1480,9 +1480,12 @@ pub fn verify_append_transition(
 ) -> Result<Fr, String> {
     use ark_ff::Zero;
 
-    if current_size <= 0 {
+    let Some(last_index) = u64::try_from(current_size)
+        .ok()
+        .and_then(|size| size.checked_sub(1))
+    else {
         return Err("append transition current_size must be positive".to_owned());
-    }
+    };
     let previous_root = hex_to_fr(previous_root_hex)?;
     let appended_leaf = hex_to_fr(appended_leaf_hex)?;
     let current_root = crate::zk::proof::parse_fr(current_root_dec)
@@ -1495,6 +1498,13 @@ pub fn verify_append_transition(
             "append transition path must have depth {}",
             crate::zk::witness::existence::DEPTH
         ));
+    }
+    if !olympus_crypto::ledger_snapshot::snapshot_path_matches_index(
+        &indices,
+        last_index,
+        last_index + 1,
+    ) {
+        return Err("append transition path index does not match current_size - 1".to_owned());
     }
     let derived_previous = crate::zk::poseidon::compute_merkle_root(
         Fr::zero(),

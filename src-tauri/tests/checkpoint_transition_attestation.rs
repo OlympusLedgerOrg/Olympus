@@ -164,6 +164,29 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
             ),
         )
         .expect("persisted append witness must reconstruct both roots and verify");
+    let mut wrong_path = row.transition_path.clone().expect("append path persisted");
+    wrong_path["path_indices"][0] = serde_json::json!(1);
+    let error = olympus_tauri_lib::anchoring::own_checkpoint::verify_append_transition(
+        previous_root_hex,
+        row.transition_leaf
+            .as_deref()
+            .expect("appended leaf persisted"),
+        &wrong_path,
+        &row.ledger_root,
+        row.tree_size,
+        &pubkey,
+        (
+            row.transition_sig_r8x.as_deref().expect("r8x persisted"),
+            row.transition_sig_r8y.as_deref().expect("r8y persisted"),
+            row.transition_sig_s.as_deref().expect("s persisted"),
+        ),
+    )
+    .expect_err("changing one direction bit must fail the append index check");
+    assert_eq!(
+        error,
+        "append transition path index does not match current_size - 1"
+    );
+
     let r8x = row.transition_sig_r8x.expect("r8x present");
     let r8y = row.transition_sig_r8y.expect("r8y present");
     let s = row.transition_sig_s.expect("s present");

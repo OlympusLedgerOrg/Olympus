@@ -27,6 +27,18 @@ use crate::poseidon::poseidon_hash;
 /// `document_existence` circuit) and `zk::snapshot`'s `DEPTH`.
 pub const SNAPSHOT_DEPTH: usize = 20;
 
+/// Check that a leaf-to-root path encodes the claimed position in a nonempty
+/// snapshot. Level zero contributes the least significant bit.
+pub fn snapshot_path_matches_index(indices: &[u8], index: u64, size: u64) -> bool {
+    indices.len() == SNAPSHOT_DEPTH
+        && index < size
+        && size <= 1 << SNAPSHOT_DEPTH
+        && indices
+            .iter()
+            .enumerate()
+            .all(|(level, &bit)| u64::from(bit) == (index >> level) & 1)
+}
+
 /// Domain separator — MUST equal `zk::snapshot::SIGNING_DOMAIN`.
 const SIGNING_DOMAIN: u64 = 0x4F4C595F534E4150; // "OLY_SNAP"
 
@@ -197,9 +209,10 @@ fn r8_point_is_canonical(r8_point: &BabyJubjubAffine) -> bool {
 /// Baby Jubjub authority public-key coordinates (Fr).
 ///
 /// Checks, in order:
-/// 1. the path of exactly `SNAPSHOT_DEPTH` siblings reconstructs `snapshot_root`
-///    from the leaf, and
-/// 2. the BJJ EdDSA-Poseidon signature `(r8x, r8y, s)` is valid for the
+/// 1. the path encodes `snapshot_index` within `snapshot_size`,
+/// 2. exactly `SNAPSHOT_DEPTH` siblings reconstruct `snapshot_root` from the
+///    leaf, and
+/// 3. the BJJ EdDSA-Poseidon signature `(r8x, r8y, s)` is valid for the
 ///    authority pubkey over the canonical signing digest.
 ///
 /// Returns `false` on any malformed field, length mismatch, or failed check —
@@ -212,6 +225,15 @@ pub fn verify_snapshot(
     authority_pubkey_x: Fr,
     authority_pubkey_y: Fr,
 ) -> bool {
+    if !snapshot_path_matches_index(
+        &snapshot.path_indices,
+        snapshot.snapshot_index,
+        snapshot.snapshot_size,
+    ) || snapshot.path_elements_hex.len() != SNAPSHOT_DEPTH
+    {
+        return false;
+    }
+
     let leaf = match hex_to_fr(original_root) {
         Some(f) => f,
         None => return false,
@@ -648,6 +670,19 @@ mod tests {
             pk_x,
             pk_y,
         ));
+    }
+
+    #[test]
+    fn snapshot_path_binds_the_claimed_position() {
+        let mut indices = [0; SNAPSHOT_DEPTH];
+        indices[0] = 1;
+        indices[2] = 1;
+        assert!(snapshot_path_matches_index(&indices, 5, 9));
+        assert!(!snapshot_path_matches_index(&indices, 5, 5));
+        assert!(!snapshot_path_matches_index(&indices, 5, (1 << 20) + 1));
+
+        indices[1] ^= 1;
+        assert!(!snapshot_path_matches_index(&indices, 5, 9));
     }
 
     /// Kills the `||` → `&&` length-guard mutations in both `reconstruct_root`
