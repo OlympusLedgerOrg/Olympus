@@ -57,7 +57,7 @@ pub fn spawn(
     // pipeline keeps recording timestamped roots — but federation will
     // refuse to gossip those proof-less rows. Operators who want
     // gossipable checkpoints must set OLYMPUS_PROOFS_DIR or stage
-    // artifacts in one of the resolved locations (see startup.rs).
+    // artifacts in one of the resolved locations (see the `startup` module).
     proofs_dir: Option<PathBuf>,
 ) -> JoinHandle<()> {
     let interval = cfg.interval_secs.max(MIN_INTERVAL_SECS);

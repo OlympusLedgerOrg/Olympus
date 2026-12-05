@@ -738,7 +738,7 @@ fn blind_secret_rotation_confirmed() -> bool {
 ///  * `Ok(false)` — the fingerprint differs from the active row and
 ///    `OLYMPUS_BLIND_SECRET_ROTATION=confirm` was not set. The registry is
 ///    left untouched; the caller must NOT use the mismatched secret (see
-///    call sites in `startup.rs` / `bin/olympus-server.rs`, which discard it
+///    call sites in `startup/` / `bin/olympus-server.rs`, which discard it
 ///    so redaction endpoints fail closed with 503 rather than silently
 ///    producing unreproducible blindings).
 ///  * `Err(_)` — a database error; the caller logs and treats this the same
