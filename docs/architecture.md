@@ -421,7 +421,11 @@ invalidates historical proofs.
   historical signed roots unverifiable.
 - **Persistent Baby Jubjub authority key** — same property, and
   required for SBT signing + unified-API-key derivation.
-- **Canonical JSON**: always JCS / RFC 8785, raw UTF-8.
+- **Canonical JSON**: JCS / RFC 8785 structure, raw UTF-8 strings, plus two
+  deliberate divergences that make it non-interoperable with a stock JCS
+  library: NFC normalization of keys and string values, and exact-decimal
+  numbers instead of RFC 8785's ECMAScript double serialization.
+  `crates/olympus-crypto/src/canonical.rs` is authoritative.
 - **SBT scope mapping is hardcoded** — `scopes_for_credential_type` in
   `auth.rs`. Treat as security policy; do not move to runtime config
   without a signed-manifest design.
