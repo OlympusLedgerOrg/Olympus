@@ -672,6 +672,66 @@ mod tests {
         ));
     }
 
+    /// Kills the `||` → `&&` mutation in `verify_snapshot`'s position guard
+    /// (the `snapshot_path_matches_index(..) || len != SNAPSHOT_DEPTH` test).
+    ///
+    /// The two operands are independent, so a *full-length* path that does not
+    /// encode the claimed index must be rejected by the index check alone.
+    /// Under `&&` that check is skipped whenever the length is right: the guard
+    /// falls through, `reconstruct_root` succeeds over the path's real position,
+    /// the root matches, and the signature over the claimed index verifies —
+    /// so the function would accept a snapshot for a position it never proved.
+    /// The existing short-path test cannot see this: `reconstruct_root` returns
+    /// `None` on a short path under either operator.
+    #[test]
+    fn path_that_does_not_encode_the_claimed_index_is_rejected() {
+        use babyjubjub_permissive::PrivateKey;
+
+        let sk = PrivateKey::from_bytes(&[7u8; 32]).unwrap();
+        let (pk_x, pk_y) = sk.public().coords();
+
+        let empty = empty_chain();
+        let path_elements: Vec<Fr> = (0..SNAPSHOT_DEPTH).map(|d| empty[d]).collect();
+        // Full length, so only the index check can reject this.
+        let path_indices = vec![0u8; SNAPSHOT_DEPTH];
+
+        let leaf = Fr::from(22_222u64);
+        let root = reconstruct_root(leaf, &path_elements, &path_indices).unwrap();
+
+        let snap_root_hex = fr_to_hex(root);
+        let original_root = fr_to_hex(leaf);
+        let content_hash = "77".repeat(32);
+        // Signed over the *claimed* position (index 1 of 2), which the path does
+        // not encode: every check after the guard is satisfied on purpose.
+        let digest = signing_digest(
+            &snap_root_hex,
+            &original_root,
+            1,
+            2,
+            &content_hash,
+            &original_root,
+        )
+        .unwrap();
+        let sig = sk.sign(digest).unwrap();
+
+        let snap = LedgerSnapshot {
+            snapshot_root: snap_root_hex,
+            snapshot_index: 1,
+            snapshot_size: 2,
+            path_elements_hex: path_elements.iter().map(|f| fr_to_hex(*f)).collect(),
+            path_indices,
+            signature_r8x: fr_to_hex(sig.r8.x),
+            signature_r8y: fr_to_hex(sig.r8.y),
+            signature_s: fr_to_hex(perm_s_to_ark(&sig.s)),
+            signed_at_unix: None,
+        };
+
+        assert!(
+            !verify_snapshot(&snap, &content_hash, &original_root, pk_x, pk_y),
+            "a path that does not encode the claimed index must be rejected"
+        );
+    }
+
     #[test]
     fn snapshot_path_binds_the_claimed_position() {
         let mut indices = [0; SNAPSHOT_DEPTH];
