@@ -1,5 +1,5 @@
 {
-  "comment": "The one list of paths the local model must not read. tools/agent-policy/policy.mjs merges `paths` and the globs expanded from `appNameMarkers` into its deny set, and tools/serena/bin/sync-ignores.mjs writes `paths` into .serena/project.yml. Add a path here once; both consumers follow. The markers are structural: each expands to `app/**/*<marker>*` (the file) and `app/**/*<marker>*/**` (a directory of them), so a new crypto file or subfolder under the app tree is denied by name without editing this list.",
+  "comment": "The one list of paths the local model must not read. tools/agent-policy/policy.mjs merges `paths`, the globs expanded from `appNameMarkers`, and `closedRoots` into its deny set; tools/serena/bin/sync-ignores.mjs writes `paths` plus every closed-root file into .serena/project.yml. Add a path here once; both consumers follow. `closedRoots` is the structural half: the directory is denied as a whole and only the files named as safe are let through, so a new crypto file in it is refused without anyone editing this file. `appNameMarkers` catches crypto-named files outside a closed root.",
   "paths": [
     "crates/olympus-crypto/",
     "crates/olympus-manifest/",
@@ -13,14 +13,22 @@
     "src-tauri/src/api/credentials/crypto.rs",
     "src-tauri/src/api/credentials/quorum.rs",
     "src-tauri/src/api/middleware/signed_request.rs",
+    "src-tauri/src/api/zk/",
     "proofs/",
     "verifiers/",
     "clients/python/src/olympus_manifest/hashing.py",
     "clients/python/src/olympus_manifest/smt.py",
     "clients/python/native/",
     "app/public-ui/src/lib/blake3.ts",
+    "app/public-ui/src/lib/blake3.test.ts",
     "app/public-ui/src/lib/babyJubjub.ts",
-    "app/public-ui/src/lib/redactionBinding.ts"
+    "app/public-ui/src/lib/redactionBinding.ts",
+    "app/public-ui/src/lib/redactionBinding.conformance.test.ts",
+    "app/public-ui/src/lib/redactionGeometry.vectors.json",
+    "app/public-ui/src/lib/redactionHitTest.ts",
+    "app/public-ui/src/lib/redactionHitTest.test.ts",
+    "app/public-ui/src/lib/api/redaction.ts",
+    "app/public-ui/src/lib/api/zk.ts"
   ],
   "appNameMarkers": [
     "blake3",
@@ -29,9 +37,32 @@
     "poseidon",
     "ed25519",
     "merkle",
-    "hash",
     "sha256",
     "smt",
     "zk"
+  ],
+  "closedRoots": [
+    {
+      "comment": "The app's shared-code folder is a closed set: every file in it is denied unless it is listed below. A new crypto helper here is refused because it is new, not because its name was guessed. To let a file through, add it to `allow`; that one-line edit is the review.",
+      "root": "app/public-ui/src/lib",
+      "allow": [
+        "__tests__/smoke.test.ts",
+        "api/core.ts",
+        "api/index.ts",
+        "api/verification.ts",
+        "api.test.ts",
+        "audio.ts",
+        "bytes.ts",
+        "bytes.test.ts",
+        "constants.ts",
+        "safeJson.ts",
+        "safeJson.test.ts",
+        "storage.ts",
+        "storage.test.ts",
+        "types.ts",
+        "verdictHelpers.ts",
+        "verdictHelpers.test.ts"
+      ]
+    }
   ]
 }

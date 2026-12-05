@@ -172,10 +172,29 @@ The web dashboard follows `~/.serena/serena_config.yml`, which has
 `web_dashboard: true` and `web_dashboard_open_on_launch: false`: it listens on
 127.0.0.1 and opens no browser.
 
+## The ignored-path boundary
+
+`ignored_paths` is not hand-maintained. `tools/agent-policy/crypto-paths.json`
+is the single list, and `tools/serena/bin/sync-ignores.mjs` writes it here:
+
+- the hand-written `paths` entries, and
+- every file inside a `closedRoots` directory that is not on that directory's
+  `allow` list. `app/public-ui/src/lib` is a closed set, so a new crypto helper
+  there is ignored because it is new — not because its name matched a marker.
+
+`pnpm serena:ignores:check` exits 1 when this file is stale, and it runs inside
+`pnpm tooling:check`. A CI checkout has no `.serena/` (the directory is
+machine-local and gitignored), so the test suite keeps a committed stand-in,
+`tools/serena/test/fixtures/project.yml`, regenerated with
+`--project tools/serena/test/fixtures/project.yml`, and proves the writer
+against the real list from the repository instead.
+
 ## Tests
 
 ```bash
-pnpm serena:test        # node --test tools/serena/test/mcp-launcher.test.mjs
+pnpm serena:test          # node --test tools/serena/test/mcp-launcher.test.mjs
+pnpm serena:ignores:test  # node --test tools/serena/test/sync-ignores.test.mjs
+pnpm serena:ignores:check # is .serena/project.yml ignored_paths current?
 ```
 
 Wired into `pnpm tooling:check` and the verify gate's `tools/<name>/` row. The

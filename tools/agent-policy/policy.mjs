@@ -46,16 +46,36 @@ export function loadCryptoPaths(path = CRYPTO_PATHS_PATH) {
   const parsed = JSON.parse(readFileSync(path, "utf8"));
   const paths = parsed?.paths;
   const markers = parsed?.appNameMarkers ?? [];
+  const closedRoots = parsed?.closedRoots ?? [];
   if (!Array.isArray(paths) || paths.length === 0 || !paths.every((p) => typeof p === "string")) {
     throw new PolicyError(`${path}: "paths" must be a non-empty array of strings`);
   }
   if (!Array.isArray(markers) || !markers.every((m) => typeof m === "string" && m.length > 0)) {
     throw new PolicyError(`${path}: "appNameMarkers" must be an array of non-empty strings`);
   }
+  if (!Array.isArray(closedRoots)) {
+    throw new PolicyError(`${path}: "closedRoots" must be an array`);
+  }
+  for (const entry of closedRoots) {
+    if (!entry || typeof entry !== "object") {
+      throw new PolicyError(`${path}: every "closedRoots" entry must be an object`);
+    }
+    if (typeof entry.root !== "string" || entry.root.length === 0) {
+      throw new PolicyError(`${path}: "closedRoots[].root" must be a non-empty string`);
+    }
+    if (!Array.isArray(entry.allow) || !entry.allow.every((a) => typeof a === "string" && a)) {
+      throw new PolicyError(`${path}: "closedRoots[].allow" must be an array of non-empty strings`);
+    }
+  }
+  // A trailing slash means "the tree below it". The glob compiler has no
+  // implicit recursion, so `crates/olympus-crypto/` on its own would deny the
+  // directory entry and let every file inside it through.
+  const treeGlobs = paths.filter((entry) => entry.endsWith("/")).map((entry) => `${entry}**`);
   // Each marker covers the file and a directory of them: `blake3Worker.ts` and
   // `poseidon/rounds.ts` are one entry in the list, not two patterns to forget.
-  const globs = markers.flatMap((marker) => [`app/**/*${marker}*`, `app/**/*${marker}*/**`]);
-  return { paths, globs };
+  const markerGlobs = markers.flatMap((marker) => [`app/**/*${marker}*`, `app/**/*${marker}*/**`]);
+  const globs = [...treeGlobs, ...markerGlobs];
+  return { paths, globs, closedRoots };
 }
 
 /** Thrown when a request touches a path the local model may not see. */
@@ -131,6 +151,31 @@ export function normalizeRepoPath(raw) {
   return segments.join("/").toLowerCase();
 }
 
+/**
+ * Compile one closed directory.
+ *
+ * A closed root is the structural half of the boundary: everything under it is
+ * denied, and only the repo paths named in `allow` are let through. That is
+ * what a marker list cannot promise — a marker only catches a name it was
+ * taught, while a new file inside a closed root is refused because it is new.
+ */
+const compileClosedRoot = ({ root, allow }) => {
+  const normalizedRoot = normalizeRepoPath(root);
+  if (normalizedRoot === null) {
+    throw new PolicyError(`closed directory root must be a repo-relative path: ${root}`);
+  }
+  const allowed = allow
+    .map((entry) => normalizeRepoPath(`${normalizedRoot}/${entry}`))
+    .filter((entry) => entry !== null);
+  return { root: normalizedRoot, allow: new Set(allowed) };
+};
+
+/** The closed root a normalized path sits in, if any. */
+const closedRootFor = (normalized, policy) =>
+  (policy.closedRoots ?? []).find(
+    ({ root }) => normalized === root || normalized.startsWith(`${root}/`),
+  ) ?? null;
+
 const keywordRegExp = (words) =>
   words.length === 0 ? null : new RegExp(`\\b(?:${words.map(escapeRegExp).join("|")})\\b`, "i");
 
@@ -159,21 +204,27 @@ function validatePolicy(policy, source) {
 
 let cachedPolicy = null;
 
-/** Load and compile the policy. Cached for the default path. */
-export function loadPolicy(path = POLICY_PATH) {
-  if (path === POLICY_PATH && cachedPolicy) return cachedPolicy;
+/**
+ * Load and compile the policy. Cached only for the default path and list.
+ *
+ * `cryptoPathsPath` exists for tests: they pass a fixture list so the boundary
+ * they assert is the one in the fixture. The merge is no longer conditional on
+ * the default path — a second policy file used to load without the crypto deny
+ * purely because of where it lived.
+ */
+export function loadPolicy(path = POLICY_PATH, { cryptoPathsPath = CRYPTO_PATHS_PATH } = {}) {
+  const useCache = path === POLICY_PATH && cryptoPathsPath === CRYPTO_PATHS_PATH;
+  if (useCache && cachedPolicy) return cachedPolicy;
   const source = path === POLICY_PATH ? "policy.json" : path;
   const parsed = JSON.parse(readFileSync(path, "utf8"));
   validatePolicy(parsed, source);
-  // The shared crypto list extends the committed deny set rather than
-  // duplicating it. Only the project policy is extended: tests pass their own
-  // fixture path and must see exactly what the fixture says.
-  if (path === POLICY_PATH) {
-    const crypto = loadCryptoPaths();
-    parsed.deny = [...new Set([...parsed.deny, ...crypto.paths, ...crypto.globs])];
-  }
+  // The shared crypto list extends every policy's deny set rather than being
+  // pasted into one of them.
+  const crypto = loadCryptoPaths(cryptoPathsPath);
+  parsed.deny = [...new Set([...parsed.deny, ...crypto.paths, ...crypto.globs])];
   const compiled = {
     ...parsed,
+    closedRoots: crypto.closedRoots.map(compileClosedRoot),
     denyGlobs: parsed.deny.map(compileGlob),
     allowGlobs: parsed.allow.map(compileGlob),
     escalateRe: keywordRegExp(parsed.escalateKeywords),
@@ -186,7 +237,7 @@ export function loadPolicy(path = POLICY_PATH) {
       ]),
     ),
   };
-  if (path === POLICY_PATH) cachedPolicy = compiled;
+  if (useCache) cachedPolicy = compiled;
   return compiled;
 }
 
@@ -210,6 +261,17 @@ export function checkPath(rawPath, policy = loadPolicy()) {
       normalized: null,
       allowed: false,
       reason: "path could not be normalized (absolute, empty, or contains ..)",
+    };
+  }
+  // Checked before the deny globs so the reason names the rule that refused: a
+  // file that is simply absent from a closed root was never a name match.
+  const closed = closedRootFor(normalized, policy);
+  if (closed && !closed.allow.has(normalized)) {
+    return {
+      path: normalized,
+      normalized,
+      allowed: false,
+      reason: `denied path (closed directory: ${closed.root})`,
     };
   }
   if (policy.denyGlobs.some((re) => re.test(normalized))) {

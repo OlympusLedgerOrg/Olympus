@@ -368,12 +368,9 @@ test(
       const names = (listed.result?.tools ?? []).map((tool) => tool.name);
       // These are the symbol-level tools the routing section promises; their
       // absence means the project/context came up wrong, not that the client
-      // asked for the wrong thing.
-      for (const expected of [
-        "find_symbol",
-        "find_referencing_symbols",
-        "get_diagnostics_for_file",
-      ]) {
+      // asked for the wrong thing. `get_diagnostics_for_file` is deliberately
+      // absent: the scout lockdown's `fixed_tools` does not include it.
+      for (const expected of ["find_symbol", "find_referencing_symbols"]) {
         assert.ok(names.includes(expected), `missing tool "${expected}" in ${names.join(", ")}`);
       }
     } finally {

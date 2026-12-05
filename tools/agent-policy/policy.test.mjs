@@ -3,8 +3,12 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import {
+  POLICY_PATH,
   PolicyError,
   assertPathsAllowed,
   compileGlob,
@@ -21,6 +25,20 @@ import {
   normalizeRepoPath,
 } from "./policy.mjs";
 import { rewriteIgnoredPaths } from "../serena/bin/sync-ignores.mjs";
+
+const fixtureDirs = [];
+/** Write a throwaway JSON file for the lifetime of the run. */
+const writeFixture = (name, value) => {
+  const dir = mkdtempSync(path.join(tmpdir(), `agent-policy-${name}-`));
+  fixtureDirs.push(dir);
+  const file = path.join(dir, `${name}.json`);
+  writeFileSync(file, JSON.stringify(value));
+  return file;
+};
+
+process.on("exit", () => {
+  for (const dir of fixtureDirs) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("normalizeRepoPath", () => {
   it("normalizes separators, leading ./ and case", () => {
@@ -311,15 +329,65 @@ describe("the crypto boundary has one source of truth", () => {
   });
 
   it("still allows ordinary frontend source", () => {
-    // The point of the name globs rather than a directory rule: plain helpers
-    // stay delegable.
+    // The app lib folder is a closed root, so these are the files it names as
+    // safe; everything else in that folder is denied for being unlisted.
     for (const allowed of [
       "app/public-ui/src/main.tsx",
       "app/public-ui/src/lib/audio.ts",
       "app/public-ui/src/lib/safeJson.ts",
+      "app/public-ui/src/lib/api/core.ts",
     ]) {
       assert.doesNotThrow(() => assertPathsAllowed([allowed], "qa"), allowed);
     }
+  });
+
+  it("denies a file in a closed directory because it is unlisted, not because of its name", () => {
+    const closed = loadCryptoPaths().closedRoots[0].root;
+    const decision = decidePath(`${closed}/formatMoney.ts`, "qa");
+    assert.equal(decision.allowed, false);
+    assert.match(decision.reason, /closed directory/);
+    // A name-based list cannot promise this: the file was never named anywhere.
+    assert.ok(!loadCryptoPaths().paths.includes(`${closed}/formatMoney.ts`));
+  });
+
+  it("keeps a narrow marker list, so frontend code with a crypto-ish word survives", () => {
+    // Dropping `hash` from the marker list is deliberate: `hashRouter.ts` is a
+    // router, and denying it cost the local model ordinary UI work.
+    assert.doesNotThrow(() => assertPathsAllowed(["app/public-ui/src/hashRouter.ts"], "qa"));
+    assert.throws(
+      () => assertPathsAllowed(["app/public-ui/src/poseidonRounds.ts"], "qa"),
+      PolicyError,
+    );
+  });
+
+  it("merges the shared list into a policy loaded from any path", () => {
+    // The merge used to be keyed on `path === POLICY_PATH`, so a second policy
+    // file (a fixture today, a per-agent policy tomorrow) loaded with no crypto
+    // deny at all. It now follows the policy wherever it lives...
+    const fixture = JSON.parse(readFileSync(POLICY_PATH, "utf8"));
+    fixture.deny = [];
+    fixture.allow = ["**"];
+    const loaded = loadPolicy(writeFixture("policy", fixture));
+    assert.throws(
+      () => assertPathsAllowed(["crates/olympus-crypto/src/lib.rs"], "qa", loaded),
+      PolicyError,
+    );
+  });
+
+  it("lets a caller pin the list, so a test sees exactly what it asked for", () => {
+    const policy = JSON.parse(readFileSync(POLICY_PATH, "utf8"));
+    policy.deny = [];
+    policy.allow = ["**"];
+    const list = writeFixture("crypto", {
+      paths: ["docs/secret.md"],
+      appNameMarkers: [],
+      closedRoots: [],
+    });
+    const loaded = loadPolicy(writeFixture("policy", policy), { cryptoPathsPath: list });
+    assert.throws(() => assertPathsAllowed(["docs/secret.md"], "qa", loaded), PolicyError);
+    assert.doesNotThrow(() =>
+      assertPathsAllowed(["crates/olympus-crypto/src/lib.rs"], "qa", loaded),
+    );
   });
 });
 
