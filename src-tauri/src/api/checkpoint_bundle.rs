@@ -15,11 +15,8 @@
 //!
 //! The handler runs three private steps, each with one job:
 //! [`authorize_checkpoint_bundle_request`] (pool availability, then the admin
-//! gate), [`load_checkpoint_bundle`] (fetch the row and reject one that is not
-//! exportable), and [`assemble_checkpoint_bundle`] (verify every signed layer,
-//! then emit the bundle). The split repeats no check, drops none, and keeps the
-//! original order, status codes and messages — a rejection happens for exactly
-//! the same inputs as before.
+//! gate), [`load_checkpoint_bundle`] (fetch the row), and
+//! [`assemble_checkpoint_bundle`] (validate the checkpoint and build the bundle).
 
 use axum::{
     extract::{Path, State},
@@ -176,52 +173,30 @@ async fn authorize_checkpoint_bundle_request<'a>(
     Ok(pool)
 }
 
-// ── Step 2: load and row-shape checks ─────────────────────────────────────────
-
-/// A row that passed every "is this exportable at all?" check, together with
-/// owned copies of the columns the assembly step consumes.
-///
-/// The copies exist because the signed columns are `Option<String>`: the checks
-/// in [`load_checkpoint_bundle`] prove they are present, and assembly must not
-/// re-unwrap them (which would duplicate those rejection paths) or silently
-/// skip them.
-struct LoadedCheckpoint {
-    row: OwnCheckpointRow,
-    pk: BabyJubJubPubKey,
-    checkpoint_scope: String,
-    shard_id: String,
-    authority_hash: String,
-    signature_r8x: String,
-    signature_r8y: String,
-    signature_s: String,
-    ed25519_pubkey_hex: String,
-    ed25519_signature_hex: String,
-    proof: serde_json::Value,
-    public_signals: Vec<String>,
-}
-
 async fn load_checkpoint_bundle(
     pool: &sqlx::PgPool,
     id: Uuid,
-) -> Result<LoadedCheckpoint, ApiError> {
-    let row = crate::anchoring::own_checkpoint::fetch_by_id(pool, id)
+) -> Result<OwnCheckpointRow, ApiError> {
+    crate::anchoring::own_checkpoint::fetch_by_id(pool, id)
         .await
         .map_err(|e| {
             tracing::error!("checkpoint bundle: fetch_by_id {id}: {e}");
             err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
         })?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Checkpoint not found."))?;
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Checkpoint not found."))
+}
 
+fn assemble_checkpoint_bundle(row: OwnCheckpointRow) -> Result<CheckpointBundle, ApiError> {
     // Reject if any required signed-field is missing — court bundle
     // semantics require every layer; a partial bundle would silently
     // fail one of the JS verifier's four checks.
     let (Some(authority_hash), Some(r8x), Some(r8y), Some(s), Some(ed_pk), Some(ed_sig)) = (
-        row.authority_pubkey_hash.as_deref(),
-        row.sig_r8x.as_deref(),
-        row.sig_r8y.as_deref(),
-        row.sig_s.as_deref(),
-        row.ed25519_pubkey_hex.as_deref(),
-        row.ed25519_signature_hex.as_deref(),
+        row.authority_pubkey_hash,
+        row.sig_r8x,
+        row.sig_r8y,
+        row.sig_s,
+        row.ed25519_pubkey_hex,
+        row.ed25519_signature_hex,
     ) else {
         return Err(err(
             StatusCode::CONFLICT,
@@ -232,8 +207,7 @@ async fn load_checkpoint_bundle(
         ));
     };
 
-    let (Some(proof), Some(signals)) = (row.groth16_proof.as_ref(), row.public_signals.as_ref())
-    else {
+    let (Some(proof), Some(signals)) = (row.groth16_proof, row.public_signals) else {
         return Err(err(
             StatusCode::CONFLICT,
             "Checkpoint has no Groth16 proof. Bundles require a complete \
@@ -242,9 +216,7 @@ async fn load_checkpoint_bundle(
         ));
     };
 
-    let (Some(checkpoint_scope), Some(shard_id)) =
-        (row.checkpoint_scope.as_deref(), row.shard_id.as_deref())
-    else {
+    let (Some(checkpoint_scope), Some(shard_id)) = (row.checkpoint_scope, row.shard_id) else {
         return Err(err(
             StatusCode::CONFLICT,
             "Legacy checkpoint has no authenticated shard scope and cannot be exported as a v3 bundle.",
@@ -302,51 +274,6 @@ async fn load_checkpoint_bundle(
         ));
     }
 
-    let checkpoint_scope = checkpoint_scope.to_owned();
-    let shard_id = shard_id.to_owned();
-    let authority_hash = authority_hash.to_owned();
-    let signature_r8x = r8x.to_owned();
-    let signature_r8y = r8y.to_owned();
-    let signature_s = s.to_owned();
-    let ed25519_pubkey_hex = ed_pk.to_owned();
-    let ed25519_signature_hex = ed_sig.to_owned();
-    let proof = proof.clone();
-    let public_signals = signals.clone();
-
-    Ok(LoadedCheckpoint {
-        row,
-        pk,
-        checkpoint_scope,
-        shard_id,
-        authority_hash,
-        signature_r8x,
-        signature_r8y,
-        signature_s,
-        ed25519_pubkey_hex,
-        ed25519_signature_hex,
-        proof,
-        public_signals,
-    })
-}
-
-// ── Step 3: verify every signed layer, then emit the bundle ───────────────────
-
-fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBundle, ApiError> {
-    let LoadedCheckpoint {
-        row,
-        pk,
-        checkpoint_scope,
-        shard_id,
-        authority_hash,
-        signature_r8x: r8x,
-        signature_r8y: r8y,
-        signature_s: s,
-        ed25519_pubkey_hex: ed_pk,
-        ed25519_signature_hex: ed_sig,
-        proof,
-        public_signals: signals,
-    } = loaded;
-
     let (
         Some(previous_root),
         Some(appended_leaf),
@@ -355,12 +282,12 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
         Some(transition_r8y),
         Some(transition_s),
     ) = (
-        row.transition_original_root.as_deref(),
-        row.transition_leaf.as_deref(),
-        row.transition_path.as_ref(),
-        row.transition_sig_r8x.as_deref(),
-        row.transition_sig_r8y.as_deref(),
-        row.transition_sig_s.as_deref(),
+        row.transition_original_root,
+        row.transition_leaf,
+        row.transition_path,
+        row.transition_sig_r8x,
+        row.transition_sig_r8y,
+        row.transition_sig_s,
     )
     else {
         return Err(err(
@@ -369,13 +296,13 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
         ));
     };
     let transition_message = crate::anchoring::own_checkpoint::verify_append_transition(
-        previous_root,
-        appended_leaf,
-        transition_path,
+        &previous_root,
+        &appended_leaf,
+        &transition_path,
         &row.ledger_root,
         row.tree_size,
         &pk,
-        (transition_r8x, transition_r8y, transition_s),
+        (&transition_r8x, &transition_r8y, &transition_s),
     )
     .map_err(|e| {
         tracing::error!("checkpoint bundle: invalid append transition: {e}");
@@ -391,10 +318,10 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
         Some(blake3_smt_sig_r8y),
         Some(blake3_smt_sig_s),
     ) = (
-        row.blake3_smt_root.as_deref(),
-        row.blake3_smt_sig_r8x.as_deref(),
-        row.blake3_smt_sig_r8y.as_deref(),
-        row.blake3_smt_sig_s.as_deref(),
+        row.blake3_smt_root,
+        row.blake3_smt_sig_r8x,
+        row.blake3_smt_sig_r8y,
+        row.blake3_smt_sig_s,
     )
     else {
         return Err(err(
@@ -421,9 +348,9 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
         &shard_id,
         &ledger_root_hex,
         row.tree_size,
-        blake3_smt_root,
+        &blake3_smt_root,
         &pk,
-        (blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s),
+        (&blake3_smt_sig_r8x, &blake3_smt_sig_r8y, &blake3_smt_sig_s),
     )
     .map_err(|e| {
         tracing::error!("checkpoint bundle: invalid SMT root attestation: {e}");
@@ -584,12 +511,12 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
         checkpoint: CheckpointFields {
             id: row.id,
             format_version: row.format_version.to_string(),
-            checkpoint_scope: checkpoint_scope.clone(),
-            shard_id: shard_id.clone(),
+            checkpoint_scope,
+            shard_id,
             ledger_root: row.ledger_root.clone(),
             tree_size: row.tree_size.to_string(),
             checkpoint_timestamp: row.checkpoint_timestamp.to_string(),
-            authority_pubkey_hash: authority_hash.clone(),
+            authority_pubkey_hash: authority_hash,
         },
         bjj_eddsa_poseidon: BjjEddsa {
             scheme: "BabyJubJub-EdDSA-Poseidon",
@@ -598,9 +525,9 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
                 y: fr_to_decimal(&pk.y),
             },
             signature: BjjSig {
-                r8x: r8x.clone(),
-                r8y: r8y.clone(),
-                s: s.clone(),
+                r8x,
+                r8y,
+                s,
             },
             message: fr_to_decimal(&signed_message),
             message_doc: "BJJ-EdDSA signs Fr_le(BLAKE3(OLY:CHECKPOINT:STATEMENT:V2 || \
@@ -611,35 +538,35 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
         },
         append_transition: AppendTransitionBlock {
             scheme: "Poseidon-one-leaf-append + BabyJubJub-EdDSA",
-            previous_root_hex: previous_root.to_owned(),
-            current_root: row.ledger_root.clone(),
+            previous_root_hex: previous_root,
+            current_root: row.ledger_root,
             previous_tree_size: row.tree_size.saturating_sub(1).to_string(),
             current_tree_size: row.tree_size.to_string(),
-            appended_leaf_hex: appended_leaf.to_owned(),
-            path: transition_path.clone(),
+            appended_leaf_hex: appended_leaf,
+            path: transition_path,
             signature: BjjSig {
-                r8x: transition_r8x.to_owned(),
-                r8y: transition_r8y.to_owned(),
-                s: transition_s.to_owned(),
+                r8x: transition_r8x,
+                r8y: transition_r8y,
+                s: transition_s,
             },
             message: fr_to_decimal(&transition_message),
             message_doc: "Fold zero and appended_leaf over path to reconstruct previous/current roots; BJJ-EdDSA signs reduce_mod_l(BLAKE3(OLY:SNAPSHOT:PERSIST:V1 || lp(previous_root_be32) || lp(current_root_be32) || lp(current_tree_size_u64be))).",
         },
         smt_root_attestation: SmtRootAttestationBlock {
             scheme: "BLAKE3-CD-HS-ST-root + BabyJubJub-EdDSA",
-            blake3_smt_root_hex: blake3_smt_root.to_owned(),
+            blake3_smt_root_hex: blake3_smt_root,
             signature: BjjSig {
-                r8x: blake3_smt_sig_r8x.to_owned(),
-                r8y: blake3_smt_sig_r8y.to_owned(),
-                s: blake3_smt_sig_s.to_owned(),
+                r8x: blake3_smt_sig_r8x,
+                r8y: blake3_smt_sig_r8y,
+                s: blake3_smt_sig_s,
             },
             message: fr_to_decimal(&smt_root_message),
             message_doc: "BJJ-EdDSA signs reduce_mod_l(BLAKE3(OLY:SMT:ROOT:V1 || lp(shard_id) || lp(ledger_root_be32) || lp(tree_size_u64be) || lp(blake3_smt_root_be32))). Independently ties the shard's BLAKE3 CD-HS-ST SMT subtree root to this checkpoint's (ledger_root, tree_size).",
         },
         ed25519: Ed25519Block {
             scheme: "Ed25519 (RFC 8032)",
-            pubkey_hex: ed_pk.clone(),
-            signature_hex: ed_sig.clone(),
+            pubkey_hex: ed_pk,
+            signature_hex: ed_sig,
             message_hex: hex::encode(row.anchor_hash),
             message_doc: "Ed25519 signs `anchor_hash`. Verify with any RFC 8032 \
                  implementation: ed25519_verify(pubkey, signature, anchor_hash).",
@@ -661,8 +588,8 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
             proof,
             public_signals: serde_json::Value::Array(
                 signals
-                    .iter()
-                    .map(|s| serde_json::Value::String(s.clone()))
+                    .into_iter()
+                    .map(serde_json::Value::String)
                     .collect(),
             ),
         },
