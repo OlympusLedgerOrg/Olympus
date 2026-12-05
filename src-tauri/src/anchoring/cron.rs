@@ -1,21 +1,8 @@
 //! Periodic anchoring cron.
 //!
-//! Audit finding H-A1: before this module landed, `crate::anchoring::anchor_all`
-//! had exactly one caller (`federation::checkpoint::anchor_checkpoint`) which
-//! itself was never invoked. Setting `OLYMPUS_ANCHOR_*` env vars therefore had
-//! no observable effect and the court-evidence claim in
-//! `docs/court-evidence.md` was unfulfilled.
-//!
-//! This cron runs in the always-built code path (no federation feature gate)
-//! and on a configurable interval reads the latest ledger state, signs it with
-//! the BJJ authority key when available, and submits the resulting hash to
-//! every configured anchor backend.
-//!
-//! The cron is opt-in: if no anchor URLs are configured (the default), the
-//! cron logs once and exits without spawning a loop, so a vanilla dev build
-//! does no outbound network calls.
+//! Loads the configured checkpoint signing key once, produces signed rows,
+//! and submits anchors when the corresponding backends are configured.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,14 +38,6 @@ pub fn spawn(
     http: Arc<reqwest::Client>,
     bjj_key: Option<[u8; 32]>,
     bjj_pubkey: Option<BabyJubJubPubKey>,
-    // Where setup_circuits.sh staged the document_existence artifacts
-    // (.wasm / .r1cs / .ark.zkey). When `None`, the cron still writes
-    // own_checkpoints rows (sig-only / no Groth16 proof) so the anchor
-    // pipeline keeps recording timestamped roots — but federation will
-    // refuse to gossip those proof-less rows. Operators who want
-    // gossipable checkpoints must set OLYMPUS_PROOFS_DIR or stage
-    // artifacts in one of the resolved locations (see the `startup` module).
-    proofs_dir: Option<PathBuf>,
 ) -> JoinHandle<()> {
     let interval = cfg.interval_secs.max(MIN_INTERVAL_SECS);
     tracing::info!(
@@ -69,6 +48,27 @@ pub fn spawn(
         cfg.ots_calendars.len(),
     );
     tokio::spawn(async move {
+        let Some(path) = std::env::var_os("OLYMPUS_CHECKPOINT_PQ_KEY_FILE") else {
+            tracing::warn!(
+                "checkpoint production disabled: OLYMPUS_CHECKPOINT_PQ_KEY_FILE is unset"
+            );
+            return;
+        };
+        let key = match tokio::task::spawn_blocking(move || {
+            super::checkpoint_pq::load_signing_key(std::path::Path::new(&path))
+        })
+        .await
+        {
+            Ok(Ok(key)) => Arc::new(key),
+            Ok(Err(error)) => {
+                tracing::error!("checkpoint production disabled: {error}");
+                return;
+            }
+            Err(error) => {
+                tracing::error!("checkpoint signing-key task failed: {error}");
+                return;
+            }
+        };
         tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS)).await;
         loop {
             if let Err(e) = run_once(
@@ -77,7 +77,7 @@ pub fn spawn(
                 &http,
                 bjj_key.as_ref(),
                 bjj_pubkey.as_ref(),
-                proofs_dir.as_deref(),
+                &key,
             )
             .await
             {
@@ -108,17 +108,18 @@ async fn run_once(
     http: &reqwest::Client,
     bjj_key: Option<&[u8; 32]>,
     bjj_pubkey: Option<&BabyJubJubPubKey>,
-    proofs_dir: Option<&std::path::Path>,
+    pq_key: &Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>,
 ) -> Result<(), String> {
-    let row = match super::own_checkpoint::build_and_persist(pool, bjj_key, bjj_pubkey, proofs_dir)
-        .await?
-    {
-        Some(r) => r,
-        None => {
-            tracing::debug!("anchor cron: no checkpoint-ready snapshot; skipping tick");
-            return Ok(());
-        }
-    };
+    let row =
+        match super::own_checkpoint::build_and_persist(pool, bjj_key, bjj_pubkey, Some(pq_key))
+            .await?
+        {
+            Some(r) => r,
+            None => {
+                tracing::debug!("anchor cron: no checkpoint-ready snapshot; skipping tick");
+                return Ok(());
+            }
+        };
 
     // The own_checkpoints row is now persisted regardless of anchor config.
     // External submission to third-party backends is the opt-in part: only
@@ -157,17 +158,13 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn spawn_starts_producer_even_without_anchor_backends() {
-        // Decoupled producer (review follow-up CR-5/CR-7): own_checkpoints
-        // production runs regardless of OLYMPUS_ANCHOR_* config, so spawn now
-        // always starts a task. The STARTUP_DELAY_SECS lead-in means the task
-        // never touches the (invalid) lazy pool during the test; abort it
-        // immediately so nothing leaks past the test.
+    async fn spawn_creates_task_without_anchor_backends() {
+        // This current-thread test aborts before yielding to the spawned task.
         let cfg = AnchoringConfig::default();
         assert!(!cfg.any_enabled(), "default config has no anchor backends");
         let http = super::super::build_http_client(Duration::from_secs(5));
         let pool = sqlx::PgPool::connect_lazy("postgres://invalid/db").unwrap();
-        let handle = spawn(pool, cfg, http, None, None, None);
+        let handle = spawn(pool, cfg, http, None, None);
         assert!(!handle.is_finished(), "producer task should be running");
         handle.abort();
     }

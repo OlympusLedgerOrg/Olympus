@@ -74,7 +74,7 @@ use sqlx::postgres::PgConnection;
 /// Linux checkout of the same commit (747 rows both ways). The normalized
 /// value therefore matches every checkout and the Linux CI fixture.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "8bf342fb06f1dfd29270d93b92ba70fa928b237cb93c15406ae9123b6985a668";
+    "96dde6f59c9e3a7c4330c373197ab7abfa526fcb3f1489e1f649894cffa3a433";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

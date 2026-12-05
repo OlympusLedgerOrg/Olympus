@@ -168,14 +168,9 @@ in [`verifiers/`](../verifiers/) instead — independent reference
 implementations in Rust and JavaScript that re-derive the protocol's
 primitives so the math is checkable without trusting any Olympus code.
 
-> **Order of operations matters.** The JavaScript verifier in step 3
-> runs three checks itself (anchor-hash reconstruction, Ed25519,
-> BJJ-EdDSA-Poseidon) and _prints_ the cargo invocation for the
-> Groth16 step (step 2 / step 4 in `verify.js` output) without
-> running it. The line "All JS-side checks passed" means **checks
-> 1–3 of the JS verifier completed** — it does **not** mean the
-> Groth16 proof has been verified. Run step 2 separately to complete
-> the chain.
+The JavaScript checkpoint verifier checks a v5 bundle using the out-of-band
+SLH-DSA public key. The standalone Rust commands below still apply to the
+document-proof formats that carry Groth16.
 
 ```bash
 # 1. BLAKE3 canonical digest (matches Olympus's hash on any machine)
@@ -207,17 +202,9 @@ cargo run --release -- verify-canonicalization \
 # bytes and separately checks the committed .id pin; neither comes from the
 # proof bundle. Use step 2, not 2b, for a plain document-existence bundle.
 
-# 3a. JavaScript verifier — checks 1–3 (anchor hash, Ed25519,
-#     BJJ-EdDSA-Poseidon). Exits 0 if all three accept.
+# 3. Verify a checkpoint bundle v5 with an independently trusted key.
 cd verifiers/javascript
-node verify.js verify-checkpoint --bundle <bundle.json>
-# IMPORTANT: exit 0 from this command means checks 1–3 passed.
-# It DOES NOT verify the Groth16 proof embedded in the bundle —
-# the verifier prints the cargo invocation for step 2 above and
-# expects the operator to run that separately. A "checks 1–3 passed
-# + step 2 separately ran" outcome is the full court-grade JS-side
-# verification result; without step 2, only the signatures and the
-# anchor-hash domain reconstruction are confirmed.
+node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex>
 
 # 4. RFC 3161 TSA receipt (no Olympus code involved)
 openssl ts -verify -in <rfc3161_receipt.tsr> \

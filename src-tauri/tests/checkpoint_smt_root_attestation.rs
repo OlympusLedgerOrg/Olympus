@@ -18,6 +18,9 @@
 //! Database: boots an embedded Postgres (pg_embed, as CI does) by default, or
 //! connects to `OLYMPUS_TEST_PG_URL` when set (a throwaway database).
 
+#[path = "common/checkpoint_pq_key.rs"]
+mod checkpoint_pq_key;
+
 use ark_bn254::Fr;
 use ark_ff::PrimeField;
 use num_bigint::BigUint;
@@ -150,6 +153,7 @@ async fn set_stored_smt_root(pool: &PgPool, id: uuid::Uuid, root: Option<&str>) 
 #[tokio::test]
 async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
     let (pool, _pg) = open_pool().await;
+    let pq_key = checkpoint_pq_key::checkpoint_signing_key();
     // Isolation: this test is the sole producer of checkpoints and SMT leaves
     // in its binary, but TRUNCATE keeps it hermetic against any seeded rows.
     sqlx::query("TRUNCATE own_checkpoints, ingest_records, smt_leaves, smt_nodes CASCADE")
@@ -179,7 +183,7 @@ async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
         None,
         "the missing-leaf case must start without the leaf"
     );
-    let deferred = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+    let deferred = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect("an incomplete SMT defers the checkpoint");
     assert!(
@@ -200,7 +204,7 @@ async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
         Some(vec![0xdd; 32]),
         "the mismatch case must hold the record's leaf with another value"
     );
-    let deferred = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+    let deferred = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect("a mismatch also defers");
     assert!(deferred.is_none(), "a matching leaf count is insufficient");
@@ -231,7 +235,7 @@ async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
     // proofs_dir = None → sign-only path (no Groth16), but both attestations
     // (Poseidon transition + BLAKE3 SMT root) are still built + signed because
     // a BJJ key is present.
-    let row = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+    let row = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect("build_and_persist ok")
         .expect("a snapshot row exists");
@@ -239,7 +243,7 @@ async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
     // Reuse of an unchanged snapshot returns the same row while the stored root
     // matches, and is refused once it does not: a row signed before the parser
     // SMT caught up holds another root, and a pre-ADR-0044 row holds none.
-    let reused = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+    let reused = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect("a matching root is reusable")
         .expect("the snapshot resolves to its durable checkpoint");
@@ -252,7 +256,7 @@ async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
         (None, "none"),
     ] {
         set_stored_smt_root(&pool, row.id, stored).await;
-        let err = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+        let err = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
             .await
             .expect_err("a row with a stale or absent SMT root must not be reused");
         assert!(

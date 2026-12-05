@@ -189,6 +189,18 @@ impl SlhDsaSigningKey {
         Ok(Self(key))
     }
 
+    pub(crate) fn sign_hedged(
+        &self,
+        message: &[u8; 32],
+        context: &[u8],
+        randomizer: &[u8; 32],
+    ) -> Result<Vec<u8>, SlhDsaSigningError> {
+        self.0
+            .try_sign_with_context(message, context, Some(randomizer))
+            .map(|signature| signature.to_vec())
+            .map_err(|_| SlhDsaSigningError)
+    }
+
     /// The encoded public key ([`SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN`] bytes).
     pub fn public_key_bytes(&self) -> Vec<u8> {
         self.0.as_ref().to_vec()

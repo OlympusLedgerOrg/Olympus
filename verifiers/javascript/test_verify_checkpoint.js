@@ -1,16 +1,5 @@
 #!/usr/bin/env node
-/**
- * Smoke test for verify.js — synthesise a v2 checkpoint bundle from
- * deterministic test material, run `node verify.js verify-checkpoint`
- * against it, and assert the JS-side checks accept it. Then mutate
- * each field in turn and assert the verifier rejects.
- *
- * The Groth16 pairing (part of check 6) is not exercised here — that's
- * the Rust verifier's job (`verifiers/rust/src/bin/verify.rs`). The
- * synthetic bundle ships a placeholder proof block; verify.js prints
- * the cargo invocation and exits 0 if checks 1–6 pass.
- */
-
+/** Build a v5 bundle and exercise the external verifier CLI. */
 "use strict";
 
 const fs = require("fs");
@@ -20,6 +9,8 @@ const { execFileSync } = require("child_process");
 
 const { blake3 } = require("@noble/hashes/blake3.js");
 const { ed25519 } = require("@noble/curves/ed25519.js");
+const { slh_dsa_sha2_256s } = require("@noble/post-quantum/slh-dsa.js");
+const pqKey = slh_dsa_sha2_256s.keygen(new Uint8Array(96).fill(7));
 const { buildEddsa, buildPoseidon } = require("./circom_compat.js");
 
 const TextEncoder_ = require("util").TextEncoder;
@@ -91,8 +82,8 @@ function bigIntToBE32(value) {
   return out;
 }
 
-function checkpointMessage(cp) {
-  const digest = blake3(
+function checkpointDigest(cp) {
+  return blake3(
     concatBytes(
       STATEMENT_DOMAIN,
       new Uint8Array([FORMAT_VERSION]),
@@ -104,7 +95,10 @@ function checkpointMessage(cp) {
       lp(enc.encode(cp.authority_pubkey_hash)),
     ),
   );
-  return littleEndianBigInt(digest) % BN254_SCALAR_MODULUS;
+}
+
+function checkpointMessage(checkpoint) {
+  return littleEndianBigInt(checkpointDigest(checkpoint)) % BN254_SCALAR_MODULUS;
 }
 
 function computeAnchorHash(cp, bjj) {
@@ -242,8 +236,22 @@ async function buildSyntheticBundle() {
   const edPk = ed25519.getPublicKey(edSk);
   const edSig = ed25519.sign(anchorHash, edSk);
 
+  const pqContext = enc.encode("OLY:CHECKPOINT:PQ:V1");
+  const keyId = blake3(concatBytes(enc.encode("OLY:CHECKPOINT:PQ:KEY:V1"), pqKey.publicKey));
+  const pqDigest = blake3(
+    concatBytes(
+      pqContext,
+      lp(enc.encode("slh-dsa-sha2-256s")),
+      keyId,
+      checkpointDigest(checkpoint),
+      transitionDigest,
+      smtRootDigest,
+    ),
+  );
+  const pqSignature = slh_dsa_sha2_256s.sign(pqDigest, pqKey.secretKey, { context: pqContext });
   return {
-    schema: "olympus-checkpoint-bundle/v4",
+    schema: "olympus-checkpoint-bundle/v5",
+    pq_signature: { key_id_hex: toHex(keyId), signature_hex: toHex(pqSignature) },
     checkpoint,
     bjj_eddsa_poseidon: bjjBlock,
     append_transition: appendTransition,
@@ -261,27 +269,24 @@ async function buildSyntheticBundle() {
       value_hex: anchorHex,
       recompute_doc: "test",
     },
-    groth16: {
-      scheme: "Groth16 over BN254 (snarkjs format)",
-      circuit: "document_existence",
-      vkey_ref: "proofs/keys/verification_keys/document_existence_vkey.json",
-      proof: { pi_a: [], pi_b: [], pi_c: [] },
-      // document_existence public signals are [root, leafIndex, treeSize]. verify.js
-      // now BINDS signals[0]==ledger_root and signals[2]==tree_size to the signed
-      // checkpoint before the Rust pairing hand-off, so the fixture must carry the
-      // matching root and size (the proof itself stays a placeholder — the pairing
-      // is the Rust verifier's job, not exercised here).
-      public_signals: [ledgerRoot, "0", checkpoint.tree_size],
-    },
   };
 }
 
-function runVerifier(bundlePath, expectedExitCode) {
+function runVerifier(
+  bundlePath,
+  expectedExitCode,
+  expectedError,
+  pinnedKey = toHex(pqKey.publicKey),
+) {
   let result;
   try {
-    execFileSync("node", ["verify.js", "verify-checkpoint", "--bundle", bundlePath], {
-      stdio: "pipe",
-    });
+    execFileSync(
+      "node",
+      ["verify.js", "verify-checkpoint", "--bundle", bundlePath, "--pq-public-key", pinnedKey],
+      {
+        stdio: "pipe",
+      },
+    );
     result = { exitCode: 0 };
   } catch (e) {
     // Treat missing or non-numeric status, spawn failures, and signal termination as errors
@@ -296,6 +301,9 @@ function runVerifier(bundlePath, expectedExitCode) {
     throw new Error(
       `Expected exit code ${expectedExitCode}, got ${result.exitCode}${result.stderr ? `\nstderr: ${result.stderr}` : ""}`,
     );
+  }
+  if (expectedError && !result.stderr?.includes(expectedError)) {
+    throw new Error(`Expected ${expectedError} in stderr, got ${result.stderr}`);
   }
 }
 
@@ -340,7 +348,7 @@ async function main() {
   tTransition.append_transition.path.path_indices[0] = 1;
   const tTransitionPath = path.join(tmp, "t-transition.json");
   fs.writeFileSync(tTransitionPath, JSON.stringify(tTransition));
-  runVerifier(tTransitionPath, 1);
+  runVerifier(tTransitionPath, 1, "append path index does not match current_tree_size - 1");
   console.log("PASS  tamper append-consistency path → reject");
 
   // Tamper smt_root_attestation.blake3_smt_root_hex → check 5 rejects (the
@@ -424,27 +432,11 @@ async function main() {
 
   // 9. Wrong schema version → exit 2
   const t5 = JSON.parse(JSON.stringify(bundle));
-  t5.schema = "olympus-checkpoint-bundle/v999";
+  t5.schema = "olympus-checkpoint-bundle/v4";
   const t5Path = path.join(tmp, "t5.json");
   fs.writeFileSync(t5Path, JSON.stringify(t5));
   runVerifier(t5Path, 2);
   console.log("PASS  wrong schema version → reject");
-
-  // 10. A different, shell-safe circuit identifier is still unsupported by bundle v2.
-  const t6 = JSON.parse(JSON.stringify(bundle));
-  t6.groth16.circuit = "non_existence";
-  const t6Path = path.join(tmp, "t6.json");
-  fs.writeFileSync(t6Path, JSON.stringify(t6));
-  runVerifier(t6Path, 2);
-  console.log("PASS  unsupported Groth16 circuit → reject");
-
-  // 11. A traversal vkey path must never reach the printed shell command.
-  const t7 = JSON.parse(JSON.stringify(bundle));
-  t7.groth16.vkey_ref = "../../attacker_vkey.json";
-  const t7Path = path.join(tmp, "t7.json");
-  fs.writeFileSync(t7Path, JSON.stringify(t7));
-  runVerifier(t7Path, 2);
-  console.log("PASS  unsafe Groth16 vkey path → reject");
 
   // 12. The order-2 point (0, -1) is on Baby Jubjub but outside its
   // prime-order subgroup and must be rejected before EdDSA verification.
@@ -457,34 +449,19 @@ async function main() {
   runVerifier(tLowOrderPath, 1);
   console.log("PASS  low-order BJJ pubkey → reject");
 
-  // 13. Groth16 public_signals[0] (root) attesting a DIFFERENT tree than the
-  // signed checkpoint → the binding gate rejects (exit 1). Without it, a valid
-  // proof for an unrelated tree would sail through the Rust pairing hand-off.
-  const tSignalRoot = JSON.parse(JSON.stringify(bundle));
-  tSignalRoot.groth16.public_signals[0] = "12345";
-  const tSignalRootPath = path.join(tmp, "t-signal-root.json");
-  fs.writeFileSync(tSignalRootPath, JSON.stringify(tSignalRoot));
-  runVerifier(tSignalRootPath, 1);
-  console.log("PASS  Groth16 signal root != checkpoint ledger_root → reject");
-
-  // 14. Groth16 public_signals[2] (treeSize) disagreeing with the checkpoint
-  // tree_size → binding gate rejects (exit 1).
-  const tSignalSize = JSON.parse(JSON.stringify(bundle));
-  tSignalSize.groth16.public_signals[2] = "2";
-  const tSignalSizePath = path.join(tmp, "t-signal-size.json");
-  fs.writeFileSync(tSignalSizePath, JSON.stringify(tSignalSize));
-  runVerifier(tSignalSizePath, 1);
-  console.log("PASS  Groth16 signal treeSize != checkpoint tree_size → reject");
-
-  // 15. A structurally malformed public_signals array (wrong length, e.g. the
-  // old empty placeholder) is a parse error, not a verification failure (exit 2).
-  const tSignalShape = JSON.parse(JSON.stringify(bundle));
-  tSignalShape.groth16.public_signals = [];
-  const tSignalShapePath = path.join(tmp, "t-signal-shape.json");
-  fs.writeFileSync(tSignalShapePath, JSON.stringify(tSignalShape));
-  runVerifier(tSignalShapePath, 2);
-  console.log("PASS  malformed Groth16 public_signals length → reject");
-
+  const unsigned = { ...bundle };
+  delete unsigned.pq_signature;
+  const unsignedPath = path.join(tmp, "unsigned.json");
+  fs.writeFileSync(unsignedPath, JSON.stringify(unsigned));
+  runVerifier(unsignedPath, 2, "bundle.pq_signature");
+  runVerifier(okPath, 1, "trusted key ID", "00".repeat(64));
+  const changedPq = structuredClone(bundle);
+  const signature = Buffer.from(changedPq.pq_signature.signature_hex, "hex");
+  signature[0] ^= 1;
+  changedPq.pq_signature.signature_hex = signature.toString("hex");
+  const changedPath = path.join(tmp, "changed-pq.json");
+  fs.writeFileSync(changedPath, JSON.stringify(changedPq));
+  runVerifier(changedPath, 1, "checkpoint signature or trusted key ID");
   console.log("\nAll verify.js smoke tests passed.");
 }
 
