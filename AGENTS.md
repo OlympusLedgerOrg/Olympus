@@ -50,12 +50,11 @@ node tools/model-router/route.mjs "<task>" --paths <path,...>  # tier + model, l
 node tools/verify-gate/verify.mjs --dry-run    # the checks this diff will run
 ```
 
-Then narrow with `code_search` / `rg` for a symbol, `graphify query`, or
+Then narrow with `code_search` / `rg` for a symbol, or
 `node tools/qwen-local/ask.mjs "<question>" -f <path>` for an explanation, and
 read only the files the task touches.
 
-Never read whole: `graphify-out/graph.json` (18 MB), `graphify-out/GRAPH_REPORT.md`
-(~113 KB — `rg` the section you need), `target/`, `node_modules/`.
+Never read whole: `target/`, `node_modules/`.
 
 MCP: the committed config registers both servers; locally `.claude/settings.local.json`
 rejects Serena (23 schemas, ~7.7k tokens), while wiserepo exposes only
@@ -218,39 +217,11 @@ Accurate-as-observed, not invariants.
 - "Review triggered" is not confirmation — the bot *edits* it into the rate-limit
   warning. Ask `@coderabbitai rate limit`; a blocked push costs nothing.
 
-## graphify
-
-Use `graphify-out/` for structural navigation; when the user types `/graphify`,
-follow the installed Graphify instructions first.
-
-- `graphify query "<question>"` before raw source search when
-  `graphify-out/graph.json` exists; `graphify path` / `explain` / `section` for
-  relationships and focused concepts.
-- There is **no `graphify-out/wiki/index.md`** — do not send a reader to one.
-  `GRAPH_REPORT.md` is the only generated prose report, ~111 KB (≈28k tokens):
-  never read it whole, `rg` the section you need. `graph.json` (~18 MB, ≈4.5M
-  tokens) is the CLI's input, not documentation: query it with `graphify query` /
-  `graphify path`, never `cat`, `grep` or read the file itself.
-- **Querying `graph.json` responsibly.** Start with the graph MCP tool, or a
-  read-only `python3` / `jq` script with explicit filters, hop limits and output
-  caps. Search by exact symbol, module, file or concept label first (top 10–20
-  matches), then traverse 1–2 hop neighbourhoods or shortest paths between named
-  nodes before widening. Print only node IDs, labels, edge types, provenance
-  (`EXTRACTED` vs `INFERRED`, where present) and `source_location`; never dump a
-  large subgraph. The graph is a navigation map, not ground truth: open the
-  specific source lines before reporting implementation details or security
-  invariants, and say so when the graph lacks a connection rather than guessing.
-  If the tool fails, is stale or misses a symbol, say so and fall back to
-  targeted `rg` / reads of specific paths, not a broad graph dump.
-- Dirty `graphify-out/` is expected after hooks or incremental updates; only stale
-  or wrong output is a reason to skip graphify. It is gitignored: never commit it.
-  `graphify update .` keeps it current (AST-only, no API cost).
-
 ## Agent and model routing
 
-Use the least expensive capable tool without sacrificing correctness. Wiserepo,
-Graphify and the shell are aids: verify security-sensitive or
-implementation-critical conclusions against source, tests and gates.
+Use the least expensive capable tool without sacrificing correctness. Wiserepo
+and the shell are aids: verify security-sensitive or implementation-critical
+conclusions against source, tests and gates.
 
 - **`local`** — wiserepo/Qwen (`node tools/wiserepo/bin/wiserepo.mjs qa|summarize`,
   `node tools/qwen-local/ask.mjs`, `git grep`): discovery/first-pass, no paid
