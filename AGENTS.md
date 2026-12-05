@@ -56,6 +56,9 @@ read only the files the task touches.
 
 Never read whole: `target/`, `node_modules/`.
 
+The documentation index is [`docs/README.md`](docs/README.md) — start there for
+any narrative doc instead of guessing a path.
+
 MCP: the committed config registers both servers; locally `.claude/settings.local.json`
 rejects Serena (23 schemas, ~7.7k tokens), while wiserepo exposes only
 `olympus_context,repo_qa` (~0.26k; `WISEREPO_MCP_TOOLS` changes it, the other four
