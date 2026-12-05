@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Olympus Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# A stand-in for the machine-local `.serena/project.yml`, kept in git so CI can
+# prove the ignored_paths writer against the real list. Regenerate it after
+# editing tools/agent-policy/crypto-paths.json:
+#
+#   node tools/serena/bin/sync-ignores.mjs --project tools/serena/test/fixtures/project.yml
+#
+# `pnpm serena:ignores:test` fails while it is stale.
+project_name: "olympus-fixture"
+encoding: "utf-8"
+read_only: true
+ignored_paths:
+  - "app/public-ui/src/lib/api/redaction.ts"
+  - "app/public-ui/src/lib/api/zk.ts"
+  - "app/public-ui/src/lib/babyJubjub.ts"
+  - "app/public-ui/src/lib/blake3.test.ts"
+  - "app/public-ui/src/lib/blake3.ts"
+  - "app/public-ui/src/lib/redactionBinding.conformance.test.ts"
+  - "app/public-ui/src/lib/redactionBinding.ts"
+  - "app/public-ui/src/lib/redactionGeometry.vectors.json"
+  - "app/public-ui/src/lib/redactionHitTest.test.ts"
+  - "app/public-ui/src/lib/redactionHitTest.ts"
+  - "clients/python/native/"
+  - "clients/python/src/olympus_manifest/hashing.py"
+  - "clients/python/src/olympus_manifest/smt.py"
+  - "crates/babyjubjub-permissive/"
+  - "crates/light-poseidon/"
+  - "crates/olympus-crypto/"
+  - "crates/olympus-manifest/"
+  - "proofs/"
+  - "src-tauri/src/anchoring/"
+  - "src-tauri/src/api/credentials/crypto.rs"
+  - "src-tauri/src/api/credentials/quorum.rs"
+  - "src-tauri/src/api/middleware/signed_request.rs"
+  - "src-tauri/src/api/zk/"
+  - "src-tauri/src/federation/"
+  - "src-tauri/src/quorum/"
+  - "src-tauri/src/smt/"
+  - "src-tauri/src/zk/"
+  - "verifiers/"
+
+fixed_tools:
+  - read_memory
+  - list_memories
+  - initial_instructions

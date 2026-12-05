@@ -3,8 +3,12 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import {
+  POLICY_PATH,
   PolicyError,
   assertPathsAllowed,
   compileGlob,
@@ -15,10 +19,26 @@ import {
   extractGrepPaths,
   extractPathMentions,
   isCriticalPath,
+  loadCryptoPaths,
   loadPolicy,
   modelFor,
   normalizeRepoPath,
 } from "./policy.mjs";
+import { rewriteIgnoredPaths } from "../serena/bin/sync-ignores.mjs";
+
+const fixtureDirs = [];
+/** Write a throwaway JSON file for the lifetime of the run. */
+const writeFixture = (name, value) => {
+  const dir = mkdtempSync(path.join(tmpdir(), `agent-policy-${name}-`));
+  fixtureDirs.push(dir);
+  const file = path.join(dir, `${name}.json`);
+  writeFileSync(file, JSON.stringify(value));
+  return file;
+};
+
+process.on("exit", () => {
+  for (const dir of fixtureDirs) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("normalizeRepoPath", () => {
   it("normalizes separators, leading ./ and case", () => {
@@ -278,5 +298,138 @@ describe("decideTask", () => {
     assert.equal(modelFor("codex", "mid", policy), "GPT-6.2 Astra");
     assert.equal(modelFor("unknown-client", "local", policy), "qwen2.5-coder:7b-instruct");
     assert.equal(modelFor("cli", "deterministic", policy), null);
+  });
+});
+
+describe("the crypto boundary has one source of truth", () => {
+  // `crypto-paths.json` is read by this policy and written into Serena's
+  // ignored_paths by tools/serena/bin/sync-ignores.mjs. One list, two
+  // consumers; a path added there is denied here without a second edit.
+  const crypto = loadCryptoPaths();
+
+  for (const denied of crypto.paths) {
+    it(`denies ${denied} even for the qa task class`, () => {
+      assert.throws(() => assertPathsAllowed([denied], "qa"), PolicyError);
+    });
+  }
+
+  it("catches new app-side crypto files by name, not by filename list", () => {
+    // The structural half: a sibling, a test, or a worker added next year is
+    // denied without touching either list. Naming three files was the old
+    // approach, and it only held until the next file appeared.
+    for (const candidate of [
+      "app/public-ui/src/lib/blake3.test.ts",
+      "app/public-ui/src/features/crypto/blake3Worker.ts",
+      "app/public-ui/src/lib/babyJubjubV2.ts",
+      "app/public-ui/src/lib/poseidon/rounds.ts",
+      "app/public-ui/src/lib/merkleCache.ts",
+    ]) {
+      assert.throws(() => assertPathsAllowed([candidate], "qa"), PolicyError, candidate);
+    }
+  });
+
+  it("still allows ordinary frontend source", () => {
+    // The app lib folder is a closed root, so these are the files it names as
+    // safe; everything else in that folder is denied for being unlisted.
+    for (const allowed of [
+      "app/public-ui/src/main.tsx",
+      "app/public-ui/src/lib/audio.ts",
+      "app/public-ui/src/lib/safeJson.ts",
+      "app/public-ui/src/lib/api/core.ts",
+    ]) {
+      assert.doesNotThrow(() => assertPathsAllowed([allowed], "qa"), allowed);
+    }
+  });
+
+  it("denies a file in a closed directory because it is unlisted, not because of its name", () => {
+    const closed = loadCryptoPaths().closedRoots[0].root;
+    const decision = decidePath(`${closed}/formatMoney.ts`, "qa");
+    assert.equal(decision.allowed, false);
+    assert.match(decision.reason, /closed directory/);
+    // A name-based list cannot promise this: the file was never named anywhere.
+    assert.ok(!loadCryptoPaths().paths.includes(`${closed}/formatMoney.ts`));
+  });
+
+  it("keeps a narrow marker list, so frontend code with a crypto-ish word survives", () => {
+    // Dropping `hash` from the marker list is deliberate: `hashRouter.ts` is a
+    // router, and denying it cost the local model ordinary UI work.
+    assert.doesNotThrow(() => assertPathsAllowed(["app/public-ui/src/hashRouter.ts"], "qa"));
+    assert.throws(
+      () => assertPathsAllowed(["app/public-ui/src/poseidonRounds.ts"], "qa"),
+      PolicyError,
+    );
+  });
+
+  it("merges the shared list into a policy loaded from any path", () => {
+    // The merge used to be keyed on `path === POLICY_PATH`, so a second policy
+    // file (a fixture today, a per-agent policy tomorrow) loaded with no crypto
+    // deny at all. It now follows the policy wherever it lives...
+    const fixture = JSON.parse(readFileSync(POLICY_PATH, "utf8"));
+    fixture.deny = [];
+    fixture.allow = ["**"];
+    const loaded = loadPolicy(writeFixture("policy", fixture));
+    assert.throws(
+      () => assertPathsAllowed(["crates/olympus-crypto/src/lib.rs"], "qa", loaded),
+      PolicyError,
+    );
+  });
+
+  it("lets a caller pin the list, so a test sees exactly what it asked for", () => {
+    const policy = JSON.parse(readFileSync(POLICY_PATH, "utf8"));
+    policy.deny = [];
+    policy.allow = ["**"];
+    const list = writeFixture("crypto", {
+      paths: ["docs/secret.md"],
+      appNameMarkers: [],
+      closedRoots: [],
+    });
+    const loaded = loadPolicy(writeFixture("policy", policy), { cryptoPathsPath: list });
+    assert.throws(() => assertPathsAllowed(["docs/secret.md"], "qa", loaded), PolicyError);
+    assert.doesNotThrow(() =>
+      assertPathsAllowed(["crates/olympus-crypto/src/lib.rs"], "qa", loaded),
+    );
+  });
+});
+
+describe("serialise the shared list into Serena's project file", () => {
+  // `sync-ignores.mjs` is the writer half of the single source. These pin the
+  // parts that broke on the first attempt: the anchor failed on CRLF files and
+  // a rewrite had to leave every unrelated line untouched.
+  const sample = [
+    "project_name: demo",
+    "read_only: true",
+    "ignored_paths:",
+    '  - "old/"',
+    "",
+    "fixed_tools:",
+    "  - find_symbol",
+    "",
+  ].join("\n");
+
+  it("replaces the block and keeps the rest byte-for-byte", () => {
+    const { updated, changed } = rewriteIgnoredPaths(sample, ["a/", "b.rs"]);
+    assert.equal(changed, true);
+    assert.match(updated, /ignored_paths:\n  - "a\/"\n  - "b\.rs"\n\nfixed_tools:/);
+    assert.match(updated, /^read_only: true$/m);
+    assert.match(updated, /  - find_symbol/);
+  });
+
+  it("is idempotent, so --check can trust it", () => {
+    const once = rewriteIgnoredPaths(sample, ["a/"]).updated;
+    const twice = rewriteIgnoredPaths(once, ["a/"]);
+    assert.equal(twice.changed, false);
+    assert.equal(twice.updated, once);
+  });
+
+  it("handles a CRLF file without touching the line endings", () => {
+    const crlf = sample.replace(/\n/g, "\r\n");
+    const { updated, changed } = rewriteIgnoredPaths(crlf, ["a/"]);
+    assert.equal(changed, true);
+    assert.ok(updated.includes('\r\n  - "a/"\r\n'));
+    assert.ok(!updated.replace(/\r\n/g, "").includes("\n"), "no bare LF may remain");
+  });
+
+  it("refuses a file with no ignored_paths block", () => {
+    assert.throws(() => rewriteIgnoredPaths("read_only: true\n", ["a/"]), /no top-level/);
   });
 });

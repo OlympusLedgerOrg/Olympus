@@ -174,9 +174,8 @@ The web dashboard follows `~/.serena/serena_config.yml`, which has
 
 ## The scout profile (`.mcp.scout.json`)
 
-`.mcp.scout.json` is the narrowed sibling of `.mcp.json`: the same Serena entry,
-without wiserepo, for a local model used as a read-only scout. Launch it so
-nothing else registered on the machine is loaded:
+`.mcp.scout.json` registers Serena and wiserepo for a read-only scout.
+Launch it with the strict MCP config so only those registrations load.
 
 ```bash
 claude --strict-mcp-config --mcp-config ./.mcp.scout.json --tools ""
@@ -202,10 +201,29 @@ about this repo from its own local index, in one place that cannot drift from
 the project registration. It needs `ollama serve` running; see
 `tools/wiserepo/README.md`.
 
+## The ignored-path boundary
+
+`ignored_paths` is not hand-maintained. `tools/agent-policy/crypto-paths.json`
+is the single list, and `tools/serena/bin/sync-ignores.mjs` writes it here:
+
+- the hand-written `paths` entries, and
+- every file inside a `closedRoots` directory that is not on that directory's
+  `allow` list. `app/public-ui/src/lib` is a closed set, so a new crypto helper
+  there is ignored because it is new — not because its name matched a marker.
+
+`pnpm serena:ignores:check` exits 1 when this file is stale, and it runs inside
+`pnpm tooling:check`. A CI checkout has no `.serena/` (the directory is
+machine-local and gitignored), so the test suite keeps a committed stand-in,
+`tools/serena/test/fixtures/project.yml`, regenerated with
+`--project tools/serena/test/fixtures/project.yml`, and proves the writer
+against the real list from the repository instead.
+
 ## Tests
 
 ```bash
-pnpm serena:test        # node --test tools/serena/test/mcp-launcher.test.mjs
+pnpm serena:test         # launcher and scout profile tests
+pnpm serena:ignores:test  # node --test tools/serena/test/sync-ignores.test.mjs
+pnpm serena:ignores:check # is .serena/project.yml ignored_paths current?
 ```
 
 Wired into `pnpm tooling:check` and the verify gate's `tools/<name>/` row. The
