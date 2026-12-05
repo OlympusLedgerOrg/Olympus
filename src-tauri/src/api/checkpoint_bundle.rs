@@ -12,6 +12,14 @@
 //! strings (decimal Fr or lowercase hex). Numeric fields the cryptography
 //! commits to are NEVER serialised as JSON numbers — IEEE-754 would
 //! round-trip ledger_root or tree_size incorrectly through JS BigInt.
+//!
+//! The handler runs three private steps, each with one job:
+//! [`authorize_checkpoint_bundle_request`] (pool availability, then the admin
+//! gate), [`load_checkpoint_bundle`] (fetch the row and reject one that is not
+//! exportable), and [`assemble_checkpoint_bundle`] (verify every signed layer,
+//! then emit the bundle). The split repeats no check, drops none, and keeps the
+//! original order, status codes and messages — a rejection happens for exactly
+//! the same inputs as before.
 
 use axum::{
     extract::{Path, State},
@@ -22,7 +30,10 @@ use axum::{
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::anchoring::own_checkpoint::OwnCheckpointRow;
 use crate::state::AppState;
+use crate::zk::proof::fr_to_decimal;
+use crate::zk::witness::baby_jubjub::BabyJubJubPubKey;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 
@@ -139,14 +150,60 @@ async fn get_checkpoint_bundle(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<CheckpointBundle>, ApiError> {
+    let pool = authorize_checkpoint_bundle_request(&state, &headers).await?;
+    let loaded = load_checkpoint_bundle(pool, id).await?;
+    Ok(Json(assemble_checkpoint_bundle(loaded)?))
+}
+
+// ── Step 1: authorization ─────────────────────────────────────────────────────
+
+/// Pool availability (`503`) then the admin gate.
+///
+/// The pool check stays first: a node without a database must answer `503`
+/// without examining any credential.
+async fn authorize_checkpoint_bundle_request<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+) -> Result<&'a sqlx::PgPool, ApiError> {
     let pool = state
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    crate::api::middleware::auth::require_admin_auth(&headers, pool, &state.bjj_trusted_issuers)
+    crate::api::middleware::auth::require_admin_auth(headers, pool, &state.bjj_trusted_issuers)
         .await?;
 
+    Ok(pool)
+}
+
+// ── Step 2: load and row-shape checks ─────────────────────────────────────────
+
+/// A row that passed every "is this exportable at all?" check, together with
+/// owned copies of the columns the assembly step consumes.
+///
+/// The copies exist because the signed columns are `Option<String>`: the checks
+/// in [`load_checkpoint_bundle`] prove they are present, and assembly must not
+/// re-unwrap them (which would duplicate those rejection paths) or silently
+/// skip them.
+struct LoadedCheckpoint {
+    row: OwnCheckpointRow,
+    pk: BabyJubJubPubKey,
+    checkpoint_scope: String,
+    shard_id: String,
+    authority_hash: String,
+    signature_r8x: String,
+    signature_r8y: String,
+    signature_s: String,
+    ed25519_pubkey_hex: String,
+    ed25519_signature_hex: String,
+    proof: serde_json::Value,
+    public_signals: Vec<String>,
+}
+
+async fn load_checkpoint_bundle(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+) -> Result<LoadedCheckpoint, ApiError> {
     let row = crate::anchoring::own_checkpoint::fetch_by_id(pool, id)
         .await
         .map_err(|e| {
@@ -214,7 +271,7 @@ async fn get_checkpoint_bundle(
             "Checkpoint predates persisted signing-key coordinates and cannot be exported without historical key metadata.",
         ));
     };
-    let pk = crate::zk::witness::baby_jubjub::BabyJubJubPubKey {
+    let pk = BabyJubJubPubKey {
         x: crate::zk::proof::parse_fr(pk_x).map_err(|_| {
             err(
                 StatusCode::CONFLICT,
@@ -244,6 +301,51 @@ async fn get_checkpoint_bundle(
             "Stored authority_pubkey_hash does not match the checkpoint's pinned signing public key.",
         ));
     }
+
+    let checkpoint_scope = checkpoint_scope.to_owned();
+    let shard_id = shard_id.to_owned();
+    let authority_hash = authority_hash.to_owned();
+    let signature_r8x = r8x.to_owned();
+    let signature_r8y = r8y.to_owned();
+    let signature_s = s.to_owned();
+    let ed25519_pubkey_hex = ed_pk.to_owned();
+    let ed25519_signature_hex = ed_sig.to_owned();
+    let proof = proof.clone();
+    let public_signals = signals.clone();
+
+    Ok(LoadedCheckpoint {
+        row,
+        pk,
+        checkpoint_scope,
+        shard_id,
+        authority_hash,
+        signature_r8x,
+        signature_r8y,
+        signature_s,
+        ed25519_pubkey_hex,
+        ed25519_signature_hex,
+        proof,
+        public_signals,
+    })
+}
+
+// ── Step 3: verify every signed layer, then emit the bundle ───────────────────
+
+fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBundle, ApiError> {
+    let LoadedCheckpoint {
+        row,
+        pk,
+        checkpoint_scope,
+        shard_id,
+        authority_hash,
+        signature_r8x: r8x,
+        signature_r8y: r8y,
+        signature_s: s,
+        ed25519_pubkey_hex: ed_pk,
+        ed25519_signature_hex: ed_sig,
+        proof,
+        public_signals: signals,
+    } = loaded;
 
     let (
         Some(previous_root),
@@ -316,7 +418,7 @@ async fn get_checkpoint_bundle(
     }
     let ledger_root_hex = crate::zk::chunk::fr_to_hex(ledger_root_fr);
     let smt_root_message = crate::anchoring::own_checkpoint::verify_smt_root_attestation(
-        shard_id,
+        &shard_id,
         &ledger_root_hex,
         row.tree_size,
         blake3_smt_root,
@@ -330,7 +432,7 @@ async fn get_checkpoint_bundle(
             "Checkpoint BLAKE3 SMT root attestation is invalid.",
         )
     })?;
-    let authority_hash_fr = crate::zk::proof::parse_fr(authority_hash).map_err(|e| {
+    let authority_hash_fr = crate::zk::proof::parse_fr(&authority_hash).map_err(|e| {
         tracing::error!("checkpoint bundle: stored authority hash is invalid: {e}");
         err(
             StatusCode::CONFLICT,
@@ -338,8 +440,8 @@ async fn get_checkpoint_bundle(
         )
     })?;
     let signed_message = crate::anchoring::checkpoint_signing_message_v2(
-        checkpoint_scope,
-        shard_id,
+        &checkpoint_scope,
+        &shard_id,
         &ledger_root_fr,
         row.tree_size,
         row.checkpoint_timestamp,
@@ -361,9 +463,9 @@ async fn get_checkpoint_bundle(
         Ok(parsed)
     };
     let checkpoint_signature = crate::zk::witness::baby_jubjub::BabyJubJubSignature {
-        r8x: parse_checkpoint_sig("r8x", r8x)?,
-        r8y: parse_checkpoint_sig("r8y", r8y)?,
-        s: parse_checkpoint_sig("s", s)?,
+        r8x: parse_checkpoint_sig("r8x", &r8x)?,
+        r8y: parse_checkpoint_sig("r8y", &r8y)?,
+        s: parse_checkpoint_sig("s", &s)?,
     };
     if !crate::zk::witness::baby_jubjub::verify_signature(
         &pk,
@@ -376,15 +478,15 @@ async fn get_checkpoint_bundle(
         ));
     }
     let recomputed_anchor_hash = crate::anchoring::checkpoint_anchor_hash_v2(
-        checkpoint_scope,
-        shard_id,
+        &checkpoint_scope,
+        &shard_id,
         &row.ledger_root,
         row.tree_size,
         row.checkpoint_timestamp,
-        authority_hash,
-        Some(r8x),
-        Some(r8y),
-        Some(s),
+        &authority_hash,
+        Some(r8x.as_str()),
+        Some(r8y.as_str()),
+        Some(s.as_str()),
     );
     if recomputed_anchor_hash != row.anchor_hash {
         return Err(err(
@@ -393,7 +495,7 @@ async fn get_checkpoint_bundle(
         ));
     }
 
-    let ed_pubkey_bytes: [u8; 32] = hex::decode(ed_pk)
+    let ed_pubkey_bytes: [u8; 32] = hex::decode(&ed_pk)
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| {
@@ -402,7 +504,7 @@ async fn get_checkpoint_bundle(
                 "Stored Ed25519 public key is invalid.",
             )
         })?;
-    let ed_signature_bytes: [u8; 64] = hex::decode(ed_sig)
+    let ed_signature_bytes: [u8; 64] = hex::decode(&ed_sig)
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| err(StatusCode::CONFLICT, "Stored Ed25519 signature is invalid."))?;
@@ -477,17 +579,17 @@ async fn get_checkpoint_bundle(
         ));
     }
 
-    Ok(Json(CheckpointBundle {
+    Ok(CheckpointBundle {
         schema: "olympus-checkpoint-bundle/v4",
         checkpoint: CheckpointFields {
             id: row.id,
             format_version: row.format_version.to_string(),
-            checkpoint_scope: checkpoint_scope.to_owned(),
-            shard_id: shard_id.to_owned(),
+            checkpoint_scope: checkpoint_scope.clone(),
+            shard_id: shard_id.clone(),
             ledger_root: row.ledger_root.clone(),
             tree_size: row.tree_size.to_string(),
             checkpoint_timestamp: row.checkpoint_timestamp.to_string(),
-            authority_pubkey_hash: authority_hash.to_owned(),
+            authority_pubkey_hash: authority_hash.clone(),
         },
         bjj_eddsa_poseidon: BjjEddsa {
             scheme: "BabyJubJub-EdDSA-Poseidon",
@@ -496,9 +598,9 @@ async fn get_checkpoint_bundle(
                 y: fr_to_decimal(&pk.y),
             },
             signature: BjjSig {
-                r8x: r8x.to_owned(),
-                r8y: r8y.to_owned(),
-                s: s.to_owned(),
+                r8x: r8x.clone(),
+                r8y: r8y.clone(),
+                s: s.clone(),
             },
             message: fr_to_decimal(&signed_message),
             message_doc: "BJJ-EdDSA signs Fr_le(BLAKE3(OLY:CHECKPOINT:STATEMENT:V2 || \
@@ -536,8 +638,8 @@ async fn get_checkpoint_bundle(
         },
         ed25519: Ed25519Block {
             scheme: "Ed25519 (RFC 8032)",
-            pubkey_hex: ed_pk.to_owned(),
-            signature_hex: ed_sig.to_owned(),
+            pubkey_hex: ed_pk.clone(),
+            signature_hex: ed_sig.clone(),
             message_hex: hex::encode(row.anchor_hash),
             message_doc: "Ed25519 signs `anchor_hash`. Verify with any RFC 8032 \
                  implementation: ed25519_verify(pubkey, signature, anchor_hash).",
@@ -556,7 +658,7 @@ async fn get_checkpoint_bundle(
             scheme: "Groth16 over BN254 (snarkjs format)",
             circuit: "document_existence",
             vkey_ref: "proofs/keys/verification_keys/document_existence_vkey.json",
-            proof: proof.clone(),
+            proof,
             public_signals: serde_json::Value::Array(
                 signals
                     .iter()
@@ -564,19 +666,15 @@ async fn get_checkpoint_bundle(
                     .collect(),
             ),
         },
-    }))
+    })
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-use crate::zk::proof::fr_to_decimal;
-
 /// `Poseidon(Ax, Ay)` over BN254, returned as decimal Fr — reuses
 /// `BabyJubJubPubKey::authority_hash` so the bundle producer cannot
 /// drift from the signer / federation verifier on Poseidon parameters.
-fn bjj_pubkey_hash_decimal(
-    pk: &crate::zk::witness::baby_jubjub::BabyJubJubPubKey,
-) -> Result<String, String> {
+fn bjj_pubkey_hash_decimal(pk: &BabyJubJubPubKey) -> Result<String, String> {
     let hash = pk
         .authority_hash()
         .map_err(|e| format!("authority_hash: {e}"))?;
