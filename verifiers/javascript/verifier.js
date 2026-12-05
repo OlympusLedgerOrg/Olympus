@@ -861,6 +861,27 @@ function verifyPedersenCommitment(vec) {
   return back.x === C.x && back.y === C.y;
 }
 
+/**
+ * Check the leaf-to-root path bits against a claimed snapshot position.
+ * Callers must also authenticate the snapshot and fold the path.
+ * @param {number[]} indices
+ * @param {bigint} index
+ * @param {bigint} size
+ * @returns {boolean}
+ */
+function snapshotPathMatchesIndex(indices, index, size) {
+  return (
+    Array.isArray(indices) &&
+    indices.length === 20 &&
+    typeof index === "bigint" &&
+    typeof size === "bigint" &&
+    index >= 0n &&
+    index < size &&
+    size <= 1n << 20n &&
+    Array.from(indices).every((bit, level) => bit === Number((index >> BigInt(level)) & 1n))
+  );
+}
+
 // Export functions
 module.exports = {
   computeBlake3,
@@ -873,6 +894,7 @@ module.exports = {
   verifyMerkleProof,
   computeLedgerEntryHash,
   computeDualCommitment,
+  snapshotPathMatchesIndex,
   // Canonical JSON encoder (JCS / RFC 8785 subset)
   canonicalJsonEncode,
   canonicalJsonEncodeBytes,
