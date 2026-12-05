@@ -784,4 +784,322 @@ mod tests {
             Err(RedactionError::StagingNotFound)
         ));
     }
+
+    /// Builds a staging request against `manifest` for the given object ids.
+    fn stage_request(manifest: &SegmentManifest, object_ids: &[&str]) -> RedactionStageRequest {
+        RedactionStageRequest {
+            doc_id: "doc".to_owned(),
+            page_num: 0,
+            manifest_version: manifest_version_digest(manifest),
+            object_ids: object_ids.iter().map(|id| (*id).to_owned()).collect(),
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn stage_pins_canonical_ids_ttl_and_warning_digest() {
+        let table = RedactionStagingTable::new();
+        let manifest = manifest(&[1, 2, 3]);
+        let now = Utc::now();
+        let warnings = vec![warning(RedactionWarningSeverity::Info)];
+        let mut request = stage_request(&manifest, &["3", "1", "3"]);
+        request.warnings = warnings.clone();
+
+        let staged = table.stage(&manifest, request, now).unwrap();
+
+        assert_eq!(staged.entry.doc_id, "doc");
+        assert_eq!(staged.entry.page_num, 0);
+        assert_eq!(
+            staged.entry.manifest_version,
+            manifest_version_digest(&manifest)
+        );
+        assert_eq!(
+            staged.entry.object_ids,
+            vec!["1".to_owned(), "3".to_owned()]
+        );
+        assert_eq!(staged.entry.created_at, now);
+        assert_eq!(staged.entry.expires_at, now + DEFAULT_STAGING_TTL);
+        assert_eq!(staged.entry.warning_digest, warning_digest(&warnings));
+        assert!(!staged.staging_id.is_empty());
+        assert_eq!(table.record_count(), 1);
+    }
+
+    #[test]
+    fn stage_records_nothing_when_the_selection_is_rejected() {
+        let table = RedactionStagingTable::new();
+        let manifest = manifest(&[1, 2, 3]);
+
+        let err = table
+            .stage(&manifest, stage_request(&manifest, &["99"]), Utc::now())
+            .unwrap_err();
+
+        assert!(matches!(err, RedactionError::ObjectNotFound { .. }));
+        assert_eq!(table.record_count(), 0);
+    }
+
+    #[test]
+    fn peek_pending_object_ids_separates_pending_consumed_and_unknown() {
+        let table = RedactionStagingTable::new();
+        let manifest = manifest(&[1, 2, 3]);
+        let now = Utc::now();
+        let staged = table
+            .stage(&manifest, stage_request(&manifest, &["2"]), now)
+            .unwrap();
+
+        assert_eq!(
+            table
+                .peek_pending_object_ids("doc", &staged.staging_id)
+                .unwrap(),
+            vec!["2".to_owned()]
+        );
+        assert!(matches!(
+            table.peek_pending_object_ids("other-doc", &staged.staging_id),
+            Err(RedactionError::StagingNotFound)
+        ));
+        assert!(matches!(
+            table.peek_pending_object_ids("doc", "missing"),
+            Err(RedactionError::StagingNotFound)
+        ));
+
+        table
+            .mark_consumed(
+                "doc",
+                &staged.staging_id,
+                manifest_version_digest(&manifest) + 1,
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            table.peek_pending_object_ids("doc", &staged.staging_id),
+            Err(RedactionError::StagingAlreadyConsumed)
+        ));
+        assert!(matches!(
+            table.peek_pending_object_ids("other-doc", &staged.staging_id),
+            Err(RedactionError::StagingNotFound)
+        ));
+    }
+
+    #[test]
+    fn peek_ignores_expiry_because_prepare_commit_owns_that_check() {
+        let table = RedactionStagingTable::new();
+        let manifest = manifest(&[1, 2, 3]);
+        let now = Utc::now();
+        let staged = table
+            .stage_with_ttl(
+                &manifest,
+                stage_request(&manifest, &["2"]),
+                now,
+                Duration::seconds(1),
+            )
+            .unwrap();
+
+        // Past the TTL but not yet purged: `peek` still reports the raw
+        // selection, because it deliberately performs no expiry validation.
+        assert_eq!(
+            table
+                .peek_pending_object_ids("doc", &staged.staging_id)
+                .unwrap(),
+            vec!["2".to_owned()]
+        );
+        assert!(matches!(
+            table.prepare_commit(
+                "doc",
+                &staged.staging_id,
+                &manifest,
+                &[],
+                now + Duration::seconds(2),
+            ),
+            Err(RedactionError::StagingExpired)
+        ));
+    }
+
+    #[test]
+    fn prepare_commit_rejects_foreign_and_unknown_ids_and_expires_only_past_the_deadline() {
+        let table = RedactionStagingTable::new();
+        let manifest = manifest(&[1, 2, 3]);
+        let now = Utc::now();
+        let staged = table
+            .stage_with_ttl(
+                &manifest,
+                stage_request(&manifest, &["2"]),
+                now,
+                Duration::seconds(5),
+            )
+            .unwrap();
+
+        assert!(matches!(
+            table.prepare_commit("other-doc", &staged.staging_id, &manifest, &[], now),
+            Err(RedactionError::StagingNotFound)
+        ));
+        assert!(matches!(
+            table.prepare_commit("doc", "missing", &manifest, &[], now),
+            Err(RedactionError::StagingNotFound)
+        ));
+        // The deadline is exclusive: the instant of expiry is still valid.
+        assert!(table
+            .prepare_commit(
+                "doc",
+                &staged.staging_id,
+                &manifest,
+                &[],
+                now + Duration::seconds(5),
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn prepare_commit_rejects_a_manifest_that_changed_after_staging() {
+        let table = RedactionStagingTable::new();
+        let staged_against = manifest(&[1, 2, 3]);
+        let now = Utc::now();
+        let staged = table
+            .stage(&staged_against, stage_request(&staged_against, &["2"]), now)
+            .unwrap();
+
+        let mut live = manifest(&[1, 2, 3]);
+        live.segments[1].leaf_hex = "22".repeat(32);
+
+        assert!(matches!(
+            table.prepare_commit("doc", &staged.staging_id, &live, &[], now),
+            Err(RedactionError::StagingStale)
+        ));
+    }
+
+    #[test]
+    fn mark_consumed_rejects_unknown_foreign_and_expired_records() {
+        let table = RedactionStagingTable::new();
+        let manifest = manifest(&[1, 2, 3]);
+        let now = Utc::now();
+        let next = manifest_version_digest(&manifest) + 1;
+
+        assert!(matches!(
+            table.mark_consumed("doc", "missing", next, now),
+            Err(RedactionError::StagingNotFound)
+        ));
+
+        let staged = table
+            .stage(&manifest, stage_request(&manifest, &["2"]), now)
+            .unwrap();
+        assert!(matches!(
+            table.mark_consumed("other-doc", &staged.staging_id, next, now),
+            Err(RedactionError::StagingNotFound)
+        ));
+        // A rejected consume must leave the record usable.
+        table
+            .mark_consumed("doc", &staged.staging_id, next, now)
+            .unwrap();
+
+        let expired = table
+            .stage_with_ttl(
+                &manifest,
+                stage_request(&manifest, &["2"]),
+                now,
+                Duration::seconds(1),
+            )
+            .unwrap();
+        assert!(matches!(
+            table.mark_consumed("doc", &expired.staging_id, next, now + Duration::seconds(2)),
+            Err(RedactionError::StagingExpired)
+        ));
+    }
+
+    #[test]
+    fn mark_consumed_twice_is_already_consumed_until_the_tombstone_expires() {
+        let table = RedactionStagingTable::new();
+        let manifest = manifest(&[1, 2, 3]);
+        let now = Utc::now();
+        let staged = table
+            .stage_with_ttl(
+                &manifest,
+                stage_request(&manifest, &["2"]),
+                now,
+                Duration::seconds(5),
+            )
+            .unwrap();
+
+        table
+            .mark_consumed("doc", &staged.staging_id, 7, now)
+            .unwrap();
+        assert!(matches!(
+            table.mark_consumed("doc", &staged.staging_id, 8, now + Duration::seconds(1)),
+            Err(RedactionError::StagingAlreadyConsumed)
+        ));
+        // Past the tombstone deadline the id is simply gone, not "consumed".
+        assert!(matches!(
+            table.mark_consumed("doc", &staged.staging_id, 8, now + Duration::seconds(6)),
+            Err(RedactionError::StagingNotFound)
+        ));
+    }
+
+    #[test]
+    fn warning_digest_binds_every_field_and_object_order() {
+        let base = warning(RedactionWarningSeverity::Warning);
+        let digest = warning_digest(std::slice::from_ref(&base));
+        assert_eq!(digest, warning_digest(std::slice::from_ref(&base)));
+
+        let mut code = base.clone();
+        code.code = RedactionWarningCode::SharedXObject;
+        assert_ne!(digest, warning_digest(std::slice::from_ref(&code)));
+
+        let mut severity = base.clone();
+        severity.severity = RedactionWarningSeverity::Blocking;
+        assert_ne!(digest, warning_digest(std::slice::from_ref(&severity)));
+
+        let mut message = base.clone();
+        message.message.push('!');
+        assert_ne!(digest, warning_digest(std::slice::from_ref(&message)));
+
+        let mut object_count = base.clone();
+        object_count.object_ids = vec!["2".to_owned(), "3".to_owned()];
+        assert_ne!(digest, warning_digest(std::slice::from_ref(&object_count)));
+
+        let forward = RedactionWarning {
+            object_ids: vec!["1".to_owned(), "2".to_owned()],
+            ..base.clone()
+        };
+        let backward = RedactionWarning {
+            object_ids: vec!["2".to_owned(), "1".to_owned()],
+            ..base
+        };
+        assert_ne!(
+            warning_digest(std::slice::from_ref(&forward)),
+            warning_digest(std::slice::from_ref(&backward))
+        );
+    }
+
+    #[test]
+    fn document_lock_is_stable_per_document_and_distinct_across_documents() {
+        let table = RedactionStagingTable::new();
+        let first = table.document_lock("doc-a");
+        let second = table.document_lock("doc-a");
+        let other = table.document_lock("doc-b");
+
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(!Arc::ptr_eq(&first, &other));
+    }
+
+    #[tokio::test]
+    async fn reaper_purges_already_expired_records_on_its_first_tick() {
+        let table = Arc::new(RedactionStagingTable::new());
+        let manifest = manifest(&[1, 2, 3]);
+        let now = Utc::now();
+        table
+            .stage_with_ttl(
+                &manifest,
+                stage_request(&manifest, &["2"]),
+                now,
+                Duration::seconds(-1),
+            )
+            .unwrap();
+        assert_eq!(table.record_count(), 1);
+
+        let reaper = spawn_redaction_staging_reaper(Arc::clone(&table));
+        let deadline = std::time::Instant::now() + StdDuration::from_secs(5);
+        while table.record_count() != 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(StdDuration::from_millis(10)).await;
+        }
+        reaper.abort();
+
+        assert_eq!(table.record_count(), 0);
+    }
 }
