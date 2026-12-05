@@ -1,34 +1,10 @@
 //! Canonical "this node's own checkpoint" producer.
 //!
-//! Red-team CR-5 + CR-7: before this module existed, the anchor cron read
-//! `ingest_records.merkle_root` (BLAKE3) — a column the v0.9 ingest path
-//! never writes — and federation `build_own_checkpoint` separately read
-//! `ingest_records.snapshot_root` (Poseidon). Two different hash families
-//! committed to the same logical state, the anchor row could never join
-//! back to a persisted checkpoint, and the cron was inert.
-//!
-//! This module unifies the producer: one always-built function reads the
-//! latest ingest snapshot, builds the existence witness, runs the
-//! Groth16 prove, signs the Poseidon `snapshot_root` under the BJJ
-//! authority key, computes the domain-separated anchor digest, and
-//! inserts a single row in `own_checkpoints`. Both the anchor cron AND
-//! the federation `build_own_checkpoint` consume the resulting row.
-//!
-//! No federation feature gate — the producer runs in default ship
-//! builds whenever `OLYMPUS_ANCHOR_*` env vars are configured. The
-//! federation feature only controls whether the row is then gossiped
-//! over Tor.
-//!
-//! ADR-0044: the same row also BJJ-signs the shard's BLAKE3 CD-HS-ST
-//! parser-bound SMT subtree root (`olympus_crypto::SmtRootAttestation`),
-//! bound to this checkpoint's `(ledger_root, tree_size)` so it cannot be
-//! replayed against a different snapshot. This is a second, independent
-//! attestation alongside the Poseidon `TransitionAttestation` above — until
-//! now nothing signed or anchored the BLAKE3 tree's root, so a
-//! `PersistentSmt::prove` witness had no signed statement to verify
-//! against.
+//! The anchoring cron signs the scoped checkpoint statement and the append
+//! and SMT-root attestations under the BJJ authority key and binds their
+//! digests under a persistent SLH-DSA-SHA2-256s key.
 
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
@@ -59,6 +35,7 @@ pub struct OwnCheckpointRow {
     pub sig_r8y: Option<String>,
     pub sig_s: Option<String>,
     pub anchor_hash: [u8; 32],
+    pub pq_signature: Option<super::checkpoint_pq::CheckpointPqWire>,
     pub groth16_proof: Option<serde_json::Value>,
     pub public_signals: Option<Vec<String>>,
     // Red-team C1 / migration 0042: Ed25519 signature over `anchor_hash`.
@@ -125,26 +102,15 @@ fn sign_anchor_hash_ed25519(anchor_hash: &[u8; 32]) -> Option<(String, String)> 
     Some((pubkey_hex, sig_hex))
 }
 
-/// Build a fresh own-checkpoint row from the latest ingest snapshot and
-/// persist it. Returns:
-///   - `Ok(None)` when no complete Poseidon snapshot exists or the parser
-///     SMT covers a different record set.
-///   - `Ok(Some(row))` — successfully built and inserted. Row id is the
-///     `checkpoint_id` to pass downstream to `anchor_all`.
-///   - `Err(_)` — DB or prove failure. Caller (cron) logs and skips
-///     the tick; federation surfaces to the gossip loop.
-///
-/// `proofs_dir = None` is honoured for the "no Groth16, no signature"
-/// degenerate case: a checkpoint row is still written so the anchor
-/// receipts can join to *something*, but the row's `groth16_proof`,
-/// `public_signals`, and sig fields are NULL. Federation refuses to
-/// gossip such a row (H-11/M-5 null-proof rejection still applies).
+/// Build and persist a checkpoint with both authority signature schemes.
 pub async fn build_and_persist(
     pool: &PgPool,
     bjj_key: Option<&[u8; 32]>,
     bjj_pubkey: Option<&BabyJubJubPubKey>,
-    proofs_dir: Option<&Path>,
+    pq_key: Option<&std::sync::Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
 ) -> Result<Option<OwnCheckpointRow>, String> {
+    let pq_key = pq_key.ok_or("a persisted SLH-DSA key is required before checkpointing")?;
+    let bjj_key = bjj_key.ok_or("a BJJ authority private key is required before checkpointing")?;
     // 1. Pull the latest ingest snapshot. Match the federation query
     //    shape exactly so cron + federation read the same predicate.
     let snap: Option<Snapshot> = sqlx::query_as(
@@ -181,15 +147,12 @@ pub async fn build_and_persist(
     })?;
     crate::zk::witness::baby_jubjub::validate_pubkey_subgroup(bjj_pubkey)
         .map_err(|e| format!("checkpoint authority public key is invalid: {e}"))?;
-    if let Some(key) = bjj_key {
-        let derived = BabyJubJubPubKey::from_private(key)
-            .map_err(|e| format!("derive checkpoint authority public key: {e}"))?;
-        if derived.x != bjj_pubkey.x || derived.y != bjj_pubkey.y {
-            return Err(
-                "checkpoint authority private key does not match the configured public key"
-                    .to_owned(),
-            );
-        }
+    let derived = BabyJubJubPubKey::from_private(bjj_key)
+        .map_err(|e| format!("derive checkpoint authority public key: {e}"))?;
+    if derived.x != bjj_pubkey.x || derived.y != bjj_pubkey.y {
+        return Err(
+            "checkpoint authority private key does not match the configured public key".into(),
+        );
     }
     // Open one REPEATABLE READ transaction so the canonical Poseidon leaf
     // read and the BLAKE3 SMT subtree-root read observe the same database
@@ -232,17 +195,16 @@ pub async fn build_and_persist(
 
     // 1b. Dedup. The cron ticks on a fixed interval; if no new ingest has
     //     landed since the last tick, the snapshot `(ledger_root, tree_size)`
-    //     is unchanged. Re-running the ~5-15s Groth16 prove and inserting
-    //     another row for the identical state wastes CPU and accumulates
-    //     duplicate checkpoints. Reuse the existing row instead. The cron is
+    //     is unchanged. Reuse an existing signed row. An unsigned historical
+    //     row remains local history until the ledger advances. The cron is
     //     the sole, serialized producer (one task, ticks awaited in sequence),
     //     so this check-then-insert needs no extra locking.
     if let Some(existing) =
         fetch_existing_for_snapshot(pool, &snap.shard_id, &ledger_root_dec, snap.snapshot_size)
             .await?
     {
-        ensure_smt_root_reusable(&existing, &blake3_subtree_root, bjj_key.is_some())?;
-        return Ok(Some(existing));
+        ensure_smt_root_reusable(&existing, &blake3_subtree_root, true)?;
+        return Ok(existing.pq_signature.is_some().then_some(existing));
     }
 
     let now = std::time::SystemTime::now()
@@ -250,49 +212,16 @@ pub async fn build_and_persist(
         .unwrap_or_default()
         .as_secs() as i64;
 
-    // 3. Try to build the Groth16 proof if BJJ key + proofs_dir are both
-    //    available. The proof is optional at the row level — a row
-    //    without a proof can still be anchored (cron just wants the
-    //    digest), but federation will refuse to gossip it.
-    //
-    //    The proof-build path is only available with the `prover` feature
-    //    (which is on by default for the desktop binary). Builds that
-    //    compile this crate without `prover` (e.g. when downstream tooling
-    //    consumes `olympus-desktop` as a library) still produce a
-    //    correctly-signed, anchorable row via the sign-only fallback
-    //    below — they just cannot gossip it.
-    let (groth16_proof, public_signals_dec, sig_fields, authority_hash_dec) =
-        match (bjj_key, proofs_dir) {
-            #[cfg(feature = "prover")]
-            (Some(key), Some(dir)) => {
-                let proved =
-                    try_build_proof_and_sign(&snap, root_fr, key, bjj_pubkey, dir, now).await?;
-                let (proof_json, signals, sig, auth_hash) = proved;
-                (Some(proof_json), Some(signals), Some(sig), Some(auth_hash))
-            }
-            _ => {
-                // Sign-only fallback when proofs_dir is missing (e.g.
-                // operator hasn't run setup_circuits.sh yet) but a BJJ
-                // key IS loaded. Still writes the row so anchor receipts
-                // have something to join to; the row is non-gossipable.
-                let sig_and_hash = match bjj_key {
-                    Some(key) => Some(sign_only(
-                        root_fr,
-                        key,
-                        bjj_pubkey,
-                        &snap.shard_id,
-                        snap.snapshot_size,
-                        now,
-                    )?),
-                    None => None,
-                };
-                let (sig, auth) = match sig_and_hash {
-                    Some((s, a)) => (Some(s), Some(a)),
-                    None => (None, None),
-                };
-                (None, None, sig, auth)
-            }
-        };
+    let ((sig_r8x, sig_r8y, sig_s), authority_hash_dec) = sign_only(
+        root_fr,
+        bjj_key,
+        bjj_pubkey,
+        &snap.shard_id,
+        snap.snapshot_size,
+        now,
+    )?;
+    let groth16_proof: Option<serde_json::Value> = None;
+    let public_signals_dec: Option<Vec<String>> = None;
 
     // 4. Compute the domain-separated anchor digest from the same
     //    fields the cron previously hashed. Empty strings stand in for
@@ -305,10 +234,10 @@ pub async fn build_and_persist(
         &ledger_root_dec,
         snap.snapshot_size,
         now,
-        authority_hash_dec.as_deref().unwrap_or(""),
-        sig_fields.as_ref().map(|s| s.0.as_str()),
-        sig_fields.as_ref().map(|s| s.1.as_str()),
-        sig_fields.as_ref().map(|s| s.2.as_str()),
+        &authority_hash_dec,
+        Some(&sig_r8x),
+        Some(&sig_r8y),
+        Some(&sig_s),
     );
 
     // 4b. Ed25519-sign the anchor_hash with the resolved ingest signing
@@ -321,72 +250,41 @@ pub async fn build_and_persist(
         None => (None, None),
     };
 
-    // 4c. ADR-0031 §2: bind a signed TransitionAttestation to this checkpoint.
-    //     The canonical last-leaf path reconstructs the immediately preceding
-    //     tree root when the leaf is replaced with zero, and the current root
-    //     when the real leaf is folded over the same path. Sign both roots and
-    //     the current size under the BJJ authority key. The signing-bytes domain
-    //     (`OLY:SNAPSHOT:PERSIST:V1`) lives in `olympus-crypto`, so every offline
-    //     verifier recomputes the same digest.
-    let (
-        transition_original_root,
-        transition_leaf,
-        transition_path,
-        transition_sig_r8x,
-        transition_sig_r8y,
-        transition_sig_s,
-    ) = match bjj_key {
-        Some(key) => {
-            let previous_root_hex = crate::zk::chunk::fr_to_hex(canonical.previous_root);
-            let attestation = olympus_crypto::TransitionAttestation {
-                // The historical field name is retained for schema
-                // compatibility; its value is the immediately preceding
-                // tree root, not the appended document leaf.
-                original_root: hex_to_bytes32(&previous_root_hex)?,
-                snapshot_root: hex_to_bytes32(&snap.snapshot_root)?,
-                snapshot_size: snap.snapshot_size,
-            };
-            let (r8x, r8y, s) = sign_transition(key, &attestation)?;
-            (
-                Some(previous_root_hex),
-                Some(snap.original_root.clone()),
-                Some(canonical.path_json.clone()),
-                Some(r8x),
-                Some(r8y),
-                Some(s),
-            )
-        }
-        None => (None, None, None, None, None, None),
+    let transition_original_root = crate::zk::chunk::fr_to_hex(canonical.previous_root);
+    let ledger_root_bytes = hex_to_bytes32(&snap.snapshot_root)?;
+    let transition = olympus_crypto::TransitionAttestation {
+        original_root: hex_to_bytes32(&transition_original_root)?,
+        snapshot_root: ledger_root_bytes,
+        snapshot_size: snap.snapshot_size,
     };
+    let (transition_sig_r8x, transition_sig_r8y, transition_sig_s) =
+        sign_transition(bjj_key, &transition)?;
+    let transition_leaf = snap.original_root;
+    let transition_path = canonical.path_json;
 
-    // 4d. ADR-0044: bind a signed SmtRootAttestation for the shard's BLAKE3
-    //     CD-HS-ST SMT subtree root to this same checkpoint. Sign the root
-    //     already captured above (in the same REPEATABLE READ transaction as
-    //     the canonical Poseidon leaf read) jointly with the already-committed
-    //     Poseidon `(ledger_root, tree_size)`, so the two attestations
-    //     describe the same instant and neither can be replayed against a
-    //     different snapshot. The signing-bytes domain (`OLY:SMT:ROOT:V1`)
-    //     lives in `olympus-crypto`, so every offline verifier recomputes the
-    //     same digest.
-    let (blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s) = match bjj_key
-    {
-        Some(key) => {
-            let attestation = olympus_crypto::SmtRootAttestation {
-                shard_id: snap.shard_id.as_bytes().to_vec(),
-                ledger_root: hex_to_bytes32(&snap.snapshot_root)?,
-                tree_size: snap.snapshot_size,
-                blake3_smt_root: blake3_subtree_root,
-            };
-            let (r8x, r8y, s) = sign_smt_root(key, &attestation)?;
-            (
-                Some(hex::encode(blake3_subtree_root)),
-                Some(r8x),
-                Some(r8y),
-                Some(s),
-            )
-        }
-        None => (None, None, None, None),
+    let smt_attestation = olympus_crypto::SmtRootAttestation {
+        shard_id: snap.shard_id.as_bytes().to_vec(),
+        ledger_root: ledger_root_bytes,
+        tree_size: snap.snapshot_size,
+        blake3_smt_root: blake3_subtree_root,
     };
+    let (blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s) =
+        sign_smt_root(bjj_key, &smt_attestation)?;
+    let blake3_smt_root = hex::encode(blake3_subtree_root);
+    let pq_digests = super::checkpoint_pq::digests(
+        &snap.shard_id,
+        &ledger_root_dec,
+        snap.snapshot_size,
+        now,
+        &authority_hash_dec,
+        &transition_original_root,
+        &blake3_smt_root,
+    )?;
+    let pq_key = std::sync::Arc::clone(pq_key);
+    let pq_signature =
+        tokio::task::spawn_blocking(move || super::checkpoint_pq::sign(&pq_key, &pq_digests))
+            .await
+            .map_err(|e| format!("checkpoint signing task: {e}"))??;
 
     // 5. Insert. UUID generated in Rust so the return value carries it
     //    without a second round-trip.
@@ -417,9 +315,9 @@ pub async fn build_and_persist(
              transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
              transition_sig_r8y, transition_sig_s,
              blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
-             dedup_enforced)
+             pq_signature, dedup_enforced)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                 $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, TRUE)
+                 $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, TRUE)
          ON CONFLICT (format_version, checkpoint_scope, shard_id, ledger_root, tree_size)
          WHERE dedup_enforced IS TRUE
          DO NOTHING",
@@ -431,27 +329,28 @@ pub async fn build_and_persist(
     .bind(&ledger_root_dec)
     .bind(snap.snapshot_size)
     .bind(now)
-    .bind(authority_hash_dec.as_deref())
+    .bind(&authority_hash_dec)
     .bind(fr_to_decimal(&bjj_pubkey.x))
     .bind(fr_to_decimal(&bjj_pubkey.y))
-    .bind(sig_fields.as_ref().map(|s| s.0.as_str()))
-    .bind(sig_fields.as_ref().map(|s| s.1.as_str()))
-    .bind(sig_fields.as_ref().map(|s| s.2.as_str()))
+    .bind(&sig_r8x)
+    .bind(&sig_r8y)
+    .bind(&sig_s)
     .bind(&anchor_hash[..])
     .bind(&groth16_proof)
     .bind(&signals_json)
     .bind(ed25519_pubkey_hex.as_deref())
     .bind(ed25519_signature_hex.as_deref())
-    .bind(transition_original_root.as_deref())
-    .bind(transition_leaf.as_deref())
+    .bind(&transition_original_root)
+    .bind(&transition_leaf)
     .bind(&transition_path)
-    .bind(transition_sig_r8x.as_deref())
-    .bind(transition_sig_r8y.as_deref())
-    .bind(transition_sig_s.as_deref())
-    .bind(blake3_smt_root.as_deref())
-    .bind(blake3_smt_sig_r8x.as_deref())
-    .bind(blake3_smt_sig_r8y.as_deref())
-    .bind(blake3_smt_sig_s.as_deref())
+    .bind(&transition_sig_r8x)
+    .bind(&transition_sig_r8y)
+    .bind(&transition_sig_s)
+    .bind(&blake3_smt_root)
+    .bind(&blake3_smt_sig_r8x)
+    .bind(&blake3_smt_sig_r8y)
+    .bind(&blake3_smt_sig_s)
+    .bind(sqlx::types::Json(&pq_signature))
     .execute(pool)
     .await
     .map_err(|e| format!("insert own_checkpoints: {e}"))?;
@@ -474,8 +373,8 @@ pub async fn build_and_persist(
         .await?
         {
             Some(row) => {
-                ensure_smt_root_reusable(&row, &blake3_subtree_root, bjj_key.is_some())?;
-                Ok(Some(row))
+                ensure_smt_root_reusable(&row, &blake3_subtree_root, true)?;
+                Ok(row.pq_signature.is_some().then_some(row))
             }
             None => Err(format!(
                 "own_checkpoints INSERT hit ON CONFLICT for snapshot \
@@ -486,10 +385,6 @@ pub async fn build_and_persist(
         };
     }
 
-    let (sig_r8x, sig_r8y, sig_s) = match sig_fields {
-        Some((a, b, c)) => (Some(a), Some(b), Some(c)),
-        None => (None, None, None),
-    };
     Ok(Some(OwnCheckpointRow {
         id,
         format_version: i16::from(super::CHECKPOINT_FORMAT_VERSION),
@@ -498,27 +393,28 @@ pub async fn build_and_persist(
         ledger_root: ledger_root_dec,
         tree_size: snap.snapshot_size,
         checkpoint_timestamp: now,
-        authority_pubkey_hash: authority_hash_dec,
+        authority_pubkey_hash: Some(authority_hash_dec),
         authority_pubkey_x: Some(fr_to_decimal(&bjj_pubkey.x)),
         authority_pubkey_y: Some(fr_to_decimal(&bjj_pubkey.y)),
-        sig_r8x,
-        sig_r8y,
-        sig_s,
+        sig_r8x: Some(sig_r8x),
+        sig_r8y: Some(sig_r8y),
+        sig_s: Some(sig_s),
         anchor_hash,
+        pq_signature: Some(pq_signature),
         groth16_proof,
         public_signals: public_signals_dec,
         ed25519_pubkey_hex,
         ed25519_signature_hex,
-        transition_original_root,
-        transition_leaf,
-        transition_path,
-        transition_sig_r8x,
-        transition_sig_r8y,
-        transition_sig_s,
-        blake3_smt_root,
-        blake3_smt_sig_r8x,
-        blake3_smt_sig_r8y,
-        blake3_smt_sig_s,
+        transition_original_root: Some(transition_original_root),
+        transition_leaf: Some(transition_leaf),
+        transition_path: Some(transition_path),
+        transition_sig_r8x: Some(transition_sig_r8x),
+        transition_sig_r8y: Some(transition_sig_r8y),
+        transition_sig_s: Some(transition_sig_s),
+        blake3_smt_root: Some(blake3_smt_root),
+        blake3_smt_sig_r8x: Some(blake3_smt_sig_r8x),
+        blake3_smt_sig_r8y: Some(blake3_smt_sig_r8y),
+        blake3_smt_sig_s: Some(blake3_smt_sig_s),
         // Pinned later, once, by `set_checkpoint_quorum_params` — a freshly
         // inserted row has not attempted quorum collection yet.
         checkpoint_quorum_threshold: None,
@@ -528,7 +424,7 @@ pub async fn build_and_persist(
 
 /// Fetch a single row by id. Used by the admin bundle producer
 /// (`GET /api/admin/checkpoints/{id}/bundle`); the row's BJJ sig +
-/// Groth16 proof + Ed25519 sig are checked separately by the caller
+/// SLH-DSA and Ed25519 signatures are checked separately by the caller
 /// and a missing field surfaces as `409 Conflict` rather than `404`.
 /// Also used by `federation::checkpoint_cosign::collect_and_store_checkpoint_quorum`
 /// (issue #1633) to target the exact row a gossip round pushed, rather than
@@ -545,7 +441,7 @@ pub async fn fetch_by_id(pool: &PgPool, id: Uuid) -> Result<Option<OwnCheckpoint
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
                 blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
-                checkpoint_quorum_threshold, checkpoint_quorum_signers
+                checkpoint_quorum_threshold, checkpoint_quorum_signers, pq_signature
          FROM own_checkpoints
          WHERE id = $1",
     )
@@ -574,6 +470,7 @@ struct CheckpointDbRow {
     sig_r8y: Option<String>,
     sig_s: Option<String>,
     anchor_hash: Vec<u8>,
+    pq_signature: Option<sqlx::types::Json<super::checkpoint_pq::CheckpointPqWire>>,
     groth16_proof: Option<serde_json::Value>,
     public_signals: Option<serde_json::Value>,
     // Red-team C1 / migration 0042: Ed25519 leg of the checkpoint bundle.
@@ -648,6 +545,7 @@ fn row_to_own_checkpoint(r: CheckpointDbRow) -> Result<OwnCheckpointRow, String>
         sig_r8y: r.sig_r8y,
         sig_s: r.sig_s,
         anchor_hash,
+        pq_signature: r.pq_signature.map(|value| value.0),
         groth16_proof: r.groth16_proof,
         public_signals,
         ed25519_pubkey_hex: r.ed25519_pubkey_hex,
@@ -667,14 +565,8 @@ fn row_to_own_checkpoint(r: CheckpointDbRow) -> Result<OwnCheckpointRow, String>
     })
 }
 
-/// Fetch the most recent own_checkpoints row whose Groth16 proof, public
-/// signals, and BJJ signature are all present — i.e. the latest gossipable
-/// row. Federation's `build_own_checkpoint` reads this when the gossip loop
-/// needs an envelope to push.
+/// Fetch the newest checkpoint with all evidence required by wire v4.
 pub async fn fetch_latest_gossipable(pool: &PgPool) -> Result<Option<OwnCheckpointRow>, String> {
-    // `public_signals IS NOT NULL` is required alongside `groth16_proof`: a
-    // gossip envelope without the proof's public inputs cannot be verified by
-    // peers, so such a row is not gossipable even though it carries a proof.
     let row: Option<CheckpointDbRow> = sqlx::query_as(
         "SELECT id, format_version, checkpoint_scope, shard_id,
                 ledger_root, tree_size, checkpoint_timestamp,
@@ -685,13 +577,12 @@ pub async fn fetch_latest_gossipable(pool: &PgPool) -> Result<Option<OwnCheckpoi
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
                 blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
-                checkpoint_quorum_threshold, checkpoint_quorum_signers
+                checkpoint_quorum_threshold, checkpoint_quorum_signers, pq_signature
          FROM own_checkpoints
-         WHERE groth16_proof IS NOT NULL
+         WHERE pq_signature IS NOT NULL
            AND format_version = 2
            AND checkpoint_scope = 'shard'
            AND shard_id IS NOT NULL
-           AND public_signals IS NOT NULL
            AND sig_r8x IS NOT NULL
            AND sig_r8y IS NOT NULL
            AND sig_s   IS NOT NULL
@@ -704,6 +595,10 @@ pub async fn fetch_latest_gossipable(pool: &PgPool) -> Result<Option<OwnCheckpoi
            AND transition_sig_r8x IS NOT NULL
            AND transition_sig_r8y IS NOT NULL
            AND transition_sig_s IS NOT NULL
+           AND blake3_smt_root IS NOT NULL
+           AND blake3_smt_sig_r8x IS NOT NULL
+           AND blake3_smt_sig_r8y IS NOT NULL
+           AND blake3_smt_sig_s IS NOT NULL
          ORDER BY checkpoint_timestamp DESC
          LIMIT 1",
     )
@@ -735,7 +630,7 @@ pub async fn latest_for_shard(
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
                 blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
-                checkpoint_quorum_threshold, checkpoint_quorum_signers
+                checkpoint_quorum_threshold, checkpoint_quorum_signers, pq_signature
          FROM own_checkpoints
          WHERE checkpoint_scope = $1
            AND shard_id = $2
@@ -773,7 +668,7 @@ pub async fn list_recent_for_shard(
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
                 blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
-                checkpoint_quorum_threshold, checkpoint_quorum_signers
+                checkpoint_quorum_threshold, checkpoint_quorum_signers, pq_signature
          FROM own_checkpoints
          WHERE checkpoint_scope = $1
            AND shard_id = $2
@@ -814,7 +709,7 @@ pub async fn latest_smt_attestation_for_shard(
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
                 blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
-                checkpoint_quorum_threshold, checkpoint_quorum_signers
+                checkpoint_quorum_threshold, checkpoint_quorum_signers, pq_signature
          FROM own_checkpoints
          WHERE checkpoint_scope = $1
            AND shard_id = $2
@@ -855,7 +750,7 @@ pub async fn first_covering_for_shard(
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
                 blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
-                checkpoint_quorum_threshold, checkpoint_quorum_signers
+                checkpoint_quorum_threshold, checkpoint_quorum_signers, pq_signature
          FROM own_checkpoints
          WHERE checkpoint_scope = $1
            AND shard_id = $2
@@ -895,7 +790,7 @@ async fn fetch_existing_for_snapshot(
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
                 blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
-                checkpoint_quorum_threshold, checkpoint_quorum_signers
+                checkpoint_quorum_threshold, checkpoint_quorum_signers, pq_signature
          FROM own_checkpoints
          WHERE format_version = 2
            AND checkpoint_scope = 'shard'
@@ -988,65 +883,6 @@ pub async fn set_checkpoint_quorum_params(
 // ── Internal helpers ──────────────────────────────────────────────────
 
 type SigTriple = (String, String, String); // (r8x, r8y, s) as decimal Fr
-
-#[cfg(feature = "prover")]
-async fn try_build_proof_and_sign(
-    snap: &Snapshot,
-    root_fr: Fr,
-    bjj_key: &[u8; 32],
-    bjj_pubkey: &BabyJubJubPubKey,
-    proofs_dir: &Path,
-    now_unix: i64,
-) -> Result<(serde_json::Value, Vec<String>, SigTriple, String), String> {
-    // Build the ExistenceWitness — same hex_to_fr / snapshot_path
-    // shape `api::ingest::generate_existence_bundle` uses so a future
-    // `/zk_bundle` query and a federation gossip render-from-the-same-row
-    // would produce identical proofs.
-    let leaf = hex_to_fr(&snap.original_root)?;
-    let (path_elements, path_indices) = parse_snapshot_path(&snap.snapshot_path)?;
-    let witness = crate::zk::witness::ExistenceWitness::new(
-        root_fr,
-        snap.snapshot_index as u64,
-        snap.snapshot_size as u64,
-        leaf,
-        path_elements,
-        path_indices,
-    )
-    .map_err(|e| format!("existence witness: {e}"))?;
-
-    use crate::zk::Circuit;
-    let circuit = Circuit::DocumentExistence;
-    let wasm = circuit.wasm_path(proofs_dir);
-    let r1cs = circuit.r1cs_path(proofs_dir);
-    let zkey = circuit.ark_zkey_path(proofs_dir);
-    for (label, path) in [("wasm", &wasm), ("r1cs", &r1cs), ("zkey", &zkey)] {
-        if !path.exists() {
-            return Err(format!(
-                "document_existence {label} missing at {} — run `setup_circuits.sh`",
-                path.display()
-            ));
-        }
-    }
-
-    let (proof, public_signals) = tokio::task::spawn_blocking(move || {
-        crate::zk::prove::prove_existence(&witness, &wasm, &r1cs, &zkey)
-    })
-    .await
-    .map_err(|e| format!("prove join: {e}"))?
-    .map_err(|e| format!("prove existence: {e}"))?;
-    let proof_json = crate::zk::proof::proof_to_snarkjs_json(&proof);
-    let signals_dec: Vec<String> = public_signals.iter().map(fr_to_decimal).collect();
-
-    let (sig, auth_hash) = sign_only(
-        root_fr,
-        bjj_key,
-        bjj_pubkey,
-        &snap.shard_id,
-        snap.snapshot_size,
-        now_unix,
-    )?;
-    Ok((proof_json, signals_dec, sig, auth_hash))
-}
 
 fn sign_only(
     root_fr: Fr,
@@ -1495,6 +1331,15 @@ pub fn verify_append_transition(
             "append transition path must have depth {}",
             crate::zk::witness::existence::DEPTH
         ));
+    }
+    let index = (current_size - 1) as u64;
+    if index >= 1 << crate::zk::witness::existence::DEPTH
+        || indices
+            .iter()
+            .enumerate()
+            .any(|(level, &bit)| u64::from(bit) != ((index >> level) & 1))
+    {
+        return Err("append transition path index does not match current_size - 1".into());
     }
     let derived_previous = crate::zk::poseidon::compute_merkle_root(
         Fr::zero(),

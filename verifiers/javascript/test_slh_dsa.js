@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const assert = require("node:assert/strict");
-const { verifySlhDsaSha2_256s } = require("@olympus/verifier/slh-dsa");
+const { verifyCheckpointPq, verifySlhDsaSha2_256s } = require("@olympus/verifier/slh-dsa");
+const checkpoint = require("../test_vectors/checkpoint_pq_v1.json");
 const { hybrid, nist } = require("../test_vectors/slh_dsa_sha2_256s_vectors.json");
 
 function flipFirstByte(bytes) {
@@ -49,4 +50,26 @@ for (const [name, vector, leg] of [
     message: "SLH-DSA context must be at most 255 bytes",
   });
 }
+const key = Buffer.from(checkpoint.public_key_hex, "hex");
+const keyId = Buffer.from(checkpoint.key_id_hex, "hex");
+const signature = Buffer.from(checkpoint.signature_hex, "hex");
+const digests = {
+  statement: Buffer.from(checkpoint.statement_v2_digest_hex, "hex"),
+  transition: Buffer.from(checkpoint.transition_digest_hex, "hex"),
+  smtRoot: Buffer.from(checkpoint.smt_root_digest_hex, "hex"),
+};
+assert.equal(verifyCheckpointPq(key, digests, keyId, signature), true);
+assert.equal(verifyCheckpointPq(flipFirstByte(key), digests, keyId, signature), false);
+assert.equal(verifyCheckpointPq(key, digests, flipFirstByte(keyId), signature), false);
+assert.equal(verifyCheckpointPq(key, digests, keyId, flipFirstByte(signature)), false);
+assert.equal(
+  verifyCheckpointPq(
+    key,
+    { ...digests, smtRoot: flipFirstByte(digests.smtRoot) },
+    keyId,
+    signature,
+  ),
+  false,
+);
+assert.throws(() => verifyCheckpointPq(key, digests, keyId, Buffer.alloc(0)), /29792 bytes/);
 console.log("SLH-DSA-SHA2-256s vectors passed");

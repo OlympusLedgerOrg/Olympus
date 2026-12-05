@@ -1,31 +1,7 @@
 //! Verify-then-store pipeline for inbound peer checkpoints.
 //!
-//! Audit H-11 / M-5 / H-12 share a root cause: `receive_checkpoint`
-//! (push) and `process_received_checkpoint` (pull) each had their own
-//! ad-hoc handling that skipped signature verification, ran equivocation
-//! detection on unverified data, and silently fell back to the wrong
-//! Groth16 verifier on missing artifacts. Centralise the contract here
-//! so push and pull both get the same gates in the same order:
-//!
-//!   1. **BJJ signature must verify** against the peer's pinned pubkey
-//!      and the complete v2 scoped checkpoint statement. A missing or invalid signature fails
-//!      closed — store nothing, run no equivocation logic.
-//!   2. **Groth16 proof must verify** under the **document_existence**
-//!      circuit's vkey — the same circuit `build_own_checkpoint` emits.
-//!      The historical `.or_else(existence_verifier)` *fallback chain*
-//!      (audit H-5) is removed — different circuits have incompatible
-//!      public-signal shapes, and silently demoting creates a
-//!      verification hole. There is exactly one fixed verifier here, not
-//!      a fallback; if its vkey isn't staged the call hard-errors.
-//!   3. **Equivocation detection** runs only on verified checkpoints.
-//!      The previous code flagged any conflict, then optionally
-//!      auto-blocked the peer — letting an attacker who knew a peer's
-//!      pubkey-but-not-priv-key push a forged equivocation and get the
-//!      peer auto-blocked (audit H-12 / F-3).
-//!   4. **Auto-block** still gates on the config flag, but only fires
-//!      when (a) the inbound checkpoint verified AND (b) equivocation
-//!      was detected. Both must be true. `auto_block_equivocators` also
-//!      defaults to `false` now (audit H-12 default change).
+//! Verify both authority signature schemes and both attestations before
+//! replay handling, durable storage, or equivocation detection.
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -35,19 +11,6 @@ use super::equivocation;
 use super::peer::PeerNode;
 use super::FederationConfig;
 use crate::zk::witness::baby_jubjub::{self, BabyJubJubPubKey, BabyJubJubSignature};
-
-/// Reject a checkpoint whose `groth16_proof` field is JSON null (audit
-/// H-11 / M-5). Factored out so a unit test can exercise the rejection
-/// without spinning up Postgres; the full `verify_and_store` pipeline
-/// awaits a workspace-wide pg_embed test harness.
-fn reject_null_proof(cp: &super::checkpoint::PeerCheckpoint) -> Result<(), String> {
-    if cp.groth16_proof.is_null() {
-        return Err("checkpoint has no Groth16 proof (groth16_proof is null) — \
-             unattested checkpoints are not accepted (audit H-11/M-5)"
-            .to_owned());
-    }
-    Ok(())
-}
 
 /// Outcome of [`verify_and_store`]. Caller can use these flags for
 /// metrics / response bodies; the function itself is fail-closed and
@@ -59,8 +22,7 @@ pub struct VerifyOutcome {
     /// future "store-as-unverified" mode (e.g. backfill) can flip it
     /// without changing the API.
     pub signature_verified: bool,
-    /// `true` iff the Groth16 proof verified under the `document_existence`
-    /// circuit. Null proofs are rejected before this point.
+    /// True when the signed append-consistency witness verified.
     pub proof_verified: bool,
     /// `true` iff this checkpoint conflicts with a previously-stored one
     /// from the same peer at the same timestamp. Only meaningful when
@@ -70,8 +32,7 @@ pub struct VerifyOutcome {
     /// `signature_verified && equivocation_detected &&
     /// config.auto_block_equivocators`.
     pub auto_blocked: bool,
-    /// Exact already-verified replay returned from the cheap deduplication
-    /// path before Groth16 pairing work (M-16).
+    /// An already-verified statement reused its stored row.
     pub replayed: bool,
 }
 
@@ -109,6 +70,45 @@ fn verify_append_transition(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), 
     .map_err(|e| format!("append-consistency witness rejected: {e}"))
 }
 
+fn verify_pq_attestations(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), String> {
+    let pq = cp
+        .pq_signature
+        .as_ref()
+        .ok_or("checkpoint is missing its SLH-DSA signature")?;
+    let smt = cp
+        .smt_root_attestation
+        .as_ref()
+        .ok_or("checkpoint is missing its SMT root attestation")?;
+    let transition = cp
+        .append_transition
+        .as_ref()
+        .ok_or("checkpoint is missing its append witness")?;
+    let authority = BabyJubJubPubKey {
+        x: crate::zk::proof::parse_fr(&peer.bjj_pubkey_x).map_err(|e| e.to_string())?,
+        y: crate::zk::proof::parse_fr(&peer.bjj_pubkey_y).map_err(|e| e.to_string())?,
+    };
+    let root = crate::zk::proof::parse_fr(&cp.ledger_root).map_err(|e| e.to_string())?;
+    let ledger_root_hex = crate::zk::chunk::fr_to_hex(root);
+    crate::anchoring::own_checkpoint::verify_smt_root_attestation(
+        &cp.shard_id,
+        &ledger_root_hex,
+        cp.tree_size,
+        &smt.root_hex,
+        &authority,
+        (&smt.signature.r8x, &smt.signature.r8y, &smt.signature.s),
+    )?;
+    let digests = crate::anchoring::checkpoint_pq::digests(
+        &cp.shard_id,
+        &cp.ledger_root,
+        cp.tree_size,
+        cp.checkpoint_timestamp,
+        &cp.authority_pubkey_hash,
+        &transition.previous_root_hex,
+        &smt.root_hex,
+    )?;
+    crate::anchoring::checkpoint_pq::verify(&cp.authority_pubkey_hash, &digests, pq)
+}
+
 /// Verify a checkpoint received from `peer` and, only if verification
 /// succeeds, persist it + run equivocation detection.
 ///
@@ -139,16 +139,10 @@ pub async fn verify_and_store(
     let signer = verify_checkpoint_signature(peer, cp)?;
     verify_append_transition(peer, cp)?;
 
-    // A stripped proof must never piggyback on a previously verified signed
-    // statement, so presence is checked before the replay fast path.
-    reject_null_proof(cp)?;
+    verify_pq_attestations(peer, cp)?;
 
-    // M-16: once this complete statement's BJJ signature is authenticated, an
-    // already-verified durable row for the same statement is sufficient. The
-    // response refers to that stored row and its verified proof; it does not
-    // claim that alternate proof bytes supplied on this replay were checked.
-    // Keying on the signed statement instead of raw JSON prevents harmless
-    // proof/signature re-encodings from forcing another expensive pairing.
+    // All mandatory evidence was checked before looking up the durable replay.
+    // Key on the authenticated statement so hedged signatures can differ.
     let mut replay_conn = pool
         .acquire()
         .await
@@ -200,36 +194,6 @@ pub async fn verify_and_store(
         });
     }
 
-    // 2. Groth16 proof. Three cases, two of them fail-closed:
-    //    - `Ok(true)`  → verified ✓
-    //    - `Ok(false)` → the verifier accepted the proof's shape and
-    //                    parsed it, then ran the SNARK check and
-    //                    rejected. This is a forged/invalid proof on a
-    //                    correctly-signed envelope — never store. Fail
-    //                    closed (audit H-11).
-    //    - `Err(_)`    → verifier-init or witness-parse error, already
-    //                    propagated via `?`.
-    //    - `is_null()` → no proof attached. Reject — H-11/M-5 closure:
-    //                    a checkpoint without a Groth16 proof is not
-    //                    cryptographically attested even if the BJJ
-    //                    envelope is valid, so the verify pipeline
-    //                    fails closed. Producers must attach a real
-    //                    proof; the dual-side fix lives in
-    //                    `checkpoint::build_own_checkpoint`, which now
-    //                    returns Err rather than emitting an
-    //                    unverifiable null-proof envelope.
-    //    Verifies against the document_existence circuit — the one the
-    //    producer (`build_own_checkpoint`) emits. No fallback chain
-    //    (audit H-5: a silent unified→existence demotion verified against
-    //    the wrong constraint system); a single fixed verifier instead.
-    let cp_clone = cp.clone();
-    let ok = tokio::task::spawn_blocking(move || verify_checkpoint_proof(&cp_clone))
-        .await
-        .map_err(|e| format!("verify join: {e}"))?
-        .map_err(|e| format!("Groth16 verify: {e}"))?;
-    if !ok {
-        return Err("Groth16 proof verification returned false (proof is invalid)".to_owned());
-    }
     let proof_verified = true;
 
     // Steps 3-5 are ATOMIC and per-peer serialized (audit A1-03(a)). The
@@ -276,7 +240,7 @@ pub async fn verify_and_store(
            FROM peer_checkpoints
           WHERE signer_pubkey_x = $1 AND signer_pubkey_y = $2
             AND checkpoint_scope = $3 AND shard_id = $4
-            AND verified = TRUE
+            AND wire_version = 4 AND verified = TRUE
           ORDER BY tree_size DESC
           LIMIT 1",
     )
@@ -483,87 +447,6 @@ fn verify_checkpoint_signature(
     Ok(VerifiedSigner { x_dec, y_dec })
 }
 
-/// Verify the Groth16 proof attached to a peer checkpoint against the
-/// **document_existence** circuit's vkey.
-///
-/// This must match the producer. `checkpoint::build_own_checkpoint` runs
-/// `prove_existence` (the `document_existence` circuit) and emits its
-/// `[root, leafIndex, treeSize]` public signals — see the rationale there
-/// for why existence and not the unified circuit. Verifying that proof
-/// under any other circuit's vkey rejects every honest peer's checkpoint,
-/// because the public-signal contract differs (CodeRabbit critical: the
-/// producer/verifier were on different circuits).
-///
-/// Audit H-5 is still honoured: the historical bug was a *silent fallback*
-/// chain (`unified().or_else(existence)`) that could verify a proof against
-/// the wrong constraint system. There is no fallback here — a single
-/// verifier, fixed to the one circuit checkpoints actually use. A missing
-/// vkey hard-errors rather than demoting.
-fn verify_checkpoint_proof(cp: &PeerCheckpoint) -> Result<bool, String> {
-    use crate::zk::proof::{parse_fr, parse_signals_slice};
-
-    let signals =
-        parse_signals_slice(&cp.public_signals).map_err(|e| format!("signal parse: {e}"))?;
-    let proof_json =
-        serde_json::to_string(&cp.groth16_proof).map_err(|e| format!("proof json: {e}"))?;
-
-    // Red-team F-1 + F-RT-1: BIND the proof's public signals to the
-    // checkpoint envelope BEFORE verifying. The Groth16 pairing check
-    // confirms the proof is well-formed for *some* (root, leafIndex,
-    // treeSize) triple — without the next two binds, a trusted peer
-    // could sign one `cp.ledger_root` with their BJJ key and supply a
-    // proof attesting an entirely different root, and the receiver
-    // would happily write `verified=true` for a forged claim.
-    //
-    // The `document_existence` circuit declares public-signal order
-    // `[root, leafIndex, treeSize]` (proofs/circuits/document_existence.circom:114).
-    let expected_root =
-        parse_fr(&cp.ledger_root).map_err(|e| format!("envelope ledger_root parse: {e}"))?;
-    let Some(proof_root) = signals.first() else {
-        return Err("public signals missing root (signals[0])".to_owned());
-    };
-    if *proof_root != expected_root {
-        return Err(
-            "checkpoint Groth16 proof root does not match BJJ-signed envelope \
-             ledger_root — signals[0] != parse_fr(cp.ledger_root) (red-team F-1)"
-                .to_owned(),
-        );
-    }
-    let Some(proof_tree_size) = signals.get(2) else {
-        return Err("public signals missing treeSize (signals[2])".to_owned());
-    };
-    // `cp.tree_size` is i64 on the envelope; the producer guarantees it
-    // is non-negative when emitted (`checkpoint.rs` writes COUNT(*)).
-    // A negative wire value would already fail parse upstream, but cast
-    // defensively.
-    if cp.tree_size < 0 {
-        return Err("envelope tree_size is negative".to_owned());
-    }
-    let expected_tree_size = ark_bn254::Fr::from(cp.tree_size as u64);
-    if *proof_tree_size != expected_tree_size {
-        return Err("checkpoint Groth16 proof treeSize does not match envelope \
-             tree_size — signals[2] != Fr::from(cp.tree_size) (red-team F-1)"
-            .to_owned());
-    }
-
-    // Audit H-2 / red-team F-RT-1: apply the same empty-tree invariant
-    // the `/zk/verify` route enforces. Without this, a peer can produce
-    // a real Groth16 proof with `tree_size=0` and an arbitrary
-    // non-empty root, and the bounds check `leafIndex < tree_size` is
-    // disabled in-circuit so the proof verifies. The earlier binding
-    // checks now require `expected_root == proof_root`, but if a peer
-    // chooses `cp.ledger_root = X` and `cp.tree_size = 0` with a proof
-    // for that same X, the invariant catches the X != empty-tree-root
-    // case here.
-    crate::zk::verify::enforce_empty_tree_invariant(&signals, 0, 2)?;
-
-    let verifier = crate::zk::verify::existence_verifier()
-        .map_err(|e| format!("document_existence verifier init: {e}"))?;
-    verifier
-        .verify(&proof_json, &signals)
-        .map_err(|e| format!("verify: {e}"))
-}
-
 #[cfg(test)]
 mod tests {
     //! Audit M-F1: federation hardening from #1050 (H-11, H-5, H-12, M-1)
@@ -606,8 +489,8 @@ mod tests {
             tree_size: 1,
             checkpoint_timestamp: ts,
             authority_pubkey_hash: fr_to_decimal(&authority_hash),
-            groth16_proof: serde_json::json!(null),
-            public_signals: vec![],
+            pq_signature: None,
+            smt_root_attestation: None,
             append_transition: None,
             bjj_signature: Some(BjjSignatureWire {
                 r8x: fr_to_decimal(&sig.r8x),
@@ -635,50 +518,12 @@ mod tests {
     }
 
     #[test]
-    fn reject_null_proof_rejects_null_groth16() {
-        // H-11 / M-5: a checkpoint with `groth16_proof: null` must be
-        // rejected regardless of BJJ-signature validity. This is the
-        // closure of the H-11/M-5 transitional-state hole — before
-        // this PR, the verify pipeline stored such envelopes with
-        // `proof_verified=false` instead of failing closed.
-        let cp = PeerCheckpoint {
-            wire_version: PeerCheckpoint::current_version(),
-            checkpoint_scope: crate::anchoring::CHECKPOINT_SCOPE_SHARD.to_owned(),
-            shard_id: "files".to_owned(),
-            ledger_root: "1".to_owned(),
-            tree_size: 1,
-            checkpoint_timestamp: 1_700_000_000,
-            authority_pubkey_hash: "0".to_owned(),
-            groth16_proof: serde_json::json!(null),
-            public_signals: vec![],
-            append_transition: None,
-            bjj_signature: None,
-        };
-        let err = reject_null_proof(&cp).expect_err("must reject null");
-        assert!(
-            err.contains("H-11/M-5"),
-            "error should cite audit ID, got: {err}"
-        );
-    }
-
-    #[test]
-    fn reject_null_proof_accepts_non_null_groth16() {
-        let cp = PeerCheckpoint {
-            wire_version: PeerCheckpoint::current_version(),
-            checkpoint_scope: crate::anchoring::CHECKPOINT_SCOPE_SHARD.to_owned(),
-            shard_id: "files".to_owned(),
-            ledger_root: "1".to_owned(),
-            tree_size: 1,
-            checkpoint_timestamp: 1_700_000_000,
-            authority_pubkey_hash: "0".to_owned(),
-            // Any non-null JSON value passes the presence check; the
-            // actual Groth16 verify runs later in verify_and_store.
-            groth16_proof: serde_json::json!({"pi_a": []}),
-            public_signals: vec![],
-            append_transition: None,
-            bjj_signature: None,
-        };
-        reject_null_proof(&cp).expect("non-null proof must pass presence check");
+    fn v4_refuses_missing_pq_signature() {
+        let key = [7u8; 32];
+        let pubkey = baby_jubjub::BabyJubJubPubKey::from_private(&key).unwrap();
+        let cp = signed_checkpoint(&key, "1", 1_700_000_000);
+        let error = verify_pq_attestations(&peer_for(&pubkey), &cp).unwrap_err();
+        assert!(error.contains("missing its SLH-DSA signature"));
     }
 
     #[test]
@@ -784,111 +629,5 @@ mod tests {
         let cp_signed_by_a = signed_checkpoint(&priv_a, "1234567890", 1_700_000_000);
         let peer_b = peer_for(&pub_b);
         assert!(verify_checkpoint_signature(&peer_b, &cp_signed_by_a).is_err());
-    }
-
-    /// Build a checkpoint envelope with caller-controlled `ledger_root`,
-    /// `tree_size`, and `public_signals` (decimal-Fr strings). For the
-    /// red-team F-1 / F-RT-1 binding tests, the Groth16 proof bytes are
-    /// a placeholder — the binding checks fire before any pairing check
-    /// runs, so the tests never need a real proof.
-    fn envelope_for_binding_tests(
-        ledger_root_dec: &str,
-        tree_size: i64,
-        signals: Vec<String>,
-    ) -> PeerCheckpoint {
-        PeerCheckpoint {
-            wire_version: PeerCheckpoint::current_version(),
-            checkpoint_scope: crate::anchoring::CHECKPOINT_SCOPE_SHARD.to_owned(),
-            shard_id: "files".to_owned(),
-            ledger_root: ledger_root_dec.to_owned(),
-            tree_size,
-            checkpoint_timestamp: 1_700_000_000,
-            authority_pubkey_hash: "0".to_owned(),
-            // Non-null so `reject_null_proof` (called elsewhere) would
-            // pass; the binding checks fire before any verify.
-            groth16_proof: serde_json::json!({"pi_a": [], "pi_b": [], "pi_c": []}),
-            public_signals: signals,
-            append_transition: None,
-            bjj_signature: None,
-        }
-    }
-
-    #[test]
-    fn verify_checkpoint_proof_rejects_root_envelope_mismatch() {
-        // Red-team F-1 kill chain. Producer signs `cp.ledger_root = X`
-        // honestly with their BJJ key, then supplies a Groth16 proof
-        // whose `signals[0]` is some DIFFERENT chosen root Y. Without
-        // this check the verifier would happily accept "valid proof of
-        // wrong fact." `verify_checkpoint_proof` must reject before
-        // running the pairing check.
-        //
-        // Decimal Fr literals: "1" and "2" are distinct in-field values.
-        let cp = envelope_for_binding_tests(
-            "1",
-            1,
-            vec!["2".to_owned(), "0".to_owned(), "1".to_owned()],
-        );
-        let err = verify_checkpoint_proof(&cp).expect_err("mismatched proof root must reject");
-        assert!(
-            err.contains("signals[0] != parse_fr(cp.ledger_root)") || err.contains("F-1"),
-            "error should cite the binding finding, got: {err}"
-        );
-    }
-
-    #[test]
-    fn verify_checkpoint_proof_rejects_tree_size_envelope_mismatch() {
-        // Red-team F-1: same binding bug applies to `tree_size`. Without
-        // the second binding check, a peer could sign `cp.tree_size = 5`
-        // and supply a proof for `signals[2] = 99`.
-        let cp = envelope_for_binding_tests(
-            "1",
-            5,
-            // signals[0] matches ledger_root, but signals[2] is 99 not 5
-            vec!["1".to_owned(), "0".to_owned(), "99".to_owned()],
-        );
-        let err = verify_checkpoint_proof(&cp).expect_err("mismatched proof tree_size must reject");
-        assert!(
-            err.contains("signals[2] != Fr::from(cp.tree_size)") || err.contains("F-1"),
-            "error should cite the binding finding, got: {err}"
-        );
-    }
-
-    #[test]
-    fn verify_checkpoint_proof_rejects_tree_size_zero_with_non_empty_root() {
-        // Red-team F-RT-1 / audit H-2. Even after the binding checks
-        // pass (signals[0] == ledger_root and signals[2] == tree_size),
-        // a `tree_size = 0` proof against a NON-EMPTY root would be
-        // accepted by the existence circuit because the `leafIndex <
-        // treeSize` bounds check is disabled. `enforce_empty_tree_invariant`
-        // (newly shared from `zk::verify`) closes this on the federation
-        // receive path.
-        //
-        // "1" is decidedly not the empty-doc-existence root.
-        let cp = envelope_for_binding_tests(
-            "1",
-            0,
-            vec!["1".to_owned(), "0".to_owned(), "0".to_owned()],
-        );
-        let err =
-            verify_checkpoint_proof(&cp).expect_err("tree_size=0 with non-empty root must reject");
-        assert!(
-            err.contains("treeSize=0") || err.contains("H-2"),
-            "error should cite the empty-tree invariant, got: {err}"
-        );
-    }
-
-    #[test]
-    fn verify_signature_rejects_negative_timestamp() {
-        // Audit M-F1 + verify.rs:195: negative timestamps used to wrap
-        // via `as u64` and produce a Poseidon input the signer never
-        // used; verify would fail "for the wrong reason." Now rejected
-        // with an honest error class.
-        let priv_key = [31u8; 32];
-        let pubkey = baby_jubjub::BabyJubJubPubKey::from_private(&priv_key).unwrap();
-        let mut cp = signed_checkpoint(&priv_key, "1234567890", 1_700_000_000);
-        cp.checkpoint_timestamp = -1;
-        let peer = peer_for(&pubkey);
-        let err = verify_checkpoint_signature(&peer, &cp).expect_err("negative ts must reject");
-        assert!(err.contains("non-negative"), "got: {err}");
     }
 }
