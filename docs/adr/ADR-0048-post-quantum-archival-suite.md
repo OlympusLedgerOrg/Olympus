@@ -47,9 +47,8 @@ policy depends on chronology, as in ADR-0046.
 Select **SLH-DSA-SHA2-192s** for the target archival suite. Its public key is
 48 bytes and its signature is 16,224 bytes. SHA2-256s uses a 64-byte key
 and a 29,792-byte signature. The smaller set saves 13,568 raw bytes per
-signature, before encoding, storage and gossip overhead. The larger set does
-not raise the roughly 85-bit generic quantum collision-query bound for
-the 256-bit content and tree commitments. Follow FIPS 205 and
+signature, before encoding, storage and gossip overhead. The larger set does not raise the collision-query bound for the 256-bit content and tree
+commitments. Follow FIPS 205 and
 pin the suite and signing context in the format. Require measurements of
 signing, verification, and encoded message size at actual artifact volumes
 before first emission. [FIPS 205, Table 2](https://doi.org/10.6028/NIST.FIPS.205)
@@ -112,7 +111,9 @@ commitment over the ordered chunk digests. Pin the chunking, length,
 padding, and chunk domains in vectors. The depth-20 snapshot covers
 1,048,576 slots. Keep the 20 × 32-byte sibling hashes plus directions per
 record path. Replace the Poseidon signing left-fold with one BLAKE3
-statement digest. The signature accounts for the archival size increase.
+statement digest. Signature growth is its own cost: 16,224 bytes per
+SLH-DSA-SHA2-192s signature before encoding. Canonicalization requests and
+responses carry the RISC Zero receipt; checkpoints and bundles omit it.
 
 ```text
 leaf = BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))
@@ -159,8 +160,7 @@ node = BLAKE3("OLY:REDACT:NODE:V1" || left || right)
 
 Hidden inputs rely on pseudorandom blinding, secret custody and keeping
 hidden openings out of exported bundles. Binding relies on collision
-resistance, with the roughly 85-bit generic quantum collision-query
-bound above. The replacement gives up Pedersen additivity. The Rust
+resistance. The replacement gives up Pedersen additivity. The Rust
 verifier's additivity exercise is a conformance test. Before replacing the
 commitment, check all issuance, zero-blinding, opening, aggregation, and
 verification callers for reliance on linearity or current point encodings.
@@ -230,11 +230,13 @@ authenticated byte equality is enforced.
 
 ### Versions and rollback
 
-Federation wire v4 and checkpoint bundle v5 require both the existing
-classical signatures and SLH-DSA. Wire v5 and bundle v6 require the
-BLAKE3 snapshot fold and SLH-DSA-only checkpoint signatures. Each emitted
-semantic break has its own version. A missing signature required by the
-version is a verification failure.
+| Release | Required evidence |
+| --- | --- |
+| Federation wire **v4** + checkpoint bundle **v5** | Existing classical signatures **and** the pinned SLH-DSA signature |
+| Federation wire **v5** + checkpoint bundle **v6** | BLAKE3 snapshot fold + pinned SLH-DSA-only checkpoint signatures |
+
+Each emitted semantic break has its own version. A missing signature required
+by the version is a verification failure.
 
 Before first emission, disable staged emission or revert the release.
 After first emission, pause affected producers, preserve artifacts and
