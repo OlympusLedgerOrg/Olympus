@@ -1,16 +1,13 @@
 # Checkpoint Bundle Schema (`bundle.json`)
 
-> **Status:** v4 bundle — pinned, shard-scoped checkpoint plus a signed
-> one-leaf append-consistency witness (ADR-0031) and a signed BLAKE3 CD-HS-ST
-> SMT root attestation (ADR-0044). Historical v1 rows remain database audit
-> history but the producer refuses to export them because v1 did not
-> authenticate scope, shard, height, or timestamp in its BJJ message; v3 rows
-> lack the SMT root attestation and are likewise not exportable as v4.
+> **Status:** v5 requires an SLH-DSA-SHA2-256s checkpoint signature in
+> addition to the BJJ statement and the signed append and SMT-root attestations.
+> Historical rows without the SLH-DSA signature remain local audit history.
 
 `docs/court-evidence.md` §3 documents:
 
 ```bash
-node verify.js verify-checkpoint --bundle <bundle.json>
+node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex>
 ```
 
 This file specifies the wire format of `<bundle.json>` so the
@@ -31,7 +28,7 @@ Headers: x-admin-key: <OLYMPUS_ADMIN_KEY>
 cron's tick log or `GET /admin/checkpoints`. The response body is a
 `bundle.json` document conforming to this schema.
 
-## Schema (v4)
+## Schema (v5)
 
 All numeric fields the cryptography commits to are **strings**, never
 JSON numbers, to avoid IEEE-754 rounding on a 64-bit BigInt round-trip
@@ -41,7 +38,7 @@ Hex fields are lowercase, no `0x` prefix, no whitespace.
 
 ```json
 {
-  "schema":  "olympus-checkpoint-bundle/v4",
+  "schema":  "olympus-checkpoint-bundle/v5",
   "checkpoint": {
     "id":                     "<uuid>",
     "format_version":         "2",
@@ -101,12 +98,9 @@ Hex fields are lowercase, no `0x` prefix, no whitespace.
     "value_hex": "<64 hex chars>",
     "recompute_doc": "BLAKE3(OLY:CHECKPOINT_ANCHOR:V2 || version_u8 || lp(scope) || lp(shard_id) || lp(ledger_root_dec) || tree_size_i64be || checkpoint_timestamp_i64be || lp(authority_pubkey_hash_dec) || lp(sig_r8x_dec) || lp(sig_r8y_dec) || lp(sig_s_dec))."
   },
-  "groth16": {
-    "scheme":   "Groth16 over BN254 (snarkjs format)",
-    "circuit":  "document_existence",
-    "vkey_ref": "proofs/keys/verification_keys/document_existence_vkey.json",
-    "proof":          { "pi_a": [...], "pi_b": [[...]], "pi_c": [...] },
-    "public_signals": [ "<decimal Fr>", ... ]
+  "pq_signature": {
+    "key_id_hex": "<64 lowercase hex characters>",
+    "signature_hex": "<59,584 lowercase hex characters>"
   }
 }
 ```
@@ -140,21 +134,27 @@ the BN254 scalar field to obtain the BJJ message.
 | `ed25519.signature_hex` | `own_checkpoints.ed25519_signature_hex` | Migration 0042. Signed at `build_and_persist` time. |
 | `ed25519.message_hex` | `hex(own_checkpoints.anchor_hash)` | The Ed25519 signature is over the raw 32-byte anchor_hash bytes. |
 | `anchor_hash.value_hex` | `hex(own_checkpoints.anchor_hash)` | BLAKE3 `OLY:CHECKPOINT_ANCHOR:V2` domain digest. |
-| `groth16.proof` | `own_checkpoints.groth16_proof` | snarkjs JSON shape (`pi_a`/`pi_b`/`pi_c`). |
-| `groth16.public_signals` | `own_checkpoints.public_signals` | Decimal Fr array. |
+| `pq_signature` | `own_checkpoints.pq_signature` | Required key identifier and 29,792-byte signature. |
 
-## Verification: six JavaScript checks plus one Rust step
+## Verification
 
 The JS verifier runs **six independent checks**:
 
 1. **Encoding and anchor reconstruction.** Reject mixed versions, invalid shard identifiers, non-canonical decimals, out-of-range field elements, and non-canonical hex. Recompute `BLAKE3(OLY:CHECKPOINT_ANCHOR:V2 || …)` from the complete scoped statement and signature and assert it equals `anchor_hash.value_hex`.
 2. **Ed25519.** `ed25519_verify(pubkey_hex, signature_hex, anchor_hash bytes)`. RFC 8032 verify.
 3. **BJJ-EdDSA-Poseidon.** Reconstruct the complete v2 message from version, scope, shard, root, height, timestamp, and authority hash; then check `8·S·B == 8·R + 8·hRAM·A` on Baby Jubjub. Pubkey coordinates must additionally hash to `authority_pubkey_hash`.
-4. **Append consistency.** Fold an empty leaf and the appended leaf over the same depth-20 Poseidon path, require the results to equal the previous and current roots, require the sizes to differ by one, and verify the domain-separated transition signature.
+4. **Append consistency.** Fold an empty leaf and the appended leaf over the same depth-20 Poseidon path, require the results to equal the previous and current roots, require the sizes to differ by one, bind the leaf-to-root direction bits to `tree_size - 1`, and verify the domain-separated transition signature.
 5. **BLAKE3 SMT root attestation (ADR-0044).** Recompute `reduce_mod_l(BLAKE3(OLY:SMT:ROOT:V1 || lp(shard_id) || lp(ledger_root) || lp(tree_size) || lp(blake3_smt_root)))` from the checkpoint's own authenticated shard/root/size fields and the bundle's `blake3_smt_root_hex`, then verify the domain-separated BJJ signature over it — the checkpoint's Poseidon root and the shard's BLAKE3 CD-HS-ST SMT root are tied to the same `(ledger_root, tree_size)` instant, so neither can be replayed against the other.
-6. **Groth16 binding.** Bind the proof's public signals (`signals[0] == ledger_root`, `signals[2] == tree_size`) to the authenticated checkpoint before handing off to the Rust pairing step.
+6. **SLH-DSA.** Read the 64-byte public key from a trusted source outside the
+   bundle and pass it with `--pq-public-key`. The key ID is
+   `BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || raw_public_key)`. Verify the signature
+   in FIPS 205 context `OLY:CHECKPOINT:PQ:V1` over BLAKE3 of that context, the
+   length-prefixed suite `slh-dsa-sha2-256s`, the 32-byte key ID, and the
+   unreduced statement, append-transition, and SMT-root digests in order.
 
-Then run one separate **Rust Groth16 verification step** with `verifiers/rust/olympus-verifier verify --vkey <…> --proof <bundle.groth16.proof> --public-signals <bundle.groth16.public_signals> --circuit document_existence`. The JS verifier prints the exact command; its exit status does not cover this Rust step.
+The result uses a static, present-time key pin. The existing anchor hash
+continues to identify the classical anchor statement. It supplies no
+independent observation time for the new SLH-DSA signature.
 
 Optional check (operator-side, not in the JS verifier itself):
 - The JS verifier prints `ledger_root`, `tree_size`, and `anchor_hash.value_hex` so the operator can independently look up the RFC 3161 / Rekor / OTS receipts for the same `anchor_hash` and verify those out-of-band, per court-evidence.md §3 commands 4–6.

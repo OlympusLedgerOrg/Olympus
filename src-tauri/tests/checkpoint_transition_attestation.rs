@@ -12,6 +12,9 @@
 //! Database: boots an embedded Postgres (pg_embed, as CI does) by default, or
 //! connects to `OLYMPUS_TEST_PG_URL` when set (a throwaway database).
 
+#[path = "common/checkpoint_pq_key.rs"]
+mod checkpoint_pq_key;
+
 use ark_bn254::Fr;
 use ark_ff::PrimeField;
 use num_bigint::BigUint;
@@ -103,6 +106,7 @@ async fn insert_snapshot(
 #[tokio::test]
 async fn checkpoint_transition_attestation_is_signed_and_verifies() {
     let (pool, _pg) = open_pool().await;
+    let pq_key = checkpoint_pq_key::checkpoint_signing_key();
     // Isolation: this test is the sole producer of checkpoints in its binary,
     // but TRUNCATE keeps it hermetic against any seeded rows.
     sqlx::query("TRUNCATE own_checkpoints, ingest_records, smt_leaves, smt_nodes CASCADE")
@@ -133,10 +137,19 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
 
     // proofs_dir = None → sign-only path (no Groth16), but the transition
     // attestation is still built + signed because a BJJ key is present.
-    let row = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+    let row = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect("build_and_persist ok")
         .expect("a snapshot row exists");
+    let pq = row.pq_signature.as_ref().expect("persisted PQ signature");
+    assert_eq!(pq.signature_hex.len(), 2 * 29_792);
+    let fetched = olympus_tauri_lib::anchoring::own_checkpoint::fetch_by_id(&pool, row.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let fetched = fetched.pq_signature.expect("reloaded PQ signature");
+    assert_eq!(fetched.key_id_hex, pq.key_id_hex);
+    assert_eq!(fetched.signature_hex, pq.signature_hex);
 
     let previous_root_hex = row
         .transition_original_root
@@ -210,7 +223,7 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
         "signature must be bound to the exact (roots, size) transition"
     );
 
-    let repeated = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+    let repeated = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect("repeat build ok")
         .expect("same snapshot resolves to its durable checkpoint");
@@ -232,7 +245,7 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
     .execute(&pool)
     .await
     .expect("tamper fixture root");
-    let provenance_err = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+    let provenance_err = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect_err("mutable PostgreSQL witness fields must be rebuilt and rejected");
     assert!(provenance_err.contains("canonical ordered ledger leaves"));
@@ -247,7 +260,7 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
     .execute(&pool)
     .await
     .expect("restore root and tamper fixture path");
-    let provenance_err = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+    let provenance_err = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect_err("a forged snapshot path must be rejected");
     assert!(provenance_err.contains("canonical rebuilt append witness"));
@@ -265,7 +278,7 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
     .execute(&pool)
     .await
     .expect("restore path and tamper fixture signature");
-    let provenance_err = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+    let provenance_err = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect_err("a forged snapshot signature must be rejected");
     assert!(provenance_err.contains("snapshot signature does not verify"));
@@ -276,10 +289,28 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
         .await
         .expect("restore signature after tamper cases");
 
-    let err = build_and_persist(&pool, None, None, None)
+    let err = build_and_persist(&pool, None, None, Some(&pq_key))
         .await
         .expect_err("checkpointing without a provenance-verification key must fail closed");
-    assert!(err.contains("required to validate snapshot provenance"));
+    assert!(err.contains("BJJ authority private key is required"));
+
+    let missing_pq = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), None)
+        .await
+        .expect_err("checkpoint production requires its persistent PQ key");
+    assert!(missing_pq.contains("persisted SLH-DSA key"));
+
+    sqlx::query("UPDATE own_checkpoints SET pq_signature = NULL WHERE id = $1")
+        .bind(row.id)
+        .execute(&pool)
+        .await
+        .expect("mark test row as historical");
+    assert!(
+        build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
+            .await
+            .unwrap()
+            .is_none(),
+        "historical checkpoint must never be re-signed"
+    );
 }
 
 /// The ingest writer and the checkpoint validator must select the *same*
