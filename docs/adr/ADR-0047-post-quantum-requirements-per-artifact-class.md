@@ -245,15 +245,16 @@ Until then, the experimental suites stay `experimental: true`.
 - **Use a KEM as an identity or a signature.** Rejected: category error, and
   ADR-0038 already says so.
 
-## Open questions
-
-[ADR-0048](ADR-0048-post-quantum-archival-suite.md) resolves two of these for
-the final format: a standalone record bundle re-carries the checkpoint's
-signature and mints no per-record signature, and a quorum is explicit
-post-quantum approvals by M distinct roster members signing
-`OLY:SBT:QUORUM:V3` (see its [Quorum
+The two questions this ADR could not settle — the standalone record bundle's
+leg and the post-quantum shape of a quorum — are resolved for the final
+format by [ADR-0048](ADR-0048-post-quantum-archival-suite.md): a standalone
+record bundle re-carries the checkpoint's signature and mints no per-record
+signature, and a quorum is explicit post-quantum approvals by M distinct
+roster members signing `OLY:SBT:QUORUM:V3` (see its [Quorum
 approvals](ADR-0048-post-quantum-archival-suite.md#quorum-approvals)
 section).
+
+## Open questions
 
 - Whether federal or national-security-adjacent deployment is a goal. If it is,
   CNSA 2.0 requires ML-DSA-87 and ML-KEM-1024, and explicitly does not

@@ -144,14 +144,21 @@ Sign the 32-byte root statement as the message using the suite's pure
 SLH-DSA mode. One signature covers every leaf the root commits to. A record
 proves its position with its leaf, its 20 sibling hashes and direction
 bits, and a copy of the signed root statement; a standalone record bundle
-re-carries that statement and signature and mints none of its own. The path
-must fold to the signed root it ships with, so an exporter that holds a
-path frozen at an earlier size recomputes it under the signed root rather
-than pairing the two. Its direction bits must derive the claimed
+re-carries that statement and signature and mints none of its own. The
+verifier recomputes
+`leaf = BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))`
+from the record's fields, folds that leaf over the presented path and
+direction bits, and requires the result to equal the signed root it ships
+with. A bundle that presents a different leaf is rejected. An exporter that
+holds a path frozen at an earlier size recomputes it under the signed root
+rather than pairing the two. Its direction bits must derive the claimed
 `snapshot_index`, and `snapshot_index < size`. A record ingested after the
 latest checkpoint cannot produce a signed bundle until the next checkpoint
 covers it; the exporter returns a retryable error rather than an unsigned
-bundle. This is the amortized design ADR-0047 §2 requires:
+bundle. The checkpoint's `signed_at_unix` is the authenticated signing time
+for every record the root covers; the record's own ingest time is not
+separately signed in this format, and a claim that needs it must carry
+separate evidence. This is the amortized design ADR-0047 §2 requires:
 SLH-DSA belongs on roots and rare statements, never on per-record ingest,
 so record ingest performs no archival signing. The root, size and time
 belong in the statement; an individual leaf is bound by its path instead.
@@ -172,19 +179,24 @@ new domains for checkpoint, transition, persistence-challenge and SMT
 attestation messages that refer to the new roots. The existing BLAKE3 parser
 SMT hash layout stays as specified in ADR-0044 and ADR-0005.
 
+### Append acceptance
+
 A verifier keeps, per `shard_id`, the accepted chain of verified
 `(size, root)` entries and its head (root, size, authority key epoch). The
 authority and epoch are authenticated on every transition; the pin is the
-`CheckpointAuthority` entry in ADR-0041's trust list, and a realm-governed
-shard additionally requires its ADR-0042 realm binding and epoch. A key
-rotation adds an epoch and does not start a new chain: the first transition
-under a new pinned key must still chain to the head, or it is a fork.
+post-quantum `CheckpointAuthority` entry added by the Phase 3 ADR-0041
+amendment, or the static pinned key set until that amendment lands. A
+realm-governed shard additionally requires its ADR-0042 realm binding and
+epoch. A key rotation adds an epoch and does not start a new chain: the
+first transition under a new pinned key must still chain to the head, or it
+is a fork.
 
 A verifier with no accepted chain boots on the first transition that
 verifies under the pinned authority and folds its path correctly, at any
 size, and records its resulting root as the shard's anchor. This is trust on
-first use under that authority; a deployment that needs a fixed starting
-root pins one out of band.
+first use under that authority: a verifier that sees a fork first anchors on
+it. A deployment that needs a fixed starting root pins one out of band,
+which removes that residual risk.
 
 A transition is handled as follows.
 
@@ -192,9 +204,10 @@ A transition is handled as follows.
   pinned authority for the shard, and its `prior_root` equals the head root.
   Its resulting root and size are appended to the chain and become the head.
 - **Already held.** If its resulting `(size, root)` is already in the
-  accepted chain, its `prior_root` equals the chain's root at `size - 1` (or
-  the statement is the byte-identical one already held), and the statement
-  verifies under an authorized key, accept it idempotently: return the held
+  accepted chain and the statement verifies under an authorized key, accept
+  it idempotently. When the chain holds a predecessor at `size - 1`, its
+  `prior_root` must equal that predecessor; for the bootstrap anchor, the
+  statement must be the byte-identical one already held. Return the held
   checkpoint, verify the leaf and path, and leave the chain unchanged.
   Duplicate gossip and a re-delivery of an accepted transition take this
   path, not the fork path.
@@ -267,16 +280,20 @@ approval_sig = SLH-DSA-SHA2-192s(approval)
 ```
 
 `claim_id` is the 32-byte credential commitment (`commit_id` in the current
-format). `suite_id` names the SLH-DSA parameter set and `pubkey_bytes` is
-that member's pinned public key. The roster is sorted and deduplicated by
+format). `suite_id` is the suite's stable wire name, UTF-8 and `lp`-framed
+as in the ADR-0035 envelope, and `pubkey_bytes` is that member's pinned
+public key for the suite. The roster is sorted and deduplicated by
 `roster_entry` before hashing, as `quorum_cosign_message` canonicalizes the
 BJJ signer set; `roster_size` is the deduplicated count. The message binds
 the credential and its pinned quorum parameters, so neither the threshold
 nor the roster can be changed after approval without invalidating every
-collected signature. The digest is signed as the message in the suite's pure
-mode, as for the snapshot statement. A verifier counts at most one approval
-per distinct roster member and rejects the claim unless at least `threshold`
-members signed this exact message.
+collected signature. The verifier rebuilds the message from the pinned
+credential row's roster and threshold, never from values carried beside the
+signatures, and rejects the claim if that reconstruction differs. The digest
+is signed as the message in the suite's pure mode, as for the snapshot
+statement. A verifier counts at most one approval per distinct roster member
+and rejects the claim unless at least `threshold` members signed this exact
+message.
 
 SBT quorum credentials require 2 ≤ M ≤ N with N ≥ 2. Issuance must reject a
 request outside that bound, and verification must reject a
@@ -391,7 +408,7 @@ approval fixes the following scope.
   approvals and pinned key epochs, so no schema change is needed for
   multi-operator deployment, and a production verifier rejects a
   `LocalOnly` policy. This is separate from SBT quorum co-signatures:
-  [Quorum approvals](#quorum-approvals) fixes 2 ≤ M ≤ N at issuance and
+  [Quorum approvals](#quorum-approvals) fixes the bound at issuance and
   verification, so a 1-of-N SBT quorum is still rejected.
 - **Ordering guardrails.** These constrain the phases above and are release
   gates, not new phases.
@@ -424,6 +441,9 @@ recorded:
   covers every record the checkpoint commits to, and a standalone record
   bundle re-carries it. Explicit post-quantum M-of-N approvals add one
   signature per approving member.
+- A record's exact ingest time is no longer separately signed. The
+  checkpoint's `signed_at_unix` is the authenticated upper bound for every
+  record it covers.
 - The pre-production cutover starts a fresh lineage. Prior dev roots are not
   evidence under the new suite.
 - Redaction loses Pedersen additivity, and no proof system is ready for a

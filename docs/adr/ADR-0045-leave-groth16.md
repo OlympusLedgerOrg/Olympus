@@ -359,8 +359,9 @@ trusted without it.
    and the vendored circomlib go. RISC Zero receipts stay succinct-only. One
    transitive link remains: `risc0-zkvm` 3.1.0 unconditionally depends on
    `risc0-groth16` 3.0.6, which brings `ark-groth16` 0.5.0 and `ark-bn254`
-   0.5.0 into both dependency graphs and builds. Nothing loads or calls it; removing it needs an upstream feature
-   change or a patch. ADR-0048 phase 8 tracks that. RISC Zero ran its own
+   0.5.0 into both dependency graphs and builds. Nothing loads or calls it;
+   removing it needs an upstream feature change or a patch. ADR-0048 phase 8
+   tracks that. RISC Zero ran its own
    Groth16 ceremony. Its wrapper still relies on the security of the
    classical BN254 pairing.
    [RISC Zero security model](https://dev.risczero.com/api/3.0/security-model)
