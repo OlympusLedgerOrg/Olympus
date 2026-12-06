@@ -17,8 +17,8 @@ Olympus-issued archival evidence will verify without a classical public-key
 assumption. Replace Baby Jubjub and Ed25519 evidence signatures with
 SLH-DSA. Retire the Circom circuits and remove BN254 pairings from the native
 Rust verifier, including the RISC Zero Groth16 wrapper's verifier parameters
-and trust root. Keep the pinned succinct RISC Zero canonicalization receipt. Tauri verifies it in native Rust
-and requires no WASM verifier. The canonicalization proof flow carries the
+and trust root. Keep the pinned succinct RISC Zero canonicalization receipt.
+Tauri verifies it in native Rust and requires no WASM verifier. The canonicalization proof flow carries the
 receipt. Checkpoints, gossip, and record and checkpoint bundles carry paths
 and signatures. The receipt has its own proof-system and hash assumptions,
 independent of the Olympus ledger hash.

@@ -248,10 +248,10 @@ Until then, the experimental suites stay `experimental: true`.
 The two questions this ADR could not settle — the standalone record bundle's
 leg and the post-quantum shape of a quorum — are resolved for the final
 format by [ADR-0048](ADR-0048-post-quantum-archival-suite.md): a standalone
-record bundle re-carries the checkpoint signature and the statements it
-binds, and mints no per-record signature, and a quorum is explicit
-post-quantum approvals by M distinct
-roster members signing `OLY:SBT:QUORUM:V3` (see its [Quorum
+record bundle re-carries the checkpoint signature and the statements it binds
+instead of minting a per-record signature, and a quorum is explicit
+post-quantum approvals by M distinct roster members signing
+`OLY:SBT:QUORUM:V3` (see its [Quorum
 approvals](ADR-0048-post-quantum-archival-suite.md#quorum-approvals)
 section).
 
