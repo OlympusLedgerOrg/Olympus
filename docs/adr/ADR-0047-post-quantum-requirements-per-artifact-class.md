@@ -80,7 +80,7 @@ ADR's digest bound and verifier gates still apply.
 | SMT root attestation (`OLY:SMT:ROOT:V1`, ADR-0044, migration 0060) | Future re-verification | BJJ EdDSA-Poseidon over the shard's `BLAKE3` root bound to `(ledger_root, tree_size)` | SLH-DSA-SHA2-192s over the same digest | Evidence verifier suite policy. |
 | Peer checkpoint and federation gossip | Future re-verification, peer authenticity | BJJ statement plus a Tor onion identity (Ed25519) | SLH-DSA-SHA2-192s sidecar, and a post-quantum peer key in the peer registry | Federation receiver policy: a missing leg is a refusal, not a downgrade. |
 | Checkpoint bundle (`olympus-checkpoint-bundle/v4`, v5 after ADR-0045) | Future re-verification | Ed25519, BJJ statement, BLAKE3 anchor | The checkpoint's SLH-DSA leg, carried in the bundle | Bundle verifier, Rust and JavaScript. |
-| Record (zk) bundle, standalone | Future re-verification | BJJ `snapshot_sig` plus the inclusion proof | The checkpoint's SLH-DSA-SHA2-192s signature over the snapshot root, re-carried with the path; no per-record signature | Bundle verifier. |
+| Record (zk) bundle, standalone | Future re-verification | BJJ `snapshot_sig` plus the inclusion proof | The ADR-0046 checkpoint signature (and key ID) over the root statement and both attestation statements, re-carried with the path; no per-record signature | Bundle verifier. |
 | Dataset header and sidecar (`olympus-manifest`) | Future re-verification | Ed25519 on the live path; separate pinned hybrid API | ML-DSA-65 operational leg plus SLH-DSA-192s archival leg; **both** keys pinned | `DatasetHeader::verify`, the CLI, and the JavaScript verifier. |
 | Redaction bundle | Future re-verification of the release decision | Ed25519 over the segment table, Pedersen and Poseidon commitments | SLH-DSA-SHA2-192s over the release statement | Redaction verifier. The **confidentiality** of the hidden content is a separate requirement this ADR does not meet (§4, §"Non-goals"). |
 | SBT credential | Future re-verification and authorization | BJJ EdDSA over a `BLAKE3-XOF`-derived scalar (`m = BLAKE3-XOF(64) mod l`) | An issuer SLH-DSA-192s leg over the credential statement; ML-DSA-65 optional per signer. **Superseded for the final format by ADR-0048**: SLH-DSA-SHA2-192s only, and an issuer signature cannot stand in for M-of-N approvals. | Trusted issuers (ADR-0041) plus the credential verifier. |
@@ -248,8 +248,9 @@ Until then, the experimental suites stay `experimental: true`.
 The two questions this ADR could not settle — the standalone record bundle's
 leg and the post-quantum shape of a quorum — are resolved for the final
 format by [ADR-0048](ADR-0048-post-quantum-archival-suite.md): a standalone
-record bundle re-carries the checkpoint's signature and mints no per-record
-signature, and a quorum is explicit post-quantum approvals by M distinct
+record bundle re-carries the checkpoint signature and the statements it
+binds, and mints no per-record signature, and a quorum is explicit
+post-quantum approvals by M distinct
 roster members signing `OLY:SBT:QUORUM:V3` (see its [Quorum
 approvals](ADR-0048-post-quantum-archival-suite.md#quorum-approvals)
 section).

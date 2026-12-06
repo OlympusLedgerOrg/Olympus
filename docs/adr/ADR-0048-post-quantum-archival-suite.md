@@ -124,11 +124,11 @@ commitment over the ordered chunk digests. Pin the chunking, length,
 padding, and chunk domains in vectors. The depth-20 snapshot covers
 1,048,576 slots. Keep the 20 × 32-byte sibling hashes plus directions per
 record path. Replace the Poseidon signing left-fold with one BLAKE3 root
-statement digest, signed once per checkpoint rather than once per record.
-Signature growth is its own cost: 16,224 bytes per SLH-DSA-SHA2-192s
-signature before encoding, amortized across every record the checkpoint
-covers. Canonicalization requests and responses carry the RISC Zero receipt;
-checkpoints and bundles omit it.
+statement digest, folded into the checkpoint's single SLH-DSA signature
+instead of a per-record signature. Signature growth is its own cost: 16,224
+bytes per SLH-DSA-SHA2-192s signature before encoding, amortized across
+every record the checkpoint covers. Canonicalization requests and responses
+carry the RISC Zero receipt; checkpoints and bundles omit it.
 
 ```text
 leaf = BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))
@@ -137,15 +137,20 @@ empty[0] = BLAKE3("OLY:SNAP:EMPTY:V1")
 empty[d+1] = node(empty[d], empty[d])
 root_statement = BLAKE3("OLY:SNAP:ROOT:V3" || lp(shard_id) || lp(snapshot_root)
                         || u64be(size) || u64be(signed_at_unix))
-snapshot_sig = SLH-DSA-SHA2-192s(root_statement)
+# checkpoint_sig is ADR-0046's single OLY:CHECKPOINT:PQ:V1 signature over
+# (root_statement, transition_attestation, smt_root_attestation)
 ```
 
-Sign the 32-byte root statement as the message using the suite's pure
-SLH-DSA mode. One signature covers every leaf the root commits to. A record
-proves its position with its leaf, its 20 sibling hashes and direction
-bits, and a copy of the signed root statement; a standalone record bundle
-re-carries that statement and signature and mints none of its own. The
-verifier recomputes
+`root_statement` is the checkpoint's statement component. The checkpoint's
+one SLH-DSA signature is ADR-0046 §3's `OLY:CHECKPOINT:PQ:V1` digest over
+that statement, the `TransitionAttestation` and the `SmtRootAttestation`;
+there is no second signature over the root alone, and ADR-0046 owns the
+exact preimage framing. One signature covers every leaf the root commits
+to. A record proves its position with its leaf, its 20 sibling hashes and
+direction bits. A standalone record bundle carries the root statement, both
+attestation statements, and the checkpoint signature and its key ID, so the
+combined digest can be rebuilt and the one signature verified; it mints no
+signature of its own. The verifier recomputes
 `leaf = BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))`
 from the record's fields, folds that leaf over the presented path and
 direction bits, and requires the result to equal the signed root it ships
@@ -211,11 +216,12 @@ A transition is handled as follows.
   checkpoint, verify the leaf and path, and leave the chain unchanged.
   Duplicate gossip and a re-delivery of an accepted transition take this
   path, not the fork path.
-- **Fork or rollback.** Reject every other transition. A differing
-  `prior_root` at `head_size`, a different root at a size that is already
-  held, and a `size <= head_size` whose resulting root is not already held
-  are all forks or rollbacks. A rejected transition never advances the chain
-  and is recorded as equivocation for that peer.
+- **Fork or rollback.** Reject every other transition. A transition at
+  `head_size + 1` whose `prior_root` differs from the head root, a different
+  root at a size that is already held, and a `size <= head_size` whose
+  resulting root is not already held are all forks or rollbacks. A rejected
+  transition never advances the chain and is recorded as equivocation for
+  that peer.
 - **Out of order.** A transition more than one position above the head
   cannot be chained. Hold it in a bounded reorder set of at most 64 positions
   per shard, and apply it only once every lower position links to the head.
@@ -267,8 +273,9 @@ authenticated byte equality is enforced.
 
 ## Quorum approvals
 
-An SBT claim of M-of-N approval is a set of post-quantum approvals, not an
-issuer signature. Each distinct member of the pinned roster signs the same
+The framing defined under [Replacement commitments](#replacement-commitments)
+applies. An SBT claim of M-of-N approval is a set of post-quantum approvals,
+not an issuer signature. Each distinct member of the pinned roster signs the same
 32-byte message:
 
 ```text
@@ -315,18 +322,22 @@ trust-list signing and never authorizes an SBT quorum credential.
    attestations, quorum, gossip and bundle. Coordinate the first
    federation wire v4 and checkpoint bundle v5 release with ADR-0046's
    mandatory hybrid check and pinning. Carry the SLH-DSA signature once
-   over the checkpoint and both attestation statements.
+   over the checkpoint and both attestation statements, as ADR-0046 §3
+   defines the combined digest.
 3. Move SBT issuers and trust-list signers to the new suite. One issuer
    signature covers issuer-backed credentials. A claim of M-of-N approval
    still requires explicit, pinned, post-quantum approvals by M distinct
    members of the signed roster, each signing the message defined under
    [Quorum approvals](#quorum-approvals), which fixes 2 ≤ M ≤ N with N ≥ 2
-   at issuance and verification. An issuer signature authenticates
-   the issuer's assertion and cannot stand in for those approvals. Measure
-   the separate wire cost of threshold evidence.
+   at issuance and verification using the threshold pinned on the credential
+   row, and keeps ADR-0041's `LocalOnly` 1-of-1 configuration separate from
+   SBT quorum credentials. An issuer signature authenticates the issuer's
+   assertion and cannot stand in for those approvals. Measure the separate
+   wire cost of threshold evidence.
 4. Switch the depth-20 snapshot and live chunk fallback commitments,
-   record bundle evidence (the signed root statement plus the record path),
-   append transitions, and persistence challenge.
+   record bundle evidence (the root statement, both attestation statements,
+   the checkpoint signature and key ID, and the record path), append
+   transitions, and persistence challenge.
    Complete the receipt-to-SMT binding gate before removing the section
    equation. Bind the tree suite to the checkpoint format.
 5. Move archival Ed25519 paths to SLH-DSA, including redaction releases,
@@ -437,10 +448,10 @@ recorded:
   collision-dependent claims on 256-bit BLAKE3 at the ~85-bit generic
   quantum bound.
 - Every checkpoint row, gossip envelope and bundle grows by at least one
-  16,224-byte raw signature. Record ingest grows by none: one root signature
-  covers every record the checkpoint commits to, and a standalone record
-  bundle re-carries it. Explicit post-quantum M-of-N approvals add one
-  signature per approving member.
+  16,224-byte raw signature. Record ingest grows by none: one checkpoint
+  signature covers every record the checkpoint commits to, and a standalone
+  record bundle re-carries it and the statements it binds. Explicit
+  post-quantum M-of-N approvals add one signature per approving member.
 - A record's exact ingest time is no longer separately signed. The
   checkpoint's `signed_at_unix` is the authenticated upper bound for every
   record it covers.
