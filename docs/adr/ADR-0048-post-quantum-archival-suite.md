@@ -1,8 +1,7 @@
 # ADR-0048: Post-quantum archival suite
 
-**Status:** Proposed
-**Owner acceptance:** TBD. This PR records the decisions for acceptance;
-implementation starts only after the acceptance is recorded.
+**Status:** Accepted (2026-12-06)
+**Owner acceptance:** Accepted 2026-12-06 in the [PR #1975 acceptance comment](https://github.com/OlympusLedgerOrg/Olympus/pull/1975#issuecomment-7451397664).
 **Date:** 2026-12-05
 **Depends on acceptance of:** [ADR-0045](ADR-0045-leave-groth16.md),
 [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md), and

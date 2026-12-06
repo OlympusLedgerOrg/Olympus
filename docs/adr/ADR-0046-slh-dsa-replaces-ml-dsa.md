@@ -1,6 +1,6 @@
 # ADR-0046: SLH-DSA replaces ML-DSA, and signs every checkpoint
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-06)
 **Date:** 2026-12-03
 **Supersedes (on acceptance):** the ML-DSA legs of ADR-0035 and ADR-0038.
 ADR-0038's ML-KEM and HKDF/AEAD choices are unchanged.

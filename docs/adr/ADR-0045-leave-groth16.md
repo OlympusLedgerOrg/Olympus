@@ -1,6 +1,6 @@
 # ADR-0045: Leave Groth16 — signed plain Merkle paths replace every Circom circuit
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-06)
 **Date:** 2026-12-02
 **Supersedes (on acceptance):** the Groth16 half of ADR-0040; the
 `federation_quorum` "next-phase" posture in `src-tauri/Cargo.toml`.

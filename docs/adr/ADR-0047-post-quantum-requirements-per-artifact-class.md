@@ -1,6 +1,6 @@
 # ADR-0047: Post-quantum requirements per artifact class
 
-**Status:** Proposed (2026-12-03). **Decision document only** — no code, no dependency, no migration, no wire-format change.
+**Status:** Accepted (2026-12-06). **Decision document only** — no code, no dependency, no migration, no wire-format change.
 
 **Builds on:** [ADR-0031](ADR-0031-transition-attestations-insert-only-ledger.md)
 (transition attestations), [ADR-0044](ADR-0044-smt-root-attestation.md) (SMT
