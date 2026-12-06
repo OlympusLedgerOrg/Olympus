@@ -395,8 +395,11 @@ same suite and trust policy where they verify this evidence.
 Tauri and the offline Rust verifier keep the native succinct
 canonicalization receipt verifier, pinned to the guest image and the
 receipt's own context. They reject every other receipt variant. The Groth16
-wrapper's verifier parameters and dependency are removed, so the wrapper's
-trust root is not loaded. The canonicalization proof flow
+wrapper's verifier parameters are removed from all three contexts (Constraint
+5), so the wrapper's trust root is not loaded. The `risc0-groth16` crate
+itself remains an unused transitive dependency of `risc0-zkvm` 3.1.0 until an
+upstream feature change or patch drops it; ADR-0048 phase 8 tracks that, and
+the BN254 link is not claimed gone. The canonicalization proof flow
 carries these receipts. Checkpoint and record bundles carry paths and
 signatures. Before enabling the new composite, confirm the real JSON
 ingest recipe supplies the digest required by step 4. If the recipes

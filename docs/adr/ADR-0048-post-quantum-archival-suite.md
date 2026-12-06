@@ -123,41 +123,80 @@ Replace the live fallback root with a separately domain-separated BLAKE3
 commitment over the ordered chunk digests. Pin the chunking, length,
 padding, and chunk domains in vectors. The depth-20 snapshot covers
 1,048,576 slots. Keep the 20 × 32-byte sibling hashes plus directions per
-record path. Replace the Poseidon signing left-fold with one BLAKE3
-statement digest. Signature growth is its own cost: 16,224 bytes per
-SLH-DSA-SHA2-192s signature before encoding. Canonicalization requests and
-responses carry the RISC Zero receipt; checkpoints and bundles omit it.
+record path. Replace the Poseidon signing left-fold with one BLAKE3 root
+statement digest, signed once per checkpoint rather than once per record.
+Signature growth is its own cost: 16,224 bytes per SLH-DSA-SHA2-192s
+signature before encoding, amortized across every record the checkpoint
+covers. Canonicalization requests and responses carry the RISC Zero receipt;
+checkpoints and bundles omit it.
 
 ```text
 leaf = BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))
 node = BLAKE3("OLY:SNAP:NODE:V1" || left || right)
 empty[0] = BLAKE3("OLY:SNAP:EMPTY:V1")
 empty[d+1] = node(empty[d], empty[d])
-statement = BLAKE3("OLY:SNAP:SIG:V3" || lp(shard_id) || lp(snapshot_root)
-                   || lp(leaf) || u64be(index) || u64be(size)
-                   || lp(content_hash) || lp(original_root)
-                   || u64be(signed_at_unix))
-snapshot_sig = SLH-DSA-SHA2-192s(statement)
+root_statement = BLAKE3("OLY:SNAP:ROOT:V3" || lp(shard_id) || lp(snapshot_root)
+                        || u64be(size) || u64be(signed_at_unix))
+snapshot_sig = SLH-DSA-SHA2-192s(root_statement)
 ```
 
-Sign the 32-byte statement as the message using the suite's pure SLH-DSA
-mode. The root, size, index and time belong in the statement. Putting the
-root inside a leaf would make computing the root circular. Recursively
-deriving empty subtree roots keeps a default subtree consistent with
-ordinary folding. No field reduction participates in either hash.
-Fixed-width integers (`index`, `size`, `signed_at_unix`) are bare `u64be`
-with no length prefix; only variable-length and hash fields use `lp`.
+Sign the 32-byte root statement as the message using the suite's pure
+SLH-DSA mode. One signature covers every leaf the root commits to. A record
+proves its position with its leaf, its 20 sibling hashes and direction
+bits, and a copy of the signed root statement; a standalone record bundle
+re-carries that statement and signature and mints none of its own. The path
+must fold to the signed root it ships with, so an exporter that holds a
+path frozen at an earlier size recomputes it under the signed root rather
+than pairing the two. This is the amortized design ADR-0047 §2 requires:
+SLH-DSA belongs on roots and rare statements, never on per-record ingest,
+so record ingest performs no archival signing. The root, size and time
+belong in the statement; an individual leaf is bound by its path instead.
+Putting the root inside a leaf would make computing the root circular.
+Recursively deriving empty subtree roots keeps a default subtree
+consistent with ordinary folding. No field reduction participates in
+either hash. Fixed-width integers (`size`, `signed_at_unix`) are bare
+`u64be` with no length prefix; only variable-length and hash fields use
+`lp`.
 
 Keep depth 20, capacity 1,048,576, zero-based indices and leaf-to-root path
 order. Require 20 siblings and direction bits, derive the index from the
-bits, and enforce `index < size <= 2^20`. An append transition must also
-require the size to advance by one and bind the last index. Fold the same
-path with the empty leaf and the appended leaf to reconstruct the prior and
-resulting signed roots under the same tree suite. Verify against the pinned
-authority and shard. Use new domains for checkpoint, transition,
-persistence-challenge and SMT attestation messages that refer to the new
-roots. The existing BLAKE3 parser SMT hash layout stays as specified in
-ADR-0044 and ADR-0005.
+bits, enforce `index < size <= 2^20`, and require an append path to address
+`index == size - 1`. Fold the same path with the empty leaf and the appended
+leaf to reconstruct the prior and resulting signed roots under the same tree
+suite. Verify the statement against the pinned authority for the shard. Use
+new domains for checkpoint, transition, persistence-challenge and SMT
+attestation messages that refer to the new roots. The existing BLAKE3 parser
+SMT hash layout stays as specified in ADR-0044 and ADR-0005.
+
+A verifier keeps one accepted append state per `shard_id`: the root, size
+and authority key epoch it last accepted. The authority and epoch are
+authenticated on every transition. A key rotation adds an epoch and does not
+start a new chain: the first transition under a new pinned key must still
+chain to the accepted root for the shard, or it is a fork. A transition is
+handled as follows.
+
+- **Extend.** Accept it when `size == accepted_size + 1`, its authority is
+  the pinned authority for the shard, and its `prior_root` equals the
+  accepted root. Its resulting root and size become the accepted state.
+- **Already held.** If its resulting `(size, root)` is already in the
+  accepted chain for that shard and the statement verifies under an
+  authorized key, accept it idempotently: return the held checkpoint,
+  verify the leaf and path, and leave accepted state unchanged. Duplicate
+  gossip and a re-delivery of an accepted transition take this path, not
+  the fork path.
+- **Fork or rollback.** Reject every other transition. A differing
+  `prior_root` at `accepted_size`, a different root at a size that is
+  already held, and a `size <= accepted_size` whose resulting root is not
+  already held are all forks or rollbacks. A rejected transition never
+  advances accepted state and is recorded as equivocation for that peer.
+- **Out of order.** A transition more than one position above accepted
+  state cannot be chained. Hold it in a bounded reorder set of at most 64
+  positions per shard, and apply it only once every lower position links to
+  the accepted root. Drop and refetch a statement more than 64 positions
+  ahead of the accepted size, or one whose predecessor is refused. A held
+  statement never advances accepted state. Freshness here is a position
+  bound, not a wall-clock one: `signed_at_unix` orders statements but is not
+  a trusted clock, and ADR-0046 owns chronological trust.
 
 ### Redaction and credential commitments
 
@@ -199,6 +238,36 @@ ingest recipe in a new guest image and pin it under ADR-0040 before
 shipping the composite. Delete the section equation only after the
 authenticated byte equality is enforced.
 
+### Quorum approvals
+
+An SBT claim of M-of-N approval is a set of post-quantum approvals, not an
+issuer signature. Each distinct member of the pinned roster signs the same
+32-byte message:
+
+```text
+approval = BLAKE3("OLY:SBT:QUORUM:V3" || lp(claim_id)
+                  || u32be(threshold) || u32be(roster_size)
+                  || Σ lp(member_key_id))
+approval_sig = SLH-DSA-SHA2-192s(approval)
+```
+
+`claim_id` is the 32-byte credential commitment (`commit_id` in the current
+format). The roster is sorted and deduplicated by member key ID before
+hashing, as `quorum_cosign_message` canonicalizes the BJJ signer set. The
+message binds the credential and its pinned quorum parameters, so neither
+the threshold nor the roster can be changed after approval without
+invalidating every collected signature. The digest is signed as the message
+in the suite's pure mode, as for the snapshot statement. A verifier counts at
+most one approval per distinct roster member and rejects the claim unless at
+least `threshold` members signed this exact message.
+
+SBT quorum credentials require `2 <= M <= N` with `N >= 2`. Issuance rejects
+a request outside that bound, and verification rejects a credential whose
+pinned `quorum_threshold` or roster violates it, using the threshold pinned
+on the credential row. This is separate from ADR-0041's `LocalOnly` 1-of-1
+configuration, which covers local checkpoint and trust-list signing and
+never authorizes an SBT quorum credential.
+
 ## Sequencing and release gates
 
 0. Accept ADR-0045, ADR-0046, ADR-0047 and this retirement decision together
@@ -216,11 +285,13 @@ authenticated byte equality is enforced.
 3. Move SBT issuers and trust-list signers to the new suite. One issuer
    signature covers issuer-backed credentials. A claim of M-of-N approval
    still requires explicit, pinned, post-quantum approvals by M distinct
-   members of the signed roster. An issuer signature authenticates the
-   issuer's assertion and cannot stand in for those approvals. Measure
+   members of the signed roster, each signing the message defined under
+   [Quorum approvals](#quorum-approvals). An issuer signature authenticates
+   the issuer's assertion and cannot stand in for those approvals. Measure
    the separate wire cost of threshold evidence.
 4. Switch the depth-20 snapshot and live chunk fallback commitments,
-   record bundle signature, append transitions, and persistence challenge.
+   record bundle evidence (the signed root statement plus the record path),
+   append transitions, and persistence challenge.
    Complete the receipt-to-SMT binding gate before removing the section
    equation. Bind the tree suite to the checkpoint format.
 5. Move archival Ed25519 paths to SLH-DSA, including redaction releases,
@@ -302,7 +373,8 @@ approval fixes the following scope.
   approvals and pinned key epochs, so no schema change is needed for
   multi-operator deployment, and a production verifier rejects a
   `LocalOnly` policy. This is separate from SBT quorum co-signatures:
-  `validate_quorum_params` keeps `2 ≤ M ≤ N`, and a 1-of-N SBT quorum is
+  `validate_quorum_params` keeps `2 ≤ M ≤ N` at issuance, verification
+  enforces the same bound from the pinned row, and a 1-of-N SBT quorum is
   still rejected.
 - **Ordering guardrails.** These constrain the phases above and are release
   gates, not new phases.
@@ -331,7 +403,9 @@ recorded:
   collision-dependent claims on 256-bit BLAKE3 at the ~85-bit generic
   quantum bound.
 - Every checkpoint row, gossip envelope and bundle grows by at least one
-  16,224-byte raw signature. Explicit post-quantum M-of-N approvals add one
+  16,224-byte raw signature. Record ingest grows by none: one root signature
+  covers every record the checkpoint commits to, and a standalone record
+  bundle re-carries it. Explicit post-quantum M-of-N approvals add one
   signature per approving member.
 - The pre-production cutover starts a fresh lineage. Prior dev roots are not
   evidence under the new suite.
