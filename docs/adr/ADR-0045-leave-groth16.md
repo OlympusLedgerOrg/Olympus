@@ -366,6 +366,35 @@ trusted without it.
    the pinned image is rejected. The BJJ curve stays: it is the signature
    curve, not a SNARK, and needs no setup.
 
+## Amendment proposed by ADR-0048
+
+[ADR-0048](ADR-0048-retire-poseidon-bn254.md) defines the end state after
+this Groth16 retirement. The plain-path/BJJ descriptions above describe
+the intermediate evidence format. For the first federation wire v4 and
+checkpoint bundle v5 release, ADR-0046 requires the checkpoint's SLH-DSA
+signature and key ID alongside the classical signatures. Verifiers require
+both under pinned keys. ADR-0048 selects SHA2-192s for that archival
+signature. The subsequent BLAKE3 snapshot and SLH-DSA-only release uses
+new tree and signature domains, federation wire v5 and checkpoint bundle
+v6. Native Rust checks the final snapshot path and timestamped statement
+against the pinned authority. The JavaScript and Python paths use the
+same suite and trust policy where they verify this evidence.
+
+Tauri and the offline Rust verifier keep the native succinct
+canonicalization receipt verifier, pinned to the guest image and verifier
+parameters. They reject every other receipt variant. Remove the Groth16
+verifier parameters and wrapper dependency. Once the new composite binds
+the receipt's digest to the authenticated parser SMT leaf, delete the
+Poseidon section-commitment equation and signal check with the unified
+circuit. The journal equality in step 4 and the signed-root gate in step 3
+are both required. A mismatched digest recipe requires a separately pinned
+guest image as described above.
+
+The depth-20 path length, index binding and append semantics carry through
+the BLAKE3 cutover. ADR-0048 defines the new leaf and node domains and the
+separate timestamped statement, and requires a fresh lineage for the
+pre-production hash-suite cutover.
+
 ## Sequencing
 
 Each step is its own PR, passes alone, and follows AGENTS.md "Branches and pull
