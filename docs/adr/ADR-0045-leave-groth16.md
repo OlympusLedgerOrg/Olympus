@@ -9,8 +9,8 @@
 
 Olympus still carries four Circom circuits proven with Groth16 over BN254
 (`proofs/circuits/`). Olympus is retiring Groth16, including RISC Zero's
-wrapper, because BN254 pairings do not meet the archival post-quantum
-requirement. This ADR decides how each circuit leaves.
+wrapper, because the classical BN254 pairing does not meet the archival
+post-quantum requirement. This ADR decides how each circuit leaves.
 
 Two facts frame the decision.
 
@@ -361,8 +361,8 @@ trusted without it.
    `ark-groth16` 0.5.0 and `ark-bn254` 0.5.0 into both dependency graphs and
    builds. Nothing loads or calls it; removing it needs an upstream feature
    change or a patch. ADR-0048 phase 8 tracks that. RISC Zero ran its own
-   Groth16 ceremony. Its wrapper still relies on the security of BN254
-   pairings.
+   Groth16 ceremony. Its wrapper still relies on the security of the
+   classical BN254 pairing.
    [RISC Zero security model](https://dev.risczero.com/api/3.0/security-model)
    Both verifiers already reject non-succinct receipts
    (`src-tauri/src/zk/canonicalization.rs:130`, `:223`,
@@ -521,8 +521,8 @@ native Windows, where the setup script does not run.
   roughly 1,000× larger artifacts, and Poseidon in RISC-V, all to prove facts
   that need neither hiding nor succinctness.
 - **Wrap receipts with RISC Zero's Groth16 for compact on-chain-style
-  verification.** The wrapper's BN254 pairing assumption fails the archival
-  post-quantum requirement.
+  verification.** The wrapper's classical BN254 pairing assumption fails the
+  archival post-quantum requirement.
 - **A transparent SNARK such as PLONK with KZG, or Halo2 with IPA.** KZG still
   needs a universal setup. IPA does not, but it is another circuit stack to
   audit. Neither is needed when the statements have nothing to hide.

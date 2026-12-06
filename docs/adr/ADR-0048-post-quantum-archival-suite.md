@@ -47,7 +47,8 @@ policy depends on chronology, as in ADR-0046.
 Select **SLH-DSA-SHA2-192s** for the target archival suite. Its public key is
 48 bytes and its signature is 16,224 bytes. SHA2-256s uses a 64-byte key
 and a 29,792-byte signature. The smaller set saves 13,568 raw bytes per
-signature, before encoding, storage and gossip overhead. The larger set does not raise the collision-query bound for the 256-bit content and tree
+signature, before encoding, storage and gossip overhead. The larger set does
+not raise the collision-query bound for the 256-bit content and tree
 commitments. Follow FIPS 205 and
 pin the suite and signing context in the format. Require measurements of
 signing, verification, and encoded message size at actual artifact volumes
@@ -83,8 +84,8 @@ supplied by bundles are identifiers or hints. Rust, JavaScript, and Python
 entry points must resolve them against authenticated trust input wherever
 they verify these artifacts. Trust-list approvals and rotation history must
 root in independently provisioned post-quantum trust before they can
-authorize final-format evidence. Key persistence, historical eligibility,
-revocation and domain separation carry forward.
+authorize final-format evidence. Key persistence, key epochs, historical
+eligibility, revocation and domain separation carry forward.
 
 ## Replacement commitments
 
