@@ -2,7 +2,7 @@
 
 This RISC Zero guest executes the canonical Rust implementation
 `olympus_crypto::canonical::canonicalize_bytes` over private source JSON and
-publishes only the fixed-width `OLYCAN01` claim defined in
+publishes only the fixed-width `OLYCAN02` claim defined in
 `olympus_crypto::canonical_proof`.
 
 The committed ELF is built with pinned RISC Zero `3.1.0` tooling
@@ -45,7 +45,7 @@ its fixed-width journal claim.
 
 The guest, the host-side prover and both verifiers are pinned to
 `risc0-zkvm 3.1.0` (`risc0-circuit-recursion` 4.1.0). The `olympus-crypto`
-0.2.0 rebuild pins guest image ID `83efd7ad…d79e`. Receipts for the earlier
+0.2.0 rebuild pins guest image ID `0b323243…a46f`. Receipts for the earlier
 images must be re-proven against the current guest.
 RISC Zero binds the succinct verifier parameters into verification: a receipt
 names the parameters digest it was produced under, and the verifier accepts

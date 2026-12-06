@@ -17,8 +17,8 @@ use light_poseidon::{Poseidon, PoseidonHasher};
 use risc0_zkvm::{compute_image_id, Digest, InnerReceipt, Receipt, VerifierContext};
 use thiserror::Error;
 
-const CLAIM_MAGIC: [u8; 8] = *b"OLYCAN01";
-const CLAIM_ENCODED_LEN: usize = 96;
+const CLAIM_MAGIC: [u8; 8] = *b"OLYCAN02";
+const CLAIM_ENCODED_LEN: usize = 128;
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_CANONICAL_BYTES: u64 = 1024 * 1024;
 const SECTION_COUNT: usize = 1;
@@ -45,6 +45,7 @@ struct CanonicalizationClaim {
     canonical_len: u64,
     source_commitment: [u8; 32],
     canonical_digest: [u8; 32],
+    content_hash: [u8; 32],
 }
 
 /// Receipt and binding material authenticated before the Groth16 pairing check.
@@ -54,6 +55,7 @@ pub struct VerifiedCanonicalization {
     pub image_id: Digest,
     /// Source commitment authenticated by the receipt journal.
     pub source_commitment: [u8; 32],
+    pub content_hash: [u8; 32],
     /// Eight-slot commitment required to equal Groth16 public signal zero.
     pub canonical_hash: Fr,
 }
@@ -150,6 +152,7 @@ pub fn verify_receipt_binding(
     Ok(VerifiedCanonicalization {
         image_id,
         source_commitment: claim.source_commitment,
+        content_hash: claim.content_hash,
         canonical_hash,
     })
 }
@@ -204,7 +207,6 @@ fn strict_verifier_context() -> VerifierContext {
         .with_suites(VerifierContext::default_hash_suites())
         .with_segment_verifier_parameters(Default::default())
         .with_succinct_verifier_parameters(Default::default())
-        .with_groth16_verifier_parameters(Default::default())
 }
 
 fn decode_canonical_base64(encoded: &str) -> Result<Vec<u8>, CanonicalizationError> {
@@ -264,6 +266,7 @@ fn decode_claim(bytes: &[u8]) -> Result<CanonicalizationClaim, CanonicalizationE
         source_len,
         canonical_len,
         source_commitment: bytes[24..56].try_into().expect("fixed slice"),
+        content_hash: bytes[96..128].try_into().expect("fixed slice"),
         canonical_digest: bytes[56..88].try_into().expect("fixed slice"),
     })
 }
@@ -337,12 +340,12 @@ mod tests {
     use super::*;
 
     const CLAIM_HEX: &str = concat!(
-        "4f4c5943414e3031",
+        "4f4c5943414e3032",
         "000000000000002d",
         "000000000000001f",
         "293b0323fbf994db8e9e206fbe4af7dfba0ad3cbab75b11c309f0a0652c95354",
         "6711dafbab9471037d55b746ffc7c810af1d5d9f384972498431044f166ddfed",
-        "0100000000000000"
+        "01000000000000000724fedf608434f53e81dec2e449171dbe2cd93fffc2d0dde82ae4c89f065d85"
     );
 
     #[test]
@@ -494,6 +497,7 @@ mod tests {
         let journal = hex::decode(fixture["journal_hex"].as_str().unwrap()).unwrap();
         let claim = decode_claim(&journal).unwrap();
         assert_eq!(hex::encode(claim.source_commitment), expected_source);
+        assert_eq!(claim.content_hash, *blake3::hash(&source).as_bytes());
         let canonical_hash = map_claim_to_canonical_hash(&claim).unwrap();
         let public_signals = [
             canonical_hash,
@@ -510,6 +514,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(verified.source_commitment, claim.source_commitment);
+        assert_eq!(verified.content_hash, claim.content_hash);
         assert_eq!(verified.canonical_hash, canonical_hash);
     }
 
@@ -534,6 +539,7 @@ mod tests {
             "ece5e9b8ae2cd6ea6b1827b464ff0348f9a7f4decd269c0087fdfd75098da013";
 
         let context = strict_verifier_context();
+        assert!(context.groth16_verifier_parameters.is_none());
         let parameters = context
             .succinct_verifier_parameters
             .as_ref()

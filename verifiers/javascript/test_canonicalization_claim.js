@@ -10,12 +10,12 @@ const { buildPoseidon } = require("./circom_compat.js");
 
 const BN254_R = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
 const CLAIM_HEX = [
-  "4f4c5943414e3031",
+  "4f4c5943414e3032",
   "000000000000002d",
   "000000000000001f",
   "293b0323fbf994db8e9e206fbe4af7dfba0ad3cbab75b11c309f0a0652c95354",
   "6711dafbab9471037d55b746ffc7c810af1d5d9f384972498431044f166ddfed",
-  "0100000000000000",
+  "01000000000000000724fedf608434f53e81dec2e449171dbe2cd93fffc2d0dde82ae4c89f065d85",
 ].join("");
 const EXPECTED_CANONICAL_HASH =
   16060508666336680773438919255447306219275442759648167530745041862815015424516n;
@@ -29,15 +29,15 @@ function bigintBe(bytes) {
 }
 
 function decodeClaim(bytes) {
-  assert.strictEqual(bytes.length, 96, "OLYCAN01 claim width");
-  assert.strictEqual(bytes.subarray(0, 8).toString("ascii"), "OLYCAN01", "claim magic");
+  assert.strictEqual(bytes.length, 128, "OLYCAN02 claim width");
+  assert.strictEqual(bytes.subarray(0, 8).toString("ascii"), "OLYCAN02", "claim magic");
   const sourceLen = u64be(bytes.subarray(8, 16));
   const canonicalLen = u64be(bytes.subarray(16, 24));
   assert(sourceLen > 0n && sourceLen <= 1024n * 1024n, "bounded non-empty source");
   assert(canonicalLen > 0n && canonicalLen <= 1024n * 1024n, "bounded canonical output");
   assert.strictEqual(bytes[88], 1, "one-section receipt recipe");
   assert(
-    bytes.subarray(89).every((byte) => byte === 0),
+    bytes.subarray(89, 96).every((byte) => byte === 0),
     "reserved bytes are zero",
   );
   return {
@@ -45,6 +45,7 @@ function decodeClaim(bytes) {
     canonicalLen,
     sourceCommitment: bytes.subarray(24, 56),
     canonicalDigest: bytes.subarray(56, 88),
+    contentHash: bytes.subarray(96, 128),
   };
 }
 
@@ -67,7 +68,7 @@ async function main() {
   assert.strictEqual(fixture.version, 1);
   assert.strictEqual(
     fixture.image_id,
-    "83efd7adbd4944f3654f328f663f8ace07bfcc4e41dab3d443ad298046add79e",
+    "0b323243227634da685ff300853378225c33e46117992a02a4940cd23714a46f",
   );
   assert.strictEqual(fixture.journal_hex, CLAIM_HEX);
 
@@ -77,6 +78,10 @@ async function main() {
   assert.strictEqual(
     claim.sourceCommitment.toString("hex"),
     "293b0323fbf994db8e9e206fbe4af7dfba0ad3cbab75b11c309f0a0652c95354",
+  );
+  assert.strictEqual(
+    claim.contentHash.toString("hex"),
+    "0724fedf608434f53e81dec2e449171dbe2cd93fffc2d0dde82ae4c89f065d85",
   );
 
   const poseidon = await buildPoseidon();
@@ -98,7 +103,7 @@ async function main() {
   malformed[95] = 1;
   assert.throws(() => decodeClaim(malformed), /reserved bytes/);
 
-  console.log("PASS  OLYCAN01 journal -> unified canonicalHash cross-language vector");
+  console.log("PASS  OLYCAN02 journal -> unified canonicalHash cross-language vector");
 }
 
 main().catch((error) => {
