@@ -353,13 +353,13 @@ trusted without it.
      statement above, and `unified_canonicalization_inclusion_root` returns
      `410` with a pointer to it.
 
-5. **Off Groth16 entirely, and no RISC Zero Groth16 wrapper.** After the last
-   PR, no Olympus path loads or calls a BN254 pairing verifier: `ark-groth16`,
-   `ark-circom`, the snarkjs helper and the vendored circomlib go. RISC Zero
-   receipts stay succinct-only. One transitive link remains: `risc0-zkvm`
-   3.1.0 unconditionally depends on `risc0-groth16` 3.0.6, which brings
-   `ark-groth16` 0.5.0 and `ark-bn254` 0.5.0 into both dependency graphs and
-   builds. Nothing loads or calls it; removing it needs an upstream feature
+5. **Off Groth16 entirely, and no Olympus use of the RISC Zero wrapper.**
+   After the last PR, no Olympus path loads or calls a BN254 pairing verifier:
+   the direct `ark-groth16` and `ark-circom` dependencies, the snarkjs helper
+   and the vendored circomlib go. RISC Zero receipts stay succinct-only. One
+   transitive link remains: `risc0-zkvm` 3.1.0 unconditionally depends on
+   `risc0-groth16` 3.0.6, which brings `ark-groth16` 0.5.0 and `ark-bn254`
+   0.5.0 into both dependency graphs and builds. Nothing loads or calls it; removing it needs an upstream feature
    change or a patch. ADR-0048 phase 8 tracks that. RISC Zero ran its own
    Groth16 ceremony. Its wrapper still relies on the security of the
    classical BN254 pairing.

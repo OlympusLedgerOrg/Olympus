@@ -247,10 +247,14 @@ Until then, the experimental suites stay `experimental: true`.
 
 ## Open questions
 
-- Whether a standalone record bundle carries its own SLH-DSA leg (the
-  recommendation here) or references a post-quantum-signed checkpoint root.
-- The post-quantum shape of a quorum: per-signer ML-DSA, one issuer SLH-DSA,
-  or both.
+[ADR-0048](ADR-0048-post-quantum-archival-suite.md) resolves two of these for
+the final format: a standalone record bundle re-carries the checkpoint's
+signature and mints no per-record signature, and a quorum is explicit
+post-quantum approvals by M distinct roster members signing
+`OLY:SBT:QUORUM:V3` (see its [Quorum
+approvals](ADR-0048-post-quantum-archival-suite.md#quorum-approvals)
+section).
+
 - Whether federal or national-security-adjacent deployment is a goal. If it is,
   CNSA 2.0 requires ML-DSA-87 and ML-KEM-1024, and explicitly does not
   approve SLH-DSA for any national-security use.
