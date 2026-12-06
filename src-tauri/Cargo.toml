@@ -347,7 +347,7 @@ tor-rtcompat = { version = "0.48", optional = true, default-features = false, fe
   "tokio",
   "native-tls",
 ] }
-tor-hsservice = { version = "0.48", optional = true }
+tor-hsservice = { version = "0.49", optional = true }
 tor-cell = { version = "0.48", optional = true }
 # arti 0.48 renders `HsId` (the onion address) only through this trait;
 # same crate and version arti itself resolves, so no new code enters the graph.
