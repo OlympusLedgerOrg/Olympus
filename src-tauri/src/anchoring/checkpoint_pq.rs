@@ -144,6 +144,25 @@ pub(crate) fn register_local_key(key: &SlhDsaSigningKey) {
     }
 }
 
+/// Read `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`.
+///
+/// A missing variable is `None`. A value that is not valid UTF-8 is an error:
+/// treating it as unset would let a broken configuration reach the local-key
+/// fallback in [`verify_own`].
+fn pin_config() -> Result<Option<String>, String> {
+    pin_config_from(std::env::var("OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS"))
+}
+
+fn pin_config_from(result: Result<String, std::env::VarError>) -> Result<Option<String>, String> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err("OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS must be valid UTF-8".to_owned())
+        }
+    }
+}
+
 /// Result of resolving an operator pin for one authenticated BJJ authority.
 enum PinLookup {
     /// A valid pin for this authority.
@@ -188,7 +207,7 @@ pub(crate) fn verify(
     digests: &CheckpointPqDigests,
     signature: &CheckpointPqWire,
 ) -> Result<(), String> {
-    let config = std::env::var("OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS").ok();
+    let config = pin_config()?;
     let key = match lookup_pin(config.as_deref(), authority_hash)? {
         PinLookup::Pinned(key) => key,
         PinLookup::Absent(error) => return Err(error),
@@ -210,7 +229,7 @@ pub(crate) fn verify_own(
     digests: &CheckpointPqDigests,
     signature: &CheckpointPqWire,
 ) -> Result<(), String> {
-    let config = std::env::var("OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS").ok();
+    let config = pin_config()?;
     verify_own_with_config(config.as_deref(), authority_hash, digests, signature)
 }
 
@@ -299,6 +318,19 @@ mod tests {
         )
         .expect_err("a malformed pin must fail");
         assert!(pin.contains("pinned checkpoint PQ key"), "{pin}");
+    }
+
+    /// A non-UTF-8 value is a broken configuration, never an absent pin.
+    #[test]
+    fn non_unicode_pin_config_is_an_error_not_an_absent_pin() {
+        assert!(pin_config_from(Err(std::env::VarError::NotPresent))
+            .expect("a missing variable is not an error")
+            .is_none());
+        let error = pin_config_from(Err(std::env::VarError::NotUnicode(
+            std::ffi::OsString::from("x"),
+        )))
+        .expect_err("a non-UTF-8 value must fail");
+        assert!(error.contains("valid UTF-8"), "{error}");
     }
 
     /// A valid pin resolves; a missing authority is the only absent case.
