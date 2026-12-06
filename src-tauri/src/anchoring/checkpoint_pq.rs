@@ -144,16 +144,36 @@ pub(crate) fn register_local_key(key: &SlhDsaSigningKey) {
     }
 }
 
-/// Resolve an operator pin for this checkpoint's authenticated BJJ authority.
-fn pinned_key(authority_hash: &str) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
-    let config = std::env::var("OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS")
-        .map_err(|_| "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS is not configured")?;
-    let keys: std::collections::HashMap<String, String> = serde_json::from_str(&config)
+/// Result of resolving an operator pin for one authenticated BJJ authority.
+enum PinLookup {
+    /// A valid pin for this authority.
+    Pinned([u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]),
+    /// No pin: the variable is unset/blank, or this authority is absent.
+    Absent(String),
+}
+
+/// Resolve `authority_hash` from the raw pin configuration.
+///
+/// `config` is the value of `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`; `None` (or a
+/// blank value) means the variable is unset. Only a missing variable or a
+/// missing authority counts as "not pinned": malformed JSON and a malformed
+/// hex pin are configuration errors, so they never become a local-key fallback.
+fn lookup_pin(config: Option<&str>, authority_hash: &str) -> Result<PinLookup, String> {
+    let config = config.map(str::trim).filter(|value| !value.is_empty());
+    let Some(config) = config else {
+        return Ok(PinLookup::Absent(
+            "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS is not configured".to_owned(),
+        ));
+    };
+    let keys: std::collections::HashMap<String, String> = serde_json::from_str(config)
         .map_err(|_| "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS must be a JSON object")?;
-    let key = keys
-        .get(authority_hash)
-        .ok_or("missing independently pinned checkpoint PQ key")?;
+    let Some(key) = keys.get(authority_hash) else {
+        return Ok(PinLookup::Absent(
+            "missing independently pinned checkpoint PQ key".to_owned(),
+        ));
+    };
     decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(key, "pinned checkpoint PQ key")
+        .map(PinLookup::Pinned)
 }
 
 /// Verify a checkpoint PQ leg against the operator's independent pin.
@@ -168,7 +188,11 @@ pub(crate) fn verify(
     digests: &CheckpointPqDigests,
     signature: &CheckpointPqWire,
 ) -> Result<(), String> {
-    let key = pinned_key(authority_hash)?;
+    let config = std::env::var("OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS").ok();
+    let key = match lookup_pin(config.as_deref(), authority_hash)? {
+        PinLookup::Pinned(key) => key,
+        PinLookup::Absent(error) => return Err(error),
+    };
     olympus_crypto::checkpoint_pq::verify_checkpoint_pq(&key, digests, &signature.decode()?)
         .map_err(|e| e.to_string())
 }
@@ -180,14 +204,26 @@ pub(crate) fn verify(
 /// When the authority is *not* pinned, a row whose PQ key ID is the locally
 /// loaded key's ID is verified under that key; a row naming any other key still
 /// fails with the pin error, so this never becomes a general "trust the key the
-/// row attached" path.
+/// row attached" path. Malformed pin configuration fails on both paths.
 pub(crate) fn verify_own(
     authority_hash: &str,
     digests: &CheckpointPqDigests,
     signature: &CheckpointPqWire,
 ) -> Result<(), String> {
-    let pin_error = match pinned_key(authority_hash) {
-        Ok(key) => {
+    let config = std::env::var("OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS").ok();
+    verify_own_with_config(config.as_deref(), authority_hash, digests, signature)
+}
+
+/// [`verify_own`] with the pin configuration passed in, so the local-key
+/// fallback can be tested without mutating the process environment.
+fn verify_own_with_config(
+    config: Option<&str>,
+    authority_hash: &str,
+    digests: &CheckpointPqDigests,
+    signature: &CheckpointPqWire,
+) -> Result<(), String> {
+    let pin_error = match lookup_pin(config, authority_hash)? {
+        PinLookup::Pinned(key) => {
             return olympus_crypto::checkpoint_pq::verify_checkpoint_pq(
                 &key,
                 digests,
@@ -195,7 +231,7 @@ pub(crate) fn verify_own(
             )
             .map_err(|e| e.to_string());
         }
-        Err(error) => error,
+        PinLookup::Absent(error) => error,
     };
     let local = LOCAL_PUBLIC_KEY
         .get()
@@ -206,4 +242,78 @@ pub(crate) fn verify_own(
     }
     olympus_crypto::checkpoint_pq::verify_checkpoint_pq(local, digests, &decoded)
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The deterministic checkpoint signing fixture shared with the integration
+    /// tests (src-tauri/tests/common/checkpoint_pq_key.rs).
+    const TEST_KEY_HEX: &str = "0707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707074869ea27fd42842bc5d1de568bd07f86555d6c04e203b81462b72c60f78613ab";
+    const TEST_AUTHORITY: &str = "test-authority";
+
+    /// One signed own-checkpoint, built once: key import runs a sign/verify
+    /// probe and SLH-DSA signing is slow.
+    fn own_checkpoint() -> &'static (CheckpointPqDigests, CheckpointPqWire) {
+        static FIXTURE: std::sync::OnceLock<(CheckpointPqDigests, CheckpointPqWire)> =
+            std::sync::OnceLock::new();
+        FIXTURE.get_or_init(|| {
+            let bytes = hex::decode(TEST_KEY_HEX).expect("128-byte test key");
+            let key = SlhDsaSigningKey::from_bytes(&bytes).expect("decode the test key");
+            register_local_key(&key);
+            let digests = CheckpointPqDigests {
+                statement: [1; 32],
+                transition: [2; 32],
+                smt_root: [3; 32],
+            };
+            let wire = sign(&key, &digests).expect("sign the test checkpoint");
+            (digests, wire)
+        })
+    }
+
+    /// An absent pin (unset or blank) still verifies an own checkpoint under
+    /// the locally loaded key.
+    #[test]
+    fn absent_pin_falls_back_to_the_local_key() {
+        let (digests, wire) = own_checkpoint();
+        verify_own_with_config(None, TEST_AUTHORITY, digests, wire)
+            .expect("unpinned own checkpoint verifies under the local key");
+        verify_own_with_config(Some("   "), TEST_AUTHORITY, digests, wire)
+            .expect("a blank variable counts as unset");
+    }
+
+    /// Malformed pin configuration fails instead of falling back to the local
+    /// key: only an *absent* pin may fall back (PR #1970 review).
+    #[test]
+    fn malformed_pin_config_never_falls_back_to_the_local_key() {
+        let (digests, wire) = own_checkpoint();
+        let json = verify_own_with_config(Some("{not json"), TEST_AUTHORITY, digests, wire)
+            .expect_err("malformed JSON must fail");
+        assert!(json.contains("must be a JSON object"), "{json}");
+        let pin = verify_own_with_config(
+            Some(r#"{"test-authority":"zz"}"#),
+            TEST_AUTHORITY,
+            digests,
+            wire,
+        )
+        .expect_err("a malformed pin must fail");
+        assert!(pin.contains("pinned checkpoint PQ key"), "{pin}");
+    }
+
+    /// A valid pin resolves; a missing authority is the only absent case.
+    #[test]
+    fn lookup_pin_treats_only_missing_entries_as_unpinned() {
+        let config = format!(r#"{{"{TEST_AUTHORITY}":"{}"}}"#, "0a".repeat(64));
+        match lookup_pin(Some(&config), TEST_AUTHORITY).expect("valid pin parses") {
+            PinLookup::Pinned(key) => assert_eq!(key, [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]),
+            PinLookup::Absent(error) => panic!("expected a pin, got {error}"),
+        }
+        match lookup_pin(Some(&config), "someone-else").expect("a missing entry is not an error") {
+            PinLookup::Absent(error) => {
+                assert!(error.contains("missing independently pinned"), "{error}")
+            }
+            PinLookup::Pinned(_) => panic!("an absent authority must not resolve a pin"),
+        }
+    }
 }
