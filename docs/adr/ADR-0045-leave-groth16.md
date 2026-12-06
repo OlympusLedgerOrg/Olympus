@@ -369,9 +369,11 @@ trusted without it.
    `verifiers/rust/src/canonicalization.rs:128`), but both verifier contexts
    still register Groth16 verifier parameters
    (`src-tauri/src/zk/canonicalization.rs:42-48`,
-   `verifiers/rust/src/canonicalization.rs:198-208`). This decision removes
-   `.with_groth16_verifier_parameters(...)` from both, so the wrapper's trust
-   root is not even loaded, and adds a test that a Groth16-wrapped receipt for
+   `verifiers/rust/src/canonicalization.rs:198-208`). The fixture host tool's
+   `strict_verifier_context` registers them too
+   (`proofs/zkvm/canonicalization/host-tools/src/main.rs:341-347`). This
+   decision removes `.with_groth16_verifier_parameters(...)` from all three,
+   so the wrapper's trust root is not even loaded, and adds a test that a Groth16-wrapped receipt for
    the pinned image is rejected. Baby Jubjub remains in the intermediate
    signature format. [ADR-0048](ADR-0048-post-quantum-archival-suite.md) supersedes that choice for final
    archival evidence.

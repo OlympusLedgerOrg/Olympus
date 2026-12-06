@@ -1,7 +1,11 @@
 # ADR-0048: Post-quantum archival suite
 
-**Status:** Accepted (2026-12-06)
-**Owner acceptance:** Accepted 2026-12-06 in the [PR #1975 acceptance comment](https://github.com/OlympusLedgerOrg/Olympus/pull/1975#issuecomment-7451397664).
+**Status:** Accepted (2026-12-06); implementation gated on readiness items
+(see [Acceptance scope](#acceptance-scope)).
+**Owner acceptance:** Approved 2026-12-06 in the [PR #1975 acceptance comment](https://github.com/OlympusLedgerOrg/Olympus/pull/1975#issuecomment-7451397664).
+The scope decisions in that approval are recorded in
+[Acceptance scope](#acceptance-scope); this ADR, not the comment, is the
+authoritative text.
 **Date:** 2026-12-05
 **Depends on acceptance of:** [ADR-0045](ADR-0045-leave-groth16.md),
 [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md), and
@@ -86,6 +90,15 @@ root in independently provisioned post-quantum trust before they can
 authorize final-format evidence. Key persistence, key epochs, historical
 eligibility, revocation and domain separation carry forward.
 
+That trust input is ADR-0041's role-separated trust list, which is still
+Proposed and whose `TrustedIssuer` holds a Baby Jubjub key only. Phase 3
+therefore requires an accepted ADR-0041 amendment that gives trusted issuers
+and approval signers a pinned post-quantum key and suite. Until that
+amendment lands, final-format evidence can verify only against a statically
+pinned key set with no rotation. ADR-0041's approval profiles apply
+unchanged: `LocalOnly` may use threshold 1, `Production` requires
+threshold ≥ 2, and a production verifier rejects a `LocalOnly` policy.
+
 ## Replacement commitments
 
 The following framing fixes the boundary between tree inputs and signed
@@ -123,7 +136,7 @@ empty[d+1] = node(empty[d], empty[d])
 statement = BLAKE3("OLY:SNAP:SIG:V3" || lp(shard_id) || lp(snapshot_root)
                    || lp(leaf) || u64be(index) || u64be(size)
                    || lp(content_hash) || lp(original_root)
-                   || lp(u64be(signed_at_unix)))
+                   || u64be(signed_at_unix))
 snapshot_sig = SLH-DSA-SHA2-192s(statement)
 ```
 
@@ -132,6 +145,8 @@ mode. The root, size, index and time belong in the statement. Putting the
 root inside a leaf would make computing the root circular. Recursively
 deriving empty subtree roots keeps a default subtree consistent with
 ordinary folding. No field reduction participates in either hash.
+Fixed-width integers (`index`, `size`, `signed_at_unix`) are bare `u64be`
+with no length prefix; only variable-length and hash fields use `lp`.
 
 Keep depth 20, capacity 1,048,576, zero-based indices and leaf-to-root path
 order. Require 20 siblings and direction bits, derive the index from the
@@ -260,3 +275,92 @@ Require the full `verify-gate` for each diff and the four AGENTS.md
 `proofs/` checks while Circom remains. Before claiming an artifact meets
 this ADR, verify it offline using independently provisioned trust and
 exercise its normal export and import paths.
+
+## Acceptance scope
+
+The owner approved this ADR and ADR-0045 to ADR-0047 on 2026-12-06 against a
+pre-v1, single-developer baseline with no external production artifacts. The
+approval fixes the following scope.
+
+- **No legacy migration bridge.** There is no dual-version acceptance
+  window, no Poseidon-to-BLAKE3 continuity checkpoint, and no path that
+  re-signs or re-roots prior evidence. Existing dev fixtures are
+  regenerated under the new formats, and the pre-production hash reset
+  starts a fresh lineage as described under
+  [Versions and rollback](#versions-and-rollback). This does not remove a
+  release: wire v4 + bundle v5 still requires the classical signatures
+  **and** the pinned SLH-DSA signature, and wire v5 + bundle v6 is
+  SLH-DSA-only. Each version is accepted by exact match; neither is a
+  bridge to the other.
+- **Parameters.** SLH-DSA-SHA2-192s and 256-bit BLAKE3 are accepted. The
+  BLAKE3 output is not widened. The ~85-bit generic quantum collision bound
+  stays printed on every claim that rests on a 256-bit BLAKE3 collision;
+  declining to widen the output does not remove the bound from those claims.
+- **1-of-1 dev key configuration.** Local development runs checkpoint and
+  trust-list signing with one key under ADR-0041's `LocalOnly` profile. The
+  wire formats and verifiers still carry and enforce explicit M-of-N
+  approvals and pinned key epochs, so no schema change is needed for
+  multi-operator deployment, and a production verifier rejects a
+  `LocalOnly` policy. This is separate from SBT quorum co-signatures:
+  `validate_quorum_params` keeps `2 ≤ M ≤ N`, and a 1-of-N SBT quorum is
+  still rejected.
+- **Ordering guardrails.** These constrain the phases above and are release
+  gates, not new phases.
+  1. Native Rust path-index validation (20 siblings, index derived from the
+     direction bits, `index < size <= 2^20`) lands with tests before any
+     change removes a Groth16 verification path, including the ADR-0045
+     circuit removals and Phase 8.
+  2. The byte and canonical-JSON encoding of every new commitment and
+     statement is pinned in shared vectors in the same change that swaps in
+     the BLAKE3 commitment, and before the Poseidon section equation is
+     deleted.
+
+Acceptance records the decision. These readiness items gate the first
+implementation PR that emits a new format, and stay open until each is
+recorded:
+
+- trust provisioning and key-epoch plan reviewed;
+- rollback rehearsal recorded;
+- verifier readiness (Rust, JavaScript, Python) recorded;
+- Phase 0 validation passes.
+
+## Consequences
+
+- Olympus archival evidence stops depending on discrete-logarithm hardness.
+  Its forgery resistance rests on SLH-DSA under pinned trust, and its
+  collision-dependent claims on 256-bit BLAKE3 at the ~85-bit generic
+  quantum bound.
+- Every checkpoint row, gossip envelope and bundle grows by at least one
+  16,224-byte raw signature. Explicit post-quantum M-of-N approvals add one
+  signature per approving member.
+- The pre-production cutover starts a fresh lineage. Prior dev roots are not
+  evidence under the new suite.
+- Redaction loses Pedersen additivity, and no proof system is ready for a
+  future hiding requirement.
+- Phase 3 depends on an ADR-0041 amendment that does not yet exist.
+- `risc0-groth16` and its `ark-bn254` remain linked through `risc0-zkvm`
+  until upstream changes, so "no BN254 in the build graph" cannot yet be
+  claimed.
+- The field, curve and circuit code Olympus maintains shrinks once Phase 8
+  completes.
+
+## Alternatives considered
+
+- **SLH-DSA-SHA2-256s.** It is the envelope suite implemented today. It
+  costs 13,568 more raw bytes per signature. The owner judged category 3
+  sufficient for archival forgery resistance at the measured artifact
+  volumes; signature category and the hash collision bound are separate
+  properties, and neither choice changes the bound.
+- **SLH-DSA SHAKE variants.** Both are in FIPS 205. SHA2 is chosen for
+  hardware acceleration on verifiers; nothing else in Olympus depends on the
+  choice.
+- **ML-DSA.** Rejected by ADR-0046 for archival signatures in favor of a
+  hash-based assumption.
+- **Poseidon over another field.** It would be a new hash suite with new
+  vectors, kept only for circuits that this decision removes.
+- **Keeping Groth16 or RISC Zero's Groth16 wrapper.** The BN254 pairing is
+  classical and fails the archival post-quantum requirement (ADR-0045).
+- **A dual-version bridge with continuity checkpoints.** Rejected for the
+  pre-v1 baseline: no external artifacts need continuity, and a bridge would
+  create a false continuity claim across the hash change. A deployment that
+  needs continuity requires a separate decision.
