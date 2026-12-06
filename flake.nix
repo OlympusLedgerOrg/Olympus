@@ -99,8 +99,8 @@
           ] ++ optionalCircom ++ optionalCorepack;
 
           platformInputs =
-            lib.optionals pkgs.stdenv.isLinux linuxTauriInputs
-            ++ lib.optionals pkgs.stdenv.isDarwin darwinTauriInputs;
+            lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxTauriInputs
+            ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin darwinTauriInputs;
 
           allInputs = commonInputs ++ platformInputs;
         in
@@ -110,13 +110,13 @@
 
             # Matches CI's `RUSTFLAGS: "-C link-arg=-fuse-ld=mold"` for faster
             # local link times; mold is Linux-only so this is a no-op elsewhere.
-            RUSTFLAGS = lib.optionalString pkgs.stdenv.isLinux "-C link-arg=-fuse-ld=mold";
+            RUSTFLAGS = lib.optionalString pkgs.stdenv.hostPlatform.isLinux "-C link-arg=-fuse-ld=mold";
 
             # `cargo build`/`cargo tauri dev` link dynamically against the
             # GTK/WebKit stack above but aren't run through `nix build`, so
             # nothing wraps their rpath — point the dynamic linker at the
             # nix store paths ourselves.
-            LD_LIBRARY_PATH = lib.optionalString pkgs.stdenv.isLinux (
+            LD_LIBRARY_PATH = lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
               lib.makeLibraryPath linuxTauriInputs
             );
 
