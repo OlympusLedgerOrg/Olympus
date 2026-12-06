@@ -292,10 +292,7 @@ describe("preworkCli", () => {
     const payload = JSON.stringify({ session_id: "s2", tool_name: "Write" });
     assert.match(cli({ stdinText: payload, cwd, exec }).stdout, /\[prework\]/);
     assert.equal(cli({ stdinText: payload, cwd, exec }).stdout, "");
-    assert.match(
-      cli({ stdinText: payload, cwd, exec, argv: ["--force"] }).stdout,
-      /\[prework\]/,
-    );
+    assert.match(cli({ stdinText: payload, cwd, exec, argv: ["--force"] }).stdout, /\[prework\]/);
   });
 
   it("re-runs after the session window expires", () => {
