@@ -8,7 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from olympus_manifest.slh_dsa import OpenSSLVerificationError, verify_slh_dsa_sha2_256s
+from olympus_manifest.slh_dsa import (
+    OpenSSLVerificationError,
+    verify_checkpoint_pq,
+    verify_slh_dsa_sha2_256s,
+)
 
 VECTOR_PATH = (
     Path(__file__).resolve().parents[3]
@@ -59,6 +63,28 @@ def test_openssl_shared_vectors(name):
 def test_malformed_input_rejected_before_backend(key, message, signature, context, error):
     with pytest.raises(ValueError, match=error):
         verify_slh_dsa_sha2_256s(key, message, signature, context, openssl="openssl")
+
+
+def test_checkpoint_shared_vector():
+    vector = json.loads(VECTOR_PATH.with_name("checkpoint_pq_v1.json").read_text(encoding="utf-8"))
+    key = bytes.fromhex(vector["public_key_hex"])
+    key_id = bytes.fromhex(vector["key_id_hex"])
+    signature = bytes.fromhex(vector["signature_hex"])
+    digests = {
+        "statement": bytes.fromhex(vector["statement_v2_digest_hex"]),
+        "transition": bytes.fromhex(vector["transition_digest_hex"]),
+        "smt_root": bytes.fromhex(vector["smt_root_digest_hex"]),
+    }
+    assert not verify_checkpoint_pq(key, flip_first_byte(key_id), signature, **digests, openssl="")
+    with pytest.raises(ValueError, match="29792 bytes"):
+        verify_checkpoint_pq(key, key_id, b"", **digests, openssl="")
+
+    openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
+    if not openssl:
+        pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
+    assert verify_checkpoint_pq(key, key_id, signature, **digests, openssl=openssl)
+    changed = {**digests, "statement": flip_first_byte(digests["statement"])}
+    assert not verify_checkpoint_pq(key, key_id, signature, **changed, openssl=openssl)
 
 
 def test_relative_executable_rejected():

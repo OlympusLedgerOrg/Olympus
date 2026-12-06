@@ -1,7 +1,6 @@
 //! Checkpoint creation, storage, and exchange.
 //!
-//! A checkpoint bundles this node's latest ledger state with a Groth16 proof
-//! and BJJ signature so peers can verify without seeing the data.
+//! Checkpoints carry a shard's signed BJJ statements and SLH-DSA evidence.
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -9,12 +8,8 @@ use uuid::Uuid;
 
 /// Wire format for checkpoint exchange between peers.
 ///
-/// Audit L-F1: carries an explicit [`Self::wire_version`] so future
-/// shape changes can be detected at the verify layer instead of being
-/// silently misparsed as the current shape. Version 3 is intentionally
-/// required at verification: pre-v2 envelopes did not identify their shard,
-/// and v2 did not carry an append-consistency witness. Neither is upgraded by
-/// inference.
+/// Wire v4 carries the BJJ checkpoint statement and attestations plus a
+/// mandatory SLH-DSA signature. Earlier versions are rejected by the verifier.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerCheckpoint {
     /// Wire-format version. See [`super::PEER_CHECKPOINT_WIRE_VERSION`].
@@ -30,8 +25,8 @@ pub struct PeerCheckpoint {
     pub tree_size: i64,
     pub checkpoint_timestamp: i64,
     pub authority_pubkey_hash: String,
-    pub groth16_proof: serde_json::Value,
-    pub public_signals: Vec<String>,
+    pub pq_signature: Option<crate::anchoring::checkpoint_pq::CheckpointPqWire>,
+    pub smt_root_attestation: Option<SmtRootWire>,
     pub bjj_signature: Option<BjjSignatureWire>,
     #[serde(default)]
     pub append_transition: Option<AppendTransitionWire>,
@@ -61,6 +56,13 @@ pub struct AppendTransitionWire {
     pub signature: BjjSignatureWire,
 }
 
+/// ADR-0044 attestation carried by each wire v4 checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmtRootWire {
+    pub root_hex: String,
+    pub signature: BjjSignatureWire,
+}
+
 /// Stored checkpoint from a peer.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct StoredCheckpoint {
@@ -75,12 +77,14 @@ pub struct StoredCheckpoint {
     pub tree_size: i64,
     pub checkpoint_timestamp: i64,
     pub authority_pubkey_hash: String,
-    pub groth16_proof: serde_json::Value,
-    pub public_signals: serde_json::Value,
+    pub groth16_proof: Option<serde_json::Value>,
+    pub public_signals: Option<serde_json::Value>,
     pub bjj_signature_r8x: Option<String>,
     pub bjj_signature_r8y: Option<String>,
     pub bjj_signature_s: Option<String>,
     pub append_transition: Option<serde_json::Value>,
+    pub pq_signature: Option<serde_json::Value>,
+    pub smt_root_attestation: Option<serde_json::Value>,
     pub verified: bool,
     pub equivocation_detected: bool,
     pub received_at: chrono::NaiveDateTime,
@@ -150,32 +154,8 @@ pub fn peer_matches_authority_hash(peer: &super::peer::PeerNode, authority_hash:
     fr_to_decimal(&hash) == authority_hash
 }
 
-/// Build this node's latest checkpoint by reading the most recent
-/// gossipable row from `own_checkpoints` (red-team PR E).
-///
-/// Before PR E, this function was the producer: it queried
-/// `ingest_records`, built the existence witness, ran `prove_existence`,
-/// signed, and emitted directly. The cron path separately built its
-/// own checkpoint from a different column (`merkle_root` vs
-/// `snapshot_root`) so the two views disagreed on the canonical ledger
-/// root — and the anchor receipts had no row to FK back to.
-///
-/// PR E unifies: the always-built `anchoring::own_checkpoint::build_and_persist`
-/// (driven by the anchor cron) is the sole producer. Federation reads
-/// the latest row whose Groth16 proof + BJJ signature are both present
-/// and wraps it as a `PeerCheckpoint` for the wire, alongside the source
-/// row's `id` — callers that go on to request checkpoint-quorum
-/// co-signatures for this exact envelope (issue #1633) need that identity
-/// rather than re-deriving "latest gossipable" a second time, which could
-/// by then point at a different row the anchor cron has since inserted.
-///
-/// Returns `None` if (a) the database has no row in `own_checkpoints`
-/// yet — typical on a fresh node before the cron has ticked, or in a
-/// build with the federation feature compiled in but `OLYMPUS_ANCHOR_*`
-/// unconfigured (no cron to produce rows) — or (b) the latest row
-/// lacks a proof/sig (operator hasn't staged the document_existence
-/// artifacts). The legacy `_` arguments are retained so the gossip
-/// loop's existing call shape doesn't change; they're unused here.
+/// Build a wire v4 envelope from the newest eligible local checkpoint.
+/// Return its row ID for quorum co-signature collection.
 #[allow(unused_variables)]
 pub async fn build_own_checkpoint(
     pool: &PgPool,
@@ -194,8 +174,7 @@ pub async fn build_own_checkpoint(
     // point at a different (unpushed) row.
     let checkpoint_id = row.id;
 
-    // The gossipable predicate guarantees the four sig fields and the
-    // proof are present; unwrap defensively.
+    // Preserve fail-closed behavior if the durable row is incomplete.
     let (sig_r8x, sig_r8y, sig_s) = match (row.sig_r8x, row.sig_r8y, row.sig_s) {
         (Some(a), Some(b), Some(c)) => (a, b, c),
         _ => return Ok(None),
@@ -204,11 +183,20 @@ pub async fn build_own_checkpoint(
         Some(h) => h,
         None => return Ok(None),
     };
-    let groth16_proof = match row.groth16_proof {
-        Some(p) => p,
-        None => return Ok(None),
+    let pq_signature = row.pq_signature.ok_or("checkpoint lacks a PQ signature")?;
+    pq_signature.decode()?;
+    let smt_root_attestation = match (
+        row.blake3_smt_root,
+        row.blake3_smt_sig_r8x,
+        row.blake3_smt_sig_r8y,
+        row.blake3_smt_sig_s,
+    ) {
+        (Some(root_hex), Some(r8x), Some(r8y), Some(s)) => SmtRootWire {
+            root_hex,
+            signature: BjjSignatureWire { r8x, r8y, s },
+        },
+        _ => return Err("checkpoint lacks a complete SMT root attestation".into()),
     };
-    let public_signals = row.public_signals.unwrap_or_default();
     let append_transition = match (
         row.transition_original_root,
         row.transition_leaf,
@@ -224,12 +212,12 @@ pub async fn build_own_checkpoint(
             Some(r8x),
             Some(r8y),
             Some(s),
-        ) => Some(AppendTransitionWire {
+        ) => AppendTransitionWire {
             previous_root_hex,
             appended_leaf_hex,
             path,
             signature: BjjSignatureWire { r8x, r8y, s },
-        }),
+        },
         _ => return Err("own checkpoint lacks a complete append-consistency witness".to_owned()),
     };
     if row.format_version != i16::from(crate::anchoring::CHECKPOINT_FORMAT_VERSION) {
@@ -245,6 +233,17 @@ pub async fn build_own_checkpoint(
         .shard_id
         .ok_or_else(|| "v2 own checkpoint missing shard_id".to_owned())?;
 
+    let pq_digests = crate::anchoring::checkpoint_pq::digests(
+        &shard_id,
+        &row.ledger_root,
+        row.tree_size,
+        row.checkpoint_timestamp,
+        &authority_pubkey_hash,
+        &append_transition.previous_root_hex,
+        &smt_root_attestation.root_hex,
+    )?;
+    crate::anchoring::checkpoint_pq::verify(&authority_pubkey_hash, &pq_digests, &pq_signature)?;
+
     Ok(Some((
         PeerCheckpoint {
             wire_version: PeerCheckpoint::current_version(),
@@ -254,14 +253,14 @@ pub async fn build_own_checkpoint(
             tree_size: row.tree_size,
             checkpoint_timestamp: row.checkpoint_timestamp,
             authority_pubkey_hash,
-            groth16_proof,
-            public_signals,
+            pq_signature: Some(pq_signature),
+            smt_root_attestation: Some(smt_root_attestation),
             bjj_signature: Some(BjjSignatureWire {
                 r8x: sig_r8x,
                 r8y: sig_r8y,
                 s: sig_s,
             }),
-            append_transition,
+            append_transition: Some(append_transition),
         },
         checkpoint_id,
     )))
@@ -335,7 +334,7 @@ pub async fn store_peer_checkpoint(
              (id, peer_id, wire_version, checkpoint_scope, shard_id,
               signer_pubkey_x, signer_pubkey_y,
               ledger_root, tree_size, checkpoint_timestamp,
-              authority_pubkey_hash, groth16_proof, public_signals,
+              authority_pubkey_hash, pq_signature, smt_root_attestation,
               bjj_signature_r8x, bjj_signature_r8y, bjj_signature_s,
               append_transition, verified, equivocation_detected, received_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
@@ -353,8 +352,8 @@ pub async fn store_peer_checkpoint(
     .bind(cp.tree_size)
     .bind(cp.checkpoint_timestamp)
     .bind(&cp.authority_pubkey_hash)
-    .bind(&cp.groth16_proof)
-    .bind(serde_json::to_value(&cp.public_signals).unwrap_or_default())
+    .bind(cp.pq_signature.as_ref().map(sqlx::types::Json))
+    .bind(cp.smt_root_attestation.as_ref().map(sqlx::types::Json))
     .bind(sig.map(|s| &s.r8x))
     .bind(sig.map(|s| &s.r8y))
     .bind(sig.map(|s| &s.s))
@@ -455,8 +454,8 @@ mod wire_tests {
             tree_size: 1,
             checkpoint_timestamp: 1_700_000_000,
             authority_pubkey_hash: "0".to_owned(),
-            groth16_proof: serde_json::json!({"pi_a": [], "pi_b": [], "pi_c": []}),
-            public_signals: vec!["1".to_owned()],
+            pq_signature: None,
+            smt_root_attestation: None,
             bjj_signature: None,
             append_transition: None,
         };
@@ -513,10 +512,10 @@ mod wire_tests {
     }
 
     #[test]
-    fn current_version_constant_is_three() {
-        // Wire version is currently 3. Any bump is intentional — this
+    fn current_version_constant_is_four() {
+        // Wire version is currently 4. Any bump is intentional — this
         // test exists so the bump shows up in code review.
-        assert_eq!(PeerCheckpoint::current_version(), 3);
+        assert_eq!(PeerCheckpoint::current_version(), 4);
     }
 
     #[test]

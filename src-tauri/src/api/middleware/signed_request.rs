@@ -812,14 +812,6 @@ mod tests {
         let hybrid_result = parsed
             .signature
             .verify_hybrid_with_keys(&sk.verifying_key().to_bytes(), &[0x22; 64]);
-        #[cfg(not(feature = "slh-dsa"))]
-        assert!(matches!(
-            hybrid_result,
-            Err(SignatureEnvelopeError::UnsupportedAlgorithm(
-                SignatureAlgorithm::SlhDsaSha2_256s
-            ))
-        ));
-        #[cfg(feature = "slh-dsa")]
         assert!(matches!(
             hybrid_result,
             Err(SignatureEnvelopeError::VerificationFailed(
