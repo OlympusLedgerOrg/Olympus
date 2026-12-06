@@ -243,6 +243,7 @@ test("callModel POSTs the documented Ollama /api/chat request shape", async () =
   assert.equal(chat[0].url, `${ollamaBaseUrl()}/api/chat`);
   assert.equal(chat[0].options.method, "POST");
   assert.equal(chat[0].options.headers["content-type"], "application/json");
+  assert.equal(chat[0].options.redirect, "error");
 
   const sent = JSON.parse(chat[0].options.body);
   assert.equal(sent.model, DEFAULT_OLLAMA_MODEL);
@@ -371,7 +372,7 @@ test("effectiveNumCtx falls back to the configured window when the daemon cannot
 // The digest is the only thing that tells a re-pull from the same tag, so a
 // baseline that loses it silently cannot prove which weights produced a score.
 test("modelProvenance takes the digest from /api/tags when /api/show omits it", async () => {
-  const { result } = await withStubbedFetch(
+  const { result, calls } = await withStubbedFetch(
     (entry) => {
       if (entry.url.endsWith("/api/show")) {
         return {
@@ -396,6 +397,13 @@ test("modelProvenance takes the digest from /api/tags when /api/show omits it", 
   // The declared 32K is the ceiling, not the value: the configured window wins
   // when it is smaller, which is what the truncation budget is sized from.
   assert.deepEqual(result, { digest: "sha256:abc123", num_ctx: DEFAULT_NUM_CTX });
+  assert.deepEqual(
+    calls.map(({ url, options }) => [new URL(url).pathname, options.redirect]),
+    [
+      ["/api/show", "error"],
+      ["/api/tags", "error"],
+    ],
+  );
 });
 
 // Unknown must stay unknown: inventing a digest would make every baseline look
