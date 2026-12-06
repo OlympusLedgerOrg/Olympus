@@ -242,7 +242,14 @@ pub async fn build_own_checkpoint(
         &append_transition.previous_root_hex,
         &smt_root_attestation.root_hex,
     )?;
-    crate::anchoring::checkpoint_pq::verify(&authority_pubkey_hash, &pq_digests, &pq_signature)?;
+    // This is our own row: accept the operator's pin when present, otherwise the
+    // key this node signs with, so a registry holding only remote authorities
+    // does not block own-checkpoint emission.
+    crate::anchoring::checkpoint_pq::verify_own(
+        &authority_pubkey_hash,
+        &pq_digests,
+        &pq_signature,
+    )?;
 
     Ok(Some((
         PeerCheckpoint {

@@ -73,8 +73,20 @@ use sqlx::postgres::PgConnection;
 /// `prosrc`, so a CRLF Windows checkout used to hash differently from an LF
 /// Linux checkout of the same commit (747 rows both ways). The normalized
 /// value therefore matches every checkout and the Linux CI fixture.
+///
+/// Regenerated 2026-12-06 for `0064_checkpoint_pq`'s wire-v4 indexes. The
+/// migration now drops the names `0058` actually creates
+/// (`peer_checkpoints_statement_unique`, `peer_checkpoints_equivocation_height`,
+/// `peer_checkpoints_equivocation_timestamp`) before recreating them, so those
+/// indexes carry `wire_version IN (2, 3, 4)` instead of leaving
+/// `CREATE INDEX IF NOT EXISTS` a no-op over 0058's `IN (2, 3)` predicate. The
+/// reviewed catalog therefore changed. Per the regeneration protocol, the
+/// control run against the pre-change migration set reproduced the previous
+/// value exactly (`96dde6f59c9e3a7c4330c373197ab7abfa526fcb3f1489e1f649894cffa3a433`,
+/// 750 rows), and the post-change run produced this value over the same
+/// 750-row inventory.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "96dde6f59c9e3a7c4330c373197ab7abfa526fcb3f1489e1f649894cffa3a433";
+    "988f2c3bb6f36ceb9f621888e4bf83f3b2e4ffbf10b90c959aa99f99e449f6c4";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

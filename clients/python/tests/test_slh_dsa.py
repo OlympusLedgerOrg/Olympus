@@ -75,7 +75,11 @@ def test_checkpoint_shared_vector():
         "transition": bytes.fromhex(vector["transition_digest_hex"]),
         "smt_root": bytes.fromhex(vector["smt_root_digest_hex"]),
     }
-    assert not verify_checkpoint_pq(key, flip_first_byte(key_id), signature, **digests, openssl="")
+    # openssl="" proves the rejection comes from the key-ID guard: it fires
+    # before any backend call, so an invalid executable is never reached.
+    assert not verify_checkpoint_pq(
+        key, flip_first_byte(key_id), signature, **digests, openssl=""
+    ), "a key ID that is not the hash of the public key must be rejected"
     with pytest.raises(ValueError, match="29792 bytes"):
         verify_checkpoint_pq(key, key_id, b"", **digests, openssl="")
 
@@ -84,7 +88,9 @@ def test_checkpoint_shared_vector():
         pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
     assert verify_checkpoint_pq(key, key_id, signature, **digests, openssl=openssl)
     changed = {**digests, "statement": flip_first_byte(digests["statement"])}
-    assert not verify_checkpoint_pq(key, key_id, signature, **changed, openssl=openssl)
+    assert not verify_checkpoint_pq(
+        key, key_id, signature, **changed, openssl=openssl
+    ), "a changed statement digest must not verify"
 
 
 def test_relative_executable_rejected():

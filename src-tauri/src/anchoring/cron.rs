@@ -69,6 +69,10 @@ pub fn spawn(
                 return;
             }
         };
+        // Publish the public half so own-checkpoint emission and bundle export
+        // verify this node's rows even when only remote authorities are pinned
+        // in OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS.
+        super::checkpoint_pq::register_local_key(&key);
         tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS)).await;
         loop {
             if let Err(e) = run_once(

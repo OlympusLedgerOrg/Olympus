@@ -81,9 +81,13 @@ ALTER TABLE peer_checkpoints
         END
     );
 
-DROP INDEX IF EXISTS peer_checkpoints_v2_statement_unique;
-DROP INDEX IF EXISTS peer_checkpoints_v2_equivocation_height;
-DROP INDEX IF EXISTS peer_checkpoints_v2_equivocation_timestamp;
+-- Migration 0058 already dropped the 0051-era `_v2_*` names and owns the
+-- current ones. `CREATE INDEX IF NOT EXISTS` is a no-op when the name already
+-- exists, so 0058's `IN (2, 3)` indexes must be dropped here or wire-v4 rows
+-- stay unindexed (and the unique dedup backstop keeps its narrower predicate).
+DROP INDEX IF EXISTS peer_checkpoints_statement_unique;
+DROP INDEX IF EXISTS peer_checkpoints_equivocation_height;
+DROP INDEX IF EXISTS peer_checkpoints_equivocation_timestamp;
 
 CREATE UNIQUE INDEX IF NOT EXISTS peer_checkpoints_statement_unique
     ON peer_checkpoints (

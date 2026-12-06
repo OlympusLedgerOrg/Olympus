@@ -240,7 +240,7 @@ pub async fn verify_and_store(
            FROM peer_checkpoints
           WHERE signer_pubkey_x = $1 AND signer_pubkey_y = $2
             AND checkpoint_scope = $3 AND shard_id = $4
-            AND wire_version = 4 AND verified = TRUE
+            AND wire_version IN (2, 3, 4) AND verified = TRUE
           ORDER BY tree_size DESC
           LIMIT 1",
     )

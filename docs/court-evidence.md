@@ -231,12 +231,22 @@ rekor-cli get --uuid <rekor_uuid> --rekor_server https://rekor.sigstore.dev
 ots verify <receipt.ots> -f <(printf '%s' '<checkpoint_hash_hex>' | xxd -r -p)
 ```
 
-A successful run of **every** step is the evidence package. Skipping
-step 2 because step 3a printed "All JS-side checks passed" is a
-common operator error and a real evidentiary gap. The Olympus node's
-role in the chain ends after step 3a; steps 2 and 4–6 are checked
-against parties Olympus has no control over (the published vkey, the
-TSA, the Rekor log, the OTS calendar / Bitcoin chain).
+What counts as a complete run depends on what is being verified, because
+the two bundle kinds carry different evidence:
+
+- **A document proof** (steps 1 and 2, or 2b instead of 2 for a
+  canonicalization bundle). Step 2/2b is the inclusion proof and is the
+  evidence: it checks Groth16 against the published vkey, a party Olympus
+  does not control. Skipping it because step 3 printed "All JS-side checks
+  passed" is a common operator error and a real evidentiary gap — step 3
+  verifies a checkpoint, not a document.
+- **A checkpoint bundle v5** (steps 3–6). Step 3 completes the checkpoint
+  verification: a v5 bundle carries the SLH-DSA and BJJ signatures, the
+  signed append witness, the SMT-root attestation and the anchor hash, and
+  carries **no** Groth16 proof or public signals, so the Rust commands in
+  steps 2 and 2b do not apply to it. Steps 4–6 are checked against parties
+  Olympus has no control over (the TSA, the Rekor log, the Bitcoin chain)
+  and are what support the "existed by the timestamp" claim.
 
 ---
 

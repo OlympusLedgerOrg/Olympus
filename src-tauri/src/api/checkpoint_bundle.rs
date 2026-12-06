@@ -520,7 +520,10 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
         blake3_smt_root,
     )
     .map_err(|e| err(StatusCode::CONFLICT, &e))?;
-    crate::anchoring::checkpoint_pq::verify(&authority_hash, &pq_digests, &pq_signature)
+    // Own-checkpoint export: the pin is authoritative when the operator set one;
+    // otherwise the row verifies under the local key, so a registry holding only
+    // remote authorities does not make local evidence unexportable.
+    crate::anchoring::checkpoint_pq::verify_own(&authority_hash, &pq_digests, &pq_signature)
         .map_err(|e| err(StatusCode::CONFLICT, &e))?;
 
     Ok(CheckpointBundle {

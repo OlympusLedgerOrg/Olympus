@@ -8,7 +8,8 @@ use olympus_crypto::checkpoint_pq::{
     sign_checkpoint_pq, CheckpointPqDigests, CheckpointPqSignature,
 };
 use olympus_crypto::signature_envelope::{
-    SlhDsaSigningKey, SLH_DSA_SHA2_256S_SIGNATURE_LEN, SLH_DSA_SHA2_256S_SIGNING_KEY_LEN,
+    SlhDsaSigningKey, SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN, SLH_DSA_SHA2_256S_SIGNATURE_LEN,
+    SLH_DSA_SHA2_256S_SIGNING_KEY_LEN,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -122,12 +123,29 @@ pub(crate) fn digests(
     })
 }
 
+/// The local node's own checkpoint PQ public key, published by the producer.
+///
+/// Own-checkpoint emission and bundle export verify rows this node produced. An
+/// operator who pins only *remote* authorities must still be able to re-emit and
+/// export its own evidence, so those two paths may verify under this key instead
+/// of requiring a self-pin. Peer checkpoints never use it: their authority must
+/// be pinned in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`.
+static LOCAL_PUBLIC_KEY: std::sync::OnceLock<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]> =
+    std::sync::OnceLock::new();
+
+/// Publish the local signing key's public half for [`verify_own`].
+///
+/// Called by the anchor cron when it loads `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`.
+/// Registering it up front keeps key import (which runs a sign/verify probe) out
+/// of the request paths that export or re-emit a checkpoint.
+pub(crate) fn register_local_key(key: &SlhDsaSigningKey) {
+    if let Ok(bytes) = <[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]>::try_from(key.public_key_bytes()) {
+        let _ = LOCAL_PUBLIC_KEY.set(bytes);
+    }
+}
+
 /// Resolve an operator pin for this checkpoint's authenticated BJJ authority.
-pub(crate) fn verify(
-    authority_hash: &str,
-    digests: &CheckpointPqDigests,
-    signature: &CheckpointPqWire,
-) -> Result<(), String> {
+fn pinned_key(authority_hash: &str) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
     let config = std::env::var("OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS")
         .map_err(|_| "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS is not configured")?;
     let keys: std::collections::HashMap<String, String> = serde_json::from_str(&config)
@@ -135,7 +153,57 @@ pub(crate) fn verify(
     let key = keys
         .get(authority_hash)
         .ok_or("missing independently pinned checkpoint PQ key")?;
-    let key = decode_hex::<64>(key, "pinned checkpoint PQ key")?;
+    decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(key, "pinned checkpoint PQ key")
+}
+
+/// Verify a checkpoint PQ leg against the operator's independent pin.
+///
+/// Fail-closed: an unpinned authority is an error, never a fallback to the key
+/// the row itself carries. Peer checkpoints always take this path, which is why
+/// it exists only in a federation build; own-checkpoint emission and export use
+/// [`verify_own`].
+#[cfg(feature = "federation")]
+pub(crate) fn verify(
+    authority_hash: &str,
+    digests: &CheckpointPqDigests,
+    signature: &CheckpointPqWire,
+) -> Result<(), String> {
+    let key = pinned_key(authority_hash)?;
     olympus_crypto::checkpoint_pq::verify_checkpoint_pq(&key, digests, &signature.decode()?)
+        .map_err(|e| e.to_string())
+}
+
+/// Verify the PQ leg of a checkpoint this node produced itself (own-checkpoint
+/// emission and bundle export).
+///
+/// The independent pin wins whenever one is configured, exactly as for a peer.
+/// When the authority is *not* pinned, a row whose PQ key ID is the locally
+/// loaded key's ID is verified under that key; a row naming any other key still
+/// fails with the pin error, so this never becomes a general "trust the key the
+/// row attached" path.
+pub(crate) fn verify_own(
+    authority_hash: &str,
+    digests: &CheckpointPqDigests,
+    signature: &CheckpointPqWire,
+) -> Result<(), String> {
+    let pin_error = match pinned_key(authority_hash) {
+        Ok(key) => {
+            return olympus_crypto::checkpoint_pq::verify_checkpoint_pq(
+                &key,
+                digests,
+                &signature.decode()?,
+            )
+            .map_err(|e| e.to_string());
+        }
+        Err(error) => error,
+    };
+    let local = LOCAL_PUBLIC_KEY
+        .get()
+        .ok_or_else(|| format!("{pin_error}; no local checkpoint PQ key is loaded either"))?;
+    let decoded = signature.decode()?;
+    if decoded.key_id != olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(local) {
+        return Err(pin_error);
+    }
+    olympus_crypto::checkpoint_pq::verify_checkpoint_pq(local, digests, &decoded)
         .map_err(|e| e.to_string())
 }

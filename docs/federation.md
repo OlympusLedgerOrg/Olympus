@@ -24,7 +24,34 @@ pretends to federate). To run it:
    ```
 2. Persist a BJJ authority key (`OLYMPUS_BJJ_AUTHORITY_KEY`, or let bootstrap
    generate one) — checkpoints are signed under it.
-3. Set `OLYMPUS_FEDERATION_ENABLED=1`.
+3. Provision the checkpoint post-quantum key and its trust pins **before
+   startup**. Wire v4 checkpoints carry an SLH-DSA-SHA2-256s signature and the
+   receiver refuses one that lacks it, so a node without this step cannot
+   federate at all:
+   - Write a persistent 128-byte raw FIPS 205 SHA2-256s **private** key to a
+     file and set `OLYMPUS_CHECKPOINT_PQ_KEY_FILE` to its path. The anchor cron
+     loads it once at startup; if it is missing or invalid the node logs
+     `checkpoint production disabled` and emits no checkpoints rather than
+     signing under an ephemeral key. Keep it as carefully as the BJJ key — a
+     regenerated key cannot re-sign history.
+   - Set `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` to a JSON object mapping each
+     accepted **decimal BJJ authority hash** to that authority's
+     **128-character lowercase SHA2-256s public key**:
+
+     ```json
+     {"<bjj_authority_hash_decimal>": "<slh_dsa_public_key_hex>"}
+     ```
+
+     Keys of the object are authority hashes, **not** PQ key ids. Pin every peer
+     whose checkpoints you will store: an unpinned authority is refused, never
+     accepted on the key its checkpoint carries. Pin your **own** authority too
+     — your own authority hash is the `authority_pubkey_hash` on your latest
+     `own_checkpoints` row (an exported bundle prints it as well). A self-pin
+     takes precedence for your own rows; if it is absent, own-checkpoint
+     emission and `GET /admin/checkpoints/{id}/bundle` still verify against the
+     local key from the file above, but a row under any other authority still
+     needs its own pin.
+4. Set `OLYMPUS_FEDERATION_ENABLED=1`.
 
 On startup `main.rs` then bootstraps the Tor hidden service
 (`tor::start_hidden_service`) and spawns the gossip loop (`gossip::spawn`).
@@ -173,7 +200,7 @@ operators can review and act manually via
 
 ## 6. Wire format
 
-`PeerCheckpoint` carries an explicit `wire_version` (currently `3`).
+`PeerCheckpoint` carries an explicit `wire_version` (currently `4`).
 The verify path rejects any value that doesn't match. When the wire
 format changes in a future release, bump
 `PEER_CHECKPOINT_WIRE_VERSION` in `federation/mod.rs` and ensure peers

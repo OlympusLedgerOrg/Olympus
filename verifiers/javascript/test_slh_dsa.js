@@ -59,9 +59,21 @@ const digests = {
   smtRoot: Buffer.from(checkpoint.smt_root_digest_hex, "hex"),
 };
 assert.equal(verifyCheckpointPq(key, digests, keyId, signature), true);
-assert.equal(verifyCheckpointPq(flipFirstByte(key), digests, keyId, signature), false);
-assert.equal(verifyCheckpointPq(key, digests, flipFirstByte(keyId), signature), false);
-assert.equal(verifyCheckpointPq(key, digests, keyId, flipFirstByte(signature)), false);
+assert.equal(
+  verifyCheckpointPq(flipFirstByte(key), digests, keyId, signature),
+  false,
+  "must bind the public key",
+);
+assert.equal(
+  verifyCheckpointPq(key, digests, flipFirstByte(keyId), signature),
+  false,
+  "must reject a key ID that is not the hash of the public key",
+);
+assert.equal(
+  verifyCheckpointPq(key, digests, keyId, flipFirstByte(signature)),
+  false,
+  "must bind the signature",
+);
 assert.equal(
   verifyCheckpointPq(
     key,
@@ -70,6 +82,7 @@ assert.equal(
     signature,
   ),
   false,
+  "must bind the SMT root digest",
 );
 assert.throws(() => verifyCheckpointPq(key, digests, keyId, Buffer.alloc(0)), /29792 bytes/);
 console.log("SLH-DSA-SHA2-256s vectors passed");
