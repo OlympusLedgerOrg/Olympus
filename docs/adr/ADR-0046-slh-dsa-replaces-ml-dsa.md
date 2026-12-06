@@ -101,10 +101,12 @@ dev-only and needs no backfill.
 
 ### Parameter set
 
-[ADR-0048](ADR-0048-post-quantum-archival-suite.md) proposes
+[ADR-0048](ADR-0048-post-quantum-archival-suite.md) selects
 **SLH-DSA-SHA2-192s** (FIPS 205 category 3, 16,224-byte signature,
 48-byte public key) for the archival checkpoint suite, including the
-first hybrid checkpoint format. The
+first hybrid checkpoint format. SHA2-256s (64-byte key, 29,792-byte
+signature) is what the `olympus-crypto` signature envelope implements
+today; that is the current state of the code, not the target suite. The
 `s` variant favors signature size for infrequent checkpoints. The sizes
 below are for comparison.
 
@@ -370,11 +372,13 @@ evidence-based rule is an open question.
 ## What this does not do
 
 - It does not move BJJ off SBTs, quorum co-signatures (ADR-0033) or the
-  `TransitionAttestation` and `SmtRootAttestation` signatures themselves. Those
-  keep their BJJ signature, and the checkpoint's SLH-DSA signature covers their
-  messages.
-- It does not post-quantum-protect request authentication. The Ed25519 leg of
-  the signed-request envelope stays classical.
+  `TransitionAttestation` and `SmtRootAttestation` signatures themselves in
+  this intermediate format. Those keep their BJJ signature, and the
+  checkpoint's SLH-DSA signature covers their messages. ADR-0048 moves them
+  for the final format.
+- It does not post-quantum-protect request authentication in this intermediate
+  format. The Ed25519 leg of the signed-request envelope stays classical here;
+  ADR-0048 replaces live admin authentication with a keyed BLAKE3 MAC.
 - It does not change external anchors. RFC 3161 and Rekor anchors still rest
   on classical signatures. OpenTimestamps rests on hash chaining.
 - It does not change ML-KEM, HKDF or the AEAD in ADR-0038.

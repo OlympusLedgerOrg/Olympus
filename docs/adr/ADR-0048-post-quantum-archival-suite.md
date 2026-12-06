@@ -1,6 +1,8 @@
 # ADR-0048: Post-quantum archival suite
 
 **Status:** Proposed
+**Owner acceptance:** TBD. This PR records the decisions for acceptance;
+implementation starts only after the acceptance is recorded.
 **Date:** 2026-12-05
 **Depends on acceptance of:** [ADR-0045](ADR-0045-leave-groth16.md),
 [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md), and
@@ -22,11 +24,14 @@ Shor's algorithm attacks the discrete logarithms behind Baby Jubjub,
 Ed25519, and the BN254 groups used in Groth16. Poseidon is a hash
 and the same argument does not apply to it. Olympus used BN254 Poseidon for
 arithmetic-circuit efficiency. Once those circuits and field-based signatures
-are gone, BLAKE3 replaces Olympus's remaining Poseidon commitments, reducing
-the field and hash code we maintain and relying on the more established
-BLAKE-family design. Poseidon instantiated over another field is possible and
-would be a different hash suite with new vectors. This decision leaves the
-RISC Zero receipt's internal hash choices to its pinned proof system.
+are gone, BLAKE3 replaces Olympus's remaining Poseidon hashing and the
+Pedersen commitments built on Baby Jubjub, reducing the field and hash code we
+maintain and relying on the more established BLAKE-family design. The
+retirement removes an Olympus dependency on BN254 circuit arithmetic; it does
+not claim that Poseidon is broken. Poseidon instantiated over another field is
+possible and would be a different hash suite with new vectors. This decision
+leaves the RISC Zero receipt's internal hash choices to its pinned proof
+system.
 
 This applies to Olympus evidence and the trust history needed to verify it.
 Tor identity, HTTPS, RFC 3161 and Rekor timestamps retain their own
@@ -57,6 +62,12 @@ estimate of the cost of a practical attack and no assurance level for the
 whole protocol. Signature categories, hiding, receipt soundness and
 collision resistance describe distinct properties.
 [Brassard, Høyer and Tapp](https://arxiv.org/abs/quant-ph/9705002)
+
+Every claim below that rests on a 256-bit BLAKE3 collision — the chunk
+commitment, the snapshot leaf and node hashes, the redaction commitment, the
+SBT credential commitment, and the byte-for-byte digest equality of the
+canonicalization composite — carries that ~85-bit generic query bound. It is
+not a 128-bit claim.
 
 On coordinated acceptance, this ADR resolves ADR-0046's 192s/256s choice in
 favor of 192s for archival evidence, including the first hybrid checkpoint
@@ -128,8 +139,8 @@ require the size to advance by one and bind the last index. Fold the same
 path with the empty leaf and the appended leaf to reconstruct the prior and
 resulting signed roots under the same tree suite. Verify against the pinned
 authority and shard. Use new domains for checkpoint, transition,
-persistence-challenge and SMT attestation
-messages that refer to the new roots. The existing BLAKE3 parser SMT hash
+persistence-challenge and SMT attestation messages that refer to the new
+roots. The existing BLAKE3 parser SMT hash
 layout stays as specified in ADR-0044 and ADR-0005.
 
 ### Redaction and credential commitments
@@ -163,8 +174,10 @@ Delete the Poseidon section-commitment equation with the unified circuit
 and its verifier branches after ADR-0045's receipt-plus-path verifier is
 wired. It must verify the pinned succinct receipt and caller's source
 commitment, authenticate the shard SMT root with a pinned authority, and
-compare the proven leaf's `value_hash` to the journal's `canonical_digest`.
-The file-ingest parser SMT uses the file-content digest. Before enabling
+compare the proven leaf's `value_hash` to the journal's `canonical_digest`
+byte-for-byte. The file-ingest parser SMT
+(`src-tauri/src/api/ingest/files/parser_smt.rs`) uses the file-content digest.
+Before enabling
 the composite, verify which JSON ingest path supplies the matching
 canonical digest. If the recipes differ, Phase 4 must bind the actual
 ingest recipe in a new guest image and pin it under ADR-0040 before

@@ -386,9 +386,10 @@ against the pinned authority. The JavaScript and Python paths use the
 same suite and trust policy where they verify this evidence.
 
 Tauri and the offline Rust verifier keep the native succinct
-canonicalization receipt verifier, pinned to the guest image and verifier
-parameters. They reject every other receipt variant. Remove the Groth16
-verifier parameters and wrapper dependency. The canonicalization proof flow
+canonicalization receipt verifier, pinned to the guest image and the
+receipt's own context. They reject every other receipt variant. The Groth16
+wrapper's verifier parameters and dependency are removed, so the wrapper's
+trust root is not loaded. The canonicalization proof flow
 carries these receipts. Checkpoint and record bundles carry paths and
 signatures. Before enabling the new composite, confirm the real JSON
 ingest recipe supplies the digest required by step 4. If the recipes
@@ -476,8 +477,10 @@ native Windows, where the setup script does not run.
   invariant.
 - **"Two names that mislead"** loses its second half once the unified stem is
   gone.
-- The leaf-hash, SMT, canonical JSON, insert-only, quorum-domain and
-  attestation invariants are unchanged.
+- The leaf-hash, SMT, canonical JSON and insert-only invariants are unchanged
+  by this ADR. The quorum-domain and attestation messages keep their current
+  domains in the intermediate format; ADR-0048 defines new domains for the
+  final format.
 
 ## Consequences
 
@@ -485,8 +488,10 @@ native Windows, where the setup script does not run.
   intermediate format retains BJJ, Ed25519, and Olympus Poseidon.
   [ADR-0048](ADR-0048-post-quantum-archival-suite.md) supersedes their retention for final archival
   evidence. BLAKE3 and the RISC Zero succinct receipt carry forward.
-- The JS offline verifier becomes complete, with no hand-off to a Rust pairing
-  step. Verification is the same on every OS.
+- The JS offline verifier checks checkpoint and bundle signatures on every OS,
+  with no hand-off to a Rust pairing step. The canonicalization composite keeps
+  its native-Rust succinct-receipt check under ADR-0048, so that one path still
+  delegates.
 - No proving runs in checkpoint emission, gossip or record export, so native
   Windows producers lose nothing and the build needs no circuit artifacts.
 - Hiding is given up where it was nominal. Relying parties see the leaf and
