@@ -374,7 +374,9 @@ by the version is a verification failure.
 Before first emission, disable staged emission or revert the release.
 After first emission, pause affected producers, preserve artifacts and
 trust history, and fix forward. Verifiers keep enforcing each version's
-required suite throughout recovery.
+required suite throughout recovery: for these releases each verifier is
+pinned to one version and rejects an artifact of another, so no verifier
+accepts two versions.
 
 A pre-production hash reset starts a fresh lineage. Preserve prior
 exports or databases for local audit as needed. Treating the prior root as
@@ -400,8 +402,8 @@ pre-v1, single-developer baseline with no external production artifacts. The
 approval fixes the following scope.
 
 - **No legacy migration bridge.** There is no dual-version acceptance
-  window, no Poseidon-to-BLAKE3 continuity checkpoint, and no path that
-  re-signs or re-roots prior evidence. Existing dev fixtures are
+  window in this cutover, no Poseidon-to-BLAKE3 continuity checkpoint, and
+  no path that re-signs or re-roots prior evidence. Existing dev fixtures are
   regenerated under the new formats, and the pre-production hash reset
   starts a fresh lineage as described under
   [Versions and rollback](#versions-and-rollback). This does not remove a
@@ -414,11 +416,13 @@ approval fixes the following scope.
   stays printed on every claim that rests on a 256-bit BLAKE3 collision;
   declining to widen the output does not remove the bound from those claims.
 - **1-of-1 dev key configuration.** Local development runs checkpoint and
-  trust-list signing with one key under ADR-0041's `LocalOnly` profile. The
-  wire formats and verifiers still carry and enforce explicit M-of-N
-  approvals and pinned key epochs, so no schema change is needed for
-  multi-operator deployment, and a production verifier rejects a
-  `LocalOnly` policy. This is separate from SBT quorum co-signatures:
+  trust-list signing with one key under ADR-0041's `LocalOnly` profile:
+  `LocalOnly` may use threshold 1, `Production` requires threshold ≥ 2, and
+  a production verifier rejects a `LocalOnly` policy. The wire formats still
+  define explicit M-of-N approvals and pinned key epochs, so multi-operator
+  deployment needs no schema change. A one-key node makes no M-of-N claim
+  and produces no checkpoint quorum evidence; ADR-0033's collector is a
+  no-op below two pinned signers. SBT credential quorums are separate:
   [Quorum approvals](#quorum-approvals) fixes the bound at issuance and
   verification, so a 1-of-N SBT quorum is still rejected.
 - **Ordering guardrails.** These constrain the phases above and are release

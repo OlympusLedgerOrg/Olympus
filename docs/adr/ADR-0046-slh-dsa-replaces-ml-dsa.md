@@ -59,9 +59,13 @@ Findings from the source, against `origin/main` at `3bd5c5c`:
    checkpoint only if the BJJ signatures and the SLH-DSA signature all verify
    against pinned keys. A missing SLH-DSA signature is a rejection, not a
    downgrade. BJJ remains mandatory for the first wire v4 and bundle v5
-   release. [ADR-0048](ADR-0048-post-quantum-archival-suite.md) supersedes
-   its retention for the final archival format and defines the SBT and
-   quorum transition.
+   release. This AND rule is one verification path with two required
+   signatures, not a legacy compatibility path: under wire v4 a
+   classical-only checkpoint is rejected, and
+   [ADR-0048's acceptance scope](ADR-0048-post-quantum-archival-suite.md#acceptance-scope)
+   records the pre-v1 cutover. [ADR-0048](ADR-0048-post-quantum-archival-suite.md)
+   supersedes its retention for the final archival format and defines the
+   SBT and quorum transition.
 5. **The SLH-DSA key is pinned and persisted.** Its public key (32 to 64 bytes,
    by parameter set) goes in the trust list under ADR-0041's role-separated
    rotation. The signing key follows the same rule as the Ed25519 and BJJ
@@ -388,7 +392,9 @@ evidence-based rule is an open question.
 Each step passes the gate and builds on its own, and follows AGENTS.md. The
 envelope change is expand, migrate, contract: the new suite is added first,
 every caller moves to it, and only then is the old variant removed. Nothing is
-removed while a caller still names it.
+removed while a caller still names it. That is a build order for code, not an
+artifact compatibility window: nothing ships the ML-DSA suite, so no release
+verifies an ML-DSA artifact.
 
 1. This ADR.
 2. **Expand.** Add the SLH-DSA algorithm, suite, feature and exact-version
