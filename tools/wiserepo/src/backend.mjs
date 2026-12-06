@@ -85,11 +85,15 @@ function ollamaBaseUrl() {
 // qwen2.5-coder:7b-instruct: a 7.61B code-specialised model (5.5T code tokens,
 // 92 languages, HumanEval 88.4 / MBPP 83.5). Wiserepo's work is reading code and
 // reviewing diffs, which is what that training buys; the cost is ~4.7GB of
-// Q4_K_M weights and CPU-only inference (Ollama drops the Intel Arc iGPU unless
-// OLLAMA_IGPU_ENABLE=1), so a qa call over a 30-40KB file takes minutes. Set
-// WISEREPO_OLLAMA_MODEL to a smaller tag — e.g. qwen3.5:4b, pulled separately —
-// to trade review quality for speed; the 404 path names whichever tag is
-// configured, so a wrong value points at the fix.
+// Q4_K_M weights. Where they land decides the latency: a CUDA GPU with enough
+// free VRAM holds them all (size_vram == size) and loads in seconds, while on
+// CPU — no discrete GPU attached, or a model too big for the card — a qa call
+// over a 30-40KB file takes minutes. Ollama drops the Intel Arc iGPU
+// unless OLLAMA_IGPU_ENABLE=1, so the Arc cannot stand in for a discrete GPU;
+// `ollama ps` reports the split (PROCESSOR: "100% GPU", or "16%/84% CPU/GPU"
+// when the model spills). Set WISEREPO_OLLAMA_MODEL to a smaller tag — e.g.
+// qwen3.5:4b, pulled separately — to trade review quality for speed; the 404
+// path names whichever tag is configured, so a wrong value points at the fix.
 // The tag is named once, in tools/agent-policy/policy.json
 // (models.defaults.local), and derived here rather than repeated: the CLI, the
 // MCP server and the policy table therefore cannot drift apart, and a 404 still
