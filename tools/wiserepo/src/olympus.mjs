@@ -124,7 +124,9 @@ export async function getCircuitStatus() {
       ready: allReady,
       production_circuits_ready: productionReady,
       setup_needed: !productionReady,
-      setup_command: "cd proofs && bash setup_circuits.sh",
+      // The Groth16 ceremony is retired (ADR-0045) and its PTAU is no longer
+      // published, so there is no command that can provision these artifacts.
+      setup_command: null,
     },
   };
 }

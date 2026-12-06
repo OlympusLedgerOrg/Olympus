@@ -50,7 +50,7 @@ const CIRCUITS = {
     total: 2,
     ready: 0,
     setup_needed: true,
-    setup_command: "cd proofs && bash setup_circuits.sh",
+    setup_command: null,
   },
 };
 
@@ -231,7 +231,7 @@ describe("buildDigest", () => {
     assert.match(text, /CANOPY_RECOMPUTE_CAP=1024/);
     assert.match(text, /circuits: 0\/2 ready/);
     assert.match(text, /pending: document_existence, unified_canonicalization_inclusion_root_sign/);
-    assert.match(text, /cd proofs && bash setup_circuits\.sh/);
+    assert.match(text, /ceremony retired \(ADR-0045\)/);
     assert.match(text, /tier mid \(codex, GPT-6\.2 Astra\)/);
     assert.match(text, /local model not used: not a local-capable task class/);
     assert.match(text, /outputs: \.olympus-logs\/prework\/runs\/s\.log/);

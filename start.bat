@@ -55,9 +55,10 @@ if /i "%OLYMPUS_ENV%"=="dev" goto :devnotice
 goto :afterdevnotice
 :devnotice
 echo [Olympus] OLYMPUS_ENV=%OLYMPUS_ENV% - production startup gates are off.
-echo [Olympus] For a production run: complete the one-time ZK setup
-echo [Olympus]   (bash proofs/setup_circuits.sh - see docs/quickstart.md)
-echo [Olympus]   then start with OLYMPUS_ENV=production.
+echo [Olympus] A production run needs a real Groth16 ceremony bundle.
+echo [Olympus] That ceremony is retired (ADR-0045) and its PTAU is no
+echo [Olympus] longer published, so a fresh clone cannot satisfy those
+echo [Olympus] gates - see docs/quickstart.md.
 :afterdevnotice
 
 :: ── Build if binary is missing ────────────────────────────────────────────────

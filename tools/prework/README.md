@@ -9,7 +9,7 @@ a diff that does not exist before the work starts, so it stays manual.
 | command                                                    | what the digest keeps                                                                                                                                  |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `node tools/wiserepo/bin/wiserepo.mjs context`             | project + version, pinned constants (`LAZY_DEPTH`, `CANOPY_RECOMPUTE_CAP`, node/leaf prefixes), how many constants and leaf-hash implementations exist |
-| `node tools/wiserepo/bin/wiserepo.mjs circuits`            | how many ZK circuits are ready, which are still placeholders, and the `setup_circuits.sh` command when they are not                                    |
+| `node tools/wiserepo/bin/wiserepo.mjs circuits`            | how many ZK circuits are ready and which are still placeholders (the setup command is `null`: the ceremony is retired, ADR-0045)                                    |
 | `node tools/model-router/route.mjs "<task>" [--paths ...]` | the tier, agent and model the impending work belongs to, and why the local model is or is not allowed                                                  |
 
 None of the three calls a model and nothing leaves the machine. A run takes

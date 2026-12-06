@@ -194,8 +194,11 @@ export function buildDigest({ context, circuits, route, task, logPath, failures 
     const pending = Object.entries(circuits.circuits ?? {})
       .filter(([, entry]) => entry && entry.ready !== true)
       .map(([name]) => name);
-    const setup =
-      summary.setup_needed && summary.setup_command ? ` — ${summary.setup_command}` : "";
+    // setup_command is null now that the Groth16 ceremony is retired
+    // (ADR-0045); say so rather than printing a command that cannot run.
+    const setup = summary.setup_needed
+      ? ` — ${summary.setup_command ?? "ceremony retired (ADR-0045)"}`
+      : "";
     lines.push(
       `circuits: ${summary.ready}/${summary.total} ready` +
         (pending.length > 0 ? ` (pending: ${pending.join(", ")})` : "") +
