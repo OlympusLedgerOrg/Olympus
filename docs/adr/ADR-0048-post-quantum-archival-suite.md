@@ -1,0 +1,488 @@
+# ADR-0048: Post-quantum archival suite
+
+**Status:** Accepted (2026-12-06); implementation gated on readiness items
+(see [Acceptance scope](#acceptance-scope)).
+**Owner acceptance:** Approved 2026-12-06 in the [PR #1975 acceptance comment](https://github.com/OlympusLedgerOrg/Olympus/pull/1975#issuecomment-7451397664).
+The scope decisions in that approval are recorded in
+[Acceptance scope](#acceptance-scope); this ADR, not the comment, is the
+authoritative text.
+**Date:** 2026-12-05
+**Depends on acceptance of:** [ADR-0045](ADR-0045-leave-groth16.md),
+[ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md), and
+[ADR-0047](ADR-0047-post-quantum-requirements-per-artifact-class.md).
+
+## Decision
+
+Olympus-issued archival evidence will verify without a classical public-key
+assumption. Replace Baby Jubjub and Ed25519 evidence signatures with
+SLH-DSA. Retire the Circom circuits and remove BN254 pairings from the native
+Rust verifier, including the RISC Zero Groth16 wrapper's verifier parameters
+and trust root. Keep the pinned succinct RISC Zero canonicalization receipt.
+Tauri verifies it in native Rust and requires no WASM verifier. The canonicalization proof flow carries the
+receipt. Checkpoints, gossip, and record and checkpoint bundles carry paths
+and signatures. The receipt has its own proof-system and hash assumptions,
+independent of the Olympus ledger hash.
+
+Shor's algorithm attacks the discrete logarithms behind Baby Jubjub,
+Ed25519, and the BN254 groups used in Groth16. Poseidon is a hash
+and the same argument does not apply to it. Olympus used BN254 Poseidon for
+arithmetic-circuit efficiency. Once those circuits and field-based signatures
+are gone, BLAKE3 replaces Olympus's remaining Poseidon hashing and the
+Pedersen commitments built on Baby Jubjub, reducing the field and hash code we
+maintain and relying on the more established BLAKE-family design. The
+retirement removes an Olympus dependency on BN254 circuit arithmetic; it does
+not claim that Poseidon is broken. Poseidon instantiated over another field is
+possible and would be a different hash suite with new vectors. This decision
+leaves the RISC Zero receipt's internal hash choices to its pinned proof
+system.
+
+This applies to Olympus evidence and the trust history needed to verify it.
+Tor identity, HTTPS, RFC 3161 and Rekor timestamps retain their own
+assumptions. An external timestamp can be carried as separate evidence. A
+claim whose validity requires that classical timestamp or an old
+classical-only trust root cannot inherit the assurance of the SLH-DSA
+signature. A signing timestamp authenticates the issuer's statement of time.
+Historical trust requires independently authenticated chronology where the
+policy depends on chronology, as in ADR-0046.
+
+### Archival signature and trust policy
+
+Select **SLH-DSA-SHA2-192s** for the target archival suite. Its public key is
+48 bytes and its signature is 16,224 bytes. SHA2-256s uses a 64-byte key
+and a 29,792-byte signature. The smaller set saves 13,568 raw bytes per
+signature, before encoding, storage and gossip overhead. The larger set does
+not raise the collision-query bound for the 256-bit content and tree
+commitments. Follow FIPS 205 and
+pin the suite and signing context in the format. Require measurements of
+signing, verification, and encoded message size at actual artifact volumes
+before first emission. [FIPS 205, Table 2](https://doi.org/10.6028/NIST.FIPS.205)
+
+For collision-dependent claims, the 256-bit BLAKE3 commitments retain
+ADR-0047's ceiling of about 85 bits in the generic quantum query model
+(`2^(256/3)`, compared with `2^128` classical collision work). This is a
+query-cost estimate with strong quantum memory assumptions. It gives no
+estimate of the cost of a practical attack and no assurance level for the
+whole protocol. Signature categories, hiding, receipt soundness and
+collision resistance describe distinct properties.
+[Brassard, Høyer and Tapp](https://arxiv.org/abs/quant-ph/9705002)
+
+Every claim below that rests on a 256-bit BLAKE3 collision — the chunk
+commitment, the snapshot leaf and node hashes, the redaction commitment, the
+SBT credential commitment, and the byte-for-byte digest equality of the
+canonicalization composite — carries that ~85-bit generic query bound. It is
+not a 128-bit claim.
+
+On coordinated acceptance, this ADR resolves ADR-0046's 192s/256s choice in
+favor of 192s for archival evidence, including the first hybrid checkpoint
+format before it ships. Its hybrid AND rule remains mandatory for that
+format. ADR-0047's pinned-key, minimum-suite, vector and dependency gates
+carry forward. Its archival sidecars and operational ML-DSA proposals do not
+define the final archival suite. A live admin MAC is a separate
+authorization mechanism. The transfer-envelope KEM and deployment transport
+policies remain separate decisions.
+
+A verifier pins authorized keys, the expected authority role, and the
+minimum suite for each artifact class before accepting evidence. Public keys
+supplied by bundles are identifiers or hints. Rust, JavaScript, and Python
+entry points must resolve them against authenticated trust input wherever
+they verify these artifacts. Trust-list approvals and rotation history must
+root in independently provisioned post-quantum trust before they can
+authorize final-format evidence. Key persistence, key epochs, historical
+eligibility, revocation and domain separation carry forward.
+
+That trust input is ADR-0041's role-separated trust list, which is still
+Proposed and whose `TrustedIssuer` holds a Baby Jubjub key only. Phase 3
+therefore requires an accepted ADR-0041 amendment that gives trusted issuers
+and approval signers a pinned post-quantum key and suite. Until that
+amendment lands, final-format evidence can verify only against a statically
+pinned key set with no rotation. ADR-0041's approval profiles apply
+unchanged: `LocalOnly` may use threshold 1, `Production` requires
+threshold ≥ 2, and a production verifier rejects a `LocalOnly` policy.
+
+## Replacement commitments
+
+The following framing fixes the boundary between tree inputs and signed
+statements. Here `lp(x)` is a four-byte big-endian byte length followed by
+`x`. Hashes are raw 32-byte values. Integer fields use unsigned big-endian
+encoding as shown. Formats reject noncanonical encodings, unknown suites, and
+mixed tree or statement versions.
+
+### Snapshot tree and record statement
+
+Today `src-tauri/src/zk/snapshot.rs` uses a depth-20 Poseidon append tree
+whose leaves are record `original_root` values. The live opaque-file and
+segmentation-failure fallback still uses a depth-4 Poseidon root over
+field-reduced chunk digests. File ingest stores that root as
+`original_root`, which checkpoint construction and record bundle
+verification consume. ADR-0025 deprecates chunk-based redaction, while
+this ingest fallback still supplies snapshot leaves. `crates/olympus-crypto/src/ledger_snapshot.rs`
+mirrors the snapshot signing digest and
+`src-tauri/tests/snapshot_cross_crate_parity.rs` checks agreement.
+
+Replace the live fallback root with a separately domain-separated BLAKE3
+commitment over the ordered chunk digests. Pin the chunking, length,
+padding, and chunk domains in vectors. The depth-20 snapshot covers
+1,048,576 slots. Keep the 20 × 32-byte sibling hashes plus directions per
+record path. Replace the Poseidon signing left-fold with one BLAKE3 root
+statement digest, folded into the checkpoint's single SLH-DSA signature
+instead of a per-record signature. Signature growth is its own cost: 16,224
+bytes per SLH-DSA-SHA2-192s signature before encoding, amortized across
+every record the checkpoint covers. Canonicalization requests and responses
+carry the RISC Zero receipt; checkpoints and bundles omit it.
+
+```text
+leaf = BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))
+node = BLAKE3("OLY:SNAP:NODE:V1" || left || right)
+empty[0] = BLAKE3("OLY:SNAP:EMPTY:V1")
+empty[d+1] = node(empty[d], empty[d])
+root_statement = BLAKE3("OLY:SNAP:ROOT:V3" || lp(shard_id) || lp(snapshot_root)
+                        || u64be(size) || u64be(signed_at_unix))
+# checkpoint_sig is ADR-0046's single OLY:CHECKPOINT:PQ:V1 signature over
+# (root_statement, transition_attestation, smt_root_attestation)
+```
+
+`root_statement` is the checkpoint's statement component. The checkpoint's
+one SLH-DSA signature is ADR-0046 §3's `OLY:CHECKPOINT:PQ:V1` digest over
+that statement, the `TransitionAttestation` and the `SmtRootAttestation`;
+there is no second signature over the root alone, and ADR-0046 owns the
+exact preimage framing. One signature covers every leaf the root commits
+to. A record proves its position with its leaf, its 20 sibling hashes and
+direction bits. A standalone record bundle carries the root statement, both
+attestation statements, and the checkpoint signature and its key ID, so the
+combined digest can be rebuilt and the one signature verified; it mints no
+signature of its own. The verifier recomputes
+`leaf = BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))`
+from the record's fields, folds that leaf over the presented path and
+direction bits, and requires the result to equal the signed root it ships
+with. A bundle that presents a different leaf is rejected. An exporter that
+holds a path frozen at an earlier size recomputes it under the signed root
+rather than pairing the two. Its direction bits must derive the claimed
+`snapshot_index`, and `snapshot_index < size`. A record ingested after the
+latest checkpoint cannot produce a signed bundle until the next checkpoint
+covers it; the exporter returns a retryable error rather than an unsigned
+bundle. The checkpoint's `signed_at_unix` is the authenticated signing time
+for every record the root covers; the record's own ingest time is not
+separately signed in this format, and a claim that needs it must carry
+separate evidence. This is the amortized design ADR-0047 §2 requires:
+SLH-DSA belongs on roots and rare statements, never on per-record ingest,
+so record ingest performs no archival signing. The root, size and time
+belong in the statement; an individual leaf is bound by its path instead.
+Putting the root inside a leaf would make computing the root circular.
+Recursively deriving empty subtree roots keeps a default subtree
+consistent with ordinary folding. No field reduction participates in
+either hash. Fixed-width integers (`size`, `signed_at_unix`) are bare
+`u64be` with no length prefix; only variable-length and hash fields use
+`lp`.
+
+Keep depth 20, capacity 1,048,576, zero-based indices and leaf-to-root path
+order. Require 20 siblings and direction bits, derive the index from the
+bits, enforce `index < size <= 2^20`, and require an append path to address
+`index == size - 1`. Fold the same path with the empty leaf and the appended
+leaf to reconstruct the prior and resulting signed roots under the same tree
+suite. Verify the statement against the pinned authority for the shard. Use
+new domains for checkpoint, transition, persistence-challenge and SMT
+attestation messages that refer to the new roots. The existing BLAKE3 parser
+SMT hash layout stays as specified in ADR-0044 and ADR-0005.
+
+### Append acceptance
+
+A verifier keeps, per `shard_id`, the accepted chain of verified
+`(size, root)` entries and its head (root, size, authority key epoch). The
+authority and epoch are authenticated on every transition; the pin is the
+post-quantum `CheckpointAuthority` entry added by the Phase 3 ADR-0041
+amendment, or the static pinned key set until that amendment lands. A
+realm-governed shard additionally requires its ADR-0042 realm binding and
+epoch. A key rotation adds an epoch and does not start a new chain: the
+first transition under a new pinned key must still chain to the head, or it
+is a fork.
+
+A verifier with no accepted chain boots on the first transition that
+verifies under the pinned authority and folds its path correctly, at any
+size, and records its resulting root as the shard's anchor. This is trust on
+first use under that authority: a verifier that sees a fork first anchors on
+it. A deployment that needs a fixed starting root pins one out of band,
+which removes that residual risk.
+
+A transition is handled as follows.
+
+- **Extend.** Accept it when `size == head_size + 1`, its authority is the
+  pinned authority for the shard, and its `prior_root` equals the head root.
+  Its resulting root and size are appended to the chain and become the head.
+- **Already held.** If its resulting `(size, root)` is already in the
+  accepted chain and the statement verifies under an authorized key, accept
+  it idempotently. When the chain holds a predecessor at `size - 1`, its
+  `prior_root` must equal that predecessor; for the bootstrap anchor, the
+  statement must be the byte-identical one already held. Return the held
+  checkpoint, verify the leaf and path, and leave the chain unchanged.
+  Duplicate gossip and a re-delivery of an accepted transition take this
+  path, not the fork path.
+- **Fork or rollback.** Reject every other transition. A transition at
+  `head_size + 1` whose `prior_root` differs from the head root, a different
+  root at a size that is already held, and a `size <= head_size` whose
+  resulting root is not already held are all forks or rollbacks. A rejected
+  transition never advances the chain and is recorded as equivocation for
+  that peer.
+- **Out of order.** A transition more than one position above the head
+  cannot be chained. Hold it in a bounded reorder set of at most 64 positions
+  per shard, and apply it only once every lower position links to the head.
+  Drop and refetch a statement more than 64 positions ahead of the head, or
+  one whose predecessor is refused. A held statement never advances the
+  chain. Freshness here is a position bound, not a wall-clock one:
+  `signed_at_unix` orders statements but is not a trusted clock, and
+  ADR-0046 owns chronological trust.
+
+### Redaction and credential commitments
+
+For the ADR-0030 segment table, derive 32-byte `content` from framed segment
+identity and bytes using domain-separated BLAKE3. Derive 32-byte
+`blinding` with a separate keyed BLAKE3 domain and secret, binding the
+document and segment identity. Preserve the format-specific segmenter,
+segment ordering, signed table, and the variable-depth fold rules.
+
+```text
+C    = BLAKE3("OLY:REDACT:COMMIT:V1" || lp(content) || lp(blinding))
+leaf = BLAKE3("OLY:REDACT:LEAF:V1" || C)
+node = BLAKE3("OLY:REDACT:NODE:V1" || left || right)
+```
+
+Hidden inputs rely on pseudorandom blinding, secret custody and keeping
+hidden openings out of exported bundles. Binding relies on collision
+resistance. The replacement gives up Pedersen additivity. The Rust
+verifier's additivity exercise is a conformance test. Before replacing the
+commitment, check all issuance, zero-blinding, opening, aggregation, and
+verification callers for reliance on linearity or current point encodings.
+Publish opening and hidden-segment vectors. Use a separately versioned,
+domain-separated commitment for SBT openings and keep issuance,
+co-signature, and revocation messages distinct.
+
+### Section commitments
+
+Delete the Poseidon section-commitment equation with the unified circuit
+and its verifier branches after ADR-0045's receipt-plus-path verifier is
+wired. It must verify the pinned succinct receipt and caller's source
+commitment, authenticate the shard SMT root with a pinned authority, and
+compare the proven leaf's `value_hash` to the journal's `canonical_digest`
+byte-for-byte. The file-ingest parser SMT
+(`src-tauri/src/api/ingest/files/parser_smt.rs`) uses the file-content digest.
+Before enabling
+the composite, verify which JSON ingest path supplies the matching
+canonical digest. If the recipes differ, Phase 4 must bind the actual
+ingest recipe in a new guest image and pin it under ADR-0040 before
+shipping the composite. Delete the section equation only after the
+authenticated byte equality is enforced.
+
+## Quorum approvals
+
+The framing defined under [Replacement commitments](#replacement-commitments)
+applies. An SBT claim of M-of-N approval is a set of post-quantum approvals,
+not an issuer signature. Each distinct member of the pinned roster signs the same
+32-byte message:
+
+```text
+roster_entry = lp(suite_id) || lp(pubkey_bytes)
+approval = BLAKE3("OLY:SBT:QUORUM:V3" || lp(claim_id)
+                  || u32be(threshold) || u32be(roster_size)
+                  || Σ roster_entry)
+approval_sig = SLH-DSA-SHA2-192s(approval)
+```
+
+`claim_id` is the 32-byte credential commitment (`commit_id` in the current
+format). `suite_id` is the suite's stable wire name, UTF-8 and `lp`-framed
+as in the ADR-0035 envelope, and `pubkey_bytes` is that member's pinned
+public key for the suite. The roster is sorted and deduplicated by
+`roster_entry` before hashing, as `quorum_cosign_message` canonicalizes the
+BJJ signer set; `roster_size` is the deduplicated count. The message binds
+the credential and its pinned quorum parameters, so neither the threshold
+nor the roster can be changed after approval without invalidating every
+collected signature. The verifier rebuilds the message from the pinned
+credential row's roster and threshold, never from values carried beside the
+signatures, and rejects the claim if that reconstruction differs. The digest
+is signed as the message in the suite's pure mode, as for the snapshot
+statement. A verifier counts at most one approval per distinct roster member
+and rejects the claim unless at least `threshold` members signed this exact
+message.
+
+SBT quorum credentials require 2 ≤ M ≤ N with N ≥ 2. Issuance must reject a
+request outside that bound, and verification must reject a
+credential whose pinned `quorum_threshold` or roster violates it, using the
+threshold pinned on the credential row. This is separate from ADR-0041's
+`LocalOnly` 1-of-1 configuration, which covers local checkpoint and
+trust-list signing and never authorizes an SBT quorum credential.
+
+## Sequencing and release gates
+
+0. Accept ADR-0045, ADR-0046, ADR-0047 and this retirement decision together
+   for implementation, with this ADR resolving the archival-suite choice
+   and final cutover. This PR records the decisions for owner acceptance.
+1. Introduce `StatementSigner` and `verify_statement` around the existing
+   BJJ call sites. Use the current call-site inventory as the starting
+   point. Preserve emitted bytes, acceptance rules, and existing
+   fixtures at this seam.
+2. Version and bind the byte statements for the checkpoint, both
+   attestations, quorum, gossip and bundle. Coordinate the first
+   federation wire v4 and checkpoint bundle v5 release with ADR-0046's
+   mandatory hybrid check and pinning. Carry the SLH-DSA signature once
+   over the checkpoint and both attestation statements, as ADR-0046 §3
+   defines the combined digest.
+3. Move SBT issuers and trust-list signers to the new suite. One issuer
+   signature covers issuer-backed credentials. A claim of M-of-N approval
+   still requires explicit, pinned, post-quantum approvals by M distinct
+   members of the signed roster, each signing the message defined under
+   [Quorum approvals](#quorum-approvals), which fixes 2 ≤ M ≤ N with N ≥ 2
+   at issuance and verification using the threshold pinned on the credential
+   row, and keeps ADR-0041's `LocalOnly` 1-of-1 configuration separate from
+   SBT quorum credentials. An issuer signature authenticates the issuer's
+   assertion and cannot stand in for those approvals. Measure the separate
+   wire cost of threshold evidence.
+4. Switch the depth-20 snapshot and live chunk fallback commitments,
+   record bundle evidence (the root statement, both attestation statements,
+   the checkpoint signature and key ID, and the record path), append
+   transitions, and persistence challenge.
+   Complete the receipt-to-SMT binding gate before removing the section
+   equation. Bind the tree suite to the checkpoint format.
+5. Move archival Ed25519 paths to SLH-DSA, including redaction releases,
+   dataset headers and sidecars, and anchor statements. For live admin
+   requests, use a separately scoped keyed BLAKE3 MAC preserving replay
+   and freshness enforcement.
+6. Replace `derive_api_key_from_bjj` and other BJJ-derived secrets with
+   independently generated 32-byte secret material and purpose-separated
+   derivation. Version the key epoch and document provisioning, migration,
+   revocation and rotation of live credentials.
+7. Switch redaction and SBT commitments and their bundle schemas. Check
+   the producer and every supported reader against the same vectors.
+8. Remove Circom/Groth16 support and obsolete Olympus dependencies as their
+   last consumers leave. Audit all supported build graphs and verifier
+   entry points for the retired path, including `babyjubjub-permissive`,
+   `light-poseidon`, the direct `ark-bn254` and `ark-ff` dependencies where
+   used only by retired code, `babyJubjub.ts`, `PEDERSEN_H_PREFIX` and
+   `SBT_OPEN_PREFIX`. `risc0-groth16` stays as an unused transitive dependency
+   of `risc0-zkvm` and keeps its own `ark-bn254` 0.5.0 until an upstream
+   feature change or patch removes it; track that before claiming the BN254
+   link is gone. Update the AGENTS.md invariants in that
+   removal PR.
+
+### Versions and rollback
+
+| Release | Required evidence |
+| --- | --- |
+| Federation wire **v4** + checkpoint bundle **v5** | Existing classical signatures **and** the pinned SLH-DSA signature |
+| Federation wire **v5** + checkpoint bundle **v6** | BLAKE3 snapshot fold + pinned SLH-DSA-only checkpoint signatures |
+
+Each emitted semantic break has its own version. A missing signature required
+by the version is a verification failure.
+
+Before first emission, disable staged emission or revert the release.
+After first emission, pause affected producers, preserve artifacts and
+trust history, and fix forward. Verifiers keep enforcing each version's
+required suite throughout recovery.
+
+A pre-production hash reset starts a fresh lineage. Preserve prior
+exports or databases for local audit as needed. Treating the prior root as
+a root of the new hash suite or re-signing old evidence as proof of its
+original time would create a false continuity claim. A deployment that
+needs continuity across the hash change requires a separate decision
+before cutover.
+
+Each implementation phase is a focused crypto PR with top-tier review
+under AGENTS.md. Update active producers, Rust and JavaScript verifiers,
+and affected Python APIs together. Generate shared vectors for each changed
+format once and check them in every supported reader. Include mutations of
+paths, indices, roots, domains, timestamps, suite tags and trust pins.
+Require the full `verify-gate` for each diff and the four AGENTS.md
+`proofs/` checks while Circom remains. Before claiming an artifact meets
+this ADR, verify it offline using independently provisioned trust and
+exercise its normal export and import paths.
+
+## Acceptance scope
+
+The owner approved this ADR and ADR-0045 to ADR-0047 on 2026-12-06 against a
+pre-v1, single-developer baseline with no external production artifacts. The
+approval fixes the following scope.
+
+- **No legacy migration bridge.** There is no dual-version acceptance
+  window, no Poseidon-to-BLAKE3 continuity checkpoint, and no path that
+  re-signs or re-roots prior evidence. Existing dev fixtures are
+  regenerated under the new formats, and the pre-production hash reset
+  starts a fresh lineage as described under
+  [Versions and rollback](#versions-and-rollback). This does not remove a
+  release: wire v4 + bundle v5 still requires the classical signatures
+  **and** the pinned SLH-DSA signature, and wire v5 + bundle v6 is
+  SLH-DSA-only. Each version is accepted by exact match; neither is a
+  bridge to the other.
+- **Parameters.** SLH-DSA-SHA2-192s and 256-bit BLAKE3 are accepted. The
+  BLAKE3 output is not widened. The ~85-bit generic quantum collision bound
+  stays printed on every claim that rests on a 256-bit BLAKE3 collision;
+  declining to widen the output does not remove the bound from those claims.
+- **1-of-1 dev key configuration.** Local development runs checkpoint and
+  trust-list signing with one key under ADR-0041's `LocalOnly` profile. The
+  wire formats and verifiers still carry and enforce explicit M-of-N
+  approvals and pinned key epochs, so no schema change is needed for
+  multi-operator deployment, and a production verifier rejects a
+  `LocalOnly` policy. This is separate from SBT quorum co-signatures:
+  [Quorum approvals](#quorum-approvals) fixes the bound at issuance and
+  verification, so a 1-of-N SBT quorum is still rejected.
+- **Ordering guardrails.** These constrain the phases above and are release
+  gates, not new phases.
+  1. Native Rust path-index validation (20 siblings, index derived from the
+     direction bits, `index < size <= 2^20`) lands with tests before any
+     change removes a Groth16 verification path, including the ADR-0045
+     circuit removals and Phase 8.
+  2. The byte and canonical-JSON encoding of every new commitment and
+     statement is pinned in shared vectors in the same change that swaps in
+     the BLAKE3 commitment, and before the Poseidon section equation is
+     deleted.
+
+Acceptance records the decision. These readiness items gate the first
+implementation PR that emits a new format, and stay open until each is
+recorded:
+
+- trust provisioning and key-epoch plan reviewed;
+- rollback rehearsal recorded;
+- verifier readiness (Rust, JavaScript, Python) recorded;
+- Phase 0 validation passes.
+
+## Consequences
+
+- Olympus archival evidence stops depending on discrete-logarithm hardness.
+  Its forgery resistance rests on SLH-DSA under pinned trust, and its
+  collision-dependent claims on 256-bit BLAKE3 at the ~85-bit generic
+  quantum bound.
+- Every checkpoint row, gossip envelope and bundle grows by at least one
+  16,224-byte raw signature. Record ingest grows by none: one checkpoint
+  signature covers every record the checkpoint commits to, and a standalone
+  record bundle re-carries it and the statements it binds. Explicit
+  post-quantum M-of-N approvals add one signature per approving member.
+- A record's exact ingest time is no longer separately signed. The
+  checkpoint's `signed_at_unix` is the authenticated upper bound for every
+  record it covers.
+- The pre-production cutover starts a fresh lineage. Prior dev roots are not
+  evidence under the new suite.
+- Redaction loses Pedersen additivity, and no proof system is ready for a
+  future hiding requirement.
+- Phase 3 depends on an ADR-0041 amendment that does not yet exist.
+- `risc0-groth16` and its `ark-bn254` remain linked through `risc0-zkvm`
+  until upstream changes, so "no BN254 in the build graph" cannot yet be
+  claimed.
+- The field, curve and circuit code Olympus maintains shrinks once Phase 8
+  completes.
+
+## Alternatives considered
+
+- **SLH-DSA-SHA2-256s.** It is the envelope suite implemented today. It
+  costs 13,568 more raw bytes per signature. The owner judged category 3
+  sufficient for archival forgery resistance at the measured artifact
+  volumes; signature category and the hash collision bound are separate
+  properties, and neither choice changes the bound.
+- **SLH-DSA SHAKE variants.** Both are in FIPS 205. SHA2 is chosen for
+  hardware acceleration on verifiers; nothing else in Olympus depends on the
+  choice.
+- **ML-DSA.** Rejected by ADR-0046 for archival signatures in favor of a
+  hash-based assumption.
+- **Poseidon over another field.** It would be a new hash suite with new
+  vectors, kept only for circuits that this decision removes.
+- **Keeping Groth16 or RISC Zero's Groth16 wrapper.** The BN254 pairing is
+  classical and fails the archival post-quantum requirement (ADR-0045).
+- **A dual-version bridge with continuity checkpoints.** Rejected for the
+  pre-v1 baseline: no external artifacts need continuity, and a bridge would
+  create a false continuity claim across the hash change. A deployment that
+  needs continuity requires a separate decision.

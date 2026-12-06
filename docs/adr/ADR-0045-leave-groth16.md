@@ -1,6 +1,6 @@
 # ADR-0045: Leave Groth16 — signed plain Merkle paths replace every Circom circuit
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-06)
 **Date:** 2026-12-02
 **Supersedes (on acceptance):** the Groth16 half of ADR-0040; the
 `federation_quorum` "next-phase" posture in `src-tauri/Cargo.toml`.
@@ -8,10 +8,9 @@
 ## Context
 
 Olympus still carries four Circom circuits proven with Groth16 over BN254
-(`proofs/circuits/`). The owner wants off Groth16 entirely and does not want
-RISC Zero's own Groth16 wrapper either, because that wrapper is a second,
-separately trusted setup. This ADR decides how each circuit leaves. It is a
-decision document only. No code changes with it.
+(`proofs/circuits/`). Olympus is retiring Groth16, including RISC Zero's
+wrapper, because the classical BN254 pairing does not meet the archival
+post-quantum requirement. This ADR decides how each circuit leaves.
 
 Two facts frame the decision.
 
@@ -320,13 +319,15 @@ trusted without it.
      (`src-tauri/src/federation/mod.rs:60`). Version 4 removes
      `groth16_proof` and `public_signals` and makes `append_transition`
      required at the type level rather than only by the runtime check
-     (`federation/verify.rs:84-88`). The exact-match version gate
+     (`federation/verify.rs:84-88`). ADR-0046 also requires the SLH-DSA
+     signature and key ID in v4. The exact-match version gate
      (`federation/verify.rs:128-134`) already rejects mixed-version peers, so
      the federation upgrades together. That is acceptable before production.
    - **Checkpoint bundle.** `olympus-checkpoint-bundle/v5` removes the
      `groth16` block (`checkpoint_bundle.rs:47`, `:125-132`, `:555-566`) and the
-     "no Groth16 proof" refusal (`:178-185`), and adds nothing:
-     `append_transition` already carries the existence evidence.
+     "no Groth16 proof" refusal (`:178-185`). The existing
+     `append_transition` carries the existence evidence. ADR-0046 adds the
+     required SLH-DSA signature and key ID.
      `docs/checkpoint-bundle-schema.md`, `verify.js`, `verifiers/rust` and the
      Python client move to v5 in the same PR. Verifiers stop accepting v4,
      because a v4 bundle's `groth16` block would be checked against a vkey no
@@ -352,19 +353,66 @@ trusted without it.
      statement above, and `unified_canonicalization_inclusion_root` returns
      `410` with a pointer to it.
 
-5. **Off Groth16 entirely, and no RISC Zero Groth16 wrapper.** After the last
-   PR, no BN254 pairing verifier is linked: `ark-groth16`, `ark-circom`, the
-   snarkjs helper and the vendored circomlib go. RISC Zero receipts stay
-   succinct-only. Both verifiers already reject non-succinct receipts
+5. **Off Groth16 entirely, and no Olympus use of the RISC Zero wrapper.**
+   After the last PR, no Olympus path loads or calls a BN254 pairing verifier:
+   the direct `ark-groth16` and `ark-circom` dependencies, the snarkjs helper
+   and the vendored circomlib go. RISC Zero receipts stay succinct-only. One
+   transitive link remains: `risc0-zkvm` 3.1.0 unconditionally depends on
+   `risc0-groth16` 3.0.6, which brings `ark-groth16` 0.5.0 and `ark-bn254`
+   0.5.0 into both dependency graphs and builds. Nothing loads or calls it;
+   removing it needs an upstream feature change or a patch. ADR-0048 phase 8
+   tracks that. RISC Zero ran its own
+   Groth16 ceremony. Its wrapper still relies on the security of the
+   classical BN254 pairing.
+   [RISC Zero security model](https://dev.risczero.com/api/3.0/security-model)
+   Both verifiers already reject non-succinct receipts
    (`src-tauri/src/zk/canonicalization.rs:130`, `:223`,
    `verifiers/rust/src/canonicalization.rs:128`), but both verifier contexts
    still register Groth16 verifier parameters
    (`src-tauri/src/zk/canonicalization.rs:42-48`,
-   `verifiers/rust/src/canonicalization.rs:198-208`). This decision removes
-   `.with_groth16_verifier_parameters(...)` from both, so the wrapper's trust
-   root is not even loaded, and adds a test that a Groth16-wrapped receipt for
-   the pinned image is rejected. The BJJ curve stays: it is the signature
-   curve, not a SNARK, and needs no setup.
+   `verifiers/rust/src/canonicalization.rs:198-208`). The fixture host tool's
+   `strict_verifier_context` registers them too
+   (`proofs/zkvm/canonicalization/host-tools/src/main.rs:341-347`). This
+   decision removes `.with_groth16_verifier_parameters(...)` from all three,
+   so the wrapper's trust root is not even loaded, and adds a test that a Groth16-wrapped receipt for
+   the pinned image is rejected. Baby Jubjub remains in the intermediate
+   signature format. [ADR-0048](ADR-0048-post-quantum-archival-suite.md) supersedes that choice for final
+   archival evidence.
+
+## Amendment proposed by ADR-0048
+
+[ADR-0048](ADR-0048-post-quantum-archival-suite.md) defines the end state after
+this Groth16 retirement. The plain-path/BJJ descriptions above describe
+the intermediate evidence format. For the first federation wire v4 and
+checkpoint bundle v5 release, ADR-0046 requires the checkpoint's SLH-DSA
+signature and key ID alongside the classical signatures. Verifiers require
+both under pinned keys. ADR-0048 selects SHA2-192s for that archival
+signature. The subsequent BLAKE3 snapshot and SLH-DSA-only release uses
+new tree and signature domains, federation wire v5 and checkpoint bundle
+v6. Native Rust checks the final snapshot path and timestamped statement
+against the pinned authority. The JavaScript and Python paths use the
+same suite and trust policy where they verify this evidence.
+
+Tauri and the offline Rust verifier keep the native succinct
+canonicalization receipt verifier, pinned to the guest image and the
+receipt's own context. They reject every other receipt variant. The Groth16
+wrapper's verifier parameters are removed from all three contexts (Constraint
+5), so the wrapper's trust root is not loaded. The `risc0-groth16` crate
+itself remains an unused transitive dependency of `risc0-zkvm` 3.1.0 until an
+upstream feature change or patch drops it; ADR-0048 phase 8 tracks that, and
+the BN254 link is not claimed gone. The canonicalization proof flow
+carries these receipts. Checkpoint and record bundles carry paths and
+signatures. Before enabling the new composite, confirm the real JSON
+ingest recipe supplies the digest required by step 4. If the recipes
+differ, pin a new guest image that binds the ingest recipe before shipping
+Phase 4. Delete the Poseidon section equation and signal check with the
+unified circuit only after verification checks both the authenticated shard
+SMT root in step 3 and the byte equality in step 4.
+
+The depth-20 path length, index binding and append semantics carry through
+the BLAKE3 cutover. ADR-0048 defines the new leaf and node domains and the
+separate timestamped statement, and requires a fresh lineage for the
+pre-production hash-suite cutover.
 
 ## Sequencing
 
@@ -440,16 +488,21 @@ native Windows, where the setup script does not run.
   invariant.
 - **"Two names that mislead"** loses its second half once the unified stem is
   gone.
-- The leaf-hash, SMT, canonical JSON, insert-only, quorum-domain and
-  attestation invariants are unchanged.
+- The leaf-hash, SMT, canonical JSON and insert-only invariants are unchanged
+  by this ADR. The quorum-domain and attestation messages keep their current
+  domains in the intermediate format; ADR-0048 defines new domains for the
+  final format.
 
 ## Consequences
 
-- Olympus no longer depends on a single-contributor trusted setup. Every
-  remaining check rests on BJJ, Ed25519, BLAKE3, Poseidon as a hash, and the
-  RISC Zero STARK, none of which needs a setup.
-- The JS offline verifier becomes complete, with no hand-off to a Rust pairing
-  step. Verification is the same on every OS.
+- Olympus no longer depends on its single-contributor Groth16 setup. The
+  intermediate format retains BJJ, Ed25519, and Olympus Poseidon.
+  [ADR-0048](ADR-0048-post-quantum-archival-suite.md) supersedes their retention for final archival
+  evidence. BLAKE3 and the RISC Zero succinct receipt carry forward.
+- The JS offline verifier checks checkpoint and bundle signatures on every OS,
+  with no hand-off to a Rust pairing step. The canonicalization composite keeps
+  its native-Rust succinct-receipt check under ADR-0048, so that one path still
+  delegates.
 - No proving runs in checkpoint emission, gossip or record export, so native
   Windows producers lose nothing and the build needs no circuit artifacts.
 - Hiding is given up where it was nominal. Relying parties see the leaf and
@@ -457,9 +510,9 @@ native Windows, where the setup script does not run.
 - The canonicalization composite gets a stronger statement (inclusion under a
   signed root) at the cost of a new binding equation and possibly a guest
   change.
-- Federation and both bundle formats take one coordinated breaking change.
-  Before production that is acceptable. After it would need a dual-version
-  window this ADR does not design.
+- Federation and the bundle formats take a coordinated breaking change
+  for Groth16 retirement. The subsequent BLAKE3 snapshot cutover has
+  separate versions under ADR-0048.
 - A future need for real hiding (for example private set membership for SBT
   holders) has no proof system ready. It would need its own ADR and would start
   from a transparent system, not from Groth16.
@@ -474,7 +527,8 @@ native Windows, where the setup script does not run.
   roughly 1,000× larger artifacts, and Poseidon in RISC-V, all to prove facts
   that need neither hiding nor succinctness.
 - **Wrap receipts with RISC Zero's Groth16 for compact on-chain-style
-  verification.** Rejected by owner constraint: it is a second trusted setup.
+  verification.** The wrapper's classical BN254 pairing assumption fails the
+  archival post-quantum requirement.
 - **A transparent SNARK such as PLONK with KZG, or Halo2 with IPA.** KZG still
   needs a universal setup. IPA does not, but it is another circuit stack to
   audit. Neither is needed when the statements have nothing to hide.

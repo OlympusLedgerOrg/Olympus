@@ -1,6 +1,6 @@
 # ADR-0047: Post-quantum requirements per artifact class
 
-**Status:** Proposed (2026-12-03). **Decision document only** — no code, no dependency, no migration, no wire-format change.
+**Status:** Accepted (2026-12-06). **Decision document only** — no code, no dependency, no migration, no wire-format change.
 
 **Builds on:** [ADR-0031](ADR-0031-transition-attestations-insert-only-ledger.md)
 (transition attestations), [ADR-0044](ADR-0044-smt-root-attestation.md) (SMT
@@ -11,11 +11,11 @@ root attestation), [ADR-0035](ADR-0035-crypto-agility-signature-envelopes.md)
 (leaving Groth16), and the "The Quantum Adversary" section of
 [`docs/threat-model.md`](../threat-model.md).
 
-**Related decision:** [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md) specifies
-SLH-DSA-SHA2-256s for hybrid signature envelopes and own-checkpoints. The
-algorithm candidates below remain design inputs for later review. Where they
-overlap ADR-0046 or would reintroduce ML-DSA, they require a separate decision
-before implementation.
+**Related decisions:** [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md) defines
+the mandatory hybrid checkpoint transition. [ADR-0048](ADR-0048-post-quantum-archival-suite.md) selects
+SLH-DSA-SHA2-192s for archival evidence, including the first hybrid
+checkpoint format, and defines the final retirement policy. The existing
+experimental envelope below still implements SHA2-256s.
 
 ## Context
 
@@ -65,7 +65,13 @@ a defined period), **future re-verification** (a verifier who was not present
 must still be able to decide authenticity later), **both**, or **neither**
 (the check is live and short-lived, or it is integrity of public data only).
 
-| Artifact class | Required property | Today | Required post-quantum leg | Enforced at |
+The **Today** column describes the current implementation. The **Required
+post-quantum leg** column records this ADR's original candidates. For the
+archival transition and final suite, follow [ADR-0048](ADR-0048-post-quantum-archival-suite.md), including
+its combined checkpoint statement and explicit M-of-N approvals. This
+ADR's digest bound and verifier gates still apply.
+
+| Artifact class | Required property | Today ([transition in ADR-0048](ADR-0048-post-quantum-archival-suite.md#sequencing-and-release-gates)) | Required post-quantum leg ([archival policy in ADR-0048](ADR-0048-post-quantum-archival-suite.md#archival-signature-and-trust-policy)) | Enforced at |
 | --- | --- | --- | --- | --- |
 | Ingest record leaf and SMT node | Integrity only, over time | BLAKE3-256 | None. No signature can raise the hash ceiling (§3). | None (hash-only; the ~85-bit bound in §3). |
 | File-commit snapshot (`snapshot_root`) | Future re-verification | BJJ EdDSA-Poseidon over the signed Poseidon `snapshot_root` | SLH-DSA-SHA2-192s over the same root | Lazy-bundle read verifier. |
@@ -74,12 +80,12 @@ must still be able to decide authenticity later), **both**, or **neither**
 | SMT root attestation (`OLY:SMT:ROOT:V1`, ADR-0044, migration 0060) | Future re-verification | BJJ EdDSA-Poseidon over the shard's `BLAKE3` root bound to `(ledger_root, tree_size)` | SLH-DSA-SHA2-192s over the same digest | Evidence verifier suite policy. |
 | Peer checkpoint and federation gossip | Future re-verification, peer authenticity | BJJ statement plus a Tor onion identity (Ed25519) | SLH-DSA-SHA2-192s sidecar, and a post-quantum peer key in the peer registry | Federation receiver policy: a missing leg is a refusal, not a downgrade. |
 | Checkpoint bundle (`olympus-checkpoint-bundle/v4`, v5 after ADR-0045) | Future re-verification | Ed25519, BJJ statement, BLAKE3 anchor | The checkpoint's SLH-DSA leg, carried in the bundle | Bundle verifier, Rust and JavaScript. |
-| Record (zk) bundle, standalone | Future re-verification | BJJ `snapshot_sig` plus the inclusion proof | Its own SLH-DSA-SHA2-192s leg, because a standalone bundle may not carry the checkpoint | Bundle verifier. |
+| Record (zk) bundle, standalone | Future re-verification | BJJ `snapshot_sig` plus the inclusion proof | The ADR-0046 checkpoint signature (and key ID) over the root statement and both attestation statements, re-carried with the path; no per-record signature | Bundle verifier. |
 | Dataset header and sidecar (`olympus-manifest`) | Future re-verification | Ed25519 on the live path; separate pinned hybrid API | ML-DSA-65 operational leg plus SLH-DSA-192s archival leg; **both** keys pinned | `DatasetHeader::verify`, the CLI, and the JavaScript verifier. |
 | Redaction bundle | Future re-verification of the release decision | Ed25519 over the segment table, Pedersen and Poseidon commitments | SLH-DSA-SHA2-192s over the release statement | Redaction verifier. The **confidentiality** of the hidden content is a separate requirement this ADR does not meet (§4, §"Non-goals"). |
-| SBT credential | Future re-verification and authorization | BJJ EdDSA over a `BLAKE3-XOF`-derived scalar (`m = BLAKE3-XOF(64) mod l`) | An issuer SLH-DSA-192s leg over the credential statement; ML-DSA-65 optional per signer | Trusted issuers (ADR-0041) plus the credential verifier. |
+| SBT credential | Future re-verification and authorization | BJJ EdDSA over a `BLAKE3-XOF`-derived scalar (`m = BLAKE3-XOF(64) mod l`) | An issuer SLH-DSA-192s leg over the credential statement; ML-DSA-65 optional per signer. **Superseded for the final format by ADR-0048**: SLH-DSA-SHA2-192s only, and an issuer signature cannot stand in for M-of-N approvals. | Trusted issuers (ADR-0041) plus the credential verifier. |
 | Trust list (`TrustListSnapshotV1`, ADR-0041) | Future re-verification | BJJ EdDSA approvals over the 32-byte `snapshot_digest` | SLH-DSA-SHA2-192s over the same digest | Trust and quorum resolution, with pinned approval signers. |
-| Federation quorum co-signature | Future re-verification | Explicit BJJ M-of-N set (the authoritative check) | ML-DSA-65 per signer (3,309 B each) **or** one issuer SLH-DSA-192s over the credential; never N × 16 KB by default | Credential verifier. |
+| Federation quorum co-signature | Future re-verification | Explicit BJJ M-of-N set (the authoritative check) | ML-DSA-65 per signer (3,309 B each) **or** one issuer SLH-DSA-192s over the credential; never N × 16 KB by default. **Superseded for the final format by ADR-0048**, which requires explicit post-quantum approvals by M distinct roster members. | Credential verifier. |
 | Signed admin request (`SignedRequestV1`) | Neither — live authorization (five-minute freshness, replay cache) | Ed25519 | None. If a hybrid leg is carried, both keys must be pinned. | Signed-request middleware. |
 | Operator identity and API key | Neither — live authentication | API key derived from the BJJ private key; the BJJ **public** key is stored | None for the format. Identities must be re-rooted or rotated at the transition. | Authentication plus a rotation plan (open question). |
 | Ceremony and protocol manifest | Future re-verification | Manifest digests with contributor and coordinator signatures | SLH-DSA-SHA2-192s over the manifest digest | Production ceremony gate. |
@@ -239,12 +245,18 @@ Until then, the experimental suites stay `experimental: true`.
 - **Use a KEM as an identity or a signature.** Rejected: category error, and
   ADR-0038 already says so.
 
+The two questions this ADR could not settle — the standalone record bundle's
+leg and the post-quantum shape of a quorum — are resolved for the final
+format by [ADR-0048](ADR-0048-post-quantum-archival-suite.md): a standalone
+record bundle re-carries the checkpoint signature and the statements it binds
+instead of minting a per-record signature, and a quorum is explicit
+post-quantum approvals by M distinct roster members signing
+`OLY:SBT:QUORUM:V3` (see its [Quorum
+approvals](ADR-0048-post-quantum-archival-suite.md#quorum-approvals)
+section).
+
 ## Open questions
 
-- Whether a standalone record bundle carries its own SLH-DSA leg (the
-  recommendation here) or references a post-quantum-signed checkpoint root.
-- The post-quantum shape of a quorum: per-signer ML-DSA, one issuer SLH-DSA,
-  or both.
 - Whether federal or national-security-adjacent deployment is a goal. If it is,
   CNSA 2.0 requires ML-DSA-87 and ML-KEM-1024, and explicitly does not
   approve SLH-DSA for any national-security use.
