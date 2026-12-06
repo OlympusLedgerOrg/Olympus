@@ -221,11 +221,12 @@ authenticated byte equality is enforced.
 8. Remove Circom/Groth16 support and obsolete Olympus dependencies as their
    last consumers leave. Audit all supported build graphs and verifier
    entry points for the retired path, including `babyjubjub-permissive`,
-   `light-poseidon`, `ark-bn254`, `ark-ff` where used only by retired
-   code, `babyJubjub.ts`, `PEDERSEN_H_PREFIX` and `SBT_OPEN_PREFIX`.
-   `risc0-groth16` stays as an unused transitive dependency of `risc0-zkvm`
-   until an upstream feature change or patch removes it; track that before
-   claiming the BN254 link is gone. Update the AGENTS.md invariants in that
+   `light-poseidon`, the direct `ark-bn254` and `ark-ff` dependencies where
+   used only by retired code, `babyJubjub.ts`, `PEDERSEN_H_PREFIX` and
+   `SBT_OPEN_PREFIX`. `risc0-groth16` stays as an unused transitive dependency
+   of `risc0-zkvm` and keeps its own `ark-bn254` 0.5.0 until an upstream
+   feature change or patch removes it; track that before claiming the BN254
+   link is gone. Update the AGENTS.md invariants in that
    removal PR.
 
 ### Versions and rollback
