@@ -57,12 +57,17 @@ $env:WISEREPO_OLLAMA_MODEL = 'qwen2.5-coder:3b'
 Avoid the 14B and larger models on this machine: they may fit on disk but leave
 too little RAM for Windows, Tauri, and Wiserepo at the same time.
 
-Note that Ollama drops the Intel Arc iGPU here ("dropping integrated GPU; to
-enable, set OLLAMA_IGPU_ENABLE=1"), so inference is CPU-only unless you opt in —
-and CPU is slow enough that a `qa` call over `crates/olympus-crypto/src/lib.rs`
-(34 KB) takes **10–14 minutes** of wall clock (polled from a background run, not
-timed; `bin/eval.mjs` prints exact per-question seconds). The rates behind that
-are in the measured A/B below.
+A discrete GPU attached over Thunderbolt takes the whole model: with the RTX
+2070 Super eGPU this machine loads the 7B as 5.47 GB with `size_vram` equal to
+`size` — nothing on the CPU — and answers in seconds. Without one, Ollama drops
+the Intel Arc iGPU here ("dropping integrated GPU; to enable, set
+OLLAMA_IGPU_ENABLE=1") and inference falls back to the CPU, which is slow enough
+that a `qa` call over `crates/olympus-crypto/src/lib.rs` (34 KB) takes **10–14
+minutes** of wall clock (polled from a background run, not timed; `bin/eval.mjs`
+prints exact per-question seconds). The rates behind that are in the measured
+A/B below. `ollama ps` shows where a model actually landed: its `PROCESSOR`
+column reads `100% GPU`, or a split such as `16%/84% CPU/GPU` when the model
+does not fit and spills to system RAM.
 
 ### `qwen3.5:4b` is not recommended here (settled — read before re-proposing)
 
@@ -89,8 +94,9 @@ looks on paper (newer tag, smaller download). Three reasons, heaviest first:
 
 No speedup ratio for the 4B was ever measured on this box, so the "it will be
 faster" half of the argument has never had evidence behind it. When latency is
-the real complaint, the measured levers are `OLLAMA_IGPU_ENABLE=1` (the A/B
-below — roughly 7× prefill) and the 3B tag; both stay inside the
+the real complaint, the measured levers are `OLLAMA_IGPU_ENABLE=1` (only with
+no discrete GPU attached — the A/B below, roughly 7× prefill) and the 3B tag;
+both stay inside the
 code-specialised family. If someone does benchmark `qwen3.5:4b` against the
 default with `bin/eval.mjs`, record the numbers here and revisit — until then,
 this is the decision, and a re-pull is not progress.
@@ -110,12 +116,14 @@ an option:
 | KV cache per token | 160 KiB | `/api/show`: 40 blocks × 8 KV heads × 128 head-dim × 2 tensors × 2 B |
 | KV cache at 8K / 16K / 32K | 1.25 / 2.5 / 5.0 GiB | the line above × window |
 | resident at `num_ctx 16384` | **8.23 GB** | `/api/ps` `size` |
-| of that, in iGPU VRAM | 7.56 GB | `/api/ps` `size_vram` |
+| of that, in Arc iGPU VRAM | 7.56 GB | `/api/ps` `size_vram` |
 | read from system RAM | 0.67 GB | the difference — the spill |
 | first load / warm answer | 29 s / 7.5 s | smoke run on one allowlisted doc, correct verbatim quotes |
 
-The comparison is the default tag, which is 5.47 GB *fully* in the iGPU at the
-same window. granite spends 8.23 GB there mostly on context, not weights: its KV
+These figures were taken when the Arc 140V was the only GPU attached; the RTX
+2070 Super is now the device Ollama picks, and the 8 GB budget the argument
+below turns on is that card's. The comparison is the default tag, which is
+5.47 GB *fully* resident at the same window. granite spends 8.23 GB there mostly on context, not weights: its KV
 cache is 160 KiB/token against `qwen2.5-coder:7b-instruct`'s 56 KiB (40 blocks ×
 8 KV heads against 28 × 4), i.e. 2.5 GiB of the residency at 16K. The remaining
 ≈5.55 GB is weights plus compute buffers, so an 8K window would need ≈6.9 GB —
@@ -133,10 +141,14 @@ swap — a bigger tag is not a better answer, and the harness is the only thing
 here that could say either way. Digest seen for this tag: `f586c02fdecd…`; a
 re-pull changes it, which is why runs record it.
 
-### Hardware: iGPU yes, NPU no
+### Hardware: eGPU first, then iGPU, NPU never
 
-This is a Core Ultra (Arc 140V iGPU + NPU) laptop, and Ollama uses neither by
-default.
+This is a Core Ultra (Arc 140V iGPU + NPU) laptop with an RTX 2070 Super in a
+Razer Core X enclosure on Thunderbolt. Ollama prefers the discrete CUDA card:
+the 7B lands entirely in its 8 GB as 5.47 GB (`size_vram` equal to `size`) and
+the Arc is not used at all. The A/B below predates the eGPU and is kept because
+it is the only measured CPU-against-GPU comparison on this machine; read "iGPU"
+in it as the GPU attached at the time.
 
 **Measured A/B (same machine, same prompt, two runs per arm, one cold daemon per
 arm).** A fixed `qa`-shaped prompt — 9,440 tokens from the 34 KB
@@ -145,12 +157,17 @@ its own port, with `num_ctx 16384`, `temperature 0` and `keep_alive 0`, so no ru
 inherited a warm prompt cache. The only difference between the arms was
 `OLLAMA_IGPU_ENABLE`:
 
-| | CPU (`=0`) | iGPU (`=1`) | iGPU ÷ CPU |
+| | CPU (`=0`) | Arc iGPU (`=1`) | iGPU ÷ CPU |
 | --- | --- | --- | --- |
 | **prefill** | 16.9 tok/s (482 s, 668 s) | 130 tok/s (64 s, 84 s) | ~7.7× |
 | **generation** | 3.0 tok/s | 8.8 tok/s | ~2.9× |
 | model load | 13.5 s | 13–18 s | — |
 | placement (`api/ps`) | `vram=0.00 GB` | `vram=5.64 GB` (100 %) | — |
+
+Both arms ran with no discrete GPU attached, so this compares the CPU against
+the Arc only. With the RTX 2070 Super eGPU connected, Ollama selects the CUDA
+device and reaches neither arm — `OLLAMA_IGPU_ENABLE` changes nothing on that
+configuration.
 
 Reproducing this needs no harness. `POST /api/chat` with `stream: false`,
 `"keep_alive": 0`, `"options": {"num_ctx": 16384, "num_predict": 160,
@@ -187,13 +204,16 @@ Prefill is the rate that decides whether this tool is usable.
 
 Two separate facts about the hardware:
 
-- **iGPU is worth turning on.** Ollama drops integrated GPUs unless
-  `OLLAMA_IGPU_ENABLE=1`. **Nothing in this repo sets it** — it is a user
-  environment variable on the machine these figures come from (`setx
-  OLLAMA_IGPU_ENABLE 1`, then restart the daemon), and the daemon proves it took
-  by logging `inference compute … library=Vulkan … type=iGPU` at startup instead
-  of `dropping integrated GPU`. The gain is almost entirely **prefill** (see the
-  table above), consistent with published Arc 140V figures (~173 tok/s).
+- **iGPU only matters when no discrete GPU is attached.** Ollama drops
+  integrated GPUs unless `OLLAMA_IGPU_ENABLE=1`. **Nothing in this repo sets
+  it** — it is a user environment variable on the machine these figures come
+  from (`setx OLLAMA_IGPU_ENABLE 1`, then restart the daemon), and the daemon
+  proves it took by logging `inference compute … library=Vulkan … type=iGPU` at
+  startup instead of `dropping integrated GPU`. The gain is almost entirely
+  **prefill** (see the table above), consistent with published Arc 140V figures
+  (~173 tok/s). **With the RTX 2070 Super eGPU attached this lever buys
+  nothing**: a CUDA device is preferred and takes the whole model, so inference
+  never lands on the Arc.
 - **NPU is not usable.** Ollama has no Intel NPU backend (ollama/ollama #19535
   confirms there is still no path), so no environment variable reaches it. Even
   where reachable — llama.cpp's OpenVINO backend supports Intel NPUs — a 7B
@@ -202,8 +222,10 @@ Two separate facts about the hardware:
   on Core Ultra Series 2 prompts beyond 1024 tokens with a 7B model want more
   than 16 GB of RAM, which this machine does not have.
 
-To measure the iGPU claim rather than repeat it, run the same question twice
-(before and after the reboot) and compare wall clock:
+To measure the iGPU claim rather than repeat it — with the RTX 2070 Super
+disconnected, because otherwise that card takes the model and the Arc never
+loads — run the same question twice (before and after the reboot) and compare
+wall clock:
 
 ```bash
 node bin/eval.mjs --limit 1
@@ -546,6 +568,33 @@ recorded on the prompt the tool now sends. A one-sample run is still allowed; it
 just reports `samples per case 3 -> 1` as a provenance difference. This run
 recorded `worktree dirty`, which is correct — the eval's own files were
 uncommitted at the time.
+
+#### On the card itself (2026-12-05)
+
+The 2026-11-27 table above was measured on the Arc with 1.2 GB held back to
+imitate the 2070. With the RTX 2070 Super attached as an eGPU the imitation is
+unnecessary, and the same tag measures as follows:
+
+| quantity | value | source |
+| --- | --- | --- |
+| residency | 5.47 GB, `size_vram` == `size` (100 % GPU) | `/api/ps` |
+| first load / warm reload | 16.2 s / 10–300 ms | `load_duration` |
+| generation | ~72 tok/s | `eval_count / eval_duration`, 117 calls |
+| soak | 21 min, 117 generations, 79,550 tokens, no crash | back-to-back calls, no idle gaps |
+| card after the soak | 56.7 °C, rate flat from first call to last | `nvidia-smi` |
+
+Roughly double the Arc's ~34 tok/s, and the two full reloads in the middle of
+that run (one of 8 s) did not move the rate.
+
+The soak is also the first evidence about the enclosure rather than the card.
+The Thunderbolt-to-PCIe bridge in the Razer Core X (`8086:15da`, PCI Express
+Downstream Switch Port) had been logging WHEA-Logger ID 17 corrected errors
+continuously — 9,318 in two days — and across the 21 minutes above, including
+those reloads, no further event was recorded. A sustained *game* on the same
+link behaves differently: this machine logged an uncorrectable PCIe error
+(bugcheck `0x124`, Parameter 1 = 4) after about 20 minutes of frame streaming.
+Inference is the safe workload on this enclosure; continuous frame traffic is
+not.
 
 #### Blocked cases
 
