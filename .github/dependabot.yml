@@ -97,10 +97,21 @@ updates:
       - dependency-name: "icu_casemap"
       - dependency-name: "icu_properties"
       - dependency-name: "unicode-properties"
+      # babyjubjub-permissive (a test dependency here) imports
+      # crypto-bigint's modular::constant_mod, removed in 0.6+, so a bump
+      # rewrites that crate's shared manifest and cannot compile (#1776).
+      - dependency-name: "crypto-bigint"
+        versions: [">=0.6"]
       # olympus-crypto is a path dependency here; its num-bigint major
       # follows the root workspace (see the "/" entry, #1758).
       - dependency-name: "num-bigint"
         versions: [">=0.5"]
+      # The root workspace's proof code takes rand 0.8's RngCore + CryptoRng,
+      # and ark-std 0.6 is on rand 0.8 in this lockfile. A bump from here only
+      # rewrites babyjubjub-permissive's shared dev-dependency and leaves that
+      # rand in place (audit L-21); rand moves only with arkworks (#1867).
+      - dependency-name: "rand"
+        versions: [">=0.9"]
   - package-ecosystem: "cargo"
     directory: "/fuzz"
     schedule:
