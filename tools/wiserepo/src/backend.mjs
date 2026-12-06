@@ -298,6 +298,8 @@ async function withTimeout(url, options, timeoutMs, consume) {
   try {
     const res = await fetch(url, {
       ...options,
+      // Redirects would bypass the loopback check on the initial URL.
+      redirect: "error",
       signal: controller.signal,
       dispatcher: MODEL_DISPATCHER,
     });
@@ -436,6 +438,7 @@ const modelInfoCache = new Map();
 async function digestFromTags(model) {
   try {
     const res = await fetch(`${ollamaBaseUrl().replace(/\/+$/, "")}/api/tags`, {
+      redirect: "error",
       dispatcher: MODEL_DISPATCHER,
       signal: AbortSignal.timeout(10_000),
     });
@@ -456,6 +459,7 @@ async function showModel(model) {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model }),
+      redirect: "error",
       dispatcher: MODEL_DISPATCHER,
       signal: AbortSignal.timeout(10_000),
     });
