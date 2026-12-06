@@ -1,49 +1,12 @@
 #!/usr/bin/env node
 /**
- * Independent JavaScript verifier for Olympus checkpoint bundles.
- *
- * Implements the command documented in docs/court-evidence.md §3:
- *
- *   node verify.js verify-checkpoint --bundle <bundle.json>
- *
- * Bundle schema: docs/checkpoint-bundle-schema.md (v4).
- *
- * Runs six independent JS-side checks, then emits the exact command for the
- * separate Rust Groth16 check. Exit 0 covers only the checks performed here.
- *
- *   1. Anchor digest reconstruction (BLAKE3 over the domain-separated
- *      OLY:CHECKPOINT_ANCHOR:V2 field tuple).
- *   2. Ed25519 verify over `anchor_hash` bytes (strict RFC 8032 / FIPS 186-5
- *      via @noble/curves — `zip215: false`, matching the Rust `verify_strict`).
- *   3. BJJ-EdDSA-Poseidon verify over the complete scoped v2 statement (local iden3-compatible
- *      primitives, byte-compatible with the Rust babyjubjub-permissive
- *      signer the desktop uses).
- *   4. Append-consistency witness (Poseidon one-leaf-append + BJJ-EdDSA over
- *      OLY:SNAPSHOT:PERSIST:V1, ADR-0031).
- *   5. BLAKE3 CD-HS-ST SMT root attestation (BJJ-EdDSA over OLY:SMT:ROOT:V1,
- *      ADR-0044) — independently ties the shard's BLAKE3 parser-bound SMT
- *      subtree root to this checkpoint's (ledger_root, tree_size).
- *   6. Groth16 over BN254 — first BINDS the proof's public signals to the
- *      authenticated checkpoint (signals[0] == ledger_root, signals[2] ==
- *      tree_size) as a hard JS gate, then prints the cargo invocation the Rust
- *      verifier crate (`cargo run -p olympus-verifier`) exposes for the pairing;
- *      the operator runs that out-of-band. The JS verifier itself is
- *      deliberately kept snarkjs-free at runtime. The binding is essential: the
- *      Rust CLI checks only the pairing over the signals it is handed and cannot
- *      see the checkpoint, so without it a valid proof for an unrelated tree
- *      would pass.
- *
- * Exit codes:
- *   0  all checks passed
- *   1  one or more verifiable checks failed (signature reject, hash
- *      mismatch, etc.)
- *   2  malformed bundle / parse error / missing dependency
+ * Verify an Olympus checkpoint bundle v5 using an out-of-band SHA2-256s key.
+ * The result uses a static, present-time pin.
  */
-
 "use strict";
 
 const fs = require("fs");
-const path = require("path");
+const { verifyCheckpointPq } = require("./slh_dsa.js");
 const { blake3 } = require("@noble/hashes/blake3.js");
 const { ed25519 } = require("@noble/curves/ed25519.js");
 const { buildEddsa, buildPoseidon, bjjInPrimeSubgroup } = require("./circom_compat.js");
@@ -175,6 +138,10 @@ function requireLowerHex(value, name, length) {
 
 function validateBundleEncoding(bundle) {
   requireObject(bundle, "bundle");
+  const pq = requireObject(bundle.pq_signature, "bundle.pq_signature");
+  requireLowerHex(pq.key_id_hex, "bundle.pq_signature.key_id_hex", 64);
+  requireLowerHex(pq.signature_hex, "bundle.pq_signature.signature_hex", 59_584);
+  if ("groth16" in bundle) throw new Error("v5 bundles do not carry a Groth16 block");
   const checkpoint = requireObject(bundle.checkpoint, "bundle.checkpoint");
   const bjj = requireObject(bundle.bjj_eddsa_poseidon, "bundle.bjj_eddsa_poseidon");
   const pubkey = requireObject(bjj.pubkey, "bundle.bjj_eddsa_poseidon.pubkey");
@@ -282,9 +249,9 @@ function validateBundleEncoding(bundle) {
   requireCanonicalFr(smtRoot.message, "bundle.smt_root_attestation.message");
 }
 
-function checkpointSigningMessage(checkpoint) {
+function checkpointStatementDigest(checkpoint) {
   const enc = new TextEncoder();
-  const digest = blake3(
+  return blake3(
     concatBytes(
       STATEMENT_DOMAIN,
       new Uint8Array([FORMAT_VERSION]),
@@ -296,7 +263,10 @@ function checkpointSigningMessage(checkpoint) {
       lp(enc.encode(checkpoint.authority_pubkey_hash)),
     ),
   );
-  return littleEndianBigInt(digest) % BN254_SCALAR_MODULUS;
+}
+
+function checkpointSigningMessage(checkpoint) {
+  return littleEndianBigInt(checkpointStatementDigest(checkpoint)) % BN254_SCALAR_MODULUS;
 }
 
 // ── check #1: anchor digest reconstruction ────────────────────────────────────
@@ -465,7 +435,7 @@ async function verifyAppendTransition(block, checkpoint, pubkey) {
   if (!bjjInPrimeSubgroup(sig.R8) || !eddsa.verifyPoseidon(eddsa.F.e(message), sig, A)) {
     return { ok: false, detail: "append transition BJJ signature is invalid" };
   }
-  return { ok: true };
+  return { ok: true, digest };
 }
 
 // ── check #5: BLAKE3 SMT root attestation (ADR-0044) ──────────────────────────
@@ -497,7 +467,7 @@ async function verifySmtRootAttestation(block, checkpoint, pubkey) {
   if (!bjjInPrimeSubgroup(sig.R8) || !eddsa.verifyPoseidon(eddsa.F.e(message), sig, A)) {
     return { ok: false, detail: "SMT root attestation BJJ signature is invalid" };
   }
-  return { ok: true };
+  return { ok: true, digest };
 }
 
 // ── CLI ───────────────────────────────────────────────────────────────────────
@@ -507,24 +477,30 @@ function parseArgs(argv) {
   if (argv[0] !== "verify-checkpoint") {
     die(
       2,
-      `usage: node verify.js verify-checkpoint --bundle <bundle.json>\n` +
+      `usage: node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <64-byte hex>\n` +
         `unknown subcommand: ${argv[0] || "(none)"}`,
     );
   }
   let bundlePath = null;
+  let pqPublicKey = null;
   for (let i = 1; i < argv.length; i++) {
     if (argv[i] === "--bundle") {
       bundlePath = argv[++i];
+    } else if (argv[i] === "--pq-public-key") {
+      pqPublicKey = argv[++i];
     } else {
       die(2, `unknown argument: ${argv[i]}`);
     }
   }
   if (!bundlePath) die(2, "missing required --bundle <path>");
-  return { bundlePath };
+  if (!pqPublicKey || !/^[0-9a-f]{128}$/.test(pqPublicKey)) {
+    die(2, "required --pq-public-key must be 128 lowercase hex characters");
+  }
+  return { bundlePath, pqPublicKey: fromHex(pqPublicKey) };
 }
 
 async function main() {
-  const { bundlePath } = parseArgs(process.argv.slice(2));
+  const { bundlePath, pqPublicKey } = parseArgs(process.argv.slice(2));
   let bundle;
   try {
     bundle = JSON.parse(fs.readFileSync(bundlePath, "utf8"));
@@ -533,7 +509,7 @@ async function main() {
   }
 
   // Schema gate — refuse mixed versions.
-  if (bundle.schema !== "olympus-checkpoint-bundle/v4") {
+  if (bundle.schema !== "olympus-checkpoint-bundle/v5") {
     die(2, `unsupported bundle schema: ${bundle.schema}`);
   }
   if (
@@ -618,98 +594,21 @@ async function main() {
     `OK   [5/6 SMT root attestation] BLAKE3 CD-HS-ST subtree root reconstructed + signed`,
   );
 
-  // ── Check 6: bind Groth16 public signals to the checkpoint, then print the
-  //             Rust groth16 invocation ────────────────────────────────────
-  // The Groth16 pairing itself is deliberately delegated to the independent
-  // Rust verifier crate to avoid pulling snarkjs at runtime. But that CLI only
-  // checks the pairing over whatever `public.json` it is handed — it cannot see
-  // this checkpoint. So a bundle carrying a perfectly valid `document_existence`
-  // proof for an UNRELATED tree would pass the Rust step. We therefore bind the
-  // proof's public signals to the authenticated checkpoint HERE, as a hard JS
-  // gate that runs before the hand-off, mirroring the Rust federation receive
-  // path (src-tauri/src/federation/verify.rs: parse_fr(ledger_root)==signals[0]
-  // and Fr::from(tree_size)==signals[2]).
-
-  // Bundle v2 is pinned to the document-existence circuit and vkey.
-  const expectedCircuit = "document_existence";
-  const expectedVkeyRef = "proofs/keys/verification_keys/document_existence_vkey.json";
-  if (bundle.groth16.circuit !== expectedCircuit) {
-    die(2, `unsupported bundle.groth16.circuit: ${JSON.stringify(bundle.groth16.circuit)}`);
-  }
-  if (bundle.groth16.vkey_ref !== expectedVkeyRef) {
-    die(2, `unsupported bundle.groth16.vkey_ref: ${JSON.stringify(bundle.groth16.vkey_ref)}`);
-  }
-
-  // `document_existence` declares public-signal order [root, leafIndex, treeSize]
-  // (proofs/circuits/document_existence.circom). Validate the shape/encoding as
-  // canonical decimal field elements before binding — a malformed signals array
-  // is a parse error (exit 2), a well-formed one that disagrees with the signed
-  // checkpoint is a verification failure (exit 1).
-  const signals = bundle.groth16.public_signals;
-  if (!Array.isArray(signals) || signals.length !== 3) {
-    die(2, "bundle.groth16.public_signals must be a 3-element [root, leafIndex, treeSize] array");
-  }
-  let signalRoot;
-  let signalTreeSize;
-  try {
-    signalRoot = requireCanonicalFr(signals[0], "bundle.groth16.public_signals[0] (root)");
-    requireCanonicalFr(signals[1], "bundle.groth16.public_signals[1] (leafIndex)");
-    signalTreeSize = requireCanonicalUnsignedDecimal(
-      signals[2],
-      "bundle.groth16.public_signals[2] (treeSize)",
-      I64_MAX,
-    );
-  } catch (e) {
-    die(2, `malformed Groth16 public signals: ${e.message}`);
-  }
-  // Compare as normalized field elements / integers, NOT raw strings. Both the
-  // signal and the checkpoint field are canonical decimal Fr strings (validated
-  // above and in validateBundleEncoding), so reduce mod the BN254 scalar field
-  // and compare BigInts — exactly the field-element equality the Rust side does.
-  const checkpointRoot = BigInt(bundle.checkpoint.ledger_root) % BN254_SCALAR_MODULUS;
-  const checkpointTreeSize = BigInt(bundle.checkpoint.tree_size);
   if (
-    signalRoot % BN254_SCALAR_MODULUS !== checkpointRoot ||
-    signalTreeSize !== checkpointTreeSize
+    !verifyCheckpointPq(
+      pqPublicKey,
+      {
+        statement: checkpointStatementDigest(bundle.checkpoint),
+        transition: transition.digest,
+        smtRoot: smtRootCheck.digest,
+      },
+      fromHex(bundle.pq_signature.key_id_hex),
+      fromHex(bundle.pq_signature.signature_hex),
+    )
   ) {
-    console.error(
-      "FAIL [6/6 Groth16 binding]: Groth16 public signals do not match the signed " +
-        "checkpoint (root/tree_size) — " +
-        `signals root=${signals[0]} treeSize=${signals[2]} vs ` +
-        `checkpoint ledger_root=${bundle.checkpoint.ledger_root} tree_size=${bundle.checkpoint.tree_size}`,
-    );
-    process.exit(1);
+    die(1, "FAIL [6/6 SLH-DSA]: checkpoint signature or trusted key ID did not verify");
   }
-  console.log("OK   [6/6 Groth16 binding] public signals bound to checkpoint (root + tree_size)");
-
-  // Writing the snapshot files lets the operator run the cargo command verbatim.
-  const tmpDir = fs.mkdtempSync(path.join(require("os").tmpdir(), "olympus-bundle-"));
-  const proofPath = path.join(tmpDir, "proof.json");
-  const signalsPath = path.join(tmpDir, "public.json");
-  fs.writeFileSync(proofPath, JSON.stringify(bundle.groth16.proof));
-  fs.writeFileSync(signalsPath, JSON.stringify(bundle.groth16.public_signals));
-
-  // The guidance below is a POSIX-shell command. Quote every argument so
-  // bundle data and temporary paths cannot alter its structure.
-  function shellEscape(arg) {
-    return "'" + arg.replace(/'/g, "'\\''") + "'";
-  }
-
-  console.log(`OK   [6/6 Groth16 pairing] pending — run the independent Rust verifier:`);
-  console.log("");
-  console.log(`     ${shellEscape("cd")} ${shellEscape("verifiers/rust")}`);
-  console.log(
-    `     ${["cargo", "run", "--release", "--", "verify"].map(shellEscape).join(" ")} \\`,
-  );
-  console.log(`         ${shellEscape("--circuit")} ${shellEscape(expectedCircuit)} \\`);
-  console.log(`         ${shellEscape("--vkey")} ${shellEscape(`../../${expectedVkeyRef}`)} \\`);
-  console.log(`         ${shellEscape("--proof")} ${shellEscape(proofPath)} \\`);
-  console.log(`         ${shellEscape("--public-signals")} ${shellEscape(signalsPath)}`);
-  console.log("");
-  console.log(
-    `JS-side checks passed, incl. public-signal binding. Run the Groth16 pairing step above.`,
-  );
-  process.exit(0);
+  console.log("OK   [6/6 SLH-DSA] pinned-key, present-time verification");
 }
 
 main().catch((e) => {

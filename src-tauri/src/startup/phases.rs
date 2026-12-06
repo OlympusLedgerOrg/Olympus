@@ -419,12 +419,6 @@ pub(crate) async fn run_server_bringup(
             app_state.anchor_http.clone(),
             crate::state::secret_bytes(&app_state.bjj_authority_key).copied(),
             app_state.bjj_authority_pubkey,
-            // Red-team CR-5 / PR E: the cron is now
-            // the canonical own_checkpoint producer
-            // (runs `prove_existence` per tick) so
-            // it needs the proofs_dir alongside the
-            // BJJ key.
-            app_state.proofs_dir.clone(),
         )
     });
 

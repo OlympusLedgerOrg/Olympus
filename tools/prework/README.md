@@ -47,8 +47,13 @@ entries are separable from hand-run ones.
 
 The hook always exits `0`. A missing `node_modules`, a malformed payload or a
 tool that throws must never block an edit; the digest says which command did not
-answer (`skipped: context: …`) and the work continues. There is no path where it
-modifies tracked files.
+answer (`skipped: context: …`) and the work continues. There is no path where
+_prework itself_ modifies a tracked file. One inherited setting can still write
+one: the router appends its decision line to `OLYMPUS_ROUTE_LOG_PATH` when that
+variable is set (see [`tools/agent-policy/log.mjs`](../agent-policy/log.mjs)),
+and a value pointing inside the checkout — `package.json`, say — is a tracked
+file. Leave it unset to keep the log in the gitignored
+`.olympus-logs/route-report.jsonl`.
 
 ## Registering it
 
@@ -77,7 +82,12 @@ modifies tracked files.
   permanent path (for example `~/.agents/olympus-prework.mjs`), set
   `PREWORK_ROOT` or the default path inside it to this checkout, and point the
   host at `node "<that path>"`. It exits 0 when the script is absent, pins `cwd`
-  to the checkout, and forwards a payload when the host sends one.
+  to the checkout, and forwards a payload when the host sends one. It forwards
+  extra arguments too (so `--claude-json` can be pinned in the hook command),
+  and picks the reply format itself: Claude Code's payload carries
+  `hook_event_name`, so the shim asks for the `hookSpecificOutput` envelope for
+  it and plain text for every other host. `PREWORK_CLAUDE_JSON=1`/`=0` overrides
+  that guess when a host changes shape.
 
   `tools/prework/prework.mjs` anchors itself to its own checkout too, so a
   manual run from a subdirectory still reads the right tree.
@@ -94,6 +104,7 @@ modifies tracked files.
 | `PREWORK_DISABLE=1`        | skip the hook entirely (any value except `0`)              |
 | `--force`                  | ignore the once-per-session mark                           |
 | `--claude-json`            | emit `{"hookSpecificOutput": …}` instead of plain text     |
+| `PREWORK_CLAUDE_JSON=1`    | shim only: force the hook envelope (or `=0` for plain text) |
 | `--stdin`                  | read the hook payload (one JSON object) from stdin         |
 | `--task "…"` `--paths a,b` | manual run with an explicit task instead of a hook payload |
 

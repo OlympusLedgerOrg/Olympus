@@ -28,6 +28,9 @@ pub mod redaction;
 #[cfg(feature = "signature-envelope")]
 pub mod signature_envelope;
 
+#[cfg(feature = "slh-dsa")]
+pub mod checkpoint_pq;
+
 pub mod request_envelope;
 
 /// ADR-0041 trust-list types + canonical encoders. Dependency-free (BLAKE3 over

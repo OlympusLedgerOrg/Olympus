@@ -116,10 +116,20 @@ fn checkpoint(ledger_root: &str, tree_size: i64, ts: i64) -> PeerCheckpoint {
         tree_size,
         checkpoint_timestamp: ts,
         authority_pubkey_hash: "0".to_owned(),
-        groth16_proof: serde_json::json!({"pi_a": []}),
-        public_signals: vec![],
-        // This DB-layer test bypasses cryptographic verification, but wire v3
-        // rows must still satisfy the schema's non-null evidence invariant.
+        pq_signature: Some(
+            olympus_tauri_lib::anchoring::checkpoint_pq::CheckpointPqWire {
+                key_id_hex: "01".repeat(32),
+                signature_hex: "02".repeat(29_792),
+            },
+        ),
+        smt_root_attestation: Some(olympus_tauri_lib::federation::checkpoint::SmtRootWire {
+            root_hex: "03".repeat(32),
+            signature: BjjSignatureWire {
+                r8x: "1".into(),
+                r8y: "2".into(),
+                s: "3".into(),
+            },
+        }),
         append_transition: Some(AppendTransitionWire {
             previous_root_hex: "0".repeat(64),
             appended_leaf_hex: "0".repeat(64),

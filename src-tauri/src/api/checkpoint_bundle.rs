@@ -5,7 +5,7 @@
 //! Red-team C1 closure: the documented `node verify.js verify-checkpoint
 //! --bundle <bundle.json>` command had no producer. This route reads the
 //! `own_checkpoints` row by id, validates its pinned historical signing key and
-//! signatures, and returns a v4 bundle with an append-consistency witness and
+//! signatures, and returns a v5 bundle with an append-consistency witness and
 //! a BLAKE3 CD-HS-ST SMT root attestation (ADR-0044).
 //!
 //! All cryptographic fields the JS verifier hashes/signs are returned as
@@ -55,7 +55,7 @@ pub struct CheckpointBundle {
     pub smt_root_attestation: SmtRootAttestationBlock,
     pub ed25519: Ed25519Block,
     pub anchor_hash: AnchorHashBlock,
-    pub groth16: Groth16Block,
+    pub pq_signature: crate::anchoring::checkpoint_pq::CheckpointPqWire,
 }
 
 #[derive(Serialize)]
@@ -134,15 +134,6 @@ pub struct AnchorHashBlock {
     pub recompute_doc: &'static str,
 }
 
-#[derive(Serialize)]
-pub struct Groth16Block {
-    pub scheme: &'static str,
-    pub circuit: &'static str,
-    pub vkey_ref: &'static str,
-    pub proof: serde_json::Value,
-    pub public_signals: serde_json::Value,
-}
-
 // ── Handler ───────────────────────────────────────────────────────────────────
 
 async fn get_checkpoint_bundle(
@@ -196,8 +187,6 @@ struct LoadedCheckpoint {
     signature_s: String,
     ed25519_pubkey_hex: String,
     ed25519_signature_hex: String,
-    proof: serde_json::Value,
-    public_signals: Vec<String>,
 }
 
 async fn load_checkpoint_bundle(
@@ -229,16 +218,6 @@ async fn load_checkpoint_bundle(
              Bundles require both signature layers; this row was emitted \
              before OLYMPUS_INGEST_SIGNING_KEY / BJJ authority key was \
              configured.",
-        ));
-    };
-
-    let (Some(proof), Some(signals)) = (row.groth16_proof.as_ref(), row.public_signals.as_ref())
-    else {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Checkpoint has no Groth16 proof. Bundles require a complete \
-             document_existence proof; this row was emitted before \
-             OLYMPUS_PROOFS_DIR was configured / setup_circuits.sh ran.",
         ));
     };
 
@@ -310,8 +289,6 @@ async fn load_checkpoint_bundle(
     let signature_s = s.to_owned();
     let ed25519_pubkey_hex = ed_pk.to_owned();
     let ed25519_signature_hex = ed_sig.to_owned();
-    let proof = proof.clone();
-    let public_signals = signals.clone();
 
     Ok(LoadedCheckpoint {
         row,
@@ -324,8 +301,6 @@ async fn load_checkpoint_bundle(
         signature_s,
         ed25519_pubkey_hex,
         ed25519_signature_hex,
-        proof,
-        public_signals,
     })
 }
 
@@ -343,8 +318,6 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
         signature_s: s,
         ed25519_pubkey_hex: ed_pk,
         ed25519_signature_hex: ed_sig,
-        proof,
-        public_signals: signals,
     } = loaded;
 
     let (
@@ -531,56 +504,30 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
             )
         })?;
 
-    // Bind the Groth16 document-existence proof to THIS checkpoint's authenticated
-    // (ledger_root, tree_size). The proof's public signals are
-    // `[root, leafIndex, treeSize]`, and the own-checkpoint's snapshot tree IS the
-    // document-existence tree, so signal[0] must equal `ledger_root` and signal[2]
-    // the `tree_size`. Without this an otherwise-valid proof over an UNRELATED tree
-    // (e.g. `[otherRoot, idx, otherSize]`) would be exported inside a bundle that
-    // presents it as "the existence proof of this checkpoint" — a "verifies X"
-    // claim with no backing check (red-team F-1; the federation receive path already
-    // binds this in federation/verify.rs, the exported-bundle path did not).
-    if signals.len() != 3 {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Stored document_existence proof must expose exactly 3 public signals \
-             [root, leafIndex, treeSize].",
-        ));
-    }
-    let signal_root = crate::zk::proof::parse_fr(&signals[0]).map_err(|_| {
+    let pq_signature = row.pq_signature.ok_or_else(|| {
         err(
             StatusCode::CONFLICT,
-            "Groth16 public signal[0] (root) is not canonical decimal Fr.",
+            "Checkpoint predates SLH-DSA signing and cannot be exported.",
         )
     })?;
-    if signal_root != ledger_root_fr {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Groth16 proof root signal does not match the signed checkpoint ledger_root.",
-        ));
-    }
-    let expected_tree_size_fr =
-        crate::zk::proof::parse_fr(&row.tree_size.to_string()).map_err(|_| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Checkpoint tree_size is not a representable field element.",
-            )
-        })?;
-    let signal_tree_size = crate::zk::proof::parse_fr(&signals[2]).map_err(|_| {
-        err(
-            StatusCode::CONFLICT,
-            "Groth16 public signal[2] (treeSize) is not canonical decimal Fr.",
-        )
-    })?;
-    if signal_tree_size != expected_tree_size_fr {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Groth16 proof treeSize signal does not match the signed checkpoint tree_size.",
-        ));
-    }
+    let pq_digests = crate::anchoring::checkpoint_pq::digests(
+        &shard_id,
+        &row.ledger_root,
+        row.tree_size,
+        row.checkpoint_timestamp,
+        &authority_hash,
+        previous_root,
+        blake3_smt_root,
+    )
+    .map_err(|e| err(StatusCode::CONFLICT, &e))?;
+    // Own-checkpoint export: the pin is authoritative when the operator set one;
+    // otherwise the row verifies under the local key, so a registry holding only
+    // remote authorities does not make local evidence unexportable.
+    crate::anchoring::checkpoint_pq::verify_own(&authority_hash, &pq_digests, &pq_signature)
+        .map_err(|e| err(StatusCode::CONFLICT, &e))?;
 
     Ok(CheckpointBundle {
-        schema: "olympus-checkpoint-bundle/v4",
+        schema: "olympus-checkpoint-bundle/v5",
         checkpoint: CheckpointFields {
             id: row.id,
             format_version: row.format_version.to_string(),
@@ -654,18 +601,7 @@ fn assemble_checkpoint_bundle(loaded: LoadedCheckpoint) -> Result<CheckpointBund
                  lp(sig_r8x_dec) || lp(sig_r8y_dec) || lp(sig_s_dec)). See \
                  docs/checkpoint-bundle-schema.md.",
         },
-        groth16: Groth16Block {
-            scheme: "Groth16 over BN254 (snarkjs format)",
-            circuit: "document_existence",
-            vkey_ref: "proofs/keys/verification_keys/document_existence_vkey.json",
-            proof,
-            public_signals: serde_json::Value::Array(
-                signals
-                    .iter()
-                    .map(|s| serde_json::Value::String(s.clone()))
-                    .collect(),
-            ),
-        },
+        pq_signature,
     })
 }
 

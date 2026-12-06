@@ -38,6 +38,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub mod api;
+pub mod checkpoint_pq;
 pub mod cron;
 pub mod http_limits;
 pub mod ots;
@@ -546,7 +547,24 @@ pub fn checkpoint_signing_message_v2(
     authority_pubkey_hash: &ark_bn254::Fr,
 ) -> ark_bn254::Fr {
     use ark_ff::PrimeField;
+    ark_bn254::Fr::from_le_bytes_mod_order(&checkpoint_statement_digest_v2(
+        scope,
+        shard_id,
+        ledger_root,
+        tree_size,
+        checkpoint_timestamp,
+        authority_pubkey_hash,
+    ))
+}
 
+pub(crate) fn checkpoint_statement_digest_v2(
+    scope: &str,
+    shard_id: &str,
+    ledger_root: &ark_bn254::Fr,
+    tree_size: i64,
+    checkpoint_timestamp: i64,
+    authority_pubkey_hash: &ark_bn254::Fr,
+) -> [u8; 32] {
     let root_dec = crate::zk::proof::fr_to_decimal(ledger_root);
     let authority_dec = crate::zk::proof::fr_to_decimal(authority_pubkey_hash);
     let mut h = blake3::Hasher::new();
@@ -558,7 +576,7 @@ pub fn checkpoint_signing_message_v2(
     h.update(&tree_size.to_be_bytes());
     h.update(&checkpoint_timestamp.to_be_bytes());
     checkpoint_hash_lp(&mut h, authority_dec.as_bytes());
-    ark_bn254::Fr::from_le_bytes_mod_order(h.finalize().as_bytes())
+    *h.finalize().as_bytes()
 }
 
 /// V2 external-anchor digest. This commits to the same complete scoped

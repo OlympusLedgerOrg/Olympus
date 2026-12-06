@@ -259,6 +259,7 @@ async fn requester_has_verified_matching_checkpoint(
           WHERE signer_pubkey_x = $1
             AND signer_pubkey_y = $2
             AND authority_pubkey_hash = $3
+            AND wire_version = 4
             AND tree_size = $4
             AND ledger_root = $5
             AND verified = TRUE

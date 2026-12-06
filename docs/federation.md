@@ -24,7 +24,34 @@ pretends to federate). To run it:
    ```
 2. Persist a BJJ authority key (`OLYMPUS_BJJ_AUTHORITY_KEY`, or let bootstrap
    generate one) — checkpoints are signed under it.
-3. Set `OLYMPUS_FEDERATION_ENABLED=1`.
+3. Provision the checkpoint post-quantum key and its trust pins **before
+   startup**. Wire v4 checkpoints carry an SLH-DSA-SHA2-256s signature and the
+   receiver refuses one that lacks it, so a node without this step cannot
+   federate at all:
+   - Write a persistent 128-byte raw FIPS 205 SHA2-256s **private** key to a
+     file and set `OLYMPUS_CHECKPOINT_PQ_KEY_FILE` to its path. The anchor cron
+     loads it once at startup; if it is missing or invalid the node logs
+     `checkpoint production disabled` and emits no checkpoints rather than
+     signing under an ephemeral key. Keep it as carefully as the BJJ key — a
+     regenerated key cannot re-sign history.
+   - Set `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` to a JSON object mapping each
+     accepted **decimal BJJ authority hash** to that authority's
+     **128-character lowercase SHA2-256s public key**:
+
+     ```json
+     {"<bjj_authority_hash_decimal>": "<slh_dsa_public_key_hex>"}
+     ```
+
+     Keys of the object are authority hashes, **not** PQ key ids. Pin every peer
+     whose checkpoints you will store: an unpinned authority is refused, never
+     accepted on the key its checkpoint carries. Pin your **own** authority too
+     — your own authority hash is the `authority_pubkey_hash` on your latest
+     `own_checkpoints` row (an exported bundle prints it as well). A self-pin
+     takes precedence for your own rows; if it is absent, own-checkpoint
+     emission and `GET /admin/checkpoints/{id}/bundle` still verify against the
+     local key from the file above, but a row under any other authority still
+     needs its own pin.
+4. Set `OLYMPUS_FEDERATION_ENABLED=1`.
 
 On startup `main.rs` then bootstraps the Tor hidden service
 (`tor::start_hidden_service`) and spawns the gossip loop (`gossip::spawn`).
@@ -54,11 +81,11 @@ Status reflects the v0.10 tree:
 | **H-7** | SBT scope path must verify signature, not trust DB rows | **Addressed** | `api::middleware::auth` skips unsigned rows, checks the issuer is trusted, recomputes `commit_id`, and BJJ-EdDSA-verifies every credential before granting scopes. |
 | **H-8** | Unsigned authority SBT at bootstrap | **Addressed** | `bootstrap::ensure_system_sbt` mints the bootstrap authority SBT *self-signed* (BJJ-EdDSA over the recomputed `commit_id`), populating the `issued_sig_*` / issuer-pubkey columns — no unsigned row can grant admin. |
 | **H-10** | Federation admin routes need `AuthenticatedKey` + admin scope | **Addressed** | `federation::api` admin handlers (peer add/remove/trust, identity rotate) take the `AuthenticatedKey` extractor and call `require_admin` (admin scope) before any work; the Tor-exposed `tor_router` is a separate router that cannot reach the admin paths. |
-| **H-11 / M-5** | Null `groth16_proof` silently stored as `proof_verified=false` | **Addressed** | `verify::verify_and_store` hard-rejects null-proof checkpoints; `checkpoint::build_own_checkpoint` now emits a real Groth16 `document_existence` proof attesting that the latest record's `original_root` is at `snapshot_index` in a Poseidon Merkle tree of size `snapshot_size` rooted at `snapshot_root` (= the checkpoint's `ledger_root`). Operator prerequisites: (a) `setup_circuits.sh` has been run so the `document_existence` artifacts (`.wasm` / `.r1cs` / `.ark.zkey`) are staged, and (b) at least one ingest record exists with all `snapshot_*` columns populated (pre-migration-0029 rows are invisible until backfilled — same semantics as the `/zk_bundle` endpoint). The `document_existence` proof is generated once when the checkpoint row is built and persisted, not on every gossip tick (`build_own_checkpoint` reads the pre-built row); the prove runs in `spawn_blocking` so the tokio reactor stays responsive. |
+| **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v4 requires the signed append-consistency path. The receiver folds the previous and current roots and checks the leaf position against the signed tree size before storage. |
 | **H-12 / F-3** | Equivocation default-on without operator opt-in | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` defaults to false; auto-block requires explicit opt-in plus a verified signature plus a detected equivocation. |
-| **Checkpoint wire v3** | Per-shard state advertised as global; producer hex/receiver decimal split; incomplete signed history | **Addressed** | Every new envelope carries `wire_version=3`, `checkpoint_scope="shard"`, a validated `shard_id`, and a signed one-leaf append-consistency witness. The checkpoint statement binds scope, shard, root, height, timestamp, and authority hash; the transition signature and Poseidon path bind the signer-declared preceding root to the current root. `verify_and_store` additionally requires a *contiguous* checkpoint (`tree_size == latest + 1`) to append onto the exact root this node last accepted at that height, flagging a mismatch as equivocation — closing the fresh-height splice where a signer forks its own history at a not-yet-witnessed height. (Non-contiguous catch-up jumps carry no intermediate root to check and are accepted un-chained.) Older envelopes are refused rather than upgraded by inference. |
+| **Checkpoint wire v4** | Incomplete signed checkpoint evidence | **Addressed** | Wire v4 binds the complete shard-scoped BJJ statement, append witness and BLAKE3 SMT-root attestation to a SHA2-256s signature. Trust pins come from `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` and are keyed by the existing BJJ authority hash. Older wire versions are refused. Contiguous v4 checkpoints must append to the prior accepted v4 root. |
 | **Cryptographic peer identity** | Duplicate BJJ keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | One active peer row per canonical BJJ identity is enforced in migration 0051. Checkpoints persist signer coordinates, equivocation and advisory locks key on identity+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
-| **Verified replay fast path** | A public checkpoint replay repeats Groth16 verification before deduplication | **Addressed** | After the complete BJJ statement authenticates, an existing matching `verified=true` row is returned before pairing work. The response marks `replayed=true` and `stored=false`; altered statements still take the full proof path. |
+| **Verified replay fast path** | A replay could bypass a mandatory check | **Addressed** | The receiver verifies all v4 evidence before looking up the authenticated statement. An exact statement replay reuses the existing row and reports `replayed=true`. |
 
 If you see a finding in the audit document that is **not** listed here, treat
 it as outstanding and consult the audit's recommended order of operations
@@ -173,7 +200,7 @@ operators can review and act manually via
 
 ## 6. Wire format
 
-`PeerCheckpoint` carries an explicit `wire_version` (currently `3`).
+`PeerCheckpoint` carries an explicit `wire_version` (currently `4`).
 The verify path rejects any value that doesn't match. When the wire
 format changes in a future release, bump
 `PEER_CHECKPOINT_WIRE_VERSION` in `federation/mod.rs` and ensure peers
