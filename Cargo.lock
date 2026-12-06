@@ -690,29 +690,29 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
- "tor-async-utils",
- "tor-basic-utils",
+ "tor-async-utils 0.48.0",
+ "tor-basic-utils 0.48.0",
  "tor-chanmgr",
  "tor-circmgr",
- "tor-config",
+ "tor-config 0.48.0",
  "tor-config-path",
  "tor-dircommon",
  "tor-dirmgr",
- "tor-error",
+ "tor-error 0.48.0",
  "tor-guardmgr",
  "tor-hsclient",
  "tor-hscrypto",
  "tor-hsservice",
  "tor-keymgr",
- "tor-linkspec",
- "tor-llcrypto",
- "tor-memquota",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "tor-memquota 0.48.0",
  "tor-netdir",
  "tor-netdoc",
  "tor-persist",
  "tor-proto",
- "tor-protover",
- "tor-rtcompat",
+ "tor-protover 0.48.0",
+ "tor-rtcompat 0.48.0",
  "tracing",
  "void",
  "web-time-compat",
@@ -6480,9 +6480,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tor-cell",
+ "tor-cell 0.49.0",
  "tor-hsservice",
- "tor-rtcompat",
+ "tor-rtcompat 0.48.0",
  "tower",
  "tower-http 0.7.1",
  "tower-service",
@@ -10619,8 +10619,32 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tor-basic-utils",
- "tor-rtcompat",
+ "tor-basic-utils 0.48.0",
+ "tor-rtcompat 0.48.0",
+ "tracing",
+ "void",
+ "web-time-compat",
+]
+
+[[package]]
+name = "tor-async-utils"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ea51881be51a4dff308071d7cf6489445fd658e821a8bf35c47a4830effd1ab"
+dependencies = [
+ "cfg-if",
+ "derive-deftly",
+ "educe 0.4.23",
+ "extend",
+ "futures",
+ "oneshot-fused-workaround",
+ "pin-project",
+ "postage",
+ "slotmap-careful",
+ "sync_wrapper",
+ "thiserror 2.0.21",
+ "tor-basic-utils 0.49.0",
+ "tor-rtcompat 0.49.0",
  "tracing",
  "void",
  "web-time-compat",
@@ -10631,6 +10655,32 @@ name = "tor-basic-utils"
 version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0258e51df7fe466d8ae5fd4ac3f4f18d7077317ae7f11726cab4f49285c7e3d6"
+dependencies = [
+ "derive-deftly",
+ "derive_more 2.1.1",
+ "educe 0.4.23",
+ "extend",
+ "getrandom 0.4.3",
+ "hex",
+ "itertools 0.15.0",
+ "libc",
+ "paste",
+ "rand 0.10.4",
+ "rand_chacha 0.10.0",
+ "serde",
+ "slab",
+ "smallvec",
+ "thiserror 2.0.21",
+ "tracing",
+ "weak-table",
+ "web-time-compat",
+]
+
+[[package]]
+name = "tor-basic-utils"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "235993fcf72e09e597e6b609d52b4cfc2f28bfa8ca827ed304127889639d5776"
 dependencies = [
  "derive-deftly",
  "derive_more 2.1.1",
@@ -10665,8 +10715,26 @@ dependencies = [
  "getrandom 0.4.3",
  "safelog",
  "thiserror 2.0.21",
- "tor-error",
- "tor-llcrypto",
+ "tor-error 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "zeroize",
+]
+
+[[package]]
+name = "tor-bytes"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "feb3c0504ae2bca19b92e55c869fe58f68688505737ce2ddae85b60b9806ed4c"
+dependencies = [
+ "bytes",
+ "derive-deftly",
+ "digest 0.11.3",
+ "educe 0.4.23",
+ "getrandom 0.4.3",
+ "safelog",
+ "thiserror 2.0.21",
+ "tor-error 0.49.0",
+ "tor-llcrypto 0.49.0",
  "zeroize",
 ]
 
@@ -10688,16 +10756,46 @@ dependencies = [
  "rand 0.10.4",
  "smallvec",
  "thiserror 2.0.21",
- "tor-basic-utils",
- "tor-bytes",
- "tor-cert",
- "tor-error",
+ "tor-basic-utils 0.48.0",
+ "tor-bytes 0.48.0",
+ "tor-cert 0.48.0",
+ "tor-error 0.48.0",
  "tor-hscrypto",
- "tor-linkspec",
- "tor-llcrypto",
- "tor-memquota",
- "tor-protover",
- "tor-units",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "tor-memquota 0.48.0",
+ "tor-protover 0.48.0",
+ "tor-units 0.48.0",
+ "void",
+]
+
+[[package]]
+name = "tor-cell"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a6a814400b9bd2a8d07ee89057db816eed53b2b2719066f77630698f0bd2cb0"
+dependencies = [
+ "amplify",
+ "bitflags 2.13.0",
+ "bytes",
+ "caret",
+ "derive-deftly",
+ "derive_more 2.1.1",
+ "educe 0.4.23",
+ "itertools 0.15.0",
+ "paste",
+ "rand 0.10.4",
+ "smallvec",
+ "thiserror 2.0.21",
+ "tor-basic-utils 0.49.0",
+ "tor-bytes 0.49.0",
+ "tor-cert 0.49.0",
+ "tor-error 0.49.0",
+ "tor-linkspec 0.49.0",
+ "tor-llcrypto 0.49.0",
+ "tor-memquota 0.49.0",
+ "tor-protover 0.49.0",
+ "tor-units 0.49.0",
  "void",
 ]
 
@@ -10712,10 +10810,28 @@ dependencies = [
  "derive_more 2.1.1",
  "digest 0.11.3",
  "thiserror 2.0.21",
- "tor-bytes",
- "tor-checkable",
- "tor-error",
- "tor-llcrypto",
+ "tor-bytes 0.48.0",
+ "tor-checkable 0.48.0",
+ "tor-error 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "web-time-compat",
+]
+
+[[package]]
+name = "tor-cert"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68df0747b5d218cfb2c481b2a267bbdbf89dda2849911630e966eed3dc630f7b"
+dependencies = [
+ "caret",
+ "derive_builder_fork_arti",
+ "derive_more 2.1.1",
+ "digest 0.11.3",
+ "thiserror 2.0.21",
+ "tor-bytes 0.49.0",
+ "tor-checkable 0.49.0",
+ "tor-error 0.49.0",
+ "tor-llcrypto 0.49.0",
  "web-time-compat",
 ]
 
@@ -10742,20 +10858,20 @@ dependencies = [
  "serde",
  "serde_with",
  "thiserror 2.0.21",
- "tor-async-utils",
- "tor-basic-utils",
- "tor-cell",
- "tor-config",
- "tor-error",
+ "tor-async-utils 0.48.0",
+ "tor-basic-utils 0.48.0",
+ "tor-cell 0.48.0",
+ "tor-config 0.48.0",
+ "tor-error 0.48.0",
  "tor-keymgr",
- "tor-linkspec",
- "tor-llcrypto",
- "tor-memquota",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "tor-memquota 0.48.0",
  "tor-netdir",
  "tor-proto",
- "tor-rtcompat",
+ "tor-rtcompat 0.48.0",
  "tor-socksproto",
- "tor-units",
+ "tor-units 0.48.0",
  "tracing",
  "url",
  "void",
@@ -10772,7 +10888,21 @@ dependencies = [
  "itertools 0.15.0",
  "signature 3.0.0",
  "thiserror 2.0.21",
- "tor-llcrypto",
+ "tor-llcrypto 0.48.0",
+ "web-time-compat",
+]
+
+[[package]]
+name = "tor-checkable"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bee5237cfbec5e4e7860b6579932072e2dd3dfa91a950a3d2c4c8c253f405c4a"
+dependencies = [
+ "humantime",
+ "itertools 0.15.0",
+ "signature 3.0.0",
+ "thiserror 2.0.21",
+ "tor-llcrypto 0.49.0",
  "web-time-compat",
 ]
 
@@ -10802,24 +10932,24 @@ dependencies = [
  "safelog",
  "serde",
  "thiserror 2.0.21",
- "tor-async-utils",
- "tor-basic-utils",
- "tor-cell",
+ "tor-async-utils 0.48.0",
+ "tor-basic-utils 0.48.0",
+ "tor-cell 0.48.0",
  "tor-chanmgr",
- "tor-config",
+ "tor-config 0.48.0",
  "tor-dircommon",
- "tor-error",
+ "tor-error 0.48.0",
  "tor-guardmgr",
- "tor-linkspec",
- "tor-memquota",
+ "tor-linkspec 0.48.0",
+ "tor-memquota 0.48.0",
  "tor-netdir",
  "tor-netdoc",
  "tor-persist",
  "tor-proto",
- "tor-protover",
+ "tor-protover 0.48.0",
  "tor-relay-selection",
- "tor-rtcompat",
- "tor-units",
+ "tor-rtcompat 0.48.0",
+ "tor-units 0.48.0",
  "tracing",
  "void",
  "weak-table",
@@ -10854,9 +10984,44 @@ dependencies = [
  "strum 0.28.0",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
- "tor-basic-utils",
- "tor-error",
- "tor-rtcompat",
+ "tor-basic-utils 0.48.0",
+ "tor-error 0.48.0",
+ "tor-rtcompat 0.48.0",
+ "tracing",
+ "void",
+]
+
+[[package]]
+name = "tor-config"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9788a9af2a0303e4c05a9bdbf08efbba485c4e92978f140713bc5e201f14580"
+dependencies = [
+ "amplify",
+ "cfg-if",
+ "derive-deftly",
+ "derive_builder_fork_arti",
+ "educe 0.4.23",
+ "either",
+ "extend",
+ "figment",
+ "fs-mistrust",
+ "futures",
+ "humantime-serde",
+ "itertools 0.15.0",
+ "notify",
+ "paste",
+ "postage",
+ "regex",
+ "serde",
+ "serde-value",
+ "serde_ignored",
+ "strum 0.28.0",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "tor-basic-utils 0.49.0",
+ "tor-error 0.49.0",
+ "tor-rtcompat 0.49.0",
  "tracing",
  "void",
 ]
@@ -10871,8 +11036,8 @@ dependencies = [
  "serde",
  "shellexpand",
  "thiserror 2.0.21",
- "tor-error",
- "tor-general-addr",
+ "tor-error 0.48.0",
+ "tor-general-addr 0.48.0",
 ]
 
 [[package]]
@@ -10887,8 +11052,8 @@ dependencies = [
  "imara-diff",
  "static_assertions",
  "thiserror 2.0.21",
- "tor-error",
- "tor-llcrypto",
+ "tor-error 0.48.0",
+ "tor-llcrypto 0.48.0",
  "tor-netdoc",
 ]
 
@@ -10909,13 +11074,13 @@ dependencies = [
  "itertools 0.15.0",
  "thiserror 2.0.21",
  "tor-circmgr",
- "tor-error",
+ "tor-error 0.48.0",
  "tor-hscrypto",
- "tor-linkspec",
- "tor-llcrypto",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
  "tor-netdoc",
  "tor-proto",
- "tor-rtcompat",
+ "tor-rtcompat 0.48.0",
  "tracing",
  "web-time-compat",
 ]
@@ -10932,11 +11097,11 @@ dependencies = [
  "humantime",
  "humantime-serde",
  "serde",
- "tor-basic-utils",
- "tor-checkable",
- "tor-config",
- "tor-linkspec",
- "tor-llcrypto",
+ "tor-basic-utils 0.48.0",
+ "tor-checkable 0.48.0",
+ "tor-config 0.48.0",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
  "tor-netdoc",
  "tracing",
 ]
@@ -10976,23 +11141,23 @@ dependencies = [
  "strum 0.28.0",
  "thiserror 2.0.21",
  "time",
- "tor-async-utils",
- "tor-basic-utils",
- "tor-checkable",
+ "tor-async-utils 0.48.0",
+ "tor-basic-utils 0.48.0",
+ "tor-checkable 0.48.0",
  "tor-circmgr",
- "tor-config",
+ "tor-config 0.48.0",
  "tor-consdiff",
  "tor-dirclient",
  "tor-dircommon",
- "tor-error",
+ "tor-error 0.48.0",
  "tor-guardmgr",
- "tor-llcrypto",
+ "tor-llcrypto 0.48.0",
  "tor-netdir",
  "tor-netdoc",
  "tor-persist",
  "tor-proto",
- "tor-protover",
- "tor-rtcompat",
+ "tor-protover 0.48.0",
+ "tor-rtcompat 0.48.0",
  "tracing",
  "void",
  "web-time-compat",
@@ -11017,10 +11182,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "tor-error"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1caef18eb269eab70a6244cbfc003e92c8a28c4017fa5f7cb17be718787f151c"
+dependencies = [
+ "derive_more 2.1.1",
+ "futures",
+ "paste",
+ "retry-error",
+ "static_assertions",
+ "strum 0.28.0",
+ "thiserror 2.0.21",
+ "tracing",
+ "void",
+ "web-time-compat",
+]
+
+[[package]]
 name = "tor-general-addr"
 version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aac41571e0ed5e7337043b2314f414d6963fe161051e64e01bf9ce34541c3680"
+dependencies = [
+ "derive_more 2.1.1",
+ "thiserror 2.0.21",
+ "void",
+]
+
+[[package]]
+name = "tor-general-addr"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09068bc76af4da4bbf0f17be95693c02253b12ed0aa2b4979bee786a1c7f24b5"
 dependencies = [
  "derive_more 2.1.1",
  "thiserror 2.0.21",
@@ -11053,20 +11247,20 @@ dependencies = [
  "serde",
  "strum 0.28.0",
  "thiserror 2.0.21",
- "tor-async-utils",
- "tor-basic-utils",
- "tor-config",
+ "tor-async-utils 0.48.0",
+ "tor-basic-utils 0.48.0",
+ "tor-config 0.48.0",
  "tor-dircommon",
- "tor-error",
- "tor-linkspec",
- "tor-llcrypto",
+ "tor-error 0.48.0",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
  "tor-netdir",
  "tor-netdoc",
  "tor-persist",
  "tor-proto",
  "tor-relay-selection",
- "tor-rtcompat",
- "tor-units",
+ "tor-rtcompat 0.48.0",
+ "tor-units 0.48.0",
  "tracing",
  "web-time-compat",
 ]
@@ -11093,26 +11287,26 @@ dependencies = [
  "slotmap-careful",
  "strum 0.28.0",
  "thiserror 2.0.21",
- "tor-async-utils",
- "tor-basic-utils",
- "tor-bytes",
- "tor-cell",
- "tor-checkable",
+ "tor-async-utils 0.48.0",
+ "tor-basic-utils 0.48.0",
+ "tor-bytes 0.48.0",
+ "tor-cell 0.48.0",
+ "tor-checkable 0.48.0",
  "tor-circmgr",
- "tor-config",
+ "tor-config 0.48.0",
  "tor-dirclient",
- "tor-error",
+ "tor-error 0.48.0",
  "tor-hscrypto",
  "tor-keymgr",
- "tor-linkspec",
- "tor-llcrypto",
- "tor-memquota",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "tor-memquota 0.48.0",
  "tor-netdir",
  "tor-netdoc",
  "tor-persist",
  "tor-proto",
- "tor-protover",
- "tor-rtcompat",
+ "tor-protover 0.48.0",
+ "tor-rtcompat 0.48.0",
  "tracing",
  "web-time-compat",
 ]
@@ -11138,13 +11332,13 @@ dependencies = [
  "signature 3.0.0",
  "subtle",
  "thiserror 2.0.21",
- "tor-basic-utils",
- "tor-bytes",
- "tor-error",
+ "tor-basic-utils 0.48.0",
+ "tor-bytes 0.48.0",
+ "tor-error 0.48.0",
  "tor-key-forge",
- "tor-llcrypto",
- "tor-memquota",
- "tor-units",
+ "tor-llcrypto 0.48.0",
+ "tor-memquota 0.48.0",
+ "tor-units 0.48.0",
  "void",
  "web-time-compat",
  "zeroize",
@@ -11183,27 +11377,27 @@ dependencies = [
  "serde_with",
  "strum 0.28.0",
  "thiserror 2.0.21",
- "tor-async-utils",
- "tor-basic-utils",
- "tor-bytes",
- "tor-cell",
+ "tor-async-utils 0.48.0",
+ "tor-basic-utils 0.48.0",
+ "tor-bytes 0.48.0",
+ "tor-cell 0.48.0",
  "tor-circmgr",
- "tor-config",
+ "tor-config 0.48.0",
  "tor-config-path",
  "tor-dirclient",
- "tor-error",
+ "tor-error 0.48.0",
  "tor-hscrypto",
  "tor-keymgr",
- "tor-linkspec",
- "tor-llcrypto",
- "tor-log-ratelim",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "tor-log-ratelim 0.48.0",
  "tor-netdir",
  "tor-netdoc",
  "tor-persist",
  "tor-proto",
- "tor-protover",
+ "tor-protover 0.48.0",
  "tor-relay-selection",
- "tor-rtcompat",
+ "tor-rtcompat 0.48.0",
  "tracing",
  "void",
  "web-time-compat",
@@ -11224,11 +11418,11 @@ dependencies = [
  "signature 3.0.0",
  "ssh-key-fork-arti",
  "thiserror 2.0.21",
- "tor-bytes",
- "tor-cert",
- "tor-checkable",
- "tor-error",
- "tor-llcrypto",
+ "tor-bytes 0.48.0",
+ "tor-cert 0.48.0",
+ "tor-checkable 0.48.0",
+ "tor-error 0.48.0",
+ "tor-llcrypto 0.48.0",
 ]
 
 [[package]]
@@ -11257,14 +11451,14 @@ dependencies = [
  "signature 3.0.0",
  "ssh-key-fork-arti",
  "thiserror 2.0.21",
- "tor-basic-utils",
- "tor-bytes",
- "tor-config",
+ "tor-basic-utils 0.48.0",
+ "tor-bytes 0.48.0",
+ "tor-config 0.48.0",
  "tor-config-path",
- "tor-error",
+ "tor-error 0.48.0",
  "tor-hscrypto",
  "tor-key-forge",
- "tor-llcrypto",
+ "tor-llcrypto 0.48.0",
  "tor-persist",
  "tracing",
  "visibility",
@@ -11292,12 +11486,39 @@ dependencies = [
  "serde_with",
  "strum 0.28.0",
  "thiserror 2.0.21",
- "tor-basic-utils",
- "tor-bytes",
- "tor-config",
- "tor-llcrypto",
- "tor-memquota",
- "tor-protover",
+ "tor-basic-utils 0.48.0",
+ "tor-bytes 0.48.0",
+ "tor-config 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "tor-memquota 0.48.0",
+ "tor-protover 0.48.0",
+]
+
+[[package]]
+name = "tor-linkspec"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bb55ea69084a82b1f69709059ecfcfb3097adaad6d522dff99d8c52735cb899"
+dependencies = [
+ "base64ct",
+ "by_address",
+ "caret",
+ "derive-deftly",
+ "derive_builder_fork_arti",
+ "derive_more 2.1.1",
+ "hex",
+ "itertools 0.15.0",
+ "safelog",
+ "serde",
+ "serde_with",
+ "strum 0.28.0",
+ "thiserror 2.0.21",
+ "tor-basic-utils 0.49.0",
+ "tor-bytes 0.49.0",
+ "tor-config 0.49.0",
+ "tor-llcrypto 0.49.0",
+ "tor-memquota 0.49.0",
+ "tor-protover 0.49.0",
 ]
 
 [[package]]
@@ -11337,8 +11558,52 @@ dependencies = [
  "signature 3.0.0",
  "subtle",
  "thiserror 2.0.21",
- "tor-error",
- "tor-memquota-cost",
+ "tor-error 0.48.0",
+ "tor-memquota-cost 0.48.0",
+ "visibility",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "tor-llcrypto"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1f114c13c14b0b2668304e2c9f102534ef95a2a004d1294ede969211c9bc60d"
+dependencies = [
+ "aes 0.9.1",
+ "base64ct",
+ "ctr",
+ "curve25519-dalek",
+ "der-parser",
+ "derive-deftly",
+ "derive_more 2.1.1",
+ "digest 0.11.3",
+ "ed25519-dalek",
+ "educe 0.4.23",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "hex",
+ "rand 0.10.4",
+ "rand_chacha 0.10.0",
+ "rand_core 0.10.1",
+ "rand_core 0.6.4",
+ "rand_jitter",
+ "rdrand",
+ "reseeding_rng",
+ "rsa",
+ "safelog",
+ "serde",
+ "sha1",
+ "sha2 0.11.3",
+ "sha3 0.12.0",
+ "shake",
+ "signature 3.0.0",
+ "subtle",
+ "thiserror 2.0.21",
+ "tor-error 0.49.0",
+ "tor-memquota-cost 0.49.0",
  "visibility",
  "x25519-dalek",
  "zeroize",
@@ -11353,8 +11618,24 @@ dependencies = [
  "futures",
  "humantime",
  "thiserror 2.0.21",
- "tor-error",
- "tor-rtcompat",
+ "tor-error 0.48.0",
+ "tor-rtcompat 0.48.0",
+ "tracing",
+ "weak-table",
+ "web-time-compat",
+]
+
+[[package]]
+name = "tor-log-ratelim"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eea1296076775d399e0b750117c2e1cfba7fe9463add26f056b7c1397c9a3357"
+dependencies = [
+ "futures",
+ "humantime",
+ "thiserror 2.0.21",
+ "tor-error 0.49.0",
+ "tor-rtcompat 0.49.0",
  "tracing",
  "weak-table",
  "web-time-compat",
@@ -11381,13 +11662,45 @@ dependencies = [
  "static_assertions",
  "sysinfo 0.38.4",
  "thiserror 2.0.21",
- "tor-async-utils",
- "tor-basic-utils",
- "tor-config",
- "tor-error",
- "tor-log-ratelim",
- "tor-memquota-cost",
- "tor-rtcompat",
+ "tor-async-utils 0.48.0",
+ "tor-basic-utils 0.48.0",
+ "tor-config 0.48.0",
+ "tor-error 0.48.0",
+ "tor-log-ratelim 0.48.0",
+ "tor-memquota-cost 0.48.0",
+ "tor-rtcompat 0.48.0",
+ "tracing",
+ "void",
+]
+
+[[package]]
+name = "tor-memquota"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "075e39b9ac84cd15c8249df1499c642e2fbea2a02cc7f146f19df31d771be0dc"
+dependencies = [
+ "cfg-if",
+ "derive-deftly",
+ "derive_more 2.1.1",
+ "dyn-clone",
+ "educe 0.4.23",
+ "extend",
+ "futures",
+ "itertools 0.15.0",
+ "paste",
+ "pin-project",
+ "serde",
+ "slotmap-careful",
+ "static_assertions",
+ "sysinfo 0.38.4",
+ "thiserror 2.0.21",
+ "tor-async-utils 0.49.0",
+ "tor-basic-utils 0.49.0",
+ "tor-config 0.49.0",
+ "tor-error 0.49.0",
+ "tor-log-ratelim 0.49.0",
+ "tor-memquota-cost 0.49.0",
+ "tor-rtcompat 0.49.0",
  "tracing",
  "void",
 ]
@@ -11397,6 +11710,18 @@ name = "tor-memquota-cost"
 version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2c47b7fe850ceb58552230ccf1df4bf368b4889fe3c945295f9bdc26f233743"
+dependencies = [
+ "derive-deftly",
+ "itertools 0.15.0",
+ "paste",
+ "void",
+]
+
+[[package]]
+name = "tor-memquota-cost"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c7fc75adc50ee789c2ef1633f95647aefc10942bb8a9e6294343dfb574c616c"
 dependencies = [
  "derive-deftly",
  "itertools 0.15.0",
@@ -11424,14 +11749,14 @@ dependencies = [
  "strum 0.28.0",
  "thiserror 2.0.21",
  "time",
- "tor-basic-utils",
- "tor-error",
+ "tor-basic-utils 0.48.0",
+ "tor-error 0.48.0",
  "tor-hscrypto",
- "tor-linkspec",
- "tor-llcrypto",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
  "tor-netdoc",
- "tor-protover",
- "tor-units",
+ "tor-protover 0.48.0",
+ "tor-units 0.48.0",
  "tracing",
  "typed-index-collections",
  "web-time-compat",
@@ -11474,17 +11799,17 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tinystr",
- "tor-basic-utils",
- "tor-bytes",
- "tor-cell",
- "tor-cert",
- "tor-checkable",
- "tor-error",
+ "tor-basic-utils 0.48.0",
+ "tor-bytes 0.48.0",
+ "tor-cell 0.48.0",
+ "tor-cert 0.48.0",
+ "tor-checkable 0.48.0",
+ "tor-error 0.48.0",
  "tor-hscrypto",
- "tor-linkspec",
- "tor-llcrypto",
- "tor-protover",
- "tor-units",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "tor-protover 0.48.0",
+ "tor-units 0.48.0",
  "void",
  "web-time-compat",
  "zeroize",
@@ -11512,8 +11837,8 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "time",
- "tor-basic-utils",
- "tor-error",
+ "tor-basic-utils 0.48.0",
+ "tor-error 0.48.0",
  "tracing",
  "void",
  "web-time-compat",
@@ -11563,22 +11888,22 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tor-async-utils",
- "tor-basic-utils",
- "tor-bytes",
- "tor-cell",
- "tor-cert",
- "tor-checkable",
- "tor-config",
- "tor-error",
+ "tor-async-utils 0.48.0",
+ "tor-basic-utils 0.48.0",
+ "tor-bytes 0.48.0",
+ "tor-cell 0.48.0",
+ "tor-cert 0.48.0",
+ "tor-checkable 0.48.0",
+ "tor-config 0.48.0",
+ "tor-error 0.48.0",
  "tor-hscrypto",
- "tor-linkspec",
- "tor-llcrypto",
- "tor-log-ratelim",
- "tor-memquota",
- "tor-protover",
- "tor-rtcompat",
- "tor-units",
+ "tor-linkspec 0.48.0",
+ "tor-llcrypto 0.48.0",
+ "tor-log-ratelim 0.48.0",
+ "tor-memquota 0.48.0",
+ "tor-protover 0.48.0",
+ "tor-rtcompat 0.48.0",
+ "tor-units 0.48.0",
  "tracing",
  "typenum",
  "visibility",
@@ -11600,8 +11925,24 @@ dependencies = [
  "paste",
  "serde_with",
  "thiserror 2.0.21",
- "tor-basic-utils",
- "tor-bytes",
+ "tor-basic-utils 0.48.0",
+ "tor-bytes 0.48.0",
+]
+
+[[package]]
+name = "tor-protover"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac0c7d7cc07222e72cc77231839d23259e4a1fdbbb02345c6c85d8ba142ad352"
+dependencies = [
+ "caret",
+ "derive-deftly",
+ "derive_more 2.1.1",
+ "itertools 0.15.0",
+ "paste",
+ "thiserror 2.0.21",
+ "tor-basic-utils 0.49.0",
+ "tor-bytes 0.49.0",
 ]
 
 [[package]]
@@ -11612,8 +11953,8 @@ checksum = "07e2cb2278dd985503fa638254e966cdfd7fdd5dab18e536d22a68adcc285d65"
 dependencies = [
  "rand 0.10.4",
  "serde",
- "tor-basic-utils",
- "tor-linkspec",
+ "tor-basic-utils 0.48.0",
+ "tor-linkspec 0.48.0",
  "tor-netdir",
  "tor-netdoc",
 ]
@@ -11645,8 +11986,39 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tor-error",
- "tor-general-addr",
+ "tor-error 0.48.0",
+ "tor-general-addr 0.48.0",
+ "tracing",
+ "void",
+ "web-time-compat",
+ "zeroize",
+]
+
+[[package]]
+name = "tor-rtcompat"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ecbaf82921338764c80b302abf5a75671400cc26d1daf3ee91826c653d5b9fc"
+dependencies = [
+ "amplify",
+ "async-trait",
+ "async_executors",
+ "asynchronous-codec",
+ "cfg-if",
+ "coarsetime",
+ "derive_builder_fork_arti",
+ "derive_more 2.1.1",
+ "dyn-clone",
+ "educe 0.4.23",
+ "futures",
+ "hex",
+ "libc",
+ "paste",
+ "pin-project",
+ "socket2",
+ "thiserror 2.0.21",
+ "tor-error 0.49.0",
+ "tor-general-addr 0.49.0",
  "tracing",
  "void",
  "web-time-compat",
@@ -11665,8 +12037,8 @@ dependencies = [
  "safelog",
  "subtle",
  "thiserror 2.0.21",
- "tor-bytes",
- "tor-error",
+ "tor-bytes 0.48.0",
+ "tor-error 0.48.0",
 ]
 
 [[package]]
@@ -11679,7 +12051,20 @@ dependencies = [
  "derive_more 2.1.1",
  "serde",
  "thiserror 2.0.21",
- "tor-memquota",
+ "tor-memquota 0.48.0",
+]
+
+[[package]]
+name = "tor-units"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "475566f8ee463e219980befbdc7b46397c1db5a8f54bd6ac75c41563712c5903"
+dependencies = [
+ "derive-deftly",
+ "derive_more 2.1.1",
+ "serde",
+ "thiserror 2.0.21",
+ "tor-memquota 0.49.0",
 ]
 
 [[package]]
