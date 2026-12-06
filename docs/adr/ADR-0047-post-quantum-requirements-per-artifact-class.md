@@ -11,11 +11,11 @@ root attestation), [ADR-0035](ADR-0035-crypto-agility-signature-envelopes.md)
 (leaving Groth16), and the "The Quantum Adversary" section of
 [`docs/threat-model.md`](../threat-model.md).
 
-**Related decision:** [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md) specifies
-SLH-DSA-SHA2-256s for hybrid signature envelopes and own-checkpoints. The
-algorithm candidates below remain design inputs for later review. Where they
-overlap ADR-0046 or would reintroduce ML-DSA, they require a separate decision
-before implementation.
+**Related decisions:** [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md) defines
+the mandatory hybrid checkpoint transition. [ADR-0048](ADR-0048-post-quantum-archival-suite.md) selects
+SLH-DSA-SHA2-192s for archival evidence, including the first hybrid
+checkpoint format, and defines the final retirement policy. The existing
+experimental envelope below still implements SHA2-256s.
 
 ## Context
 
@@ -65,7 +65,13 @@ a defined period), **future re-verification** (a verifier who was not present
 must still be able to decide authenticity later), **both**, or **neither**
 (the check is live and short-lived, or it is integrity of public data only).
 
-| Artifact class | Required property | Today | Required post-quantum leg | Enforced at |
+The **Today** column describes the current implementation. The **Required
+post-quantum leg** column records this ADR's original candidates. For the
+archival transition and final suite, follow [ADR-0048](ADR-0048-post-quantum-archival-suite.md), including
+its combined checkpoint statement and explicit M-of-N approvals. This
+ADR's digest bound and verifier gates still apply.
+
+| Artifact class | Required property | Today ([transition in ADR-0048](ADR-0048-post-quantum-archival-suite.md#sequencing-and-release-gates)) | Required post-quantum leg ([archival policy in ADR-0048](ADR-0048-post-quantum-archival-suite.md#archival-signature-and-trust-policy)) | Enforced at |
 | --- | --- | --- | --- | --- |
 | Ingest record leaf and SMT node | Integrity only, over time | BLAKE3-256 | None. No signature can raise the hash ceiling (§3). | None (hash-only; the ~85-bit bound in §3). |
 | File-commit snapshot (`snapshot_root`) | Future re-verification | BJJ EdDSA-Poseidon over the signed Poseidon `snapshot_root` | SLH-DSA-SHA2-192s over the same root | Lazy-bundle read verifier. |

@@ -1,4 +1,4 @@
-# ADR-0048: Retire Olympus Poseidon, BN254, and classical archival signatures
+# ADR-0048: Post-quantum archival suite
 
 **Status:** Proposed
 **Date:** 2026-12-05
@@ -13,8 +13,10 @@ assumption. Replace Baby Jubjub and Ed25519 evidence signatures with
 SLH-DSA. Retire the Circom circuits and remove BN254 pairings from the native
 Rust verifier, including the RISC Zero Groth16 wrapper. Keep the pinned
 succinct RISC Zero canonicalization receipt. Tauri verifies it in native Rust
-and requires no WASM verifier. The receipt has its own proof-system and hash
-assumptions, which are independent of the Olympus ledger hash.
+and requires no WASM verifier. The canonicalization proof flow carries the
+receipt. Checkpoints, gossip, and record and checkpoint bundles carry paths
+and signatures. The receipt has its own proof-system and hash assumptions,
+independent of the Olympus ledger hash.
 
 Shor's algorithm attacks the discrete logarithms behind Baby Jubjub,
 Ed25519, and the BN254 groups used in Groth16. Poseidon is a hash
@@ -41,7 +43,8 @@ Select **SLH-DSA-SHA2-192s** for the target archival suite. Its public key is
 48 bytes and its signature is 16,224 bytes. SHA2-256s uses a 64-byte key
 and a 29,792-byte signature. The smaller set saves 13,568 raw bytes per
 signature, before encoding, storage and gossip overhead. The larger set does
-not strengthen the 256-bit content and tree commitments. Follow FIPS 205 and
+not raise the roughly 85-bit generic quantum collision-query bound for
+the 256-bit content and tree commitments. Follow FIPS 205 and
 pin the suite and signing context in the format. Require measurements of
 signing, verification, and encoded message size at actual artifact volumes
 before first emission. [FIPS 205, Table 2](https://doi.org/10.6028/NIST.FIPS.205)
@@ -84,17 +87,21 @@ mixed tree or statement versions.
 ### Snapshot tree and record statement
 
 Today `src-tauri/src/zk/snapshot.rs` uses a depth-20 Poseidon append tree
-whose leaves are record `original_root` values. The root of each record's
-depth-4 chunk tree is itself Poseidon over field-reduced chunk digests
-(`src-tauri/src/zk/chunk.rs`). `crates/olympus-crypto/src/ledger_snapshot.rs`
+whose leaves are record `original_root` values. The live opaque-file and
+segmentation-failure fallback still uses a depth-4 Poseidon root over
+field-reduced chunk digests. File ingest stores that root as
+`original_root`, which checkpoint construction and record bundle
+verification consume. ADR-0025 deprecates chunk-based redaction, while
+this ingest fallback still supplies snapshot leaves. `crates/olympus-crypto/src/ledger_snapshot.rs`
 mirrors the snapshot signing digest and
 `src-tauri/tests/snapshot_cross_crate_parity.rs` checks agreement.
 
-Replace the chunk root with a separately domain-separated BLAKE3 commitment
-over the ordered chunk digests. The implementation must pin the chunking,
-length/padding rules, and chunk domains in vectors, preserving the chunk
-membership semantics used by current consumers. Replace the snapshot
-tree and timestamped signature preimage as follows:
+Replace the live fallback root with a separately domain-separated BLAKE3
+commitment over the ordered chunk digests. Pin the chunking, length,
+padding, and chunk domains in vectors. The depth-20 snapshot covers
+1,048,576 slots. Keep the 20 × 32-byte sibling hashes plus directions per
+record path. Replace the Poseidon signing left-fold with one BLAKE3
+statement digest. The signature accounts for the archival size increase.
 
 ```text
 leaf = BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))
@@ -119,8 +126,9 @@ order. Require 20 siblings and direction bits, derive the index from the
 bits, and enforce `index < size <= 2^20`. An append transition must also
 require the size to advance by one and bind the last index. Fold the same
 path with the empty leaf and the appended leaf to reconstruct the prior and
-resulting signed roots under the same tree suite. Verify against the pinned authority and shard. Use new domains
-for checkpoint, transition, persistence-challenge and SMT attestation
+resulting signed roots under the same tree suite. Verify against the pinned
+authority and shard. Use new domains for checkpoint, transition,
+persistence-challenge and SMT attestation
 messages that refer to the new roots. The existing BLAKE3 parser SMT hash
 layout stays as specified in ADR-0044 and ADR-0005.
 
@@ -140,7 +148,8 @@ node = BLAKE3("OLY:REDACT:NODE:V1" || left || right)
 
 Hidden inputs rely on pseudorandom blinding, secret custody and keeping
 hidden openings out of exported bundles. Binding relies on collision
-resistance. The replacement gives up Pedersen additivity. The Rust
+resistance, with the roughly 85-bit generic quantum collision-query
+bound above. The replacement gives up Pedersen additivity. The Rust
 verifier's additivity exercise is a conformance test. Before replacing the
 commitment, check all issuance, zero-blinding, opening, aggregation, and
 verification callers for reliance on linearity or current point encodings.
@@ -157,10 +166,10 @@ commitment, authenticate the shard SMT root with a pinned authority, and
 compare the proven leaf's `value_hash` to the journal's `canonical_digest`.
 The file-ingest parser SMT uses the file-content digest. Before enabling
 the composite, verify which JSON ingest path supplies the matching
-canonical digest. If the recipes differ, bind the actual ingest recipe in
-a new guest image and pin that image under ADR-0040. A fallback comparison
-to the original Poseidon section commitment would define a different
-statement.
+canonical digest. If the recipes differ, Phase 4 must bind the actual
+ingest recipe in a new guest image and pin it under ADR-0040 before
+shipping the composite. Delete the section equation only after the
+authenticated byte equality is enforced.
 
 ## Sequencing and release gates
 
@@ -168,8 +177,9 @@ statement.
    for implementation, with this ADR resolving the archival-suite choice
    and final cutover. This PR records the decisions for owner acceptance.
 1. Introduce `StatementSigner` and `verify_statement` around the existing
-   BJJ call sites. Preserve all emitted bytes and acceptance rules at this
-   seam.
+   BJJ call sites. Use the current inventory of 54 call sites as the
+   starting point. Preserve emitted bytes, acceptance rules, and existing
+   fixtures at this seam.
 2. Version and bind the byte statements for the checkpoint, both
    attestations, quorum, gossip and bundle. Coordinate the first
    federation wire v4 and checkpoint bundle v5 release with ADR-0046's
@@ -181,9 +191,10 @@ statement.
    members of the signed roster. An issuer signature authenticates the
    issuer's assertion and cannot stand in for those approvals. Measure
    the separate wire cost of threshold evidence.
-4. Switch the depth-20 snapshot and chunk commitments, record bundle
-   signature, append transitions, and persistence challenge. Keep tree
-   suite and checkpoint formats explicitly bound to one another.
+4. Switch the depth-20 snapshot and live chunk fallback commitments,
+   record bundle signature, append transitions, and persistence challenge.
+   Complete the receipt-to-SMT binding gate before removing the section
+   equation. Bind the tree suite to the checkpoint format.
 5. Move archival Ed25519 paths to SLH-DSA, including redaction releases,
    dataset headers and sidecars, and anchor statements. For live admin
    requests, use a separately scoped keyed BLAKE3 MAC preserving replay
@@ -201,17 +212,25 @@ statement.
    code, `risc0-groth16`, `babyJubjub.ts`, `PEDERSEN_H_PREFIX` and
    `SBT_OPEN_PREFIX`. Update the AGENTS.md invariants in that removal PR.
 
-Reserve federation wire v5 and checkpoint bundle v6 for the coordinated
-SLH-DSA-only and BLAKE3-snapshot cutover. Interim implementation PRs may
-land in sequence with emission gated. Each externally emitted semantic
-break needs a unique version. New verifiers reject old rows under the new
-rules, mixed-version peers and missing signatures or trust pins. A pre-v1
-development ledger can be reset into a fresh lineage. Preserve prior
-exports or databases for local audit as needed. Carrying a prior root into
-a transition as though it belonged to the new hash suite, or re-signing
-old evidence as proof of its original time, would make a false continuity
-claim. A deployment requiring continuity across this boundary needs a
-separate migration decision before cutover.
+### Versions and rollback
+
+Federation wire v4 and checkpoint bundle v5 require both the existing
+classical signatures and SLH-DSA. Wire v5 and bundle v6 require the
+BLAKE3 snapshot fold and SLH-DSA-only checkpoint signatures. Each emitted
+semantic break has its own version. A missing signature required by the
+version is a verification failure.
+
+Before first emission, disable staged emission or revert the release.
+After first emission, pause affected producers, preserve artifacts and
+trust history, and fix forward. Verifiers keep enforcing each version's
+required suite throughout recovery.
+
+A pre-production hash reset starts a fresh lineage. Preserve prior
+exports or databases for local audit as needed. Treating the prior root as
+a root of the new hash suite or re-signing old evidence as proof of its
+original time would create a false continuity claim. A deployment that
+needs continuity across the hash change requires a separate decision
+before cutover.
 
 Each implementation phase is a focused crypto PR with top-tier review
 under AGENTS.md. Update active producers, Rust and JavaScript verifiers,

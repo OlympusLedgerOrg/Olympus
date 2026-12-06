@@ -58,8 +58,10 @@ Findings from the source, against `origin/main` at `3bd5c5c`:
 4. **The checkpoint rule is AND, and mandatory.** A verifier accepts a
    checkpoint only if the BJJ signatures and the SLH-DSA signature all verify
    against pinned keys. A missing SLH-DSA signature is a rejection, not a
-   downgrade. BJJ stays because the SBT and quorum paths still use it. This
-   ADR does not move them.
+   downgrade. BJJ remains mandatory for the first wire v4 and bundle v5
+   release. [ADR-0048](ADR-0048-post-quantum-archival-suite.md) supersedes
+   its retention for the final archival format and defines the SBT and
+   quorum transition.
 5. **The SLH-DSA key is pinned and persisted.** Its public key (32 to 64 bytes,
    by parameter set) goes in the trust list under ADR-0041's role-separated
    rotation. The signing key follows the same rule as the Ed25519 and BJJ
@@ -99,10 +101,12 @@ dev-only and needs no backfill.
 
 ### Parameter set
 
-Proposed: **SLH-DSA-SHA2-256s** (FIPS 205 category 5, 29,792-byte signature,
-64-byte public key). The `s` variants are chosen because checkpoints are
-infrequent and size matters more than signing time. This is an open question
-for the owner (below). The sizes are:
+[ADR-0048](ADR-0048-post-quantum-archival-suite.md) proposes
+**SLH-DSA-SHA2-192s** (FIPS 205 category 3, 16,224-byte signature,
+48-byte public key) for the archival checkpoint suite, including the
+first hybrid checkpoint format. The
+`s` variant favors signature size for infrequent checkpoints. The sizes
+below are for comparison.
 
 | Set (SHA2 or SHAKE) | Public key | Signature | NIST category |
 | ------------------- | ---------- | --------- | ------------- |
@@ -343,12 +347,13 @@ evidence-based rule is an open question.
   larger and the verifier gets more complex, in exchange for not trusting a
   time the signer chose.
 - **Size.** Each checkpoint row, gossip envelope and checkpoint bundle grows by
-  one signature, about 30 KB at 256s. Every peer stores the peer rows it
-  receives. ADR-0045 keeps the path data at about its current size, so nothing
-  offsets it.
+  one 16,224-byte raw signature at SHA2-192s, plus key metadata and any
+  encoding overhead. Every peer stores the peer rows it receives. Measure
+  storage, gossip, and bundle encodings separately. ADR-0045 retains the
+  depth-20 sibling path size.
 - **Signing cost.** The `s` sets sign slowly and verify quickly. Signing runs
   on the checkpoint cron, not on the ingest path. The cost has not been
-  measured here and must be before the parameter set is final.
+  measured here. Record it before the first emission.
 - **Checkpoints become PQ-forgery resistant** for the first time, for the
   statement and both attestations, at the cost of a second persisted key. This
   holds only for a verifier whose result is `pinned-key` (see "Non-guarantees
@@ -403,12 +408,6 @@ removed while a caller still names it.
 
 ## Open questions
 
-- Parameter set: 256s as proposed, or 192s (16,224 B) if checkpoint volume
-  makes 30 KB per row too heavy. Measure signing time first.
-- SHA2 or SHAKE. Both are in FIPS 205. SHA2 is proposed for hardware speed on
-  verifiers. Nothing in Olympus depends on the choice.
-- Whether ADR-0033 quorum co-signatures should also gain a post-quantum leg.
-  Left out here to keep the change to the checkpoint's own signature.
 - How ADR-0041's `TrustedIssuer` carries a post-quantum key, which is an
   amendment to a Proposed ADR that is not yet implemented. Until it is, the
   eligibility rules apply to a statically pinned key set with no rotation.
