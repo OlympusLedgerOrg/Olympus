@@ -140,8 +140,8 @@ path with the empty leaf and the appended leaf to reconstruct the prior and
 resulting signed roots under the same tree suite. Verify against the pinned
 authority and shard. Use new domains for checkpoint, transition,
 persistence-challenge and SMT attestation messages that refer to the new
-roots. The existing BLAKE3 parser SMT hash
-layout stays as specified in ADR-0044 and ADR-0005.
+roots. The existing BLAKE3 parser SMT hash layout stays as specified in
+ADR-0044 and ADR-0005.
 
 ### Redaction and credential commitments
 
@@ -190,8 +190,8 @@ authenticated byte equality is enforced.
    for implementation, with this ADR resolving the archival-suite choice
    and final cutover. This PR records the decisions for owner acceptance.
 1. Introduce `StatementSigner` and `verify_statement` around the existing
-   BJJ call sites. Use the current inventory of 54 call sites as the
-   starting point. Preserve emitted bytes, acceptance rules, and existing
+   BJJ call sites. Use the current call-site inventory as the starting
+   point. Preserve emitted bytes, acceptance rules, and existing
    fixtures at this seam.
 2. Version and bind the byte statements for the checkpoint, both
    attestations, quorum, gossip and bundle. Coordinate the first
@@ -222,8 +222,11 @@ authenticated byte equality is enforced.
    last consumers leave. Audit all supported build graphs and verifier
    entry points for the retired path, including `babyjubjub-permissive`,
    `light-poseidon`, `ark-bn254`, `ark-ff` where used only by retired
-   code, `risc0-groth16`, `babyJubjub.ts`, `PEDERSEN_H_PREFIX` and
-   `SBT_OPEN_PREFIX`. Update the AGENTS.md invariants in that removal PR.
+   code, `babyJubjub.ts`, `PEDERSEN_H_PREFIX` and `SBT_OPEN_PREFIX`.
+   `risc0-groth16` stays as an unused transitive dependency of `risc0-zkvm`
+   until an upstream feature change or patch removes it; track that before
+   claiming the BN254 link is gone. Update the AGENTS.md invariants in that
+   removal PR.
 
 ### Versions and rollback
 
