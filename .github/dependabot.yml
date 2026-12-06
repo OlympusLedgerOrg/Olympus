@@ -70,6 +70,12 @@ updates:
     ignore:
       - dependency-name: "ed25519-dalek"
         versions: [">=3"]
+      # light-poseidon (vendored path dependency) feeds its BigUint straight
+      # into arkworks' BigInteger at crates/light-poseidon/src/lib.rs:482. A
+      # 0.5 bump moves light-poseidon onto 0.5 while arkworks stays on 0.4,
+      # so that conversion has no impl and stops compiling (#1338, #1758).
+      - dependency-name: "num-bigint"
+        versions: [">=0.5"]
   - package-ecosystem: "cargo"
     directory: "/clients/cli"
     schedule:
@@ -141,6 +147,12 @@ updates:
     ignore:
       - dependency-name: "ed25519-dalek"
         versions: [">=3"]
+      # olympus-verifier is a path dependency here and declares num-bigint, so
+      # a 0.5 bump from this lockfile would edit verifiers/rust/Cargo.toml —
+      # the same shared manifest and the same light-poseidon BigUint break as
+      # the "/verifiers/rust" entry (#1338).
+      - dependency-name: "num-bigint"
+        versions: [">=0.5"]
   - package-ecosystem: "cargo"
     directory: "/clients/python/native"
     schedule:
