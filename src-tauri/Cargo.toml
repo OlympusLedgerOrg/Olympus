@@ -331,25 +331,32 @@ tracing-subscriber = { version = "0.3", features = [ "env-filter" ] }
 
 # ── P2P federation (optional — behind `federation` feature) ────────────────
 # Pure-Rust Tor client for hidden service + outbound .onion connections.
-arti-client = { version = "0.48", optional = true, default-features = false, features = [
+arti-client = { version = "0.49", optional = true, default-features = false, features = [
   "tokio",
   "native-tls",
   "onion-service-service",
 ] }
-# Must match the version arti-client (0.31) depends on: `tor.rs` names
+# The four `arti`/`tor-*` pins below must move together, and with
+# `arti-client`'s own dependency versions. `tor.rs` names
 # `tor_rtcompat::PreferredRuntime` directly, and that type has to be the
-# same crate version arti returns from `TorClient::create_bootstrapped`.
-# A mismatched pin (the earlier "0.42") put two tor-rtcompat versions in
-# the graph and the runtime types failed to unify. `native-tls` (matching
-# arti-client) is required for `PreferredRuntime` to exist — it's gated
-# behind `any(native-tls, rustls)`.
-tor-rtcompat = { version = "0.48", optional = true, default-features = false, features = [
+# same crate version arti returns from `TorClient::create_bootstrapped` —
+# a mismatched pin puts two `tor-rtcompat` versions in the graph and the
+# runtime types fail to unify (the earlier "0.42" pin did exactly that).
+# `tor-hsservice` is stricter: `StreamRequest::accept` takes
+# `tor_cell::relaycell::msg::Connected` by value, so a lone `tor-cell`
+# bump leaves `tor.rs` passing 0.49's `Connected` to 0.48's `accept` and
+# the build fails with "expected `tor_cell::relaycell::msg::Connected`,
+# found a different `tor_cell::relaycell::msg::Connected`". Dependabot
+# bumps these one at a time; take the whole family or none. `native-tls`
+# (matching arti-client) is required for `PreferredRuntime` to exist — it's
+# gated behind `any(native-tls, rustls)`.
+tor-rtcompat = { version = "0.49", optional = true, default-features = false, features = [
   "tokio",
   "native-tls",
 ] }
-tor-hsservice = { version = "0.48", optional = true }
+tor-hsservice = { version = "0.49", optional = true }
 tor-cell = { version = "0.49", optional = true }
-# arti 0.48 renders `HsId` (the onion address) only through this trait;
+# arti renders `HsId` (the onion address) only through this trait;
 # same crate and version arti itself resolves, so no new code enters the graph.
 safelog = { version = "0.10", optional = true }
 futures = { version = "0.3", optional = true }

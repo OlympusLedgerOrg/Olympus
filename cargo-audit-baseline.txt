@@ -53,7 +53,7 @@
 # RUSTSEC-2023-0071 — rsa 0.9.10: Marvin Attack timing sidechannel on
 # PKCS#1 v1.5 RSA decryption.
 #
-# Why we have it: `arti-client 0.31.x` pulls `tor-llcrypto`, which pulls
+# Why we have it: `arti-client` pulls `tor-llcrypto`, which pulls
 # `rsa 0.9.10`. That graph is only compiled when Olympus enables the
 # optional `federation` feature; default desktop builds do not link the
 # Arti/Tor stack. `cargo tree -i rsa@0.9.10 --all-features` shows the
@@ -346,17 +346,23 @@ RUSTSEC-2026-0387
 #
 # Why the workspace lockfile still resolves an affected 0.38.2: libsqlite3-sys
 # declares `links = "sqlite3"`, so a graph may contain exactly one copy, and
-# rusqlite 0.40.2 — pulled by tor-dirmgr 0.48.0 <- arti-client 0.48.0 behind
+# rusqlite 0.40.2 — pulled by tor-dirmgr 0.49.0 <- arti-client 0.49.0 behind
 # the optional `federation` feature — requires `^0.38.1`. Cargo resolves
 # optional dependencies into the lockfile, so that requirement pins the shared
 # package for the whole workspace even though the feature is off:
 #     $ cargo update -p libsqlite3-sys --precise 0.39.0
 #     error: failed to select a version for the requirement
 #            `libsqlite3-sys = "^0.38.1"` ... required by package `rusqlite v0.40.2`
-# tor-dirmgr 0.48.0 (the newest release) caps rusqlite at `<0.41.0`, and
-# rusqlite 0.41 is the first on libsqlite3-sys 0.39, so no lockfile edit
-# resolves this. (The arti 0.31 -> 0.48 upgrade for RUSTSEC-2026-0620 moved
-# this from 0.30.1 to 0.38.2; it did not reach the fixed line.)
+# The cap behind that 0.40.2 is gone: tor-dirmgr 0.48.0 capped rusqlite at
+# `<0.41.0`, while 0.49.0 declares `>=0.36.0, <0.43.0`. `cargo update -p
+# rusqlite` now resolves rusqlite 0.42.0 + libsqlite3-sys 0.40.0 (verified with
+# `cargo update --dry-run -p rusqlite`), past the 0.39.0 fix line and still
+# inside sqlx-sqlite's `<0.41.0` bound, so the unblock below is live. It is
+# deliberately not taken here: libsqlite3-sys is the bundled SQLite compiled
+# into the shipped desktop binary (via sqlx-sqlite), so it moves in its own
+# reviewed change with the app's SQLite tests, not inside a Tor bump. (The
+# arti 0.31 -> 0.48 upgrade for RUSTSEC-2026-0620 moved this from 0.30.1 to
+# 0.38.2; it did not reach the fixed line.)
 #
 # WARNING: blast radius is NOT zero. The resolved 0.38.2 is the copy
 # sqlx-sqlite builds (bundled SQLite) in the default desktop build, so
@@ -369,8 +375,10 @@ RUSTSEC-2026-0387
 #   (a) drop or narrow the `federation` feature so rusqlite leaves the resolve
 #       graph — then sqlx can take 0.39.x (its trusted-setup ceremony has not
 #       been run, so the feature is not usable in production today); or
-#   (b) an Arti release whose tor-dirmgr accepts rusqlite >= 0.41 (0.48.0
-#       still caps it at <0.41.0).
+#   (b) `cargo update -p rusqlite` to 0.42 (libsqlite3-sys 0.40.0). Available
+#       now that tor-dirmgr 0.49.0 widened its bound to <0.43.0; 0.48.0 capped
+#       it at <0.41.0, which is what blocked this. It changes the bundled
+#       SQLite for the whole app, so it is a separate reviewed change.
 RUSTSEC-2026-0459
 
 #

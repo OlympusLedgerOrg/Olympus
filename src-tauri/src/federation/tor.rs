@@ -1,4 +1,4 @@
-//! Tor hidden service management via arti-client 0.31.
+//! Tor hidden service management via arti-client.
 //!
 //! Bootstraps an embedded Tor client, creates a persistent v3 onion hidden
 //! service for inbound peer connections, and proxies accepted streams to the
@@ -63,10 +63,19 @@ impl TorHandle {
 /// Wipe the persisted hidden-service identity material from `state_dir`
 /// so the next bootstrap mints a fresh `.onion` address (audit M-F2).
 ///
-/// Returns the number of entries removed (0 if the HS state subdir
-/// didn't exist). Leaves the rest of the arti state (Tor consensus
-/// cache, circuit fingerprints, etc.) untouched — only the HS identity
-/// is reset.
+/// Returns the number of entries removed (0 if the directory it targets
+/// doesn't exist). Leaves the rest of the arti state (Tor consensus
+/// cache, circuit fingerprints, etc.) untouched.
+///
+/// **This does not rotate the identity on current arti.** arti 0.31, 0.48
+/// and 0.49 keep the hidden-service key in the keystore derived from the
+/// state directory (`arti_client` uses `state_dir.join("keystore")`); the
+/// `<state_dir>/state/hs_service/` layout this function wipes predates that
+/// keystore. On those versions the directory does not exist, the wipe
+/// returns `Ok(0)`, and a restart reuses the same key, so the `.onion`
+/// address is unchanged. Retargeting the wipe at the keystore — with a test
+/// that boots arti instead of fabricating the directory — is a security
+/// follow-up; do not rely on identity rotation until it lands.
 ///
 /// **The caller is responsible for restarting the hidden service** (or
 /// the whole process) afterwards; arti caches the HS keypair in memory
@@ -75,10 +84,10 @@ impl TorHandle {
 /// must be re-registered with the new address — see
 /// `docs/federation.md` for the full procedure.
 pub fn wipe_hidden_service_keys(state_dir: &std::path::Path) -> Result<usize, std::io::Error> {
-    // arti 0.31 keeps HS material under `<state_dir>/state/hs_service/`.
-    // If the layout shifts in a future arti version this function will
-    // need to learn about it; the doc on `docs/federation.md` includes a
-    // fallback manual procedure for that case.
+    // Pre-keymgr arti kept HS material under `<state_dir>/state/hs_service/`.
+    // 0.31, 0.48 and 0.49 do not create that directory: they keep the key in
+    // `<state_dir>/keystore`, so on current arti this branch returns `Ok(0)`
+    // and rotation is a no-op (see the doc comment above).
     let hs_dir = state_dir.join("state").join("hs_service");
     if !hs_dir.exists() {
         return Ok(0);
@@ -135,7 +144,7 @@ pub async fn start_hidden_service(
 
     let onion_address = service
         .onion_address()
-        // Full (unredacted) address: peers need it to dial us. arti 0.48
+        // Full (unredacted) address: peers need it to dial us. arti
         // exposes `HsId` only through safelog's redaction-aware trait.
         .map(|id| safelog::DisplayRedacted::display_unredacted(&id).to_string())
         .ok_or("hidden service launched but onion identity is unavailable")?;
@@ -430,9 +439,11 @@ async fn proxy_with_idle_timeout(
 
 #[cfg(test)]
 mod tests {
-    //! Audit M-F2: pin the file-wipe behaviour so a future arti version
-    //! that shifts the HS state layout fails loudly here instead of
-    //! silently leaving keys behind on rotate.
+    //! Audit M-F2: pin the wipe's own contract against a synthetic layout.
+    //! It cannot detect an arti layout change — the test creates the
+    //! directory itself, so it passes while arti keeps the key elsewhere
+    //! (see `wipe_hidden_service_keys`). A test that boots arti is the
+    //! missing half.
     use super::wipe_hidden_service_keys;
 
     #[test]
