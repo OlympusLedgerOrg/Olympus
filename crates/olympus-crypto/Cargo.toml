@@ -94,7 +94,7 @@ ed25519-dalek = { version = "3", features = [ "rand_core" ], optional = true }
 # pre-release, rand_core 0.6). A bump must pass the pinned envelope vectors
 # unchanged. No RNG is used: keys come from caller-held seeds and signing is
 # the deterministic variant (`opt_rand = None`).
-slh-dsa = { version = "=0.2.0-rc.5", features = [ "zeroize" ], optional = true }
+slh-dsa = { version = "=0.2.0", features = [ "zeroize" ], optional = true }
 # Canonical Stored-ZIP writer for OOXML redaction artifacts. Only compiled with
 # the `container` feature; the ADR-0040 canonicalization guest does not enable it,
 # so the pinned guest ELF/ImageID is unaffected.
