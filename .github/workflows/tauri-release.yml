@@ -87,13 +87,6 @@ jobs:
       - name: Proof helper tests
         run: pnpm --dir proofs test:jsonpath
 
-      # Manual dispatches produce explicitly non-production test bundles. Tag
-      # releases never use this action because it intentionally creates a
-      # single-contributor development ceremony.
-      - name: Restore or generate development ZK artifacts for manual bundles
-        if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')
-        uses: ./.github/actions/zk-ceremony-artifacts
-
       # A tagged release must consume the multi-contributor bundle supplied by
       # its source ref (directly or through Git LFS), never CI-generated keys.
       - name: Reject incomplete or development ZK tag inputs

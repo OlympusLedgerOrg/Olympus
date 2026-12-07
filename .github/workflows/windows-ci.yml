@@ -134,7 +134,9 @@ jobs:
       # Build the desktop crate with the same feature set the app uses
       # (`cargo tauri dev` → --no-default-features --features prover). build.rs
       # drops PLACEHOLDER ZK artifacts so this compiles without the circuit
-      # ceremony — runtime ZK prove/verify still needs setup_circuits.sh.
+      # ceremony. That ceremony is retired (ADR-0045) and its PTAU is no
+      # longer published, so runtime ZK prove/verify is unavailable until
+      # step 6 deletes the Groth16 stack.
       # `federation` is intentionally omitted (see header: LNK1181 on MSVC).
       - name: Build olympus-desktop
         run: cargo build --locked -p olympus-desktop --no-default-features --features prover
