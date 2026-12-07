@@ -21,8 +21,8 @@
       "canonical_bytes": 1048573,
       "status": "ok",
       "user_cycles": 749640552,
-      "paging_cycles": 54267879,
-      "reserved_cycles": 23418033,
+      "paging_cycles": 54430094,
+      "reserved_cycles": 23255818,
       "total_cycles": 827326464,
       "error": null
     },
@@ -32,9 +32,9 @@
       "canonical_bytes": 1048575,
       "status": "ok",
       "user_cycles": 573158096,
-      "paging_cycles": 22663800,
-      "reserved_cycles": 17070776,
-      "total_cycles": 612892672,
+      "paging_cycles": 22876050,
+      "reserved_cycles": 17382814,
+      "total_cycles": 613416960,
       "error": null
     },
     {
@@ -43,8 +43,8 @@
       "canonical_bytes": 1048576,
       "status": "ok",
       "user_cycles": 546946264,
-      "paging_cycles": 19739561,
-      "reserved_cycles": 16322431,
+      "paging_cycles": 19744960,
+      "reserved_cycles": 16317032,
       "total_cycles": 583008256,
       "error": null
     },
@@ -54,8 +54,8 @@
       "canonical_bytes": 699050,
       "status": "ok",
       "user_cycles": 455303265,
-      "paging_cycles": 16867073,
-      "reserved_cycles": 13582494,
+      "paging_cycles": 16869945,
+      "reserved_cycles": 13579622,
       "total_cycles": 485752832,
       "error": null
     },
@@ -65,8 +65,8 @@
       "canonical_bytes": 1048576,
       "status": "ok",
       "user_cycles": 547707176,
-      "paging_cycles": 20777460,
-      "reserved_cycles": 16620772,
+      "paging_cycles": 20780579,
+      "reserved_cycles": 16617653,
       "total_cycles": 585105408,
       "error": null
     },
@@ -76,9 +76,9 @@
       "canonical_bytes": 1048574,
       "status": "ok",
       "user_cycles": 474332406,
-      "paging_cycles": 19346986,
-      "reserved_cycles": 14093536,
-      "total_cycles": 507772928,
+      "paging_cycles": 19351855,
+      "reserved_cycles": 14350811,
+      "total_cycles": 508035072,
       "error": null
     },
     {
@@ -87,8 +87,8 @@
       "canonical_bytes": 10,
       "status": "ok",
       "user_cycles": 278829060,
-      "paging_cycles": 16428983,
-      "reserved_cycles": 8828997,
+      "paging_cycles": 16429988,
+      "reserved_cycles": 8827992,
       "total_cycles": 304087040,
       "error": null
     }
