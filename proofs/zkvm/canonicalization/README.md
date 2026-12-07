@@ -31,8 +31,8 @@ delegated to a network service.
 
 `cycle-report.json` records deterministic execution of eight adversarial inputs
 against the pinned guest. The worst case is the 1 MiB reverse-key object at
-721,647,383 user cycles. Olympus enforces a shared 1,073,741,824-user-cycle
-ceiling (2^30), leaving roughly 32.8% of the enforced ceiling unused while
+749,640,552 user cycles. Olympus enforces a shared 1,073,741,824-user-cycle
+ceiling (2^30), leaving roughly 30.2% of the enforced ceiling unused while
 keeping every proof bounded.
 
 `receipt-fixture.json` is a real succinct receipt generated with

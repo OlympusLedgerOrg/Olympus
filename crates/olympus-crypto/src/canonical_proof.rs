@@ -18,7 +18,7 @@ pub const MAX_CANONICAL_OUTPUT_BYTES: usize = 1_048_576;
 /// Maximum serialized canonicalization receipt accepted by Olympus (16 MiB).
 pub const MAX_CANONICAL_RECEIPT_BYTES: usize = 16 * 1024 * 1024;
 /// Per-proof zkVM user-cycle ceiling. The committed adversarial cycle report
-/// peaks at 744,183,696 user cycles, leaving roughly 30.7% of the ceiling unused.
+/// peaks at 749,640,552 user cycles, leaving roughly 30.2% of the ceiling unused.
 pub const MAX_CANONICALIZATION_USER_CYCLES: u64 = 1_073_741_824;
 /// Exact byte length of the fixed-width journal encoding.
 pub const CANONICAL_CLAIM_ENCODED_LEN: usize = 8 + 8 + 8 + 32 + 32 + 8 + 32;
