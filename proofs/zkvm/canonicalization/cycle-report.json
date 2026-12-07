@@ -1,7 +1,7 @@
 {
   "format": "olympus-canonicalization-cycle-report",
   "version": 1,
-  "image_id": "0b323243227634da685ff300853378225c33e46117992a02a4940cd23714a46f",
+  "image_id": "43fba4e75c7ac2b3800c52eb959794bfb9d4dcea00a76592e049359b9dbd0d12",
   "per_case_user_cycle_limit": 1073741824,
   "cases": [
     {

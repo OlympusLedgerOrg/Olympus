@@ -45,7 +45,7 @@ its fixed-width journal claim.
 
 The guest, the host-side prover and both verifiers are pinned to
 `risc0-zkvm 3.1.0` (`risc0-circuit-recursion` 4.1.0). The `olympus-crypto`
-0.2.0 rebuild pins guest image ID `0b323243…a46f`. Receipts for the earlier
+0.3.0 build pins guest image ID `43fba4e7…0d12`. Receipts for the earlier
 images must be re-proven against the current guest.
 RISC Zero binds the succinct verifier parameters into verification: a receipt
 names the parameters digest it was produced under, and the verifier accepts

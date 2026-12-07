@@ -121,13 +121,15 @@ same RISC Zero toolchain. Receipts from earlier images require re-proving.
 The 96-byte journal and claim version stay the same.
 
 **Ingest content-hash binding.** Binding the receipt to the raw uploaded bytes
-changed the combined program image ID to
-`0b323243227634da685ff300853378225c33e46117992a02a4940cd23714a46f` and widened
-the journal from 96 to 128 bytes: a trailing `content_hash` — a bare BLAKE3 of
-the uploaded source bytes, matching the ingest SMT value — now follows the
-section-count block, and the magic becomes `OLYCAN02`. Receipts from earlier
-images require re-proving. The `olympus-crypto` crate takes a minor bump
-(`0.3.0`) because the claim struct gained a public field.
+widened the journal from 96 to 128 bytes: a trailing `content_hash` — a bare
+BLAKE3 of the uploaded source bytes, matching the ingest SMT value — now
+follows the section-count block, and the magic becomes `OLYCAN02`. The claim
+struct gained a public field, so `olympus-crypto` takes a minor bump to
+`0.3.0`; the guest links that crate by path, so the bump also moves the
+combined program image ID. The guest pinned by this change carries both and
+reports
+`43fba4e75c7ac2b3800c52eb959794bfb9d4dcea00a76592e049359b9dbd0d12`.
+Receipts from earlier images require re-proving.
 
 ## Canonicalization claim journal
 
