@@ -44,7 +44,6 @@ fn strict_verifier_context() -> VerifierContext {
         .with_suites(VerifierContext::default_hash_suites())
         .with_segment_verifier_parameters(Default::default())
         .with_succinct_verifier_parameters(Default::default())
-        .with_groth16_verifier_parameters(Default::default())
 }
 
 #[derive(Debug, Error)]
@@ -358,5 +357,8 @@ mod tests {
     #[test]
     fn verifier_context_is_explicitly_non_development() {
         assert!(!strict_verifier_context().dev_mode());
+        assert!(strict_verifier_context()
+            .groth16_verifier_parameters
+            .is_none());
     }
 }

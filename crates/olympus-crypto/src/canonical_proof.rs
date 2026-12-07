@@ -10,7 +10,7 @@
 use crate::canonical::{canonicalize_bytes, CanonError};
 
 /// RISC Zero journal format marker and version.
-pub const CANONICAL_CLAIM_MAGIC: [u8; 8] = *b"OLYCAN01";
+pub const CANONICAL_CLAIM_MAGIC: [u8; 8] = *b"OLYCAN02";
 /// Maximum source JSON accepted by the proof guest (1 MiB).
 pub const MAX_CANONICAL_SOURCE_BYTES: usize = 1_048_576;
 /// Maximum canonical output accepted by the proof guest (1 MiB).
@@ -18,10 +18,10 @@ pub const MAX_CANONICAL_OUTPUT_BYTES: usize = 1_048_576;
 /// Maximum serialized canonicalization receipt accepted by Olympus (16 MiB).
 pub const MAX_CANONICAL_RECEIPT_BYTES: usize = 16 * 1024 * 1024;
 /// Per-proof zkVM user-cycle ceiling. The committed adversarial cycle report
-/// peaks at 744,183,696 user cycles, leaving roughly 30.7% of the ceiling unused.
+/// peaks at 749,640,552 user cycles, leaving roughly 30.2% of the ceiling unused.
 pub const MAX_CANONICALIZATION_USER_CYCLES: u64 = 1_073_741_824;
 /// Exact byte length of the fixed-width journal encoding.
-pub const CANONICAL_CLAIM_ENCODED_LEN: usize = 8 + 8 + 8 + 32 + 32 + 8;
+pub const CANONICAL_CLAIM_ENCODED_LEN: usize = 8 + 8 + 8 + 32 + 32 + 8 + 32;
 
 /// Domain for the commitment to the private source JSON bytes.
 const SOURCE_DOMAIN: &[u8] = b"OLY:CANONICAL-SOURCE:V1|";
@@ -37,6 +37,8 @@ pub struct CanonicalizationClaim {
     pub source_commitment: [u8; 32],
     /// Bare BLAKE3 of canonical bytes, matching ADR-0009's value encoding.
     pub canonical_digest: [u8; 32],
+    /// BLAKE3 of the uploaded bytes, matching the ingest SMT value.
+    pub content_hash: [u8; 32],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +136,7 @@ pub fn claim_from_canonical(
     Ok(CanonicalizationClaim {
         source_len: source.len() as u64,
         canonical_len: canonical.len() as u64,
+        content_hash: *blake3::hash(source).as_bytes(),
         source_commitment: framed_hash(SOURCE_DOMAIN, source),
         canonical_digest: *blake3::hash(canonical).as_bytes(),
     })
@@ -159,6 +162,7 @@ impl CanonicalizationClaim {
         push(&mut out, &mut cursor, &self.canonical_digest);
         out[cursor] = 1; // deterministic one-section circuit recipe
         cursor += 8; // section count plus seven reserved zero bytes
+        push(&mut out, &mut cursor, &self.content_hash);
         debug_assert_eq!(cursor, CANONICAL_CLAIM_ENCODED_LEN);
         out
     }
@@ -212,6 +216,7 @@ impl CanonicalizationClaim {
             canonical_len,
             source_commitment,
             canonical_digest,
+            content_hash: bytes[96..128].try_into().expect("fixed slice"),
         })
     }
 }
@@ -248,6 +253,8 @@ mod tests {
         let claim = claim_from_canonical(b"0", &canonical).unwrap();
         assert_eq!(claim.canonical_len, 1024);
         assert_eq!(claim.canonical_digest, *blake3::hash(&canonical).as_bytes());
+        assert_eq!(claim.content_hash, *blake3::hash(b"0").as_bytes());
+        assert_ne!(claim.content_hash, claim.canonical_digest);
     }
 
     #[test]
@@ -267,7 +274,7 @@ mod tests {
         let claim = canonicalization_claim(source).unwrap();
         assert_eq!(
             hex::encode(claim.encode()),
-            "4f4c5943414e3031000000000000002d000000000000001f293b0323fbf994db8e9e206fbe4af7dfba0ad3cbab75b11c309f0a0652c953546711dafbab9471037d55b746ffc7c810af1d5d9f384972498431044f166ddfed0100000000000000"
+            "4f4c5943414e3032000000000000002d000000000000001f293b0323fbf994db8e9e206fbe4af7dfba0ad3cbab75b11c309f0a0652c953546711dafbab9471037d55b746ffc7c810af1d5d9f384972498431044f166ddfed01000000000000000724fedf608434f53e81dec2e449171dbe2cd93fffc2d0dde82ae4c89f065d85"
         );
     }
 

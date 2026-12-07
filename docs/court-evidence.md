@@ -189,7 +189,7 @@ cargo run --release -- verify \
 # `--circuit` label (which is cosmetic).
 
 # 2b. Combined canonicalization + inclusion verification. This authenticates
-#     the fixed-image RISC Zero receipt and its 96-byte journal, binds the
+#     the fixed-image RISC Zero receipt and its fixed-width journal, binds the
 #     expected source commitment and Groth16 signal 0, enforces the empty-tree
 #     rule, then runs the Groth16 pairing check.
 cargo run --release -- verify-canonicalization \
