@@ -305,7 +305,7 @@ fn fixture(guest: &Guest, output_path: &Path) -> Result<()> {
         anyhow::anyhow!("RISC0_DEV_MODE must be unset when disable-dev-mode is enabled")
     })?;
     let receipt = LocalProver::new("olympus-canonicalization-fixture")
-        .prove_with_ctx(env, &strict_verifier_context(), &guest.elf, &opts)
+        .prove_with_ctx(env, &VerifierContext::default(), &guest.elf, &opts)
         .context("failed to generate succinct receipt")?
         .receipt;
     ensure!(
@@ -343,7 +343,6 @@ fn strict_verifier_context() -> VerifierContext {
         .with_suites(VerifierContext::default_hash_suites())
         .with_segment_verifier_parameters(Default::default())
         .with_succinct_verifier_parameters(Default::default())
-        .with_groth16_verifier_parameters(Default::default())
 }
 
 fn reject_development_mode() -> Result<()> {

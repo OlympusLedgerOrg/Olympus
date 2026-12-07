@@ -33,26 +33,8 @@ jobs:
       - name: Install proofs JS dependencies
         run: npm ci --ignore-scripts --prefix proofs
 
-      - name: Cache powers of tau parameters
-        id: cache-ptau
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: proofs/keys/powersOfTau28_hez_final_20.ptau
-          key: ptau-20
-
-      - name: Download powers of tau parameters
-        if: steps.cache-ptau.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p proofs/keys
-          PTAU_PATH="proofs/keys/powersOfTau28_hez_final_20.ptau"
-          PTAU_URL="https://storage.googleapis.com/zkevm/ptau/powersOfTau28_hez_final_20.ptau"
-          PTAU_B2="89a66eb5590a1c94e3f1ee0e72acf49b1669e050bb5f93c73b066b564dca4e0c7556a52b323178269d64af325d8fdddb33da3a27c34409b821de82aa2bf1a27b"
-
-          if curl -fSL --connect-timeout 30 --retry 3 --retry-delay 5 \
-            -o "${PTAU_PATH}" "${PTAU_URL}"; then
-            echo "${PTAU_B2}  ${PTAU_PATH}" | b2sum --check -
-          else
-            echo "WARNING: Could not download PTAU parameters; skipping optional setup step."
-            rm -f "${PTAU_PATH}"
-          fi
+      # The Hermez Phase 1 PTAU is no longer published: the repo release asset
+      # was removed and the upstream mirrors return 403. Olympus is leaving
+      # Groth16 (ADR-0045), so the ceremony is not reproducible and needs no
+      # setup here. A fresh checkout builds against the placeholders build.rs
+      # drops; the Groth16 stack is deleted in ADR-0045 step 6.

@@ -1,7 +1,9 @@
 # Preview release channel — docs/plans/preview-release-channel.md
 #
-# Produces publicly downloadable, unmistakably non-production installers from a
-# single-contributor development ceremony.
+# Produces publicly downloadable, unmistakably non-production installers. The
+# single-contributor development ceremony it used to ship is retired (ADR-0045)
+# and its PTAU is no longer published, so the bundle now carries the checkout's
+# placeholder ZK artifacts — which the startup gate still refuses in production.
 #
 # WHY THIS IS A SEPARATE FILE AND NOT A CHANNEL INSIDE tauri-release.yml:
 # `tauri-release.yml` expresses "this is a production release" as
@@ -48,8 +50,8 @@ jobs:
   # ── Guard ────────────────────────────────────────────────────────────────
   # Cheap, fast, and blocks everything else. Two invariants:
   #   1. A production `v*` tag can never be built by the preview path.
-  #   2. The committed ceremony is still a development ceremony — the
-  #      retirement tripwire from §10 of the plan.
+  #   2. The committed manifests are still placeholders — the retirement
+  #      tripwire from §10 of the plan, which fails once a real ceremony lands.
   guard:
     name: preview channel guards
     runs-on: ubuntu-latest
@@ -111,10 +113,10 @@ jobs:
           echo "Preview tag: $tag"
 
       # ── Retirement tripwire (plan §10) ──────────────────────────────────
-      # Reads the GIT-TRACKED manifests, deliberately BEFORE the ceremony
-      # action runs. That action regenerates (or restores from cache) a dev
-      # ceremony into the workspace, so checking after it would keep passing
-      # forever and the preview channel would silently outlive its purpose.
+      # Reads the GIT-TRACKED manifests. It exists to kill this channel once a
+      # real ceremony lands, so a preview build can never ship production keys.
+      # With the ceremony retired (ADR-0045) the manifests stay placeholders,
+      # so the tripwire passes trivially.
       - name: Refuse to build a preview from a real ceremony
         shell: bash
         run: |
@@ -126,7 +128,8 @@ jobs:
               echo "::error::Missing committed ceremony manifest: $manifest"
               exit 1
             fi
-            # A placeholder stub is fine — the ceremony action fills it in.
+            # A placeholder stub is fine — this channel ships placeholders now
+            # that the Groth16 ceremony is retired (ADR-0045).
             if head -c 256 "$manifest" | grep -Eaq 'PLACEHOLDER|"placeholder"'; then
               continue
             fi
@@ -139,7 +142,7 @@ jobs:
               exit 1
             fi
           done
-          echo "Committed ceremony is still a development ceremony; preview channel is live."
+          echo "Committed manifests are still placeholders; preview channel is live."
 
   # ── Preflight ────────────────────────────────────────────────────────────
   # Deliberately NOT a copy of tauri-release.yml's preflight. That job runs the
@@ -149,7 +152,7 @@ jobs:
   # only what packaging depends on. Coverage given up: preview bundles are not
   # backed by the release-grade native-host test legs. See plan §D1.
   preflight:
-    name: preview preflight (dev ceremony + frontend)
+    name: preview preflight (frontend)
     needs: guard
     runs-on: ubuntu-22.04
     timeout-minutes: 90
@@ -174,76 +177,20 @@ jobs:
       - name: Release asset contract tests
         run: node --test scripts/release-assets.test.mjs
 
-      # The dev ceremony this channel exists to ship. `setup_circuits.sh`
-      # defaults CEREMONY_ID to `olympus-dev-$(date -u +%F)`, so this action
-      # produces exactly the artifacts the A-4 startup gate refuses in
-      # production — with no argument needed. See plan §5.
-      - name: Generate development ZK ceremony artifacts
-        uses: ./.github/actions/zk-ceremony-artifacts
-
-      # The mirror image of tauri-release.yml's `olympus-dev-*` REJECTION.
-      # Requiring the marker is what makes this channel structurally incapable
-      # of shipping a build that looks production.
-      - name: Require a development ceremony
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -n "${OLYMPUS_CEREMONY_ID:-}" ]; then
-            echo "::error::OLYMPUS_CEREMONY_ID is set; it would override the olympus-dev-* default"
-            exit 1
-          fi
-          for circuit in document_existence \
-                         unified_canonicalization_inclusion_root_sign; do
-            manifest="proofs/keys/manifests/${circuit}_manifest.json"
-            ceremony_id="$(jq -er '.ceremony_id' "$manifest")"
-            if [[ "$ceremony_id" != olympus-dev-* ]]; then
-              echo "::error::${circuit} ceremony_id=${ceremony_id} is not a development ceremony."
-              echo "::error::The preview channel may only ship olympus-dev-* artifacts."
-              exit 1
-            fi
-            echo "${circuit}: ${ceremony_id}"
-          done
-
-      - name: Invalidate binaries with embedded ceremony data
-        # include_str! inputs are outside Cargo's normal source graph; a cache
-        # restore can otherwise reuse a binary embedding an older manifest.
-        run: cargo clean -p olympus-desktop
-
-      # No --minimum-authenticated-contributors: that flag is the production
-      # policy, and a single-contributor dev ceremony cannot satisfy it by
-      # construction. The bundle's structural checks still run.
-      - name: Verify manifest chains and artifact hashes
-        run: |
-          set -euo pipefail
-          for circuit in document_existence \
-                         unified_canonicalization_inclusion_root_sign; do
-            cargo run --locked -p olympus-desktop --no-default-features \
-              --bin verify_ceremony_bundle -- \
-              --circuit "$circuit" --keys-dir proofs/keys
-          done
-
-      # T4 (plan §9): prove that a binary carrying THESE manifests refuses to
-      # run in production. Without it the channel's core safety claim would be
-      # an assumption.
+      # T4 (plan §9) used to run here:
+      # `startup::tests::embedded_ceremony_manifests_are_dev_and_refused_in_production`
+      # proved that a binary carrying THESE manifests refuses to run in
+      # production. With the Groth16 ceremony retired (ADR-0045) the checkout
+      # embeds placeholder manifests, and that test `continue`s past every
+      # placeholder by design — so it reports `1 passed` while asserting
+      # nothing, and its `1 passed` guard cannot tell the two apart. A green
+      # check that proves nothing is worse than no check, so the step is gone.
       #
-      # Two traps this step is written around:
-      #   * `startup/` is declared by `main.rs`, NOT by `lib.rs`, so `--lib`
-      #     contains no startup tests at all. It must be `--bin olympus-desktop`.
-      #   * libtest exits 0 when a filter matches nothing. A `cargo test` that
-      #     silently ran zero tests looks identical to a passing one, so the
-      #     "1 passed" count is asserted explicitly.
-      - name: Prove the dev ceremony is refused in production mode
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo test --locked -p olympus-desktop --no-default-features \
-            --bin olympus-desktop -- --exact --nocapture \
-            startup::tests::embedded_ceremony_manifests_are_dev_and_refused_in_production \
-            | tee ceremony-refusal.log
-          grep -qE '^test result: ok\. 1 passed' ceremony-refusal.log || {
-            echo "::error::the ceremony-refusal test did not run (filter matched nothing?)"
-            exit 1
-          }
+      # What covers the property instead is unconditional rather than
+      # per-channel: `run_preflight_checks` makes placeholder artifacts fatal
+      # under `OLYMPUS_ENV=production`, and the §10 retirement tripwire above
+      # still refuses to build a preview once a real ceremony lands. ADR-0045
+      # step 6 deletes this whole stack.
 
       # T2/T3: the channel stamp defaults to stable and an explicit
       # OLYMPUS_ENV=production stays production on the preview channel.
@@ -257,24 +204,6 @@ jobs:
             echo "::error::the env channel tests did not run"
             exit 1
           }
-
-      - name: Upload tested ZK artifacts for preview builders
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: preview-zk-artifacts
-          path: |
-            proofs/keys/document_existence.wasm
-            proofs/keys/document_existence.r1cs
-            proofs/keys/document_existence.ark.zkey
-            proofs/keys/unified_canonicalization_inclusion_root_sign.wasm
-            proofs/keys/unified_canonicalization_inclusion_root_sign.r1cs
-            proofs/keys/unified_canonicalization_inclusion_root_sign.ark.zkey
-            proofs/keys/verification_keys/document_existence_vkey.json
-            proofs/keys/verification_keys/unified_canonicalization_inclusion_root_sign_vkey.json
-            proofs/keys/manifests/document_existence_manifest.json
-            proofs/keys/manifests/unified_canonicalization_inclusion_root_sign_manifest.json
-          if-no-files-found: error
-          retention-days: 7
 
   # ── Build ────────────────────────────────────────────────────────────────
   # All four targets (decision D2). Note what is ABSENT versus
@@ -317,21 +246,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download preflight-tested ZK artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: preview-zk-artifacts
-          path: proofs/keys
-
       - name: Setup build toolchain
         uses: ./.github/actions/setup-build-toolchain
         with:
           rust-targets: ${{ matrix.target }}
 
-      - name: Invalidate binaries with embedded ceremony data
-        # The downloaded vkeys/manifests must be re-embedded even when the
-        # target cache contains a build from an earlier ceremony. This also
-        # picks up the OLYMPUS_RELEASE_CHANNEL/OLYMPUS_PREVIEW_TAG stamp.
+      - name: Invalidate binaries with the preview channel stamp
+        # include_str!/env! inputs are outside Cargo's normal source graph, so a
+        # restored target/ can otherwise reuse a binary built without the
+        # OLYMPUS_RELEASE_CHANNEL/OLYMPUS_PREVIEW_TAG stamp.
         run: cargo clean -p olympus-desktop
 
       - name: Install frontend dependencies
@@ -502,7 +425,7 @@ jobs:
         run: |
           set -euo pipefail
           ceremony_id="$(jq -er '.ceremony_id' \
-            proofs/keys/manifests/document_existence_manifest.json 2>/dev/null || echo 'olympus-dev-*')"
+            proofs/keys/manifests/document_existence_manifest.json 2>/dev/null || echo 'placeholders — Groth16 ceremony retired (ADR-0045)')"
           sed \
             -e "s|__TAG__|${PREVIEW_TAG}|g" \
             -e "s|__SHA__|${GITHUB_SHA}|g" \

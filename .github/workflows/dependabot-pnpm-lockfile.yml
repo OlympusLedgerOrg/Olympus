@@ -69,9 +69,9 @@ jobs:
       # lockfiles. That is deliberate: `setup_circuits.sh` hashes
       # `proofs/package-lock.json` as a ceremony provenance input (:140) and
       # compiles with `circom -l node_modules`, which needs the flat layout npm
-      # produces and pnpm does not. The ceremony action installs it with its own
-      # `npm ci`, so the pnpm-shaped tree from the root install never reaches
-      # circom.
+      # produces and pnpm does not. The proofs job installs it with its own
+      # `npm ci --prefix proofs`, so the pnpm-shaped tree from the root install
+      # never reaches `circom`.
       #
       # But only the pnpm side was refreshed here. A Dependabot bump to
       # `proofs/package.json` — already in this workflow's `paths` filter —

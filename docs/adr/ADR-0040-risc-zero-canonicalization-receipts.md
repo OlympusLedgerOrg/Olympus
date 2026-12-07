@@ -120,21 +120,33 @@ changed the combined program image ID to
 same RISC Zero toolchain. Receipts from earlier images require re-proving.
 The 96-byte journal and claim version stay the same.
 
+**Ingest content-hash binding.** Binding the receipt to the raw uploaded bytes
+widened the journal from 96 to 128 bytes: a trailing `content_hash` — a bare
+BLAKE3 of the uploaded source bytes, matching the ingest SMT value — now
+follows the section-count block, and the magic becomes `OLYCAN02`. The claim
+struct gained a public field, so `olympus-crypto` takes a minor bump to
+`0.3.0`; the guest links that crate by path, so the bump also moves the
+combined program image ID. The guest pinned by this change carries both and
+reports
+`43fba4e75c7ac2b3800c52eb959794bfb9d4dcea00a76592e049359b9dbd0d12`.
+Receipts from earlier images require re-proving.
+
 ## Canonicalization claim journal
 
-The journal is exactly 96 bytes. It uses fixed-width big-endian integers and a
+The journal is exactly 128 bytes. It uses fixed-width big-endian integers and a
 manual encoder/decoder; no general-purpose serializer participates in the
 consensus-facing encoding.
 
 | Offset | Size | Field |
 |---:|---:|---|
-| 0 | 8 | ASCII magic/version `OLYCAN01` |
+| 0 | 8 | ASCII magic/version `OLYCAN02` |
 | 8 | 8 | `source_len`, `u64_be` |
 | 16 | 8 | `canonical_len`, `u64_be` |
 | 24 | 32 | `source_commitment` |
 | 56 | 32 | `canonical_digest` |
 | 88 | 1 | `section_count`; MUST equal `1` |
 | 89 | 7 | reserved; all bytes MUST be zero |
+| 96 | 32 | `content_hash` |
 
 The fields are defined as follows:
 
@@ -146,7 +158,12 @@ source_commitment = BLAKE3(
 )
 
 canonical_digest = BLAKE3(canonical_bytes)
+
+content_hash = BLAKE3(source_bytes)
 ```
+
+`content_hash` is the bare BLAKE3 that keys the ingest SMT value, so a receipt
+names the same object the ledger stored.
 
 `canonical_digest` deliberately remains the bare BLAKE3 value encoding pinned
 by ADR-0009 and used by the existing JavaScript one-section witness recipe.
@@ -200,7 +217,7 @@ Verification is fail-closed and ordered:
 2. Verify it against the pinned Olympus guest image ID with RISC Zero
    development mode explicitly disabled.
 3. Only after successful cryptographic verification, read and decode the
-   journal and enforce the complete 96-byte structural contract.
+   journal and enforce the complete 128-byte structural contract.
 4. Require the caller's canonical lowercase-hex `sourceCommitment` to equal the
    receipt's authenticated `source_commitment`.
 5. Derive the section commitment and compare it with the Groth16 public

@@ -129,8 +129,11 @@ tests these **skip cleanly** when the ceremony artifacts from
 cargo test -p olympus-desktop --features prover,zk-test-utils --test zk_soundness
 ```
 
-CI runs this in the existing `tauri-prover-tests` job (it carries the
-`prover,zk-test-utils` features).
+CI no longer runs this. `tauri-prover-tests` — the job that carried the
+`prover,zk-test-utils` features — was retired with the Groth16 ceremony
+(ADR-0045); without ceremony artifacts the battery skips cleanly rather than
+proving anything, so the command above matters only against artifacts supplied
+from outside this repo.
 
 ### Property-based witness validation — `tests/zk_witness_proptest.rs`
 
