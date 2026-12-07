@@ -2,7 +2,7 @@
 
 This RISC Zero guest executes the canonical Rust implementation
 `olympus_crypto::canonical::canonicalize_bytes` over private source JSON and
-publishes only the fixed-width `OLYCAN01` claim defined in
+publishes only the fixed-width `OLYCAN02` claim defined in
 `olympus_crypto::canonical_proof`.
 
 The committed ELF is built with pinned RISC Zero `3.1.0` tooling
@@ -31,8 +31,8 @@ delegated to a network service.
 
 `cycle-report.json` records deterministic execution of eight adversarial inputs
 against the pinned guest. The worst case is the 1 MiB reverse-key object at
-721,647,383 user cycles. Olympus enforces a shared 1,073,741,824-user-cycle
-ceiling (2^30), leaving roughly 32.8% of the enforced ceiling unused while
+749,640,552 user cycles. Olympus enforces a shared 1,073,741,824-user-cycle
+ceiling (2^30), leaving roughly 30.2% of the enforced ceiling unused while
 keeping every proof bounded.
 
 `receipt-fixture.json` is a real succinct receipt generated with
@@ -45,7 +45,7 @@ its fixed-width journal claim.
 
 The guest, the host-side prover and both verifiers are pinned to
 `risc0-zkvm 3.1.0` (`risc0-circuit-recursion` 4.1.0). The `olympus-crypto`
-0.2.0 rebuild pins guest image ID `83efd7ad…d79e`. Receipts for the earlier
+0.3.0 build pins guest image ID `43fba4e7…0d12`. Receipts for the earlier
 images must be re-proven against the current guest.
 RISC Zero binds the succinct verifier parameters into verification: a receipt
 names the parameters digest it was produced under, and the verifier accepts
