@@ -79,15 +79,9 @@
             mold
           ];
 
-          # Apple frameworks Tauri needs to link against on macOS.
-          darwinTauriInputs = with pkgs.darwin.apple_sdk.frameworks; [
-            AppKit
-            Carbon
-            CoreServices
-            Foundation
-            Security
-            WebKit
-          ];
+          # Darwin links against the SDK its own stdenv already provides, so no
+          # explicit framework list belongs here (and `pkgs.darwin.apple_sdk`
+          # no longer exists in recent nixpkgs, which broke eval on darwin).
 
           commonInputs = with pkgs; [
             rustToolchain
@@ -98,11 +92,16 @@
             nodejs_22
           ] ++ optionalCircom ++ optionalCorepack;
 
-          platformInputs =
-            lib.optionals pkgs.stdenv.isLinux linuxTauriInputs
-            ++ lib.optionals pkgs.stdenv.isDarwin darwinTauriInputs;
+          platformInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxTauriInputs;
 
           allInputs = commonInputs ++ platformInputs;
+
+          # GTK resolves its file-chooser and other dialog schemas through
+          # `XDG_DATA_DIRS`. On a non-NixOS host nothing else puts the nix
+          # store copy on that path, so the chooser fails without it.
+          gsettingsSchemaPath =
+            lib.optionalString pkgs.stdenv.hostPlatform.isLinux
+              "${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}";
         in
         {
           devShells.default = pkgs.mkShell {
@@ -110,13 +109,13 @@
 
             # Matches CI's `RUSTFLAGS: "-C link-arg=-fuse-ld=mold"` for faster
             # local link times; mold is Linux-only so this is a no-op elsewhere.
-            RUSTFLAGS = lib.optionalString pkgs.stdenv.isLinux "-C link-arg=-fuse-ld=mold";
+            RUSTFLAGS = lib.optionalString pkgs.stdenv.hostPlatform.isLinux "-C link-arg=-fuse-ld=mold";
 
             # `cargo build`/`cargo tauri dev` link dynamically against the
             # GTK/WebKit stack above but aren't run through `nix build`, so
             # nothing wraps their rpath — point the dynamic linker at the
             # nix store paths ourselves.
-            LD_LIBRARY_PATH = lib.optionalString pkgs.stdenv.isLinux (
+            LD_LIBRARY_PATH = lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
               lib.makeLibraryPath linuxTauriInputs
             );
 
@@ -142,6 +141,11 @@
               fi
               echo
               echo "See AGENTS.md 'Commands' for cargo/pnpm/proofs workflows."
+            ''
+            + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              # Append, never replace: a host's own XDG data dirs must stay
+              # visible next to the nix store schemas.
+              export XDG_DATA_DIRS="${gsettingsSchemaPath}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
             '';
           };
 

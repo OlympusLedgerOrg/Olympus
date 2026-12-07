@@ -148,6 +148,22 @@ pre-squash copies of two merged PRs and unreviewed crypto work.
   than leaving the work on a local-only branch or on a branch nobody opened a
   PR for. A branch that exists only on one machine, or a pushed branch with no
   PR, has no review and runs no CI — the work is done but invisible.
+- **A required check that never appears is usually a blocked event, not a
+  failed run.** Since 2 December 2026 GitHub blocks `pull_request_target` by
+  default in public repositories, so these three workflows die as
+  `startup_failure` with **zero jobs and no log**: `pr-scope-drift.yml` (the
+  required `declared scope vs changed files` check), `dependabot-review-gate.yml`
+  and `dependabot-pnpm-lockfile.yml`. Every PR then sits BLOCKED on a check that
+  will never report. They run here because repository Actions policy 24871
+  ("Allow pull_request_target for the three base-branch PR automations") names
+  those three paths and allows the events `pull_request_target`,
+  `pull_request_review` and `workflow_dispatch`; a new event on one of those
+  files, or a new `pull_request_target` workflow, stays blocked until the policy
+  lists it. Inspect with
+  `gh api repos/OlympusLedgerOrg/Olympus/actions/policies`; recreate with a `POST`
+  to `.../actions/policies` carrying the same `workflow_path.include` and
+  `restrict_action_events.allowed_events`. `gh run view` reports no jobs for
+  these runs, which is the tell — a real failure always has jobs.
 - **No new dependency without asking the owner first**, and never a telemetry,
   analytics or spend-tracking package in tooling that handles repo content (an
   `@winding-labs/griffin` wrapper was removed from wiserepo for this).

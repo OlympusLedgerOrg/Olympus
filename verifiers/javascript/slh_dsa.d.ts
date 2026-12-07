@@ -12,3 +12,11 @@ export function verifySlhDsaSha2_256s(
   signature: Uint8Array,
   context: Uint8Array,
 ): boolean;
+
+/** Verify the SLH-DSA leg of a checkpoint using an independently trusted key. */
+export function verifyCheckpointPq(
+  trustedKey: Uint8Array,
+  digests: { statement: Uint8Array; transition: Uint8Array; smtRoot: Uint8Array },
+  keyId: Uint8Array,
+  signature: Uint8Array,
+): boolean;

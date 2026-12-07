@@ -65,7 +65,6 @@ jobs:
               - 'src-tauri/**'
               - 'crates/**'
               - 'proofs/**'
-              - '.github/actions/zk-ceremony-artifacts/**'
               - '.github/workflows/coverage.yml'
             frontend:
               - '.pnpmfile.cjs'
@@ -146,14 +145,6 @@ jobs:
               exit 1
             fi
           done
-
-      - name: Set up Node.js (for ceremony npm tooling)
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22.19.0"
-
-      - name: ZK ceremony artifacts (cached)
-        uses: ./.github/actions/zk-ceremony-artifacts
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9 # v2

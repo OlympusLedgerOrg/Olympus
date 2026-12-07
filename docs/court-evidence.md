@@ -168,14 +168,9 @@ in [`verifiers/`](../verifiers/) instead — independent reference
 implementations in Rust and JavaScript that re-derive the protocol's
 primitives so the math is checkable without trusting any Olympus code.
 
-> **Order of operations matters.** The JavaScript verifier in step 3
-> runs three checks itself (anchor-hash reconstruction, Ed25519,
-> BJJ-EdDSA-Poseidon) and _prints_ the cargo invocation for the
-> Groth16 step (step 2 / step 4 in `verify.js` output) without
-> running it. The line "All JS-side checks passed" means **checks
-> 1–3 of the JS verifier completed** — it does **not** mean the
-> Groth16 proof has been verified. Run step 2 separately to complete
-> the chain.
+The JavaScript checkpoint verifier checks a v5 bundle using the out-of-band
+SLH-DSA public key. The standalone Rust commands below still apply to the
+document-proof formats that carry Groth16.
 
 ```bash
 # 1. BLAKE3 canonical digest (matches Olympus's hash on any machine)
@@ -194,7 +189,7 @@ cargo run --release -- verify \
 # `--circuit` label (which is cosmetic).
 
 # 2b. Combined canonicalization + inclusion verification. This authenticates
-#     the fixed-image RISC Zero receipt and its 96-byte journal, binds the
+#     the fixed-image RISC Zero receipt and its fixed-width journal, binds the
 #     expected source commitment and Groth16 signal 0, enforces the empty-tree
 #     rule, then runs the Groth16 pairing check.
 cargo run --release -- verify-canonicalization \
@@ -207,17 +202,9 @@ cargo run --release -- verify-canonicalization \
 # bytes and separately checks the committed .id pin; neither comes from the
 # proof bundle. Use step 2, not 2b, for a plain document-existence bundle.
 
-# 3a. JavaScript verifier — checks 1–3 (anchor hash, Ed25519,
-#     BJJ-EdDSA-Poseidon). Exits 0 if all three accept.
+# 3. Verify a checkpoint bundle v5 with an independently trusted key.
 cd verifiers/javascript
-node verify.js verify-checkpoint --bundle <bundle.json>
-# IMPORTANT: exit 0 from this command means checks 1–3 passed.
-# It DOES NOT verify the Groth16 proof embedded in the bundle —
-# the verifier prints the cargo invocation for step 2 above and
-# expects the operator to run that separately. A "checks 1–3 passed
-# + step 2 separately ran" outcome is the full court-grade JS-side
-# verification result; without step 2, only the signatures and the
-# anchor-hash domain reconstruction are confirmed.
+node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex>
 
 # 4. RFC 3161 TSA receipt (no Olympus code involved)
 openssl ts -verify -in <rfc3161_receipt.tsr> \
@@ -244,12 +231,22 @@ rekor-cli get --uuid <rekor_uuid> --rekor_server https://rekor.sigstore.dev
 ots verify <receipt.ots> -f <(printf '%s' '<checkpoint_hash_hex>' | xxd -r -p)
 ```
 
-A successful run of **every** step is the evidence package. Skipping
-step 2 because step 3a printed "All JS-side checks passed" is a
-common operator error and a real evidentiary gap. The Olympus node's
-role in the chain ends after step 3a; steps 2 and 4–6 are checked
-against parties Olympus has no control over (the published vkey, the
-TSA, the Rekor log, the OTS calendar / Bitcoin chain).
+What counts as a complete run depends on what is being verified, because
+the two bundle kinds carry different evidence:
+
+- **A document proof** (steps 1 and 2, or 2b instead of 2 for a
+  canonicalization bundle). Step 2/2b is the inclusion proof and is the
+  evidence: it checks Groth16 against the published vkey, a party Olympus
+  does not control. Skipping it because step 3 printed "All JS-side checks
+  passed" is a common operator error and a real evidentiary gap — step 3
+  verifies a checkpoint, not a document.
+- **A checkpoint bundle v5** (steps 3–6). Step 3 completes the checkpoint
+  verification: a v5 bundle carries the SLH-DSA and BJJ signatures, the
+  signed append witness, the SMT-root attestation and the anchor hash, and
+  carries **no** Groth16 proof or public signals, so the Rust commands in
+  steps 2 and 2b do not apply to it. Steps 4–6 are checked against parties
+  Olympus has no control over (the TSA, the Rekor log, the Bitcoin chain)
+  and are what support the "existed by the timestamp" claim.
 
 ---
 

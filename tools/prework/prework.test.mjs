@@ -259,6 +259,11 @@ describe("buildDigest", () => {
 });
 
 describe("preworkCli", () => {
+  // A controlled environment: an inherited PREWORK_DISABLE (a developer's shell
+  // or CI runner can set it) would silence every run and turn these output
+  // assertions into vacuous passes. The disable test supplies its own env.
+  const cli = (options) => preworkCli({ env: {}, ...options });
+
   it("runs the three commands in order and passes the touched path to the router", () => {
     const cwd = tempDir();
     const exec = stubExec();
@@ -267,7 +272,7 @@ describe("preworkCli", () => {
       tool_name: "Edit",
       tool_input: { file_path: path.join(cwd, "app/public-ui/src/pager.js") },
     };
-    const result = preworkCli({ stdinText: JSON.stringify(payload), cwd, exec });
+    const result = cli({ stdinText: JSON.stringify(payload), cwd, exec });
     assert.equal(result.code, 0);
     assert.match(result.stdout, /\[prework\]/);
 
@@ -285,12 +290,9 @@ describe("preworkCli", () => {
     const cwd = tempDir();
     const exec = stubExec();
     const payload = JSON.stringify({ session_id: "s2", tool_name: "Write" });
-    assert.match(preworkCli({ stdinText: payload, cwd, exec }).stdout, /\[prework\]/);
-    assert.equal(preworkCli({ stdinText: payload, cwd, exec }).stdout, "");
-    assert.match(
-      preworkCli({ stdinText: payload, cwd, exec, argv: ["--force"] }).stdout,
-      /\[prework\]/,
-    );
+    assert.match(cli({ stdinText: payload, cwd, exec }).stdout, /\[prework\]/);
+    assert.equal(cli({ stdinText: payload, cwd, exec }).stdout, "");
+    assert.match(cli({ stdinText: payload, cwd, exec, argv: ["--force"] }).stdout, /\[prework\]/);
   });
 
   it("re-runs after the session window expires", () => {
@@ -299,9 +301,9 @@ describe("preworkCli", () => {
     const payload = JSON.stringify({ session_id: "s3", tool_name: "Write" });
     const start = new Date("2026-01-01T00:00:00Z");
     const later = new Date("2026-01-02T00:00:00Z");
-    const first = preworkCli({ stdinText: payload, cwd, exec, now: () => start });
-    const second = preworkCli({ stdinText: payload, cwd, exec, now: () => start });
-    const third = preworkCli({ stdinText: payload, cwd, exec, now: () => later });
+    const first = cli({ stdinText: payload, cwd, exec, now: () => start });
+    const second = cli({ stdinText: payload, cwd, exec, now: () => start });
+    const third = cli({ stdinText: payload, cwd, exec, now: () => later });
     assert.match(first.stdout, /\[prework\]/);
     assert.equal(second.stdout, "");
     assert.match(third.stdout, /\[prework\]/);
@@ -313,12 +315,12 @@ describe("preworkCli", () => {
     mkdirSync(path.dirname(marker), { recursive: true });
     writeFileSync(marker, "{not json", "utf8");
     const payload = JSON.stringify({ session_id: "broken", tool_name: "Write" });
-    assert.match(preworkCli({ stdinText: payload, cwd, exec: stubExec() }).stdout, /\[prework\]/);
+    assert.match(cli({ stdinText: payload, cwd, exec: stubExec() }).stdout, /\[prework\]/);
   });
 
   it("emits the Claude Code hook envelope on --claude-json", () => {
     const cwd = tempDir();
-    const result = preworkCli({
+    const result = cli({
       argv: ["--claude-json", "--task", "fix the pager", "--paths", "app/public-ui/src/pager.js"],
       cwd,
       exec: stubExec(),
@@ -330,7 +332,7 @@ describe("preworkCli", () => {
 
   it("stays silent for a read-only command", () => {
     const exec = stubExec();
-    const result = preworkCli({
+    const result = cli({
       stdinText: JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" } }),
       cwd: tempDir(),
       exec,
@@ -346,20 +348,20 @@ describe("preworkCli", () => {
         "node:internal/modules/cjs/loader:1607\nError: Cannot find module 'x'\n    at Module._resolveFilename";
       throw error;
     };
-    const result = preworkCli({ stdinText: "", cwd: tempDir(), exec });
+    const result = cli({ stdinText: "", cwd: tempDir(), exec });
     assert.match(result.stdout, /skipped: context: Cannot find module 'x'/);
     assert.doesNotMatch(result.stdout, /node:internal/);
   });
 
   it("fails open when the tooling does not answer", () => {
-    const result = preworkCli({ stdinText: "", cwd: tempDir(), exec: stubExec({ fail: true }) });
+    const result = cli({ stdinText: "", cwd: tempDir(), exec: stubExec({ fail: true }) });
     assert.equal(result.code, 0);
     assert.match(result.stdout, /project: unavailable/);
     assert.match(result.stdout, /skipped: context: spawn failed/);
   });
 
   it("honours PREWORK_DISABLE", () => {
-    const result = preworkCli({
+    const result = cli({
       cwd: tempDir(),
       exec: stubExec(),
       env: { PREWORK_DISABLE: "1" },

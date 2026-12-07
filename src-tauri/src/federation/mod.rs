@@ -57,9 +57,9 @@ use serde::{Deserialize, Serialize};
 /// Bump when any field is added, removed, or its semantics change. The
 /// verify path rejects non-matching versions instead of silently parsing
 /// a different shape as the current one.
-/// Wire v3 adds an append-consistency witness; the embedded checkpoint
-/// statement itself remains checkpoint format v2.
-pub const PEER_CHECKPOINT_WIRE_VERSION: u8 = 3;
+/// Wire v4 requires the append witness, SMT-root attestation and SLH-DSA
+/// signature. The embedded checkpoint statement remains format v2.
+pub const PEER_CHECKPOINT_WIRE_VERSION: u8 = 4;
 
 /// Federation configuration, loaded from environment or defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]

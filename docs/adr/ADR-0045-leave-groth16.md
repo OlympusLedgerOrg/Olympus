@@ -244,7 +244,7 @@ The composite statement "this private JSON canonicalizes to a record committed
 in a signed Olympus root" becomes:
 
 1. verify the succinct receipt under the pinned image ID, then decode the
-   96-byte journal (ADR-0040 steps 1-3, unchanged);
+   journal (ADR-0040 steps 1-3, unchanged);
 2. require the caller's `sourceCommitment` to equal the journal's (unchanged);
 3. verify a plain BLAKE3 SMT membership proof with
    `olympus_crypto::smt::verify_existence_proof_against_shard_root` against a

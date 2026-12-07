@@ -726,6 +726,14 @@ mod tests {
             signed_at_unix: None,
         };
 
+        // Tie the rejection below to the index guard: if this fixture's path
+        // ever did encode the claimed position, `verify_snapshot` would have to
+        // reject for some other reason and the test would stop proving the
+        // `||` → `&&` mutation is dead.
+        assert!(
+            !snapshot_path_matches_index(&snap.path_indices, 1, 2),
+            "the fixture's path must not encode the claimed position"
+        );
         assert!(
             !verify_snapshot(&snap, &content_hash, &original_root, pk_x, pk_y),
             "a path that does not encode the claimed index must be rejected"
