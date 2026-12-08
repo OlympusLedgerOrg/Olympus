@@ -289,41 +289,48 @@ describe("BJJ EdDSA-Poseidon against babyjubjub-permissive vectors", () => {
   }
   const vectors = JSON.parse(eddsaVectorsRaw) as EddsaVector[];
 
-  /** The verifier's equation, exercised directly on decimal Rust vectors. */
-  function verify(v: EddsaVector, tamper = false): boolean {
-    const msg = BigInt(v.msg_dec);
-    const ax = BigInt(v.pk_x_dec);
-    const ay = BigInt(v.pk_y_dec);
-    const r8x = BigInt(v.r8x_dec);
-    const r8y = BigInt(v.r8y_dec);
-    let s = BigInt(v.s_dec);
-    if (tamper) s = (s + 1n) % BJJ_L;
-    if (s >= BJJ_L) return false;
-    if (!bjjInPrimeSubgroup({ x: r8x, y: r8y })) return false;
-    const hm = poseidon5([r8x, r8y, ax, ay, msg]);
-    const lhs = bjjMulUnbounded(BJJ_B8, s);
-    let hmA = bjjMulUnbounded({ x: ax, y: ay }, hm);
-    hmA = bjjAdd(hmA, hmA);
-    hmA = bjjAdd(hmA, hmA);
-    hmA = bjjAdd(hmA, hmA);
-    const rhs = bjjAdd({ x: r8x, y: r8y }, hmA);
-    return lhs.x === rhs.x && lhs.y === rhs.y;
-  }
-
   it("has vectors to check", () => {
     expect(vectors.length).toBeGreaterThanOrEqual(32);
   });
 
-  it("verifies every Rust-produced signature", () => {
-    for (const [i, v] of vectors.entries()) {
-      expect(verify(v), `vector ${i} must verify`).toBe(true);
-    }
-  });
+  // One test per vector, each costing a single pair of scalar multiplications.
+  // Checking all 32 inside one test took 25s on the Windows CI runner and blew
+  // vitest's 15s timeout: `bjjAdd` does a Fermat field inversion per point
+  // addition, so one signature check is ~500 point operations. Splitting per
+  // vector keeps every test far below the timeout on a slow runner and names
+  // the offending vector when one fails.
+  vectors.forEach((v, i) => {
+    it(`verifies Rust signature ${i} and rejects s + 1`, () => {
+      const msg = BigInt(v.msg_dec);
+      const ax = BigInt(v.pk_x_dec);
+      const ay = BigInt(v.pk_y_dec);
+      const r8 = { x: BigInt(v.r8x_dec), y: BigInt(v.r8y_dec) };
+      const s = BigInt(v.s_dec);
 
-  it("rejects every one of them with s incremented", () => {
-    for (const [i, v] of vectors.entries()) {
-      expect(verify(v, true), `vector ${i} must fail with a bumped s`).toBe(false);
-    }
+      // The Rust signer only ever emits a canonical, in-subgroup signature.
+      expect(s, `vector ${i}: Rust emits a canonical scalar`).toBeLessThan(BJJ_L);
+      expect(bjjInPrimeSubgroup(r8), `vector ${i}: R8 is in the prime-order subgroup`).toBe(true);
+
+      // rhs = R8 + 8*(hm*A). `hm` is over R8, A and msg — it does not depend
+      // on `s` — so one rhs serves both the positive and the negative check.
+      const hm = poseidon5([r8.x, r8.y, ax, ay, msg]);
+      let hmA = bjjMulUnbounded({ x: ax, y: ay }, hm);
+      hmA = bjjAdd(hmA, hmA);
+      hmA = bjjAdd(hmA, hmA);
+      hmA = bjjAdd(hmA, hmA);
+      const rhs = bjjAdd(r8, hmA);
+
+      const lhs = bjjMulUnbounded(BJJ_B8, s);
+      expect(lhs.x === rhs.x && lhs.y === rhs.y, `vector ${i} must verify`).toBe(true);
+
+      // `(s + 1)*B8 == s*B8 + B8`, so the negative costs one point addition
+      // rather than a second scalar multiply — and it shows the equation is
+      // sensitive to `s` by exactly one group element.
+      const bumped = bjjAdd(lhs, BJJ_B8);
+      expect(bumped.x === rhs.x && bumped.y === rhs.y, `vector ${i} must fail with s + 1`).toBe(
+        false,
+      );
+    });
   });
 });
 
