@@ -5280,6 +5280,10 @@ criteria = "safe-to-deploy"
 version = "9.8.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.zip]]
+version = "9.9.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.zlib-rs]]
 version = "0.6.9"
 criteria = "safe-to-deploy"
