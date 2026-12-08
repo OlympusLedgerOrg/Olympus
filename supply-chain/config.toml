@@ -3828,6 +3828,10 @@ criteria = "safe-to-deploy"
 version = "0.40.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.sysinfo]]
+version = "0.40.5"
+criteria = "safe-to-deploy"
+
 [[exemptions.system-configuration]]
 version = "0.7.0"
 criteria = "safe-to-deploy"
