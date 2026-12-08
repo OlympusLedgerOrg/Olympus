@@ -12,6 +12,8 @@ project_name: "olympus-fixture"
 encoding: "utf-8"
 read_only: true
 ignored_paths:
+  - "app/public-ui/src/lib/api/monitor.test.ts"
+  - "app/public-ui/src/lib/api/monitor.ts"
   - "app/public-ui/src/lib/api/redaction.ts"
   - "app/public-ui/src/lib/api/zk.ts"
   - "app/public-ui/src/lib/babyJubjub.ts"
