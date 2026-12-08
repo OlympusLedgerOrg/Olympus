@@ -151,6 +151,31 @@ describe("ledger-snapshot rejection reasons", () => {
   it("rejects a V2 snapshot downgraded to V1 — the domains are disjoint", () => {
     expect(verdictFor(vec("neg_v2_downgraded_to_v1")).reason).toBe("signature-invalid");
   });
+
+  // `signature-invalid`, not `signature-noncanonical`: the generator replaces
+  // `s` with 1, which is canonical lowercase hex and below the group order, so
+  // it passes every form check and fails only the equation itself.
+  it("rejects a mangled signature scalar on the equation, not the scalar bound", () => {
+    expect(verdictFor(vec("neg_tampered_signature_s")).reason).toBe("signature-invalid");
+  });
+
+  // Every negative above is named explicitly, so the generator's header claim
+  // that this file pins a reason per negative stays true as vectors are added.
+  it("pins a reason for every negative in the fixture", () => {
+    const named = new Set([
+      "neg_flipped_index_bit_level0",
+      "neg_flipped_index_bit_top",
+      "neg_index_not_below_size",
+      "neg_tampered_sibling",
+      "neg_truncated_path",
+      "neg_tampered_size",
+      "neg_tampered_signed_at",
+      "neg_v2_downgraded_to_v1",
+      "neg_tampered_signature_s",
+    ]);
+    const negatives = fixture.vectors.filter((v) => !v.expect_valid).map((v) => v.name);
+    expect([...negatives].sort()).toEqual([...named].sort());
+  });
 });
 
 describe("ledger-snapshot mutation sensitivity", () => {
