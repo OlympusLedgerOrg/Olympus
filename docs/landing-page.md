@@ -35,7 +35,8 @@ Note what is *not* in that list. The page never says a document is "real",
 "authentic", or "what you said it was", and the headline says **unaltered**
 rather than real for exactly this reason. Olympus proves what happened to a
 record after it was committed; it proves nothing about whether the contents are
-true or who produced them. `DEVPOST_SUBMISSION.md` states the same boundary —
+true or who produced them. The archived
+[`DEVPOST_SUBMISSION.md`](archive/build-week-2026/DEVPOST_SUBMISSION.md) stated the same boundary —
 "not truth, authorship, or changes never committed to a checkpoint" — and
 [`docs/threat-model.md`](threat-model.md) lists the malicious submitter who
 "submit[s] a forged or altered document and claim[s] it is the authentic

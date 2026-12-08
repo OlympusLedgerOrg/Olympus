@@ -144,7 +144,7 @@ Prefer to build it yourself? See [`docs/quickstart.md`](docs/quickstart.md).
 
 ## OpenAI Build Week 2026
 
-Olympus predates the July 13, 2026 submission window. What was added during Build Week, and how to run it, is in [`BUILD_WEEK.md`](docs/BUILD_WEEK.md).
+Olympus predates the July 13, 2026 submission window. The submission documents are archived in [`docs/archive/build-week-2026/`](docs/archive/build-week-2026/) — start with [`BUILD_WEEK.md`](docs/archive/build-week-2026/BUILD_WEEK.md) for the eligibility boundary. The judge-demo binary and its walkthrough have been retired; the desktop walkthrough in [`docs/DEMO.md`](docs/DEMO.md) is the current evaluation path.
 
 ---
 
