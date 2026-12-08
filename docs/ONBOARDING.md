@@ -50,13 +50,10 @@ placeholder ZK artifacts are allowed in development; `/zk/prove` returns 503
 until real artifacts are generated.
 
 Production bundling and trusted setup are separate from first-time contributor
-startup. Before `OLYMPUS_ENV=production cargo tauri build`, run:
-
-```bash
-cd proofs && bash setup_circuits.sh
-# The script compiles circuits, exports .ark.zkey files, and writes manifests.
-# Output is staged into proofs/keys/.
-```
+startup. Production requires a real ceremony bundle, and the Groth16 ceremony is
+retired (ADR-0045) with its PTAU no longer published, so a fresh clone cannot
+satisfy those gates: building against the placeholder artifacts is the supported
+path, and `/zk/prove` returns 503.
 
 ### Test commands
 
