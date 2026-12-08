@@ -171,7 +171,6 @@ A: See [../SECURITY.md](../SECURITY.md) for coordinated disclosure.
 | [ROADMAP.md](ROADMAP.md)                           | Everyone                   | 10 min | Direction and v1.0 milestones                                |
 | [GRANTS.md](GRANTS.md)                             | Grant reviewers            | 10 min | Grant brief and reviewer framing                             |
 | [DEMO.md](DEMO.md)                                 | Evaluators                 | 15 min | Desktop commit / verify walkthrough                          |
-| [JUDGES.md](JUDGES.md)                             | Judges                     | 5 min  | Five-minute judge walkthrough                                |
 | [archive/build-week-2026/](archive/build-week-2026/) | Historians                 | varies | Archived Build Week 2026 submission documents                |
 | [../AGENTS.md](../AGENTS.md)                       | Developers                 | 5 min  | Critical invariants                                          |
 | [../SECURITY.md](../SECURITY.md)                   | Security researchers       | 5 min  | Coordinated disclosure                                       |

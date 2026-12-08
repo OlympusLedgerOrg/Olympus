@@ -103,8 +103,10 @@ jobs:
             # An unpublished dispatch still needs a manifest tag; use the ref.
             [[ -n "$tag" ]] || tag="preview-${REF_NAME}"
           fi
-          # Mirrors build-week-demo.yml's tag validation, and additionally the
-          # [A-Za-z0-9._-] set that src-tauri/build.rs accepts for the stamp.
+          # Restrict the tag to the [A-Za-z0-9._-] set that
+          # src-tauri/build.rs accepts for the stamp, anchored and
+          # length-bounded so a crafted ref cannot inject shell or path
+          # characters into the release commands below.
           if [[ ! "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
             echo "::error::preview tag contains unsupported characters: $tag"
             exit 2
@@ -450,9 +452,8 @@ jobs:
             exit 1
           fi
           if gh release view "$PREVIEW_TAG" >/dev/null 2>&1; then
-            # Same refusal as build-week-demo.yml: never refresh a release that
-            # was cut from a different commit, or the attached attestations stop
-            # describing the attached bytes.
+            # Never refresh a release that was cut from a different commit, or
+            # the attached attestations stop describing the attached bytes.
             release_target="$(gh release view "$PREVIEW_TAG" --json targetCommitish --jq '.targetCommitish')"
             if [[ "$release_target" != "$GITHUB_SHA" ]]; then
               echo "::error::refusing to refresh $PREVIEW_TAG: it targets $release_target, not $GITHUB_SHA"
