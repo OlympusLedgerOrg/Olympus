@@ -3,9 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { pathToFileURL } from "node:url";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { callModel, effectiveNumCtx, modelForTool, DEFAULT_OLLAMA_MODEL } from "./backend.mjs";
 import { budgetCharsFor } from "./budget.mjs";
 import { verifyCitations, formatMissingCitations } from "./citations.mjs";
@@ -549,24 +546,53 @@ export async function runTool(name, args = {}, { onPrompt } = {}) {
   throw new Error(`Unknown tool "${name}"`);
 }
 
-const server = new Server({ name: "wiserepo", version: "0.1.0" }, { capabilities: { tools: {} } });
+// Build the MCP server and connect it to stdio.
+//
+// `@modelcontextprotocol/sdk` is imported HERE, dynamically, rather than at
+// module top level, because this module has two consumers and only one of them
+// is an MCP client. `bin/wiserepo.mjs` imports it for `TOOLS` / `runTool` so the
+// CLI and the server cannot drift (see that file's header), and three of the
+// tools — `context`, `circuits`, `invariants` — call no model and need no
+// transport. A static `import` put the SDK on that path too, so the commands
+// AGENTS.md tells a newcomer to run FIRST died with a bare
+// ERR_MODULE_NOT_FOUND stack trace on any checkout where `npm install` had not
+// been run in this directory, naming a package the CLI never uses and giving no
+// hint that installing it was the fix. The dependency is real for the server
+// and declared in package.json; it is simply not a dependency of the no-model
+// CLI, and now it is only loaded by the path that actually speaks MCP.
+async function startStdioServer() {
+  const [{ Server }, { StdioServerTransport }, { CallToolRequestSchema, ListToolsRequestSchema }] =
+    await Promise.all([
+      import("@modelcontextprotocol/sdk/server/index.js"),
+      import("@modelcontextprotocol/sdk/server/stdio.js"),
+      import("@modelcontextprotocol/sdk/types.js"),
+    ]);
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcpToolSubset() }));
+  const server = new Server(
+    { name: "wiserepo", version: "0.1.0" },
+    { capabilities: { tools: {} } },
+  );
 
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args = {} } = request.params;
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcpToolSubset() }));
 
-  try {
-    if (!mcpToolSubset().some((tool) => tool.name === name)) {
-      throw new Error(
-        `tool "${name}" is not exposed by this MCP server; set WISEREPO_MCP_TOOLS to include it`,
-      );
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args = {} } = request.params;
+
+    try {
+      if (!mcpToolSubset().some((tool) => tool.name === name)) {
+        throw new Error(
+          `tool "${name}" is not exposed by this MCP server; set WISEREPO_MCP_TOOLS to include it`,
+        );
+      }
+      return { content: [{ type: "text", text: await runTool(name, args) }] };
+    } catch (err) {
+      return { content: [{ type: "text", text: `wiserepo error: ${err.message}` }], isError: true };
     }
-    return { content: [{ type: "text", text: await runTool(name, args) }] };
-  } catch (err) {
-    return { content: [{ type: "text", text: `wiserepo error: ${err.message}` }], isError: true };
-  }
-});
+  });
+
+  await server.connect(new StdioServerTransport());
+  return server;
+}
 
 // Guard the stdio bootstrap so this module can be imported by tests (for
 // `gatherContext`, `TOOLS`, `runTool`, etc.) without hanging on a transport
@@ -577,6 +603,5 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 // is missing the extra leading slash before the drive letter that
 // import.meta.url actually has.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  await startStdioServer();
 }

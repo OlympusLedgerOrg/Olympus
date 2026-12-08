@@ -8,8 +8,6 @@
 // is a process on localhost (overridable via WISEREPO_OLLAMA_URL), which
 // makes that safe by construction rather than by policy when kept local.
 
-import { Agent } from "undici";
-
 import { DEFAULT_NUM_CTX as BASE_NUM_CTX } from "./budget.mjs";
 import { modelFor } from "../../agent-policy/policy.mjs";
 
@@ -188,11 +186,29 @@ const DEFAULT_KEEP_ALIVE = (() => {
 // One shared Agent, its timeouts a minute above MAX_TIMEOUT_MS, puts the
 // AbortController back in charge of every deadline. Slow local generation makes
 // this the normal path for any non-trivial file, not an edge case.
-const MODEL_DISPATCHER = new Agent({
-  headersTimeout: MAX_TIMEOUT_MS + 60_000,
-  bodyTimeout: MAX_TIMEOUT_MS + 60_000,
-  connectTimeout: 30_000,
-});
+//
+// Built on first use rather than at import time, and `undici` with it, so that
+// importing this module costs nothing for a caller that never reaches the
+// daemon. Three wiserepo tools (`context`, `circuits`, `invariants`) call no
+// model at all, and the CLI imports this module only for its two error classes
+// — but a top-level `new Agent(...)` made `undici` a load-bearing import on
+// that path too, so the no-model commands AGENTS.md puts first died with a bare
+// ERR_MODULE_NOT_FOUND naming a package they never use. The dependency is real
+// for the model path and stays declared in package.json; it is simply loaded by
+// the model path only. One Agent is still shared across every request, since
+// the memo is keyed on nothing and the pooling behaviour above depends on it.
+let modelDispatcher;
+async function modelDispatcherFor() {
+  if (modelDispatcher === undefined) {
+    const { Agent } = await import("undici");
+    modelDispatcher = new Agent({
+      headersTimeout: MAX_TIMEOUT_MS + 60_000,
+      bodyTimeout: MAX_TIMEOUT_MS + 60_000,
+      connectTimeout: 30_000,
+    });
+  }
+  return modelDispatcher;
+}
 
 // Ollama's own default window is sized from available VRAM and lands at 4096
 // on a CPU-only box. An oversized prompt is then truncated by the daemon
@@ -305,7 +321,7 @@ async function withTimeout(url, options, timeoutMs, consume) {
       // Redirects would bypass the loopback check on the initial URL.
       redirect: "error",
       signal: controller.signal,
-      dispatcher: MODEL_DISPATCHER,
+      dispatcher: await modelDispatcherFor(),
     });
     // The caller's consumer runs HERE, while the timer is still armed, so the
     // deadline covers the whole response — headers and streamed body — and not
@@ -443,7 +459,7 @@ async function digestFromTags(model) {
   try {
     const res = await fetch(`${ollamaBaseUrl().replace(/\/+$/, "")}/api/tags`, {
       redirect: "error",
-      dispatcher: MODEL_DISPATCHER,
+      dispatcher: await modelDispatcherFor(),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
@@ -464,7 +480,7 @@ async function showModel(model) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model }),
       redirect: "error",
-      dispatcher: MODEL_DISPATCHER,
+      dispatcher: await modelDispatcherFor(),
       signal: AbortSignal.timeout(10_000),
     });
     if (res.ok) {
