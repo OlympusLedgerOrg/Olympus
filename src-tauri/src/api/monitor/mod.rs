@@ -27,6 +27,14 @@
 //!   against the shard's signed `SmtRootAttestation` root and `tree_size`.
 //!   Never accepts a caller-supplied root — see `proof_blake3`'s absence
 //!   section.
+//! * `GET /monitor/checkpoint-authorities` — (ADR-0045 step 4) this node's
+//!   Baby Jubjub `CheckpointAuthority` trusted-issuer entries, role-scoped and
+//!   with their validity windows: the trust anchor
+//!   `GET /monitor/proof/{content_hash}` computes `serverReportsValid` against,
+//!   served once and pinnably so an auditor can fold the path and check the
+//!   snapshot signature itself instead of taking this server's verdict. Public
+//!   coordinates only, and self-reported by the audited node — see the
+//!   handler's module docs for the trust caveat.
 //! * `GET /monitor/mmd/{content_hash}` — Maximum Merge Delay evidence: how
 //!   long after ingest the record's first covering signed checkpoint
 //!   appeared, and whether that met the configured MMD policy
@@ -61,6 +69,7 @@
 //! and its status distinguishes present from absent, so exposing it
 //! anonymously would be an existence oracle for record IDs.
 
+mod checkpoint_authorities;
 mod checkpoints;
 mod mmd;
 mod proof;
@@ -70,6 +79,9 @@ use axum::{routing::get, Router};
 
 use crate::state::AppState;
 
+pub use checkpoint_authorities::{
+    CheckpointAuthoritiesResponse, CheckpointAuthorityEntry, WINDOW_BOUNDS_INCLUSIVE,
+};
 pub use checkpoints::{CheckpointSummary, CheckpointsResponse};
 pub use mmd::MmdResponse;
 pub use proof::MonitorProofResponse;
@@ -84,7 +96,7 @@ pub fn router() -> Router<AppState> {
 
 /// The unauthenticated route set both listeners share. [`router`] adds the
 /// authenticated absence route on top of this; [`public_router`] serves it
-/// as-is. Writing the five routes once is what keeps the two surfaces from
+/// as-is. Writing the six routes once is what keeps the two surfaces from
 /// drifting apart.
 fn public_routes() -> Router<AppState> {
     Router::new()
@@ -92,6 +104,14 @@ fn public_routes() -> Router<AppState> {
         .route(
             "/monitor/checkpoints/latest",
             get(checkpoints::latest_checkpoint),
+        )
+        // Unauthenticated, and on the Tor surface too: the response is a
+        // constant set of PUBLIC keys with no caller-chosen input, so unlike
+        // the absence route below it is not an existence oracle. Same
+        // reasoning as `/redaction/issuer-key`.
+        .route(
+            "/monitor/checkpoint-authorities",
+            get(checkpoint_authorities::get_checkpoint_authorities),
         )
         .route("/monitor/proof/{content_hash}", get(proof::get_proof))
         .route(
@@ -135,9 +155,16 @@ mod tests {
     /// absent pool (`503`), so a route dropped from `public_router` answers
     /// `404` instead and fails here. The absence route is deliberately not
     /// in this list — it is asserted `422` below.
-    const PUBLIC_MONITOR_PATHS: [&str; 5] = [
+    ///
+    /// `/monitor/checkpoint-authorities` reaches the same `503` for its own
+    /// reason rather than an absent pool: this `AppState` carries no
+    /// `CheckpointAuthority` trusted issuer, which the handler fails closed
+    /// on (see its docs). Either way a `404` here means the route left the
+    /// Tor surface.
+    const PUBLIC_MONITOR_PATHS: [&str; 6] = [
         "/monitor/checkpoints?shard_id=s",
         "/monitor/checkpoints/latest?shard_id=s",
+        "/monitor/checkpoint-authorities",
         "/monitor/proof/0000000000000000000000000000000000000000000000000000000000000000",
         "/monitor/proof/blake3/0000000000000000000000000000000000000000000000000000000000000000",
         "/monitor/mmd/0000000000000000000000000000000000000000000000000000000000000000",
