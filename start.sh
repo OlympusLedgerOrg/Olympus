@@ -72,9 +72,10 @@ export OLYMPUS_API_PORT="${OLYMPUS_API_PORT:-3737}"
 export OLYMPUS_ENV="${OLYMPUS_ENV:-development}"
 if [ "${OLYMPUS_ENV}" = "development" ] || [ "${OLYMPUS_ENV}" = "dev" ]; then
     echo "[Olympus] OLYMPUS_ENV=${OLYMPUS_ENV} — production startup gates are off."
-    echo "[Olympus] For a production run: complete the one-time ZK setup"
-    echo "[Olympus]   (bash proofs/setup_circuits.sh — see docs/quickstart.md)"
-    echo "[Olympus]   then start with OLYMPUS_ENV=production."
+    echo "[Olympus] A production run needs a real Groth16 ceremony bundle."
+    echo "[Olympus] That ceremony is retired (ADR-0045) and its PTAU is no"
+    echo "[Olympus] longer published, so a fresh clone cannot satisfy those"
+    echo "[Olympus] gates — see docs/quickstart.md."
 fi
 
 # ── Build if binary is missing ────────────────────────────────────────────────

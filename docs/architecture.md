@@ -135,7 +135,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 | Baby Jubjub + Poseidon (BN254) | ZK circuit commitments and EdDSA signatures |
 | Groth16 (native Rust / arkworks 0.6) | ZK proofs: `document_existence`, `unified_section_commitment_inclusion_root` |
 | RISC Zero 3.1.0 | Fixed-image canonicalization receipt composed with Groth16 as `unified_canonicalization_inclusion_root` |
-| Tor (arti-client 0.31) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
+| Tor (arti-client 0.49) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
 | RFC 3161 | Accredited TSA receipts on every checkpoint (`anchoring/rfc3161.rs`) |
 | Sigstore Rekor | Append-only public transparency log entry per checkpoint (`anchoring/rekor.rs`) |
 | OpenTimestamps + Bitcoin | Bitcoin-anchored receipts upgradeable from pending → full block-header path (`anchoring/ots.rs`) |
@@ -358,7 +358,7 @@ verification protocol.
 
 Built with `cargo tauri build --features federation`. Adds:
 
-- Tor hidden service (`arti-client 0.31`) for inbound peer traffic
+- Tor hidden service (`arti-client 0.49`) for inbound peer traffic
 - Outbound `.onion` HTTP via the same Arti runtime
 - Peer node management (add/remove/trust transitions)
 - BJJ-signed checkpoint gossip

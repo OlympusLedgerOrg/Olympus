@@ -1,4 +1,4 @@
-//! Tor hidden service management via arti-client 0.31.
+//! Tor hidden service management via arti-client.
 //!
 //! Bootstraps an embedded Tor client, creates a persistent v3 onion hidden
 //! service for inbound peer connections, and proxies accepted streams to the
@@ -6,7 +6,7 @@
 //! .onion requests.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -37,6 +37,11 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const PROXY_BUFFER_BYTES: usize = 16 * 1024;
 
+/// Nickname arti files this node's onion service under. The keystore
+/// directory [`wipe_hidden_service_keys`] walks is named after it, so the
+/// two cannot drift apart.
+const HS_NICKNAME: &str = "olympus-federation";
+
 /// Handle to the running Tor instance and hidden service.
 pub struct TorHandle {
     pub onion_address: String,
@@ -63,10 +68,31 @@ impl TorHandle {
 /// Wipe the persisted hidden-service identity material from `state_dir`
 /// so the next bootstrap mints a fresh `.onion` address (audit M-F2).
 ///
-/// Returns the number of entries removed (0 if the HS state subdir
-/// didn't exist). Leaves the rest of the arti state (Tor consensus
-/// cache, circuit fingerprints, etc.) untouched — only the HS identity
-/// is reset.
+/// Returns the number of filesystem entries removed; `0` means the node has
+/// never bootstrapped a hidden service (or was already rotated).
+///
+/// # Layout this targets
+///
+/// [`start_hidden_service`] hands arti `<state_dir>/state` as its state
+/// directory, and `arti_client` derives the keystore root from that as
+/// `state_dir.join("keystore")`. Inside the keystore arti mirrors each key's
+/// arti path as nested directories, and `tor-hsservice` names this service's
+/// keys `hss/<nickname>/…` — `ks_hs_id`, `kp_hs_id`, `ks_hs_blind_id…`,
+/// `ks_hs_desc_sign…` and `ipts/…`. Verified against `tor-hsservice` 0.48
+/// and 0.49 `src/keys.rs` and `tor-keymgr` 0.49 `src/keystore/arti.rs`
+/// (path separator `/`, directories skipped when a key path is parsed).
+///
+/// So the wipe removes:
+///
+/// * `<state_dir>/state/keystore/hss/<nickname>/` — the service's whole key
+///   directory, which is what actually forces a new identity;
+/// * `<state_dir>/state/keystore/ks_hs_*` — a defensive sweep for flat key
+///   files in the keystore root, which 0.48/0.49 do not write;
+/// * `<state_dir>/state/hs_service/` — the legacy layout the previous
+///   implementation targeted; 0.48/0.49 never create it.
+///
+/// Everything else under `state/` (consensus and netdir caches, other
+/// keystore entries, other services sharing the keystore) is left alone.
 ///
 /// **The caller is responsible for restarting the hidden service** (or
 /// the whole process) afterwards; arti caches the HS keypair in memory
@@ -74,23 +100,72 @@ impl TorHandle {
 /// only appears after a re-bootstrap. Peers that pinned the old onion
 /// must be re-registered with the new address — see
 /// `docs/federation.md` for the full procedure.
-pub fn wipe_hidden_service_keys(state_dir: &std::path::Path) -> Result<usize, std::io::Error> {
-    // arti 0.31 keeps HS material under `<state_dir>/state/hs_service/`.
-    // If the layout shifts in a future arti version this function will
-    // need to learn about it; the doc on `docs/federation.md` includes a
-    // fallback manual procedure for that case.
-    let hs_dir = state_dir.join("state").join("hs_service");
-    if !hs_dir.exists() {
-        return Ok(0);
-    }
+pub fn wipe_hidden_service_keys(state_dir: &Path) -> Result<usize, std::io::Error> {
+    let state = state_dir.join("state");
+    let keystore = state.join("keystore");
     let mut removed = 0;
-    for entry in std::fs::read_dir(&hs_dir)? {
+
+    // arti 0.48/0.49: every key of this service lives under one directory
+    // named after the nickname.
+    let service_keys = keystore.join("hss").join(HS_NICKNAME);
+    if service_keys.is_dir() {
+        removed += count_entries(&service_keys)?;
+        std::fs::remove_dir_all(&service_keys)?;
+    }
+
+    // Defensive sweep: a flat `ks_hs_*` key file directly in the keystore
+    // root. arti 0.48/0.49 keep everything under `hss/<nickname>/` instead.
+    if let Ok(entries) = std::fs::read_dir(&keystore) {
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
+            if file_name.starts_with("ks_hs_") {
+                std::fs::remove_file(entry.path())?;
+                removed += 1;
+            }
+        }
+    }
+
+    // Legacy layout the previous implementation targeted; 0.48/0.49 do not
+    // create `hs_service`, so this is a no-op there.
+    removed += remove_children(&state.join("hs_service"))?;
+
+    Ok(removed)
+}
+
+/// Recursively count the entries below `dir` (files, directories, symlinks).
+fn count_entries(dir: &Path) -> std::io::Result<usize> {
+    let mut count = 0;
+    for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path)?;
+        count += 1;
+        if entry.file_type()?.is_dir() {
+            count += count_entries(&entry.path())?;
+        }
+    }
+    Ok(count)
+}
+
+/// Remove every child of `dir`. A missing directory is not an error.
+fn remove_children(dir: &Path) -> std::io::Result<usize> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
         } else {
-            std::fs::remove_file(&path)?;
+            std::fs::remove_file(entry.path())?;
         }
         removed += 1;
     }
@@ -122,7 +197,7 @@ pub async fn start_hidden_service(
 
     tracing::info!("federation: Tor bootstrapped, launching hidden service");
 
-    let nickname: HsNickname = "olympus-federation".parse()?;
+    let nickname: HsNickname = HS_NICKNAME.parse()?;
     let svc_config = OnionServiceConfigBuilder::default()
         .nickname(nickname)
         .build()?;
@@ -135,7 +210,7 @@ pub async fn start_hidden_service(
 
     let onion_address = service
         .onion_address()
-        // Full (unredacted) address: peers need it to dial us. arti 0.48
+        // Full (unredacted) address: peers need it to dial us. arti
         // exposes `HsId` only through safelog's redaction-aware trait.
         .map(|id| safelog::DisplayRedacted::display_unredacted(&id).to_string())
         .ok_or("hidden service launched but onion identity is unavailable")?;
@@ -430,48 +505,80 @@ async fn proxy_with_idle_timeout(
 
 #[cfg(test)]
 mod tests {
-    //! Audit M-F2: pin the file-wipe behaviour so a future arti version
-    //! that shifts the HS state layout fails loudly here instead of
-    //! silently leaving keys behind on rotate.
-    use super::wipe_hidden_service_keys;
+    //! Pin the wipe against the keystore layout arti 0.48/0.49 writes:
+    //! keys under `<state>/keystore/hss/<nickname>/`, named after the arti
+    //! path plus an item-type extension. Booting arti to mint a real key
+    //! needs the Tor network, so this pins the layout by construction; the
+    //! paths themselves were read from `tor-hsservice` 0.48/0.49
+    //! `src/keys.rs` and `tor-keymgr` 0.49 `src/keystore/arti.rs`.
+    use super::{wipe_hidden_service_keys, HS_NICKNAME};
 
     #[test]
-    fn wipe_returns_zero_when_no_state_dir() {
-        // Operators who call rotate before federation has ever
-        // bootstrapped should get a graceful zero, not a "directory
-        // not found" surfaced as 500.
+    fn wipe_returns_zero_when_never_bootstrapped() {
+        // Operators who call rotate before federation has ever bootstrapped
+        // should get a graceful zero, not a "directory not found" surfaced
+        // as 500.
         let base = tempfile::tempdir().unwrap();
-        let tmp = base.path().join("not-created");
-        // Don't create it — the function should accept "doesn't exist".
-        let removed = wipe_hidden_service_keys(&tmp).unwrap();
+        let missing = base.path().join("not-created");
+        let removed = wipe_hidden_service_keys(&missing).unwrap();
         assert_eq!(removed, 0);
     }
 
     #[test]
-    fn wipe_removes_files_and_subdirs_in_hs_service_dir() {
-        // Make a fake state dir matching arti's layout and verify
-        // wipe takes out everything inside hs_service/ but leaves
-        // sibling directories alone.
+    fn wipe_removes_the_service_keystore_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let keystore = tmp.path().join("state").join("keystore");
+        let service = keystore.join("hss").join(HS_NICKNAME);
+        let ipts = service.join("ipts");
+        std::fs::create_dir_all(&ipts).unwrap();
+        // The three long-term keys plus one introduction-point key.
+        std::fs::write(
+            service.join("ks_hs_id.expanded_ed25519_private"),
+            b"identity",
+        )
+        .unwrap();
+        std::fs::write(service.join("kp_hs_id.ed25519_public"), b"public").unwrap();
+        std::fs::write(
+            service.join("ks_hs_desc_sign+3_1_2.expanded_ed25519_private"),
+            b"descriptor",
+        )
+        .unwrap();
+        std::fs::write(
+            ipts.join("k_hss_ntor+00ff.expanded_ed25519_private"),
+            b"intro",
+        )
+        .unwrap();
+        // A different service in the same keystore, and an unrelated key,
+        // must survive: rotation is scoped to this nickname.
+        let other = keystore.join("hss").join("another-node");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("ks_hs_id.expanded_ed25519_private"), b"keep").unwrap();
+        std::fs::write(keystore.join("ks_hs_id.legacy-node"), b"legacy").unwrap();
+
+        let removed = wipe_hidden_service_keys(tmp.path()).unwrap();
+        // 4 files + the `ipts` directory = 5, plus the flat legacy key.
+        assert_eq!(removed, 6);
+        assert!(!service.exists(), "the service key directory must be gone");
+        assert!(
+            other.join("ks_hs_id.expanded_ed25519_private").exists(),
+            "another service in the same keystore must be untouched"
+        );
+        assert!(!keystore.join("ks_hs_id.legacy-node").exists());
+    }
+
+    #[test]
+    fn wipe_still_clears_the_pre_keymgr_hs_service_directory() {
         let tmp = tempfile::tempdir().unwrap();
         let hs = tmp.path().join("state").join("hs_service");
         let sibling = tmp.path().join("state").join("netdir_cache");
         std::fs::create_dir_all(&hs).unwrap();
         std::fs::create_dir_all(&sibling).unwrap();
         std::fs::write(hs.join("secret_key"), b"fake-key").unwrap();
-        std::fs::write(hs.join("public_key"), b"fake-pub").unwrap();
-        std::fs::create_dir_all(hs.join("nested")).unwrap();
-        std::fs::write(hs.join("nested").join("inner"), b"x").unwrap();
         std::fs::write(sibling.join("untouched"), b"keep me").unwrap();
 
         let removed = wipe_hidden_service_keys(tmp.path()).unwrap();
-        assert_eq!(removed, 3, "two files + one nested dir");
-        assert!(hs.exists(), "hs_service dir itself remains (empty)");
+        assert_eq!(removed, 1);
         assert!(!hs.join("secret_key").exists());
-        assert!(!hs.join("nested").exists());
-        // Sibling state must be untouched.
         assert!(sibling.join("untouched").exists());
-
-        // Cleanup.
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
