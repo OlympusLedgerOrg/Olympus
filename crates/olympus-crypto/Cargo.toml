@@ -120,6 +120,10 @@ required-features = [ "slh-dsa" ]
 name = "gen_redaction_vectors"
 required-features = [ "redaction", "container" ]
 
+[[example]]
+name = "gen_snapshot_vectors"
+required-features = [ "snapshot" ]
+
 [dev-dependencies]
 # Cross-implementation Poseidon parity test (R6-M1): light-poseidon is the
 # implementation src-tauri's ZK layer uses; this crate's hand-rolled
