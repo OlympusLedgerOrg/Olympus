@@ -209,6 +209,24 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Removed
 
+- **The OpenAI Build Week judge demo.** The submission window closed on
+  13 July 2026. Removed: `.github/workflows/build-week-demo.yml`,
+  `src-tauri/src/bin/olympus_smt_demo.rs` and its `[[bin]]` entry,
+  `docs/JUDGES.md` and `releases/README.md`. The workflow ran on every pull
+  request touching `src-tauri/src/smt/**`,
+  `src-tauri/src/zk/canonicalization.rs` or the `olympus-crypto`
+  canonicalization and SMT sources, so a past event's binary was costing three
+  cross-platform builds per matching pull request. What it exercised stays
+  covered: the transaction-bound SMT backend by `src-tauri`'s SMT and
+  `api_*_db` tests, and fixed-image zkVM receipt verification by
+  `src-tauri/src/zk/canonicalization.rs` and
+  `verifiers/rust/src/canonicalization.rs`, which both verify the committed
+  `proofs/zkvm/canonicalization/receipt-fixture.json` (kept — the demo was
+  one consumer, not its owner). The already-published judge-demo v3 GitHub
+  release is left in place, simply no longer rebuilt or documented;
+  `docs/DEMO.md` is now the only evaluation path and no longer offers a
+  prebuilt binary. The submission documents were archived separately in
+  `docs/archive/build-week-2026/`.
 - **The `federation_quorum` Groth16 circuit and its `quorum-circuit` feature
   (ADR-0045, step 1).** The circuit never had a trusted setup, its vkey was a
   gitignored placeholder, and nothing read the proofs it could produce; the

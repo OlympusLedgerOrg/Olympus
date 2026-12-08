@@ -11,16 +11,15 @@ walkthrough below reproduces the whole loop from a fresh install, and it is the
 authoritative demo path.
 
 If you would rather run a prebuilt binary than build the desktop app, the
-[Build Week judge-demo v3 release](https://github.com/OlympusLedgerOrg/Olympus/releases/tag/build-week-2026-demo-v3)
-ships network-free binaries for Windows x64, Linux x64, and macOS Apple Silicon.
-There is no Intel macOS asset; on that hardware, build from source. See
-[`JUDGES.md`](./JUDGES.md) for the five-minute version of that path.
+The Build Week judge-demo binaries have been retired and are no longer built or
+published; build from source instead (see
+[`quickstart.md`](./quickstart.md)).
 
 Either way, the story is the same: double-click start, ingest a file, verify it, reject a bad API key, reject an already committed record, download a proof bundle, and verify that proof bundle.
 
 This walkthrough is a local verification path, not a production certification. Automated GitHub CI is not treated as the release gate for this demo package.
 
-**Scope of this demo:** the walkthrough below exercises the commit / verify / proof-bundle loop only. The zero-knowledge proof system (`/zk/prove`, `/zk/verify`) and external anchoring (RFC 3161 / Sigstore Rekor / OpenTimestamps) are implemented in-tree and covered by the automated test suite, not by this desktop walkthrough. The separate [Build Week judge binary](./JUDGES.md) verifies a committed fixed-image canonicalization receipt but deliberately does not perform live proving. Federation is off by default and not part of this walkthrough.
+**Scope of this demo:** the walkthrough below exercises the commit / verify / proof-bundle loop only. The zero-knowledge proof system (`/zk/prove`, `/zk/verify`) and external anchoring (RFC 3161 / Sigstore Rekor / OpenTimestamps) are implemented in-tree and covered by the automated test suite, not by this desktop walkthrough. Fixed-image zkVM canonicalization receipt verification is covered by the Rust test suites in `src-tauri/src/zk/canonicalization.rs` and `verifiers/rust/src/canonicalization.rs`, which verify the committed `receipt-fixture.json`. Federation is off by default and not part of this walkthrough.
 
 ## What Works Now
 
