@@ -79,7 +79,7 @@ without exposing private data.
 
 ## 2:48–2:55 — Close
 
-**On screen:** `docs/JUDGES.md`, public repository, and v2 release assets.
+**On screen:** `docs/JUDGES.md` (since retired), public repository, and v2 release assets.
 
 > The code, exact diffs, prebuilt binaries, checksums, and judge walkthrough are
 > public. Olympus turns trust in an operator into evidence anyone can verify.

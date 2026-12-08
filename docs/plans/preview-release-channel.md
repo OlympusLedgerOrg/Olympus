@@ -15,6 +15,13 @@ placeholder artifacts, which the startup gate still refuses in production. The
 §9 T4 ceremony-refusal proof goes with them: with placeholder manifests the test
 it ran self-skips, so the step would report a pass while asserting nothing, and
 `run_preflight_checks`' placeholder gate covers the property instead.
+**Update 2026-12-08:** `.github/workflows/build-week-demo.yml`, cited below as
+the precedent for this channel's tag validation, prerelease-publish condition
+and `targetCommitish != GITHUB_SHA` refusal, has been removed with the rest of
+the Build Week judge demo (see `docs/archive/build-week-2026/README.md`). The
+patterns it set still live in `tauri-preview.yml`, which is where to read them
+now; the line-numbered citations to that workflow below resolve only in git
+history.
 **Scope:** A publicly downloadable, unmistakably non-production installer channel
 built from a single-contributor development ceremony, with zero change to the
 `v*` tag path.

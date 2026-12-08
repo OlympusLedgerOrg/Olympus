@@ -23,13 +23,6 @@ name = "export_ark_zkey"
 path = "src/bin/export_ark_zkey.rs"
 required-features = [ "prover" ]
 
-# Standalone OpenAI Build Week judge demo. This intentionally exercises the
-# real transaction-bound SQLite SMT backend without starting Tauri, PostgreSQL,
-# or the ZK ceremony pipeline.
-[[bin]]
-name = "olympus-smt-demo"
-path = "src/bin/olympus_smt_demo.rs"
-
 [lib]
 name = "olympus_tauri_lib"
 path = "src/lib.rs"

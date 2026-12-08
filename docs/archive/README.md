@@ -9,7 +9,6 @@ Material tied to a past event, rather than to shipped work, is grouped in its
 own subdirectory:
 
 - [`build-week-2026/`](build-week-2026/) — submission documents for the OpenAI
-  Build Week 2026 window, which closed July 13, 2026. The judge-demo release
-  those documents describe is still published, so its operational docs
-  (`../JUDGES.md`, `../../releases/README.md`) deliberately stay outside the
-  archive; that subdirectory's README records the split.
+  Build Week 2026 window, which closed July 13, 2026. The judge-demo binary,
+  its walkthrough and its build workflow were retired rather than archived;
+  that subdirectory's README lists what was removed and what still covers it.
