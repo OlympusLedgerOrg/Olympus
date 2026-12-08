@@ -7,6 +7,14 @@
 `preview-v0.10.0-rc.2`. `tauri-release.yml` is unchanged, as §3 requires. See
 §13 for what differs from this plan, the three traps found, and the rc.1
 postmortem.
+**Update 2026-12-06:** the Groth16 ceremony this channel shipped is retired
+(ADR-0045) and its PTAU is no longer published, so `tauri-preview.yml` drops the
+ceremony steps. The `.github/actions/zk-ceremony-artifacts` references below
+describe code this retirement deletes; the channel ships the checkout's
+placeholder artifacts, which the startup gate still refuses in production. The
+§9 T4 ceremony-refusal proof goes with them: with placeholder manifests the test
+it ran self-skips, so the step would report a pass while asserting nothing, and
+`run_preflight_checks`' placeholder gate covers the property instead.
 **Scope:** A publicly downloadable, unmistakably non-production installer channel
 built from a single-contributor development ceremony, with zero change to the
 `v*` tag path.
@@ -33,7 +41,7 @@ visible in the filename, the installed app name, and the window title.
 ## 1. What I read, and what is actually true
 
 Files read: [`.github/workflows/tauri-release.yml`](../../.github/workflows/tauri-release.yml),
-[`.github/actions/zk-ceremony-artifacts/action.yml`](../../.github/actions/zk-ceremony-artifacts/action.yml),
+`.github/actions/zk-ceremony-artifacts/action.yml`,
 [`scripts/release-assets.mjs`](../../scripts/release-assets.mjs),
 [`src-tauri/src/startup.rs`](../../src-tauri/src/startup.rs) (`verify_ceremony_manifests`
 lives here now, not `main.rs`), plus `src-tauri/src/env.rs`, `src-tauri/src/main.rs`,
@@ -409,7 +417,7 @@ need a matching change for no verification gain.
   produces exactly the dev ceremony the preview channel wants, with no argument.
 - The action's final step already verifies all four circuits' artifacts exist and
   are non-placeholder
-  ([`action.yml:205-236`](../../.github/actions/zk-ceremony-artifacts/action.yml:205)).
+  (`action.yml:205-236`).
 - Its cache restores previously generated dev artifacts, which are still
   `olympus-dev-*`, so a cache hit does not change the channel property.
 

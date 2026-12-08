@@ -190,7 +190,9 @@ fn verify_manifest_vkey_blake3() {
                 manifest_path.display()
             );
         }
-        println!("cargo:warning=ceremony-integrity ok: {c} vkey blake3 matches manifest");
+        // No success output on purpose: cargo replays build-script stderr from
+        // cache, so a `cargo:warning=` here printed on every build forever.
+        // Silence means the digest matched; every failure path above panics.
     }
 }
 
