@@ -127,6 +127,12 @@ criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI-assisted complete upstream delta review. Derive code generation is refactored and updated for syn 3 while preserving the macro's existing capability boundary; the Rust 1.71 build floor is below Olympus's toolchain."
 
+[[audits.serde_json]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.154 -> 1.0.157"
+notes = "AI-assisted complete upstream delta review of the three patch releases, taken to clear RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (both patched in 1.0.157). Both published crates were downloaded and every changed line classified across src/de.rs, src/raw.rs, src/read.rs, src/error.rs, src/number.rs, src/value/mod.rs, build.rs, Cargo.toml and the tests. The security fix makes RawValue::from_borrowed and RawValue::from_owned validate their input, so a RawValue deserialized out of a Map can no longer hold content that is not a single well-formed JSON value (RUSTSEC-2026-0649); validation runs through a new iterative ignore_raw_value() that rejects leading or trailing whitespace (RawValueWhitespace) and nesting of the private $serde_json::private::RawValue token (NestedRawValue), which is the same path that closed the deep-nesting stack exhaustion (RUSTSEC-2026-0650) without adding recursion. Both new error codes classify as Category::Data, so they surface as caller errors rather than panics. The rest is non-security: Value's Display now buffers 128-byte writes before handing them to the Formatter (same from_utf8_unchecked invariant, whole writes only, flush result propagated), the arbitrary_precision test-only helper moves into a doc(hidden) NumberTestingExt trait re-exported from a patch-version-suffixed __private module, an unreachable string fallback is dropped from Number's float deserializer, and build.rs writes those two private module snippets into OUT_DIR with no network or process access. Unsafe is unchanged in kind and confined to the two pre-existing transmute and from_utf8_unchecked conversions, now fed only validated or already-valid input. No new dependencies and no runtime filesystem or network surface. Olympus enables raw_value in crates/olympus-manifest, which only parses RawValue from JSON text (the case the advisory marks unaffected), so the stricter validation is a tightening, not a behavior change for existing ingest."
+
 [[audits.tauri]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"

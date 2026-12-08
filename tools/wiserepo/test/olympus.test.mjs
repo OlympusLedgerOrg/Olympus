@@ -77,10 +77,11 @@ describe("circuit_status", () => {
       typeof result.summary.production_circuits_ready === "boolean",
       "production_circuits_ready should be a boolean",
     );
+    // The ceremony is retired (ADR-0045): there is no setup command to offer.
     assert.strictEqual(
       result.summary.setup_command,
-      "cd proofs && bash setup_circuits.sh",
-      "setup_command should match AGENTS.md",
+      null,
+      "setup_command should be null once the ceremony is retired",
     );
   });
 

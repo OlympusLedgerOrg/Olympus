@@ -36,7 +36,7 @@
     "tooling:check": "pnpm lockfile:check && pnpm lockfile:test && pnpm format:check && pnpm taplo:test && pnpm license:headers && pnpm license:headers:test && pnpm qwen-local:test && pnpm serena:test && pnpm serena:ignores:test && pnpm serena:ignores:check && pnpm verify-gate:test && pnpm route-log:test && pnpm agent-policy:test && pnpm prework:test && pnpm route-report:test && pnpm release-actions:check && pnpm release-actions:test && pnpm release-assets:test && pnpm preview-channel:check && pnpm preview-channel:test && pnpm hooks:test && pnpm pr-scope:test && pnpm gate-integrity:test"
   },
   "devDependencies": {
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "eslint": "^9.39.5",
     "js-yaml": "^5.4.1"
   }

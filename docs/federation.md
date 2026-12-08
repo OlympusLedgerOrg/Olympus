@@ -97,11 +97,13 @@ before relying on federation in production.
 
 ## 2. Hidden-service identity
 
-The HS keypair is persisted by arti under
-`{app_data_dir}/tor/state/hs_service/`. The `.onion` address is
-deterministic across restarts as long as that directory survives.
+The HS keypair is persisted by arti in its keystore, one directory per
+service nickname: `{app_data_dir}/tor/state/keystore/hss/olympus-federation/`.
+(arti derives the keystore root from the state directory the desktop hands it,
+so the path is `<app data dir>/tor/state/keystore`.) The `.onion` address is
+deterministic across restarts as long as those key files survive.
 
-**Back this up.** Losing the directory wipes the address and every peer
+**Back this up.** Losing the key files wipes the address and every peer
 that pinned it can't reach the node until they re-add it.
 
 | Platform | App data dir |
@@ -131,10 +133,14 @@ Response:
 
 ```json
 {
-  "wiped_entries": 3,
+  "wiped_entries": 7,
   "next_step": "Restart the Olympus desktop process to bring up a fresh hidden service…"
 }
 ```
+
+`wiped_entries` counts every file and directory removed from the keystore, so
+the exact number varies with how many keys the service has published. Anything
+above `0` means the identity material was found and deleted.
 
 The route only wipes the HS key material — it does **not** restart the
 process, because arti caches the keypair in memory for the lifetime of
@@ -152,10 +158,10 @@ automatic wipe stops finding the keys, the manual fallback is:
 
 ```bash
 # 1. Stop the desktop process.
-# 2. Locate the HS state dir.
-ls "$APP_DATA_DIR"/tor/state/      # look for "hs_service" or a v3-onion-named subdir
+# 2. Locate the service's key directory (arti keeps one per nickname).
+ls "$APP_DATA_DIR"/tor/state/keystore/hss/
 # 3. Remove it.
-rm -rf "$APP_DATA_DIR"/tor/state/hs_service
+rm -rf "$APP_DATA_DIR"/tor/state/keystore/hss/olympus-federation
 # 4. Restart the desktop.
 ```
 
