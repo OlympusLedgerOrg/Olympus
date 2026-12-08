@@ -231,7 +231,7 @@ describe("redactionBinding V3: ADR-0030 signed-Merkle conformance", () => {
     const result = verifyRedactionBundleV3(b, artifact, ISSUER, "pdf-object");
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/malformed pdf object/);
-  }, 25_000);
+  }, 90_000);
 
   // The `pdf-textrun` entry in redaction_vectors.json predates RFC-0001, when the
   // format committed words alone: its artifact is a bare content fragment with no

@@ -1,4 +1,4 @@
-//! Tor hidden service management via arti-client 0.31.
+//! Tor hidden service management via arti-client.
 //!
 //! Bootstraps an embedded Tor client, creates a persistent v3 onion hidden
 //! service for inbound peer connections, and proxies accepted streams to the
@@ -210,7 +210,7 @@ pub async fn start_hidden_service(
 
     let onion_address = service
         .onion_address()
-        // Full (unredacted) address: peers need it to dial us. arti 0.48
+        // Full (unredacted) address: peers need it to dial us. arti
         // exposes `HsId` only through safelog's redaction-aware trait.
         .map(|id| safelog::DisplayRedacted::display_unredacted(&id).to_string())
         .ok_or("hidden service launched but onion identity is unavailable")?;
