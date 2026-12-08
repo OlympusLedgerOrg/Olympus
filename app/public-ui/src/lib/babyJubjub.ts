@@ -91,6 +91,60 @@ export function bjjMul(P: BjjPoint, k: bigint): BjjPoint {
   return R;
 }
 
+/** circomlib B8 base point, re-exported for EdDSA-Poseidon verification. */
+export const BJJ_B8: BjjPoint = BJJ_G;
+
+/**
+ * Scalar mul `k·P` **without** reducing `k` mod `BJJ_L`.
+ *
+ * Needed where the authoritative Rust must be mirrored exactly rather than
+ * mathematically: `babyjubjub_permissive::verify` multiplies the Poseidon
+ * challenge `hm` (a full BN254 field element, routinely ≥ `BJJ_L`) into the
+ * public key without reducing it, and does not require the key to be in the
+ * prime-order subgroup. For an in-subgroup point `k·P` and `(k mod l)·P`
+ * agree; for an off-subgroup one they do not, so reducing here would accept
+ * or reject differently from the Rust verifier on exactly the malformed
+ * inputs a conformance port has to agree about.
+ */
+export function bjjMulUnbounded(P: BjjPoint, k: bigint): BjjPoint {
+  if (k < 0n) throw new Error("negative Baby Jubjub scalar");
+  let R: BjjPoint = { x: 0n, y: 1n }; // identity (twisted Edwards)
+  let base: BjjPoint = { x: modP(P.x), y: modP(P.y) };
+  let e = k;
+  while (e > 0n) {
+    if (e & 1n) R = bjjAdd(R, base);
+    base = bjjAdd(base, base);
+    e >>= 1n;
+  }
+  return R;
+}
+
+/** Twisted-Edwards membership: `a·x² + y² == 1 + d·x²·y²`. */
+export function bjjOnCurve(P: BjjPoint): boolean {
+  const x = modP(P.x);
+  const y = modP(P.y);
+  const x2 = (x * x) % BJJ_P;
+  const y2 = (y * y) % BJJ_P;
+  return modP(BJJ_A * x2 + y2 - 1n - modP(BJJ_D * x2 * y2)) === 0n;
+}
+
+/** The twisted-Edwards identity `(0, 1)`. */
+export function bjjIsIdentity(P: BjjPoint): boolean {
+  return modP(P.x) === 0n && modP(P.y) === 1n;
+}
+
+/**
+ * `P` is on the curve, is not the identity, and lies in the prime-order
+ * subgroup (`BJJ_L·P == identity`) — the three conditions Rust's
+ * `ledger_snapshot::r8_point_is_canonical` imposes on a signature's `R8`,
+ * which together reject off-curve and small-subgroup points.
+ */
+export function bjjInPrimeSubgroup(P: BjjPoint): boolean {
+  if (!bjjOnCurve(P)) return false;
+  if (bjjIsIdentity(P)) return false;
+  return bjjIsIdentity(bjjMulUnbounded(P, BJJ_L));
+}
+
 /**
  * Pedersen commitment `C = m·G + r·H` on Baby Jubjub. Both scalars are
  * reduced mod `BJJ_L`; the Rust auditor path rejects out-of-range scalars
