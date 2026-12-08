@@ -5,6 +5,16 @@ Zero canonicalization guest used by the Olympus Rust/Tauri runtime. Runtime
 verification happens in Rust; Groth16 uses arkworks artifacts exported from
 snarkjs.
 
+> **Retired.** Olympus is leaving Groth16 (ADR-0045). The Hermez Phase 1 PTAU
+> this directory's scripts download is no longer published — the repo release
+> asset was removed and the upstream mirrors return 403 — so the download below
+> fails. `setup_circuits.sh --allow-dev-ptau` (`OLYMPUS_ALLOW_DEV_PTAU=1`) gets
+> past it with a throwaway local PTAU and dev keys for `document_existence`
+> alone; that is for local experimentation and is refused in production. A fresh checkout builds against the placeholder
+> artifacts `src-tauri/build.rs` drops. These scripts stay only until ADR-0045
+> step 6 deletes the Groth16 stack; the RISC Zero guest under `zkvm/` is
+> unaffected.
+
 ## Quick Start
 
 ```bash

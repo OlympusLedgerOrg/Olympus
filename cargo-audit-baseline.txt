@@ -9,6 +9,13 @@
 # `zip` left in a tracked lockfile is 9.8.2. Do not re-add them: a failure on
 # any of these IDs now means an old zip has come back.
 #
+# Bump pass: 2026-12-07 — two serde_json advisories (RUSTSEC-2026-0649,
+# RUSTSEC-2026-0650) entered the RustSec DB on 2026-12-06 against
+# serde_json < 1.0.157. Every tracked lockfile carrying serde_json was moved to
+# 1.0.157 with `cargo update -p serde_json --precise 1.0.157` (three of them
+# were older still, at 1.0.149 / 1.0.150 / 1.0.151), so neither ID is ignored
+# here. A future failure on either one means a lockfile regressed below 1.0.157.
+#
 # Audit run: 2026-11-23 — `cargo audit 0.22.2` WAS executed against every
 # tracked lockfile with the CI recipe. What the upgrades fixed, and the nine
 # entries added as a result, are documented in the dated block at the end of

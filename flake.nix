@@ -137,7 +137,7 @@
               if command -v circom >/dev/null 2>&1; then
                 echo "  circom $(circom --version 2>&1 | head -n1)"
               else
-                echo "  circom not available in this shell — see proofs/setup_circuits.sh"
+                echo "  circom not available in this shell — the Groth16 ceremony is retired (ADR-0045)"
               fi
               echo
               echo "See AGENTS.md 'Commands' for cargo/pnpm/proofs workflows."
