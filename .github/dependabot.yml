@@ -10,6 +10,18 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    groups:
+      # The arti/tor crates are one ABI family: tor-hsservice's
+      # StreamRequest::accept takes tor-cell's relaycell::msg::Connected by
+      # value, so a lone crate bump leaves two versions of that type in the
+      # graph and the federation build cannot unify them (#1981, #2013).
+      # Propose the family as a single PR instead of one crate at a time.
+      # Groups cover version updates only; a security advisory still arrives
+      # on its own, which is why the coupling comment stays beside the pins.
+      arti-tor:
+        patterns:
+          - "arti-*"
+          - "tor-*"
     reviewers:
       - "OlympusLedgerOrg"
     labels:
