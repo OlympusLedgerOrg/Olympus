@@ -362,7 +362,9 @@ RUSTSEC-2026-0387
 #            `libsqlite3-sys = "^0.38.1"` ... required by package `rusqlite v0.40.2`
 # The cap behind that 0.40.2 is gone: tor-dirmgr 0.48.0 capped rusqlite at
 # `<0.41.0`, while 0.49.0 declares `>=0.36.0, <0.43.0`. `cargo update -p
-# rusqlite` now resolves rusqlite 0.42.0 + libsqlite3-sys 0.40.0 (verified with
+# rusqlite` now locks four packages: rusqlite 0.40.2 -> 0.42.0, libsqlite3-sys
+# 0.38.2 -> 0.40.0, and the two they drag along, rsqlite-vfs 0.1.1 -> 0.2.0 and
+# sqlite-wasm-rs 0.5.5 -> 0.6.3 (verified with
 # `cargo update --dry-run -p rusqlite`), past the 0.39.0 fix line and still
 # inside sqlx-sqlite's `<0.41.0` bound, so the unblock below is live. It is
 # deliberately not taken here: libsqlite3-sys is the bundled SQLite compiled
@@ -382,7 +384,8 @@ RUSTSEC-2026-0387
 #   (a) drop or narrow the `federation` feature so rusqlite leaves the resolve
 #       graph — then sqlx can take 0.39.x (its trusted-setup ceremony has not
 #       been run, so the feature is not usable in production today); or
-#   (b) `cargo update -p rusqlite` to 0.42 (libsqlite3-sys 0.40.0). Available
+#   (b) `cargo update -p rusqlite` to 0.42 (libsqlite3-sys 0.40.0, plus
+#       rsqlite-vfs 0.2.0 and sqlite-wasm-rs 0.6.3). Available
 #       now that tor-dirmgr 0.49.0 widened its bound to <0.43.0; 0.48.0 capped
 #       it at <0.41.0, which is what blocked this. It changes the bundled
 #       SQLite for the whole app, so it is a separate reviewed change.
