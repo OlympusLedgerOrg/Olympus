@@ -496,11 +496,27 @@ struct CheckpointDbRow {
 /// invariants the gossip/anchor consumers rely on:
 ///   - `anchor_hash` must be exactly 32 bytes;
 ///   - `public_signals`, when present, MUST be a JSON array of strings —
-///     a non-string element is rejected rather than silently dropped, since
-///     a truncated signals vector would desync the Groth16 proof's public
-///     inputs and yield a malformed gossip envelope. (`NULL` is allowed here:
-///     sig-only / no-proof rows legitimately carry no signals. The
-///     gossipable selector additionally filters `public_signals IS NOT NULL`.)
+///     a non-string element is rejected rather than silently dropped. The
+///     shape check is retained for historical rows; no new row populates
+///     this column.
+///
+///     `NULL` is the normal case now, not an exception. ADR-0045 retired the
+///     `document_existence` Groth16 proof from the checkpoint path, so
+///     `build_and_persist` writes `groth16_proof` and `public_signals` as
+///     `None` unconditionally (see the bindings above). On this table that is
+///     a producer-side property only: `0041_add_own_checkpoints.sql` declares
+///     both columns merely nullable, with no CHECK forcing it. The receiving
+///     side is what constrains the shape — `0064_checkpoint_pq.sql`'s
+///     `peer_checkpoints_current_identity_check` requires
+///     `groth16_proof IS NULL AND public_signals IS NULL` for every
+///     `peer_checkpoints` row at `wire_version >= 4`. Either way the append
+///     transition plus the BJJ statement signature are the existence evidence
+///     a peer verifies.
+///
+///     [`fetch_latest_gossipable`] therefore does NOT filter on
+///     `public_signals`, and must not: every row it can legitimately return
+///     has `public_signals IS NULL`, so such a filter would select nothing
+///     and silently stop gossip altogether.
 fn row_to_own_checkpoint(r: CheckpointDbRow) -> Result<OwnCheckpointRow, String> {
     if r.anchor_hash.len() != 32 {
         return Err(format!(
