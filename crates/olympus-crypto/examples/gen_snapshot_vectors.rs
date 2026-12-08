@@ -19,9 +19,15 @@
 //!
 //! Every vector is checked against the production verifier
 //! (`olympus_crypto::ledger_snapshot::verify_snapshot`) before it is written:
-//! `expect_valid` vectors must pass and the negatives must fail, each for the
-//! reason named in its `note`. A consumer that disagrees with any `expect_valid`
-//! has drifted from the producer.
+//! `expect_valid` vectors must pass and the negatives must fail. That verifier
+//! returns a bool, so the assertion here is the verdict only — the `note` on
+//! each negative records *which* value was mutated, for a reader, and is not
+//! checked. Pinning the rejection reason is the consumer's job: the TypeScript
+//! port asserts a typed reason per negative in
+//! `app/public-ui/src/lib/ledgerSnapshot.conformance.test.ts`.
+//!
+//! A consumer that disagrees with any `expect_valid` has drifted from the
+//! producer.
 
 use std::fs;
 use std::path::PathBuf;

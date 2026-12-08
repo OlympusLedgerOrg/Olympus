@@ -31,6 +31,7 @@ import {
   snapshotPathMatchesIndex,
   verifySnapshot,
   type LedgerSnapshot,
+  type SnapshotFailureReason,
 } from "./ledgerSnapshot";
 import { poseidon5 } from "poseidon-lite";
 
@@ -158,64 +159,90 @@ describe("ledger-snapshot mutation sensitivity", () => {
   // on each covered value rather than agreeing by construction.
   const base = vec("v2_timestamped");
 
-  function expectRejects(mutate: (s: LedgerSnapshot) => void, label: string, reason?: string) {
+  // `reason` is required, not optional. A mutation that rejects for the wrong
+  // reason means a different check fired than the one under test, and that is
+  // indistinguishable from a pass if only `valid` is asserted — the flaw that
+  // let a duplicated `s < l` bound survive its own mutation test.
+  function expectRejects(
+    mutate: (s: LedgerSnapshot) => void,
+    label: string,
+    reason: SnapshotFailureReason,
+  ) {
     const snap = toSnapshot(base);
     mutate(snap);
     const result = verdictFor(base, snap);
     expect(result.valid, label).toBe(false);
-    if (reason !== undefined) expect(result.reason, `${label}: reason`).toBe(reason);
+    expect(result.reason, `${label}: reason`).toBe(reason);
   }
 
   it("depends on the snapshot root", () => {
-    expectRejects((s) => {
-      s.snapshotRoot = frToHex(hexToFr(s.snapshotRoot)! + 1n);
-    }, "a changed root must not verify");
+    expectRejects(
+      (s) => {
+        s.snapshotRoot = frToHex(hexToFr(s.snapshotRoot)! + 1n);
+      },
+      "a changed root must not verify",
+      "root-mismatch",
+    );
   });
 
   it("depends on every sibling", () => {
     for (let d = 0; d < SNAPSHOT_DEPTH; d += 1) {
-      expectRejects((s) => {
-        s.pathElementsHex[d] = frToHex(hexToFr(s.pathElementsHex[d])! + 1n);
-      }, `sibling ${d} must be covered`);
+      expectRejects(
+        (s) => {
+          s.pathElementsHex[d] = frToHex(hexToFr(s.pathElementsHex[d])! + 1n);
+        },
+        `sibling ${d} must be covered`,
+        "root-mismatch",
+      );
     }
   });
 
   it("depends on the content hash and on the leaf", () => {
     const snap = toSnapshot(base);
     const otherHash = frToHex(hexToFr(base.content_hash)! + 1n);
-    expect(
-      verifySnapshot(
-        snap,
-        otherHash,
-        base.original_root,
-        fixture.authority_pubkey_x,
-        fixture.authority_pubkey_y,
-      ).valid,
-    ).toBe(false);
+    const changedHash = verifySnapshot(
+      snap,
+      otherHash,
+      base.original_root,
+      fixture.authority_pubkey_x,
+      fixture.authority_pubkey_y,
+    );
+    expect(changedHash.valid).toBe(false);
+    // The content hash is NOT in the fold — the snapshot leaf is `originalRoot`.
+    // It is bound through the signing digest, so a changed one fails the
+    // signature while the fold still reaches the attested root.
+    expect(changedHash.reason, "a changed content hash must fail the signature").toBe(
+      "signature-invalid",
+    );
     // Changing the leaf breaks the fold before the signature is reached.
     const otherLeaf = frToHex(hexToFr(base.original_root)! + 1n);
-    expect(
-      verifySnapshot(
-        snap,
-        base.content_hash,
-        otherLeaf,
-        fixture.authority_pubkey_x,
-        fixture.authority_pubkey_y,
-      ).valid,
-    ).toBe(false);
+    const changedLeaf = verifySnapshot(
+      snap,
+      base.content_hash,
+      otherLeaf,
+      fixture.authority_pubkey_x,
+      fixture.authority_pubkey_y,
+    );
+    expect(changedLeaf.valid).toBe(false);
+    expect(changedLeaf.reason, "a changed leaf must fail the fold, not the signature").toBe(
+      "root-mismatch",
+    );
   });
 
   it("depends on the authority key", () => {
     const otherX = frToHex(hexToFr(fixture.authority_pubkey_x)! + 1n);
-    expect(
-      verifySnapshot(
-        toSnapshot(base),
-        base.content_hash,
-        base.original_root,
-        otherX,
-        fixture.authority_pubkey_y,
-      ).valid,
-    ).toBe(false);
+    const otherKey = verifySnapshot(
+      toSnapshot(base),
+      base.content_hash,
+      base.original_root,
+      otherX,
+      fixture.authority_pubkey_y,
+    );
+    expect(otherKey.valid).toBe(false);
+    // The fold still reaches the attested root; only the signature fails.
+    expect(otherKey.reason, "a wrong authority key must fail the signature").toBe(
+      "signature-invalid",
+    );
   });
 
   it("rejects s + l — the signature is not malleable", () => {
@@ -242,9 +269,18 @@ describe("ledger-snapshot mutation sensitivity", () => {
   });
 
   it("rejects uppercase and short hex, so one value has one on-wire form", () => {
-    expectRejects((s) => {
-      s.snapshotRoot = s.snapshotRoot.toUpperCase();
-    }, "uppercase root must be rejected");
+    expectRejects(
+      (s) => {
+        s.snapshotRoot = s.snapshotRoot.toUpperCase();
+        // `root-mismatch`, not `malformed-field`: `snapshotRoot` is never parsed.
+        // It is compared as a string against `frToHex` of the folded root, which
+        // emits canonical lowercase — mirroring Rust's
+        // `fr_to_hex(root) != snapshot.snapshot_root`. So a non-canonical spelling
+        // of the right value is rejected by the comparison itself.
+      },
+      "uppercase root must be rejected",
+      "root-mismatch",
+    );
     expect(hexToFr("A".repeat(64))).toBeNull();
     expect(hexToFr("aa")).toBeNull();
     expect(hexToFr("aa".repeat(32))).not.toBeNull();
