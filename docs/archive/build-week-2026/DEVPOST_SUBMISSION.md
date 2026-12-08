@@ -1,3 +1,8 @@
+> **ARCHIVED (2026-12-08).** Draft Devpost submission copy for the OpenAI Build
+> Week 2026 window (closed July 13, 2026). Never a specification. The scope
+> boundary it states is stated normatively in
+> [`docs/threat-model.md`](../../threat-model.md).
+
 # Devpost submission draft
 
 ## Project name
@@ -14,7 +19,7 @@ Olympus gives journalists, investigators, lawyers, and oversight organizations
 offline-verifiable proof that pinned code canonicalized a record and that the
 record is covered by a committed checkpoint root and unchanged relative to it,
 while keeping source documents local; this establishes integrity under the
-[documented threat model](threat-model.md), not truth, authorship, or
+[documented threat model](../../threat-model.md), not truth, authorship, or
 uncommitted history.
 
 ## Inspiration

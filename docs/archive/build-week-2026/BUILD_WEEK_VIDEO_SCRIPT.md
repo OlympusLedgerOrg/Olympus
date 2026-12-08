@@ -1,3 +1,8 @@
+> **ARCHIVED (2026-12-08).** Narration script for the OpenAI Build Week 2026
+> demo video (window closed July 13, 2026). Moved here from the former
+> top-level `demo/` directory, which held only this script and a README of
+> links.
+
 # Olympus Build Week demo script
 
 Target duration: 2 minutes 55 seconds. Use spoken narration and show the real
@@ -15,7 +20,7 @@ binary and repository. Do not add music.
 
 ## 0:18–0:38 — Honest Build Week boundary
 
-**On screen:** `docs/BUILD_WEEK.md`, with PRs #1398 and #1409 visible.
+**On screen:** `docs/archive/build-week-2026/BUILD_WEEK.md`, with PRs #1398 and #1409 visible.
 
 > Olympus existed before Build Week. After July 13, I added two complementary
 > extensions with Codex and GPT-5.6: transactional, portable Merkle storage as

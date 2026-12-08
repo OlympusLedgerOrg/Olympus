@@ -137,4 +137,5 @@ layer; the cryptographic highlight is receipt-backed canonicalization. The
 desktop application continues to use embedded PostgreSQL for broader
 application state, SQLite support is deliberately scoped to the SMT backend,
 and the raw Groth16 circuit alone still does not claim canonicalization. See
-[`BUILD_WEEK.md`](BUILD_WEEK.md) for the provenance boundary and exact diffs.
+[`BUILD_WEEK.md`](archive/build-week-2026/BUILD_WEEK.md) for the provenance
+boundary and exact diffs (archived — the submission window has closed).

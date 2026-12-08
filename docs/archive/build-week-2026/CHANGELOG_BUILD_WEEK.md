@@ -1,3 +1,7 @@
+> **ARCHIVED (2026-12-08).** Point-in-time changelog scoped to the OpenAI Build
+> Week 2026 window (closed July 13, 2026). The project changelog is
+> [`CHANGELOG.md`](../../../CHANGELOG.md).
+
 # OpenAI Build Week 2026 changelog
 
 This changelog contains only work attributed to the qualifying Build Week

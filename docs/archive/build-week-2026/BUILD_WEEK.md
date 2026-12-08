@@ -1,13 +1,19 @@
+> **ARCHIVED (2026-12-08).** Point-in-time submission document for the OpenAI
+> Build Week 2026 window (closed July 13, 2026). Kept as provenance for the
+> eligibility boundary it records. The judge walkthrough it links,
+> [`docs/JUDGES.md`](../../JUDGES.md), is **not** archived — the judge-demo
+> release it describes is still published.
+
 # OpenAI Build Week 2026 contribution
 
 ## Start here
 
 | What you want | Where |
 |---|---|
-| Five-minute judge walkthrough | [`JUDGES.md`](JUDGES.md) |
+| Five-minute judge walkthrough | [`JUDGES.md`](../../JUDGES.md) |
 | Standalone binaries, no rebuild required | [Build Week judge-demo v3 release](https://github.com/OlympusLedgerOrg/Olympus/releases/tag/build-week-2026-demo-v3) |
 | Qualifying-only change list | [`CHANGELOG_BUILD_WEEK.md`](CHANGELOG_BUILD_WEEK.md) |
-| Source for the standalone demo | [`src-tauri/src/bin/olympus_smt_demo.rs`](../src-tauri/src/bin/olympus_smt_demo.rs) |
+| Source for the standalone demo | [`src-tauri/src/bin/olympus_smt_demo.rs`](../../../src-tauri/src/bin/olympus_smt_demo.rs) |
 | Feature and commit evidence | this document, below |
 
 In short: Olympus gained a faster and more reliable way of storing its records
@@ -55,7 +61,7 @@ storage**](https://github.com/OlympusLedgerOrg/Olympus/pull/1398):
    write-once conflicts, proof parity, and schema constraints.
 
 The governing design is
-[ADR-0039](adr/ADR-0039-transactional-database-agnostic-smt-storage.md).
+[ADR-0039](../../adr/ADR-0039-transactional-database-agnostic-smt-storage.md).
 
 ### Cryptographic verification highlight — PR #1409
 
@@ -144,7 +150,7 @@ The standalone judge binary adds a focused runtime demonstration of both proof
 types, explicit leaf/node rollback, stale-reader refresh, write-once batch
 rollback, durable SQLite reopen, fixed-image receipt verification, exact source
 binding, and cryptographic rejection of a journal mutation. See
-[`JUDGES.md`](JUDGES.md).
+[`JUDGES.md`](../../JUDGES.md).
 
 PR #1409's validated pre-demo-integration head recorded 49 successful GitHub
 checks with no failures: reproducible guest rebuild, real receipt/cycle fixture,
