@@ -385,7 +385,7 @@ webpki = { package = "rustls-webpki", version = "0.103", features = [ "ring" ] }
 x509-cert = { version = "0.2", features = [ "pem" ] }
 # Hold and terminate the already-verified Windows process object itself.
 # This closes the PID-reuse race inherent in a later numeric-PID lookup.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Storage_FileSystem",
