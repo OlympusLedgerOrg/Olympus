@@ -2,7 +2,6 @@ use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use sqlx::PgPool;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
@@ -144,14 +143,6 @@ pub struct AppState {
     /// state only: selections are validated against the live manifest again at
     /// commit time and are never persisted to Postgres.
     pub redaction_staging: Arc<crate::api::redaction::staging::RedactionStagingTable>,
-    /// Resolved on-disk location of the ZK circuit artifacts
-    /// (`<circuit>.wasm`, `<circuit>.r1cs`, `<circuit>.ark.zkey`,
-    /// `verification_keys/<circuit>_vkey.json`).
-    /// Set at startup by main.rs from (in order): `OLYMPUS_PROOFS_DIR`,
-    /// the Tauri resource dir, an exe-relative `proofs/keys`, or the
-    /// repo-relative dev fallback. `None` when no candidate is populated —
-    /// `/zk/prove` and `/zk/verify` return 503 with a clear message.
-    pub proofs_dir: Option<PathBuf>,
     /// Ingest parser provenance (ADR-0003 / ADR-0004), resolved once at
     /// startup from `OLYMPUS_INGEST_PARSER_ID` /
     /// `INGEST_PARSER_CANONICAL_VERSION` / `OLYMPUS_INGEST_MODEL_HASH`. Every
@@ -178,7 +169,7 @@ pub struct AppState {
     /// persisted HS key material. `None` when federation has never
     /// been bootstrapped — the rotate route 503s in that case.
     #[cfg(feature = "federation")]
-    pub federation_state_dir: Option<PathBuf>,
+    pub federation_state_dir: Option<std::path::PathBuf>,
     /// Outbound Tor client handle, populated once the hidden service has
     /// bootstrapped (see `main.rs`). Issue-time quorum co-signature
     /// collection (`federation::cosign::collect_cosignatures`) reaches
@@ -256,7 +247,6 @@ impl AppState {
             redaction_staging: Arc::new(
                 crate::api::redaction::staging::RedactionStagingTable::new(),
             ),
-            proofs_dir: None,
             ingest_provenance: crate::ingest_provenance::IngestProvenance::from_env(),
             mmd_policy: crate::mmd::MmdPolicy::from_env(),
             anchoring: crate::anchoring::AnchoringConfig::from_env(),

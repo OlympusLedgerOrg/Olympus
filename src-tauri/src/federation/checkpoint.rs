@@ -161,7 +161,6 @@ pub async fn build_own_checkpoint(
     pool: &PgPool,
     bjj_key: &[u8; 32],
     bjj_pubkey: &crate::zk::witness::baby_jubjub::BabyJubJubPubKey,
-    proofs_dir: Option<&std::path::Path>,
 ) -> Result<Option<(PeerCheckpoint, Uuid)>, String> {
     let Some(row) = crate::anchoring::own_checkpoint::fetch_latest_gossipable(pool).await? else {
         return Ok(None);

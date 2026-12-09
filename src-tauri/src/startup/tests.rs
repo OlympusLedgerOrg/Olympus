@@ -4,24 +4,6 @@
 use super::*;
 use std::io::Write;
 
-#[test]
-fn first_populated_proofs_dir_selects_first_with_verification_keys() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let missing = base.join("missing").join("keys");
-    let populated = base.join("real").join("keys");
-    std::fs::create_dir_all(populated.join("verification_keys")).unwrap();
-
-    // Happy path: candidate 1 has no `verification_keys/`, so the populated
-    // candidate 2 is chosen — exercises both the order and the subdir gate.
-    let got = first_populated_proofs_dir([missing.clone(), populated.clone()]);
-    assert_eq!(got.as_deref(), Some(populated.as_path()));
-
-    // Error path: no candidate has a `verification_keys/` subdir → None.
-    let none = first_populated_proofs_dir([missing.clone(), base.join("nope")]);
-    assert_eq!(none, None);
-}
-
 fn runtime_errors_from(entries: &[(&str, &str)]) -> Vec<String> {
     let env: std::collections::HashMap<String, String> = entries
         .iter()

@@ -1,9 +1,9 @@
 # Preview release channel — docs/plans/preview-release-channel.md
 #
 # Produces publicly downloadable, unmistakably non-production installers. The
-# single-contributor development ceremony it used to ship is retired (ADR-0045)
-# and its PTAU is no longer published, so the bundle now carries the checkout's
-# placeholder ZK artifacts — which the startup gate still refuses in production.
+# single-contributor development ceremony it used to ship is retired (ADR-0045),
+# and the bundle carries no ZK artifacts at all since step 7 dropped them from
+# tauri.conf.json's resources.
 #
 # WHY THIS IS A SEPARATE FILE AND NOT A CHANNEL INSIDE tauri-release.yml:
 # `tauri-release.yml` expresses "this is a production release" as

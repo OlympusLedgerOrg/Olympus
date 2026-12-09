@@ -232,9 +232,8 @@ async fn checkpoint_smt_root_attestation_is_signed_and_verifies() {
         .await
         .expect("read shard subtree root after write");
 
-    // proofs_dir = None → sign-only path (no Groth16), but both attestations
-    // (Poseidon transition + BLAKE3 SMT root) are still built + signed because
-    // a BJJ key is present.
+    // Both attestations (Poseidon transition + BLAKE3 SMT root) are built and
+    // signed because a BJJ key is present.
     let row = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect("build_and_persist ok")

@@ -132,11 +132,9 @@ jobs:
           )
 
       # Build the desktop crate with the same feature set the app uses
-      # (`cargo tauri dev` → --no-default-features --features prover). build.rs
-      # drops PLACEHOLDER ZK artifacts so this compiles without the circuit
-      # ceremony. That ceremony is retired (ADR-0045) and its PTAU is no
-      # longer published, so runtime ZK prove/verify is unavailable until
-      # step 6 deletes the Groth16 stack.
+      # (`cargo tauri dev` → --no-default-features --features prover; `prover`
+      # is a no-op alias since ADR-0045 removed the Groth16 stack, kept so this
+      # invocation stays valid). No ZK artifacts are needed to build or run.
       # `federation` is intentionally omitted (see header: LNK1181 on MSVC).
       - name: Build olympus-desktop
         run: cargo build --locked -p olympus-desktop --no-default-features --features prover
