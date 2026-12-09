@@ -1,6 +1,8 @@
 # ADR-0040: RISC Zero canonicalization receipts composed with Groth16 inclusion
 
-**Status:** Accepted
+**Status:** Accepted; Groth16 composition superseded by
+[ADR-0045](ADR-0045-leave-groth16.md) step 5 (see "Amendment: ledger binding
+under ADR-0045")
 **Date:** 2026-07-18
 
 ## Context
@@ -122,7 +124,7 @@ The 96-byte journal and claim version stay the same.
 
 **Ingest content-hash binding.** Binding the receipt to the raw uploaded bytes
 widened the journal from 96 to 128 bytes: a trailing `content_hash` — a bare
-BLAKE3 of the uploaded source bytes, matching the ingest SMT value — now
+BLAKE3 of the uploaded source bytes — now
 follows the section-count block, and the magic becomes `OLYCAN02`. The claim
 struct gained a public field, so `olympus-crypto` takes a minor bump to
 `0.3.0`; the guest links that crate by path, so the bump also moves the
@@ -162,8 +164,13 @@ canonical_digest = BLAKE3(canonical_bytes)
 content_hash = BLAKE3(source_bytes)
 ```
 
-`content_hash` is the bare BLAKE3 that keys the ingest SMT value, so a receipt
-names the same object the ledger stored.
+`content_hash` is informational. This ADR first bound the receipt to the
+ledger through it, as the raw-bytes BLAKE3 the ingest SMT then stored. ADR-0045
+step 5 replaced that binding: ingest now canonicalizes a declared JSON upload
+before committing it, so the ledger's `value_hash` is `canonical_digest`, and
+the raw-bytes hash survives only as
+`ingest_records.canonicalization.source_content_hash`. See "Amendment: ledger
+binding under ADR-0045". The journal layout and guest are unchanged.
 
 `canonical_digest` deliberately remains the bare BLAKE3 value encoding pinned
 by ADR-0009 and used by the existing JavaScript one-section witness recipe.
@@ -182,7 +189,10 @@ bytes, either size above 1 MiB, an empty source or canonical output, or a
 section count other than one. These checks are part of the public claim
 contract, not merely guest-side assertions.
 
-### Binding the journal to Groth16
+### Binding the journal to Groth16 (superseded)
+
+Superseded by ADR-0045 step 5; kept as the record of the retired composition.
+No verifier performs this derivation any longer.
 
 After receipt verification and journal validation, the host derives the
 existing Groth16 inputs deterministically:
@@ -204,6 +214,36 @@ not truncate, use little-endian packing, omit the seven padded slots, or
 replace the existing `DomainPoseidon(3)` chain. The composite commitment's
 collision bound is limited by the BN254 field reduction, while the separate
 public BLAKE3 digests retain their byte-level definitions.
+
+## Amendment: ledger binding under ADR-0045
+
+ADR-0045 retires the Groth16 half of this composition. The composite statement
+"this private JSON canonicalizes to a record committed in a root Olympus
+signed" is now checked, fail-closed and in order, by `/zk/verify` with circuit
+`canonicalization_receipt_inclusion` and by the offline
+`olympus-verifier verify-canonicalization`:
+
+1. receipt verification and journal decoding (steps 1-3 below, unchanged);
+2. the caller's `sourceCommitment` equals the journal's (step 4, unchanged);
+3. the shard's `SmtRootAttestation` (ADR-0044) verifies under a trusted
+   checkpoint-authority key, and a BLAKE3 SMT existence proof folds to that
+   signed shard root;
+4. the proved leaf's `value_hash` equals the journal's `canonical_digest`.
+
+Equation 4 holds because ingest canonicalizes JSON before committing it: an
+upload declared JSON (`Content-Type` `application/json` or `+json`, or a
+`.json` name; no content sniffing) is canonicalized with the same
+`canonicalize_bytes` the guest runs, refused with `422` if it does not
+canonicalize, and its `value_hash` is `BLAKE3(canonical_bytes)`. Redactions
+are exempt. Olympus had no production records under the raw-bytes recipe, so
+no migration path exists for them.
+
+The server checks the attesting key's validity window against the checkpoint
+timestamp. An `SmtRootAttestation` signs no timestamp, so the offline verifier
+cannot; its relying party pins the key that was in force. Steps 5 and 6 below
+(the Poseidon section commitment and the Groth16 proof) no longer run, and
+step 7's checkpoint signature is now part of the statement rather than outside
+it.
 
 ## Verification and trust boundaries
 

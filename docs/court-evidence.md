@@ -188,19 +188,23 @@ cargo run --release -- verify \
 # the BLAKE3 ties the verification to the exact vkey bytes, not the
 # `--circuit` label (which is cosmetic).
 
-# 2b. Combined canonicalization + inclusion verification. This authenticates
-#     the fixed-image RISC Zero receipt and its fixed-width journal, binds the
-#     expected source commitment and Groth16 signal 0, enforces the empty-tree
-#     rule, then runs the Groth16 pairing check.
+# 2b. Canonicalization + inclusion (ADR-0045 step 5; no Groth16). This
+#     authenticates the fixed-image RISC Zero receipt and its fixed-width
+#     journal, binds the expected source commitment, verifies the shard root's
+#     SmtRootAttestation under the authority key you pin, folds the BLAKE3 SMT
+#     proof to that root, and requires the leaf's value_hash to equal the
+#     receipt's canonical_digest. <evidence.json> is the body of
+#     GET /monitor/proof/blake3/{canonical_digest_hex}.
 cargo run --release -- verify-canonicalization \
-    --vkey ../../proofs/keys/verification_keys/unified_canonicalization_inclusion_root_sign_vkey.json \
-    --proof <proof.json> \
-    --public-signals <signals.json> \
     --canonicalization-receipt-file <receipt.b64> \
-    --source-commitment <64-lowercase-hex>
+    --source-commitment <64-lowercase-hex> \
+    --smt-evidence <evidence.json> \
+    --authority-x <decimal> --authority-y <decimal>
 # The verifier derives the accepted RISC Zero image ID from the committed guest
 # bytes and separately checks the committed .id pin; neither comes from the
-# proof bundle. Use step 2, not 2b, for a plain document-existence bundle.
+# evidence. The authority key must come from an independent channel: an
+# SmtRootAttestation signs no timestamp, so pin the key in force at the
+# checkpoint.
 
 # 3. Verify a checkpoint bundle v5 with an independently trusted key.
 cd verifiers/javascript
@@ -370,7 +374,8 @@ binary):
    - No `UPDATE` or `DELETE` is performed on `peer_checkpoints`
      except the equivocation-detector's `equivocation_flag`.
    - `ingest_records` permits exactly two narrow UPDATEs: one-shot
-     attach of `zk_bundle` (NULL → set) and a snapshot-column
+     attach of `zk_bundle` (NULL → set; retired by ADR-0045, so no code path
+     writes it and the column is dropped in step 7) and a snapshot-column
      back-fill that fills in `(snapshot_root, snapshot_index,
 snapshot_size, snapshot_path)` for rows that pre-dated the
      persistence migration.
