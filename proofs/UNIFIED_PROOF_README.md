@@ -139,25 +139,27 @@ curl -X POST http://127.0.0.1:3737/zk/verify \
   }'
 ```
 
-Requests using the retired identifier receive HTTP 410 rather than a misleading
-verification result. The combined verifier authenticates the receipt against
-the fixed guest image, validates its one-section journal, matches
-`sourceCommitment`, binds the derived section commitment to public signal zero,
-and only then accepts the Groth16 proof. Receipt verification is available on
-all supported desktop targets, including native Windows.
+Requests using any `unified_*` identifier receive HTTP 410. ADR-0045 step 5
+replaced this composition: `/zk/verify` with circuit
+`canonicalization_receipt_inclusion` authenticates the receipt against the
+fixed guest image, validates its one-section journal, matches
+`sourceCommitment`, then requires a BLAKE3 SMT existence proof under a signed
+shard root whose leaf `value_hash` equals the journal's `canonical_digest`.
+No Groth16 proof participates. Receipt verification is available on all
+supported desktop targets, including native Windows.
 
-The standalone Rust verifier repeats the complete receipt-to-Groth16 binding.
-Store the canonical base64 receipt without a trailing newline, then run from
-the repository root:
+The standalone Rust verifier repeats that composite. Store the canonical
+base64 receipt without a trailing newline, save the body of
+`GET /monitor/proof/blake3/{canonical_digest_hex}` as the evidence, then run
+from the repository root:
 
 ```bash
 cargo run --release --manifest-path verifiers/rust/Cargo.toml \
   --bin olympus-verifier -- verify-canonicalization \
-  --vkey proofs/keys/verification_keys/unified_canonicalization_inclusion_root_sign_vkey.json \
-  --proof proof.json \
-  --public-signals public.json \
   --canonicalization-receipt-file receipt.b64 \
-  --source-commitment 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  --source-commitment 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+  --smt-evidence evidence.json \
+  --authority-x <decimal> --authority-y <decimal>
 ```
 
 To inspect only the narrower historical Groth16 statement, use its honest
