@@ -1,123 +1,46 @@
 /**
  * useAuditProof — existence-evidence audit hook.
  *
- * Accepts two kinds of dropped JSON:
+ * Accepts **path evidence** (ADR-0045 step 4): the existence witness
+ * `GET /monitor/proof/{contentHash}` serves, as `DOWNLOAD_PATH_EVIDENCE` on
+ * ProofResultPanel saves it. Verified entirely in this browser by
+ * `verifyRecordExistence`: the depth-20 Poseidon path is folded and the Baby
+ * Jubjub snapshot signature checked under an in-window `checkpoint_authority`
+ * anchor. No Groth16 proof and no server verdict.
  *
- *   1. **Path evidence** (ADR-0045 step 4) — the existence witness
- *      `GET /monitor/proof/{contentHash}` serves, as `DOWNLOAD_PATH_EVIDENCE`
- *      on ProofResultPanel saves it. Verified entirely in this browser by
- *      `verifyRecordExistence`: the depth-20 Poseidon path is folded and the
- *      Baby Jubjub snapshot signature checked under an in-window
- *      `checkpoint_authority` anchor. No Groth16 proof and no server verdict.
- *   2. **Legacy Groth16 bundle** (`document_existence`) — produced by the
- *      retired `zk_bundle` route. Its proof math is still checked via
- *      `POST /zk/verify` until that identifier is retired too.
- *
- * A `non_existence` bundle is rejected as an unknown circuit: ADR-0045 removed
- * that circuit, and the server answers it `410 Gone`.
+ * A legacy Groth16 bundle (anything carrying a `circuit` field, such as the
+ * retired `zk_bundle` route's `document_existence` output) is refused with a
+ * pointer to the path evidence for the same record: ADR-0045 retired every
+ * Groth16 identifier, and `/zk/verify` answers them `410 Gone`.
  *
  * Redaction is no longer a Groth16 circuit (ADR-0030 V3 is signed-Merkle); the
  * Redaction tab verifies V3 bundles in-app via `verifyRedactionBundleV3`.
- *
- * A Groth16 bundle is parsed into `{circuit, proofJson, publicSignals}` and
- * submitted to POST /zk/verify via `verifyZkProof`; a witness is recognised by
- * its `pathElementsHex` field and never reaches /zk/verify.
  */
 import { useCallback, useRef, useState } from "react";
 import {
-  verifyAnchoredExistence,
   verifyRecordExistence,
-  verifyZkProof,
-  type AnchoredVerifyResult,
   type MonitorProofResponse,
   type RecordExistenceResult,
-  type ZkCircuit,
-  type ZkVerifyResponse,
 } from "../lib/api";
-import { getStoredApiKey } from "../lib/storage";
 
 export type AuditStage = "idle" | "ready" | "verifying" | "done" | "error";
 
-interface ParsedBundle {
-  circuit: ZkCircuit;
-  proofJson: string;
-  publicSignals: string[];
-  /** Anchoring metadata, present in bundles the retired `zk_bundle` route produced.
-   *  When set on a `document_existence` bundle, the audit auto-runs the
-   *  trust-anchored verify path that binds the proof's public signals to a
-   *  server-side signed snapshot. */
-  contentHash?: string;
-  snapshotRoot?: string;
-  snapshotIndex?: number;
-  snapshotSize?: number;
+/// The error for a dropped Groth16 bundle. Names the record when the bundle
+/// carries its content hash, so the auditor can fetch that record's path.
+function retiredBundleError(obj: Record<string, unknown>): Error {
+  const hash = [obj.content_hash, obj.contentHash].find(
+    (v): v is string => typeof v === "string" && v.trim() !== "",
+  );
+  const where = hash
+    ? ` Download the path evidence for record ${hash} (GET /monitor/proof/${hash}) and audit that.`
+    : " Download the record's path evidence from the Verify tab and audit that.";
+  return new Error(
+    `Groth16 proof bundles are retired (ADR-0045): the server no longer verifies them.${where}`,
+  );
 }
 
-const KNOWN_CIRCUITS: readonly ZkCircuit[] = ["document_existence"] as const;
-
-function isCircuit(s: unknown): s is ZkCircuit {
-  return typeof s === "string" && (KNOWN_CIRCUITS as readonly string[]).includes(s);
-}
-
-/// Parse a dropped JSON bundle into the canonical {circuit, proofJson,
-/// publicSignals} triple.  Accepts both snake_case (server output) and
-/// camelCase (snarkjs-style) keys.  `proof` may be either a string or an
-/// object — the verify endpoint wants a JSON string, so objects are
-/// re-serialised here.
-function parseBundle(raw: unknown): ParsedBundle {
-  if (!raw || typeof raw !== "object") {
-    throw new Error("Bundle must be a JSON object.");
-  }
-  const obj = raw as Record<string, unknown>;
-
-  const circuitRaw = obj.circuit ?? obj.circuit_type ?? obj.circuitName;
-  if (!isCircuit(circuitRaw)) {
-    throw new Error(
-      `Bundle is missing a 'circuit' field, or names an unknown circuit. ` +
-        `Expected one of: ${KNOWN_CIRCUITS.join(", ")}.`,
-    );
-  }
-
-  const proofRaw = obj.proof_json ?? obj.proofJson ?? obj.proof;
-  if (proofRaw === undefined || proofRaw === null) {
-    throw new Error("Bundle is missing a 'proof_json' / 'proof' field.");
-  }
-  const proofJson = typeof proofRaw === "string" ? proofRaw : JSON.stringify(proofRaw);
-
-  const signalsRaw = obj.public_signals ?? obj.publicSignals;
-  if (!Array.isArray(signalsRaw)) {
-    throw new Error("Bundle is missing a 'public_signals' array.");
-  }
-  const publicSignals = signalsRaw.map((s, i) => {
-    if (typeof s === "string") return s;
-    if (typeof s === "number" || typeof s === "bigint") return String(s);
-    throw new Error(`public_signals[${i}] must be a string or number.`);
-  });
-
-  // Optional anchoring metadata. Accept snake_case (downloaded bundles) and
-  // camelCase (raw server responses). None of these are required — their
-  // absence just means anchored verify can't run.
-  const asStr = (v: unknown): string | undefined =>
-    typeof v === "string" && v.trim() ? v : undefined;
-  const asNum = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
-  const contentHash = asStr(obj.content_hash) ?? asStr(obj.contentHash);
-  const snapshotRoot = asStr(obj.snapshot_root) ?? asStr(obj.snapshotRoot);
-  const snapshotIndex = asNum(obj.snapshot_index) ?? asNum(obj.snapshotIndex);
-  const snapshotSize = asNum(obj.snapshot_size) ?? asNum(obj.snapshotSize);
-
-  return {
-    circuit: circuitRaw,
-    proofJson,
-    publicSignals,
-    contentHash,
-    snapshotRoot,
-    snapshotIndex,
-    snapshotSize,
-  };
-}
-
-/// Whether a dropped JSON object is path evidence rather than a Groth16 bundle.
-/// `pathElementsHex` is the witness's distinguishing field: no Groth16 bundle
-/// shape carries it.
+/// Whether a dropped JSON object is path evidence. `pathElementsHex` is the
+/// witness's distinguishing field: no Groth16 bundle shape carries it.
 function isWitnessShape(raw: unknown): boolean {
   return !!raw && typeof raw === "object" && "pathElementsHex" in raw;
 }
@@ -173,36 +96,25 @@ function parseWitness(raw: unknown): MonitorProofResponse {
   };
 }
 
-type Loaded =
-  { kind: "groth16"; bundle: ParsedBundle } | { kind: "witness"; witness: MonitorProofResponse };
-
-function parseAny(raw: unknown): Loaded {
-  return isWitnessShape(raw)
-    ? { kind: "witness", witness: parseWitness(raw) }
-    : { kind: "groth16", bundle: parseBundle(raw) };
-}
-
-/// The state fields a freshly loaded input sets.
-function loadedFields(loaded: Loaded): Pick<AuditProofState, "parsed" | "witness"> {
-  return loaded.kind === "witness"
-    ? { parsed: null, witness: loaded.witness }
-    : { parsed: loaded.bundle, witness: null };
+/// Parse dropped JSON into path evidence, refusing a Groth16 bundle by name.
+function parseEvidence(raw: unknown): MonitorProofResponse {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Evidence must be a JSON object.");
+  }
+  if (isWitnessShape(raw)) return parseWitness(raw);
+  const obj = raw as Record<string, unknown>;
+  if ("circuit" in obj || "circuit_type" in obj || "circuitName" in obj) {
+    throw retiredBundleError(obj);
+  }
+  throw new Error("Not path evidence: the JSON has no 'pathElementsHex' array.");
 }
 
 export interface AuditProofState {
   stage: AuditStage;
   bundleName: string | null;
-  /** The loaded Groth16 bundle. Mutually exclusive with `witness`. */
-  parsed: ParsedBundle | null;
-  /** The loaded path evidence. Mutually exclusive with `parsed`. */
+  /** The loaded path evidence. */
   witness: MonitorProofResponse | null;
-  result: ZkVerifyResponse | null;
-  /** Anchored-verify outcome, populated only for `document_existence`
-   *  bundles carrying a `content_hash`. `null` otherwise. The `valid` field
-   *  here is the strict overall verdict — proof math AND signal binding AND
-   *  trusted-issuer snapshot must all pass. */
-  anchor: AnchoredVerifyResult | null;
-  /** Offline path-verification outcome, populated only for path evidence. */
+  /** Offline path-verification outcome. */
   existence: RecordExistenceResult | null;
   error: string | null;
 }
@@ -210,20 +122,17 @@ export interface AuditProofState {
 const INITIAL: AuditProofState = {
   stage: "idle",
   bundleName: null,
-  parsed: null,
   witness: null,
-  result: null,
-  anchor: null,
   existence: null,
   error: null,
 };
 
 export function useAuditProof() {
   const [state, setState] = useState<AuditProofState>(INITIAL);
-  // `audit()` is invoked from a button click; the parsed bundle lives in
+  // `audit()` is invoked from a button click; the parsed evidence lives in
   // state for rendering, but we mirror it in a ref so the callback can read
   // the latest value without depending on a stale closure.
-  const parsedRef = useRef<Loaded | null>(null);
+  const parsedRef = useRef<MonitorProofResponse | null>(null);
   // Bumped whenever the bundle changes or an audit starts. Async work
   // (reading a dropped file, an audit round-trip) captures it and drops its
   // result if it moved: the bundle field stays editable while verifying, so
@@ -243,14 +152,9 @@ export function useAuditProof() {
     try {
       const text = await file.text();
       if (generation !== generationRef.current) return;
-      const loaded = parseAny(JSON.parse(text));
-      parsedRef.current = loaded;
-      setState({
-        ...INITIAL,
-        stage: "ready",
-        bundleName: file.name,
-        ...loadedFields(loaded),
-      });
+      const witness = parseEvidence(JSON.parse(text));
+      parsedRef.current = witness;
+      setState({ ...INITIAL, stage: "ready", bundleName: file.name, witness });
     } catch (e) {
       if (generation !== generationRef.current) return;
       setState((prev) => ({
@@ -269,18 +173,13 @@ export function useAuditProof() {
       return;
     }
     try {
-      const loaded = parseAny(JSON.parse(text));
-      parsedRef.current = loaded;
-      setState((prev) => ({
-        ...INITIAL,
-        stage: "ready",
-        bundleName: prev.bundleName,
-        ...loadedFields(loaded),
-      }));
+      const witness = parseEvidence(JSON.parse(text));
+      parsedRef.current = witness;
+      setState((prev) => ({ ...INITIAL, stage: "ready", bundleName: prev.bundleName, witness }));
     } catch (e) {
-      // A rejected paste replaces the previous bundle: drop its parse and any
-      // verdict, or the tab keeps showing that verdict under the new error and
-      // `audit()` can still run the discarded bundle.
+      // A rejected paste replaces the previous evidence: drop its parse and
+      // any verdict, or the tab keeps showing that verdict under the new error
+      // and `audit()` can still run the discarded evidence.
       parsedRef.current = null;
       setState((prev) => ({
         ...INITIAL,
@@ -292,79 +191,16 @@ export function useAuditProof() {
   }, []);
 
   const audit = useCallback(async () => {
-    const loaded = parsedRef.current;
-    if (!loaded) return;
+    const witness = parsedRef.current;
+    if (!witness) return;
     const generation = ++generationRef.current;
-    setState((prev) => ({
-      ...prev,
-      stage: "verifying",
-      error: null,
-      result: null,
-      anchor: null,
-      existence: null,
-    }));
-    if (loaded.kind === "witness") {
-      // Path evidence: everything is recomputed here. No /zk/verify call and
-      // no server verdict — `serverReportsValid` is never consulted.
-      try {
-        const existence = await verifyRecordExistence(loaded.witness);
-        if (generation !== generationRef.current) return;
-        setState((prev) => ({ ...prev, stage: "done", existence }));
-      } catch (e) {
-        if (generation !== generationRef.current) return;
-        setState((prev) => ({
-          ...prev,
-          stage: "error",
-          error: e instanceof Error ? e.message : String(e),
-        }));
-      }
-      return;
-    }
-    const parsed = loaded.bundle;
+    setState((prev) => ({ ...prev, stage: "verifying", error: null, existence: null }));
+    // Everything is recomputed here. No server verdict: `serverReportsValid`
+    // is never consulted.
     try {
-      const apiKey = getStoredApiKey() || undefined;
-      const result = await verifyZkProof(parsed, apiKey);
-
-      // Auto-run anchored verify for document_existence when the bundle
-      // carries a content_hash. Bundles the retired zk_bundle route issued always
-      // include it; older hand-rolled or partial bundles won't, and the UI
-      // will surface that as "anchor: unchecked".
-      let anchor: AnchoredVerifyResult | null = null;
-      if (result.valid && parsed.circuit === "document_existence" && parsed.contentHash) {
-        try {
-          anchor = await verifyAnchoredExistence(
-            {
-              circuit: parsed.circuit,
-              proofJson: parsed.proofJson,
-              publicSignals: parsed.publicSignals,
-              contentHash: parsed.contentHash,
-              snapshotRoot: parsed.snapshotRoot,
-              snapshotIndex: parsed.snapshotIndex,
-              snapshotSize: parsed.snapshotSize,
-            },
-            apiKey,
-          );
-        } catch (e) {
-          // Anchored-verify failure is surfaced as part of the result
-          // panel, not as a hard error — the proof math result is still
-          // meaningful on its own.
-          anchor = {
-            valid: false,
-            proofMathValid: result.valid,
-            signalsBindToSnapshot: false,
-            pathVerifiedOffline: false,
-            // The anchor fetch is part of what failed, so nothing was
-            // verified under any key — claiming a self-reported anchor here
-            // would overstate what happened.
-            anchorWasSelfReported: false,
-            reason: null,
-            detail: `anchored verify failed: ${e instanceof Error ? e.message : String(e)}`,
-          };
-        }
-      }
-
+      const existence = await verifyRecordExistence(witness);
       if (generation !== generationRef.current) return;
-      setState((prev) => ({ ...prev, stage: "done", result, anchor }));
+      setState((prev) => ({ ...prev, stage: "done", existence }));
     } catch (e) {
       if (generation !== generationRef.current) return;
       setState((prev) => ({
