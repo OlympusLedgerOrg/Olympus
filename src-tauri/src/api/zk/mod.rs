@@ -1,11 +1,33 @@
-//! ZK Groth16 prove + verify HTTP routes.
+//! Canonicalization proof HTTP routes (ADR-0040, recomposed by ADR-0045 step 5).
 //!
-//! POST /zk/verify  — verify a Groth16 proof against embedded vkeys
-//! POST /zk/prove   — generate a Groth16 proof from witness data
+//! POST /zk/verify  — verify a canonicalization receipt bound to a record
+//!                    committed under a signed BLAKE3 SMT shard root
+//! POST /zk/prove   — produce a canonicalization receipt for a JSON source
 //!
-//! The witness JSON → typed-witness parsers used by `/zk/prove` live in the
-//! `parse` submodule (gated behind the `prover` feature alongside the prove
-//! handler) so the bounds-checking logic can be unit-tested in isolation.
+//! No route here verifies or produces a Groth16 proof. Every Groth16
+//! identifier these routes once served answers `410 Gone` with a pointer to
+//! its replacement.
+//!
+//! The live statement, [`CANONICALIZATION_RECEIPT_INCLUSION_ID`], is: "this
+//! private JSON canonicalizes to a record committed in a root Olympus signed".
+//! It holds only when all four checks below pass. They are numbered as in
+//! ADR-0045; `check_membership` compares the `value_hash` before folding the
+//! proof, because the comparison is cheaper.
+//!
+//! 1. the succinct receipt verifies under the pinned guest image, and its
+//!    journal decodes (ADR-0040);
+//! 2. the caller's `sourceCommitment` equals the journal's;
+//! 3. the BLAKE3 SMT existence proof folds to the shard root it names, and
+//!    that root carries a `SmtRootAttestation` this node stored and that
+//!    verifies under a trusted `CheckpointAuthority` key whose window covers
+//!    the attesting checkpoint;
+//! 4. the proved leaf's `value_hash` equals the journal's `canonical_digest`.
+//!
+//! Step 4 holds for a JSON record because `/ingest/files` commits the
+//! canonical form of an upload declared JSON, so its `value_hash` is
+//! `BLAKE3(canonical bytes)`. Redaction uploads (those carrying
+//! `original_hash`) are exempt: they commit their bytes as produced, so a
+//! matching canonicalization receipt is not guaranteed for a redacted record.
 
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -13,21 +35,20 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use olympus_crypto::canonical_proof::CanonicalizationClaim;
+use olympus_crypto::smt::{verify_existence_proof_against_shard_root, Proof};
 use serde::{Deserialize, Serialize};
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
+use crate::api::trusted_issuers::issuers_for_role;
 use crate::state::AppState;
-use crate::zk::proof::parse_signals_slice;
-use crate::zk::verify::unified_verifier;
+use olympus_crypto::trust_list::TrustRole;
 
 #[cfg(feature = "federation")]
 const MAX_CONCURRENT_PUBLIC_VERIFICATIONS: usize = 4;
 #[cfg(feature = "federation")]
 static PUBLIC_VERIFY_PERMITS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(MAX_CONCURRENT_PUBLIC_VERIFICATIONS);
-
-#[cfg(feature = "prover")]
-mod parse;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 
@@ -36,10 +57,9 @@ type ApiError = (StatusCode, Json<serde_json::Value>);
 // full global allowance before receipt-specific checks run.
 const VERIFY_BODY_LIMIT: usize = 24 * 1024 * 1024;
 const MAX_CIRCUIT_ID_BYTES: usize = 64;
-const MAX_PROOF_JSON_BYTES: usize = 64 * 1024;
-const MAX_PUBLIC_SIGNALS: usize = 5;
-const MAX_FIELD_DECIMAL_BYTES: usize = 77;
 const MAX_SOURCE_COMMITMENT_BYTES: usize = 64;
+/// Shard identifiers are 1–128 characters at ingest (`sanitize_shard`).
+const MAX_SHARD_ID_BYTES: usize = 128;
 const MAX_CANONICALIZATION_RECEIPT_BASE64_BYTES: usize =
     olympus_crypto::canonical_proof::MAX_CANONICAL_RECEIPT_BYTES.div_ceil(3) * 4;
 const CANONICALIZATION_VERIFY_QUEUE_TIMEOUT: std::time::Duration =
@@ -47,118 +67,66 @@ const CANONICALIZATION_VERIFY_QUEUE_TIMEOUT: std::time::Duration =
 static CANONICALIZATION_VERIFY_PERMITS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(2);
 
-#[cfg(all(feature = "prover", feature = "zkvm-prover"))]
+#[cfg(feature = "zkvm-prover")]
 const CANONICALIZATION_PROVE_QUEUE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(120);
-#[cfg(all(feature = "prover", feature = "zkvm-prover"))]
+#[cfg(feature = "zkvm-prover")]
 static CANONICALIZATION_PROVE_PERMITS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(1);
 
-/// Historical false claim retained only to return a precise 410 response.
-const RETIRED_UNIFIED_CANONICALIZATION_ID: &str = "unified_canonicalization_inclusion_root_sign";
-/// Combined protocol: a RISC Zero receipt proves the exact Rust
-/// JCS/NFC/decimal canonicalizer ran, and the existing Groth16 proof binds the
-/// receipt's section commitment into Merkle/SMT roots.
-const UNIFIED_CANONICALIZATION_ID: &str = "unified_canonicalization_inclusion_root";
-const UNIFIED_SECTION_COMMITMENT_ID: &str = "unified_section_commitment_inclusion_root";
+/// The canonicalization composite (ADR-0045 step 5): receipt plus a BLAKE3
+/// SMT membership proof under a signed shard root. No Groth16 proof.
+const CANONICALIZATION_RECEIPT_INCLUSION_ID: &str = "canonicalization_receipt_inclusion";
+
+/// Retired identifiers, kept only to answer each with a precise 410.
+const RETIRED_UNIFIED_CANONICALIZATION_SIGN_ID: &str =
+    "unified_canonicalization_inclusion_root_sign";
+const RETIRED_UNIFIED_CANONICALIZATION_ID: &str = "unified_canonicalization_inclusion_root";
+const RETIRED_UNIFIED_SECTION_COMMITMENT_ID: &str = "unified_section_commitment_inclusion_root";
+const RETIRED_NON_EXISTENCE_ID: &str = "non_existence";
+const RETIRED_DOCUMENT_EXISTENCE_ID: &str = "document_existence";
 
 fn err(status: StatusCode, detail: &str) -> ApiError {
     (status, Json(serde_json::json!({ "error": detail })))
 }
 
-fn retired_unified_canonicalization_error() -> ApiError {
-    err(
-        StatusCode::GONE,
-        "unified_canonicalization_inclusion_root_sign is retired: no circuit verifies a \
-         checkpoint signature. Use unified_canonicalization_inclusion_root with a verified \
-         canonicalizationReceipt and sourceCommitment.",
-    )
-}
-
-/// Retired circuit identifier, kept only to answer it with a precise 410.
-const RETIRED_NON_EXISTENCE_ID: &str = "non_existence";
-
-/// Retired circuit identifier (ADR-0045 step 4), kept only to answer it with a
-/// precise 410. Its proof restated a path the caller already held beside it.
-const RETIRED_DOCUMENT_EXISTENCE_ID: &str = "document_existence";
-
-/// OLY-H2, then ADR-0045: the `non_existence` circuit proved absence from a
-/// *caller-supplied* Poseidon SMT root that nothing bound to the signed BLAKE3
-/// ledger, so a valid proof meant only "absent from some tree the prover
-/// chose". Both endpoints refused it (`501`) until ADR-0045 deleted the
-/// circuit; the identifier now answers `410 Gone`. Anchored absence is served
-/// by the BLAKE3 shard-root proof path (`api::monitor::proof_blake3`).
-fn retired_non_existence_error() -> ApiError {
-    err(
-        StatusCode::GONE,
-        "non_existence is retired (ADR-0045): its root was caller-supplied and \
-         bound to no signed ledger checkpoint, so it was never an authenticated \
-         absence claim. Use GET /monitor/proof/blake3/absence for anchored \
-         absence (read/verify scope), or GET /monitor/proof/blake3/{content_hash} \
-         for membership",
-    )
-}
-
-/// Audit H-2 wrapper: thin adapter from the shared
-/// `zk::verify::enforce_empty_tree_invariant` (red-team F-RT-1 made the
-/// shared helper necessary so the federation receive path enforces the
-/// same invariant the HTTP `/zk/verify` route does). Wraps the helper's
-/// `String` error in this module's `ApiError` shape with the right
-/// status code: `BAD_REQUEST` for the caller-shape errors, the parse
-/// failure stays `INTERNAL_SERVER_ERROR` to match the prior contract on
-/// the empty-tree-root resolve step.
-fn enforce_empty_tree_invariant(
-    signals: &[ark_bn254::Fr],
-    root_idx: usize,
-    tree_size_idx: usize,
-) -> Result<(), ApiError> {
-    crate::zk::verify::enforce_empty_tree_invariant(signals, root_idx, tree_size_idx).map_err(|e| {
-        // The "empty-tree root resolve: …" branch is the only
-        // server-internal failure path; everything else is
-        // caller-shape and maps to 400.
-        let status = if e.starts_with("empty-tree root resolve") {
-            StatusCode::INTERNAL_SERVER_ERROR
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        err(status, &e)
-    })
-}
-
-// ── POST /zk/verify ──────────────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VerifyRequest {
-    circuit: String,
-    proof_json: String,
-    public_signals: Vec<String>,
-    /// Required for the combined canonicalization protocol; ignored by the
-    /// standalone Groth16 circuits.
-    #[serde(default)]
-    canonicalization_receipt: Option<String>,
-    /// Canonical lowercase hex commitment to the private source bytes. The
-    /// combined verifier requires it so a valid receipt for some unrelated
-    /// private JSON cannot satisfy the caller's statement.
-    #[serde(default)]
-    source_commitment: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct VerifyResponse {
-    valid: bool,
-    circuit: String,
-}
-
-fn retired_document_existence_error() -> ApiError {
-    err(
-        StatusCode::GONE,
-        "document_existence is retired (ADR-0045): record existence is now the \
-         signed depth-20 snapshot path itself, verified offline with no Groth16 \
-         proof. Fetch it from GET /monitor/proof/{content_hash} and verify it \
-         against a trust anchor from GET /monitor/checkpoint-authorities",
-    )
+/// The 410 for a retired identifier, or `None` for any other.
+///
+/// * `non_existence` (OLY-H2, then ADR-0045): absence from a *caller-supplied*
+///   root that nothing bound to the signed ledger.
+/// * `document_existence` (ADR-0045 step 4): the proof restated a path the
+///   caller already held beside it.
+/// * The three unified identifiers (ADR-0045 step 5): the Groth16 inclusion
+///   proof against caller-chosen roots is replaced by a membership proof
+///   under a root Olympus signs. `_sign` was retired earlier because no circuit
+///   ever verified a checkpoint signature.
+fn retired_identifier_error(circuit: &str) -> Option<ApiError> {
+    let detail = match circuit {
+        RETIRED_NON_EXISTENCE_ID => {
+            "non_existence is retired (ADR-0045): its root was caller-supplied and \
+             bound to no signed ledger checkpoint, so it was never an authenticated \
+             absence claim. Use GET /monitor/proof/blake3/absence for anchored \
+             absence (read/verify scope), or GET /monitor/proof/blake3/{content_hash} \
+             for membership"
+        }
+        RETIRED_DOCUMENT_EXISTENCE_ID => {
+            "document_existence is retired (ADR-0045): record existence is now the \
+             signed depth-20 snapshot path itself, verified offline with no Groth16 \
+             proof. Fetch it from GET /monitor/proof/{content_hash} and verify it \
+             against a trust anchor from GET /monitor/checkpoint-authorities"
+        }
+        RETIRED_UNIFIED_CANONICALIZATION_SIGN_ID
+        | RETIRED_UNIFIED_CANONICALIZATION_ID
+        | RETIRED_UNIFIED_SECTION_COMMITMENT_ID => {
+            "the unified canonicalization circuits are retired (ADR-0045): a Groth16 \
+             proof against caller-chosen roots is replaced by a membership proof \
+             under a signed BLAKE3 SMT shard root. Use canonicalization_receipt_inclusion \
+             with a canonicalizationReceipt, its sourceCommitment, and smtEvidence from \
+             GET /monitor/proof/blake3/{content_hash}"
+        }
+        _ => return None,
+    };
+    Some(err(StatusCode::GONE, detail))
 }
 
 fn ensure_bounded(field: &'static str, actual: usize, maximum: usize) -> Result<(), ApiError> {
@@ -171,81 +139,190 @@ fn ensure_bounded(field: &'static str, actual: usize, maximum: usize) -> Result<
     Ok(())
 }
 
-fn expected_public_signal_count(circuit: &str) -> Result<usize, ApiError> {
-    match circuit {
-        RETIRED_DOCUMENT_EXISTENCE_ID => Err(retired_document_existence_error()),
-        RETIRED_NON_EXISTENCE_ID => Err(retired_non_existence_error()),
-        UNIFIED_CANONICALIZATION_ID | UNIFIED_SECTION_COMMITMENT_ID => Ok(5),
-        RETIRED_UNIFIED_CANONICALIZATION_ID => Err(retired_unified_canonicalization_error()),
-        _ => Err(err(StatusCode::BAD_REQUEST, "unknown circuit identifier")),
-    }
-}
-
-/// Reject malformed or resource-heavy verification requests before acquiring a
-/// native-verifier permit or dispatching a blocking worker.
-fn validate_verify_request(req: &VerifyRequest) -> Result<(), ApiError> {
-    if req.circuit.is_empty() {
+/// Refuse retired and unknown identifiers before any other field is read, so a
+/// retired request answers 410 whatever else it carries. Never reflects the
+/// caller's identifier back.
+fn check_live_identifier(circuit: &str) -> Result<(), ApiError> {
+    if circuit.is_empty() {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "circuit identifier must not be empty",
         ));
     }
-    ensure_bounded(
-        "circuit identifier",
-        req.circuit.len(),
-        MAX_CIRCUIT_ID_BYTES,
-    )?;
-    let expected_signals = expected_public_signal_count(&req.circuit)?;
-
-    ensure_bounded("proofJson", req.proof_json.len(), MAX_PROOF_JSON_BYTES)?;
-    ensure_bounded(
-        "publicSignals",
-        req.public_signals.len(),
-        MAX_PUBLIC_SIGNALS,
-    )?;
-    if req.public_signals.len() != expected_signals {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            &format!("circuit requires exactly {expected_signals} public signals"),
-        ));
+    ensure_bounded("circuit identifier", circuit.len(), MAX_CIRCUIT_ID_BYTES)?;
+    if let Some(gone) = retired_identifier_error(circuit) {
+        return Err(gone);
     }
-    for signal in &req.public_signals {
-        ensure_bounded("public signal", signal.len(), MAX_FIELD_DECIMAL_BYTES)?;
-    }
-
-    if let Some(receipt) = &req.canonicalization_receipt {
-        ensure_bounded(
-            "canonicalizationReceipt",
-            receipt.len(),
-            MAX_CANONICALIZATION_RECEIPT_BASE64_BYTES,
-        )?;
-    }
-    if let Some(commitment) = &req.source_commitment {
-        ensure_bounded(
-            "sourceCommitment",
-            commitment.len(),
-            MAX_SOURCE_COMMITMENT_BYTES,
-        )?;
-    }
-    if req.circuit == UNIFIED_CANONICALIZATION_ID {
-        if req.canonicalization_receipt.is_none() {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "canonicalizationReceipt is required for the combined circuit",
-            ));
-        }
-        if req.source_commitment.is_none() {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "sourceCommitment is required for the combined circuit",
-            ));
-        }
+    if circuit != CANONICALIZATION_RECEIPT_INCLUSION_ID {
+        return Err(err(StatusCode::BAD_REQUEST, "unknown circuit identifier"));
     }
     Ok(())
 }
 
+// ── POST /zk/verify ──────────────────────────────────────────────────────────
+
+/// Unknown fields are ignored, so a retired request that still carries
+/// `proofJson`/`publicSignals` parses and gets its 410.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyRequest {
+    circuit: String,
+    #[serde(default)]
+    canonicalization_receipt: Option<String>,
+    /// Canonical lowercase hex commitment to the private source bytes, so a
+    /// valid receipt for some unrelated private JSON cannot satisfy the
+    /// caller's statement.
+    #[serde(default)]
+    source_commitment: Option<String>,
+    #[serde(default)]
+    smt_evidence: Option<SmtEvidence>,
+}
+
+/// The membership evidence. Field names match
+/// `GET /monitor/proof/blake3/{content_hash}`, so its response can be passed
+/// verbatim. Its signature fields are deliberately not read: the attestation
+/// is loaded from this node's own `own_checkpoints` by root, so its signing
+/// window is checked against the stored checkpoint time rather than a
+/// caller-supplied one.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SmtEvidence {
+    shard_id: String,
+    proof: Proof,
+    blake3_smt_root: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyResponse {
+    valid: bool,
+    circuit: String,
+    /// Why `valid` is false. Absent when it is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+/// Why a well-formed composite did not verify. Each is a `valid: false`
+/// verdict, not a request error: the request was understood and the statement
+/// is false.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InclusionFailure {
+    /// The evidence proves absence, not membership.
+    NotAnExistenceProof,
+    /// The proof's leaf names a different shard than the evidence.
+    ShardMismatch,
+    /// Step 4: the committed record is not this document's canonical form.
+    ValueHashMismatch,
+    /// Step 3: the proof does not fold to the named shard root.
+    ProofDoesNotFold,
+    /// Step 3: this node holds no complete attestation for that root.
+    RootNotAttested,
+    /// Step 3: no trusted `CheckpointAuthority` key in window verifies it.
+    AttestationUnverified,
+}
+
+impl InclusionFailure {
+    fn detail(self) -> &'static str {
+        match self {
+            Self::NotAnExistenceProof => "smtEvidence.proof is a non-existence proof",
+            Self::ShardMismatch => "smtEvidence.proof's leaf names a different shard",
+            Self::ValueHashMismatch => {
+                "the proved leaf's value_hash is not the receipt's canonical_digest"
+            }
+            Self::ProofDoesNotFold => "smtEvidence.proof does not fold to blake3SmtRoot",
+            Self::RootNotAttested => {
+                "blake3SmtRoot carries no SMT root attestation on this node for that shard"
+            }
+            Self::AttestationUnverified => {
+                "the SMT root attestation does not verify under a trusted checkpoint authority"
+            }
+        }
+    }
+}
+
+/// Steps 3 (fold) and 4 (equality) for a journal the receipt already
+/// authenticated. Pure, so each refusal is testable without a receipt.
+fn check_membership(
+    claim: &CanonicalizationClaim,
+    evidence: &SmtEvidence,
+    shard_root: &[u8; 32],
+) -> Result<(), InclusionFailure> {
+    let Proof::Existence(proof) = &evidence.proof else {
+        return Err(InclusionFailure::NotAnExistenceProof);
+    };
+    if proof.shard_id != evidence.shard_id {
+        return Err(InclusionFailure::ShardMismatch);
+    }
+    if proof.value_hash != claim.canonical_digest {
+        return Err(InclusionFailure::ValueHashMismatch);
+    }
+    if !verify_existence_proof_against_shard_root(proof, &evidence.shard_id, shard_root) {
+        return Err(InclusionFailure::ProofDoesNotFold);
+    }
+    Ok(())
+}
+
+fn parse_root_hex(root: &str) -> Result<[u8; 32], ApiError> {
+    let invalid = || {
+        err(
+            StatusCode::BAD_REQUEST,
+            "smtEvidence.blake3SmtRoot must be 64 hexadecimal characters",
+        )
+    };
+    if root.len() != 64 {
+        return Err(invalid());
+    }
+    hex::decode(root)
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or_else(invalid)
+}
+
+/// Reject malformed or resource-heavy verification requests before acquiring a
+/// verifier permit or dispatching a blocking worker.
+fn validate_verify_request(req: &VerifyRequest) -> Result<(), ApiError> {
+    check_live_identifier(&req.circuit)?;
+    let receipt = req.canonicalization_receipt.as_deref().ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "canonicalizationReceipt is required",
+        )
+    })?;
+    ensure_bounded(
+        "canonicalizationReceipt",
+        receipt.len(),
+        MAX_CANONICALIZATION_RECEIPT_BASE64_BYTES,
+    )?;
+    let commitment = req
+        .source_commitment
+        .as_deref()
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "sourceCommitment is required"))?;
+    ensure_bounded(
+        "sourceCommitment",
+        commitment.len(),
+        MAX_SOURCE_COMMITMENT_BYTES,
+    )?;
+    let evidence = req
+        .smt_evidence
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "smtEvidence is required"))?;
+    ensure_bounded(
+        "smtEvidence.shardId",
+        evidence.shard_id.len(),
+        MAX_SHARD_ID_BYTES,
+    )?;
+    if evidence.shard_id.is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "smtEvidence.shardId must not be empty",
+        ));
+    }
+    parse_root_hex(&evidence.blake3_smt_root)?;
+    Ok(())
+}
+
 async fn verify(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     auth: AuthenticatedKey,
     _rl: RateLimit,
     Json(req): Json<VerifyRequest>,
@@ -256,15 +333,15 @@ async fn verify(
             "API key lacks required scope: one of 'verify', 'read', or 'admin'",
         ));
     }
-    verify_request(req, None).await
+    verify_request(&state, req, None).await
 }
 
-/// Tor/public verification variant. It exposes only deterministic proof
-/// checking and carries the same rate limit and timeout as the authenticated
-/// local route; no node secret or mutable state is involved.
+/// Tor/public verification variant, with the same rate limit and timeout as
+/// the authenticated route. It reads only attested roots, which the Monitor
+/// API already publishes, and no node secret.
 #[cfg(feature = "federation")]
 async fn verify_public(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     _rl: RateLimit,
     Json(req): Json<VerifyRequest>,
 ) -> Result<Json<VerifyResponse>, ApiError> {
@@ -274,126 +351,62 @@ async fn verify_public(
             "Public verification is unavailable.",
         )
     })?;
-    verify_request(req, Some(permit)).await
+    verify_request(&state, req, Some(permit)).await
 }
 
 async fn verify_request(
+    state: &AppState,
     req: VerifyRequest,
     public_permit: Option<tokio::sync::SemaphorePermit<'static>>,
 ) -> Result<Json<VerifyResponse>, ApiError> {
     validate_verify_request(&req)?;
     let VerifyRequest {
         circuit,
-        proof_json,
-        public_signals: signals_raw,
         canonicalization_receipt,
         source_commitment,
+        smt_evidence,
     } = req;
-
-    let canonicalization_permit = if circuit == UNIFIED_CANONICALIZATION_ID {
-        Some(
-            tokio::time::timeout(
-                CANONICALIZATION_VERIFY_QUEUE_TIMEOUT,
-                CANONICALIZATION_VERIFY_PERMITS.acquire(),
-            )
-            .await
-            .map_err(|_| {
-                err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "canonicalization verifier queue exceeded its 30s budget",
-                )
-            })?
-            .map_err(|_| {
-                err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "canonicalization verifier is unavailable",
-                )
-            })?,
-        )
-    } else {
-        None
+    let (Some(receipt), Some(source_commitment), Some(evidence)) =
+        (canonicalization_receipt, source_commitment, smt_evidence)
+    else {
+        unreachable!("validate_verify_request requires all three");
     };
+    let shard_root = parse_root_hex(&evidence.blake3_smt_root)?;
+    let pool = state
+        .pool
+        .clone()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let result = tokio::task::spawn_blocking(move || {
-        // Keep both permits in the blocking worker. Dropping the async
-        // JoinHandle (for example when the Tor request timeout expires) cannot
-        // release either permit while proof verification is still consuming
-        // CPU.
+    let canonicalization_permit = tokio::time::timeout(
+        CANONICALIZATION_VERIFY_QUEUE_TIMEOUT,
+        CANONICALIZATION_VERIFY_PERMITS.acquire(),
+    )
+    .await
+    .map_err(|_| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "canonicalization verifier queue exceeded its 30s budget",
+        )
+    })?
+    .map_err(|_| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "canonicalization verifier is unavailable",
+        )
+    })?;
+
+    // Steps 1, 2, 3 (fold) and 4, in the blocking worker. Both permits move in
+    // with it, so dropping the async JoinHandle (for example when the Tor
+    // request timeout expires) cannot release either while the receipt
+    // verifier is still consuming CPU.
+    let (evidence, membership) = tokio::task::spawn_blocking(move || {
         let _public_permit = public_permit;
         let _canonicalization_permit = canonicalization_permit;
-        let signals = parse_signals_slice(&signals_raw)
-            .map_err(|_| err(StatusCode::BAD_REQUEST, "public signal encoding is invalid"))?;
-
-        let valid = match circuit.as_str() {
-            RETIRED_DOCUMENT_EXISTENCE_ID => return Err(retired_document_existence_error()),
-            RETIRED_NON_EXISTENCE_ID => return Err(retired_non_existence_error()),
-            RETIRED_UNIFIED_CANONICALIZATION_ID => {
-                return Err(retired_unified_canonicalization_error())
-            }
-            UNIFIED_CANONICALIZATION_ID => {
-                // Combined proof order is security-critical: authenticate the
-                // zkVM receipt and bind its derived commitment to public signal
-                // 0 before accepting the Groth16 inclusion proof.
-                if signals.len() != 5 {
-                    return Err(err(
-                        StatusCode::BAD_REQUEST,
-                        "combined circuit requires exactly 5 public signals",
-                    ));
-                }
-                enforce_empty_tree_invariant(&signals, 1, 3)?;
-                let receipt = canonicalization_receipt.as_deref().ok_or_else(|| {
-                    err(
-                        StatusCode::BAD_REQUEST,
-                        "canonicalizationReceipt is required for the combined circuit",
-                    )
-                })?;
-                let expected_source = source_commitment.as_deref().ok_or_else(|| {
-                    err(
-                        StatusCode::BAD_REQUEST,
-                        "sourceCommitment is required for the combined circuit",
-                    )
-                })?;
-                let canonical_hash = *signals.first().ok_or_else(|| {
-                    err(
-                        StatusCode::BAD_REQUEST,
-                        "combined circuit requires canonicalHash public signal",
-                    )
-                })?;
-                let verified =
-                    crate::zk::canonicalization::verify_receipt_binding(receipt, canonical_hash)
-                        .map_err(map_canonicalization_receipt_error)?;
-                verify_source_commitment(expected_source, &verified.claim.source_commitment)?;
-                unified_verifier()
-                    .map_err(|_| {
-                        err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "verification key is unavailable",
-                        )
-                    })?
-                    .verify(&proof_json, &signals)
-                    .map_err(|_| err(StatusCode::BAD_REQUEST, "proof encoding is invalid"))?
-            }
-            UNIFIED_SECTION_COMMITMENT_ID => {
-                // Same H-2 invariant: signal order
-                // [canonicalHash, merkleRoot, ledgerRoot, treeSize, ledgerKeyHash].
-                // The bounds check inside the unified circuit is gated on
-                // merkleRoot's tree, so we enforce against `merkleRoot`
-                // (index 1) and treeSize (index 3).
-                enforce_empty_tree_invariant(&signals, 1, 3)?;
-                unified_verifier()
-                    .map_err(|_| {
-                        err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "verification key is unavailable",
-                        )
-                    })?
-                    .verify(&proof_json, &signals)
-                    .map_err(|_| err(StatusCode::BAD_REQUEST, "proof encoding is invalid"))?
-            }
-            _ => return Err(err(StatusCode::BAD_REQUEST, "unknown circuit identifier")),
-        };
-
-        Ok(VerifyResponse { valid, circuit })
+        let verified = crate::zk::canonicalization::verify_receipt_base64(&receipt)
+            .map_err(map_canonicalization_receipt_error)?;
+        verify_source_commitment(&source_commitment, &verified.claim.source_commitment)?;
+        let membership = check_membership(&verified.claim, &evidence, &shard_root);
+        Ok::<_, ApiError>((evidence, membership))
     })
     .await
     .map_err(|_| {
@@ -401,9 +414,71 @@ async fn verify_request(
             StatusCode::INTERNAL_SERVER_ERROR,
             "verification worker failed",
         )
-    })?;
+    })??;
 
-    result.map(Json)
+    // Step 3 (authentication): the root must be one this node signed.
+    let outcome = match membership {
+        Err(failure) => Err(failure),
+        Ok(()) => authenticate_shard_root(state, &pool, &evidence.shard_id, &shard_root).await?,
+    };
+    Ok(Json(VerifyResponse {
+        valid: outcome.is_ok(),
+        circuit,
+        detail: outcome.err().map(|f| f.detail().to_owned()),
+    }))
+}
+
+/// Load the attestation this node stored for `shard_root` and verify it under
+/// every trusted `CheckpointAuthority` key whose window covers the attesting
+/// checkpoint's own timestamp: the same policy as
+/// `GET /monitor/proof/blake3/{content_hash}`.
+async fn authenticate_shard_root(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    shard_id: &str,
+    shard_root: &[u8; 32],
+) -> Result<Result<(), InclusionFailure>, ApiError> {
+    let root_hex = hex::encode(shard_root);
+    let checkpoint = crate::anchoring::own_checkpoint::smt_attestation_for_shard_root(
+        pool,
+        crate::anchoring::CHECKPOINT_SCOPE_SHARD,
+        shard_id,
+        &root_hex,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!("zk verify: load SMT root attestation: {e}");
+        err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+    })?;
+    let Some(checkpoint) = checkpoint else {
+        return Ok(Err(InclusionFailure::RootNotAttested));
+    };
+    let (Some(sig_r8x), Some(sig_r8y), Some(sig_s)) = (
+        checkpoint.blake3_smt_sig_r8x.as_deref(),
+        checkpoint.blake3_smt_sig_r8y.as_deref(),
+        checkpoint.blake3_smt_sig_s.as_deref(),
+    ) else {
+        // The query requires all three; fail closed if that ever changes.
+        return Ok(Err(InclusionFailure::RootNotAttested));
+    };
+    let verified = issuers_for_role(&state.bjj_trusted_issuers, TrustRole::CheckpointAuthority)
+        .filter(|issuer| issuer.covers(checkpoint.checkpoint_timestamp))
+        .any(|issuer| {
+            crate::anchoring::own_checkpoint::verify_smt_root_attestation(
+                shard_id,
+                &checkpoint.ledger_root,
+                checkpoint.tree_size,
+                &root_hex,
+                &issuer.pubkey,
+                (sig_r8x, sig_r8y, sig_s),
+            )
+            .is_ok()
+        });
+    Ok(if verified {
+        Ok(())
+    } else {
+        Err(InclusionFailure::AttestationUnverified)
+    })
 }
 
 fn map_canonicalization_receipt_error(
@@ -450,7 +525,139 @@ fn verify_source_commitment(expected_hex: &str, actual: &[u8; 32]) -> Result<(),
     Ok(())
 }
 
-#[cfg(all(feature = "prover", feature = "zkvm-prover"))]
+// ── POST /zk/prove ───────────────────────────────────────────────────────────
+
+/// Unknown fields (the retired `keysDir`) are ignored.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProveRequest {
+    circuit: String,
+    #[cfg_attr(not(feature = "zkvm-prover"), allow(dead_code))]
+    #[serde(default)]
+    witness: serde_json::Value,
+}
+
+/// A receipt only. The membership half of the statement is already public at
+/// `GET /monitor/proof/blake3/{content_hash}`; nothing is proved about it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProveResponse {
+    circuit: String,
+    canonicalization_receipt: String,
+    source_commitment: String,
+    /// The `value_hash` a matching ledger record carries, and so the
+    /// `content_hash` to fetch `smtEvidence` for.
+    canonical_digest: String,
+}
+
+async fn prove(
+    State(_state): State<AppState>,
+    auth: AuthenticatedKey,
+    _rl: RateLimit,
+    Json(req): Json<ProveRequest>,
+) -> Result<Json<ProveResponse>, ApiError> {
+    if !auth.has_scope("prove") && !auth.has_scope("admin") {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "API key lacks required scope: one of 'prove' or 'admin'",
+        ));
+    }
+    // Refuse before any source is decoded or prover work is queued, so a
+    // retired identifier answers 410 on every build.
+    check_live_identifier(&req.circuit)?;
+    prove_receipt(req).await.map(Json)
+}
+
+#[cfg(not(feature = "zkvm-prover"))]
+async fn prove_receipt(_req: ProveRequest) -> Result<ProveResponse, ApiError> {
+    Err(err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "local canonicalization proving requires a Linux/WSL2 build with the zkvm-prover \
+         feature; verification remains available on every platform",
+    ))
+}
+
+#[cfg(feature = "zkvm-prover")]
+async fn prove_receipt(req: ProveRequest) -> Result<ProveResponse, ApiError> {
+    // Defense in depth: the /zk/prove route is wrapped by a 300-second
+    // `TimeoutLayer` in server/mod.rs; this returns 504 at the same budget.
+    // It does not cancel the blocking worker, which is why the permit moves
+    // into it (audit F-11).
+    const PROVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+    let source = decode_canonicalization_source(&req.witness)?;
+    // Reject a malformed source before starting the expensive zkVM prover.
+    // This native claim is only a pre-check; the response is derived from,
+    // and accepted only with, a verified receipt.
+    let native_claim =
+        olympus_crypto::canonical_proof::canonicalization_claim(&source).map_err(|error| {
+            use olympus_crypto::canonical_proof::{
+                CanonicalClaimError, ProveCanonicalizationError,
+            };
+            let status = match &error {
+                ProveCanonicalizationError::Claim(
+                    CanonicalClaimError::SourceTooLarge(_)
+                    | CanonicalClaimError::CanonicalTooLarge(_),
+                ) => StatusCode::PAYLOAD_TOO_LARGE,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            err(status, &format!("canonicalization source: {error}"))
+        })?;
+
+    // Queue at most one local canonicalization proof at a time.
+    let permit = tokio::time::timeout(
+        CANONICALIZATION_PROVE_QUEUE_TIMEOUT,
+        CANONICALIZATION_PROVE_PERMITS.acquire(),
+    )
+    .await
+    .map_err(|_| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "canonicalization prover queue exceeded its 120s budget",
+        )
+    })?
+    .map_err(|_| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "canonicalization prover is unavailable",
+        )
+    })?;
+
+    let circuit = req.circuit;
+    let worker = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let (receipt, verified) = crate::zk::canonicalization::prove_source_base64(&source)
+            .map_err(map_canonicalization_receipt_error)?;
+        if verified.claim != native_claim {
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "canonicalization guest journal disagrees with the host pre-check",
+            ));
+        }
+        Ok(ProveResponse {
+            circuit,
+            canonicalization_receipt: receipt,
+            source_commitment: hex::encode(verified.claim.source_commitment),
+            canonical_digest: hex::encode(verified.claim.canonical_digest),
+        })
+    });
+    match tokio::time::timeout(PROVE_TIMEOUT, worker).await {
+        Ok(Ok(inner)) => inner,
+        Ok(Err(e)) => Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("thread join: {e}"),
+        )),
+        Err(_elapsed) => Err(err(
+            StatusCode::GATEWAY_TIMEOUT,
+            &format!(
+                "prove exceeded {}s budget — see audit F-11",
+                PROVE_TIMEOUT.as_secs()
+            ),
+        )),
+    }
+}
+
+#[cfg(feature = "zkvm-prover")]
 fn decode_canonicalization_source(witness: &serde_json::Value) -> Result<Vec<u8>, ApiError> {
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use olympus_crypto::canonical_proof::MAX_CANONICAL_SOURCE_BYTES;
@@ -492,365 +699,15 @@ fn decode_canonicalization_source(witness: &serde_json::Value) -> Result<Vec<u8>
     Ok(source)
 }
 
-#[cfg(all(feature = "prover", feature = "zkvm-prover"))]
-fn inject_canonicalization_witness(
-    witness: &mut serde_json::Value,
-    verified: &crate::zk::canonicalization::VerifiedCanonicalization,
-) -> Result<(), ApiError> {
-    let object = witness.as_object_mut().ok_or_else(|| {
-        err(
-            StatusCode::BAD_REQUEST,
-            "witness must be an object for canonicalization proof",
-        )
-    })?;
-    object.insert(
-        "canonicalHash".to_owned(),
-        serde_json::Value::String(crate::zk::proof::fr_to_decimal(&verified.canonical_hash)),
-    );
-    object.insert(
-        "documentSections".to_owned(),
-        serde_json::Value::Array(
-            verified
-                .document_sections
-                .iter()
-                .map(|value| serde_json::Value::String(crate::zk::proof::fr_to_decimal(value)))
-                .collect(),
-        ),
-    );
-    object.insert("sectionCount".to_owned(), serde_json::Value::from(1u8));
-    let mut section_lengths = [0u32; crate::zk::witness::unified::MAX_SECTIONS];
-    section_lengths[0] = verified.claim.canonical_len as u32;
-    object.insert(
-        "sectionLengths".to_owned(),
-        serde_json::Value::Array(
-            section_lengths
-                .iter()
-                .copied()
-                .map(serde_json::Value::from)
-                .collect(),
-        ),
-    );
-    object.insert(
-        "sectionHashes".to_owned(),
-        serde_json::Value::Array(
-            verified
-                .section_hashes
-                .iter()
-                .map(|value| serde_json::Value::String(crate::zk::proof::fr_to_decimal(value)))
-                .collect(),
-        ),
-    );
-    Ok(())
-}
-
-// ── POST /zk/prove ───────────────────────────────────────────────────────────
-
-#[cfg(feature = "prover")]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProveRequest {
-    circuit: String,
-    #[serde(default)]
-    keys_dir: Option<String>,
-    witness: serde_json::Value,
-}
-
-#[cfg(feature = "prover")]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ProveResponse {
-    circuit: String,
-    proof: serde_json::Value,
-    public_signals: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    canonicalization_receipt: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_commitment: Option<String>,
-}
-
-#[cfg(feature = "prover")]
-use crate::zk::proof::fr_to_decimal;
-
-/// `/zk/prove` refuses the circuits whose proofs this node cannot authenticate.
-/// Separate from the dispatch so the policy is testable without an `AppState`
-/// and runs before any artifact lookup or native proving work.
-#[cfg(feature = "prover")]
-fn validate_prove_request(req: &ProveRequest) -> Result<(), ApiError> {
-    match req.circuit.as_str() {
-        RETIRED_NON_EXISTENCE_ID => Err(retired_non_existence_error()),
-        RETIRED_DOCUMENT_EXISTENCE_ID => Err(retired_document_existence_error()),
-        _ => Ok(()),
-    }
-}
-
-#[cfg(feature = "prover")]
-async fn prove(
-    State(state): State<AppState>,
-    auth: AuthenticatedKey,
-    _rl: RateLimit,
-    Json(req): Json<ProveRequest>,
-) -> Result<Json<ProveResponse>, ApiError> {
-    if !auth.has_scope("prove") && !auth.has_scope("admin") {
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            "API key lacks required scope: one of 'prove' or 'admin'",
-        ));
-    }
-
-    // Refuse before artifacts are resolved or native prover work is queued, so
-    // the answer is 410 rather than a 503 that depends on which keys happen to
-    // be staged.
-    validate_prove_request(&req)?;
-
-    // Resolve where the circuit artifacts live. Order: explicit request override
-    // → resolved-at-startup state.proofs_dir → repo-relative dev fallback. The
-    // startup path checks for a populated `verification_keys/` subdir before
-    // accepting a candidate, so falling through to the dev fallback only
-    // happens for an external (non-Tauri) embedding that never set the field.
-    // Audit (TOB-OLY-08): the request-supplied `keys_dir` lets a caller point
-    // artifact loading at an arbitrary local path. Honor it only outside
-    // production; in production always use the startup-resolved directory.
-    let is_prod = crate::env::is_production();
-    let keys_dir = match req.keys_dir.as_deref() {
-        Some(p) if !is_prod => std::path::PathBuf::from(p),
-        _ => state
-            .proofs_dir
-            .clone()
-            .unwrap_or_else(|| std::path::PathBuf::from("proofs/keys")),
-    };
-
-    let circuit_name = req.circuit.clone();
-    let witness_val = req.witness.clone();
-
-    // Defense in depth: bound how long the HTTP handler awaits a single
-    // prove attempt. The /zk/prove route is already wrapped by a 300-second
-    // `TimeoutLayer` in server/mod.rs; this matching `tokio::time::timeout`
-    // returns 504 to the client at the same wall-clock budget.
-    //
-    // NOTE — this does NOT cancel the underlying spawn_blocking work.
-    // `tokio::time::timeout` on a `JoinHandle` only bounds the await; the
-    // blocking closure keeps running until it completes (or panics), which
-    // means the `WasmSemaphore` slot acquired inside `prove_with_inputs`
-    // stays held until then. The semaphore's own 120-second acquire
-    // timeout (see `WasmSemaphore::acquire` in zk/prove.rs) is what
-    // bounds the worst-case "all 4 slots stuck" recovery — a fifth caller
-    // gets `WasmConcurrencyTimeout` rather than waiting forever.
-    // CodeRabbit review on PR #1054 corrected an earlier comment that
-    // claimed this timeout aborted the worker. Audit finding F-11.
-    const PROVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
-
-    // RISC Zero proving is materially heavier than the existing Groth16
-    // witness path. Queue at most one local canonicalization proof at a time,
-    // and move the permit into the blocking worker so an HTTP timeout cannot
-    // release it while the native prover is still running.
-    #[cfg(feature = "zkvm-prover")]
-    let zkvm_permit = if circuit_name == UNIFIED_CANONICALIZATION_ID {
-        Some(
-            tokio::time::timeout(
-                CANONICALIZATION_PROVE_QUEUE_TIMEOUT,
-                CANONICALIZATION_PROVE_PERMITS.acquire(),
-            )
-            .await
-            .map_err(|_| {
-                err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "canonicalization prover queue exceeded its 120s budget",
-                )
-            })?
-            .map_err(|_| {
-                err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "canonicalization prover is unavailable",
-                )
-            })?,
-        )
-    } else {
-        None
-    };
-
-    let join_handle = tokio::task::spawn_blocking(move || {
-        use crate::zk::Circuit;
-
-        let circuit = match circuit_name.as_str() {
-            RETIRED_DOCUMENT_EXISTENCE_ID => return Err(retired_document_existence_error()),
-            RETIRED_NON_EXISTENCE_ID => return Err(retired_non_existence_error()),
-            RETIRED_UNIFIED_CANONICALIZATION_ID => {
-                return Err(retired_unified_canonicalization_error())
-            }
-            UNIFIED_CANONICALIZATION_ID | UNIFIED_SECTION_COMMITMENT_ID => {
-                Circuit::UnifiedCanonicalizationInclusionRootSign
-            }
-            other => {
-                return Err(err(
-                    StatusCode::BAD_REQUEST,
-                    &format!("unknown circuit: {other}"),
-                ))
-            }
-        };
-
-        let wasm = circuit.wasm_path(&keys_dir);
-        let r1cs = circuit.r1cs_path(&keys_dir);
-        let zkey = circuit.ark_zkey_path(&keys_dir);
-
-        for (label, path) in [("wasm", &wasm), ("r1cs", &r1cs), ("zkey", &zkey)] {
-            if !path.exists() {
-                return Err(err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &format!("circuit artifact missing: {label} at {}", path.display()),
-                ));
-            }
-        }
-
-        // Map ProveError → HTTP status. `WitnessInvalid` is produced by the
-        // native pre-check helpers (`verify_inputs` / `verify_all_paths`)
-        // when the caller supplied a malformed witness — that's a 400, not
-        // a 500. Every other variant (WASM concurrency timeout, zkey load
-        // failure, ark-groth16 internal error, …) is server-side. M-Z1
-        // pre-check (PR #1060) makes this matter on `prove_unified` too.
-        let prove_err = |e: crate::zk::prove::ProveError| {
-            let status = match e {
-                crate::zk::prove::ProveError::WitnessInvalid(_) => StatusCode::BAD_REQUEST,
-                _ => StatusCode::INTERNAL_SERVER_ERROR,
-            };
-            err(status, &format!("prove: {e}"))
-        };
-
-        let (proof, public_signals, canonicalization_output): (_, _, Option<(String, String)>) =
-            match circuit_name.as_str() {
-                UNIFIED_SECTION_COMMITMENT_ID => {
-                    let w = parse::parse_unified_witness(&witness_val)?;
-                    enforce_empty_tree_invariant(&w.public_signals(), 1, 3)?;
-                    let output = crate::zk::prove::prove_unified(&w, &wasm, &r1cs, &zkey)
-                        .map_err(prove_err)?;
-                    (output.0, output.1, None)
-                }
-                UNIFIED_CANONICALIZATION_ID => {
-                    #[cfg(not(feature = "zkvm-prover"))]
-                    {
-                        return Err(err(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "local canonicalization proving requires a Linux/WSL2 build with the \
-                         zkvm-prover feature; native Windows verification remains available",
-                        ));
-                    }
-                    #[cfg(feature = "zkvm-prover")]
-                    {
-                        let source = decode_canonicalization_source(&witness_val)?;
-
-                        // Reject malformed source and inconsistent inclusion paths
-                        // before starting the expensive zkVM prover. This native
-                        // claim is only a pre-check; the response is still derived
-                        // from, and accepted only with, a verified receipt.
-                        let native_claim =
-                            olympus_crypto::canonical_proof::canonicalization_claim(&source)
-                                .map_err(|error| {
-                                    use olympus_crypto::canonical_proof::{
-                                        CanonicalClaimError, ProveCanonicalizationError,
-                                    };
-
-                                    let status = match &error {
-                                        ProveCanonicalizationError::Claim(
-                                            CanonicalClaimError::SourceTooLarge(_)
-                                            | CanonicalClaimError::CanonicalTooLarge(_),
-                                        ) => StatusCode::PAYLOAD_TOO_LARGE,
-                                        _ => StatusCode::BAD_REQUEST,
-                                    };
-                                    err(status, &format!("canonicalization source: {error}"))
-                                })?;
-                        let native_verified =
-                            crate::zk::canonicalization::verified_from_claim(native_claim)
-                                .map_err(|error| {
-                                    err(
-                                        StatusCode::SERVICE_UNAVAILABLE,
-                                        &format!("canonicalization commitment: {error}"),
-                                    )
-                                })?;
-                        let mut derived_witness = witness_val.clone();
-                        inject_canonicalization_witness(&mut derived_witness, &native_verified)?;
-
-                        let w = parse::parse_unified_witness(&derived_witness)?;
-                        w.verify_inputs().map_err(|error| {
-                            err(
-                                StatusCode::BAD_REQUEST,
-                                &format!("unified witness pre-check: {error}"),
-                            )
-                        })?;
-                        enforce_empty_tree_invariant(&w.public_signals(), 1, 3)?;
-
-                        let prover_permit = zkvm_permit.ok_or_else(|| {
-                            err(
-                                StatusCode::SERVICE_UNAVAILABLE,
-                                "canonicalization prover permit was not acquired",
-                            )
-                        })?;
-                        let (receipt, verified) =
-                            crate::zk::canonicalization::prove_source_base64(&source)
-                                .map_err(map_canonicalization_receipt_error)?;
-                        drop(prover_permit);
-                        if verified.claim != native_verified.claim {
-                            return Err(err(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "canonicalization guest journal disagrees with the host pre-check",
-                            ));
-                        }
-
-                        let output = crate::zk::prove::prove_unified(&w, &wasm, &r1cs, &zkey)
-                            .map_err(prove_err)?;
-                        (
-                            output.0,
-                            output.1,
-                            Some((receipt, hex::encode(verified.claim.source_commitment))),
-                        )
-                    }
-                }
-                _ => unreachable!(),
-            };
-
-        let signals_str: Vec<String> = public_signals.iter().map(fr_to_decimal).collect();
-
-        Ok(ProveResponse {
-            circuit: circuit_name,
-            proof: crate::zk::proof::proof_to_snarkjs_json(&proof),
-            public_signals: signals_str,
-            canonicalization_receipt: canonicalization_output
-                .as_ref()
-                .map(|(receipt, _)| receipt.clone()),
-            source_commitment: canonicalization_output.map(|(_, commitment)| commitment),
-        })
-    });
-
-    let result = match tokio::time::timeout(PROVE_TIMEOUT, join_handle).await {
-        Ok(Ok(inner)) => inner,
-        Ok(Err(e)) => {
-            return Err(err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("thread join: {e}"),
-            ))
-        }
-        Err(_elapsed) => {
-            return Err(err(
-                StatusCode::GATEWAY_TIMEOUT,
-                &format!(
-                    "prove exceeded {}s budget — see audit F-11",
-                    PROVE_TIMEOUT.as_secs()
-                ),
-            ));
-        }
-    };
-
-    result.map(Json)
-}
-
 // ── Router ───────────────────────────────────────────────────────────────────
 
 pub fn router() -> Router<AppState> {
-    let r = Router::new().route(
-        "/zk/verify",
-        post(verify).layer(DefaultBodyLimit::max(VERIFY_BODY_LIMIT)),
-    );
-    #[cfg(feature = "prover")]
-    let r = r.route("/zk/prove", post(prove));
-    r
+    Router::new()
+        .route(
+            "/zk/verify",
+            post(verify).layer(DefaultBodyLimit::max(VERIFY_BODY_LIMIT)),
+        )
+        .route("/zk/prove", post(prove))
 }
 
 /// Verify-only subset safe to expose over the federation Tor onion service.
@@ -867,16 +724,9 @@ pub fn public_router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use olympus_crypto::smt::{shard_record_key, SparseMerkleTree};
 
-    fn verification_request(circuit: &str, signal_count: usize) -> VerifyRequest {
-        VerifyRequest {
-            circuit: circuit.to_owned(),
-            proof_json: "{}".to_owned(),
-            public_signals: vec!["0".to_owned(); signal_count],
-            canonicalization_receipt: None,
-            source_commitment: None,
-        }
-    }
+    const SHARD: &str = "files";
 
     fn api_error_detail(error: &ApiError) -> &str {
         error
@@ -887,46 +737,266 @@ mod tests {
             .expect("API error detail")
     }
 
+    /// A claim for a source whose canonical form is `canonical`, so its
+    /// `canonical_digest` is `BLAKE3(canonical)`.
+    fn claim_for(canonical: &[u8]) -> CanonicalizationClaim {
+        olympus_crypto::canonical_proof::claim_from_canonical(b"{ \"source\": 1 }", canonical)
+            .expect("claim")
+    }
+
+    /// A one-record tree committing `value_hash`, its existence evidence, and
+    /// the shard root `SmtRootAttestation` would sign.
+    fn evidence_for(value_hash: [u8; 32]) -> (SmtEvidence, [u8; 32]) {
+        let mut tree = SparseMerkleTree::new();
+        let key = shard_record_key(SHARD, &olympus_crypto::record_key("file", "r1", 1));
+        tree.update(key, value_hash, SHARD, "fallback@1.0.0", "v1", "none");
+        let root = tree.shard_subtree_root(SHARD);
+        let evidence = SmtEvidence {
+            shard_id: SHARD.to_owned(),
+            proof: tree.prove(&key),
+            blake3_smt_root: hex::encode(root),
+        };
+        (evidence, root)
+    }
+
     #[test]
-    fn verify_preflight_enforces_circuit_specific_signal_arity() {
-        let circuit = UNIFIED_SECTION_COMMITMENT_ID;
-        assert!(validate_verify_request(&verification_request(circuit, 5)).is_ok());
-        let error = validate_verify_request(&verification_request(circuit, 4))
-            .expect_err("wrong arity must fail before dispatch");
+    fn membership_holds_when_the_leaf_commits_the_canonical_digest() {
+        let canonical = br#"{"a":1}"#;
+        let claim = claim_for(canonical);
+        let (evidence, root) = evidence_for(claim.canonical_digest);
+        assert_eq!(check_membership(&claim, &evidence, &root), Ok(()));
+    }
+
+    #[test]
+    fn a_leaf_committing_the_raw_source_hash_is_refused() {
+        // The pre-ADR-0045 ingest stored BLAKE3(raw bytes), which the journal
+        // also carries as content_hash. Step 4 binds canonical_digest only.
+        let claim = claim_for(br#"{"a":1}"#);
+        assert_ne!(claim.content_hash, claim.canonical_digest);
+        let (evidence, root) = evidence_for(claim.content_hash);
+        assert_eq!(
+            check_membership(&claim, &evidence, &root),
+            Err(InclusionFailure::ValueHashMismatch)
+        );
+    }
+
+    #[test]
+    fn a_proof_that_does_not_fold_to_the_named_root_is_refused() {
+        let claim = claim_for(br#"{"a":1}"#);
+        let (evidence, mut root) = evidence_for(claim.canonical_digest);
+        root[0] ^= 1;
+        assert_eq!(
+            check_membership(&claim, &evidence, &root),
+            Err(InclusionFailure::ProofDoesNotFold)
+        );
+
+        // A mutated sibling fails the fold against the genuine root too.
+        let (mut evidence, root) = evidence_for(claim.canonical_digest);
+        if let Proof::Existence(p) = &mut evidence.proof {
+            p.siblings[0][31] ^= 1;
+        }
+        assert_eq!(
+            check_membership(&claim, &evidence, &root),
+            Err(InclusionFailure::ProofDoesNotFold)
+        );
+    }
+
+    #[test]
+    fn evidence_relabelled_to_another_shard_is_refused() {
+        let claim = claim_for(br#"{"a":1}"#);
+        let (mut evidence, root) = evidence_for(claim.canonical_digest);
+        evidence.shard_id = "other".to_owned();
+        assert_eq!(
+            check_membership(&claim, &evidence, &root),
+            Err(InclusionFailure::ShardMismatch)
+        );
+    }
+
+    #[test]
+    fn a_non_existence_proof_is_not_membership() {
+        let claim = claim_for(br#"{"a":1}"#);
+        let tree = SparseMerkleTree::new();
+        let key = shard_record_key(SHARD, &[7u8; 32]);
+        let evidence = SmtEvidence {
+            shard_id: SHARD.to_owned(),
+            proof: tree.prove(&key),
+            blake3_smt_root: hex::encode(tree.shard_subtree_root(SHARD)),
+        };
+        let root = tree.shard_subtree_root(SHARD);
+        assert_eq!(
+            check_membership(&claim, &evidence, &root),
+            Err(InclusionFailure::NotAnExistenceProof)
+        );
+    }
+
+    #[test]
+    fn evidence_parses_from_the_monitor_blake3_response_shape() {
+        let claim = claim_for(br#"{"a":1}"#);
+        let (evidence, _) = evidence_for(claim.canonical_digest);
+        // Serialize the way MonitorBlake3ProofResponse does, extra fields and all.
+        let wire = serde_json::json!({
+            "circuit": CANONICALIZATION_RECEIPT_INCLUSION_ID,
+            "canonicalizationReceipt": "AAAA",
+            "sourceCommitment": "00".repeat(32),
+            "smtEvidence": {
+                "contentHash": "ab".repeat(32),
+                "shardId": evidence.shard_id,
+                "proof": evidence.proof,
+                "checkpointId": "1",
+                "blake3SmtRoot": evidence.blake3_smt_root,
+                "ledgerRoot": "0",
+                "treeSize": 1,
+                "signatureR8x": "1",
+                "signatureR8y": "2",
+                "signatureS": "3",
+                "serverReportsValid": true,
+            },
+        });
+        let req: VerifyRequest = serde_json::from_value(wire).expect("parses");
+        assert!(validate_verify_request(&req).is_ok());
+        assert!(matches!(
+            req.smt_evidence.map(|e| e.proof),
+            Some(Proof::Existence(_))
+        ));
+    }
+
+    fn live_request() -> VerifyRequest {
+        VerifyRequest {
+            circuit: CANONICALIZATION_RECEIPT_INCLUSION_ID.to_owned(),
+            canonicalization_receipt: Some("AAAA".to_owned()),
+            source_commitment: Some("00".repeat(32)),
+            smt_evidence: Some(evidence_for([1u8; 32]).0),
+        }
+    }
+
+    #[test]
+    fn preflight_requires_each_part_of_the_composite() {
+        assert!(validate_verify_request(&live_request()).is_ok());
+        for (strip, field) in [
+            (0, "canonicalizationReceipt"),
+            (1, "sourceCommitment"),
+            (2, "smtEvidence"),
+        ] {
+            let mut req = live_request();
+            match strip {
+                0 => req.canonicalization_receipt = None,
+                1 => req.source_commitment = None,
+                _ => req.smt_evidence = None,
+            }
+            let error = validate_verify_request(&req).expect_err(field);
+            assert_eq!(error.0, StatusCode::BAD_REQUEST);
+            assert!(api_error_detail(&error).contains(field), "{field}");
+        }
+
+        // The unmodified request passes, so the root mutation alone is what
+        // the next assertion rejects.
+        assert!(validate_verify_request(&live_request()).is_ok());
+        let mut req = live_request();
+        req.smt_evidence.as_mut().unwrap().blake3_smt_root = "zz".repeat(32);
+        let error = validate_verify_request(&req).expect_err("non-hex root");
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            api_error_detail(&error),
+            "smtEvidence.blake3SmtRoot must be 64 hexadecimal characters"
+        );
     }
 
     #[test]
-    fn verify_preflight_rejects_oversized_fields_before_dispatch() {
-        let mut request = verification_request(UNIFIED_SECTION_COMMITMENT_ID, 5);
-        request.proof_json = "x".repeat(MAX_PROOF_JSON_BYTES + 1);
+    fn preflight_rejects_oversized_fields_before_dispatch() {
+        let mut req = live_request();
+        req.canonicalization_receipt =
+            Some("A".repeat(MAX_CANONICALIZATION_RECEIPT_BASE64_BYTES + 1));
         assert_eq!(
-            validate_verify_request(&request).unwrap_err().0,
+            validate_verify_request(&req).unwrap_err().0,
             StatusCode::PAYLOAD_TOO_LARGE
         );
-
-        let mut request = verification_request(UNIFIED_SECTION_COMMITMENT_ID, 5);
-        request.public_signals[0] = "9".repeat(MAX_FIELD_DECIMAL_BYTES + 1);
+        let mut req = live_request();
+        req.source_commitment = Some("0".repeat(MAX_SOURCE_COMMITMENT_BYTES + 1));
         assert_eq!(
-            validate_verify_request(&request).unwrap_err().0,
+            validate_verify_request(&req).unwrap_err().0,
             StatusCode::PAYLOAD_TOO_LARGE
         );
-
-        assert!(ensure_bounded(
-            "canonicalizationReceipt",
-            MAX_CANONICALIZATION_RECEIPT_BASE64_BYTES + 1,
-            MAX_CANONICALIZATION_RECEIPT_BASE64_BYTES,
-        )
-        .is_err());
     }
 
     #[test]
-    fn verify_preflight_does_not_reflect_unknown_circuit_input() {
+    fn preflight_does_not_reflect_unknown_circuit_input() {
         let marker = "attacker-controlled-circuit-marker";
-        let error = validate_verify_request(&verification_request(marker, 0))
-            .expect_err("unknown circuit must fail");
+        let mut req = live_request();
+        req.circuit = marker.to_owned();
+        let error = validate_verify_request(&req).expect_err("unknown circuit must fail");
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(api_error_detail(&error), "unknown circuit identifier");
         assert!(!api_error_detail(&error).contains(marker));
+    }
+
+    #[test]
+    fn every_retired_identifier_answers_gone_with_its_replacement() {
+        for (id, pointer) in [
+            ("non_existence", "/monitor/proof/blake3/absence"),
+            ("document_existence", "/monitor/proof/{content_hash}"),
+            (
+                "unified_canonicalization_inclusion_root_sign",
+                "canonicalization_receipt_inclusion",
+            ),
+            (
+                "unified_canonicalization_inclusion_root",
+                "canonicalization_receipt_inclusion",
+            ),
+            (
+                "unified_section_commitment_inclusion_root",
+                "canonicalization_receipt_inclusion",
+            ),
+        ] {
+            // Retired before any other field is looked at: this request has
+            // none of the composite's parts.
+            let req = VerifyRequest {
+                circuit: id.to_owned(),
+                canonicalization_receipt: None,
+                source_commitment: None,
+                smt_evidence: None,
+            };
+            let error = validate_verify_request(&req).expect_err(id);
+            assert_eq!(error.0, StatusCode::GONE, "{id}");
+            let detail = api_error_detail(&error);
+            assert!(
+                detail.contains("retired") && detail.contains(pointer),
+                "{id}: {detail}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_answers_gone_for_a_retired_request_with_its_old_fields() {
+        // A legacy Groth16 request body still parses (unknown fields are
+        // ignored) and reaches the 410, never a verifier or the database.
+        let req: VerifyRequest = serde_json::from_value(serde_json::json!({
+            "circuit": "unified_section_commitment_inclusion_root",
+            "proofJson": "{}",
+            "publicSignals": ["7", "1", "2", "1", "0"],
+        }))
+        .expect("parses");
+        let state = AppState::new(None);
+        match verify_request(&state, req, None).await {
+            Ok(_) => panic!("a retired circuit must never verify"),
+            Err(error) => assert_eq!(error.0, StatusCode::GONE),
+        }
+    }
+
+    #[test]
+    fn prove_refuses_retired_identifiers_before_any_work() {
+        for id in [
+            "document_existence",
+            "non_existence",
+            "unified_canonicalization_inclusion_root",
+            "unified_section_commitment_inclusion_root",
+        ] {
+            assert_eq!(
+                check_live_identifier(id).expect_err(id).0,
+                StatusCode::GONE,
+                "{id}"
+            );
+        }
+        assert!(check_live_identifier(CANONICALIZATION_RECEIPT_INCLUSION_ID).is_ok());
     }
 
     #[test]
@@ -934,124 +1004,22 @@ mod tests {
         let actual = [0xabu8; 32];
         let expected = hex::encode(actual);
         assert!(verify_source_commitment(&expected, &actual).is_ok());
-        assert!(verify_source_commitment(&expected.to_uppercase(), &actual).is_err());
-        assert!(verify_source_commitment(&expected[..62], &actual).is_err());
-        assert!(verify_source_commitment(&"00".repeat(32), &actual).is_err());
-    }
-
-    /// The retired identifier must answer 410 and name the anchored
-    /// replacement, so a caller learns where absence proofs moved instead of
-    /// reading "unknown circuit".
-    fn assert_retired_non_existence(error: &ApiError) {
-        assert_eq!(error.0, StatusCode::GONE);
-        let detail = api_error_detail(error);
-        assert!(
-            detail.contains("non_existence is retired")
-                && detail.contains("/monitor/proof/blake3/absence"),
-            "detail must say the circuit is retired and where absence moved: {detail}"
-        );
-    }
-
-    #[cfg(feature = "prover")]
-    #[test]
-    fn prove_answers_gone_for_the_retired_non_existence_circuit() {
-        let retired = ProveRequest {
-            circuit: "non_existence".to_owned(),
-            keys_dir: None,
-            witness: serde_json::json!({}),
-        };
-        assert_retired_non_existence(
-            &validate_prove_request(&retired).expect_err("a retired circuit must not be proved"),
-        );
-
-        // The policy is specific to the retired circuits.
-        let live = ProveRequest {
-            circuit: UNIFIED_SECTION_COMMITMENT_ID.to_owned(),
-            keys_dir: None,
-            witness: serde_json::json!({}),
-        };
-        assert!(validate_prove_request(&live).is_ok());
-    }
-
-    /// `document_existence` must answer 410 and name where the path evidence
-    /// moved, not fall through to "unknown circuit" or reach a verifier.
-    fn assert_retired_document_existence(error: &ApiError) {
-        assert_eq!(error.0, StatusCode::GONE);
-        let detail = api_error_detail(error);
-        assert!(
-            detail.contains("document_existence is retired")
-                && detail.contains("/monitor/proof/{content_hash}"),
-            "detail must say the circuit is retired and where the path moved: {detail}"
-        );
-    }
-
-    #[cfg(feature = "prover")]
-    #[test]
-    fn prove_answers_gone_for_the_retired_document_existence_circuit() {
-        let retired = ProveRequest {
-            circuit: "document_existence".to_owned(),
-            keys_dir: None,
-            witness: serde_json::json!({}),
-        };
-        assert_retired_document_existence(
-            &validate_prove_request(&retired).expect_err("a retired circuit must not be proved"),
-        );
-    }
-
-    #[tokio::test]
-    async fn verify_answers_gone_for_the_retired_document_existence_circuit() {
-        // 3 was the live arity and ["1","0","0"] tripped H-2; neither the
-        // arity check nor H-2 nor a verifier may run before the 410.
-        for signals in [vec!["1", "0", "1"], vec!["1", "0", "0"], vec![]] {
-            let request = VerifyRequest {
-                circuit: "document_existence".to_owned(),
-                proof_json: "{}".to_owned(),
-                public_signals: signals.into_iter().map(str::to_owned).collect(),
-                canonicalization_receipt: None,
-                source_commitment: None,
-            };
-            assert_retired_document_existence(
-                &validate_verify_request(&request).expect_err("preflight must refuse it"),
-            );
-            match verify_request(request, None).await {
-                Ok(_) => panic!("a retired circuit must never verify"),
-                Err(error) => assert_retired_document_existence(&error),
-            }
+        let malformed = "sourceCommitment must be exactly 64 lowercase hexadecimal characters";
+        for (bad, why) in [
+            (expected.to_uppercase(), malformed),
+            (expected[..62].to_owned(), malformed),
+            (
+                "00".repeat(32),
+                "sourceCommitment does not match the canonicalization receipt",
+            ),
+        ] {
+            let e = verify_source_commitment(&bad, &actual).expect_err(why);
+            assert_eq!(e.0, StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(api_error_detail(&e), why, "{bad}");
         }
     }
 
-    #[tokio::test]
-    async fn verify_answers_gone_for_the_retired_non_existence_circuit() {
-        // Rejected in preflight, before any verifier is looked up, whatever
-        // the signal count: 2 was the old arity, 0 is a malformed request.
-        for count in [2, 0] {
-            let request = verification_request("non_existence", count);
-            assert_retired_non_existence(
-                &validate_verify_request(&request).expect_err("preflight must refuse it"),
-            );
-            match verify_request(request, None).await {
-                Ok(_) => panic!("a retired circuit must never verify"),
-                Err(error) => assert_retired_non_existence(&error),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn combined_verification_rejects_signal_count_before_dispatch() {
-        let request = VerifyRequest {
-            circuit: UNIFIED_CANONICALIZATION_ID.to_owned(),
-            proof_json: "{}".to_owned(),
-            public_signals: Vec::new(),
-            canonicalization_receipt: None,
-            source_commitment: None,
-        };
-        assert!(matches!(
-            verify_request(request, None).await,
-            Err((StatusCode::BAD_REQUEST, _))
-        ));
-    }
-
-    #[cfg(all(feature = "prover", feature = "zkvm-prover"))]
+    #[cfg(feature = "zkvm-prover")]
     #[test]
     fn source_document_base64_is_bounded_and_canonical() {
         use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -1060,6 +1028,13 @@ mod tests {
         assert_eq!(decode_canonicalization_source(&witness).unwrap(), b"{}");
 
         let noncanonical = serde_json::json!({ "sourceDocumentBase64": "e30" });
-        assert!(decode_canonicalization_source(&noncanonical).is_err());
+        // Unpadded base64 is refused by the decoder, not by a later step.
+        let e = decode_canonicalization_source(&noncanonical).expect_err("unpadded");
+        assert_eq!(e.0, StatusCode::BAD_REQUEST);
+        assert!(
+            api_error_detail(&e).starts_with("witness.sourceDocumentBase64: "),
+            "{}",
+            api_error_detail(&e)
+        );
     }
 }

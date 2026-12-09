@@ -423,7 +423,7 @@ async fn e2e_endpoint_sweep() {
     // ── Invariant: ZK /zk/verify guards ──────────────────────────────────────
     let zk_noauth = c
         .post(t.url("/zk/verify"))
-        .json(&json!({ "circuit": "unified_section_commitment_inclusion_root", "proofJson": "{}", "publicSignals": ["7","1","2","1","0"] }))
+        .json(&json!({ "circuit": "canonicalization_receipt_inclusion" }))
         .send()
         .await
         .expect("zk noauth");
@@ -434,32 +434,20 @@ async fn e2e_endpoint_sweep() {
         &[401],
     );
 
-    // H-2: treeSize=0 with a non-empty root must be rejected (400, "treeSize=0").
-    let zk_h2 = c
+    // Retired Groth16 identifiers answer 410 (ADR-0045), whatever the body.
+    let zk_retired = c
         .post(t.url("/zk/verify"))
         .header("x-api-key", &t.api_key)
         .json(&json!({ "circuit": "unified_section_commitment_inclusion_root", "proofJson": "{}", "publicSignals": ["7","1","2","0","0"] }))
         .send()
         .await
-        .expect("zk h2");
-    let zk_h2_status = zk_h2.status().as_u16();
-    let zk_h2_body: serde_json::Value = zk_h2.json().await.unwrap_or_default();
-    let h2_msg = zk_h2_body["error"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("treeSize=0");
+        .expect("zk retired");
     m.record(
         "POST /zk/verify",
-        "H-2 treeSize=0 400",
-        zk_h2_status,
-        &[400],
+        "retired Groth16 identifier 410",
+        zk_retired.status().as_u16(),
+        &[410],
     );
-    m.rows.push(Row {
-        route: "POST /zk/verify",
-        case: "H-2 error mentions treeSize=0",
-        status: if h2_msg { 1 } else { 0 },
-        ok: h2_msg,
-    });
 
     // /zk/prove: gated. The route is registered only under the `prover` feature
     // (zk/mod.rs), where the `prove` handler runs the `AuthenticatedKey`
@@ -469,7 +457,7 @@ async fn e2e_endpoint_sweep() {
     // is auth-gated / not silently open.
     let zk_prove_noauth = c
         .post(t.url("/zk/prove"))
-        .json(&json!({ "circuit": "unified_section_commitment_inclusion_root" }))
+        .json(&json!({ "circuit": "canonicalization_receipt_inclusion" }))
         .send()
         .await
         .expect("zk prove noauth");

@@ -307,8 +307,6 @@ src-tauri/src/api/user_auth/recovery.rs
 src-tauri/src/api/user_auth/tests.rs
 src-tauri/src/api/user_auth/types.rs
 src-tauri/src/api/zk/mod.rs
-src-tauri/src/api/zk/parse.rs
-src-tauri/src/bin/export_ark_zkey.rs
 src-tauri/src/bin/generate_manifest.rs
 src-tauri/src/bootstrap.rs
 src-tauri/src/env.rs
@@ -346,7 +344,6 @@ src-tauri/src/zk/pdf_objects.rs
 src-tauri/src/zk/pedersen.rs
 src-tauri/src/zk/poseidon.rs
 src-tauri/src/zk/proof.rs
-src-tauri/src/zk/prove.rs
 src-tauri/src/zk/redact.rs
 src-tauri/src/zk/segment.rs
 src-tauri/src/zk/segment/ooxml.rs
@@ -360,7 +357,6 @@ src-tauri/src/zk/witness/baby_jubjub.rs
 src-tauri/src/zk/witness/existence.rs
 src-tauri/src/zk/witness/mod.rs
 src-tauri/src/zk/witness/unified.rs
-src-tauri/src/zk/zkey.rs
 src-tauri/tests/api_admin_users.rs
 src-tauri/tests/api_cors_preflight.rs
 src-tauri/tests/api_db.rs
@@ -380,11 +376,6 @@ src-tauri/tests/e2e_http.rs
 src-tauri/tests/federation_equivocation.rs
 src-tauri/tests/smt_pg_backend.rs
 src-tauri/tests/snapshot_cross_crate_parity.rs
-src-tauri/tests/zk_fixtures/mod.rs
-src-tauri/tests/zk_prove_existence.rs
-src-tauri/tests/zk_prove_unified.rs
-src-tauri/tests/zk_soundness_false_statement.rs
-src-tauri/tests/zk_soundness.rs
 src-tauri/tests/zk_witness_proptest.rs
 start.sh
 verifiers/javascript/client.d.ts

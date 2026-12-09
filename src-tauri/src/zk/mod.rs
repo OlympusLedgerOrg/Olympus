@@ -33,13 +33,10 @@ pub mod segment;
 pub mod redact;
 // The Groth16 prover pulls in `ark-circom` (and its wasmer/cranelift stack),
 // so it is gated behind the `prover` feature; verification stays always-on.
-#[cfg(feature = "prover")]
-pub mod prove;
 pub mod snapshot;
 pub mod verify;
 pub mod vkey;
 pub mod witness;
-pub mod zkey;
 
 use std::path::{Path, PathBuf};
 
