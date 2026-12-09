@@ -884,11 +884,16 @@ mod tests {
             assert!(api_error_detail(&error).contains(field), "{field}");
         }
 
+        // The unmodified request passes, so the root mutation alone is what
+        // the next assertion rejects.
+        assert!(validate_verify_request(&live_request()).is_ok());
         let mut req = live_request();
         req.smt_evidence.as_mut().unwrap().blake3_smt_root = "zz".repeat(32);
+        let error = validate_verify_request(&req).expect_err("non-hex root");
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert_eq!(
-            validate_verify_request(&req).unwrap_err().0,
-            StatusCode::BAD_REQUEST
+            api_error_detail(&error),
+            "smtEvidence.blake3SmtRoot must be 64 hexadecimal characters"
         );
     }
 
@@ -916,6 +921,7 @@ mod tests {
         req.circuit = marker.to_owned();
         let error = validate_verify_request(&req).expect_err("unknown circuit must fail");
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(api_error_detail(&error), "unknown circuit identifier");
         assert!(!api_error_detail(&error).contains(marker));
     }
 
