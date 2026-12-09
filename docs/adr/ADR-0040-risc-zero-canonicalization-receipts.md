@@ -1,6 +1,7 @@
 # ADR-0040: RISC Zero canonicalization receipts composed with Groth16 inclusion
 
-**Status:** Accepted; Groth16 composition superseded by
+**Status:** Accepted (2026-07-18); amended by ADR-0045
+**Amendment:** the Groth16 composition is superseded by
 [ADR-0045](ADR-0045-leave-groth16.md) step 5 (see "Amendment: ledger binding
 under ADR-0045")
 **Date:** 2026-07-18
