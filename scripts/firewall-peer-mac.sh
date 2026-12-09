@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# firewall-peer-mac.sh — Lock Olympus ports on a macOS peer node.
+# firewall-peer-mac.sh — Lock Olympus ports on a macOS buddy node.
 #
 # SYNOPSIS
 #   Lock ports (run with sudo):
@@ -10,15 +10,18 @@
 #
 # DESCRIPTION
 #   Adds macOS pf rules so that:
-#     - Port 8000 (Olympus API this node serves) — Tailscale subnet only
-#     - Port 5433 (local SSH-tunnel endpoint)     — localhost only (no network)
+#     - Port 5433 (Postgres) — BLOCKED from the network. Each machine keeps
+#                              its own database; no database is tunneled.
+#     - Port 8001 (API)      — no rule. The node binds 127.0.0.1 only, and the
+#                              buddy reaches the host's API through an SSH
+#                              tunnel, never directly.
 #
-#   This node connects to the HOST's Postgres via an SSH tunnel:
-#     ssh -N -L 5433:localhost:5433 <host-tailscale-ip>
-#   The tunnel binds 5433 on THIS machine's loopback — pf blocks any attempt
-#   to reach it from the network (belt-and-suspenders).
+#   The buddy tunnels the host's API, not a database:
+#     ssh -N -L 18001:localhost:8001 <host-user>@<host-tailscale-ip>
 #
-#   Run once after setting up Tailscale.
+#   The host runs scripts/firewall-peer-windows.ps1, sets
+#   OLYMPUS_API_PORT=8001 and prints the current steps.
+#   Run this script once on the Mac after setting up Tailscale.
 #   Requires macOS 10.7+ (pf is always present; no install needed).
 #
 # TAILSCALE SETUP (if not done yet):
@@ -28,7 +31,6 @@
 
 set -euo pipefail
 
-TAILSCALE_SUBNET="100.64.0.0/10"   # All Tailscale nodes worldwide
 ANCHOR_NAME="com.olympus.peer"
 PF_CONF="/etc/pf.conf"
 ANCHOR_CONF="/etc/pf.anchors/${ANCHOR_NAME}"
@@ -79,15 +81,14 @@ echo "Applying Olympus pf rules..."
 # Write anchor rules
 mkdir -p /etc/pf.anchors
 cat > "${ANCHOR_CONF}" << RULES
-# Olympus peer pf anchor — managed by scripts/firewall-peer-mac.sh
+# Olympus buddy pf anchor — managed by scripts/firewall-peer-mac.sh
 # DO NOT EDIT by hand — re-run the script to regenerate.
 
-# Block Postgres tunnel port from the network (it's loopback-only)
+# Block Postgres from the network. Each machine keeps its own database.
 block in quick proto tcp from any to any port 5433
 
-# Allow Olympus API port only from Tailscale peers
-pass  in quick proto tcp from ${TAILSCALE_SUBNET} to any port 8000
-block in quick proto tcp from any to any port 8000
+# No rule for the API (8001): the node binds 127.0.0.1 only and is reached
+# through an SSH tunnel, never directly from the network.
 RULES
 
 ok "Wrote ${ANCHOR_CONF}"
@@ -120,29 +121,28 @@ cat << SUMMARY
 Firewall rules applied.
 
 PORTS SUMMARY (this Mac)
-  8000  Olympus API   — Tailscale peers only  (${TAILSCALE_SUBNET})
-  5433  Postgres      — BLOCKED from network  (loopback / SSH tunnel only)
+  5433  Postgres    — BLOCKED from network (each machine keeps its own DB)
+  8001  Olympus API — no rule; loopback-only, reached through an SSH tunnel
 
-NEXT STEPS ON THIS MAC
-  1. Install Tailscale if you haven't:
+NEXT STEPS
+  1. The Windows host runs scripts/firewall-peer-windows.ps1, sets
+     OLYMPUS_API_PORT=8001 and gives you its Tailscale IP and an API key.
+
+  2. On this Mac, install and start Tailscale if you have not:
        brew install --cask tailscale
        open /Applications/Tailscale.app
-       # Sign in, then: tailscale up
+       tailscale up
 
-  2. Get your Tailscale IP:
-       tailscale ip
+  3. Open the tunnel to the host's API (keep this terminal open):
+       ssh -N -L 18001:localhost:8001 <host-user>@<host-tailscale-ip>
 
-  3. Open the DB tunnel to the Windows host (keep this terminal open):
-       ssh -N -L 5433:localhost:5433 <windows-username>@<host-tailscale-ip>
+  4. Use http://localhost:18001 and send the host's API key as the X-API-Key
+     header. Keep "localhost" in the URL: the server rejects any other Host
+     header. Check the tunnel without a key:
+       curl http://localhost:18001/health
 
-  4. In another terminal, start your node:
-       source .venv/bin/activate
-       uvicorn api.main:app --host 0.0.0.0 --port 8000
-
-  5. Your .env should have:
-       DATABASE_URL=postgresql+asyncpg://olympus:<password>@localhost:5433/olympus
-       PSYCOPG_URL=postgresql://olympus:<password>@localhost:5433/olympus
-       (localhost — the tunnel makes it local on your end)
+  5. Your own node (optional) keeps its own embedded database. Nothing is
+     shared, and no database port is tunneled.
 
   6. To verify pf rules are active:
        sudo pfctl -a ${ANCHOR_NAME} -s rules
