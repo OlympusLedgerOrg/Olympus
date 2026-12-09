@@ -5921,11 +5921,7 @@ name = "olympus-verifier"
 version = "0.1.0"
 dependencies = [
  "ark-bn254 0.6.0",
- "ark-ec 0.6.0",
  "ark-ff 0.6.0",
- "ark-groth16 0.6.0",
- "ark-serialize 0.6.0",
- "ark-snark 0.6.0",
  "base64 0.23.1",
  "blake3",
  "ed25519-dalek",
