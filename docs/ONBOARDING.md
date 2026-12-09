@@ -45,15 +45,11 @@ cargo tauri dev
 ```
 
 Olympus deliberately treats an unset or unrecognized `OLYMPUS_ENV` as
-production. Development mode must therefore be explicit. A fresh clone's
-placeholder ZK artifacts are allowed in development; `/zk/prove` returns 503
-until real artifacts are generated.
+production. Development mode must therefore be explicit. No circuit or ceremony
+setup is needed: Olympus left Groth16 (ADR-0045).
 
-Production bundling and trusted setup are separate from first-time contributor
-startup. Production requires a real ceremony bundle, and the Groth16 ceremony is
-retired (ADR-0045) with its PTAU no longer published, so a fresh clone cannot
-satisfy those gates: building against the placeholder artifacts is the supported
-path, and `/zk/prove` returns 503.
+Production bundling needs no trusted setup: the Groth16 ceremony is retired
+and its circuits and keys are deleted (ADR-0045).
 
 ### Test commands
 
@@ -78,13 +74,13 @@ cd verifiers/javascript && npm ci && npm test   # not a pnpm workspace member
 
 | Path | What lives here |
 |---|---|
-| `src-tauri/` | Tauri 2 app — entry, HTTP API, federation, anchoring, ZK prover |
+| `src-tauri/` | Tauri 2 app — entry, HTTP API, federation, anchoring, ZK helpers |
 | `src-tauri/src/api/` | Axum route handlers (`ingest`, `ledger`, `credentials`, `zk`, `redaction`, etc.) |
-| `src-tauri/src/zk/` | In-process ZK prover (arkworks + ark-circom 0.6) |
+| `src-tauri/src/zk/` | Poseidon, snapshots, redaction segmenters, canonicalization receipts |
 | `src-tauri/src/federation/` | Tor hidden-service + checkpoint gossip (feature-gated) |
 | `src-tauri/src/anchoring/` | RFC 3161 / Sigstore Rekor / OpenTimestamps anchoring |
 | `app/public-ui/` | React + TypeScript + Vite + Tailwind + React Query |
-| `proofs/` | Circom circuits, setup scripts, ZK keys |
+| `proofs/zkvm/` | Pinned RISC Zero canonicalization guest |
 | `migrations/` | `sqlx` SQL migrations (applied on app startup) |
 | `crates/` | Shared Rust crates (`olympus-crypto`, vendored `light-poseidon`) |
 | `pg-embed-local/` | Vendored fork of `pg_embed` (drives the embedded PostgreSQL) |
@@ -101,7 +97,7 @@ A single Tauri binary. The Tauri process embeds:
 
 - An **Axum HTTP server** that serves the same API the frontend talks to.
 - **`pg_embed` PostgreSQL** with `sqlx` migrations applied on startup.
-- The **in-process ZK prover** (arkworks 0.6 + ark-circom 0.6), no Node.js required at runtime.
+- **RISC Zero receipt verification** for canonicalization proofs, no Node.js required at runtime.
 
 Bundle targets: MSI / NSIS (Windows), `.deb` / `.rpm` / AppImage (Linux), and an
 unsigned `.app` bundle (macOS). Check GitHub Releases before claiming a specific
@@ -109,13 +105,12 @@ installer version is published.
 
 ### Key files to know
 
-- `src-tauri/src/main.rs` — Tauri entry, `resolve_proofs_dir`, IPC commands.
+- `src-tauri/src/main.rs` — Tauri entry, IPC commands.
 - `src-tauri/src/server/mod.rs` — Axum router setup.
-- `src-tauri/src/state.rs` — `AppState` (pool, BJJ keys, `proofs_dir`).
+- `src-tauri/src/state.rs` — `AppState` (pool, BJJ keys).
 - `src-tauri/src/api/middleware/auth.rs` — `AuthenticatedKey`, `RateLimit`, SBT-driven scope resolver.
 - `src-tauri/src/api/zk/` — `/zk/verify`, `/zk/prove` (scope-gated).
 - `src-tauri/src/api/credentials/` — Olympus-native SBTs (issue / list / revoke / verify).
-- `src-tauri/build.rs` — placeholder shim so Tauri's resource glob matches; nothing loads the files since ADR-0045 step 6, and step 7 removes both.
 
 ### Frontend
 
@@ -128,24 +123,21 @@ installer version is published.
 
 ### ZK layer
 
-Two production Circom artifacts ship: `document_existence` and the
-historical artifact stem
-`unified_canonicalization_inclusion_root_sign`. The live API exposes the last
-artifact's structured-commitment and inclusion statement as
-`unified_section_commitment_inclusion_root`; it proves neither canonicalization
-nor a signature. The public `unified_canonicalization_inclusion_root` protocol
-composes that Groth16 proof with a verified fixed-image RISC Zero receipt that
-runs the shared Rust canonicalizer. Requests using the historical `_sign`
-identifier return 410 Gone. ADR-0045 removed the feature-gated
-`federation_quorum` circuit; quorums are attested by an explicit BJJ signature
-set. ADR-0030 removed
-`redaction_validity`; redaction now uses a signed Merkle fold over
-format-agnostic segment leaves, not a Groth16 proof.
+No Groth16 circuit ships. ADR-0045 retired the Circom stack and step 7 deleted
+its circuits, ceremony keys and setup scripts. What replaced each statement:
 
-Two ceremony paths share the same Hermez Phase-1 ptau (`proofs/keys/powersOfTau28_hez_final_20.ptau`) and produce the same `.ark.zkey` runtime artifacts:
+- record existence: the signed depth-20 Poseidon snapshot path from
+  `GET /monitor/proof/{content_hash}`;
+- anchored absence: `GET /monitor/proof/blake3/absence`, checked against the
+  shard's signed `SmtRootAttestation`;
+- canonicalization: `canonicalization_receipt_inclusion` on `/zk/verify`, a
+  fixed-image RISC Zero receipt composed with a signed BLAKE3 SMT membership
+  proof;
+- quorums: the explicit BJJ signature set.
 
-- `proofs/setup_circuits.sh` — dev / single-contributor all-in-one path.
-- `proofs/phase2_ceremony.sh` — multi-contributor Phase 2 (`prepare` / `contribute` / `verify` / `finalize`) for v1.0 release ceremonies.
+Every retired identifier answers `410 Gone` with a pointer to its replacement.
+ADR-0030 had already removed `redaction_validity`; redaction uses a signed
+Merkle fold over format-agnostic segment leaves, not a SNARK.
 
 ---
 
@@ -172,13 +164,12 @@ Common `.env` variables (full list in [AGENTS.md](../AGENTS.md)):
 
 | Variable | Purpose |
 |---|---|
-| `OLYMPUS_ENV=development` | Explicitly enables local development; placeholder ZK artifacts are allowed |
+| `OLYMPUS_ENV=development` | Explicitly enables local development |
 | `OLYMPUS_ENV=production` | Enables production fail-closed gates; unset, empty, and unknown values are also treated as production |
 | `OLYMPUS_API_PORT` | HTTP port for the embedded Axum server (default ephemeral; contributor docs pin to 3737) |
 | `OLYMPUS_INGEST_SIGNING_KEY` | Persistent Ed25519 key (production) |
 | `OLYMPUS_DEV_SIGNING_KEY=true` | Dev auto-generation |
 | `OLYMPUS_BJJ_AUTHORITY_KEY` | Persistent Baby Jubjub authority key (32-byte hex) |
-| `OLYMPUS_PROOFS_DIR` | Override resolved ZK artifacts directory |
 | `OLYMPUS_ADMIN_KEY` | Required by `/key/admin/generate` and `/key/admin/reload-keys` (header `x-admin-key`) |
 | `OLYMPUS_ANCHOR_RFC3161_URL` | RFC 3161 TSA endpoint (enables RFC 3161 anchoring) |
 | `OLYMPUS_ANCHOR_REKOR_URL` | Sigstore Rekor URL (enables Rekor anchoring) |
@@ -222,7 +213,7 @@ There's no `.pre-commit-config.yaml` in this repo — the historical `pre-commit
 | Pattern | Fix |
 |---|---|
 | `cargo tauri` is not a recognized command | Install Tauri CLI 2 with `cargo install tauri-cli --version "^2.0.0" --locked` |
-| App exits 2 on a fresh clone with placeholder ZK files | Set `OLYMPUS_ENV=development`; unset intentionally fails closed to production |
+| App exits 2 on a fresh clone | Set `OLYMPUS_ENV=development`; unset intentionally fails closed to production |
 | `ERR_PNPM_OUTDATED_LOCKFILE` on a Rust-only PR | Lockfile drift on `main` — refresh with `pnpm install --lockfile-only` on a separate PR before debugging the Rust change |
 | Dependabot bumps for `rand 0.9` / `hmac 0.13` | Closed pending arkworks 0.7 / digest 0.11 ecosystem migration. See tracking issues #990 / #991 |
 | `blake3` / `blake3-wasm` 3.0.0 bumps | Closed — broken upstream package metadata. See tracking issue #993 |

@@ -411,31 +411,11 @@ access to the PostgreSQL data files or socket. Integrity at that tier relies on:
 
 ### ZK Verifier Security
 
-ZK proving and verification run **in-process in Rust** (arkworks / ark-circom),
-not via a snarkjs subprocess. A swapped verification key or proving key on disk
-is detected by the **ceremony-integrity** checks rather than a single env-var
-hash pin. See [`proofs/CEREMONY_INTEGRITY.md`](proofs/CEREMONY_INTEGRITY.md) for
-the full protocol; the three runtime checks are:
-
-1. **Compile-time vkey pin** (`src-tauri/build.rs`) — asserts
-   `blake3(<circuit>_vkey.json) == manifest.artifacts.vkey.blake3`. `cargo build`
-   fails on mismatch, so a tampered vkey cannot be compiled in.
-2. **Proving-key pin on load** (`load_proving_key_with_manifest`) — re-hashes the
-   `.ark.zkey` from disk and asserts it matches the manifest before
-   deserialization, returning `ZkeyError::ManifestMismatch` on tamper. This is
-   the filesystem-swap defense the old `OLYMPUS_ZK_VKEY_HASH` pin provided.
-3. **Startup manifest verification** (`main.rs::verify_ceremony_manifests`) —
-   recomputes the contribution-chain hash and verifies the coordinator
-   BJJ-EdDSA signature against `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON`. With
-   `OLYMPUS_ENV=production`, any failure (or any remaining `PLACEHOLDER` artifact)
-   is `exit(2)`; in dev it logs and continues.
-
-**Operator setup:** set `OLYMPUS_CEREMONY_COORDINATOR_KEY` when running the setup
-scripts, and add the coordinator pubkey to consumer machines'
-`OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON`. Never hand-edit
-`proofs/keys/manifests/*.json` — any vkey change requires regenerating its
-manifest in the same commit (re-run `setup_circuits.sh`).
-
-**Sole sanctioned proving path:** `CircomProvingKey` /
-`prove_circom` (`src-tauri/src/zk/zkey.rs`) seals the proving-key type so callers
-cannot bypass `CircomReduction` and fall back to `LibsnarkReduction`.
+Olympus has no Groth16 prover or verifier, and so no verification or proving
+key to swap (ADR-0045 retired the Circom stack and deleted its circuits,
+ceremony keys and manifests). The one zero-knowledge statement `/zk/verify`
+checks is `canonicalization_receipt_inclusion`: a RISC Zero receipt verified
+against the guest image ID pinned in the binary, composed with a BLAKE3 SMT
+membership proof under a shard root whose `SmtRootAttestation` verifies under a
+trusted `CheckpointAuthority` key. Changing the pinned image ID is a code
+change, not a file on disk.

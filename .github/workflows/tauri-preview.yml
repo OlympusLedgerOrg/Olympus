@@ -48,10 +48,9 @@ permissions:
 
 jobs:
   # ── Guard ────────────────────────────────────────────────────────────────
-  # Cheap, fast, and blocks everything else. Two invariants:
-  #   1. A production `v*` tag can never be built by the preview path.
-  #   2. The committed manifests are still placeholders — the retirement
-  #      tripwire from §10 of the plan, which fails once a real ceremony lands.
+  # Cheap, fast, and blocks everything else: a production `v*` tag can never
+  # be built by the preview path. (The §10 ceremony-manifest tripwire was
+  # removed with the ceremony material in ADR-0045 step 7.)
   guard:
     name: preview channel guards
     runs-on: ubuntu-latest
@@ -158,9 +157,8 @@ jobs:
       #
       # What covers the property instead is unconditional rather than
       # per-channel: `run_preflight_checks` makes placeholder artifacts fatal
-      # under `OLYMPUS_ENV=production`, and the §10 retirement tripwire above
-      # still refuses to build a preview once a real ceremony lands. ADR-0045
-      # step 6 deletes this whole stack.
+      # under `OLYMPUS_ENV=production`. The Groth16 stack itself is gone
+      # (ADR-0045 steps 6-7), so there is no ceremony left to land.
 
       # T2/T3: the channel stamp defaults to stable and an explicit
       # OLYMPUS_ENV=production stays production on the preview channel.

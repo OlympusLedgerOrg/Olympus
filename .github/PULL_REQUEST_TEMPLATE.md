@@ -32,11 +32,6 @@ part of the task, or apply the `scope-override` label and say why below.
 - [ ] Domain constants come from `crates/olympus-crypto` — not redefined locally
 - [ ] Any leaf/SMT hash layout change updates `olympus-crypto`, both verifiers (`verifiers/rust`, `verifiers/javascript`), the `smt_leaves` schema, **and** regenerates the SSMF golden vectors (`cargo run -p olympus-crypto --example gen_ssmf_vectors --features smt`) in this same PR
 
-**If this PR touches circuits, vkeys, or ceremony artifacts:**
-
-- [ ] Regenerated the signed ceremony manifest in the same commit (never hand-edit `proofs/keys/manifests/*.json`). The Groth16 ceremony is retired (ADR-0045) and its PTAU is no longer published, so the committed pair is frozen; a change that needs a new manifest is blocked until step 6 deletes the stack
-- [ ] `bash proofs/circomspect.sh` passes (or the baseline diff is reviewed and updated intentionally)
-
 **If this PR adds or bumps dependencies:**
 
 - [ ] No GPL in the runtime graph (`cargo deny check bans licenses sources`); Baby Jubjub / Poseidon stay on the vendored permissive crates

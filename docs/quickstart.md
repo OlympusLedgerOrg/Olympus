@@ -21,7 +21,6 @@ use.
 | Node.js ≥ 22.12 and `pnpm` 11.1.2 | Frontend build | `corepack enable && corepack prepare pnpm@11.1.2 --activate` |
 | Tauri CLI 2 | Provides the `cargo tauri` command | `cargo install tauri-cli --version "^2.0.0" --locked` |
 | Tauri 2 system dependencies | WebView + native bundlers | see [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) |
-| `circom` ≥ 2.2 | Only needed to generate real ZK artifacts | [iden3/circom releases](https://github.com/iden3/circom/releases) |
 
 Windows additionally needs the WiX toolset (for MSI) and NSIS (for the setup
 `.exe`) when building installer bundles.
@@ -40,9 +39,8 @@ pnpm install --frozen-lockfile
 
 ### Run in development
 
-A fresh clone contains placeholder ZK artifacts. That is expected for ordinary
-UI and contributor development. Olympus intentionally treats an unset or
-unrecognized `OLYMPUS_ENV` as production, so development mode must be explicit.
+Olympus intentionally treats an unset or unrecognized `OLYMPUS_ENV` as
+production, so development mode must be explicit.
 
 **Bash / Zsh:**
 
@@ -59,69 +57,12 @@ cargo tauri dev
 ```
 
 The frontend hot-reloads via Vite; the Rust process restarts on `src-tauri/`
-changes. Placeholder artifacts are permitted in development, but `/zk/prove`
-will return 503 until real circuit artifacts are generated.
-
-### One-time ZK setup for real proofs or production bundles
-
-This step is **not required to reach the UI in development**. It used to be how
-you got `/zk/prove` producing real proofs and how a production bundle got its
-artifacts; both need a ceremony that can no longer be run (see the note below).
-
-> **Retired.** Olympus is leaving Groth16 (ADR-0045). The Hermez Phase 1
-> PTAU is no longer published — the repo release asset was removed and the
-> upstream mirrors return 403 — so neither script below can produce production
-> artifacts. `setup_circuits.sh --allow-dev-ptau` (`OLYMPUS_ALLOW_DEV_PTAU=1`)
-> still falls back to a throwaway local PTAU and dev keys, enough to exercise
-> the prover locally on `document_existence` only (the power-20 unified circuit
-> is skipped), and never enough for production. A fresh checkout builds against
-> the placeholder artifacts `build.rs` drops. The scripts stay only until
-> ADR-0045 step 6 deletes the Groth16 stack.
-
-There are two scripts, both built around the Hermez Phase 1 input
-(`proofs/keys/powersOfTau28_hez_final_20.ptau`); only `setup_circuits.sh` has a
-dev fallback, and it generates a power-16 file of its own:
-
-- **`proofs/setup_circuits.sh`** — fast all-in-one path for development. One
-  dev Phase 2 contribution per circuit plus automatic `export_ark_zkey`
-  conversion to the runtime `.ark.zkey` format. Not production-safe, because a
-  single contributor holds all the entropy.
-- **`proofs/phase2_ceremony.sh prepare | contribute | verify | finalize`** —
-  multi-contributor Phase 2 ceremony for v1.0 releases. Each contributor adds
-  independent entropy on their own machine; the coordinator verifies the chain
-  and finalizes with an optional public-randomness beacon.
-
-When the ceremony was live, the Hermez Phase 1 file was checksum-verified
-(BLAKE2b `89a66eb5…`) on every run and could be supplied locally at
-`proofs/keys/powersOfTau28_hez_final_20.ptau`. That download is what now
-returns 403. See [`proofs/README.md`](../proofs/README.md) for what the
-pipeline did.
-
-For files it can open and read, the production startup placeholder detector
-rejects relevant `.wasm`, `.r1cs`, or `.ark.zkey` files beginning with
-`PLACEHOLDER`, and verification-key JSON beginning with `{"placeholder`. It
-does not enforce a fixed file-size threshold or reject missing, unreadable, or
-shorter-than-prefix files; this is not comprehensive artifact validation.
-
-There is no supported way to generate production artifacts now: the PTAU is
-gone and ADR-0045 step 6 deletes the Groth16 stack. A fresh checkout carries the
-roughly 60-byte `PLACEHOLDER` stubs that `build.rs` drops, and the detector
-above refuses them.
-
-> `unified_canonicalization_inclusion_root_sign` is the historical artifact
-> stem the retired setup script compiled; its live R1CS proves a structured
-> section commitment plus Merkle/SMT inclusion, not canonicalization or a
-> signature. The API exposes that narrower proof as
-> `unified_section_commitment_inclusion_root` and the RISC Zero + Groth16
-> composite as `unified_canonicalization_inclusion_root`. Its verification key
-> came from the retired trusted setup (gitignored at the time), so either
-> path's Groth16 verification needed a real ceremony run for that circuit —
-> which can no longer happen.
+changes. No circuit or ceremony setup is needed: Olympus left Groth16
+(ADR-0045), so there are no proving or verifying keys to generate.
 
 ### Build a production bundle
 
-A production bundle needs real ZK artifacts, which can no longer be generated
-(see above). Before running in production, configure stable,
+Before running in production, configure stable,
 independent 32-byte-hex values for both `OLYMPUS_INGEST_SIGNING_KEY` and
 `OLYMPUS_REDACTION_BLIND_SECRET` (alongside the persisted
 `OLYMPUS_BJJ_AUTHORITY_KEY`). The blind secret is required for object-redaction
@@ -143,8 +84,8 @@ cargo tauri build
 ```
 
 Outputs land under `target/release/bundle/` — `msi/` and `nsis/` on Windows,
-`deb/`, `rpm/`, `appimage/` on Linux. The `bundle.resources` glob embeds the ZK
-artifacts from `proofs/keys/`, so a fresh install needs no post-install setup.
+`deb/`, `rpm/`, `appimage/` on Linux. A fresh install needs no post-install
+setup.
 
 ## Dataset manifests (AI training data)
 

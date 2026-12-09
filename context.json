@@ -64,10 +64,7 @@
       "document_existence (ADR-0045 step 4 — the signed depth-20 snapshot path is the proof)",
       "unified_canonicalization_inclusion_root_sign (ADR-0045 step 5 — canonicalization_receipt_inclusion: RISC Zero receipt + signed BLAKE3 SMT membership)"
     ],
-    "artifacts_note": "the directories below still hold the frozen Groth16 artifacts; nothing loads them since ADR-0045 step 6, and step 7 deletes them",
-    "artifacts_dir": "proofs/keys/",
-    "manifests_dir": "proofs/keys/manifests/",
-    "vkeys_dir": "proofs/keys/verification_keys/"
+    "artifacts_note": "ADR-0045 step 7 deleted the Groth16 circuits, keys, manifests and setup scripts; proofs/ now holds only the RISC Zero canonicalization guest (proofs/zkvm/)"
   },
 
   "segmenters": [
@@ -86,7 +83,6 @@
     "OLYMPUS_API_PORT": "HTTP port for embedded Axum server",
     "OLYMPUS_INGEST_SIGNING_KEY": "persistent Ed25519 key (or OLYMPUS_DEV_SIGNING_KEY=true for dev auto-gen)",
     "OLYMPUS_BJJ_AUTHORITY_KEY": "persistent Baby Jubjub authority key (32-byte hex)",
-    "OLYMPUS_PROOFS_DIR": "override ZK artifacts directory (unused since ADR-0045 step 6; removed in step 7)",
     "OLYMPUS_ENV": "set to 'production' to enforce strict runtime-configuration checks (exit 2 on failure)",
     "DATABASE_URL": "external PostgreSQL URL (skips pg_embed when set)",
     "OLYMPUS_DEV_ALLOW_SINGLE_DATABASE_URL": "true = reuse DATABASE_URL for migrations (dev/CI only)",

@@ -116,11 +116,8 @@ Process:
    changes since the last release.
 2. Versioning during 0.x hardening is `0.<minor>.<patch>`; breaking protocol
    changes bump `<minor>` and require a migration note + ADR.
-3. Tag the release; **tags are signed**. ZK keys and ceremony transcripts are
-   versioned under `proofs/` (and `ceremony/` for production ceremonies).
-4. Before tagging **v1.0**, the production multi-contributor Phase-2 ceremony
-   (`proofs/phase2_ceremony.sh`) must be complete with published, signed
-   manifests — see `ROADMAP.md` and `proofs/CEREMONY_INTEGRITY.md`.
+3. Tag the release; **tags are signed**. No trusted-setup ceremony gates a
+   release: Olympus left Groth16 (ADR-0045).
 
 ## Security Response
 
