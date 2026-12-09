@@ -30,7 +30,6 @@ Usage:
 Commands:
   tools                 List the available tools and their descriptions
   context               context.json project facts (no model)
-  circuits              ZK artifact readiness (no model)
   invariants [--check]  ADR-0005/0022 constants across implementations (no model)
   qa <question>         Answer a question grounded in repo files (needs Ollama)
   review                Review a diff against AGENTS.md standards (needs Ollama)
@@ -145,10 +144,6 @@ export async function main(argv = process.argv.slice(2), io = process) {
 
       case "context":
         write(io.stdout, await runTool("olympus_context"));
-        return EXIT_OK;
-
-      case "circuits":
-        write(io.stdout, await runTool("circuit_status"));
         return EXIT_OK;
 
       case "invariants": {

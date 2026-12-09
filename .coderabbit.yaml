@@ -62,11 +62,9 @@ reviews:
         - Skips subgroup membership / R8 / pubkey-on-curve checks.
         - Uses `assert!` (vs `debug_assert!` or `Result`) on values that can
           cross a trust boundary (API handler, verifier path, IPC).
-        - Changes Groth16 witness shape, snarkjs proof JSON layout, or vkey
-          parsing in a way that breaks parity with the JS verifier.
-        - Calls `ark_groth16::Groth16::prove` / `ark_snark::SNARK::prove`
-          directly (use `prove_circom`; snarkjs zkeys need CircomReduction —
-          see clippy.toml and #1011).
+        - Reintroduces a Groth16 prover or verifier, or an `ark-groth16` /
+          `ark-circom` dependency: ADR-0045 retired the stack, so that is an
+          ADR-level change, not a routine one.
     - path: "crates/olympus-crypto/**"
       instructions: |
         Parity-locked with `light-poseidon` and the JS verifier. Flag any
@@ -267,8 +265,8 @@ reviews:
   # The buttons at the bottom of CodeRabbit's review summary that write code
   # into the branch. `docstrings` and `unit_tests` were already disabled
   # because both categories regularly produce changes that miss the actual
-  # invariants this repo enforces (see clippy.toml, the leaf_hash R6-L1
-  # assertion, the CircomReduction prove-call gate).
+  # invariants this repo enforces (see clippy.toml and the leaf_hash R6-L1
+  # assertion).
   #
   # `simplify`, `fix_ci` and `resolve_merge_conflict` are Pro Plus-gated, so
   # they were inert no-ops before the upgrade and are now live. Two of the
@@ -293,9 +291,9 @@ reviews:
     # this repo can least afford.
     fix_ci:
       enabled: false
-    # Schema default true. Resolving a conflict in a migration, a golden
-    # vector file, or a ceremony manifest by inferring "intent" produces a
-    # plausible file that fails a blake3 check at build time.
+    # Schema default true. Resolving a conflict in a migration or a golden
+    # vector file by inferring "intent" produces a plausible file that fails
+    # a digest check (vector parity, the external-PG inventory pin).
     resolve_merge_conflict:
       enabled: false
     # Single-suggestion "commit this fix" on review comments — narrowly
@@ -649,12 +647,11 @@ code_generation:
           test in the `poseidon::tests` module.
       - path: "src-tauri/src/zk/**"
         instructions: |
-          Tests are colocated under `#[cfg(test)] mod tests`. For witness or
-          verifier changes, add a round-trip test using a deterministic
+          Tests are colocated under `#[cfg(test)] mod tests`. For signature or
+          Poseidon changes, add a round-trip test using a deterministic
           private key and a known message; assert via the iden3 reference
-          verifier as the oracle. Avoid live ZK prove calls in unit tests —
-          they need the ceremony artifacts and belong in
-          `src-tauri/tests/zk_prove_*.rs` integration tests instead.
+          verifier as the oracle. Avoid live RISC Zero proving in unit tests:
+          it is slow and feature-gated.
       - path: "src-tauri/src/api/**"
         instructions: |
           For handler-shape changes, prefer testing the pure helpers

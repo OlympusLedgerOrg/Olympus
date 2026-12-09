@@ -41,19 +41,6 @@ const CONTEXT = {
   },
 };
 
-const CIRCUITS = {
-  circuits: {
-    document_existence: { ready: false },
-    unified_canonicalization_inclusion_root_sign: { ready: false },
-  },
-  summary: {
-    total: 2,
-    ready: 0,
-    setup_needed: true,
-    setup_command: null,
-  },
-};
-
 const ROUTE = {
   tier: "mid",
   agent: "codex",
@@ -74,7 +61,7 @@ after(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
 
-/** An exec that answers the three known commands and records the argv it saw. */
+/** An exec that answers the two known commands and records the argv it saw. */
 function stubExec({ fail = false } = {}) {
   const calls = [];
   const exec = (file, argv, options) => {
@@ -82,7 +69,6 @@ function stubExec({ fail = false } = {}) {
     if (fail) throw new Error("spawn failed");
     const joined = argv.join(" ");
     if (joined.includes("wiserepo.mjs context")) return JSON.stringify(CONTEXT);
-    if (joined.includes("wiserepo.mjs circuits")) return JSON.stringify(CIRCUITS);
     if (joined.includes("route.mjs")) return JSON.stringify(ROUTE);
     throw new Error(`unexpected command: ${joined}`);
   };
@@ -217,10 +203,9 @@ describe("relativize", () => {
 });
 
 describe("buildDigest", () => {
-  it("compresses the three outputs into one digest", () => {
+  it("compresses the two outputs into one digest", () => {
     const text = buildDigest({
       context: CONTEXT.data,
-      circuits: CIRCUITS,
       route: ROUTE,
       task: "pre-work: edit app/public-ui/src/App.tsx",
       logPath: ".olympus-logs/prework/runs/s.log",
@@ -229,9 +214,6 @@ describe("buildDigest", () => {
     assert.match(text, /project: Olympus v0\.10\.0/);
     assert.match(text, /LAZY_DEPTH=72/);
     assert.match(text, /CANOPY_RECOMPUTE_CAP=1024/);
-    assert.match(text, /circuits: 0\/2 ready/);
-    assert.match(text, /pending: document_existence, unified_canonicalization_inclusion_root_sign/);
-    assert.match(text, /ceremony retired \(ADR-0045\)/);
     assert.match(text, /tier mid \(codex, GPT-6\.2 Astra\)/);
     assert.match(text, /local model not used: not a local-capable task class/);
     assert.match(text, /outputs: \.olympus-logs\/prework\/runs\/s\.log/);
@@ -240,7 +222,6 @@ describe("buildDigest", () => {
   it("says what is missing instead of inventing a fact", () => {
     const text = buildDigest({ task: "pre-work: orientation", failures: ["context: boom"] });
     assert.match(text, /project: unavailable/);
-    assert.match(text, /circuits: unavailable/);
     assert.match(text, /route: unavailable/);
     assert.match(text, /skipped: context: boom/);
   });
@@ -251,7 +232,7 @@ describe("buildDigest", () => {
     // while the hook printed "facts: 0 constants". Read the real file once.
     const root = path.resolve(import.meta.dirname, "../..");
     const data = JSON.parse(readFileSync(path.join(root, "context.json"), "utf8"));
-    const text = buildDigest({ context: data, circuits: CIRCUITS, route: ROUTE, task: "x" });
+    const text = buildDigest({ context: data, route: ROUTE, task: "x" });
     assert.match(text, /project: Olympus v\d/);
     assert.match(text, /LAZY_DEPTH=72/);
     assert.doesNotMatch(text, /facts: 0 constants/);
@@ -264,7 +245,7 @@ describe("preworkCli", () => {
   // assertions into vacuous passes. The disable test supplies its own env.
   const cli = (options) => preworkCli({ env: {}, ...options });
 
-  it("runs the three commands in order and passes the touched path to the router", () => {
+  it("runs the two commands in order and passes the touched path to the router", () => {
     const cwd = tempDir();
     const exec = stubExec();
     const payload = {
@@ -278,9 +259,8 @@ describe("preworkCli", () => {
 
     const commands = exec.calls.map((call) => call.argv.join(" "));
     assert.match(commands[0], /wiserepo\.mjs context$/);
-    assert.match(commands[1], /wiserepo\.mjs circuits$/);
     assert.match(
-      commands[2],
+      commands[1],
       /route\.mjs pre-work: edit app\/public-ui\/src\/pager\.js --paths app\/public-ui\/src\/pager\.js$/,
     );
     assert.match(runLog(cwd), /\$ node tools\/model-router\/route\.mjs/);

@@ -21,13 +21,12 @@ test("cli context prints the parsed context.json", async () => {
   assert.equal(parsed.data.project, "Olympus");
 });
 
-test("cli tools lists all six tools", async () => {
+test("cli tools lists all five tools", async () => {
   const { stdout } = await execFileAsync(process.execPath, [CLI, "tools"], {
     maxBuffer: MAX_BUFFER,
   });
   for (const name of [
     "olympus_context",
-    "circuit_status",
     "check_invariants",
     "repo_qa",
     "review_diff",
