@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { HashVerificationSource } from "../hooks/useHashVerification";
 import { SAMPLE_HASH } from "../lib/constants";
 import FileHasher from "../components/FileHasher";
@@ -40,6 +41,9 @@ export default function HashTab({
   onFileProgress,
   fileProgress,
 }: HashTabProps) {
+  // Raw-bytes hash of a JSON file that was looked up in canonical form. A
+  // redaction upload is committed raw, so a redacted JSON is found by this.
+  const [rawJsonHash, setRawJsonHash] = useState<string | null>(null);
   return (
     <div>
       {wasmError && (
@@ -70,13 +74,31 @@ export default function HashTab({
         <div style={{ marginBottom: "1rem" }}>
           <FileHasher
             onHash={(hex, detail) => {
+              setRawJsonHash(detail.canonicalized ? (detail.rawHash ?? null) : null);
               onFileHash(hex, detail);
               setHashInput(hex);
               onSubmit(hex, "file");
             }}
             onProgress={onFileProgress}
-            onFile={onFile}
+            onFile={(f) => {
+              setRawJsonHash(null);
+              onFile(f);
+            }}
           />
+          {rawJsonHash && (
+            <button
+              type="button"
+              className="ods-btn"
+              style={{ marginTop: "0.4rem", fontSize: "0.65rem" }}
+              disabled={isPending}
+              onClick={() => {
+                setHashInput(rawJsonHash);
+                onSubmit(rawJsonHash, "file");
+              }}
+            >
+              LOOK UP RAW-BYTES HASH (REDACTED JSON)
+            </button>
+          )}
           {fileProgress !== undefined && fileProgress > 0 && fileProgress < 100 && (
             <p className="ods-muted" style={{ fontSize: "0.65rem", marginTop: "0.4rem" }}>
               HASHING_FILE... {fileProgress}%

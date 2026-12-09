@@ -298,6 +298,37 @@ describe("useFileCommit", () => {
     expect(body.get("original_hash")).toBe("cd".repeat(32));
   });
 
+  it("refuses a plain commit of JSON ingest won't canonicalize, but allows a redaction", async () => {
+    const detail = {
+      hash: VALID_HASH,
+      canonicalized: false,
+      rawHash: VALID_HASH,
+      refusal: "trailing data after JSON value",
+    };
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify({ content_hash: VALID_HASH }), { status: 201 }),
+    );
+    const { result } = renderHook(() => useFileCommit(vi.fn(), vi.fn()));
+    act(() => {
+      result.current.onFile(makeFile());
+      result.current.onHash(VALID_HASH, detail);
+      result.current.setApiKey(VALID_KEY);
+    });
+    await act(async () => {
+      await result.current.commitFile();
+    });
+    expect(result.current.commitStage).toBe("error");
+    expect(result.current.commitError).toMatch(/trailing data after JSON value.*original hash/);
+    expect(fetch).not.toHaveBeenCalled();
+
+    act(() => result.current.setOriginalHash("cd".repeat(32)));
+    await act(async () => {
+      await result.current.commitFile();
+    });
+    expect(result.current.commitStage).toBe("done");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("missing content_hash in server response trips the error stage", async () => {
     const setVerdict = vi.fn();
     const submitHash = vi.fn();

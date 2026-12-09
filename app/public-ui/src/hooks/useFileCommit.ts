@@ -17,6 +17,8 @@ export function useFileCommit(
   // BLAKE3 of the file's raw bytes. Equals `fileHash` except for declared JSON,
   // which ingest commits in canonical form unless it is a redaction upload.
   const [fileRawHash, setFileRawHash] = useState<string | null>(null);
+  // Why ingest would refuse this declared-JSON file without original_hash.
+  const [fileRefusal, setFileRefusal] = useState<string | null>(null);
   const [fileProgress, setFileProgress] = useState(0);
   const [apiKey, setApiKeyState] = useState(() => getStoredApiKey());
   const setApiKey = useCallback((k: string) => {
@@ -32,6 +34,7 @@ export function useFileCommit(
     (hex: string, detail?: LedgerFileHash) => {
       setFileHash(hex);
       setFileRawHash(detail?.rawHash ?? hex);
+      setFileRefusal(detail?.refusal ?? null);
       setFileProgress(100);
       setVerdictResult(null);
       setCommitStage("idle");
@@ -46,6 +49,7 @@ export function useFileCommit(
       setDroppedFile(f);
       setFileHash(null);
       setFileRawHash(null);
+      setFileRefusal(null);
       setVerdictResult(null);
       setCommitStage("idle");
       setCommitError(null);
@@ -60,6 +64,16 @@ export function useFileCommit(
     const keyProblem = apiKeyProblem(normalizedApiKey);
     if (keyProblem) {
       setCommitError(keyProblem);
+      setCommitStage("error");
+      return;
+    }
+
+    const hasOriginal = /^[0-9a-f]{64}$/.test(originalHash.trim().toLowerCase());
+    // Ingest refuses such JSON unless it is a redaction upload; don't send it.
+    if (fileRefusal && !hasOriginal) {
+      setCommitError(
+        `Not canonicalizable JSON (${fileRefusal}): ingest only accepts it as a redaction, with an original hash.`,
+      );
       setCommitStage("error");
       return;
     }
@@ -85,7 +99,6 @@ export function useFileCommit(
       let data: Record<string, unknown>;
 
       const trimmedOriginal = originalHash.trim().toLowerCase();
-      const hasOriginal = /^[0-9a-f]{64}$/.test(trimmedOriginal);
 
       if (isTauri) {
         const { invoke } = await import("@tauri-apps/api/core");
@@ -154,7 +167,7 @@ export function useFileCommit(
       setCommitError(e instanceof Error ? e.message : String(e));
       setCommitStage("error");
     }
-  }, [droppedFile, fileHash, fileRawHash, apiKey, submitHash, originalHash]);
+  }, [droppedFile, fileHash, fileRawHash, fileRefusal, apiKey, submitHash, originalHash]);
 
   const resetCommit = useCallback(() => {
     setCommitStage("idle");
@@ -166,6 +179,7 @@ export function useFileCommit(
     setDroppedFile(null);
     setFileHash(null);
     setFileRawHash(null);
+    setFileRefusal(null);
     setFileProgress(0);
     setCommitStage("idle");
     setCommitError(null);
