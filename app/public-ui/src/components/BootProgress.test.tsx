@@ -21,9 +21,12 @@ afterEach(() => {
 describe("<BootProgress>", () => {
   it("renders the INITIALISING stage on first paint", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 503 })));
-    render(<BootProgress onReady={vi.fn()} />);
+    const view = render(<BootProgress onReady={vi.fn()} />);
     expect(screen.getByRole("status")).toBeInTheDocument();
     expect(screen.getByText(/INITIALISING/)).toBeInTheDocument();
+    // Unmount before the first probe resolves: a probe that settles after the
+    // test must not update state (the act warning this file used to print).
+    view.unmount();
   });
 
   it("calls onReady once /health returns ok", async () => {
@@ -46,8 +49,9 @@ describe("<BootProgress>", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 503 })));
     const onReady = vi.fn();
     render(<BootProgress onReady={onReady} />);
-    // Give the first probe a chance to resolve.
-    await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
+    // Wait for the probe to settle, not just start: an update that lands just
+    // after the test returns is what produced the act(...) warning.
+    await waitFor(() => expect(screen.getByText(/HTTP 503/)).toBeInTheDocument());
     expect(onReady).not.toHaveBeenCalled();
   });
 
@@ -55,7 +59,7 @@ describe("<BootProgress>", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("conn refused")));
     const onReady = vi.fn();
     render(<BootProgress onReady={onReady} />);
-    await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText(/conn refused/)).toBeInTheDocument());
     expect(onReady).not.toHaveBeenCalled();
     expect(screen.getByRole("status")).toBeInTheDocument();
   });
