@@ -14,6 +14,10 @@ members = [
 ]
 exclude = [
   "verifiers/rust",
+  # Browser binding to the canonical-JSON encoder: its own workspace and
+  # lockfile, built by scripts/build-canonical-wasm.sh, so wasm-bindgen never
+  # enters `cargo test --workspace`.
+  "crates/olympus-canonical-wasm",
   # Optional PyO3 backend for the Python SDK: its own workspace and lockfile,
   # built by maturin, so PyO3 linking never enters `cargo test --workspace`.
   "clients/python/native",

@@ -5,7 +5,7 @@
 **Auditors:** Internal review
 **Classification:** Public
 **Status:** 🔴 **OUTDATED — SUPERSEDED BY V5**
-([`../../SECURITY_AUDIT_REPORT_V5.md`](../../SECURITY_AUDIT_REPORT_V5.md)). Retained for
+([`SECURITY_AUDIT_REPORT_V5.md`](SECURITY_AUDIT_REPORT_V5.md)). Retained for
 historical reference. V4's Medium R3-01 and Lows R1-01/R3-02 were verified resolved in V5
 (see the V5 "V4 findings re-verified" table). Original V4 status follows.
 

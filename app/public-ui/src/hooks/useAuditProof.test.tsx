@@ -1,36 +1,19 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-// `verifyRecordExistence` stays real: path-evidence audits run the actual
-// offline verifier over a Rust-generated vector, with only `fetch` stubbed.
-vi.mock("../lib/api", async () => {
-  const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
-  return {
-    ...actual,
-    verifyZkProof: vi.fn(),
-    verifyAnchoredExistence: vi.fn(),
-  };
-});
-vi.mock("../lib/storage", () => ({
-  getStoredApiKey: vi.fn(() => ""),
-}));
-
-import { verifyAnchoredExistence, verifyZkProof, type ZkVerifyResponse } from "../lib/api";
-import { getStoredApiKey } from "../lib/storage";
+// `verifyRecordExistence` is real throughout: path-evidence audits run the
+// actual offline verifier over a Rust-generated vector, with only `fetch`
+// stubbed.
 import { useAuditProof } from "./useAuditProof";
 import snapshotVectorsRaw from "../../../../verifiers/test_vectors/snapshot_vectors.json?raw";
 
-const mockedVerifyZkProof = vi.mocked(verifyZkProof);
-const mockedVerifyAnchored = vi.mocked(verifyAnchoredExistence);
-const mockedGetStoredApiKey = vi.mocked(getStoredApiKey);
-
-const PROOF_JSON_OBJ = { pi_a: ["1"], pi_b: [["2"]], pi_c: ["3"] };
-
-beforeEach(() => {
-  mockedVerifyZkProof.mockReset();
-  mockedVerifyAnchored.mockReset();
-  mockedGetStoredApiKey.mockReturnValue("");
-});
+/** The shape the retired `zk_bundle` route produced. */
+const LEGACY_BUNDLE = {
+  circuit: "document_existence",
+  proof_json: { pi_a: ["1"], pi_b: [["2"]], pi_c: ["3"] },
+  public_signals: ["1", "2", "3"],
+  content_hash: "cd".repeat(32),
+};
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -44,237 +27,56 @@ describe("useAuditProof", () => {
   it("starts in idle state with everything null", () => {
     const { result } = renderHook(() => useAuditProof());
     expect(result.current.stage).toBe("idle");
-    expect(result.current.parsed).toBeNull();
-    expect(result.current.result).toBeNull();
-    expect(result.current.anchor).toBeNull();
+    expect(result.current.witness).toBeNull();
+    expect(result.current.existence).toBeNull();
     expect(result.current.error).toBeNull();
   });
 
-  it("onBundleFile parses snake_case keys and transitions to 'ready'", async () => {
+  it("refuses a dropped Groth16 bundle and names the record's path evidence", async () => {
     const { result } = renderHook(() => useAuditProof());
     await act(async () => {
-      await result.current.onBundleFile(
-        asFile({
-          circuit: "document_existence",
-          proof_json: PROOF_JSON_OBJ,
-          public_signals: ["1", "2", "3", "4"],
-        }),
-      );
-    });
-    expect(result.current.stage).toBe("ready");
-    expect(result.current.bundleName).toBe("bundle.json");
-    expect(result.current.parsed?.circuit).toBe("document_existence");
-    expect(result.current.parsed?.publicSignals).toEqual(["1", "2", "3", "4"]);
-    // proof object is re-serialised
-    expect(JSON.parse(result.current.parsed!.proofJson)).toEqual(PROOF_JSON_OBJ);
-  });
-
-  it("onBundleFile parses camelCase keys (snarkjs raw output)", async () => {
-    const { result } = renderHook(() => useAuditProof());
-    await act(async () => {
-      await result.current.onBundleFile(
-        asFile({
-          circuit: "document_existence",
-          proofJson: '{"pi_a":["1"]}',
-          publicSignals: ["a", "b"],
-        }),
-      );
-    });
-    expect(result.current.stage).toBe("ready");
-    expect(result.current.parsed?.circuit).toBe("document_existence");
-  });
-
-  it("captures anchoring metadata fields when present", async () => {
-    const { result } = renderHook(() => useAuditProof());
-    await act(async () => {
-      await result.current.onBundleFile(
-        asFile({
-          circuit: "document_existence",
-          proof_json: PROOF_JSON_OBJ,
-          public_signals: ["1", "2", "3", "4"],
-          content_hash: "ch-aaa",
-          snapshot_root: "sr-bbb",
-          snapshot_index: 7,
-          snapshot_size: 16,
-        }),
-      );
-    });
-    expect(result.current.parsed?.contentHash).toBe("ch-aaa");
-    expect(result.current.parsed?.snapshotRoot).toBe("sr-bbb");
-    expect(result.current.parsed?.snapshotIndex).toBe(7);
-    expect(result.current.parsed?.snapshotSize).toBe(16);
-  });
-
-  it("rejects an unknown circuit name with a clear error", async () => {
-    const { result } = renderHook(() => useAuditProof());
-    await act(async () => {
-      await result.current.onBundleFile(
-        asFile({ circuit: "made_up_circuit", proof_json: "{}", public_signals: [] }),
-      );
+      await result.current.onBundleFile(asFile(LEGACY_BUNDLE));
     });
     expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/unknown circuit/i);
+    expect(result.current.error).toMatch(/Groth16 proof bundles are retired \(ADR-0045\)/);
+    expect(result.current.error).toContain(`/monitor/proof/${LEGACY_BUNDLE.content_hash}`);
+    expect(result.current.witness).toBeNull();
   });
 
-  it("rejects a bundle missing proof_json with a clear error", async () => {
+  it("refuses a pasted bundle without a content hash with a generic pointer", () => {
     const { result } = renderHook(() => useAuditProof());
-    await act(async () => {
-      await result.current.onBundleFile(
-        asFile({ circuit: "document_existence", public_signals: [] }),
-      );
-    });
+    const noHash: Partial<typeof LEGACY_BUNDLE> = { ...LEGACY_BUNDLE };
+    delete noHash.content_hash;
+    act(() => result.current.onBundleText(JSON.stringify(noHash)));
     expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/proof_json/);
+    expect(result.current.error).toMatch(/retired/);
+    expect(result.current.error).toMatch(/Verify tab/);
   });
 
-  it("rejects a bundle whose public_signals is not an array", async () => {
+  it("refuses a camelCase snarkjs-style bundle and a non_existence bundle alike", () => {
     const { result } = renderHook(() => useAuditProof());
-    await act(async () => {
-      await result.current.onBundleFile(
-        asFile({ circuit: "document_existence", proof_json: "{}", public_signals: "nope" }),
-      );
-    });
+    for (const bundle of [
+      { circuitName: "document_existence", proofJson: "{}", publicSignals: ["1"] },
+      { circuit: "non_existence", proof_json: "{}", public_signals: ["1", "2"] },
+    ]) {
+      act(() => result.current.onBundleText(JSON.stringify(bundle)));
+      expect(result.current.stage).toBe("error");
+      expect(result.current.error).toMatch(/retired/);
+    }
+  });
+
+  it("refuses JSON that is neither path evidence nor a bundle", () => {
+    const { result } = renderHook(() => useAuditProof());
+    act(() => result.current.onBundleText(JSON.stringify({ hello: "world" })));
     expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/public_signals/);
+    expect(result.current.error).toMatch(/pathElementsHex/);
   });
 
   it("onBundleText empty input resets state to INITIAL", () => {
     const { result } = renderHook(() => useAuditProof());
     act(() => result.current.onBundleText("   "));
     expect(result.current.stage).toBe("idle");
-    expect(result.current.parsed).toBeNull();
-  });
-
-  it("onBundleText parses a JSON string paste", () => {
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["1", "2"],
-        }),
-      ),
-    );
-    expect(result.current.stage).toBe("ready");
-    expect(result.current.parsed?.circuit).toBe("document_existence");
-  });
-
-  it("rejects a bundle for the retired non_existence circuit", () => {
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "non_existence",
-          proof_json: "{}",
-          public_signals: ["1", "2"],
-        }),
-      ),
-    );
-    expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/unknown circuit/);
-    expect(result.current.parsed).toBeNull();
-  });
-
-  it("a rejected replacement paste clears the previous bundle's verdict", async () => {
-    mockedVerifyZkProof.mockResolvedValue({ valid: true, circuit: "document_existence" });
-    mockedVerifyAnchored.mockResolvedValue({
-      valid: true,
-      proofMathValid: true,
-      signalsBindToSnapshot: true,
-      pathVerifiedOffline: true,
-      anchorWasSelfReported: true,
-      reason: null,
-      detail: "ok",
-    });
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["a", "b"],
-          content_hash: "ab".repeat(32),
-        }),
-      ),
-    );
-    await act(async () => {
-      await result.current.audit();
-    });
-    await waitFor(() => expect(result.current.stage).toBe("done"));
-    expect(result.current.result?.valid).toBe(true);
-    expect(result.current.anchor?.valid).toBe(true);
-
-    // The tab renders `result` in every stage, so a verdict left behind here
-    // would show as the verdict for the bundle that was just rejected.
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "non_existence",
-          proof_json: "{}",
-          public_signals: ["1", "2"],
-        }),
-      ),
-    );
-    expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/unknown circuit/);
-    expect(result.current.parsed).toBeNull();
-    expect(result.current.result).toBeNull();
-    expect(result.current.anchor).toBeNull();
-
-    // Nor may the discarded bundle still be audited behind the error.
-    mockedVerifyZkProof.mockClear();
-    await act(async () => {
-      await result.current.audit();
-    });
-    expect(mockedVerifyZkProof).not.toHaveBeenCalled();
-  });
-
-  it("a bundle replaced mid-audit discards that audit's late response", async () => {
-    // The paste field stays enabled while verifying, so the old audit's
-    // response can land after the replacement has already been rejected.
-    let resolveVerify!: (v: ZkVerifyResponse) => void;
-    mockedVerifyZkProof.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveVerify = resolve;
-        }),
-    );
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["a", "b"],
-        }),
-      ),
-    );
-    let pending!: Promise<void>;
-    act(() => {
-      pending = result.current.audit();
-    });
-    expect(result.current.stage).toBe("verifying");
-
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "non_existence",
-          proof_json: "{}",
-          public_signals: ["1", "2"],
-        }),
-      ),
-    );
-    expect(result.current.stage).toBe("error");
-
-    await act(async () => {
-      resolveVerify({ valid: true, circuit: "document_existence" });
-      await pending;
-    });
-    expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/unknown circuit/);
-    expect(result.current.result).toBeNull();
-    expect(result.current.anchor).toBeNull();
+    expect(result.current.witness).toBeNull();
   });
 
   it("onBundleText surfaces an error on malformed JSON", () => {
@@ -284,165 +86,16 @@ describe("useAuditProof", () => {
     expect(result.current.error).toBeTruthy();
   });
 
-  it("audit short-circuits when no parsed bundle is loaded", async () => {
+  it("audit short-circuits when no evidence is loaded", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
     const { result } = renderHook(() => useAuditProof());
     await act(async () => {
       await result.current.audit();
     });
-    expect(mockedVerifyZkProof).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(result.current.stage).toBe("idle");
-  });
-
-  it("audit happy path: an unanchored bundle runs verifyZkProof, skips anchored verify", async () => {
-    mockedVerifyZkProof.mockResolvedValue({ valid: true, circuit: "document_existence" });
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["a", "b"],
-        }),
-      ),
-    );
-    await act(async () => {
-      await result.current.audit();
-    });
-    await waitFor(() => expect(result.current.stage).toBe("done"));
-    expect(result.current.result).toEqual({ valid: true, circuit: "document_existence" });
-    expect(result.current.anchor).toBeNull();
-    expect(mockedVerifyAnchored).not.toHaveBeenCalled();
-  });
-
-  it("audit runs anchored verify on document_existence when content_hash is present", async () => {
-    mockedVerifyZkProof.mockResolvedValue({ valid: true, circuit: "document_existence" });
-    mockedVerifyAnchored.mockResolvedValue({
-      valid: true,
-      proofMathValid: true,
-      signalsBindToSnapshot: true,
-      pathVerifiedOffline: true,
-      anchorWasSelfReported: true,
-      reason: null,
-      detail: "ok",
-    });
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["1", "2", "3", "4"],
-          content_hash: "ch",
-          snapshot_root: "sr",
-          snapshot_index: 0,
-          snapshot_size: 1,
-        }),
-      ),
-    );
-    await act(async () => {
-      await result.current.audit();
-    });
-    await waitFor(() => expect(result.current.stage).toBe("done"));
-    expect(mockedVerifyAnchored).toHaveBeenCalled();
-    expect(result.current.anchor?.valid).toBe(true);
-  });
-
-  it("audit skips anchored verify when document_existence has no content_hash", async () => {
-    mockedVerifyZkProof.mockResolvedValue({ valid: true, circuit: "document_existence" });
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["1", "2", "3", "4"],
-        }),
-      ),
-    );
-    await act(async () => {
-      await result.current.audit();
-    });
-    await waitFor(() => expect(result.current.stage).toBe("done"));
-    expect(mockedVerifyAnchored).not.toHaveBeenCalled();
-    expect(result.current.anchor).toBeNull();
-  });
-
-  it("anchored verify failure is captured as anchor.valid=false (does NOT abort)", async () => {
-    mockedVerifyZkProof.mockResolvedValue({ valid: true, circuit: "document_existence" });
-    mockedVerifyAnchored.mockRejectedValue(new Error("snapshot endpoint 503"));
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["1", "2", "3", "4"],
-          content_hash: "ch",
-        }),
-      ),
-    );
-    await act(async () => {
-      await result.current.audit();
-    });
-    await waitFor(() => expect(result.current.stage).toBe("done"));
-    // Proof math succeeded; anchor synthesises a failed result with the err message.
-    expect(result.current.result?.valid).toBe(true);
-    expect(result.current.anchor?.valid).toBe(false);
-    expect(result.current.anchor?.detail).toMatch(/snapshot endpoint 503/);
-  });
-
-  it("audit error from verifyZkProof lands in 'error' stage", async () => {
-    mockedVerifyZkProof.mockRejectedValue(new Error("zk verify rejected"));
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["a", "b"],
-        }),
-      ),
-    );
-    await act(async () => {
-      await result.current.audit();
-    });
-    expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/zk verify rejected/);
-  });
-
-  it("forwards the stored API key to verifyZkProof", async () => {
-    mockedGetStoredApiKey.mockReturnValue("oly_stored");
-    mockedVerifyZkProof.mockResolvedValue({ valid: false, circuit: "document_existence" });
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["a", "b"],
-        }),
-      ),
-    );
-    await act(async () => {
-      await result.current.audit();
-    });
-    expect(mockedVerifyZkProof).toHaveBeenCalledWith(expect.any(Object), "oly_stored");
-  });
-
-  it("reset returns to the initial state", () => {
-    const { result } = renderHook(() => useAuditProof());
-    act(() =>
-      result.current.onBundleText(
-        JSON.stringify({
-          circuit: "document_existence",
-          proof_json: "{}",
-          public_signals: ["a", "b"],
-        }),
-      ),
-    );
-    act(() => result.current.reset());
-    expect(result.current.stage).toBe("idle");
-    expect(result.current.parsed).toBeNull();
+    vi.unstubAllGlobals();
   });
 });
 
@@ -514,17 +167,17 @@ describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("recognises a dropped witness as path evidence, not a Groth16 bundle", async () => {
+  it("recognises a dropped witness as path evidence", async () => {
     const { result } = renderHook(() => useAuditProof());
     await act(async () => {
       await result.current.onBundleFile(asFile(witness(), "evidence.json"));
     });
     expect(result.current.stage).toBe("ready");
-    expect(result.current.parsed).toBeNull();
     expect(result.current.witness?.contentHash).toBe(V.content_hash);
   });
 
   it("verifies the witness offline and never calls /zk/verify", async () => {
+    const fetchCalls = () => vi.mocked(fetch).mock.calls.map(([url]) => String(url));
     stubAnchors();
     const { result } = renderHook(() => useAuditProof());
     act(() => result.current.onBundleText(JSON.stringify(witness())));
@@ -532,9 +185,7 @@ describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
       await result.current.audit();
     });
     await waitFor(() => expect(result.current.stage).toBe("done"));
-    expect(mockedVerifyZkProof).not.toHaveBeenCalled();
-    expect(mockedVerifyAnchored).not.toHaveBeenCalled();
-    expect(result.current.result).toBeNull();
+    expect(fetchCalls().some((u) => u.includes("/zk/"))).toBe(false);
     expect(result.current.existence?.valid).toBe(true);
     // The anchor came from the audited node, so the verdict must say so.
     expect(result.current.existence?.anchorWasSelfReported).toBe(true);
@@ -558,6 +209,15 @@ describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
     expect(result.current.existence?.reason).toBe("root-mismatch");
   });
 
+  it("reset returns to the initial state", () => {
+    const { result } = renderHook(() => useAuditProof());
+    act(() => result.current.onBundleText(JSON.stringify(witness())));
+    expect(result.current.stage).toBe("ready");
+    act(() => result.current.reset());
+    expect(result.current.stage).toBe("idle");
+    expect(result.current.witness).toBeNull();
+  });
+
   it("rejects path evidence missing a signature field with a clear error", () => {
     const partial: Partial<ReturnType<typeof witness>> = witness();
     delete partial.signatureS;
@@ -566,5 +226,65 @@ describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
     expect(result.current.stage).toBe("error");
     expect(result.current.error).toMatch(/signatureS/);
     expect(result.current.witness).toBeNull();
+  });
+
+  it("a rejected replacement paste clears the previous evidence's verdict", async () => {
+    stubAnchors();
+    const { result } = renderHook(() => useAuditProof());
+    act(() => result.current.onBundleText(JSON.stringify(witness())));
+    await act(async () => {
+      await result.current.audit();
+    });
+    await waitFor(() => expect(result.current.stage).toBe("done"));
+    expect(result.current.existence?.valid).toBe(true);
+
+    // The tab renders `existence` in every stage, so a verdict left behind
+    // here would show as the verdict for the bundle that was just rejected.
+    act(() => result.current.onBundleText(JSON.stringify(LEGACY_BUNDLE)));
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/retired/);
+    expect(result.current.witness).toBeNull();
+    expect(result.current.existence).toBeNull();
+
+    // Nor may the discarded evidence still be audited behind the error.
+    vi.mocked(fetch).mockClear();
+    await act(async () => {
+      await result.current.audit();
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(result.current.stage).toBe("error");
+  });
+
+  it("evidence replaced mid-audit discards that audit's late verdict", async () => {
+    // The paste field stays enabled while verifying, so the old audit's
+    // anchor fetch can land after the replacement has been rejected.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    stubAnchors();
+    const anchorsFetch = vi.mocked(fetch).getMockImplementation();
+    vi.mocked(fetch).mockImplementation(async (...args) => {
+      await gate;
+      return anchorsFetch!(...args);
+    });
+    const { result } = renderHook(() => useAuditProof());
+    act(() => result.current.onBundleText(JSON.stringify(witness())));
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.audit();
+    });
+    expect(result.current.stage).toBe("verifying");
+
+    act(() => result.current.onBundleText(JSON.stringify(LEGACY_BUNDLE)));
+    expect(result.current.stage).toBe("error");
+
+    await act(async () => {
+      release();
+      await pending;
+    });
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/retired/);
+    expect(result.current.existence).toBeNull();
   });
 });

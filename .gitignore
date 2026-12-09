@@ -75,6 +75,9 @@ htmlcov/
 # Circom
 *.r1cs
 *.wasm
+# The canonical-JSON encoder's browser build is committed on purpose
+# (scripts/build-canonical-wasm.sh; checked by --check for drift).
+!app/public-ui/src/wasm/olympus-canonical/*.wasm
 *.sym
 *.zkey
 *.ptau

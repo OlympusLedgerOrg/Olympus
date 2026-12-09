@@ -1,4 +1,4 @@
-# Preview release channel — docs/plans/preview-release-channel.md
+# Preview release channel — docs/archive/preview-release-channel.md
 #
 # Produces publicly downloadable, unmistakably non-production installers. The
 # single-contributor development ceremony it used to ship is retired (ADR-0045),
@@ -202,7 +202,7 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     env:
-      # Consumed by src-tauri/build.rs (docs/plans/preview-release-channel.md
+      # Consumed by src-tauri/build.rs (docs/archive/preview-release-channel.md
       # §D2). Scoped to this job on purpose: only the binary that gets bundled
       # needs the preview stamp. `scripts/check-preview-channel.mjs`, run by
       # `pnpm tooling:check`, fails CI if any file other than this workflow

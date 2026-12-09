@@ -1,0 +1,110 @@
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `POST /ingest/files` canonicalizes an upload declared JSON (ADR-0045 step
+//! 5 binding): the canonical bytes are the record, so two encodings of one
+//! JSON value commit once, and an undeclared file is committed raw.
+
+use crate::common;
+
+use reqwest::multipart::{Form, Part};
+use serde_json::Value;
+
+async fn upload(h: &common::TestHarness, part: Part) -> reqwest::Response {
+    h.client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(Form::new().part("file", part))
+        .send()
+        .await
+        .expect("POST /ingest/files")
+}
+
+fn json_part(body: &str, name: &str) -> Part {
+    Part::bytes(body.as_bytes().to_vec()).file_name(name.to_owned())
+}
+
+#[tokio::test]
+async fn two_encodings_of_one_json_value_are_one_record() {
+    let h = common::boot().await;
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let spaced = format!("{{ \"nonce\": \"{nonce}\",\n  \"a\": [1, 2] }}");
+    let canonical = format!("{{\"a\":[1,2],\"nonce\":\"{nonce}\"}}");
+
+    let first = upload(h, json_part(&spaced, "record.json")).await;
+    assert_eq!(first.status(), 201);
+    let first: Value = first.json().await.expect("JSON");
+    assert_eq!(first["canonicalized_json"], true);
+    assert_eq!(
+        first["content_hash"],
+        blake3::hash(canonical.as_bytes()).to_hex().to_string(),
+        "the content hash is over the canonical bytes, not the upload"
+    );
+
+    // Declared by Content-Type this time, already canonical: same record.
+    let second = upload(
+        h,
+        Part::bytes(canonical.clone().into_bytes())
+            .file_name("other-name")
+            .mime_str("application/json")
+            .expect("mime"),
+    )
+    .await;
+    assert_eq!(second.status(), 200);
+    let second: Value = second.json().await.expect("JSON");
+    assert_eq!(second["deduplicated"], true);
+    assert_eq!(second["proof_id"], first["proof_id"]);
+
+    // The record keeps the raw upload's hash as metadata only.
+    let hash = first["content_hash"].as_str().expect("hash");
+    let record: Value = h
+        .client
+        .get(common::url(
+            h,
+            &format!("/ingest/records/hash/{hash}/verify"),
+        ))
+        .header("x-api-key", &h.api_key)
+        .send()
+        .await
+        .expect("GET verify")
+        .json()
+        .await
+        .expect("JSON");
+    assert_eq!(
+        record["canonicalization"]["scheme"],
+        "olympus-canonical-json"
+    );
+    assert_eq!(
+        record["canonicalization"]["source_content_hash"],
+        blake3::hash(spaced.as_bytes()).to_hex().to_string()
+    );
+}
+
+#[tokio::test]
+async fn undeclared_json_bytes_commit_raw() {
+    let h = common::boot().await;
+    let body = format!("{{ \"nonce\": \"{}\" }}", uuid::Uuid::new_v4());
+    let resp = upload(h, json_part(&body, "notes.txt")).await;
+    assert_eq!(resp.status(), 201);
+    let resp: Value = resp.json().await.expect("JSON");
+    assert_eq!(resp["canonicalized_json"], false);
+    assert_eq!(
+        resp["content_hash"],
+        blake3::hash(body.as_bytes()).to_hex().to_string()
+    );
+}
+
+#[tokio::test]
+async fn declared_json_that_does_not_parse_is_422() {
+    let h = common::boot().await;
+    let resp = upload(h, json_part("{\"a\":", "broken.json")).await;
+    assert_eq!(resp.status(), 422);
+    let body: Value = resp.json().await.expect("JSON");
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("File is declared JSON but does not canonicalize"),
+        "{body}"
+    );
+}

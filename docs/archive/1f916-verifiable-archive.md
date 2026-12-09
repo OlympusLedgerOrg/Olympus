@@ -1,3 +1,6 @@
+> **ARCHIVED (2026-12-09).** Implemented 2026-08-09 as the separate
+> `OlympusLedgerOrg/1f916-archive` project. Kept as the pre-build assessment.
+
 # Feasibility: verifiable 1f916.ai archive with Olympus
 
 > **Status — implemented 2026-08-09.** What began as this feasibility note was

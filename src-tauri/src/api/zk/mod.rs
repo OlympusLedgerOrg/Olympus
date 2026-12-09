@@ -10,7 +10,9 @@
 //!
 //! The live statement, [`CANONICALIZATION_RECEIPT_INCLUSION_ID`], is: "this
 //! private JSON canonicalizes to a record committed in a root Olympus signed".
-//! It is checked in the order ADR-0045 fixes:
+//! It holds only when all four checks below pass. They are numbered as in
+//! ADR-0045; `check_membership` compares the `value_hash` before folding the
+//! proof, because the comparison is cheaper.
 //!
 //! 1. the succinct receipt verifies under the pinned guest image, and its
 //!    journal decodes (ADR-0040);
@@ -23,7 +25,9 @@
 //!
 //! Step 4 holds for a JSON record because `/ingest/files` commits the
 //! canonical form of an upload declared JSON, so its `value_hash` is
-//! `BLAKE3(canonical bytes)`.
+//! `BLAKE3(canonical bytes)`. Redaction uploads (those carrying
+//! `original_hash`) are exempt: they commit their bytes as produced, so a
+//! matching canonicalization receipt is not guaranteed for a redacted record.
 
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -883,11 +887,16 @@ mod tests {
             assert!(api_error_detail(&error).contains(field), "{field}");
         }
 
+        // The unmodified request passes, so the root mutation alone is what
+        // the next assertion rejects.
+        assert!(validate_verify_request(&live_request()).is_ok());
         let mut req = live_request();
         req.smt_evidence.as_mut().unwrap().blake3_smt_root = "zz".repeat(32);
+        let error = validate_verify_request(&req).expect_err("non-hex root");
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert_eq!(
-            validate_verify_request(&req).unwrap_err().0,
-            StatusCode::BAD_REQUEST
+            api_error_detail(&error),
+            "smtEvidence.blake3SmtRoot must be 64 hexadecimal characters"
         );
     }
 
@@ -915,6 +924,7 @@ mod tests {
         req.circuit = marker.to_owned();
         let error = validate_verify_request(&req).expect_err("unknown circuit must fail");
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(api_error_detail(&error), "unknown circuit identifier");
         assert!(!api_error_detail(&error).contains(marker));
     }
 
@@ -993,9 +1003,19 @@ mod tests {
         let actual = [0xabu8; 32];
         let expected = hex::encode(actual);
         assert!(verify_source_commitment(&expected, &actual).is_ok());
-        assert!(verify_source_commitment(&expected.to_uppercase(), &actual).is_err());
-        assert!(verify_source_commitment(&expected[..62], &actual).is_err());
-        assert!(verify_source_commitment(&"00".repeat(32), &actual).is_err());
+        let malformed = "sourceCommitment must be exactly 64 lowercase hexadecimal characters";
+        for (bad, why) in [
+            (expected.to_uppercase(), malformed),
+            (expected[..62].to_owned(), malformed),
+            (
+                "00".repeat(32),
+                "sourceCommitment does not match the canonicalization receipt",
+            ),
+        ] {
+            let e = verify_source_commitment(&bad, &actual).expect_err(why);
+            assert_eq!(e.0, StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(api_error_detail(&e), why, "{bad}");
+        }
     }
 
     #[cfg(feature = "zkvm-prover")]
@@ -1007,6 +1027,13 @@ mod tests {
         assert_eq!(decode_canonicalization_source(&witness).unwrap(), b"{}");
 
         let noncanonical = serde_json::json!({ "sourceDocumentBase64": "e30" });
-        assert!(decode_canonicalization_source(&noncanonical).is_err());
+        // Unpadded base64 is refused by the decoder, not by a later step.
+        let e = decode_canonicalization_source(&noncanonical).expect_err("unpadded");
+        assert_eq!(e.0, StatusCode::BAD_REQUEST);
+        assert!(
+            api_error_detail(&e).starts_with("witness.sourceDocumentBase64: "),
+            "{}",
+            api_error_detail(&e)
+        );
     }
 }

@@ -4,7 +4,8 @@
 //! ------
 //! POST /ingest/files                            — commit a file (server hashes bytes)
 //! GET  /ingest/records/hash/{hash}/verify       — look up a record by content hash
-//! GET  /ingest/records/hash/{hash}/zk_bundle    — 410 Gone (ADR-0045); use /monitor/proof
+//! GET  /ingest/records/hash/{hash}/inclusion    — signed snapshot inclusion path (ADR-0045)
+//! GET  /ingest/records/hash/{hash}/zk_bundle    — 410 Gone (ADR-0045); use /inclusion
 //! GET  /ingest/records/{proof_id}               — fetch full record detail by proof_id
 //!
 //! Audit H-5: the JSON `POST /ingest/records` endpoint was removed in
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::AppState;
 
 mod files;
+mod inclusion;
 mod proof_verify;
 mod read;
 /// `pub(crate)` (not just module-private) so `api::monitor::proof` (ADR-0021
@@ -38,6 +40,7 @@ pub(crate) mod snapshot_evidence;
 mod zk_bundle;
 
 use files::ingest_file;
+use inclusion::get_record_inclusion;
 use proof_verify::verify_proof_bundle;
 use read::{get_record, verify_by_hash};
 use zk_bundle::retired_zk_bundle;
@@ -122,6 +125,12 @@ pub struct CommitResult {
     ///   * `deduplicated: false` — the document could not be segmented at all
     ///     and committed the chunk root instead, so it is not object-redactable.
     pub redaction_format: Option<String>,
+    /// `true` when the upload was declared JSON and this request canonicalized
+    /// it, so `content_hash` is BLAKE3 of the canonical bytes, not of the file
+    /// as sent. A deduplicated re-upload of the same JSON value reports `true`
+    /// too: its canonical form is the record it matched. The raw file's hash is in the record's
+    /// `canonicalization.source_content_hash`.
+    pub canonicalized_json: bool,
 }
 
 /// Response for GET /ingest/records/hash/{hash}/verify and GET /ingest/records/{proof_id}
@@ -377,8 +386,12 @@ pub fn router() -> Router<AppState> {
         // The hash routes MUST be registered before the /{proof_id} catch-all.
         .route("/ingest/records/hash/{hash}/verify", get(verify_by_hash))
         .route(
+            "/ingest/records/hash/{hash}/inclusion",
+            get(get_record_inclusion),
+        )
+        .route(
             "/ingest/records/hash/{hash}/zk_bundle",
-            // ADR-0045 step 4: answers 410 Gone, pointing at /monitor/proof.
+            // ADR-0045 step 4: answers 410 Gone, pointing at /inclusion.
             get(retired_zk_bundle),
         )
         .route("/ingest/records/{proof_id}", get(get_record))
