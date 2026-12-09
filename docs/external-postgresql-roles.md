@@ -300,7 +300,7 @@ grant.
 | `peer_checkpoints`         | `UPDATE`  | `equivocation_detected`                                                                                                                                                             |
 | `peer_nodes`               | `UPDATE`  | `trust_status`, `removed_at`, `last_seen_at`, `last_pull_error_at`, `last_pull_error_msg`                                                                                           |
 | `smt_nodes`                | `UPDATE`  | `hash`                                                                                                                                                                              |
-| `ingest_records`           | `UPDATE`  | `chunk_hashes`, `original_root`, `snapshot_root`, `snapshot_index`, `snapshot_size`, `snapshot_path`, `snapshot_sig`, `snapshot_committed`, `zk_bundle`, `smt_committed`            |
+| `ingest_records`           | `UPDATE`  | `chunk_hashes`, `original_root`, `snapshot_root`, `snapshot_index`, `snapshot_size`, `snapshot_path`, `snapshot_sig`, `snapshot_committed`, `smt_committed`                         |
 | `signed_request_nonces`    | `SELECT`  | `key_id`, `nonce`, `expires_at`                                                                                                                                                     |
 | `anchor_submission_claims` | `UPDATE`  | `checkpoint_id`, `status`, `receipt_id`, `lease_token`, `lease_until`, `attempt_count`, `last_attempt_at`, `next_retry_at`, `last_error`, `updated_at`                              |
 

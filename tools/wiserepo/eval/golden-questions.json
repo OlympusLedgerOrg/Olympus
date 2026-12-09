@@ -7,11 +7,11 @@
     "why": "Both prefixes are named only in the derivation formula, so an answer that gives the shape of the hash without reading it cannot produce them. The pair is scored rather than one, because the point of the two-step construction is that the outer and inner hashes use different prefixes."
   },
   {
-    "id": "zk-setup-scripts",
-    "question": "Which script is the fast all-in-one ZK setup path for development, and which one is the multi-contributor ceremony used for releases?",
-    "files": ["docs/quickstart.md"],
-    "expect": ["setup_circuits.sh", "phase2_ceremony.sh"],
-    "why": "The two scripts share a Phase 1 input and are easy to run together in prose; the case requires both names, so an answer that merges them into \"the setup script\" fails. File names, not descriptions, because a description can be guessed from the question."
+    "id": "anchored-absence",
+    "question": "Which endpoint serves an anchored absence proof for a record key, and which signed attestation must the non-existence proof fold to?",
+    "files": ["docs/architecture.md"],
+    "expect": ["/monitor/proof/blake3/absence", "SmtRootAttestation"],
+    "why": "It replaced the retired non_existence circuit, so an answer recalled from older docs names a Groth16 proof instead. Both the route and the attestation type are required: the route alone does not say what makes the absence anchored."
   },
   {
     "id": "dev-process-tree-wrapper",

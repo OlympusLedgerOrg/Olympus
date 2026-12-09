@@ -15,27 +15,30 @@ exists for human review of the *categories* of obligation we are subject to.
 
 | Class | Examples | Where it lives | Obligation | Status |
 |---|---|---|---|---|
-| Apache-2.0 / MIT / BSD-3-Clause | tauri, axum, sqlx, tokio, serde, blake3, arkworks (`ark-bn254`, `ark-groth16`, `ark-circom`), RISC Zero (`risc0-zkvm`), light-poseidon, reqwest, hyper, react, vite, tailwindcss, react-query, vitest | Statically linked into the desktop binary and frontend bundle | Attribution + bundle license text | Bundled under `LICENSES/` in the installer |
+| Apache-2.0 / MIT / BSD-3-Clause | tauri, axum, sqlx, tokio, serde, blake3, arkworks (`ark-bn254`, `ark-ff`, `ark-ec`), RISC Zero (`risc0-zkvm`), light-poseidon, reqwest, hyper, react, vite, tailwindcss, react-query, vitest | Statically linked into the desktop binary and frontend bundle | Attribution + bundle license text | Bundled under `LICENSES/` in the installer |
 | PostgreSQL License | Embedded PostgreSQL (via `pg_embed`) | Bundled binary, executed at runtime | Attribution | Bundled under `LICENSES/` |
 | OFL-1.1 (SIL Open Font License) | The 18 web font families of the UI type system — Orbitron, Audiowide, Rajdhani, Oxanium, Exo 2, Michroma, Share Tech Mono, IBM Plex Mono, IBM Plex Sans, JetBrains Mono, Space Mono, Roboto Mono, VT323, Press Start 2P, Silkscreen, Pixelify Sans, DotGothic16, Inter | `app/public-ui/public/fonts/` — 92 `.woff2` files copied verbatim into the frontend bundle | Retain the copyright and licence notice with the fonts; the fonts may not be sold on their own | Satisfied. Licence classification and the per-family copyright notices are read from name IDs 14 and 0 of each shipped binary — not from memory — and recorded in [app/public-ui/public/fonts/PROVENANCE.md](app/public-ui/public/fonts/PROVENANCE.md) with per-file SHA-256 digests. [LICENSES/LICENSE-OFL-1.1](LICENSES/LICENSE-OFL-1.1) carries the notices plus the full licence text, and ships in every installer via the `../LICENSES/*` entry in `bundle.resources` |
-| LGPL-2.1-or-later | GLib, GTK-rs, webkit2gtk bindings (Linux Tauri stack); vendored `crates/glib-0.18.5-patched/` | Dynamically linked from Tauri on Linux | User must be able to substitute the LGPL component | Satisfied by dynamic linking; vendored glib is patch-only, upstream-substitutable (see [crates/glib-0.18.5-patched/LICENSE](crates/glib-0.18.5-patched/LICENSE) and [proofs/keys/PROVENANCE.md](proofs/keys/PROVENANCE.md)) |
+| LGPL-2.1-or-later | GLib, GTK-rs, webkit2gtk bindings (Linux Tauri stack); vendored `crates/glib-0.18.5-patched/` | Dynamically linked from Tauri on Linux | User must be able to substitute the LGPL component | Satisfied by dynamic linking; vendored glib is patch-only, upstream-substitutable (see [crates/glib-0.18.5-patched/LICENSE](crates/glib-0.18.5-patched/LICENSE)) |
 | NCSA (University of Illinois/NCSA Open Source License) | `libfuzzer-sys` (via the `fuzz/` and `verifiers/rust/fuzz/` harnesses) | **Dev-only.** Fuzz harnesses are never built into a release; zero occurrences in the shipped workspace lock. | Attribution if distributed — not distributed | Allowed in `deny.toml` so the two fuzz Cargo trees can be gated by the policy at all (they previously were not checked). Permissive, OSI-approved, FSF-free |
-| GPL-3.0 (iden3 ZK toolchain) | `circom` (compiler), `snarkjs` (JS prover/verifier), `circomlib` (circuit templates) | **Build-time only.** Not present in the shipped Olympus desktop binary. | See note below | Documented below |
+| ~~GPL-3.0 (iden3 ZK toolchain)~~ — **removed** | ~~`circom`, `snarkjs`, `circomlib`~~ | Build-time only in earlier releases; deleted with the Groth16 stack (ADR-0045 step 7) | None | See the historical note below |
 | ~~GPL-3.0 (transitive runtime)~~ — **removed** | ~~`poseidon-rs@0.0.8` via `babyjubjub-rs@0.0.11`~~ | No longer in the dependency graph | None | Replaced by the in-repo permissive `crates/babyjubjub-permissive`; `deny.toml` exception deleted. See "Resolved GPL-3.0 exception" below |
 
-## Note on iden3 / GPL-3.0 circuit templates
+## Note on iden3 / GPL-3.0 circuit templates (historical)
 
-The Circom source files under [proofs/circuits/](proofs/circuits/) `#include`
-`circomlib` templates (e.g. `circomlib/circuits/poseidon.circom`). The
-`.circom` source files are therefore derivative works of `circomlib` and
-inherit its GPL-3.0 license. We treat them as such.
+The Groth16 circuits and the vendored `circomlib` were removed in ADR-0045
+step 7, so the current tree carries no GPL-3.0 Circom source. The note below
+applies to earlier releases. Their Circom source files under `proofs/circuits/`
+`#include`d `circomlib` templates (e.g. `circomlib/circuits/poseidon.circom`),
+so those `.circom` files were derivative works of `circomlib` and inherited its
+GPL-3.0 license.
 
-What ships in the Olympus desktop binary is **not** Circom or snarkjs:
+What shipped in those desktop binaries was **not** Circom or snarkjs:
 
-- The runtime prover/verifier is `ark-circom` + `ark-groth16` (Apache-2.0 / MIT).
+- The runtime prover/verifier was `ark-circom` + `ark-groth16` (Apache-2.0 /
+  MIT); both were removed with the Groth16 stack in ADR-0045 step 6.
 - The artifacts consumed at runtime — `.r1cs`, `.wasm` witness generator, the
-  exported `.ark.zkey`, and `*_vkey.json` — are produced by the build-time
-  toolchain and consumed by the Rust runtime; the GPL toolchain itself is
+  exported `.ark.zkey`, and `*_vkey.json` — were produced by the build-time
+  toolchain and consumed by the Rust runtime; the GPL toolchain itself was
   not linked, loaded, or executed by the released binary.
 
 This is the same posture taken by other production deployments built on
@@ -81,7 +84,6 @@ minimum:
 - `LICENSE-BSD-3-CLAUSE`
 - `LICENSE-POSTGRESQL`
 - `LICENSE-LGPL-2.1` (with a pointer to `crates/glib-0.18.5-patched/LICENSE`)
-- `LICENSE-GPL-3.0` (for `proofs/circuits/*.circom`)
 - `LICENSE-OFL-1.1` (for the vendored web fonts in
   `app/public-ui/public/fonts/`) — **present and wired up.** The OFL requires
   its text to travel with the font binaries, and the fonts ship inside the

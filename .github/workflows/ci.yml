@@ -42,8 +42,6 @@ jobs:
       crypto-fuzz: ${{ steps.filter.outputs.crypto-fuzz }}
       frontend: ${{ steps.filter.outputs.frontend }}
       deps: ${{ steps.filter.outputs.deps }}
-      proofs: ${{ steps.filter.outputs.proofs }}
-      proofs-js: ${{ steps.filter.outputs.proofs-js }}
       js-verifier: ${{ steps.filter.outputs.js-verifier }}
       docs: ${{ steps.filter.outputs.docs }}
       agent-docs: ${{ steps.filter.outputs.agent-docs }}
@@ -80,12 +78,6 @@ jobs:
               - '.cargo/**'
               - '.config/nextest.toml'
               - 'clippy.toml'
-              - 'proofs/keys/**'
-              - 'proofs/vendor/**'
-              - 'proofs/circuits/**'
-              - 'proofs/setup_circuits.sh'
-              - 'proofs/package.json'
-              - 'proofs/package-lock.json'
               - 'fuzz/**'
               - 'verifiers/test_vectors/**'
               - 'verifiers/javascript/rust_eddsa_vectors.json'
@@ -180,19 +172,6 @@ jobs:
               - '**/cargo-audit-ignore.txt'
               - 'deny.toml'
               - 'supply-chain/**'
-            proofs:
-              - 'proofs/circuits/**'
-              - 'proofs/vendor/**'
-              - 'proofs/circomspect.sh'
-              - 'proofs/circomspect_baseline.txt'
-              - 'proofs/formal_verify.sh'
-            proofs-js:
-              - 'proofs/package.json'
-              - 'proofs/package-lock.json'
-              - 'proofs/safe-jsonpath/**'
-              - 'proofs/test/**'
-              - 'proofs/test_inputs/**/*.js'
-              - 'proofs/*.js'
             js-verifier:
               - 'verifiers/javascript/**'
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
@@ -853,32 +832,6 @@ jobs:
           cargo run --locked -p olympus-manifest --example gen_python_vectors > generated-python-vectors.json
           diff -u clients/python/tests/vectors.json generated-python-vectors.json
 
-  # ── Proof-tooling JavaScript tests ──────────────────────────────────────────
-  proofs-js:
-    name: proof helper tests
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.proofs-js == 'true' || needs.changes.outputs.ci == 'true'
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22.19.0"
-          cache: npm
-          cache-dependency-path: proofs/package-lock.json
-
-      - name: Install proof-tooling dependencies
-        run: npm ci --ignore-scripts --prefix proofs
-
-      - name: Run proof helper tests
-        run: npm run test:jsonpath --prefix proofs
-
   # ── Rust lint gate (rustfmt + clippy) ────────────────────────────────────────
   # CI enforcement of the same commands the .githooks/pre-push hook runs
   # locally. Without this gate the audit-critical clippy.toml rules (e.g. the
@@ -1441,26 +1394,6 @@ jobs:
       - name: Verify seed reproduces the committed Poseidon parameters
         run: cargo nextest run --locked --profile ci -p olympus-crypto --features poseidon seed_reproduces_light_poseidon_parameters
 
-  # ── Vendored circomlib provenance ────────────────────────────────────────────
-  # Fails CI if `proofs/vendor/circomlib/circuits/` has drifted from the
-  # pinned upstream `iden3/circomlib` tag. See
-  # `proofs/vendor/circomlib/PROVENANCE.md` for the re-vendor procedure.
-  circomlib-provenance:
-    name: circomlib provenance check
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # No job token in git config while this job runs PR-controlled
-          # code: scripts/check_circomlib_upstream.sh is PR-modifiable.
-          persist-credentials: false
-      - name: Verify vendored copy matches upstream pin
-        run: bash scripts/check_circomlib_upstream.sh
-
   # ── Vendored Sigstore trust root provenance ──────────────────────────────────
   # Fails CI if `src-tauri/vendor/sigstore/trusted_root.json` is no longer the
   # target Sigstore's TUF metadata publishes. That file supplies the Rekor log
@@ -1469,7 +1402,7 @@ jobs:
   # verifying, months later, with no signal here.
   #
   # `continue-on-error`: this job reaches a third-party CDN and, unlike the
-  # circomlib pin, upstream can move without anyone touching this repository —
+  # other vendored pins, upstream can move without anyone touching this repository —
   # so a red run means "go re-vendor deliberately", not "this PR is broken".
   # Failing the merge would punish whoever's PR happened to be open when
   # Sigstore rotated. The step is still visible, and exit 3 (network) is
@@ -1495,67 +1428,11 @@ jobs:
       - name: Verify vendored trust root matches the published TUF target
         run: bash scripts/check_sigstore_trusted_root.sh
 
-  # ── Formal circuit verification (circomspect static analysis) ────────────────
-  # Source-level static analysis of every Circom circuit via Trail of Bits'
-  # circomspect. Pure analysis — no circuit compilation, witness, or ceremony
-  # artifact required, so it is fast and deterministic.
-  #
-  # GATING: circomspect.sh is strict by default and fails on any finding that is
-  # not in proofs/circomspect_baseline.txt (the reviewed, accepted false-positive
-  # set — see proofs/FORMAL_VERIFICATION.md). A *new* finding — including a new
-  # instance of an already-accepted rule class at a new source line — blocks the
-  # build. To accept a reviewed new finding, run
-  # `bash proofs/circomspect.sh --update-baseline` and commit the diff.
-  formal-circuit-verify:
-    name: formal circuit verification (circomspect)
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.proofs == 'true' || needs.changes.outputs.ci == 'true'
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # No job token in git config while this job runs PR-controlled
-          # code: proofs/circomspect.sh is PR-modifiable.
-          persist-credentials: false
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
-        with:
-          toolchain: 1.95.0
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: ". -> target"
-          key: circomspect
-
-      - name: Install circomspect
-        run: cargo install circomspect --version 0.9.0 --locked
-
-      - name: Run circomspect static analysis (gating, baseline-diffed)
-        # Strict by default: fails on any finding not in
-        # proofs/circomspect_baseline.txt. python3 (preinstalled on the runner)
-        # powers the SARIF → signature baseline diff.
-        run: bash proofs/circomspect.sh --ci --level WARNING
-
-      - name: Upload circomspect results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: circomspect-results
-          path: |
-            proofs/build/circomspect_results.json
-            proofs/build/circomspect/
-          if-no-files-found: ignore
-
   # ── Vendored glib-0.18.5-patched provenance (audit M-SC-1) ───────────────────
   # Fails CI if `crates/glib-0.18.5-patched/` has drifted from the published
   # `glib-0.18.5` crate beyond the documented GHSA-wrw7-89jp-8q8g backport.
   # This ~52k-LoC tree links into every Linux build; the other two vendored
-  # trees (light-poseidon, circomlib) already have this gate. See
+  # trees (light-poseidon, and circomlib until ADR-0045 deleted it) had this gate. See
   # `crates/glib-0.18.5-patched/PROVENANCE.md` for the re-vendor procedure.
   glib-provenance:
     name: glib provenance check
@@ -1762,30 +1639,8 @@ jobs:
           # shadow that periodically drifts (audit L-SC-5). pnpm audit has no
           # working per-package --filter, so run it from the package dir.
           (cd app/public-ui && pnpm audit --audit-level high)
-          # proofs is a pnpm member too, but it is NOT the same npm-shadow class
-          # as app/public-ui, and this line is not a pending migration. Both
-          # halves below are load-bearing; changing either breaks something.
-          #
-          #   * `proofs/package-lock.json` cannot be deleted. setup_circuits.sh
-          #     hashes it directly (`sha256sum package-lock.json`) to decide
-          #     whether node_modules is current, and compiles circuits with
-          #     `circom -l node_modules`, resolving circomlib templates from a
-          #     flat layout. Its own comment warns that a mismatched
-          #     node_modules "can silently produce different R1CS/WASM/zkey
-          #     artifacts" — a wrong move here is a bad ceremony, not a red CI.
-          #
-          #   * `--audit-level=critical` cannot be raised to `high` as-is.
-          #     GHSA advisories on `ejs` (and its `jake` dependency) reach us
-          #     through `snarkjs`, which reports 6 high findings at that level.
-          #     Blast radius: build-time only — snarkjs generates proving keys
-          #     during the ceremony and ships in no binary or bundle. Unblock
-          #     condition: a snarkjs release depending on ejs >= 3.1.10.
-          #     npm audit has no ignore mechanism (there is no npm equivalent of
-          #     pnpm auditConfig.ignoreGhsas), so the severity floor is the only
-          #     lever available until then.
-          npm audit --prefix proofs --audit-level=critical
           # tools/wiserepo is a standalone npm package (NOT a pnpm workspace
-          # member — pnpm-workspace.yaml lists only app/public-ui and proofs),
+          # member — pnpm-workspace.yaml lists only app/public-ui),
           # so neither the pnpm audit above nor a root install reaches it. It
           # is dev tooling that never ships in a binary or bundle, but it does
           # run on developer machines with an API key in the environment and
@@ -1891,7 +1746,7 @@ jobs:
       # SECURITY.md / threat-model.md claim SBOMs are produced; this is where
       # that claim actually becomes true. We emit CycloneDX SBOMs for every
       # consumer-facing artifact (Rust workspace, Rust verifier, JS frontend,
-      # JS verifier, proofs ceremony tooling) and upload them as a single
+      # JS verifier) and upload them as a single
       # workflow artifact. Release tooling can pull from the same run.
       - name: Cache cargo-cyclonedx binary
         id: cache-cyclonedx
@@ -1963,10 +1818,9 @@ jobs:
             (.components | length > 0)
           ' sbom/public-ui.cdx.json >/dev/null
 
-          # The standalone verifier and proof tooling still use committed npm
-          # package-lock files, so cyclonedx-npm remains correct for them.
-          for pair in "verifiers/javascript:verifier-javascript" \
-                      "proofs:proofs-tooling"; do
+          # The standalone verifier still uses a committed npm package-lock
+          # file, so cyclonedx-npm remains correct for it.
+          for pair in "verifiers/javascript:verifier-javascript"; do
             prefix="${pair%:*}"
             name="${pair#*:}"
             npx --yes "@cyclonedx/cyclonedx-npm@${CYCLONEDX_NPM_VERSION}" \

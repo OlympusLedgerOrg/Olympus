@@ -1,28 +1,27 @@
 # prework
 
-Automatic orientation before a session's first change: runs three of the four
-no-model commands from `AGENTS.md`'s "First job on this repo" — `context`,
-`circuits` and `route.mjs` — and returns one short digest instead of the 5.6 KB
-of JSON `context` prints. The fourth, `verify-gate --dry-run`, plans checks for
-a diff that does not exist before the work starts, so it stays manual.
+Automatic orientation before a session's first change: runs two of the three
+no-model commands from `AGENTS.md`'s "First job on this repo" — `context` and
+`route.mjs` — and returns one short digest instead of the 5.6 KB of JSON
+`context` prints. The third, `verify-gate --dry-run`, plans checks for a diff
+that does not exist before the work starts, so it stays manual.
 
 | command                                                    | what the digest keeps                                                                                                                                  |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `node tools/wiserepo/bin/wiserepo.mjs context`             | project + version, pinned constants (`LAZY_DEPTH`, `CANOPY_RECOMPUTE_CAP`, node/leaf prefixes), how many constants and leaf-hash implementations exist |
-| `node tools/wiserepo/bin/wiserepo.mjs circuits`            | how many ZK circuits are ready and which are still placeholders (the setup command is `null`: the ceremony is retired, ADR-0045)                                    |
 | `node tools/model-router/route.mjs "<task>" [--paths ...]` | the tier, agent and model the impending work belongs to, and why the local model is or is not allowed                                                  |
 
-None of the three calls a model and nothing leaves the machine. A run takes
-about 1.1 s warm — 0.5 s per wiserepo command, 0.1 s for the router, the rest
-Node startup — and 3–4 s on a cold first run. It runs once per session, before
-the first edit.
+Neither calls a model and nothing leaves the machine. A run takes
+well under a second warm — two short Node processes, measured at about 0.1 s
+together after the `circuits` report was removed — and a few seconds on a cold
+first run. It runs once per session, before the first edit.
 
 ## Why a hook
 
 `AGENTS.md` asks an agent to run those commands by hand at the start of a
 session. Nothing enforced it, so in practice a session can start editing without
-knowing whether the circuit artifacts are real, or which tier its task belongs
-to. The three checks are instant, so being wrong about them costs more than
+knowing the pinned constants or which tier its task belongs to. The two checks
+are instant, so being wrong about them costs more than
 always asking.
 
 ## When it fires
@@ -36,7 +35,7 @@ always asking.
   A host that sends no payload gets a 30-minute window instead, so an ordinary
   `Read`/`Grep`-only session never triggers it and a manual run cannot spam.
 
-Output is a digest; the full stdout of all three commands is written to
+Output is a digest; the full stdout of both commands is written to
 `.olympus-logs/prework/runs/<session>-<timestamp>.log`, with the session marks
 in `.olympus-logs/prework/state/`. Both are gitignored and pruned after 14 days.
 The router also appends its normal decision line to

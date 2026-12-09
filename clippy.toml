@@ -1,15 +1,10 @@
 # Workspace-wide clippy config.
 #
-# `disallowed-methods` is the enforcement half of the `prove_circom`
-# convention in src-tauri/src/zk/prove.rs: direct calls to
-# `ark_groth16::Groth16::prove` are silently wrong for snarkjs-derived
-# proving keys (they default to LibsnarkReduction; snarkjs zkeys need
-# CircomReduction). See the doc comment on `prove_circom` and #1011 for
-# the full story.
-#
-# The wrapper itself opts back in via `#[allow(clippy::disallowed_methods)]`
-# on the single sanctioned `Groth16::prove` line. Any new callsite outside
-# that one line trips the lint.
+# `disallowed-methods` used to enforce the `prove_circom` convention (direct
+# `Groth16::prove` calls defaulted to LibsnarkReduction, wrong for snarkjs
+# zkeys; #1011). ADR-0045 retired the Groth16 stack and deleted the prover, so
+# the entry now stays only as a tripwire: a new SNARK proving call is an
+# ADR-level change, not a routine one.
 disallowed-methods = [
-  { path = "ark_snark::SNARK::prove", reason = "use `crate::zk::prove::prove_circom` — snarkjs zkeys need CircomReduction (see #1011)" },
+  { path = "ark_snark::SNARK::prove", reason = "Groth16 is retired (ADR-0045); reintroducing a SNARK prover needs an ADR" },
 ]

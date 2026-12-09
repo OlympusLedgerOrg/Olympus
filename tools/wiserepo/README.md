@@ -233,7 +233,7 @@ No API key, no per-token cost, nothing to rotate or leak. Other knobs:
 
 - `WISEREPO_OLLAMA_URL` — daemon origin (default `http://localhost:11434`)
 - `WISEREPO_OLLAMA_MODEL` — model tag (default `qwen2.5-coder:7b-instruct`)
-- `WISEREPO_MCP_TOOLS` — comma-separated MCP tool allowlist (default: all six).
+- `WISEREPO_MCP_TOOLS` — comma-separated MCP tool allowlist (default: all five).
   The local `.mcp.json` sets `olympus_context,repo_qa`; the other four stay
   CLI-only, so their schemas cost no MCP prompt tokens.
 - `WISEREPO_MODEL_QA` / `WISEREPO_MODEL_REVIEW` / `WISEREPO_MODEL_SUMMARIZE` —
@@ -737,7 +737,7 @@ stderr and the client shows nothing but the closed connection. Put node on the
 host's PATH or set `WISEREPO_NODE` (above); both are host-side fixes, which is
 the point — the committed file cannot know where a given machine keeps node.
 
-Because MCP registration only takes effect on a client restart, the same six
+Because MCP registration only takes effect on a client restart, the same five
 tools are also callable directly from the shell. The CLI calls the identical
 `runTool()` the MCP transport uses — one implementation, two entry points:
 
@@ -745,14 +745,13 @@ tools are also callable directly from the shell. The CLI calls the identical
 cd tools/wiserepo
 node bin/wiserepo.mjs tools                  # list the tools
 node bin/wiserepo.mjs context                # context.json facts
-node bin/wiserepo.mjs circuits               # artifact readiness
 node bin/wiserepo.mjs invariants --check     # exit 1 if a pinned constant is missing
 node bin/wiserepo.mjs qa "how is the leaf hash built?" -f crates/olympus-crypto/src/lib.rs
 node bin/wiserepo.mjs review --diff-args main...HEAD
 node bin/wiserepo.mjs summarize -f docs/adr/ADR-0044-smt-root-attestation.md --style "one paragraph"
 ```
 
-The three structured commands need no model. `qa`, `review` and `summarize`
+The two structured commands need no model. `qa`, `review` and `summarize`
 need Ollama; when it is not running they exit `2` ("did not run") instead of
 printing an answer. Exit codes: `0` success, `1` usage/request error, `2`
 backend unavailable. `--diff-args` consumes the rest of the argv, so put it

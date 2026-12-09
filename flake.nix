@@ -6,14 +6,11 @@
   # for the Tauri app itself:
   #   - `Cargo.toml` pins Tauri to a git rev (OlympusLedgerOrg/tauri fork),
   #     which needs a vendored/FOD-hashed source tree to build hermetically.
-  #   - `proofs/setup_circuits.sh` downloads a ~150MB Powers-of-Tau file over
-  #     the network during the Groth16 trusted setup.
   #   - `pg-embed-local` downloads a PostgreSQL server binary at first run.
   # None of that is impossible to make hermetic, but it's a separate, larger
-  # effort (crane/naersk vendoring + fixed-output derivations for the ptau
-  # and postgres fetches). Until then, use this shell and the normal
-  # `cargo` / `pnpm` / `proofs/setup_circuits.sh` commands documented in
-  # AGENTS.md.
+  # effort (crane/naersk vendoring + a fixed-output derivation for the
+  # postgres fetch). Until then, use this shell and the normal `cargo` /
+  # `pnpm` commands documented in AGENTS.md.
 
   inputs = {
     nixpkgs.url = "git+https://github.com/NixOS/nixpkgs?ref=nixos-unstable&shallow=1";
@@ -46,10 +43,6 @@
           # rust-toolchain.toml so the flake can never drift from the
           # version CI and `rustup` itself resolve.
           rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-
-          # circom's availability/name has moved around across nixpkgs
-          # revisions; degrade gracefully instead of failing flake eval.
-          optionalCircom = if pkgs ? circom then [ pkgs.circom ] else [ ];
 
           # `corepack enable` (the bundled-with-Node approach) writes shims
           # next to the `node` binary, which is read-only in the Nix store —
@@ -90,7 +83,7 @@
             sqlite
 
             nodejs_22
-          ] ++ optionalCircom ++ optionalCorepack;
+          ] ++ optionalCorepack;
 
           platformInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux linuxTauriInputs;
 
@@ -134,13 +127,8 @@
               else
                 echo "  pnpm   NOT AVAILABLE — no corepack/corepack_22 attribute in this nixpkgs revision; install pnpm@11.1.2 manually" >&2
               fi
-              if command -v circom >/dev/null 2>&1; then
-                echo "  circom $(circom --version 2>&1 | head -n1)"
-              else
-                echo "  circom not available in this shell — the Groth16 ceremony is retired (ADR-0045)"
-              fi
               echo
-              echo "See AGENTS.md 'Commands' for cargo/pnpm/proofs workflows."
+              echo "See AGENTS.md 'Commands' for cargo/pnpm workflows."
             ''
             + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               # Append, never replace: a host's own XDG data dirs must stay

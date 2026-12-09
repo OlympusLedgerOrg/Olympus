@@ -70,12 +70,6 @@ pub(super) struct CredentialRow {
     // Federation quorum columns (migration 0032). NULL on single-sig rows.
     pub(super) quorum_threshold: Option<i32>,
     pub(super) quorum_signers: Option<serde_json::Value>,
-    pub(super) quorum_proof: Option<serde_json::Value>,
-    // Carried by `SELECT *` (migration 0032). No longer written: the
-    // `federation_quorum` circuit was removed (ADR-0045), and the column is
-    // dropped with the other Groth16 columns in ADR-0045's final step.
-    #[allow(dead_code)]
-    pub(super) quorum_proof_signals: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -103,8 +97,6 @@ struct QuorumView {
     total_signers: usize,
     /// The pinned signer set (BJJ pubkey coordinates).
     signers: Vec<QuorumSigner>,
-    /// Whether a (privacy-preserving) ZK quorum proof is attached.
-    has_proof: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -179,7 +171,6 @@ impl From<CredentialRow> for CredentialView {
                 threshold,
                 total_signers: signers.len(),
                 signers,
-                has_proof: r.quorum_proof.is_some(),
             }
         });
         CredentialView {
@@ -232,8 +223,6 @@ mod tests {
             commitment_version: None,
             quorum_threshold: None,
             quorum_signers: None,
-            quorum_proof: None,
-            quorum_proof_signals: None,
         }
     }
 

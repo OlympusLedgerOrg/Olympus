@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // AGENTS.md's "First job on this repo" tells a newcomer to orient by running
-// `wiserepo context` / `circuits` / `invariants` before reading anything. None
-// of the three calls a model, but both of wiserepo's runtime dependencies used
+// `wiserepo context` / `invariants` before reading anything. Neither
+// calls a model, but both of wiserepo's runtime dependencies used
 // to be loaded on that path anyway — `@modelcontextprotocol/sdk` by a
 // top-level import in `src/mcp-server.mjs`, `undici` by a top-level
 // `new Agent(...)` in `src/backend.mjs`. On any checkout without
@@ -49,11 +49,6 @@ test("cli context works without @modelcontextprotocol/sdk or undici installed", 
   const parsed = JSON.parse(stdout);
   assert.equal(parsed.source, "context.json");
   assert.equal(parsed.data.project, "Olympus");
-});
-
-test("cli circuits works without @modelcontextprotocol/sdk or undici installed", async () => {
-  const { stdout } = await runWithoutModelDeps(["circuits"]);
-  assert.ok(JSON.parse(stdout).circuits, "expected a circuits report");
 });
 
 test("cli invariants works without @modelcontextprotocol/sdk or undici installed", async () => {

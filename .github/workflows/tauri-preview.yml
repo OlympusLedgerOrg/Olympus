@@ -48,10 +48,9 @@ permissions:
 
 jobs:
   # ── Guard ────────────────────────────────────────────────────────────────
-  # Cheap, fast, and blocks everything else. Two invariants:
-  #   1. A production `v*` tag can never be built by the preview path.
-  #   2. The committed manifests are still placeholders — the retirement
-  #      tripwire from §10 of the plan, which fails once a real ceremony lands.
+  # Cheap, fast, and blocks everything else: a production `v*` tag can never
+  # be built by the preview path. (The §10 ceremony-manifest tripwire was
+  # removed with the ceremony material in ADR-0045 step 7.)
   guard:
     name: preview channel guards
     runs-on: ubuntu-latest
@@ -114,38 +113,6 @@ jobs:
           echo "preview_tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Preview tag: $tag"
 
-      # ── Retirement tripwire (plan §10) ──────────────────────────────────
-      # Reads the GIT-TRACKED manifests. It exists to kill this channel once a
-      # real ceremony lands, so a preview build can never ship production keys.
-      # With the ceremony retired (ADR-0045) the manifests stay placeholders,
-      # so the tripwire passes trivially.
-      - name: Refuse to build a preview from a real ceremony
-        shell: bash
-        run: |
-          set -euo pipefail
-          for circuit in document_existence \
-                         unified_canonicalization_inclusion_root_sign; do
-            manifest="proofs/keys/manifests/${circuit}_manifest.json"
-            if [ ! -s "$manifest" ]; then
-              echo "::error::Missing committed ceremony manifest: $manifest"
-              exit 1
-            fi
-            # A placeholder stub is fine — this channel ships placeholders now
-            # that the Groth16 ceremony is retired (ADR-0045).
-            if head -c 256 "$manifest" | grep -Eaq 'PLACEHOLDER|"placeholder"'; then
-              continue
-            fi
-            ceremony_id="$(jq -er '.ceremony_id' "$manifest")"
-            if [[ "$ceremony_id" != olympus-dev-* ]]; then
-              echo "::error::Committed ceremony is no longer a development ceremony"
-              echo "::error::(${circuit}: ${ceremony_id}). The preview channel is obsolete —"
-              echo "::error::cut a v* tag and delete .github/workflows/tauri-preview.yml."
-              echo "::error::See docs/archive/preview-release-channel.md section 10."
-              exit 1
-            fi
-          done
-          echo "Committed manifests are still placeholders; preview channel is live."
-
   # ── Preflight ────────────────────────────────────────────────────────────
   # Deliberately NOT a copy of tauri-release.yml's preflight. That job runs the
   # full workspace/nextest/doctest battery; ci.yml already gates this same
@@ -181,18 +148,10 @@ jobs:
 
       # T4 (plan §9) used to run here:
       # `startup::tests::embedded_ceremony_manifests_are_dev_and_refused_in_production`
-      # proved that a binary carrying THESE manifests refuses to run in
-      # production. With the Groth16 ceremony retired (ADR-0045) the checkout
-      # embeds placeholder manifests, and that test `continue`s past every
-      # placeholder by design — so it reports `1 passed` while asserting
-      # nothing, and its `1 passed` guard cannot tell the two apart. A green
-      # check that proves nothing is worse than no check, so the step is gone.
-      #
-      # What covers the property instead is unconditional rather than
-      # per-channel: `run_preflight_checks` makes placeholder artifacts fatal
-      # under `OLYMPUS_ENV=production`, and the §10 retirement tripwire above
-      # still refuses to build a preview once a real ceremony lands. ADR-0045
-      # step 6 deletes this whole stack.
+      # proved that a binary carrying the committed ceremony manifests refused
+      # to run in production. ADR-0045 steps 6-7 deleted the Groth16 stack,
+      # its manifests and the startup ceremony gates, so there is nothing left
+      # for that test or this step to check.
 
       # T2/T3: the channel stamp defaults to stable and an explicit
       # OLYMPUS_ENV=production stays production on the preview channel.
@@ -426,12 +385,9 @@ jobs:
           PREVIEW_TAG: ${{ needs.guard.outputs.preview_tag }}
         run: |
           set -euo pipefail
-          ceremony_id="$(jq -er '.ceremony_id' \
-            proofs/keys/manifests/document_existence_manifest.json 2>/dev/null || echo 'placeholders — Groth16 ceremony retired (ADR-0045)')"
           sed \
             -e "s|__TAG__|${PREVIEW_TAG}|g" \
             -e "s|__SHA__|${GITHUB_SHA}|g" \
-            -e "s|__CEREMONY_ID__|${ceremony_id}|g" \
             .github/preview-release-body.md > preview-release-body.rendered.md
           cat preview-release-body.rendered.md
 

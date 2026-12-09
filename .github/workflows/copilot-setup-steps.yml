@@ -27,14 +27,6 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.19.0"
-          cache: "npm"
-          cache-dependency-path: proofs/package-lock.json
 
-      - name: Install proofs JS dependencies
-        run: npm ci --ignore-scripts --prefix proofs
-
-      # The Hermez Phase 1 PTAU is no longer published: the repo release asset
-      # was removed and the upstream mirrors return 403. Olympus is leaving
-      # Groth16 (ADR-0045), so the ceremony is not reproducible and needs no
-      # setup here. A fresh checkout builds against the placeholders build.rs
-      # drops; the Groth16 stack is deleted in ADR-0045 step 6.
+      # No ZK setup: Olympus left Groth16 (ADR-0045), and a fresh checkout
+      # builds with no ceremony artifacts at all.

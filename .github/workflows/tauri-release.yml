@@ -84,9 +84,6 @@ jobs:
           pnpm --filter public-ui test:run
           pnpm --filter public-ui build
 
-      - name: Proof helper tests
-        run: pnpm --dir proofs test:jsonpath
-
       - name: Test non-desktop Rust workspace libraries
         run: cargo nextest run --locked --profile ci --workspace --exclude olympus-desktop --all-features
 

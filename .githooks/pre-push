@@ -109,7 +109,7 @@ fi
 # Booleans instead of associative arrays: macOS ships bash 3.2.
 IN_LP=0 IN_BJJ=0 IN_CRYPTO=0 IN_MANIFEST=0 IN_DESKTOP=0   # main-workspace members
 FULL=$FULL_FALLBACK                           # unknown Rust → whole workspace
-GATE_PGE=0 GATE_VER_RUST=0 GATE_CLI=0 GATE_PROOFS=0 GATE_CTX_JSON=0
+GATE_PGE=0 GATE_VER_RUST=0 GATE_CLI=0 GATE_CTX_JSON=0
 NOTE_VER_JS=0 NOTE_PY=0 NOTE_ZKVM=0 NOTE_FUZZ=0
 FE_CHANGED=0
 
@@ -128,11 +128,6 @@ while IFS= read -r f; do
         clients/cli/*)                  GATE_CLI=1 ;;
         clients/python/*)               NOTE_PY=1 ;;
         proofs/zkvm/*)                  NOTE_ZKVM=1 ;;
-        # proofs/keys feeds src-tauri/build.rs (vkey/manifest blake3
-        # assertion) — a hand-touched vkey must fail a desktop build locally,
-        # not sail through to CI.
-        proofs/keys/*)                  GATE_PROOFS=1; IN_DESKTOP=1 ;;
-        proofs/*)                       GATE_PROOFS=1 ;;
         # pg-embed-local is a path dep of olympus-desktop: gate both.
         pg-embed-local/*)               GATE_PGE=1; IN_DESKTOP=1 ;;
         # Semgrep rule fixtures are never compiled; the semgrep CI job owns them.
@@ -192,13 +187,13 @@ RUST_GATED=0
 [ "$NOTE_FUZZ" = "1" ]   && note "fuzz workspace changed — nightly cargo-fuzz; CI covers it"
 
 if [ "$RUST_GATED" = "0" ] && [ "$FE_CHANGED" = "0" ] && \
-   [ "$GATE_PGE$GATE_VER_RUST$GATE_CLI$GATE_PROOFS$GATE_CTX_JSON" = "00000" ]; then
+   [ "$GATE_PGE$GATE_VER_RUST$GATE_CLI$GATE_CTX_JSON" = "0000" ]; then
     echo "No gated scopes changed relative to origin/main — skipping local CI gate."
     exit 0
 fi
 
 echo "scope: rust=[${SCOPE_DESC:-none}] frontend=$FE_CHANGED" \
-     "pg-embed=$GATE_PGE verifiers-rust=$GATE_VER_RUST cli=$GATE_CLI proofs=$GATE_PROOFS" \
+     "pg-embed=$GATE_PGE verifiers-rust=$GATE_VER_RUST cli=$GATE_CLI" \
      "context-json=$GATE_CTX_JSON"
 
 if [ "${OLYMPUS_PREPUSH_PLAN:-0}" = "1" ]; then
@@ -216,7 +211,6 @@ if [ "${OLYMPUS_PREPUSH_PLAN:-0}" = "1" ]; then
     [ "$GATE_VER_RUST" = "1" ] && echo "  cargo test --manifest-path verifiers/rust/Cargo.toml --quiet"
     [ "$GATE_PGE" = "1" ] && echo "  cargo test --locked --manifest-path pg-embed-local/Cargo.toml --lib --no-default-features --features rt_tokio --quiet"
     [ "$GATE_CLI" = "1" ] && echo "  cargo nextest run --locked --manifest-path clients/cli/Cargo.toml --all-features"
-    [ "$GATE_PROOFS" = "1" ] && echo "  node --test proofs/test/"
     [ "$FE_CHANGED" = "1" ] && echo "  (parallel) frontend tsc -b / eslint / vite build"
     exit 0
 fi
@@ -323,14 +317,6 @@ fi
 if [ "$GATE_CLI" = "1" ]; then
     run_check "clients/cli tests" \
         cargo nextest run --locked --manifest-path clients/cli/Cargo.toml --all-features
-fi
-
-if [ "$GATE_PROOFS" = "1" ]; then
-    # Fast: the proofs helper tests.
-    # Bare `node --test` (auto-discovers ./test) — an explicit `test/` dir arg
-    # is treated as a module path by node 24 on Windows and MODULE_NOT_FOUNDs.
-    run_check "proofs JS tests (node --test)" \
-        bash -c 'cd proofs && node --test'
 fi
 
 # ── Join the frontend gates ──────────────────────────────────────────────────
