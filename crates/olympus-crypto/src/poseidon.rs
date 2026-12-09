@@ -56,8 +56,8 @@ pub enum PoseidonError {
 const DOMAIN_LEAF: u64 = 1;
 /// Domain tag for Poseidon Merkle internal nodes (audit L-4 NODE=2 split).
 /// The single source of truth: referenced as the `domain` argument threaded
-/// through
-/// `src-tauri/src/zk/poseidon.rs` and the redaction fold in `zk/segment.rs`.
+/// through `src-tauri/src/zk/poseidon.rs` and the redaction fold in
+/// `zk/segment.rs`.
 /// Distinct from [`DOMAIN_LEAF`] so leaf and node hashes can never collide.
 pub const DOMAIN_NODE: u64 = 2;
 /// Domain tag for Poseidon commitment chains.
