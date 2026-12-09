@@ -1,3 +1,6 @@
+> **ARCHIVED (2026-12-09).** Shipped. The 3.1.0 host and guest bump, the
+> digest-pinned tests and the image-ID move are complete; kept as the record.
+
 # Plan (for review): RISC Zero 3.1 receipt migration
 
 **Status:** Core bump merged in [#1752](https://github.com/OlympusLedgerOrg/Olympus/pull/1752)

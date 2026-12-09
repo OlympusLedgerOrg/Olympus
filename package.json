@@ -30,10 +30,11 @@
     "serena:ignores:test": "node --test tools/serena/test/sync-ignores.test.mjs",
     "verify-gate:test": "node --test tools/verify-gate/verify.test.mjs",
     "route-log:test": "node --test tools/agent-policy/log.test.mjs",
+    "model-router:test": "node --test tools/model-router/route.test.mjs",
     "agent-policy:test": "node --test tools/agent-policy/policy.test.mjs",
     "prework:test": "node --test tools/prework/prework.test.mjs",
     "route-report:test": "python tools/agent-policy/test_route_report.py",
-    "tooling:check": "pnpm lockfile:check && pnpm lockfile:test && pnpm format:check && pnpm taplo:test && pnpm license:headers && pnpm license:headers:test && pnpm qwen-local:test && pnpm serena:test && pnpm serena:ignores:test && pnpm serena:ignores:check && pnpm verify-gate:test && pnpm route-log:test && pnpm agent-policy:test && pnpm prework:test && pnpm route-report:test && pnpm release-actions:check && pnpm release-actions:test && pnpm release-assets:test && pnpm preview-channel:check && pnpm preview-channel:test && pnpm hooks:test && pnpm pr-scope:test && pnpm gate-integrity:test"
+    "tooling:check": "pnpm lockfile:check && pnpm lockfile:test && pnpm format:check && pnpm taplo:test && pnpm license:headers && pnpm license:headers:test && pnpm qwen-local:test && pnpm serena:test && pnpm serena:ignores:test && pnpm serena:ignores:check && pnpm verify-gate:test && pnpm route-log:test && pnpm model-router:test && pnpm agent-policy:test && pnpm prework:test && pnpm route-report:test && pnpm release-actions:check && pnpm release-actions:test && pnpm release-assets:test && pnpm preview-channel:check && pnpm preview-channel:test && pnpm hooks:test && pnpm pr-scope:test && pnpm gate-integrity:test"
   },
   "devDependencies": {
     "prettier": "^3.10.2",

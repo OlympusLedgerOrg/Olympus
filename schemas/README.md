@@ -55,11 +55,6 @@ Defines the versioned envelope for a proof asset. It wraps a `verification_bundl
 ### dataset_asset.json
 Defines the versioned envelope for dataset-level assets. It provides dataset descriptors and the same core commitment fields used by proof assets, while preserving the existing verification bundle as a nested primitive.
 
-## Governance Artifacts
-
-### revenue_distribution.json (moved to docs/)
-The revenue distribution schema has been moved to `docs/revenue_distribution.json` as it is a governance/transparency document rather than a protocol schema. See that file and `examples/revenue_distribution_v1.json` for the current distribution model.
-
 ## Ownership Map
 
 The Rust types in `src-tauri/` (Axum handlers under `src-tauri/src/api/`) and

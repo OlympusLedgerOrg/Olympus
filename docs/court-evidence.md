@@ -449,7 +449,7 @@ Consequence for rotation:
   roadmap item, not a v0.10 promise.**
 
 The audit reports in
-[`docs/SECURITY_AUDIT_REPORT_V5.md`](SECURITY_AUDIT_REPORT_V5.md)
+[`docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md`](audits/archive/SECURITY_AUDIT_REPORT_V5.md)
 describe the threat model the code is hardened against; the
 2026-06-02 follow-up audit is summarised inline in §0 above.
 
