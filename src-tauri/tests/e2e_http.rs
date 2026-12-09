@@ -423,7 +423,7 @@ async fn e2e_endpoint_sweep() {
     // ── Invariant: ZK /zk/verify guards ──────────────────────────────────────
     let zk_noauth = c
         .post(t.url("/zk/verify"))
-        .json(&json!({ "circuit": "document_existence", "proofJson": "{}", "publicSignals": ["1","0","1"] }))
+        .json(&json!({ "circuit": "unified_section_commitment_inclusion_root", "proofJson": "{}", "publicSignals": ["7","1","2","1","0"] }))
         .send()
         .await
         .expect("zk noauth");
@@ -438,7 +438,7 @@ async fn e2e_endpoint_sweep() {
     let zk_h2 = c
         .post(t.url("/zk/verify"))
         .header("x-api-key", &t.api_key)
-        .json(&json!({ "circuit": "document_existence", "proofJson": "{}", "publicSignals": ["1","0","0"] }))
+        .json(&json!({ "circuit": "unified_section_commitment_inclusion_root", "proofJson": "{}", "publicSignals": ["7","1","2","0","0"] }))
         .send()
         .await
         .expect("zk h2");
@@ -469,7 +469,7 @@ async fn e2e_endpoint_sweep() {
     // is auth-gated / not silently open.
     let zk_prove_noauth = c
         .post(t.url("/zk/prove"))
-        .json(&json!({ "circuit": "document_existence" }))
+        .json(&json!({ "circuit": "unified_section_commitment_inclusion_root" }))
         .send()
         .await
         .expect("zk prove noauth");

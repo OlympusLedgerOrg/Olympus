@@ -1,3 +1,7 @@
+> **ARCHIVED (2026-12-09).** Shipped 2026-08-15. The plan describes the live
+> `preview` channel and is kept as its design rationale; the Groth16 ceremony it
+> shipped was retired by ADR-0045.
+
 # Plan (for review): `preview` release channel
 
 **Status:** Shipped 2026-08-15. All four PRs from §12 landed as
@@ -682,7 +686,7 @@ step of `preview-preflight` reads the **git-tracked** manifests
 ::error::Committed ceremony is no longer a development ceremony
 (document_existence: olympus-mainnet-2026Q4). The preview channel is obsolete —
 cut a v* tag and delete .github/workflows/tauri-preview.yml. See
-docs/plans/preview-release-channel.md §10.
+docs/archive/preview-release-channel.md §10.
 ```
 
 That turns "the ceremony landed" into an immediate, self-explaining CI failure on

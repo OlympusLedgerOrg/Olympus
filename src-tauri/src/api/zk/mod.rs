@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::AppState;
 use crate::zk::proof::parse_signals_slice;
-use crate::zk::verify::{existence_verifier, unified_verifier};
+use crate::zk::verify::unified_verifier;
 
 #[cfg(feature = "federation")]
 const MAX_CONCURRENT_PUBLIC_VERIFICATIONS: usize = 4;
@@ -77,6 +77,10 @@ fn retired_unified_canonicalization_error() -> ApiError {
 
 /// Retired circuit identifier, kept only to answer it with a precise 410.
 const RETIRED_NON_EXISTENCE_ID: &str = "non_existence";
+
+/// Retired circuit identifier (ADR-0045 step 4), kept only to answer it with a
+/// precise 410. Its proof restated a path the caller already held beside it.
+const RETIRED_DOCUMENT_EXISTENCE_ID: &str = "document_existence";
 
 /// OLY-H2, then ADR-0045: the `non_existence` circuit proved absence from a
 /// *caller-supplied* Poseidon SMT root that nothing bound to the signed BLAKE3
@@ -147,6 +151,16 @@ struct VerifyResponse {
     circuit: String,
 }
 
+fn retired_document_existence_error() -> ApiError {
+    err(
+        StatusCode::GONE,
+        "document_existence is retired (ADR-0045): record existence is now the \
+         signed depth-20 snapshot path itself, verified offline with no Groth16 \
+         proof. Fetch it from GET /monitor/proof/{content_hash} and verify it \
+         against a trust anchor from GET /monitor/checkpoint-authorities",
+    )
+}
+
 fn ensure_bounded(field: &'static str, actual: usize, maximum: usize) -> Result<(), ApiError> {
     if actual > maximum {
         return Err(err(
@@ -159,7 +173,7 @@ fn ensure_bounded(field: &'static str, actual: usize, maximum: usize) -> Result<
 
 fn expected_public_signal_count(circuit: &str) -> Result<usize, ApiError> {
     match circuit {
-        "document_existence" => Ok(3),
+        RETIRED_DOCUMENT_EXISTENCE_ID => Err(retired_document_existence_error()),
         RETIRED_NON_EXISTENCE_ID => Err(retired_non_existence_error()),
         UNIFIED_CANONICALIZATION_ID | UNIFIED_SECTION_COMMITMENT_ID => Ok(5),
         RETIRED_UNIFIED_CANONICALIZATION_ID => Err(retired_unified_canonicalization_error()),
@@ -311,23 +325,7 @@ async fn verify_request(
             .map_err(|_| err(StatusCode::BAD_REQUEST, "public signal encoding is invalid"))?;
 
         let valid = match circuit.as_str() {
-            "document_existence" => {
-                // Audit H-2: the circuit's `leafIndex < treeSize` bounds
-                // check is disabled when `treeSize == 0`. The circuit's
-                // own docstring says off-chain verifiers MUST reject
-                // `treeSize == 0` unless `root` is the empty-tree root.
-                // Public signal order: [root, leafIndex, treeSize].
-                enforce_empty_tree_invariant(&signals, 0, 2)?;
-                existence_verifier()
-                    .map_err(|_| {
-                        err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "verification key is unavailable",
-                        )
-                    })?
-                    .verify(&proof_json, &signals)
-                    .map_err(|_| err(StatusCode::BAD_REQUEST, "proof encoding is invalid"))?
-            }
+            RETIRED_DOCUMENT_EXISTENCE_ID => return Err(retired_document_existence_error()),
             RETIRED_NON_EXISTENCE_ID => return Err(retired_non_existence_error()),
             RETIRED_UNIFIED_CANONICALIZATION_ID => {
                 return Err(retired_unified_canonicalization_error())
@@ -578,10 +576,11 @@ use crate::zk::proof::fr_to_decimal;
 /// and runs before any artifact lookup or native proving work.
 #[cfg(feature = "prover")]
 fn validate_prove_request(req: &ProveRequest) -> Result<(), ApiError> {
-    if req.circuit == RETIRED_NON_EXISTENCE_ID {
-        return Err(retired_non_existence_error());
+    match req.circuit.as_str() {
+        RETIRED_NON_EXISTENCE_ID => Err(retired_non_existence_error()),
+        RETIRED_DOCUMENT_EXISTENCE_ID => Err(retired_document_existence_error()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(feature = "prover")]
@@ -599,7 +598,7 @@ async fn prove(
     }
 
     // Refuse before artifacts are resolved or native prover work is queued, so
-    // the answer is 501 rather than a 503 that depends on which keys happen to
+    // the answer is 410 rather than a 503 that depends on which keys happen to
     // be staged.
     validate_prove_request(&req)?;
 
@@ -673,7 +672,7 @@ async fn prove(
         use crate::zk::Circuit;
 
         let circuit = match circuit_name.as_str() {
-            "document_existence" => Circuit::DocumentExistence,
+            RETIRED_DOCUMENT_EXISTENCE_ID => return Err(retired_document_existence_error()),
             RETIRED_NON_EXISTENCE_ID => return Err(retired_non_existence_error()),
             RETIRED_UNIFIED_CANONICALIZATION_ID => {
                 return Err(retired_unified_canonicalization_error())
@@ -718,12 +717,6 @@ async fn prove(
 
         let (proof, public_signals, canonicalization_output): (_, _, Option<(String, String)>) =
             match circuit_name.as_str() {
-                "document_existence" => {
-                    let w = parse::parse_existence_witness(&witness_val)?;
-                    let output = crate::zk::prove::prove_existence(&w, &wasm, &r1cs, &zkey)
-                        .map_err(prove_err)?;
-                    (output.0, output.1, None)
-                }
                 UNIFIED_SECTION_COMMITMENT_ID => {
                     let w = parse::parse_unified_witness(&witness_val)?;
                     enforce_empty_tree_invariant(&w.public_signals(), 1, 3)?;
@@ -896,27 +889,23 @@ mod tests {
 
     #[test]
     fn verify_preflight_enforces_circuit_specific_signal_arity() {
-        for (circuit, count) in [
-            ("document_existence", 3),
-            (UNIFIED_SECTION_COMMITMENT_ID, 5),
-        ] {
-            assert!(validate_verify_request(&verification_request(circuit, count)).is_ok());
-            let error = validate_verify_request(&verification_request(circuit, count - 1))
-                .expect_err("wrong arity must fail before dispatch");
-            assert_eq!(error.0, StatusCode::BAD_REQUEST);
-        }
+        let circuit = UNIFIED_SECTION_COMMITMENT_ID;
+        assert!(validate_verify_request(&verification_request(circuit, 5)).is_ok());
+        let error = validate_verify_request(&verification_request(circuit, 4))
+            .expect_err("wrong arity must fail before dispatch");
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
     }
 
     #[test]
     fn verify_preflight_rejects_oversized_fields_before_dispatch() {
-        let mut request = verification_request("document_existence", 3);
+        let mut request = verification_request(UNIFIED_SECTION_COMMITMENT_ID, 5);
         request.proof_json = "x".repeat(MAX_PROOF_JSON_BYTES + 1);
         assert_eq!(
             validate_verify_request(&request).unwrap_err().0,
             StatusCode::PAYLOAD_TOO_LARGE
         );
 
-        let mut request = verification_request("document_existence", 3);
+        let mut request = verification_request(UNIFIED_SECTION_COMMITMENT_ID, 5);
         request.public_signals[0] = "9".repeat(MAX_FIELD_DECIMAL_BYTES + 1);
         assert_eq!(
             validate_verify_request(&request).unwrap_err().0,
@@ -975,13 +964,60 @@ mod tests {
             &validate_prove_request(&retired).expect_err("a retired circuit must not be proved"),
         );
 
-        // The policy is specific to the retired circuit.
-        let anchored = ProveRequest {
+        // The policy is specific to the retired circuits.
+        let live = ProveRequest {
+            circuit: UNIFIED_SECTION_COMMITMENT_ID.to_owned(),
+            keys_dir: None,
+            witness: serde_json::json!({}),
+        };
+        assert!(validate_prove_request(&live).is_ok());
+    }
+
+    /// `document_existence` must answer 410 and name where the path evidence
+    /// moved, not fall through to "unknown circuit" or reach a verifier.
+    fn assert_retired_document_existence(error: &ApiError) {
+        assert_eq!(error.0, StatusCode::GONE);
+        let detail = api_error_detail(error);
+        assert!(
+            detail.contains("document_existence is retired")
+                && detail.contains("/monitor/proof/{content_hash}"),
+            "detail must say the circuit is retired and where the path moved: {detail}"
+        );
+    }
+
+    #[cfg(feature = "prover")]
+    #[test]
+    fn prove_answers_gone_for_the_retired_document_existence_circuit() {
+        let retired = ProveRequest {
             circuit: "document_existence".to_owned(),
             keys_dir: None,
             witness: serde_json::json!({}),
         };
-        assert!(validate_prove_request(&anchored).is_ok());
+        assert_retired_document_existence(
+            &validate_prove_request(&retired).expect_err("a retired circuit must not be proved"),
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_answers_gone_for_the_retired_document_existence_circuit() {
+        // 3 was the live arity and ["1","0","0"] tripped H-2; neither the
+        // arity check nor H-2 nor a verifier may run before the 410.
+        for signals in [vec!["1", "0", "1"], vec!["1", "0", "0"], vec![]] {
+            let request = VerifyRequest {
+                circuit: "document_existence".to_owned(),
+                proof_json: "{}".to_owned(),
+                public_signals: signals.into_iter().map(str::to_owned).collect(),
+                canonicalization_receipt: None,
+                source_commitment: None,
+            };
+            assert_retired_document_existence(
+                &validate_verify_request(&request).expect_err("preflight must refuse it"),
+            );
+            match verify_request(request, None).await {
+                Ok(_) => panic!("a retired circuit must never verify"),
+                Err(error) => assert_retired_document_existence(&error),
+            }
+        }
     }
 
     #[tokio::test]

@@ -23,7 +23,7 @@ const PRE_V1_NOTICE =
 // Shown in addition to PRE_V1_NOTICE on preview builds. Preview installers are
 // built from a single-contributor development trusted setup, so their proofs
 // carry no soundness guarantee — that is a stronger claim than "pre-v1" and
-// needs saying separately. See docs/plans/preview-release-channel.md.
+// needs saying separately. See docs/archive/preview-release-channel.md.
 const PREVIEW_NOTICE =
   "PREVIEW BUILD — NOT FOR PRODUCTION USE: built from a single-contributor development trusted setup, so proofs from this build carry no soundness guarantee. Do not use it to record evidence you intend to rely on.";
 

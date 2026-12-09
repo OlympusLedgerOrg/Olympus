@@ -386,6 +386,58 @@ pub fn verify_smt_inclusion(proof: &SmtInclusionProof) -> bool {
     smt_walk_and_check(&path_bits, &proof.siblings, leaf, &proof.root_hash)
 }
 
+/// Bits of the shard prefix at the top of every SMT key (ADR-0005). The node at
+/// this depth along a shard's prefix is the shard subtree root that
+/// `SmtRootAttestation` signs (ADR-0044). Mirrors
+/// `olympus_crypto::smt::SHARD_PREFIX_BITS`.
+const SMT_SHARD_PREFIX_BITS: usize = 64;
+
+/// Verify an SMT inclusion proof against a signed **shard subtree** root
+/// rather than the proof's own global `root_hash`. Mirrors
+/// `olympus_crypto::smt::verify_existence_proof_against_shard_root`: only the
+/// leaf-side `256 - 64 = 192` siblings are folded, because the shard root is
+/// the node those 192 steps reach; the remaining 64 siblings lead to the
+/// global root, which nothing signs.
+///
+/// `shard_id` must equal the leaf's own `shard_id` and hash to the key's
+/// prefix, so a proof cannot be relabelled to another shard's signed root.
+pub fn verify_smt_inclusion_against_shard_root(
+    proof: &SmtInclusionProof,
+    shard_id: &str,
+    shard_root: &[u8; 32],
+) -> bool {
+    if proof.siblings.len() != 256
+        || proof.shard_id.is_empty()
+        || proof.parser_id.is_empty()
+        || proof.canonical_parser_version.is_empty()
+        || proof.model_hash.is_empty()
+        || proof.shard_id != shard_id
+        || !shard_id_matches_key(&proof.shard_id, &proof.key)
+    {
+        return false;
+    }
+    let path_bits = key_to_path_bits(&proof.key);
+    let mut current = smt_leaf_hash(
+        &proof.shard_id,
+        &proof.key,
+        &proof.value_hash,
+        &proof.parser_id,
+        &proof.canonical_parser_version,
+        &proof.model_hash,
+    );
+    for (i, sib) in proof.siblings[..256 - SMT_SHARD_PREFIX_BITS]
+        .iter()
+        .enumerate()
+    {
+        current = if path_bits[255 - i] == 0 {
+            merkle_parent_hash(&current, sib)
+        } else {
+            merkle_parent_hash(sib, &current)
+        };
+    }
+    &current == shard_root
+}
+
 /// Verify an SMT non-inclusion proof. Returns `false` for any input-validation
 /// failure.
 pub fn verify_smt_non_inclusion(proof: &SmtNonInclusionProof) -> bool {
@@ -950,5 +1002,108 @@ mod tests {
         let mut p = base.clone();
         p.siblings[100][0] ^= 0x01;
         assert!(!verify_smt_non_inclusion(&p), "corrupted sibling must fail");
+    }
+
+    /// The `shard_scoped_proof` block of the Python SDK's vector file, which
+    /// `crates/olympus-manifest/examples/gen_python_vectors.rs` generates from
+    /// `olympus_crypto::smt::SparseMerkleTree` (a two-shard tree) and CI diffs
+    /// against a fresh generation. The shard roots are the Rust source of
+    /// truth, not recomputed here.
+    pub(crate) fn shard_scoped_vector() -> (SmtInclusionProof, String, [u8; 32], [u8; 32]) {
+        let all: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../clients/python/tests/vectors.json"
+        )))
+        .expect("vectors.json parses");
+        let v = &all["shard_scoped_proof"];
+        let bytes32 = |value: &serde_json::Value| -> [u8; 32] {
+            let list: Vec<u8> = value
+                .as_array()
+                .expect("byte array")
+                .iter()
+                .map(|b| u8::try_from(b.as_u64().expect("byte")).expect("u8"))
+                .collect();
+            list.try_into().expect("32 bytes")
+        };
+        let hex32 = |value: &serde_json::Value| -> [u8; 32] {
+            let mut out = [0u8; 32];
+            hex::decode_to_slice(value.as_str().expect("hex"), &mut out).expect("hex32");
+            out
+        };
+        let e = &v["existence_proof"];
+        let proof = SmtInclusionProof {
+            key: bytes32(&e["key"]),
+            value_hash: bytes32(&e["value_hash"]),
+            shard_id: e["shard_id"].as_str().unwrap().to_owned(),
+            parser_id: e["parser_id"].as_str().unwrap().to_owned(),
+            canonical_parser_version: e["canonical_parser_version"].as_str().unwrap().to_owned(),
+            model_hash: e["model_hash"].as_str().unwrap().to_owned(),
+            siblings: e["siblings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(bytes32)
+                .collect(),
+            root_hash: bytes32(&e["root_hash"]),
+        };
+        (
+            proof,
+            v["existence_shard_id"].as_str().unwrap().to_owned(),
+            hex32(&v["shard_a_root"]),
+            hex32(&v["shard_b_root"]),
+        )
+    }
+
+    #[test]
+    fn shard_root_inclusion_matches_the_rust_generated_vector() {
+        let (proof, shard, shard_a_root, shard_b_root) = shard_scoped_vector();
+        assert!(verify_smt_inclusion_against_shard_root(
+            &proof,
+            &shard,
+            &shard_a_root
+        ));
+        // The full proof still verifies against its own global root, and the
+        // global root is not the signed shard root.
+        assert!(verify_smt_inclusion(&proof));
+        assert_ne!(proof.root_hash, shard_a_root);
+        assert!(!verify_smt_inclusion_against_shard_root(
+            &proof,
+            &shard,
+            &proof.root_hash
+        ));
+        // Another shard's genuine root does not accept it.
+        assert!(!verify_smt_inclusion_against_shard_root(
+            &proof,
+            &shard,
+            &shard_b_root
+        ));
+    }
+
+    #[test]
+    fn shard_root_inclusion_folds_exactly_the_leaf_side_192_siblings() {
+        let (proof, shard, root, _) = shard_scoped_vector();
+        // A flipped bit in the last leaf-side sibling breaks the fold...
+        let mut p = proof.clone();
+        p.siblings[191][0] ^= 0x01;
+        assert!(!verify_smt_inclusion_against_shard_root(&p, &shard, &root));
+        // ...while one above the shard node (index 192+) is not consulted,
+        // because the signed shard root sits below it.
+        let mut p = proof.clone();
+        p.siblings[192][0] ^= 0x01;
+        assert!(verify_smt_inclusion_against_shard_root(&p, &shard, &root));
+    }
+
+    #[test]
+    fn shard_root_inclusion_refuses_a_relabelled_or_altered_leaf() {
+        let (proof, shard, root, _) = shard_scoped_vector();
+        assert!(!verify_smt_inclusion_against_shard_root(
+            &proof, "shard-b", &root
+        ));
+        let mut p = proof.clone();
+        p.value_hash[0] ^= 0x01;
+        assert!(!verify_smt_inclusion_against_shard_root(&p, &shard, &root));
+        let mut p = proof.clone();
+        p.siblings.pop();
+        assert!(!verify_smt_inclusion_against_shard_root(&p, &shard, &root));
     }
 }
