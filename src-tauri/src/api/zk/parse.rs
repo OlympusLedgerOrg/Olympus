@@ -37,58 +37,6 @@ fn check_witness_array_len(field: &str, len: usize) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub(super) fn parse_existence_witness(
-    v: &serde_json::Value,
-) -> Result<crate::zk::witness::ExistenceWitness, ApiError> {
-    let root = parse_fr(
-        v.get("root")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing witness.root"))?,
-    )
-    .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("root: {e}")))?;
-
-    let leaf = parse_fr(
-        v.get("leaf")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing witness.leaf"))?,
-    )
-    .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("leaf: {e}")))?;
-
-    let leaf_index = v
-        .get("leafIndex")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing witness.leafIndex"))?;
-    let tree_size = v
-        .get("treeSize")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing witness.treeSize"))?;
-
-    let path_elements = parse_fr_array(v, "pathElements")?;
-    let path_indices_arr = v
-        .get("pathIndices")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing witness.pathIndices"))?;
-    check_witness_array_len("pathIndices", path_indices_arr.len())?;
-    let path_indices = path_indices_arr
-        .iter()
-        .map(|v| {
-            v.as_u64()
-                .and_then(|n| u8::try_from(n).ok())
-                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "pathIndices: not u8"))
-        })
-        .collect::<Result<Vec<u8>, _>>()?;
-
-    crate::zk::witness::ExistenceWitness::new(
-        root,
-        leaf_index,
-        tree_size,
-        leaf,
-        path_elements,
-        path_indices,
-    )
-    .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("witness: {e}")))
-}
-
 fn parse_fr_array(v: &serde_json::Value, field: &str) -> Result<Vec<ark_bn254::Fr>, ApiError> {
     let arr = v
         .get(field)
@@ -230,81 +178,6 @@ mod tests {
         }
     }
 
-    // ── parse_existence_witness ────────────────────────────────────────────
-
-    #[test]
-    fn existence_happy_path() {
-        // `ExistenceWitness::new` enforces `path_*.len() == DEPTH` (20), so a
-        // witness that parses all the way through must supply a full path.
-        let depth = crate::zk::witness::existence::DEPTH;
-        let path_elements: Vec<&str> = std::iter::repeat_n(FR_ONE, depth).collect();
-        let path_indices: Vec<u8> = vec![0u8; depth];
-        let v = json!({
-            "root": FR_ONE,
-            "leaf": FR_ONE,
-            "leafIndex": 0,
-            "treeSize": 1,
-            "pathElements": path_elements,
-            "pathIndices": path_indices,
-        });
-        let w = parse_existence_witness(&v).expect("valid existence witness should parse");
-        assert_eq!(w.path_elements.len(), depth);
-        assert_eq!(w.path_indices.len(), depth);
-    }
-
-    #[test]
-    fn existence_missing_root_is_400() {
-        let v = json!({
-            "leaf": FR_ONE,
-            "leafIndex": 0,
-            "treeSize": 1,
-            "pathElements": [FR_ONE],
-            "pathIndices": [0],
-        });
-        assert_err_status(parse_existence_witness(&v), StatusCode::BAD_REQUEST);
-    }
-
-    #[test]
-    fn existence_path_index_out_of_u8_range_is_400() {
-        let v = json!({
-            "root": FR_ONE,
-            "leaf": FR_ONE,
-            "leafIndex": 0,
-            "treeSize": 1,
-            "pathElements": [FR_ONE],
-            "pathIndices": [256], // > u8::MAX
-        });
-        assert_err_status(parse_existence_witness(&v), StatusCode::BAD_REQUEST);
-    }
-
-    #[test]
-    fn existence_path_indices_not_encoding_leaf_index_is_400() {
-        // Full-depth, binary, in-bounds — but the bits encode position 0 while
-        // the witness claims leafIndex 1. `ExistenceWitness::new` must reject
-        // it as an index mismatch, not let it through to the prover.
-        let depth = crate::zk::witness::existence::DEPTH;
-        let path_elements: Vec<&str> = std::iter::repeat_n(FR_ONE, depth).collect();
-        let v = json!({
-            "root": FR_ONE,
-            "leaf": FR_ONE,
-            "leafIndex": 1,
-            "treeSize": 2,
-            "pathElements": path_elements,
-            "pathIndices": vec![0u8; depth],
-        });
-        match parse_existence_witness(&v) {
-            Ok(_) => panic!("expected 400 for mismatched pathIndices, got Ok"),
-            Err((status, body)) => {
-                assert_eq!(status, StatusCode::BAD_REQUEST);
-                let msg = body.0["error"].as_str().unwrap_or_default();
-                assert!(
-                    msg.contains("reconstruct leaf index 0") && msg.contains("leaf_index is 1"),
-                    "rejected for the wrong reason: {msg}"
-                );
-            }
-        }
-    }
-
     // ── parse_unified_witness ─────────────────────────────────────────────
 
     fn unified_json_with_ledger_key(ledger_key: Vec<u8>) -> serde_json::Value {
@@ -352,15 +225,11 @@ mod tests {
         // A `pathElements` array one past the cap must trip the F-13 guard
         // with PAYLOAD_TOO_LARGE, before per-element Fr parsing.
         let big: Vec<&str> = std::iter::repeat_n(FR_ONE, MAX_WITNESS_ARRAY_LEN + 1).collect();
-        let v = json!({
-            "root": FR_ONE,
-            "leaf": FR_ONE,
-            "leafIndex": 0,
-            "treeSize": 1,
-            "pathElements": big,
-            "pathIndices": [0],
-        });
-        assert_err_status(parse_existence_witness(&v), StatusCode::PAYLOAD_TOO_LARGE);
+        let v = json!({ "pathElements": big });
+        assert_err_status(
+            parse_fr_array(&v, "pathElements"),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        );
     }
 
     #[test]
