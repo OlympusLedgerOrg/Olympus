@@ -342,7 +342,7 @@ fn extra_prod_gates_prod_refuses_dev_ceremony_id() {
     assert!(err.contains("A-4"), "error must cite finding: {err}");
 }
 
-/// T4 (docs/plans/preview-release-channel.md §9): the ceremony manifests
+/// T4 (docs/archive/preview-release-channel.md §9): the ceremony manifests
 /// this binary **actually embeds** are a single-contributor `olympus-dev-*`
 /// ceremony, and production mode refuses them.
 ///
@@ -396,7 +396,7 @@ fn embedded_ceremony_manifests_are_dev_and_refused_in_production() {
             manifest.ceremony_id.starts_with("olympus-dev-"),
             "embedded {circuit} manifest carries ceremony_id={:?}. If the real \
              multi-party ceremony has landed, retire the preview channel \
-             (docs/plans/preview-release-channel.md §10) instead of relaxing \
+             (docs/archive/preview-release-channel.md §10) instead of relaxing \
              this assertion.",
             manifest.ceremony_id
         );

@@ -133,7 +133,7 @@ A: [Threat Model](threat-model.md) (mitigations) + [Evidence Pack](court-evidenc
 A: Olympus is designed for high-stakes use (court, journalism, investigation). The docs prove that every design choice is intentional and auditable. See [Governance](governance.md) for why transparency matters.
 
 **Q: Where's the code?**  
-A: `../src-tauri/` (Tauri desktop app), `../crates/` (Rust crypto & prover), `../app/` (React frontend), `../proofs/` (Circom circuits).
+A: `../src-tauri/` (Tauri desktop app), `../crates/` (Rust crypto & prover), `../app/` (React frontend), `../proofs/` (RISC Zero canonicalization guest; Groth16 is retired).
 
 **Q: How do I run the tests?**  
 A: [Coverage](coverage.md) explains the test suite and how to run it locally.
@@ -161,6 +161,8 @@ A: See [../SECURITY.md](../SECURITY.md) for coordinated disclosure.
 | [dataset-provenance.md](dataset-provenance.md) | Dataset providers, auditors | 15 min | Canonical dataset-provenance overview |
 | [compliance/eu-ai-act-mapping.md](compliance/eu-ai-act-mapping.md) | Dataset providers, counsel | 15 min | Training-data commitment → AI Act crosswalk |
 | [benchmarks/manifest-throughput.md](benchmarks/manifest-throughput.md) | Dataset engineers | 10 min | Manifest build/commit/proof costs |
+| [benchmarks/perf-baseline.md](benchmarks/perf-baseline.md) | Developers | 5 min | Reproducible hot-path performance baseline |
+| [audits/](audits/) | Auditors | varies | Security audit reports and index |
 | [../clients/cli/README.md](../clients/cli/README.md) | Dataset engineers | 10 min | Build, commit and prove dataset manifests |
 | [adr/](adr/)                                       | Architects, crypto experts | varies | Protocol design decisions                                    |
 | [plans/](plans/)                                   | Developers                 | varies | Live design references for in-flight work                    |
@@ -183,7 +185,7 @@ See [../issues/1079](https://github.com/OlympusLedgerOrg/Olympus/issues/1079) fo
 
 **Hard gates (must-fix before v1.0):**
 
-- Production Groth16 Phase 2 ceremony (3+ independent contributors)
+- Complete the ADR-0045 Groth16 retirement (steps 5–7)
 - Anchoring hardening (RFC 3161 parsing, Rekor key pinning, OpenTimestamps upgrade)
 
 **Quality gaps (should-fix):**

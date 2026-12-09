@@ -70,6 +70,21 @@ pub(super) async fn get_proof(
     _rl: RateLimit,
     Path(content_hash): Path<String>,
 ) -> Result<Json<MonitorProofResponse>, ApiError> {
+    load_existence_witness(&state, &content_hash)
+        .await
+        .map(Json)
+}
+
+/// Load and parse the stored existence witness for `content_hash`.
+///
+/// Shared by `GET /monitor/proof/{content_hash}` and
+/// `GET /ingest/records/hash/{hash}/inclusion` (ADR-0045 step 4), so the two
+/// routes cannot disagree about what a stored snapshot means or which rows
+/// are refused.
+pub(crate) async fn load_existence_witness(
+    state: &AppState,
+    content_hash: &str,
+) -> Result<MonitorProofResponse, ApiError> {
     let content_hash = content_hash.trim().to_lowercase();
     if content_hash.len() != 64 || !content_hash.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(err(
@@ -161,7 +176,7 @@ pub(super) async fn get_proof(
             )
         });
 
-    Ok(Json(MonitorProofResponse {
+    Ok(MonitorProofResponse {
         content_hash,
         proof_id: row.proof_id,
         shard_id: row.shard_id,
@@ -176,5 +191,5 @@ pub(super) async fn get_proof(
         signature_s: snapshot.signature_s,
         signed_at_unix: snapshot.signed_at_unix,
         server_reports_valid,
-    }))
+    })
 }

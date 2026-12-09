@@ -53,10 +53,7 @@ const fileHook = {
 const auditHook = {
   stage: "idle" as const,
   bundleName: null,
-  parsed: null,
   witness: null,
-  result: null,
-  anchor: null,
   existence: null,
   error: null,
   onBundleFile: vi.fn(),
