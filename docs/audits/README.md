@@ -20,4 +20,5 @@ when the code changes; a later round supersedes an earlier one.
 | [Federation, ingest, verifiers](2026-04-19-federation-ingest-verifiers.md) | 2026-04-19 | Quorum, parser provenance, cross-language parity. |
 | [External audit scope](manifest-external-audit-scope.md) | — | Scope brief; engagement pending. |
 
-Earlier rounds (V1–V5) are frozen in [`archive/`](archive/).
+Earlier rounds (V1–V5) are frozen: V1–V4 are in [`archive/`](archive/); V5 is at
+`docs/SECURITY_AUDIT_REPORT_V5.md` or, once filed, in `archive/`.
