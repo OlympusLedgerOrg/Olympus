@@ -999,9 +999,19 @@ mod tests {
         let actual = [0xabu8; 32];
         let expected = hex::encode(actual);
         assert!(verify_source_commitment(&expected, &actual).is_ok());
-        assert!(verify_source_commitment(&expected.to_uppercase(), &actual).is_err());
-        assert!(verify_source_commitment(&expected[..62], &actual).is_err());
-        assert!(verify_source_commitment(&"00".repeat(32), &actual).is_err());
+        let malformed = "sourceCommitment must be exactly 64 lowercase hexadecimal characters";
+        for (bad, why) in [
+            (expected.to_uppercase(), malformed),
+            (expected[..62].to_owned(), malformed),
+            (
+                "00".repeat(32),
+                "sourceCommitment does not match the canonicalization receipt",
+            ),
+        ] {
+            let e = verify_source_commitment(&bad, &actual).expect_err(why);
+            assert_eq!(e.0, StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(api_error_detail(&e), why, "{bad}");
+        }
     }
 
     #[cfg(all(feature = "prover", feature = "zkvm-prover"))]
@@ -1013,6 +1023,13 @@ mod tests {
         assert_eq!(decode_canonicalization_source(&witness).unwrap(), b"{}");
 
         let noncanonical = serde_json::json!({ "sourceDocumentBase64": "e30" });
-        assert!(decode_canonicalization_source(&noncanonical).is_err());
+        // Unpadded base64 is refused by the decoder, not by a later step.
+        let e = decode_canonicalization_source(&noncanonical).expect_err("unpadded");
+        assert_eq!(e.0, StatusCode::BAD_REQUEST);
+        assert!(
+            api_error_detail(&e).starts_with("witness.sourceDocumentBase64: "),
+            "{}",
+            api_error_detail(&e)
+        );
     }
 }
