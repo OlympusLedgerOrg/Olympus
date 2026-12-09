@@ -272,7 +272,7 @@ repository, with links to the relevant source evidence.
 > proves the redacted artifact folds to `original_root`; the surrounding SMT
 > inclusion proof binds that root to the
 > document identity and ledger sequence. See
-> [`docs/SECURITY_AUDIT_REPORT_V5.md`](SECURITY_AUDIT_REPORT_V5.md).
+> [`docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md`](audits/archive/SECURITY_AUDIT_REPORT_V5.md).
 
 #### T4a — Dual-Anchor Binding Requirement
 
