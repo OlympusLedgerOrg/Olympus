@@ -93,6 +93,26 @@ describe("<IngestPage>", () => {
     expect(screen.queryByText(/64-character hex/)).not.toBeInTheDocument();
   });
 
+  it("clears the SAVED reset timer on unmount", () => {
+    // The 2s reset used to outlive the page. When the test environment was
+    // torn down first, the timer fired into a gone `window` and failed the
+    // run with an unhandled ReferenceError. Owning the timer and clearing it
+    // on unmount is also the real fix for navigating away mid-save.
+    vi.useFakeTimers();
+    try {
+      const view = render(<IngestPage />);
+      fireEvent.change(screen.getByPlaceholderText(/paste your API key/i), {
+        target: { value: VALID_KEY },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /SAVE KEY/i }));
+      expect(vi.getTimerCount()).toBe(1);
+      view.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("Save Key rejects a malformed key with the canonical error", async () => {
     render(<IngestPage />);
     await userEvent.type(screen.getByPlaceholderText(/paste your API key/i), "not-a-key");

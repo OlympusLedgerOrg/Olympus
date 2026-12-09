@@ -247,7 +247,12 @@ export function useAuditProof() {
             valid: false,
             proofMathValid: result.valid,
             signalsBindToSnapshot: false,
-            snapshotTrusted: false,
+            pathVerifiedOffline: false,
+            // The anchor fetch is part of what failed, so nothing was
+            // verified under any key — claiming a self-reported anchor here
+            // would overstate what happened.
+            anchorWasSelfReported: false,
+            reason: null,
             detail: `anchored verify failed: ${e instanceof Error ? e.message : String(e)}`,
           };
         }

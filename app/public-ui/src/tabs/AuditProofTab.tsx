@@ -239,18 +239,21 @@ export default function AuditProofTab({
                 anchor === null
                   ? "Bundle does not include a content_hash — cannot anchor the proof to a signed snapshot. Proof math alone says nothing about whether the root is one the operator ever committed to."
                   : anchor.valid
-                    ? "Proof's public signals (root, leafIndex, treeSize) bind to a server-stored snapshot signed by a trusted issuer. This is the real audit verdict — math + anchoring + trust."
+                    ? "Proof's public signals (root, leafIndex, treeSize) bind to the signed witness, and this browser folded the depth-20 path and checked the Baby Jubjub signature itself under a checkpoint-authority anchor. No server path verdict was trusted. The Groth16 proof math is still verified server-side via /zk/verify."
                     : `Anchored verify failed: ${anchor.detail}`
               }
             >
               {anchor === null
                 ? "⊘ ANCHOR_UNCHECKED  —  bundle has no content_hash"
                 : anchor.valid
-                  ? "✓ ANCHORED_TO_TRUSTED_SNAPSHOT"
+                  ? anchor.anchorWasSelfReported
+                    ? "✓ PATH_VERIFIED_OFFLINE  —  anchor self-reported by this node"
+                    : "✓ PATH_VERIFIED_OFFLINE  —  anchor pinned out-of-band"
                   : `✗ ANCHOR_FAILED  —  ${
                       [
                         !anchor.signalsBindToSnapshot && "signals don't bind",
-                        !anchor.snapshotTrusted && "snapshot untrusted",
+                        !anchor.pathVerifiedOffline &&
+                          (anchor.reason ? `path unverified: ${anchor.reason}` : "path unverified"),
                       ]
                         .filter(Boolean)
                         .join(" + ") || "see details"

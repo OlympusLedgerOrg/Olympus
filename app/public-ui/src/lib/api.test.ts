@@ -18,6 +18,28 @@ import {
 } from "./api";
 import type { RedactionFormat, ZkCircuit } from "./api";
 
+import snapshotVectorsRaw from "../../../../verifiers/test_vectors/snapshot_vectors.json?raw";
+
+interface SnapshotVector {
+  name: string;
+  content_hash: string;
+  original_root: string;
+  snapshot_root: string;
+  snapshot_index: number;
+  snapshot_size: number;
+  path_elements_hex: string[];
+  path_indices: number[];
+  signature_r8x: string;
+  signature_r8y: string;
+  signature_s: string;
+  signed_at_unix: number | null;
+}
+const snapshotFixture = JSON.parse(snapshotVectorsRaw) as {
+  authority_pubkey_x: string;
+  authority_pubkey_y: string;
+  vectors: SnapshotVector[];
+};
+
 function jsonResponse(body: unknown, init: ResponseInit = { status: 200 }): Response {
   return new Response(JSON.stringify(body), {
     headers: { "content-type": "application/json" },
@@ -259,10 +281,57 @@ describe("POST wrappers", () => {
 });
 
 describe("verifyAnchoredExistence", () => {
-  // Pre-compute the snapshot_root → BigInt decimal mapping the source uses.
-  // 0x10 == decimal "16".
-  const SNAPSHOT_ROOT_HEX = "10";
-  const SNAPSHOT_ROOT_DEC = "16";
+  // The witness is a real Rust-generated vector, so "verified offline" here
+  // means the same bytes `olympus_crypto::ledger_snapshot::verify_snapshot`
+  // accepts — not a locally contrived pass. Its snapshot root is hex while the
+  // circuit's public signal is a decimal Fr, so the expected signal is derived
+  // rather than hardcoded.
+  const V = snapshotFixture.vectors.find((c) => c.name === "v2_timestamped")!;
+  const SIGNALS = [
+    BigInt("0x" + V.snapshot_root).toString(),
+    String(V.snapshot_index),
+    String(V.snapshot_size),
+  ];
+  const PUBKEY = {
+    x: snapshotFixture.authority_pubkey_x,
+    y: snapshotFixture.authority_pubkey_y,
+  };
+
+  const witnessBody = () => ({
+    contentHash: V.content_hash,
+    proofId: "p1",
+    shardId: "files",
+    originalRoot: V.original_root,
+    snapshotRoot: V.snapshot_root,
+    snapshotIndex: V.snapshot_index,
+    snapshotSize: V.snapshot_size,
+    pathElementsHex: [...V.path_elements_hex],
+    pathIndices: [...V.path_indices],
+    signatureR8x: V.signature_r8x,
+    signatureR8y: V.signature_r8y,
+    signatureS: V.signature_s,
+    signedAtUnix: V.signed_at_unix,
+    serverReportsValid: true,
+  });
+
+  const anchorsBody = (entries?: unknown[]) => ({
+    role: "checkpoint_authority",
+    windowBounds: "inclusive",
+    selfReported: true,
+    entries: entries ?? [
+      { pubkey: PUBKEY, role: "checkpoint_authority", validFrom: null, validUntil: null },
+    ],
+  });
+
+  /** Mock the three calls the flow makes, in order. */
+  function mockFlow(opts: { proofValid?: boolean; anchors?: unknown[] } = {}) {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        jsonResponse({ valid: opts.proofValid ?? true, circuit: "document_existence" }),
+      )
+      .mockResolvedValueOnce(jsonResponse(witnessBody()))
+      .mockResolvedValueOnce(jsonResponse(anchorsBody(opts.anchors)));
+  }
 
   it("rejects non-document_existence circuits", async () => {
     await expect(
@@ -276,126 +345,142 @@ describe("verifyAnchoredExistence", () => {
     ).rejects.toThrow(/only supports document_existence/);
   });
 
-  it("returns valid=true when math + binding + snapshot all pass", async () => {
-    vi.mocked(fetch)
-      // First call: verifyZkProof
-      .mockResolvedValueOnce(jsonResponse({ valid: true, circuit: "document_existence" }))
-      // Second: snapshot verify
-      .mockResolvedValueOnce(
-        jsonResponse({
-          status: "verified",
-          detail: "ok",
-          snapshot_root: SNAPSHOT_ROOT_HEX,
-          snapshot_index: 3,
-          snapshot_size: 8,
-        }),
-      );
-
+  it("returns valid=true when math, binding and the offline path all pass", async () => {
+    mockFlow();
     const out = await verifyAnchoredExistence({
       circuit: "document_existence",
       proofJson: "{}",
-      publicSignals: [SNAPSHOT_ROOT_DEC, "3", "8"],
-      contentHash: "ch",
+      publicSignals: SIGNALS,
+      contentHash: V.content_hash,
     });
     expect(out).toMatchObject({
       valid: true,
       proofMathValid: true,
       signalsBindToSnapshot: true,
-      snapshotTrusted: true,
+      pathVerifiedOffline: true,
+      anchorWasSelfReported: true,
+      reason: null,
     });
     expect(out.detail).toMatch(/Proof math, signal binding/);
   });
 
-  it("returns valid=false when proof math fails", async () => {
+  it("does not inherit the server's verdict — a tampered witness fails though it claims valid", async () => {
+    const tampered = witnessBody();
+    const sib = tampered.pathElementsHex[0];
+    tampered.pathElementsHex[0] = sib.slice(0, -1) + (sib.endsWith("0") ? "1" : "0");
     vi.mocked(fetch)
-      .mockResolvedValueOnce(jsonResponse({ valid: false, circuit: "document_existence" }))
-      .mockResolvedValueOnce(
-        jsonResponse({
-          status: "verified",
-          detail: "ok",
-          snapshot_root: SNAPSHOT_ROOT_HEX,
-          snapshot_index: 3,
-          snapshot_size: 8,
-        }),
-      );
+      .mockResolvedValueOnce(jsonResponse({ valid: true, circuit: "document_existence" }))
+      .mockResolvedValueOnce(jsonResponse(tampered))
+      .mockResolvedValueOnce(jsonResponse(anchorsBody()));
 
     const out = await verifyAnchoredExistence({
       circuit: "document_existence",
       proofJson: "{}",
-      publicSignals: [SNAPSHOT_ROOT_DEC, "3", "8"],
-      contentHash: "ch",
+      publicSignals: SIGNALS,
+      contentHash: V.content_hash,
+    });
+    // serverReportsValid stayed true; the recomputation is what decides.
+    expect(out.pathVerifiedOffline).toBe(false);
+    expect(out.reason).toBe("root-mismatch");
+    expect(out.valid).toBe(false);
+  });
+
+  it("rejects a replayed witness for a different record, signature and all", async () => {
+    // The node answers a request for a *different* hash with this fixture's
+    // own genuine, correctly signed witness. Everything downstream would
+    // verify — against the wrong record.
+    const other = "a".repeat(64);
+    mockFlow();
+    const out = await verifyAnchoredExistence({
+      circuit: "document_existence",
+      proofJson: "{}",
+      publicSignals: SIGNALS,
+      contentHash: other,
+    });
+    expect(out.reason).toBe("witness-hash-mismatch");
+    expect(out.pathVerifiedOffline).toBe(false);
+    expect(out.valid).toBe(false);
+    // The witness is never verified under any key, so no provenance is claimed.
+    expect(out.anchorWasSelfReported).toBe(false);
+    expect(out.detail).toContain(other);
+  });
+
+  it("returns valid=false when the proof math fails", async () => {
+    mockFlow({ proofValid: false });
+    const out = await verifyAnchoredExistence({
+      circuit: "document_existence",
+      proofJson: "{}",
+      publicSignals: SIGNALS,
+      contentHash: V.content_hash,
     });
     expect(out.valid).toBe(false);
-    expect(out.proofMathValid).toBe(false);
     expect(out.detail).toMatch(/proof math invalid/);
   });
 
-  it("returns valid=false when public signals do not match the server snapshot", async () => {
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(jsonResponse({ valid: true, circuit: "document_existence" }))
-      .mockResolvedValueOnce(
-        jsonResponse({
-          status: "verified",
-          detail: "ok",
-          snapshot_root: SNAPSHOT_ROOT_HEX,
-          snapshot_index: 3,
-          snapshot_size: 8,
-        }),
-      );
-
+  it("returns valid=false when public signals do not match the signed witness", async () => {
+    mockFlow();
     const out = await verifyAnchoredExistence({
       circuit: "document_existence",
       proofJson: "{}",
-      // Wrong leafIndex
-      publicSignals: [SNAPSHOT_ROOT_DEC, "999", "8"],
-      contentHash: "ch",
+      // Wrong leafIndex.
+      publicSignals: [SIGNALS[0], "999", SIGNALS[2]],
+      contentHash: V.content_hash,
     });
     expect(out.signalsBindToSnapshot).toBe(false);
     expect(out.valid).toBe(false);
   });
 
-  it("returns valid=false when the snapshot is not 'verified'", async () => {
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(jsonResponse({ valid: true, circuit: "document_existence" }))
-      .mockResolvedValueOnce(
-        jsonResponse({
-          status: "pending",
-          detail: "no snapshot anchored yet",
-          snapshot_root: SNAPSHOT_ROOT_HEX,
-          snapshot_index: 3,
-          snapshot_size: 8,
-        }),
-      );
-
+  it("returns valid=false when no anchor covers the witness's signing time", async () => {
+    mockFlow({
+      anchors: [
+        {
+          pubkey: PUBKEY,
+          role: "checkpoint_authority",
+          validFrom: (V.signed_at_unix ?? 0) + 1,
+          validUntil: null,
+        },
+      ],
+    });
     const out = await verifyAnchoredExistence({
       circuit: "document_existence",
       proofJson: "{}",
-      publicSignals: [SNAPSHOT_ROOT_DEC, "3", "8"],
-      contentHash: "ch",
+      publicSignals: SIGNALS,
+      contentHash: V.content_hash,
     });
-    expect(out.snapshotTrusted).toBe(false);
-    expect(out.detail).toMatch(/snapshot pending/);
+    expect(out.pathVerifiedOffline).toBe(false);
+    expect(out.reason).toBe("no-authority-in-window");
+    expect(out.detail).toMatch(/path not verified offline/);
+  });
+
+  it("reports the anchor as not self-reported when one is pinned out-of-band", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({ valid: true, circuit: "document_existence" }))
+      .mockResolvedValueOnce(jsonResponse(witnessBody()));
+    const out = await verifyAnchoredExistence(
+      {
+        circuit: "document_existence",
+        proofJson: "{}",
+        publicSignals: SIGNALS,
+        contentHash: V.content_hash,
+      },
+      undefined,
+      { authority: PUBKEY },
+    );
+    expect(out.valid).toBe(true);
+    expect(out.anchorWasSelfReported).toBe(false);
+    // Only /zk/verify and the witness were fetched: the audited node was never
+    // asked for a key.
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
   });
 
   it("flags a bundle whose own claimed snapshotRoot disagrees with the public signals", async () => {
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(jsonResponse({ valid: true, circuit: "document_existence" }))
-      .mockResolvedValueOnce(
-        jsonResponse({
-          status: "verified",
-          detail: "ok",
-          snapshot_root: SNAPSHOT_ROOT_HEX,
-          snapshot_index: 3,
-          snapshot_size: 8,
-        }),
-      );
-
+    mockFlow();
     const out = await verifyAnchoredExistence({
       circuit: "document_existence",
       proofJson: "{}",
-      publicSignals: [SNAPSHOT_ROOT_DEC, "3", "8"],
-      contentHash: "ch",
-      // Different from public signal — tamper sentinel
+      publicSignals: SIGNALS,
+      contentHash: V.content_hash,
+      // Different from the public signal — tamper sentinel.
       snapshotRoot: "1f",
     });
     expect(out.signalsBindToSnapshot).toBe(false);

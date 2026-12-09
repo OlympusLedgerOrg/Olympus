@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { hashFile } from "../lib/blake3";
 import {
   apiKeyProblem,
@@ -41,10 +41,21 @@ export default function IngestPage() {
   const [keySaved, setKeySaved] = useState(false);
   const [dragDropHint, setDragDropHint] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const keySavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Validate the *normalized* key so a pasted key with leading/trailing
   // whitespace isn't falsely flagged as invalid by the UI gating — save/commit
   // already normalize before sending.
   const currentKeyProblem = apiKey.trim() ? apiKeyProblem(normalizeApiKey(apiKey)) : null;
+
+  // Clear the pending "SAVED ✓" reset when the page unmounts. A timer that
+  // fires after unmount updates state on a gone component — and under jsdom
+  // it touches `window` after the test environment has been torn down.
+  useEffect(
+    () => () => {
+      if (keySavedTimerRef.current !== null) clearTimeout(keySavedTimerRef.current);
+    },
+    [],
+  );
 
   function saveKey() {
     const normalized = normalizeApiKey(apiKey);
@@ -57,8 +68,13 @@ export default function IngestPage() {
     }
     setApiKey(normalized);
     setStoredApiKey(normalized);
+    // Repeated saves must not stack timers: the newest save owns the only one.
+    if (keySavedTimerRef.current !== null) clearTimeout(keySavedTimerRef.current);
     setKeySaved(true);
-    setTimeout(() => setKeySaved(false), 2000);
+    keySavedTimerRef.current = setTimeout(() => {
+      keySavedTimerRef.current = null;
+      setKeySaved(false);
+    }, 2000);
   }
 
   const processFile = useCallback(async (f: File) => {

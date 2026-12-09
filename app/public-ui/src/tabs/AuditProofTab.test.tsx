@@ -115,7 +115,7 @@ describe("<AuditProofTab>", () => {
     expect(screen.getByText(/PROOF_MATH_INVALID/)).toBeInTheDocument();
   });
 
-  it("renders ANCHORED_TO_TRUSTED_SNAPSHOT when anchor.valid is true", () => {
+  it("renders PATH_VERIFIED_OFFLINE, and says the anchor was self-reported", () => {
     setup({
       stage: "done",
       parsed: {
@@ -130,10 +130,63 @@ describe("<AuditProofTab>", () => {
         proofMathValid: true,
         detail: "ok",
         signalsBindToSnapshot: true,
-        snapshotTrusted: true,
+        pathVerifiedOffline: true,
+        anchorWasSelfReported: true,
+        reason: null,
       },
     });
-    expect(screen.getByText(/ANCHORED_TO_TRUSTED_SNAPSHOT/)).toBeInTheDocument();
+    // The verdict must say the anchor came from the audited node: a node that
+    // forged a snapshot would serve the key it forged under, so a bare "✓"
+    // would overstate what was proved.
+    expect(screen.getByText(/PATH_VERIFIED_OFFLINE/)).toBeInTheDocument();
+    expect(screen.getByText(/anchor self-reported by this node/)).toBeInTheDocument();
+  });
+
+  it("says the anchor was pinned out-of-band when it was", () => {
+    setup({
+      stage: "done",
+      parsed: {
+        circuit: "document_existence",
+        proofJson: "{}",
+        publicSignals: ["a", "b", "c", "d"],
+        contentHash: "ch",
+      },
+      result: { valid: true, circuit: "document_existence" },
+      anchor: {
+        valid: true,
+        proofMathValid: true,
+        detail: "ok",
+        signalsBindToSnapshot: true,
+        pathVerifiedOffline: true,
+        anchorWasSelfReported: false,
+        reason: null,
+      },
+    });
+    expect(screen.getByText(/anchor pinned out-of-band/)).toBeInTheDocument();
+  });
+
+  it("names the typed reason when the offline path verification failed", () => {
+    setup({
+      stage: "done",
+      parsed: {
+        circuit: "document_existence",
+        proofJson: "{}",
+        publicSignals: ["a", "b", "c", "d"],
+        contentHash: "ch",
+      },
+      result: { valid: true, circuit: "document_existence" },
+      anchor: {
+        valid: false,
+        proofMathValid: true,
+        detail: "path not verified offline: folded root does not equal the signed snapshotRoot",
+        signalsBindToSnapshot: true,
+        pathVerifiedOffline: false,
+        anchorWasSelfReported: true,
+        reason: "root-mismatch",
+      },
+    });
+    expect(screen.getByText(/ANCHOR_FAILED/)).toBeInTheDocument();
+    expect(screen.getByText(/path unverified: root-mismatch/)).toBeInTheDocument();
   });
 
   it("renders ANCHOR_FAILED with the failure reason chips when anchor.valid is false", () => {
@@ -151,7 +204,9 @@ describe("<AuditProofTab>", () => {
         proofMathValid: true,
         detail: "signals don't bind to any stored snapshot",
         signalsBindToSnapshot: false,
-        snapshotTrusted: true,
+        pathVerifiedOffline: true,
+        anchorWasSelfReported: true,
+        reason: null,
       },
     });
     expect(screen.getByText(/ANCHOR_FAILED/)).toBeInTheDocument();

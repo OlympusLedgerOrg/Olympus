@@ -85,6 +85,7 @@ const BootProgress: React.FC<{ onReady: () => void }> = ({ onReady }) => {
 
   useEffect(() => {
     let cancelled = false;
+    let timeoutId: number | undefined;
     let delay = 250;
     const startedAt = Date.now();
     const tick = async () => {
@@ -93,12 +94,16 @@ const BootProgress: React.FC<{ onReady: () => void }> = ({ onReady }) => {
       setStage(stageFor(elapsed_s));
       try {
         const base = await withTimeout(getApiBase(), 2500, "API base lookup");
+        // The component may have unmounted while the lookup was in flight;
+        // do not probe or update state on a gone component.
+        if (cancelled) return;
         const res = await withTimeout(
           fetch(`${base}/health`, { cache: "no-store" }),
           5000,
           "health probe",
         );
         const text = await res.text().catch(() => "");
+        if (cancelled) return;
         if (isHealthyOlympusJson(res, text)) {
           if (!cancelled) onReady();
           return;
@@ -106,14 +111,16 @@ const BootProgress: React.FC<{ onReady: () => void }> = ({ onReady }) => {
         const kind = text.trimStart().startsWith("<") ? "HTML" : `HTTP ${res.status.toString()}`;
         setLastProbe(`waiting on ${base}/health (${kind})`);
       } catch (err) {
-        setLastProbe(errorMessage(err));
+        if (!cancelled) setLastProbe(errorMessage(err));
       }
+      if (cancelled) return;
       delay = Math.min(delay * 1.4, 1500);
-      window.setTimeout(tick, delay);
+      timeoutId = window.setTimeout(tick, delay);
     };
     void tick();
     return () => {
       cancelled = true;
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
     };
   }, [onReady]);
 
