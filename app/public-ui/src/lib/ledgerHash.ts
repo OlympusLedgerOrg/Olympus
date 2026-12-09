@@ -33,7 +33,7 @@ export async function hashFileForLedger(
   if (file.size > JSON_CANONICALIZE_MAX_BYTES) {
     throw new Error(
       `JSON file is over the ${JSON_CANONICALIZE_MAX_BYTES / (1024 * 1024)} MiB ` +
-        "canonicalization limit, so ingest refuses it (413).",
+        "canonicalization limit, so ingest refuses it.",
     );
   }
   const raw = new Uint8Array(await file.arrayBuffer());

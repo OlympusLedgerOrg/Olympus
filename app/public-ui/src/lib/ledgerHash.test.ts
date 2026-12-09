@@ -76,9 +76,11 @@ describe("hashFileForLedger", () => {
     expect(mockHashBytes).not.toHaveBeenCalled();
   });
 
-  it("refuses declared JSON over the canonicalization cap, as ingest's 413", async () => {
+  it("refuses declared JSON over the canonicalization cap, as ingest does", async () => {
     const file = new File([new Uint8Array(JSON_CANONICALIZE_MAX_BYTES + 1)], "big.json");
-    await expect(hashFileForLedger(file)).rejects.toThrow(/\(413\)/);
+    await expect(hashFileForLedger(file)).rejects.toThrow(
+      /canonicalization limit, so ingest refuses it\./,
+    );
     expect(mockCanonicalize).not.toHaveBeenCalled();
   });
 });

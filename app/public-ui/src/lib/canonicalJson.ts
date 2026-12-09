@@ -18,7 +18,8 @@ import init, {
 import canonicalWasmUrl from "../wasm/olympus-canonical/olympus_canonical_wasm_bg.wasm?url";
 
 /**
- * Largest declared-JSON file ingest canonicalizes; it answers `413` above it.
+ * Largest declared-JSON file ingest canonicalizes. Above it ingest answers `413`,
+ * or `422` when it is also over the general 100 MB file limit.
  * Mirrors `JSON_CANONICALIZE_MAX_BYTES` in `src-tauri/src/api/ingest/files/route.rs`.
  */
 export const JSON_CANONICALIZE_MAX_BYTES = 16 * 1024 * 1024;
