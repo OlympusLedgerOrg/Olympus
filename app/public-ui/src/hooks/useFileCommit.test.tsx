@@ -239,48 +239,94 @@ describe("useFileCommit", () => {
     expect(submitHash).not.toHaveBeenCalled();
   });
 
-  it("canonicalized JSON commit accepts the server's canonical hash and verifies it", async () => {
-    const setVerdict = vi.fn();
-    const submitHash = vi.fn();
+  it("JSON commit is checked against the local canonical hash, not a server flag", async () => {
     const canonical = "aa".repeat(32);
-    vi.mocked(fetch).mockResolvedValue(
-      new Response(JSON.stringify({ content_hash: canonical, canonicalized_json: true }), {
-        status: 201,
-      }),
-    );
-    const { result } = renderHook(() => useFileCommit(setVerdict, submitHash));
-    act(() => {
-      result.current.onFile(makeFile());
-      result.current.onHash(VALID_HASH); // raw-byte hash differs from canonical
-      result.current.setApiKey(VALID_KEY);
-    });
-    await act(async () => {
-      await result.current.commitFile();
-    });
-    expect(result.current.commitStage).toBe("done");
-    expect(result.current.commitContentHash).toBe(canonical);
-    expect(submitHash).toHaveBeenCalledWith(canonical, "file");
-  });
-
-  it("canonicalized flag does not excuse a malformed hash, and only `true` counts", async () => {
-    const submitHash = vi.fn();
-    for (const body of [
-      { content_hash: "not-hex", canonicalized_json: true },
-      { content_hash: "aa".repeat(32), canonicalized_json: "true" },
-    ]) {
-      vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }));
+    const detail = { hash: canonical, canonicalized: true, rawHash: VALID_HASH };
+    for (const [served, stage] of [
+      [canonical, "done"],
+      // The old `canonicalized_json: true` escape hatch no longer excuses a
+      // hash the UI did not compute itself.
+      ["bb".repeat(32), "error"],
+    ] as const) {
+      const submitHash = vi.fn();
+      vi.mocked(fetch).mockResolvedValue(
+        new Response(JSON.stringify({ content_hash: served, canonicalized_json: true }), {
+          status: 201,
+        }),
+      );
       const { result } = renderHook(() => useFileCommit(vi.fn(), submitHash));
       act(() => {
         result.current.onFile(makeFile());
-        result.current.onHash(VALID_HASH);
+        result.current.onHash(canonical, detail);
         result.current.setApiKey(VALID_KEY);
       });
       await act(async () => {
         await result.current.commitFile();
       });
-      expect(result.current.commitStage).toBe("error");
+      expect(result.current.commitStage).toBe(stage);
+      if (stage === "done") expect(submitHash).toHaveBeenCalledWith(canonical, "file");
+      else expect(result.current.commitError).toMatch(/disagrees with local aaaaaaaaaaaa/);
     }
-    expect(submitHash).not.toHaveBeenCalled();
+  });
+
+  it("a redaction commit (original_hash) is checked against the raw hash", async () => {
+    const canonical = "aa".repeat(32);
+    const detail = { hash: canonical, canonicalized: true, rawHash: VALID_HASH };
+    for (const [served, stage] of [
+      [VALID_HASH, "done"],
+      [canonical, "error"],
+    ] as const) {
+      const submitHash = vi.fn();
+      vi.mocked(fetch).mockResolvedValue(
+        new Response(JSON.stringify({ content_hash: served }), { status: 201 }),
+      );
+      const { result } = renderHook(() => useFileCommit(vi.fn(), submitHash));
+      act(() => {
+        result.current.onFile(makeFile());
+        result.current.onHash(canonical, detail);
+        result.current.setApiKey(VALID_KEY);
+        result.current.setOriginalHash("cd".repeat(32));
+      });
+      await act(async () => {
+        await result.current.commitFile();
+      });
+      expect(result.current.commitStage).toBe(stage);
+      if (stage === "done") expect(submitHash).toHaveBeenCalledWith(VALID_HASH, "file");
+      else expect(result.current.commitError).toMatch(/disagrees with local ffffffffffff/);
+    }
+    const body = vi.mocked(fetch).mock.calls[0]?.[1]?.body as FormData;
+    expect(body.get("original_hash")).toBe("cd".repeat(32));
+  });
+
+  it("refuses a plain commit of JSON ingest won't canonicalize, but allows a redaction", async () => {
+    const detail = {
+      hash: VALID_HASH,
+      canonicalized: false,
+      rawHash: VALID_HASH,
+      refusal: "trailing data after JSON value",
+    };
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify({ content_hash: VALID_HASH }), { status: 201 }),
+    );
+    const { result } = renderHook(() => useFileCommit(vi.fn(), vi.fn()));
+    act(() => {
+      result.current.onFile(makeFile());
+      result.current.onHash(VALID_HASH, detail);
+      result.current.setApiKey(VALID_KEY);
+    });
+    await act(async () => {
+      await result.current.commitFile();
+    });
+    expect(result.current.commitStage).toBe("error");
+    expect(result.current.commitError).toMatch(/trailing data after JSON value.*original hash/);
+    expect(fetch).not.toHaveBeenCalled();
+
+    act(() => result.current.setOriginalHash("cd".repeat(32)));
+    await act(async () => {
+      await result.current.commitFile();
+    });
+    expect(result.current.commitStage).toBe("done");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("missing content_hash in server response trips the error stage", async () => {

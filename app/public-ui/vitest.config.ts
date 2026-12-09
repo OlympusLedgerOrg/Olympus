@@ -72,6 +72,11 @@ export default defineConfig({
         // blake3-wasm exports so the control flow is exercised without
         // loading the actual WASM binary.
         "src/lib/audio.ts",
+
+        // Category 4 — generated: wasm-pack glue for the canonical-JSON
+        // encoder (scripts/build-canonical-wasm.sh). Its behaviour is pinned
+        // by src/lib/canonicalJson.conformance.test.ts against real WASM.
+        "src/wasm/**",
       ],
       // Coverage thresholds — match the v1.0 quality gate from issue
       // #1079. Vitest exits non-zero when any of these drop below the

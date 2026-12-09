@@ -10,9 +10,16 @@ import { SAMPLE_HASH } from "../lib/constants";
 // loading in unit tests of HashTab itself — the FileHasher contract
 // (onHash, onProgress, onFile) is what HashTab depends on, not the
 // hashing code path.
+const fileHasherMock = vi.hoisted(() => ({
+  detail: { hash: "ff".repeat(32), canonicalized: false } as Record<string, unknown>,
+}));
 vi.mock("../components/FileHasher", () => ({
-  default: ({ onHash }: { onHash: (h: string) => void }) => (
-    <button type="button" data-testid="file-hasher-mock" onClick={() => onHash("ff".repeat(32))}>
+  default: ({ onHash }: { onHash: (h: string, d: unknown) => void }) => (
+    <button
+      type="button"
+      data-testid="file-hasher-mock"
+      onClick={() => onHash(fileHasherMock.detail.hash as string, fileHasherMock.detail)}
+    >
       file-hasher
     </button>
   ),
@@ -126,9 +133,32 @@ describe("<HashTab>", () => {
     const onFileProgress = vi.fn();
     const { props } = setup({ onFile, onFileHash, onFileProgress, fileProgress: 0 });
     await userEvent.click(screen.getByTestId("file-hasher-mock"));
-    expect(onFileHash).toHaveBeenCalledWith("ff".repeat(32));
+    // The detail (raw hash for redaction commits) is passed through untouched.
+    expect(onFileHash).toHaveBeenCalledWith("ff".repeat(32), {
+      hash: "ff".repeat(32),
+      canonicalized: false,
+    });
     expect(props.setHashInput).toHaveBeenCalledWith("ff".repeat(32));
     expect(props.onSubmit).toHaveBeenCalledWith("ff".repeat(32), "file");
+  });
+
+  it("offers a raw-bytes lookup for canonicalized JSON, since redactions are recorded raw", async () => {
+    fileHasherMock.detail = {
+      hash: "cc".repeat(32),
+      canonicalized: true,
+      rawHash: "ee".repeat(32),
+    };
+    try {
+      const { props } = setup({ onFile: vi.fn(), onFileHash: vi.fn(), onFileProgress: vi.fn() });
+      expect(screen.queryByRole("button", { name: /RAW-BYTES HASH/ })).not.toBeInTheDocument();
+      await userEvent.click(screen.getByTestId("file-hasher-mock"));
+      expect(props.onSubmit).toHaveBeenLastCalledWith("cc".repeat(32), "file");
+      await userEvent.click(screen.getByRole("button", { name: /RAW-BYTES HASH/ }));
+      expect(props.setHashInput).toHaveBeenLastCalledWith("ee".repeat(32));
+      expect(props.onSubmit).toHaveBeenLastCalledWith("ee".repeat(32), "file");
+    } finally {
+      fileHasherMock.detail = { hash: "ff".repeat(32), canonicalized: false };
+    }
   });
 
   it("shows the HASHING_FILE progress label only when 0 < fileProgress < 100", () => {
