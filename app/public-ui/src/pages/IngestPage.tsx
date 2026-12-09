@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { hashFile } from "../lib/blake3";
+import { hashFileForLedger } from "../lib/ledgerHash";
 import {
   apiKeyProblem,
   clearStoredApiKey,
@@ -30,6 +30,8 @@ export default function IngestPage() {
   const [stage, setStage] = useState<Stage>("idle");
   const [file, setFile] = useState<File | null>(null);
   const [hash, setHash] = useState("");
+  // True when `hash` is over the file's canonical JSON form (ADR-0045 step 5).
+  const [hashIsCanonicalJson, setHashIsCanonicalJson] = useState(false);
   const [apiKey, setApiKey] = useState(() => getStoredApiKey());
   const [shardId, setShardId] = useState("files");
   const [recordType, setRecordType] = useState("file");
@@ -81,12 +83,14 @@ export default function IngestPage() {
     setFile(f);
     setStage("hashing");
     setHash("");
+    setHashIsCanonicalJson(false);
     setResult(null);
     setError(null);
     setRecordId(sanitizeId(f.name.replace(/\.[^.]+$/, "")));
     try {
-      const h = await hashFile(f);
-      setHash(h);
+      const h = await hashFileForLedger(f);
+      setHash(h.hash);
+      setHashIsCanonicalJson(h.canonicalized);
       setStage("ready");
     } catch (e) {
       setError(String(e));
@@ -246,7 +250,7 @@ export default function IngestPage() {
 
       {hash && (
         <div style={{ marginBottom: "1.5rem" }}>
-          <label style={lbl}>BLAKE3 DIGEST</label>
+          <label style={lbl}>BLAKE3 DIGEST{hashIsCanonicalJson ? " (CANONICAL JSON)" : ""}</label>
           <code
             style={{
               display: "block",
@@ -290,6 +294,7 @@ export default function IngestPage() {
             setStage("idle");
             setFile(null);
             setHash("");
+            setHashIsCanonicalJson(false);
             setResult(null);
             setError(null);
           }}

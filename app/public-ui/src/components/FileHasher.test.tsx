@@ -3,12 +3,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/blake3", () => ({
   hashFile: vi.fn(),
+  hashBytes: vi.fn(),
+}));
+// Declared JSON goes through the canonicalizer; its real WASM is covered by
+// lib/canonicalJson.conformance.test.ts, so only the call is stubbed here.
+vi.mock("../lib/canonicalJson", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/canonicalJson")>()),
+  canonicalizeJson: vi.fn(async () => new TextEncoder().encode('{"a":1}')),
 }));
 
-import { hashFile } from "../lib/blake3";
+import { hashBytes, hashFile } from "../lib/blake3";
 import FileHasher from "./FileHasher";
 
 const mockedHashFile = vi.mocked(hashFile);
+const mockedHashBytes = vi.mocked(hashBytes);
 
 function makeFile(name = "doc.pdf", size = 1024) {
   return new File([new Uint8Array(size)], name, { type: "application/pdf" });
@@ -16,6 +24,7 @@ function makeFile(name = "doc.pdf", size = 1024) {
 
 beforeEach(() => {
   mockedHashFile.mockReset();
+  mockedHashBytes.mockReset();
 });
 
 afterEach(() => {
@@ -43,6 +52,19 @@ describe("<FileHasher>", () => {
     // hashFile's progress callback (if any). The source does NOT call
     // onProgress(100) on completion — only the internal setProgress(100).
     expect(onProgress).toHaveBeenCalledWith(0);
+  });
+
+  it("emits the canonical hash for a JSON file and shows the raw-bytes hash", async () => {
+    const onHash = vi.fn();
+    mockedHashBytes.mockImplementation(async (b: Uint8Array) =>
+      new TextDecoder().decode(b) === '{"a":1}' ? "c".repeat(64) : "r".repeat(64),
+    );
+    render(<FileHasher onHash={onHash} onProgress={vi.fn()} />);
+    const file = new File(['{ "a" : 1 }'], "record.json", { type: "application/json" });
+    fireEvent.drop(screen.getByRole("button"), { dataTransfer: { files: [file] } });
+    await waitFor(() => expect(onHash).toHaveBeenCalledWith("c".repeat(64)));
+    expect(mockedHashFile).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("canonical-json-note")).toHaveTextContent("r".repeat(64));
   });
 
   it("forwards onFile when the trio is supplied", async () => {

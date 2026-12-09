@@ -21,6 +21,8 @@ proofs/keys/
 proofs/build/
 proofs/.last-npm-hash
 src-tauri/gen/
+# wasm-pack output, committed byte-identical to scripts/build-canonical-wasm.sh.
+app/public-ui/src/wasm/
 *.r1cs
 *.wasm
 *.sym

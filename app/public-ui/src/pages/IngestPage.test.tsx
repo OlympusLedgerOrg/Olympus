@@ -66,7 +66,7 @@ describe("<IngestPage>", () => {
     const fileInput = getFileInput();
     fireEvent.change(fileInput, { target: { files: [file] } });
 
-    await waitFor(() => expect(mockedHashFile).toHaveBeenCalledWith(file));
+    await waitFor(() => expect(mockedHashFile.mock.calls[0]?.[0]).toBe(file));
     expect(await screen.findByText(/COMMIT DETAILS/i)).toBeInTheDocument();
     // Assert the COMPLETE 64-hex digest is rendered — the matched element's
     // full text must equal MOCKED_DIGEST, so a partial/truncated render fails.

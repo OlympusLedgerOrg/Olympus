@@ -6,7 +6,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from "react";
-import { hashFile } from "../lib/blake3";
+import { hashFileForLedger } from "../lib/ledgerHash";
 
 interface FileHasherProps {
   onHash: (hex: string) => void;
@@ -28,6 +28,9 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
   const [progress, setProgress] = useState(0);
   const [hashing, setHashing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set when the dropped file was declared JSON and hashed in canonical form:
+  // the raw-bytes hash, shown so a redacted JSON (recorded raw) is findable.
+  const [rawHash, setRawHash] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const processFile = useCallback(
@@ -36,16 +39,18 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
       setFileSize(file.size);
       setHashing(true);
       setError(null);
+      setRawHash(null);
       setProgress(0);
       onProgress(0);
       onFile?.(file);
       try {
-        const hex = await hashFile(file, (pct) => {
+        const result = await hashFileForLedger(file, (pct) => {
           setProgress(pct);
           onProgress(pct);
         });
         setProgress(100);
-        onHash(hex);
+        setRawHash(result.rawHash ?? null);
+        onHash(result.hash);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Hashing failed");
       } finally {
@@ -154,6 +159,17 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
             Hashed locally with BLAKE3 WASM. File bytes stay in this browser.
           </p>
         </>
+      )}
+      {rawHash && !hashing && (
+        <p
+          style={{ color: "rgba(0,255,65,0.45)", fontSize: "0.65rem", margin: "0.5rem 0 0" }}
+          data-testid="canonical-json-note"
+        >
+          JSON: hashed in Olympus canonical form, as ingest commits it. Raw-bytes BLAKE3:{" "}
+          <span style={{ fontFamily: "var(--font-terminal)", wordBreak: "break-all" }}>
+            {rawHash}
+          </span>
+        </p>
       )}
       {error && (
         <p style={{ color: "#ff0055", fontSize: "0.85rem", margin: "0.5rem 0 0" }}>{error}</p>
