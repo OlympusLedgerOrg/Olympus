@@ -4,6 +4,8 @@
 //! ------
 //! POST /ingest/files                            — commit a file (server hashes bytes)
 //! GET  /ingest/records/hash/{hash}/verify       — look up a record by content hash
+//! GET  /ingest/records/hash/{hash}/inclusion    — signed snapshot inclusion path (ADR-0045)
+//! GET  /ingest/records/hash/{hash}/zk_bundle    — 410 Gone (ADR-0045); use /inclusion
 //! GET  /ingest/records/{proof_id}               — fetch full record detail by proof_id
 //!
 //! Audit H-5: the JSON `POST /ingest/records` endpoint was removed in
@@ -27,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::AppState;
 
 mod files;
+mod inclusion;
 mod proof_verify;
 mod read;
 /// `pub(crate)` (not just module-private) so `api::monitor::proof` (ADR-0021
@@ -37,9 +40,10 @@ pub(crate) mod snapshot_evidence;
 mod zk_bundle;
 
 use files::ingest_file;
+use inclusion::get_record_inclusion;
 use proof_verify::verify_proof_bundle;
 use read::{get_record, verify_by_hash};
-use zk_bundle::issue_zk_bundle;
+use zk_bundle::retired_zk_bundle;
 // ── Error helper ──────────────────────────────────────────────────────────────
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -376,8 +380,13 @@ pub fn router() -> Router<AppState> {
         // The hash routes MUST be registered before the /{proof_id} catch-all.
         .route("/ingest/records/hash/{hash}/verify", get(verify_by_hash))
         .route(
+            "/ingest/records/hash/{hash}/inclusion",
+            get(get_record_inclusion),
+        )
+        .route(
             "/ingest/records/hash/{hash}/zk_bundle",
-            get(issue_zk_bundle),
+            // ADR-0045 step 4: answers 410 Gone, pointing at /inclusion.
+            get(retired_zk_bundle),
         )
         .route("/ingest/records/{proof_id}", get(get_record))
         .route("/ingest/proofs/verify", post(verify_proof_bundle))
@@ -385,7 +394,7 @@ pub fn router() -> Router<AppState> {
 
 /// Read/verify-only subset safe to expose over the federation Tor onion
 /// service. Excludes writes (`/ingest/files`, `/ingest/records`) and the
-/// bundle-issuing `zk_bundle` route. The hash route stays registered before
+/// retired `zk_bundle` route. The hash route stays registered before
 /// the `/{proof_id}` catch-all.
 #[cfg(feature = "federation")]
 pub fn public_router() -> Router<AppState> {
