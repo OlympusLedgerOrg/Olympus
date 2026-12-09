@@ -262,6 +262,106 @@ async fn proof_rejects_malformed_hash_and_404s_on_unknown_hash() {
     assert_eq!(resp.status(), 404);
 }
 
+// ── GET /ingest/records/hash/{hash}/inclusion ──────────────────────────────
+
+#[tokio::test]
+async fn inclusion_serves_the_monitor_witness_for_the_record() {
+    let h = common::boot().await;
+    let shard = common::unique_id("inclusion");
+    register_shard(h, &shard).await;
+
+    let body = common::unique_id("inclusion-body");
+    let ingested = ingest_file(h, &shard, &body).await;
+    let content_hash = ingested["content_hash"]
+        .as_str()
+        .expect("contentHash")
+        .to_owned();
+
+    let fetch = |path: String| async move {
+        let resp = h
+            .client
+            .get(common::url(h, &path))
+            .send()
+            .await
+            .expect("GET");
+        let status = resp.status();
+        let json: Value = resp.json().await.expect("JSON");
+        assert_eq!(status, 200, "{path}: {json:?}");
+        json
+    };
+    // Upper-case input: the route must normalise exactly as /monitor/proof does.
+    let inclusion = fetch(format!(
+        "/ingest/records/hash/{}/inclusion",
+        content_hash.to_uppercase()
+    ))
+    .await;
+    let monitor = fetch(format!("/monitor/proof/{content_hash}")).await;
+
+    // Same loader, so the same witness byte for byte: the two routes cannot
+    // disagree about a record.
+    assert_eq!(inclusion, monitor);
+    assert_eq!(inclusion["contentHash"], content_hash);
+    assert!(
+        inclusion.get("proofJson").is_none() && inclusion.get("circuit").is_none(),
+        "the replacement for zk_bundle must carry the path, not a Groth16 proof: {inclusion:?}"
+    );
+
+    // Independent re-verification with the offline primitive, not the
+    // server's own `serverReportsValid`.
+    let indices = inclusion["pathIndices"].as_array().expect("indices");
+    let snapshot = olympus_crypto::ledger_snapshot::LedgerSnapshot {
+        snapshot_root: inclusion["snapshotRoot"].as_str().unwrap().to_owned(),
+        snapshot_index: inclusion["snapshotIndex"].as_u64().unwrap(),
+        snapshot_size: inclusion["snapshotSize"].as_u64().unwrap(),
+        path_elements_hex: inclusion["pathElementsHex"]
+            .as_array()
+            .expect("path")
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect(),
+        path_indices: indices.iter().map(|v| v.as_u64().unwrap() as u8).collect(),
+        signature_r8x: inclusion["signatureR8x"].as_str().unwrap().to_owned(),
+        signature_r8y: inclusion["signatureR8y"].as_str().unwrap().to_owned(),
+        signature_s: inclusion["signatureS"].as_str().unwrap().to_owned(),
+        signed_at_unix: inclusion["signedAtUnix"].as_i64(),
+    };
+    assert!(
+        olympus_crypto::ledger_snapshot::verify_snapshot(
+            &snapshot,
+            &content_hash,
+            inclusion["originalRoot"].as_str().unwrap(),
+            h.bjj_authority_pubkey.x,
+            h.bjj_authority_pubkey.y,
+        ),
+        "the served path must verify against the harness's own authority key"
+    );
+}
+
+#[tokio::test]
+async fn inclusion_rejects_malformed_hash_and_404s_on_unknown_hash() {
+    let h = common::boot().await;
+
+    let resp = h
+        .client
+        .get(common::url(h, "/ingest/records/hash/not-a-hash/inclusion"))
+        .send()
+        .await
+        .expect("GET malformed hash");
+    assert_eq!(resp.status(), 422);
+
+    let unknown = "cd".repeat(32);
+    let resp = h
+        .client
+        .get(common::url(
+            h,
+            &format!("/ingest/records/hash/{unknown}/inclusion"),
+        ))
+        .send()
+        .await
+        .expect("GET unknown hash");
+    assert_eq!(resp.status(), 404);
+}
+
 // ── GET /monitor/proof/blake3/{content_hash} ────────────────────────────────
 
 /// Reduce a 32-byte digest into the BJJ-EdDSA message scalar, mirroring

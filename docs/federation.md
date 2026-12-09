@@ -255,3 +255,31 @@ privacy-preserving ZK attestation:
   had a trusted setup and was removed by ADR-0045: the node already stores every
   co-signature in `credential_quorum_signatures`, so the hiding protected
   nothing. The explicit signature set is the only quorum mechanism.
+
+## 8. Peer demo on two machines
+
+The peer demo connects two machines: you run a node, and a second person (the
+"buddy") reaches its API over the tailnet. This is not the Tor federation
+described above. It uses Tailscale for the private network and an SSH tunnel
+for the API.
+
+- **`.env.peer.example`** — the buddy's environment template. For the
+  current host steps and tunnel command, use the text that
+  `scripts/firewall-peer-windows.ps1` prints.
+- **`scripts/firewall-peer-mac.sh`** — the buddy's macOS firewall. Run it with
+  `sudo`; it limits inbound traffic to Tailscale peers and blocks Postgres.
+  Add `--remove` to delete the rules.
+- **`scripts/firewall-peer-windows.ps1`** — the host's Windows firewall. Run it
+  as Administrator; it makes SSH (port 22) the only ingress, keeps Postgres
+  closed, and prints the tunnel and key commands for the buddy. Add `-Remove`
+  to delete the rules.
+
+The node binds its API to `127.0.0.1` and rejects a `Host` header that is not a
+loopback name (`localhost`, `127.0.0.1` or `::1`), so give the buddy a tunnel
+to a local port and use that port in the URL:
+
+```bash
+ssh -N -L 18001:localhost:8001 <you>@<your-tailscale-ip>
+```
+
+These files are demo tooling, not a production deployment.

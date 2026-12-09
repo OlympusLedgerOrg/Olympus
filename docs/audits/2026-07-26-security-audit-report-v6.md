@@ -114,7 +114,7 @@ and reporting:
 
 | Prior report | Date | Status |
 |---|---|---|
-| [`SECURITY_AUDIT_REPORT_V5.md`](../SECURITY_AUDIT_REPORT_V5.md) | Jun 2026 | **Superseded by this report** |
+| [`SECURITY_AUDIT_REPORT_V5.md`](archive/SECURITY_AUDIT_REPORT_V5.md) | Jun 2026 | **Superseded by this report** |
 | [`audits/archive/SECURITY_AUDIT_REPORT_V4.md`](archive/SECURITY_AUDIT_REPORT_V4.md) | Jun 2026 | Superseded |
 | V1–V3 (`audits/archive/`) | Apr–May 2026 | Superseded |
 

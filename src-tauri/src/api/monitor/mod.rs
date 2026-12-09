@@ -84,6 +84,7 @@ pub use checkpoint_authorities::{
 };
 pub use checkpoints::{CheckpointSummary, CheckpointsResponse};
 pub use mmd::MmdResponse;
+pub(crate) use proof::load_existence_witness;
 pub use proof::MonitorProofResponse;
 pub use proof_blake3::MonitorBlake3ProofResponse;
 
