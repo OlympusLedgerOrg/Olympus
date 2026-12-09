@@ -10,15 +10,16 @@
 //! Poseidon siblings and direction bits, the signed `snapshotRoot` at
 //! `snapshotIndex` of `snapshotSize`, and the Baby Jubjub snapshot
 //! signature. A caller verifies it offline with
-//! `olympus_crypto::ledger_snapshot::verify_snapshot` (or either offline
-//! verifier) under a `checkpoint_authority` key from
+//! `olympus_crypto::ledger_snapshot::verify_snapshot`, or in the browser with
+//! the auditor's port of it (`app/public-ui/src/lib/ledgerSnapshot.ts`), under
+//! a `checkpoint_authority` key from
 //! `GET /monitor/checkpoint-authorities`; nothing else from this server is
 //! needed, and `serverReportsValid` is only a fast-path hint.
 //!
 //! The body is the same witness `GET /monitor/proof/{content_hash}` serves,
 //! built by the same loader, so the two routes cannot drift. This route is
-//! the record-scoped name the ingest API hands out; the Monitor route stays
-//! for monitors.
+//! the record-scoped name: the retired `zk_bundle` route's 410 points here.
+//! The Monitor route stays for monitors.
 //!
 //! Auth matches `/monitor/proof/{content_hash}`: none beyond the rate limit.
 //! The witness carries no more than that public route already serves.
