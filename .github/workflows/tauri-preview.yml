@@ -148,17 +148,10 @@ jobs:
 
       # T4 (plan §9) used to run here:
       # `startup::tests::embedded_ceremony_manifests_are_dev_and_refused_in_production`
-      # proved that a binary carrying THESE manifests refuses to run in
-      # production. With the Groth16 ceremony retired (ADR-0045) the checkout
-      # embeds placeholder manifests, and that test `continue`s past every
-      # placeholder by design — so it reports `1 passed` while asserting
-      # nothing, and its `1 passed` guard cannot tell the two apart. A green
-      # check that proves nothing is worse than no check, so the step is gone.
-      #
-      # What covers the property instead is unconditional rather than
-      # per-channel: `run_preflight_checks` makes placeholder artifacts fatal
-      # under `OLYMPUS_ENV=production`. The Groth16 stack itself is gone
-      # (ADR-0045 steps 6-7), so there is no ceremony left to land.
+      # proved that a binary carrying the committed ceremony manifests refused
+      # to run in production. ADR-0045 steps 6-7 deleted the Groth16 stack,
+      # its manifests and the startup ceremony gates, so there is nothing left
+      # for that test or this step to check.
 
       # T2/T3: the channel stamp defaults to stable and an explicit
       # OLYMPUS_ENV=production stays production on the preview channel.
