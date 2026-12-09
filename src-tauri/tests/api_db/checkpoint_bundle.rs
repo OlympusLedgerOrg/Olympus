@@ -240,7 +240,7 @@ async fn insert_incomplete_checkpoint(pool: &PgPool, shard_id: &str) -> Uuid {
 ///
 /// Everything before the coordinate parse is present, so the handler reaches
 /// the "Stored authority pubkey x is invalid" rejection rather than the
-/// missing-field one. The signature and proof values are placeholders; the
+/// missing-field one. The signature values are placeholders; the
 /// test stops at the parse and never asks them to verify.
 async fn insert_malformed_pubkey_checkpoint(pool: &PgPool, shard_id: &str) -> Uuid {
     let id = Uuid::new_v4();
@@ -249,10 +249,9 @@ async fn insert_malformed_pubkey_checkpoint(pool: &PgPool, shard_id: &str) -> Uu
              (id, format_version, checkpoint_scope, shard_id, ledger_root, tree_size,
               checkpoint_timestamp, authority_pubkey_hash, authority_pubkey_x,
               authority_pubkey_y, sig_r8x, sig_r8y, sig_s, anchor_hash,
-              groth16_proof, public_signals, ed25519_pubkey_hex,
-              ed25519_signature_hex)
+              ed25519_pubkey_hex, ed25519_signature_hex)
          VALUES ($1, 2, 'shard', $2, '1', 1, 1, '0', 'ph', 'ph',
-                 '1', '1', '1', $3, '{}'::jsonb, '[]'::jsonb, '00', '00')",
+                 '1', '1', '1', $3, '00', '00')",
     )
     .bind(id)
     .bind(shard_id)

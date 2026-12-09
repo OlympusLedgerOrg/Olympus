@@ -77,8 +77,6 @@ pub struct StoredCheckpoint {
     pub tree_size: i64,
     pub checkpoint_timestamp: i64,
     pub authority_pubkey_hash: String,
-    pub groth16_proof: Option<serde_json::Value>,
-    pub public_signals: Option<serde_json::Value>,
     pub bjj_signature_r8x: Option<String>,
     pub bjj_signature_r8y: Option<String>,
     pub bjj_signature_s: Option<String>,

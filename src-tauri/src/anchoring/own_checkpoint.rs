@@ -16,7 +16,7 @@ use crate::zk::witness::baby_jubjub::BabyJubJubPubKey;
 
 /// One persisted row in `own_checkpoints`. The cron's anchor pipeline
 /// reads `anchor_hash` and `id`; federation's gossip reads everything
-/// (sig, public_signals, proof) to assemble the wire envelope.
+/// (signatures and attestations) to assemble the wire envelope.
 #[derive(Debug, Clone)]
 pub struct OwnCheckpointRow {
     pub id: Uuid,
@@ -36,8 +36,6 @@ pub struct OwnCheckpointRow {
     pub sig_s: Option<String>,
     pub anchor_hash: [u8; 32],
     pub pq_signature: Option<super::checkpoint_pq::CheckpointPqWire>,
-    pub groth16_proof: Option<serde_json::Value>,
-    pub public_signals: Option<Vec<String>>,
     // Red-team C1 / migration 0042: Ed25519 signature over `anchor_hash`.
     // Pinned at checkpoint emission time so re-export via the bundle
     // producer is byte-identical even after key rotation. NULL when no
@@ -220,8 +218,6 @@ pub async fn build_and_persist(
         snap.snapshot_size,
         now,
     )?;
-    let groth16_proof: Option<serde_json::Value> = None;
-    let public_signals_dec: Option<Vec<String>> = None;
 
     // 4. Compute the domain-separated anchor digest from the same
     //    fields the cron previously hashed. Empty strings stand in for
@@ -302,22 +298,20 @@ pub async fn build_and_persist(
     //    surviving row and return that instead of erroring or
     //    overwriting.
     let id = Uuid::new_v4();
-    let signals_json: Option<serde_json::Value> =
-        public_signals_dec.as_ref().map(|v| serde_json::json!(v));
     let result = sqlx::query(
         "INSERT INTO own_checkpoints
             (id, format_version, checkpoint_scope, shard_id,
              ledger_root, tree_size, checkpoint_timestamp,
              authority_pubkey_hash, authority_pubkey_x, authority_pubkey_y,
              sig_r8x, sig_r8y, sig_s,
-             anchor_hash, groth16_proof, public_signals,
+             anchor_hash,
              ed25519_pubkey_hex, ed25519_signature_hex,
              transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
              transition_sig_r8y, transition_sig_s,
              blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
              pq_signature, dedup_enforced)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                 $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, TRUE)
+                 $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, TRUE)
          ON CONFLICT (format_version, checkpoint_scope, shard_id, ledger_root, tree_size)
          WHERE dedup_enforced IS TRUE
          DO NOTHING",
@@ -336,8 +330,6 @@ pub async fn build_and_persist(
     .bind(&sig_r8y)
     .bind(&sig_s)
     .bind(&anchor_hash[..])
-    .bind(&groth16_proof)
-    .bind(&signals_json)
     .bind(ed25519_pubkey_hex.as_deref())
     .bind(ed25519_signature_hex.as_deref())
     .bind(&transition_original_root)
@@ -401,8 +393,6 @@ pub async fn build_and_persist(
         sig_s: Some(sig_s),
         anchor_hash,
         pq_signature: Some(pq_signature),
-        groth16_proof,
-        public_signals: public_signals_dec,
         ed25519_pubkey_hex,
         ed25519_signature_hex,
         transition_original_root: Some(transition_original_root),
@@ -436,7 +426,7 @@ pub async fn fetch_by_id(pool: &PgPool, id: Uuid) -> Result<Option<OwnCheckpoint
                 ledger_root, tree_size, checkpoint_timestamp,
                 authority_pubkey_hash, sig_r8x, sig_r8y, sig_s,
                 authority_pubkey_x, authority_pubkey_y,
-                anchor_hash, groth16_proof, public_signals,
+                anchor_hash,
                 ed25519_pubkey_hex, ed25519_signature_hex,
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
@@ -471,8 +461,6 @@ struct CheckpointDbRow {
     sig_s: Option<String>,
     anchor_hash: Vec<u8>,
     pq_signature: Option<sqlx::types::Json<super::checkpoint_pq::CheckpointPqWire>>,
-    groth16_proof: Option<serde_json::Value>,
-    public_signals: Option<serde_json::Value>,
     // Red-team C1 / migration 0042: Ed25519 leg of the checkpoint bundle.
     ed25519_pubkey_hex: Option<String>,
     ed25519_signature_hex: Option<String>,
@@ -495,28 +483,11 @@ struct CheckpointDbRow {
 /// Map a raw DB row into an [`OwnCheckpointRow`], enforcing the schema
 /// invariants the gossip/anchor consumers rely on:
 ///   - `anchor_hash` must be exactly 32 bytes;
-///   - `public_signals`, when present, MUST be a JSON array of strings —
-///     a non-string element is rejected rather than silently dropped. The
-///     shape check is retained for historical rows; no new row populates
-///     this column.
 ///
-///     `NULL` is the normal case now, not an exception. ADR-0045 retired the
-///     `document_existence` Groth16 proof from the checkpoint path, so
-///     `build_and_persist` writes `groth16_proof` and `public_signals` as
-///     `None` unconditionally (see the bindings above). On this table that is
-///     a producer-side property only: `0041_add_own_checkpoints.sql` declares
-///     both columns merely nullable, with no CHECK forcing it. The receiving
-///     side is what constrains the shape — `0064_checkpoint_pq.sql`'s
-///     `peer_checkpoints_current_identity_check` requires
-///     `groth16_proof IS NULL AND public_signals IS NULL` for every
-///     `peer_checkpoints` row at `wire_version >= 4`. Either way the append
-///     transition plus the BJJ statement signature are the existence evidence
-///     a peer verifies.
-///
-///     [`fetch_latest_gossipable`] therefore does NOT filter on
-///     `public_signals`, and must not: every row it can legitimately return
-///     has `public_signals IS NULL`, so such a filter would select nothing
-///     and silently stop gossip altogether.
+/// The Groth16 `groth16_proof` / `public_signals` columns were dropped by
+/// migration `0065_drop_groth16_columns.sql` (ADR-0045 step 7): the append
+/// transition plus the BJJ statement signature are the existence evidence a
+/// peer verifies.
 fn row_to_own_checkpoint(r: CheckpointDbRow) -> Result<OwnCheckpointRow, String> {
     if r.anchor_hash.len() != 32 {
         return Err(format!(
@@ -526,25 +497,6 @@ fn row_to_own_checkpoint(r: CheckpointDbRow) -> Result<OwnCheckpointRow, String>
     }
     let mut anchor_hash = [0u8; 32];
     anchor_hash.copy_from_slice(&r.anchor_hash);
-
-    let public_signals = match r.public_signals {
-        None => None,
-        Some(v) => {
-            let arr = v.as_array().ok_or_else(|| {
-                "own_checkpoints.public_signals is not a JSON array (schema invariant)".to_owned()
-            })?;
-            let mut out = Vec::with_capacity(arr.len());
-            for (i, x) in arr.iter().enumerate() {
-                let s = x.as_str().ok_or_else(|| {
-                    format!(
-                        "own_checkpoints.public_signals[{i}] is not a string (schema invariant)"
-                    )
-                })?;
-                out.push(s.to_owned());
-            }
-            Some(out)
-        }
-    };
 
     Ok(OwnCheckpointRow {
         id: r.id,
@@ -562,8 +514,6 @@ fn row_to_own_checkpoint(r: CheckpointDbRow) -> Result<OwnCheckpointRow, String>
         sig_s: r.sig_s,
         anchor_hash,
         pq_signature: r.pq_signature.map(|value| value.0),
-        groth16_proof: r.groth16_proof,
-        public_signals,
         ed25519_pubkey_hex: r.ed25519_pubkey_hex,
         ed25519_signature_hex: r.ed25519_signature_hex,
         transition_original_root: r.transition_original_root,
@@ -588,7 +538,7 @@ pub async fn fetch_latest_gossipable(pool: &PgPool) -> Result<Option<OwnCheckpoi
                 ledger_root, tree_size, checkpoint_timestamp,
                 authority_pubkey_hash, sig_r8x, sig_r8y, sig_s,
                 authority_pubkey_x, authority_pubkey_y,
-                anchor_hash, groth16_proof, public_signals,
+                anchor_hash,
                 ed25519_pubkey_hex, ed25519_signature_hex,
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
@@ -641,7 +591,7 @@ pub async fn latest_for_shard(
                 ledger_root, tree_size, checkpoint_timestamp,
                 authority_pubkey_hash, sig_r8x, sig_r8y, sig_s,
                 authority_pubkey_x, authority_pubkey_y,
-                anchor_hash, groth16_proof, public_signals,
+                anchor_hash,
                 ed25519_pubkey_hex, ed25519_signature_hex,
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
@@ -679,7 +629,7 @@ pub async fn list_recent_for_shard(
                 ledger_root, tree_size, checkpoint_timestamp,
                 authority_pubkey_hash, sig_r8x, sig_r8y, sig_s,
                 authority_pubkey_x, authority_pubkey_y,
-                anchor_hash, groth16_proof, public_signals,
+                anchor_hash,
                 ed25519_pubkey_hex, ed25519_signature_hex,
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
@@ -720,7 +670,7 @@ pub async fn latest_smt_attestation_for_shard(
                 ledger_root, tree_size, checkpoint_timestamp,
                 authority_pubkey_hash, sig_r8x, sig_r8y, sig_s,
                 authority_pubkey_x, authority_pubkey_y,
-                anchor_hash, groth16_proof, public_signals,
+                anchor_hash,
                 ed25519_pubkey_hex, ed25519_signature_hex,
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
@@ -762,7 +712,7 @@ pub async fn smt_attestation_for_shard_root(
                 ledger_root, tree_size, checkpoint_timestamp,
                 authority_pubkey_hash, sig_r8x, sig_r8y, sig_s,
                 authority_pubkey_x, authority_pubkey_y,
-                anchor_hash, groth16_proof, public_signals,
+                anchor_hash,
                 ed25519_pubkey_hex, ed25519_signature_hex,
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
@@ -804,7 +754,7 @@ pub async fn first_covering_for_shard(
                 ledger_root, tree_size, checkpoint_timestamp,
                 authority_pubkey_hash, sig_r8x, sig_r8y, sig_s,
                 authority_pubkey_x, authority_pubkey_y,
-                anchor_hash, groth16_proof, public_signals,
+                anchor_hash,
                 ed25519_pubkey_hex, ed25519_signature_hex,
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
@@ -844,7 +794,7 @@ async fn fetch_existing_for_snapshot(
                 ledger_root, tree_size, checkpoint_timestamp,
                 authority_pubkey_hash, sig_r8x, sig_r8y, sig_s,
                 authority_pubkey_x, authority_pubkey_y,
-                anchor_hash, groth16_proof, public_signals,
+                anchor_hash,
                 ed25519_pubkey_hex, ed25519_signature_hex,
                 transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
                 transition_sig_r8y, transition_sig_s,
