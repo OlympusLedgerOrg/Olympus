@@ -5,10 +5,9 @@
 //! values share the same `Fr` representation.
 //!
 //! **Where signatures are verified.** Olympus does NOT have an in-circuit
-//! `EdDSAPoseidonVerifier`. The `unified` circuit's docstring at
-//! `proofs/circuits/unified_canonicalization_inclusion_root_sign.circom:42`
-//! is explicit: checkpoint integrity (including federation signatures)
-//! is verified at the Rust layer. `verify_signature` in this file is the
+//! `EdDSAPoseidonVerifier`: checkpoint integrity (including federation
+//! signatures) is verified at the Rust layer. (The retired `unified` Groth16
+//! circuit's docstring said the same before ADR-0045 deleted it.) `verify_signature` in this file is the
 //! authoritative path; `federation::verify::verify_checkpoint_signature`
 //! is its only production caller. An earlier roadmap intended to add an
 //! in-circuit `EdDSAPoseidonVerifier`; that work never landed, and
@@ -76,9 +75,9 @@ pub struct BabyJubJubPubKey {
 ///
 /// Field names mirror `circomlib`'s `EdDSAPoseidonVerifier` template so a
 /// future revision that wires an in-circuit verifier can use this struct
-/// unchanged. The current circuit does NOT consume these fields — they
-/// ride on `UnifiedWitness` purely as off-circuit context for
-/// `federation::verify::verify_checkpoint_signature`. Audit C-1.
+/// unchanged. No circuit consumes these fields; they are verified
+/// off-circuit by [`verify_signature`] (e.g. from
+/// `federation::verify::verify_checkpoint_signature`). Audit C-1.
 #[derive(Debug, Clone, Copy)]
 pub struct BabyJubJubSignature {
     pub r8x: Fr,
@@ -93,9 +92,9 @@ impl BabyJubJubPubKey {
     /// the signer and `verify_checkpoint_signature`.
     ///
     /// (Earlier doc here claimed this was an in-circuit public input that
-    /// the unified circuit re-derived from private `(Ax, Ay)` and
-    /// constrained equality on. The unified circuit has no such logic;
-    /// it's an off-circuit identifier only. Audit C-1.)
+    /// the retired unified circuit re-derived from private `(Ax, Ay)` and
+    /// constrained equality on. That circuit had no such logic; it's an
+    /// off-circuit identifier only. Audit C-1.)
     pub fn authority_hash(&self) -> Result<Fr, PoseidonError> {
         hash2(self.x, self.y)
     }
@@ -114,8 +113,7 @@ impl BabyJubJubPubKey {
 /// Sign `message` (an `Fr` in BN254's scalar field) with the 32-byte raw
 /// private key. Produces a signature in arkworks `Fr` terms that
 /// [`verify_signature`] accepts. The signature is consumed off-circuit
-/// only — there is no in-circuit verifier in the current `unified`
-/// circuit. Audit C-1.
+/// only — Olympus has no in-circuit verifier. Audit C-1.
 pub fn sign(priv_key: &[u8; 32], message: Fr) -> Result<BabyJubJubSignature, BabyJubJubError> {
     let sk = PrivateKey::from_bytes(priv_key).map_err(|_| BabyJubJubError::BadPrivateKeyLen)?;
     let sig = sk
@@ -131,8 +129,8 @@ pub fn sign(priv_key: &[u8; 32], message: Fr) -> Result<BabyJubJubSignature, Bab
 /// Verify `signature` against `pubkey` over `message`. Returns `true` iff
 /// the EdDSA-Poseidon signature on BabyJubJub validates. This is the
 /// **authoritative** verifier in the Olympus codebase — there is no
-/// in-circuit `EdDSAPoseidonVerifier` in the unified circuit, despite
-/// the `_root_sign` suffix in the circuit file name. Federation's
+/// in-circuit `EdDSAPoseidonVerifier` (the retired unified circuit never
+/// had one, despite the `_root_sign` suffix in its file name). Federation's
 /// `verify_checkpoint_signature` is its production caller; native SBT
 /// verification and any other path that needs "did the authority sign
 /// this?" goes through here. Audit C-1.
@@ -149,8 +147,8 @@ pub fn verify_signature(
     // the same payload. A pubkey in a cofactor coset can produce equivalent
     // attacks on the verifier side. The bare `babyjubjub_permissive::verify`
     // deliberately omits these checks (matching the reference semantics); they
-    // are imposed here, in the Rust layer, because Olympus's unified circuit
-    // has no in-circuit verifier (audit C-1).
+    // are imposed here, in the Rust layer, because Olympus has no in-circuit
+    // verifier (audit C-1).
     if validate_pubkey_subgroup(pubkey).is_err() {
         return false;
     }
@@ -211,8 +209,8 @@ pub(crate) fn bjj_subgroup_order() -> &'static BigInt {
 ///
 /// This is the authoritative host-side check, mirroring the invariant
 /// `circomlib`'s `EdDSAPoseidonVerifier` enforces via the cofactor
-/// multiplication of `R8 = 8·R`. Olympus's unified circuit does not run
-/// that verifier in-circuit (audit C-1), so this check IS the only line
+/// multiplication of `R8 = 8·R`. Olympus does not run that verifier
+/// in-circuit (audit C-1), so this check IS the only line
 /// of defense — any point arriving from external sources (Protobuf, IPC,
 /// federation gossip) must pass here before downstream use.
 pub(crate) fn bjj_in_prime_subgroup(point: &BabyJubjubAffine) -> bool {
@@ -281,8 +279,7 @@ pub fn validate_signature_s(sig: &BabyJubJubSignature) -> Result<(), BabyJubJubE
 /// prime-order subgroup of BabyJubjub.
 ///
 /// Call this whenever a [`BabyJubJubSignature`] arrives from an external
-/// source (Protobuf deserialization, JSON-RPC, IPC bridge) before passing it
-/// to the circuit witness. Signatures produced by [`sign`] in this module
+/// source (Protobuf deserialization, JSON-RPC, IPC bridge) before using it. Signatures produced by [`sign`] in this module
 /// are always safe — the signer multiplies R by 8 internally, which
 /// guarantees prime-subgroup membership. The risk is with
 /// externally-supplied signatures where a malicious node may have
@@ -291,8 +288,8 @@ pub fn validate_signature_s(sig: &BabyJubJubSignature) -> Result<(), BabyJubJubE
 pub fn validate_signature_r8(sig: &BabyJubJubSignature) -> Result<(), BabyJubJubError> {
     let r8_point = bjj_affine(sig.r8x, sig.r8y);
     // Reject the identity (0, 1) explicitly: l·O = O, so bjj_in_prime_subgroup
-    // returns true for it, but a degenerate R8 = O means R = O and the circuit
-    // rejects the signature anyway.  Block it at the host layer too.
+    // returns true for it, but a degenerate R8 = O means R = O, which no
+    // well-formed signature produces. Block it here.
     if bjj_is_identity(&r8_point) {
         return Err(BabyJubJubError::SubgroupCheckFailed);
     }

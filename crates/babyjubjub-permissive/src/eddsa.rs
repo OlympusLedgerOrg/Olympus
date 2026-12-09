@@ -5,9 +5,8 @@
 //! of `ff_ce`. The wire shape — pubkey coordinates, R8 cofactor-cleared
 //! commitment, S scalar — matches circomlib's `babyjub.circom` /
 //! `eddsa.circom` exactly, so signatures produced here verify against the
-//! same trusted-issuer pubkeys, the same ceremony coordinator key, the
-//! same in-circuit `EdDSAPoseidonVerifier` template, and the existing
-//! signed-snapshot fields without any migration step.
+//! same trusted-issuer pubkeys and the existing signed-snapshot fields
+//! without any migration step.
 //!
 //! # Algorithm (verbatim from circomlib `eddsa.circom` + iden3's reference)
 //!

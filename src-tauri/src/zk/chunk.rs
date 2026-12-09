@@ -9,11 +9,11 @@
 //! Every committed file is split into 16 equal-sized chunks; each chunk is
 //! BLAKE3-hashed, then promoted to a BN254 field element via
 //! `blake3_hex_to_poseidon_leaf`.  Those 16 leaves form a depth-4 binary
-//! Merkle tree using the same domain-1 Poseidon node hash the circuit uses.
+//! Merkle tree using the domain-1 Poseidon node hash.
 //!
-//! The 16-chunk root (`originalRoot`) is what becomes the ledger leaf:
-//! the existence circuit proves it sits in the ledger Merkle tree, and the
-//! the retired Groth16 redaction circuit used to prove the dropped-by-the-
+//! The 16-chunk root (`originalRoot`) is what becomes the ledger leaf: the
+//! snapshot tree commits to it (the retired existence circuit once proved it
+//! sat there), and the retired Groth16 redaction circuit used to prove the dropped-by-the-
 //! recipient file's 16 chunks (with mask) regenerated it. ADR-0030 removed that
 //! circuit; current redaction verification uses signed segment tables and a
 //! variable-depth Poseidon fold.

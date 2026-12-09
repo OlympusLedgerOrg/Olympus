@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::poseidon::poseidon_hash;
 
-/// Ledger-tree height. Must match `zk::witness::existence::DEPTH` (the
-/// `document_existence` circuit) and `zk::snapshot`'s `DEPTH`.
+/// Ledger-tree height. Must match `zk::snapshot`'s `DEPTH` (it was also the
+/// retired `document_existence` circuit's depth).
 pub const SNAPSHOT_DEPTH: usize = 20;
 
 /// Check that a leaf-to-root path encodes the claimed position in a nonempty
@@ -53,10 +53,10 @@ const SIGNING_DOMAIN: u64 = 0x4F4C595F534E4150; // "OLY_SNAP"
 const SIGNING_DOMAIN_V2: u64 = 0x4F4C595F534E5032; // "OLY_SNP2"
 
 /// `DomainPoseidonNode(2, left, right)` = `Poseidon(Poseidon(2, left), right)`.
-/// NODE=2 (audit L-4 split): the snapshot tree is the document_existence tree
-/// (`anchoring::own_checkpoint` proves existence over `snapshot_root`), so its
-/// node domain MUST match the producer (`zk::snapshot::build_snapshot_path`),
-/// `olympus_crypto::poseidon::DOMAIN_NODE`, and the circuit.
+/// NODE=2 (audit L-4 split): `anchoring::own_checkpoint` signs `snapshot_root`
+/// over this tree, so its node domain MUST match the producer
+/// (`zk::snapshot::build_snapshot_path`) and
+/// `olympus_crypto::poseidon::DOMAIN_NODE`.
 fn domain_node(left: Fr, right: Fr) -> Fr {
     poseidon_hash(poseidon_hash(Fr::from(2u64), left), right)
 }

@@ -30,7 +30,5 @@ pub mod segment;
 // Olympus-owned in-place byte-blank redactor (legacy chunk scheme). Always
 // compiled (pure byte ops + chunk math; no prover/ark-circom).
 pub mod redact;
-// The Groth16 prover pulls in `ark-circom` (and its wasmer/cranelift stack),
-// so it is gated behind the `prover` feature; verification stays always-on.
 pub mod snapshot;
 pub mod witness;
