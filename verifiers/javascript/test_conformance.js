@@ -3,7 +3,7 @@
  *
  * Validates that this implementation produces outputs matching the committed
  * test vectors in verifiers/test_vectors/vectors.json (generated from the
- * Python reference implementation).
+ * canonical Rust implementation).
  */
 
 const path = require("path");
@@ -449,7 +449,7 @@ function testPedersenCommitment(vectors) {
 
 // ---------------------------------------------------------------------------
 // SMT (SSMF) cross-language verifier conformance — ADR-0003
-// Mirrors the Rust/Go conformance tests against ssmf_existence_proof and
+// Mirrors the Rust conformance tests against ssmf_existence_proof and
 // ssmf_nonexistence_proof entries in vectors.json. Includes the same six
 // negative cases.
 // ---------------------------------------------------------------------------

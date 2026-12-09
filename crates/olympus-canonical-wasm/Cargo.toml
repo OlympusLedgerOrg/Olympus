@@ -1,0 +1,37 @@
+[package]
+name = "olympus-canonical-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Browser (wasm-bindgen) binding to olympus-crypto's canonical JSON encoder"
+license = "Apache-2.0"
+repository = "https://github.com/OlympusLedgerOrg/Olympus"
+# Built by wasm-pack into app/public-ui/src/wasm/olympus-canonical, never
+# published to crates.io.
+publish = false
+
+# Standalone: excluded from the root workspace (like clients/python/native) so
+# wasm-bindgen stays out of `cargo test --workspace` and the root lockfile.
+[workspace]
+
+[lib]
+crate-type = [ "cdylib", "rlib" ]
+
+[dependencies]
+# Only the `canonical` feature: the encoder and nothing else, so the browser
+# runs the same Rust code the ingest route uses to derive content_hash.
+olympus-crypto = { path = "../olympus-crypto", default-features = false, features = [
+  "canonical",
+] }
+wasm-bindgen = "=0.2.123"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# The committed build must be reproducible from this source with the pinned
+# toolchain alone, so skip wasm-opt (a separately downloaded binaryen whose
+# version would otherwise change the output bytes).
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

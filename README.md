@@ -178,7 +178,7 @@ Olympus is designed to be audit-friendly, and external review is encouraged.
 | How Olympus is architected | [`docs/architecture.md`](docs/architecture.md) |
 | Threat model, for auditors and policymakers | [`docs/threat-model.md`](docs/threat-model.md) |
 | Latest security audit (July–August 2026 — V6) | [`docs/audits/2026-07-26-security-audit-report-v6.md`](docs/audits/2026-07-26-security-audit-report-v6.md) |
-| Prior audit rounds | [`V5`](docs/SECURITY_AUDIT_REPORT_V5.md) · archived: [`V1`](docs/audits/archive/SECURITY_AUDIT_REPORT.md), [`V2`](docs/audits/archive/SECURITY_AUDIT_REPORT_V2.md), [`V3`](docs/audits/archive/SECURITY_AUDIT_REPORT_V3.md), [`V4`](docs/audits/archive/SECURITY_AUDIT_REPORT_V4.md) |
+| Prior audit rounds | [`V5`](docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md) · archived: [`V1`](docs/audits/archive/SECURITY_AUDIT_REPORT.md), [`V2`](docs/audits/archive/SECURITY_AUDIT_REPORT_V2.md), [`V3`](docs/audits/archive/SECURITY_AUDIT_REPORT_V3.md), [`V4`](docs/audits/archive/SECURITY_AUDIT_REPORT_V4.md) |
 | Reporting a vulnerability | [`SECURITY.md`](SECURITY.md) |
 | Court and evidence workflows | [`docs/court-evidence.md`](docs/court-evidence.md) |
 | ZK circuits and the trusted setup | [`proofs/README.md`](proofs/README.md) |

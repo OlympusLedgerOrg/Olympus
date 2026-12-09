@@ -31,25 +31,10 @@ ed25519-dalek = "3.0.0"
 # Pedersen verifier; the same crate the rest of the workspace already pins.
 num-bigint = "0.4"
 
-# Red-team C1 / PR G: Groth16 verifier dependencies. court-evidence.md
-# §2 documents `cargo run --release -- verify --circuit ... --proof ... \
-# --public-signals ...`; the verify binary needs an independent ark-groth16
-# verifier rather than trusting Olympus's desktop crate. Versions pinned to
-# the same 0.6 series used by the desktop's `zk::verify` so vkey + proof
-# JSON shapes round-trip identically.
-#
-# Note on the 0.5/0.6 ark mix: `ark-crypto-primitives` 0.6 declares its own
-# `ark-crypto-primitives-macros = 0.5` proc-macro dependency upstream. The
-# 0.5 proc-macro emits 0.6-compatible code and is a build-time tool (not
-# linked into the runtime graph), so patching it locally would risk
-# breaking the upstream interface contract. No action needed at our level;
-# tracked upstream at <https://github.com/arkworks-rs/crypto-primitives>.
+# Baby Jubjub / Poseidon field arithmetic for the EdDSA and ADR-0030 redaction
+# verifiers. The Groth16 verifier these once served was removed (ADR-0045).
 ark-bn254 = "=0.6.0"
-ark-groth16 = "=0.6.0"
 ark-ff = "=0.6.0"
-ark-ec = "=0.6.0"
-ark-serialize = "=0.6.0"
-ark-snark = "=0.6.0"
 thiserror = "2"
 
 # ADR-0030 V3 redaction verifier: Poseidon over BN254. Path dep on the vendored

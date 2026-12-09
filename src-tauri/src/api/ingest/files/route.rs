@@ -18,11 +18,89 @@ use crate::state::{self, AppState};
 
 // ── Route: POST /ingest/files ─────────────────────────────────────────────────
 //
-// Multipart file upload. content_hash = plain BLAKE3 of raw file bytes —
-// identical to what the in-browser hasher computes, so the same file always
-// produces the same hash and round-trip verifies.
+// Multipart file upload. content_hash = plain BLAKE3 of the committed bytes.
+// For most files those are the raw upload, identical to what the in-browser
+// hasher computes. An upload *declared* JSON is canonicalized first (see
+// `canonicalize_declared_json`), so its committed bytes are the canonical form.
 
 const FILE_MAX_BYTES: usize = 100 * 1024 * 1024; // 100 MB
+
+/// Largest upload declared JSON that is canonicalized. The canonicalizer holds
+/// the document as a `Vec<char>` (4 bytes per character), so the 100 MB file
+/// cap would allow a 400 MB allocation per request. Canonicalization proofs
+/// (ADR-0040) cap their source at 1 MiB, so a JSON record above that commits
+/// but cannot carry one.
+const JSON_CANONICALIZE_MAX_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
+
+/// The `scheme` recorded in `ingest_records.canonicalization` for a record
+/// whose committed bytes are `olympus_crypto::canonical` output.
+const CANONICAL_JSON_SCHEME: &str = "olympus-canonical-json";
+
+/// Whether the multipart `file` part declares itself JSON: a `Content-Type`
+/// of `application/json` or any `+json` suffix type, or a `.json` file name.
+///
+/// The declaration, not the bytes, decides. Sniffing would canonicalize any
+/// text file that happens to parse as JSON (`42`, `true`, `"x"`) and so change
+/// its content hash without the uploader asking.
+fn declares_json(content_type: Option<&str>, file_name: Option<&str>) -> bool {
+    let type_is_json = content_type.is_some_and(|ct| {
+        let essence = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        essence == "application/json" || essence.ends_with("+json")
+    });
+    let name_is_json = file_name.is_some_and(|n| n.to_ascii_lowercase().ends_with(".json"));
+    type_is_json || name_is_json
+}
+
+/// Canonicalize an upload declared JSON (ADR-0045 step 5 binding).
+///
+/// Returns the bytes to commit and, for a JSON upload, the
+/// `ingest_records.canonicalization` value. The canonical bytes *are* the
+/// record: its content hash, Poseidon snapshot leaf, parser-SMT `value_hash`
+/// and redaction segments all derive from them, so `value_hash` equals a
+/// canonicalization receipt's `canonical_digest` for the same document, and two
+/// encodings of one JSON value are one record. The raw upload's BLAKE3 is kept
+/// in the metadata as `source_content_hash`; it is informational and bound
+/// into nothing.
+///
+/// An upload that declares JSON but does not canonicalize is refused rather
+/// than committed raw: committing it raw would give a JSON-named record a hash
+/// no canonicalization proof can ever match.
+///
+/// A redaction (an upload carrying `original_hash`) is never canonicalized,
+/// whatever it declares: it is a byte-level derivative of an already-committed
+/// original, zero-filled in place by a `Segmenter`, so it must commit exactly
+/// as produced and is generally no longer valid JSON.
+fn canonicalize_declared_json(
+    bytes: Vec<u8>,
+    declared_json: bool,
+) -> Result<(Vec<u8>, Option<String>), ApiError> {
+    if !declared_json {
+        return Ok((bytes, None));
+    }
+    if bytes.len() > JSON_CANONICALIZE_MAX_BYTES {
+        return Err(err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "JSON upload exceeds the 16 MiB canonicalization limit.",
+        ));
+    }
+    let canonical = olympus_crypto::canonical::canonicalize_bytes(&bytes).map_err(|e| {
+        err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("File is declared JSON but does not canonicalize: {e}"),
+        )
+    })?;
+    let metadata = serde_json::json!({
+        "scheme": CANONICAL_JSON_SCHEME,
+        "source_content_hash": blake3::hash(&bytes).to_hex().to_string(),
+    })
+    .to_string();
+    Ok((canonical, Some(metadata)))
+}
 
 /// Domain tag for the per-record ledger entry hash (audit finding 7).
 ///
@@ -54,6 +132,7 @@ pub(in crate::api::ingest) async fn ingest_file(
         ));
     }
     let mut file_bytes: Option<Vec<u8>> = None;
+    let mut file_declared_json = false;
     let mut shard_id = "files".to_owned();
     let mut record_id_opt: Option<String> = None;
     let mut version: i32 = 1;
@@ -71,6 +150,7 @@ pub(in crate::api::ingest) async fn ingest_file(
         let name = field.name().unwrap_or("").to_owned();
         match name.as_str() {
             "file" => {
+                file_declared_json = declares_json(field.content_type(), field.file_name());
                 let bytes = field
                     .bytes()
                     .await
@@ -212,6 +292,10 @@ pub(in crate::api::ingest) async fn ingest_file(
     if !sanitize_shard(&shard_id) {
         return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid shard_id."));
     }
+    // Before every hash, redaction check and database access below: from here
+    // on `bytes` is what the record commits.
+    let (bytes, canonicalization) =
+        canonicalize_declared_json(bytes, file_declared_json && original_hash_opt.is_none())?;
 
     // A redactable input must never silently fall back to a chunk-only commitment
     // merely because production key material is missing. Check this before any
@@ -234,7 +318,8 @@ pub(in crate::api::ingest) async fn ingest_file(
     // Checked before any DB write or snapshot work. See api::shards.
     crate::api::shards::authorize_write(&state, &auth, &shard_id).await?;
 
-    // Plain BLAKE3 of raw bytes — no domain prefix, matching the browser hasher.
+    // Plain BLAKE3 of the committed bytes, no domain prefix. For a non-JSON
+    // upload that is the raw file, matching the browser hasher.
     let content_hash = blake3::hash(&bytes).to_hex().to_string();
     // Audit finding 1: default the record identity to the content hash. Two
     // distinct files committed without an explicit record_id previously both
@@ -422,7 +507,7 @@ pub(in crate::api::ingest) async fn ingest_file(
                 (proof_id, shard_id, record_type, record_id, version,
                  content_hash, ledger_entry_hash, merkle_root,
                  batch_id, poseidon_root, canonicalization, original_hash, ts)
-            VALUES ($1, $2, $8, $3, $4, $5, $6, NULL, NULL, NULL, NULL, $9, $7)
+            VALUES ($1, $2, $8, $3, $4, $5, $6, NULL, NULL, NULL, $10, $9, $7)
             ON CONFLICT (content_hash, shard_id) DO NOTHING
             RETURNING proof_id, record_id, shard_id, content_hash,
                       record_type, version, smt_committed,
@@ -453,6 +538,7 @@ pub(in crate::api::ingest) async fn ingest_file(
     .bind(now)
     .bind(record_type)
     .bind(&original_hash_opt)
+    .bind(&canonicalization)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -565,6 +651,7 @@ pub(in crate::api::ingest) async fn ingest_file(
             shard_id: row.shard_id,
             deduplicated: !row.is_new,
             redaction_format: committed_format.map(|f| f.as_tag().to_string()),
+            canonicalized_json: canonicalization.is_some(),
         }),
     ))
 }
@@ -635,6 +722,97 @@ mod tests {
             body["detail"],
             "OLYMPUS_REDACTION_BLIND_SECRET unavailable — cannot ingest object-redactable documents."
         );
+    }
+
+    #[test]
+    fn json_is_declared_by_content_type_or_file_name_only() {
+        use super::declares_json;
+        assert!(declares_json(Some("application/json"), None));
+        assert!(declares_json(Some("Application/JSON; charset=utf-8"), None));
+        assert!(declares_json(Some("application/ld+json"), None));
+        assert!(declares_json(None, Some("Record.JSON")));
+        assert!(declares_json(
+            Some("application/octet-stream"),
+            Some("a.json")
+        ));
+        // Neither declares JSON: the bytes are never sniffed.
+        assert!(!declares_json(None, None));
+        assert!(!declares_json(Some("text/plain"), Some("a.txt")));
+        assert!(!declares_json(
+            Some("application/jsonl"),
+            Some("a.json.txt")
+        ));
+    }
+
+    #[test]
+    fn declared_json_commits_its_canonical_form() {
+        use super::canonicalize_declared_json;
+        let spaced = br#"{ "b": 1,  "a": [true, null] }"#.to_vec();
+        let reordered = br#"{"a":[true,null],"b":1}"#.to_vec();
+
+        let (committed, meta) = canonicalize_declared_json(spaced.clone(), true).expect("valid");
+        let (committed_again, _) = canonicalize_declared_json(reordered, true).expect("valid");
+        assert_eq!(committed, br#"{"a":[true,null],"b":1}"#);
+        // Two encodings of one value are one record.
+        assert_eq!(committed, committed_again);
+
+        let meta: serde_json::Value = serde_json::from_str(&meta.expect("metadata")).unwrap();
+        assert_eq!(meta["scheme"], "olympus-canonical-json");
+        assert_eq!(
+            meta["source_content_hash"],
+            blake3::hash(&spaced).to_hex().to_string(),
+            "the raw upload's hash is recorded, not the canonical one"
+        );
+    }
+
+    #[test]
+    fn declared_json_content_hash_is_the_receipt_canonical_digest() {
+        // ADR-0045 step 5 binds the leaf's value_hash to a canonicalization
+        // receipt's canonical_digest. Pin that the ingest hash is that value,
+        // and that for a non-canonical source it is not the raw-bytes hash
+        // (the journal's content_hash), which this test would otherwise accept.
+        let source = br#"{"z": 1.50, "a": "x"}"#;
+        let (committed, _) =
+            super::canonicalize_declared_json(source.to_vec(), true).expect("valid");
+        let claim = olympus_crypto::canonical_proof::canonicalization_claim(source).unwrap();
+        assert_eq!(*blake3::hash(&committed).as_bytes(), claim.canonical_digest);
+        assert_ne!(*blake3::hash(&committed).as_bytes(), claim.content_hash);
+    }
+
+    #[test]
+    fn undeclared_bytes_pass_through_untouched() {
+        // Valid JSON, but not declared: committed raw with no metadata.
+        let raw = b"{ \"b\": 1, \"a\": 2 }".to_vec();
+        let (committed, meta) = super::canonicalize_declared_json(raw.clone(), false).unwrap();
+        assert_eq!(committed, raw);
+        assert!(meta.is_none());
+    }
+
+    #[test]
+    fn declared_json_that_does_not_canonicalize_is_refused() {
+        for (bad, why) in [
+            (&b"{\"a\":1"[..], "truncated"),
+            (&b"{\"a\":1,\"a\":2}"[..], "duplicate key"),
+            (&b"\xff\xfe"[..], "not UTF-8"),
+        ] {
+            let (status, Json(body)) =
+                super::canonicalize_declared_json(bad.to_vec(), true).expect_err(why);
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
+            assert!(
+                body["detail"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("File is declared JSON but does not canonicalize"),
+                "{why}: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn declared_json_over_the_canonicalization_cap_is_refused() {
+        let big = vec![b' '; super::JSON_CANONICALIZE_MAX_BYTES + 1];
+        let (status, _) = super::canonicalize_declared_json(big, true).expect_err("too large");
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[test]

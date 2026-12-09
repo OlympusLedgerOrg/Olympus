@@ -6,10 +6,14 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from "react";
-import { hashFile } from "../lib/blake3";
+import { hashFileForLedger, type LedgerFileHash } from "../lib/ledgerHash";
 
 interface FileHasherProps {
-  onHash: (hex: string) => void;
+  /**
+   * `hex` is the hash ingest commits the file under without `original_hash`;
+   * `detail` adds the raw-bytes hash, which a redaction upload is recorded under.
+   */
+  onHash: (hex: string, detail: LedgerFileHash) => void;
   onProgress: (pct: number) => void;
   onFile?: (file: File) => void;
 }
@@ -28,6 +32,11 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
   const [progress, setProgress] = useState(0);
   const [hashing, setHashing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set when the dropped file was declared JSON and hashed in canonical form:
+  // the raw-bytes hash, shown so a redacted JSON (recorded raw) is findable.
+  const [rawHash, setRawHash] = useState<string | null>(null);
+  // Set when the file declares JSON that ingest would refuse to canonicalize.
+  const [refusal, setRefusal] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const processFile = useCallback(
@@ -36,16 +45,20 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
       setFileSize(file.size);
       setHashing(true);
       setError(null);
+      setRawHash(null);
+      setRefusal(null);
       setProgress(0);
       onProgress(0);
       onFile?.(file);
       try {
-        const hex = await hashFile(file, (pct) => {
+        const result = await hashFileForLedger(file, (pct) => {
           setProgress(pct);
           onProgress(pct);
         });
         setProgress(100);
-        onHash(hex);
+        setRawHash(result.canonicalized ? (result.rawHash ?? null) : null);
+        setRefusal(result.refusal ?? null);
+        onHash(result.hash, result);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Hashing failed");
       } finally {
@@ -154,6 +167,26 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
             Hashed locally with BLAKE3 WASM. File bytes stay in this browser.
           </p>
         </>
+      )}
+      {rawHash && !hashing && (
+        <p
+          style={{ color: "rgba(0,255,65,0.45)", fontSize: "0.65rem", margin: "0.5rem 0 0" }}
+          data-testid="canonical-json-note"
+        >
+          JSON: hashed in Olympus canonical form, as ingest commits it. Raw-bytes BLAKE3:{" "}
+          <span style={{ fontFamily: "var(--font-terminal)", wordBreak: "break-all" }}>
+            {rawHash}
+          </span>
+        </p>
+      )}
+      {refusal && !hashing && (
+        <p
+          style={{ color: "rgba(255,200,0,0.75)", fontSize: "0.65rem", margin: "0.5rem 0 0" }}
+          data-testid="json-refusal-note"
+        >
+          JSON that ingest will not canonicalize ({refusal}), so a plain commit is refused. The hash
+          shown is over the raw bytes, which is how a redaction upload of it is recorded.
+        </p>
       )}
       {error && (
         <p style={{ color: "#ff0055", fontSize: "0.85rem", margin: "0.5rem 0 0" }}>{error}</p>
