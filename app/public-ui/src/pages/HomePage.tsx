@@ -191,8 +191,10 @@ export default function HomePage() {
                     stage={auditHook.stage}
                     bundleName={auditHook.bundleName}
                     parsed={auditHook.parsed}
+                    witness={auditHook.witness}
                     result={auditHook.result}
                     anchor={auditHook.anchor}
+                    existence={auditHook.existence}
                     error={auditHook.error}
                     onBundleFile={auditHook.onBundleFile}
                     onBundleText={auditHook.onBundleText}

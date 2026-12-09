@@ -9,7 +9,6 @@ import {
   redactDocument,
   supportsDescribe,
   supportsRender,
-  issueZkBundle,
   verifyAnchoredExistence,
   verifyDataset,
   verifyHash,
@@ -203,16 +202,6 @@ describe("POST wrappers", () => {
     const [, init] = vi.mocked(fetch).mock.calls[0];
     expect(init?.method).toBe("POST");
     expect((init?.headers as Record<string, string>)["X-API-Key"]).toBe("key-1");
-  });
-
-  it("issueZkBundle hits /ingest/records/hash/{hash}/zk_bundle", async () => {
-    vi.mocked(fetch).mockResolvedValue(
-      jsonResponse({ circuit: "document_existence", publicSignals: [], contentHash: "ch" }),
-    );
-    await issueZkBundle("aa", "key");
-    expect(String(vi.mocked(fetch).mock.calls[0][0])).toMatch(
-      /\/ingest\/records\/hash\/aa\/zk_bundle$/,
-    );
   });
 
   it("redactDocument POSTs /redaction/redact with object ids, recipient, and key", async () => {

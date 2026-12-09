@@ -1,10 +1,16 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../lib/api", () => ({
-  verifyZkProof: vi.fn(),
-  verifyAnchoredExistence: vi.fn(),
-}));
+// `verifyRecordExistence` stays real: path-evidence audits run the actual
+// offline verifier over a Rust-generated vector, with only `fetch` stubbed.
+vi.mock("../lib/api", async () => {
+  const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
+  return {
+    ...actual,
+    verifyZkProof: vi.fn(),
+    verifyAnchoredExistence: vi.fn(),
+  };
+});
 vi.mock("../lib/storage", () => ({
   getStoredApiKey: vi.fn(() => ""),
 }));
@@ -12,6 +18,7 @@ vi.mock("../lib/storage", () => ({
 import { verifyAnchoredExistence, verifyZkProof, type ZkVerifyResponse } from "../lib/api";
 import { getStoredApiKey } from "../lib/storage";
 import { useAuditProof } from "./useAuditProof";
+import snapshotVectorsRaw from "../../../../verifiers/test_vectors/snapshot_vectors.json?raw";
 
 const mockedVerifyZkProof = vi.mocked(verifyZkProof);
 const mockedVerifyAnchored = vi.mocked(verifyAnchoredExistence);
@@ -436,5 +443,128 @@ describe("useAuditProof", () => {
     act(() => result.current.reset());
     expect(result.current.stage).toBe("idle");
     expect(result.current.parsed).toBeNull();
+  });
+});
+
+describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
+  interface SnapshotVector {
+    name: string;
+    content_hash: string;
+    original_root: string;
+    snapshot_root: string;
+    snapshot_index: number;
+    snapshot_size: number;
+    path_elements_hex: string[];
+    path_indices: number[];
+    signature_r8x: string;
+    signature_r8y: string;
+    signature_s: string;
+    signed_at_unix: number | null;
+  }
+  const fixture = JSON.parse(snapshotVectorsRaw) as {
+    authority_pubkey_x: string;
+    authority_pubkey_y: string;
+    vectors: SnapshotVector[];
+  };
+  const V = fixture.vectors.find((c) => c.name === "v2_timestamped")!;
+
+  /** The witness exactly as DOWNLOAD_PATH_EVIDENCE saves it. */
+  const witness = () => ({
+    contentHash: V.content_hash,
+    proofId: "p1",
+    shardId: "files",
+    originalRoot: V.original_root,
+    snapshotRoot: V.snapshot_root,
+    snapshotIndex: V.snapshot_index,
+    snapshotSize: V.snapshot_size,
+    pathElementsHex: [...V.path_elements_hex],
+    pathIndices: [...V.path_indices],
+    signatureR8x: V.signature_r8x,
+    signatureR8y: V.signature_r8y,
+    signatureS: V.signature_s,
+    signedAtUnix: V.signed_at_unix,
+    serverReportsValid: true,
+  });
+
+  function stubAnchors() {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            role: "checkpoint_authority",
+            windowBounds: "inclusive",
+            selfReported: true,
+            entries: [
+              {
+                pubkey: { x: fixture.authority_pubkey_x, y: fixture.authority_pubkey_y },
+                role: "checkpoint_authority",
+                validFrom: null,
+                validUntil: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("recognises a dropped witness as path evidence, not a Groth16 bundle", async () => {
+    const { result } = renderHook(() => useAuditProof());
+    await act(async () => {
+      await result.current.onBundleFile(asFile(witness(), "evidence.json"));
+    });
+    expect(result.current.stage).toBe("ready");
+    expect(result.current.parsed).toBeNull();
+    expect(result.current.witness?.contentHash).toBe(V.content_hash);
+  });
+
+  it("verifies the witness offline and never calls /zk/verify", async () => {
+    stubAnchors();
+    const { result } = renderHook(() => useAuditProof());
+    act(() => result.current.onBundleText(JSON.stringify(witness())));
+    await act(async () => {
+      await result.current.audit();
+    });
+    await waitFor(() => expect(result.current.stage).toBe("done"));
+    expect(mockedVerifyZkProof).not.toHaveBeenCalled();
+    expect(mockedVerifyAnchored).not.toHaveBeenCalled();
+    expect(result.current.result).toBeNull();
+    expect(result.current.existence?.valid).toBe(true);
+    // The anchor came from the audited node, so the verdict must say so.
+    expect(result.current.existence?.anchorWasSelfReported).toBe(true);
+  });
+
+  it("rejects a tampered path even when the witness claims serverReportsValid", async () => {
+    stubAnchors();
+    const tampered = witness();
+    // Flip the first sibling's last hex digit: still well-formed hex, but the
+    // path no longer folds to the signed root.
+    const first = tampered.pathElementsHex[0]!;
+    tampered.pathElementsHex[0] = first.slice(0, -1) + (first.endsWith("0") ? "1" : "0");
+    const { result } = renderHook(() => useAuditProof());
+    act(() => result.current.onBundleText(JSON.stringify(tampered)));
+    await act(async () => {
+      await result.current.audit();
+    });
+    await waitFor(() => expect(result.current.stage).toBe("done"));
+    expect(result.current.witness?.serverReportsValid).toBe(true);
+    expect(result.current.existence?.valid).toBe(false);
+    expect(result.current.existence?.reason).toBe("root-mismatch");
+  });
+
+  it("rejects path evidence missing a signature field with a clear error", () => {
+    const partial: Partial<ReturnType<typeof witness>> = witness();
+    delete partial.signatureS;
+    const { result } = renderHook(() => useAuditProof());
+    act(() => result.current.onBundleText(JSON.stringify(partial)));
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/signatureS/);
+    expect(result.current.witness).toBeNull();
   });
 });

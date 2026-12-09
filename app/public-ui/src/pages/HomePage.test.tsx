@@ -54,8 +54,10 @@ const auditHook = {
   stage: "idle" as const,
   bundleName: null,
   parsed: null,
+  witness: null,
   result: null,
   anchor: null,
+  existence: null,
   error: null,
   onBundleFile: vi.fn(),
   onBundleText: vi.fn(),
@@ -210,7 +212,7 @@ describe("<HomePage>", () => {
     renderHome();
     await userEvent.click(screen.getByRole("tab", { name: /AUDIT_PROOF/i }));
     // AuditProofTab's drop region renders
-    expect(screen.getByRole("region", { name: /Drop ZK proof bundle/i })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /Drop proof evidence/i })).toBeInTheDocument();
     expect(mockedPlayGlitchSound).toHaveBeenCalledWith("blip");
     expect(auditHook.reset).toHaveBeenCalled();
   });
@@ -227,7 +229,7 @@ describe("<HomePage>", () => {
     renderHome();
     await userEvent.click(screen.getByRole("tab", { name: /REDACTION/i }));
     // The audit drop region disappears, replaced by RedactionTab's content
-    expect(screen.queryByRole("region", { name: /Drop ZK proof bundle/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /Drop proof evidence/i })).not.toBeInTheDocument();
   });
 
   it("RESET_CONSOLE clears all hooks", async () => {

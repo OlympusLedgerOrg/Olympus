@@ -6,18 +6,22 @@ vi.mock("../lib/api", async () => {
   const actual = await vi.importActual<typeof import("../lib/api")>("../lib/api");
   return {
     ...actual,
-    issueZkBundle: vi.fn(),
+    getMonitorProof: vi.fn(),
   };
 });
-vi.mock("../lib/storage", () => ({
-  getStoredApiKey: vi.fn(() => ""),
-}));
+// Spy on the real download so the DOWNLOAD_BUNDLE test still exercises it.
+vi.mock("../lib/download", async () => {
+  const actual = await vi.importActual<typeof import("../lib/download")>("../lib/download");
+  return { downloadBlob: vi.fn(actual.downloadBlob) };
+});
 
-import { ApiError, issueZkBundle } from "../lib/api";
+import { ApiError, getMonitorProof, type MonitorProofResponse } from "../lib/api";
+import { downloadBlob } from "../lib/download";
 import ProofResultPanel from "./ProofResultPanel";
 import type { VerdictState } from "../lib/types";
 
-const mockedIssueZkBundle = vi.mocked(issueZkBundle);
+const mockedGetMonitorProof = vi.mocked(getMonitorProof);
+const mockedDownloadBlob = vi.mocked(downloadBlob);
 
 const VALID_HASH = "ff".repeat(32);
 
@@ -46,7 +50,8 @@ function makeVerdict(overrides: Partial<VerdictState> = {}): VerdictState {
 }
 
 beforeEach(() => {
-  mockedIssueZkBundle.mockReset();
+  mockedGetMonitorProof.mockReset();
+  mockedDownloadBlob.mockClear();
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText: vi.fn().mockResolvedValue(undefined) },
@@ -149,7 +154,7 @@ describe("<ProofResultPanel>", () => {
     await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake"));
   });
 
-  it("GENERATE_ZK_PROOF is disabled when content_hash is absent", () => {
+  it("DOWNLOAD_PATH_EVIDENCE is disabled when content_hash is absent", () => {
     render(
       <ProofResultPanel
         verdict={{
@@ -159,45 +164,61 @@ describe("<ProofResultPanel>", () => {
         }}
       />,
     );
-    expect(screen.getByRole("button", { name: /GENERATE_ZK_PROOF/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /DOWNLOAD_PATH_EVIDENCE/i })).toBeDisabled();
   });
 
-  it("GENERATE_ZK_PROOF calls issueZkBundle and triggers a download on success", async () => {
-    mockedIssueZkBundle.mockResolvedValue({
-      circuit: "document_existence",
-      proofJson: '{"pi_a":["1"]}',
-      publicSignals: ["1", "2", "3", "4"],
+  it("DOWNLOAD_PATH_EVIDENCE saves the served witness verbatim, with no Groth16 proof", async () => {
+    const witness: MonitorProofResponse = {
       contentHash: VALID_HASH,
+      proofId: "pid-1",
+      shardId: "shard-7",
       originalRoot: "or",
       snapshotRoot: "sr",
       snapshotIndex: 7,
       snapshotSize: 16,
-      snapshotSig: "sig",
-    });
+      pathElementsHex: Array.from({ length: 20 }, () => "00"),
+      pathIndices: Array.from({ length: 20 }, () => 0),
+      signatureR8x: "x",
+      signatureR8y: "y",
+      signatureS: "s",
+      signedAtUnix: 1_700_000_000,
+      serverReportsValid: true,
+    };
+    mockedGetMonitorProof.mockResolvedValue(witness);
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,
-      value: vi.fn(() => "blob:zk"),
+      value: vi.fn(() => "blob:evidence"),
     });
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
 
     render(<ProofResultPanel verdict={makeVerdict()} />);
-    await userEvent.click(screen.getByRole("button", { name: /GENERATE_ZK_PROOF/i }));
-    await waitFor(() => expect(mockedIssueZkBundle).toHaveBeenCalledWith(VALID_HASH, undefined));
+    await userEvent.click(screen.getByRole("button", { name: /DOWNLOAD_PATH_EVIDENCE/i }));
+    await waitFor(() => expect(mockedDownloadBlob).toHaveBeenCalledTimes(1));
+    expect(mockedGetMonitorProof).toHaveBeenCalledWith(VALID_HASH);
+
+    const [blob, filename] = mockedDownloadBlob.mock.calls[0];
+    expect(filename).toBe("olympus-path-evidence-rec-1-7.json");
+    const saved = JSON.parse(await (blob as Blob).text()) as Record<string, unknown>;
+    // Exactly the witness: the auditor recognises it by `pathElementsHex`,
+    // and nothing Groth16-shaped rides along.
+    expect(saved).toEqual(witness);
+    expect(saved).not.toHaveProperty("proof_json");
+    expect(saved).not.toHaveProperty("circuit");
   });
 
-  it("GENERATE_ZK_PROOF surfaces the ApiError detail on failure", async () => {
-    const err = new ApiError(503, "no snapshot anchored yet");
-    mockedIssueZkBundle.mockRejectedValue(err);
+  it("DOWNLOAD_PATH_EVIDENCE surfaces the ApiError detail on failure", async () => {
+    mockedGetMonitorProof.mockRejectedValue(new ApiError(404, "no committed snapshot"));
 
     render(<ProofResultPanel verdict={makeVerdict()} />);
-    await userEvent.click(screen.getByRole("button", { name: /GENERATE_ZK_PROOF/i }));
-    expect(await screen.findByText(/no snapshot anchored yet/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /DOWNLOAD_PATH_EVIDENCE/i }));
+    expect(await screen.findByText(/no committed snapshot/)).toBeInTheDocument();
+    expect(mockedDownloadBlob).not.toHaveBeenCalled();
   });
 
-  it("GENERATE_ZK_PROOF surfaces plain-Error message on non-ApiError failure", async () => {
-    mockedIssueZkBundle.mockRejectedValue(new Error("network timeout"));
+  it("DOWNLOAD_PATH_EVIDENCE surfaces plain-Error message on non-ApiError failure", async () => {
+    mockedGetMonitorProof.mockRejectedValue(new Error("network timeout"));
     render(<ProofResultPanel verdict={makeVerdict()} />);
-    await userEvent.click(screen.getByRole("button", { name: /GENERATE_ZK_PROOF/i }));
+    await userEvent.click(screen.getByRole("button", { name: /DOWNLOAD_PATH_EVIDENCE/i }));
     expect(await screen.findByText(/network timeout/)).toBeInTheDocument();
   });
 });

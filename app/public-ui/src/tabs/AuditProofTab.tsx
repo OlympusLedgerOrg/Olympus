@@ -1,12 +1,10 @@
 /**
- * AuditProofTab — bundle-only ZK proof audit.
+ * AuditProofTab — existence-evidence audit.
  *
- * Drop a Groth16 proof bundle JSON (or paste it) and execute server-side
- * verification against the embedded vkey for the named circuit.  No file
- * needed — the bundle's public signals fully determine validity.
- *
- * Parses bundles for `document_existence`, the one circuit left in the Groth16
- * registry. ADR-0045 removed `non_existence` (its root was caller-supplied and
+ * Drop (or paste) either path evidence — the existence witness that
+ * DOWNLOAD_PATH_EVIDENCE saves — which is verified entirely in the browser
+ * (ADR-0045 step 4), or a legacy Groth16 `document_existence` bundle, whose
+ * proof math is still checked server-side via /zk/verify. ADR-0045 removed `non_existence` (its root was caller-supplied and
  * unbound to a signed checkpoint); the server answers it `410 Gone`.
  *
  * Redaction (ADR-0030 V3) is signed-Merkle, not a Groth16 circuit — it is
@@ -14,7 +12,13 @@
  */
 import { useCallback, useRef, useState } from "react";
 import type { AuditStage } from "../hooks/useAuditProof";
-import type { AnchoredVerifyResult, ZkCircuit, ZkVerifyResponse } from "../lib/api";
+import type {
+  AnchoredVerifyResult,
+  MonitorProofResponse,
+  RecordExistenceResult,
+  ZkCircuit,
+  ZkVerifyResponse,
+} from "../lib/api";
 
 interface AuditProofTabProps {
   stage: AuditStage;
@@ -25,8 +29,10 @@ interface AuditProofTabProps {
     publicSignals: string[];
     contentHash?: string;
   } | null;
+  witness: MonitorProofResponse | null;
   result: ZkVerifyResponse | null;
   anchor: AnchoredVerifyResult | null;
+  existence: RecordExistenceResult | null;
   error: string | null;
   onBundleFile: (file: File) => void;
   onBundleText: (text: string) => void;
@@ -47,8 +53,10 @@ export default function AuditProofTab({
   stage,
   bundleName,
   parsed,
+  witness,
   result,
   anchor,
+  existence,
   error,
   onBundleFile,
   onBundleText,
@@ -95,7 +103,7 @@ export default function AuditProofTab({
     <div>
       <div
         role="region"
-        aria-label="Drop ZK proof bundle here"
+        aria-label="Drop proof evidence here"
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
@@ -117,7 +125,7 @@ export default function AuditProofTab({
             letterSpacing: "0.06em",
           }}
         >
-          {dragging ? "RELEASE_TO_LOAD" : "DROP_PROOF_BUNDLE.json HERE  —  or click to browse"}
+          {dragging ? "RELEASE_TO_LOAD" : "DROP_PATH_EVIDENCE.json HERE  —  or click to browse"}
         </p>
 
         <button
@@ -147,7 +155,7 @@ export default function AuditProofTab({
             🔐
           </span>
           <span style={{ display: "block", color: "rgba(0,255,128,0.6)", marginBottom: "0.25rem" }}>
-            PROOF BUNDLE
+            PROOF EVIDENCE
           </span>
           {bundleName ?? "click or drop .json"}
         </button>
@@ -166,6 +174,18 @@ export default function AuditProofTab({
             {parsed.publicSignals.length} PUBLIC_SIGNALS
           </div>
         )}
+        {witness && (
+          <div
+            style={{
+              marginTop: "0.75rem",
+              fontSize: "0.7rem",
+              color: "rgba(0,255,128,0.7)",
+              textAlign: "center",
+            }}
+          >
+            PATH_EVIDENCE · SNAPSHOT_INDEX {witness.snapshotIndex} OF {witness.snapshotSize}
+          </div>
+        )}
       </div>
 
       <details style={{ marginTop: "0.75rem" }}>
@@ -181,7 +201,7 @@ export default function AuditProofTab({
           PASTE_RAW_JSON
         </summary>
         <textarea
-          placeholder='{"circuit":"document_existence","proof_json":"…","public_signals":["…"]}'
+          placeholder='{"contentHash":"…","pathElementsHex":["…"],"pathIndices":[0],"signatureS":"…"}'
           onChange={(e) => onBundleText(e.target.value)}
           rows={6}
           style={{
@@ -299,6 +319,46 @@ export default function AuditProofTab({
         </div>
       )}
 
+      {existence && (
+        <div
+          className="ods-panel"
+          style={{
+            marginTop: "0.75rem",
+            padding: "0.8rem 1rem",
+            fontFamily: "var(--font-terminal)",
+            fontSize: "0.78rem",
+            borderColor: existence.valid ? "rgba(0,255,128,0.55)" : "rgba(255,80,80,0.45)",
+            background: existence.valid ? "rgba(0,255,128,0.04)" : "rgba(255,80,80,0.04)",
+          }}
+        >
+          <div
+            style={{
+              fontSize: "0.85rem",
+              letterSpacing: "0.1em",
+              color: existence.valid ? "#00ff80" : "#ff5050",
+              marginBottom: "0.5rem",
+            }}
+            title={
+              existence.valid
+                ? "This browser folded the depth-20 path to the snapshot root and checked the Baby Jubjub snapshot signature under a checkpoint-authority anchor. No Groth16 proof and no server verdict was used. A self-reported anchor is only as trustworthy as the node that served it: pin the key out-of-band for evidence about an untrusted node."
+                : `Path verification failed: ${existence.detail}`
+            }
+          >
+            {existence.valid
+              ? existence.anchorWasSelfReported
+                ? "✓ PATH_VERIFIED_OFFLINE  —  anchor self-reported by this node"
+                : "✓ PATH_VERIFIED_OFFLINE  —  anchor pinned out-of-band"
+              : `✗ PATH_UNVERIFIED  —  ${existence.reason ?? "see details"}`}
+          </div>
+          {witness && (
+            <div style={{ color: "rgba(0,255,128,0.7)", wordBreak: "break-all" }}>
+              CONTENT_HASH:{" "}
+              <code title={witness.contentHash}>{shortSignal(witness.contentHash)}</code>
+            </div>
+          )}
+        </div>
+      )}
+
       <input
         ref={fileInputRef}
         type="file"
@@ -315,7 +375,7 @@ export default function AuditProofTab({
           disabled={isVerifying || !canAudit}
           style={{ flex: 1 }}
         >
-          {isVerifying ? "VERIFYING_ZK..." : "AUDIT_BUNDLE"}
+          {isVerifying ? "VERIFYING..." : witness ? "AUDIT_PATH" : "AUDIT_BUNDLE"}
         </button>
         <button
           type="button"
