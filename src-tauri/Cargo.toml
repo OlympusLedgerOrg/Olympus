@@ -15,32 +15,23 @@ publish = false
 name = "olympus-desktop"
 path = "src/main.rs"
 
-# snarkjs `.zkey` → arkworks `.ark.zkey` exporter. Uses `ark_circom::read_zkey`,
-# so it only compiles when the `prover` feature (which pulls in `ark-circom`) is
-# enabled.
-[[bin]]
-name = "export_ark_zkey"
-path = "src/bin/export_ark_zkey.rs"
-required-features = [ "prover" ]
-
 [lib]
 name = "olympus_tauri_lib"
 path = "src/lib.rs"
 
 [features]
 default = [ "prover", "textrun-segmenter" ]
-# Compiles the in-process Groth16 prover. Gating `ark-circom` (and therefore
-# its transitive `wasmer`/`cranelift`/`wasmparser`/`regalloc2` stack) behind
-# this feature lets the common (non-prover) CI test path skip building it,
-# cutting build time. `default = ["prover"]` keeps default/production builds
-# byte-identical to before.
-prover = [ "dep:ark-circom" ]
+# No-op compatibility alias. It compiled the in-process Groth16 prover
+# (`ark-circom`), which ADR-0045 step 6 removed; it stays so existing
+# `--features prover` invocations keep working. RISC Zero proving is
+# `zkvm-prover`.
+prover = [  ]
 # Compatibility alias for existing CI commands. Checkpoints always build SLH-DSA.
 slh-dsa = [ "olympus-crypto/slh-dsa" ]
 # Linux/WSL2-only local RISC Zero prover. Receipt verification is always
 # compiled; native Windows builds intentionally omit this feature because the
 # upstream proving toolchain does not support Windows.
-zkvm-prover = [ "prover", "risc0-zkvm/client", "risc0-zkvm/prove" ]
+zkvm-prover = [ "risc0-zkvm/client", "risc0-zkvm/prove" ]
 # ADR-0029 Phase B word-run redaction (`zk::segment::pdf_textrun`). **Default-on
 # since RFC-0000 completed (PR #1547).**
 #
@@ -66,11 +57,7 @@ zkvm-prover = [ "prover", "risc0-zkvm/client", "risc0-zkvm/prove" ]
 # are untested. A document whose text does not tokenize simply yields no words
 # and falls back to the object scheme.
 textrun-segmenter = [  ]
-# `federation` implies `prover`: the checkpoint gossip path calls
-# `prove_existence` unconditionally, so a federation build must always carry a
-# valid prove path.
 federation = [
-  "prover",
   "dep:arti-client",
   "arti-client/static-sqlite",
   "dep:tor-rtcompat",
@@ -83,14 +70,8 @@ federation = [
   "dep:http-body-util",
   "dep:tower-service",
 ]
-# Opt-in: exposes the `from_proving_key_for_tests` /
-# `proving_key_for_tests` escape hatches on `CircomProvingKey` for
-# integration tests that need to inspect or wrap a raw ark-groth16
-# `ProvingKey` (e.g. the #1011 side-by-side parity diagnostic in
-# `tests/zk_prove_existence.rs`). Off in default builds so the
-# audit-M-5 newtype seal cannot be peeled off in production. Tests
-# that require the hatch declare `required-features = ["zk-test-utils"]`
-# under `[[test]]`. CodeRabbit follow-up on PR #1076.
+# No-op compatibility alias. It exposed test escape hatches on the Groth16
+# proving key, removed with the prover by ADR-0045 step 6.
 zk-test-utils = [  ]
 # Dev-only: registers POST /key/signing/dev-generate, which returns a freshly
 # generated Ed25519 PRIVATE key in its response. OFF by default, so production
@@ -148,14 +129,12 @@ tokio = { version = "1", features = [
 ] }
 parking_lot = "0.12"
 
-# ── ZK prover / verifier (in-process — no Node.js required) ─────────────────
+# ── ZK verifier (in-process — no Node.js required) ─────────────────────
 # All ark-* pinned to 0.6.x to match the workspace root and olympus-crypto.
 # light-poseidon is vendored as a workspace member at crates/light-poseidon/ —
 # the upstream 0.4.0 release is still pinned to ark-* 0.5, so the vendored copy
 # has its Cargo.toml bumped to 0.6.  The Poseidon hash output is byte-identical
 # (verified by the upstream doctest hash_bytes_be([[1;32], [2;32]]) == [13,84,…]).
-# Removing tracing-subscriber from the dep tree as ark-circom 0.6 dropped it,
-# resolving RUSTSEC-2025-0055.
 ark-bn254 = "=0.6.0"
 ark-groth16 = { version = "=0.6.0", features = [ "r1cs" ] }
 ark-ff = "=0.6.0"
@@ -164,7 +143,6 @@ ark-serialize = "=0.6.0"
 ark-relations = "=0.6.0"
 ark-snark = "=0.6.0"
 light-poseidon = { path = "../crates/light-poseidon" }
-ark-circom = { version = "=0.6.0", optional = true }
 # Canonicalization receipts execute the exact Rust JCS/NFC/decimal parser in a
 # RISC Zero guest. `disable-dev-mode` is mandatory: production verification
 # must never honor RISC0_DEV_MODE or fake receipts.
@@ -424,15 +402,6 @@ tempfile = "3"
 # landed here as 13 crates `cargo vet` demanded attestations for.
 olympus-verifier = { path = "../verifiers/rust", default-features = false }
 
-# The #1011 diagnostic test uses the `CircomProvingKey::from_proving_key_for_tests`
-# and `proving_key_for_tests` escape hatches to compare two zkey-load paths.
-# Those methods are gated behind `zk-test-utils` so the audit-M-5 newtype seal
-# isn't bypassable in production builds. Cargo will skip this test target
-# unless `cargo test --features zk-test-utils` is in effect.
-# The zk_prove_* integration tests exercise the in-process Groth16 prover
-# (`crate::zk::prove`), which only compiles under the `prover` feature. They
-# also use the `zk-test-utils` escape hatches. Cargo skips these targets unless
-# both features are enabled (e.g. `cargo test --features prover,zk-test-utils`).
 # Cross-language `pdf-textrun` vectors, generated by driving the REAL segmenter
 # (RFC-0000). That segmenter is behind `textrun-segmenter`, so Cargo must skip
 # this target when the feature is off — otherwise `cargo clippy --all-targets`
@@ -441,25 +410,6 @@ olympus-verifier = { path = "../verifiers/rust", default-features = false }
 name = "gen_textrun_vectors"
 path = "examples/gen_textrun_vectors.rs"
 required-features = [ "textrun-segmenter" ]
-
-[[test]]
-name = "zk_prove_existence"
-path = "tests/zk_prove_existence.rs"
-required-features = [ "prover", "zk-test-utils" ]
-
-[[test]]
-name = "zk_prove_unified"
-path = "tests/zk_prove_unified.rs"
-required-features = [ "prover", "zk-test-utils" ]
-
-# Adversarial soundness battery over the in-process Groth16 verifier. Builds a
-# real proof per circuit (needs the `prover` feature + the `zk-test-utils`
-# escape hatches used by the shared fixtures) then asserts the verifier rejects
-# every public-input perturbation and tampered proof.
-[[test]]
-name = "zk_soundness"
-path = "tests/zk_soundness.rs"
-required-features = [ "prover", "zk-test-utils" ]
 
 # Property-based (proptest) fuzzing of the ZK witness *validators*. These hit
 # the always-compiled `zk::witness` structural checks (no prover, no ceremony
