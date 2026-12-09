@@ -67,7 +67,7 @@ any narrative doc instead of guessing a path.
 
 MCP: the committed config registers both servers; locally `.claude/settings.local.json`
 rejects Serena (23 schemas, ~7.7k tokens), while wiserepo exposes only
-`olympus_context,repo_qa` (~0.26k; `WISEREPO_MCP_TOOLS` changes it, the other four
+`olympus_context,repo_qa` (~0.26k; `WISEREPO_MCP_TOOLS` changes it, the other three
 stay CLI-only). The same work runs free from the shell: the wiserepo CLI
 (`tools/wiserepo/README.md`) and `node tools/qwen-local/ask.mjs` (`ollama serve`
 must be running). See the tool READMEs for the switches; removing Serena from
