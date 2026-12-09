@@ -14,29 +14,28 @@ technologist can reproduce every check on their own equipment.
 
 ## 0. v0.10 court-readiness statement — read this first
 
-Olympus v0.10 is **not** court-ready by the strictest possible reading
-of this document until the production Groth16 Phase 2 ceremony has
-run. The red-team fixes formerly tracked as OTS-1, OTS-2, GRV-1, and
-CKPT-1 are implemented in the current tree:
+Olympus v0.10 no longer depends on a trusted setup. ADR-0045 retired
+Groth16: record existence is the signed snapshot path itself, and
+canonicalization is a RISC Zero succinct receipt (STARK-based, no
+ceremony) composed with a membership proof under a signed BLAKE3 SMT
+root. No proof in an evidence bundle is a Groth16 proof, so the Phase 2
+ceremony this section used to name as the remaining hard gate no longer
+applies. The red-team fixes formerly tracked as OTS-1, OTS-2, GRV-1,
+and CKPT-1 are implemented in the current tree:
 
 - OTS upgrade re-verifies the upgraded blob against the original
   anchored hash before marking a receipt upgraded.
 - Calendar / TSA / Rekor responses are capped at 10 MiB.
-- The standalone Groth16 verifier caps `nPublic` and public-signal
-  length before expensive MSM work.
+- GRV-1 capped `nPublic` and public-signal length in the standalone
+  Groth16 verifier; that verifier is deleted (ADR-0045 step 6), so the
+  fix is moot rather than outstanding.
 - v2 `own_checkpoints` are explicitly shard-scoped and deduplicate on
   `(format_version, checkpoint_scope, shard_id, ledger_root, tree_size)`.
 
-The remaining hard gate is the trusted setup. §5 describes the
-standard required for a production deployment; the shipped dev
-artifacts use a single-contributor ceremony that the production
-startup gate refuses to run against (`OLYMPUS_ENV=production` exits
-with code 2 on a single-contributor manifest — see PR #1164 / audit
-A-2). The binary will not boot in production mode until a real
-multi-contributor ceremony has run and its manifest replaces the dev
-one. **A v0.10 binary running in dev mode against a
-single-contributor ceremony is not suitable for adversarial
-proceedings.** v1.0 ships the production ceremony.
+This does not by itself make every deployment court-ready: §7 lists
+what Olympus does not prove, and each claim in §2 still has to be
+verified independently as §3 describes. §5 records why the trusted
+setup was retired rather than run.
 
 Sections 1–9 describe the current v0.10 behavior. References to
 merged red-team work cite the implementing source file or migration.
@@ -147,7 +146,7 @@ available; Olympus reloads and revalidates it before leasing pending receipts.
 | #   | Claim                                                          | What proves it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | **The hash is well-formed**                                    | BLAKE3 digest of a canonical representation of the source data: JCS/RFC 8785 structure, plus two documented divergences from a stock JCS implementation — NFC normalization of keys and string values, and exact-decimal numbers instead of ECMAScript doubles (`crates/olympus-crypto/src/canonical.rs` is authoritative). Same bytes on every machine.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| 2   | **The hash is included in a Merkle tree at a specific index**  | Groth16 zero-knowledge inclusion proof produced by the `document_existence` circuit (`proofs/circuits/document_existence.circom`). Verifiable against the published verification key in `proofs/keys/verification_keys/document_existence_vkey.json`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| 2   | **The hash is included in a Merkle tree at a specific index**  | The signed depth-20 Poseidon snapshot path served by `GET /monitor/proof/{content_hash}` (ADR-0045 step 4): the path folds to the snapshot root, its index bits equal the claimed index, and the snapshot is BJJ-signed by a checkpoint-authority key the verifier obtains independently. Reference implementation `olympus_crypto::ledger_snapshot::verify_snapshot`; no Groth16 proof and no verification key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 3   | **The scoped Merkle statement was signed by the Olympus node** | Two-layer signature: (a) **Baby Jubjub EdDSA-Poseidon** over the v2 statement digest binding format version, scope=`shard`, `shard_id`, root, tree size, timestamp, and authority hash; (b) **Ed25519** (RFC 8032) over `anchor_hash = BLAKE3(OLY:CHECKPOINT_ANCHOR:V2 \|\| version \|\| lp(scope) \|\| lp(shard) \|\| lp(root) \|\| size \|\| timestamp \|\| lp(authority) \|\| lp(sig_r8x_dec) \|\| lp(sig_r8y_dec) \|\| lp(sig_s_dec))`, pinned at emission time. Verifiable with the node's published Ed25519 key and BJJ authority pubkey (`(Ax, Ay)`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | 4   | **The signed checkpoint existed by the timestamp**             | Three independent anchors, see §1.1 for which checks fire online vs. offline and the env-var preconditions for each: <ul><li>**RFC 3161 TSA** — accredited authority signs `SHA-256(checkpoint)` at time `T`. Olympus enforces nonce-echo at submission; full cert-chain verification with `openssl ts -verify -in <receipt> -queryfile <hash> -CAfile <tsa-cert-chain>`.</li><li>**Sigstore Rekor** — append-only public transparency log. SET ECDSA verification at submission, against the log key resolved from the vendored Sigstore trust root by the entry's own `logID` (`OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` overrides it, for a private Rekor); independently verifiable via `rekor-cli get --uuid <UUID>`.</li><li>**OpenTimestamps** — the background cron (default 6h cadence) upgrades pending receipts only after finding a Bitcoin attestation on the expected branch. `metadata.phase == "upgraded"` records that structural claim; the operator must still run `ots verify <receipt> -f <file>` against Bitcoin before relying on it. No trust in the calendar is required after that independent verification succeeds.</li></ul> |
 | 5   | **The redaction was correct** _(when applicable)_              | ADR-0030 V3 signed-Merkle replay: the verifier parses the redacted artifact, derives segment spans from the artifact rather than trusting bundle offsets, recomputes every revealed leaf, checks deterministic destruction of redacted spans, folds the leaves to the signed `original_root`, and verifies the issuer Ed25519 signature over the segment table.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -155,8 +154,7 @@ available; Olympus reloads and revalidates it before leasing pending receipts.
 Each row is independently verifiable. Any single row holding makes
 the corresponding claim true; **the full chain together is robust to
 single-point compromise** of any one of: the Olympus node, the TSA,
-the Rekor log, or the OTS calendar — subject to the v0.10 court-
-readiness caveat in §0 (the shipped single-contributor dev ceremony).
+the Rekor log, or the OTS calendar.
 
 ---
 
@@ -169,24 +167,20 @@ implementations in Rust and JavaScript that re-derive the protocol's
 primitives so the math is checkable without trusting any Olympus code.
 
 The JavaScript checkpoint verifier checks a v5 bundle using the out-of-band
-SLH-DSA public key. The standalone Rust commands below still apply to the
-document-proof formats that carry Groth16.
+SLH-DSA public key. No command below verifies a Groth16 proof: ADR-0045
+retired Groth16, and the Rust verifier's former `verify` subcommand is
+deleted.
 
 ```bash
 # 1. BLAKE3 canonical digest (matches Olympus's hash on any machine)
 echo -n '<canonical_json_bytes>' | b3sum
 
-# 2. Groth16 verification — Rust verifier
-cd verifiers/rust
-cargo run --release -- verify \
-    --circuit document_existence \
-    --vkey ../../proofs/keys/verification_keys/document_existence_vkey.json \
-    --proof <proof.json> \
-    --public-signals <signals.json>
-# Output includes:  vkey blake3: <64 hex chars>
-# Cross-check this digest against the published vkey fingerprint —
-# the BLAKE3 ties the verification to the exact vkey bytes, not the
-# `--circuit` label (which is cosmetic).
+# 2. Record existence (ADR-0045 step 4; no Groth16). Fetch the signed
+#    snapshot path from GET /monitor/proof/{content_hash} and check it with
+#    olympus_crypto::ledger_snapshot::verify_snapshot (or the browser
+#    auditor, app/public-ui/src/lib/ledgerSnapshot.ts, which is held to the
+#    same Rust-generated vectors) against a checkpoint-authority key from
+#    an independent channel. There is no standalone CLI for this step yet.
 
 # 2b. Canonicalization + inclusion (ADR-0045 step 5; no Groth16). This
 #     authenticates the fixed-image RISC Zero receipt and its fixed-width
@@ -240,15 +234,15 @@ the two bundle kinds carry different evidence:
 
 - **A document proof** (steps 1 and 2, or 2b instead of 2 for a
   canonicalization bundle). Step 2/2b is the inclusion proof and is the
-  evidence: it checks Groth16 against the published vkey, a party Olympus
-  does not control. Skipping it because step 3 printed "All JS-side checks
+  evidence: it checks a signature by an authority key the verifier pinned
+  independently, not anything the bundle asserts about itself. Skipping it because step 3 printed "All JS-side checks
   passed" is a common operator error and a real evidentiary gap — step 3
   verifies a checkpoint, not a document.
 - **A checkpoint bundle v5** (steps 3–6). Step 3 completes the checkpoint
   verification: a v5 bundle carries the SLH-DSA and BJJ signatures, the
   signed append witness, the SMT-root attestation and the anchor hash, and
-  carries **no** Groth16 proof or public signals, so the Rust commands in
-  steps 2 and 2b do not apply to it. Steps 4–6 are checked against parties
+  carries no document inclusion proof, so steps 2 and 2b do not apply to
+  it. Steps 4–6 are checked against parties
   Olympus has no control over (the TSA, the Rekor log, the Bitcoin chain)
   and are what support the "existed by the timestamp" claim.
 
@@ -262,7 +256,6 @@ the two bundle kinds carry different evidence:
 | Ed25519                    | RFC 8032                                                                                                                                                 | Used by SSH, TLS 1.3, signal, GPG modern, US government in NIST FIPS-186-5.                                                                                                                                                                  |
 | Baby Jubjub EdDSA-Poseidon | iden3 reference impl (Belles-Muñoz, Whitehat et al.); permissive re-implementation at [`crates/babyjubjub-permissive`](../crates/babyjubjub-permissive). | Used by Polygon Hermez, Iden3, Privacy & Scaling Explorations zkSNARK stack. The permissive crate is byte-for-byte compatible with the iden3 reference (parity tests in [`crates/babyjubjub-permissive/`](../crates/babyjubjub-permissive)). |
 | Poseidon (BN254)           | Grassi, Khovratovich, Rechberger et al. 2019 (eprint 2019/458)                                                                                           | Standard ZK-friendly hash; deployed in Zcash, Polygon Hermez, Mina, dozens of zkSNARK projects.                                                                                                                                              |
-| Groth16                    | Groth 2016 (eprint 2016/260)                                                                                                                             | The de-facto SNARK system since 2016; used in Zcash Sapling, Tornado Cash, every major Circom-based deployment.                                                                                                                              |
 | RISC Zero zkVM             | RISC-V execution proved with a STARK-based zkVM and recursive receipt compression                                                                        | Open-source implementation and proof format; Olympus pins the guest program, toolchain version, builder image digest, and accepted receipt kind.                                                                                             |
 | RFC 3161                   | IETF RFC 3161 (2001), updated by RFC 5816                                                                                                                | Accepted as evidence in US federal cases; **eIDAS-recognised in the EU** (Regulation 910/2014).                                                                                                                                              |
 | Sigstore Rekor             | Sigstore project (Linux Foundation / OpenSSF)                                                                                                            | Used by PyPI, npm, RubyGems, Kubernetes for package signing. Public, auditable.                                                                                                                                                              |
@@ -276,80 +269,30 @@ landscape.
 
 ---
 
-## 5. Trusted setup and what it means
+## 5. Trusted setup — retired
 
-The Groth16 proving system requires a **trusted setup ceremony** —
-parameters generated once, then used forever for that specific
-circuit. Olympus uses a two-phase setup:
+Earlier versions proved record inclusion with Groth16, which needs a
+per-circuit **trusted setup ceremony**: whoever knows the setup's
+trapdoor τ can forge proofs, so a court had to trust that at least one
+ceremony contributor destroyed their share. Olympus only ever shipped a
+single-contributor development ceremony, and production startup refused
+to run against it (audit A-2/A-3/A-4).
 
-- **Phase 1 ("Powers of Tau")** — universal, multi-party. Olympus
-  consumes the public Hermez/Polygon ceremony output
-  (`powersOfTau28_hez_final_20.ptau`, BLAKE2b
-  `89a66eb5590a1c94e3f1ee0e72acf49b1669e050bb5f93c73b066b564dca4e0c…`),
-  which had ~140 independent contributors and is auditable at
-  <https://github.com/iden3/snarkjs#7-prepare-phase-2>.
-- **Phase 2** — per-circuit. For **v1.0** releases Olympus runs a
-  multi-contributor ceremony orchestrated by
-  [`proofs/phase2_ceremony.sh`](../proofs/phase2_ceremony.sh) with
-  ≥ 3 independent parties. Each contributor's identity and
-  `contributionHash` are recorded in
-  [`proofs/keys/PROVENANCE.md`](../proofs/keys/PROVENANCE.md).
-  The final zkey is committed publicly via a random-beacon step
-  (`snarkjs zkey beacon`) so the final state is auditable post-hoc.
+ADR-0045 removed the need rather than running the ceremony:
 
-**Why this matters to a court:** even a malicious contributor cannot
-forge proofs unless they collude with **every** other contributor.
-Standard Groth16 security: an adversary needs to know the
-trapdoor τ, which only exists if every Phase 1 contributor _and_ every
-Phase 2 contributor was malicious and shared their entropy.
+- **Record existence** is the signed snapshot path itself (§2, row 2).
+  A Merkle path under a signed root needs no setup; its security is
+  that of Poseidon and the BJJ signature.
+- **Canonicalization** is a RISC Zero succinct receipt (STARK-based,
+  transparent: no trusted setup) composed with a BLAKE3 SMT membership
+  proof under a BJJ-signed shard root (ADR-0045 step 5).
+- **Quorum** attestation is the explicit signature set, not a circuit.
 
-### 5.1 v0.10 ceremony status — explicit honesty
-
-**v0.10 ships with a single-contributor dev Phase 2 ceremony unless the
-operator replaces the artifacts.** The
-manifest in `proofs/keys/manifests/<circuit>_manifest.json` has
-exactly one contribution, and `ceremony_id` starts with the literal
-prefix `olympus-dev-`. Three runtime gates make this dev-mode-only
-(PR [#1164](https://github.com/OlympusLedgerOrg/Olympus/pull/1164),
-audit A-2/A-3/A-4):
-
-- **A-2:** production startup (`OLYMPUS_ENV=production`) refuses unless the
-  manifest has at least three **distinct, authenticated, currently trusted
-  BJJ contributor identities**. Contributor signatures bind the ceremony,
-  circuit, exact index, contributor id/key, input/output/chain hashes, and
-  timestamp. Repeated rows from one key count once. The release verifier uses
-  the same gate with `--minimum-authenticated-contributors 3`; its trust policy
-  comes from `OLYMPUS_CEREMONY_TRUSTED_CONTRIBUTORS_JSON`.
-- **A-3:** production startup refuses any manifest whose coordinator
-  pubkey equals the bootstrap pubkey (self-attestation).
-- **A-4:** production startup refuses any manifest whose
-  `ceremony_id` begins with `olympus-dev-`.
-
-Dev mode (any `OLYMPUS_ENV` value other than `production`) logs each
-as a warning and continues. **A v0.10 binary running in dev mode
-against the shipped dev manifest is therefore explicitly not
-court-ready**: the single dev contributor knows the trapdoor τ and
-could forge proofs.
-
-v1.0 ships with a real multi-contributor Phase 2 ceremony. Until
-then, an operator who wants to run Olympus in a court-grade context
-must:
-
-1. Run [`proofs/phase2_ceremony.sh`](../proofs/phase2_ceremony.sh)
-   with ≥ 3 independent contributors.
-2. Replace the dev manifests in `proofs/keys/manifests/` with the
-   new ones.
-3. Add the coordinator pubkey to
-   `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON`.
-4. Populate `OLYMPUS_CEREMONY_TRUSTED_CONTRIBUTORS_JSON` with the independently
-   verified contributor keys and validity windows.
-5. Boot the binary with `OLYMPUS_ENV=production` — startup will
-   refuse if any of A-2/A-3/A-4 still fires.
-
-For pre-v1.0 binaries, the disclaimer at the top of
-[`proofs/setup_circuits.sh`](../proofs/setup_circuits.sh) is the same
-warning in code form — the single-contributor dev path is **not**
-production-safe and should not be relied on in adversarial contexts.
+The desktop binary has no Groth16 prover or verifier (ADR-0045 step 6),
+and production startup no longer checks ceremony manifests. The frozen
+dev ceremony files still in `proofs/keys/` are loaded by nothing and are
+deleted in ADR-0045 step 7. The ceremony's PTAU is no longer published,
+so those files cannot be regenerated either.
 
 ---
 
@@ -403,8 +346,8 @@ NOTHING` (migration 0051). Equal snapshots in different shards do not
    via the admin endpoint `GET /api/admin/checkpoints/{id}/bundle`
    (added by PR
    [#1168](https://github.com/OlympusLedgerOrg/Olympus/pull/1168)).
-   The bundle includes the four cryptographic layers (anchor hash,
-   Ed25519, BJJ-EdDSA-Poseidon, Groth16) and the three external
+   The bundle includes the cryptographic layers the schema below lists
+   (no Groth16 proof since ADR-0045) and the three external
    anchor receipts (via the existing `/anchors?checkpoint_id=<id>`
    endpoint). Bundle schema:
    [`docs/checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md).
@@ -474,9 +417,6 @@ describe the threat model the code is hardened against; the
 - **Revocation of compromised signing keys.** See §6.1. v0.10 has no
   in-band mechanism for revoking a previously-published Ed25519 or
   BJJ pubkey; revocation is an out-of-band publishing concern.
-- **Trustworthiness of the v0.10 ceremony.** See §0 and §5.1. v0.10
-  ships with a single-contributor dev ceremony; production startup
-  refuses to run against it.
 
 ---
 
@@ -499,12 +439,9 @@ describe the threat model the code is hardened against; the
 | Bundle schema specification                                  | [`docs/checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md)                                                                                                                                                                                                                                         |
 | Per-anchor receipt export                                    | `GET /anchors/{id}/receipt` returns the raw receipt with the correct Content-Type for offline verification.                                                                                                                                                                                               |
 | Cross-language verifiers                                     | [`verifiers/{rust,javascript}/`](../verifiers/)                                                                                                                                                                                                                                                           |
-| Standalone Groth16 verifier binary (PR #1167)                | [`verifiers/rust/src/bin/verify.rs`](../verifiers/rust/src/bin/verify.rs)                                                                                                                                                                                                                                 |
+| Standalone Rust verifier (`verify-canonicalization`)         | [`verifiers/rust/src/bin/verify.rs`](../verifiers/rust/src/bin/verify.rs)                                                                                                                                                                                                                                 |
 | JS `verify-checkpoint --bundle` (PR #1168)                   | [`verifiers/javascript/verify.js`](../verifiers/javascript/verify.js)                                                                                                                                                                                                                                     |
-| Trusted setup ceremony script                                | [`proofs/phase2_ceremony.sh`](../proofs/phase2_ceremony.sh)                                                                                                                                                                                                                                               |
-| Dev / single-contributor setup script                        | [`proofs/setup_circuits.sh`](../proofs/setup_circuits.sh)                                                                                                                                                                                                                                                 |
 | Setup provenance manifest                                    | [`proofs/keys/PROVENANCE.md`](../proofs/keys/PROVENANCE.md)                                                                                                                                                                                                                                               |
-| Ceremony manifest verification (audit A-2/A-3/A-4)           | [`src-tauri/src/startup/artifacts.rs`](../src-tauri/src/startup/artifacts.rs) — `apply_extra_prod_gates`, `verify_ceremony_manifests`                                                                                                                                                                                         |
 | Federation checkpoint binding (audit F-1 / F-RT-1)           | [`src-tauri/src/federation/verify.rs`](../src-tauri/src/federation/verify.rs) — `verify_checkpoint_proof`                                                                                                                                                                                                 |
 
 ---
