@@ -27,7 +27,7 @@
 //! canonical form of an upload declared JSON, so its `value_hash` is
 //! `BLAKE3(canonical bytes)`. Redaction uploads (those carrying
 //! `original_hash`) are exempt: they commit their bytes as produced, so a
-//! redacted record has no canonicalization receipt to compose with.
+//! matching canonicalization receipt is not guaranteed for a redacted record.
 
 use axum::{
     extract::{DefaultBodyLimit, State},
