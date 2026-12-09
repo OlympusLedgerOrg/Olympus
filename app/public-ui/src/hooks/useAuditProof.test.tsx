@@ -175,7 +175,9 @@ describe("useAuditProof", () => {
       valid: true,
       proofMathValid: true,
       signalsBindToSnapshot: true,
-      snapshotTrusted: true,
+      pathVerifiedOffline: true,
+      anchorWasSelfReported: true,
+      reason: null,
       detail: "ok",
     });
     const { result } = renderHook(() => useAuditProof());
@@ -311,7 +313,9 @@ describe("useAuditProof", () => {
       valid: true,
       proofMathValid: true,
       signalsBindToSnapshot: true,
-      snapshotTrusted: true,
+      pathVerifiedOffline: true,
+      anchorWasSelfReported: true,
+      reason: null,
       detail: "ok",
     });
     const { result } = renderHook(() => useAuditProof());

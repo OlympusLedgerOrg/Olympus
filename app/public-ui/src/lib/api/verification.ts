@@ -14,6 +14,12 @@ import type {
 } from "../types";
 import { apiFetch } from "./core";
 import { verifyZkProof, type ZkCircuit } from "./zk";
+import {
+  getMonitorProof,
+  verifyRecordExistence,
+  type ExistenceFailureReason,
+  type TrustPubKeyWire,
+} from "./monitor";
 
 // ─── Hash verification ────────────────────────────────────────────────────────
 
@@ -92,25 +98,37 @@ export function getPublicStats(): Promise<PublicStatsResponse> {
 // ─── Trust-anchored existence verify ──────────────────────────────────────────
 
 /**
- * Outcome of an anchored existence verify.
+ * Outcome of an anchored existence verify (ADR-0045 step 4).
  *
- * Composes three independent checks. ALL must pass for `valid`:
- *   - `proofMathValid` — Groth16 verifies against the embedded vkey.
- *   - `signalsBindToSnapshot` — the proof's public `root`, `leafIndex`,
- *     and `treeSize` match the snapshot's `snapshot_root`,
- *     `snapshot_index`, `snapshot_size`. Without this, a proof could
- *     verify mathematically but anchor to a forged root the operator
- *     never committed to.
- *   - `snapshotTrusted` — the server's `/ingest/proofs/verify` returned
- *     `status: "verified"`, which now (Gap-2 fix) cross-checks the BJJ
- *     signature against the full trusted-issuer set rather than only
- *     the current authority key.
+ * Composes three checks, ALL of which must pass for `valid`. The second and
+ * third are now computed **locally** from the witness
+ * `GET /monitor/proof/{contentHash}` serves; neither asks the server for its
+ * own verdict about its own ledger, which is what ADR-0045 removes:
+ *
+ *   - `proofMathValid` — Groth16 verifies against the embedded vkey. Still
+ *     checked while the circuit exists; ADR-0045's later steps delete it.
+ *   - `signalsBindToSnapshot` — the proof's public `root`, `leafIndex` and
+ *     `treeSize` match the witness's `snapshotRoot`, `snapshotIndex` and
+ *     `snapshotSize`. Compared against the witness rather than a server
+ *     verdict, so a proof cannot anchor to a root the operator never
+ *     committed to.
+ *   - `pathVerifiedOffline` — the depth-20 Poseidon path folds to that
+ *     signed root and the Baby Jubjub signature verifies under an in-window
+ *     `checkpoint_authority` anchor. This replaces the old `snapshotTrusted`,
+ *     which was the server reporting `status: "verified"` about itself.
  */
 export interface AnchoredVerifyResult {
   valid: boolean;
   proofMathValid: boolean;
   signalsBindToSnapshot: boolean;
-  snapshotTrusted: boolean;
+  /** The signed path verified offline under a trust anchor. */
+  pathVerifiedOffline: boolean;
+  /** `true` when the trust anchor came from the audited node rather than
+   *  out-of-band. The UI MUST surface this: a node that forged a snapshot
+   *  would serve the key it forged under. */
+  anchorWasSelfReported: boolean;
+  /** Typed reason for an offline-verification failure, else `null`. */
+  reason: ExistenceFailureReason | null;
   /** Concise human-readable detail aggregating any failures. */
   detail: string;
 }
@@ -119,13 +137,14 @@ export interface AnchoredVerifyResult {
  * Trust-anchored verify for a `document_existence` bundle.
  *
  * The proof math alone says "leaf X is at index N in a tree of root R and
- * size S" — but says nothing about whether R is the ledger root the operator
- * ever committed to. Anchoring binds R to a signed snapshot from a trusted
- * issuer; without it, a forged-root proof would pass the math-only check.
+ * size S" — but says nothing about whether R is a ledger root the operator
+ * ever committed to. Anchoring binds R to a signed snapshot, and ADR-0045
+ * step 4 makes the caller check that signature itself rather than trust the
+ * server's `serverReportsValid`.
  *
- * Requires a bundle carrying `contentHash` + at least the snapshot anchoring
- * fields (`snapshotRoot`, `snapshotIndex`, `snapshotSize`). Bundles produced
- * by `GENERATE_ZK_PROOF` always include these.
+ * Pass `authority` to pin an out-of-band anchor, the only mode in which the
+ * verdict is evidence about an untrusted node rather than about its own
+ * internal consistency.
  */
 export async function verifyAnchoredExistence(
   bundle: {
@@ -138,6 +157,7 @@ export async function verifyAnchoredExistence(
     snapshotSize?: number;
   },
   apiKey?: string,
+  options: { authority?: TrustPubKeyWire } = {},
 ): Promise<AnchoredVerifyResult> {
   if (bundle.circuit !== "document_existence") {
     throw new Error(
@@ -157,91 +177,71 @@ export async function verifyAnchoredExistence(
     apiKey,
   );
 
-  // 2. Snapshot via /ingest/proofs/verify. The endpoint pulls the canonical
-  //    snapshot from the server's own DB by content_hash — the bundle doesn't
-  //    need to re-supply it, and a malicious bundle can't lie about the
-  //    snapshot fields the server checks against.
-  const snapshotResp = await apiFetch<ProofVerificationResponse>("/ingest/proofs/verify", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(apiKey?.trim() ? { "X-API-Key": apiKey.trim() } : {}),
-    },
-    body: JSON.stringify({
-      content_hash: bundle.contentHash,
-      merkle_root: bundle.publicSignals[0] ?? "",
-      merkle_proof: {},
-    }),
-  });
-  const snapshotTrusted = snapshotResp.status === "verified";
+  // 2. The witness: the raw evidence, not a verdict.
+  const witness = await getMonitorProof(bundle.contentHash);
 
-  // 3. Signal-to-snapshot binding. document_existence public signal order
-  //    is [root, leafIndex, treeSize]. Anchoring is the AND of:
-  //      proof.root == server's snapshot_root  (and bundle.snapshotRoot if present)
-  //      proof.leafIndex == snapshot_index
-  //      proof.treeSize == snapshot_size
-  //
-  //    We compare against the server's response (authoritative) AND the
-  //    bundle's own claimed snapshot fields — if those disagree, the bundle
-  //    was tampered after issuance.
+  // 3. Offline verification of the signed path under a trust anchor.
+  const existence = await verifyRecordExistence(witness, options);
+
+  // 4. Signal-to-witness binding, computed here rather than asked for.
+  //    `document_existence` public signal order is [root, leafIndex, treeSize].
+  //    The signal root is a decimal Fr and the witness root is hex, so the
+  //    comparison normalises through BigInt.
   const sigRoot = (bundle.publicSignals[0] ?? "").trim();
   const sigLeafIndex = (bundle.publicSignals[1] ?? "").trim();
   const sigTreeSize = (bundle.publicSignals[2] ?? "").trim();
-  const srvRoot = (snapshotResp.snapshot_root ?? "").trim();
-  const srvIndex = snapshotResp.snapshot_index != null ? String(snapshotResp.snapshot_index) : "";
-  const srvSize = snapshotResp.snapshot_size != null ? String(snapshotResp.snapshot_size) : "";
 
-  // The signal root is a decimal Fr; the server's snapshot_root is hex.
-  // Compare via normalisation: convert hex → BigInt → decimal string.
   let signalsBindToSnapshot = false;
-  if (sigRoot && srvRoot && sigLeafIndex && sigTreeSize && srvIndex && srvSize) {
+  if (sigRoot && sigLeafIndex && sigTreeSize) {
     try {
-      const srvRootDec = BigInt("0x" + srvRoot.replace(/^0x/, "")).toString();
+      const witnessRootDec = BigInt("0x" + witness.snapshotRoot.replace(/^0x/, "")).toString();
       signalsBindToSnapshot =
-        sigRoot === srvRootDec && sigLeafIndex === srvIndex && sigTreeSize === srvSize;
+        sigRoot === witnessRootDec &&
+        sigLeafIndex === String(witness.snapshotIndex) &&
+        sigTreeSize === String(witness.snapshotSize);
     } catch {
       signalsBindToSnapshot = false;
     }
   }
-  // If the bundle itself claims a snapshotRoot/Index/Size, it must agree too.
-  if (signalsBindToSnapshot && bundle.snapshotRoot != null) {
+
+  // A bundle that states its own snapshot fields must agree too: a mismatch
+  // means the bundle was altered after issuance.
+  const bundleClaims: [string | undefined, string][] = [
+    [bundle.snapshotRoot?.trim(), "snapshotRoot"],
+    [bundle.snapshotIndex != null ? String(bundle.snapshotIndex) : undefined, "snapshotIndex"],
+    [bundle.snapshotSize != null ? String(bundle.snapshotSize) : undefined, "snapshotSize"],
+  ];
+  if (signalsBindToSnapshot && bundleClaims[0][0] != null) {
     try {
-      const bundleRootDec = BigInt("0x" + bundle.snapshotRoot.trim().replace(/^0x/, "")).toString();
-      if (bundleRootDec !== sigRoot) signalsBindToSnapshot = false;
+      const claimedDec = BigInt("0x" + bundleClaims[0][0].replace(/^0x/, "")).toString();
+      if (claimedDec !== sigRoot) signalsBindToSnapshot = false;
     } catch {
       signalsBindToSnapshot = false;
     }
   }
-  if (
-    signalsBindToSnapshot &&
-    bundle.snapshotIndex != null &&
-    String(bundle.snapshotIndex) !== sigLeafIndex
-  ) {
+  if (signalsBindToSnapshot && bundleClaims[1][0] != null && bundleClaims[1][0] !== sigLeafIndex) {
     signalsBindToSnapshot = false;
   }
-  if (
-    signalsBindToSnapshot &&
-    bundle.snapshotSize != null &&
-    String(bundle.snapshotSize) !== sigTreeSize
-  ) {
+  if (signalsBindToSnapshot && bundleClaims[2][0] != null && bundleClaims[2][0] !== sigTreeSize) {
     signalsBindToSnapshot = false;
   }
 
-  const valid = proofMath.valid && signalsBindToSnapshot && snapshotTrusted;
+  const valid = proofMath.valid && signalsBindToSnapshot && existence.valid;
 
   const failures: string[] = [];
   if (!proofMath.valid) failures.push("proof math invalid");
-  if (!signalsBindToSnapshot) failures.push("public signals do not bind to server snapshot");
-  if (!snapshotTrusted) failures.push(`snapshot ${snapshotResp.status}: ${snapshotResp.detail}`);
-  const detail = valid
-    ? "Proof math, signal binding, and trusted-issuer snapshot all verify."
-    : failures.join("; ");
+  if (!signalsBindToSnapshot) failures.push("public signals do not bind to the signed witness");
+  if (!existence.valid) failures.push(`path not verified offline: ${existence.detail}`);
 
   return {
     valid,
     proofMathValid: proofMath.valid,
     signalsBindToSnapshot,
-    snapshotTrusted,
-    detail,
+    pathVerifiedOffline: existence.valid,
+    anchorWasSelfReported: existence.anchorWasSelfReported,
+    reason: existence.reason,
+    detail: valid
+      ? "Proof math, signal binding, and the offline-verified signed path all check out."
+      : failures.join("; "),
   };
 }
