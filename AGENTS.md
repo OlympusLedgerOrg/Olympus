@@ -40,9 +40,8 @@ pnpm --filter public-ui build          # production frontend build
 `docs/development.md` owns the rest (nextest, doctests, fmt, clippy,
 `scripts/dev.py`, feature-gated runs); `docs/quickstart.md` owns
 first-time setup. `cargo tauri build` needs no ceremony run: the Groth16
-stack is retired (ADR-0045 step 6) and nothing loads a proving or verifying
-key; `build.rs` still drops placeholder artifacts only so Tauri's resource
-globs match until step 7 deletes them. Migrations
+stack is retired (ADR-0045), and its circuits, keys and setup scripts are
+deleted. Migrations
 in `migrations/` apply on startup — there is no migrate command. Both
 hash-vector commands are named in Critical Invariants rather than here.
 
@@ -53,7 +52,6 @@ commands instead of reading prose or generated artifacts:
 
 ```bash
 node tools/wiserepo/bin/wiserepo.mjs context   # version, layout, constants (no model)
-node tools/wiserepo/bin/wiserepo.mjs circuits  # ZK artifact readiness (no model)
 node tools/model-router/route.mjs "<task>" --paths <path,...>  # tier + model, logs the decision
 node tools/verify-gate/verify.mjs --dry-run    # the checks this diff will run
 ```
@@ -91,7 +89,8 @@ fifth implementation: it agrees with the producer by construction, so it never
 replaces the pure-Python verifier — its tests cross-check the two.
 
 **Layout.** `src-tauri/` (`startup/`, `server/mod.rs`), `crates/olympus-crypto` (the
-authoritative hash and SMT constants), `proofs/`,
+authoritative hash and SMT constants), `proofs/zkvm/` (the RISC Zero
+canonicalization guest),
 `verifiers/`, `clients/python/`, `app/public-ui/`, `migrations/` — five workspace
 members, and seven other Cargo workspaces that need `--manifest-path`
 (`context.json.workspace`).
@@ -103,7 +102,7 @@ byte-identical. The canonicalization composite is
 `canonicalization_receipt_inclusion` (ADR-0045 step 5): a RISC Zero receipt plus
 BLAKE3 SMT membership under a signed shard root, with no SNARK. The
 `unified_canonicalization_inclusion_root*` identifiers are retired stems that
-answer 410 Gone, and the unified Circom circuit remains only until step 6.
+answer 410 Gone; the Circom circuit behind them is deleted.
 
 ## Critical Invariants
 
@@ -138,7 +137,7 @@ pre-squash copies of two merged PRs and unreviewed crypto work.
   stack of PRs that each build and pass alone, and ask the owner before opening
   one over ~800 lines. Docs, tooling, dependency and Rust changes are separate PRs.
 - **Crypto-sensitive changes always get their own PR**: `crates/olympus-crypto`,
-  domain tags, hashing, SMT, canonicalization, signatures, circuits, `proofs/`.
+  domain tags, hashing, SMT, canonicalization, signatures, `proofs/zkvm/`.
   Each needs top-tier review that a mixed PR buries.
 - **The title describes the whole diff, and the template is filled in**: a real
   Summary, the Scope paths (the PR Scope Drift check enforces them), and the
@@ -204,14 +203,6 @@ not be filtered out.
 node tools/verify-gate/verify.mjs
 ```
 
-**`proofs/` is its blind spot.** A circuit change matches only the `anything` row,
-so run CI's ZK checks yourself:
-
-```bash
-bash proofs/circomspect.sh      # blocking; --advisory / --update-baseline
-bash proofs/formal_verify.sh --circomspect
-```
-
 ## Environment
 
 `.env.example` owns the variables, defaults and each flag's production rule;
@@ -223,9 +214,7 @@ bash proofs/formal_verify.sh --circomspect
 - `OLYMPUS_FEDERATION_QUORUM_THRESHOLD` — the default M only:
   `validate_quorum_params` still requires `2 ≤ M ≤ N`, so 1-of-N is `422`.
 - `CORS_ORIGINS` — explicit origins, no wildcards.
-- `WISEREPO_*` / `OLYMPUS_PROOFS_DIR` — tooling and proof-artifact lookup, owned by
-  `tools/wiserepo/README.md` and `docs/development.md` (precedence, the debug-only
-  fallback).
+- `WISEREPO_*` — tooling, owned by `tools/wiserepo/README.md`.
 
 ## PR review etiquette
 

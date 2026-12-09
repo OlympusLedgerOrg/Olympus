@@ -133,7 +133,7 @@ A: [Threat Model](threat-model.md) (mitigations) + [Evidence Pack](court-evidenc
 A: Olympus is designed for high-stakes use (court, journalism, investigation). The docs prove that every design choice is intentional and auditable. See [Governance](governance.md) for why transparency matters.
 
 **Q: Where's the code?**  
-A: `../src-tauri/` (Tauri desktop app), `../crates/` (Rust crypto & prover), `../app/` (React frontend), `../proofs/` (Circom circuits).
+A: `../src-tauri/` (Tauri desktop app), `../crates/` (Rust crypto & prover), `../app/` (React frontend), `../proofs/zkvm/` (RISC Zero canonicalization guest).
 
 **Q: How do I run the tests?**  
 A: [Coverage](coverage.md) explains the test suite and how to run it locally.

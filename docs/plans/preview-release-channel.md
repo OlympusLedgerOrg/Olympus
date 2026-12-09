@@ -22,6 +22,15 @@ the Build Week judge demo (see `docs/archive/build-week-2026/README.md`). The
 patterns it set still live in `tauri-preview.yml`, which is where to read them
 now; the line-numbered citations to that workflow below resolve only in git
 history.
+**Update 2026-12-09:** ADR-0045 steps 6–7 deleted everything this plan's
+ceremony sections describe: the Groth16 prover and verifier, the startup
+placeholder and manifest gates, `build.rs`'s placeholder artifacts,
+`proofs/setup_circuits.sh`, `docker/Dockerfile.zk-setup`, the ceremony keys and
+manifests, `verify_ceremony_bundle`, and the `OLYMPUS_CEREMONY_*` variables.
+The channel now ships no ZK artifacts at all, and the 2026-12-06 note's
+"placeholder artifacts the startup gate refuses" no longer exist. The ceremony
+discussion below (§1–§9, §13) is a historical record; its file and line
+citations resolve only in git history.
 **Scope:** A publicly downloadable, unmistakably non-production installer channel
 built from a single-contributor development ceremony, with zero change to the
 `v*` tag path.

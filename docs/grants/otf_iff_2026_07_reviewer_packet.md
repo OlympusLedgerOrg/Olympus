@@ -102,8 +102,6 @@ on it in adversarial settings:
   runbook.
 - [docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md](../audits/archive/SECURITY_AUDIT_REPORT_V5.md) -
   internal adversarial security review.
-- [proofs/phase2_ceremony.sh](../../proofs/phase2_ceremony.sh) -
-  multi-contributor Phase 2 ceremony tooling.
 
 ## Important Non-Claims
 

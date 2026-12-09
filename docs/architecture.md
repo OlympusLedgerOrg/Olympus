@@ -14,7 +14,7 @@ Tauri 2 desktop binary
 ├── Axum server    — embedded HTTP API                     (src-tauri/src/server/, api/)
 ├── pg_embed       — embedded PostgreSQL                   (pg-embed-local/)
 ├── sqlx           — migrations + queries                  (migrations/)
-└── ZK runtime     — arkworks 0.6 + ark-circom (in-process Groth16)
+└── ZK runtime     — arkworks 0.6 (Baby Jubjub, Poseidon; no Groth16)
                      RISC Zero receipt verification for canonicalization
                      vendored light-poseidon 0.4 (arkworks 0.6 bump)
                                                            (src-tauri/src/zk/, proofs/)
@@ -60,8 +60,8 @@ SMT), which had TOCTOU and consistency hazards.
 
 ## Dataset provenance layer (AI training data)
 
-Two commitment layers sit **above** the ledger. Neither changes a ledger hash, a
-migration, or a ceremony artifact.
+Two commitment layers sit **above** the ledger. Neither changes a ledger hash or
+a migration.
 
 1. **Dataset manifests (ADR-0027, implemented).** `olympus build` hashes each
    record with the canonical `leaf_hash` — so shard, `parser_id`,
@@ -105,7 +105,7 @@ which data a model actually trained on.
 |  Axum HTTP Server (src-tauri/src/)                |
 |  - Ingest, ledger, redaction, admin routes        |
 |  - Auth middleware (API key validation)           |
-|  - ZK proof generation (Baby Jubjub + Groth16)   |
+|  - Canonicalization receipts, BJJ signatures      |
 +-------------------+-------------------------------+
                     | sqlx
                     v
@@ -132,9 +132,8 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 |-----------|-----------|
 | BLAKE3 (domain-separated) | All ledger hashing, CD-HS-ST leaf/node hashes, global keys |
 | Ed25519 (ed25519-dalek) | Shard header signing, checkpoint roots |
-| Baby Jubjub + Poseidon (BN254) | ZK circuit commitments and EdDSA signatures |
-| Groth16 (native Rust / arkworks 0.6) | ZK proofs: `document_existence`, `unified_section_commitment_inclusion_root` |
-| RISC Zero 3.1.0 | Fixed-image canonicalization receipt composed with Groth16 as `unified_canonicalization_inclusion_root` |
+| Baby Jubjub + Poseidon (BN254) | EdDSA signatures over checkpoints, SBTs and attestations; the depth-20 snapshot tree; Pedersen credential commitments |
+| RISC Zero 3.1.0 | Fixed-image canonicalization receipt, composed with a signed BLAKE3 SMT membership proof as `canonicalization_receipt_inclusion` (ADR-0045) |
 | Tor (arti-client 0.49) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
 | RFC 3161 | Accredited TSA receipts on every checkpoint (`anchoring/rfc3161.rs`) |
 | Sigstore Rekor | Append-only public transparency log entry per checkpoint (`anchoring/rekor.rs`) |
@@ -168,13 +167,8 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 ├── clients/python/                 verify-only Python SDK (`olympus-manifest`)
 ├── pg-embed-local/                 pg_embed fork with workspace-local patches
 ├── migrations/                     sqlx migrations (0001 … 0052)
-├── proofs/                         Circom circuits + setup pipeline
-│   ├── circuits/*.circom           document_existence,
-│   │                               unified_canonicalization_inclusion_root_sign
-│   ├── setup_circuits.sh           dev / single-contributor setup
-│   ├── phase2_ceremony.sh          multi-contributor v1.0 ceremony orchestration
-│   ├── zkvm/                       pinned canonicalization guest + build script
-│   └── keys/                       runtime artifacts (.wasm, .r1cs, .ark.zkey, vkeys)
+├── proofs/
+│   └── zkvm/                       pinned RISC Zero canonicalization guest + build script
 └── verifiers/
     ├── rust/                       offline Rust verifier
     ├── javascript/                 offline JS verifier
@@ -195,8 +189,8 @@ All routes mount on the embedded Axum server. Authentication is via
 | `/ingest/files` | multipart file commit | `ingest` or `commit` |
 | `/ledger/*` | Merkle/SMT inclusion + non-inclusion proofs | `read` / `verify` / `admin` |
 | `/redaction/*` | redaction proofs + links | scope-gated per endpoint |
-| `/zk/verify` | in-process Groth16 verification, plus fixed-image RISC Zero receipt composition for canonicalization claims | `verify` / `read` / `admin` |
-| `/zk/prove` | in-process Groth16 proving; optional local RISC Zero canonicalization proving | `prove` / `admin` |
+| `/zk/verify` | `canonicalization_receipt_inclusion`: fixed-image RISC Zero receipt plus signed BLAKE3 SMT membership; retired Groth16 identifiers answer `410` | `verify` / `read` / `admin` |
+| `/zk/prove` | optional local RISC Zero canonicalization proving; retired Groth16 identifiers answer `410` | `prove` / `admin` |
 | `/credentials` (POST) | issue SBT | `admin` |
 | `/credentials` (GET) | list SBTs | `read` / `verify` / `admin` |
 | `/credentials/{id}` (GET) | one SBT with signatures | `read` / `verify` / `admin` |
@@ -281,7 +275,8 @@ set attests quorums), `non_existence` (anchored absence is
 the signed depth-20 Poseidon snapshot path from `GET /monitor/proof/{content_hash}`),
 and the `unified_*` canonicalization circuits. Step 6 deleted the prover,
 verifier, key loaders, witness builders and ceremony-manifest checks from the
-desktop crate. `/zk/prove` and `/zk/verify` answer every retired identifier
+desktop crate, and step 7 deleted the Circom sources, ceremony keys, setup
+scripts and the database columns that held proofs. `/zk/prove` and `/zk/verify` answer every retired identifier
 `410 Gone` with a pointer to its replacement.
 
 Anchored absence uses the shard's signed `SmtRootAttestation`: the server
@@ -302,9 +297,7 @@ because `/ingest/files` commits the canonical form of declared JSON.
 
 The `redaction_validity` circuit was removed earlier (ADR-0030): redaction uses
 a signed Merkle fold (Ed25519 signature over a variable-depth Poseidon root of
-the per-segment hiding leaves), not a SNARK. The frozen Circom sources and dev
-ceremony artifacts under `proofs/` are loaded by nothing and are deleted in
-ADR-0045 step 7.
+the per-segment hiding leaves), not a SNARK.
 
 RISC Zero receipt verification is cross-platform and remains available in the
 native Windows desktop. Local receipt generation is compiled only with the
@@ -427,8 +420,10 @@ The app is self-contained — no external services are required to run a base no
   checkout. See [`external-postgresql-roles.md`](external-postgresql-roles.md).
 - BLAKE3 CD-HS-ST sparse Merkle tree
 - Ed25519 root signing (persistent authority key)
-- Native Rust Groth16 prover + verifier (arkworks 0.6, Baby Jubjub + Poseidon BN254)
-- `/zk/prove` and `/zk/verify` HTTP endpoints (scope-gated via API key)
+- Baby Jubjub signatures over Poseidon (BN254) digests for checkpoints, SBTs and
+  attestations (arkworks 0.6); no Groth16 prover or verifier (ADR-0045)
+- `/zk/prove` and `/zk/verify` HTTP endpoints for RISC Zero canonicalization
+  receipts bound to a signed BLAKE3 SMT root (scope-gated via API key)
 - Federation feature (`--features federation`): Tor hidden service, peer trust
   management, checkpoint gossip, equivocation detection
 - External anchoring (RFC 3161 / Sigstore Rekor / OpenTimestamps): every
@@ -437,10 +432,8 @@ The app is self-contained — no external services are required to run a base no
   verification paths that do not require trusting the Olympus federation. See
   [`court-evidence.md`](court-evidence.md).
 
-**Remaining external dependency (one-time):** the Groth16 trusted setup. Under
-`OLYMPUS_ENV=production` the binary refuses to start if any circuit artifact is
-still a build-time placeholder. See
-[`quickstart.md`](quickstart.md#one-time-zk-setup-for-real-proofs-or-production-bundles).
+No trusted setup remains: the Groth16 ceremony and its circuits were retired
+and deleted (ADR-0045).
 
 ## Key developer entrypoints
 
@@ -448,11 +441,11 @@ still a build-time placeholder. See
 |------|-------|
 | Tauri entry point | `src-tauri/src/main.rs` |
 | Axum server / router | `src-tauri/src/server/mod.rs` |
-| ZK proof generation | `src-tauri/src/zk/` |
+| ZK helpers (Poseidon, snapshots, redaction, canonicalization receipts) | `src-tauri/src/zk/` |
 | Shared crypto crate | `crates/olympus-crypto/` |
 | Frontend API client | `app/public-ui/src/lib/api/` |
 | sqlx migrations | `migrations/` |
-| ZK circuits | `proofs/circuits/` |
+| RISC Zero canonicalization guest | `proofs/zkvm/` |
 | Verifiers | `verifiers/` |
 
 ## Where to look next
