@@ -4,6 +4,7 @@
 //! ------
 //! POST /ingest/files                            — commit a file (server hashes bytes)
 //! GET  /ingest/records/hash/{hash}/verify       — look up a record by content hash
+//! GET  /ingest/records/hash/{hash}/inclusion    — signed snapshot inclusion path (ADR-0045)
 //! GET  /ingest/records/{proof_id}               — fetch full record detail by proof_id
 //!
 //! Audit H-5: the JSON `POST /ingest/records` endpoint was removed in
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::state::AppState;
 
 mod files;
+mod inclusion;
 mod proof_verify;
 mod read;
 /// `pub(crate)` (not just module-private) so `api::monitor::proof` (ADR-0021
@@ -37,6 +39,7 @@ pub(crate) mod snapshot_evidence;
 mod zk_bundle;
 
 use files::ingest_file;
+use inclusion::get_record_inclusion;
 use proof_verify::verify_proof_bundle;
 use read::{get_record, verify_by_hash};
 use zk_bundle::issue_zk_bundle;
@@ -375,6 +378,10 @@ pub fn router() -> Router<AppState> {
         .route("/ingest/files", post(ingest_file))
         // The hash routes MUST be registered before the /{proof_id} catch-all.
         .route("/ingest/records/hash/{hash}/verify", get(verify_by_hash))
+        .route(
+            "/ingest/records/hash/{hash}/inclusion",
+            get(get_record_inclusion),
+        )
         .route(
             "/ingest/records/hash/{hash}/zk_bundle",
             get(issue_zk_bundle),
