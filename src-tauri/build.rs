@@ -1,78 +1,5 @@
 use std::{env, fs, path::Path};
 
-/// The circuits whose artifacts `tauri.conf.json` still bundles. Nothing
-/// verifies or loads them since ADR-0045 step 6 removed the Groth16 stack;
-/// placeholders are dropped only so Tauri's resource globs match. Step 7
-/// deletes these artifacts, the globs and this function together.
-const CIRCUITS: &[&str] = &[
-    "document_existence",
-    "unified_canonicalization_inclusion_root_sign",
-];
-
-const PLACEHOLDER_STUB: &[u8] =
-    b"PLACEHOLDER \xE2\x80\x94 replace by running proofs/setup_circuits.sh\n";
-const JSON_PLACEHOLDER_STUB: &[u8] =
-    b"{\"placeholder\": true, \"note\": \"Replaced by proofs/setup_circuits.sh\"}\n";
-
-/// Ensure every artifact path listed in `tauri.conf.json`'s `bundle.resources`
-/// exists at build time. The `.wasm/.r1cs/.ark.zkey` files are gitignored
-/// (they're produced by `proofs/setup_circuits.sh`), but Tauri's resource
-/// glob refuses to package zero-match patterns and aborts the build script.
-///
-/// For each missing file we drop a clearly-marked placeholder.
-fn ensure_zk_artifact_placeholders() {
-    let proofs_keys = Path::new("../proofs/keys");
-    if !proofs_keys.exists() {
-        return;
-    }
-    let manifests_dir = proofs_keys.join("manifests");
-    std::fs::create_dir_all(&manifests_dir).unwrap_or_else(|e| {
-        panic!(
-            "build.rs: failed to create manifests dir at {}: {e}",
-            manifests_dir.display()
-        )
-    });
-    for c in CIRCUITS {
-        for ext in ["wasm", "r1cs", "ark.zkey"] {
-            let path = proofs_keys.join(format!("{c}.{ext}"));
-            if !path.exists() {
-                std::fs::write(&path, PLACEHOLDER_STUB).unwrap_or_else(|e| {
-                    panic!(
-                        "build.rs: failed to drop placeholder artifact at {}: {e}",
-                        path.display()
-                    )
-                });
-            }
-        }
-        let vkey_path = proofs_keys
-            .join("verification_keys")
-            .join(format!("{c}_vkey.json"));
-        if !vkey_path.exists() {
-            std::fs::write(&vkey_path, JSON_PLACEHOLDER_STUB).unwrap_or_else(|e| {
-                panic!(
-                    "build.rs: failed to drop placeholder vkey at {}: {e}",
-                    vkey_path.display()
-                )
-            });
-        }
-        // CEREMONY_INTEGRITY.md #1: manifest file must exist for the
-        // `include_str!` in `zk/verify.rs` to resolve at compile time,
-        // even on a fresh checkout that hasn't run `setup_circuits.sh`.
-        // The placeholder fails `CeremonyManifest::parse` at runtime,
-        // surfacing as a clear startup error rather than a missing-file
-        // build failure.
-        let manifest_path = manifests_dir.join(format!("{c}_manifest.json"));
-        if !manifest_path.exists() {
-            std::fs::write(&manifest_path, JSON_PLACEHOLDER_STUB).unwrap_or_else(|e| {
-                panic!(
-                    "build.rs: failed to drop placeholder manifest at {}: {e}",
-                    manifest_path.display()
-                )
-            });
-        }
-    }
-}
-
 /// Stamp the build-time release channel into the binary
 /// (docs/archive/preview-release-channel.md §D2).
 ///
@@ -225,6 +152,5 @@ fn write_empty_msvcrt_override(out_dir: &Path, machine: &[u8]) {
 
 fn main() {
     stamp_release_channel();
-    ensure_zk_artifact_placeholders();
     build_tauri()
 }

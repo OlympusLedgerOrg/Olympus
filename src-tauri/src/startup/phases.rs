@@ -14,7 +14,7 @@ use tauri::Manager;
 
 use super::artifacts::{
     production_runtime_config_errors, production_runtime_config_warnings,
-    reconcile_trust_chain_or_exit, resolve_proofs_dir,
+    reconcile_trust_chain_or_exit,
 };
 use crate::commands::{clear_startup_timeout, publish_startup_error, STARTUP_TIMEOUT_CODE};
 
@@ -41,18 +41,13 @@ pub(crate) fn install_embedded_pg_panic_hook(cleanup_dir: std::path::PathBuf) {
     }));
 }
 
-/// Phase 2: resolve the ZK artifacts directory and enforce every
-/// production-only startup gate (unsafe runtime configuration, a stale
-/// canonicalization guest image, and placeholder ZK artifacts). Returns
-/// `(is_prod, proofs_dir)` for the phases that follow.
+/// Phase 2: enforce every production-only startup gate (unsafe runtime
+/// configuration and a stale canonicalization guest image).
 ///
 /// Calls `std::process::exit(2)` itself on a fatal misconfiguration, exactly
 /// as the inline code this was extracted from did — this phase does not
 /// change that control flow, only where it lives.
-pub(crate) fn run_preflight_checks(
-    app_handle: &tauri::AppHandle,
-) -> (bool, Option<std::path::PathBuf>) {
-    let proofs_dir = resolve_proofs_dir(app_handle);
+pub(crate) fn run_preflight_checks() {
     let is_prod = crate::env::is_production();
 
     // Unconditional (deliberately not production-only): an explicitly-set but
@@ -95,13 +90,6 @@ pub(crate) fn run_preflight_checks(
             std::process::exit(2);
         }
     }
-    // No Groth16 artifacts are required any more (ADR-0045 step 6): the
-    // directory is optional and nothing refuses to start without it.
-    if let Some(ref p) = proofs_dir {
-        eprintln!("[olympus-desktop] proofs dir: {}", p.display());
-    }
-
-    (is_prod, proofs_dir)
 }
 
 /// The result `main()`'s dedicated bring-up thread reports back over its
@@ -121,7 +109,7 @@ pub(crate) type StartupBringupResult = (
 /// Phase 3: the async server bring-up body run on the dedicated Tokio runtime
 /// thread spawned from `main()`'s setup hook — DB connect (embedded or
 /// external), bootstrap, BJJ/ingest-key/blind-secret/trusted-issuer
-/// resolution, ceremony-manifest verification, the three background crons,
+/// resolution, the three background crons,
 /// federation bootstrap prep + Tor/gossip spawn, `server::start`, reporting
 /// the bound port back to `main()` via `tx`, then parking forever.
 ///
@@ -132,7 +120,6 @@ pub(crate) type StartupBringupResult = (
 /// the invariant those comments describe.
 pub(crate) async fn run_server_bringup(
     app_data_dir: std::path::PathBuf,
-    proofs_dir: Option<std::path::PathBuf>,
     tx: std::sync::mpsc::Sender<StartupBringupResult>,
 ) {
     let (pool, db_error, embedded) = match std::env::var("DATABASE_URL") {
@@ -308,12 +295,11 @@ pub(crate) async fn run_server_bringup(
         app_state.trust_resolver =
             reconcile_trust_chain_or_exit(pool, crate::env::is_production()).await;
     }
-    app_state.proofs_dir = proofs_dir;
 
     // Audit H-A1: spawn the periodic anchor cron BEFORE
     // moving app_state into server::start. The cron clones
     // only the fields it needs (pool, anchoring cfg, http
-    // client, BJJ key + pubkey, proofs_dir). It always runs
+    // client, BJJ key + pubkey). It always runs
     // as the canonical own_checkpoints producer (red-team
     // CR-5/CR-7), but external submission to OLYMPUS_ANCHOR_*
     // backends is gated per-tick on `any_enabled()`, so a
@@ -367,11 +353,6 @@ pub(crate) async fn run_server_bringup(
             let state_dir = app_data_dir.join("tor");
             app_state.federation_config = Some(fed_cfg.clone());
             app_state.federation_state_dir = Some(state_dir.clone());
-            // Capture proofs_dir here BEFORE app_state
-            // is moved into server::start below — the
-            // gossip task needs it for prove_existence
-            // in build_own_checkpoint (H-11/M-5 closure).
-            let proofs_dir = app_state.proofs_dir.clone();
             // Shared cell the bootstrap task publishes the
             // Tor handle into, so the credentials handler
             // can collect quorum co-signatures over Tor.
@@ -392,7 +373,6 @@ pub(crate) async fn run_server_bringup(
                         bjj_key,
                         bjj_pubkey,
                         state_dir,
-                        proofs_dir,
                         tor_handle_cell,
                         tor_state,
                     ))
@@ -427,16 +407,8 @@ pub(crate) async fn run_server_bringup(
     // owns the `Arc<TorHandle>` for its lifetime, keeping the
     // hidden service alive.
     #[cfg(feature = "federation")]
-    if let Some((
-        pool,
-        fed_cfg,
-        bjj_key,
-        bjj_pubkey,
-        state_dir,
-        fed_proofs_dir,
-        tor_handle_cell,
-        tor_state,
-    )) = federation_bootstrap
+    if let Some((pool, fed_cfg, bjj_key, bjj_pubkey, state_dir, tor_handle_cell, tor_state)) =
+        federation_bootstrap
     {
         tokio::spawn(async move {
             // Bind the verify-only Tor-facing listener and
@@ -468,19 +440,7 @@ pub(crate) async fn run_server_bringup(
                     // which keeps the first live handle.
                     let _ = tor_handle_cell.set(handle.clone());
                     let _gossip = crate::federation::gossip::spawn(
-                        pool,
-                        fed_cfg,
-                        bjj_key,
-                        bjj_pubkey,
-                        handle,
-                        // proofs_dir is needed for
-                        // build_own_checkpoint's
-                        // prove_existence call (H-11/M-5
-                        // producer-side closure). When
-                        // None, build_own_checkpoint
-                        // returns Err and the gossip
-                        // round skips emission.
-                        fed_proofs_dir.clone(),
+                        pool, fed_cfg, bjj_key, bjj_pubkey, handle,
                     );
                 }
                 Err(e) => {

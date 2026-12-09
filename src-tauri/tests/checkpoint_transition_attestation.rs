@@ -135,8 +135,8 @@ async fn checkpoint_transition_attestation_is_signed_and_verifies() {
     .await
     .expect("write the matching parser SMT leaf");
 
-    // proofs_dir = None → sign-only path (no Groth16), but the transition
-    // attestation is still built + signed because a BJJ key is present.
+    // The transition attestation is built and signed because a BJJ key is
+    // present.
     let row = build_and_persist(&pool, Some(&bjj_key), Some(&pubkey), Some(&pq_key))
         .await
         .expect("build_and_persist ok")

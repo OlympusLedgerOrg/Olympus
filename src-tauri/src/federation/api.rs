@@ -176,8 +176,7 @@ async fn get_latest_checkpoint(State(state): State<AppState>) -> Result<Response
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "BJJ pubkey not available"))?;
 
-    let proofs_dir = state.proofs_dir.as_deref();
-    match checkpoint::build_own_checkpoint(pool, bjj_key, bjj_pubkey, proofs_dir).await {
+    match checkpoint::build_own_checkpoint(pool, bjj_key, bjj_pubkey).await {
         Ok(Some((cp, _id))) => {
             let bytes = checkpoint::canonical_checkpoint_bytes(&cp)
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;

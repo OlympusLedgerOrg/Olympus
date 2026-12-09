@@ -69,20 +69,18 @@ fn main() {
             // port 5433.
             install_embedded_pg_panic_hook(app_data_dir.clone());
 
-            // Phase 2: resolve the ZK artifacts directory and enforce every
-            // production-only startup gate. Exits the process directly on a
-            // fatal misconfiguration.
-            let (_is_prod, proofs_dir) = run_preflight_checks(app.handle());
+            // Phase 2: enforce every production-only startup gate. Exits the
+            // process directly on a fatal misconfiguration.
+            run_preflight_checks();
 
             // Phase 3: hand DB connect / bootstrap / key resolution / crons /
             // federation bring-up / server::start to a dedicated Tokio
             // runtime thread, so the setup hook itself never blocks on it.
             let (tx, rx) = std::sync::mpsc::channel::<startup::StartupBringupResult>();
-            let proofs_dir_for_thread = proofs_dir.clone();
             std::thread::spawn(move || {
                 tokio::runtime::Runtime::new()
                     .expect("tokio runtime")
-                    .block_on(run_server_bringup(app_data_dir, proofs_dir_for_thread, tx));
+                    .block_on(run_server_bringup(app_data_dir, tx));
             });
 
             // Phase 4: register the managed state the app depends on, up

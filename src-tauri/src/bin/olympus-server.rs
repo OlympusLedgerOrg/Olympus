@@ -16,9 +16,8 @@
 //!
 //! This is **not** a new architecture or a second proving backend: it reuses the
 //! exact same [`olympus_tauri_lib::server::start`] + [`bootstrap::run`] path the
-//! desktop app uses. The only inputs that the desktop derives from Tauri — the
-//! app-data directory and the ZK proofs directory — are taken from env here
-//! (`OLYMPUS_DATA_DIR`, `OLYMPUS_PROOFS_DIR`).
+//! desktop app uses. The only input that the desktop derives from Tauri — the
+//! app-data directory — is taken from env here (`OLYMPUS_DATA_DIR`).
 //!
 //! ## Kept in sync with `main.rs`
 //!
@@ -98,17 +97,6 @@ async fn main() {
         std::process::exit(2);
     }
     eprintln!("[olympus-server] data dir: {}", data_dir.display());
-
-    // ── ZK artifacts dir ────────────────────────────────────────────────────
-    // Desktop resolves a 4-candidate chain; headless takes the single
-    // OLYMPUS_PROOFS_DIR (candidate #1 in that chain). None → /zk/* return 503.
-    let proofs_dir: Option<PathBuf> = std::env::var_os("OLYMPUS_PROOFS_DIR").map(PathBuf::from);
-    match &proofs_dir {
-        Some(p) => eprintln!("[olympus-server] ZK artifacts dir: {}", p.display()),
-        None => eprintln!(
-            "[olympus-server] ZK artifacts dir: NOT SET (set OLYMPUS_PROOFS_DIR to enable /zk/*)"
-        ),
-    }
 
     // ── Database: external (DATABASE_URL) or embedded pg_embed ───────────────
     let (pool, db_error, mut embedded) = if let Ok(url) = std::env::var("DATABASE_URL") {
@@ -254,7 +242,6 @@ async fn main() {
                 }
             };
     }
-    app_state.proofs_dir = proofs_dir;
 
     // ── Anchor crons (mirror main.rs) ────────────────────────────────────────
     // The anchor cron is the canonical own_checkpoint producer (red-team
@@ -297,7 +284,6 @@ async fn main() {
             let state_dir = data_dir.join("tor");
             app_state.federation_config = Some(fed_cfg.clone());
             app_state.federation_state_dir = Some(state_dir.clone());
-            let fed_proofs_dir = app_state.proofs_dir.clone();
             let tor_handle_cell = app_state.tor_handle.clone();
             match (
                 app_state.pool.clone(),
@@ -312,7 +298,6 @@ async fn main() {
                         bjj_key,
                         bjj_pubkey,
                         state_dir,
-                        fed_proofs_dir,
                         tor_handle_cell,
                         tor_state,
                     ))
@@ -354,16 +339,8 @@ async fn main() {
 
     // ── Tor hidden service + gossip, off the critical path ───────────────────
     #[cfg(feature = "federation")]
-    if let Some((
-        pool,
-        fed_cfg,
-        bjj_key,
-        bjj_pubkey,
-        state_dir,
-        fed_proofs_dir,
-        tor_handle_cell,
-        tor_state,
-    )) = federation_bootstrap
+    if let Some((pool, fed_cfg, bjj_key, bjj_pubkey, state_dir, tor_handle_cell, tor_state)) =
+        federation_bootstrap
     {
         use olympus_tauri_lib::federation;
         tokio::spawn(async move {
@@ -383,14 +360,8 @@ async fn main() {
                     );
                     let handle = std::sync::Arc::new(handle);
                     let _ = tor_handle_cell.set(handle.clone());
-                    let _gossip = federation::gossip::spawn(
-                        pool,
-                        fed_cfg,
-                        bjj_key,
-                        bjj_pubkey,
-                        handle,
-                        fed_proofs_dir,
-                    );
+                    let _gossip =
+                        federation::gossip::spawn(pool, fed_cfg, bjj_key, bjj_pubkey, handle);
                 }
                 Err(e) => {
                     tracing::error!("federation: Tor bootstrap failed; gossip not started: {e}")
