@@ -98,10 +98,11 @@ members, and seven other Cargo workspaces that need `--manifest-path`
 **Two names that mislead.** Redaction is not a SNARK (ADR-0030): an Ed25519
 signature over a variable-depth Poseidon fold of hiding leaves, zero-filled in
 place by format-specific `Segmenter`s (`zk/segment/`) so non-redacted units stay
-byte-identical. `unified_canonicalization_inclusion_root_sign` is a historical
-stem: its live R1CS proves section-commitment inclusion over the root only — the
-public protocol composes that with a RISC Zero receipt — and the `_sign` API
-returns 410 Gone.
+byte-identical. The canonicalization composite is
+`canonicalization_receipt_inclusion` (ADR-0045 step 5): a RISC Zero receipt plus
+BLAKE3 SMT membership under a signed shard root, with no SNARK. The
+`unified_canonicalization_inclusion_root*` identifiers are retired stems that
+answer 410 Gone, and the unified Circom circuit remains only until step 6.
 
 ## Critical Invariants
 
