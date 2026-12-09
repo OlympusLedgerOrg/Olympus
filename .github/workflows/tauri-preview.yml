@@ -114,38 +114,6 @@ jobs:
           echo "preview_tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Preview tag: $tag"
 
-      # ── Retirement tripwire (plan §10) ──────────────────────────────────
-      # Reads the GIT-TRACKED manifests. It exists to kill this channel once a
-      # real ceremony lands, so a preview build can never ship production keys.
-      # With the ceremony retired (ADR-0045) the manifests stay placeholders,
-      # so the tripwire passes trivially.
-      - name: Refuse to build a preview from a real ceremony
-        shell: bash
-        run: |
-          set -euo pipefail
-          for circuit in document_existence \
-                         unified_canonicalization_inclusion_root_sign; do
-            manifest="proofs/keys/manifests/${circuit}_manifest.json"
-            if [ ! -s "$manifest" ]; then
-              echo "::error::Missing committed ceremony manifest: $manifest"
-              exit 1
-            fi
-            # A placeholder stub is fine — this channel ships placeholders now
-            # that the Groth16 ceremony is retired (ADR-0045).
-            if head -c 256 "$manifest" | grep -Eaq 'PLACEHOLDER|"placeholder"'; then
-              continue
-            fi
-            ceremony_id="$(jq -er '.ceremony_id' "$manifest")"
-            if [[ "$ceremony_id" != olympus-dev-* ]]; then
-              echo "::error::Committed ceremony is no longer a development ceremony"
-              echo "::error::(${circuit}: ${ceremony_id}). The preview channel is obsolete —"
-              echo "::error::cut a v* tag and delete .github/workflows/tauri-preview.yml."
-              echo "::error::See docs/plans/preview-release-channel.md section 10."
-              exit 1
-            fi
-          done
-          echo "Committed manifests are still placeholders; preview channel is live."
-
   # ── Preflight ────────────────────────────────────────────────────────────
   # Deliberately NOT a copy of tauri-release.yml's preflight. That job runs the
   # full workspace/nextest/doctest battery; ci.yml already gates this same
@@ -426,12 +394,9 @@ jobs:
           PREVIEW_TAG: ${{ needs.guard.outputs.preview_tag }}
         run: |
           set -euo pipefail
-          ceremony_id="$(jq -er '.ceremony_id' \
-            proofs/keys/manifests/document_existence_manifest.json 2>/dev/null || echo 'placeholders — Groth16 ceremony retired (ADR-0045)')"
           sed \
             -e "s|__TAG__|${PREVIEW_TAG}|g" \
             -e "s|__SHA__|${GITHUB_SHA}|g" \
-            -e "s|__CEREMONY_ID__|${ceremony_id}|g" \
             .github/preview-release-body.md > preview-release-body.rendered.md
           cat preview-release-body.rendered.md
 

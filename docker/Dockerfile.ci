@@ -40,7 +40,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # Olympus runtime deps
     libmagic1 \
     libmagic-dev \
-    # b2sum for PTAU integrity check in setup_circuits.sh
     coreutils \
     && rm -rf /var/lib/apt/lists/*
 

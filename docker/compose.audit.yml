@@ -28,12 +28,7 @@ services:
       OLYMPUS_API_PORT: "3737"
       OLYMPUS_DATA_DIR: /data
       XDG_CACHE_HOME: /data/cache
-      # Real ZK runtime artifacts (.wasm/.r1cs/.ark.zkey) come from the host's
-      # proofs/keys mounted read-only below; the matching vkeys are embedded at
-      # build time. /zk/prove returns 503 if these are placeholders.
-      OLYMPUS_PROOFS_DIR: /opt/olympus/proofs/keys
-      # Dev mode: the headless bin does not run the production ceremony-manifest
-      # startup gate (the lazy zkey blake3 check at first /zk/prove still does).
+      # Dev mode: this is a throwaway audit harness, not a production deployment.
       OLYMPUS_ENV: dev
       # Operator admin key for /admin/* E2E. No default — export OLYMPUS_ADMIN_KEY
       # before invoking `docker compose`, or startup fails immediately instead of
@@ -59,14 +54,6 @@ services:
       # Persists the embedded PG cluster AND the pg_embed-downloaded PG15
       # binaries (XDG_CACHE_HOME=/data/cache) across restarts.
       - olympus-data:/data
-      # Host ZK artifacts, read-only. Override with OLYMPUS_PROOFS_KEYS_HOST when
-      # the real artifacts are not under this checkout — notably from a git
-      # worktree, where build.rs has dropped 60-byte PLACEHOLDER stubs into the
-      # worktree's own proofs/keys and the real .wasm/.r1cs/.ark.zkey live in the
-      # primary checkout. Mounting placeholders is silent: the server starts fine
-      # and only /zk/prove fails (503), so point this at the real directory.
-      #   OLYMPUS_PROOFS_KEYS_HOST=/c/Users/you/Olympus/proofs/keys docker compose ...
-      - ${OLYMPUS_PROOFS_KEYS_HOST:-../proofs/keys}:/opt/olympus/proofs/keys:ro
     # Loopback-only probe — runs inside the container's netns where 127.0.0.1
     # reaches the server. Generous start_period: first boot downloads the PG15
     # binaries, runs initdb, and applies migrations.

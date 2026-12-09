@@ -1,9 +1,6 @@
 packages:
   - app/public-ui
-  - proofs
 allowBuilds:
-  blake-hash: true
-  blake3: true
   esbuild: true
 # Force-resolve transitive deps to patched versions. pnpm reads workspace-wide
 # `overrides` from here (a member package.json `overrides` block is ignored).
@@ -16,8 +13,7 @@ overrides:
   # GHSA-6j4f-fj2g-mc7p (DoS via uncontrolled recursion in parseCommaParts,
   # HIGH) and GHSA-q2hr-2g5m-vwhr (quadratic `{a},b}` rewrite, moderate).
   # Dev/build-time only — brace-expansion reaches us solely through minimatch
-  # under the eslint / typescript-eslint toolchain and (in `proofs`) snarkjs,
-  # never in the desktop binary or the frontend bundle.
+  # under the eslint / typescript-eslint toolchain, never in the desktop binary or the frontend bundle.
   #
   # Unlike the older GHSA-mh99-v99m-4gvg — which had no compatible fix and was
   # suppressed under auditConfig until these overrides retired it — each of

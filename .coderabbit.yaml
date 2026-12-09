@@ -44,13 +44,10 @@ reviews:
     - "!**/node_modules/**"
     - "!**/dist/**"
     - "!**/.claude/**"
-    - "!**/proofs/keys/**" # generated ZK artifacts
-    - "!**/proofs/keys/verification_keys/**"
     - "!**/src-tauri/gen/**" # tauri-generated schemas
     - "!**/verifiers/test_vectors/vectors.json" # golden vectors
     - "!**/crates/light-poseidon/**" # vendored upstream
     - "!**/crates/glib-0.18.5-patched/**" # vendored upstream (glib 0.18.5 backport)
-    - "!**/proofs/vendor/circomlib/**" # vendored upstream (iden3/circomlib v2.0.5)
 
   # Per-path review priorities. CodeRabbit prepends these to the prompt when
   # reviewing a file matching the glob, so concerns are tuned to the actual
@@ -191,50 +188,6 @@ reviews:
         - Changes to `cargo-audit-baseline.txt` that ADD an ignore without
           a justification comment (existing entries each have a 1-2 line
           rationale).
-    - path: "proofs/circuits/**"
-      instructions: |
-        Circom circuits. Any signal addition / removal / reordering changes
-        the vkey and invalidates existing proofs — flag explicitly with a
-        re-ceremony note. Must be paired with a corresponding update to
-        `src-tauri/src/zk/witness/*` and (if public signals change) the
-        verifier-side parsers in `src-tauri/src/zk/proof.rs`.
-    - path: "src-tauri/{build.rs,src/zk/manifest.rs,src/zk/zkey.rs,src/bin/generate_manifest.rs}"
-      instructions: |
-        Ceremony-integrity subsystem (audit CEREMONY_INTEGRITY.md). These
-        four files implement a three-check chain — compile-time
-        blake3(vkey) vs manifest (`build.rs`), runtime blake3(.ark.zkey)
-        vs manifest (`zkey.rs::load_proving_key_with_manifest`), startup
-        coordinator-signature check (`main.rs::verify_ceremony_manifests`)
-        — plus the signing tool (`generate_manifest.rs`) and schema
-        (`manifest.rs`). Flag any PR that:
-        - Weakens or removes a `blake3` check, the LF normalization
-          (`build.rs` strips `\r` before hashing; `generate_manifest.rs`
-          must do the same — they must stay symmetric), or the contribution
-          chain-hash seed (`OLY:CEREMONY:CHAIN:V1` || 32 zero bytes ||
-          `blake3(ark_zkey)`).
-        - Loads a `.ark.zkey` outside `load_proving_key_with_manifest`
-          (the manifest-bound loader) — `prove_circom` is the only
-          sanctioned proving entry, and `CircomProvingKey` is a sealed
-          newtype (audit M-5, root cause of #1011). Don't add APIs that
-          peel the seal.
-        - Adds a fallback that silently downgrades `OLYMPUS_ENV=production`
-          fail-closed behaviour (placeholder manifest, untrusted coordinator,
-          chain-hash mismatch, or blake3 mismatch must remain `exit(2)` in
-          production).
-        - Changes `CeremonyManifest` fields without bumping the schema /
-          domain version, or hand-edits `proofs/keys/manifests/*.json`
-          (those must come from `generate_manifest`).
-    - path: "proofs/setup_circuits.sh"
-      instructions: |
-        Dev ceremony driver. The helper-binary pre-build (step 3.0) MUST
-        stay BEFORE the vkey-regeneration loop — building
-        `export_ark_zkey` / `generate_manifest` after the vkeys are
-        rewritten but before the manifests are regenerated causes
-        `build.rs` to panic on the inconsistent vkey↔manifest pair, which
-        was the root-cause CI failure on #1076. Flag any reordering that
-        moves a `cargo build` of those bins (or anything else that touches
-        `src-tauri/build.rs`) into the window between vkey export and
-        manifest regeneration.
     - path: "docs/adr/**"
       instructions: |
         Security architecture records are protocol specifications, not routine prose.
@@ -413,33 +366,6 @@ reviews:
           PASS as not-applicable if the PR touches none of those constants or
           layouts.
 
-      - name: "Ceremony manifest atomicity"
-        mode: warning
-        instructions: |
-          Applies when the PR changes anything under proofs/keys/.
-
-          FAIL if a file under proofs/keys/verification_keys/ changed without
-          the matching proofs/keys/manifests/<circuit>_manifest.json changing
-          in the same PR. src-tauri/build.rs asserts
-          blake3(vkey.json) == manifest.artifacts.vkey.blake3 at COMPILE time,
-          so an unpaired vkey change does not merely fail review — it breaks
-          `cargo build` for everyone.
-
-          FAIL if a manifest under proofs/keys/manifests/ looks hand-edited
-          rather than regenerated. Manifests must come from
-          `generate_manifest` / setup_circuits.sh. The tell is a changed hash
-          or vkey field with no corresponding change to contributions[],
-          ceremony_id, or the coordinator signature.
-
-          FAIL if the diff weakens any of the runtime integrity checks: the
-          build.rs blake3 assert, the LF normalization (build.rs strips \r
-          before hashing and generate_manifest.rs must stay symmetric), the
-          contribution chain-hash seed (OLY:CEREMONY:CHAIN:V1 || 32 zero
-          bytes || blake3(ark_zkey)), or the production exit(2) on a
-          placeholder artifact / untrusted coordinator / hash mismatch.
-
-          PASS as not-applicable if proofs/keys/ is untouched.
-
       - name: "External PG semantic inventory digest"
         mode: warning
         instructions: |
@@ -590,31 +516,6 @@ reviews:
           of that formula rejects every valid signature.
 
           PASS if no domain prefix bytes changed.
-
-  # ── Post-merge actions ────────────────────────────────────────────────────
-  # Pro Plus; max 5. Deliberately kept to one, and scoped to posting a
-  # comment rather than writing to the repo.
-  post_merge_actions:
-    - name: "Circuit change: regeneration checklist"
-      enabled: true
-      prompt: |
-        Only act if the merged PR changed a file under proofs/circuits/.
-        Otherwise do nothing.
-
-        Post a single comment on the merged pull request stating that the
-        circuit change invalidates existing artifacts, and listing what must
-        be regenerated before the next release build:
-          - proofs/keys/<circuit>.{wasm,r1cs,ark.zkey}
-          - proofs/keys/verification_keys/<circuit>_vkey.json
-          - proofs/keys/manifests/<circuit>_manifest.json
-        via `bash proofs/setup_circuits.sh` (or the multi-contributor
-        proofs/phase2_ceremony.sh for a release ceremony).
-
-        Note in the same comment that any signal addition, removal, or
-        reordering changes the vkey and invalidates every previously issued
-        proof, and that the circomspect baseline
-        (proofs/circomspect_baseline.txt) is line-keyed and will shift even
-        for a comment-only edit. Do not open a PR or modify any file.
 
   # Built-in linter integrations. CodeRabbit runs these on the diff and
   # surfaces findings inline.

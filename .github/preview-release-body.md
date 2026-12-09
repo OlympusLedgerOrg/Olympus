@@ -1,15 +1,13 @@
 # Olympus Ledger — PREVIEW BUILD. NOT FOR PRODUCTION USE.
 
-Built from **placeholder ZK artifacts**, not a trusted setup. The Groth16
-ceremony this channel used to ship is retired (ADR-0045) and its PTAU is no
-longer published, so this build cannot produce proofs at all: `/zk/prove`
-returns 503. Do not read a zero-knowledge guarantee into a preview build.
+Olympus no longer uses Groth16 or any trusted setup (ADR-0045), and this build
+carries no ZK artifacts. It does not include the RISC Zero prover, so
+`/zk/prove` returns 503; receipts produced elsewhere still verify.
 
 Do not use this to record evidence you intend to rely on. Databases created by a
 preview build are disposable and will not carry across to v1.
 
 - Channel: `preview` · Tag: `__TAG__` · Commit: `__SHA__`
-- Ceremony: `__CEREMONY_ID__`
 - Code signing: **none** on Windows and macOS (see below)
 - This build refuses to start under `OLYMPUS_ENV=production` — by design.
 

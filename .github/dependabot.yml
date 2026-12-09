@@ -233,21 +233,6 @@ updates:
       - dependency-name: "blake3-wasm"
         versions: ["3.0.0"]
   - package-ecosystem: "npm"
-    directory: "/proofs"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 10
-    reviewers:
-      - "OlympusLedgerOrg"
-    labels:
-      - "dependencies"
-      - "security"
-    ignore:
-      # jsonpath is pinned to file:./safe-jsonpath — a local security shim
-      # that replaces the insecure upstream package. Dependabot cannot resolve
-      # file: paths and errors out. The shim is intentional; ignore permanently.
-      - dependency-name: "jsonpath"
-  - package-ecosystem: "npm"
     directory: "/verifiers/javascript"
     schedule:
       interval: "weekly"
