@@ -239,6 +239,50 @@ describe("useFileCommit", () => {
     expect(submitHash).not.toHaveBeenCalled();
   });
 
+  it("canonicalized JSON commit accepts the server's canonical hash and verifies it", async () => {
+    const setVerdict = vi.fn();
+    const submitHash = vi.fn();
+    const canonical = "aa".repeat(32);
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify({ content_hash: canonical, canonicalized_json: true }), {
+        status: 201,
+      }),
+    );
+    const { result } = renderHook(() => useFileCommit(setVerdict, submitHash));
+    act(() => {
+      result.current.onFile(makeFile());
+      result.current.onHash(VALID_HASH); // raw-byte hash differs from canonical
+      result.current.setApiKey(VALID_KEY);
+    });
+    await act(async () => {
+      await result.current.commitFile();
+    });
+    expect(result.current.commitStage).toBe("done");
+    expect(result.current.commitContentHash).toBe(canonical);
+    expect(submitHash).toHaveBeenCalledWith(canonical, "file");
+  });
+
+  it("canonicalized flag does not excuse a malformed hash, and only `true` counts", async () => {
+    const submitHash = vi.fn();
+    for (const body of [
+      { content_hash: "not-hex", canonicalized_json: true },
+      { content_hash: "aa".repeat(32), canonicalized_json: "true" },
+    ]) {
+      vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }));
+      const { result } = renderHook(() => useFileCommit(vi.fn(), submitHash));
+      act(() => {
+        result.current.onFile(makeFile());
+        result.current.onHash(VALID_HASH);
+        result.current.setApiKey(VALID_KEY);
+      });
+      await act(async () => {
+        await result.current.commitFile();
+      });
+      expect(result.current.commitStage).toBe("error");
+    }
+    expect(submitHash).not.toHaveBeenCalled();
+  });
+
   it("missing content_hash in server response trips the error stage", async () => {
     const setVerdict = vi.fn();
     const submitHash = vi.fn();
