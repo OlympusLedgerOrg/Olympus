@@ -51,7 +51,9 @@ beforeAll(async () => {
 describe("canonical-JSON WASM conformance", () => {
   it("reproduces every canonicalizer vector byte-for-byte, with its BLAKE3", () => {
     let checked = 0;
-    for (const line of vectorsTsv.split("\n")) {
+    // A Windows checkout can give the TSV CRLF endings; the last column would
+    // then carry a trailing "\r" and never equal the computed hash.
+    for (const line of vectorsTsv.split(/\r?\n/)) {
       if (line === "" || line.startsWith("#")) continue;
       const [group, inputHex, canonicalHex, hashHex] = line.split("\t");
       const out = canonicalizeJson(unhex(inputHex ?? ""));
