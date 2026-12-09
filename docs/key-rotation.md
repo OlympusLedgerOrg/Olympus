@@ -233,7 +233,7 @@ Ceremony manifests were verified at startup against a coordinator key's trusted-
 which made retiring that key a trap for legacy (schema ≤ 2) manifests. ADR-0045 step 6 removed
 the Groth16 stack and every manifest check with it, so a coordinator key no longer gates
 anything: bound or delete its issuer entry like any other retired key.
-No Olympus binary reads `OLYMPUS_CEREMONY_COORDINATOR_KEY` (only `proofs/setup_circuits.sh`, which step 7 deletes). The `ceremony_coordinator` role tag is
+Nothing reads `OLYMPUS_CEREMONY_COORDINATOR_KEY` since ADR-0045 step 7 deleted the setup scripts. The `ceremony_coordinator` role tag is
 still accepted in trusted-issuer entries because it is part of the ADR-0041 trust-list wire
 format, and an entry restricted to it still grants no credential or checkpoint trust.
 

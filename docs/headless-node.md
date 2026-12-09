@@ -20,10 +20,9 @@ Everything under [Verified on](#verified-on) was run; anything in
 the desktop app starts, minus the window. Its header comment lists the
 deliberate differences from `main.rs`. The ones that matter to an operator:
 
-- Data dir comes from `OLYMPUS_DATA_DIR` (default `./olympus-data`); ZK
-  artifacts from `OLYMPUS_PROOFS_DIR` (unset means `/zk/*` returns 503).
-- It **skips the startup ceremony-manifest gate**, so it exits with code 2 if
-  `OLYMPUS_ENV` is `production` or `prod` (before opening any database).
+- Data dir comes from `OLYMPUS_DATA_DIR` (default `./olympus-data`).
+- It exits with code 2 if `OLYMPUS_ENV` is `production` or `prod` (before
+  opening any database): production deployments use the desktop binary.
 - The server binds **127.0.0.1 only** and exits if it would bind elsewhere.
   Reach it remotely through an SSH tunnel, not by exposing the port
   (`docker/compose.audit.yml` explains the same constraint).
@@ -58,10 +57,8 @@ bundle (see [Obstacles](#obstacles-met-on-the-way)).
 cargo build --locked --bin olympus-server        # from the repo root
 ```
 
-A fresh clone's committed ZK artifacts are placeholders. That is fine here:
-`commit` and `fetch` need no proving key, and the quickstart's one-time
-`cd proofs && bash setup_circuits.sh` is only needed for real `/zk/prove` or
-for `cargo tauri build`. `docker/Dockerfile.audit` builds with
+No circuit or ceremony setup is needed (ADR-0045 retired Groth16).
+`docker/Dockerfile.audit` builds with
 `--release --features federation`; the default features above
 were what was tested.
 
@@ -232,7 +229,7 @@ are copied from the run (ids shortened where marked).
 ## Not tested
 
 - Release build, `--features federation`, or the Docker harness.
-- Real ZK artifacts (`setup_circuits.sh`) and `/zk/*` endpoints.
+- `/zk/*` endpoints.
 - Federation/Tor, anchoring backends (RFC 3161, Rekor, OpenTimestamps).
 - External PostgreSQL; production mode; hard-kill recovery; concurrent clients.
 - Whether the unset-`OLYMPUS_ENV` generated key survives a restart.

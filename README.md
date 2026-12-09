@@ -48,7 +48,7 @@ Olympus is most useful if you are one of these:
 | Grant reviewer or outside evaluator | [`GRANTS.md`](docs/GRANTS.md) → [`DEMO.md`](docs/DEMO.md) |
 | Security auditor | [`docs/audits/2026-07-26-security-audit-report-v6.md`](docs/audits/2026-07-26-security-audit-report-v6.md) → [`docs/threat-model.md`](docs/threat-model.md) |
 | Developer or contributor | [`docs/quickstart.md`](docs/quickstart.md) → [`CONTRIBUTING.md`](CONTRIBUTING.md) |
-| ZK or circuit reviewer | [`proofs/circuits/`](proofs/circuits/) → [`src-tauri/src/zk/`](src-tauri/src/zk/) |
+| ZK reviewer | [`proofs/zkvm/`](proofs/zkvm/) → [`src-tauri/src/api/zk/`](src-tauri/src/api/zk/) |
 | AI dataset provider or rights holder | [`docs/compliance/eu-ai-act-mapping.md`](docs/compliance/eu-ai-act-mapping.md) → [`docs/adr/ADR-0027-dataset-manifest-commitments.md`](docs/adr/ADR-0027-dataset-manifest-commitments.md) |
 
 ---
