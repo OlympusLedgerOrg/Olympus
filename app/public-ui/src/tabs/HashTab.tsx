@@ -1,6 +1,7 @@
 import type { HashVerificationSource } from "../hooks/useHashVerification";
 import { SAMPLE_HASH } from "../lib/constants";
 import FileHasher from "../components/FileHasher";
+import type { LedgerFileHash } from "../lib/ledgerHash";
 
 interface HashTabProps {
   hashInput: string;
@@ -17,7 +18,7 @@ interface HashTabProps {
   // hash field, then the existing VERIFY button submits it.
   wasmError?: string | null;
   onFile?: (file: File) => void;
-  onFileHash?: (hex: string) => void;
+  onFileHash?: (hex: string, detail: LedgerFileHash) => void;
   onFileProgress?: (pct: number) => void;
   fileProgress?: number;
 }
@@ -68,8 +69,8 @@ export default function HashTab({
       {onFile && onFileHash && onFileProgress && (
         <div style={{ marginBottom: "1rem" }}>
           <FileHasher
-            onHash={(hex) => {
-              onFileHash(hex);
+            onHash={(hex, detail) => {
+              onFileHash(hex, detail);
               setHashInput(hex);
               onSubmit(hex, "file");
             }}

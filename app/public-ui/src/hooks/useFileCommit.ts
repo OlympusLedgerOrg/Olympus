@@ -3,6 +3,7 @@ import type { VerdictState } from "../lib/types";
 import type { HashVerificationSource } from "./useHashVerification";
 import { sanitizeId } from "../lib/constants";
 import { getApiBase } from "../lib/api";
+import type { LedgerFileHash } from "../lib/ledgerHash";
 import { apiKeyProblem, getStoredApiKey, normalizeApiKey, setStoredApiKey } from "../lib/storage";
 
 export type CommitStage = "idle" | "committing" | "done" | "error";
@@ -13,6 +14,9 @@ export function useFileCommit(
 ) {
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [fileHash, setFileHash] = useState<string | null>(null);
+  // BLAKE3 of the file's raw bytes. Equals `fileHash` except for declared JSON,
+  // which ingest commits in canonical form unless it is a redaction upload.
+  const [fileRawHash, setFileRawHash] = useState<string | null>(null);
   const [fileProgress, setFileProgress] = useState(0);
   const [apiKey, setApiKeyState] = useState(() => getStoredApiKey());
   const setApiKey = useCallback((k: string) => {
@@ -25,8 +29,9 @@ export function useFileCommit(
   const [originalHash, setOriginalHash] = useState("");
 
   const onHash = useCallback(
-    (hex: string) => {
+    (hex: string, detail?: LedgerFileHash) => {
       setFileHash(hex);
+      setFileRawHash(detail?.rawHash ?? hex);
       setFileProgress(100);
       setVerdictResult(null);
       setCommitStage("idle");
@@ -40,6 +45,7 @@ export function useFileCommit(
     (f: File) => {
       setDroppedFile(f);
       setFileHash(null);
+      setFileRawHash(null);
       setVerdictResult(null);
       setCommitStage("idle");
       setCommitError(null);
@@ -49,7 +55,7 @@ export function useFileCommit(
   );
 
   const commitFile = useCallback(async () => {
-    if (!droppedFile || !fileHash || !apiKey.trim()) return;
+    if (!droppedFile || !fileHash || !fileRawHash || !apiKey.trim()) return;
     const normalizedApiKey = normalizeApiKey(apiKey);
     const keyProblem = apiKeyProblem(normalizedApiKey);
     if (keyProblem) {
@@ -130,20 +136,13 @@ export function useFileCommit(
         setCommitStage("error");
         return;
       }
-      // A declared-JSON upload is committed in canonical form (ADR-0045 step
-      // 5), so its content_hash is BLAKE3 of the canonical bytes, not of the
-      // file. This UI has no authoritative canonicalizer to recompute it, so
-      // it accepts the server's hash and verifies it below like any other
-      // lookup. Every other upload must still match the local raw-byte hash.
-      const canonicalized = (data as { canonicalized_json?: unknown }).canonicalized_json === true;
-      if (canonicalized && !/^[0-9a-f]{64}$/i.test(contentHash)) {
-        setCommitError("Server returned a malformed canonical content_hash — cannot verify");
-        setCommitStage("error");
-        return;
-      }
-      if (!canonicalized && contentHash.toLowerCase() !== fileHash.toLowerCase()) {
+      // Ingest canonicalizes a declared-JSON upload (ADR-0045 step 5) unless
+      // it carries original_hash: a redaction is always committed raw. The
+      // local hash for that same path must match the server's exactly.
+      const expected = hasOriginal ? fileRawHash : fileHash;
+      if (contentHash.toLowerCase() !== expected.toLowerCase()) {
         setCommitError(
-          `Server hash ${contentHash.slice(0, 12)}… disagrees with local ${fileHash.slice(0, 12)}…`,
+          `Server hash ${contentHash.slice(0, 12)}… disagrees with local ${expected.slice(0, 12)}…`,
         );
         setCommitStage("error");
         return;
@@ -155,7 +154,7 @@ export function useFileCommit(
       setCommitError(e instanceof Error ? e.message : String(e));
       setCommitStage("error");
     }
-  }, [droppedFile, fileHash, apiKey, submitHash, originalHash]);
+  }, [droppedFile, fileHash, fileRawHash, apiKey, submitHash, originalHash]);
 
   const resetCommit = useCallback(() => {
     setCommitStage("idle");
@@ -166,6 +165,7 @@ export function useFileCommit(
   const reset = useCallback(() => {
     setDroppedFile(null);
     setFileHash(null);
+    setFileRawHash(null);
     setFileProgress(0);
     setCommitStage("idle");
     setCommitError(null);

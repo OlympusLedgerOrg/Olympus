@@ -89,6 +89,13 @@ export default function IngestPage() {
     setRecordId(sanitizeId(f.name.replace(/\.[^.]+$/, "")));
     try {
       const h = await hashFileForLedger(f);
+      // This page never sends original_hash, so JSON ingest won't
+      // canonicalize is refused (422/413) here before upload.
+      if (h.refusal) {
+        setError(`Not canonicalizable JSON (${h.refusal}), so ingest refuses it.`);
+        setStage("error");
+        return;
+      }
       setHash(h.hash);
       setHashIsCanonicalJson(h.canonicalized);
       setStage("ready");

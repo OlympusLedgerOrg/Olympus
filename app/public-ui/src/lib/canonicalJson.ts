@@ -52,11 +52,27 @@ export function declaresJson(file: Pick<File, "name" | "type">): boolean {
 }
 
 /**
- * Canonical-JSON bytes of `input`. Rejects with the encoder's reason when
- * `input` is not canonicalizable (invalid UTF-8, malformed JSON, duplicate
- * keys after NFC, nesting over 64), which is when ingest answers `422`.
+ * The encoder refused the input as not canonicalizable JSON. Distinct from a
+ * WASM init failure (a plain `Error`), which says nothing about the file.
+ */
+export class CanonicalJsonRefusal extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "CanonicalJsonRefusal";
+  }
+}
+
+/**
+ * Canonical-JSON bytes of `input`. Rejects with a `CanonicalJsonRefusal`
+ * carrying the encoder's reason when `input` is not canonicalizable (invalid
+ * UTF-8, malformed JSON, duplicate keys after NFC, nesting over 64), which is
+ * when ingest answers `422`. A WASM init failure rejects with a plain `Error`.
  */
 export async function canonicalizeJson(input: Uint8Array): Promise<Uint8Array> {
   await ensureInit();
-  return _canonicalize(input);
+  try {
+    return _canonicalize(input);
+  } catch (err) {
+    throw new CanonicalJsonRefusal(err instanceof Error ? err.message : String(err));
+  }
 }

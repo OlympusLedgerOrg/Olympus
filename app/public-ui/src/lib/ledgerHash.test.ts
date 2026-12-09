@@ -4,7 +4,9 @@
  * Which bytes `hashFileForLedger` hashes. BLAKE3 and the canonicalizer are
  * mocked (each has its own tests against real WASM); this pins the routing:
  * declared JSON is hashed in canonical form with the raw hash alongside, every
- * other file is hashed raw, and what ingest refuses is refused here first.
+ * other file is hashed raw, JSON ingest would refuse falls back to the raw hash
+ * with the reason (a redaction upload is recorded raw), and a WASM init failure
+ * is not mistaken for such a refusal.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,7 +22,7 @@ vi.mock("./canonicalJson", async (importOriginal) => ({
   canonicalizeJson: mockCanonicalize,
 }));
 
-import { declaresJson, JSON_CANONICALIZE_MAX_BYTES } from "./canonicalJson";
+import { CanonicalJsonRefusal, declaresJson, JSON_CANONICALIZE_MAX_BYTES } from "./canonicalJson";
 import { hashFileForLedger } from "./ledgerHash";
 
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -69,18 +71,36 @@ describe("hashFileForLedger", () => {
     expect(onProgress).toHaveBeenLastCalledWith(100);
   });
 
-  it("refuses declared JSON that does not canonicalize, as ingest's 422", async () => {
-    mockCanonicalize.mockRejectedValue(new Error('duplicate key after NFC: "a"'));
+  it("falls back to the raw hash, with the reason, for JSON ingest refuses (422)", async () => {
+    mockCanonicalize.mockRejectedValue(new CanonicalJsonRefusal('duplicate key after NFC: "a"'));
     const file = new File(['{"a":1,"a":2}'], "dup.json");
-    await expect(hashFileForLedger(file)).rejects.toThrow(/duplicate key.*\(422\)/);
+    const onProgress = vi.fn();
+    await expect(hashFileForLedger(file, onProgress)).resolves.toEqual({
+      hash: 'hash({"a":1,"a":2})',
+      canonicalized: false,
+      rawHash: 'hash({"a":1,"a":2})',
+      refusal: 'duplicate key after NFC: "a"',
+    });
+    expect(onProgress).toHaveBeenLastCalledWith(100);
+  });
+
+  it("rethrows a WASM init failure instead of calling the file invalid JSON", async () => {
+    mockCanonicalize.mockRejectedValue(
+      new Error("Canonical-JSON WASM failed to initialize: CompileError"),
+    );
+    const file = new File(['{"a":1}'], "ok.json");
+    await expect(hashFileForLedger(file)).rejects.toThrow(/failed to initialize: CompileError/);
     expect(mockHashBytes).not.toHaveBeenCalled();
   });
 
-  it("refuses declared JSON over the canonicalization cap, as ingest does", async () => {
+  it("falls back to the raw file hash for JSON over the canonicalization cap (413)", async () => {
     const file = new File([new Uint8Array(JSON_CANONICALIZE_MAX_BYTES + 1)], "big.json");
-    await expect(hashFileForLedger(file)).rejects.toThrow(
-      /canonicalization limit, so ingest refuses it\./,
-    );
+    await expect(hashFileForLedger(file)).resolves.toEqual({
+      hash: "raw-file-hash",
+      canonicalized: false,
+      rawHash: "raw-file-hash",
+      refusal: "over the 16 MiB canonicalization limit",
+    });
     expect(mockCanonicalize).not.toHaveBeenCalled();
   });
 });

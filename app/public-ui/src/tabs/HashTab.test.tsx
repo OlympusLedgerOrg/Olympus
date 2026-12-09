@@ -11,8 +11,12 @@ import { SAMPLE_HASH } from "../lib/constants";
 // (onHash, onProgress, onFile) is what HashTab depends on, not the
 // hashing code path.
 vi.mock("../components/FileHasher", () => ({
-  default: ({ onHash }: { onHash: (h: string) => void }) => (
-    <button type="button" data-testid="file-hasher-mock" onClick={() => onHash("ff".repeat(32))}>
+  default: ({ onHash }: { onHash: (h: string, d: unknown) => void }) => (
+    <button
+      type="button"
+      data-testid="file-hasher-mock"
+      onClick={() => onHash("ff".repeat(32), { hash: "ff".repeat(32), canonicalized: false })}
+    >
       file-hasher
     </button>
   ),
@@ -126,7 +130,11 @@ describe("<HashTab>", () => {
     const onFileProgress = vi.fn();
     const { props } = setup({ onFile, onFileHash, onFileProgress, fileProgress: 0 });
     await userEvent.click(screen.getByTestId("file-hasher-mock"));
-    expect(onFileHash).toHaveBeenCalledWith("ff".repeat(32));
+    // The detail (raw hash for redaction commits) is passed through untouched.
+    expect(onFileHash).toHaveBeenCalledWith("ff".repeat(32), {
+      hash: "ff".repeat(32),
+      canonicalized: false,
+    });
     expect(props.setHashInput).toHaveBeenCalledWith("ff".repeat(32));
     expect(props.onSubmit).toHaveBeenCalledWith("ff".repeat(32), "file");
   });

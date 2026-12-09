@@ -40,20 +40,23 @@ describe("canonicalizeJson", () => {
   it("reports a failed init and retries it on the next call", async () => {
     mockInit.mockRejectedValueOnce(new Error("CompileError")).mockResolvedValue(undefined);
     mockCanonicalize.mockReturnValue(Uint8Array.of(0x31));
-    const { canonicalizeJson } = await import("./canonicalJson");
-    await expect(canonicalizeJson(Uint8Array.of(0x31))).rejects.toThrow(
-      /Canonical-JSON WASM failed to initialize: CompileError/,
-    );
+    const { canonicalizeJson, CanonicalJsonRefusal } = await import("./canonicalJson");
+    const initErr: unknown = await canonicalizeJson(Uint8Array.of(0x31)).catch((e: unknown) => e);
+    expect(String(initErr)).toMatch(/Canonical-JSON WASM failed to initialize: CompileError/);
+    // An init failure says nothing about the file, so it is not a refusal.
+    expect(initErr).not.toBeInstanceOf(CanonicalJsonRefusal);
     await expect(canonicalizeJson(Uint8Array.of(0x31))).resolves.toEqual(Uint8Array.of(0x31));
     expect(mockInit).toHaveBeenCalledTimes(2);
   });
 
-  it("surfaces the encoder's refusal unchanged", async () => {
+  it("surfaces the encoder's refusal as a CanonicalJsonRefusal with its reason", async () => {
     mockInit.mockResolvedValue(undefined);
     mockCanonicalize.mockImplementation(() => {
       throw new Error("trailing data after JSON value");
     });
-    const { canonicalizeJson } = await import("./canonicalJson");
-    await expect(canonicalizeJson(Uint8Array.of(0x31))).rejects.toThrow(/trailing data/);
+    const { canonicalizeJson, CanonicalJsonRefusal } = await import("./canonicalJson");
+    const err: unknown = await canonicalizeJson(Uint8Array.of(0x31)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CanonicalJsonRefusal);
+    expect((err as Error).message).toBe("trailing data after JSON value");
   });
 });

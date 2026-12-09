@@ -7,6 +7,12 @@ vi.mock("../lib/api", () => ({
 }));
 vi.mock("../lib/blake3", () => ({
   hashFile: vi.fn(),
+  hashBytes: vi.fn(async () => "ee".repeat(32)),
+}));
+// Real WASM is covered by lib/canonicalJson.conformance.test.ts.
+vi.mock("../lib/canonicalJson", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/canonicalJson")>()),
+  canonicalizeJson: vi.fn(),
 }));
 // Storage stays real (it's already covered + tested for in-memory semantics
 // in lib/storage.test.ts). The page reads/writes the canonical key path
@@ -19,6 +25,7 @@ vi.mock("../lib/blake3", () => ({
 
 import { apiFetch } from "../lib/api";
 import { hashFile } from "../lib/blake3";
+import { CanonicalJsonRefusal, canonicalizeJson } from "../lib/canonicalJson";
 import { clearStoredApiKey, getStoredApiKey } from "../lib/storage";
 import IngestPage from "./IngestPage";
 
@@ -82,6 +89,22 @@ describe("<IngestPage>", () => {
     fireEvent.change(fileInput, { target: { files: [file] } });
 
     expect(await screen.findByText(/blake3 wasm blocked/)).toBeInTheDocument();
+  });
+
+  it("stops before upload on JSON that ingest will not canonicalize", async () => {
+    vi.mocked(canonicalizeJson).mockRejectedValueOnce(
+      new CanonicalJsonRefusal("trailing data after JSON value"),
+    );
+    render(<IngestPage />);
+    const file = new File(['{"a":1} x'], "bad.json", { type: "application/json" });
+    fireEvent.change(getFileInput(), { target: { files: [file] } });
+    expect(
+      await screen.findByText(/Not canonicalizable JSON \(trailing data after JSON value\)/),
+    ).toBeInTheDocument();
+    // The raw-bytes fallback hash is for redaction commits, which this page
+    // cannot make, so it is never shown here as the digest to commit.
+    expect(screen.queryByText("ee".repeat(32))).not.toBeInTheDocument();
+    expect(mockedApiFetch).not.toHaveBeenCalled();
   });
 
   it("Save Key validates the pasted key and stores it on success", async () => {

@@ -13,6 +13,7 @@ vi.mock("../lib/canonicalJson", async (importOriginal) => ({
 }));
 
 import { hashBytes, hashFile } from "../lib/blake3";
+import { CanonicalJsonRefusal, canonicalizeJson } from "../lib/canonicalJson";
 import FileHasher from "./FileHasher";
 
 const mockedHashFile = vi.mocked(hashFile);
@@ -47,7 +48,12 @@ describe("<FileHasher>", () => {
     fireEvent.drop(screen.getByRole("button"), {
       dataTransfer: { files: [file] },
     });
-    await waitFor(() => expect(onHash).toHaveBeenCalledWith("ff".repeat(32)));
+    await waitFor(() =>
+      expect(onHash).toHaveBeenCalledWith("ff".repeat(32), {
+        hash: "ff".repeat(32),
+        canonicalized: false,
+      }),
+    );
     // onProgress(0) is fired before hashFile; intermediate calls come from
     // hashFile's progress callback (if any). The source does NOT call
     // onProgress(100) on completion — only the internal setProgress(100).
@@ -62,9 +68,39 @@ describe("<FileHasher>", () => {
     render(<FileHasher onHash={onHash} onProgress={vi.fn()} />);
     const file = new File(['{ "a" : 1 }'], "record.json", { type: "application/json" });
     fireEvent.drop(screen.getByRole("button"), { dataTransfer: { files: [file] } });
-    await waitFor(() => expect(onHash).toHaveBeenCalledWith("c".repeat(64)));
+    await waitFor(() =>
+      expect(onHash).toHaveBeenCalledWith("c".repeat(64), {
+        hash: "c".repeat(64),
+        canonicalized: true,
+        rawHash: "r".repeat(64),
+      }),
+    );
     expect(mockedHashFile).not.toHaveBeenCalled();
     expect(await screen.findByTestId("canonical-json-note")).toHaveTextContent("r".repeat(64));
+    expect(screen.queryByTestId("json-refusal-note")).not.toBeInTheDocument();
+  });
+
+  it("emits the raw hash with the reason for JSON ingest will not canonicalize", async () => {
+    const onHash = vi.fn();
+    vi.mocked(canonicalizeJson).mockRejectedValueOnce(
+      new CanonicalJsonRefusal("trailing data after JSON value"),
+    );
+    mockedHashBytes.mockResolvedValue("r".repeat(64));
+    render(<FileHasher onHash={onHash} onProgress={vi.fn()} />);
+    const file = new File(['{"a":1} x'], "redacted.json", { type: "application/json" });
+    fireEvent.drop(screen.getByRole("button"), { dataTransfer: { files: [file] } });
+    await waitFor(() =>
+      expect(onHash).toHaveBeenCalledWith("r".repeat(64), {
+        hash: "r".repeat(64),
+        canonicalized: false,
+        rawHash: "r".repeat(64),
+        refusal: "trailing data after JSON value",
+      }),
+    );
+    expect(await screen.findByTestId("json-refusal-note")).toHaveTextContent(
+      /trailing data after JSON value.*redaction upload/,
+    );
+    expect(screen.queryByTestId("canonical-json-note")).not.toBeInTheDocument();
   });
 
   it("forwards onFile when the trio is supplied", async () => {
@@ -107,7 +143,7 @@ describe("<FileHasher>", () => {
     render(<FileHasher onHash={onHash} onProgress={vi.fn()} />);
     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [makeFile("via-input.pdf")] } });
-    await waitFor(() => expect(onHash).toHaveBeenCalledWith("cc".repeat(32)));
+    await waitFor(() => expect(onHash).toHaveBeenCalledWith("cc".repeat(32), expect.anything()));
   });
 
   it("after hashing completes, renders the file name + 'drop another' hint", async () => {
