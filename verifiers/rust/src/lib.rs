@@ -11,15 +11,9 @@
 /// Pedersen commitments on Baby Jubjub — cross-language verifier leg (issue #992).
 pub mod pedersen;
 
-/// Independent Groth16 verifier — red-team C1 / court-evidence.md §2.
-pub mod groth16;
-
-/// Independent RISC Zero canonicalization-receipt + Groth16 binding verifier.
+/// Independent canonicalization verifier: RISC Zero receipt + BLAKE3 SMT
+/// membership under a signed shard root (ADR-0045 step 5).
 pub mod canonicalization;
-
-/// `treeSize == 0` empty-root invariant (audit H-2 / OLY-H3) — the single
-/// owner of the empty-tree root for every verifier path in this crate.
-pub mod empty_root;
 
 /// ADR-0031 append-only transition attestations — independent re-derivation of
 /// the `OLY:SNAPSHOT:PERSIST:V1` signing digest.
