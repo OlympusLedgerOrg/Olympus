@@ -4,7 +4,7 @@
 
 /**
  * Two tripwires for the preview release channel
- * (docs/plans/preview-release-channel.md).
+ * (docs/archive/preview-release-channel.md).
  *
  * 1. CONTAINMENT. `OLYMPUS_RELEASE_CHANNEL=preview` flips the meaning of an
  *    absent `OLYMPUS_ENV` from production to development
@@ -321,7 +321,7 @@ const main = () => {
   if (errors.length > 0) {
     for (const error of errors) console.error(`preview-channel: ${error}`);
     console.error(
-      "\nSee docs/plans/preview-release-channel.md (sections D1 and D2) for why these hold.",
+      "\nSee docs/archive/preview-release-channel.md (sections D1 and D2) for why these hold.",
     );
     process.exitCode = 1;
     return;

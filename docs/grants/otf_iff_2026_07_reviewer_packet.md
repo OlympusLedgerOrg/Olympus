@@ -100,7 +100,7 @@ on it in adversarial settings:
 - [docs/threat-model.md](../threat-model.md) - plain-English threat model.
 - [docs/court-evidence.md](../court-evidence.md) - evidence and verification
   runbook.
-- [docs/SECURITY_AUDIT_REPORT_V5.md](../SECURITY_AUDIT_REPORT_V5.md) -
+- [docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md](../audits/archive/SECURITY_AUDIT_REPORT_V5.md) -
   internal adversarial security review.
 - [proofs/phase2_ceremony.sh](../../proofs/phase2_ceremony.sh) -
   multi-contributor Phase 2 ceremony tooling.
