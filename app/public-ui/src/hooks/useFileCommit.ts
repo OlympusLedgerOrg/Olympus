@@ -130,7 +130,18 @@ export function useFileCommit(
         setCommitStage("error");
         return;
       }
-      if (contentHash.toLowerCase() !== fileHash.toLowerCase()) {
+      // A declared-JSON upload is committed in canonical form (ADR-0045 step
+      // 5), so its content_hash is BLAKE3 of the canonical bytes, not of the
+      // file. This UI has no authoritative canonicalizer to recompute it, so
+      // it accepts the server's hash and verifies it below like any other
+      // lookup. Every other upload must still match the local raw-byte hash.
+      const canonicalized = (data as { canonicalized_json?: unknown }).canonicalized_json === true;
+      if (canonicalized && !/^[0-9a-f]{64}$/i.test(contentHash)) {
+        setCommitError("Server returned a malformed canonical content_hash — cannot verify");
+        setCommitStage("error");
+        return;
+      }
+      if (!canonicalized && contentHash.toLowerCase() !== fileHash.toLowerCase()) {
         setCommitError(
           `Server hash ${contentHash.slice(0, 12)}… disagrees with local ${fileHash.slice(0, 12)}…`,
         );
