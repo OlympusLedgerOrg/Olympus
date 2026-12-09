@@ -1,7 +1,10 @@
+> **ARCHIVED (2026-12-09).** Superseded by V6 and V7. Frozen as the June 2026
+> record; the report below describes that date, not current state.
+
 # Olympus Security Audit Report — V5 (Consolidated)
 
 > **Historical context.** V5 is **superseded by
-> [V6](audits/2026-07-26-security-audit-report-v6.md)** (July–August 2026), which re-verified
+> [V6](../2026-07-26-security-audit-report-v6.md)** (July–August 2026), which re-verified
 > V5's residue against `ba4bf32` and is the current authoritative audit. This report is retained
 > unmodified as the point-in-time evidence artifact for commit `40ea3817`; its status line and
 > findings below describe June 2026 and are not a statement about current state.
@@ -11,7 +14,7 @@
 **Auditors:** Internal review + multi-agent adversarial pass (Cloudflare `security-audit` skill methodology), cross-checked with Ghost Security static scans (secrets/deps/code) and Trail of Bits constant-time + zeroize analyses
 **Classification:** Public
 **Status:** 🟢 **Current, authoritative audit.** Supersedes V1–V4. V4 is archived under
-[`audits/archive/SECURITY_AUDIT_REPORT_V4.md`](audits/archive/SECURITY_AUDIT_REPORT_V4.md).
+[`audits/archive/SECURITY_AUDIT_REPORT_V4.md`](SECURITY_AUDIT_REPORT_V4.md).
 
 ---
 
@@ -59,10 +62,10 @@ V5 adds a multi-agent **adversarial** pass to the static review that produced V4
 
 | Prior report | Date | Status |
 |---|---|---|
-| [`audits/archive/SECURITY_AUDIT_REPORT.md`](audits/archive/SECURITY_AUDIT_REPORT.md) (V1) | Apr 2026 | Superseded — predates the v0.9.x Rust/Tauri rewrite |
-| [`audits/archive/SECURITY_AUDIT_REPORT_V2.md`](audits/archive/SECURITY_AUDIT_REPORT_V2.md) (V2) | Apr 2026 | Superseded |
-| [`audits/archive/SECURITY_AUDIT_REPORT_V3.md`](audits/archive/SECURITY_AUDIT_REPORT_V3.md) (V3) | May 2026 | Superseded |
-| [`audits/archive/SECURITY_AUDIT_REPORT_V4.md`](audits/archive/SECURITY_AUDIT_REPORT_V4.md) (V4) | Jun 2026 | Superseded — Medium R3-01 + Lows R1-01/R3-02 verified resolved (see below) |
+| [`audits/archive/SECURITY_AUDIT_REPORT.md`](SECURITY_AUDIT_REPORT.md) (V1) | Apr 2026 | Superseded — predates the v0.9.x Rust/Tauri rewrite |
+| [`audits/archive/SECURITY_AUDIT_REPORT_V2.md`](SECURITY_AUDIT_REPORT_V2.md) (V2) | Apr 2026 | Superseded |
+| [`audits/archive/SECURITY_AUDIT_REPORT_V3.md`](SECURITY_AUDIT_REPORT_V3.md) (V3) | May 2026 | Superseded |
+| [`audits/archive/SECURITY_AUDIT_REPORT_V4.md`](SECURITY_AUDIT_REPORT_V4.md) (V4) | Jun 2026 | Superseded — Medium R3-01 + Lows R1-01/R3-02 verified resolved (see below) |
 
 ### V4 findings re-verified this round
 

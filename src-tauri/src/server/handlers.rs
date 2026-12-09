@@ -14,7 +14,7 @@ const RELEASE_NOTICE: &str = "Pre-v1 development databases are disposable; durab
 /// Build-time release metadata.
 ///
 /// `channel` and `preview_tag` come from the `build.rs` stamp
-/// (docs/plans/preview-release-channel.md §D2) and are the authoritative
+/// (docs/archive/preview-release-channel.md §D2) and are the authoritative
 /// answer to "what am I running": the frontend header chip reads them from
 /// here rather than from a Vite define, so there is exactly one source and it
 /// is the one bound to the binary that carries the ceremony artifacts.
