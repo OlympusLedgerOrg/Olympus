@@ -23,7 +23,9 @@
 //!
 //! Step 4 holds for a JSON record because `/ingest/files` commits the
 //! canonical form of an upload declared JSON, so its `value_hash` is
-//! `BLAKE3(canonical bytes)`.
+//! `BLAKE3(canonical bytes)`. Redaction uploads (those carrying
+//! `original_hash`) are exempt: they commit their bytes as produced, so a
+//! redacted record has no canonicalization receipt to compose with.
 
 use axum::{
     extract::{DefaultBodyLimit, State},
