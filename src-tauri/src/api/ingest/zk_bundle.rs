@@ -4,7 +4,7 @@
 //! `document_existence` circuit and cache the bundle in
 //! `ingest_records.zk_bundle`. ADR-0045 replaces that proof with the plain
 //! signed Poseidon path it was wrapping: the witness
-//! `GET /monitor/proof/{content_hash}` serves verifies fully offline (path
+//! `GET /ingest/records/hash/{hash}/inclusion` serves verifies fully offline (path
 //! fold + Baby Jubjub snapshot signature under a `checkpoint_authority`
 //! anchor), so the Groth16 layer added a trusted setup and no binding.
 //!
@@ -24,7 +24,7 @@ use crate::api::middleware::auth::RateLimit;
 pub(super) const RETIRED_ZK_BUNDLE_DETAIL: &str =
     "zk_bundle is retired (ADR-0045): the Groth16 document_existence bundle is \
      replaced by the signed snapshot path it wrapped. Fetch \
-     GET /monitor/proof/{content_hash} and verify it offline (path fold + \
+     GET /ingest/records/hash/{hash}/inclusion and verify it offline (path fold + \
      snapshot signature under a checkpoint_authority anchor from \
      GET /monitor/checkpoint-authorities).";
 
@@ -49,7 +49,7 @@ mod tests {
         // The pointer is the whole point of answering 410 instead of 404: a
         // client must be able to find the replacement from the body alone.
         let detail = body.0["detail"].as_str().expect("detail is a string");
-        assert!(detail.contains("GET /monitor/proof/{content_hash}"));
+        assert!(detail.contains("GET /ingest/records/hash/{hash}/inclusion"));
         assert!(detail.contains("ADR-0045"));
     }
 }

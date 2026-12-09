@@ -262,6 +262,12 @@ guest journal must also commit the recipe the ingest path uses. That is a guest
 change, so it produces a new image ID and requires its own compatibility
 decision under ADR-0040's "Guest identity" rules. It does not reopen this ADR.
 
+Resolution: it was not. Ingest hashed the raw upload. Rather than change the
+guest, ingest now canonicalizes a declared JSON upload before committing it,
+so `value_hash = BLAKE3(canonical_bytes) = canonical_digest`. The public
+identifier for the composite is `canonicalization_receipt_inclusion`; the
+`unified_*` identifiers answer `410`.
+
 This statement is stronger than today's: the root is one that Olympus signs,
 where today the Groth16 roots are caller-chosen.
 
@@ -540,8 +546,11 @@ native Windows, where the setup script does not run.
 
 ## Open questions for the implementation PRs
 
-- Confirm the ingest `value_hash` recipe for JSON records (step 5). This
-  decides whether the canonicalization guest changes.
+- ~~Confirm the ingest `value_hash` recipe for JSON records (step 5).~~
+  Resolved 2026-12-09: it was `BLAKE3(raw_bytes)`. The owner chose to
+  canonicalize declared JSON before ingest instead of changing the guest, so
+  `value_hash = canonical_digest` and the guest and image ID are unchanged.
+  See ADR-0040 "Amendment: ledger binding under ADR-0045".
 - The guest is moving to RISC Zero 3.1.0 on `chore/risc0-guest-3.1` (image
   ID `c39a8c6b…6f30`), which supersedes ADR-0040's "guest stays on 3.0.5".
   If step 5 changes the guest, fold both into one image-ID change rather than

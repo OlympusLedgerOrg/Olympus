@@ -10,7 +10,6 @@
 
 export * from "./core";
 export * from "./verification";
-export * from "./zk";
 export * from "./redaction";
 export * from "./monitor";
 
