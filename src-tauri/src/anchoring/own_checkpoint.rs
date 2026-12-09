@@ -745,6 +745,49 @@ pub async fn latest_smt_attestation_for_shard(
     row.map(row_to_own_checkpoint).transpose()
 }
 
+/// The latest checkpoint for one shard whose BLAKE3 SMT attestation signs
+/// exactly `blake3_smt_root_hex` (ADR-0045 step 5). A membership proof against
+/// an older attested root stays valid evidence (the ledger is insert-only), so
+/// this looks the root up rather than requiring the latest one. Same
+/// completeness filter as [`latest_smt_attestation_for_shard`]; the caller
+/// still verifies the signature.
+pub async fn smt_attestation_for_shard_root(
+    pool: &PgPool,
+    checkpoint_scope: &str,
+    shard_id: &str,
+    blake3_smt_root_hex: &str,
+) -> Result<Option<OwnCheckpointRow>, String> {
+    let row: Option<CheckpointDbRow> = sqlx::query_as(
+        "SELECT id, format_version, checkpoint_scope, shard_id,
+                ledger_root, tree_size, checkpoint_timestamp,
+                authority_pubkey_hash, sig_r8x, sig_r8y, sig_s,
+                authority_pubkey_x, authority_pubkey_y,
+                anchor_hash, groth16_proof, public_signals,
+                ed25519_pubkey_hex, ed25519_signature_hex,
+                transition_original_root, transition_leaf, transition_path, transition_sig_r8x,
+                transition_sig_r8y, transition_sig_s,
+                blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s,
+                checkpoint_quorum_threshold, checkpoint_quorum_signers, pq_signature
+         FROM own_checkpoints
+         WHERE checkpoint_scope = $1
+           AND shard_id = $2
+           AND blake3_smt_root     = $3
+           AND blake3_smt_sig_r8x IS NOT NULL
+           AND blake3_smt_sig_r8y IS NOT NULL
+           AND blake3_smt_sig_s   IS NOT NULL
+         ORDER BY checkpoint_timestamp DESC, id DESC
+         LIMIT 1",
+    )
+    .bind(checkpoint_scope)
+    .bind(shard_id)
+    .bind(blake3_smt_root_hex)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("query smt-attested own_checkpoint by root: {e}"))?;
+
+    row.map(row_to_own_checkpoint).transpose()
+}
+
 /// The earliest signed checkpoint for one shard whose `tree_size` is at
 /// least `min_tree_size` — i.e. the first checkpoint that could possibly
 /// cover a leaf committed at that ordinal position (ADR-0021 MMD evidence).

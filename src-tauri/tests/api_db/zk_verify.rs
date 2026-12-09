@@ -1,78 +1,64 @@
-//! HTTP integration coverage for `POST /zk/verify` (`src-tauri/src/api/zk.rs`).
+//! HTTP integration coverage for `POST /zk/verify` (`src-tauri/src/api/zk/mod.rs`).
 //!
-//! Complements the `zk_prove_*` suite (which exercises real proving +
-//! verification with resolved artifacts). These tests pin the **pre-vkey
-//! guards** that fire before any verifier is constructed, so they need
-//! neither a resolved `proofs_dir` nor a valid proof:
+//! The route's one live identifier is `canonicalization_receipt_inclusion`
+//! (ADR-0045 step 5): a RISC Zero receipt plus a BLAKE3 SMT membership proof
+//! under a signed shard root. These tests pin the guards that fire before a
+//! real receipt is needed:
 //!
 //! * auth gating (401 without a key)
-//! * public-signal parse errors (400)
 //! * unknown circuit (400)
-//! * the audit **H-2** `treeSize == 0` invariant for the unified circuit — an
-//!   inclusion proof with `treeSize == 0` against a non-empty root must be
-//!   rejected (400) regardless of whether the pairing would otherwise check out
-//! * `410 Gone` for the retired identifiers, including `document_existence`
-//!   (ADR-0045 step 4)
+//! * `410 Gone` for every retired Groth16 identifier, whatever the body
+//! * each part of the composite is required (400)
+//! * the receipt is checked first: a malformed one is refused before the
+//!   membership evidence or the database is consulted
 //!
-//! Request shape is camelCase: `circuit`, `proofJson` (a JSON *string*),
-//! `publicSignals` (decimal-string field elements).
+//! The membership and attestation checks have unit tests in the module.
 
 use crate::common;
 
 use serde_json::{json, Value};
 
-#[tokio::test]
-async fn verify_without_auth_is_401() {
-    let h = common::boot().await;
-    let resp = common::post_json_no_auth(
-        &h.client,
-        &common::url(h, "/zk/verify"),
-        &json!({
-            "circuit": "unified_section_commitment_inclusion_root",
-            "proofJson": "{}",
-            "publicSignals": ["7", "1", "2", "1", "0"],
-        }),
-    )
-    .await;
-    assert_eq!(resp.status(), 401);
+const LIVE: &str = "canonicalization_receipt_inclusion";
+
+/// A body with every part present. The evidence parses but is not checked
+/// here: a receipt never verifies in these tests.
+fn live_body() -> Value {
+    let zero = [0u8; 32];
+    json!({
+        "circuit": LIVE,
+        "canonicalizationReceipt": "AAAA",
+        "sourceCommitment": "00".repeat(32),
+        "smtEvidence": {
+            "shardId": "files",
+            "proof": { "key": zero, "siblings": [], "root_hash": zero },
+            "blake3SmtRoot": "00".repeat(32),
+        },
+    })
+}
+
+async fn post(h: &common::TestHarness, body: &Value) -> (u16, Value) {
+    let resp =
+        common::post_json_with_key(&h.client, &common::url(h, "/zk/verify"), &h.api_key, body)
+            .await;
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or_default())
 }
 
 #[tokio::test]
-async fn verify_rejects_malformed_signals() {
+async fn verify_without_auth_is_401() {
     let h = common::boot().await;
-    // `parse_signals_slice` fails on a non-numeric signal — 400, before
-    // any circuit match or verifier init.
-    let resp = common::post_json_with_key(
-        &h.client,
-        &common::url(h, "/zk/verify"),
-        &h.api_key,
-        &json!({
-            "circuit": "unified_section_commitment_inclusion_root",
-            "proofJson": "{}",
-            "publicSignals": ["not_a_number", "1", "2", "1", "0"],
-        }),
-    )
-    .await;
-    assert_eq!(resp.status(), 400);
+    let resp =
+        common::post_json_no_auth(&h.client, &common::url(h, "/zk/verify"), &live_body()).await;
+    assert_eq!(resp.status(), 401);
 }
 
 #[tokio::test]
 async fn verify_rejects_unknown_circuit() {
     let h = common::boot().await;
-    // Signals parse fine; the circuit name has no match arm → 400.
-    let resp = common::post_json_with_key(
-        &h.client,
-        &common::url(h, "/zk/verify"),
-        &h.api_key,
-        &json!({
-            "circuit": "totally_made_up_circuit",
-            "proofJson": "{}",
-            "publicSignals": ["1", "2", "3"],
-        }),
-    )
-    .await;
-    assert_eq!(resp.status(), 400);
-    let body: Value = resp.json().await.expect("JSON");
+    let mut body = live_body();
+    body["circuit"] = json!("totally_made_up_circuit");
+    let (status, body) = post(h, &body).await;
+    assert_eq!(status, 400);
     assert!(
         body["error"]
             .as_str()
@@ -83,79 +69,68 @@ async fn verify_rejects_unknown_circuit() {
 }
 
 #[tokio::test]
-async fn verify_retires_document_existence() {
+async fn verify_retires_every_groth16_identifier() {
     let h = common::boot().await;
-    // ["1","0","0"] used to trip H-2 with a 400. The retired identifier must
-    // answer 410 before the arity check, H-2 or any verifier runs.
-    let resp = common::post_json_with_key(
-        &h.client,
-        &common::url(h, "/zk/verify"),
-        &h.api_key,
-        &json!({
-            "circuit": "document_existence",
-            "proofJson": "{}",
-            "publicSignals": ["1", "0", "0"],
-        }),
-    )
-    .await;
-    assert_eq!(resp.status(), 410);
-    let body: Value = resp.json().await.expect("JSON");
-    let detail = body["error"].as_str().unwrap_or_default();
-    assert!(
-        detail.contains("document_existence is retired")
-            && detail.contains("/monitor/proof/{content_hash}"),
-        "expected the retirement notice with the path-evidence route, got {body}"
-    );
+    for id in [
+        "document_existence",
+        "non_existence",
+        "unified_canonicalization_inclusion_root_sign",
+        "unified_canonicalization_inclusion_root",
+        "unified_section_commitment_inclusion_root",
+    ] {
+        // The old Groth16 body shape, including an H-2-tripping treeSize=0:
+        // the identifier is refused before any of it is read.
+        let (status, body) = post(
+            h,
+            &json!({
+                "circuit": id,
+                "proofJson": "{}",
+                "publicSignals": ["7", "1", "2", "0", "0"],
+            }),
+        )
+        .await;
+        assert_eq!(status, 410, "{id}: {body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("retired"),
+            "{id}: expected a retirement notice, got {body}"
+        );
+    }
 }
 
 #[tokio::test]
-async fn verify_enforces_h2_empty_tree_invariant_unified() {
+async fn verify_requires_each_part_of_the_composite() {
     let h = common::boot().await;
-    // unified signal order: [canonicalHash, merkleRoot, ledgerRoot, treeSize, ledgerKeyHash].
-    // The bounds check is gated on merkleRoot (idx 1) + treeSize (idx 3).
-    let resp = common::post_json_with_key(
-        &h.client,
-        &common::url(h, "/zk/verify"),
-        &h.api_key,
-        &json!({
-            "circuit": "unified_section_commitment_inclusion_root",
-            "proofJson": "{}",
-            "publicSignals": ["7", "1", "2", "0", "0"], // merkleRoot=1 (non-empty), treeSize=0
-        }),
-    )
-    .await;
-    assert_eq!(resp.status(), 400);
-    let body: Value = resp.json().await.expect("JSON");
+    for field in ["canonicalizationReceipt", "sourceCommitment", "smtEvidence"] {
+        let mut body = live_body();
+        body.as_object_mut().expect("object").remove(field);
+        let (status, body) = post(h, &body).await;
+        assert_eq!(status, 400, "{field}: {body}");
+        assert!(
+            body["error"].as_str().unwrap_or_default().contains(field),
+            "{field}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn verify_checks_the_receipt_before_the_membership_evidence() {
+    let h = common::boot().await;
+    // "AAAA" is canonical base64 for three zero bytes, which is not a receipt.
+    // The evidence beside it is a non-existence proof under an unattested root,
+    // so a 200 `valid: false` here would mean membership ran first.
+    let (status, body) = post(h, &live_body()).await;
+    assert!(
+        status == 400 || status == 503,
+        "a malformed receipt must be refused, got {status}: {body}"
+    );
     assert!(
         body["error"]
             .as_str()
             .unwrap_or_default()
-            .contains("treeSize=0"),
-        "expected H-2 treeSize=0 rejection, got {body}"
-    );
-}
-
-#[tokio::test]
-async fn verify_retires_false_unified_sign_identifier() {
-    let h = common::boot().await;
-    let resp = common::post_json_with_key(
-        &h.client,
-        &common::url(h, "/zk/verify"),
-        &h.api_key,
-        &json!({
-            "circuit": "unified_canonicalization_inclusion_root_sign",
-            "proofJson": "{}",
-            "publicSignals": ["7", "1", "2", "1", "0"],
-        }),
-    )
-    .await;
-    assert_eq!(resp.status(), 410);
-    let body: Value = resp.json().await.expect("JSON");
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("is retired"),
-        "expected retired-identifier rejection, got {body}"
+            .starts_with("canonicalization receipt"),
+        "{body}"
     );
 }
