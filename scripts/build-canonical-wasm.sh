@@ -12,7 +12,6 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-crate="$repo/crates/olympus-canonical-wasm"
 dest="$repo/app/public-ui/src/wasm/olympus-canonical"
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 
@@ -27,8 +26,22 @@ if [[ "${1:-}" == "--check" ]]; then
   trap 'rm -rf "$out"' EXIT
 fi
 
-export RUSTFLAGS="--remap-path-prefix=$repo=/olympus --remap-path-prefix=$cargo_home=/cargo"
-wasm-pack build "$crate" --release --target web --no-pack --out-dir "$out"
+# Build from a fixed path, not from wherever the repo is checked out. The
+# crate is its own workspace and olympus-crypto sits outside it, so cargo
+# hashes olympus-crypto's absolute source path into its symbol names; a
+# build in another checkout (CI's, say) would differ byte-for-byte. Copy just
+# the crates it needs and the toolchain pin to one fixed directory.
+build="/tmp/olympus-canonical-wasm-build"
+rm -rf "$build"
+mkdir -p "$build/crates"
+tar -C "$repo" --exclude=target -cf - \
+  rust-toolchain.toml \
+  crates/olympus-canonical-wasm crates/olympus-crypto \
+  crates/babyjubjub-permissive crates/light-poseidon |
+  tar -C "$build" -xf -
+
+export RUSTFLAGS="--remap-path-prefix=$build=/olympus --remap-path-prefix=$cargo_home=/cargo"
+wasm-pack build "$build/crates/olympus-canonical-wasm" --release --target web --no-pack --out-dir "$out"
 # wasm-pack writes a `*` .gitignore; the build is committed on purpose.
 rm -f "$out/.gitignore"
 # The repo's license-header check covers .js/.ts; stamp the generated glue
