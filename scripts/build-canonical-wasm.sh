@@ -53,6 +53,8 @@ done
 if [[ "$out" != "$dest" ]]; then
   if ! diff -r "$dest" "$out"; then
     echo "committed canonical-JSON WASM differs from a fresh build; run scripts/build-canonical-wasm.sh" >&2
+    echo "(only the wasm \"producers\" section differs? wasm-pack must use the prebuilt wasm-bindgen" >&2
+    echo " release it downloads; a cargo-installed one records other walrus/version strings)" >&2
     exit 1
   fi
   echo "canonical-JSON WASM matches its source"
