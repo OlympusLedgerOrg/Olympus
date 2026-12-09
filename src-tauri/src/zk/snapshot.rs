@@ -30,7 +30,10 @@ use thiserror::Error;
 use crate::zk::chunk::fr_to_hex;
 use crate::zk::poseidon::{domain_node, hash2, PoseidonError, NODE_DOMAIN};
 use crate::zk::witness::baby_jubjub::{self, BabyJubJubError, BabyJubJubSignature};
-use crate::zk::witness::existence::DEPTH;
+
+/// Depth of the Poseidon snapshot tree (2^20 leaves). Every record path
+/// carries exactly this many siblings and index bits.
+pub const DEPTH: usize = 20;
 
 /// Domain separator for the snapshot signing payload — distinguishes a
 /// `Poseidon(snapshot_fields)` digest from any other 7-input Poseidon

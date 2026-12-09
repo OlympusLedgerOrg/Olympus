@@ -1386,12 +1386,10 @@ pub fn verify_append_transition(
     let current_root = crate::zk::proof::parse_fr(current_root_dec)
         .map_err(|e| format!("parse current transition root: {e}"))?;
     let (path, indices) = parse_snapshot_path(path_json)?;
-    if path.len() != crate::zk::witness::existence::DEPTH
-        || indices.len() != crate::zk::witness::existence::DEPTH
-    {
+    if path.len() != crate::zk::snapshot::DEPTH || indices.len() != crate::zk::snapshot::DEPTH {
         return Err(format!(
             "append transition path must have depth {}",
-            crate::zk::witness::existence::DEPTH
+            crate::zk::snapshot::DEPTH
         ));
     }
     if !olympus_crypto::ledger_snapshot::snapshot_path_matches_index(

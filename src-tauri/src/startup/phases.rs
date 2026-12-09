@@ -13,9 +13,8 @@
 use tauri::Manager;
 
 use super::artifacts::{
-    detect_placeholder_artifacts, production_runtime_config_errors,
-    production_runtime_config_warnings, reconcile_trust_chain_or_exit, resolve_proofs_dir,
-    verify_ceremony_manifests, ManifestCheck,
+    production_runtime_config_errors, production_runtime_config_warnings,
+    reconcile_trust_chain_or_exit, resolve_proofs_dir,
 };
 use crate::commands::{clear_startup_timeout, publish_startup_error, STARTUP_TIMEOUT_CODE};
 
@@ -96,38 +95,10 @@ pub(crate) fn run_preflight_checks(
             std::process::exit(2);
         }
     }
+    // No Groth16 artifacts are required any more (ADR-0045 step 6): the
+    // directory is optional and nothing refuses to start without it.
     if let Some(ref p) = proofs_dir {
-        eprintln!("[olympus-desktop] ZK artifacts dir: {}", p.display());
-        let placeholders = detect_placeholder_artifacts(p);
-        if !placeholders.is_empty() {
-            eprintln!(
-                "[olympus-desktop] WARNING: {} placeholder ZK artifact(s) detected — \
-                 /zk/prove will return 503 until `proofs/setup_circuits.sh` is run.",
-                placeholders.len()
-            );
-            for path in &placeholders {
-                eprintln!("[olympus-desktop]   placeholder: {}", path.display());
-            }
-            if is_prod {
-                eprintln!(
-                    "[olympus-desktop] FATAL: OLYMPUS_ENV=production refuses to start \
-                     with placeholder ZK artifacts. Re-build with real Groth16 keys."
-                );
-                std::process::exit(2);
-            }
-        }
-    } else {
-        eprintln!(
-            "[olympus-desktop] ZK artifacts dir: NOT FOUND \
-             (set OLYMPUS_PROOFS_DIR to enable /zk/prove and /zk/verify)"
-        );
-        if is_prod {
-            eprintln!(
-                "[olympus-desktop] FATAL: OLYMPUS_ENV=production refuses to start without \
-                 a populated ZK artifacts directory."
-            );
-            std::process::exit(2);
-        }
+        eprintln!("[olympus-desktop] proofs dir: {}", p.display());
     }
 
     (is_prod, proofs_dir)
@@ -309,69 +280,6 @@ pub(crate) async fn run_server_bringup(
                 app_state.pool.as_ref(),
             )
             .await;
-        // Audit CEREMONY_INTEGRITY.md #3 + #4:
-        // verify each circuit's embedded ceremony
-        // manifest against the trusted-issuer set
-        // and the on-disk .ark.zkey. Under
-        // OLYMPUS_ENV=production, any non-placeholder
-        // failure is fatal — exit(2) before the
-        // server starts serving. In dev, surface a
-        // tracing::warn! so the operator can fix it
-        // (the runtime check in
-        // load_proving_key_with_manifest provides
-        // belt-and-suspenders at first prove call).
-        if let Some(ref proofs_path) = proofs_dir {
-            let is_prod = crate::env::is_production();
-            let checks = verify_ceremony_manifests(
-                proofs_path,
-                &app_state.bjj_trusted_issuers,
-                is_prod,
-                app_state.bjj_authority_pubkey.as_ref(),
-            );
-            let mut real_failures = 0usize;
-            for ManifestCheck { circuit, result } in &checks {
-                match result {
-                    Ok(coord_x_dec) => {
-                        tracing::info!(
-                            "ceremony-integrity: {} manifest verified under coordinator x={}",
-                            circuit,
-                            coord_x_dec
-                        );
-                    }
-                    Err(reason) if reason.contains("placeholder") => {
-                        // detect_placeholder_artifacts above checks vkey JSON
-                        // but NOT manifest files — so a binary with real
-                        // .ark.zkey + placeholder manifest would otherwise
-                        // sail past the earlier gate. Treat as fatal in prod
-                        // so the runtime can't run without active manifest
-                        // verification.
-                        if is_prod {
-                            real_failures += 1;
-                            tracing::error!(
-                                "ceremony-integrity: {} FAILED in production — {}",
-                                circuit,
-                                reason
-                            );
-                        } else {
-                            tracing::warn!("ceremony-integrity: {} skipped — {}", circuit, reason);
-                        }
-                    }
-                    Err(reason) => {
-                        real_failures += 1;
-                        tracing::error!("ceremony-integrity: {} FAILED — {}", circuit, reason);
-                    }
-                }
-            }
-            if real_failures > 0 && is_prod {
-                eprintln!(
-                    "[olympus-desktop] FATAL: OLYMPUS_ENV=production refuses to start \
-                     with {real_failures} ceremony-manifest failure(s). See \
-                     tracing::error! above and proofs/CEREMONY_INTEGRITY.md for \
-                     the operator runbook."
-                );
-                std::process::exit(2);
-            }
-        }
         if !br.freshly_generated.is_empty() {
             // F-4: wrap each secret String in Zeroizing<String> at the
             // earliest point we own the value, so the heap region is
@@ -390,8 +298,7 @@ pub(crate) async fn run_server_bringup(
             });
         }
     }
-    // ADR-0041 startup reconciliation (mirrors verify_ceremony_manifests'
-    // fatality split). No accepted trust genesis exists on any deployment
+    // ADR-0041 startup reconciliation (fatal in production, logged in dev). No accepted trust genesis exists on any deployment
     // until the genesis CLI lands (a later PR), so the expected path today
     // is the NoAcceptedGenesis info log with the legacy env-list trust set
     // untouched. Once accepted state exists, the snapshot chain is
@@ -597,15 +504,7 @@ pub(crate) async fn run_server_bringup(
 /// never reaches the GUI. Instead the app always comes up, and either the
 /// port or a startup-error screen is published — see
 /// [`spawn_startup_waiter`].
-///
-/// Also translates the one fatal-style startup config error that can be
-/// known this early (`OLYMPUS_ENV=production` with no proofs dir) into the
-/// GUI startup-error surface, rather than letting it die only on stderr.
-pub(crate) fn register_initial_managed_state(
-    app: &tauri::AppHandle,
-    proofs_dir: &Option<std::path::PathBuf>,
-    is_prod: bool,
-) {
+pub(crate) fn register_initial_managed_state(app: &tauri::AppHandle) {
     app.manage(crate::commands::ApiState::new(
         crate::commands::ApiState::NOT_READY,
     ));
@@ -619,26 +518,12 @@ pub(crate) fn register_initial_managed_state(
         inner: std::sync::Mutex::new(None),
     });
 
-    // Surface fatal-style startup config errors to the GUI rather
-    // than letting them die only on stderr. Populated here by the
-    // OLYMPUS_ENV=production placeholder check above, and later by
-    // the waiter thread if the server never reports a port.
-    let startup_error = if proofs_dir.is_none() && is_prod {
-        Some(crate::commands::StartupError {
-            code: "PROD_NO_PROOFS_DIR".to_owned(),
-            message: "OLYMPUS_ENV=production but no usable ZK artifacts \
-                      directory was found. Set OLYMPUS_PROOFS_DIR or run \
-                      proofs/setup_circuits.sh to populate proofs/keys/."
-                .to_owned(),
-            doc_url: Some(
-                "https://github.com/OlympusLedgerOrg/Olympus/blob/main/proofs/README.md".to_owned(),
-            ),
-        })
-    } else {
-        None
-    };
+    // Starts empty; the waiter thread publishes a terminal startup error
+    // here if the server never reports a port. (A production build with no
+    // proofs directory used to be reported here too; nothing needs one since
+    // ADR-0045 step 6.)
     app.manage(crate::commands::StartupErrorState {
-        inner: std::sync::Mutex::new(startup_error),
+        inner: std::sync::Mutex::new(None),
     });
 }
 
