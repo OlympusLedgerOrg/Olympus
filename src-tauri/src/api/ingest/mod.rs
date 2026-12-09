@@ -4,6 +4,7 @@
 //! ------
 //! POST /ingest/files                            — commit a file (server hashes bytes)
 //! GET  /ingest/records/hash/{hash}/verify       — look up a record by content hash
+//! GET  /ingest/records/hash/{hash}/zk_bundle    — 410 Gone (ADR-0045); use /monitor/proof
 //! GET  /ingest/records/{proof_id}               — fetch full record detail by proof_id
 //!
 //! Audit H-5: the JSON `POST /ingest/records` endpoint was removed in
@@ -39,7 +40,7 @@ mod zk_bundle;
 use files::ingest_file;
 use proof_verify::verify_proof_bundle;
 use read::{get_record, verify_by_hash};
-use zk_bundle::issue_zk_bundle;
+use zk_bundle::retired_zk_bundle;
 // ── Error helper ──────────────────────────────────────────────────────────────
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -377,7 +378,8 @@ pub fn router() -> Router<AppState> {
         .route("/ingest/records/hash/{hash}/verify", get(verify_by_hash))
         .route(
             "/ingest/records/hash/{hash}/zk_bundle",
-            get(issue_zk_bundle),
+            // ADR-0045 step 4: answers 410 Gone, pointing at /monitor/proof.
+            get(retired_zk_bundle),
         )
         .route("/ingest/records/{proof_id}", get(get_record))
         .route("/ingest/proofs/verify", post(verify_proof_bundle))
@@ -385,7 +387,7 @@ pub fn router() -> Router<AppState> {
 
 /// Read/verify-only subset safe to expose over the federation Tor onion
 /// service. Excludes writes (`/ingest/files`, `/ingest/records`) and the
-/// bundle-issuing `zk_bundle` route. The hash route stays registered before
+/// retired `zk_bundle` route. The hash route stays registered before
 /// the `/{proof_id}` catch-all.
 #[cfg(feature = "federation")]
 pub fn public_router() -> Router<AppState> {
