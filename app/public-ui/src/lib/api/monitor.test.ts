@@ -154,6 +154,21 @@ describe("verifyRecordExistence", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  it("still calls a node-fetched anchor self-reported when the node says otherwise", async () => {
+    // Provenance is derived from where the key came from, never from the
+    // node's own flag — otherwise a node could have the UI present its own
+    // key as pinned out-of-band.
+    const v = vec("v2_timestamped");
+    serveAnchors(
+      anchors([entry({ validFrom: v.signed_at_unix, validUntil: v.signed_at_unix })], {
+        selfReported: false,
+      }),
+    );
+    const out = await verifyRecordExistence(witnessFrom(v));
+    expect(out.valid).toBe(true);
+    expect(out.anchorWasSelfReported).toBe(true);
+  });
+
   it("refuses a witness signed outside every anchor's window", async () => {
     const v = vec("v2_timestamped");
     serveAnchors(anchors([entry({ validFrom: (v.signed_at_unix ?? 0) + 1 })]));

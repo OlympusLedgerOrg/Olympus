@@ -385,6 +385,26 @@ describe("verifyAnchoredExistence", () => {
     expect(out.valid).toBe(false);
   });
 
+  it("rejects a replayed witness for a different record, signature and all", async () => {
+    // The node answers a request for a *different* hash with this fixture's
+    // own genuine, correctly signed witness. Everything downstream would
+    // verify — against the wrong record.
+    const other = "a".repeat(64);
+    mockFlow();
+    const out = await verifyAnchoredExistence({
+      circuit: "document_existence",
+      proofJson: "{}",
+      publicSignals: SIGNALS,
+      contentHash: other,
+    });
+    expect(out.reason).toBe("witness-hash-mismatch");
+    expect(out.pathVerifiedOffline).toBe(false);
+    expect(out.valid).toBe(false);
+    // The witness is never verified under any key, so no provenance is claimed.
+    expect(out.anchorWasSelfReported).toBe(false);
+    expect(out.detail).toContain(other);
+  });
+
   it("returns valid=false when the proof math fails", async () => {
     mockFlow({ proofValid: false });
     const out = await verifyAnchoredExistence({

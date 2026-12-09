@@ -180,6 +180,29 @@ export async function verifyAnchoredExistence(
   // 2. The witness: the raw evidence, not a verdict.
   const witness = await getMonitorProof(bundle.contentHash);
 
+  // 2a. The witness must be about the record the auditor asked for. The
+  //     signature covers the witness's own content hash, and the proof's
+  //     public signals bind only (root, leafIndex, treeSize), so a node can
+  //     answer a request for A with record B's genuine, correctly signed
+  //     witness and bundle: every other check then passes on B while the
+  //     auditor believes they verified A.
+  const requestedHash = bundle.contentHash.trim().toLowerCase().replace(/^0x/, "");
+  const servedHash = witness.contentHash.trim().toLowerCase().replace(/^0x/, "");
+  if (servedHash !== requestedHash) {
+    return {
+      valid: false,
+      proofMathValid: proofMath.valid,
+      signalsBindToSnapshot: false,
+      pathVerifiedOffline: false,
+      // Nothing was verified under any key, so no anchor provenance to claim.
+      anchorWasSelfReported: false,
+      reason: "witness-hash-mismatch",
+      detail:
+        `the node served a witness for ${servedHash || "(empty)"} in answer to a ` +
+        `request for ${requestedHash || "(empty)"}`,
+    };
+  }
+
   // 3. Offline verification of the signed path under a trust anchor.
   const existence = await verifyRecordExistence(witness, options);
 

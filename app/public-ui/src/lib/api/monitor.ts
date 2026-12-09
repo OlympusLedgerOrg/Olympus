@@ -20,9 +20,12 @@
  * **The anchors are self-reported.** They come from the node being audited,
  * so on their own they prove only internal consistency: a node that forged a
  * snapshot would serve the key it forged under. The response says so
- * (`selfReported: true`) and this module propagates it rather than hiding it
- * — `verifyRecordExistence` returns `anchorWasSelfReported` so a caller can
- * surface it, and accepts an out-of-band `authority` to pin instead. That
+ * (`selfReported: true`), but that flag is the node's own claim and is never
+ * what this module reports: `anchorWasSelfReported` is derived from where the
+ * key actually came from — `true` whenever it was fetched from the node, even
+ * if the node answered `selfReported: false` — so a node cannot dress its own
+ * key up as an out-of-band one. `verifyRecordExistence` returns it so a caller
+ * can surface it, and accepts an out-of-band `authority` to pin instead. That
  * mirrors `getRedactionIssuerKey`'s caveat and how `useRedactionAudit`
  * already treats an autofilled issuer key.
  *
@@ -105,7 +108,11 @@ export interface MonitorProofResponse extends LedgerSnapshot {
 
 /** Why `verifyRecordExistence` refused, or `null` when it verified. */
 export type ExistenceFailureReason =
-  "no-authorities" | "unknown-window-bounds" | "no-authority-in-window" | SnapshotFailureReason;
+  | "no-authorities"
+  | "unknown-window-bounds"
+  | "no-authority-in-window"
+  | "witness-hash-mismatch"
+  | SnapshotFailureReason;
 
 export interface RecordExistenceResult {
   valid: boolean;
@@ -205,7 +212,11 @@ export async function verifyRecordExistence(
     selfReported = false;
   } else {
     const anchors = await getCheckpointAuthorities();
-    selfReported = anchors.selfReported;
+    // Derived from provenance, not from `anchors.selfReported`: a key fetched
+    // from the audited node is self-reported by construction, and forwarding
+    // the node's flag would let it claim otherwise and have the UI print
+    // "anchor pinned out-of-band" over a key the node chose.
+    selfReported = true;
     if (anchors.windowBounds !== WINDOW_BOUNDS_INCLUSIVE) {
       return outcome(
         false,
