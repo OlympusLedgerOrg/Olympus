@@ -5,7 +5,7 @@
 //! POST /ingest/files                            — commit a file (server hashes bytes)
 //! GET  /ingest/records/hash/{hash}/verify       — look up a record by content hash
 //! GET  /ingest/records/hash/{hash}/inclusion    — signed snapshot inclusion path (ADR-0045)
-//! GET  /ingest/records/hash/{hash}/zk_bundle    — 410 Gone (ADR-0045); use /monitor/proof
+//! GET  /ingest/records/hash/{hash}/zk_bundle    — 410 Gone (ADR-0045); use /inclusion
 //! GET  /ingest/records/{proof_id}               — fetch full record detail by proof_id
 //!
 //! Audit H-5: the JSON `POST /ingest/records` endpoint was removed in
@@ -385,7 +385,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/ingest/records/hash/{hash}/zk_bundle",
-            // ADR-0045 step 4: answers 410 Gone, pointing at /monitor/proof.
+            // ADR-0045 step 4: answers 410 Gone, pointing at /inclusion.
             get(retired_zk_bundle),
         )
         .route("/ingest/records/{proof_id}", get(get_record))
