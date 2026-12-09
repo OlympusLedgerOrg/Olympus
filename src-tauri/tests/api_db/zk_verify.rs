@@ -8,10 +8,11 @@
 //! * auth gating (401 without a key)
 //! * public-signal parse errors (400)
 //! * unknown circuit (400)
-//! * the audit **H-2** `treeSize == 0` invariant for `document_existence`
-//!   and the unified circuit — an inclusion proof with `treeSize == 0`
-//!   against a non-empty root must be rejected (400) regardless of whether
-//!   the pairing would otherwise check out.
+//! * the audit **H-2** `treeSize == 0` invariant for the unified circuit — an
+//!   inclusion proof with `treeSize == 0` against a non-empty root must be
+//!   rejected (400) regardless of whether the pairing would otherwise check out
+//! * `410 Gone` for the retired identifiers, including `document_existence`
+//!   (ADR-0045 step 4)
 //!
 //! Request shape is camelCase: `circuit`, `proofJson` (a JSON *string*),
 //! `publicSignals` (decimal-string field elements).
@@ -27,9 +28,9 @@ async fn verify_without_auth_is_401() {
         &h.client,
         &common::url(h, "/zk/verify"),
         &json!({
-            "circuit": "document_existence",
+            "circuit": "unified_section_commitment_inclusion_root",
             "proofJson": "{}",
-            "publicSignals": ["1", "0", "1"],
+            "publicSignals": ["7", "1", "2", "1", "0"],
         }),
     )
     .await;
@@ -46,9 +47,9 @@ async fn verify_rejects_malformed_signals() {
         &common::url(h, "/zk/verify"),
         &h.api_key,
         &json!({
-            "circuit": "document_existence",
+            "circuit": "unified_section_commitment_inclusion_root",
             "proofJson": "{}",
-            "publicSignals": ["not_a_number"],
+            "publicSignals": ["not_a_number", "1", "2", "1", "0"],
         }),
     )
     .await;
@@ -82,11 +83,10 @@ async fn verify_rejects_unknown_circuit() {
 }
 
 #[tokio::test]
-async fn verify_enforces_h2_empty_tree_invariant_existence() {
+async fn verify_retires_document_existence() {
     let h = common::boot().await;
-    // document_existence signal order: [root, leafIndex, treeSize].
-    // treeSize=0 with a non-empty root must be rejected (audit H-2) — this
-    // fires before existence_verifier() is built, so no proofs_dir needed.
+    // ["1","0","0"] used to trip H-2 with a 400. The retired identifier must
+    // answer 410 before the arity check, H-2 or any verifier runs.
     let resp = common::post_json_with_key(
         &h.client,
         &common::url(h, "/zk/verify"),
@@ -94,18 +94,17 @@ async fn verify_enforces_h2_empty_tree_invariant_existence() {
         &json!({
             "circuit": "document_existence",
             "proofJson": "{}",
-            "publicSignals": ["1", "0", "0"], // root=1 (non-empty), leafIndex=0, treeSize=0
+            "publicSignals": ["1", "0", "0"],
         }),
     )
     .await;
-    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.status(), 410);
     let body: Value = resp.json().await.expect("JSON");
+    let detail = body["error"].as_str().unwrap_or_default();
     assert!(
-        body["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("treeSize=0"),
-        "expected H-2 treeSize=0 rejection, got {body}"
+        detail.contains("document_existence is retired")
+            && detail.contains("/monitor/proof/{content_hash}"),
+        "expected the retirement notice with the path-evidence route, got {body}"
     );
 }
 
