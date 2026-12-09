@@ -115,8 +115,7 @@ installer version is published.
 - `src-tauri/src/api/middleware/auth.rs` — `AuthenticatedKey`, `RateLimit`, SBT-driven scope resolver.
 - `src-tauri/src/api/zk/` — `/zk/verify`, `/zk/prove` (scope-gated).
 - `src-tauri/src/api/credentials/` — Olympus-native SBTs (issue / list / revoke / verify).
-- `src-tauri/src/bin/export_ark_zkey.rs` — snarkjs `.zkey` → arkworks `.ark.zkey` converter.
-- `src-tauri/build.rs` — placeholder shim so Tauri's resource glob doesn't fail before `setup_circuits.sh` has run.
+- `src-tauri/build.rs` — placeholder shim so Tauri's resource glob matches; nothing loads the files since ADR-0045 step 6, and step 7 removes both.
 
 ### Frontend
 

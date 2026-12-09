@@ -30,7 +30,7 @@ rotation (per-row pinned keys) and what escrow still buys you.
 | `OLYMPUS_ANCHOR_SIGN_KEY`        | Ed25519 anchoring/receipt signing                                       | Env var; **falls back to the ingest key when unset**                                                       | Same as ingest key                                                                |
 | `OLYMPUS_ADMIN_KEY`              | `x-admin-key` break-glass admin header                                  | Env var                                                                                                    | Restart with new value                                                            |
 | `OLYMPUS_REDACTION_BLIND_SECRET` | Redaction blinding salt                                                 | Env var, or derived from the BJJ key                                                                       | **Avoid rotating** — detected + gated via `OLYMPUS_BLIND_SECRET_ROTATION=confirm` (see below) |
-| Ceremony coordinator key         | Signs ZK ceremony manifests                                             | Offline, operator-held                                                                                     | Requires re-signing manifests (see trap below)                                    |
+| Ceremony coordinator key         | Signed Groth16 ceremony manifests (retired, ADR-0045)                   | Offline, operator-held                                                                                     | No longer gates anything; bound or delete its issuer entry                        |
 | API keys                         | HTTP caller authentication                                              | `api_keys` table (BLAKE3 hash)                                                                             | Supported: issue new + revoke old                                                 |
 | Account Ed25519 signing keys     | User/operator payload signing                                           | `account_signing_keys` (public keys only)                                                                  | Supported: register + revoke with `replaced_by_key_id`                            |
 | Federation onion identity        | Tor hidden-service address                                              | Arti key files                                                                                             | Supported: `POST /federation/identity/rotate` ([federation.md §3](federation.md)) |
@@ -112,17 +112,10 @@ time, so issuer-window evaluation is skipped for them: the signature still binds
 snapshot to its own signing key, but that key's `checkpoint_authority` entry is accepted
 regardless of its validity window — the pre-rotation behavior those rows were written under.
 
-> **Ceremony-manifest exception (legacy manifests only):** if any **schema-version ≤ 2**
-> ceremony manifest was coordinator-signed by the old authority key (the dev fallback when
-> `OLYMPUS_CEREMONY_COORDINATOR_KEY` is unset), the old key must stay valid at the **current
-> wall-clock time** — legacy manifest verification checks issuer validity at now, because
-> their `created_unix` is not signature-covered (see the coordinator trap below) — so add an
-> env override for it **without** `valid_until`. Version-3 manifests (what `generate_manifest`
-> emits today) sign `created_unix`, are window-checked at that authenticated creation time,
-> and need no such exception — regenerating the manifests is the clean way out. Production
-> deployments are protected from this coupling by the startup gate that refuses a coordinator
-> key equal to the runtime authority key (`src-tauri/src/startup/`, audit A-3), so this
-> exception normally applies to dev/test databases only.
+> **No ceremony-manifest exception any more.** Earlier versions had to keep an old authority
+> key valid at the current time when it had coordinator-signed a legacy ceremony manifest.
+> Nothing verifies ceremony manifests since ADR-0045 step 6 retired Groth16, so rotation
+> needs no such override.
 
 On **dev installs**, also update or clear the OS keychain entry (service `olympus-desktop`,
 account `bjj_authority_key`): a stale keychain entry deriving to the old pubkey will hard-fail
@@ -234,71 +227,15 @@ stored — never the secret itself, encrypted or otherwise. This tracking is pro
 on `OLYMPUS_ENV=production` and a DB pool); a dev install with no pool, or `OLYMPUS_ENV` unset,
 gets no rotation detection, matching the lower stakes of the dev-derived fallback secret.
 
-## The ceremony-coordinator trap (resolved for v3 manifests)
+## Ceremony coordinator keys (retired)
 
-Manifest **schema version 3** (the current `generate_manifest` output) folds `created_unix`
-into the coordinator-signed message, and
-`CeremonyManifest::verify_coordinator_signature` (`src-tauri/src/zk/manifest.rs`) window-checks
-the coordinator's trusted-issuer entry at that **authenticated creation time**. A coordinator
-key can therefore be retired the same way the authority key is: give its issuer entry a
-`valid_until` after the last manifest it signed, and those manifests keep verifying while
-anything signed later is refused. Editing `created_unix` to slide a manifest into a different
-window breaks the signature; a manifest forward-dated more than a day past the verifier's
-clock is rejected outright (`CreatedInFuture`), so a not-yet-open window cannot be reached by
-forward-dating.
-
-**Legacy manifests (schema version ≤ 2) are still trapped.** Their `created_unix` is not
-covered by the coordinator signature, so trusting it would let an attacker slide a manifest
-into a retired issuer's window; verification therefore checks the window at the **current
-wall-clock time**. The consequence: you cannot retire a coordinator key by bounding its
-trusted-issuer entry while v1/v2 manifests signed by it are still deployed — the moment
-`valid_until` passes, every such manifest fails verification, which in production is a startup
-refusal (`exit(2)`). For deployed legacy manifests the options are:
-
-1. **Regenerate the manifests** with `generate_manifest` (they come out as v3, coordinator
-   window anchored to the new signed creation time — see
-   [proofs/CEREMONY_INTEGRITY.md](../proofs/CEREMONY_INTEGRITY.md)), then bound the old
-   entry, or
-2. Keep the retired coordinator key's issuer entry **unbounded** (no `valid_until`) for as
-   long as the legacy manifests stay deployed.
-
-On coordinator-key **compromise**, option 1 is the only one available — and note that
-compromise-response is stricter than retirement even for v3 manifests: a compromised key
-inside its historical window could still sign back-dated manifests, so bound the entry at the
-last moment you trust its signatures and re-sign everything it vouched for, exactly as with
-the authority key.
-
-### Role-scoped coordinator entries (ADR-0041 subset)
-
-Option 1's unbounded entry no longer has to carry blanket trust. A dedicated coordinator key
-(`OLYMPUS_CEREMONY_COORDINATOR_KEY`) can be listed with an explicit role restriction:
-
-```json
-[
-  {
-    "x": "<coordinator_x_decimal>",
-    "y": "<coordinator_y_decimal>",
-    "roles": ["ceremony_coordinator"]
-  }
-]
-```
-
-Manifest verification only accepts issuer entries granting the `ceremony_coordinator` role, and
-such an entry grants **nothing else** — no SBT/credential trust
-(`credential_authority`) and no snapshot trust (`checkpoint_authority`) — so keeping it
-unbounded anchors ceremony manifests and nothing more. An absent or empty `"roles"` array
-keeps the historical all-roles behaviour; an entry naming an unknown role tag is dropped with
-a warning (fail closed).
-
-One caveat: do **not** add a restrictive `"roles"` array to the dev-fallback override from the
-ceremony-manifest exception above. That entry names the retired _authority_ key, env entries
-win over the key's registry row, and a coordinator-only grant would strip the credential trust
-its historical SBTs still need — leave that entry's `roles` absent.
-
-The role restriction composes with the window semantics above: a role-scoped coordinator
-entry anchoring v3 manifests is window-checked at each manifest's signed `created_unix` (so it
-can be bounded once its manifests are all v3), while one anchoring legacy v1/v2 manifests
-still verifies at **now** and must stay unbounded until those manifests are regenerated.
+Ceremony manifests were verified at startup against a coordinator key's trusted-issuer entry,
+which made retiring that key a trap for legacy (schema ≤ 2) manifests. ADR-0045 step 6 removed
+the Groth16 stack and every manifest check with it, so a coordinator key no longer gates
+anything: bound or delete its issuer entry like any other retired key.
+No Olympus binary reads `OLYMPUS_CEREMONY_COORDINATOR_KEY` (only `proofs/setup_circuits.sh`, which step 7 deletes). The `ceremony_coordinator` role tag is
+still accepted in trusted-issuer entries because it is part of the ADR-0041 trust-list wire
+format, and an entry restricted to it still grants no credential or checkpoint trust.
 
 ## External PostgreSQL credentials
 
@@ -309,5 +246,5 @@ rotating the `olympus_runtime` / `olympus_migrator` role passwords.
 
 A database backup without key custody is an unverifiable restore. Whatever backs up PostgreSQL
 must be paired with escrow of: the current BJJ authority key, any escrowed prior authority keys,
-the ingest signing key (or the knowledge that it is env-derived in dev), and the ceremony
-coordinator key. Store them under separate access control from the database backups.
+the ingest signing key (or the knowledge that it is env-derived in dev). (A ceremony
+coordinator key no longer needs escrow: nothing verifies what it signed since ADR-0045.) Store them under separate access control from the database backups.
