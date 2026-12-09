@@ -96,6 +96,8 @@ opt-level = 3
 
 [profile.dev]
 opt-level = 1
+# File/line info for backtraces only; keeps target/ much smaller.
+debug = "line-tables-only"
 
 # Mutation testing recompiles the desktop library hundreds of times. Keep its
 # dedicated profile unoptimized and omit debug info so those rebuilds remain
