@@ -2,8 +2,7 @@
 
 Common workflows for hacking on Olympus v0.10.0.
 
-For first-time install (including the one-time ZK setup), see
-[`quickstart.md`](quickstart.md).
+For first-time install, see [`quickstart.md`](quickstart.md).
 
 ## Prerequisites
 
@@ -11,8 +10,6 @@ For first-time install (including the one-time ZK setup), see
 - **cargo-nextest** — `cargo install cargo-nextest --locked`
 - **Node.js ≥ 22.12** and **pnpm** — `corepack enable && corepack prepare pnpm@11.1.2 --activate`
 - **Tauri 2 system dependencies** — see [Tauri prereqs](https://v2.tauri.app/start/prerequisites/)
-- **circom ≥ 2.2** — only needed if you change ZK circuits; otherwise the
-  staged artifacts in `proofs/keys/` are enough
 
 No Python, no Docker, no external PostgreSQL. Everything runs out of
 `cargo tauri dev`.
@@ -24,10 +21,6 @@ git clone https://github.com/OlympusLedgerOrg/Olympus.git
 cd Olympus
 pnpm install
 ```
-
-If `proofs/keys/*.wasm` are 60-byte stubs, run the ZK setup from
-[`quickstart.md`](quickstart.md#one-time-zk-trusted-setup) before
-`cargo tauri build` (the placeholder gate aborts a production build).
 
 ## Running the app
 
@@ -106,8 +99,7 @@ for the authoritative list. Common overrides:
 | `OLYMPUS_API_PORT` | Pin the HTTP port (default: ephemeral; tests pin 3737) |
 | `OLYMPUS_DEV_SIGNING_KEY=true` | Auto-generate an Ed25519 dev key on startup |
 | `OLYMPUS_BJJ_AUTHORITY_KEY` | Persistent BJJ key (32-byte hex); auto-generated if absent |
-| `OLYMPUS_PROOFS_DIR` | Override ZK artifact location. Precedence: env > Tauri resource_dir > exe-relative > cwd `proofs/keys`, plus a **debug-build-only** `CARGO_MANIFEST_DIR`-relative `../proofs/keys` so `cargo tauri dev` (cwd = `src-tauri/`) resolves artifacts with no env var; release builds keep the first four candidates only. |
-| `OLYMPUS_ENV=production` | Refuse to start with `exit 2` if any ZK artifact is a `PLACEHOLDER` |
+| `OLYMPUS_ENV=production` | Enforce the strict runtime-configuration checks; a failure exits with code 2 |
 | `DATABASE_URL` | Skip `pg_embed` and use this external PostgreSQL runtime role. Production requires `sslmode=verify-full`. |
 | `OLYMPUS_DATABASE_MIGRATION_URL` | Use the distinct maintenance role on the same external database; it hands its exclusive lifecycle lock to a shared migration-session hold, which closes only after the runtime pool has its own shared-lock keeper. Required in production. |
 | `OLYMPUS_DEV_ALLOW_SINGLE_DATABASE_URL=true` | Explicitly reuse `DATABASE_URL` for migrations during local development/CI. Refused in production. |
@@ -192,12 +184,6 @@ installed it here, delete `.git/hooks/pre-commit` before running the
 install script.
 
 ## Troubleshooting
-
-**`cargo tauri build` fails with "placeholder artifact rejected"** —
-`OLYMPUS_ENV=production` is set and `proofs/keys/` contains 60-byte
-stubs. Run the ZK setup from
-[`quickstart.md`](quickstart.md#one-time-zk-trusted-setup) or unset
-`OLYMPUS_ENV` for a dev build.
 
 **`/admin/users` returns 500 with a valid admin key** — should be fixed
 in v0.9.1 (#944). If it recurs, check that `users.created_at` decodes

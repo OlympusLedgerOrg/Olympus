@@ -22,10 +22,10 @@ Shipping and hardening the self-contained desktop node.
 - ✅ Tauri 2 desktop app: embedded Axum server + pg_embed PostgreSQL, no
   external runtime.
 - ✅ BLAKE3 CD-HS-ST sparse Merkle tree with operator-controlled shard registry.
-- ✅ Native Rust Groth16 prover/verifier (arkworks 0.6); three production
-  circuits wired to `/zk/prove` and `/zk/verify`. The feature-gated
-  `federation_quorum` circuit, which never had a trusted setup, was removed by
-  ADR-0045 (the first step of leaving Groth16).
+- ✅ Left Groth16 (ADR-0045): every Circom circuit, ceremony key and setup
+  script is gone. Existence is a signed snapshot path, absence a signed BLAKE3
+  SMT root, and canonicalization a RISC Zero receipt composed with signed SMT
+  membership on `/zk/verify`.
 - ✅ PDF object-level redaction (ADR-0025/ADR-0030) with signed Merkle
   verification bundles.
 - ✅ External anchoring: RFC 3161 TSA, Sigstore Rekor, OpenTimestamps.
@@ -37,12 +37,11 @@ Shipping and hardening the self-contained desktop node.
 
 ## Next — toward v1.0 (late 2026)
 
-The release bar for v1.0 is **production-grade trust setup + reduced
-single-operator risk + external review**.
+The release bar for v1.0 is **reduced single-operator risk + external
+review**.
 
-- ☐ **Production Groth16 ceremony.** Multi-contributor Phase-2 ceremony
-  (`proofs/phase2_ceremony.sh`) replacing the single-contributor dev setup;
-  published transcripts and signed manifests. _Required to tag v1.0._
+- ☒ **Production Groth16 ceremony.** Dropped: Olympus left Groth16
+  (ADR-0045), so no trusted setup gates v1.0.
 - ☐ **Federation MVP.** Multi-node Guardian replication and quorum-signed
   checkpoints so the ledger no longer depends on a single operator for
   availability and equivocation detection. (Today this is feature-gated and

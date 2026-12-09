@@ -289,10 +289,8 @@ ADR-0045 removed the need rather than running the ceremony:
 - **Quorum** attestation is the explicit signature set, not a circuit.
 
 The desktop binary has no Groth16 prover or verifier (ADR-0045 step 6),
-and production startup no longer checks ceremony manifests. The frozen
-dev ceremony files still in `proofs/keys/` are loaded by nothing and are
-deleted in ADR-0045 step 7. The ceremony's PTAU is no longer published,
-so those files cannot be regenerated either.
+and production startup no longer checks ceremony manifests. Step 7
+deleted the circuits, ceremony keys and setup scripts.
 
 ---
 
@@ -441,7 +439,6 @@ describe the threat model the code is hardened against; the
 | Cross-language verifiers                                     | [`verifiers/{rust,javascript}/`](../verifiers/)                                                                                                                                                                                                                                                           |
 | Standalone Rust verifier (`verify-canonicalization`)         | [`verifiers/rust/src/bin/verify.rs`](../verifiers/rust/src/bin/verify.rs)                                                                                                                                                                                                                                 |
 | JS `verify-checkpoint --bundle` (PR #1168)                   | [`verifiers/javascript/verify.js`](../verifiers/javascript/verify.js)                                                                                                                                                                                                                                     |
-| Setup provenance manifest                                    | [`proofs/keys/PROVENANCE.md`](../proofs/keys/PROVENANCE.md)                                                                                                                                                                                                                                               |
 | Federation checkpoint binding (audit F-1 / F-RT-1)           | [`src-tauri/src/federation/verify.rs`](../src-tauri/src/federation/verify.rs) — `verify_checkpoint_proof`                                                                                                                                                                                                 |
 
 ---
