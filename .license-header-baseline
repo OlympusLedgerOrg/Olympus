@@ -307,7 +307,6 @@ src-tauri/src/api/user_auth/recovery.rs
 src-tauri/src/api/user_auth/tests.rs
 src-tauri/src/api/user_auth/types.rs
 src-tauri/src/api/zk/mod.rs
-src-tauri/src/api/zk/parse.rs
 src-tauri/src/bin/export_ark_zkey.rs
 src-tauri/src/bin/generate_manifest.rs
 src-tauri/src/bootstrap.rs
