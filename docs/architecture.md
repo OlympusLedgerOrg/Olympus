@@ -147,7 +147,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 ├── app/public-ui/                  React + TS + Vite frontend
 ├── src-tauri/                      Tauri 2 desktop binary (entry point of the app)
 │   ├── src/main.rs                 Tauri entry: module wiring + main() orchestration
-│   ├── src/startup/                proofs_dir resolution, placeholder gate, ceremony manifests, bring-up
+│   ├── src/startup/                proofs_dir resolution, production config gates, bring-up
 │   ├── src/lib.rs                  shared lib for tests
 │   ├── src/server/mod.rs           Axum router wiring
 │   ├── src/api/                    HTTP route handlers (see below)
@@ -156,16 +156,11 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 │   ├── src/bootstrap.rs            first-launch: keys, authority SBT, system user
 │   ├── src/merkle.rs               BLAKE3 + Poseidon Merkle tree
 │   ├── src/integrity/              file-level integrity helpers
-│   ├── src/zk/                     in-process proof composition + verification
+│   ├── src/zk/                     receipt verification, Poseidon snapshot tree, redaction
 │   │   ├── canonicalization.rs     fixed-image RISC Zero receipt verification
-│   │   ├── prove.rs                /zk/prove backend
-│   │   ├── verify.rs               /zk/verify backend with embedded vkeys (include_str!)
-│   │   ├── zkey.rs                 arkworks .ark.zkey loader
-│   │   ├── vkey.rs                 snarkjs vkey JSON parser
-│   │   └── witness/                circuit-specific witness builders
+│   │   └── snapshot.rs             signed depth-20 Poseidon ledger snapshot
 │   ├── src/federation/             Tor hidden service + peer gossip (feature = "federation")
-│   ├── src/anchoring/              RFC 3161 + Rekor + OpenTimestamps clients
-│   └── src/bin/export_ark_zkey.rs  one-shot CLI: snarkjs .zkey → arkworks .ark.zkey
+│   └── src/anchoring/              RFC 3161 + Rekor + OpenTimestamps clients
 ├── crates/olympus-crypto/          shared crypto utilities (no PyO3)
 ├── crates/olympus-manifest/        dataset manifests (ADR-0027) + content-addressed commitments (RFC-0000 draft)
 ├── crates/light-poseidon/          vendored upstream + arkworks 0.6 bump
@@ -279,15 +274,15 @@ for the implementation.
 
 ## ZK proof pipeline
 
-Two Circom circuits compile to Groth16 over BN254. ADR-0045 removed
-`federation_quorum` (the explicit BJJ signature set attests quorums) and
-`non_existence` (anchored absence is `GET /monitor/proof/blake3/absence`;
-`/zk/prove` and `/zk/verify` answer the old identifier `410 Gone`):
-
-| Circuit | Purpose |
-|---|---|
-| `document_existence` | proves a document hash is in the Merkle root |
-| `unified_canonicalization_inclusion_root_sign` | historical artifact stem for structured section commitment + Merkle inclusion + ledger-root SMT inclusion; it proves neither canonicalization nor signatures |
+No proof Olympus serves or checks is a Groth16 proof. ADR-0045 retired the
+Circom/Groth16 stack in steps: `federation_quorum` (the explicit BJJ signature
+set attests quorums), `non_existence` (anchored absence is
+`GET /monitor/proof/blake3/absence`), `document_existence` (record existence is
+the signed depth-20 Poseidon snapshot path from `GET /monitor/proof/{content_hash}`),
+and the `unified_*` canonicalization circuits. Step 6 deleted the prover,
+verifier, key loaders, witness builders and ceremony-manifest checks from the
+desktop crate. `/zk/prove` and `/zk/verify` answer every retired identifier
+`410 Gone` with a pointer to its replacement.
 
 Anchored absence uses the shard's signed `SmtRootAttestation`: the server
 verifies its signature under a trusted `CheckpointAuthority` key and checks
@@ -295,34 +290,21 @@ that the non-existence proof folds to that root. The endpoint requires
 `read`, `verify`, or `admin` scope and is excluded from the Tor public router
 because its present/absent response would expose an existence oracle.
 
-The public `unified_canonicalization_inclusion_root` protocol composes a RISC
-Zero receipt with the last circuit. The fixed guest image executes the exact
-shared Rust JCS/NFC/decimal canonicalizer over private source bytes and commits a
-one-section journal containing a source commitment, canonical length, and
-canonical digest. After authenticating that receipt, the verifier derives the
-existing eight-slot section witness and requires its commitment to equal the
-Groth16 public `canonicalHash`. The historical
-`unified_canonicalization_inclusion_root_sign` public identifier remains retired;
-the same string survives only as the legacy circuit/artifact stem.
+The one live `/zk/verify` statement is `canonicalization_receipt_inclusion`
+(ADR-0045 step 5). A RISC Zero receipt from the fixed guest image runs the
+shared Rust JCS/NFC/decimal canonicalizer over private source bytes and commits
+a journal holding a source commitment, the canonical length and the canonical
+digest. The verifier authenticates the receipt, matches the caller's source
+commitment, verifies the shard root's `SmtRootAttestation` under a trusted
+`CheckpointAuthority` key, folds the BLAKE3 SMT membership proof to that root,
+and requires the leaf's `value_hash` to equal the canonical digest. That holds
+because `/ingest/files` commits the canonical form of declared JSON.
 
-The `redaction_validity` circuit was removed (ADR-0030): redaction now uses a
-signed Merkle fold (Ed25519 signature over a variable-depth Poseidon root of the
-per-segment hiding leaves), not a SNARK. The remaining circuits are compiled by
-`setup_circuits.sh` and wired for both `/zk/prove` and `/zk/verify`. The unified
-circuit's verification key is produced by the trusted setup and is gitignored
-until then, so verifying its proofs requires a real ceremony run for that circuit.
-
-This composition does not modify the executable Circom constraints, R1CS,
-public signals, proving key, verification key, or signed ceremony manifest, so
-it requires no Groth16 ceremony. The repository's atomic ceremony rule still
-applies to any future executable circuit or artifact change.
-
-At runtime the server loads the arkworks-serialized `.ark.zkey` once
-into a `OnceLock`-backed verifier and proves/verifies in-process — no
-Node.js, no snarkjs subprocess, no shelling out. The `_final.zkey`
-exported by snarkjs is converted to `.ark.zkey` via
-[`src-tauri/src/bin/export_ark_zkey.rs`](../src-tauri/src/bin/export_ark_zkey.rs)
-as part of the setup pipeline.
+The `redaction_validity` circuit was removed earlier (ADR-0030): redaction uses
+a signed Merkle fold (Ed25519 signature over a variable-depth Poseidon root of
+the per-segment hiding leaves), not a SNARK. The frozen Circom sources and dev
+ceremony artifacts under `proofs/` are loaded by nothing and are deleted in
+ADR-0045 step 7.
 
 RISC Zero receipt verification is cross-platform and remains available in the
 native Windows desktop. Local receipt generation is compiled only with the
