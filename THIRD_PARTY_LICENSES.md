@@ -23,19 +23,22 @@ exists for human review of the *categories* of obligation we are subject to.
 | GPL-3.0 (iden3 ZK toolchain) | `circom` (compiler), `snarkjs` (JS prover/verifier), `circomlib` (circuit templates) | **Build-time only.** Not present in the shipped Olympus desktop binary. | See note below | Documented below |
 | ~~GPL-3.0 (transitive runtime)~~ — **removed** | ~~`poseidon-rs@0.0.8` via `babyjubjub-rs@0.0.11`~~ | No longer in the dependency graph | None | Replaced by the in-repo permissive `crates/babyjubjub-permissive`; `deny.toml` exception deleted. See "Resolved GPL-3.0 exception" below |
 
-## Note on iden3 / GPL-3.0 circuit templates
+## Note on iden3 / GPL-3.0 circuit templates (historical)
 
-The Circom source files under [proofs/circuits/](proofs/circuits/) `#include`
-`circomlib` templates (e.g. `circomlib/circuits/poseidon.circom`). The
-`.circom` source files are therefore derivative works of `circomlib` and
-inherit its GPL-3.0 license. We treat them as such.
+The Groth16 circuits and the vendored `circomlib` were removed in ADR-0045
+step 7, so the current tree carries no GPL-3.0 Circom source. The note below
+applies to earlier releases. Their Circom source files under `proofs/circuits/`
+`#include`d `circomlib` templates (e.g. `circomlib/circuits/poseidon.circom`),
+so those `.circom` files were derivative works of `circomlib` and inherited its
+GPL-3.0 license.
 
-What ships in the Olympus desktop binary is **not** Circom or snarkjs:
+What shipped in those desktop binaries was **not** Circom or snarkjs:
 
-- The runtime prover/verifier is `ark-circom` + `ark-groth16` (Apache-2.0 / MIT).
+- The runtime prover/verifier was `ark-circom` + `ark-groth16` (Apache-2.0 /
+  MIT); both were removed with the Groth16 stack in ADR-0045 step 6.
 - The artifacts consumed at runtime — `.r1cs`, `.wasm` witness generator, the
-  exported `.ark.zkey`, and `*_vkey.json` — are produced by the build-time
-  toolchain and consumed by the Rust runtime; the GPL toolchain itself is
+  exported `.ark.zkey`, and `*_vkey.json` — were produced by the build-time
+  toolchain and consumed by the Rust runtime; the GPL toolchain itself was
   not linked, loaded, or executed by the released binary.
 
 This is the same posture taken by other production deployments built on
@@ -81,7 +84,6 @@ minimum:
 - `LICENSE-BSD-3-CLAUSE`
 - `LICENSE-POSTGRESQL`
 - `LICENSE-LGPL-2.1` (with a pointer to `crates/glib-0.18.5-patched/LICENSE`)
-- `LICENSE-GPL-3.0` (for `proofs/circuits/*.circom`)
 - `LICENSE-OFL-1.1` (for the vendored web fonts in
   `app/public-ui/public/fonts/`) — **present and wired up.** The OFL requires
   its text to travel with the font binaries, and the fonts ship inside the
