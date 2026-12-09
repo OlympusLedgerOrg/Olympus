@@ -10,7 +10,9 @@
 //!
 //! The live statement, [`CANONICALIZATION_RECEIPT_INCLUSION_ID`], is: "this
 //! private JSON canonicalizes to a record committed in a root Olympus signed".
-//! It is checked in the order ADR-0045 fixes:
+//! It holds only when all four checks below pass. They are numbered as in
+//! ADR-0045; `check_membership` compares the `value_hash` before folding the
+//! proof, because the comparison is cheaper.
 //!
 //! 1. the succinct receipt verifies under the pinned guest image, and its
 //!    journal decodes (ADR-0040);
