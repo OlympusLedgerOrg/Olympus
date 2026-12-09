@@ -31,9 +31,10 @@ mod handlers;
 /// slow-loris-style stalls. Audit finding F-1.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Longer budget for `/zk/prove`. The unified-circuit prove takes ~55 s on
-/// modest hardware; allow 5× headroom for slower laptops while still
-/// guaranteeing the WasmSemaphore slot eventually frees. Audit finding F-1.
+/// Longer budget for `/zk/prove`, which runs the RISC Zero canonicalization
+/// prover (ADR-0045 step 5; the Groth16 prove it replaced took ~55 s on modest
+/// hardware). The handler's own matching timeout returns 504 at the same
+/// budget. Audit finding F-1.
 const ZK_PROVE_TIMEOUT: Duration = Duration::from_secs(300);
 const DEV_API_PORT: u16 = 3737;
 

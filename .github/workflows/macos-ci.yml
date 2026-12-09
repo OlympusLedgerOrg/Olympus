@@ -178,4 +178,3 @@ jobs:
           --test api_admin_users
           --test api_cors_preflight
           --test snapshot_cross_crate_parity
-          --test zk_witness_proptest

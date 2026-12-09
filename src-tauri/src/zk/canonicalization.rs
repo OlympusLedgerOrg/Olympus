@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Composition boundary between the canonicalization zkVM receipt and the
-//! existing unified Groth16 section/inclusion proof.
+//! Canonicalization zkVM receipts (ADR-0040).
 //!
-//! Receipt verification happens first. Only a journal authenticated by the
-//! pinned guest image is decoded, mapped into the circuit's eight section
-//! fields, and compared with Groth16 public signal 0.
+//! Receipt verification happens first; only a journal authenticated by the
+//! pinned guest image is decoded. `/zk/verify` then binds the journal's
+//! `canonical_digest` to a BLAKE3 SMT leaf under a signed shard root
+//! (ADR-0045 step 5). No Groth16 proof participates.
 
 use std::sync::OnceLock;
 
-use ark_bn254::Fr;
-use ark_ff::PrimeField;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 #[cfg(feature = "zkvm-prover")]
 use olympus_crypto::canonical_proof::MAX_CANONICALIZATION_USER_CYCLES;
@@ -20,10 +18,6 @@ use olympus_crypto::canonical_proof::{
 use risc0_zkvm::{compute_image_id, sha::Digest, InnerReceipt, Receipt, VerifierContext};
 use thiserror::Error;
 
-use super::poseidon::{hash2, hash_n, PoseidonError};
-use super::witness::unified::MAX_SECTIONS;
-
-const COMMITMENT_DOMAIN: u64 = 3;
 const MAX_RECEIPT_BASE64_BYTES: usize = MAX_CANONICAL_RECEIPT_BYTES.div_ceil(3) * 4;
 const GUEST_ELF: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -66,22 +60,15 @@ pub enum CanonicalizationReceiptError {
     Verification(String),
     #[error("canonicalization journal is invalid: {0}")]
     Journal(#[from] CanonicalClaimError),
-    #[error("canonicalization section commitment failed: {0}")]
-    Poseidon(#[from] PoseidonError),
-    #[error("canonicalization receipt commitment does not match Groth16 canonicalHash")]
-    CommitmentMismatch,
     #[cfg(feature = "zkvm-prover")]
     #[error("canonicalization proving failed: {0}")]
     Proving(String),
 }
 
-/// Journal material after deterministic mapping to the unified circuit inputs.
+/// A journal authenticated by a receipt for the pinned guest image.
 #[derive(Clone, Debug)]
 pub struct VerifiedCanonicalization {
     pub claim: CanonicalizationClaim,
-    pub canonical_hash: Fr,
-    pub document_sections: [Fr; MAX_SECTIONS],
-    pub section_hashes: [Fr; MAX_SECTIONS],
 }
 
 /// Compute the image ID from the exact committed guest ELF.
@@ -106,7 +93,7 @@ pub fn canonicalization_image_id() -> Result<Digest, CanonicalizationReceiptErro
     Ok(computed)
 }
 
-/// Verify an untrusted base64(JSON(Receipt)) and derive its Groth16 binding.
+/// Verify an untrusted base64(JSON(Receipt)) and decode its authenticated journal.
 pub fn verify_receipt_base64(
     encoded: &str,
 ) -> Result<VerifiedCanonicalization, CanonicalizationReceiptError> {
@@ -132,54 +119,9 @@ pub fn verify_receipt_base64(
     receipt
         .verify_with_context(&strict_verifier_context(), canonicalization_image_id()?)
         .map_err(|error| CanonicalizationReceiptError::Verification(error.to_string()))?;
-    verified_from_claim(CanonicalizationClaim::decode(&receipt.journal.bytes)?).map_err(Into::into)
-}
-
-/// Bind a verified receipt to public signal 0 of the unified Groth16 proof.
-pub fn verify_receipt_binding(
-    encoded: &str,
-    groth16_canonical_hash: Fr,
-) -> Result<VerifiedCanonicalization, CanonicalizationReceiptError> {
-    let verified = verify_receipt_base64(encoded)?;
-    if verified.canonical_hash != groth16_canonical_hash {
-        return Err(CanonicalizationReceiptError::CommitmentMismatch);
-    }
-    Ok(verified)
-}
-
-/// Deterministically map a claim to the circuit witness/public commitment.
-///
-/// This function does not authenticate the claim. Callers handling untrusted
-/// receipts must call [`verify_receipt_base64`] or [`verify_receipt_binding`].
-pub fn verified_from_claim(
-    claim: CanonicalizationClaim,
-) -> Result<VerifiedCanonicalization, PoseidonError> {
-    let mut document_sections = [Fr::from(0u64); MAX_SECTIONS];
-    document_sections[0] = Fr::from_be_bytes_mod_order(&claim.canonical_digest);
-    let mut section_hashes = [Fr::from(0u64); MAX_SECTIONS];
-    for index in 0..MAX_SECTIONS {
-        section_hashes[index] = hash_n(&[document_sections[index]])?;
-    }
-
-    let mut section_lengths = [0u32; MAX_SECTIONS];
-    section_lengths[0] = claim.canonical_len as u32;
-    let mut canonical_hash = Fr::from(1u64);
-    for index in 0..MAX_SECTIONS {
-        canonical_hash =
-            domain_commitment(canonical_hash, Fr::from(section_lengths[index] as u64))?;
-        canonical_hash = domain_commitment(canonical_hash, section_hashes[index])?;
-    }
-
     Ok(VerifiedCanonicalization {
-        claim,
-        canonical_hash,
-        document_sections,
-        section_hashes,
+        claim: CanonicalizationClaim::decode(&receipt.journal.bytes)?,
     })
-}
-
-fn domain_commitment(left: Fr, right: Fr) -> Result<Fr, PoseidonError> {
-    hash2(hash2(Fr::from(COMMITMENT_DOMAIN), left)?, right)
 }
 
 #[cfg(feature = "zkvm-prover")]
@@ -225,7 +167,9 @@ pub fn prove_source_base64(
     receipt
         .verify_with_context(&strict_verifier_context(), canonicalization_image_id()?)
         .map_err(|error| CanonicalizationReceiptError::Verification(error.to_string()))?;
-    let verified = verified_from_claim(CanonicalizationClaim::decode(&receipt.journal.bytes)?)?;
+    let verified = VerifiedCanonicalization {
+        claim: CanonicalizationClaim::decode(&receipt.journal.bytes)?,
+    };
     let receipt_json = serde_json::to_vec(&receipt)
         .map_err(|error| CanonicalizationReceiptError::ReceiptJson(error.to_string()))?;
     if receipt_json.len() > MAX_CANONICAL_RECEIPT_BYTES {
@@ -240,10 +184,9 @@ mod tests {
     use olympus_crypto::canonical_proof::canonicalization_claim;
 
     #[test]
-    fn one_section_mapping_matches_pinned_cross_language_vector() {
+    fn pinned_claim_matches_cross_language_vector() {
         let source = br#"{ "z":1.2300e+3, "name":"e\u0301", "a":true }"#;
         let claim = canonicalization_claim(source).unwrap();
-        let mapped = verified_from_claim(claim.clone()).unwrap();
 
         assert_eq!(source.len(), 45);
         assert_eq!(claim.canonical_len, 31);
@@ -254,22 +197,6 @@ mod tests {
         assert_eq!(
             hex::encode(claim.canonical_digest),
             "6711dafbab9471037d55b746ffc7c810af1d5d9f384972498431044f166ddfed"
-        );
-        assert_eq!(
-            crate::zk::proof::fr_to_decimal(&mapped.document_sections[0]),
-            "2843285426218801039126413362237709188942333282709174045646915685276099403755"
-        );
-        assert_eq!(
-            crate::zk::proof::fr_to_decimal(&mapped.section_hashes[0]),
-            "20570190442019205935249310860091264872778035361568852590402287847159887948761"
-        );
-        assert_eq!(
-            crate::zk::proof::fr_to_decimal(&mapped.section_hashes[1]),
-            "19014214495641488759237505126948346942972912379615652741039992445865937985820"
-        );
-        assert_eq!(
-            crate::zk::proof::fr_to_decimal(&mapped.canonical_hash),
-            "16060508666336680773438919255447306219275442759648167530745041862815015424516"
         );
     }
 

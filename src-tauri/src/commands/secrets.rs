@@ -62,8 +62,7 @@ pub(crate) fn take_initial_secrets(
 }
 
 /// In-app startup error surface. Replaces stderr-only failures
-/// (placeholder ZK artifacts under `OLYMPUS_ENV=production`, missing
-/// proofs_dir, BJJ key required but absent, …) with a GUI screen so
+/// (the server never binding, BJJ key required but absent, …) with a GUI screen so
 /// the user knows why the app refuses to function.
 #[derive(Clone, Default, serde::Serialize)]
 pub(crate) struct StartupError {
@@ -112,11 +111,6 @@ fn record_startup_error(slot: &mut Option<StartupError>, error: StartupError) {
 /// timeout-then-disconnect path, where the first-writer-wins rule in
 /// [`record_startup_error`] would otherwise keep the stale "still waiting"
 /// message instead of the terminal one.
-///
-/// (`main` also builds a `PROD_NO_PROOFS_DIR` error before the wait. That arm
-/// is currently unreachable — production `exit(2)`s on a missing artifacts
-/// directory long before the state is registered — so it is retained as a
-/// guard, not as a live case.)
 fn retract_startup_timeout(slot: &mut Option<StartupError>) {
     if slot
         .as_ref()
@@ -165,11 +159,11 @@ mod tests {
     fn the_first_startup_error_survives_a_later_one() {
         // A late, vaguer error must not bury the root cause.
         let mut slot = None;
-        record_startup_error(&mut slot, startup_error("PROD_NO_PROOFS_DIR"));
+        record_startup_error(&mut slot, startup_error("STARTUP_FAILED"));
         record_startup_error(&mut slot, startup_error(STARTUP_TIMEOUT_CODE));
         assert_eq!(
             slot.as_ref().expect("an error was recorded").code,
-            "PROD_NO_PROOFS_DIR"
+            "STARTUP_FAILED"
         );
     }
 
@@ -182,11 +176,11 @@ mod tests {
         retract_startup_timeout(&mut timed_out);
         assert!(timed_out.is_none(), "the timeout screen must be retracted");
 
-        let mut misconfigured = Some(startup_error("PROD_NO_PROOFS_DIR"));
+        let mut misconfigured = Some(startup_error("STARTUP_FAILED"));
         retract_startup_timeout(&mut misconfigured);
         assert_eq!(
             misconfigured.as_ref().map(|e| e.code.as_str()),
-            Some("PROD_NO_PROOFS_DIR"),
+            Some("STARTUP_FAILED"),
             "a config error stays true whether or not the server came up"
         );
 

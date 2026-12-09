@@ -132,33 +132,6 @@ jobs:
             cp "proofs/keys/${c}.ark.zkey" "proofs/build/${c}_final.ark.zkey"
           done
 
-      - name: Invalidate binaries with embedded ceremony data
-        # include_str! inputs are outside Cargo's normal source graph; a cache
-        # restore can otherwise reuse a binary embedding an older manifest.
-        run: cargo clean -p olympus-desktop
-
-      - name: Verify manifest chains and release artifact hashes
-        env:
-          IS_TAG_RELEASE: ${{ startsWith(github.ref, 'refs/tags/') }}
-          OLYMPUS_CEREMONY_TRUSTED_CONTRIBUTORS_JSON: ${{ vars.OLYMPUS_CEREMONY_TRUSTED_CONTRIBUTORS_JSON }}
-        run: |
-          set -euo pipefail
-          contributor_policy_args=()
-          if [[ "$IS_TAG_RELEASE" == "true" ]]; then
-            contributor_policy_args=(--minimum-authenticated-contributors 3)
-          fi
-          for circuit in \
-            document_existence \
-            unified_canonicalization_inclusion_root_sign; do
-            cargo run --locked -p olympus-desktop --no-default-features \
-              --bin verify_ceremony_bundle -- \
-              --circuit "$circuit" --keys-dir proofs/keys \
-              "${contributor_policy_args[@]}"
-          done
-
-      # Tag builds additionally require three distinct, signed contribution
-      # rows whose keys are authorized by the independently managed repository
-      # variable above. A coordinator-authored JSON row cannot count by itself.
       - name: Test non-desktop Rust workspace libraries
         run: cargo nextest run --locked --profile ci --workspace --exclude olympus-desktop --all-features
 
@@ -349,7 +322,7 @@ jobs:
         run: |
           cargo nextest run --locked --profile ci --workspace --exclude olympus-desktop --all-features
           cargo nextest run --locked --profile ci -p olympus-desktop --no-default-features --features prover --lib
-          cargo nextest run --locked --profile ci -p olympus-desktop --no-default-features --features prover --test api_admin_users --test api_cors_preflight --test snapshot_cross_crate_parity --test zk_witness_proptest
+          cargo nextest run --locked --profile ci -p olympus-desktop --no-default-features --features prover --test api_admin_users --test api_cors_preflight --test snapshot_cross_crate_parity
 
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version 2.11.4 --locked

@@ -72,7 +72,7 @@ fn main() {
             // Phase 2: resolve the ZK artifacts directory and enforce every
             // production-only startup gate. Exits the process directly on a
             // fatal misconfiguration.
-            let (is_prod, proofs_dir) = run_preflight_checks(app.handle());
+            let (_is_prod, proofs_dir) = run_preflight_checks(app.handle());
 
             // Phase 3: hand DB connect / bootstrap / key resolution / crons /
             // federation bring-up / server::start to a dedicated Tokio
@@ -87,7 +87,7 @@ fn main() {
 
             // Phase 4: register the managed state the app depends on, up
             // front and unpopulated.
-            register_initial_managed_state(app.handle(), &proofs_dir, is_prod);
+            register_initial_managed_state(app.handle());
 
             // Phase 5: spawn the waiter thread that publishes the server
             // thread's eventual result (port, or a terminal startup error)
