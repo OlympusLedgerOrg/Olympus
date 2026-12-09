@@ -3,7 +3,7 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { getOlympusContext, getCircuitStatus, checkInvariants } from "../src/olympus.mjs";
+import { getOlympusContext, checkInvariants } from "../src/olympus.mjs";
 
 describe("olympus_context", () => {
   it("returns an object with a data field", async () => {
@@ -36,70 +36,6 @@ describe("olympus_context", () => {
       assert.ok(paths.includes("verifiers/rust"), "should include verifiers/rust");
       assert.ok(paths.includes("verifiers/javascript"), "should include verifiers/javascript");
       assert.ok(paths.includes("clients/python"), "should include clients/python");
-    }
-  });
-});
-
-describe("circuit_status", () => {
-  it("returns status for both circuits", async () => {
-    const result = await getCircuitStatus();
-    assert.ok(result.circuits, "should have circuits key");
-    assert.ok(result.summary, "should have summary key");
-
-    const expected = ["document_existence", "unified_canonicalization_inclusion_root_sign"];
-    for (const circuit of expected) {
-      assert.ok(circuit in result.circuits, `should report status for ${circuit}`);
-    }
-  });
-
-  it("each circuit entry has the required fields", async () => {
-    const result = await getCircuitStatus();
-    const fields = [
-      "wasm",
-      "r1cs",
-      "ark_zkey",
-      "vkey_json",
-      "manifest",
-      "ready",
-      "has_placeholders",
-    ];
-    for (const [name, entry] of Object.entries(result.circuits)) {
-      for (const field of fields) {
-        assert.ok(field in entry, `circuit ${name} should have field '${field}'`);
-      }
-    }
-  });
-
-  it("summary reports correct total count", async () => {
-    const result = await getCircuitStatus();
-    assert.strictEqual(result.summary.total, 2, "total should be 2 circuits");
-    assert.ok(
-      typeof result.summary.production_circuits_ready === "boolean",
-      "production_circuits_ready should be a boolean",
-    );
-    // The ceremony is retired (ADR-0045): there is no setup command to offer.
-    assert.strictEqual(
-      result.summary.setup_command,
-      null,
-      "setup_command should be null once the ceremony is retired",
-    );
-  });
-
-  it("placeholder detection rejects the PLACEHOLDER sentinel string", async () => {
-    // The PLACEHOLDER sentinel is what build.rs writes — a ~60-byte ASCII string
-    // starting with the word PLACEHOLDER. Any artifact still containing it
-    // means the ZK setup has not been run. This test just exercises the shape
-    // of the output field without requiring a real artifact file.
-    const result = await getCircuitStatus();
-    for (const [, entry] of Object.entries(result.circuits)) {
-      // Each status value must be one of the three known states
-      const validStates = ["ok", "placeholder", "missing"];
-      for (const field of ["wasm", "r1cs", "ark_zkey", "vkey_json", "manifest"]) {
-        assert.ok(
-          validStates.includes(entry[field]),
-          `${field} status '${entry[field]}' must be one of: ${validStates.join(", ")}`,
-        );
-      }
     }
   });
 });

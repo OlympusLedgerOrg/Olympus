@@ -5,17 +5,15 @@
 /**
  * Pre-work orientation hook.
  *
- * AGENTS.md's "First job on this repo" asks an agent to run four no-model
+ * AGENTS.md's "First job on this repo" asks an agent to run three no-model
  * commands before touching anything. Nothing enforced it, so a session can
- * start editing without knowing the version, the pinned constants, whether the
- * circuit artifacts are real or placeholders, or which tier the task belongs
- * to. This hook runs three of the four on the first edit or build of a session
- * — the fourth, `verify-gate --dry-run`, plans checks for a diff that does not
- * exist yet — and hands back a ten-line digest.
+ * start editing without knowing the version, the pinned constants, or which
+ * tier the task belongs to. This hook runs two of the three on the first edit
+ * or build of a session — the third, `verify-gate --dry-run`, plans checks for
+ * a diff that does not exist yet — and hands back a short digest.
  *
- * The three it runs:
+ * The two it runs:
  *   node tools/wiserepo/bin/wiserepo.mjs context
- *   node tools/wiserepo/bin/wiserepo.mjs circuits
  *   node tools/model-router/route.mjs "<the impending task>" [--paths ...]
  *
  * It is informational and always exits 0: a hook that blocks a tool call when
@@ -166,8 +164,8 @@ export function planFor(payload = {}, cwd = process.cwd()) {
   return { run: true, task: "pre-work: orientation", paths: [] };
 }
 
-/** The digest an agent actually needs, from the three full outputs. */
-export function buildDigest({ context, circuits, route, task, logPath, failures = [] }) {
+/** The digest an agent actually needs, from the two full outputs. */
+export function buildDigest({ context, route, task, logPath, failures = [] }) {
   const lines = ["[prework] orientation before the first change — no model was called."];
 
   if (context) {
@@ -187,25 +185,6 @@ export function buildDigest({ context, circuits, route, task, logPath, failures 
     );
   } else {
     lines.push("project: unavailable (wiserepo context did not answer)");
-  }
-
-  const summary = circuits?.summary;
-  if (summary) {
-    const pending = Object.entries(circuits.circuits ?? {})
-      .filter(([, entry]) => entry && entry.ready !== true)
-      .map(([name]) => name);
-    // setup_command is null now that the Groth16 ceremony is retired
-    // (ADR-0045); say so rather than printing a command that cannot run.
-    const setup = summary.setup_needed
-      ? ` — ${summary.setup_command ?? "ceremony retired (ADR-0045)"}`
-      : "";
-    lines.push(
-      `circuits: ${summary.ready}/${summary.total} ready` +
-        (pending.length > 0 ? ` (pending: ${pending.join(", ")})` : "") +
-        setup,
-    );
-  } else {
-    lines.push("circuits: unavailable");
   }
 
   if (route) {
@@ -235,7 +214,7 @@ function defaultExec(file, args, options) {
 }
 
 /**
- * Run the three commands and return the digest plus the full log.
+ * Run the two commands and return the digest plus the full log.
  *
  * `exec` is injectable so the tests never spawn a process.
  */
@@ -266,7 +245,6 @@ function orient({
 
   const context =
     asJson(run("context", ["tools/wiserepo/bin/wiserepo.mjs", "context"]))?.data ?? null;
-  const circuits = asJson(run("circuits", ["tools/wiserepo/bin/wiserepo.mjs", "circuits"])) ?? null;
 
   const routeArgv = ["tools/model-router/route.mjs", task];
   if (paths.length > 0) routeArgv.push("--paths", paths.join(","));
@@ -281,7 +259,7 @@ function orient({
     }
   }
 
-  return { text: buildDigest({ context, circuits, route, task, logPath, failures }) };
+  return { text: buildDigest({ context, route, task, logPath, failures }) };
 }
 
 /**
@@ -321,7 +299,7 @@ function alreadyRan(stateDir, key, now, ttl) {
  * Take the session's single run.
  *
  * `wx` makes the claim atomic, so two edits issued in one message cannot both
- * run the three commands and inject the digest twice; the loser exits silent.
+ * run the two commands and inject the digest twice; the loser exits silent.
  * A stale mark is replaced rather than left to suppress the session.
  */
 function writeMarker(file, now, flag = "w") {

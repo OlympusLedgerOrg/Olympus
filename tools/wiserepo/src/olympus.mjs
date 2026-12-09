@@ -6,8 +6,7 @@
 // they are fast, deterministic, and work offline.
 
 import { readFile } from "node:fs/promises";
-import path from "node:path";
-import { repoRoot, resolveInRepoFollowingSymlinks, gitGrep } from "./repo.mjs";
+import { resolveInRepoFollowingSymlinks, gitGrep } from "./repo.mjs";
 
 // ---------------------------------------------------------------------------
 // olympus_context — machine-readable project facts from context.json
@@ -40,95 +39,6 @@ export async function getOlympusContext() {
     }
     throw err;
   }
-}
-
-// ---------------------------------------------------------------------------
-// circuit_status — per-circuit artifact presence check
-// ---------------------------------------------------------------------------
-
-const CIRCUITS = ["document_existence", "unified_canonicalization_inclusion_root_sign"];
-
-// The ~60-byte PLACEHOLDER sentinel that build.rs writes for pre-setup stubs.
-// A file whose content starts with this string (ASCII) is a placeholder.
-const PLACEHOLDER_SENTINEL = "PLACEHOLDER";
-
-async function fileStatus(absPath) {
-  try {
-    // Open first and stat the handle, so the size and the 64-byte preview
-    // describe the same file (no check-then-open race). Only the first 64
-    // bytes are read — we do NOT want to buffer large binary files.
-    const handle = await (await import("node:fs/promises")).open(absPath, "r");
-    try {
-      const st = await handle.stat();
-      if (!st.isFile()) return { exists: false, size: 0, isPlaceholder: false };
-      const buf = Buffer.alloc(64);
-      await handle.read(buf, 0, 64, 0);
-      const preview = buf.toString("ascii");
-      return {
-        exists: true,
-        size: st.size,
-        isPlaceholder: preview.startsWith(PLACEHOLDER_SENTINEL),
-      };
-    } finally {
-      await handle.close();
-    }
-  } catch {
-    return { exists: false, size: 0, isPlaceholder: false };
-  }
-}
-
-/**
- * Returns per-circuit artifact status: which files exist, which are placeholders.
- */
-export async function getCircuitStatus() {
-  const root = repoRoot();
-  const keysDir = path.join(root, "proofs", "keys");
-  const vkeysDir = path.join(keysDir, "verification_keys");
-  const manifestsDir = path.join(keysDir, "manifests");
-
-  const results = {};
-
-  for (const circuit of CIRCUITS) {
-    const wasm = await fileStatus(path.join(keysDir, `${circuit}.wasm`));
-    const r1cs = await fileStatus(path.join(keysDir, `${circuit}.r1cs`));
-    const arkzkey = await fileStatus(path.join(keysDir, `${circuit}.ark.zkey`));
-    const vkey = await fileStatus(path.join(vkeysDir, `${circuit}_vkey.json`));
-    const manifest = await fileStatus(path.join(manifestsDir, `${circuit}_manifest.json`));
-
-    const anyPlaceholder = [wasm, r1cs, arkzkey, vkey, manifest].some((f) => f.isPlaceholder);
-    // Readiness is the same five artifacts the runtime gates on. Measuring it
-    // over only wasm/r1cs/ark.zkey reported `ready: true` for a circuit whose
-    // vkey or signed ceremony manifest was still absent — exactly the shape the
-    // runtime's production gate refuses to start on.
-    const allPresent = [wasm, r1cs, arkzkey, vkey, manifest].every((f) => f.exists);
-
-    results[circuit] = {
-      wasm: wasm.exists ? (wasm.isPlaceholder ? "placeholder" : "ok") : "missing",
-      r1cs: r1cs.exists ? (r1cs.isPlaceholder ? "placeholder" : "ok") : "missing",
-      ark_zkey: arkzkey.exists ? (arkzkey.isPlaceholder ? "placeholder" : "ok") : "missing",
-      vkey_json: vkey.exists ? (vkey.isPlaceholder ? "placeholder" : "ok") : "missing",
-      manifest: manifest.exists ? (manifest.isPlaceholder ? "placeholder" : "ok") : "missing",
-      ready: allPresent && !anyPlaceholder,
-      has_placeholders: anyPlaceholder,
-    };
-  }
-
-  const allReady = Object.values(results).filter((c) => c.ready).length;
-  const productionCircuits = ["document_existence", "unified_canonicalization_inclusion_root_sign"];
-  const productionReady = productionCircuits.every((c) => results[c]?.ready);
-
-  return {
-    circuits: results,
-    summary: {
-      total: CIRCUITS.length,
-      ready: allReady,
-      production_circuits_ready: productionReady,
-      setup_needed: !productionReady,
-      // The Groth16 ceremony is retired (ADR-0045) and its PTAU is no longer
-      // published, so there is no command that can provision these artifacts.
-      setup_command: null,
-    },
-  };
 }
 
 // ---------------------------------------------------------------------------

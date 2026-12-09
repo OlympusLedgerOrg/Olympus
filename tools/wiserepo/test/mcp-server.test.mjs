@@ -30,14 +30,7 @@ const SUMMARIZE = { taskClass: "summarize" };
 test("mcpToolSubset exposes every tool when the allowlist is unset", () => {
   assert.deepEqual(
     mcpToolSubset("").map((tool) => tool.name),
-    [
-      "olympus_context",
-      "circuit_status",
-      "check_invariants",
-      "repo_qa",
-      "review_diff",
-      "summarize",
-    ],
+    ["olympus_context", "check_invariants", "repo_qa", "review_diff", "summarize"],
   );
 });
 

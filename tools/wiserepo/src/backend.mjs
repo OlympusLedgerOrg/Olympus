@@ -189,7 +189,7 @@ const DEFAULT_KEEP_ALIVE = (() => {
 //
 // Built on first use rather than at import time, and `undici` with it, so that
 // importing this module costs nothing for a caller that never reaches the
-// daemon. Three wiserepo tools (`context`, `circuits`, `invariants`) call no
+// daemon. Two wiserepo tools (`context`, `invariants`) call no
 // model at all, and the CLI imports this module only for its two error classes
 // — but a top-level `new Agent(...)` made `undici` a load-bearing import on
 // that path too, so the no-model commands AGENTS.md puts first died with a bare

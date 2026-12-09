@@ -60,7 +60,6 @@ test(
         "review_diff",
         "summarize",
         "olympus_context",
-        "circuit_status",
         "check_invariants",
       ]) {
         assert.ok(names.includes(expected), `missing tool "${expected}" in ${names.join(", ")}`);
@@ -105,7 +104,7 @@ test("MCP stdio server exposes only the configured tool subset", { timeout: 120_
     // A tool outside the allowlist is not merely hidden from tools/list: a
     // caller that names it directly is refused rather than paying for context
     // it was never shown.
-    const hidden = await client.callTool({ name: "circuit_status", arguments: {} });
+    const hidden = await client.callTool({ name: "check_invariants", arguments: {} });
     assert.equal(hidden.isError, true);
     const hiddenText = hidden.content?.[0]?.text ?? "";
     assert.match(hiddenText, /not exposed|WISEREPO_MCP_TOOLS/);

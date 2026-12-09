@@ -17,7 +17,7 @@ import {
   truncateText,
   wouldTruncate,
 } from "./repo.mjs";
-import { getOlympusContext, getCircuitStatus, checkInvariants } from "./olympus.mjs";
+import { getOlympusContext, checkInvariants } from "./olympus.mjs";
 // The same module the router and the Qwen wrapper use. The local model never
 // gets to decide what it may read, so this is enforced here, at the one point
 // where content becomes a prompt, rather than in each entry point.
@@ -59,16 +59,8 @@ export const TOOLS = [
     description:
       "Return machine-readable project facts from context.json: version, language rules, " +
       "critical constants (LAZY_DEPTH, CANOPY_RECOMPUTE_CAP, domain prefixes), leaf hash " +
-      "implementations, circuit list, key env vars, and agent file locations. " +
+      "implementations, retired-circuit list, key env vars, and agent file locations. " +
       "Call this first when orienting to the repo — no model call, instant, works offline.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-  },
-  {
-    name: "circuit_status",
-    description:
-      "Check which ZK circuit artifacts (wasm, r1cs, ark.zkey, vkey.json, manifest) are present " +
-      "and whether any are still build.rs PLACEHOLDER stubs. Reports per-circuit readiness and " +
-      "whether production circuits are ready for cargo tauri build. No model call.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -364,7 +356,6 @@ function validateToolArgs(name, args) {
   }
   const allowed = {
     olympus_context: [],
-    circuit_status: [],
     check_invariants: [],
     repo_qa: ["question", "files", "grep"],
     review_diff: ["diffArgs"],
@@ -422,11 +413,6 @@ export async function runTool(name, args = {}, { onPrompt } = {}) {
   if (name === "olympus_context") {
     const ctx = await getOlympusContext();
     return JSON.stringify(ctx, null, 2);
-  }
-
-  if (name === "circuit_status") {
-    const status = await getCircuitStatus();
-    return JSON.stringify(status, null, 2);
   }
 
   if (name === "check_invariants") {
@@ -551,8 +537,8 @@ export async function runTool(name, args = {}, { onPrompt } = {}) {
 // `@modelcontextprotocol/sdk` is imported HERE, dynamically, rather than at
 // module top level, because this module has two consumers and only one of them
 // is an MCP client. `bin/wiserepo.mjs` imports it for `TOOLS` / `runTool` so the
-// CLI and the server cannot drift (see that file's header), and three of the
-// tools — `context`, `circuits`, `invariants` — call no model and need no
+// CLI and the server cannot drift (see that file's header), and two of the
+// tools — `context` and `invariants` — call no model and need no
 // transport. A static `import` put the SDK on that path too, so the commands
 // AGENTS.md tells a newcomer to run FIRST died with a bare
 // ERR_MODULE_NOT_FOUND stack trace on any checkout where `npm install` had not
