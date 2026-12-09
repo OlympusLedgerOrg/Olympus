@@ -218,7 +218,7 @@ dependencies = [
  "ark-serialize 0.5.0",
  "ark-snark 0.5.1",
  "ark-std 0.5.0",
- "blake2 0.10.6",
+ "blake2",
  "derivative",
  "digest 0.10.7",
  "fnv",
@@ -241,7 +241,7 @@ dependencies = [
  "ark-serialize 0.6.0",
  "ark-snark 0.6.0",
  "ark-std 0.6.0",
- "blake2 0.10.6",
+ "blake2",
  "blake3",
  "derivative",
  "digest 0.10.7",
@@ -250,7 +250,6 @@ dependencies = [
  "num-bigint 0.4.8",
  "rayon",
  "sha2 0.10.9",
- "tracing",
 ]
 
 [[package]]
@@ -416,14 +415,11 @@ dependencies = [
  "ark-ec 0.6.0",
  "ark-ff 0.6.0",
  "ark-poly 0.6.0",
- "ark-r1cs-std 0.6.0",
  "ark-relations 0.6.0",
  "ark-serialize 0.6.0",
  "ark-snark 0.6.0",
  "ark-std 0.6.0",
- "educe 0.6.0",
  "rayon",
- "tracing",
 ]
 
 [[package]]
@@ -1248,15 +1244,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
 dependencies = [
  "digest 0.10.7",
-]
-
-[[package]]
-name = "blake2"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
-dependencies = [
- "digest 0.11.3",
 ]
 
 [[package]]
@@ -5815,18 +5802,12 @@ version = "0.10.0"
 dependencies = [
  "anyhow",
  "ark-bn254 0.6.0",
- "ark-ec 0.6.0",
  "ark-ff 0.6.0",
- "ark-groth16 0.6.0",
- "ark-relations 0.6.0",
- "ark-serialize 0.6.0",
- "ark-snark 0.6.0",
  "arti-client",
  "async-stream",
  "axum",
  "babyjubjub-permissive",
  "base64 0.23.1",
- "blake2 0.11.0",
  "blake3",
  "chrono",
  "cms",
@@ -7397,7 +7378,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34b077406ce8fcf21a28052958936aa8c8653cd7b00df59a62574811e39bd3ce"
 dependencies = [
  "anyhow",
- "blake2 0.10.6",
+ "blake2",
  "borsh",
  "bytemuck",
  "cfg-if",

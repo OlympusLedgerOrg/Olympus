@@ -129,19 +129,14 @@ tokio = { version = "1", features = [
 ] }
 parking_lot = "0.12"
 
-# ── ZK verifier (in-process — no Node.js required) ─────────────────────
+# ── BN254 / Poseidon field arithmetic (in-process) ─────────────────────
 # All ark-* pinned to 0.6.x to match the workspace root and olympus-crypto.
 # light-poseidon is vendored as a workspace member at crates/light-poseidon/ —
 # the upstream 0.4.0 release is still pinned to ark-* 0.5, so the vendored copy
 # has its Cargo.toml bumped to 0.6.  The Poseidon hash output is byte-identical
 # (verified by the upstream doctest hash_bytes_be([[1;32], [2;32]]) == [13,84,…]).
 ark-bn254 = "=0.6.0"
-ark-groth16 = { version = "=0.6.0", features = [ "r1cs" ] }
 ark-ff = "=0.6.0"
-ark-ec = "=0.6.0"
-ark-serialize = "=0.6.0"
-ark-relations = "=0.6.0"
-ark-snark = "=0.6.0"
 light-poseidon = { path = "../crates/light-poseidon" }
 # Canonicalization receipts execute the exact Rust JCS/NFC/decimal parser in a
 # RISC Zero guest. `disable-dev-mode` is mandatory: production verification
@@ -214,10 +209,6 @@ sysinfo = { version = "=0.40.5", default-features = false, features = [
 
 # Auth / key hashing
 blake3 = "1"
-# BLAKE2b-512 for recording the Phase-1 PTAU digest in ceremony manifests
-# (audit F-3). Already present transitively in the lockfile (RustCrypto,
-# MIT/Apache) — this only promotes it to a direct dep for `generate_manifest`.
-blake2 = "0.11"
 hex = "0.4"
 # Base64 encoding for anchoring payloads (Rekor request bodies + receipt
 # JSON envelopes). Same crate version the broader Rust ecosystem uses;
@@ -378,8 +369,7 @@ tokio = { version = "1", features = [ "time", "macros", "rt-multi-thread" ] }
 tower = { version = "0.5", features = [ "util" ] }
 # HTTP mocking for anchoring/* submit() tests.
 wiremock = "0.6"
-# Property-based (randomised) testing of the ZK witness validators
-# (`tests/zk_witness_proptest.rs`). Dev-only — never in the runtime graph —
+# Property-based (randomised) testing (`zk::pedersen` unit tests). Dev-only — never in the runtime graph —
 # and permissively licensed (MIT/Apache-2.0), with only permissive transitive
 # deps, so it stays deny.toml-clean.
 proptest = "1"
@@ -410,13 +400,6 @@ olympus-verifier = { path = "../verifiers/rust", default-features = false }
 name = "gen_textrun_vectors"
 path = "examples/gen_textrun_vectors.rs"
 required-features = [ "textrun-segmenter" ]
-
-# Property-based (proptest) fuzzing of the ZK witness *validators*. These hit
-# the always-compiled `zk::witness` structural checks (no prover, no ceremony
-# artifacts), so the target builds and runs in the lean non-prover test job.
-[[test]]
-name = "zk_witness_proptest"
-path = "tests/zk_witness_proptest.rs"
 
 # Profile settings for member crates must live in the workspace root Cargo.toml.
 # strip = true is set there via [profile.release.package.olympus-desktop].

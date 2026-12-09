@@ -485,8 +485,7 @@ fn map_canonicalization_receipt_error(
     let status = match error {
         CanonicalizationReceiptError::PlaceholderArtifact
         | CanonicalizationReceiptError::InvalidGuestImage(_)
-        | CanonicalizationReceiptError::GuestImageIdMismatch
-        | CanonicalizationReceiptError::Poseidon(_) => StatusCode::SERVICE_UNAVAILABLE,
+        | CanonicalizationReceiptError::GuestImageIdMismatch => StatusCode::SERVICE_UNAVAILABLE,
         CanonicalizationReceiptError::ReceiptTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         #[cfg(feature = "zkvm-prover")]
         CanonicalizationReceiptError::Proving(_) => StatusCode::INTERNAL_SERVER_ERROR,
