@@ -405,7 +405,6 @@ verifiers/rust/fuzz/fuzz_targets/fuzz_redaction_bundle.rs
 verifiers/rust/fuzz/fuzz_targets/fuzz_verify_merkle_proof.rs
 verifiers/rust/src/bin/hash_batch.rs
 verifiers/rust/src/bin/verify.rs
-verifiers/rust/src/groth16.rs
 verifiers/rust/src/lib.rs
 verifiers/rust/src/pedersen.rs
 verifiers/rust/src/redaction.rs
