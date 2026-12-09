@@ -85,8 +85,20 @@ use sqlx::postgres::PgConnection;
 /// value exactly (`96dde6f59c9e3a7c4330c373197ab7abfa526fcb3f1489e1f649894cffa3a433`,
 /// 750 rows), and the post-change run produced this value over the same
 /// 750-row inventory.
+///
+/// Regenerated 2026-12-09 for `0065_drop_groth16_columns` (ADR-0045 step 7),
+/// which drops seven Groth16 columns (`own_checkpoints` and `peer_checkpoints`
+/// `groth16_proof`/`public_signals`, `key_credentials`
+/// `quorum_proof`/`quorum_proof_signals`, `ingest_records.zk_bundle`) and
+/// recreates `peer_checkpoints_current_identity_check` without its two clauses
+/// on the dropped peer columns — 750 inventory rows before, 743 after. Run
+/// with the documented helper against the verified PostgreSQL 15.16 package
+/// (and repeated on 16, with identical results); the control run against the
+/// pre-change migration set reproduced the previous value
+/// (`988f2c3bb6f36ceb9f621888e4bf83f3b2e4ffbf10b90c959aa99f99e449f6c4`,
+/// 750 rows) exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "988f2c3bb6f36ceb9f621888e4bf83f3b2e4ffbf10b90c959aa99f99e449f6c4";
+    "39bbdd6eae68212ceb3cddd4c6c2795f272a433654a38a4d6954aac24eafaac9";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

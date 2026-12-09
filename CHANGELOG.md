@@ -209,6 +209,16 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Removed
 
+- **Groth16 database columns (ADR-0045, step 7).** Migration
+  `0065_drop_groth16_columns.sql` drops `own_checkpoints` and
+  `peer_checkpoints` `groth16_proof` / `public_signals`, `key_credentials`
+  `quorum_proof` / `quorum_proof_signals` and `ingest_records.zk_bundle`,
+  none of which had been written since the earlier steps. Any proof data in
+  rows from before ADR-0045 is discarded. `peer_checkpoints_current_identity_check`
+  is recreated without its clauses on the dropped columns. The credential
+  `quorum` view loses `has_proof`, which had reported `false` for every row
+  since the quorum circuit's removal.
+
 - **The OpenAI Build Week judge demo.** The submission window closed on
   13 July 2026. Removed: `.github/workflows/build-week-demo.yml`,
   `src-tauri/src/bin/olympus_smt_demo.rs` and its `[[bin]]` entry,

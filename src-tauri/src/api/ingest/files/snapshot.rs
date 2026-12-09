@@ -241,11 +241,8 @@ pub(super) async fn build_snapshot_in_tx(
 
     // `snapshot_committed = TRUE` records that the snapshot write completed
     // (audit finding 2); under this atomic pipeline it is always TRUE once the
-    // enclosing tx commits. `zk_bundle = NULL` invalidates any previously-cached
-    // existence proof bundle (audit finding 3): a bundle pins the old
-    // snapshot_root + signature, so whenever the snapshot is (re)written — e.g.
-    // a legacy-row back-fill — the cached bundle must be discarded or a stale
-    // proof would be served forever.
+    // enclosing tx commits. (The cached `zk_bundle` this used to clear was
+    // dropped with the Groth16 columns in migration 0065, ADR-0045.)
     sqlx::query(
         "UPDATE ingest_records SET \
              chunk_hashes = $1, \
@@ -255,8 +252,7 @@ pub(super) async fn build_snapshot_in_tx(
              snapshot_size = $5, \
              snapshot_path = $6, \
              snapshot_sig = $7, \
-             snapshot_committed = TRUE, \
-             zk_bundle = NULL \
+             snapshot_committed = TRUE \
          WHERE proof_id = $8",
     )
     .bind(&chunk_hashes_json)
