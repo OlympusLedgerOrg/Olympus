@@ -63,10 +63,10 @@ const CANONICALIZATION_VERIFY_QUEUE_TIMEOUT: std::time::Duration =
 static CANONICALIZATION_VERIFY_PERMITS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(2);
 
-#[cfg(all(feature = "prover", feature = "zkvm-prover"))]
+#[cfg(feature = "zkvm-prover")]
 const CANONICALIZATION_PROVE_QUEUE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(120);
-#[cfg(all(feature = "prover", feature = "zkvm-prover"))]
+#[cfg(feature = "zkvm-prover")]
 static CANONICALIZATION_PROVE_PERMITS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(1);
 
@@ -524,7 +524,6 @@ fn verify_source_commitment(expected_hex: &str, actual: &[u8; 32]) -> Result<(),
 // ── POST /zk/prove ───────────────────────────────────────────────────────────
 
 /// Unknown fields (the retired `keysDir`) are ignored.
-#[cfg(feature = "prover")]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProveRequest {
@@ -536,7 +535,6 @@ struct ProveRequest {
 
 /// A receipt only. The membership half of the statement is already public at
 /// `GET /monitor/proof/blake3/{content_hash}`; nothing is proved about it.
-#[cfg(feature = "prover")]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProveResponse {
@@ -548,7 +546,6 @@ struct ProveResponse {
     canonical_digest: String,
 }
 
-#[cfg(feature = "prover")]
 async fn prove(
     State(_state): State<AppState>,
     auth: AuthenticatedKey,
@@ -567,7 +564,7 @@ async fn prove(
     prove_receipt(req).await.map(Json)
 }
 
-#[cfg(all(feature = "prover", not(feature = "zkvm-prover")))]
+#[cfg(not(feature = "zkvm-prover"))]
 async fn prove_receipt(_req: ProveRequest) -> Result<ProveResponse, ApiError> {
     Err(err(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -576,7 +573,7 @@ async fn prove_receipt(_req: ProveRequest) -> Result<ProveResponse, ApiError> {
     ))
 }
 
-#[cfg(all(feature = "prover", feature = "zkvm-prover"))]
+#[cfg(feature = "zkvm-prover")]
 async fn prove_receipt(req: ProveRequest) -> Result<ProveResponse, ApiError> {
     // Defense in depth: the /zk/prove route is wrapped by a 300-second
     // `TimeoutLayer` in server/mod.rs; this returns 504 at the same budget.
@@ -656,7 +653,7 @@ async fn prove_receipt(req: ProveRequest) -> Result<ProveResponse, ApiError> {
     }
 }
 
-#[cfg(all(feature = "prover", feature = "zkvm-prover"))]
+#[cfg(feature = "zkvm-prover")]
 fn decode_canonicalization_source(witness: &serde_json::Value) -> Result<Vec<u8>, ApiError> {
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use olympus_crypto::canonical_proof::MAX_CANONICAL_SOURCE_BYTES;
@@ -701,13 +698,12 @@ fn decode_canonicalization_source(witness: &serde_json::Value) -> Result<Vec<u8>
 // ── Router ───────────────────────────────────────────────────────────────────
 
 pub fn router() -> Router<AppState> {
-    let r = Router::new().route(
-        "/zk/verify",
-        post(verify).layer(DefaultBodyLimit::max(VERIFY_BODY_LIMIT)),
-    );
-    #[cfg(feature = "prover")]
-    let r = r.route("/zk/prove", post(prove));
-    r
+    Router::new()
+        .route(
+            "/zk/verify",
+            post(verify).layer(DefaultBodyLimit::max(VERIFY_BODY_LIMIT)),
+        )
+        .route("/zk/prove", post(prove))
 }
 
 /// Verify-only subset safe to expose over the federation Tor onion service.
@@ -976,7 +972,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "prover")]
     #[test]
     fn prove_refuses_retired_identifiers_before_any_work() {
         for id in [
@@ -1014,7 +1009,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "prover", feature = "zkvm-prover"))]
+    #[cfg(feature = "zkvm-prover")]
     #[test]
     fn source_document_base64_is_bounded_and_canonical() {
         use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
