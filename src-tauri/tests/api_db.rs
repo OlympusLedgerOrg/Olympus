@@ -38,6 +38,9 @@ mod checkpoint_bundle;
 mod credentials;
 #[path = "api_db/external_pg_roles.rs"]
 mod external_pg_roles;
+#[path = "api_db/ingest_json.rs"]
+mod ingest_json;
+
 #[path = "api_db/ingest_signing_key_registry.rs"]
 mod ingest_signing_key_registry;
 #[path = "api_db/ledger.rs"]
