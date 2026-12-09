@@ -504,15 +504,7 @@ pub(crate) async fn run_server_bringup(
 /// never reaches the GUI. Instead the app always comes up, and either the
 /// port or a startup-error screen is published — see
 /// [`spawn_startup_waiter`].
-///
-/// Also translates the one fatal-style startup config error that can be
-/// known this early (`OLYMPUS_ENV=production` with no proofs dir) into the
-/// GUI startup-error surface, rather than letting it die only on stderr.
-pub(crate) fn register_initial_managed_state(
-    app: &tauri::AppHandle,
-    proofs_dir: &Option<std::path::PathBuf>,
-    is_prod: bool,
-) {
+pub(crate) fn register_initial_managed_state(app: &tauri::AppHandle) {
     app.manage(crate::commands::ApiState::new(
         crate::commands::ApiState::NOT_READY,
     ));
@@ -526,26 +518,12 @@ pub(crate) fn register_initial_managed_state(
         inner: std::sync::Mutex::new(None),
     });
 
-    // Surface fatal-style startup config errors to the GUI rather
-    // than letting them die only on stderr. Populated here by the
-    // OLYMPUS_ENV=production placeholder check above, and later by
-    // the waiter thread if the server never reports a port.
-    let startup_error = if proofs_dir.is_none() && is_prod {
-        Some(crate::commands::StartupError {
-            code: "PROD_NO_PROOFS_DIR".to_owned(),
-            message: "OLYMPUS_ENV=production but no usable ZK artifacts \
-                      directory was found. Set OLYMPUS_PROOFS_DIR or run \
-                      proofs/setup_circuits.sh to populate proofs/keys/."
-                .to_owned(),
-            doc_url: Some(
-                "https://github.com/OlympusLedgerOrg/Olympus/blob/main/proofs/README.md".to_owned(),
-            ),
-        })
-    } else {
-        None
-    };
+    // Starts empty; the waiter thread publishes a terminal startup error
+    // here if the server never reports a port. (A production build with no
+    // proofs directory used to be reported here too; nothing needs one since
+    // ADR-0045 step 6.)
     app.manage(crate::commands::StartupErrorState {
-        inner: std::sync::Mutex::new(startup_error),
+        inner: std::sync::Mutex::new(None),
     });
 }
 
