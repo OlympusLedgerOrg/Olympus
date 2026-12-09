@@ -1,9 +1,8 @@
 import { useState } from "react";
 import type { Verdict, VerdictState } from "../lib/types";
 import CopyButton from "./CopyButton";
-import { ApiError, issueZkBundle } from "../lib/api";
+import { ApiError, getMonitorProof } from "../lib/api";
 import { downloadBlob } from "../lib/download";
-import { getStoredApiKey } from "../lib/storage";
 import { blake3 } from "@noble/hashes/blake3.js";
 
 type VerificationResult = {
@@ -179,51 +178,37 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
   const result = normalizeResult(verdict);
   const cfg = statusConfig(verdict.verdict);
   const committedAt = result.committed_at ?? result.timestamp;
-  const [zkStage, setZkStage] = useState<"idle" | "loading" | "error">("idle");
-  const [zkError, setZkError] = useState<string | null>(null);
+  const [evidenceStage, setEvidenceStage] = useState<"idle" | "loading" | "error">("idle");
+  const [evidenceError, setEvidenceError] = useState<string | null>(null);
 
-  // Auditor (useAuditProof) accepts both camelCase and snake_case keys; we
-  // emit snake_case here because that's the documented external bundle shape.
-  async function onGenerateZkProof() {
+  // ADR-0045 step 4: the downloadable proof is the raw existence witness
+  // `GET /monitor/proof/{contentHash}` serves, saved verbatim. The Audit Proof
+  // tab verifies it offline (path fold + snapshot signature under an anchor),
+  // so no Groth16 proof and no server verdict is involved.
+  async function onDownloadPathEvidence() {
     if (!result.content_hash) {
-      setZkStage("error");
-      setZkError("Record has no content_hash to prove inclusion of.");
+      setEvidenceStage("error");
+      setEvidenceError("Record has no content_hash to fetch path evidence for.");
       return;
     }
-    setZkStage("loading");
-    setZkError(null);
+    setEvidenceStage("loading");
+    setEvidenceError(null);
     try {
-      const apiKey = getStoredApiKey() || undefined;
-      const bundle = await issueZkBundle(result.content_hash, apiKey);
-      const auditable = {
-        circuit: bundle.circuit,
-        proof_json: bundle.proofJson,
-        public_signals: bundle.publicSignals,
-        content_hash: bundle.contentHash,
-        original_root: bundle.originalRoot,
-        snapshot_root: bundle.snapshotRoot,
-        snapshot_index: bundle.snapshotIndex,
-        snapshot_size: bundle.snapshotSize,
-        snapshot_sig: bundle.snapshotSig,
-      };
-      // Derive a short fingerprint from the proof's first coordinate so each
-      // regeneration writes a DISTINCT file. Otherwise every export reuses the
-      // same name and the browser silently saves the new one as "...(1).json",
-      // leaving the stale original under the expected name — exactly the trap
-      // that made a pre-fix proof look like it had "come back".
-      const piA0 = (bundle.proofJson as { pi_a?: string[] } | null)?.pi_a?.[0] ?? "";
-      const fp = piA0.slice(0, 10) || String(bundle.snapshotIndex);
+      const witness = await getMonitorProof(result.content_hash);
+      // The snapshot index makes each export's name distinct per snapshot, so
+      // a re-download after a re-snapshot is never silently saved as
+      // "...(1).json" beside a stale file under the expected name.
       downloadJson(
-        `olympus-zkproof-${result.record_id ?? result.content_hash ?? "record"}-${fp}.json`,
-        JSON.stringify(auditable, null, 2),
+        `olympus-path-evidence-${result.record_id ?? witness.contentHash}-${witness.snapshotIndex}.json`,
+        JSON.stringify(witness, null, 2),
       );
-      setZkStage("idle");
+      setEvidenceStage("idle");
     } catch (e) {
-      // 503 = no snapshot yet; surface the server's detail verbatim.
+      // 404 = no committed snapshot for this hash; surface the server's detail.
       const msg =
         e instanceof ApiError ? e.detail || e.message : e instanceof Error ? e.message : String(e);
-      setZkStage("error");
-      setZkError(msg);
+      setEvidenceStage("error");
+      setEvidenceError(msg);
     }
   }
 
@@ -387,16 +372,16 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
             </button>
             <button
               type="button"
-              disabled={!result.content_hash || zkStage === "loading"}
-              onClick={onGenerateZkProof}
-              title="Fetch a Groth16 document_existence proof from the server and download the auditable bundle JSON. Drop it into the Audit Proof tab to verify."
+              disabled={!result.content_hash || evidenceStage === "loading"}
+              onClick={onDownloadPathEvidence}
+              title="Download this record's signed snapshot path (the existence witness). Drop it into the Audit Proof tab to verify it offline: the path is folded and the signature checked in the browser."
             >
-              {zkStage === "loading" ? "GENERATING_ZK..." : "GENERATE_ZK_PROOF"}
+              {evidenceStage === "loading" ? "FETCHING_PATH..." : "DOWNLOAD_PATH_EVIDENCE"}
             </button>
           </div>
-          {zkStage === "error" && zkError && (
+          {evidenceStage === "error" && evidenceError && (
             <p className="ods-error" style={{ marginTop: "0.5rem" }}>
-              ZK proof unavailable: {zkError}
+              Path evidence unavailable: {evidenceError}
             </p>
           )}
         </div>
