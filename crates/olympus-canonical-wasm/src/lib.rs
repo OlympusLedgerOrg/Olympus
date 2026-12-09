@@ -47,13 +47,18 @@ mod tests {
 
     #[test]
     fn refuses_what_ingest_refuses() {
-        for (bad, why) in [
-            (&b"{\"a\":1,\"a\":2}"[..], "duplicate key"),
-            (&b"{\"a\":1} x"[..], "trailing data"),
-            (&b"\xff"[..], "not UTF-8"),
-            (&b"{"[..], "truncated"),
+        // Each case names the encoder message it must fail with, so a refusal
+        // for some other reason (say, a parser that stops at the first byte)
+        // does not pass.
+        for (bad, expected) in [
+            (&b"{\"a\":1,\"a\":2}"[..], "duplicate key after NFC"),
+            (&b"{\"a\":1} x"[..], "trailing data after JSON value"),
+            (&b"\xff"[..], "input is not valid UTF-8"),
+            (&b"[1,"[..], "JSON parse error"),
+            (&b"{"[..], "object keys must be strings"),
         ] {
-            assert!(canonicalize(bad).is_err(), "{why} must be refused");
+            let err = canonicalize(bad).expect_err(expected);
+            assert!(err.contains(expected), "expected {expected:?}, got {err:?}");
         }
     }
 }
