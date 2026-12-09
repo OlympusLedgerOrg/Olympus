@@ -83,13 +83,6 @@ dev-signing-route = [  ]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [  ] }
-# CEREMONY_INTEGRITY.md check #1: build.rs hashes each circuit's vkey
-# JSON and asserts it matches the embedded ceremony manifest's claimed
-# blake3. Both deps are also runtime deps further down; listing them
-# under build-dependencies makes them available to build.rs without
-# the runtime crate having to expose them.
-blake3 = "1"
-serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = [  ] }

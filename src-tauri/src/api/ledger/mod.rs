@@ -22,8 +22,8 @@
 //!
 //! All `/proof/` responses use the non-development path from the Python router:
 //! a 202 `pending` response with the stored `merkle_root` and empty
-//! `merkle_proof`.  Full proof generation requires the Groth16 trusted-setup
-//! ceremony and is deferred to a later phase.
+//! `merkle_proof`. No ZK proof is generated here: the Groth16 layer this once
+//! waited on is retired (ADR-0045).
 //!
 //! # Ingest scope
 //!

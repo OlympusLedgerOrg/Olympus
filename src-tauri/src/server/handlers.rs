@@ -17,7 +17,7 @@ const RELEASE_NOTICE: &str = "Pre-v1 development databases are disposable; durab
 /// (docs/archive/preview-release-channel.md §D2) and are the authoritative
 /// answer to "what am I running": the frontend header chip reads them from
 /// here rather than from a Vite define, so there is exactly one source and it
-/// is the one bound to the binary that carries the ceremony artifacts.
+/// is the one bound to the binary itself.
 ///
 /// Safe on the Tor-facing router. The handler below is careful never to echo
 /// the raw DB error, but that restriction is about internal failure detail;

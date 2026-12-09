@@ -39,7 +39,7 @@
 //! `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` / bootstrap-key path completely
 //! unchanged. Only once an accepted genesis exists does the snapshot chain
 //! become authoritative — from then on a reconciliation failure is fatal in
-//! production (`exit(2)`), mirroring `verify_ceremony_manifests`.
+//! production (`exit(2)`), like the other production startup gates.
 
 pub mod config;
 pub mod reconcile;

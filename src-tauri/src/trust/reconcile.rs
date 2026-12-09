@@ -18,7 +18,7 @@
 //! 3. Judge the resulting Active snapshot against the continuous §4
 //!    freshness conditions. No fresh Active snapshot ⇒ a typed error the
 //!    caller escalates (production: `exit(2)`; dev: `tracing::error!` +
-//!    legacy trust path — exactly `verify_ceremony_manifests`' split).
+//!    legacy trust path).
 //!
 //! There is deliberately **no mid-run scheduler** in this increment: an
 //! `activation_at` that arrives while the process is up takes effect on the

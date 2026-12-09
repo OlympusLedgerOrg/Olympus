@@ -209,9 +209,9 @@ pub(super) async fn get_commit_proof(
                 .format("%Y-%m-%dT%H:%M:%S")
                 .to_string(),
             status: "pending",
-            reason: "ZK proof generation pending Groth16 trusted setup ceremony. \
-                     This record is anchored in the Merkle ledger but the ZK proof \
-                     is not yet available.",
+            reason: "This route serves no ZK proof: the Groth16 layer it once \
+                     waited on is retired (ADR-0045). This record is anchored in \
+                     the Merkle ledger.",
             merkle_root: commit.merkle_root,
             merkle_proof: vec![],
         }),

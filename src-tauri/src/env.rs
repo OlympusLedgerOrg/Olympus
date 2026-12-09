@@ -18,8 +18,8 @@
 pub(crate) enum ReleaseChannel {
     /// Every ordinary build, every CI job, and every `v*` production tag.
     Stable,
-    /// Publicly downloadable preview builds, produced from a single-contributor
-    /// development ceremony by `.github/workflows/tauri-preview.yml`.
+    /// Publicly downloadable preview builds, produced by
+    /// `.github/workflows/tauri-preview.yml`.
     Preview,
 }
 
@@ -42,10 +42,10 @@ impl ReleaseChannel {
     /// downloaded and double-clicked by people who will never set an
     /// environment variable, and under the stable default that process
     /// `exit(2)`s in the Tauri setup hook before Axum binds — no window, no
-    /// error surface. There is also nothing for a preview build to fail closed
-    /// *about*: it is built from an `olympus-dev-*` ceremony, so an operator
-    /// who does set `OLYMPUS_ENV=production` on one still gets `exit(2)` from
-    /// the A-4 gate in `startup/artifacts.rs`.
+    /// error surface. An operator who does set `OLYMPUS_ENV=production` on one
+    /// gets exactly the stable production gates (`startup::run_preflight_checks`).
+    /// (Preview builds once carried an `olympus-dev-*` Groth16 ceremony that a
+    /// dedicated A-4 gate refused in production; ADR-0045 retired both.)
     ///
     /// Note what this deliberately does **not** do: it does not make
     /// [`is_development`] true. A preview build with no environment is neither
@@ -246,11 +246,10 @@ mod tests {
     }
 
     /// T2 / hard constraint: an **explicit** `OLYMPUS_ENV=production` is
-    /// production on the preview channel too. This is what makes shipping
-    /// preview installers safe — such a binary carries an `olympus-dev-*`
-    /// ceremony, so reaching production mode means reaching the A-4 gate in
-    /// `startup::apply_extra_prod_gates` and exiting 2. Deleting the
-    /// preview arm's production handling would break this test.
+    /// production on the preview channel too, so an operator who asks for
+    /// production gets every production gate in `startup::run_preflight_checks`
+    /// rather than the preview default's lifted gates. Deleting the preview
+    /// arm's production handling would break this test.
     #[test]
     fn preview_channel_keeps_explicit_production_production() {
         for value in ["production", "prod"] {

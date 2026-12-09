@@ -98,8 +98,8 @@ pub fn spawn(
 /// — a BLAKE3 column the v0.9 ingest path never populates — so every
 /// tick fell through to "no ingest records yet" and zero rows were ever
 /// written to `anchor_receipts`. The new pipeline builds the canonical
-/// `own_checkpoints` row (Poseidon `snapshot_root` + BJJ sig + Groth16
-/// proof + domain-separated anchor digest) and feeds it to `anchor_all`
+/// `own_checkpoints` row (Poseidon `snapshot_root` + BJJ sig +
+/// domain-separated anchor digest) and feeds it to `anchor_all`
 /// with a real `checkpoint_id` so the receipt joins back to a persisted
 /// checkpoint.
 ///
