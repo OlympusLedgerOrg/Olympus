@@ -40,7 +40,7 @@ pub struct VerifyOutcome {
 /// The checkpoint SLH-DSA public key pinned for `peer` at registration.
 fn pinned_key(peer: &PeerNode) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
     let key_hex = peer.pq_public_key_hex.as_deref().ok_or(
-        "peer has no checkpoint SLH-DSA key pinned; register it again with pq_public_key_hex",
+        "peer has no checkpoint SLH-DSA key pinned (registered before federation wire v5)",
     )?;
     crate::anchoring::checkpoint_pq::decode_hex(key_hex, "pinned peer checkpoint PQ key")
 }

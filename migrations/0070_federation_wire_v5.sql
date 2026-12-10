@@ -6,9 +6,10 @@
 -- identified by its checkpoint SLH-DSA key ID instead of a Baby Jubjub key.
 --
 --   * peer_nodes gains the peer's pinned checkpoint public key and its key ID.
---     Rows registered before this migration keep NULL and cannot verify a
---     wire-v5 checkpoint until an operator registers the peer again. The BJJ
---     columns stay until the Baby Jubjub removal.
+--     Rows registered before this migration keep NULL, and every wire-v5
+--     checkpoint from such a peer is refused. There is no update path: like
+--     the rest of ADR-0048 step 4 this is a clean break, and dev databases
+--     are reset. The BJJ columns stay until the Baby Jubjub removal.
 --   * peer_checkpoints accepts wire_version 5: the signer is the key ID in
 --     signer_key_id_hex, ledger_root is the 64-hex BLAKE3 snapshot root, and
 --     the signed prior root and parser-SMT root get their own columns. No BJJ
