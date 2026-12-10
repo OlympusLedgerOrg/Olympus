@@ -153,7 +153,7 @@ def anchor_hash(cp: CheckpointV6, signer_key_id: bytes, signature: bytes) -> byt
 
 def _check_signature(
     cp: CheckpointV6,
-    trusted_public_key: bytes,
+    pinned_public_key: bytes,
     signer_key_id: bytes,
     signature: bytes,
     openssl: str | Path,
@@ -161,14 +161,14 @@ def _check_signature(
     # Same order as checkpoint_pq::verify_checkpoint_pq: key length, key ID,
     # signature length, then FIPS 205 verification.
     if (
-        not isinstance(trusted_public_key, bytes)
-        or len(trusted_public_key) != PUBLIC_KEY_LEN
+        not isinstance(pinned_public_key, bytes)
+        or len(pinned_public_key) != PUBLIC_KEY_LEN
     ):
         raise CheckpointV6Error(
             "signature:malformed_public_key",
             f"the pinned key must be {PUBLIC_KEY_LEN} bytes",
         )
-    if key_id(trusted_public_key) != _hash32(signer_key_id, "key_id"):
+    if key_id(pinned_public_key) != _hash32(signer_key_id, "key_id"):
         raise CheckpointV6Error(
             "signature:key_id_mismatch",
             "the signature names a key other than the pinned one",
@@ -180,7 +180,7 @@ def _check_signature(
         )
     message = pq_message(signer_key_id, digests(cp))
     if not verify_slh_dsa_sha2_256s(
-        trusted_public_key, message, signature, PQ_DOMAIN_V1, openssl=openssl
+        pinned_public_key, message, signature, PQ_DOMAIN_V1, openssl=openssl
     ):
         raise CheckpointV6Error(
             "signature:invalid_signature", "SLH-DSA-SHA2-256s verification failed"
@@ -199,14 +199,14 @@ def verify_checkpoint(
     append_leaf: bytes,
     siblings: Sequence[bytes],
     bits: Sequence[int],
-    trusted_public_key: bytes,
+    pinned_public_key: bytes,
     signer_key_id: bytes,
     signature: bytes,
     *,
     openssl: str | Path,
 ) -> None:
     """Raise unless ``append_leaf`` turns ``prior_root`` into ``snapshot_root``
-    at index ``size - 1`` and the signature verifies under ``trusted_public_key``."""
+    at index ``size - 1`` and the signature verifies under ``pinned_public_key``."""
     if cp.size == 0:
         raise CheckpointV6Error("empty_checkpoint", "checkpoint covers no records")
     _tree_step(
@@ -221,7 +221,7 @@ def verify_checkpoint(
             cp.snapshot_root,
         ),
     )
-    _check_signature(cp, trusted_public_key, signer_key_id, signature, openssl)
+    _check_signature(cp, pinned_public_key, signer_key_id, signature, openssl)
 
 
 def verify_record(
@@ -230,18 +230,18 @@ def verify_record(
     siblings: Sequence[bytes],
     bits: Sequence[int],
     index: int,
-    trusted_public_key: bytes,
+    pinned_public_key: bytes,
     signer_key_id: bytes,
     signature: bytes,
     *,
     openssl: str | Path,
 ) -> None:
     """Raise unless ``record_leaf`` sits at ``index`` under the signed
-    ``snapshot_root`` and the signature verifies under ``trusted_public_key``."""
+    ``snapshot_root`` and the signature verifies under ``pinned_public_key``."""
     _tree_step(
         "record",
         lambda: snapshot_tree.verify_inclusion(
             record_leaf, siblings, bits, index, cp.size, cp.snapshot_root
         ),
     )
-    _check_signature(cp, trusted_public_key, signer_key_id, signature, openssl)
+    _check_signature(cp, pinned_public_key, signer_key_id, signature, openssl)
