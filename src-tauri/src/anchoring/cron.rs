@@ -10,7 +10,6 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use super::{anchor_all, AnchoringConfig};
-use crate::zk::witness::baby_jubjub::BabyJubJubPubKey;
 
 /// Lower bound on the cron interval. Anything tighter risks tripping
 /// third-party rate limits (freetsa.org and the public OTS calendars
@@ -32,13 +31,7 @@ const STARTUP_DELAY_SECS: u64 = 30;
 /// The task runs until the process exits; there is no graceful shutdown
 /// handle today because the only consumer (`main.rs`) runs the tokio
 /// runtime for the lifetime of the desktop app.
-pub fn spawn(
-    pool: PgPool,
-    cfg: AnchoringConfig,
-    http: Arc<reqwest::Client>,
-    bjj_key: Option<[u8; 32]>,
-    bjj_pubkey: Option<BabyJubJubPubKey>,
-) -> JoinHandle<()> {
+pub fn spawn(pool: PgPool, cfg: AnchoringConfig, http: Arc<reqwest::Client>) -> JoinHandle<()> {
     let interval = cfg.interval_secs.max(MIN_INTERVAL_SECS);
     tracing::info!(
         "anchor cron: starting (interval={interval}s, own_checkpoint_producer=on, \
@@ -75,16 +68,7 @@ pub fn spawn(
         super::checkpoint_pq::register_local_key(&key);
         tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS)).await;
         loop {
-            if let Err(e) = run_once(
-                &pool,
-                &cfg,
-                &http,
-                bjj_key.as_ref(),
-                bjj_pubkey.as_ref(),
-                &key,
-            )
-            .await
-            {
+            if let Err(e) = run_once(&pool, &cfg, &http, &key).await {
                 tracing::warn!("anchor cron: tick failed: {e}");
             }
             tokio::time::sleep(Duration::from_secs(interval)).await;
@@ -98,8 +82,8 @@ pub fn spawn(
 /// — a BLAKE3 column the v0.9 ingest path never populates — so every
 /// tick fell through to "no ingest records yet" and zero rows were ever
 /// written to `anchor_receipts`. The new pipeline builds the canonical
-/// `own_checkpoints` row (Poseidon `snapshot_root` + BJJ sig +
-/// domain-separated anchor digest) and feeds it to `anchor_all`
+/// `own_checkpoints` row (BLAKE3 snapshot root, SLH-DSA signature and
+/// `OLY:CHECKPOINT_ANCHOR:V3` anchor digest) and feeds it to `anchor_all`
 /// with a real `checkpoint_id` so the receipt joins back to a persisted
 /// checkpoint.
 ///
@@ -110,21 +94,27 @@ async fn run_once(
     pool: &PgPool,
     cfg: &AnchoringConfig,
     http: &reqwest::Client,
-    bjj_key: Option<&[u8; 32]>,
-    bjj_pubkey: Option<&BabyJubJubPubKey>,
     pq_key: &Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>,
 ) -> Result<(), String> {
-    let row =
-        match super::own_checkpoint::build_and_persist(pool, bjj_key, bjj_pubkey, Some(pq_key))
-            .await?
-        {
-            Some(r) => r,
-            None => {
-                tracing::debug!("anchor cron: no checkpoint-ready snapshot; skipping tick");
-                return Ok(());
-            }
-        };
+    // Every shard with uncovered records gets its checkpoint this tick; a
+    // shard that defers or fails is logged and does not block the others.
+    let rows = super::own_checkpoint::build_and_persist_pending(pool, Some(pq_key)).await?;
+    if rows.is_empty() {
+        tracing::debug!("anchor cron: no checkpoint-ready snapshot; skipping tick");
+        return Ok(());
+    }
+    for row in rows {
+        anchor_row(pool, cfg, http, &row).await;
+    }
+    Ok(())
+}
 
+async fn anchor_row(
+    pool: &PgPool,
+    cfg: &AnchoringConfig,
+    http: &reqwest::Client,
+    row: &super::own_checkpoint::OwnCheckpointRow,
+) {
     // The own_checkpoints row is now persisted regardless of anchor config.
     // External submission to third-party backends is the opt-in part: only
     // call `anchor_all` when at least one OLYMPUS_ANCHOR_* URL is configured,
@@ -132,20 +122,23 @@ async fn run_once(
     // canonical checkpoint row but makes no outbound network calls.
     if !cfg.any_enabled() {
         tracing::debug!(
-            "anchor cron: own_checkpoint {} persisted (ledger_root={}, tree_size={}); \
-             no OLYMPUS_ANCHOR_* backends configured — skipping external submission",
+            "anchor cron: own_checkpoint {} persisted (shard_id={}, ledger_root={}, \
+             tree_size={}); no OLYMPUS_ANCHOR_* backends configured — skipping external \
+             submission",
             row.id,
+            row.shard_id,
             row.ledger_root,
             row.tree_size,
         );
-        return Ok(());
+        return;
     }
 
     let (ids, errs) = anchor_all(pool, cfg, http, row.anchor_hash, Some(row.id)).await;
     tracing::info!(
-        "anchor cron: tick complete — own_checkpoint={} ledger_root={} tree_size={} — \
+        "anchor cron: own_checkpoint={} shard_id={} ledger_root={} tree_size={} — \
          {} receipt(s) available, {} failure(s)",
         row.id,
+        row.shard_id,
         row.ledger_root,
         row.tree_size,
         ids.len(),
@@ -154,7 +147,6 @@ async fn run_once(
     for (kind, e) in &errs {
         tracing::warn!("anchor cron: {} backend failed: {e}", kind.as_str());
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -168,7 +160,7 @@ mod tests {
         assert!(!cfg.any_enabled(), "default config has no anchor backends");
         let http = super::super::build_http_client(Duration::from_secs(5));
         let pool = sqlx::PgPool::connect_lazy("postgres://invalid/db").unwrap();
-        let handle = spawn(pool, cfg, http, None, None);
+        let handle = spawn(pool, cfg, http);
         assert!(!handle.is_finished(), "producer task should be running");
         handle.abort();
     }

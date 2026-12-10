@@ -84,8 +84,8 @@ rules:
     # (unlike DELETE FROM, which only ever targets one), and a naive
     # `^TRUNCATE\s+smt_...` anchor misses e.g. `TRUNCATE a, b, smt_nodes` --
     # confirmed as a real, not hypothetical, gap: it silently passed
-    # src-tauri/tests/checkpoint_smt_root_attestation.rs's
-    # `TRUNCATE own_checkpoints, ingest_records, smt_leaves, smt_nodes
+    # src-tauri/tests/checkpoint_smt_root_attestation.rs's (since folded
+    # into checkpoint_v6_producer.rs) `TRUNCATE own_checkpoints, ingest_records, smt_leaves, smt_nodes
     # CASCADE` before this fix. Re-ran the broadened regex unscoped against
     # the full repo before trusting it -- surfaces exactly the already-known
     # excluded files below plus that one genuinely new case, nothing else.
@@ -104,11 +104,10 @@ rules:
         # (see open_pool()'s own doc comment) -- same class as the other
         # exclusions here, just a multi-table TRUNCATE rather than a
         # single-table one.
-        - "**/src-tauri/tests/checkpoint_smt_root_attestation.rs"
-        # Same throwaway-database reset: the checkpoint producer now compares
-        # the shard's SMT leaves with the snapshot, so a leaf left behind by
-        # another test sharing OLYMPUS_TEST_PG_URL would defer the checkpoint.
-        - "**/src-tauri/tests/checkpoint_transition_attestation.rs"
+        # The checkpoint producer compares the shard's SMT leaves with the
+        # snapshot, so a leaf left behind by another test sharing
+        # OLYMPUS_TEST_PG_URL would defer the checkpoint.
+        - "**/src-tauri/tests/checkpoint_v6_producer.rs"
         # Benchmark tools gated on OLYMPUS_BENCH_DATABASE_URL, explicitly
         # documented in their own headers as operating on a throwaway
         # database (histogram: measures storage-size tradeoffs; persistent

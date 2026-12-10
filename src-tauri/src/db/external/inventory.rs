@@ -97,8 +97,28 @@ use sqlx::postgres::PgConnection;
 /// pre-change migration set reproduced the previous value
 /// (`988f2c3bb6f36ceb9f621888e4bf83f3b2e4ffbf10b90c959aa99f99e449f6c4`,
 /// 750 rows) exactly.
+///
+/// Regenerated 2026-12-10 for `0066_blake3_snapshot_tree` (ADR-0048 step 4),
+/// which adds `ingest_records.snapshot_suite` with its check constraint and
+/// recreates `own_checkpoints_v2_scope_check` with a format-3 branch: 743
+/// inventory rows before, 745 after. Run with the documented helper against
+/// PostgreSQL 16; the control run against the pre-change migration set
+/// reproduced the previous value
+/// (`39bbdd6eae68212ceb3cddd4c6c2795f272a433654a38a4d6954aac24eafaac9`,
+/// 743 rows) exactly.
+///
+/// Regenerated again the same day after review tightened 0066's format-3
+/// branch: every signed field (`transition_leaf`, `transition_path`, the two
+/// roots and the `pq_signature` key ID and length) must be present, since a
+/// NULL made the old regex clauses pass. Same 745 rows; the previous value
+/// (`660c838170ba15014fc99b8e275e4ad4843d3231a271fc12b0d02c12ce64ab02`) was
+/// produced by the pre-change file above. Run with the documented helper
+/// against PostgreSQL 16. A second review round then required both
+/// `pq_signature` members to be JSON strings (`->>` renders a number as
+/// digits), moving it from `3f5ec5a0470bff7b8e183e5f11d346265e21169c65f1b18224e3dd00b7566264`
+/// to this value, same 745 rows.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "39bbdd6eae68212ceb3cddd4c6c2795f272a433654a38a4d6954aac24eafaac9";
+    "736a69c78c16d571190f54c19a99b43e29995abd5bedfa48c4ca67332b87c3db";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

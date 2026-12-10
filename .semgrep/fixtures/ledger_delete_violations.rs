@@ -40,7 +40,8 @@ async fn builder_push_delete() {
 // The multi-table form that motivated broadening the TRUNCATE regex to
 // match smt_nodes/smt_leaves anywhere in the table list, not just
 // immediately after the keyword -- mirrors the real shape found in
-// src-tauri/tests/checkpoint_smt_root_attestation.rs.
+// src-tauri/tests/checkpoint_smt_root_attestation.rs (since folded into
+// checkpoint_v6_producer.rs).
 async fn multi_table_truncate(pool: &sqlx::PgPool) {
     sqlx::query("TRUNCATE own_checkpoints, ingest_records, smt_leaves, smt_nodes CASCADE")
         .execute(pool)

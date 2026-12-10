@@ -26,13 +26,11 @@ use serde::{Deserialize, Serialize};
 use olympus_crypto::smt::{
     verify_existence_proof_against_shard_root, verify_nonexistence_proof_against_shard_root, Proof,
 };
-use olympus_crypto::trust_list::TrustRole;
 
 use crate::anchoring::{self, own_checkpoint};
 use crate::api::ingest::sanitize_shard;
 use crate::api::ingest::snapshot_evidence::fetch_record_identity_row;
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
-use crate::api::trusted_issuers::issuers_for_role;
 use crate::smt::{PersistentSmt, PgBackend};
 use crate::state::AppState;
 
@@ -75,13 +73,11 @@ pub struct MonitorBlake3ProofResponse {
     /// The signed shard-subtree root the proof verifies against — NOT
     /// `proof`'s own embedded `root_hash` (the tree's global root).
     pub blake3_smt_root: String,
-    pub ledger_root: String,
-    pub tree_size: i64,
-    pub signature_r8x: String,
-    pub signature_r8y: String,
-    pub signature_s: String,
-    /// Whether this server's own trusted-issuer set verifies the attestation
-    /// signature AND the proof folds to the attested shard root. A monitor
+    /// The checkpoint whose SLH-DSA signature covers `blake3_smt_root`
+    /// (through its `OLY:SMT:ROOT:V2` digest).
+    pub checkpoint: own_checkpoint::CheckpointEvidence,
+    /// Whether the checkpoint signature verifies under this node's pinned (or
+    /// own) checkpoint key AND the proof folds to the signed shard root. A monitor
     /// should not need to trust this field — it can and should recompute it
     /// — but it lets a client fast-path the common case.
     pub server_reports_valid: bool,
@@ -139,7 +135,7 @@ pub(super) async fn get_blake3_proof(
         )
     })?;
 
-    let checkpoint = own_checkpoint::latest_smt_attestation_for_shard(
+    let checkpoint = own_checkpoint::latest_for_shard(
         pool,
         anchoring::CHECKPOINT_SCOPE_SHARD,
         &identity.shard_id,
@@ -152,33 +148,12 @@ pub(super) async fn get_blake3_proof(
     .ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "No BLAKE3 SMT root attestation exists yet for this shard — the checkpoint \
-             producer hasn't signed a root covering it. See GET /monitor/proof/{content_hash} \
-             for the Poseidon witness in the meantime.",
+            "No checkpoint has signed a BLAKE3 SMT root for this shard yet; retry after \
+             the next checkpoint.",
         )
     })?;
 
-    // `latest_smt_attestation_for_shard`'s WHERE clause requires all four of
-    // these to be non-NULL, so this is unreachable in practice — fail closed
-    // with a clear 500 rather than panic if that invariant is ever violated.
-    let (Some(blake3_smt_root), Some(sig_r8x), Some(sig_r8y), Some(sig_s)) = (
-        checkpoint.blake3_smt_root.as_deref(),
-        checkpoint.blake3_smt_sig_r8x.as_deref(),
-        checkpoint.blake3_smt_sig_r8y.as_deref(),
-        checkpoint.blake3_smt_sig_s.as_deref(),
-    ) else {
-        tracing::error!(
-            "monitor: get_blake3_proof: checkpoint {} matched the attestation query but is \
-             missing an attestation field",
-            checkpoint.id
-        );
-        return Err(err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Checkpoint attestation is unexpectedly incomplete.",
-        ));
-    };
-
-    let shard_root_bytes = hex_to_bytes32(blake3_smt_root)?;
+    let shard_root_bytes = hex_to_bytes32(&checkpoint.blake3_smt_root)?;
     let proof_folds_to_shard_root = match &proof {
         Proof::Existence(p) => {
             verify_existence_proof_against_shard_root(p, &identity.shard_id, &shard_root_bytes)
@@ -187,36 +162,16 @@ pub(super) async fn get_blake3_proof(
             verify_nonexistence_proof_against_shard_root(p, &identity.shard_id, &shard_root_bytes)
         }
     };
-
-    // Same trust-anchor policy as `monitor::proof`: every CheckpointAuthority-
-    // role trusted issuer, window-checked at the checkpoint's own timestamp.
-    let attestation_signature_valid = !state.bjj_trusted_issuers.is_empty()
-        && issuers_for_role(&state.bjj_trusted_issuers, TrustRole::CheckpointAuthority)
-            .filter(|issuer| issuer.covers(checkpoint.checkpoint_timestamp))
-            .any(|issuer| {
-                own_checkpoint::verify_smt_root_attestation(
-                    &identity.shard_id,
-                    &checkpoint.ledger_root,
-                    checkpoint.tree_size,
-                    blake3_smt_root,
-                    &issuer.pubkey,
-                    (sig_r8x, sig_r8y, sig_s),
-                )
-                .is_ok()
-            });
+    let checkpoint_valid = checkpoint.verify_own().is_ok();
 
     Ok(Json(MonitorBlake3ProofResponse {
         content_hash,
         shard_id: identity.shard_id,
         proof,
         checkpoint_id: checkpoint.id.to_string(),
-        blake3_smt_root: blake3_smt_root.to_owned(),
-        ledger_root: checkpoint.ledger_root,
-        tree_size: checkpoint.tree_size,
-        signature_r8x: sig_r8x.to_owned(),
-        signature_r8y: sig_r8y.to_owned(),
-        signature_s: sig_s.to_owned(),
-        server_reports_valid: proof_folds_to_shard_root && attestation_signature_valid,
+        blake3_smt_root: checkpoint.blake3_smt_root.clone(),
+        checkpoint: checkpoint.evidence(),
+        server_reports_valid: proof_folds_to_shard_root && checkpoint_valid,
     }))
 }
 
@@ -227,9 +182,9 @@ pub(super) async fn get_blake3_proof(
 // prover chose". Absence is an authenticated claim only when the root it is proved
 // against is signed. This route is that path for the BLAKE3 CD-HS-ST tree: the
 // caller never supplies a root. The handler loads the shard's latest
-// `SmtRootAttestation`, refuses unless the attestation verifies under a trusted
-// `CheckpointAuthority` key, and then refuses again unless the generated proof
-// folds to that attested shard root.
+// checkpoint, refuses unless its SLH-DSA signature verifies under this node's
+// pinned (or own) checkpoint key, and then refuses again unless the generated
+// proof folds to the shard root that signature covers.
 //
 // A 200 response therefore means all three hold at once. There is deliberately
 // no "proof served but unverified" state.
@@ -262,51 +217,8 @@ pub struct MonitorBlake3AbsenceResponse {
     /// The signed shard-subtree root the proof folds to — never `proof`'s own
     /// embedded `root_hash` (the tree's global root).
     pub blake3_smt_root: String,
-    pub ledger_root: String,
-    pub tree_size: i64,
-    pub signature_r8x: String,
-    pub signature_r8y: String,
-    pub signature_s: String,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum UnsignedRootError {
-    MissingRoot,
-    MissingSignature,
-}
-
-impl UnsignedRootError {
-    fn detail(&self) -> &'static str {
-        match self {
-            Self::MissingRoot => {
-                "The shard's latest checkpoint carries no BLAKE3 SMT root attestation; \
-                 absence is not servable without a signed root."
-            }
-            Self::MissingSignature => {
-                "The shard's latest checkpoint carries an SMT root but not a complete \
-                 BJJ signature over it; an unsigned root is not an absence claim."
-            }
-        }
-    }
-}
-
-/// Fail-closed gate over the four attestation fields. A root without a complete
-/// signature is not a signed root, and this is the only place absence serving
-/// is allowed to learn that.
-fn require_signed_root(
-    root_hex: Option<&str>,
-    sig_r8x: Option<&str>,
-    sig_r8y: Option<&str>,
-    sig_s: Option<&str>,
-) -> Result<(), UnsignedRootError> {
-    if root_hex.is_none_or(str::is_empty) {
-        return Err(UnsignedRootError::MissingRoot);
-    }
-    let present = |value: Option<&str>| value.is_some_and(|v| !v.is_empty());
-    if !(present(sig_r8x) && present(sig_r8y) && present(sig_s)) {
-        return Err(UnsignedRootError::MissingSignature);
-    }
-    Ok(())
+    /// The checkpoint whose SLH-DSA signature covers `blake3_smt_root`.
+    pub checkpoint: own_checkpoint::CheckpointEvidence,
 }
 
 fn valid_record_component(value: &str, max: usize) -> bool {
@@ -346,80 +258,41 @@ pub(super) async fn get_blake3_absence_proof(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let checkpoint = own_checkpoint::latest_smt_attestation_for_shard(
-        pool,
-        anchoring::CHECKPOINT_SCOPE_SHARD,
-        &query.shard_id,
-    )
-    .await
-    .map_err(|e| {
-        tracing::error!("monitor: get_blake3_absence_proof: {e}");
-        err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
-    })?
-    .ok_or_else(|| {
-        err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "No signed BLAKE3 SMT root attestation exists yet for this shard; \
+    let checkpoint =
+        own_checkpoint::latest_for_shard(pool, anchoring::CHECKPOINT_SCOPE_SHARD, &query.shard_id)
+            .await
+            .map_err(|e| {
+                // A latest row that cannot be read is refused like one whose
+                // signature fails: never a fallback to an older root.
+                if e.starts_with(own_checkpoint::MALFORMED_ROW_REASON) {
+                    tracing::warn!("monitor: get_blake3_absence_proof: {e}");
+                    return err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "The shard's latest checkpoint row is malformed; refusing to \
+                         serve absence against it.",
+                    );
+                }
+                tracing::error!("monitor: get_blake3_absence_proof: {e}");
+                err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+            })?
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "No checkpoint has signed a BLAKE3 SMT root for this shard yet; \
              absence is not servable without a signed root.",
-        )
-    })?;
-
-    require_signed_root(
-        checkpoint.blake3_smt_root.as_deref(),
-        checkpoint.blake3_smt_sig_r8x.as_deref(),
-        checkpoint.blake3_smt_sig_r8y.as_deref(),
-        checkpoint.blake3_smt_sig_s.as_deref(),
-    )
-    .map_err(|e| err(StatusCode::SERVICE_UNAVAILABLE, e.detail()))?;
-
-    // `latest_smt_attestation_for_shard` already filters on all four columns,
-    // but copy them out here so the borrow of `checkpoint` ends before its
-    // fields are moved into the response.
-    let blake3_smt_root = checkpoint
-        .blake3_smt_root
-        .clone()
-        .expect("require_signed_root checked root presence");
-    let sig_r8x = checkpoint
-        .blake3_smt_sig_r8x
-        .clone()
-        .expect("require_signed_root checked signature presence");
-    let sig_r8y = checkpoint
-        .blake3_smt_sig_r8y
-        .clone()
-        .expect("require_signed_root checked signature presence");
-    let sig_s = checkpoint
-        .blake3_smt_sig_s
-        .clone()
-        .expect("require_signed_root checked signature presence");
-
-    let shard_root_bytes = hex_to_bytes32(&blake3_smt_root)?;
-
-    // Same trust-anchor policy as the membership route: every
-    // CheckpointAuthority-role trusted issuer, window-checked at the
-    // checkpoint's own timestamp. Unlike membership, an unverifiable
-    // attestation is fatal here — there is no honest absence to serve without
-    // a root a third party can authenticate.
-    let attestation_signature_valid = !state.bjj_trusted_issuers.is_empty()
-        && issuers_for_role(&state.bjj_trusted_issuers, TrustRole::CheckpointAuthority)
-            .filter(|issuer| issuer.covers(checkpoint.checkpoint_timestamp))
-            .any(|issuer| {
-                own_checkpoint::verify_smt_root_attestation(
-                    &query.shard_id,
-                    &checkpoint.ledger_root,
-                    checkpoint.tree_size,
-                    &blake3_smt_root,
-                    &issuer.pubkey,
-                    (&sig_r8x, &sig_r8y, &sig_s),
                 )
-                .is_ok()
-            });
-    if !attestation_signature_valid {
+            })?;
+    // Unlike membership, an unverifiable checkpoint is fatal here: there is
+    // no honest absence to serve without a root a third party can authenticate.
+    if let Err(e) = checkpoint.verify_own() {
+        tracing::warn!("monitor: get_blake3_absence_proof: {e}");
         return Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "The shard's SMT root attestation is not signed by a trusted \
-             CheckpointAuthority key; refusing to serve absence against it.",
+            "The shard's latest checkpoint signature does not verify under a pinned \
+             checkpoint key; refusing to serve absence against it.",
         ));
     }
+    let shard_root_bytes = hex_to_bytes32(&checkpoint.blake3_smt_root)?;
 
     let record_key =
         olympus_crypto::record_key(&query.record_type, &query.record_id, query.version);
@@ -464,64 +337,14 @@ pub(super) async fn get_blake3_absence_proof(
         version: query.version,
         proof,
         checkpoint_id: checkpoint.id.to_string(),
-        blake3_smt_root,
-        ledger_root: checkpoint.ledger_root,
-        tree_size: checkpoint.tree_size,
-        signature_r8x: sig_r8x,
-        signature_r8y: sig_r8y,
-        signature_s: sig_s,
+        blake3_smt_root: checkpoint.blake3_smt_root.clone(),
+        checkpoint: checkpoint.evidence(),
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_unsigned_root_is_rejected() {
-        // A root with no signature at all is the case this endpoint exists to
-        // refuse: an absence claim about a root nobody signed.
-        assert_eq!(
-            require_signed_root(Some("aa"), None, None, None),
-            Err(UnsignedRootError::MissingSignature)
-        );
-    }
-
-    #[test]
-    fn a_partially_signed_root_is_rejected() {
-        assert_eq!(
-            require_signed_root(Some("aa"), Some("1"), Some("2"), None),
-            Err(UnsignedRootError::MissingSignature)
-        );
-        assert_eq!(
-            require_signed_root(Some("aa"), None, Some("2"), Some("3")),
-            Err(UnsignedRootError::MissingSignature)
-        );
-        assert_eq!(
-            require_signed_root(Some("aa"), Some(""), Some("2"), Some("3")),
-            Err(UnsignedRootError::MissingSignature)
-        );
-    }
-
-    #[test]
-    fn a_root_that_is_absent_or_empty_is_rejected() {
-        assert_eq!(
-            require_signed_root(None, Some("1"), Some("2"), Some("3")),
-            Err(UnsignedRootError::MissingRoot)
-        );
-        assert_eq!(
-            require_signed_root(Some(""), Some("1"), Some("2"), Some("3")),
-            Err(UnsignedRootError::MissingRoot)
-        );
-    }
-
-    #[test]
-    fn a_complete_attestation_passes_the_gate() {
-        assert_eq!(
-            require_signed_root(Some("aa"), Some("1"), Some("2"), Some("3")),
-            Ok(())
-        );
-    }
 
     #[test]
     fn invalid_record_components_are_refused() {
