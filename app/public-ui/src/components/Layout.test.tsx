@@ -139,7 +139,7 @@ describe("<Layout>", () => {
     renderLayout("/");
     const notice = screen.getByTestId("preview-channel-notice");
     expect(notice).toHaveTextContent(/NOT FOR PRODUCTION USE/i);
-    expect(notice).toHaveTextContent(/single-contributor development trusted setup/i);
+    expect(notice).toHaveTextContent(/production startup checks off by default/i);
     expect(notice).toHaveTextContent(/preview-v0\.10\.0-rc\.1/);
   });
 
