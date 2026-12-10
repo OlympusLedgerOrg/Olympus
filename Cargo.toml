@@ -2,7 +2,7 @@
 # lived here was removed — it had no consumers (the Python `protocol/` package
 # was retired, nothing imported the extension), and its crypto lived in
 # duplicate in `olympus-crypto` (canonical/poseidon/SMT) and `src-tauri`
-# (groth16/witness verification). Shared crypto now lives solely in
+# (witness verification). Shared crypto now lives solely in
 # `crates/olympus-crypto`.
 [workspace]
 members = [

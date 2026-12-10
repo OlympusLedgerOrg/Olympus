@@ -159,8 +159,7 @@ async fn simple_ingest_then_verify_round_trip() {
     assert_eq!(v2body["commit_id"].as_str(), Some(commit_id.as_str()));
 
     // /ledger/proof/{commit_id} on a fresh row returns 202 ACCEPTED with
-    // a `pending` status (Groth16 proof is generated lazily / ceremony-
-    // gated).
+    // a `pending` status (the route serves no ZK proof since ADR-0045).
     let proof = h
         .client
         .get(common::url(h, &format!("/ledger/proof/{commit_id}")))

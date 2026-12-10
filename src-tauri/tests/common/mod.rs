@@ -267,7 +267,7 @@ async fn init() -> Booted {
     // mutable PID or pathname is not safe authority.
 
     // Tests must not interact with the production-mode startup checks
-    // (placeholder vkey refusal, ceremony coordinator-sig refusal). Force
+    // (required secrets, placeholder-credential refusal). Force
     // dev mode regardless of what the operator may have set in their shell.
     std::env::set_var("OLYMPUS_ENV", "test");
     // Keep bootstrap on the "generate a fresh BJJ authority key" path —

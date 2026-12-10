@@ -61,9 +61,9 @@ export OLYMPUS_API_PORT="${OLYMPUS_API_PORT:-3737}"
 # ── Default to development mode ───────────────────────────────────────────────
 # An unset OLYMPUS_ENV means *production* (src-tauri/src/env.rs::is_production
 # fails closed on Unset). That is the right default for a deployment and the
-# wrong one for a fresh clone: build.rs writes PLACEHOLDER stubs into
-# proofs/keys/, so a production start exits 2 with "refuses to start with
-# placeholder ZK artifacts" before the window ever opens. This launcher is the
+# wrong one for a fresh clone: production requires persisted signing keys and
+# operator secrets (`.env.example`), so a production start without them exits
+# 2 before the window ever opens. This launcher is the
 # demo and development path, so it defaults to development — and leaves any
 # non-empty value alone, so `OLYMPUS_ENV=production ./start.sh` still gets
 # every fail-closed gate (the caller's value survives .env; see the restore
@@ -72,10 +72,8 @@ export OLYMPUS_API_PORT="${OLYMPUS_API_PORT:-3737}"
 export OLYMPUS_ENV="${OLYMPUS_ENV:-development}"
 if [ "${OLYMPUS_ENV}" = "development" ] || [ "${OLYMPUS_ENV}" = "dev" ]; then
     echo "[Olympus] OLYMPUS_ENV=${OLYMPUS_ENV} — production startup gates are off."
-    echo "[Olympus] A production run needs a real Groth16 ceremony bundle."
-    echo "[Olympus] That ceremony is retired (ADR-0045) and its PTAU is no"
-    echo "[Olympus] longer published, so a fresh clone cannot satisfy those"
-    echo "[Olympus] gates — see docs/quickstart.md."
+    echo "[Olympus] A production run needs persisted signing keys and operator"
+    echo "[Olympus] secrets — see .env.example and docs/quickstart.md."
 fi
 
 # ── Build if binary is missing ────────────────────────────────────────────────

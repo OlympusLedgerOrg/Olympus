@@ -577,10 +577,9 @@ pub async fn fetch_latest_gossipable(pool: &PgPool) -> Result<Option<OwnCheckpoi
 
 /// The most recent signed checkpoint for one shard (ADR-0021 Monitor API's
 /// "get-sth" equivalent) — the newest `own_checkpoints` row carrying a BJJ
-/// signature (`sig_r8x`/`sig_r8y`/`sig_s` all present), regardless of whether
-/// a Groth16 proof was also generated for it (unlike
-/// [`fetch_latest_gossipable`], a monitor cares about the newest *signed
-/// root*, not the newest gossip-ready envelope).
+/// signature (`sig_r8x`/`sig_r8y`/`sig_s` all present), whether or not it is
+/// gossip-ready (unlike [`fetch_latest_gossipable`], a monitor cares about the
+/// newest *signed root*, not the newest gossip-ready envelope).
 pub async fn latest_for_shard(
     pool: &PgPool,
     checkpoint_scope: &str,

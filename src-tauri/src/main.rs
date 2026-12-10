@@ -25,8 +25,8 @@ mod zk;
 
 use tauri::Manager;
 
-// Tauri IPC commands + managed-state types, the startup-artifact /
-// ceremony-verification helpers, `main()`'s orchestration phases, and the
+// Tauri IPC commands + managed-state types, the startup configuration
+// gates, `main()`'s orchestration phases, and the
 // window-event handler were extracted from this file. `commands` and
 // `startup` are glob-imported so `main()` and `generate_handler!` reference
 // their items by bare name unchanged.

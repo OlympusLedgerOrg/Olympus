@@ -1,7 +1,7 @@
 //! P2P federation over Tor hidden services.
 //!
 //! Each Olympus node exposes a `.onion` endpoint serving checkpoint data.
-//! Peers exchange BJJ-signed Groth16 checkpoints and detect equivocation.
+//! Peers exchange BJJ-signed checkpoints and detect equivocation.
 //!
 //! # v0.9 state (audit H-F1)
 //!
@@ -28,13 +28,10 @@
 //! [docs/federation.md](../../../docs/federation.md) §1 "Security status"
 //! and [docs/audits/2026-05-25-zk-anchoring-federation.md](../../../docs/audits/2026-05-25-zk-anchoring-federation.md)
 //! for current status and mitigations. H-11/M-5 (null Groth16 proofs)
-//! is now closed both sides: `verify::verify_and_store` hard-rejects
-//! null proofs and `checkpoint::build_own_checkpoint` emits a real
-//! `document_existence` Groth16 proof bound to the latest record's
-//! persisted Poseidon Merkle snapshot. The existence circuit's
-//! `DOCUMENT_MERKLE_DEPTH = 20` matches what `ingest.rs` actually
-//! stores in `snapshot_path` / `snapshot_root` / `snapshot_index` /
-//! `snapshot_size`, so no schema work or new ceremony was needed.
+//! no longer applies: ADR-0045 retired the Groth16 proof, so checkpoints
+//! (wire v4) carry none, and `verify::verify_and_store` instead requires
+//! both authority signature schemes and both signed attestations before it
+//! stores anything.
 //!
 //! See [docs/federation.md](../../../docs/federation.md) for the full
 //! operator runbook.
