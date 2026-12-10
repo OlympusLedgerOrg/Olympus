@@ -361,10 +361,8 @@ verifiers/javascript/test_canonical_json.js
 verifiers/javascript/test_checkpoint_quorum.js
 verifiers/javascript/test_conformance.js
 verifiers/javascript/test_redaction.js
-verifiers/javascript/test_verify_checkpoint.js
 verifiers/javascript/test.js
 verifiers/javascript/verifier.js
-verifiers/javascript/verify.js
 verifiers/rust/benches/verification.rs
 verifiers/rust/fuzz/fuzz_targets/fuzz_compute_merkle_root.rs
 verifiers/rust/fuzz/fuzz_targets/fuzz_redaction_bundle.rs
