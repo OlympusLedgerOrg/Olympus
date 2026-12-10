@@ -1,20 +1,13 @@
-# Scoped ignore file for proofs/zkvm/canonicalization/guest/Cargo.lock only.
-# CI passes these IDs to `cargo audit --file` for this lockfile alone.
+# Advisory IDs ignored for this lockfile ONLY (see the supply-chain job in
+# .github/workflows/ci.yml). Every entry needs its reason and a removal plan.
 #
-# RUSTSEC-2026-0664 — ark-crypto-primitives 0.5.0: `MultiPath::verify`
-# accepts a Merkle multi-proof in which only the first opening is valid.
-# Published 2026-12-09 (CVSS 7.5); fixed in 0.5.1 and 0.6.1.
-#
-# Why this lockfile cannot take the fix yet: the canonicalization guest ELF is
-# a committed, byte-reproducible artifact built in a digest-pinned RISC Zero
-# Docker image with RISC0_BUILD_LOCKED=1. Moving this lockfile requires a
-# rebuilt .elf, .id, cycle report and receipt fixture in the same reviewed
-# change, which needs that pinned container.
-#
-# Reachability: no `MultiPath` caller exists in Olympus, risc0-zkvm 3.1.0,
-# risc0-groth16 3.0.6 or ark-groth16 0.5.0, so the flawed verifier is not
-# used here.
-#
-# Retire: with the next guest rebuild, move this lockfile to 0.5.1 and delete
-# this file.
+# RUSTSEC-2026-0664 (2026-12-09): ark-crypto-primitives < 0.5.1
+# `MultiPath::verify` accepts Merkle multi-proofs where only the first opening
+# is valid. The guest reaches ark-crypto-primitives only through
+# risc0-zkvm -> risc0-groth16 -> ark-groth16 and never builds or verifies an
+# ark Merkle multi-proof. Every other tracked lockfile moved to 0.5.1. This one
+# is left at 0.5.0 because any change to the guest's dependency graph must be
+# rebuilt with the RISC Zero toolchain and the pinned guest image ID
+# re-checked, which is its own change. Remove this entry when the guest lock is
+# next regenerated (or risc0 moves to ark 0.5.1+).
 RUSTSEC-2026-0664
