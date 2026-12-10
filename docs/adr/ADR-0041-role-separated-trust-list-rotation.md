@@ -691,7 +691,7 @@ pub fn enc_hybrid_key(k: &HybridKey) -> Vec<u8> {
 
 A parser rejects any suite other than `slh-dsa-sha2-256s` and any public key that is not exactly 64 bytes. It never maps an unknown suite to a known one. Adding a suite is a later amendment with its own vectors. A verifier also pins the minimum suite it accepts for each role, as ADR-0048 requires.
 
-The BJJ key stays the issuer's identifier, including for roles whose artifacts carry only an SLH-DSA signature (checkpoints after ADR-0048 step 4). Dropping it is a later format version, once ADR-0048 retires the BJJ signatures it identifies.
+The BJJ key stays the identifier of the snapshot entry, so the snapshot's ordering, projection and duplicate rules are unchanged in kind. An artifact signed only with SLH-DSA does not have to name it: ADR-0048 step 4 checkpoints carry only an SLH-DSA key ID. Because a PQ key belongs to exactly one entry (A1.2), the PQ key alone also finds the entry for a role. Dropping the BJJ key from entries is a later format version, once ADR-0048 retires the BJJ signatures it identifies.
 
 ### A1.2 Snapshot V2
 
@@ -736,9 +736,9 @@ A signer counts toward the threshold only when **both** signatures verify under 
 
 ### A1.4 Consumers
 
-- **Runtime trust API (§9).** `issuer_is_active_for` and `active_issuers_for` return the matched entry, including its `pq` key. A consumer verifying an SLH-DSA signature takes the key from that entry for the role it needs, never from the artifact.
+- **Runtime trust API (§9).** `issuer_is_active_for` and `active_issuers_for` return the matched entry, including its `pq` key. A new lookup, `issuer_for_pq_key(pq_key_id, role, at)`, finds the entry whose PQ key has the given key ID under that artifact class's key-ID domain, for artifacts that name only their SLH-DSA key. Either way, a consumer verifying an SLH-DSA signature takes the key from the matched entry for the role it needs, never from the artifact.
 - **SBT issuers.** `CredentialAuthority` and `RevocationAuthority` entries supply the keys that verify the `OLY:SBT:PQ:ISSUE:V1` and `OLY:SBT:PQ:REVOKE:V1` legs. `FederationAuthority` entries supply the `OLY:SBT:QUORUM:V3` roster keys.
-- **Checkpoints.** `CheckpointAuthority` entries supply the `OLY:CHECKPOINT:PQ:V1` keys.
+- **Checkpoints.** `CheckpointAuthority` entries supply the `OLY:CHECKPOINT:PQ:V1` keys. A checkpoint carries no BJJ identity, only the key ID `BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || public_key)`, so the verifier finds the `CheckpointAuthority` entry whose PQ key has that key ID, and never looks the entry up by a BJJ authority hash.
 - **Static pins.** Once consumers switch to the resolver (implementation step 6), `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` and `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` become genesis-import material, as `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` does under §8, and stop expanding the trust set after genesis.
 - **Signer activation (§10).** `previous_pubkey` and `next_pubkey` become `HybridKey`s, and the pair must match one entry that is active for the purpose's role. A node activates a signer only if it holds both private halves.
 
