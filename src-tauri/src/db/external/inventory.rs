@@ -97,8 +97,17 @@ use sqlx::postgres::PgConnection;
 /// pre-change migration set reproduced the previous value
 /// (`988f2c3bb6f36ceb9f621888e4bf83f3b2e4ffbf10b90c959aa99f99e449f6c4`,
 /// 750 rows) exactly.
+///
+/// Regenerated 2026-12-10 for `0066_credential_pq_signatures` (ADR-0048 step
+/// 3), which adds `key_credentials.issued_pq_signature` and
+/// `revoked_pq_signature` with one shape CHECK each — 743 inventory rows
+/// before, 747 after. Run with the documented helper against the verified
+/// PostgreSQL 15.16 package; the control run against the pre-change migration
+/// set reproduced the previous value
+/// (`39bbdd6eae68212ceb3cddd4c6c2795f272a433654a38a4d6954aac24eafaac9`,
+/// 743 rows) exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "39bbdd6eae68212ceb3cddd4c6c2795f272a433654a38a4d6954aac24eafaac9";
+    "d307f69747db18b83cd66e77437eecea5fcbce3732642ad66380a84a6e85e4d9";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

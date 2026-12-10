@@ -121,6 +121,7 @@ async fn require_admin(pool: &sqlx::PgPool, auth: &AuthenticatedKey) -> Result<(
 
 mod crypto;
 mod issue;
+pub(crate) mod pq;
 mod quorum;
 mod read;
 mod revoke;

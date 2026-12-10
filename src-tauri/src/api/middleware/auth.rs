@@ -105,7 +105,9 @@ fn scopes_for_credential_type(credential_type: &str) -> &'static [&'static str] 
 ///   (c) recompute commit_id via `compute_commit_id(holder_key,
 ///       credential_type, issued_at_unix, details)` and verify the
 ///       BJJ-EdDSA signature with `baby_jubjub::verify_signature`
-///       (which itself enforces R8 + pubkey subgroup membership).
+///       (which itself enforces R8 + pubkey subgroup membership), AND
+///   (d) verify the SLH-DSA-SHA2-256s issuer signature (ADR-0048 step 3)
+///       under the issuer's pinned post-quantum key.
 ///
 /// Returns an empty vec on transient DB error or when the AppState has
 /// no `bjj_authority_pubkey` (federation/SBT unprovisioned).
@@ -139,13 +141,15 @@ pub(crate) async fn resolve_sbt_scopes(
         issued_sig_s: Option<String>,
         quorum_threshold: Option<i32>,
         quorum_signers: Option<serde_json::Value>,
+        issued_pq_signature:
+            Option<sqlx::types::Json<crate::api::credentials::pq::CredentialPqWire>>,
     }
 
     let rows: Result<Vec<Row>, _> = sqlx::query_as(
         r#"SELECT id, credential_type, commit_id, details, issued_at,
                   issuer_pubkey_x, issuer_pubkey_y,
                   issued_sig_r8x, issued_sig_r8y, issued_sig_s,
-                  quorum_threshold, quorum_signers
+                  quorum_threshold, quorum_signers, issued_pq_signature
              FROM key_credentials
             WHERE holder_key = $1
               AND revoked_at IS NULL
@@ -256,6 +260,21 @@ pub(crate) async fn resolve_sbt_scopes(
         if !baby_jubjub::verify_signature(&pubkey, &sig, msg) {
             tracing::warn!(
                 "resolve_sbt_scopes: signature verification FAILED on {} — possible tamper",
+                r.credential_type
+            );
+            continue;
+        }
+        // ADR-0048 step 3: the SLH-DSA leg must verify too. A row minted
+        // before migration 0066 has none and grants nothing.
+        if !crate::api::credentials::pq::verify(
+            ix,
+            iy,
+            &r.commit_id,
+            crate::api::credentials::pq::Statement::Issue,
+            r.issued_pq_signature.as_deref(),
+        ) {
+            tracing::warn!(
+                "resolve_sbt_scopes: SLH-DSA signature missing or invalid on {}",
                 r.credential_type
             );
             continue;

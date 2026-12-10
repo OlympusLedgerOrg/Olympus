@@ -99,6 +99,10 @@ pub struct AppState {
     /// pubkey and may include additional, older issuer pubkeys loaded from
     /// `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` (audit M-3).
     pub bjj_authority_pubkey: Option<BabyJubJubPubKey>,
+    /// SLH-DSA-SHA2-256s credential signing key (ADR-0048 step 3), resolved by
+    /// `api::credentials::pq::resolve_signing_key`. `None` makes credential
+    /// issuance and revocation answer 503.
+    pub credential_pq_key: Option<Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
     /// Full set of issuer pubkeys whose SBTs are accepted by the scope
     /// resolver, in priority order (primary first). Loaded once at startup
     /// from `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` (a JSON array of
@@ -240,6 +244,7 @@ impl AppState {
             challenge_origin_limiter,
             bjj_authority_key: None,
             bjj_authority_pubkey: None,
+            credential_pq_key: None,
             bjj_trusted_issuers: Vec::new(),
             trust_resolver: None,
             ingest_signing_key: None,
