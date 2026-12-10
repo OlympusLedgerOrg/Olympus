@@ -18,13 +18,13 @@
 mod checkpoint_pq_key;
 
 use olympus_crypto::checkpoint_pq::{checkpoint_pq_key_id, CheckpointPqSignature};
-use olympus_crypto::checkpoint_v6::{anchor_hash, verify_checkpoint, CheckpointV6};
-use olympus_crypto::snapshot_tree::{compute_root, Hash32};
+use olympus_crypto::checkpoint_v6::{anchor_hash, verify_checkpoint, verify_record, CheckpointV6};
+use olympus_crypto::snapshot_tree::{compute_path, compute_root, Hash32};
 use sqlx::PgPool;
 
 use olympus_tauri_lib::anchoring::own_checkpoint::{
-    build_and_persist_for_shard, fetch_by_id, load_shard_leaves, shards_awaiting_checkpoint,
-    PRE_BLAKE3_REASON,
+    build_and_persist_for_shard, build_and_persist_pending, fetch_by_id, load_shard_leaves,
+    shards_awaiting_checkpoint, PRE_BLAKE3_REASON,
 };
 use olympus_tauri_lib::smt::{PersistentSmt, PgBackend};
 use olympus_tauri_lib::zk::snapshot::{record_leaf, snapshot_new_record, SNAPSHOT_SUITE_BLAKE3};
@@ -250,6 +250,72 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
     .unwrap();
     let err = fetch_by_id(&pool, legacy).await.expect_err("format 1 row");
     assert!(err.starts_with(PRE_BLAKE3_REASON), "{err}");
+
+    // Two more idle shards, ingested before any tick. One pass of the cron's
+    // producer must checkpoint both, with no further ingest, while the stale
+    // "files" row above makes that shard fail without blocking them. Every
+    // record of both shards then has evidence under its shard's checkpoint.
+    // (Sequential here: the SMT truncation at the top of this test would race
+    // a concurrent test that needs SMT rows.)
+    let idle = ["idle-shard-a", "idle-shard-b"];
+    for shard in idle {
+        sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
+            .bind(shard)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1")
+            .bind(shard)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut idle_leaves = Vec::new();
+    for shard in idle {
+        let leaves = insert_records(&pool, shard, 3).await;
+        write_smt(&pool, shard, &smt_entries(shard, 3)).await;
+        idle_leaves.push(leaves);
+    }
+    let produced = build_and_persist_pending(&pool, Some(&key))
+        .await
+        .expect("listing shards succeeds even though one shard fails");
+    for (shard, leaves) in idle.iter().zip(&idle_leaves) {
+        let row = produced
+            .iter()
+            .find(|r| r.shard_id == *shard)
+            .unwrap_or_else(|| panic!("{shard} was not checkpointed: {produced:?}"));
+        assert_eq!(row.tree_size, 3);
+        let checkpoint = CheckpointV6 {
+            shard_id: (*shard).to_owned(),
+            snapshot_root: unhex(&row.ledger_root),
+            size: 3,
+            signed_at_unix: row.checkpoint_timestamp as u64,
+            prior_root: unhex(&row.prior_root),
+            blake3_smt_root: unhex(&row.blake3_smt_root),
+        };
+        let signature = CheckpointPqSignature {
+            key_id: unhex(&row.pq_signature.key_id_hex),
+            signature: hex::decode(&row.pq_signature.signature_hex).unwrap(),
+        };
+        for (index, leaf) in leaves.iter().enumerate() {
+            let (root, siblings, bits) = compute_path(leaves, index as u64).unwrap();
+            assert_eq!(hex::encode(root), row.ledger_root);
+            verify_record(
+                &checkpoint,
+                leaf,
+                &siblings,
+                &bits,
+                index as u64,
+                &public_key,
+                &signature,
+            )
+            .unwrap_or_else(|e| panic!("{shard}[{index}]: {}", e.code()));
+        }
+    }
+    assert!(
+        !produced.iter().any(|r| r.shard_id == SHARD),
+        "the shard whose stored checkpoint is stale must be skipped, not re-signed"
+    );
 }
 
 #[tokio::test]
