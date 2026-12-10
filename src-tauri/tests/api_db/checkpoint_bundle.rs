@@ -172,7 +172,7 @@ async fn bundle_returns_409_for_a_pq_signature_from_an_untrusted_key() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("test pool");
     let shard = common::unique_id("bundle-untrusted-pq");
-    // Well-formed (migration 0066 refuses a malformed one), but key ID 0x22..
+    // Well-formed (migration 0068 refuses a malformed one), but key ID 0x22..
     // is neither pinned nor this node's key: refused at key lookup, before
     // any signature check, and never served.
     let id = insert_format3_checkpoint(&pool, &shard, Some(("00", "00")), &well_formed_sig()).await;
