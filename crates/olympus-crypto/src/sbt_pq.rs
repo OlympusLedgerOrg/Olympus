@@ -346,12 +346,7 @@ mod tests {
     }
 
     fn key(seed: u8) -> SlhDsaSigningKey {
-        let raw = slh_dsa::SigningKey::<Sha2_256s>::slh_keygen_internal(
-            &[seed; 32],
-            &[seed + 1; 32],
-            &[seed + 2; 32],
-        );
-        SlhDsaSigningKey::from_bytes(raw.to_bytes().as_slice()).unwrap()
+        SlhDsaSigningKey::from_seeds(&[seed; 32], &[seed + 1; 32], &[seed + 2; 32])
     }
 
     fn public(key: &SlhDsaSigningKey) -> SbtPqPublicKey {
