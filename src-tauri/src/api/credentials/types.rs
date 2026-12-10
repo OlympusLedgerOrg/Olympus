@@ -62,7 +62,7 @@ pub(super) struct CredentialRow {
     // Federation quorum columns (migration 0032). NULL on single-sig rows.
     pub(super) quorum_threshold: Option<i32>,
     // ADR-0048 step 3 SLH-DSA signatures (migration 0066), the only
-    // credential signatures since migration 0068 dropped Baby Jubjub.
+    // credential signatures since migration 0069 dropped Baby Jubjub.
     pub(super) issued_pq_signature: Option<sqlx::types::Json<CredentialPqWire>>,
     pub(super) revoked_pq_signature: Option<sqlx::types::Json<CredentialPqWire>>,
     // OLY:SBT:QUORUM:V3 roster and approvals (migration 0067).

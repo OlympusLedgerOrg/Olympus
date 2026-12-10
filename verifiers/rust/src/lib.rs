@@ -23,12 +23,26 @@ pub mod transition;
 /// of the `OLY:SMT:ROOT:V1` signing digest.
 pub mod smt_root;
 
+/// ADR-0048 step 4 BLAKE3 snapshot tree — independent re-derivation of the
+/// `OLY:SNAP:*` leaf, node, empty and root-statement hashes and path checks.
+pub mod snapshot_tree;
+
 /// Baby Jubjub EdDSA-Poseidon signature verification, so the signed digests
 /// this crate re-derives can also be authenticated rather than trusted.
 pub mod eddsa;
 
 /// ADR-0030 V3 signed-Merkle redaction bundle offline verifier (Phase 3).
 pub mod redaction;
+
+/// SLH-DSA-SHA2-256s (FIPS 205) verification (ADR-0048): used by the
+/// checkpoint verifier; the post-quantum credential verifier (step 3) is to
+/// reuse it.
+pub mod slh_dsa;
+
+/// ADR-0048 step 4 checkpoint statements (bundle v6) — independent
+/// re-derivation of the V2 attestation digests, the SLH-DSA message and the V3
+/// anchor, with checkpoint and record verification.
+pub mod checkpoint_v6;
 
 /// Node-hash domain prefix and separator — must match
 /// `crates/olympus-crypto/src/lib.rs` (`NODE_PREFIX`, `SEP`), the authority.

@@ -112,19 +112,27 @@ use sqlx::postgres::PgConnection;
 /// Regenerated 2026-12-10 for `0067_credential_quorum_v3` (ADR-0048 step 3),
 /// which adds `key_credentials.quorum_pq_roster` and `quorum_pq_approvals`
 /// with one shape CHECK — 747 inventory rows before, 750 after. The control
-/// run (0066 applied, 0067 absent) reproduced the 0066 result above. The
-/// 0067 result was
-/// `5ca3f7b9b65ab41b6e2b7a4ecee9aa13495030a7b65a2d00a611735069228c8e`
-/// (750 rows).
+/// run (0066 applied, 0067 absent) reproduced the 0066 result above.
 ///
-/// Regenerated 2026-12-10 for `0068_credential_drop_baby_jubjub` (ADR-0048
+/// Regenerated 2026-12-10 for `0068_blake3_snapshot_tree` (ADR-0048 step 4),
+/// renumbered from 0066 when `0066_credential_pq_signatures` and
+/// `0067_credential_quorum_v3` landed first. It adds
+/// `ingest_records.snapshot_suite` with its check constraint and recreates
+/// `own_checkpoints_v2_scope_check` with a format-3 branch — 750 inventory
+/// rows before, 752 after. Every signed format-3 field (`transition_leaf`,
+/// `transition_path`, the two roots and the `pq_signature` key ID and length)
+/// must be present, since a NULL made the old regex clauses pass, and both
+/// `pq_signature` members must be JSON strings (`->>` renders a number as
+/// digits). The control run (0066 and 0067 applied, 0068 absent) reproduced
+/// the 0067 result above.
+///
+/// Regenerated 2026-12-10 for `0069_credential_drop_baby_jubjub` (ADR-0048
 /// step 3, post-quantum only), which drops the nine Baby Jubjub credential
 /// columns on `key_credentials` and the `credential_quorum_signatures` table
-/// — 750 inventory rows before, 726 after. Run with the documented helper
-/// against the verified PostgreSQL 15.16 package; the control run (0067
-/// applied, 0068 absent) reproduced the 0067 result above exactly.
+/// — 752 inventory rows before, 728 after. The control run (0068 applied,
+/// 0069 absent) reproduced the 0068 result above exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "79134c85120f114c72f793c72d22c3f8f0159e5c712616c65b16a39868e4bead";
+    "14c03a0da6480236dcf5d5aebf8c2ef2d0aa72f3dd491d3f61b5629fd73468fc";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

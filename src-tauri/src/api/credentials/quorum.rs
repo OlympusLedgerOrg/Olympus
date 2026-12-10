@@ -1,7 +1,7 @@
 //! Quorum-issuance support: OLY:SBT:QUORUM:V3 roster assembly and local +
 //! peer approval collection (ADR-0048 step 3). The explicit approval set is
 //! the only quorum attestation; the Groth16 `federation_quorum` proof was
-//! removed (ADR-0045) and the Baby Jubjub V2 co-signatures by migration 0068.
+//! removed (ADR-0045) and the Baby Jubjub V2 co-signatures by migration 0069.
 
 use std::sync::Arc;
 

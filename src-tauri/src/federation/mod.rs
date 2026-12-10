@@ -42,6 +42,7 @@ pub mod checkpoint_cosign;
 pub mod cosign;
 pub mod equivocation;
 pub mod gossip;
+pub mod legacy_v4;
 pub mod peer;
 pub mod persistence_challenge;
 pub mod smt_reconcile;

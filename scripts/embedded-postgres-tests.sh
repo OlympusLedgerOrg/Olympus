@@ -7,8 +7,7 @@ EMBEDDED_POSTGRES_TESTS=(
     api_db
     e2e_http
     smt_pg_backend
-    checkpoint_transition_attestation
-    checkpoint_smt_root_attestation
+    checkpoint_v6_producer
     federation_equivocation
     trust_transitions
     db_init_embedded
