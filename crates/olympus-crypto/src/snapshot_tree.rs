@@ -82,8 +82,9 @@ pub enum SnapshotTreeError {
 }
 
 impl SnapshotTreeError {
-    /// Stable machine-readable reason, pinned in the shared vectors so every
-    /// reader rejects a negative case for the same reason.
+    /// Stable machine-readable reason. `every_error_has_its_pinned_code`
+    /// fixes these strings; the shared vector file added next in this stack
+    /// pins them per case so every reader rejects for the same reason.
     pub fn code(&self) -> &'static str {
         match self {
             Self::PathLength { .. } => "path_length",
