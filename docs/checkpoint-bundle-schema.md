@@ -1,8 +1,10 @@
 # Checkpoint Bundle Schema (`bundle.json`)
 
-> **Status:** v5 requires an SLH-DSA-SHA2-256s checkpoint signature in
-> addition to the BJJ statement and the signed append and SMT-root attestations.
-> Historical rows without the SLH-DSA signature remain local audit history.
+> **Status:** v6 (ADR-0048 step 4). A checkpoint covers one shard's depth-20
+> BLAKE3 snapshot tree and carries **one** signature, SLH-DSA-SHA2-256s.
+> Bundles of schema v5 and older bound a Poseidon snapshot root and Baby
+> Jubjub signatures; the node no longer emits them and `verify.js` refuses
+> them by name.
 
 `docs/court-evidence.md` §3 documents:
 
@@ -10,163 +12,170 @@
 node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex>
 ```
 
-This file specifies the wire format of `<bundle.json>` so the
-JavaScript verifier in `verifiers/javascript/verify.js` and the
-producer in `src-tauri/src/api/checkpoint_bundle.rs` agree on
-the same bytes.
+This file specifies the wire format of `<bundle.json>` so the JavaScript
+verifier in `verifiers/javascript/verify.js` and the producer in
+`src-tauri/src/api/checkpoint_bundle.rs` agree on the same bytes. The
+digest recipes are `olympus_crypto::checkpoint_v6`, re-derived
+independently in `verifiers/javascript/checkpoint_v6.js`; both are pinned by
+`verifiers/test_vectors/checkpoint_v6_vectors.json`.
 
 ## Producer
 
 The bundle is produced by the admin-gated route:
 
 ```
-GET /admin/checkpoints/{id}/bundle
+GET /api/admin/checkpoints/{id}/bundle
 Headers: x-admin-key: <OLYMPUS_ADMIN_KEY>
 ```
 
-`{id}` is the `own_checkpoints.id` UUID returned from the anchoring
-cron's tick log or `GET /admin/checkpoints`. The response body is a
-`bundle.json` document conforming to this schema.
+`{id}` is the `own_checkpoints.id` UUID, as listed by `GET /monitor/checkpoints`
+or logged by the anchoring cron. Before emitting, the node verifies the
+append path, the SLH-DSA signature (under a pinned key, else its own key when
+the key ID matches) and the Ed25519 signature. It answers `409` for a format
+1 or 2 row (pre-BLAKE3), a malformed row, or a row without an Ed25519
+signature.
 
-## Schema (v5)
+## Schema (v6)
 
-All numeric fields the cryptography commits to are **strings**, never
-JSON numbers, to avoid IEEE-754 rounding on a 64-bit BigInt round-trip
-through `JSON.parse`. Decimal field elements are canonical (`0` or a
-non-zero digit followed by digits, with value below the BN254 scalar modulus).
-Hex fields are lowercase, no `0x` prefix, no whitespace.
+Integers the cryptography commits to are **strings** of canonical decimal
+digits (`0`, or a non-zero digit followed by digits, at most `2^64 - 1`),
+never JSON numbers, so a JavaScript reader cannot round them. Hex fields are
+lowercase, without `0x` or whitespace. Every object has exactly the keys
+below; `verify.js` rejects a missing or extra key.
 
 ```json
 {
-  "schema":  "olympus-checkpoint-bundle/v5",
+  "schema": "olympus-checkpoint-bundle/v6",
   "checkpoint": {
-    "id":                     "<uuid>",
-    "format_version":         "2",
-    "checkpoint_scope":       "shard",
-    "shard_id":               "<1–128 ASCII alphanumeric, colon, dot, underscore, or hyphen>",
-    "ledger_root":            "<decimal Fr>",
-    "tree_size":              "<decimal integer>",
-    "checkpoint_timestamp":   "<decimal integer, unix seconds>",
-    "authority_pubkey_hash":  "<decimal Fr>"
+    "id": "<uuid>",
+    "format_version": "3",
+    "checkpoint_scope": "shard",
+    "shard_id": "<1-128 ASCII alphanumeric, colon, dot, underscore or hyphen>",
+    "snapshot_root": "<64 hex: BLAKE3 snapshot tree root>",
+    "size": "<decimal: records the root covers>",
+    "signed_at_unix": "<decimal: Unix seconds>",
+    "prior_root": "<64 hex: the root at size - 1>",
+    "blake3_smt_root": "<64 hex: the shard's parser-SMT subtree root>"
   },
-  "bjj_eddsa_poseidon": {
-    "scheme":     "BabyJubJub-EdDSA-Poseidon",
-    "pubkey": {
-      "x": "<decimal Fr>",
-      "y": "<decimal Fr>"
-    },
-    "signature": {
-      "r8x": "<decimal Fr>",
-      "r8y": "<decimal Fr>",
-      "s":   "<decimal Fr>"
-    },
-    "message": "<decimal Fr>",
-    "message_doc": "BJJ-EdDSA signs Fr_le(BLAKE3(OLY:CHECKPOINT:STATEMENT:V2 || version_u8 || lp(scope) || lp(shard_id) || lp(ledger_root_dec) || tree_size_i64be || checkpoint_timestamp_i64be || lp(authority_pubkey_hash_dec)))."
+  "append": {
+    "append_leaf": "<64 hex: the leaf at index size - 1>",
+    "append_siblings": ["<64 hex>", "... 20 entries, leaf to root"],
+    "append_bits": [0, "... 20 entries, each 0 or 1, leaf to root"]
   },
-  "append_transition": {
-    "scheme": "Poseidon-one-leaf-append + BabyJubJub-EdDSA",
-    "previous_root_hex": "<64 lowercase hex chars>",
-    "current_root": "<decimal Fr; equals checkpoint.ledger_root>",
-    "previous_tree_size": "<decimal integer>",
-    "current_tree_size": "<decimal integer; equals checkpoint.tree_size>",
-    "appended_leaf_hex": "<64 lowercase hex chars>",
-    "path": {
-      "path_elements": ["<64 lowercase hex chars>", "... 20 entries total"],
-      "path_indices": [0, "... 20 binary entries total"]
-    },
-    "signature": { "r8x": "<decimal Fr>", "r8y": "<decimal Fr>", "s": "<decimal scalar>" },
-    "message": "<decimal Fr>",
-    "message_doc": "Fold zero and appended_leaf over path to reconstruct the signed previous/current roots."
+  "digests": {
+    "statement": "<64 hex>",
+    "transition": "<64 hex>",
+    "smt_root": "<64 hex>",
+    "doc": "<text>"
   },
-  "smt_root_attestation": {
-    "scheme": "BLAKE3-CD-HS-ST-root + BabyJubJub-EdDSA",
-    "blake3_smt_root_hex": "<64 lowercase hex chars>",
-    "signature": { "r8x": "<decimal Fr>", "r8y": "<decimal Fr>", "s": "<decimal scalar>" },
-    "message": "<decimal Fr>",
-    "message_doc": "BJJ-EdDSA signs reduce_mod_l(BLAKE3(OLY:SMT:ROOT:V1 || lp(shard_id) || lp(ledger_root_be32) || lp(tree_size_u64be) || lp(blake3_smt_root_be32))). Independently ties the shard's BLAKE3 CD-HS-ST SMT subtree root to this checkpoint's (ledger_root, tree_size)."
+  "pq_signature": {
+    "suite": "slh-dsa-sha2-256s",
+    "key_id_hex": "<64 hex>",
+    "signature_hex": "<59,584 hex: 29,792 bytes>",
+    "doc": "<text>"
   },
   "ed25519": {
-    "scheme":         "Ed25519 (RFC 8032)",
-    "pubkey_hex":     "<64 hex chars>",
-    "signature_hex":  "<128 hex chars>",
-    "message_hex":    "<64 hex chars: anchor_hash>",
-    "message_doc": "Ed25519 signs `anchor_hash`. Verify with any RFC 8032 implementation: ed25519_verify(pubkey, signature, anchor_hash)."
+    "scheme": "Ed25519 (RFC 8032)",
+    "pubkey_hex": "<64 hex>",
+    "signature_hex": "<128 hex>",
+    "message_hex": "<64 hex: equals anchor_hash.value_hex>",
+    "message_doc": "<text>"
   },
   "anchor_hash": {
     "algorithm": "BLAKE3",
-    "domain":    "OLY:CHECKPOINT_ANCHOR:V2",
-    "value_hex": "<64 hex chars>",
-    "recompute_doc": "BLAKE3(OLY:CHECKPOINT_ANCHOR:V2 || version_u8 || lp(scope) || lp(shard_id) || lp(ledger_root_dec) || tree_size_i64be || checkpoint_timestamp_i64be || lp(authority_pubkey_hash_dec) || lp(sig_r8x_dec) || lp(sig_r8y_dec) || lp(sig_s_dec))."
-  },
-  "pq_signature": {
-    "key_id_hex": "<64 lowercase hex characters>",
-    "signature_hex": "<59,584 lowercase hex characters>"
+    "domain": "OLY:CHECKPOINT_ANCHOR:V3",
+    "value_hex": "<64 hex>",
+    "recompute_doc": "<text>"
   }
 }
 ```
 
-In both v2 digest recipes, `lp(x)` is `u32_be(byte_length(x)) || x` and
-text values are UTF-8. `tree_size` and `checkpoint_timestamp` are encoded as
-eight-byte signed big-endian integers after the non-negative range check. The
-32-byte BLAKE3 statement digest is interpreted little-endian and reduced modulo
-the BN254 scalar field to obtain the BJJ message.
+## Digests
+
+`lp(x)` is `u32_be(byte_length(x)) || x`; text is UTF-8; `u64be` is eight
+bytes big-endian. Hashes enter as their 32 raw bytes.
+
+```text
+statement  = BLAKE3("OLY:SNAP:ROOT:V3" || lp(shard_id) || lp(snapshot_root)
+                    || u64be(size) || u64be(signed_at_unix))
+transition = BLAKE3("OLY:SNAPSHOT:PERSIST:V2" || lp(shard_id) || lp(prior_root)
+                    || lp(snapshot_root) || u64be(size))
+smt_root   = BLAKE3("OLY:SMT:ROOT:V2" || lp(shard_id) || lp(snapshot_root)
+                    || u64be(size) || lp(blake3_smt_root))
+
+key_id     = BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || public_key)
+pq_message = BLAKE3("OLY:CHECKPOINT:PQ:V1" || lp("slh-dsa-sha2-256s") || key_id
+                    || statement || transition || smt_root)
+signature  = SLH-DSA-SHA2-256s(pq_message), FIPS 205 context "OLY:CHECKPOINT:PQ:V1"
+
+anchor     = BLAKE3("OLY:CHECKPOINT_ANCHOR:V3" || pq_message || lp(signature))
+```
+
+The snapshot tree's leaf, node and empty-subtree hashes
+(`OLY:SNAP:LEAF:V1`, `OLY:SNAP:NODE:V1`, `OLY:SNAP:EMPTY:V1`) are in ADR-0048
+and `verifiers/javascript/snapshot_tree.js`.
 
 ## Field-by-field
 
-| Field | Source row column | Notes |
-|---|---|---|
-| `checkpoint.id` | `own_checkpoints.id` | UUID v4. |
-| `checkpoint.format_version` | `own_checkpoints.format_version` | Exactly `"2"`; no inferred default. |
-| `checkpoint.checkpoint_scope` | `own_checkpoints.checkpoint_scope` | Exactly `"shard"`. A per-shard snapshot is not advertised as a global ledger checkpoint. |
-| `checkpoint.shard_id` | `own_checkpoints.shard_id` | The shard whose snapshot tree the proof attests. |
-| `checkpoint.ledger_root` | `own_checkpoints.ledger_root` | Poseidon snapshot root, canonical decimal Fr. |
-| `checkpoint.tree_size` | `own_checkpoints.tree_size` | Non-negative i64, canonical decimal string. |
-| `checkpoint.checkpoint_timestamp` | `own_checkpoints.checkpoint_timestamp` | Non-negative i64 Unix seconds, canonical decimal string. |
-| `checkpoint.authority_pubkey_hash` | `own_checkpoints.authority_pubkey_hash` | Poseidon hash of BJJ pubkey coords, decimal Fr. |
-| `bjj_eddsa_poseidon.signature.r8x/r8y/s` | `own_checkpoints.sig_r8x/r8y/s` | All decimal Fr. |
-| `bjj_eddsa_poseidon.pubkey.x/y` | `own_checkpoints.authority_pubkey_x/y` | Pinned at emission and verified against `authority_pubkey_hash`, so historical export survives key rotation. |
-| `append_transition.*` | `own_checkpoints.transition_*` | Rebuilds the previous/current roots from the canonical leaf/path and verifies the authority's transition signature. |
-| `smt_root_attestation.blake3_smt_root_hex` | `own_checkpoints.blake3_smt_root` | The shard's BLAKE3 CD-HS-ST parser-bound SMT subtree root at this checkpoint's `(ledger_root, tree_size)`, ADR-0044. |
-| `smt_root_attestation.signature.r8x/r8y/s` | `own_checkpoints.blake3_smt_sig_r8x/r8y/s` | All decimal Fr. |
-| `smt_root_attestation.message` | recomputed | `reduce_mod_l(BLAKE3(OLY:SMT:ROOT:V1 \|\| …))`. Binds shard, ledger root, tree size, and the BLAKE3 root to one signature. |
-| `bjj_eddsa_poseidon.message` | recomputed | Little-endian BLAKE3 v2 statement digest reduced into BN254 Fr. It binds version, scope, shard, root, height, timestamp, and authority hash. |
-| `ed25519.pubkey_hex` | `own_checkpoints.ed25519_pubkey_hex` | Migration 0042. |
-| `ed25519.signature_hex` | `own_checkpoints.ed25519_signature_hex` | Migration 0042. Signed at `build_and_persist` time. |
-| `ed25519.message_hex` | `hex(own_checkpoints.anchor_hash)` | The Ed25519 signature is over the raw 32-byte anchor_hash bytes. |
-| `anchor_hash.value_hex` | `hex(own_checkpoints.anchor_hash)` | BLAKE3 `OLY:CHECKPOINT_ANCHOR:V2` domain digest. |
-| `pq_signature` | `own_checkpoints.pq_signature` | Required key identifier and 29,792-byte signature. |
+| Field                                      | Source                                                        | Notes                                                                                                                                                  |
+| ------------------------------------------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `checkpoint.id`                            | `own_checkpoints.id`                                          | UUID. Not signed.                                                                                                                                      |
+| `checkpoint.format_version`                | `own_checkpoints.format_version`                              | Exactly `"3"`.                                                                                                                                         |
+| `checkpoint.checkpoint_scope`              | `own_checkpoints.checkpoint_scope`                            | Exactly `"shard"`. A shard snapshot is not presented as a node-wide checkpoint.                                                                        |
+| `checkpoint.shard_id`                      | `own_checkpoints.shard_id`                                    | Bound by all three digests.                                                                                                                            |
+| `checkpoint.snapshot_root`                 | `own_checkpoints.ledger_root`                                 | The BLAKE3 snapshot root, lowercase hex.                                                                                                               |
+| `checkpoint.size`                          | `own_checkpoints.tree_size`                                   | Number of records the root covers.                                                                                                                     |
+| `checkpoint.signed_at_unix`                | `own_checkpoints.checkpoint_timestamp`                        | Bound by the statement digest.                                                                                                                         |
+| `checkpoint.prior_root`                    | `own_checkpoints.transition_original_root`                    | Snapshot root at `size - 1` (ADR-0031 append-only transition).                                                                                         |
+| `checkpoint.blake3_smt_root`               | `own_checkpoints.blake3_smt_root`                             | The shard's parser-bound SMT subtree root at the same instant (ADR-0044).                                                                              |
+| `append.*`                                 | `own_checkpoints.transition_leaf`, `transition_path`          | One-leaf append witness: folding the empty leaf gives `prior_root`, folding `append_leaf` gives `snapshot_root`, and the bits encode index `size - 1`. |
+| `digests.*`                                | recomputed by the node                                        | Convenience only. A verifier recomputes them and must not trust these values.                                                                          |
+| `pq_signature.key_id_hex`, `signature_hex` | `own_checkpoints.pq_signature`                                | The signer is named by key ID. The public key is **not** in the bundle.                                                                                |
+| `ed25519.*`                                | `own_checkpoints.ed25519_pubkey_hex`, `ed25519_signature_hex` | Ed25519 over the raw 32-byte anchor digest.                                                                                                            |
+| `anchor_hash.value_hex`                    | `own_checkpoints.anchor_hash`                                 | The digest submitted to external timestamping.                                                                                                         |
 
 ## Verification
 
-The JS verifier runs **six independent checks**:
+`verify.js` exits `2` for a malformed bundle, another schema version or bad
+arguments, `1` when a check fails, and `0` when all four pass:
 
-1. **Encoding and anchor reconstruction.** Reject mixed versions, invalid shard identifiers, non-canonical decimals, out-of-range field elements, and non-canonical hex. Recompute `BLAKE3(OLY:CHECKPOINT_ANCHOR:V2 || …)` from the complete scoped statement and signature and assert it equals `anchor_hash.value_hex`.
-2. **Ed25519.** `ed25519_verify(pubkey_hex, signature_hex, anchor_hash bytes)`. RFC 8032 verify.
-3. **BJJ-EdDSA-Poseidon.** Reconstruct the complete v2 message from version, scope, shard, root, height, timestamp, and authority hash; then check `8·S·B == 8·R + 8·hRAM·A` on Baby Jubjub. Pubkey coordinates must additionally hash to `authority_pubkey_hash`.
-4. **Append consistency.** Fold an empty leaf and the appended leaf over the same depth-20 Poseidon path, require the results to equal the previous and current roots, require the sizes to differ by one, bind the leaf-to-root direction bits to `tree_size - 1`, and verify the domain-separated transition signature.
-5. **BLAKE3 SMT root attestation (ADR-0044).** Recompute `reduce_mod_l(BLAKE3(OLY:SMT:ROOT:V1 || lp(shard_id) || lp(ledger_root) || lp(tree_size) || lp(blake3_smt_root)))` from the checkpoint's own authenticated shard/root/size fields and the bundle's `blake3_smt_root_hex`, then verify the domain-separated BJJ signature over it — the checkpoint's Poseidon root and the shard's BLAKE3 CD-HS-ST SMT root are tied to the same `(ledger_root, tree_size)` instant, so neither can be replayed against the other.
-6. **SLH-DSA.** Read the 64-byte public key from a trusted source outside the
-   bundle and pass it with `--pq-public-key`. The key ID is
-   `BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || raw_public_key)`. Verify the signature
-   in FIPS 205 context `OLY:CHECKPOINT:PQ:V1` over BLAKE3 of that context, the
-   length-prefixed suite `slh-dsa-sha2-256s`, the 32-byte key ID, and the
-   unreduced statement, append-transition, and SMT-root digests in order.
+1. **Digests.** Recompute `statement`, `transition` and `smt_root` from the
+   `checkpoint` fields and require the `digests` block to state the same
+   values.
+2. **Checkpoint.** `size` must be at least 1. The append path must fold the
+   empty leaf to `prior_root` and `append_leaf` to `snapshot_root` with bits
+   encoding index `size - 1`. Then the SLH-DSA signature is verified under
+   the 64-byte public key passed with `--pq-public-key`, which the caller
+   obtained from a trusted source outside the bundle; its key ID must equal
+   `pq_signature.key_id_hex`. Failures carry the reason codes of
+   `olympus_crypto::checkpoint_v6` (`empty_checkpoint`, `append:…`,
+   `signature:…`).
+3. **Anchor.** Recompute `anchor` and require it to equal
+   `anchor_hash.value_hex`.
+4. **Ed25519.** `ed25519.message_hex` must equal the anchor, and the
+   signature must verify under strict RFC 8032 rules. The Ed25519 key is the
+   one the bundle names, so this shows which Ed25519 key signed the anchor,
+   not that the key is trusted.
 
-The result uses a static, present-time key pin. The existing anchor hash
-continues to identify the classical anchor statement. It supplies no
-independent observation time for the new SLH-DSA signature.
+The SLH-DSA check uses a static, present-time pin: the verifier has no key
+validity windows, so it does not show that the key was authorised at
+`signed_at_unix`. External timestamps over `anchor_hash.value_hex` (RFC 3161,
+Rekor, OpenTimestamps; `docs/court-evidence.md` §3) are checked separately.
 
-Optional check (operator-side, not in the JS verifier itself):
-- The JS verifier prints `ledger_root`, `tree_size`, and `anchor_hash.value_hex` so the operator can independently look up the RFC 3161 / Rekor / OTS receipts for the same `anchor_hash` and verify those out-of-band, per court-evidence.md §3 commands 4–6.
+A record's inclusion under a checkpoint uses the same signature with the
+record's own path (`verifyRecord` in `checkpoint_v6.js`); this bundle carries
+only the append witness.
 
 ## Why these fields, not a freer envelope
 
-Every column above is **the byte sequence the underlying cryptography commits to**. Adding a field to `bundle.json` after the fact does not re-sign anything; reading a different column or trimming whitespace will silently invalidate the signature. The schema is deliberately minimal:
+Every signed field is the byte sequence the cryptography commits to. Adding a
+field after the fact signs nothing new, and reading a different column or
+trimming whitespace invalidates the signature. So:
 
-- No human-readable formatting (timestamps stay numeric).
-- No JSON numbers for cryptographic field elements.
-- Explicit scope and shard labels, so a shard snapshot cannot be presented as a node-global checkpoint.
-- No nesting beyond the top-level scheme groupings, so a reader can audit which group contributes to which check.
-- The `*_doc` fields are documentation **only** — they MUST NOT participate in any hash or signature recomputation.
+- no human-readable formatting (times stay numeric);
+- no JSON numbers for committed integers;
+- explicit scope and shard, so a shard snapshot cannot pass as a node-wide checkpoint;
+- the `*doc` fields are documentation only and take part in no digest.
 
-A future incompatible schema MUST bump the bundle version; producer and verifiers MUST continue to refuse mixed versions.
+An incompatible change bumps the schema version, and producer and verifiers
+refuse mixed versions.

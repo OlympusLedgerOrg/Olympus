@@ -186,7 +186,18 @@ async fn get_latest_checkpoint(State(state): State<AppState>) -> Result<Response
                 .body(Body::from(bytes))
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("response: {e}")))
         }
-        Ok(None) => Err(err(StatusCode::NOT_FOUND, "No checkpoint data yet")),
+        // A format-3 checkpoint exists but wire v4 cannot carry it: say the
+        // export is paused (a peer records the 503 as a pull error) rather
+        // than claim an empty history, which a peer treats as nothing to do.
+        Ok(None) => match crate::anchoring::own_checkpoint::fetch_latest_gossipable(pool).await {
+            Ok(Some(_)) => Err(err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Checkpoint export is paused: this node signs format-3 (BLAKE3/SLH-DSA) \
+                 checkpoints, which federation wire v4 cannot carry, until wire v5.",
+            )),
+            Ok(None) => Err(err(StatusCode::NOT_FOUND, "No checkpoint data yet")),
+            Err(e) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, &e)),
+        },
         Err(e) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, &e)),
     }
 }

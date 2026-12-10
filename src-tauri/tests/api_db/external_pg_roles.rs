@@ -375,6 +375,45 @@ async fn external_role_lifecycle_attests_real_sessions_and_tears_down_migrator()
         .execute(&mut *dml)
         .await
         .expect("runtime DELETE grant");
+    // The BLAKE3 snapshot writer's own statements (`api/ingest/files/snapshot.rs`),
+    // verbatim: the lineage check reads `snapshot_suite`, and the record
+    // update writes it. Column privileges are checked when the statement is
+    // planned, so a missing grant fails here even though no row matches.
+    let legacy_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ingest_records \
+         WHERE shard_id = $1 \
+           AND snapshot_committed = TRUE \
+           AND snapshot_suite IS DISTINCT FROM $2",
+    )
+    .bind("runtime-acl-shard")
+    .bind(olympus_tauri_lib::zk::snapshot::SNAPSHOT_SUITE_BLAKE3)
+    .fetch_one(&mut *dml)
+    .await
+    .expect("snapshot lineage check needs SELECT on snapshot_suite");
+    assert_eq!(legacy_rows, 0);
+    sqlx::query(
+        "UPDATE ingest_records SET \
+             chunk_hashes = $1, \
+             original_root = $2, \
+             snapshot_root = $3, \
+             snapshot_index = $4, \
+             snapshot_size = $5, \
+             snapshot_path = $6, \
+             snapshot_suite = $7, \
+             snapshot_committed = TRUE \
+         WHERE proof_id = $8",
+    )
+    .bind(serde_json::json!([]))
+    .bind("00".repeat(32))
+    .bind("00".repeat(32))
+    .bind(0_i64)
+    .bind(1_i64)
+    .bind(serde_json::json!({"path_elements": [], "path_indices": []}))
+    .bind(olympus_tauri_lib::zk::snapshot::SNAPSHOT_SUITE_BLAKE3)
+    .bind("runtime-acl-missing-proof")
+    .execute(&mut *dml)
+    .await
+    .expect("snapshot record update needs UPDATE on snapshot_suite");
     dml.rollback().await.expect("rollback runtime DML probe");
 
     for (sql, operation) in [

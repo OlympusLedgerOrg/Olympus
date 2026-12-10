@@ -6,7 +6,7 @@
 //! credential carries OLY:SBT:QUORUM:V3 SLH-DSA approvals only
 //! (`olympus_crypto::sbt_pq`, `api::credentials::pq::verify_quorum_v3`); the
 //! Baby Jubjub `OLY:SBT:QUORUM:V2` co-signatures, their message and their
-//! `credential_quorum_signatures` table were removed with migration 0068.
+//! `credential_quorum_signatures` table were removed with migration 0069.
 //! [`QUORUM_THRESHOLD_ENV`] still sets the default `M` for a new credential.
 
 use ark_bn254::Fr;

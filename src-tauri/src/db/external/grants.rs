@@ -256,6 +256,7 @@ pub(super) const EXTERNAL_PG_COLUMN_GRANTS: &[ExternalPgColumnGrant] = &[
             "snapshot_size",
             "snapshot_path",
             "snapshot_sig",
+            "snapshot_suite",
             "snapshot_committed",
             "smt_committed",
         ],

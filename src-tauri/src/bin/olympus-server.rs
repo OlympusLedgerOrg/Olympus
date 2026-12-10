@@ -253,8 +253,6 @@ async fn main() {
             pool.clone(),
             app_state.anchoring.clone(),
             app_state.anchor_http.clone(),
-            state::secret_bytes(&app_state.bjj_authority_key).copied(),
-            app_state.bjj_authority_pubkey,
         )
     });
     let _ots_upgrade_cron = app_state.pool.as_ref().map(|pool| {

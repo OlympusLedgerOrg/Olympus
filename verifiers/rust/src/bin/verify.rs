@@ -12,7 +12,7 @@
 //!     --canonicalization-receipt-file <receipt.b64> \
 //!     --source-commitment <64 lowercase hex> \
 //!     --smt-evidence <monitor-proof-blake3.json> \
-//!     --authority-x <decimal> --authority-y <decimal>
+//!     --pq-public-key <128 lowercase hex>
 //! ```
 //!
 //! Exits 0 on accept, 1 on clean reject, 2 on malformed inputs / parse error.
@@ -24,7 +24,6 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use olympus_verifier::canonicalization::{self, CanonicalizationError};
-use olympus_verifier::pedersen::{parse_dec, Curve, Point};
 
 #[derive(Parser)]
 #[command(
@@ -56,19 +55,16 @@ struct VerifyCanonicalizationArgs {
     source_commitment: String,
 
     /// Path to the JSON body of `GET /monitor/proof/blake3/{content_hash}`
-    /// for the canonical record: the existence proof, the shard root and its
-    /// `SmtRootAttestation` signature.
+    /// for the canonical record: the existence proof, the shard root and the
+    /// format-3 checkpoint whose SLH-DSA signature covers it.
     #[arg(long = "smt-evidence")]
     smt_evidence: PathBuf,
 
-    /// Pinned checkpoint-authority Baby Jubjub public key, x coordinate (decimal).
-    /// Obtain it out of band; the evidence file is never trusted for it.
-    #[arg(long = "authority-x")]
-    authority_x: String,
-
-    /// Pinned checkpoint-authority Baby Jubjub public key, y coordinate (decimal).
-    #[arg(long = "authority-y")]
-    authority_y: String,
+    /// Pinned SLH-DSA-SHA2-256s checkpoint public key (64 bytes) as 128
+    /// lowercase hexadecimal characters. Obtain it out of band; the evidence
+    /// file names its signer only by key ID and is never trusted for the key.
+    #[arg(long = "pq-public-key")]
+    pq_public_key: String,
 }
 
 fn main() -> ExitCode {
@@ -79,11 +75,19 @@ fn main() -> ExitCode {
 }
 
 fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
-    let (Some(x), Some(y)) = (parse_dec(&args.authority_x), parse_dec(&args.authority_y)) else {
-        eprintln!("ERROR: --authority-x and --authority-y must be decimal integers");
+    let pinned = &args.pq_public_key;
+    if pinned.len() != 2 * olympus_verifier::slh_dsa::PUBLIC_KEY_LEN
+        || !pinned
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        eprintln!(
+            "ERROR: --pq-public-key must be exactly {} lowercase hexadecimal characters",
+            2 * olympus_verifier::slh_dsa::PUBLIC_KEY_LEN
+        );
         return ExitCode::from(2);
-    };
-    let authority = Point { x, y };
+    }
+    let public_key = hex::decode(pinned).expect("validated lowercase hex");
     let encoded_receipt = match read_bounded_utf8(
         &args.canonicalization_receipt_file,
         canonicalization::MAX_RECEIPT_BASE64_BYTES,
@@ -112,28 +116,27 @@ fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
         Err(error) => return fail_canonicalization(error),
     };
 
-    let curve = Curve::baby_jubjub();
     match canonicalization::verify_receipt_inclusion(
         &encoded_receipt,
         &args.source_commitment,
         &proof,
         &root,
-        &curve,
-        &authority,
+        &public_key,
     ) {
         Ok(verified) => {
             println!(
-                "OK: canonical JSON is committed under a shard root the pinned authority signed\n     \
+                "OK: canonical JSON is committed under a shard root the pinned checkpoint key signed\n     \
                  guest image id:    {}\n     source commitment: {}\n     canonical digest:  {}\n     \
-                 shard:             {}\n     shard root:        {}\n     ledger root:       {}\n     \
-                 tree size:         {}",
+                 shard:             {}\n     shard root:        {}\n     snapshot root:     {}\n     \
+                 size:              {}\n     signer key id:     {}",
                 verified.image_id,
                 hex::encode(verified.source_commitment),
                 hex::encode(verified.canonical_digest),
-                root.shard_id,
-                hex::encode(root.blake3_smt_root),
-                hex::encode(root.ledger_root),
-                root.tree_size,
+                root.checkpoint.shard_id,
+                hex::encode(root.checkpoint.blake3_smt_root),
+                hex::encode(root.checkpoint.snapshot_root),
+                root.checkpoint.size,
+                hex::encode(root.key_id),
             );
             ExitCode::SUCCESS
         }
@@ -145,7 +148,8 @@ fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
     }
 }
 
-/// Bound on the evidence file: 256 siblings as JSON byte arrays are ~40 KiB.
+/// Bound on the evidence file: 256 siblings as JSON byte arrays (~40 KiB) plus
+/// a hex SLH-DSA-SHA2-256s signature (~58 KiB).
 const MAX_EVIDENCE_BYTES: usize = 1024 * 1024;
 
 fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Result<String, String> {

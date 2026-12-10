@@ -146,7 +146,17 @@ pub(super) async fn get_mmd_evidence(
         })?;
 
     let (snapshot_index, snapshot_size) = match (row.snapshot_index, row.snapshot_size) {
-        (Some(i), Some(s)) => (i, s),
+        (Some(i), Some(s))
+            if row.snapshot_suite == Some(crate::zk::snapshot::SNAPSHOT_SUITE_BLAKE3) =>
+        {
+            (i, s)
+        }
+        (Some(_), Some(_)) => {
+            return Err(err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                crate::api::ingest::snapshot_evidence::PRE_BLAKE3_RECORD,
+            ))
+        }
         _ => {
             return Err(err(
                 StatusCode::SERVICE_UNAVAILABLE,

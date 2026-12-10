@@ -1,13 +1,15 @@
-//! Poseidon-snapshot persistence stage: per-shard advisory lock + the
-//! in-transaction snapshot build/sign/UPDATE. Moved verbatim out of
-//! `files.rs` (pure code motion).
+//! Snapshot persistence stage: per-shard advisory lock + the in-transaction
+//! BLAKE3 snapshot build and UPDATE (ADR-0048 step 4). Records are not signed
+//! here; a checkpoint signs the root later.
 
 use axum::http::StatusCode;
 
 use crate::api::ingest::*;
 use crate::zk::chunk::{chunk_tree_from_bytes, fr_to_hex};
 use crate::zk::segment::SegmentManifest;
-use crate::zk::snapshot::{snapshot_new_record, LedgerSnapshot};
+use crate::zk::snapshot::{
+    record_leaf, snapshot_new_record, LedgerSnapshot, SNAPSHOT_SUITE_BLAKE3,
+};
 
 /// `classid` for the per-shard snapshot advisory lock, taken in the two-int
 /// `pg_advisory_xact_lock(int4, int4)` form (audit finding 8).
@@ -18,7 +20,7 @@ use crate::zk::snapshot::{snapshot_new_record, LedgerSnapshot};
 /// regardless of bit values. The objid half is derived from the shard.
 const SNAPSHOT_LOCK_CLASSID: i32 = 0x4F4C_5331; // "OLS1" — Olympus Ledger Snapshot v1
 
-/// Compute the depth-20 Poseidon snapshot for a newly-committed file and
+/// Compute the depth-20 BLAKE3 snapshot for a newly-committed file and
 /// UPDATE the just-INSERTed row with the result. Runs inside the caller's
 /// transaction so the INSERT and the snapshot persistence are atomic — a
 /// row never ends up half-written (record present, snapshot columns NULL).
@@ -28,13 +30,13 @@ const SNAPSHOT_LOCK_CLASSID: i32 = 0x4F4C_5331; // "OLS1" — Olympus Ledger Sna
 /// concurrent commits assign monotonic `snapshot_index` values without
 /// colliding. Different shards never block each other.
 ///
-/// Errors are returned as `ApiError` (HTTP 500). Because the caller has
+/// Errors are returned as `ApiError` (HTTP 500, or 409 for a shard from the
+/// retired Poseidon lineage). Because the caller has
 /// not yet committed, propagating an error rolls back the INSERT — the
 /// ingest fails atomically rather than leaving an un-provable row behind.
 #[allow(clippy::too_many_arguments)] // cohesive ingest-snapshot inputs; a params struct would only obscure them
 pub(super) async fn build_snapshot_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    bjj_priv: &[u8; 32],
     blind_secret: Option<&[u8; 32]>,
     shard_id: &str,
     content_hash: &str,
@@ -42,9 +44,6 @@ pub(super) async fn build_snapshot_in_tx(
     bytes: &[u8],
     granularity: crate::zk::segment::RedactionGranularity,
 ) -> Result<Option<crate::zk::segment::SegmentFormat>, ApiError> {
-    use ark_bn254::Fr;
-    use ark_ff::PrimeField;
-
     let chunk_tree = chunk_tree_from_bytes(bytes).map_err(|e| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -70,15 +69,6 @@ pub(super) async fn build_snapshot_in_tx(
     // The route rejects a missing `blind_secret` with 503 for redaction-capable
     // inputs before this function. `None` is reserved for the intentional opaque
     // chunk path, so production cannot silently downgrade a candidate document.
-    let hex_to_fr = |h: &str| -> Option<Fr> {
-        let decoded = hex::decode(h).ok()?;
-        if decoded.len() > 32 {
-            return None;
-        }
-        let mut b = [0u8; 32];
-        b[32 - decoded.len()..].copy_from_slice(&decoded);
-        Some(Fr::from_be_bytes_mod_order(&b))
-    };
     let segment_manifest: Option<SegmentManifest> = blind_secret.and_then(|secret| {
         match crate::zk::segment::segment_document_with(bytes, secret, granularity) {
             Ok(m) => Some(m),
@@ -96,13 +86,48 @@ pub(super) async fn build_snapshot_in_tx(
     // caller is told they got: the format THIS ingest committed, or `None` when
     // the document could not be segmented and the chunk root stands instead.
     let committed_format = segment_manifest.as_ref().map(|m| m.format);
-    let (original_root, original_root_hex) = match segment_manifest
-        .as_ref()
-        .and_then(|m| hex_to_fr(&m.original_root_hex).map(|fr| (fr, m.original_root_hex.clone())))
-    {
-        Some((root_fr, hex)) => (root_fr, hex),
-        None => (chunk_tree.original_root, chunk_root_hex),
+    let original_root_hex = match segment_manifest.as_ref() {
+        Some(m) => m.original_root_hex.clone(),
+        None => chunk_root_hex,
     };
+    let new_leaf = record_leaf(content_hash, &original_root_hex).map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("snapshot: leaf for {content_hash}: {e}"),
+        )
+    })?;
+
+    // ADR-0048 clean break: a shard that already holds rows from the retired
+    // Poseidon snapshot lineage (`snapshot_suite IS NULL`) cannot be extended,
+    // because its indices and roots belong to a different tree. Pre-v1 the
+    // remedy is a fresh database, not a migration that rewrites ledger rows
+    // (the ledger is insert-only).
+    let legacy_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ingest_records \
+         WHERE shard_id = $1 \
+           AND snapshot_committed = TRUE \
+           AND snapshot_suite IS DISTINCT FROM $2",
+    )
+    .bind(shard_id)
+    .bind(SNAPSHOT_SUITE_BLAKE3)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("snapshot: check snapshot lineage: {e}"),
+        )
+    })?;
+    if legacy_rows > 0 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            &format!(
+                "shard {shard_id} holds {legacy_rows} record(s) from the retired Poseidon \
+                 snapshot tree; this node now uses the BLAKE3 tree (ADR-0048). Reset the \
+                 development database to start a fresh ledger."
+            ),
+        ));
+    }
 
     // Read existing leaves in their canonical insertion order. The
     // just-INSERTed row carries NULL original_root at this point, so the
@@ -113,24 +138,14 @@ pub(super) async fn build_snapshot_in_tx(
     // lock form, keyspace-disjoint from the SMT writer lock).
     //
     // The predicate MUST stay identical to the one in
-    // `anchoring::own_checkpoint::validate_canonical_snapshot`, which rebuilds
-    // this same leaf set to re-derive the root before it is checkpoint-signed.
-    // `new_leaf_index` below is this query's row count, so any row this query
-    // counts but the validator does not shifts every later index up by one, and
-    // the validator then rejects the shard with
-    //   "snapshot indices are not contiguous at position 0 (stored 1)"
-    // which permanently halts own-checkpoint production for that shard.
-    //
-    // This previously filtered on `original_root IS NOT NULL` alone, with
-    // `ORDER BY snapshot_index ASC NULLS LAST` and a comment asserting no
-    // un-indexed row should survive the atomic pipeline. A row carrying an
-    // `original_root` but no committed snapshot index — a partially written or
-    // back-filled record — is exactly that case, and it was counted here and
-    // skipped there. The two `NULL` guards are what make the row counts agree;
-    // with `snapshot_index IS NOT NULL` asserted, `NULLS LAST` is dead and the
-    // ordering is now the validator's plain `snapshot_index ASC`.
-    let existing_roots: Vec<String> = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT original_root FROM ingest_records \
+    // `anchoring::own_checkpoint::load_shard_leaves`, which rebuilds this same
+    // leaf set to re-derive the root before it is checkpoint-signed.
+    // `snapshot_new_record` takes this query's row count as the new index, so a
+    // row counted here but not there shifts every later index and halts
+    // checkpointing for the shard. The `NULL` guards are what make the row
+    // counts agree.
+    let existing: Vec<(String, String)> = sqlx::query_as(
+        "SELECT content_hash, original_root FROM ingest_records \
          WHERE shard_id = $1 \
            AND snapshot_committed = TRUE \
            AND snapshot_index IS NOT NULL \
@@ -145,77 +160,26 @@ pub(super) async fn build_snapshot_in_tx(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("snapshot: read existing leaves: {e}"),
         )
-    })?
-    .into_iter()
-    .flatten()
-    .collect();
-
-    let mut existing_leaves: Vec<Fr> = Vec::with_capacity(existing_roots.len());
-    for h in &existing_roots {
-        let decoded =
-            match hex::decode(h) {
-                Ok(v) => v,
-                // A non-hex stored root is DB corruption. Skipping it would shrink
-                // the filtered length and shift `new_leaf_index` (computed below),
-                // producing a non-canonical snapshot chain — the same hazard the
-                // oversized check guards against. Fail closed for consistency.
-                Err(_) => return Err(err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "snapshot: stored original_root is not valid hex; refusing to build snapshot",
-                )),
-            };
-        // `original_root` is always 32-byte `fr_to_hex` output. An oversized
-        // value can only be DB corruption. Fail closed rather than silently
-        // dropping it: dropping would shift `new_leaf_index` (computed from the
-        // filtered length below) and produce a non-canonical snapshot chain.
-        if decoded.len() > 32 {
-            return Err(err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!(
-                    "snapshot: stored original_root is {} bytes (> 32); refusing to build snapshot",
-                    decoded.len()
-                ),
-            ));
-        }
-        let mut bytes = [0u8; 32];
-        let off = 32usize - decoded.len();
-        bytes[off..].copy_from_slice(&decoded);
-        existing_leaves.push(Fr::from_be_bytes_mod_order(&bytes));
-    }
-    let new_leaf_index = existing_leaves.len() as u64;
-
-    // The signing time is folded into the V2 signing digest, so the stored
-    // timestamp is authenticated by the snapshot signature itself. Relying
-    // parties use it to evaluate the authority key's trust window at signing
-    // time (retired-key verification — docs/key-rotation.md).
-    // Fail closed if the clock is unreadable (set before 1970): a signed
-    // snapshot asserting a fabricated 1970 signing time would be a valid,
-    // non-repudiable signature over a false claim, permanently poisoning an
-    // append-only row (no issuer window covers 0, so verification would
-    // report Invalid forever, for the wrong reason).
-    let signed_at_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .map_err(|_| {
+    })?;
+    // A stored value that is not a canonical 32-byte hash is corruption.
+    // Skipping it would shift the new index and fork the chain, so fail closed.
+    let existing_leaves = existing
+        .iter()
+        .map(|(ch, or)| record_leaf(ch, or))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "snapshot: system clock is before the unix epoch; refusing to sign a \
-                 snapshot with a fabricated signing time",
+                &format!(
+                    "snapshot: stored leaf is not canonical ({e}); refusing to build snapshot"
+                ),
             )
         })?;
-    let snap: LedgerSnapshot = snapshot_new_record(
-        bjj_priv,
-        &existing_leaves,
-        original_root,
-        new_leaf_index,
-        content_hash,
-        &original_root_hex,
-        signed_at_unix,
-    )
-    .map_err(|e| {
+
+    let snap: LedgerSnapshot = snapshot_new_record(&existing_leaves, new_leaf).map_err(|e| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("snapshot: build/sign for {content_hash}: {e}"),
+            &format!("snapshot: build for {content_hash}: {e}"),
         )
     })?;
 
@@ -224,25 +188,10 @@ pub(super) async fn build_snapshot_in_tx(
         "path_indices": snap.path_indices,
     });
 
-    // BJJ signature is three field-element hex strings; serialise as a
-    // self-describing JSON object so the existing TEXT `snapshot_sig`
-    // column carries the triple without a schema change. Verifier parses
-    // the same shape. `signed_at` selects the V2 signing digest on the
-    // verifier side — historical rows without it verify via the legacy V1
-    // digest, so no migration of existing rows is needed.
-    let snapshot_sig_json = serde_json::json!({
-        "alg": SNAPSHOT_SIG_ALG,
-        "r8x": snap.signature_r8x,
-        "r8y": snap.signature_r8y,
-        "s":   snap.signature_s,
-        "signed_at": snap.signed_at_unix,
-    })
-    .to_string();
-
     // `snapshot_committed = TRUE` records that the snapshot write completed
     // (audit finding 2); under this atomic pipeline it is always TRUE once the
-    // enclosing tx commits. (The cached `zk_bundle` this used to clear was
-    // dropped with the Groth16 columns in migration 0065, ADR-0045.)
+    // enclosing tx commits. `snapshot_sig` stays NULL: records carry no
+    // signature of their own (ADR-0048), a checkpoint signs the root.
     sqlx::query(
         "UPDATE ingest_records SET \
              chunk_hashes = $1, \
@@ -251,7 +200,7 @@ pub(super) async fn build_snapshot_in_tx(
              snapshot_index = $4, \
              snapshot_size = $5, \
              snapshot_path = $6, \
-             snapshot_sig = $7, \
+             snapshot_suite = $7, \
              snapshot_committed = TRUE \
          WHERE proof_id = $8",
     )
@@ -261,7 +210,7 @@ pub(super) async fn build_snapshot_in_tx(
     .bind(snap.snapshot_index as i64)
     .bind(snap.snapshot_size as i64)
     .bind(&snapshot_path_json)
-    .bind(&snapshot_sig_json)
+    .bind(SNAPSHOT_SUITE_BLAKE3)
     .bind(proof_id)
     .execute(&mut **tx)
     .await
