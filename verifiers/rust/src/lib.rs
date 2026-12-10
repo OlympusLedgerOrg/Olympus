@@ -39,6 +39,10 @@ pub mod sbt_quorum;
 /// ADR-0030 V3 signed-Merkle redaction bundle offline verifier (Phase 3).
 pub mod redaction;
 
+/// SLH-DSA-SHA2-256s (FIPS 205) verification, shared by the post-quantum
+/// credential and checkpoint verifiers (ADR-0048).
+pub mod slh_dsa;
+
 /// Node-hash domain prefix and separator — must match
 /// `crates/olympus-crypto/src/lib.rs` (`NODE_PREFIX`, `SEP`), the authority.
 const NODE_PREFIX: &[u8] = b"OLY:NODE:V1";
