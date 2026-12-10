@@ -421,3 +421,25 @@ RUSTSEC-2026-0459
 # delete this entry. Appears in the root, clients/cli, clients/python/native,
 # fuzz, verifiers/rust and verifiers/rust/fuzz lockfiles.
 RUSTSEC-2026-0620
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 2026-12-10 — RUSTSEC-2026-0664 patched everywhere except the pinned guest
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# RUSTSEC-2026-0664 — ark-crypto-primitives 0.5.0: `MultiPath::verify`
+# accepts a Merkle multi-proof in which only the first opening is valid
+# (CVSS 7.5, published 2026-12-09; fixed in 0.5.1 / 0.6.1).
+#
+# The root, verifiers/rust, verifiers/rust/fuzz and canonicalization
+# host-tools lockfiles moved to 0.5.1 with
+# `cargo update -p ark-crypto-primitives@0.5.0 --precise 0.5.1`. The patch
+# changes only `src/merkle_tree/mod.rs`; no `MultiPath` caller exists in
+# Olympus, risc0-zkvm 3.1.0, risc0-groth16 3.0.6 or ark-groth16 0.5.0, so no
+# behaviour change is expected. 0.5.0 is also yanked, so its warning clears.
+#
+# The zkVM guest lockfile deliberately stays at 0.5.0: its ELF is a
+# committed, byte-reproducible artifact built in a digest-pinned Docker image
+# (RISC0_BUILD_LOCKED=1). Moving it requires rebuilding the ELF, image ID,
+# cycle report and receipt fixture in the same change. That lockfile carries a
+# scoped `cargo-audit-ignore.txt` for this ID; retire it with the next guest
+# rebuild.
