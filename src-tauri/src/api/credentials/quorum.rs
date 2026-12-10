@@ -21,6 +21,10 @@ pub(super) struct QuorumBuilt {
     pub(super) signers_json: serde_json::Value,
     pub(super) collected: Vec<CollectedSignature>,
     pub(super) status: QuorumStatus,
+    /// ADR-0048 OLY:SBT:QUORUM:V3: one SLH-DSA key per pinned signer, and
+    /// the approvals collected over that roster and the threshold.
+    pub(super) pq_roster_json: serde_json::Value,
+    pub(super) pq_approvals_json: serde_json::Value,
 }
 
 /// Validate the requested quorum parameters against the pinned signer-set size
@@ -68,6 +72,7 @@ pub(super) async fn build_quorum(
     pool: &sqlx::PgPool,
     bjj_key: &[u8; 32],
     bjj_pubkey: &BabyJubJubPubKey,
+    pq_key: &std::sync::Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>,
     commit_id_bytes: &[u8; 32],
     threshold_req: Option<u32>,
     holder_key: &str,
@@ -108,6 +113,31 @@ pub(super) async fn build_quorum(
         return Err(err(StatusCode::UNPROCESSABLE_ENTITY, &msg));
     }
 
+    // ADR-0048 step 3: every pinned signer also contributes its SLH-DSA key
+    // to the V3 roster. A signer without one (an unpinned peer) cannot make
+    // a V3 approval that anyone could check, so refuse rather than issue a
+    // quorum that could never verify.
+    let roster = pinned
+        .iter()
+        .map(|signer| super::pq::roster_key_for_signer(&signer.x, &signer.y))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
+    let local_pq_approval = super::pq::sign_quorum_v3(
+        std::sync::Arc::clone(pq_key),
+        *commit_id_bytes,
+        threshold,
+        roster.clone(),
+    )
+    .await
+    .map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("SLH-DSA quorum sign: {e}"),
+        )
+    })?;
+    #[allow(unused_mut)]
+    let mut pq_approvals = vec![local_pq_approval];
+
     // The issuing node's own quorum signature is always one of the signers.
     // The message binds threshold + the pinned set so neither can be altered
     // after issuance without invalidating it (audit R3-01).
@@ -143,11 +173,17 @@ pub(super) async fn build_quorum(
                 commitment_for_cosign,
                 threshold as usize,
                 &pinned,
+                &roster,
                 remaining,
             )
             .await
             {
-                Ok(mut remote) => collected.append(&mut remote),
+                Ok(remote) => {
+                    for (signature, approval) in remote {
+                        collected.push(signature);
+                        pq_approvals.push(approval);
+                    }
+                }
                 Err(e) => tracing::warn!("quorum: peer co-sign collection failed: {e}"),
             }
         }
@@ -176,11 +212,30 @@ pub(super) async fn build_quorum(
         ));
     }
 
+    let pq_outcome = super::pq::count_quorum_v3(commit_id_bytes, threshold, &roster, &pq_approvals);
+    if !pq_outcome.is_some_and(|outcome| outcome.satisfied()) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            &format!(
+                "federation quorum not reached: {} of {} required SLH-DSA approvals",
+                pq_outcome.map_or(0, |outcome| outcome.valid_approvals),
+                threshold
+            ),
+        ));
+    }
+
     Ok(QuorumBuilt {
         threshold: threshold as i32,
         signers_json: quorum::signers_to_json(&pinned),
         collected,
         status,
+        pq_roster_json: super::pq::roster_to_json(&roster),
+        pq_approvals_json: serde_json::to_value(&pq_approvals).map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("serialize approvals: {e}"),
+            )
+        })?,
     })
 }
 
