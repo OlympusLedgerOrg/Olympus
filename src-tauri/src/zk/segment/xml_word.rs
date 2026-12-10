@@ -73,7 +73,8 @@ pub type WordSpan = (usize, usize, usize);
 
 /// The tokenizer. `None` on invalid UTF-8 or unterminated markup — the caller
 /// treats that as "not an XML document this segmenter can commit", never as an
-/// empty document.
+/// empty document. Collection stops at [`MAX_REDACTION_SEGMENTS`] words, since
+/// one more word could not commit anyway.
 pub fn scan_word_spans(bytes: &[u8]) -> Option<Vec<WordSpan>> {
     if std::str::from_utf8(bytes).is_err() {
         return None;
@@ -97,6 +98,13 @@ pub fn scan_word_spans(bytes: &[u8]) -> Option<Vec<WordSpan>> {
             i += 1;
         }
         if i > start {
+            // The caller refuses `words + 1 > MAX_REDACTION_SEGMENTS`, so a
+            // document past the cap cannot commit. Stop here instead of
+            // collecting every word first: millions of one-byte words would
+            // otherwise grow this list to the document's size before the check.
+            if words.len() == MAX_REDACTION_SEGMENTS {
+                return Some(words);
+            }
             words.push((start, i, line));
         }
         // Skip the whitespace run, counting lines.

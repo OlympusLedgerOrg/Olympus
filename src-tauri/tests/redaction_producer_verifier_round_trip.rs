@@ -170,9 +170,11 @@ fn pdf_object_bundle_from_real_producer_is_accepted_by_offline_verifier() {
 /// result offline. This is the link the signed golden vectors cannot prove on
 /// their own — they are emitted by the same `produce_bundle` call, so this test
 /// and the vectors together cover both the producer and the three verifiers.
+#[cfg(feature = "xml-segmenter")]
 const SAMPLE_XML: &[u8] =
     b"<?xml version=\"1.0\"?>\n<report>\n  <patient>Alice</patient>\n  <note>keep</note>\n</report>\n";
 
+#[cfg(feature = "xml-segmenter")]
 #[test]
 fn xml_word_bundle_from_real_producer_is_accepted_by_offline_verifier() {
     let (manifest, artifact, v3) = produce(SAMPLE_XML, &[0]);
@@ -186,6 +188,7 @@ fn xml_word_bundle_from_real_producer_is_accepted_by_offline_verifier() {
     assert_eq!(verify(&bundle), Ok(()));
 }
 
+#[cfg(feature = "xml-segmenter")]
 #[test]
 fn xml_word_tampered_tag_breaks_the_skeleton_leaf() {
     let (_, mut artifact, v3) = produce(SAMPLE_XML, &[0]);
@@ -200,6 +203,7 @@ fn xml_word_tampered_tag_breaks_the_skeleton_leaf() {
     assert_eq!(verify(&bundle), Err(RejectReason("fold != original_root")));
 }
 
+#[cfg(feature = "xml-segmenter")]
 #[test]
 fn xml_word_skeleton_cannot_be_redacted() {
     let (manifest, artifact, v3) = produce(SAMPLE_XML, &[0]);

@@ -1283,7 +1283,8 @@ fn xml_skip_markup(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 /// Word spans `(start, end)` in document order. `None` on invalid UTF-8 or
-/// unterminated markup — never an empty word list.
+/// unterminated markup — never an empty word list. Stops at
+/// [`MAX_REDACTION_SEGMENTS`] words; the caller rejects the count anyway.
 fn xml_word_ranges(bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
     if std::str::from_utf8(bytes).is_err() {
         return None;
@@ -1304,6 +1305,13 @@ fn xml_word_ranges(bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
             i += 1;
         }
         if i > start {
+            // `xml_word_spans` refuses `words + 1 > MAX_REDACTION_SEGMENTS`,
+            // so the rest of the document cannot change the outcome. Stop at
+            // the cap: millions of one-byte words must not grow this list to
+            // the artifact's size before the count check runs.
+            if words.len() as u64 == MAX_REDACTION_SEGMENTS {
+                return Some(words);
+            }
             words.push((start, i));
         }
         while i < bytes.len() && is_xml_ws(bytes[i]) {
