@@ -1,35 +1,48 @@
-//! Checkpoint creation, storage, and exchange.
+//! Checkpoint exchange between peers: federation wire v5.
 //!
-//! Checkpoints carry a shard's signed BJJ statements and SLH-DSA evidence.
+//! A wire-v5 envelope carries one format-3 checkpoint (ADR-0048 step 4): the
+//! BLAKE3 snapshot root, its size and signing time, the signed prior root and
+//! parser-SMT root, the append witness for the newest leaf, and the single
+//! SLH-DSA-SHA2-256s signature. The signer is named only by its key ID, which
+//! the receiver matches against the key it pinned for the peer.
 
+use olympus_crypto::checkpoint_v6::CheckpointV6;
+use olympus_crypto::snapshot_tree::Hash32;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::anchoring::checkpoint_pq::CheckpointPqWire;
+
+/// Why a wire-v4 envelope is refused: it carries a Poseidon root and Baby
+/// Jubjub signatures, which ADR-0048 retired.
+pub const WIRE_V4_REASON: &str = "federation wire v4 predates the BLAKE3 snapshot tree \
+     (ADR-0048): its Poseidon root and Baby Jubjub signatures are no longer verified; \
+     the peer must upgrade to wire v5";
+
 /// Wire format for checkpoint exchange between peers.
 ///
-/// Wire v4 carries the BJJ checkpoint statement and attestations plus a
-/// mandatory SLH-DSA signature. Earlier versions are rejected by the verifier.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Field names are snake_case like the rest of the federation wire. Numbers
+/// are JSON integers; Olympus canonical JSON keeps them exact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PeerCheckpoint {
     /// Wire-format version. See [`super::PEER_CHECKPOINT_WIRE_VERSION`].
-    /// `verify_and_store` rejects checkpoints whose version doesn't
-    /// match the current constant.
     pub wire_version: u8,
-    /// The current producer emits only `"shard"`; future global/aggregate schemes
-    /// require another wire bump and proof contract.
-    pub checkpoint_scope: String,
-    /// Shard whose independently maintained snapshot tree this proof attests.
     pub shard_id: String,
-    pub ledger_root: String,
-    pub tree_size: i64,
-    pub checkpoint_timestamp: i64,
-    pub authority_pubkey_hash: String,
-    pub pq_signature: Option<crate::anchoring::checkpoint_pq::CheckpointPqWire>,
-    pub smt_root_attestation: Option<SmtRootWire>,
-    pub bjj_signature: Option<BjjSignatureWire>,
-    #[serde(default)]
-    pub append_transition: Option<AppendTransitionWire>,
+    /// The BLAKE3 snapshot root, 64 lowercase hex characters.
+    pub snapshot_root_hex: String,
+    pub tree_size: u64,
+    pub signed_at_unix: u64,
+    /// The snapshot root at `tree_size - 1`.
+    pub prior_root_hex: String,
+    /// The shard's parser-SMT subtree root (ADR-0044).
+    pub blake3_smt_root_hex: String,
+    /// The leaf appended at index `tree_size - 1`.
+    pub appended_leaf_hex: String,
+    /// Its path, `{"path_elements": [hex; 20], "path_indices": [0|1; 20]}`.
+    pub append_path: serde_json::Value,
+    pub pq_signature: CheckpointPqWire,
 }
 
 impl PeerCheckpoint {
@@ -39,31 +52,69 @@ impl PeerCheckpoint {
     pub fn current_version() -> u8 {
         super::PEER_CHECKPOINT_WIRE_VERSION
     }
+
+    /// The envelope for one of this node's own format-3 checkpoints.
+    pub fn from_own(
+        row: &crate::anchoring::own_checkpoint::OwnCheckpointRow,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            wire_version: Self::current_version(),
+            shard_id: row.shard_id.clone(),
+            snapshot_root_hex: row.ledger_root.clone(),
+            tree_size: u64::try_from(row.tree_size).map_err(|_| "negative tree_size".to_owned())?,
+            signed_at_unix: u64::try_from(row.checkpoint_timestamp)
+                .map_err(|_| "negative checkpoint_timestamp".to_owned())?,
+            prior_root_hex: row.prior_root.clone(),
+            blake3_smt_root_hex: row.blake3_smt_root.clone(),
+            appended_leaf_hex: row.appended_leaf.clone(),
+            append_path: row.append_path.clone(),
+            pq_signature: row.pq_signature.clone(),
+        })
+    }
+
+    /// The signed fields, decoded. Hex must be 64 lowercase characters, so a
+    /// root has exactly one spelling on the wire and in storage.
+    pub fn checkpoint(&self) -> Result<CheckpointV6, String> {
+        Ok(CheckpointV6 {
+            shard_id: self.shard_id.clone(),
+            snapshot_root: hash(&self.snapshot_root_hex, "snapshot_root_hex")?,
+            size: self.tree_size,
+            signed_at_unix: self.signed_at_unix,
+            prior_root: hash(&self.prior_root_hex, "prior_root_hex")?,
+            blake3_smt_root: hash(&self.blake3_smt_root_hex, "blake3_smt_root_hex")?,
+        })
+    }
+
+    /// The appended leaf and its path.
+    pub fn append_witness(&self) -> Result<(Hash32, Vec<Hash32>, Vec<u8>), String> {
+        let (siblings, bits) = crate::anchoring::own_checkpoint::parse_path(&self.append_path)?;
+        Ok((
+            hash(&self.appended_leaf_hex, "appended_leaf_hex")?,
+            siblings,
+            bits,
+        ))
+    }
+
+    /// `tree_size` and `signed_at_unix` as the BIGINT columns store them.
+    pub fn db_size_and_time(&self) -> Result<(i64, i64), String> {
+        let size = i64::try_from(self.tree_size).map_err(|_| "tree_size exceeds i64".to_owned())?;
+        let time = i64::try_from(self.signed_at_unix)
+            .map_err(|_| "signed_at_unix exceeds i64".to_owned())?;
+        Ok((size, time))
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BjjSignatureWire {
-    pub r8x: String,
-    pub r8y: String,
-    pub s: String,
+/// Kept for `cosign.rs`, which still renders BJJ field elements until the
+/// Baby Jubjub removal.
+pub use crate::zk::proof::fr_to_decimal;
+
+fn hash(s: &str, field: &'static str) -> Result<Hash32, String> {
+    crate::anchoring::checkpoint_pq::decode_hex::<32>(s, field)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AppendTransitionWire {
-    pub previous_root_hex: String,
-    pub appended_leaf_hex: String,
-    pub path: serde_json::Value,
-    pub signature: BjjSignatureWire,
-}
-
-/// ADR-0044 attestation carried by each wire v4 checkpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SmtRootWire {
-    pub root_hex: String,
-    pub signature: BjjSignatureWire,
-}
-
-/// Stored checkpoint from a peer.
+/// Stored checkpoint from a peer. Wire-v5 rows name the signer in
+/// `signer_key_id_hex`; rows of wire versions 1 to 4 are history and name it
+/// by BJJ coordinates.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct StoredCheckpoint {
     pub id: Uuid,
@@ -71,12 +122,15 @@ pub struct StoredCheckpoint {
     pub wire_version: i16,
     pub checkpoint_scope: Option<String>,
     pub shard_id: Option<String>,
+    pub signer_key_id_hex: Option<String>,
     pub signer_pubkey_x: Option<String>,
     pub signer_pubkey_y: Option<String>,
     pub ledger_root: String,
+    pub prior_root: Option<String>,
+    pub blake3_smt_root: Option<String>,
     pub tree_size: i64,
     pub checkpoint_timestamp: i64,
-    pub authority_pubkey_hash: String,
+    pub authority_pubkey_hash: Option<String>,
     pub bjj_signature_r8x: Option<String>,
     pub bjj_signature_r8y: Option<String>,
     pub bjj_signature_s: Option<String>,
@@ -88,19 +142,17 @@ pub struct StoredCheckpoint {
     pub received_at: chrono::NaiveDateTime,
 }
 
-pub use crate::zk::proof::fr_to_decimal;
-
 /// Strict canonical-JSON receive gate.
 ///
 /// Re-canonicalises the received bytes and rejects the envelope if the
 /// canonical form differs from what was actually transmitted — i.e. the
 /// sender's serializer is not Olympus's canonicalizer. That includes a
 /// fully conformant stock JCS library: NFC normalization of keys and string
-/// values, and exact-decimal numbers, both change its output. Then
-/// deserialises the canonical bytes into a `PeerCheckpoint`. Pair to
+/// values, and exact-decimal numbers, both change its output. Then checks
+/// the wire version before parsing the shape, so a wire-v4 envelope is
+/// refused by name rather than as an unknown field. Pair to
 /// [`canonical_checkpoint_bytes`]: producers emit canonical, receivers
-/// require canonical, full-stop. Closes the CodeRabbit "JCS on the wire"
-/// finding on both sides.
+/// require canonical, full-stop.
 ///
 /// Rejecting non-canonical envelopes is stricter than necessary for the
 /// current downstream code path (which consumes the parsed struct, not
@@ -118,7 +170,23 @@ pub fn parse_canonical_checkpoint(bytes: &[u8]) -> Result<PeerCheckpoint, String
              different bytes) — rejecting non-canonical envelope"
             .to_owned());
     }
-    serde_json::from_slice(&canonical).map_err(|e| format!("parse: {e}"))
+    let value: serde_json::Value =
+        serde_json::from_slice(&canonical).map_err(|e| format!("parse: {e}"))?;
+    let expected = super::PEER_CHECKPOINT_WIRE_VERSION;
+    match value
+        .get("wire_version")
+        .and_then(serde_json::Value::as_u64)
+    {
+        Some(v) if v == u64::from(expected) => {}
+        Some(v) if v < 5 => return Err(format!("{WIRE_V4_REASON} (got wire_version {v})")),
+        Some(v) => {
+            return Err(format!(
+                "checkpoint wire_version {v} not supported (expected {expected})"
+            ))
+        }
+        None => return Err("parse: missing or non-integer field `wire_version`".to_owned()),
+    }
+    serde_json::from_value(value).map_err(|e| format!("parse: {e}"))
 }
 
 /// Serialize a `PeerCheckpoint` to Olympus canonical JSON bytes — JCS
@@ -137,169 +205,92 @@ pub fn canonical_checkpoint_bytes(cp: &PeerCheckpoint) -> Result<Vec<u8>, String
     olympus_crypto::canonical::canonicalize_bytes(&raw).map_err(|e| format!("canonicalize: {e}"))
 }
 
-/// Check if a peer's BJJ pubkey matches a given authority_pubkey_hash.
-pub fn peer_matches_authority_hash(peer: &super::peer::PeerNode, authority_hash: &str) -> bool {
-    let Ok(x) = crate::zk::proof::parse_fr(&peer.bjj_pubkey_x) else {
-        return false;
-    };
-    let Ok(y) = crate::zk::proof::parse_fr(&peer.bjj_pubkey_y) else {
-        return false;
-    };
-    let pubkey = crate::zk::witness::baby_jubjub::BabyJubJubPubKey { x, y };
-    let Ok(hash) = pubkey.authority_hash() else {
-        return false;
-    };
-    fr_to_decimal(&hash) == authority_hash
-}
-
-/// Build a wire v4 envelope from the newest eligible local checkpoint.
+/// Build the wire-v5 envelope for the newest local format-3 checkpoint.
 ///
-/// Wire v4 carries a Poseidon root and Baby Jubjub signatures, which this
-/// node stopped producing at checkpoint format 3 (ADR-0048 step 4). Until
-/// federation wire v5 carries format-3 checkpoints, there is nothing to send:
-/// this returns `Ok(None)` and the gossip round pushes no own checkpoint.
-/// Receiving and verifying wire-v4 checkpoints from peers is unchanged.
-pub async fn build_own_checkpoint(
-    pool: &PgPool,
-    _bjj_key: &[u8; 32],
-    _bjj_pubkey: &crate::zk::witness::baby_jubjub::BabyJubJubPubKey,
-) -> Result<Option<(PeerCheckpoint, Uuid)>, String> {
-    if let Some(row) = crate::anchoring::own_checkpoint::fetch_latest_gossipable(pool).await? {
-        tracing::debug!(
-            checkpoint = %row.id,
-            "federation: own checkpoint is format 3 (BLAKE3/SLH-DSA); wire v4 cannot carry \
-             it, so nothing is gossiped until wire v5"
-        );
-    }
-    Ok(None)
+/// The row is verified again (append path, signature under the operator's pin
+/// or this node's own key, anchor hash) before it is offered, so a damaged row
+/// is never gossiped. `Ok(None)` means there is no checkpoint yet.
+pub async fn build_own_checkpoint(pool: &PgPool) -> Result<Option<(PeerCheckpoint, Uuid)>, String> {
+    let Some(row) = crate::anchoring::own_checkpoint::fetch_latest_gossipable(pool).await? else {
+        return Ok(None);
+    };
+    row.verify_own()?;
+    Ok(Some((PeerCheckpoint::from_own(&row)?, row.id)))
 }
 
-/// Submit a checkpoint to every configured external anchor (RFC 3161 / Rekor
-/// / OTS) and persist the resulting receipts linked back to a checkpoint
-/// row id. Failure on any single anchor is logged but does not abort —
-/// the three are intentionally redundant.
-///
-/// Call this after `store_peer_checkpoint` (or after `build_own_checkpoint`
-/// for the local node's own checkpoint, once it's been persisted with a
-/// row id) so the receipts have a stable `checkpoint_id` to link to.
-pub async fn anchor_checkpoint(
-    pool: &sqlx::PgPool,
-    cfg: &crate::anchoring::AnchoringConfig,
-    http: &reqwest::Client,
-    cp: &PeerCheckpoint,
-    checkpoint_id: Option<Uuid>,
-) -> (usize, usize) {
-    if !cfg.any_enabled() {
-        return (0, 0);
-    }
-    let sig = cp.bjj_signature.as_ref();
-    let hash = crate::anchoring::checkpoint_anchor_hash_v2(
-        &cp.checkpoint_scope,
-        &cp.shard_id,
-        &cp.ledger_root,
-        cp.tree_size,
-        cp.checkpoint_timestamp,
-        &cp.authority_pubkey_hash,
-        sig.map(|s| s.r8x.as_str()),
-        sig.map(|s| s.r8y.as_str()),
-        sig.map(|s| s.s.as_str()),
-    );
-    let (ok, errs) = crate::anchoring::anchor_all(pool, cfg, http, hash, checkpoint_id).await;
-    for (kind, e) in &errs {
-        tracing::warn!(
-            "federation: anchor {} failed for checkpoint {:?}: {}",
-            kind.as_str(),
-            checkpoint_id,
-            e
-        );
-    }
-    (ok.len(), errs.len())
-}
-
-/// Store a checkpoint received from a peer.
+/// Store a checkpoint received from a peer, after
+/// [`super::verify::verify_and_store`] verified it.
 ///
 /// Runs on the caller's connection (`&mut PgConnection`) so it can share the
 /// transaction that ran equivocation detection — see
 /// [`super::verify::verify_and_store`] for why detection + store must be
-/// atomic under a per-peer advisory lock (audit A1-03(a)). `equivocated`
+/// atomic under a per-signer advisory lock (audit A1-03(a)). `equivocated`
 /// stamps the incoming row's `equivocation_detected` column so a row landing
 /// into an already-detected conflict is itself flagged (it was inserted after
 /// `check_and_flag`'s UPDATE, so the UPDATE could not have caught it).
 pub async fn store_peer_checkpoint(
     conn: &mut sqlx::PgConnection,
     peer_id: Uuid,
-    signer_pubkey_x: &str,
-    signer_pubkey_y: &str,
     cp: &PeerCheckpoint,
     verified: bool,
     equivocated: bool,
-) -> Result<Uuid, sqlx::Error> {
+) -> Result<Uuid, String> {
     let id = Uuid::new_v4();
-    let sig = cp.bjj_signature.as_ref();
+    let (tree_size, timestamp) = cp.db_size_and_time()?;
+    let append_transition = serde_json::json!({
+        "appended_leaf_hex": cp.appended_leaf_hex,
+        "path": cp.append_path,
+    });
 
     sqlx::query(
         "INSERT INTO peer_checkpoints
              (id, peer_id, wire_version, checkpoint_scope, shard_id,
-              signer_pubkey_x, signer_pubkey_y,
-              ledger_root, tree_size, checkpoint_timestamp,
-              authority_pubkey_hash, pq_signature, smt_root_attestation,
-              bjj_signature_r8x, bjj_signature_r8y, bjj_signature_s,
+              signer_key_id_hex, ledger_root, prior_root, blake3_smt_root,
+              tree_size, checkpoint_timestamp, pq_signature,
               append_transition, verified, equivocation_detected, received_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                 $14, $15, $16, $17, $18, $19, NOW())
+         VALUES ($1, $2, $3, 'shard', $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                 $13, $14, NOW())
          ON CONFLICT DO NOTHING",
     )
     .bind(id)
     .bind(peer_id)
     .bind(i16::from(cp.wire_version))
-    .bind(&cp.checkpoint_scope)
     .bind(&cp.shard_id)
-    .bind(signer_pubkey_x)
-    .bind(signer_pubkey_y)
-    .bind(&cp.ledger_root)
-    .bind(cp.tree_size)
-    .bind(cp.checkpoint_timestamp)
-    .bind(&cp.authority_pubkey_hash)
-    .bind(cp.pq_signature.as_ref().map(sqlx::types::Json))
-    .bind(cp.smt_root_attestation.as_ref().map(sqlx::types::Json))
-    .bind(sig.map(|s| &s.r8x))
-    .bind(sig.map(|s| &s.r8y))
-    .bind(sig.map(|s| &s.s))
-    .bind(
-        cp.append_transition
-            .as_ref()
-            .and_then(|transition| serde_json::to_value(transition).ok()),
-    )
+    .bind(&cp.pq_signature.key_id_hex)
+    .bind(&cp.snapshot_root_hex)
+    .bind(&cp.prior_root_hex)
+    .bind(&cp.blake3_smt_root_hex)
+    .bind(tree_size)
+    .bind(timestamp)
+    .bind(sqlx::types::Json(&cp.pq_signature))
+    .bind(append_transition)
     .bind(verified)
     .bind(equivocated)
     .execute(&mut *conn)
-    .await?;
+    .await
+    .map_err(|e| format!("store: {e}"))?;
 
     // A concurrent exact replay may win the unique-index race after the
     // pre-verification replay lookup. Return the durable row id, never the
     // discarded random UUID from an `ON CONFLICT DO NOTHING` insert.
     let (stored_id,): (Uuid,) = sqlx::query_as(
         "SELECT id FROM peer_checkpoints
-          WHERE signer_pubkey_x = $1
-            AND signer_pubkey_y = $2
-            AND wire_version = $3
-            AND checkpoint_scope = $4
-            AND shard_id = $5
-            AND ledger_root = $6
-            AND tree_size = $7
-            AND checkpoint_timestamp = $8
+          WHERE wire_version = 5
+            AND signer_key_id_hex = $1
+            AND shard_id = $2
+            AND ledger_root = $3
+            AND tree_size = $4
+            AND checkpoint_timestamp = $5
           LIMIT 1",
     )
-    .bind(signer_pubkey_x)
-    .bind(signer_pubkey_y)
-    .bind(i16::from(cp.wire_version))
-    .bind(&cp.checkpoint_scope)
+    .bind(&cp.pq_signature.key_id_hex)
     .bind(&cp.shard_id)
-    .bind(&cp.ledger_root)
-    .bind(cp.tree_size)
-    .bind(cp.checkpoint_timestamp)
+    .bind(&cp.snapshot_root_hex)
+    .bind(tree_size)
+    .bind(timestamp)
     .fetch_one(&mut *conn)
-    .await?;
+    .await
+    .map_err(|e| format!("store: {e}"))?;
 
     Ok(stored_id)
 }
@@ -335,71 +326,47 @@ mod wire_tests {
     //! to the serialised shape has to be conscious.
     use super::*;
 
-    fn fixture_payload_without_version() -> serde_json::Value {
-        // Deliberately omits `wire_version`; v2 must not infer one.
-        serde_json::json!({
-            "checkpoint_scope": "shard",
-            "shard_id": "files",
-            "ledger_root": "1",
-            "tree_size": 1,
-            "checkpoint_timestamp": 1700000000,
-            "authority_pubkey_hash": "0",
-            "groth16_proof": null,
-            "public_signals": [],
-            "bjj_signature": null,
-            "append_transition": null,
-        })
+    fn fixture() -> PeerCheckpoint {
+        PeerCheckpoint {
+            wire_version: PeerCheckpoint::current_version(),
+            shard_id: "files".to_owned(),
+            snapshot_root_hex: "ab".repeat(32),
+            tree_size: 2,
+            signed_at_unix: 1_700_000_000,
+            prior_root_hex: "cd".repeat(32),
+            blake3_smt_root_hex: "33".repeat(32),
+            appended_leaf_hex: "ef".repeat(32),
+            append_path: serde_json::json!({
+                "path_elements": vec!["55".repeat(32); 20],
+                "path_indices": vec![0; 20],
+            }),
+            pq_signature: CheckpointPqWire {
+                key_id_hex: "66".repeat(32),
+                signature_hex: "77".repeat(8),
+            },
+        }
     }
 
-    /// Build a valid `PeerCheckpoint` and return its canonical JSON
-    /// bytes — the byte-exact form a conformant peer would emit.
-    fn canonical_fixture_bytes() -> Vec<u8> {
-        let cp = PeerCheckpoint {
-            wire_version: PeerCheckpoint::current_version(),
-            checkpoint_scope: crate::anchoring::CHECKPOINT_SCOPE_SHARD.to_owned(),
-            shard_id: "files".to_owned(),
-            ledger_root: "1".to_owned(),
-            tree_size: 1,
-            checkpoint_timestamp: 1_700_000_000,
-            authority_pubkey_hash: "0".to_owned(),
-            pq_signature: None,
-            smt_root_attestation: None,
-            bjj_signature: None,
-            append_transition: None,
-        };
-        canonical_checkpoint_bytes(&cp).expect("canonicalize fixture")
+    fn canonical_fixture_value() -> serde_json::Value {
+        serde_json::to_value(fixture()).unwrap()
+    }
+
+    fn canonical(value: &serde_json::Value) -> Vec<u8> {
+        olympus_crypto::canonical::canonicalize_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
     }
 
     #[test]
     fn parse_canonical_accepts_canonical_bytes() {
-        // Round-trip: emitter produces canonical bytes; receiver
-        // accepts them. This is the happy path between two
-        // JCS-conformant peers.
-        let bytes = canonical_fixture_bytes();
+        let bytes = canonical_checkpoint_bytes(&fixture()).expect("canonicalize fixture");
         let cp = parse_canonical_checkpoint(&bytes).expect("canonical bytes must parse");
-        assert_eq!(cp.ledger_root, "1");
-        assert_eq!(cp.tree_size, 1);
+        assert_eq!(cp, fixture());
     }
 
     #[test]
     fn parse_canonical_rejects_non_canonical_bytes() {
-        // A peer emitting "valid JSON but not canonical" (e.g. with
-        // whitespace, or keys out of canonical order) gets rejected.
-        // JCS sorts object keys by UTF-16 code-unit order; this
-        // hand-rolled form sorts keys differently and adds whitespace.
-        let non_canonical = br#"{
-  "wire_version": 2,
-  "checkpoint_scope": "shard",
-  "shard_id": "files",
-  "ledger_root": "1",
-  "tree_size": 1,
-  "checkpoint_timestamp": 1700000000,
-  "authority_pubkey_hash": "0",
-  "public_signals": ["1"],
-  "groth16_proof": {"pi_a": [], "pi_b": [], "pi_c": []},
-  "bjj_signature": null
-}"#;
-        let err = parse_canonical_checkpoint(non_canonical)
+        // Valid JSON, but pretty-printed: not the canonical byte form.
+        let pretty = serde_json::to_vec_pretty(&canonical_fixture_value()).unwrap();
+        let err = parse_canonical_checkpoint(&pretty)
             .expect_err("non-canonical envelope must be rejected");
         assert!(
             err.contains("not Olympus canonical JSON"),
@@ -411,36 +378,80 @@ mod wire_tests {
     fn parse_canonical_rejects_invalid_json() {
         let err = parse_canonical_checkpoint(b"not even json")
             .expect_err("garbage bytes must be rejected");
-        // Either the canonicalize step or the parse step fails — both
-        // are acceptable since both are JCS-enforcement failures.
         assert!(
-            err.contains("canonicalize") || err.contains("parse"),
-            "error should indicate JCS or parse failure, got: {err}"
+            err.starts_with("canonicalize received envelope"),
+            "got: {err}"
         );
     }
 
     #[test]
-    fn current_version_constant_is_four() {
-        // Wire version is currently 4. Any bump is intentional — this
+    fn current_version_constant_is_five() {
+        // Wire version is currently 5. Any bump is intentional — this
         // test exists so the bump shows up in code review.
-        assert_eq!(PeerCheckpoint::current_version(), 4);
+        assert_eq!(PeerCheckpoint::current_version(), 5);
     }
 
     #[test]
-    fn deserialise_rejects_missing_wire_version() {
-        let err = serde_json::from_value::<PeerCheckpoint>(fixture_payload_without_version())
-            .expect_err("ambiguous pre-v2 envelope must not be upgraded by inference");
-        assert!(err.to_string().contains("wire_version"));
+    fn wire_v4_envelope_is_refused_by_name() {
+        // A wire-v4 peer's envelope: Poseidon decimal root, BJJ signature.
+        let v4 = serde_json::json!({
+            "wire_version": 4,
+            "checkpoint_scope": "shard",
+            "shard_id": "files",
+            "ledger_root": "1",
+            "tree_size": 1,
+            "checkpoint_timestamp": 1700000000,
+            "authority_pubkey_hash": "0",
+            "bjj_signature": {"r8x": "1", "r8y": "2", "s": "3"},
+        });
+        let err = parse_canonical_checkpoint(&canonical(&v4)).unwrap_err();
+        assert!(err.starts_with(WIRE_V4_REASON), "got: {err}");
+        assert!(err.ends_with("(got wire_version 4)"), "got: {err}");
     }
 
     #[test]
-    fn explicit_wire_version_round_trips() {
-        let mut payload = fixture_payload_without_version();
-        payload["wire_version"] = serde_json::json!(7);
-        let cp: PeerCheckpoint = serde_json::from_value(payload).unwrap();
-        assert_eq!(cp.wire_version, 7);
-        // Serialise → re-deserialise preserves the value.
-        let json = serde_json::to_value(&cp).unwrap();
-        assert_eq!(json["wire_version"], 7);
+    fn future_or_missing_wire_version_is_refused() {
+        let mut future = canonical_fixture_value();
+        future["wire_version"] = serde_json::json!(6);
+        let err = parse_canonical_checkpoint(&canonical(&future)).unwrap_err();
+        assert_eq!(err, "checkpoint wire_version 6 not supported (expected 5)");
+
+        let mut missing = canonical_fixture_value();
+        missing.as_object_mut().unwrap().remove("wire_version");
+        let err = parse_canonical_checkpoint(&canonical(&missing)).unwrap_err();
+        assert!(
+            err.contains("missing or non-integer field `wire_version`"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn unknown_or_missing_fields_are_refused() {
+        let mut extra = canonical_fixture_value();
+        extra["bjj_signature"] = serde_json::json!(null);
+        let err = parse_canonical_checkpoint(&canonical(&extra)).unwrap_err();
+        assert!(err.contains("unknown field `bjj_signature`"), "got: {err}");
+
+        let mut missing = canonical_fixture_value();
+        missing.as_object_mut().unwrap().remove("prior_root_hex");
+        let err = parse_canonical_checkpoint(&canonical(&missing)).unwrap_err();
+        assert!(err.contains("missing field `prior_root_hex`"), "got: {err}");
+    }
+
+    #[test]
+    fn signed_fields_have_one_hex_spelling() {
+        let mut upper = fixture();
+        upper.snapshot_root_hex = upper.snapshot_root_hex.to_uppercase();
+        assert_eq!(
+            upper.checkpoint().unwrap_err(),
+            "snapshot_root_hex must be 64 lowercase hexadecimal characters"
+        );
+
+        let mut short = fixture();
+        short.appended_leaf_hex.pop();
+        assert_eq!(
+            short.append_witness().unwrap_err(),
+            "appended_leaf_hex must be 64 lowercase hexadecimal characters"
+        );
     }
 }

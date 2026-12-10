@@ -124,9 +124,20 @@ use sqlx::postgres::PgConnection;
 /// must be present, since a NULL made the old regex clauses pass, and both
 /// `pq_signature` members must be JSON strings (`->>` renders a number as
 /// digits). The control run (0066 and 0067 applied, 0068 absent) reproduced
-/// the 0067 result above.
+/// the 0067 result above. The 0068 result was
+/// `13497db9d47648deedb3f7165b4eb104c0bd8856d586b8bd110973babcbf1aa5`
+/// (752 rows).
+///
+/// Regenerated 2026-12-10 for `0070_federation_wire_v5` (ADR-0048 step 4,
+/// federation wire v5). It adds `peer_nodes.pq_public_key_hex` and
+/// `pq_key_id_hex` with a shape CHECK and an active-identity unique index,
+/// adds `peer_checkpoints.signer_key_id_hex`, `prior_root` and
+/// `blake3_smt_root`, drops NOT NULL from `authority_pubkey_hash`, recreates
+/// `peer_checkpoints_current_identity_check` with a wire-v5 branch, and adds
+/// three wire-v5 indexes — 752 inventory rows before, 762 after. The control
+/// run (0068 applied, 0070 absent) reproduced the 0068 result above.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "13497db9d47648deedb3f7165b4eb104c0bd8856d586b8bd110973babcbf1aa5";
+    "e71b17fc912a3481d8bb69c618230f76fd90992d3a883061f7463954e6ed64a7";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

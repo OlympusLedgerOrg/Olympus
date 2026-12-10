@@ -15,10 +15,11 @@
 //! These tests drive the DB layer (`equivocation::check_and_flag` +
 //! `checkpoint::store_peer_checkpoint`) directly, in the same
 //! transaction-and-order `verify::verify_and_store` uses — that is where the
-//! bug lived. They deliberately do NOT build a real Groth16 proof (the
-//! upstream signature/proof gates are covered by the unit tests in
-//! `verify.rs`); the point here is the detect+store interaction against live
-//! Postgres.
+//! bug lived. They deliberately do NOT sign the checkpoints (the signature
+//! gate is covered by the unit tests in `verify.rs`, against the shared
+//! signed vector); the point here is the detect+store interaction against
+//! live Postgres. Since wire v5 the signer's identity is its checkpoint
+//! SLH-DSA key ID.
 //!
 //! Database: boots an embedded Postgres (pg_embed, as CI does) by default, or
 //! connects to `OLYMPUS_TEST_PG_URL` when set (a throwaway database).
@@ -31,64 +32,59 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use olympus_tauri_lib::federation::checkpoint::{
-    store_peer_checkpoint, AppendTransitionWire, BjjSignatureWire, PeerCheckpoint,
-};
+use olympus_tauri_lib::anchoring::checkpoint_pq::CheckpointPqWire;
+use olympus_tauri_lib::federation::checkpoint::{store_peer_checkpoint, PeerCheckpoint};
 use olympus_tauri_lib::federation::equivocation::check_and_flag;
 
 #[derive(Debug)]
 struct TestPeer {
     id: Uuid,
-    bjj_pubkey_x: String,
-    bjj_pubkey_y: String,
+    key_id_hex: String,
 }
 
-/// Insert a peer row with a fresh per-test BJJ identity. The integration suite
+/// Insert a peer row with a fresh per-test identity. The integration suite
 /// may share one externally supplied PostgreSQL database while nextest runs
-/// test cases in parallel, so a process-global `(1, 2)` identity would collide
-/// with the active-identity uniqueness constraint.
+/// test cases in parallel, so a process-global identity would collide with
+/// the active-identity uniqueness constraints.
 async fn insert_peer(pool: &PgPool) -> TestPeer {
     let id = Uuid::new_v4();
-    let (bjj_pubkey_x, bjj_pubkey_y) = placeholder_identity(id);
-    insert_peer_with_identity(pool, id, bjj_pubkey_x, bjj_pubkey_y).await
+    insert_peer_with_key_id(pool, id, placeholder_key_id(id)).await
 }
 
-fn placeholder_identity(id: Uuid) -> (String, String) {
-    (id.as_u128().to_string(), (!id.as_u128()).to_string())
+/// A well-formed key ID unique to `id`. No real key hashes to it: these tests
+/// never verify a signature.
+fn placeholder_key_id(id: Uuid) -> String {
+    format!("{:032x}{:032x}", id.as_u128(), !id.as_u128())
 }
 
-async fn insert_peer_with_identity(
-    pool: &PgPool,
-    id: Uuid,
-    bjj_pubkey_x: String,
-    bjj_pubkey_y: String,
-) -> TestPeer {
+async fn insert_peer_with_key_id(pool: &PgPool, id: Uuid, key_id_hex: String) -> TestPeer {
+    // BJJ coordinates are still NOT NULL and unique among active peers until
+    // the Baby Jubjub removal; derive them from the row's own UUID.
     sqlx::query(
-        "INSERT INTO peer_nodes (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO peer_nodes
+             (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y,
+              pq_public_key_hex, pq_key_id_hex)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(id)
     .bind(format!("peer-{id}"))
     .bind(format!("{}.onion", &id.simple().to_string()[..16]))
-    .bind(&bjj_pubkey_x)
-    .bind(&bjj_pubkey_y)
+    .bind(id.as_u128().to_string())
+    .bind((!id.as_u128()).to_string())
+    .bind(key_id_hex.repeat(2))
+    .bind(&key_id_hex)
     .execute(pool)
     .await
     .expect("insert peer");
-    TestPeer {
-        id,
-        bjj_pubkey_x,
-        bjj_pubkey_y,
-    }
+    TestPeer { id, key_id_hex }
 }
 
 #[test]
 fn placeholder_identities_are_distinct_between_tests() {
-    let first = placeholder_identity(Uuid::from_u128(1));
-    let second = placeholder_identity(Uuid::from_u128(2));
-
+    let first = placeholder_key_id(Uuid::from_u128(1));
+    let second = placeholder_key_id(Uuid::from_u128(2));
     assert_ne!(first, second);
-    assert_ne!(first, ("1".to_owned(), "2".to_owned()));
+    assert_eq!(first.len(), 64);
 }
 
 #[tokio::test]
@@ -99,86 +95,55 @@ async fn inserted_test_peers_use_distinct_active_identities() {
 
     assert_ne!(first.id, second.id);
     assert_ne!(
-        (first.bjj_pubkey_x, first.bjj_pubkey_y),
-        (second.bjj_pubkey_x, second.bjj_pubkey_y),
+        first.key_id_hex, second.key_id_hex,
         "parallel integration tests must not reuse one active signing identity"
     );
 }
 
-/// A minimal checkpoint envelope. Only the fields the DB layer reads
-/// (`ledger_root`, `tree_size`, `checkpoint_timestamp`) are meaningful here.
-fn checkpoint(ledger_root: &str, tree_size: i64, ts: i64) -> PeerCheckpoint {
+/// A 64-hex snapshot root for a small test number.
+fn root(n: u64) -> String {
+    format!("{n:064x}")
+}
+
+/// A minimal wire-v5 checkpoint signed (in name only) by `peer`. Only the
+/// fields the DB layer reads are meaningful here.
+fn checkpoint(peer: &TestPeer, root_n: u64, tree_size: u64, ts: u64) -> PeerCheckpoint {
     PeerCheckpoint {
         wire_version: PeerCheckpoint::current_version(),
-        checkpoint_scope: "shard".to_owned(),
         shard_id: "files".to_owned(),
-        ledger_root: ledger_root.to_owned(),
+        snapshot_root_hex: root(root_n),
         tree_size,
-        checkpoint_timestamp: ts,
-        authority_pubkey_hash: "0".to_owned(),
-        pq_signature: Some(
-            olympus_tauri_lib::anchoring::checkpoint_pq::CheckpointPqWire {
-                key_id_hex: "01".repeat(32),
-                signature_hex: "02".repeat(29_792),
-            },
-        ),
-        smt_root_attestation: Some(olympus_tauri_lib::federation::checkpoint::SmtRootWire {
-            root_hex: "03".repeat(32),
-            signature: BjjSignatureWire {
-                r8x: "1".into(),
-                r8y: "2".into(),
-                s: "3".into(),
-            },
+        signed_at_unix: ts,
+        prior_root_hex: root(0),
+        blake3_smt_root_hex: "03".repeat(32),
+        appended_leaf_hex: "04".repeat(32),
+        append_path: serde_json::json!({
+            "path_elements": vec!["05".repeat(32); 20],
+            "path_indices": vec![0; 20],
         }),
-        append_transition: Some(AppendTransitionWire {
-            previous_root_hex: "0".repeat(64),
-            appended_leaf_hex: "0".repeat(64),
-            path: serde_json::json!({
-                "path_elements": vec!["0".repeat(64); 20],
-                "path_indices": vec![0; 20],
-            }),
-            signature: BjjSignatureWire {
-                r8x: "1".to_owned(),
-                r8y: "2".to_owned(),
-                s: "3".to_owned(),
-            },
-        }),
-        bjj_signature: Some(BjjSignatureWire {
-            r8x: "1".to_owned(),
-            r8y: "2".to_owned(),
-            s: "3".to_owned(),
-        }),
+        pq_signature: CheckpointPqWire {
+            key_id_hex: peer.key_id_hex.clone(),
+            signature_hex: "02".repeat(29_792),
+        },
     }
 }
 
-/// Run the DB half of `verify_and_store` for one checkpoint: take the per-identity
-/// advisory lock, detect, then store — all in one transaction, exactly as the
-/// production path does. Returns whether equivocation was detected.
+/// Run the DB half of `verify_and_store` for one checkpoint: take the
+/// per-signer advisory lock, detect, then store — all in one transaction,
+/// exactly as the production path does. Returns whether equivocation was
+/// detected.
 async fn detect_and_store(pool: &PgPool, peer: &TestPeer, cp: &PeerCheckpoint) -> bool {
     let mut tx = pool.begin().await.expect("begin tx");
-    let lock_key = format!(
-        "{}:{}:{}:{}",
-        peer.bjj_pubkey_x, peer.bjj_pubkey_y, cp.checkpoint_scope, cp.shard_id
-    );
+    let lock_key = format!("checkpoint-signer-v5:{}:{}", peer.key_id_hex, cp.shard_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(lock_key)
         .execute(&mut *tx)
         .await
         .expect("advisory lock");
-    let equivocated = check_and_flag(&mut tx, &peer.bjj_pubkey_x, &peer.bjj_pubkey_y, cp)
+    let equivocated = check_and_flag(&mut tx, cp).await.expect("check_and_flag");
+    store_peer_checkpoint(&mut tx, peer.id, cp, true, equivocated)
         .await
-        .expect("check_and_flag");
-    store_peer_checkpoint(
-        &mut tx,
-        peer.id,
-        &peer.bjj_pubkey_x,
-        &peer.bjj_pubkey_y,
-        cp,
-        true,
-        equivocated,
-    )
-    .await
-    .expect("store");
+        .expect("store");
     tx.commit().await.expect("commit");
     equivocated
 }
@@ -195,15 +160,13 @@ async fn detected_count(pool: &PgPool, peer_id: Uuid) -> i64 {
     n
 }
 
-async fn detected_identity_count(pool: &PgPool, x: &str, y: &str) -> i64 {
+async fn detected_identity_count(pool: &PgPool, key_id_hex: &str) -> i64 {
     let (n,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM peer_checkpoints
-         WHERE signer_pubkey_x = $1
-           AND signer_pubkey_y = $2
+         WHERE signer_key_id_hex = $1
            AND equivocation_detected = true",
     )
-    .bind(x)
-    .bind(y)
+    .bind(key_id_hex)
     .fetch_one(pool)
     .await
     .expect("count identity evidence");
@@ -216,12 +179,12 @@ async fn same_timestamp_different_root_is_flagged() {
     let peer = insert_peer(&pool).await;
 
     // First root at ts=1700000000 — no prior conflict, not flagged.
-    let detected_a = detect_and_store(&pool, &peer, &checkpoint("11", 5, 1_700_000_000)).await;
+    let detected_a = detect_and_store(&pool, &peer, &checkpoint(&peer, 11, 5, 1_700_000_000)).await;
     assert!(!detected_a, "first checkpoint must not be flagged");
 
     // Second root at the SAME timestamp but DIFFERENT root + DIFFERENT height
     // (height differs so this can ONLY match on timestamp). Must be flagged.
-    let detected_b = detect_and_store(&pool, &peer, &checkpoint("22", 6, 1_700_000_000)).await;
+    let detected_b = detect_and_store(&pool, &peer, &checkpoint(&peer, 22, 6, 1_700_000_000)).await;
     assert!(
         detected_b,
         "conflicting root at the same timestamp must be flagged (audit A1-03)"
@@ -242,13 +205,15 @@ async fn same_height_different_timestamp_is_flagged() {
     let peer = insert_peer(&pool).await;
 
     // First root at tree_size=42, ts=1700000100.
-    let detected_a = detect_and_store(&pool, &peer, &checkpoint("101", 42, 1_700_000_100)).await;
+    let detected_a =
+        detect_and_store(&pool, &peer, &checkpoint(&peer, 101, 42, 1_700_000_100)).await;
     assert!(!detected_a, "first checkpoint must not be flagged");
 
     // Different root at the SAME height (tree_size=42) but a DIFFERENT
     // timestamp. Under the old timestamp-only rule this escaped detection;
     // the broadened rule (audit A1-03(b)) flags it on the height match.
-    let detected_b = detect_and_store(&pool, &peer, &checkpoint("102", 42, 1_700_000_999)).await;
+    let detected_b =
+        detect_and_store(&pool, &peer, &checkpoint(&peer, 102, 42, 1_700_000_999)).await;
     assert!(
         detected_b,
         "conflicting root at the same height (different timestamp) must be flagged (audit A1-03(b))"
@@ -266,15 +231,16 @@ async fn already_flagged_conflict_still_flags_continued_equivocation() {
     let peer = insert_peer(&pool).await;
 
     // Two conflicting roots at the same timestamp → equivocation flagged.
-    detect_and_store(&pool, &peer, &checkpoint("201", 7, 1_700_001_000)).await;
-    assert!(detect_and_store(&pool, &peer, &checkpoint("202", 8, 1_700_001_000)).await);
+    detect_and_store(&pool, &peer, &checkpoint(&peer, 201, 7, 1_700_001_000)).await;
+    assert!(detect_and_store(&pool, &peer, &checkpoint(&peer, 202, 8, 1_700_001_000)).await);
 
     // A THIRD distinct root at the same (already-flagged) timestamp. The old
     // code filtered `AND equivocation_detected = false` in the detection
     // SELECT, so continued equivocation at a flagged timestamp was recorded
     // silently (returned false). The fix removed that filter, so it must
     // still report detected.
-    let detected_third = detect_and_store(&pool, &peer, &checkpoint("203", 9, 1_700_001_000)).await;
+    let detected_third =
+        detect_and_store(&pool, &peer, &checkpoint(&peer, 203, 9, 1_700_001_000)).await;
     assert!(
         detected_third,
         "continued equivocation at an already-flagged timestamp must still be detected (audit A1-03(b))"
@@ -294,7 +260,7 @@ async fn identical_recommit_is_not_equivocation() {
     // Same root, same timestamp, same height committed twice: the dedup
     // UNIQUE index makes the second INSERT a no-op, and detection must NOT
     // fire (same ledger_root => no conflict).
-    let cp = checkpoint("255", 3, 1_700_002_000);
+    let cp = checkpoint(&peer, 255, 3, 1_700_002_000);
     assert!(!detect_and_store(&pool, &peer, &cp).await);
     assert!(
         !detect_and_store(&pool, &peer, &cp).await,
@@ -311,25 +277,17 @@ async fn identical_recommit_is_not_equivocation() {
 async fn unverified_prior_conflict_does_not_trigger_equivocation() {
     let (pool, _pg) = open_pool().await;
     let peer = insert_peer(&pool).await;
-    let prior = checkpoint("301", 12, 1_700_003_000);
+    let prior = checkpoint(&peer, 301, 12, 1_700_003_000);
 
     let mut tx = pool.begin().await.expect("begin prior tx");
-    store_peer_checkpoint(
-        &mut tx,
-        peer.id,
-        &peer.bjj_pubkey_x,
-        &peer.bjj_pubkey_y,
-        &prior,
-        false,
-        false,
-    )
-    .await
-    .expect("store unverified prior evidence");
+    store_peer_checkpoint(&mut tx, peer.id, &prior, false, false)
+        .await
+        .expect("store unverified prior evidence");
     tx.commit().await.expect("commit prior evidence");
 
-    let incoming = checkpoint("302", 12, 1_700_003_001);
+    let incoming = checkpoint(&peer, 302, 12, 1_700_003_001);
     let mut tx = pool.begin().await.expect("begin detection tx");
-    let detected = check_and_flag(&mut tx, &peer.bjj_pubkey_x, &peer.bjj_pubkey_y, &incoming)
+    let detected = check_and_flag(&mut tx, &incoming)
         .await
         .expect("check unverified prior evidence");
     tx.rollback().await.expect("rollback detection tx");
@@ -345,7 +303,14 @@ async fn unverified_prior_conflict_does_not_trigger_equivocation() {
 async fn replacement_peer_uuid_cannot_bypass_identity_equivocation_or_erase_evidence() {
     let (pool, _pg) = open_pool().await;
     let original_peer = insert_peer(&pool).await;
-    assert!(!detect_and_store(&pool, &original_peer, &checkpoint("101", 77, 1_700_003_000)).await);
+    assert!(
+        !detect_and_store(
+            &pool,
+            &original_peer,
+            &checkpoint(&original_peer, 101, 77, 1_700_003_000)
+        )
+        .await
+    );
 
     // M-15: removal retires the endpoint but keeps its row and checkpoint.
     sqlx::query(
@@ -358,31 +323,21 @@ async fn replacement_peer_uuid_cannot_bypass_identity_equivocation_or_erase_evid
     .await
     .expect("soft-remove original peer");
 
-    // H-12: a replacement delivery UUID may reuse the same signing identity,
-    // but its checkpoints are still compared with the original UUID's rows.
-    let replacement_peer = insert_peer_with_identity(
-        &pool,
-        Uuid::new_v4(),
-        original_peer.bjj_pubkey_x.clone(),
-        original_peer.bjj_pubkey_y.clone(),
-    )
-    .await;
+    // H-12: a replacement delivery UUID may reuse the same signing key, but
+    // its checkpoints are still compared with the original UUID's rows.
+    let replacement_peer =
+        insert_peer_with_key_id(&pool, Uuid::new_v4(), original_peer.key_id_hex.clone()).await;
     assert_ne!(original_peer.id, replacement_peer.id);
     assert!(
         detect_and_store(
             &pool,
             &replacement_peer,
-            &checkpoint("202", 77, 1_700_003_999)
+            &checkpoint(&replacement_peer, 202, 77, 1_700_003_999)
         )
         .await
     );
     assert_eq!(
-        detected_identity_count(
-            &pool,
-            &original_peer.bjj_pubkey_x,
-            &original_peer.bjj_pubkey_y,
-        )
-        .await,
+        detected_identity_count(&pool, &original_peer.key_id_hex).await,
         2,
         "both UUID aliases must carry the same cryptographic equivocation evidence"
     );
@@ -397,6 +352,52 @@ async fn replacement_peer_uuid_cannot_bypass_identity_equivocation_or_erase_evid
         hard_delete.is_err(),
         "peer checkpoint evidence must prevent a destructive hard-delete"
     );
+}
+
+#[tokio::test]
+async fn database_refuses_a_v5_row_whose_signature_names_another_key() {
+    // Migration 0069's wire-v5 branch: the stored signer must be the key the
+    // signature names, and every signed field must be present.
+    let (pool, _pg) = open_pool().await;
+    let peer = insert_peer(&pool).await;
+    let cp = checkpoint(&peer, 401, 4, 1_700_004_000);
+
+    let mut other_key = serde_json::to_value(&cp.pq_signature).unwrap();
+    other_key["key_id_hex"] = serde_json::json!("ab".repeat(32));
+    for (name, signature, prior_root) in [
+        ("signature names another key", other_key, Some(root(0))),
+        (
+            "prior root missing",
+            serde_json::to_value(&cp.pq_signature).unwrap(),
+            None,
+        ),
+    ] {
+        let err = sqlx::query(
+            "INSERT INTO peer_checkpoints
+                 (peer_id, wire_version, checkpoint_scope, shard_id, signer_key_id_hex,
+                  ledger_root, prior_root, blake3_smt_root, tree_size,
+                  checkpoint_timestamp, pq_signature, append_transition, verified)
+             VALUES ($1, 5, 'shard', 'files', $2, $3, $4, $5, 4, 1700004000, $6, $7, true)",
+        )
+        .bind(peer.id)
+        .bind(&peer.key_id_hex)
+        .bind(&cp.snapshot_root_hex)
+        .bind(prior_root)
+        .bind(&cp.blake3_smt_root_hex)
+        .bind(signature)
+        .bind(serde_json::json!({
+            "appended_leaf_hex": cp.appended_leaf_hex,
+            "path": cp.append_path,
+        }))
+        .execute(&pool)
+        .await
+        .expect_err(name);
+        assert_eq!(
+            err.as_database_error().and_then(|e| e.constraint()),
+            Some("peer_checkpoints_current_identity_check"),
+            "{name}: {err}"
+        );
+    }
 }
 
 // ── Embedded-Postgres harness (mirrors checkpoint_v6_producer.rs) ──

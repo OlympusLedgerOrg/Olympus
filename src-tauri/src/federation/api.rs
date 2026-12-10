@@ -57,7 +57,10 @@ fn require_admin(auth: &AuthenticatedKey) -> Result<(), ApiError> {
 
 // ── Tor-exposed routes (hidden service) ─────────────────────────────────────
 
-/// GET /federation/identity — this node's BJJ pubkey + onion address.
+/// GET /federation/identity — this node's onion address, BJJ pubkey and
+/// checkpoint SLH-DSA public key with its key ID. A peer pins the SLH-DSA key
+/// (`pq_public_key_hex` in `POST /federation/peers`) to verify this node's
+/// wire-v5 checkpoints; both are `null` until the checkpoint key is loaded.
 async fn get_identity(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     let config = state
         .federation_config
@@ -69,13 +72,17 @@ async fn get_identity(State(state): State<AppState>) -> Result<Json<serde_json::
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "BJJ key not configured"))?;
 
-    let x = checkpoint::fr_to_decimal(&pubkey.x);
-    let y = checkpoint::fr_to_decimal(&pubkey.y);
+    let x = crate::zk::proof::fr_to_decimal(&pubkey.x);
+    let y = crate::zk::proof::fr_to_decimal(&pubkey.y);
+    let pq_key = crate::anchoring::checkpoint_pq::local_public_key();
 
     Ok(Json(serde_json::json!({
         "onion_address": config.onion_address,
         "bjj_pubkey_x": x,
         "bjj_pubkey_y": y,
+        "pq_public_key_hex": pq_key.map(hex::encode),
+        "pq_key_id_hex": pq_key
+            .map(|key| hex::encode(olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&key))),
     })))
 }
 
@@ -106,32 +113,20 @@ async fn receive_checkpoint(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Federation not enabled"))?;
 
-    // Match the peer by their authority pubkey hash. We MUST resolve the
-    // full PeerNode (not just the id) because the verify pipeline needs
-    // the pinned `bjj_pubkey_{x,y}` to check the signature on `cp`.
-    //
-    // This loads all trusted peers and linear-scans, recomputing a Poseidon
-    // authority hash per peer — O(peers) per inbound checkpoint, driven by the
-    // caller-supplied `authority_pubkey_hash`. That is acceptable and deliberate
-    // here: the trusted-peer set is tiny (single digits in practice), and this
-    // lookup is NOT the security boundary — a non-matching attacker just gets a
-    // 403, and the real authentication is `verify_and_store`'s BJJ signature
-    // check against the pinned pubkey below. If the peer set ever grows large,
-    // persist a precomputed `authority_pubkey_hash` column on `peer_nodes` and
-    // resolve with a direct `WHERE` instead of recomputing Poseidon per row.
+    // Match the peer by the checkpoint's signing key ID, which the peer's
+    // registration pinned. This lookup is not the security boundary: a
+    // non-matching sender just gets a 403, and the real authentication is
+    // `verify_and_store`'s signature check against the pinned key.
     let peer: Option<super::peer::PeerNode> = sqlx::query_as(
         "SELECT * FROM peer_nodes
          WHERE trust_status = 'trusted'
-           AND bjj_pubkey_x IS NOT NULL
-         ORDER BY last_seen_at DESC NULLS LAST",
+           AND removed_at IS NULL
+           AND pq_key_id_hex = $1",
     )
-    .fetch_all(pool)
+    .bind(&cp.pq_signature.key_id_hex)
+    .fetch_optional(pool)
     .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?
-    .into_iter()
-    .find(|p: &super::peer::PeerNode| {
-        checkpoint::peer_matches_authority_hash(p, &cp.authority_pubkey_hash)
-    });
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
 
     let peer = match peer {
         Some(p) => p,
@@ -169,14 +164,7 @@ async fn receive_checkpoint(
 async fn get_latest_checkpoint(State(state): State<AppState>) -> Result<Response, ApiError> {
     let pool = db_or_503(&state)?;
 
-    let bjj_key = crate::state::secret_bytes(&state.bjj_authority_key)
-        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "BJJ key not configured"))?;
-    let bjj_pubkey = state
-        .bjj_authority_pubkey
-        .as_ref()
-        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "BJJ pubkey not available"))?;
-
-    match checkpoint::build_own_checkpoint(pool, bjj_key, bjj_pubkey).await {
+    match checkpoint::build_own_checkpoint(pool).await {
         Ok(Some((cp, _id))) => {
             let bytes = checkpoint::canonical_checkpoint_bytes(&cp)
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
@@ -186,18 +174,7 @@ async fn get_latest_checkpoint(State(state): State<AppState>) -> Result<Response
                 .body(Body::from(bytes))
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("response: {e}")))
         }
-        // A format-3 checkpoint exists but wire v4 cannot carry it: say the
-        // export is paused (a peer records the 503 as a pull error) rather
-        // than claim an empty history, which a peer treats as nothing to do.
-        Ok(None) => match crate::anchoring::own_checkpoint::fetch_latest_gossipable(pool).await {
-            Ok(Some(_)) => Err(err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Checkpoint export is paused: this node signs format-3 (BLAKE3/SLH-DSA) \
-                 checkpoints, which federation wire v4 cannot carry, until wire v5.",
-            )),
-            Ok(None) => Err(err(StatusCode::NOT_FOUND, "No checkpoint data yet")),
-            Err(e) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, &e)),
-        },
+        Ok(None) => Err(err(StatusCode::NOT_FOUND, "No checkpoint data yet")),
         Err(e) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, &e)),
     }
 }
@@ -236,6 +213,10 @@ async fn add_peer_handler(
             StatusCode::BAD_REQUEST,
             &format!("invalid BJJ pubkey: {reason}"),
         )),
+        Err(AddPeerError::InvalidPqKey(reason)) => Err(err(
+            StatusCode::BAD_REQUEST,
+            &format!("invalid checkpoint SLH-DSA key: {reason}"),
+        )),
         Err(AddPeerError::InvalidCosignPolicy(reason)) => Err(err(
             StatusCode::BAD_REQUEST,
             &format!("invalid co-sign policy: {reason}"),
@@ -243,6 +224,10 @@ async fn add_peer_handler(
         Err(AddPeerError::DuplicateIdentity) => Err(err(
             StatusCode::CONFLICT,
             "This BJJ signing identity is already registered under another peer record",
+        )),
+        Err(AddPeerError::DuplicatePqIdentity) => Err(err(
+            StatusCode::CONFLICT,
+            "This checkpoint SLH-DSA key is already registered under another peer record",
         )),
         Err(AddPeerError::Db(e)) => {
             Err(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))

@@ -23,8 +23,9 @@ use crate::zk::witness::baby_jubjub::BabyJubJubPubKey;
 /// several round-trips of latency, so this is deliberately generous.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Upper bound on a peer's checkpoint response body. A `PeerCheckpoint` is a
-/// few hundred bytes of JSON; cap the read so a hostile peer can't stream an
+/// Upper bound on a peer's checkpoint response body. A wire-v5
+/// `PeerCheckpoint` is about 62 KB of JSON, almost all of it the 29,792-byte
+/// SLH-DSA signature in hex; cap the read so a hostile peer can't stream an
 /// unbounded body into our heap.
 pub(crate) const MAX_CHECKPOINT_BYTES: usize = 1024 * 1024;
 
@@ -82,14 +83,14 @@ async fn sync_round(
         return Ok(());
     }
 
-    // Build our own wire-v4 checkpoint from the newest signed local row (no
-    // Groth16 proof since ADR-0045). A failure here (an incomplete row, a
-    // transient DB error) must NOT abort the whole round — that would turn a
+    // Build our own wire-v5 checkpoint from the newest format-3 local row. A
+    // failure here (a row that no longer verifies, a transient DB error) must
+    // NOT abort the whole round — that would turn a
     // local producer-side problem into full federation blindness (we'd skip
     // every peer pull too). Fall back to None and skip only the push leg this
     // round; the pull loop below still runs. Falling back to None never emits
     // an unverifiable envelope.
-    let own_checkpoint = match checkpoint::build_own_checkpoint(pool, bjj_key, bjj_pubkey).await {
+    let own_checkpoint = match checkpoint::build_own_checkpoint(pool).await {
         Ok(cp) => cp,
         Err(e) => {
             tracing::warn!("federation: skipping outbound checkpoint emission this round: {e}");
@@ -255,7 +256,7 @@ async fn pull_checkpoint(
 /// Verify and store a checkpoint received from a peer.
 ///
 /// Audit H-11 / H-5 / H-12: delegates the entire verify-then-store
-/// pipeline (authority signatures → attestations →
+/// pipeline (append witness and SLH-DSA signature → replay →
 /// equivocation → conditional auto-block → store) to the shared
 /// `super::verify::verify_and_store`. The push handler in `api.rs`
 /// uses the same call, so push and pull can never drift.
