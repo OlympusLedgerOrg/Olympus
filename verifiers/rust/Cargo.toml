@@ -37,8 +37,9 @@ ark-bn254 = "=0.6.0"
 ark-ff = "=0.6.0"
 thiserror = "2"
 
-# SLH-DSA-SHA2-256s (FIPS 205) verification for post-quantum signatures:
-# credentials (ADR-0048 step 3) and checkpoints (ADR-0048 step 4). Pinned to the
+# SLH-DSA-SHA2-256s (FIPS 205) verification for post-quantum signatures, for the
+# offline checkpoint (ADR-0048 step 4) and credential (step 3) verifiers as they
+# land. Pinned to the
 # exact version `olympus-crypto` uses (ADR-0046): pre-1.0, so a patch bump could
 # change behaviour. Verify-only here; no signing key or RNG is touched.
 slh-dsa = "=0.2.0"
