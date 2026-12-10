@@ -77,35 +77,6 @@ pub fn merkle_node(
     domain_node(domain, left, right)
 }
 
-/// Compute the empty-tree root for a fully-empty Poseidon Merkle tree of
-/// the given depth, using `node_domain` for internal nodes and `leaf` as
-/// the empty-leaf sentinel.
-///
-/// (Audit H-2 once used this, via [`empty_doc_existence_root`], to guard the
-/// Groth16 `document_existence` verifier's `treeSize == 0` case in
-/// `/zk/verify`. That verifier is retired, ADR-0045.)
-pub fn empty_tree_root(depth: usize, leaf: Fr, node_domain: u64) -> Result<Fr, PoseidonError> {
-    let mut acc = leaf;
-    for _ in 0..depth {
-        acc = domain_node(node_domain, acc, acc)?;
-    }
-    Ok(acc)
-}
-
-/// Cached empty-tree root of a depth-20 Poseidon tree (empty-leaf sentinel
-/// = 0, node domain = [`NODE_DOMAIN`]), the shape of the retired
-/// `document_existence` circuit. No production caller remains (ADR-0045).
-pub fn empty_doc_existence_root() -> Result<Fr, PoseidonError> {
-    use std::sync::OnceLock;
-    static CACHE: OnceLock<Fr> = OnceLock::new();
-    if let Some(v) = CACHE.get() {
-        return Ok(*v);
-    }
-    let v = empty_tree_root(20, Fr::from(0u64), NODE_DOMAIN)?;
-    let _ = CACHE.set(v);
-    Ok(v)
-}
-
 /// Walk a Merkle path and return the computed root.
 ///
 /// `leaf`          — starting leaf value
@@ -272,27 +243,6 @@ mod tests {
             ])
             .unwrap(),
             expected,
-        );
-    }
-
-    #[test]
-    fn empty_doc_existence_root_is_deterministic() {
-        // Audit H-2 helper: the depth-20 empty-tree root must be stable
-        // across builds. Any drift in the empty-tree derivation would mean
-        // pre-existing snapshots stored under the old root suddenly fail
-        // verification.
-        let a = empty_doc_existence_root().unwrap();
-        let b = empty_doc_existence_root().unwrap();
-        assert_eq!(a, b);
-        // Sanity: depth-0 reduces to the empty-leaf sentinel (0).
-        assert_eq!(
-            empty_tree_root(0, Fr::from(0u64), NODE_DOMAIN).unwrap(),
-            Fr::from(0u64)
-        );
-        // Depth-1 must equal domain_node(NODE_DOMAIN, 0, 0).
-        assert_eq!(
-            empty_tree_root(1, Fr::from(0u64), NODE_DOMAIN).unwrap(),
-            domain_node(NODE_DOMAIN, Fr::from(0u64), Fr::from(0u64)).unwrap(),
         );
     }
 }
