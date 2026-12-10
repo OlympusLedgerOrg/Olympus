@@ -46,7 +46,10 @@ assert.equal(
   false,
   "binds the signature",
 );
-assert.throws(() => verifySbtIssuePq(key, commitId, keyId, issued.subarray(1)), TypeError);
+assert.throws(() => verifySbtIssuePq(key, commitId, keyId, issued.subarray(1)), {
+  name: "TypeError",
+  message: /signature must be 29792 bytes/,
+});
 
 // Revoke: binds its time, and is not interchangeable with the issue leg.
 const at = v.revoke.revoked_at_unix;
@@ -90,7 +93,13 @@ assert.equal(
   0,
   "approvals bind the roster",
 );
-assert.throws(() => sbtQuorumV3Message(commitId, 1, roster), RangeError);
-assert.throws(() => sbtQuorumV3Message(commitId, 2, [roster[0], roster[0]]), RangeError);
+assert.throws(() => sbtQuorumV3Message(commitId, 1, roster), {
+  name: "RangeError",
+  message: /threshold 1 is outside 2\.\.=3/,
+});
+assert.throws(() => sbtQuorumV3Message(commitId, 2, [roster[0], roster[0]]), {
+  name: "RangeError",
+  message: /needs two distinct members/,
+});
 
 console.log("sbt_pq_v1 vectors: ok");

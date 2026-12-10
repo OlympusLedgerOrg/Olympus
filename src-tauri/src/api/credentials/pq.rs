@@ -325,17 +325,20 @@ mod tests {
         // Another BJJ issuer cannot borrow the local key.
         let other = check(None, "12", Statement::Issue, Some(issued)).unwrap_err();
         assert!(other.contains("no pinned SLH-DSA key"), "{other}");
-        // Each leg is bound to its own statement and time.
-        assert!(check(None, X, Statement::Issue, Some(revoked)).is_err());
-        assert!(check(
+        // Each leg is bound to its own statement and time: the key resolves,
+        // and the signature itself fails over the other statement's digest.
+        let replayed = check(None, X, Statement::Issue, Some(revoked)).unwrap_err();
+        assert!(replayed.contains("verification failed"), "{replayed}");
+        let moved = check(
             None,
             X,
             Statement::Revoke {
-                revoked_at_unix: 100
+                revoked_at_unix: 100,
             },
-            Some(revoked)
+            Some(revoked),
         )
-        .is_err());
+        .unwrap_err();
+        assert!(moved.contains("verification failed"), "{moved}");
         let missing = check(None, X, Statement::Issue, None).unwrap_err();
         assert!(missing.contains("no SLH-DSA signature"), "{missing}");
     }
@@ -354,16 +357,19 @@ mod tests {
         check(Some(&remote), "12", Statement::Issue, Some(issued)).unwrap();
         let bad = check(Some("{not json"), X, Statement::Issue, Some(issued)).unwrap_err();
         assert!(bad.contains("JSON object"), "{bad}");
+        // A config error is reported as-is, before any key lookup could fall
+        // back to the local key.
         let err = String::from("must be valid UTF-8");
-        assert!(verify_with_config(
+        let unreadable = verify_with_config(
             Err(&err),
             X,
             Y,
             &hex::encode(COMMIT_ID),
             Statement::Issue,
-            Some(issued)
+            Some(issued),
         )
-        .is_err());
+        .unwrap_err();
+        assert_eq!(unreadable, err);
     }
 
     #[test]
@@ -374,7 +380,8 @@ mod tests {
         if tampered == *issued {
             tampered.signature_hex.replace_range(0..2, "00");
         }
-        assert!(check(None, X, Statement::Issue, Some(&tampered)).is_err());
+        let flipped = check(None, X, Statement::Issue, Some(&tampered)).unwrap_err();
+        assert!(flipped.contains("verification failed"), "{flipped}");
         let wrong_commit = verify_with_config(
             Ok(None),
             X,

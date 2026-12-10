@@ -148,7 +148,11 @@ def test_sbt_pq_shared_vector():
 
     issued = bytes.fromhex(v["issue"]["signature_hex"])
     revoked = bytes.fromhex(v["revoke"]["signature_hex"])
-    # The key-ID guard fires before any backend call (openssl="" is never run).
+    # The key-ID guard fires before any backend call. openssl="" is not an
+    # absolute path, so reaching the backend raises: the control below shows
+    # that, and the guarded call returning False shows it never got there.
+    with pytest.raises(ValueError, match="must be absolute"):
+        verify_sbt_issue_pq(key, key_id, issued, commit_id=commit_id, openssl="")
     assert not verify_sbt_issue_pq(
         key, flip_first_byte(key_id), issued, commit_id=commit_id, openssl=""
     )
@@ -160,6 +164,8 @@ def test_sbt_pq_shared_vector():
     assert verify_sbt_revoke_pq(
         key, key_id, revoked, commit_id=commit_id, revoked_at_unix=at, openssl=openssl
     )
+    # The key ID matches below, so only the signature check can reject: the
+    # revoke signature is not an issue signature, and its time is bound.
     assert not verify_sbt_issue_pq(key, key_id, revoked, commit_id=commit_id, openssl=openssl)
     assert not verify_sbt_revoke_pq(
         key, key_id, revoked, commit_id=commit_id, revoked_at_unix=at + 1, openssl=openssl
