@@ -1,6 +1,7 @@
 # ADR-0041: Role-separated trust-list rotation, quorum enforcement, and signer activation
 
-- **Status:** Proposed (2026-07-21). [Amendment 1](#amendment-1-post-quantum-keys-2026-12-10) (post-quantum keys) proposed 2026-12-10.
+- **Status:** Proposed (2026-07-21)
+- **Amendments:** [Amendment 1](#amendment-1-post-quantum-keys-2026-12-10), post-quantum keys, proposed 2026-12-10.
 - **Decision owners:** Olympus maintainers
 - **Security boundary:** BJJ authority acceptance and local signing-key activation
 - **Builds on:**
