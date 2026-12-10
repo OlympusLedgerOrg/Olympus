@@ -73,10 +73,14 @@ const FORMATS: [&str; 5] = [
 /// Formats that are recognised but refused, with the reason surfaced to the
 /// caller so a rejection is never mistaken for an unknown/typo'd tag.
 ///
-/// Empty since RFC-0001 promoted `pdf-textrun`; kept because the mechanism is
-/// how a future format gets refused *by name* rather than falling through to
-/// "unknown format", which would be indistinguishable from a typo.
-const REJECTED_FORMATS: [(&str, &str); 0] = [];
+/// `xml-word` is producer-only until RFC-0002 step 2: the producer can mint the
+/// tag behind `xml-segmenter`, but no verifier arm exists yet, so a bundle is
+/// refused *by name* rather than falling through to "unknown format", which
+/// would be indistinguishable from a typo.
+const REJECTED_FORMATS: [(&str, &str); 1] = [(
+    "xml-word",
+    "xml-word verification has not landed yet (RFC-0002 step 2)",
+)];
 /// Destruction token written over a redacted word inside a literal `( … )`
 /// operand. Must match `pdf_textrun::REDACTED_WORD_TOKEN` byte for byte.
 const REDACTED_WORD_TOKEN: &[u8] = b"REDACTED";
@@ -1521,6 +1525,15 @@ mod tests {
     use ed25519_dalek::Verifier;
     use proptest::prelude::*;
     use serde_json::Value;
+
+    #[test]
+    fn xml_word_is_refused_by_name_until_step_2() {
+        let (_, reason) = REJECTED_FORMATS
+            .iter()
+            .find(|(tag, _)| *tag == "xml-word")
+            .expect("xml-word must be refused by name");
+        assert!(reason.contains("RFC-0002 step 2"), "got {reason:?}");
+    }
 
     fn load() -> Value {
         let raw = include_str!("../../test_vectors/redaction_vectors.json");

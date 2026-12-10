@@ -123,6 +123,15 @@ describe("redactionBinding V3: ADR-0030 signed-Merkle conformance", () => {
     expect(data.node_domain).toBe(2);
   });
 
+  it("refuses xml-word by name until its verifier arm lands", () => {
+    // Producer-only in RFC-0002 step 1: the tag must be recognised and refused
+    // with a reason, not reported as an unknown/typo'd format.
+    const b = { format: "xml-word" } as unknown as V3Bundle;
+    expect(() => verifyV3(b, new Uint8Array(32), "xml-word")).toThrow(
+      /xml-word verification has not landed yet \(RFC-0002 step 2\)/,
+    );
+  });
+
   describe("per-format positive bundles fully verify + table_hash parity", () => {
     for (const fmt of FORMATS) {
       it(`${fmt} verifies and its table_hash matches the parity field`, () => {

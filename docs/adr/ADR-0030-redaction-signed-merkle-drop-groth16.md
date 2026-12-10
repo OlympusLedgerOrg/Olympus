@@ -70,15 +70,19 @@ binding mechanism now that the circuit is gone — no SNARK oracle pins it for u
 >   segmenter already does for single-line / empty files
 >   (`segment/text.rs::extract`). The producer and the verifier both reject
 >   `N = 0` and `N = 1`.
-> - **`N` must be ≤ `MAX_REDACTION_SEGMENTS` (= 2²⁰ = 1,048,576).** This pinned
+> - **`N` must be ≤ `MAX_REDACTION_SEGMENTS` (= 65,536).** This pinned
 >   constant *replaces* the deleted 1024 cap (it does not vanish): it bounds the
->   fold at ~2.1M Poseidon hashes / depth 20 so a malicious or pathological
+>   fold at ~131k Poseidon hashes / depth 16 so a malicious or pathological
 >   document cannot force unbounded work / OOM on the producer *or* on the
 >   (deliberately cheap) offline verifiers. The producer rejects over-cap
 >   documents **before** folding (the existing `TooManySegments` guard, retuned
 >   to the new bound); the verifiers reject any signed `N > MAX_REDACTION_SEGMENTS`
 >   **before** allocating leaves. The constant is migration-class: a change must
 >   land in `segment.rs`, both verifiers, and the cross-language vectors together.
+>   The value was retuned from 2²⁰ (1,048,576) to 2¹⁶ (65,536) after this ADR;
+>   `src-tauri/src/zk/segment.rs` and both verifiers are authoritative. The
+>   original 2²⁰ bound let an unauthenticated bundle force roughly two million
+>   Poseidon evaluations in every offline verifier.
 > - **Depth:** `depth = ⌈log2 N⌉` (for `N` an exact power of two this is
 >   `log2 N` — e.g. `N = 1024 → 10`, `N = 2 → 1`, `N = 3 → 2`).
 > - **Padding leaf:** pad the `N` hiding leaves (in ascending `segment_id` order,
@@ -99,7 +103,7 @@ leaf function (`olympus_crypto::redaction` hiding commitment) is **unchanged**.
 > The Groth16 `redaction_validity` circuit imposed 1,024 as a *hard circuit
 > constraint* (the circuit was sized for exactly `REDACTION_MAX_LEAVES = 1024`
 > inputs). ADR-0030 removes that circuit constraint by dropping the circuit
-> entirely. `MAX_REDACTION_SEGMENTS = 2²⁰` above is the *protocol-level
+> entirely. `MAX_REDACTION_SEGMENTS = 2¹⁶ (65,536)` above is the *protocol-level
 > replacement*: a normative cap that is also the bundle verifier's
 > implementation DoS guard (`src-tauri/src/api/redaction/bundle_v3.rs`).
 > The two are distinct: the old cap was a *circuit implementation detail*
@@ -186,7 +190,7 @@ not their JSON rendering:
     base-10 ASCII; reject non-canonical or value `∉ [0, l)` (the BJJ subgroup
     order).
   - **`format`** → `lp(...)` over the ASCII tag (`pdf-object` | `pdf-xref-stream` |
-    `text-line` | `ooxml-part`).
+    `text-line` | `ooxml-part` | `pdf-textrun` | `xml-word`).
   - **`label`** → `lp(...)` over the UTF-8 bytes; an absent label is `lp(empty) =
     u32_be(0)`. Present only for `ooxml-part`.
   - **`u8(redacted)`** → exactly `0x01` (redacted) or `0x00` (revealed); any other
@@ -489,9 +493,10 @@ build. Do all of the following in **one** commit:
 
 ### 5. Visual text-run redaction falls out for free
 
-With the cap raised to `MAX_REDACTION_SEGMENTS` (effectively uncapped for real
-documents), ADR-0029's `pdf-textrun` segmenter can commit one leaf per text run
-with no grouping hack — the only reason the old 1024 cap mattered.
+With the cap raised to `MAX_REDACTION_SEGMENTS` (65,536 — far above what real
+documents need), ADR-0029's `pdf-textrun` segmenter can commit one leaf per text
+run with no grouping hack — the only reason the old 1024 cap mattered. RFC-0002's
+`xml-word` format (one leaf per word plus one skeleton) rides the same bound.
 
 ## What is lost vs. the SNARK (accepted)
 

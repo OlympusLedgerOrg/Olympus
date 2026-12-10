@@ -322,6 +322,22 @@ pub(crate) async fn load_object_manifest(
         }
     }
 
+    // `xml-word` ids are positional (words 0..W-1, skeleton W), so the same
+    // density is required: a sparse row would pass the strictly-ascending check
+    // above and only fail later, when re-emit or describe slides every label
+    // onto the wrong word.
+    if format == SegmentFormat::XmlWord
+        && !seg_rows
+            .iter()
+            .enumerate()
+            .all(|(i, s)| s.obj_id as usize == i)
+    {
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "xml-word manifest segment ids must be dense (0..N-1).",
+        ));
+    }
+
     let pdf_format = matches!(
         format,
         SegmentFormat::PdfObject | SegmentFormat::PdfXrefStream
@@ -393,10 +409,24 @@ pub(crate) fn validate_redaction_selection(
     redacted: &HashSet<u32>,
 ) -> Result<usize, ApiError> {
     for id in redacted {
-        if !manifest.segments.iter().any(|s| s.segment_id == *id) {
+        let Some(segment) = manifest.segments.iter().find(|s| s.segment_id == *id) else {
             return Err(err(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 &format!("redacted_obj_ids contains unknown segment {id}."),
+            ));
+        };
+        // The `xml-word` skeleton is present but not redactable. Say that,
+        // rather than let the re-emit's `UnknownSegment` call a present row
+        // "not present in the manifest".
+        if manifest.format == SegmentFormat::XmlWord
+            && segment.segment_id as usize == manifest.segments.len() - 1
+        {
+            return Err(err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &format!(
+                    "segment {id} is the xml-word skeleton; it binds the whole document \
+                     and cannot be redacted."
+                ),
             ));
         }
     }
@@ -480,6 +510,27 @@ pub(crate) async fn get_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "xml-segmenter")]
+    #[test]
+    fn xml_word_skeleton_is_not_selectable_and_says_why() {
+        use crate::zk::segment::{xml_word, Segmenter};
+        let doc = b"<?xml version=\"1.0\"?>\n<r>alpha beta</r>\n";
+        let manifest = xml_word::XmlWordSegmenter
+            .extract(doc, &[0x5au8; 32])
+            .expect("xml-word manifest");
+        let skeleton = manifest.segments.last().expect("skeleton row").segment_id;
+
+        let (status, body) = validate_redaction_selection(&manifest, &HashSet::from([skeleton]))
+            .expect_err("the skeleton is present but not redactable");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let detail = body.0["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("skeleton"), "got {detail:?}");
+        assert!(
+            !detail.contains("unknown segment"),
+            "a present row must not be called unknown: {detail:?}"
+        );
+    }
 
     #[test]
     fn manifest_selector_normalizes_blank_and_uppercase_fields() {

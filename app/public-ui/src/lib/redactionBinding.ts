@@ -86,13 +86,14 @@ const FORMAT_TAGS = new Set([
 // Recognised but refused, with the reason surfaced so a rejection is never
 // mistaken for an unknown/typo'd tag.
 //
-// Empty since RFC-0001 promoted `pdf-textrun`; kept because the mechanism is how
-// a future format gets refused *by name* rather than falling through to "unknown
-// format", which would be indistinguishable from a typo. Mirrors
-// REJECTED_FORMATS in verifiers/rust/src/redaction.rs and
-// verifiers/javascript/test_redaction.js — all three must agree, or the
-// implementations have drifted.
-const REJECTED_FORMATS = new Map<string, string>([]);
+// `xml-word` is producer-only until RFC-0002 step 2: the tag is refused *by
+// name* rather than falling through to "unknown format", which would be
+// indistinguishable from a typo. Mirrors REJECTED_FORMATS in
+// verifiers/rust/src/redaction.rs and verifiers/javascript/test_redaction.js —
+// all three must agree, or the implementations have drifted.
+const REJECTED_FORMATS = new Map<string, string>([
+  ["xml-word", "xml-word verification has not landed yet (RFC-0002 step 2)"],
+]);
 // pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL.
 const PDF_WS = new Set([0x20, 0x09, 0x0d, 0x0a, 0x0c, 0x00]);
 

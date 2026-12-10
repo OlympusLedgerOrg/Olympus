@@ -71,10 +71,12 @@ const FORMAT_TAGS = new Set([
   "pdf-textrun",
 ]);
 // Recognised but refused, with the reason surfaced so a rejection is never
-// mistaken for an unknown/typo'd tag. Empty since RFC-0001 promoted pdf-textrun;
-// kept because this is how a future format gets refused BY NAME rather than
-// falling through to "unknown format", which reads as a typo.
-const REJECTED_FORMATS = new Map([]);
+// mistaken for an unknown/typo'd tag. `xml-word` is producer-only until
+// RFC-0002 step 2: the tag is refused BY NAME rather than falling through to
+// "unknown format", which reads as a typo.
+const REJECTED_FORMATS = new Map([
+  ["xml-word", "xml-word verification has not landed yet (RFC-0002 step 2)"],
+]);
 const REDACTION_TEXT_TOKEN = Buffer.from("[REDACTED]\n");
 // pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL. Includes
 // NUL (0x00) and FF (0x0c), which the JS regex \s class EXCLUDES — hardcode it.
@@ -1145,6 +1147,15 @@ async function main() {
     assert.deepStrictEqual(readPdfUint(Buffer.from([whitespace, 0x31]), 0), [1, 2]);
   }
   assert.strictEqual(readPdfUint(Buffer.from([0xa0, 0x31]), 0), null);
+  checks++;
+
+  // xml-word is producer-only until step 2: recognised and refused by name, so
+  // a bundle is never reported as an unknown/typo'd tag.
+  assert.match(
+    REJECTED_FORMATS.get("xml-word") ?? "",
+    /RFC-0002 step 2/,
+    "xml-word must be refused by name until step 2",
+  );
   checks++;
 
   // 1. Per-format positive bundles — each must fully verify, and the recomputed
