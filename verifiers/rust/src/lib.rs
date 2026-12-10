@@ -43,6 +43,11 @@ pub mod redaction;
 /// credential and checkpoint verifiers (ADR-0048).
 pub mod slh_dsa;
 
+/// ADR-0048 step 4 checkpoint statements (bundle v6) — independent
+/// re-derivation of the V2 attestation digests, the SLH-DSA message and the V3
+/// anchor, with checkpoint and record verification.
+pub mod checkpoint_v6;
+
 /// Node-hash domain prefix and separator — must match
 /// `crates/olympus-crypto/src/lib.rs` (`NODE_PREFIX`, `SEP`), the authority.
 const NODE_PREFIX: &[u8] = b"OLY:NODE:V1";
