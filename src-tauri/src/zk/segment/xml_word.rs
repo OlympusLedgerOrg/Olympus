@@ -71,13 +71,13 @@ fn is_xml_ws(b: u8) -> bool {
 /// One word: `(start, end, 1-based line)` in the source document.
 pub type WordSpan = (usize, usize, usize);
 
-/// The tokenizer. `None` on invalid UTF-8 or unterminated markup — the caller
-/// treats that as "not an XML document this segmenter can commit", never as an
-/// empty document.
-pub fn scan_word_spans(bytes: &[u8]) -> Option<Vec<WordSpan>> {
-    if std::str::from_utf8(bytes).is_err() {
-        return None;
-    }
+/// Scan XML words, reserving one slot in the segment limit for the skeleton.
+pub fn scan_word_spans(bytes: &[u8]) -> Result<Vec<WordSpan>, SegmentError> {
+    let malformed = || SegmentError::Malformed {
+        format: "xml-word",
+        detail: "invalid UTF-8 or unterminated markup".to_owned(),
+    };
+    std::str::from_utf8(bytes).map_err(|_| malformed())?;
     let mut words = Vec::new();
     let mut i = 0usize;
     // One optional UTF-8 BOM. It is part of the text region (so the skeleton
@@ -88,7 +88,7 @@ pub fn scan_word_spans(bytes: &[u8]) -> Option<Vec<WordSpan>> {
     let mut line = 1usize;
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            let next = skip_markup(bytes, i, &mut line)?;
+            let next = skip_markup(bytes, i, &mut line).ok_or_else(malformed)?;
             i = next;
             continue;
         }
@@ -97,6 +97,12 @@ pub fn scan_word_spans(bytes: &[u8]) -> Option<Vec<WordSpan>> {
             i += 1;
         }
         if i > start {
+            if words.len() == MAX_REDACTION_SEGMENTS - 1 {
+                return Err(SegmentError::TooManySegments {
+                    found: MAX_REDACTION_SEGMENTS + 1,
+                    max: MAX_REDACTION_SEGMENTS,
+                });
+            }
             words.push((start, i, line));
         }
         // Skip the whitespace run, counting lines.
@@ -107,7 +113,7 @@ pub fn scan_word_spans(bytes: &[u8]) -> Option<Vec<WordSpan>> {
             i += 1;
         }
     }
-    Some(words)
+    Ok(words)
 }
 
 /// Skip one markup construct that starts at `bytes[i] == b'<'`; return the index
@@ -231,20 +237,11 @@ pub fn skeleton_preimage(bytes: &[u8], words: &[WordSpan]) -> Vec<u8> {
 /// the list searchable — the persisted manifest label deliberately carries no
 /// plaintext.
 pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, SegmentError> {
-    let words = scan_word_spans(bytes).ok_or(SegmentError::Malformed {
-        format: "xml-word",
-        detail: "invalid UTF-8 or unterminated markup".to_owned(),
-    })?;
+    let words = scan_word_spans(bytes)?;
     if words.is_empty() {
         return Err(SegmentError::Unsupported("xml-word"));
     }
     let n = words.len() + 1;
-    if n > MAX_REDACTION_SEGMENTS {
-        return Err(SegmentError::TooManySegments {
-            found: n,
-            max: MAX_REDACTION_SEGMENTS,
-        });
-    }
 
     let mut out = Vec::with_capacity(n);
     for (idx, &(start, end, _)) in words.iter().enumerate() {
@@ -388,22 +385,13 @@ impl Segmenter for XmlWordSegmenter {
         // Blinding is keyed by the ORIGINAL file's content hash (ADR-0026), so
         // re-ingesting the same bytes under the same secret reproduces the root.
         let content_hash = blake3::hash(bytes);
-        let words = scan_word_spans(bytes).ok_or(SegmentError::Malformed {
-            format: "xml-word",
-            detail: "invalid UTF-8 or unterminated markup".to_owned(),
-        })?;
+        let words = scan_word_spans(bytes)?;
         // The skeleton is the second leaf, so one word already gives N = 2 (the
         // ADR-0030 §1 minimum). No words means there is nothing to redact.
         if words.is_empty() {
             return Err(SegmentError::Unsupported("xml-word"));
         }
         let n = words.len() + 1;
-        if n > MAX_REDACTION_SEGMENTS {
-            return Err(SegmentError::TooManySegments {
-                found: n,
-                max: MAX_REDACTION_SEGMENTS,
-            });
-        }
 
         let mut segments: Vec<Segment> = Vec::with_capacity(n);
         let mut leaves: Vec<Fr> = Vec::with_capacity(n);
@@ -500,6 +488,22 @@ mod tests {
     }
 
     #[test]
+    fn word_scan_reserves_a_segment_for_the_skeleton() {
+        let mut doc = b"a ".repeat(MAX_REDACTION_SEGMENTS - 1);
+        assert_eq!(
+            scan_word_spans(&doc).unwrap().len(),
+            MAX_REDACTION_SEGMENTS - 1
+        );
+
+        doc.extend_from_slice(b"a<");
+        assert!(matches!(
+            scan_word_spans(&doc),
+            Err(SegmentError::TooManySegments { found, max })
+                if found == MAX_REDACTION_SEGMENTS + 1 && max == MAX_REDACTION_SEGMENTS
+        ));
+    }
+
+    #[test]
     fn splits_character_data_on_xml_whitespace() {
         let doc = b"<?xml version=\"1.0\"?><r><a>Hello brave  world</a></r>";
         assert_eq!(
@@ -553,23 +557,23 @@ mod tests {
         // checker, and a malformed input\'s bytes are still fully bound by the
         // skeleton (only word spans change).
         assert!(
-            scan_word_spans(b"<r>ok</r").is_none(),
+            scan_word_spans(b"<r>ok</r").is_err(),
             "unterminated end tag"
         );
         assert!(
-            scan_word_spans(b"<r>ok").is_some(),
+            scan_word_spans(b"<r>ok").is_ok(),
             "unclosed element is not a tokenizer error"
         );
         assert!(
-            scan_word_spans(b"<r ok").is_none(),
+            scan_word_spans(b"<r ok").is_err(),
             "unterminated start tag"
         );
         assert!(
-            scan_word_spans(b"<r><!-- x</r>").is_none(),
+            scan_word_spans(b"<r><!-- x</r>").is_err(),
             "unterminated comment"
         );
         assert!(
-            scan_word_spans(b"<r><![CDATA[x</r>").is_none(),
+            scan_word_spans(b"<r><![CDATA[x</r>").is_err(),
             "unterminated cdata"
         );
     }

@@ -122,6 +122,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
           contentHash={hook.contentHash}
           originalRoot={hook.manifest.originalRoot}
           objectCount={objectCount}
+          wordCommitment={isWordCommitment}
         />
       )}
 

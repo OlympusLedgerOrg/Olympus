@@ -28,15 +28,16 @@ export type RedactionAuditStage = "idle" | "hashing" | "ready" | "verifying" | "
 // Mirrors FORMAT_TAGS in redactionBinding.ts, which is what actually certifies a
 // bundle; this set only rejects an unknown tag early, with a clearer message
 // than the verifier's. `pdf-textrun` is included since RFC-0001 made its leaf
-// set a partition of the artifact — a stock build produces it (the
-// `textrun-segmenter` feature is default-on and wired into ingest dispatch), so
-// refusing it here would reject evidence both offline verifiers certify.
+// set a partition of the artifact, and `xml-word` since RFC-0002 step 2 landed
+// its span arm. Both segmenters are default-on and wired into ingest dispatch,
+// so refusing either here would reject evidence all three verifiers certify.
 const FORMAT_TAGS = new Set([
   "pdf-object",
   "pdf-xref-stream",
   "text-line",
   "ooxml-part",
   "pdf-textrun",
+  "xml-word",
 ]);
 
 /**
@@ -63,7 +64,7 @@ function parseV3Bundle(raw: unknown): V3Bundle {
   if (typeof format !== "string" || !FORMAT_TAGS.has(format)) {
     throw new Error(
       "Bundle is missing a valid 'format' tag (one of: pdf-object, " +
-        "pdf-xref-stream, text-line, ooxml-part).",
+        "pdf-xref-stream, pdf-textrun, text-line, ooxml-part, xml-word).",
     );
   }
   if (typeof obj.original_root !== "string") {

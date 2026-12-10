@@ -82,18 +82,18 @@ const FORMAT_TAGS = new Set([
   "text-line",
   "ooxml-part",
   "pdf-textrun",
+  "xml-word",
 ]);
 // Recognised but refused, with the reason surfaced so a rejection is never
 // mistaken for an unknown/typo'd tag.
 //
-// `xml-word` is producer-only until RFC-0002 step 2: the tag is refused *by
-// name* rather than falling through to "unknown format", which would be
+// Empty: RFC-0001 promoted `pdf-textrun` and RFC-0002 step 2 promoted
+// `xml-word`. Kept because the mechanism is how a future format gets refused
+// *by name* rather than falling through to "unknown format", which would be
 // indistinguishable from a typo. Mirrors REJECTED_FORMATS in
 // verifiers/rust/src/redaction.rs and verifiers/javascript/test_redaction.js —
 // all three must agree, or the implementations have drifted.
-const REJECTED_FORMATS = new Map<string, string>([
-  ["xml-word", "xml-word verification has not landed yet (RFC-0002 step 2)"],
-]);
+const REJECTED_FORMATS = new Map<string, string>();
 // pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL.
 const PDF_WS = new Set([0x20, 0x09, 0x0d, 0x0a, 0x0c, 0x00]);
 
@@ -151,6 +151,11 @@ function ascii(s: string): Uint8Array {
   // intentionally because TextEncoder produces their canonical UTF-8 bytes.
   return TEXT_ENCODER.encode(s);
 }
+
+/** Destruction token written over a redacted `xml-word` word. Must equal
+ *  `xml_word::REDACTED_XML_WORD`: eight bytes, no `<`, `&` or whitespace, so it
+ *  stays exactly one word and leaks no length. */
+const REDACTED_XML_WORD_TOKEN = ascii("REDACTED");
 
 /**
  * Bytes as latin-1, one byte to one code unit.
@@ -280,6 +285,15 @@ export function revealedContentBytes(
     }
     throw new Error("pdf-textrun segment kind not derived");
   }
+  if (format === "xml-word") {
+    // A word's committed bytes ARE the artifact slice. The skeleton's are the
+    // length-prefixed runs re-derived from this artifact by xmlWordSpans.
+    if (kind === "container") {
+      if (!preimage) throw new Error("xml-word skeleton leaf has no derived preimage");
+      return preimage;
+    }
+    return slice;
+  }
   if (format === "pdf-object" || format === "text-line") {
     return slice; // plain slice (untrimmed; text keeps trailing \n)
   }
@@ -326,12 +340,11 @@ function lastIndexOfBytes(haystack: Uint8Array, needle: Uint8Array): number {
 // ── artifact replay parsers ─────────────────────────────────────────────────
 
 /**
- * A `pdf-textrun` segment kind, as re-derived by this verifier from the artifact.
+ * A container-leaf kind, re-derived by this verifier from the artifact.
  *
- * The kind decides what the committed content is, and every other format has
- * exactly one implicit kind. `pdf-textrun` has three, and they differ in both
- * the revealed preimage and the redacted-byte check — so a kind is never taken
- * from the bundle.
+ * The kind decides what the committed content is. `pdf-textrun` uses all three
+ * values; `xml-word` reuses `container` for its one skeleton and carries the
+ * recomputed preimage beside it. A kind is never taken from the bundle.
  */
 type TextRunKind = "word-literal" | "word-hex" | "container";
 
@@ -1077,6 +1090,136 @@ function pdfTextRunSpans(artifact: Uint8Array): ArtifactSpan[] {
   return out;
 }
 
+// ── xml-word: character-data tokenizer + skeleton encoding ──────────────────
+//
+// A byte-exact port of src-tauri/src/zk/segment/xml_word.rs and of the other
+// verifiers' arms. Words are maximal runs of non-XML-whitespace bytes in
+// character data; markup is skipped and never tokenized. The signed vectors in
+// xml_word_vectors.json come from the real producer, so a tokenizer divergence
+// fails conformance instead of certifying a bundle the producer never made.
+
+function isXmlWs(b: number): boolean {
+  return b === 0x20 || b === 0x09 || b === 0x0d || b === 0x0a;
+}
+
+/** Skip one markup construct at `b[i] === '<'`; -1 if it never closes. */
+function xmlSkipMarkup(b: Uint8Array, i: number): number {
+  const starts = (needle: string): boolean => {
+    const n = ascii(needle);
+    if (i + n.length > b.length) return false;
+    for (let k = 0; k < n.length; k++) if (b[i + k] !== n[k]) return false;
+    return true;
+  };
+  if (starts("<!--")) {
+    const e = indexOfBytes(b, ascii("-->"), i + 4);
+    return e < 0 ? -1 : e + 3;
+  }
+  if (starts("<![CDATA[")) {
+    const e = indexOfBytes(b, ascii("]]>"), i + 9);
+    return e < 0 ? -1 : e + 3;
+  }
+  if (starts("<?")) {
+    const e = indexOfBytes(b, ascii("?>"), i + 2);
+    return e < 0 ? -1 : e + 2;
+  }
+  if (starts("<!")) {
+    let j = i + 2;
+    let inSubset = false;
+    let quote: number | null = null;
+    while (j < b.length) {
+      const c = b[j];
+      if (quote !== null) {
+        if (c === quote) quote = null;
+      } else if (c === 0x22 || c === 0x27) {
+        quote = c;
+      } else if (c === 0x5b) {
+        inSubset = true;
+      } else if (c === 0x5d) {
+        inSubset = false;
+      } else if (c === 0x3e && !inSubset) {
+        return j + 1;
+      }
+      j++;
+    }
+    return -1;
+  }
+  let j = i + 1;
+  let quote: number | null = null;
+  while (j < b.length) {
+    const c = b[j];
+    if (quote !== null) {
+      if (c === quote) quote = null;
+    } else if (c === 0x22 || c === 0x27) {
+      quote = c;
+    } else if (c === 0x3e) {
+      return j + 1;
+    }
+    j++;
+  }
+  return -1;
+}
+
+/** Word `[start, end]` ranges in document order; null if the artifact is not
+ *  valid UTF-8 or has an unterminated markup construct. */
+function xmlWordRanges(b: Uint8Array): Array<[number, number]> | null {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(b);
+  } catch {
+    return null;
+  }
+  let i = b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? 3 : 0;
+  const words: Array<[number, number]> = [];
+  while (i < b.length) {
+    if (b[i] === 0x3c) {
+      const next = xmlSkipMarkup(b, i);
+      if (next < 0) return null;
+      i = next;
+      continue;
+    }
+    const start = i;
+    while (i < b.length && b[i] !== 0x3c && !isXmlWs(b[i])) i++;
+    if (i > start) words.push([start, i]);
+    while (i < b.length && isXmlWs(b[i])) i++;
+  }
+  return words;
+}
+
+function xmlSkeletonPreimage(b: Uint8Array, words: Array<[number, number]>): Uint8Array {
+  const parts: Uint8Array[] = [];
+  let pos = 0;
+  for (const [s, e] of words) {
+    parts.push(lp(b.slice(pos, s)));
+    pos = e;
+  }
+  parts.push(lp(b.slice(pos)));
+  return concatBytes(...parts);
+}
+
+/** Re-derive every xml-word span from the artifact alone: words 0..W-1, then
+ *  the one skeleton W (whole-artifact span, preimage carried alongside). */
+function xmlWordSpans(artifact: Uint8Array): ArtifactSpan[] {
+  const words = xmlWordRanges(artifact);
+  if (!words) throw new Error("xml-word: not valid UTF-8 or unterminated markup");
+  if (words.length === 0) throw new Error("xml-word: artifact has no words");
+  const total = words.length + 1;
+  if (BigInt(total) > MAX_REDACTION_SEGMENTS) {
+    throw new Error("artifact segment count mismatch");
+  }
+  const spans: ArtifactSpan[] = words.map(([s, e], i) => ({
+    segment_id: i,
+    artifact_offset: s,
+    artifact_length: e - s,
+  }));
+  spans.push({
+    segment_id: words.length,
+    artifact_offset: 0,
+    artifact_length: artifact.length,
+    kind: "container",
+    preimage: xmlSkeletonPreimage(artifact, words),
+  });
+  return spans;
+}
+
 function artifactSpans(
   format: string,
   artifact: Uint8Array,
@@ -1092,6 +1235,11 @@ function artifactSpans(
     if (spans.length !== segments.length) throw new Error("artifact segment count mismatch");
     return spans;
   }
+  if (format === "xml-word") {
+    const spans = xmlWordSpans(artifact);
+    if (spans.length !== segments.length) throw new Error("artifact segment count mismatch");
+    return spans;
+  }
   throw new Error("unknown format " + format);
 }
 
@@ -1101,6 +1249,16 @@ function validateRedactedBytes(
   label: string,
   kind?: TextRunKind,
 ): void {
+  if (format === "xml-word") {
+    // The skeleton binds the whole document; hiding it would destroy the proof
+    // that the markup is intact. The producer refuses to build this; do not
+    // take that on trust.
+    if (kind === "container") throw new Error("xml-word skeleton leaf marked redacted");
+    if (!bytesEqual(slice, REDACTED_XML_WORD_TOKEN)) {
+      throw new Error("redacted xml word bytes not destroyed");
+    }
+    return;
+  }
   if (format === "pdf-textrun") {
     // Per-syntax destruction token: a hex operand cannot hold `REDACTED` (not
     // valid hex), so it becomes a same-length ASCII-`0` run instead.
@@ -1267,6 +1425,7 @@ export function verifyV3(
   }
 
   const ooxml = format === "ooxml-part";
+  const denseWords = format === "xml-word";
   let prev: number | null = null;
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i];
@@ -1289,6 +1448,9 @@ export function verifyV3(
     }
     if (ooxml && (s.segment_id !== i || !s.label || s.label.length === 0)) {
       throw new Error("ooxml-part requires dense 0..N-1 ids + label at " + i);
+    }
+    if (denseWords && s.segment_id !== i) {
+      throw new Error("xml-word requires dense 0..N-1 ids at " + i);
     }
     // optional-field correctness + canonical-form rejects
     if (s.redacted) {

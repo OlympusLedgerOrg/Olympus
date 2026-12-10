@@ -20,7 +20,7 @@ name = "olympus_tauri_lib"
 path = "src/lib.rs"
 
 [features]
-default = [ "prover", "textrun-segmenter" ]
+default = [ "prover", "textrun-segmenter", "xml-segmenter" ]
 # No-op compatibility alias. It compiled the in-process Groth16 prover
 # (`ark-circom`), which ADR-0045 step 6 removed; it stays so existing
 # `--features prover` invocations keep working. RISC Zero proving is
@@ -57,14 +57,18 @@ zkvm-prover = [ "risc0-zkvm/client", "risc0-zkvm/prove" ]
 # are untested. A document whose text does not tokenize simply yields no words
 # and falls back to the object scheme.
 textrun-segmenter = [  ]
-# RFC-0002 XML word-run redaction (`zk::segment::xml_word`). Non-default on
-# purpose: the producer can mint the tag behind this feature, but no verifier
-# arm exists yet (RFC-0002 step 2), so both offline verifiers and the in-app
-# verifier refuse `xml-word` BY NAME. Enabling it changes one thing: a UTF-8
-# `<?xml` upload commits at word granularity instead of `text-line`, and only
-# when the ingest call site can supply the redaction blind secret. A document
-# the word segmenter cannot take (no words, over MAX_REDACTION_SEGMENTS,
-# unparsable markup) falls back to `text-line`, exactly as before.
+# RFC-0002 XML word-run redaction (`zk::segment::xml_word`). **Default-on since
+# RFC-0002 step 2 completed.** It was gated while the format was producer-only:
+# both offline verifiers refused the tag BY NAME because their span-derivation
+# arms, and the signed bundles that prove them, had not landed. They have now,
+# against vectors generated from the real producer
+# (`verifiers/test_vectors/xml_word_vectors.json`).
+#
+# Turning it on changes one thing: a UTF-8 `<?xml` upload commits at word
+# granularity instead of `text-line`, and only when the ingest call site can
+# supply the redaction blind secret. A document the word segmenter cannot take
+# (no words, over MAX_REDACTION_SEGMENTS, unparsable markup) falls back to
+# `text-line`, exactly as it was before this format existed.
 #
 # Known limitations, quality not soundness: a redacted word becomes the 8-byte
 # `REDACTED` token, so following text shifts; attribute values are bound by the
@@ -408,6 +412,11 @@ olympus-verifier = { path = "../verifiers/rust", default-features = false }
 name = "gen_textrun_vectors"
 path = "examples/gen_textrun_vectors.rs"
 required-features = [ "textrun-segmenter" ]
+
+[[example]]
+name = "gen_xml_word_vectors"
+path = "examples/gen_xml_word_vectors.rs"
+required-features = [ "xml-segmenter" ]
 
 # Profile settings for member crates must live in the workspace root Cargo.toml.
 # strip = true is set there via [profile.release.package.olympus-desktop].

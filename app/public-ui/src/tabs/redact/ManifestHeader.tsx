@@ -8,10 +8,18 @@ interface ManifestHeaderProps {
   contentHash: string | null;
   originalRoot: string;
   objectCount: number;
+  /** Word formats count committed segments (words + container leaves), not
+   *  PDF objects, so the row is labelled `segments` for them. */
+  wordCommitment?: boolean;
 }
 
-/** content_hash / original_root / objects summary for the loaded manifest. */
-export function ManifestHeader({ contentHash, originalRoot, objectCount }: ManifestHeaderProps) {
+/** content_hash / original_root / segment-count summary for the loaded manifest. */
+export function ManifestHeader({
+  contentHash,
+  originalRoot,
+  objectCount,
+  wordCommitment = false,
+}: ManifestHeaderProps) {
   return (
     <div
       style={{
@@ -31,7 +39,7 @@ export function ManifestHeader({ contentHash, originalRoot, objectCount }: Manif
       <code style={{ color: accent }} title={originalRoot}>
         {short(originalRoot)}
       </code>
-      <span>objects</span>
+      <span>{wordCommitment ? "segments" : "objects"}</span>
       <code style={{ color: accent }}>{objectCount}</code>
     </div>
   );

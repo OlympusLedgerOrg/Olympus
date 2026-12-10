@@ -40,7 +40,14 @@ export interface ManifestObject {
  * describe support landed.
  */
 export type RedactionFormat =
-  "pdf-object" | "pdf-xref-stream" | "pdf-textrun" | "text-line" | "ooxml-part";
+  | "pdf-object"
+  | "pdf-xref-stream"
+  | "pdf-textrun"
+  | "text-line"
+  | "ooxml-part"
+  /** RFC-0002 XML word granularity: one leaf per whitespace-delimited word in
+   *  character data, plus one skeleton leaf over the whole document. */
+  | "xml-word";
 
 /**
  * Whether the producer UI calls `POST /redaction/describe` for this format.
@@ -54,7 +61,12 @@ export type RedactionFormat =
  * step, and prefer this over open-coding a format check at each call site.
  */
 export function supportsDescribe(format: RedactionFormat): boolean {
-  return format === "pdf-object" || format === "pdf-xref-stream" || format === "pdf-textrun";
+  return (
+    format === "pdf-object" ||
+    format === "pdf-xref-stream" ||
+    format === "pdf-textrun" ||
+    format === "xml-word"
+  );
 }
 
 /**
@@ -65,7 +77,7 @@ export function supportsDescribe(format: RedactionFormat): boolean {
  * container sequence.
  */
 export function describesWords(format: RedactionFormat): boolean {
-  return format === "pdf-textrun";
+  return format === "pdf-textrun" || format === "xml-word";
 }
 
 /**
@@ -244,7 +256,8 @@ export interface RedactionSegmentDescription {
   /** `word` — hideable text; `skeleton` / `object` — container, not hideable. */
   kind: "word" | "skeleton" | "object";
   redactable: boolean;
-  /** The indirect object this segment lives in. */
+  /** The indirect object this segment lives in. `0` for `xml-word`, which has
+   *  no PDF object behind a word. */
   objId: number;
   /** 1-based page number, if resolvable; else null. */
   page: number | null;
