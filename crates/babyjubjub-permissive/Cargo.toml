@@ -25,7 +25,7 @@ publish = false
 # `babyjub.circom` uses, NOT the un-twisted form `ark-ed-on-bn254` uses.
 # (Same curve up to isomorphism, but point coordinates and compressed bytes
 # would differ between the two parameterizations, breaking signature parity
-# with every existing trusted-issuer key and ceremony manifest.)
+# with every existing trusted-issuer key and stored signature.)
 
 [dependencies]
 # Workspace pins ark-* to 0.6.0 (see src-tauri/Cargo.toml). Match exactly so

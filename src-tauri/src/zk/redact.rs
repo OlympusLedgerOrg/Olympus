@@ -28,11 +28,11 @@
 //!
 //! ## Granularity
 //!
-//! The circuit is fixed at `MAX_LEAVES = 16` chunks, so a redaction is hidden at
-//! whole-chunk granularity: any chunk containing a redacted byte is masked out
-//! entirely (≈ 1/16 of the file per touched chunk). This over-redacts around the
-//! target but is the cost of reusing the shipped circuit; finer granularity is a
-//! ceremony-class circuit change.
+//! The chunk scheme is fixed at `MAX_LEAVES = 16` chunks, so a redaction is
+//! hidden at whole-chunk granularity: any chunk containing a redacted byte is
+//! masked out entirely (≈ 1/16 of the file per touched chunk). This
+//! over-redacts around the target; the ADR-0025/ADR-0030 object scheme is the
+//! finer-grained path.
 
 // This is the *chunk*-scheme redactor: its geometry is the 16-leaf chunk tree
 // (`crate::zk::chunk`), NOT the ADR-0025 object scheme. `witness::redaction::

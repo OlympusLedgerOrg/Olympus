@@ -4,16 +4,16 @@
 //!   inner = Poseidon([domain, left])      -- 2-input
 //!   outer = Poseidon([inner, right])      -- 2-input
 //!
-//! Domain tags used in Olympus circuits (audit F-1 — canonical table lives in
+//! Domain tags used in Olympus Poseidon trees (audit F-1 — canonical table lives in
 //! `olympus_crypto::poseidon`; keep this in sync):
 //!   1 = leaf-wrap
-//!   2 = Merkle internal node (document_existence, unified)
+//!   2 = Merkle internal node (the Poseidon snapshot tree)
 //!   3 = redaction / disclosure commitment chain
 //!   4 = reveal-mask commitment chain
 //!
 //! `light_poseidon` implements the BN254 Poseidon with the same MDS matrix and
 //! round constants as circomlib, so hashes produced here are byte-for-byte
-//! identical to snarkjs witness values.
+//! identical to circomlibjs.
 
 use ark_bn254::Fr;
 use light_poseidon::{Poseidon, PoseidonHasher};
@@ -27,8 +27,7 @@ pub enum PoseidonError {
 
 /// Canonical internal-node domain tag (audit L-4 NODE=2 split). Re-exported
 /// from `olympus_crypto::poseidon` — the single source of truth — so every
-/// prover/witness/fold caller threads the SAME value the circuit hardcodes in
-/// `merkleProof.circom`'s `DomainPoseidonNode`. Distinct from the leaf-wrap tag
+/// snapshot and fold caller threads the SAME value. Distinct from the leaf-wrap tag
 /// (LEAF=1) so a leaf hash can never be reinterpreted as an internal node.
 pub const NODE_DOMAIN: u64 = olympus_crypto::poseidon::DOMAIN_NODE;
 
@@ -53,7 +52,7 @@ pub fn hash_n(inputs: &[Fr]) -> Result<Fr, PoseidonError> {
     Ok(result)
 }
 
-/// `DomainPoseidonNode(domain, left, right)` as used in merkleProof.circom.
+/// `DomainPoseidonNode(domain, left, right)` (circomlib's chained form).
 ///
 /// = Poseidon([Poseidon([domain, left]), right])
 pub fn domain_node(domain: u64, left: Fr, right: Fr) -> Result<Fr, PoseidonError> {
@@ -82,11 +81,9 @@ pub fn merkle_node(
 /// the given depth, using `node_domain` for internal nodes and `leaf` as
 /// the empty-leaf sentinel.
 ///
-/// Audit H-2: the document_existence and unified circuits' `leafIndex <
-/// treeSize` bounds check is gated on `treeSize > 0`. The circuit docstring
-/// requires off-chain verifiers to reject `treeSize == 0` unless `root`
-/// equals this value; the resolver lives in [`empty_doc_existence_root`]
-/// and is wired into `/zk/verify`.
+/// (Audit H-2 once used this, via [`empty_doc_existence_root`], to guard the
+/// Groth16 `document_existence` verifier's `treeSize == 0` case in
+/// `/zk/verify`. That verifier is retired, ADR-0045.)
 pub fn empty_tree_root(depth: usize, leaf: Fr, node_domain: u64) -> Result<Fr, PoseidonError> {
     let mut acc = leaf;
     for _ in 0..depth {
@@ -95,10 +92,9 @@ pub fn empty_tree_root(depth: usize, leaf: Fr, node_domain: u64) -> Result<Fr, P
     Ok(acc)
 }
 
-/// Cached empty-tree root for the document_existence circuit (depth=20,
-/// empty-leaf sentinel = 0, node domain = 1). Matches the circuit's
-/// `MerkleTreeInclusionProof(20)` invariant when no leaves have ever been
-/// inserted.
+/// Cached empty-tree root of a depth-20 Poseidon tree (empty-leaf sentinel
+/// = 0, node domain = [`NODE_DOMAIN`]), the shape of the retired
+/// `document_existence` circuit. No production caller remains (ADR-0045).
 pub fn empty_doc_existence_root() -> Result<Fr, PoseidonError> {
     use std::sync::OnceLock;
     static CACHE: OnceLock<Fr> = OnceLock::new();
@@ -171,7 +167,7 @@ mod tests {
     // uses for t-input hashing.  If there is ever a parameter mismatch — e.g.
     // after upgrading light-poseidon or changing the circom Poseidon version —
     // the two layers produce divergent hashes for identical inputs, which causes
-    // the Rust host to generate witnesses that the WASM circuit rejects.
+    // stored Poseidon roots and signatures to stop verifying.
     //
     // The tests below verify three properties that must hold jointly:
     //   1. Determinism: identical inputs always produce identical outputs.
@@ -179,8 +175,8 @@ mod tests {
     //   3. Arity consistency: hash_n(2, [a,b]) == hash2(a,b) (same arity ↔ same output).
     //
     // Absolute value tests ("does Poseidon(1,2) equal 0x…?") belong in the
-    // integration test suite where they can be cross-checked against snarkjs
-    // output.  Unit tests here verify structural invariants that would be
+    // known-vector tests below and in `olympus_crypto::poseidon`, anchored to
+    // circomlibjs output.  Unit tests here verify structural invariants that would be
     // violated by padding or S-box mismatches.
 
     #[test]

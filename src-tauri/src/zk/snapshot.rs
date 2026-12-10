@@ -7,8 +7,8 @@
 //! records' snapshots are immutable.
 //!
 //! The "ledger tree" is conceptually a depth-20 binary Poseidon Merkle
-//! tree (`2^20` = ~1M leaves max, matching the `document_existence`
-//! circuit's `DEPTH`). Each leaf is a record's `original_root` (the
+//! tree (`2^20` = ~1M leaves max, the depth the retired
+//! `document_existence` circuit used). Each leaf is a record's `original_root` (the
 //! depth-4 root over its 16 BLAKE3 chunks), not `Poseidon(content_hash)`
 //! like the legacy `merkle::build_poseidon_tree` path used. Empty leaf
 //! positions hash to `Fr::zero()` (precomputed default subtree hashes
@@ -18,7 +18,7 @@
 //! position in the shard (== count of prior records). The snapshot is
 //! signed with the Baby Jubjub authority key (EdDSA-Poseidon) so the
 //! signature lives in the same field as the rest of the ledger state
-//! and is composable in future in-circuit verifiers. The pubkey is the
+//! and could be checked by an in-circuit verifier if one is ever added. The pubkey is the
 //! same BJJ authority key used for SBT signing and federation
 //! checkpoints — one signing identity for all internal ledger state.
 

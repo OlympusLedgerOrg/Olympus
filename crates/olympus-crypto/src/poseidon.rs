@@ -1,7 +1,9 @@
 //! BN254 Poseidon for ZK-circuit witness generation and redaction commitments.
 //!
 //! The permutation parameters (round constants, MDS matrix) match circomlibjs
-//! exactly so that outputs are bit-for-bit identical to the Groth16 circuits.
+//! exactly, so outputs are bit-for-bit identical to circomlibjs and to every
+//! stored Poseidon root and signature. (The Groth16 circuits that first needed
+//! this parity are retired, ADR-0045; the stored values still need it.)
 //!
 //! This module is only compiled when the `poseidon` Cargo feature is enabled.
 //! It intentionally carries **no PyO3 or database dependencies** — it is the
@@ -27,8 +29,8 @@ pub enum PoseidonError {
 // ── Domain constants ─────────────────────────────────────────────────────────
 //
 // CANONICAL Poseidon domain table (audit F-1). This is the single source of
-// truth; the Circom circuits and `src-tauri/src/zk/poseidon.rs` MUST agree with
-// it. Earlier copies of this table had drifted across four files (one claimed
+// truth; `src-tauri/src/zk/poseidon.rs` and both redaction verifiers MUST agree
+// with it. Earlier copies of this table had drifted across four files (one claimed
 // NODE=2, one claimed LEAF=2, one claimed LEAF=0) — all stale comments that
 // never matched the code. What the code actually computes is:
 //
@@ -46,16 +48,16 @@ pub enum PoseidonError {
 // `src-tauri/src/zk/poseidon.rs` + the redaction fold in `zk/segment.rs`, the
 // rust + JS redaction verifiers, a fresh Groth16 ceremony (regenerated vkeys +
 // manifests), and regenerated redaction golden vectors — all in one commit.
+// (The Circom circuits and ceremony named above were deleted by ADR-0045.)
 // `DOMAIN_NODE` below is the single source of truth; every other site references
-// it (Rust) or hardcodes the same literal with a back-reference (Circom).
+// it.
 
 /// Domain tag for Poseidon leaf hashing (`blake3_hex_to_poseidon_leaf`).
 const DOMAIN_LEAF: u64 = 1;
 /// Domain tag for Poseidon Merkle internal nodes (audit L-4 NODE=2 split).
-/// The single source of truth: mirrored by the hardcoded `2` in
-/// `proofs/circuits/lib/merkleProof.circom` (`DomainPoseidonNode`) and
-/// referenced as the `domain` argument threaded through
-/// `src-tauri/src/zk/poseidon.rs` and the redaction fold in `zk/segment.rs`.
+/// The single source of truth: referenced as the `domain` argument threaded
+/// through `src-tauri/src/zk/poseidon.rs` and the redaction fold in
+/// `zk/segment.rs`.
 /// Distinct from [`DOMAIN_LEAF`] so leaf and node hashes can never collide.
 pub const DOMAIN_NODE: u64 = 2;
 /// Domain tag for Poseidon commitment chains.
@@ -428,8 +430,9 @@ pub fn blake3_hex_to_poseidon_leaf(hex_hash: &str) -> Result<BigUint, PoseidonEr
 /// `obj_bytes` is the trailing field (unambiguous, so it is not length-prefixed).
 /// The outer `Poseidon(Poseidon(domain, content), 0)` reuses the same
 /// domain-separated node form as [`blake3_hex_to_poseidon_leaf`], so the leaf is
-/// an opaque BN254 field element the `redaction_validity` circuit Merkle-proves
-/// without recomputing it. This is the object-level replacement for the 16-chunk
+/// an opaque BN254 field element the redaction fold commits to without
+/// recomputing it. (The `redaction_validity` circuit that once Merkle-proved it
+/// was dropped by ADR-0030.) This is the object-level replacement for the 16-chunk
 /// `chunk_hex_to_leaf` path. Both verifiers (`verifiers/rust`,
 /// `verifiers/javascript`) reproduce this exactly.
 pub fn object_leaf(obj_id: u32, obj_bytes: &[u8]) -> BigUint {
@@ -468,7 +471,7 @@ pub fn compute_poseidon_commitment_root(leaves: &[BigUint]) -> BigUint {
     acc
 }
 
-/// Compute `(redacted_commitment, reveal_mask_commitment)` for the ZK circuit.
+/// Compute `(redacted_commitment, reveal_mask_commitment)`.
 ///
 /// `compute_redaction_commitments` (ported from the retired Python protocol layer).
 pub fn compute_redaction_commitments(
@@ -660,7 +663,7 @@ mod tests {
     // ── R6-M1: cross-implementation Poseidon parity + circomlibjs reference ──────
     //
     // This workspace has three Poseidon implementations that MUST agree
-    // byte-for-byte, or the Rust host produces witnesses the WASM circuit rejects:
+    // byte-for-byte, or stored Poseidon roots and signatures stop verifying:
     //   (1) this crate's hand-rolled `poseidon_hash` (constants from circomlibjs),
     //   (2) `light_poseidon::Poseidon::new_circom` (used by src-tauri's ZK layer),
     //   (3) the PyO3 `src/poseidon.rs` (offline tooling; not reachable from here).
@@ -767,8 +770,8 @@ mod tests {
     fn merkle_domain_node_matches_light_poseidon() {
         // DomainPoseidonNode(DOMAIN_NODE, left, right) =
         // Poseidon(Poseidon(DOMAIN_NODE, l), r)
-        // — the formulation lib/merkleProof.circom uses for every Merkle
-        // node in document_existence / non_existence / unified. Lock the
+        // — the formulation every Poseidon Merkle node uses (the snapshot
+        // tree, and the retired circuits' `merkleProof.circom`). Lock the
         // chained-form vs. light-poseidon arity-2 result so any future
         // refactor that "optimizes" it to a single Poseidon(3) call (which
         // would silently produce different hashes) trips this test.

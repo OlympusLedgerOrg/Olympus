@@ -5,7 +5,8 @@
 //! The guest runs [`crate::canonical::canonicalize_bytes`] over a private JSON
 //! byte string, then commits this claim to its public journal. The claim keeps
 //! the canonical bytes private while exposing enough deterministic material to
-//! bind the result to the existing unified Groth16 section commitment.
+//! bind the result to the ingest SMT leaf: `/zk/verify` requires the journal's
+//! `canonical_digest` to equal the leaf's `value_hash` (ADR-0045 step 5).
 
 use crate::canonical::{canonicalize_bytes, CanonError};
 

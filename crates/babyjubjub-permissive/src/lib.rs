@@ -18,9 +18,9 @@
 //! algebraically-equivalent untwisted form (a=1, d=168696/168700) that
 //! arkworks ships in `ark-ed-on-bn254`. The two forms are isomorphic, but
 //! point coordinates and compressed bytes are NOT compatible across the
-//! isomorphism — so trusted-issuer pubkeys, ceremony coordinator signatures
-//! on `proofs/keys/manifests/*.json`, SBT signatures, federation
-//! co-signatures, and Pedersen commitments all require the circomlib form.
+//! isomorphism — so trusted-issuer pubkeys, SBT signatures, checkpoint and
+//! federation co-signatures, and Pedersen commitments all require the
+//! circomlib form.
 //!
 //! # Public surface
 //!
