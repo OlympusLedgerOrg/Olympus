@@ -9,7 +9,7 @@ use crate::state::AppState;
 
 const RELEASE_STAGE: &str = "pre-v1";
 const DATA_DURABILITY: &str = "development-disposable";
-const RELEASE_NOTICE: &str = "Pre-v1 development databases are disposable; durable reliance begins with v1 production ceremony artifacts, documented migrations, and verifier-compatible proof bundles.";
+const RELEASE_NOTICE: &str = "Pre-v1 development databases are disposable; durable reliance begins with v1 production signing keys, documented migrations, and verifier-compatible proof bundles.";
 
 /// Build-time release metadata.
 ///

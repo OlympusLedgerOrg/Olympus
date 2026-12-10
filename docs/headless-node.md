@@ -86,7 +86,7 @@ curl -sS http://127.0.0.1:3737/health
 ```
 
 ```json
-{"db":"ok","release":{"channel":"stable","data_durability":"development-disposable","notice":"Pre-v1 development databases are disposable; durable reliance begins with v1 production ceremony artifacts, documented migrations, and verifier-compatible proof bundles.","preview_tag":null,"production_trust_ready":false,"stage":"pre-v1"},"service":"olympus-desktop","status":"ok"}
+{"db":"ok","release":{"channel":"stable","data_durability":"development-disposable","notice":"Pre-v1 development databases are disposable; durable reliance begins with v1 production signing keys, documented migrations, and verifier-compatible proof bundles.","preview_tag":null,"production_trust_ready":false,"stage":"pre-v1"},"service":"olympus-desktop","status":"ok"}
 ```
 
 First boot took under a minute here, including the PostgreSQL download,
