@@ -69,20 +69,22 @@ const FORMAT_TAGS = new Set([
   "text-line",
   "ooxml-part",
   "pdf-textrun",
+  "xml-word",
 ]);
 // Recognised but refused, with the reason surfaced so a rejection is never
-// mistaken for an unknown/typo'd tag. `xml-word` is producer-only until
-// RFC-0002 step 2: the tag is refused BY NAME rather than falling through to
-// "unknown format", which reads as a typo.
-const REJECTED_FORMATS = new Map([
-  ["xml-word", "xml-word verification has not landed yet (RFC-0002 step 2)"],
-]);
+// mistaken for an unknown/typo'd tag. Empty: RFC-0001 promoted pdf-textrun and
+// RFC-0002 step 2 promoted xml-word. Kept because this is how a future format
+// gets refused BY NAME rather than falling through to "unknown format", which
+// reads as a typo.
+const REJECTED_FORMATS = new Map();
+const REDACTED_XML_WORD_TOKEN = Buffer.from("REDACTED");
 const REDACTION_TEXT_TOKEN = Buffer.from("[REDACTED]\n");
 // pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL. Includes
 // NUL (0x00) and FF (0x0c), which the JS regex \s class EXCLUDES — hardcode it.
 const PDF_WS = new Set([0x20, 0x09, 0x0d, 0x0a, 0x0c, 0x00]);
 
 const VECTORS_PATH = path.join(__dirname, "..", "test_vectors", "redaction_vectors.json");
+const XML_VECTORS_PATH = path.join(__dirname, "..", "test_vectors", "xml_word_vectors.json");
 
 // ── byte helpers ─────────────────────────────────────────────────────────────
 function isU32(n) {
@@ -211,6 +213,12 @@ function revealedContentBytes(format, slice, label, kind, preimage) {
     if (kind === "word-literal" || kind === "word-hex") return Buffer.from(slice);
     if (kind === "container") return Buffer.from(preimage);
     throw new Error("pdf-textrun segment kind not derived");
+  }
+  if (format === "xml-word") {
+    // A word's committed bytes ARE the artifact slice. The skeleton's are the
+    // length-prefixed runs re-derived from this artifact by xmlWordSpans.
+    if (kind === "container") return Buffer.from(preimage);
+    return Buffer.from(slice);
   }
   if (format === "pdf-object" || format === "text-line") {
     // plain slice: full pdf object span / text line block (keeps trailing \n) /
@@ -891,6 +899,131 @@ function pdfTextRunSpans(artifact) {
   return out;
 }
 
+// ── xml-word: character-data tokenizer + skeleton encoding ──────────────────
+//
+// A byte-exact port of src-tauri/src/zk/segment/xml_word.rs and of the other
+// verifiers' arms. Words are maximal runs of non-XML-whitespace bytes in
+// character data; markup is skipped and never tokenized. The signed vectors in
+// xml_word_vectors.json come from the real producer, so a tokenizer divergence
+// fails conformance instead of certifying a bundle the producer never made.
+
+function isXmlWs(b) {
+  return b === 0x20 || b === 0x09 || b === 0x0d || b === 0x0a;
+}
+
+/** Skip one markup construct at `b[i] === '<'`; -1 if it never closes. */
+function xmlSkipMarkup(b, i) {
+  const starts = (needle) => b.slice(i, i + needle.length).equals(needle);
+  if (starts(Buffer.from("<!--"))) {
+    const e = b.indexOf(Buffer.from("-->"), i + 4);
+    return e < 0 ? -1 : e + 3;
+  }
+  if (starts(Buffer.from("<![CDATA["))) {
+    const e = b.indexOf(Buffer.from("]]>"), i + 9);
+    return e < 0 ? -1 : e + 3;
+  }
+  if (starts(Buffer.from("<?"))) {
+    const e = b.indexOf(Buffer.from("?>"), i + 2);
+    return e < 0 ? -1 : e + 2;
+  }
+  if (starts(Buffer.from("<!"))) {
+    let j = i + 2;
+    let inSubset = false;
+    let quote = null;
+    while (j < b.length) {
+      const c = b[j];
+      if (quote !== null) {
+        if (c === quote) quote = null;
+      } else if (c === 0x22 || c === 0x27) {
+        quote = c;
+      } else if (c === 0x5b) {
+        inSubset = true;
+      } else if (c === 0x5d) {
+        inSubset = false;
+      } else if (c === 0x3e && !inSubset) {
+        return j + 1;
+      }
+      j++;
+    }
+    return -1;
+  }
+  let j = i + 1;
+  let quote = null;
+  while (j < b.length) {
+    const c = b[j];
+    if (quote !== null) {
+      if (c === quote) quote = null;
+    } else if (c === 0x22 || c === 0x27) {
+      quote = c;
+    } else if (c === 0x3e) {
+      return j + 1;
+    }
+    j++;
+  }
+  return -1;
+}
+
+/** Word `[start, end]` ranges in document order; null if the artifact is not
+ *  valid UTF-8 or has an unterminated markup construct. */
+function xmlWordRanges(b) {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(b);
+  } catch {
+    return null;
+  }
+  let i = b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? 3 : 0;
+  const words = [];
+  while (i < b.length) {
+    if (b[i] === 0x3c) {
+      const next = xmlSkipMarkup(b, i);
+      if (next < 0) return null;
+      i = next;
+      continue;
+    }
+    const start = i;
+    while (i < b.length && b[i] !== 0x3c && !isXmlWs(b[i])) i++;
+    if (i > start) words.push([start, i]);
+    while (i < b.length && isXmlWs(b[i])) i++;
+  }
+  return words;
+}
+
+function xmlSkeletonPreimage(b, words) {
+  const parts = [];
+  let pos = 0;
+  for (const [s, e] of words) {
+    parts.push(lp(b.slice(pos, s)));
+    pos = e;
+  }
+  parts.push(lp(b.slice(pos)));
+  return Buffer.concat(parts);
+}
+
+/** Re-derive every xml-word span from the artifact alone: words 0..W-1, then
+ *  the one skeleton W (whole-artifact span, preimage carried alongside). */
+function xmlWordSpans(artifact) {
+  const words = xmlWordRanges(artifact);
+  if (!words) throw new Error("xml-word: not valid UTF-8 or unterminated markup");
+  if (words.length === 0) throw new Error("xml-word: artifact has no words");
+  const total = words.length + 1;
+  if (BigInt(total) > MAX_REDACTION_SEGMENTS) {
+    throw new Error("artifact segment count mismatch");
+  }
+  const spans = words.map(([s, e], i) => ({
+    segment_id: i,
+    artifact_offset: s,
+    artifact_length: e - s,
+  }));
+  spans.push({
+    segment_id: words.length,
+    artifact_offset: 0,
+    artifact_length: artifact.length,
+    kind: "container",
+    preimage: xmlSkeletonPreimage(artifact, words),
+  });
+  return spans;
+}
+
 function artifactSpans(format, artifact, segments) {
   const expectedN = segments.length;
   if (format === "text-line") return textSpans(artifact, segments);
@@ -901,10 +1034,25 @@ function artifactSpans(format, artifact, segments) {
     if (spans.length !== expectedN) throw new Error("artifact segment count mismatch");
     return spans;
   }
+  if (format === "xml-word") {
+    const spans = xmlWordSpans(artifact);
+    if (spans.length !== expectedN) throw new Error("artifact segment count mismatch");
+    return spans;
+  }
   throw new Error("unknown format " + format);
 }
 
 function validateRedactedBytes(format, slice, label = "", kind) {
+  if (format === "xml-word") {
+    // The skeleton binds the whole document; hiding it would destroy the proof
+    // that the markup is intact. The producer refuses to build this; do not
+    // take that on trust.
+    if (kind === "container") throw new Error("xml-word skeleton leaf marked redacted");
+    if (!slice.equals(REDACTED_XML_WORD_TOKEN)) {
+      throw new Error("redacted xml word bytes not destroyed");
+    }
+    return;
+  }
   if (format === "pdf-textrun") {
     // Per-syntax destruction token: a hex operand cannot hold `REDACTED` (not
     // valid hex), so it becomes a same-length ASCII-`0` run instead.
@@ -1029,6 +1177,7 @@ function verifyV3(bundle, crypto, issuerPubkey, format, opts = {}) {
   if (!validRecipient(bundle.recipient_id)) throw new Error("non-canonical recipient_id");
 
   const ooxml = format === "ooxml-part";
+  const denseWords = format === "xml-word";
   let prev = null;
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i];
@@ -1047,6 +1196,9 @@ function verifyV3(bundle, crypto, issuerPubkey, format, opts = {}) {
     }
     if (ooxml && (s.segment_id !== i || !s.label || s.label.length === 0)) {
       throw new Error("ooxml-part requires dense 0..N-1 ids + label at " + i);
+    }
+    if (denseWords && s.segment_id !== i) {
+      throw new Error("xml-word requires dense 0..N-1 ids at " + i);
     }
     // optional-field correctness + canonical-form rejects
     if (s.redacted) {
@@ -1147,15 +1299,6 @@ async function main() {
     assert.deepStrictEqual(readPdfUint(Buffer.from([whitespace, 0x31]), 0), [1, 2]);
   }
   assert.strictEqual(readPdfUint(Buffer.from([0xa0, 0x31]), 0), null);
-  checks++;
-
-  // xml-word is producer-only until step 2: recognised and refused by name, so
-  // a bundle is never reported as an unknown/typo'd tag.
-  assert.match(
-    REJECTED_FORMATS.get("xml-word") ?? "",
-    /RFC-0002 step 2/,
-    "xml-word must be refused by name until step 2",
-  );
   checks++;
 
   // 1. Per-format positive bundles — each must fully verify, and the recomputed
@@ -1278,6 +1421,87 @@ async function main() {
       );
       checks++;
     }
+  }
+
+  // 1c. xml-word is ACCEPTED, against signed bundles generated by the real
+  //     producer (src-tauri/examples/gen_xml_word_vectors.rs). The tokenizer,
+  //     span table and skeleton preimage must agree byte-for-byte or the fold
+  //     will not reach original_root.
+  {
+    const xd = JSON.parse(fs.readFileSync(XML_VECTORS_PATH, "utf8"));
+    assert.strictEqual(xd.format, "xml-word", "xml vector format tag");
+    assert.strictEqual(xd.redacted_token_hex, REDACTED_XML_WORD_TOKEN.toString("hex"));
+    const xvk = hexToBuf(xd.issuer_ed25519_pubkey_hex);
+    const xcrypto = makeCrypto(poseidon, hexToBuf(xd.blind_secret_hex), Buffer.alloc(0));
+    let bundles = 0;
+    for (const c of xd.cases) {
+      const doc = Buffer.from(c.doc, "utf8");
+      const words = xmlWordRanges(doc);
+      assert.ok(words, `${c.name}: tokenizer must parse the fixture`);
+      assert.strictEqual(words.length, c.words.length, `${c.name}: word count`);
+      words.forEach(([s, e], i) => {
+        assert.strictEqual(s, c.words[i].start, `${c.name}: word ${i} start`);
+        assert.strictEqual(e, c.words[i].end, `${c.name}: word ${i} end`);
+      });
+      if (c.skeleton_preimage_hex) {
+        assert.strictEqual(
+          xmlSkeletonPreimage(doc, words).toString("hex"),
+          c.skeleton_preimage_hex,
+          `${c.name}: skeleton preimage`,
+        );
+      }
+      if (c.bundle) {
+        verifyV3(c.bundle, xcrypto, xvk, "xml-word");
+        bundles++;
+      }
+      checks++;
+    }
+    assert.ok(bundles >= 2, "xml vectors must carry signed bundles");
+
+    // A tampered tag byte still parses, so only the skeleton leaf can catch it.
+    {
+      const b = JSON.parse(JSON.stringify(xd.cases.find((c) => c.bundle).bundle));
+      const art = hexToBuf(b.artifact_hex);
+      const at = art.indexOf(Buffer.from("<?xml"));
+      assert.ok(at >= 0, "fixture must open with a declaration");
+      art[at + 2] ^= 0x01;
+      b.artifact_hex = art.toString("hex");
+      assert.throws(
+        () => verifyV3(b, xcrypto, xvk, "xml-word"),
+        /fold != original_root/,
+        "a tampered declaration must break the skeleton leaf",
+      );
+      checks++;
+    }
+
+    // Leftover plaintext over the fixed token, same length so every span lines
+    // up. The destruction check is what must catch it.
+    {
+      const b = JSON.parse(JSON.stringify(xd.cases.find((c) => c.bundle).bundle));
+      const art = hexToBuf(b.artifact_hex);
+      const red = b.segments.find((s) => s.redacted);
+      assert.ok(red, "fixture redacts a word");
+      Buffer.from("SECRET!!").copy(art, red.artifact_offset);
+      b.artifact_hex = art.toString("hex");
+      assert.throws(
+        () => verifyV3(b, xcrypto, xvk, "xml-word"),
+        /redacted xml word bytes not destroyed/,
+        "plaintext over the token must reject",
+      );
+      checks++;
+    }
+
+    assert.throws(
+      () => verifyV3(xd.negatives.tampered_markup_bundle, xcrypto, xvk, "xml-word"),
+      /fold != original_root/,
+      "tampered markup vector",
+    );
+    assert.throws(
+      () => verifyV3(xd.negatives.skeleton_redacted_bundle, xcrypto, xvk, "xml-word"),
+      /xml-word skeleton leaf marked redacted/,
+      "skeleton leaf marked redacted must be refused",
+    );
+    checks += 2;
   }
 
   // 2. Variable-depth fold roots: N=2, N=3 (Fr(0) padding), N=1024 + parity.
