@@ -99,6 +99,7 @@ olympus-crypto = { path = "../crates/olympus-crypto", features = [
   "poseidon",
   "canonical",
   "snapshot",
+  "snapshot-tree",
   "smt",
   "redaction",
   "signature-envelope",
