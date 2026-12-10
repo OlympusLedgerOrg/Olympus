@@ -1,0 +1,2592 @@
+{
+  "schema": "olympus-checkpoint-v6-differential-corpus/v1",
+  "description": "Machine-readable expectations for the checkpoint v6 cross-runtime differential corpus (140 fixtures: 69 Layer A three-runtime, 36 Layer B JS bundle CLI, 35 Layer C Rust evidence CLI). Generated corpus data (~9.8 MB) is not committed; deterministic generators in this directory reproduce it byte-identically and the hashes below pin it. Status values: locked = asserted by the JS runner where applicable; pending-js-fix = expectation assumes the parallel JS fixes PR (duplicate-key rejection, integer width) and the JS runner skips-with-loud-report until it lands; pending-confirmation = expectation awaiting Anthony's confirmation; known-cli-limitation = documented composite-CLI limitation, not asserted at CLI level.",
+  "provenance": {
+    "run_date": "2026-12-10",
+    "basis": "JS and Rust verifiers on main 468ffb3; Python verifier from draft PR #2090 head e55f80c (since merged as 2221a187). 37 of 40 plan classes run; zero critical divergences in Layer A; one accept-of-negative (JS duplicate JSON keys).",
+    "test_keys": "Fixed published test seeds only: SLH-DSA seeds [1;32][2;32][3;32], randomizer [4;32], other key [5;32][6;32][7;32], Ed25519 anchor secret fill(9). No real keys or secrets."
+  },
+  "generated_corpus": {
+    "corpus_a": {
+      "generator": "generate_corpus_a.js",
+      "file": "corpus_a.json",
+      "fixtures": 69,
+      "bytes": 4400379,
+      "sha256": "ef13e15f54ba1e20b25ed87338a69b0a210539094d35008f3f7e8a3de8dbed34",
+      "note": "SHA-256 differs from the 2026-12-10 run corpus (67db1345...) only by the corrected N17 sibling-flip expectation and description text; fixture fields are byte-identical."
+    },
+    "corpus_raw": {
+      "generator": "generate_raw_corpus.js",
+      "fixtures": 71,
+      "total_bytes": 5366346,
+      "generated_manifest_sha256": "8b6a0bce291ebaeef501a13f933ba407125091bd35eab598cf8fc5f85cfdbac6",
+      "note": "Per-fixture SHA-256 values below are unchanged from the 2026-12-10 run."
+    }
+  },
+  "pending_decisions": [
+    {
+      "id": "N25f",
+      "question": "Reject unknown top-level fields in format-3 evidence (deny_unknown_fields) or document an allowlist for served-body fields (checkpointId/contentHash/serverReportsValid)?",
+      "recommendation": "Reject unknown fields; expectation in this manifest is MALFORMED pending Anthony's confirmation."
+    },
+    {
+      "id": "G4/G5",
+      "question": "Agreed verdict class/code for out-of-domain integers and shape faults per runtime (e.g. Rust MALFORMED at u64 decode vs JS/Python REJECT append:index_mismatch for negative/over-u64 size)?",
+      "recommendation": "Specify before treating those fixtures as a three-runtime lock."
+    }
+  ],
+  "not_run": [
+    {
+      "class": "P8",
+      "reason": "Quorum valid bundle: #2092 unmerged, no per-runtime quorum verifiers. Not locked."
+    },
+    {
+      "class": "N32",
+      "reason": "Quorum faults: blocked as P8. Not locked."
+    },
+    {
+      "class": "N31",
+      "reason": "Trust-list expiry/revocation/role: ADR-0041 amendment (#2077) closed unmerged; static pin has no authorisation check. Not locked."
+    },
+    {
+      "class": "P5-producer",
+      "reason": "Producer-captured bundle from a running node not run; P5 is a labelled substitute assembled from committed vectors."
+    },
+    {
+      "class": "N14-non-utf8-shard",
+      "reason": "No runtime string type holds it identically; not run."
+    },
+    {
+      "class": "N20-reverse",
+      "reason": "Checkpoint signature at the SBT verifier: no three-runtime SBT verify surface; not run. (N20 SBT-to-checkpoint direction is locked.)"
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "P1",
+      "class": "P1",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid checkpoint (existing base)"
+    },
+    {
+      "id": "P2",
+      "class": "P2",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid record at index 1 (existing base)"
+    },
+    {
+      "id": "P3-size1",
+      "class": "P3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid checkpoint size 1"
+    },
+    {
+      "id": "P3-size2",
+      "class": "P3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid checkpoint size 2"
+    },
+    {
+      "id": "P3-size3",
+      "class": "P3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid checkpoint size 3"
+    },
+    {
+      "id": "P3-size4",
+      "class": "P3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid checkpoint size 4"
+    },
+    {
+      "id": "P3-size7",
+      "class": "P3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid checkpoint size 7"
+    },
+    {
+      "id": "P3-size8",
+      "class": "P3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid checkpoint size 8"
+    },
+    {
+      "id": "P3-size9",
+      "class": "P3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid checkpoint size 9"
+    },
+    {
+      "id": "P4-index0",
+      "class": "P4",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid record index 0 of 5"
+    },
+    {
+      "id": "P4-index4",
+      "class": "P4",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "status": "locked",
+      "note": "valid record index size-1=4 of 5"
+    },
+    {
+      "id": "N1",
+      "class": "N1",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:malformed_signature"
+      },
+      "status": "locked",
+      "note": "signature truncated 1 byte"
+    },
+    {
+      "id": "N2-oversized",
+      "class": "N2",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:malformed_signature"
+      },
+      "status": "locked",
+      "note": "signature 29793 bytes"
+    },
+    {
+      "id": "N2-empty",
+      "class": "N2",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:malformed_signature"
+      },
+      "status": "locked",
+      "note": "empty signature"
+    },
+    {
+      "id": "N3-flip-start",
+      "class": "N3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "signature byte 0 flipped"
+    },
+    {
+      "id": "N3-flip-middle",
+      "class": "N3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "signature byte 14896 flipped"
+    },
+    {
+      "id": "N3-flip-end",
+      "class": "N3",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "signature byte 29791 flipped"
+    },
+    {
+      "id": "N4-other-key",
+      "class": "N4",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:key_id_mismatch"
+      },
+      "status": "locked",
+      "note": "pinned key is a different keypair"
+    },
+    {
+      "id": "N4-flipped-key",
+      "class": "N4",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:key_id_mismatch"
+      },
+      "status": "locked",
+      "note": "pinned key byte flipped (existing case)"
+    },
+    {
+      "id": "N5-keyid-flip",
+      "class": "N5",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:key_id_mismatch"
+      },
+      "status": "locked",
+      "note": "signer key ID mutated"
+    },
+    {
+      "id": "N5-keyid-short",
+      "class": "N5",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "status": "locked",
+      "note": "Shape fault; no agreed reason code yet (gap G5). All three runtimes refuse as MALFORMED with differing message text."
+    },
+    {
+      "id": "N6-pk63",
+      "class": "N6",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:malformed_public_key"
+      },
+      "status": "locked",
+      "note": "pinned key 63 bytes"
+    },
+    {
+      "id": "N6-pk65",
+      "class": "N6",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:malformed_public_key"
+      },
+      "status": "locked",
+      "note": "pinned key 65 bytes"
+    },
+    {
+      "id": "N6-pk-empty",
+      "class": "N6",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:malformed_public_key"
+      },
+      "status": "locked",
+      "note": "pinned key empty"
+    },
+    {
+      "id": "N7",
+      "class": "N7",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "re-signed with suite string slh-dsa-sha2-192s in PQ message"
+    },
+    {
+      "id": "N22a-swap-digests",
+      "class": "N22",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "re-signed PQ message with transition/smt_root swapped"
+    },
+    {
+      "id": "N23-v2",
+      "class": "N23",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "re-signed PQ message with domain OLY:CHECKPOINT:PQ:V2"
+    },
+    {
+      "id": "N23-lower",
+      "class": "N23",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "re-signed PQ message with domain oly:checkpoint:pq:v1"
+    },
+    {
+      "id": "N23-nul",
+      "class": "N23",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "re-signed PQ message with trailing-NUL domain"
+    },
+    {
+      "id": "N8-sbt-context",
+      "class": "N8",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "signed with FIPS context OLY:SBT:PQ:ISSUE:V1"
+    },
+    {
+      "id": "N8-empty-context",
+      "class": "N8",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "signed with empty FIPS context"
+    },
+    {
+      "id": "N9-zero-sig",
+      "class": "N9",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "all-zero signature, correct length"
+    },
+    {
+      "id": "N9-zero-key",
+      "class": "N9",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "all-zero pinned key with matching recomputed key ID"
+    },
+    {
+      "id": "N10",
+      "class": "N10",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "empty_checkpoint"
+      },
+      "status": "locked",
+      "note": "size 0"
+    },
+    {
+      "id": "N11",
+      "class": "N11",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:root_mismatch"
+      },
+      "status": "locked",
+      "note": "snapshot root mutated"
+    },
+    {
+      "id": "N12",
+      "class": "N12",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:prior_root_mismatch"
+      },
+      "status": "locked",
+      "note": "prior root mutated"
+    },
+    {
+      "id": "N13-size6",
+      "class": "N13",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:index_mismatch"
+      },
+      "status": "locked",
+      "note": "size 6, size-5 append path"
+    },
+    {
+      "id": "N13-size-u64max",
+      "class": "N13",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:index_mismatch"
+      },
+      "status": "locked",
+      "note": "Observed identical in JS/Python/Rust 2026-12-10."
+    },
+    {
+      "id": "N13-size-2pow63",
+      "class": "N13",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:index_mismatch"
+      },
+      "status": "locked",
+      "note": "Observed identical in JS/Python/Rust 2026-12-10."
+    },
+    {
+      "id": "N13-size-capacity-plus1-record",
+      "class": "N13",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "record:size_too_large"
+      },
+      "status": "locked",
+      "note": "record under size capacity+1"
+    },
+    {
+      "id": "N13-size-u64max-record",
+      "class": "N13",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "record:size_too_large"
+      },
+      "status": "pending-js-fix",
+      "note": "Python/Rust REJECT record:size_too_large; JS on main throws MALFORMED (Number(size) rounds u64 max). Expectation assumes the parallel JS integer-width fix."
+    },
+    {
+      "id": "N13-size-negative",
+      "class": "N13",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:index_mismatch"
+      },
+      "status": "locked",
+      "note": "JS/Python REJECT append:index_mismatch; Rust refuses MALFORMED at u64 decode. Out-of-domain integer class per runtime still to be specified (gap G4)."
+    },
+    {
+      "id": "N13-size-over-u64",
+      "class": "N13",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:index_mismatch"
+      },
+      "status": "locked",
+      "note": "JS/Python REJECT append:index_mismatch; Rust refuses MALFORMED at u64 decode. Out-of-domain integer class per runtime still to be specified (gap G4)."
+    },
+    {
+      "id": "N14-shard-mutated",
+      "class": "N14",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "shard ID mutated"
+    },
+    {
+      "id": "N14-shard-empty",
+      "class": "N14",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "shard ID empty (unsigned)"
+    },
+    {
+      "id": "N14-shard-long",
+      "class": "N14",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "shard ID 10000 chars (unsigned)"
+    },
+    {
+      "id": "N15-signed-mutated",
+      "class": "N15",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "signed-at mutated"
+    },
+    {
+      "id": "N15-signed-zero",
+      "class": "N15",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "signed-at 0 (unsigned)"
+    },
+    {
+      "id": "N15-signed-negative",
+      "class": "N15",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "status": "pending-js-fix",
+      "note": "Python/Rust MALFORMED (not a u64); JS on main REJECTs signature:invalid_signature because checkSignature's catch-all swallows the u64be RangeError. Expectation assumes the parallel JS fix narrowing that catch."
+    },
+    {
+      "id": "N15-signed-over-i64",
+      "class": "N15",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "signed-at i64 max + 1 (unsigned)"
+    },
+    {
+      "id": "N15-signed-u64max",
+      "class": "N15",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "signed-at u64 max (unsigned)"
+    },
+    {
+      "id": "N16",
+      "class": "N16",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "SMT root mutated"
+    },
+    {
+      "id": "N17-leaf-flip",
+      "class": "N17",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:root_mismatch"
+      },
+      "status": "locked",
+      "note": "append leaf mutated"
+    },
+    {
+      "id": "N17-sibling-flip-0",
+      "class": "N17",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:prior_root_mismatch"
+      },
+      "status": "locked",
+      "note": "append sibling level 0 mutated (prior-root fold fires first; expectation corrected 2026-12-10) Corrected expectation: append:prior_root_mismatch (unanimous in all three runtimes; prior-root fold fires before the append fold)."
+    },
+    {
+      "id": "N17-sibling-flip-19",
+      "class": "N17",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:prior_root_mismatch"
+      },
+      "status": "locked",
+      "note": "append sibling level 19 mutated (prior-root fold fires first; expectation corrected 2026-12-10) Corrected expectation: append:prior_root_mismatch (unanimous in all three runtimes; prior-root fold fires before the append fold)."
+    },
+    {
+      "id": "N17-siblings-19",
+      "class": "N17",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:path_length"
+      },
+      "status": "locked",
+      "note": "19 siblings/bits"
+    },
+    {
+      "id": "N17-siblings-21",
+      "class": "N17",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:path_length"
+      },
+      "status": "locked",
+      "note": "21 siblings/bits"
+    },
+    {
+      "id": "N17-bits-19",
+      "class": "N17",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:path_length"
+      },
+      "status": "locked",
+      "note": "20 siblings, 19 bits"
+    },
+    {
+      "id": "N17-bit-2",
+      "class": "N17",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "append:invalid_direction_bit"
+      },
+      "status": "locked",
+      "note": "direction bit value 2 at level 0"
+    },
+    {
+      "id": "N17-leaf-short",
+      "class": "N17",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "status": "locked",
+      "note": "Shape fault; no agreed reason code yet (gap G5)."
+    },
+    {
+      "id": "N17-sibling-short",
+      "class": "N17",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "status": "locked",
+      "note": "Shape fault; no agreed reason code yet (gap G5)."
+    },
+    {
+      "id": "N18-wrong-index",
+      "class": "N18",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "record:index_mismatch"
+      },
+      "status": "locked",
+      "note": "claimed index 2, path for 1"
+    },
+    {
+      "id": "N18-other-leaf",
+      "class": "N18",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "record:root_mismatch"
+      },
+      "status": "locked",
+      "note": "another record's leaf"
+    },
+    {
+      "id": "N18-index-out-of-range",
+      "class": "N18",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "record:index_out_of_range"
+      },
+      "status": "locked",
+      "note": "index 1 beyond signed size 1"
+    },
+    {
+      "id": "N18-index4-path0",
+      "class": "N18",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "record:index_mismatch"
+      },
+      "status": "locked",
+      "note": "claimed index size-1=4, path for index 0"
+    },
+    {
+      "id": "N18-index-u64max",
+      "class": "N18",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "record:index_mismatch"
+      },
+      "status": "locked",
+      "note": "Observed identical in JS/Python/Rust 2026-12-10."
+    },
+    {
+      "id": "N19",
+      "class": "N19",
+      "layer": "A",
+      "kind": "record",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "record:root_mismatch"
+      },
+      "status": "locked",
+      "note": "genuine size-5 record proof replayed under signed size-9 checkpoint"
+    },
+    {
+      "id": "N20-sbt-as-checkpoint",
+      "class": "N20",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "genuine SBT issue signature (synthetic commit_id) presented as checkpoint signature"
+    },
+    {
+      "id": "N21",
+      "class": "N21",
+      "layer": "A",
+      "kind": "checkpoint",
+      "runtimes": [
+        "javascript",
+        "python",
+        "rust"
+      ],
+      "expect": {
+        "verdict": "REJECT",
+        "code": "signature:invalid_signature"
+      },
+      "status": "locked",
+      "note": "trust-list genesis approval signature (synthetic body/policy) presented as checkpoint signature"
+    },
+    {
+      "id": "P5",
+      "class": "P5",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "P5__substitute-bundle-from-vectors.json",
+      "sha256": "9752633cd436992e80cbd273b25a03a2f2ed48b95d08380bacb6f7e520b5221d",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "expect_detail": "exit 0",
+      "status": "locked",
+      "note": "SUBSTITUTE for producer-captured bundle: assembled from checkpoint_v6_vectors.json base + Ed25519 anchor sealing (secret fill(9)) exactly as test_verify_checkpoint.js; NOT captured from a running node."
+    },
+    {
+      "id": "P6",
+      "class": "P6",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "P6__valid-format3-evidence.json",
+      "sha256": "a48b248e9eb83dfbf0d762165415af768736791e95868b05c4404757effe6608",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "ACCEPT",
+        "code": null
+      },
+      "expect_detail": "exit 0 per plan; see note",
+      "status": "known-cli-limitation",
+      "note": "Valid format-3 evidence from canonicalization_checkpoint_v6_evidence.json. KNOWN CLI BLOCKER: verify-canonicalization is a composite (RISC Zero receipt + evidence); the only committed receipt fixture's canonical_digest != leaf value_hash 0xAA*32, so the CLI cannot ACCEPT this evidence with any available receipt and is expected to REJECT at the value_hash step for receipt reasons, not evidence reasons. Library-level accept is covered by the repo unit test inclusion_under_signed_root_accepts_the_committed_digest.",
+      "cli_expect": {
+        "verdict": "REJECT",
+        "detail": "composite verify-canonicalization CLI rejects at the receipt value_hash step; no committed receipt matches the evidence leaf. Library-level ACCEPT is covered by the Rust unit test inclusion_under_signed_root_accepts_the_committed_digest."
+      }
+    },
+    {
+      "id": "P7a",
+      "class": "P7",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "P7a__bundle-uppercase-pin.json",
+      "sha256": "9752633cd436992e80cbd273b25a03a2f2ed48b95d08380bacb6f7e520b5221d",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303EC6E421CDBB9E9D0476C74E6CAFFE7D290B55C78F7EB7CD243E1A5D0BEE622E5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, --pq-public-key must be 128 lowercase hex",
+      "status": "locked",
+      "note": "Encoding case: valid bundle bytes (identical file content to P5), pinned key supplied uppercase; CLI arg validation must refuse."
+    },
+    {
+      "id": "P7b",
+      "class": "P7",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "P7b__evidence-uppercase-pin.json",
+      "sha256": "a48b248e9eb83dfbf0d762165415af768736791e95868b05c4404757effe6608",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303EC6E421CDBB9E9D0476C74E6CAFFE7D290B55C78F7EB7CD243E1A5D0BEE622E5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, --pq-public-key must be exactly 128 lowercase hex",
+      "status": "locked",
+      "note": "Encoding case: valid evidence bytes (identical file content to P6), pinned key supplied uppercase; CLI arg validation must refuse before reading files."
+    },
+    {
+      "id": "N22a",
+      "class": "N22",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N22a__digests-transition-smtroot-swapped.json",
+      "sha256": "50bd214bc1cb18b797c5118dcd1369f4b21e5ded21952553886026659259805e",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, [1/4 digests] digests.transition",
+      "status": "locked",
+      "note": "transition and smt_root swapped in digests convenience block; signed fields intact."
+    },
+    {
+      "id": "N22b",
+      "class": "N22",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N22b__anchor-value-is-pq-message.json",
+      "sha256": "4d3586046830681c2ea8c9296e4758234c8232078171aaa845b7a17b5a8423ec",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, [3/4 anchor]",
+      "status": "locked",
+      "note": "anchor_hash.value_hex replaced by pq_message digest (anchor/pq-message cross-context swap)."
+    },
+    {
+      "id": "N24a",
+      "class": "N24",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N24a__schema-v5.json",
+      "sha256": "ed59096652ce0aedb8dadfcc09a83a0b70568e05166eccecb3c4523cd1cf86ab",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, predates the BLAKE3 snapshot tree",
+      "status": "locked",
+      "note": "Schema v5."
+    },
+    {
+      "id": "N24b",
+      "class": "N24",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N24b__schema-v7.json",
+      "sha256": "7157cb28677c69e1f8f000a0334bf1db336d2b886e57f8ce2f3a102ead9a4fe7",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, unsupported bundle schema",
+      "status": "locked",
+      "note": "Unknown future schema v7."
+    },
+    {
+      "id": "N24c",
+      "class": "N24",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N24c__schema-missing.json",
+      "sha256": "1cebc6135d8e59991e2e1883634a2617c3b9bdb0b9eba4a2fb51f9e5b5bbe91c",
+      "bytes": 62529,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, unsupported bundle schema",
+      "status": "locked",
+      "note": "Schema field deleted."
+    },
+    {
+      "id": "N25a",
+      "class": "N25",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N25a__bundle-extra-top-field.json",
+      "sha256": "6fd9ec143b4344bfa0ae97d31e836f11a655f979d12b89f2a5e86c398570250e",
+      "bytes": 62585,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, exactly the keys",
+      "status": "locked",
+      "note": "Unknown extra top-level bundle field."
+    },
+    {
+      "id": "N25b",
+      "class": "N25",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N25b__bundle-missing-pq-signature.json",
+      "sha256": "df08fa3849ca86f11a58be4a1968dda1c9038a9dd21ed103f4edc5b1c03dff5f",
+      "bytes": 2814,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, exactly the keys",
+      "status": "locked",
+      "note": "Required pq_signature block deleted."
+    },
+    {
+      "id": "N25c",
+      "class": "N25",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N25c__bundle-missing-checkpoint-size.json",
+      "sha256": "07539f9bbe961c412877213d984bfb8bc00b832342eaca72dcb87657d8bbcaf9",
+      "bytes": 62558,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint exactly the keys",
+      "status": "locked",
+      "note": "Required checkpoint.size deleted."
+    },
+    {
+      "id": "N25d",
+      "class": "N25",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N25d__evidence-extra-checkpoint-field.json",
+      "sha256": "f9806c2a64f93a99d2c60d1cc0d00e9b57a7564a47c6dfd88f666dda1302babe",
+      "bytes": 90683,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, unknown field",
+      "status": "locked",
+      "note": "Unknown extra field inside evidence checkpoint (deny_unknown_fields)."
+    },
+    {
+      "id": "N25e",
+      "class": "N25",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N25e__evidence-missing-checkpoint-size.json",
+      "sha256": "71f352ec96d5fc644febbd96f99c7ec88878dbc2aea54723b4ec4102207c3319",
+      "bytes": 90657,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, missing field size",
+      "status": "locked",
+      "note": "Required checkpoint.size deleted from evidence."
+    },
+    {
+      "id": "N25f",
+      "class": "N25",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N25f__evidence-extra-top-field.json",
+      "sha256": "d144c315950766c2aa450e8549647e62dc13693d355c7800cafcb3fcbfac1bc4",
+      "bytes": 90683,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2 per plan N25",
+      "status": "pending-confirmation",
+      "note": "Unknown extra TOP-LEVEL evidence field. Note: top-level Evidence struct has no deny_unknown_fields and the served body already carries ignored fields (checkpointId/contentHash/serverReportsValid), so parser acceptance here may be by design; flagged either way. Expectation REJECTED as MALFORMED (unknown top-level field) is PENDING Anthony's confirmation (2026-12-10 recommendation: reject unknown fields, not overridden). Rust evidence parser on main accepts the field and REJECTs later at the value_hash step; proposed follow-up is deny_unknown_fields (or a documented allowlist) on the top-level Evidence struct -- not in this PR."
+    },
+    {
+      "id": "N26a",
+      "class": "N26",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N26a__bundle-uppercase-snapshot-root.json",
+      "sha256": "361defab9dba7a41dd840872c6d4d77f521a6ba44686e922e56055dac3e54c0c",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.snapshot_root lowercase hex",
+      "status": "locked",
+      "note": "Uppercase hex root."
+    },
+    {
+      "id": "N26b",
+      "class": "N26",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N26b__bundle-odd-length-root.json",
+      "sha256": "ea37bb26962257854e13298133c0c58fdd4c3c25c0ac1a1817ff7e94ff0c4e7b",
+      "bytes": 62568,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.snapshot_root 64 chars",
+      "status": "locked",
+      "note": "Odd-length (63-char) hex root."
+    },
+    {
+      "id": "N26c",
+      "class": "N26",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N26c__bundle-0x-root.json",
+      "sha256": "2e55483f6183eeda3be69e8b7bd2588143f913611eeacd3f0fe4ee66435e4999",
+      "bytes": 62571,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.snapshot_root 64 chars",
+      "status": "locked",
+      "note": "0x-prefixed hex root."
+    },
+    {
+      "id": "N26d",
+      "class": "N26",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N26d__bundle-nonhex-root.json",
+      "sha256": "e8abf8790f04e5aa5267e824dfa697dece53995420124870a1ab3fb03f71d5a7",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.snapshot_root lowercase hex",
+      "status": "locked",
+      "note": "Non-hex characters in root, correct length."
+    },
+    {
+      "id": "N26e",
+      "class": "N26",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N26e__evidence-uppercase-keyid.json",
+      "sha256": "d83d49e8b197b588271c0d4ecfc9163f1747f915b2d4da6ac98ff723eed6988e",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.keyIdHex lowercase hex",
+      "status": "locked",
+      "note": "Uppercase hex keyIdHex."
+    },
+    {
+      "id": "N26f",
+      "class": "N26",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N26f__evidence-odd-length-signature.json",
+      "sha256": "0be2efd508740d281633c3e0fa1a9ffc15ffd21df535f7a53af57963315e6e09",
+      "bytes": 90667,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.signatureHex length",
+      "status": "locked",
+      "note": "Odd-length (59583-char) signatureHex."
+    },
+    {
+      "id": "N26g",
+      "class": "N26",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N26g__evidence-0x-top-root.json",
+      "sha256": "733f4c4c223042151fbd7923e3292410a5514a44fa21df298f981598c3e8222f",
+      "bytes": 90670,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, blake3SmtRoot lowercase hex",
+      "status": "locked",
+      "note": "0x-prefixed top-level blake3SmtRoot."
+    },
+    {
+      "id": "N26h",
+      "class": "N26",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N26h__evidence-nonhex-snapshot-root.json",
+      "sha256": "2b17cb2ba0ae9c2f9a86920fb572cdb1649f035b58d14040f36c41469f97b2ec",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.snapshotRoot lowercase hex",
+      "status": "locked",
+      "note": "Non-hex characters in snapshotRoot, correct length."
+    },
+    {
+      "id": "N27a",
+      "class": "N27",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N27a__bundle-size-leading-zero.json",
+      "sha256": "42816d7822cb2bfd858283c21d64124794cc88c39f6a0748c349d229070398ac",
+      "bytes": 62570,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"05\"."
+    },
+    {
+      "id": "N27b",
+      "class": "N27",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N27b__bundle-size-plus.json",
+      "sha256": "69f6cb850a3f01ad5a37e9d4dd3b75bc2ea7e818b4adc3566a02943a6f93155c",
+      "bytes": 62570,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"+5\"."
+    },
+    {
+      "id": "N27c",
+      "class": "N27",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N27c__bundle-size-space.json",
+      "sha256": "6d969ad201d59a7b60d25d273cc8e1d958911af7825e62d36b77b6eca283f509",
+      "bytes": 62570,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \" 5\"."
+    },
+    {
+      "id": "N27d",
+      "class": "N27",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N27d__bundle-size-decimal-point.json",
+      "sha256": "b0188cfca1ed7ba8d28d938529e1ee667d78cb3f503ecad2a8091dfcbebf7361",
+      "bytes": 62571,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"5.0\"."
+    },
+    {
+      "id": "N27e",
+      "class": "N27",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N27e__bundle-size-exponent.json",
+      "sha256": "8d2e89f64df372218bfa3e332ed1d31e0c8c3d5904bc656c0e0db6f4a2e5944e",
+      "bytes": 62571,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"1e3\"."
+    },
+    {
+      "id": "N27f",
+      "class": "N27",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N27f__bundle-size-empty.json",
+      "sha256": "36f692b90806c5f02db8fc68a4e0f2c02361671a882593289a6ddf2436705637",
+      "bytes": 62568,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"\"."
+    },
+    {
+      "id": "N27g",
+      "class": "N27",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N27g__bundle-size-over-u64-max.json",
+      "sha256": "45b6ccb430047b5b643cab285e090ea8fb781a0c7956bc3ae18f314a6d920ed7",
+      "bytes": 62588,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"18446744073709551616\"."
+    },
+    {
+      "id": "N27h",
+      "class": "N27",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N27h__bundle-signed-at-leading-zero.json",
+      "sha256": "df81e80366e1df03eda230f2cdf01552c9a2eed693a813c16a6708fbb1256ed3",
+      "bytes": 62570,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.signed_at_unix canonical u64 string",
+      "status": "locked",
+      "note": "signed_at_unix with leading zero."
+    },
+    {
+      "id": "N27i",
+      "class": "N27",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N27i__bundle-signed-at-plus.json",
+      "sha256": "a29b5ac4a2333e018c8a21bc2c6ac586d8f01bd9cfc0a84d11a9572ddc82838b",
+      "bytes": 62570,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.signed_at_unix canonical u64 string",
+      "status": "locked",
+      "note": "signed_at_unix with + prefix."
+    },
+    {
+      "id": "N27j",
+      "class": "N27",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N27j__evidence-size-leading-zero.json",
+      "sha256": "eca325440a65c9f04d5beaf249948a0d1164cb9ad06511c91e6556942c79a782",
+      "bytes": 90669,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical decimal u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"09\"."
+    },
+    {
+      "id": "N27k",
+      "class": "N27",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N27k__evidence-size-plus.json",
+      "sha256": "0bd609305bdc0f37333c00fe6d50bd4f19015bc8d15ff2019c9c5f7453ff45b3",
+      "bytes": 90669,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical decimal u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"+9\"."
+    },
+    {
+      "id": "N27l",
+      "class": "N27",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N27l__evidence-size-decimal-point.json",
+      "sha256": "a98895c45355f0d99831683c663e7721168ba2a4f12fb3605c985d7b0749f9d5",
+      "bytes": 90670,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical decimal u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"9.0\"."
+    },
+    {
+      "id": "N27m",
+      "class": "N27",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N27m__evidence-size-exponent.json",
+      "sha256": "f3f883f97caec1d5cf473aec63eadf6349dff22d5e5ce08f65472a1d87615458",
+      "bytes": 90670,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical decimal u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"1e3\"."
+    },
+    {
+      "id": "N27n",
+      "class": "N27",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N27n__evidence-size-empty.json",
+      "sha256": "4e70dc46f0cad1c422cb79f089bc9b3249e42fe7f032762d56ab468bfd20cfb4",
+      "bytes": 90667,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical decimal u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"\"."
+    },
+    {
+      "id": "N27o",
+      "class": "N27",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N27o__evidence-size-over-u64-max.json",
+      "sha256": "18b7b794120860f51c040f437e9cb9dc00f94b489eff4a98055177f496285dc4",
+      "bytes": 90687,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.size canonical decimal u64 string",
+      "status": "locked",
+      "note": "checkpoint.size = \"18446744073709551616\"."
+    },
+    {
+      "id": "N27p",
+      "class": "N27",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N27p__evidence-signed-at-leading-zero.json",
+      "sha256": "85d52c93f8124e89b1b61e9c6a1f4da35cfd73c4038a4ae86bc14adeae09e20f",
+      "bytes": 90669,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.signedAtUnix canonical decimal u64 string",
+      "status": "locked",
+      "note": "signedAtUnix with leading zero."
+    },
+    {
+      "id": "N28a",
+      "class": "N28",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N28a__bundle-dup-schema-v6-then-v5.json",
+      "sha256": "b8ac01bae249d0aa84721b1608a42f3bbd1947d19173c644891210ff8e133c5e",
+      "bytes": 62609,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). File order v6 then v5 (last-wins parser sees v5)."
+    },
+    {
+      "id": "N28b",
+      "class": "N28",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N28b__bundle-dup-schema-v5-then-v6.json",
+      "sha256": "f88f47737c736640c9ac9f8eb4bee31b4039598b22a4553311044ed2733ce3d1",
+      "bytes": 62609,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "pending-js-fix",
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). File order v5 then v6 (last-wins parser sees valid v6 and may ACCEPT). JS bundle parser on main does not reject duplicate JSON keys (N28b/N28d ACCEPT, N28c REJECTs at the digests step); expectation assumes the parallel JS duplicate-key fix."
+    },
+    {
+      "id": "N28c",
+      "class": "N28",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N28c__bundle-dup-nested-size-5-then-6.json",
+      "sha256": "6b782ba6d38cb16338e6faf5c77b6beaa0ec700e4ea5b7d8a3a3582fce6e2a46",
+      "bytes": 62580,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "pending-js-fix",
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Nested checkpoint.size duplicated 5 then 6. JS bundle parser on main does not reject duplicate JSON keys (N28b/N28d ACCEPT, N28c REJECTs at the digests step); expectation assumes the parallel JS duplicate-key fix."
+    },
+    {
+      "id": "N28d",
+      "class": "N28",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N28d__bundle-dup-nested-size-6-then-5.json",
+      "sha256": "61fd88ff2e6de9d267bef2a848bbeea85d142556c7271f6742e9eb1c2d595917",
+      "bytes": 62580,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "pending-js-fix",
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Nested checkpoint.size duplicated 6 then 5 (last-wins parser sees valid 5 and may ACCEPT). JS bundle parser on main does not reject duplicate JSON keys (N28b/N28d ACCEPT, N28c REJECTs at the digests step); expectation assumes the parallel JS duplicate-key fix."
+    },
+    {
+      "id": "N28e",
+      "class": "N28",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N28e__bundle-trailing-bytes.json",
+      "sha256": "8513bcd89802acc20e286cee5d0eb4d3fee93b68042db20289d3f362e81a2597",
+      "bytes": 62572,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Trailing bytes (second JSON value) after bundle object."
+    },
+    {
+      "id": "N28f",
+      "class": "N28",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N28f__bundle-trailing-comma.json",
+      "sha256": "d8ae71557caf994ba4eafecc30892bff777a3838bc4f5ced6fbbf3e86fb1f185",
+      "bytes": 62570,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Trailing comma in bundle object."
+    },
+    {
+      "id": "N28g",
+      "class": "N28",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N28g__bundle-bom.json",
+      "sha256": "200e3b5bdd79fdc6bda6facfe0d7c6ab05a2032add614e4991576df168a693a1",
+      "bytes": 62572,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "UTF-8 BOM prefix before bundle JSON."
+    },
+    {
+      "id": "N28h",
+      "class": "N28",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N28h__evidence-dup-formatversion-3-then-2.json",
+      "sha256": "2685045d716f82902a2c05e175bd7c2576d82ce6bf22c13f22b13437067302b2",
+      "bytes": 90688,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). checkpoint.formatVersion duplicated 3 then 2."
+    },
+    {
+      "id": "N28i",
+      "class": "N28",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N28i__evidence-dup-formatversion-2-then-3.json",
+      "sha256": "bf094954f3488ff1a3ec362032a98d7478c8a9bce3746f0abea8c83917e0c7f8",
+      "bytes": 90688,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). checkpoint.formatVersion duplicated 2 then 3 (last-wins parser sees valid 3)."
+    },
+    {
+      "id": "N28j",
+      "class": "N28",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N28j__evidence-dup-top-shardid-valid-then-other.json",
+      "sha256": "fe2a79c6ede5cab5dee58d204b5d00405107345b544aecd2fa2589572695a949",
+      "bytes": 90686,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Top-level shardId duplicated, valid then other."
+    },
+    {
+      "id": "N28k",
+      "class": "N28",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N28k__evidence-dup-top-shardid-other-then-valid.json",
+      "sha256": "65f9f996747a4db81c381aacd8205f3854d358c71fec4c683b739ddb8dd696c6",
+      "bytes": 90686,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Top-level shardId duplicated, other then valid (last-wins parser sees valid)."
+    },
+    {
+      "id": "N28l",
+      "class": "N28",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N28l__evidence-dup-nested-size-9-then-10.json",
+      "sha256": "44b857f6e9aa6a4845c9e38a3569745807ebc5244739eab152a4958f25eda902",
+      "bytes": 90680,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Nested checkpoint.size duplicated 9 then 10."
+    },
+    {
+      "id": "N28m",
+      "class": "N28",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N28m__evidence-trailing-bytes.json",
+      "sha256": "520e854b8bca62637089eb8087ccaf164ef058e137d04b460bcc7ca607cc3f62",
+      "bytes": 90671,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Trailing bytes (second JSON value) after evidence object."
+    },
+    {
+      "id": "N28n",
+      "class": "N28",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N28n__evidence-trailing-comma.json",
+      "sha256": "9edc965362e5344f6c39c145861c8d0cb67d139736ffa0e8caae2328d34fc13f",
+      "bytes": 90669,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "Trailing comma in evidence object."
+    },
+    {
+      "id": "N28o",
+      "class": "N28",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N28o__evidence-bom.json",
+      "sha256": "7828d44926b87805c010b994951eced509268a2d2a122ec164a3f6f549271a2d",
+      "bytes": 90671,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2",
+      "status": "locked",
+      "note": "UTF-8 BOM prefix before evidence JSON."
+    },
+    {
+      "id": "N29a",
+      "class": "N29",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N29a__digests-statement-mutated.json",
+      "sha256": "7b1891c784aeb5626f7c3e5b1c71f70bbfbd1ecf09e38984936f1f147e109503",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, [1/4 digests] digests.statement",
+      "status": "locked",
+      "note": "Digests block statement mutated, signed fields intact."
+    },
+    {
+      "id": "N29b",
+      "class": "N29",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N29b__anchor-mutated.json",
+      "sha256": "4b987837575af80fd8fdb4e17dddaeedff283c62cb16e2348dad6fffbedffcb6",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, [3/4 anchor]",
+      "status": "locked",
+      "note": "Anchor value mutated."
+    },
+    {
+      "id": "N29c",
+      "class": "N29",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N29c__ed25519-sig-mutated.json",
+      "sha256": "49788a6ec02c343bf97500b957b8b5cb15fe5cc609143ef04029ffcc4e34c4e7",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, [4/4 Ed25519] signature does not verify",
+      "status": "locked",
+      "note": "Ed25519 signature byte flipped."
+    },
+    {
+      "id": "N29d",
+      "class": "N29",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N29d__ed25519-wrong-pubkey.json",
+      "sha256": "007019d145dc90aa54ce94e2a0fce2c2958f3d144b528d19c9978f65d5b95cc8",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, [4/4 Ed25519] signature does not verify",
+      "status": "locked",
+      "note": "Ed25519 pubkey replaced with another test key (fill(7)); signature unchanged."
+    },
+    {
+      "id": "N29e",
+      "class": "N29",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N29e__ed25519-sig-truncated.json",
+      "sha256": "9ff92f3c6408d2c715e6906d8965f9ca066673b4b01ae1ea72b76130725a661d",
+      "bytes": 62567,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, ed25519.signature_hex must be 128 chars",
+      "status": "locked",
+      "note": "Ed25519 signature truncated to 63 bytes: malformed length at parse, so MALFORMED not REJECT."
+    },
+    {
+      "id": "N29f",
+      "class": "N29",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N29f__ed25519-message-mutated.json",
+      "sha256": "bafa66b3284c63ed7136c5b8386f29d72808f411ba699ee0ff6b0dbf1345647e",
+      "bytes": 62569,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, [4/4 Ed25519] ed25519.message_hex",
+      "status": "locked",
+      "note": "Ed25519 message_hex mutated away from anchor."
+    },
+    {
+      "id": "N30a",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30a__evidence-formatversion-2.json",
+      "sha256": "ec757a8a493f429ad39f284f42748d013a6f6c4319b8145f4407a2c2843cf9e7",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, only format 3 supported",
+      "status": "locked",
+      "note": "formatVersion \"2\"."
+    },
+    {
+      "id": "N30b",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30b__evidence-formatversion-4.json",
+      "sha256": "9cf18e2ea23afb5b8d916d8631432c693420482cdc50fb055c77cf9a4beeafdb",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, only format 3 supported",
+      "status": "locked",
+      "note": "formatVersion \"4\" (unknown future)."
+    },
+    {
+      "id": "N30c",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30c__evidence-pqsuite-wrong.json",
+      "sha256": "e76cf8965ef70f3b7707a6258687b6907d95010bf0190c422883c1b381860aa7",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.pqSuite must be slh-dsa-sha2-256s",
+      "status": "locked",
+      "note": "pqSuite mutated."
+    },
+    {
+      "id": "N30d",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30d__evidence-top-shardid-mismatch.json",
+      "sha256": "af0400e3a8ea4d1f29fe21fe24f62673462cf8d6c81a080682c0d479a0f808b7",
+      "bytes": 90666,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, shardId differs from checkpoint.shardId",
+      "status": "locked",
+      "note": "Top-level shardId != checkpoint.shardId."
+    },
+    {
+      "id": "N30e",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30e__evidence-top-root-mismatch.json",
+      "sha256": "b141f4b3951786210396e5f01979bde519b0fef9cc47de75db373074393dbb99",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, blake3SmtRoot differs from checkpoint.blake3SmtRoot",
+      "status": "locked",
+      "note": "Top-level blake3SmtRoot != checkpoint's."
+    },
+    {
+      "id": "N30f",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30f__evidence-size-zero.json",
+      "sha256": "a337d9579177336a9844438ecacb3185053e20015107ea7e07500cf23058e6e1",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, checkpoint covers no records (size 0)",
+      "status": "locked",
+      "note": "Checkpoint size 0 (canonical string, so reaches crypto check)."
+    },
+    {
+      "id": "N30g",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30g__evidence-sibling-flip.json",
+      "sha256": "a03f812869e98ce8baa5f2faec272c0f75298cdc5f43ac4e64fcca064995a81d",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, SMT inclusion proof does not fold to the signed shard root",
+      "status": "locked",
+      "note": "First proof sibling byte flipped."
+    },
+    {
+      "id": "N30h",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30h__evidence-value-hash-mismatch.json",
+      "sha256": "80d6552747a3996cc93de7abcbfd1ec5548ca7231f3197d2581e70cced1e3cac",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, value_hash is not the receipt's canonical_digest",
+      "status": "locked",
+      "note": "Leaf value_hash flipped. MASKED at CLI level: unmutated evidence also fails this step against the only committed receipt (see P6 note), so CLI verdict cannot isolate this mutation; order of checks (membership before value_hash) means the flip may instead surface as membership reject if leaf hash binds value_hash."
+    },
+    {
+      "id": "N30i",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30i__evidence-checkpoint-sig-tamper.json",
+      "sha256": "26e2a526dd55c5982cef89ace192ec6383a1fe4a8f54438a107a0c96628c0d24",
+      "bytes": 90668,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, checkpoint does not verify: signature:invalid_signature",
+      "status": "locked",
+      "note": "Checkpoint SLH-DSA signature byte flipped."
+    },
+    {
+      "id": "N30j",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30j__evidence-checkpoint-sig-truncate.json",
+      "sha256": "60a8fb5bed4a3c6194b6941c524f180bfafde5d2ae25459700a63722cb32142b",
+      "bytes": 90666,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "MALFORMED",
+        "code": null
+      },
+      "expect_detail": "exit 2, checkpoint.signatureHex length",
+      "status": "locked",
+      "note": "Checkpoint signature truncated by 1 byte: malformed length at parse, so MALFORMED not REJECT."
+    },
+    {
+      "id": "N30k",
+      "class": "N30",
+      "layer": "C",
+      "runtimes": [
+        "rust-cli"
+      ],
+      "file": "N30k__evidence-signed-size-altered.json",
+      "sha256": "f48a548730cda4b5ca91bcb4f7afbfe3f667d1d2d50751eea24cc00f261b4a49",
+      "bytes": 90669,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "REJECT",
+        "code": null
+      },
+      "expect_detail": "exit 1, checkpoint does not verify: signature:invalid_signature",
+      "status": "locked",
+      "note": "Signed field size altered 9 -> 10, signature unchanged."
+    }
+  ]
+}
