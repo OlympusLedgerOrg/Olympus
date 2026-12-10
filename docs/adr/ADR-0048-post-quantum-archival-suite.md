@@ -1,7 +1,9 @@
 # ADR-0048: Post-quantum archival suite
 
 **Status:** Accepted (2026-12-06); implementation gated on readiness items
-(see [Acceptance scope](#acceptance-scope)).
+(see [Acceptance scope](#acceptance-scope)). Parameter set amended to
+SLH-DSA-SHA2-256s on 2026-12-10 (see
+[Amendment](#amendment-2026-12-10-slh-dsa-sha2-256s)).
 **Owner acceptance:** Approved 2026-12-06 in the [PR #1975 acceptance comment](https://github.com/OlympusLedgerOrg/Olympus/pull/1975#issuecomment-7451397664).
 The scope decisions in that approval are recorded in
 [Acceptance scope](#acceptance-scope); this ADR, not the comment, is the
@@ -47,15 +49,17 @@ policy depends on chronology, as in ADR-0046.
 
 ### Archival signature and trust policy
 
-Select **SLH-DSA-SHA2-192s** for the target archival suite. Its public key is
-48 bytes and its signature is 16,224 bytes. SHA2-256s uses a 64-byte key
-and a 29,792-byte signature. The smaller set saves 13,568 raw bytes per
-signature, before encoding, storage and gossip overhead. The larger set does
-not raise the collision-query bound for the 256-bit content and tree
-commitments. Follow FIPS 205 and
-pin the suite and signing context in the format. Require measurements of
-signing, verification, and encoded message size at actual artifact volumes
-before first emission. [FIPS 205, Table 2](https://doi.org/10.6028/NIST.FIPS.205)
+Select **SLH-DSA-SHA2-256s** (FIPS 205 category 5) for the target archival
+suite, as amended on 2026-12-10. Its public key is 64 bytes and its signature
+is 29,792 bytes; SHA2-192s would use a 48-byte key and a 16,224-byte
+signature. The larger set does not raise the collision-query bound for the
+256-bit content and tree commitments; what it raises is forgery resistance,
+which protects every record, not only adversarially paired ones (see the
+[Amendment](#amendment-2026-12-10-slh-dsa-sha2-256s)). Follow FIPS 205 and
+pin the suite and signing context in the format. The signing, verification
+and encoded-size measurements this ADR required are recorded in
+[`docs/benchmarks/slh-dsa-parameter-sets.md`](../benchmarks/slh-dsa-parameter-sets.md).
+[FIPS 205, Table 2](https://doi.org/10.6028/NIST.FIPS.205)
 
 For collision-dependent claims, the 256-bit BLAKE3 commitments retain
 ADR-0047's ceiling of about 85 bits in the generic quantum query model
@@ -73,9 +77,9 @@ canonicalization composite — carries that ~85-bit generic query bound. It is
 not a 128-bit claim.
 
 On coordinated acceptance, this ADR resolves ADR-0046's 192s/256s choice in
-favor of 192s for archival evidence, including the first hybrid checkpoint
-format before it ships. Its hybrid AND rule remains mandatory for that
-format. ADR-0047's pinned-key, minimum-suite, vector and dependency gates
+favor of 256s for archival evidence (as amended on 2026-12-10), including
+the first hybrid checkpoint format before it ships. Its hybrid AND rule
+remains mandatory for that format. ADR-0047's pinned-key, minimum-suite, vector and dependency gates
 carry forward. Its archival sidecars and operational ML-DSA proposals do not
 define the final archival suite. A live admin MAC is a separate
 authorization mechanism. The transfer-envelope KEM and deployment transport
@@ -125,8 +129,8 @@ padding, and chunk domains in vectors. The depth-20 snapshot covers
 1,048,576 slots. Keep the 20 × 32-byte sibling hashes plus directions per
 record path. Replace the Poseidon signing left-fold with one BLAKE3 root
 statement digest, folded into the checkpoint's single SLH-DSA signature
-instead of a per-record signature. Signature growth is its own cost: 16,224
-bytes per SLH-DSA-SHA2-192s signature before encoding, amortized across
+instead of a per-record signature. Signature growth is its own cost: 29,792
+bytes per SLH-DSA-SHA2-256s signature before encoding, amortized across
 every record the checkpoint covers. Canonicalization requests and responses
 carry the RISC Zero receipt; checkpoints and bundles omit it.
 
@@ -283,7 +287,7 @@ roster_entry = lp(suite_id) || lp(pubkey_bytes)
 approval = BLAKE3("OLY:SBT:QUORUM:V3" || lp(claim_id)
                   || u32be(threshold) || u32be(roster_size)
                   || Σ roster_entry)
-approval_sig = SLH-DSA-SHA2-192s(approval)
+approval_sig = SLH-DSA-SHA2-256s(approval)
 ```
 
 `claim_id` is the 32-byte credential commitment (`commit_id` in the current
@@ -411,8 +415,8 @@ approval fixes the following scope.
   **and** the pinned SLH-DSA signature, and wire v5 + bundle v6 is
   SLH-DSA-only. Each version is accepted by exact match; neither is a
   bridge to the other.
-- **Parameters.** SLH-DSA-SHA2-192s and 256-bit BLAKE3 are accepted. The
-  BLAKE3 output is not widened. The ~85-bit generic quantum collision bound
+- **Parameters.** SLH-DSA-SHA2-256s (amended from 192s on 2026-12-10) and
+  256-bit BLAKE3 are accepted. The BLAKE3 output is not widened. The ~85-bit generic quantum collision bound
   stays printed on every claim that rests on a 256-bit BLAKE3 collision;
   declining to widen the output does not remove the bound from those claims.
 - **1-of-1 dev key configuration.** Local development runs checkpoint and
@@ -452,7 +456,8 @@ recorded:
   collision-dependent claims on 256-bit BLAKE3 at the ~85-bit generic
   quantum bound.
 - Every checkpoint row, gossip envelope and bundle grows by at least one
-  16,224-byte raw signature. Record ingest grows by none: one checkpoint
+  29,792-byte raw signature (about 27 KB more JSON per bundle than 192s would
+  cost, measured in `docs/benchmarks/slh-dsa-parameter-sets.md`). Record ingest grows by none: one checkpoint
   signature covers every record the checkpoint commits to, and a standalone
   record bundle re-carries it and the statements it binds. Explicit
   post-quantum M-of-N approvals add one signature per approving member.
@@ -472,11 +477,12 @@ recorded:
 
 ## Alternatives considered
 
-- **SLH-DSA-SHA2-256s.** It is the envelope suite implemented today. It
-  costs 13,568 more raw bytes per signature. The owner judged category 3
-  sufficient for archival forgery resistance at the measured artifact
-  volumes; signature category and the hash collision bound are separate
-  properties, and neither choice changes the bound.
+- **SLH-DSA-SHA2-192s.** Selected on 2026-12-06 and replaced on 2026-12-10.
+  It saves 13,568 raw bytes per signature (27 KB of hex JSON per bundle or
+  credential signature) and signs no faster in the pinned implementation.
+  It lowers forgery resistance from category 5 to category 3, below the
+  second-preimage bound of the 256-bit commitments. See the
+  [Amendment](#amendment-2026-12-10-slh-dsa-sha2-256s).
 - **SLH-DSA SHAKE variants.** Both are in FIPS 205. SHA2 is chosen for
   hardware acceleration on verifiers; nothing else in Olympus depends on the
   choice.
@@ -491,6 +497,74 @@ recorded:
   create a false continuity claim across the hash change. A deployment that
   needs continuity requires a separate decision.
 
+## Amendment (2026-12-10): SLH-DSA-SHA2-256s
+
+**Decision.** The archival suite is **SLH-DSA-SHA2-256s**, replacing the
+SHA2-192s selection of 2026-12-06. Every place this ADR names the suite now
+says 256s. Nothing else in this ADR changes: the framing, domains, phases,
+quorum rule and acceptance scope are as accepted.
+
+**Why the original choice was 192s.** The 2026-12-06 text gave three reasons:
+192s saves 13,568 raw bytes per signature; 256s "does not raise the
+collision-query bound" of the 256-bit BLAKE3 commitments, so ADR-0047 §3 called
+256s over a 256-bit digest "a label, not the property"; and the owner judged
+category 3 sufficient "at the measured artifact volumes". No size measurement
+at artifact volumes was recorded then: ADR-0046 said the cost "has not been
+measured here", and this ADR required one before first emission.
+
+**What the measurement shows.** Recorded in
+[`docs/benchmarks/slh-dsa-parameter-sets.md`](../benchmarks/slh-dsa-parameter-sets.md):
+
+- A checkpoint bundle, and an ADR-0048 record bundle, carries one PQ
+  signature. It is 37.8 KB of JSON at 192s and 64.9 KB at 256s (22.4 KB and
+  38.2 KB gzipped).
+- A credential with one issuer signature is 33.6 KB against 60.7 KB; a 2-of-3
+  quorum credential is 66.1 KB against 120.4 KB.
+- Signing takes the same time for both sets (about 0.4 s); verification
+  costs 0.17 ms more at 256s.
+- The checkpoint cron emits a new row only when a shard's tree has grown,
+  at most once per `OLYMPUS_ANCHOR_INTERVAL_SECS`. Per shard, each node
+  storing the rows holds about 0.24 GB a year more at the 3600 s default,
+  2.9 GB at the 300 s cadence in `.env.example`, and 14 GB at the cron's
+  60 s floor, in today's hex JSONB encoding; raw bytes halve each figure.
+
+These are kilobytes per artifact that a person downloads, attaches to a
+filing or verifies offline, and a quarter of a gigabyte a year per shard at
+the default cadence. Only an operator who runs the 60 s floor on a shard that
+grows every minute reaches double-digit gigabytes a year, and that operator
+can halve it by storing raw bytes. None is a constraint for a desktop ledger
+node at the default.
+
+**Why 256s is not a label.** The collision argument holds for what it covers:
+neither set raises the ~85-bit generic quantum collision bound, and that bound
+stays printed on every claim that rests on a BLAKE3 collision. But a collision
+helps only an attacker who authored both colliding inputs before they were
+committed. To substitute a record someone else committed, the attacker needs a
+second preimage, which costs about 2^128 under Grover. A signature forgery is
+different in kind: it lets an attacker sign any checkpoint statement under the
+authority's key, which defeats every record at once. Category 3 is defined
+against AES-192 key search (about 2^96 under generic Grover); category 5 against
+AES-256 (about 2^128). At 192s the signature would be the weakest link for
+records the attacker did not author; at 256s it matches the second-preimage
+bound. These are generic query estimates, which NIST's depth limits raise for
+both sets, not a practical attack cost for either.
+
+**Why now.** The code already signs with 256s: `olympus-crypto`'s
+`checkpoint_pq` and the hybrid envelope use `Sha2_256s`, and
+`docs/checkpoint-bundle-schema.md` already specifies the 59,584-character
+signature for bundle v5. Keeping 256s needs no code change, no new vectors,
+no key regeneration and no re-signing. Switching after v1 would need a new
+suite name, new vectors, new keys and a dual-version decision under
+[Versions and rollback](#versions-and-rollback); switching before v1 to save
+27 KB per artifact would give up forgery margin for no constraint the
+measurement found.
+
+**Follow-on.** ADR-0046's parameter-set section and ADR-0047's
+artifact-class table and §2 are amended to match in the same change.
+Storing `pq_signature` as raw bytes rather than hex JSON would halve the
+storage figure; that is an encoding decision for the wire v5 / bundle v6
+format, not for this amendment.
+
 ## Implementation progress
 
 Step 3 (SBT issuers), landing as a PR stack: every credential carries an
@@ -499,7 +573,8 @@ signatures (`OLY:SBT:PQ:ISSUE:V1`, `OLY:SBT:PQ:REVOKE:V1`, migration 0066),
 and quorum credentials pin a post-quantum roster and `OLY:SBT:QUORUM:V3`
 approvals (migration 0067). The BJJ legs stay, and both are required, as
 ADR-0046 requires for hybrid checkpoints. The suite is 256s, matching the
-checkpoint key, pending the parameter-set amendment. Issuer keys verify
+checkpoint key; the
+[2026-12-10 amendment](#amendment-2026-12-10-slh-dsa-sha2-256s) settled it. Issuer keys verify
 against the static pins in `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, with no
 rotation, until the ADR-0041 amendment gives trusted issuers a
 post-quantum key. Trust-list signers remain BJJ until that amendment.

@@ -1,6 +1,7 @@
 # ADR-0041: Role-separated trust-list rotation, quorum enforcement, and signer activation
 
 - **Status:** Proposed (2026-07-21)
+- **Amendments:** [Amendment 1](#amendment-1-post-quantum-only-keys-2026-12-10), post-quantum-only keys, accepted by the owner 2026-12-10.
 - **Decision owners:** Olympus maintainers
 - **Security boundary:** BJJ authority acceptance and local signing-key activation
 - **Builds on:**
@@ -655,3 +656,94 @@ ADR-0041 must be implemented, documented, and operationally exercised before:
 - or Olympus represents trust-list rotation as recoverable and rollback-resistant.
 
 Until then, the current mechanism remains manually distributed startup configuration, not a complete trust-management protocol.
+
+## Amendment 1: post-quantum-only keys (2026-12-10)
+
+- **Status:** Accepted by the owner 2026-12-10 (proposed the same day).
+- **Owner direction (2026-12-10):** drop Baby Jubjub; the repository is post-quantum only. This amendment applies that direction to the trust list. It carries no BJJ key and no hybrid rule.
+- **Required by:** ADR-0048, which says trust-list approvals and rotation history must root in independently provisioned post-quantum trust before they can authorize final-format evidence. Until this amendment is implemented, post-quantum evidence verifies only against statically pinned keys with no rotation: `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` for SBTs and `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` for checkpoints.
+- **Suite:** SLH-DSA-SHA2-256s (FIPS 205), wire name `slh-dsa-sha2-256s`, the suite the SBT and checkpoint signers already use.
+
+### Why a replacement, not a bridge
+
+Every V1 key is a Baby Jubjub key. The genesis CLI (implementation step 7) has not shipped, so no database holds an accepted V1 snapshot (see `src-tauri/src/trust/mod.rs`). This amendment therefore **replaces** the V1 snapshot and approval formats with V2 and deletes V1, with no V1-to-V2 transition. A node that finds an accepted V1 snapshot fails closed, as for any unsupported `format_version`. Every `BabyJubJubPubKey` and `TrustPubKey` in this ADR's sections 1 to 10 reads as `PqPubKey` below, and "BJJ validation" in §1 reads as the suite and length checks in A1.1.
+
+### A1.1 Keys and identity
+
+```rust
+pub struct PqPubKey {
+    pub suite: String,       // exactly "slh-dsa-sha2-256s"
+    pub public_key: Vec<u8>, // 64 bytes for that suite
+}
+
+pub fn enc_pq_key(k: &PqPubKey) -> Vec<u8> {
+    lp(k.suite) || lp(k.public_key)
+}
+```
+
+A parser rejects any suite other than `slh-dsa-sha2-256s` and any public key that is not exactly 64 bytes, and never maps an unknown suite to a known one. Adding a suite is a later amendment with its own vectors. A verifier also pins the minimum suite it accepts for each role, as ADR-0048 requires.
+
+The key is the identity. Inside the trust list, an issuer, policy signer or recovery key is its `enc_pq_key` bytes. An artifact names its signer by that artifact class's key ID, `BLAKE3(<class key domain> || public_key)`, for example `OLY:SBT:PQ:KEY:V1` for credentials and `OLY:CHECKPOINT:PQ:KEY:V1` for checkpoints. A verifier recomputes the key ID from each pinned key and never trusts a key carried by the artifact.
+
+An operator who signs for several roles with separate key files, such as the checkpoint and credential keys, appears as separate entries, one per key, each with its own roles. Nothing in the trust list links them, and no consumer needs it to.
+
+### A1.2 Snapshot V2
+
+`TrustListSnapshotV2` has the same fields and invariants as V1, with `format_version == 2` and every key a `PqPubKey`. The issuer encoding becomes `lp(enc_pq_key(pq)) || lp(roles) || i64(valid_from) || i64(valid_until)`. Each policy signer and recovery key is `lp(enc_pq_key(..))` where V1 has `lp(enc_pubkey(..))`. All other framing is V1's. Entries, signers and roles sort by their canonical encodings. The digest is:
+
+```text
+BLAKE3("OLY:TRUST:SNAPSHOT:V2" || canonical_snapshot_body_v2)
+```
+
+V1's uniqueness rules carry over with the PQ key in place of the BJJ key:
+
+- entries with the same key merge only when all non-role metadata is identical, and parsing otherwise fails as ambiguous;
+- policy signers are unique;
+- a role's recovery key is not a member of that role's routine policy (§7).
+
+The per-role projection (§7) encodes each issuer tuple as `(enc_pq_key, valid_from, valid_until)` and the policy and recovery key in their V2 form.
+
+### A1.3 Approvals
+
+Genesis, rotation and recovery keep their V1 message layouts under new domains, because their inputs are now V2 digests and policies:
+
+```text
+OLY:TRUST:GENESIS:V2   (same layout as OLY:TRUST:GENESIS:V1)
+OLY:TRUST:ROTATE:V2    (same layout as OLY:TRUST:ROTATE:V1)
+OLY:TRUST:RECOVER:V2   (same layout as OLY:TRUST:RECOVER:V1)
+```
+
+Each is the 32-byte BLAKE3 output that the V1 constructors already produce. An approval is one SLH-DSA-SHA2-256s signature over those 32 bytes in pure mode, with the domain string as the FIPS 205 context. Nothing is reduced into a field element. The shared quorum core (§5) counts at most one valid signature per policy signer, ignores signatures from keys outside the policy, and requires the threshold. `QuorumMessage` wraps the 32-byte digest in place of `Fr`. A recovery approval is one signature under the role's recovery key.
+
+### A1.4 Consumers
+
+- **Runtime trust API (§9).** `issuer_is_active_for` takes a `PqPubKey`. A new lookup, `issuer_for_key_id(class_key_domain, key_id, role, at)`, finds the active entry whose key has the given key ID, for artifacts that name only a key ID. A consumer verifies with the matched entry's key and never with a key carried by the artifact.
+- **SBT issuers.** `CredentialAuthority` and `RevocationAuthority` entries supply the keys for `OLY:SBT:PQ:ISSUE:V1` and `OLY:SBT:PQ:REVOKE:V1`, and `FederationAuthority` entries supply the `OLY:SBT:QUORUM:V3` roster keys. Credentials name the issuer by `OLY:SBT:PQ:KEY:V1` key ID.
+- **Checkpoints.** `CheckpointAuthority` entries supply the `OLY:CHECKPOINT:PQ:V1` keys. A checkpoint names only its key ID, so the verifier uses `issuer_for_key_id`.
+- **Static pins.** Once consumers switch to the resolver (implementation step 6), `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` and `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` become genesis-import material, and `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` is deleted rather than imported. Each pin file maps key ID hex to public-key hex, and the importer rejects a pin whose label is not the key ID of its key.
+- **Signer activation (§10).** `previous_pubkey` and `next_pubkey` become `PqPubKey`s. A node activates a signer only if it holds the matching private key.
+
+### A1.5 What this does not change
+
+ADR-0041's state machine, freshness rules, recovery scope and `LocalOnly` and `Production` thresholds are unchanged. So are the ledger and SMT hashes. ADR-0048's rule that SBT quorum credentials need 2 ≤ M ≤ N with N ≥ 2 stays separate from a `LocalOnly` 1-of-1 trust policy. The removal of BJJ from credentials, checkpoints, federation and API-key derivation is recorded in those components' own ADRs and changes, not here.
+
+### A1.6 Costs
+
+Each approval is one SLH-DSA signature: 29,792 bytes raw, about 59.6 KB as hex. A 2-of-3 rotation therefore carries about 60 KB of raw signatures, against a few hundred bytes with BJJ. Each key adds 64 bytes plus framing to the snapshot. Signing is offline and rare, so the time cost is small.
+
+### A1.7 Implementation and validation
+
+These steps join the implementation plan:
+
+- A1. In `crates/olympus-crypto/src/trust_list.rs`, replace `TrustPubKey` with `PqPubKey` and add the V2 snapshot, encoders, projection and approval constructors, behind the `slh-dsa` feature. Delete the V1 forms and the BN254 range check. Generate cross-platform vectors.
+- A2. Make the quorum core (§5) and `src-tauri/src/quorum/trust.rs` verify SLH-DSA approvals over the 32-byte digest.
+- A3. Add `issuer_for_key_id` to the resolver and switch the SBT and checkpoint verifiers to it at step 6.
+
+Required validation adds:
+
+- vectors for the V2 snapshot digest, projection and all three approval messages;
+- rejection of an unknown suite, a wrong-length key, a duplicate entry with different metadata, a repeated policy signer, and a recovery key that is also a routine signer;
+- an approval signed under the wrong domain context, or over another transition's digest, counting zero;
+- a recovery that changes another role's key, rejected by the projection check;
+- a pin whose label is not its key's ID, rejected at import;
+- an accepted V1 snapshot, rejected at startup.
