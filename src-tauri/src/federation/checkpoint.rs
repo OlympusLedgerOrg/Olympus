@@ -153,121 +153,25 @@ pub fn peer_matches_authority_hash(peer: &super::peer::PeerNode, authority_hash:
 }
 
 /// Build a wire v4 envelope from the newest eligible local checkpoint.
-/// Return its row ID for quorum co-signature collection.
-#[allow(unused_variables)]
+///
+/// Wire v4 carries a Poseidon root and Baby Jubjub signatures, which this
+/// node stopped producing at checkpoint format 3 (ADR-0048 step 4). Until
+/// federation wire v5 carries format-3 checkpoints, there is nothing to send:
+/// this returns `Ok(None)` and the gossip round pushes no own checkpoint.
+/// Receiving and verifying wire-v4 checkpoints from peers is unchanged.
 pub async fn build_own_checkpoint(
     pool: &PgPool,
-    bjj_key: &[u8; 32],
-    bjj_pubkey: &crate::zk::witness::baby_jubjub::BabyJubJubPubKey,
+    _bjj_key: &[u8; 32],
+    _bjj_pubkey: &crate::zk::witness::baby_jubjub::BabyJubJubPubKey,
 ) -> Result<Option<(PeerCheckpoint, Uuid)>, String> {
-    let Some(row) = crate::anchoring::own_checkpoint::fetch_latest_gossipable(pool).await? else {
-        return Ok(None);
-    };
-    // Captured before the row's other fields are moved out below. Issue
-    // #1633: callers that go on to request checkpoint-quorum co-signatures
-    // for this exact envelope need its row identity, not just its content —
-    // `collect_and_store_checkpoint_quorum` fetches by this id rather than
-    // re-querying "latest gossipable" a second time, which could by then
-    // point at a different (unpushed) row.
-    let checkpoint_id = row.id;
-
-    // Preserve fail-closed behavior if the durable row is incomplete.
-    let (sig_r8x, sig_r8y, sig_s) = match (row.sig_r8x, row.sig_r8y, row.sig_s) {
-        (Some(a), Some(b), Some(c)) => (a, b, c),
-        _ => return Ok(None),
-    };
-    let authority_pubkey_hash = match row.authority_pubkey_hash {
-        Some(h) => h,
-        None => return Ok(None),
-    };
-    let pq_signature = row.pq_signature.ok_or("checkpoint lacks a PQ signature")?;
-    pq_signature.decode()?;
-    let smt_root_attestation = match (
-        row.blake3_smt_root,
-        row.blake3_smt_sig_r8x,
-        row.blake3_smt_sig_r8y,
-        row.blake3_smt_sig_s,
-    ) {
-        (Some(root_hex), Some(r8x), Some(r8y), Some(s)) => SmtRootWire {
-            root_hex,
-            signature: BjjSignatureWire { r8x, r8y, s },
-        },
-        _ => return Err("checkpoint lacks a complete SMT root attestation".into()),
-    };
-    let append_transition = match (
-        row.transition_original_root,
-        row.transition_leaf,
-        row.transition_path,
-        row.transition_sig_r8x,
-        row.transition_sig_r8y,
-        row.transition_sig_s,
-    ) {
-        (
-            Some(previous_root_hex),
-            Some(appended_leaf_hex),
-            Some(path),
-            Some(r8x),
-            Some(r8y),
-            Some(s),
-        ) => AppendTransitionWire {
-            previous_root_hex,
-            appended_leaf_hex,
-            path,
-            signature: BjjSignatureWire { r8x, r8y, s },
-        },
-        _ => return Err("own checkpoint lacks a complete append-consistency witness".to_owned()),
-    };
-    if row.format_version != i16::from(crate::anchoring::CHECKPOINT_FORMAT_VERSION) {
-        return Err(format!(
-            "own checkpoint {} uses legacy format version {}; refusing ambiguous federation emission",
-            row.id, row.format_version
-        ));
+    if let Some(row) = crate::anchoring::own_checkpoint::fetch_latest_gossipable(pool).await? {
+        tracing::debug!(
+            checkpoint = %row.id,
+            "federation: own checkpoint is format 3 (BLAKE3/SLH-DSA); wire v4 cannot carry \
+             it, so nothing is gossiped until wire v5"
+        );
     }
-    let checkpoint_scope = row
-        .checkpoint_scope
-        .ok_or_else(|| "v2 own checkpoint missing checkpoint_scope".to_owned())?;
-    let shard_id = row
-        .shard_id
-        .ok_or_else(|| "v2 own checkpoint missing shard_id".to_owned())?;
-
-    let pq_digests = crate::anchoring::checkpoint_pq::digests(
-        &shard_id,
-        &row.ledger_root,
-        row.tree_size,
-        row.checkpoint_timestamp,
-        &authority_pubkey_hash,
-        &append_transition.previous_root_hex,
-        &smt_root_attestation.root_hex,
-    )?;
-    // This is our own row: accept the operator's pin when present, otherwise the
-    // key this node signs with, so a registry holding only remote authorities
-    // does not block own-checkpoint emission.
-    crate::anchoring::checkpoint_pq::verify_own(
-        &authority_pubkey_hash,
-        &pq_digests,
-        &pq_signature,
-    )?;
-
-    Ok(Some((
-        PeerCheckpoint {
-            wire_version: PeerCheckpoint::current_version(),
-            checkpoint_scope,
-            shard_id,
-            ledger_root: row.ledger_root,
-            tree_size: row.tree_size,
-            checkpoint_timestamp: row.checkpoint_timestamp,
-            authority_pubkey_hash,
-            pq_signature: Some(pq_signature),
-            smt_root_attestation: Some(smt_root_attestation),
-            bjj_signature: Some(BjjSignatureWire {
-                r8x: sig_r8x,
-                r8y: sig_r8y,
-                s: sig_s,
-            }),
-            append_transition: Some(append_transition),
-        },
-        checkpoint_id,
-    )))
+    Ok(None)
 }
 
 /// Submit a checkpoint to every configured external anchor (RFC 3161 / Rekor

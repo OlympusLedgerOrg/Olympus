@@ -53,7 +53,7 @@ fn verify_append_transition(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), 
         y: crate::zk::proof::parse_fr(&peer.bjj_pubkey_y)
             .map_err(|e| format!("parse peer pubkey y for append transition: {e}"))?,
     };
-    crate::anchoring::own_checkpoint::verify_append_transition(
+    super::legacy_v4::verify_append_transition(
         &transition.previous_root_hex,
         &transition.appended_leaf_hex,
         &transition.path,
@@ -89,7 +89,7 @@ fn verify_pq_attestations(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), St
     };
     let root = crate::zk::proof::parse_fr(&cp.ledger_root).map_err(|e| e.to_string())?;
     let ledger_root_hex = crate::zk::chunk::fr_to_hex(root);
-    crate::anchoring::own_checkpoint::verify_smt_root_attestation(
+    super::legacy_v4::verify_smt_root_attestation(
         &cp.shard_id,
         &ledger_root_hex,
         cp.tree_size,
@@ -97,7 +97,7 @@ fn verify_pq_attestations(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), St
         &authority,
         (&smt.signature.r8x, &smt.signature.r8y, &smt.signature.s),
     )?;
-    let digests = crate::anchoring::checkpoint_pq::digests(
+    let digests = crate::anchoring::checkpoint_pq::digests_v2(
         &cp.shard_id,
         &cp.ledger_root,
         cp.tree_size,

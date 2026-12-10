@@ -40,9 +40,7 @@ use olympus_crypto::smt::{verify_existence_proof_against_shard_root, Proof};
 use serde::{Deserialize, Serialize};
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
-use crate::api::trusted_issuers::issuers_for_role;
 use crate::state::AppState;
-use olympus_crypto::trust_list::TrustRole;
 
 #[cfg(feature = "federation")]
 const MAX_CONCURRENT_PUBLIC_VERIFICATIONS: usize = 4;
@@ -428,12 +426,11 @@ async fn verify_request(
     }))
 }
 
-/// Load the attestation this node stored for `shard_root` and verify it under
-/// every trusted `CheckpointAuthority` key whose window covers the attesting
-/// checkpoint's own timestamp: the same policy as
-/// `GET /monitor/proof/blake3/{content_hash}`.
+/// Load the newest checkpoint this node signed over `shard_root` and verify
+/// its SLH-DSA signature under the pinned (or own) checkpoint key: the same
+/// policy as `GET /monitor/proof/blake3/{content_hash}`.
 async fn authenticate_shard_root(
-    state: &AppState,
+    _state: &AppState,
     pool: &sqlx::PgPool,
     shard_id: &str,
     shard_root: &[u8; 32],
@@ -447,37 +444,18 @@ async fn authenticate_shard_root(
     )
     .await
     .map_err(|e| {
-        tracing::error!("zk verify: load SMT root attestation: {e}");
+        tracing::error!("zk verify: load checkpoint for SMT root: {e}");
         err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
     })?;
     let Some(checkpoint) = checkpoint else {
         return Ok(Err(InclusionFailure::RootNotAttested));
     };
-    let (Some(sig_r8x), Some(sig_r8y), Some(sig_s)) = (
-        checkpoint.blake3_smt_sig_r8x.as_deref(),
-        checkpoint.blake3_smt_sig_r8y.as_deref(),
-        checkpoint.blake3_smt_sig_s.as_deref(),
-    ) else {
-        // The query requires all three; fail closed if that ever changes.
-        return Ok(Err(InclusionFailure::RootNotAttested));
-    };
-    let verified = issuers_for_role(&state.bjj_trusted_issuers, TrustRole::CheckpointAuthority)
-        .filter(|issuer| issuer.covers(checkpoint.checkpoint_timestamp))
-        .any(|issuer| {
-            crate::anchoring::own_checkpoint::verify_smt_root_attestation(
-                shard_id,
-                &checkpoint.ledger_root,
-                checkpoint.tree_size,
-                &root_hex,
-                &issuer.pubkey,
-                (sig_r8x, sig_r8y, sig_s),
-            )
-            .is_ok()
-        });
-    Ok(if verified {
-        Ok(())
-    } else {
-        Err(InclusionFailure::AttestationUnverified)
+    Ok(match checkpoint.verify_own() {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            tracing::warn!("zk verify: {e}");
+            Err(InclusionFailure::AttestationUnverified)
+        }
     })
 }
 

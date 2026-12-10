@@ -377,7 +377,7 @@ pub(in crate::api::ingest) async fn ingest_file(
     }
 
     // Single atomic transaction: advisory-lock the shard, INSERT the record,
-    // then (if newly inserted) compute the Poseidon snapshot and UPDATE the
+    // then (if newly inserted) compute the BLAKE3 snapshot and UPDATE the
     // same row with all snapshot columns populated. Either the row is fully
     // written (record + snapshot) or nothing is written — there is no
     // intermediate "row present, snapshot NULL" state that would make
@@ -385,19 +385,6 @@ pub(in crate::api::ingest) async fn ingest_file(
     // lock is also what serializes snapshot_index assignment across
     // concurrent ingests in the same shard.
     //
-    // BJJ authority key is required for new ingests because the snapshot
-    // signature is what makes the row provable. If bootstrap hasn't loaded
-    // one, refuse the ingest rather than persisting an un-provable row.
-    let bjj_priv: Option<[u8; 32]> = match state::secret_bytes(&state.bjj_authority_key) {
-        Some(bytes) => Some(*bytes),
-        None => {
-            return Err(err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "BJJ authority key not loaded; cannot mint Poseidon snapshot for new ingest.",
-            ));
-        }
-    };
-
     let mut tx = pool.begin().await.map_err(|e| {
         tracing::error!("ingest_file begin tx: {e}");
         err(StatusCode::INTERNAL_SERVER_ERROR, "Ingest failed.")
@@ -574,7 +561,6 @@ pub(in crate::api::ingest) async fn ingest_file(
     // `CommitResult::redaction_format`, which documents what that means.
     let mut committed_format = None;
     if row.is_new || row.needs_snapshot_backfill {
-        let bjj_priv = bjj_priv.expect("BJJ key presence checked above");
         // The presence gate above makes this `Some` for redactable inputs; keep
         // the secret inside its `Zeroizing` owner and borrow it only here.
         let blind_secret = if redaction_candidate {
@@ -584,7 +570,6 @@ pub(in crate::api::ingest) async fn ingest_file(
         };
         committed_format = build_snapshot_in_tx(
             &mut tx,
-            &bjj_priv,
             blind_secret,
             &row.shard_id,
             &row.content_hash,

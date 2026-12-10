@@ -1,0 +1,378 @@
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The format-3 checkpoint producer (ADR-0048 step 4) against a real
+//! database.
+//!
+//! The persisted row is checked from the outside: the test rebuilds the BLAKE3
+//! snapshot tree from its own leaves, reads the shard's parser-SMT subtree
+//! root through `PersistentSmt`, and verifies the row with the public
+//! `olympus_crypto::checkpoint_v6` API under the fixture's public key. It
+//! never reuses the producer's own helpers to derive what it checks, so it
+//! proves binding, not just agreement.
+//!
+//! Database: boots an embedded Postgres (pg_embed, as CI does) by default, or
+//! connects to `OLYMPUS_TEST_PG_URL` when set (a throwaway database).
+
+#[path = "common/checkpoint_pq_key.rs"]
+mod checkpoint_pq_key;
+
+use olympus_crypto::checkpoint_pq::{checkpoint_pq_key_id, CheckpointPqSignature};
+use olympus_crypto::checkpoint_v6::{anchor_hash, verify_checkpoint, CheckpointV6};
+use olympus_crypto::snapshot_tree::{compute_root, Hash32};
+use sqlx::PgPool;
+
+use olympus_tauri_lib::anchoring::own_checkpoint::{
+    build_and_persist, fetch_by_id, load_shard_leaves, PRE_BLAKE3_REASON,
+};
+use olympus_tauri_lib::smt::{PersistentSmt, PgBackend};
+use olympus_tauri_lib::zk::snapshot::{record_leaf, snapshot_new_record, SNAPSHOT_SUITE_BLAKE3};
+
+const SHARD: &str = "files";
+
+fn hex64(tag: &str) -> String {
+    blake3::hash(tag.as_bytes()).to_hex().to_string()
+}
+
+fn unhex(s: &str) -> Hash32 {
+    hex::decode(s).unwrap().try_into().unwrap()
+}
+
+/// Commit `n` records to `shard` the way ingest does: each gets the next
+/// index and the path at the moment it lands, with `snapshot_suite = 3`.
+/// Returns the leaves in index order.
+async fn insert_records(pool: &PgPool, shard: &str, n: usize) -> Vec<Hash32> {
+    let mut leaves = Vec::new();
+    for i in 0..n {
+        let content_hash = hex64(&format!("{shard}-content-{i}"));
+        let original_root = hex64(&format!("{shard}-original-{i}"));
+        let leaf = record_leaf(&content_hash, &original_root).unwrap();
+        let snap = snapshot_new_record(&leaves, leaf).unwrap();
+        let path = serde_json::json!({
+            "path_elements": snap.path_elements_hex,
+            "path_indices": snap.path_indices,
+        });
+        sqlx::query(
+            "INSERT INTO ingest_records
+                (proof_id, shard_id, record_type, record_id, version,
+                 content_hash, ledger_entry_hash, original_root, snapshot_root,
+                 snapshot_index, snapshot_size, snapshot_path, snapshot_suite,
+                 snapshot_committed, ts)
+             VALUES ($1, $2, 'file', $1, 1, $3, $4, $5, $6, $7, $8, $9, $10, TRUE,
+                     '2026-01-02 00:00:00'::timestamp + make_interval(secs => $7))",
+        )
+        .bind(format!("proof-{shard}-{i}"))
+        .bind(shard)
+        .bind(&content_hash)
+        .bind(hex64(&format!("{shard}-entry-{i}")))
+        .bind(&original_root)
+        .bind(&snap.snapshot_root)
+        .bind(snap.snapshot_index as i64)
+        .bind(snap.snapshot_size as i64)
+        .bind(&path)
+        .bind(SNAPSHOT_SUITE_BLAKE3)
+        .execute(pool)
+        .await
+        .expect("insert ingest row");
+        leaves.push(leaf);
+    }
+    leaves
+}
+
+/// The parser-SMT key and value each inserted record must have.
+fn smt_entries(shard: &str, n: usize) -> Vec<([u8; 32], [u8; 32])> {
+    (0..n)
+        .map(|i| {
+            let rk = olympus_crypto::record_key("file", &format!("proof-{shard}-{i}"), 1);
+            let key = olympus_crypto::smt::shard_record_key(shard, &rk);
+            (key, unhex(&hex64(&format!("{shard}-content-{i}"))))
+        })
+        .collect()
+}
+
+async fn write_smt(pool: &PgPool, shard: &str, entries: &[([u8; 32], [u8; 32])]) -> [u8; 32] {
+    let mut tree = PersistentSmt::open(PgBackend::new(pool.clone()))
+        .await
+        .expect("open BLAKE3 SMT");
+    for (key, value) in entries {
+        tree.update(*key, *value, shard, "test-parser", "v1", "none")
+            .await
+            .expect("write SMT leaf");
+    }
+    tree.shard_subtree_root(shard).await.expect("shard root")
+}
+
+async fn checkpoint_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM own_checkpoints")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn format3_checkpoint_is_signed_and_verifies_independently() {
+    let (pool, _pg) = open_pool().await;
+    // Only this shard's ingest rows: the other test in this binary runs
+    // concurrently on another shard of the same database.
+    sqlx::query("TRUNCATE own_checkpoints, smt_leaves, smt_nodes CASCADE")
+        .execute(&pool)
+        .await
+        .expect("clean slate");
+    sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
+        .bind(SHARD)
+        .execute(&pool)
+        .await
+        .expect("clean shard");
+    let key = checkpoint_pq_key::checkpoint_signing_key();
+    let public_key: [u8; 64] = key.public_key_bytes().try_into().unwrap();
+
+    let leaves = insert_records(&pool, SHARD, 5).await;
+    let entries = smt_entries(SHARD, 5);
+
+    // The parser SMT has not caught up: no checkpoint.
+    assert!(build_and_persist(&pool, Some(&key))
+        .await
+        .unwrap()
+        .is_none());
+    // A leaf with the wrong value still defers.
+    let mut wrong = entries.clone();
+    wrong[4].1 = [0xdd; 32];
+    write_smt(&pool, SHARD, &wrong).await;
+    assert!(build_and_persist(&pool, Some(&key))
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(checkpoint_count(&pool).await, 0);
+    sqlx::query("TRUNCATE smt_leaves, smt_nodes")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let smt_root = write_smt(&pool, SHARD, &entries).await;
+
+    let row = build_and_persist(&pool, Some(&key))
+        .await
+        .expect("checkpoint")
+        .expect("a checkpoint-ready snapshot");
+    let stored = fetch_by_id(&pool, row.id)
+        .await
+        .unwrap()
+        .expect("persisted");
+
+    // Every signed field, rebuilt from the test's own data.
+    assert_eq!(stored.shard_id, SHARD);
+    assert_eq!(stored.tree_size, 5);
+    assert_eq!(
+        stored.ledger_root,
+        hex::encode(compute_root(&leaves).unwrap())
+    );
+    assert_eq!(
+        stored.prior_root,
+        hex::encode(compute_root(&leaves[..4]).unwrap())
+    );
+    assert_eq!(stored.blake3_smt_root, hex::encode(smt_root));
+    assert_eq!(stored.appended_leaf, hex::encode(leaves[4]));
+
+    let checkpoint = CheckpointV6 {
+        shard_id: SHARD.to_owned(),
+        snapshot_root: compute_root(&leaves).unwrap(),
+        size: 5,
+        signed_at_unix: stored.checkpoint_timestamp as u64,
+        prior_root: compute_root(&leaves[..4]).unwrap(),
+        blake3_smt_root: smt_root,
+    };
+    let signature = CheckpointPqSignature {
+        key_id: unhex(&stored.pq_signature.key_id_hex),
+        signature: hex::decode(&stored.pq_signature.signature_hex).unwrap(),
+    };
+    assert_eq!(signature.key_id, checkpoint_pq_key_id(&public_key));
+    let (leaf, siblings, bits) = stored.append_witness().unwrap();
+    verify_checkpoint(
+        &checkpoint,
+        &leaf,
+        &siblings,
+        &bits,
+        &public_key,
+        &signature,
+    )
+    .expect("the persisted checkpoint verifies under the fixture key");
+    assert_eq!(stored.anchor_hash, anchor_hash(&checkpoint, &signature));
+
+    // Mutating any signed field breaks it, for the reason it should.
+    let mut moved = checkpoint.clone();
+    moved.blake3_smt_root[0] ^= 1;
+    let e = verify_checkpoint(&moved, &leaf, &siblings, &bits, &public_key, &signature)
+        .expect_err("another SMT root");
+    assert_eq!(e.code(), "signature:invalid_signature");
+    let mut moved = checkpoint.clone();
+    moved.prior_root[0] ^= 1;
+    let e = verify_checkpoint(&moved, &leaf, &siblings, &bits, &public_key, &signature)
+        .expect_err("another prior root");
+    assert_eq!(e.code(), "append:prior_root_mismatch");
+
+    // An unchanged tip reuses its row; a row whose SMT root no longer matches
+    // is refused rather than re-signed.
+    let again = build_and_persist(&pool, Some(&key)).await.unwrap().unwrap();
+    assert_eq!(again.id, row.id);
+    sqlx::query("UPDATE own_checkpoints SET blake3_smt_root = $1 WHERE id = $2")
+        .bind("0".repeat(64))
+        .bind(row.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = build_and_persist(&pool, Some(&key))
+        .await
+        .expect_err("stale SMT root must not be reused");
+    assert!(err.contains("refusing to reuse or re-sign"), "{err}");
+    assert_eq!(checkpoint_count(&pool).await, 1);
+
+    // A row from before the break is named as such, not served.
+    let legacy = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO own_checkpoints (id, format_version, ledger_root, tree_size,
+             checkpoint_timestamp, anchor_hash)
+         VALUES ($1, 1, '7', 1, 1, $2)",
+    )
+    .bind(legacy)
+    .bind(&[0u8; 32][..])
+    .execute(&pool)
+    .await
+    .unwrap();
+    let err = fetch_by_id(&pool, legacy).await.expect_err("format 1 row");
+    assert!(err.starts_with(PRE_BLAKE3_REASON), "{err}");
+}
+
+#[tokio::test]
+async fn writer_and_producer_agree_on_the_canonical_leaf_set() {
+    // A dedicated shard keeps this isolated from the test above.
+    const SHARD: &str = "leaf-set-invariant";
+    let (pool, _pg) = open_pool().await;
+    sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
+        .bind(SHARD)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    async fn insert(pool: &PgPool, tag: char, index: Option<i64>, committed: bool) {
+        let h: String = std::iter::repeat_n(tag, 64).collect();
+        sqlx::query(
+            "INSERT INTO ingest_records
+                (proof_id, shard_id, record_type, record_id, version,
+                 content_hash, ledger_entry_hash, original_root, snapshot_index,
+                 snapshot_suite, snapshot_committed, ts)
+             VALUES ($1, $2, 'file', $1, 1, $3, $3, $3, $4, 3, $5,
+                     '2026-01-01 00:00:00'::timestamp)",
+        )
+        .bind(format!("proof-{SHARD}-{tag}"))
+        .bind(SHARD)
+        .bind(&h)
+        .bind(index)
+        .bind(committed)
+        .execute(pool)
+        .await
+        .expect("insert ingest row");
+    }
+    // Reverse index order, so insertion order cannot pass for index order,
+    // plus one row with an original_root that was never snapshotted.
+    insert(&pool, 'a', Some(1), true).await;
+    insert(&pool, 'c', Some(0), true).await;
+    insert(&pool, 'b', None, false).await;
+
+    // Copy of `api::ingest::files::snapshot::build_snapshot_in_tx`'s query.
+    let writer: Vec<(String, String)> = sqlx::query_as(
+        "SELECT content_hash, original_root FROM ingest_records \
+         WHERE shard_id = $1 \
+           AND snapshot_committed = TRUE \
+           AND snapshot_index IS NOT NULL \
+           AND original_root IS NOT NULL \
+         ORDER BY snapshot_index ASC",
+    )
+    .bind(SHARD)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let producer = load_shard_leaves(&mut conn, SHARD).await.unwrap();
+
+    let writer_roots: Vec<&str> = writer.iter().map(|(_, r)| r.as_str()).collect();
+    let producer_roots: Vec<&str> = producer.iter().map(|r| r.original_root.as_str()).collect();
+    assert_eq!(writer_roots, producer_roots, "same leaves, same order");
+    assert_eq!(writer_roots, ["c".repeat(64), "a".repeat(64)]);
+    assert_eq!(
+        writer_roots.len() as i64,
+        producer.last().map_or(0, |r| r.snapshot_index + 1),
+        "the next index the writer assigns continues the producer's run"
+    );
+
+    sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
+        .bind(SHARD)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+// ── Embedded Postgres boot (same pattern as tests/smt_pg_backend.rs) ──────────
+
+async fn open_pool() -> (PgPool, Option<pg_embed::postgres::PgEmbed>) {
+    if let Ok(url) = std::env::var("OLYMPUS_TEST_PG_URL") {
+        let pool = PgPool::connect(&url)
+            .await
+            .expect("connect OLYMPUS_TEST_PG_URL");
+        sqlx::migrate!("../migrations")
+            .run(&pool)
+            .await
+            .expect("migrate provided db");
+        return (pool, None);
+    }
+    let mut last_err = None;
+    for _ in 0..5 {
+        match try_boot_embedded().await {
+            Ok(pair) => return pair,
+            Err(e) => last_err = Some(e),
+        }
+    }
+    panic!("embedded postgres failed to boot after retries: {last_err:?}");
+}
+
+async fn try_boot_embedded() -> anyhow::Result<(PgPool, Option<pg_embed::postgres::PgEmbed>)> {
+    use pg_embed::pg_enums::PgAuthMethod;
+    use pg_embed::pg_fetch::{PgFetchSettings, PG_V15};
+    use pg_embed::postgres::{PgEmbed, PgSettings};
+    use std::time::Duration;
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let dir = std::env::temp_dir().join(format!("olympus-ckpt-pgtest-{port}")); // nosemgrep: rust.lang.security.temp-dir.temp-dir
+    let settings = PgSettings {
+        database_dir: dir.clone(),
+        port,
+        user: "olympus".into(),
+        password: "olympus".into(),
+        auth_method: PgAuthMethod::Plain,
+        persistent: true,
+        timeout: Some(Duration::from_secs(60)),
+        migration_dir: None,
+    };
+    let fetch = PgFetchSettings {
+        version: PG_V15,
+        ..Default::default()
+    };
+    let mut pg = PgEmbed::new(settings, fetch).await?;
+    pg.setup().await?;
+    {
+        use std::io::Write;
+        let conf = dir.join("postgresql.conf");
+        let existing = std::fs::read_to_string(&conf).unwrap_or_default();
+        if !existing.contains("listen_addresses = '127.0.0.1'") {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&conf)?;
+            writeln!(f, "\nlisten_addresses = '127.0.0.1'\nport = {port}")?;
+        }
+    }
+    pg.start_db().await?;
+    if !pg.database_exists("olympus").await? {
+        pg.create_database("olympus").await?;
+    }
+    let pool = PgPool::connect(&pg.full_db_uri("olympus")).await?;
+    sqlx::migrate!("../migrations").run(&pool).await?;
+    Ok((pool, Some(pg)))
+}

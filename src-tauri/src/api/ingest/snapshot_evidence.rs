@@ -1,30 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared lookup + parse of a committed record's stored Poseidon
-//! ledger-snapshot inclusion witness (migration 0029's `snapshot_*` columns),
-//! plus (ADR-0044) the bare record-identity lookup the BLAKE3 proof-serving
-//! endpoint needs.
+//! A committed record's snapshot-tree evidence (ADR-0048 step 4): its leaf,
+//! its path under the newest checkpoint that covers it, and that checkpoint's
+//! SLH-DSA signature.
 //!
-//! Split out of `proof_verify.rs` (`POST /ingest/proofs/verify`, which
-//! verifies the stored snapshot server-side and returns only a verdict) so
-//! `api::monitor::proof` (which serves the raw witness for third-party
-//! offline verification, per ADR-0021's Monitor API) can reuse the exact same
-//! row-fetch and JSON-shape parsing instead of maintaining a second copy that
-//! could drift from `build_snapshot_in_tx`'s producer shape
-//! (`src-tauri/src/api/ingest/files/snapshot.rs`). `api::monitor::proof_blake3`
-//! reuses [`fetch_record_identity_row`] for the same reason: one earliest-wins
-//! `content_hash → record identity` lookup, shared by every proof-serving path
-//! so none of them can disagree about which row a hash refers to.
+//! Records carry no signature of their own. Evidence for the record at
+//! `snapshot_index = i` exists once a checkpoint of size `n > i` is signed: the
+//! path is recomputed from the shard's first `n` leaves, so it folds to the
+//! root that checkpoint signs, and `olympus_crypto::checkpoint_v6::verify_record`
+//! checks both. Until then the record is `Pending`, not invalid.
 //!
-//! `parse_stored_snapshot` is deliberately pure (no DB, no I/O) so the JSON
-//! shape it accepts is unit-testable without a pool.
+//! Shared by `POST /ingest/proofs/verify` (verdict only),
+//! `GET /monitor/proof/{content_hash}` and
+//! `GET /ingest/records/hash/{hash}/inclusion` (the raw evidence), and
+//! `GET /monitor/mmd/{content_hash}` (the row), so none of them can disagree
+//! about which row a hash names or what its evidence is. The BLAKE3
+//! parser-SMT routes use [`fetch_record_identity_row`] for the same reason.
 
 use chrono::NaiveDateTime;
-use olympus_crypto::ledger_snapshot::LedgerSnapshot;
+use olympus_crypto::snapshot_tree::Hash32;
 use sqlx::PgPool;
 
-use crate::api::ingest::SNAPSHOT_SIG_ALG;
+use crate::anchoring::own_checkpoint::{self, OwnCheckpointRow};
+use crate::zk::snapshot::{record_leaf, SNAPSHOT_SUITE_BLAKE3};
 
 /// One `ingest_records` row's snapshot-relevant columns, as stored.
 #[derive(sqlx::FromRow)]
@@ -32,30 +31,25 @@ pub(crate) struct SnapshotRow {
     pub(crate) proof_id: String,
     pub(crate) shard_id: String,
     pub(crate) record_type: String,
-    /// Ingest-commit time (server clock, naive UTC) — the moment this record
-    /// became part of the ledger. Used by `api::monitor::mmd` as the "MMD
-    /// clock start"; unused by `proof_verify`/`monitor::proof`.
+    pub(crate) content_hash: String,
+    /// Ingest-commit time (server clock, naive UTC), the "MMD clock start" for
+    /// `api::monitor::mmd`.
     pub(crate) ts: NaiveDateTime,
     pub(crate) original_root: Option<String>,
-    pub(crate) snapshot_root: Option<String>,
     pub(crate) snapshot_index: Option<i64>,
     pub(crate) snapshot_size: Option<i64>,
-    pub(crate) snapshot_path: Option<serde_json::Value>,
-    pub(crate) snapshot_sig: Option<String>,
-    pub(crate) snapshot_sig_legacy: bool,
+    pub(crate) snapshot_suite: Option<i16>,
 }
 
-/// Fetch the earliest-committed row for `content_hash` (per-shard-unique
-/// only — audit A1: earliest-wins), or `None` if the hash isn't in the
-/// ledger at all.
+/// Fetch the earliest-committed row for `content_hash` (per-shard-unique only:
+/// audit A1, earliest wins), or `None` if the hash isn't in the ledger.
 pub(crate) async fn fetch_snapshot_row(
     pool: &PgPool,
     content_hash: &str,
 ) -> Result<Option<SnapshotRow>, sqlx::Error> {
     sqlx::query_as::<_, SnapshotRow>(
-        "SELECT proof_id, shard_id, record_type, ts, original_root, snapshot_root, \
-                snapshot_index, snapshot_size, snapshot_path, snapshot_sig, \
-                snapshot_sig_legacy \
+        "SELECT proof_id, shard_id, record_type, content_hash, ts, original_root, \
+                snapshot_index, snapshot_size, snapshot_suite \
          FROM ingest_records WHERE content_hash = $1 \
          ORDER BY ts ASC, proof_id ASC LIMIT 1",
     )
@@ -64,12 +58,8 @@ pub(crate) async fn fetch_snapshot_row(
     .await
 }
 
-/// One `ingest_records` row's identity columns — enough to rebuild the
-/// parser-SMT tree key (`shard_record_key(shard_id, record_key(record_type,
-/// record_id, version))`, matching `api::ingest::files::parser_smt`'s
-/// derivation exactly). Used by `api::monitor::proof_blake3`, which needs
-/// the BLAKE3-tree key rather than the Poseidon snapshot [`SnapshotRow`]
-/// carries.
+/// One row's identity columns: enough to rebuild the parser-SMT key
+/// (`shard_record_key(shard_id, record_key(record_type, record_id, version))`).
 #[derive(sqlx::FromRow)]
 pub(crate) struct RecordIdentityRow {
     pub(crate) shard_id: String,
@@ -78,10 +68,7 @@ pub(crate) struct RecordIdentityRow {
     pub(crate) version: i32,
 }
 
-/// Fetch the earliest-committed row's identity for `content_hash` — same
-/// per-shard-unique, earliest-wins selection as [`fetch_snapshot_row`], so
-/// the Poseidon and BLAKE3 proof-serving endpoints can never disagree about
-/// which row a given `content_hash` refers to.
+/// Same earliest-wins selection as [`fetch_snapshot_row`].
 pub(crate) async fn fetch_record_identity_row(
     pool: &PgPool,
     content_hash: &str,
@@ -96,224 +83,138 @@ pub(crate) async fn fetch_record_identity_row(
     .await
 }
 
-/// Why a row's snapshot evidence isn't available to parse/verify, mirroring
-/// [`crate::api::ingest::SnapshotVerifyStatus`]'s `Pending` reasons.
+/// Why a known row has no servable evidence yet.
 pub(crate) fn pending_detail(record_type: &str) -> &'static str {
     if record_type != "file" && record_type != "redaction" {
-        "Record exists but has no Poseidon snapshot — non-file records \
-         (legacy JSON commits from the pre-H-5 route) are not anchored \
-         in the chunked ledger tree."
+        "Record exists but has no snapshot: non-file records (legacy JSON commits \
+         from the pre-H-5 route) are not in the snapshot tree."
     } else {
-        "Record exists but has no Poseidon snapshot yet — legacy row from \
-         before atomic-ingest. Re-upload the original bytes through \
-         /ingest/files to back-fill the snapshot columns."
+        "Record exists but has no snapshot yet: legacy row from before atomic \
+         ingest. Re-upload the original bytes through /ingest/files."
     }
 }
 
-/// Parse a row's `original_root` + `snapshot_root`/`_index`/`_size` +
-/// `snapshot_path` (JSON `{path_elements, path_indices}`) + `snapshot_sig`
-/// (JSON `{alg, r8x, r8y, s, signed_at?}`) into a verifiable
-/// [`LedgerSnapshot`] plus the leaf (`original_root`).
-///
-/// Callers must check `snapshot_sig_legacy` themselves first (a legacy
-/// Ed25519-era signature is a distinct, non-parseable case this function
-/// does not classify) and must have already confirmed every snapshot column
-/// is `Some` (a `None` column means `Pending`, not malformed).
-///
-/// Returns `Err(detail)` on any structurally malformed field — matches
-/// `proof_verify.rs`'s prior inline behavior message-for-message so its
-/// `SnapshotVerifyStatus::Invalid` responses are unchanged by this refactor.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn parse_stored_snapshot(
-    snapshot_root: &str,
-    snapshot_index: i64,
-    snapshot_size: i64,
-    snapshot_path: &serde_json::Value,
-    snapshot_sig: &str,
-) -> Result<LedgerSnapshot, &'static str> {
-    let path_obj = snapshot_path
-        .as_object()
-        .ok_or("Stored snapshot_path is not a JSON object.")?;
-    let path_elements_hex: Vec<String> = path_obj
-        .get("path_elements")
-        .and_then(|v| v.as_array())
-        .and_then(|a| {
-            // A non-string element must fail closed, not be silently
-            // dropped: `filter_map` here would parse a corrupted witness
-            // "successfully" with a shortened path, and this server would
-            // then hand that truncated path to third parties as if it were
-            // real evidence.
-            a.iter()
-                .map(|e| e.as_str().map(|s| s.to_owned()))
-                .collect::<Option<Vec<String>>>()
-        })
-        .ok_or("Stored snapshot_path.path_elements is missing or malformed.")?;
-    let path_indices: Vec<u8> = path_obj
-        .get("path_indices")
-        .and_then(|v| v.as_array())
-        .and_then(|a| {
-            // Each index is a binary-tree direction bit (0 or 1). Reject
-            // non-integers and out-of-domain values instead of silently
-            // truncating with `as u8` (e.g. 256 -> 0) or dropping bad
-            // elements — corruption must surface as an error, not a wrong
-            // proof.
-            a.iter()
-                .map(|e| match e.as_u64() {
-                    Some(n) if n <= 1 => Some(n as u8),
-                    _ => None,
-                })
-                .collect::<Option<Vec<u8>>>()
-        })
-        .ok_or("Stored snapshot_path.path_indices is missing or malformed.")?;
-    if path_elements_hex.len() != path_indices.len() {
-        return Err("Stored snapshot_path elements/indices length mismatch.");
-    }
+/// Reason given for a record from the retired Poseidon snapshot tree.
+pub(crate) const PRE_BLAKE3_RECORD: &str = "Record was committed under the retired Poseidon \
+     snapshot tree, which this node no longer verifies (ADR-0048). Reset the development \
+     database and re-ingest to get BLAKE3 evidence.";
 
-    let sig_json: serde_json::Value =
-        serde_json::from_str(snapshot_sig).map_err(|_| "Stored snapshot_sig is not valid JSON.")?;
-    // Algorithm discriminator MUST match the producer (`build_snapshot_in_tx`).
-    // Without this gate, an attacker who can write to `snapshot_sig` could
-    // swap in r8x/r8y/s values from a different signature scheme and the
-    // verifier would happily attempt BJJ verification on them — a
-    // confused-deputy on the sig family.
-    match sig_json.get("alg").and_then(|v| v.as_str()) {
-        Some(SNAPSHOT_SIG_ALG) => {}
-        _ => return Err("Stored snapshot_sig has wrong or missing alg discriminator."),
-    }
-    let (sig_r8x, sig_r8y, sig_s) = match (
-        sig_json.get("r8x").and_then(|v| v.as_str()),
-        sig_json.get("r8y").and_then(|v| v.as_str()),
-        sig_json.get("s").and_then(|v| v.as_str()),
-    ) {
-        (Some(x), Some(y), Some(s)) => (x.to_owned(), y.to_owned(), s.to_owned()),
-        _ => return Err("Stored snapshot_sig is missing r8x/r8y/s."),
+/// Why a record's evidence could not be produced.
+#[derive(Debug)]
+pub(crate) enum EvidenceError {
+    /// The hash is not in the ledger.
+    NotFound,
+    /// Known record, no evidence yet (or never: legacy rows). Not a rejection.
+    Pending(&'static str),
+    /// The stored state contradicts itself. Logged; the detail is safe to show.
+    Invalid(String),
+    Database(String),
+}
+
+/// A record's evidence under a signed checkpoint.
+pub(crate) struct RecordEvidence {
+    pub(crate) row: SnapshotRow,
+    pub(crate) original_root: String,
+    pub(crate) leaf: Hash32,
+    pub(crate) index: u64,
+    pub(crate) siblings: Vec<Hash32>,
+    pub(crate) bits: Vec<u8>,
+    pub(crate) checkpoint: OwnCheckpointRow,
+    /// Whether `verify_record` accepts the path and the checkpoint signature
+    /// under this node's pinned (or own) checkpoint key.
+    pub(crate) server_reports_valid: bool,
+}
+
+/// Load `content_hash`'s evidence under the newest checkpoint of its shard.
+pub(crate) async fn load_record_evidence(
+    pool: &PgPool,
+    content_hash: &str,
+) -> Result<RecordEvidence, EvidenceError> {
+    let db = |e: sqlx::Error| EvidenceError::Database(e.to_string());
+    let row = fetch_snapshot_row(pool, content_hash)
+        .await
+        .map_err(db)?
+        .ok_or(EvidenceError::NotFound)?;
+    let (Some(original_root), Some(index)) = (row.original_root.clone(), row.snapshot_index) else {
+        return Err(EvidenceError::Pending(pending_detail(&row.record_type)));
     };
-    // Optional authenticated signing time (V2 snapshots). Present → the V2
-    // signing digest covers it; absent → legacy V1 row. A present-but-non-
-    // integer value is corruption, not legacy.
-    let signed_at_unix: Option<i64> = match sig_json.get("signed_at") {
-        None => None,
-        Some(v) => Some(
-            v.as_i64()
-                .ok_or("Stored snapshot_sig.signed_at is not an integer.")?,
-        ),
+    if row.snapshot_suite != Some(SNAPSHOT_SUITE_BLAKE3) {
+        return Err(EvidenceError::Pending(PRE_BLAKE3_RECORD));
+    }
+    let index = u64::try_from(index)
+        .map_err(|_| EvidenceError::Invalid("Stored snapshot_index is negative.".into()))?;
+    let leaf = record_leaf(&row.content_hash, &original_root)
+        .map_err(|e| EvidenceError::Invalid(format!("Stored record leaf: {e}")))?;
+
+    let checkpoint = own_checkpoint::latest_for_shard(
+        pool,
+        crate::anchoring::CHECKPOINT_SCOPE_SHARD,
+        &row.shard_id,
+    )
+    .await
+    .map_err(EvidenceError::Database)?;
+    let Some(checkpoint) = checkpoint.filter(|cp| cp.tree_size > index as i64) else {
+        return Err(EvidenceError::Pending(
+            "Record is committed but no signed checkpoint covers it yet; retry after the \
+             next checkpoint.",
+        ));
     };
 
-    Ok(LedgerSnapshot {
-        snapshot_root: snapshot_root.to_owned(),
-        snapshot_index: snapshot_index as u64,
-        snapshot_size: snapshot_size as u64,
-        path_elements_hex,
-        path_indices,
-        signature_r8x: sig_r8x,
-        signature_r8y: sig_r8y,
-        signature_s: sig_s,
-        signed_at_unix,
+    let mut conn = pool.acquire().await.map_err(db)?;
+    let rows = own_checkpoint::load_shard_leaves(&mut conn, &row.shard_id)
+        .await
+        .map_err(EvidenceError::Database)?;
+    let size = checkpoint.tree_size as usize;
+    if rows.len() < size {
+        return Err(EvidenceError::Invalid(format!(
+            "Checkpoint {} covers {size} records but the shard holds {}.",
+            checkpoint.id,
+            rows.len()
+        )));
+    }
+    let leaves = own_checkpoint::tree_leaves(&rows[..size]).map_err(EvidenceError::Invalid)?;
+    if leaves[index as usize] != leaf {
+        return Err(EvidenceError::Invalid(
+            "Stored leaf order disagrees with the record's snapshot_index.".into(),
+        ));
+    }
+    let (root, siblings, bits) = olympus_crypto::snapshot_tree::compute_path(&leaves, index)
+        .map_err(|e| EvidenceError::Invalid(format!("Rebuild snapshot path: {e}")))?;
+    if hex::encode(root) != checkpoint.ledger_root {
+        return Err(EvidenceError::Invalid(format!(
+            "Shard leaves do not rebuild the root checkpoint {} signs.",
+            checkpoint.id
+        )));
+    }
+    let server_reports_valid = verify_under_own_key(&checkpoint, &leaf, &siblings, &bits, index);
+    Ok(RecordEvidence {
+        row,
+        original_root,
+        leaf,
+        index,
+        siblings,
+        bits,
+        checkpoint,
+        server_reports_valid,
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sig_json(extra: &str) -> String {
-        format!(
-            r#"{{"alg":"bjj-eddsa-poseidon","r8x":"aa","r8y":"bb","s":"cc"{}}}"#,
-            extra
-        )
+fn verify_under_own_key(
+    checkpoint: &OwnCheckpointRow,
+    leaf: &Hash32,
+    siblings: &[Hash32],
+    bits: &[u8],
+    index: u64,
+) -> bool {
+    let result = (|| -> Result<(), String> {
+        let cp = checkpoint.checkpoint()?;
+        let sig = checkpoint.pq_signature.decode()?;
+        let key = crate::anchoring::checkpoint_pq::trusted_key_for_own(&sig.key_id)?;
+        olympus_crypto::checkpoint_v6::verify_record(&cp, leaf, siblings, bits, index, &key, &sig)
+            .map_err(|e| e.code())
+    })();
+    if let Err(e) = &result {
+        tracing::warn!(checkpoint = %checkpoint.id, "record evidence does not verify: {e}");
     }
-
-    #[test]
-    fn parses_a_well_formed_v1_snapshot() {
-        let path = serde_json::json!({
-            "path_elements": ["11".repeat(32), "22".repeat(32)],
-            "path_indices": [0, 1],
-        });
-        let snap = parse_stored_snapshot("aa".repeat(32).as_str(), 5, 6, &path, &sig_json(""))
-            .expect("well-formed snapshot parses");
-        assert_eq!(snap.snapshot_index, 5);
-        assert_eq!(snap.snapshot_size, 6);
-        assert_eq!(snap.path_elements_hex.len(), 2);
-        assert_eq!(snap.path_indices, vec![0, 1]);
-        assert_eq!(snap.signature_r8x, "aa");
-        assert!(snap.signed_at_unix.is_none());
-    }
-
-    #[test]
-    fn parses_a_well_formed_v2_snapshot_with_signed_at() {
-        let path = serde_json::json!({"path_elements": [], "path_indices": []});
-        let snap = parse_stored_snapshot(
-            "aa".repeat(32).as_str(),
-            0,
-            1,
-            &path,
-            &sig_json(r#","signed_at":1700000000"#),
-        )
-        .expect("v2 snapshot parses");
-        assert_eq!(snap.signed_at_unix, Some(1_700_000_000));
-    }
-
-    #[test]
-    fn rejects_wrong_alg_discriminator() {
-        let path = serde_json::json!({"path_elements": [], "path_indices": []});
-        let bad = r#"{"alg":"ed25519","r8x":"aa","r8y":"bb","s":"cc"}"#;
-        assert_eq!(
-            parse_stored_snapshot("aa".repeat(32).as_str(), 0, 0, &path, bad),
-            Err("Stored snapshot_sig has wrong or missing alg discriminator.")
-        );
-    }
-
-    #[test]
-    fn rejects_out_of_domain_path_index() {
-        let path = serde_json::json!({"path_elements": ["11".repeat(32)], "path_indices": [2]});
-        assert_eq!(
-            parse_stored_snapshot("aa".repeat(32).as_str(), 0, 1, &path, &sig_json("")),
-            Err("Stored snapshot_path.path_indices is missing or malformed.")
-        );
-    }
-
-    #[test]
-    fn rejects_non_string_path_element_instead_of_dropping_it() {
-        // A `null` in position 1 must fail closed, not silently produce a
-        // shortened (and therefore wrong) one-element path.
-        let path = serde_json::json!({
-            "path_elements": ["11".repeat(32), null],
-            "path_indices": [0, 1],
-        });
-        assert_eq!(
-            parse_stored_snapshot("aa".repeat(32).as_str(), 0, 1, &path, &sig_json("")),
-            Err("Stored snapshot_path.path_elements is missing or malformed.")
-        );
-    }
-
-    #[test]
-    fn rejects_path_elements_indices_length_mismatch() {
-        let path = serde_json::json!({
-            "path_elements": ["11".repeat(32), "22".repeat(32)],
-            "path_indices": [0],
-        });
-        assert_eq!(
-            parse_stored_snapshot("aa".repeat(32).as_str(), 0, 1, &path, &sig_json("")),
-            Err("Stored snapshot_path elements/indices length mismatch.")
-        );
-    }
-
-    #[test]
-    fn rejects_non_integer_signed_at() {
-        let path = serde_json::json!({"path_elements": [], "path_indices": []});
-        let bad = sig_json(r#","signed_at":"soon""#);
-        assert_eq!(
-            parse_stored_snapshot("aa".repeat(32).as_str(), 0, 0, &path, &bad),
-            Err("Stored snapshot_sig.signed_at is not an integer.")
-        );
-    }
-
-    #[test]
-    fn rejects_malformed_sig_json() {
-        let path = serde_json::json!({"path_elements": [], "path_indices": []});
-        assert_eq!(
-            parse_stored_snapshot("aa".repeat(32).as_str(), 0, 0, &path, "not json"),
-            Err("Stored snapshot_sig is not valid JSON.")
-        );
-    }
+    result.is_ok()
 }

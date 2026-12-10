@@ -399,7 +399,7 @@ async fn replacement_peer_uuid_cannot_bypass_identity_equivocation_or_erase_evid
     );
 }
 
-// ── Embedded-Postgres harness (mirrors checkpoint_transition_attestation.rs) ──
+// ── Embedded-Postgres harness (mirrors checkpoint_v6_producer.rs) ──
 
 async fn open_pool() -> (PgPool, Option<pg_embed::postgres::PgEmbed>) {
     if let Ok(url) = std::env::var("OLYMPUS_TEST_PG_URL") {

@@ -14,16 +14,13 @@
 //! | no credential | `401` |
 //! | authenticated non-admin / no admin scope | `403` |
 //! | unknown checkpoint id | `404` |
-//! | incomplete or malformed stored row | `409` |
+//! | pre-BLAKE3 (format 1/2) row | `409` |
+//! | format-3 row without Ed25519, or with a malformed stored signature | `409` |
 //! | database query failure | `500` |
 //! | no database configured | `503` |
 //!
-//! **Not covered: the `bjj_pubkey_hash_decimal` 500.** The load step parses
-//! both coordinates into `Fr` and validates the point's prime-order subgroup
-//! before hashing, and `zk::poseidon::hash2` over two valid `Fr` values cannot
-//! fail. That branch is unreachable through the route without weakening the
-//! checks that make the key trustworthy, so it is deliberately left without a
-//! test rather than given a test-only seam that would have to bypass them.
+//! A format-3 row that verifies end to end needs a signed checkpoint, which
+//! `tests/checkpoint_v6_producer.rs` covers; this module only pins rejections.
 //!
 //! ## Why the rows are inserted with SQL
 //!
@@ -134,47 +131,55 @@ async fn bundle_returns_404_for_an_unknown_checkpoint() {
     assert_eq!(body["detail"], "Checkpoint not found.");
 }
 
+async fn admin_conflict_detail(h: &common::TestHarness, id: Uuid) -> String {
+    let url = common::url(h, &bundle_path(id));
+    let resp = common::get_admin(&h.client, &url, &h.admin_key).await;
+    assert_eq!(resp.status().as_u16(), 409, "stored row must be a conflict");
+    let body: serde_json::Value = resp.json().await.expect("409 JSON body");
+    body["detail"].as_str().unwrap_or_default().to_owned()
+}
+
 #[tokio::test]
-async fn bundle_returns_409_for_an_incomplete_checkpoint() {
+async fn bundle_returns_409_for_a_pre_blake3_checkpoint() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("test pool");
-    let shard = common::unique_id("bundle-incomplete");
-    let id = insert_incomplete_checkpoint(&pool, &shard).await;
-    let url = common::url(h, &bundle_path(id));
+    let shard = common::unique_id("bundle-pre-blake3");
+    let id = insert_pre_blake3_checkpoint(&pool, &shard).await;
 
-    let resp = common::get_admin(&h.client, &url, &h.admin_key).await;
-    assert_eq!(
-        resp.status().as_u16(),
-        409,
-        "a row without the BJJ/Ed25519 signature layers must be a conflict"
-    );
-    let body: serde_json::Value = resp.json().await.expect("409 JSON body");
-    let detail = body["detail"].as_str().unwrap_or_default();
+    let detail = admin_conflict_detail(h, id).await;
     assert!(
-        detail.contains("Checkpoint is incomplete"),
-        "409 must come from the missing-signature check, got: {detail:?}"
+        detail.contains("predates the BLAKE3 snapshot tree") && detail.contains("(format 2)"),
+        "409 must name the ADR-0048 break, got: {detail:?}"
     );
 }
 
 #[tokio::test]
-async fn bundle_returns_409_for_a_malformed_stored_pubkey() {
+async fn bundle_returns_409_for_a_checkpoint_without_ed25519() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("test pool");
-    let shard = common::unique_id("bundle-bad-pubkey");
-    let id = insert_malformed_pubkey_checkpoint(&pool, &shard).await;
-    let url = common::url(h, &bundle_path(id));
+    let shard = common::unique_id("bundle-no-ed25519");
+    let id = insert_format3_checkpoint(&pool, &shard, None, &"ab".repeat(64)).await;
 
-    let resp = common::get_admin(&h.client, &url, &h.admin_key).await;
-    assert_eq!(
-        resp.status().as_u16(),
-        409,
-        "an unparseable stored authority coordinate must be a conflict"
-    );
-    let body: serde_json::Value = resp.json().await.expect("409 JSON body");
-    let detail = body["detail"].as_str().unwrap_or_default();
+    let detail = admin_conflict_detail(h, id).await;
     assert!(
-        detail.contains("Stored authority pubkey x is invalid"),
-        "409 must come from the coordinate parse, got: {detail:?}"
+        detail.contains("Checkpoint has no Ed25519 signature"),
+        "409 must come from the missing-Ed25519 check, got: {detail:?}"
+    );
+}
+
+#[tokio::test]
+async fn bundle_returns_409_for_a_malformed_stored_pq_signature() {
+    let h = common::boot().await;
+    let pool = PgPool::connect(&h.database_url).await.expect("test pool");
+    let shard = common::unique_id("bundle-bad-pq");
+    // 64 bytes where SLH-DSA-SHA2-256s needs 29,792: refused at decode, before
+    // any key lookup or signature check.
+    let id = insert_format3_checkpoint(&pool, &shard, Some(("00", "00")), &"ab".repeat(64)).await;
+
+    let detail = admin_conflict_detail(h, id).await;
+    assert!(
+        detail.contains("checkpoint PQ signature must be"),
+        "409 must come from the signature decode, got: {detail:?}"
     );
 }
 
@@ -214,12 +219,11 @@ async fn bundle_returns_503_when_no_database_is_configured() {
     assert_eq!(body["detail"], "Database unavailable.");
 }
 
-/// A schema-valid v2 row that stops before the signature layers.
+/// A schema-valid format-2 row: Poseidon decimal root, BJJ-era layout.
 ///
-/// `format_version`/scope/shard/root satisfy `own_checkpoints_v2_scope_check`;
-/// every signature, proof and Ed25519 column is left NULL, which is the
-/// documented "emitted before the signing keys were configured" state.
-async fn insert_incomplete_checkpoint(pool: &PgPool, shard_id: &str) -> Uuid {
+/// Format 2 is what every checkpoint before ADR-0048 step 4 was. The handler
+/// must refuse it by name rather than as a generic parse failure.
+async fn insert_pre_blake3_checkpoint(pool: &PgPool, shard_id: &str) -> Uuid {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO own_checkpoints
@@ -232,32 +236,49 @@ async fn insert_incomplete_checkpoint(pool: &PgPool, shard_id: &str) -> Uuid {
     .bind(vec![0u8; 32])
     .execute(pool)
     .await
-    .expect("insert incomplete own_checkpoints row");
+    .expect("insert format-2 own_checkpoints row");
     id
 }
 
-/// A schema-valid v2 row whose stored authority x coordinate is not an `Fr`.
+/// A schema-valid format-3 row with placeholder roots and path.
 ///
-/// Everything before the coordinate parse is present, so the handler reaches
-/// the "Stored authority pubkey x is invalid" rejection rather than the
-/// missing-field one. The signature values are placeholders; the
-/// test stops at the parse and never asks them to verify.
-async fn insert_malformed_pubkey_checkpoint(pool: &PgPool, shard_id: &str) -> Uuid {
+/// `ed25519` is `(pubkey_hex, signature_hex)` or `None`; the PQ signature hex
+/// is caller-chosen so a test can make it malformed. Nothing here verifies:
+/// each test stops at the rejection it pins.
+async fn insert_format3_checkpoint(
+    pool: &PgPool,
+    shard_id: &str,
+    ed25519: Option<(&str, &str)>,
+    pq_signature_hex: &str,
+) -> Uuid {
     let id = Uuid::new_v4();
+    let root = "11".repeat(32);
+    let path = serde_json::json!({
+        "path_elements": vec!["00".repeat(32); 20],
+        "path_indices": vec![0; 20],
+    });
+    let pq = serde_json::json!({
+        "key_id_hex": "22".repeat(32),
+        "signature_hex": pq_signature_hex,
+    });
     sqlx::query(
         "INSERT INTO own_checkpoints
              (id, format_version, checkpoint_scope, shard_id, ledger_root, tree_size,
-              checkpoint_timestamp, authority_pubkey_hash, authority_pubkey_x,
-              authority_pubkey_y, sig_r8x, sig_r8y, sig_s, anchor_hash,
+              checkpoint_timestamp, anchor_hash, transition_original_root,
+              transition_leaf, transition_path, blake3_smt_root, pq_signature,
               ed25519_pubkey_hex, ed25519_signature_hex)
-         VALUES ($1, 2, 'shard', $2, '1', 1, 1, '0', 'ph', 'ph',
-                 '1', '1', '1', $3, '00', '00')",
+         VALUES ($1, 3, 'shard', $2, $3, 1, 1, $4, $3, $3, $5, $3, $6, $7, $8)",
     )
     .bind(id)
     .bind(shard_id)
+    .bind(&root)
     .bind(vec![0u8; 32])
+    .bind(path)
+    .bind(pq)
+    .bind(ed25519.map(|(pk, _)| pk))
+    .bind(ed25519.map(|(_, sig)| sig))
     .execute(pool)
     .await
-    .expect("insert malformed-pubkey own_checkpoints row");
+    .expect("insert format-3 own_checkpoints row");
     id
 }

@@ -49,7 +49,6 @@ use sqlx::PgPool;
 use olympus_crypto::smt::{
     verify_existence_proof_against_shard_root, verify_nonexistence_proof_against_shard_root, Proof,
 };
-use olympus_crypto::trust_list::TrustRole;
 use olympus_crypto::{
     PersistenceChallengeAnswer, PersistenceChallengeCheckpoint, PersistenceChallengeReason,
     PersistenceChallengeReceipt, PersistenceChallengeStatus,
@@ -59,7 +58,6 @@ use crate::anchoring::{self, own_checkpoint};
 use crate::api::ingest::sanitize_shard;
 use crate::api::middleware::auth::RateLimit;
 use crate::api::monitor::CheckpointSummary;
-use crate::api::trusted_issuers::issuers_for_role;
 use crate::smt::{PersistentSmt, PgBackend};
 use crate::state::{AppState, ChallengeHashKey, ChallengeOriginKey, RateLimitOrigin};
 
@@ -334,14 +332,12 @@ pub fn classify_proof(smt_committed: bool, proof: ProofShape) -> Classification 
 pub struct ChallengeSmt {
     pub blake3_smt_root: String,
     /// `None` for `not_found`: the signed denial still needs the attested root
-    /// and signature to be checkable, but there is no leaf to prove.
+    /// to be checkable, but there is no leaf to prove. The checkpoint's SLH-DSA
+    /// signature over that root is in the response's `checkpoint` object.
     pub proof: Option<Proof>,
     pub checkpoint_id: String,
     pub ledger_root: String,
     pub tree_size: i64,
-    pub signature_r8x: String,
-    pub signature_r8y: String,
-    pub signature_s: String,
 }
 
 /// The BJJ signature over the answer digest, plus the authority public key so a
@@ -458,29 +454,6 @@ fn hex_to_bytes32(h: &str) -> Result<[u8; 32], ApiError> {
     })
 }
 
-fn attestation_is_trusted(
-    state: &AppState,
-    checkpoint: &own_checkpoint::OwnCheckpointRow,
-    shard_id: &str,
-    root_hex: &str,
-    signature: (&str, &str, &str),
-) -> bool {
-    !state.bjj_trusted_issuers.is_empty()
-        && issuers_for_role(&state.bjj_trusted_issuers, TrustRole::CheckpointAuthority)
-            .filter(|issuer| issuer.covers(checkpoint.checkpoint_timestamp))
-            .any(|issuer| {
-                own_checkpoint::verify_smt_root_attestation(
-                    shard_id,
-                    &checkpoint.ledger_root,
-                    checkpoint.tree_size,
-                    root_hex,
-                    &issuer.pubkey,
-                    signature,
-                )
-                .is_ok()
-            })
-}
-
 /// Whether an existence proof's leaf carries the value the caller asked about.
 fn existence_value_matches(proof: &Proof, expected: &[u8; 32]) -> bool {
     matches!(proof, Proof::Existence(p) if p.value_hash == *expected)
@@ -538,7 +511,7 @@ async fn answer_challenge(
         err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
     })?;
 
-    let attestation = own_checkpoint::latest_smt_attestation_for_shard(
+    let attestation = own_checkpoint::latest_for_shard(
         pool,
         anchoring::CHECKPOINT_SCOPE_SHARD,
         &request.shard_id,
@@ -553,31 +526,20 @@ async fn answer_challenge(
     // bound to a signed state whenever the shard has one.
     let checkpoint_summary = attestation.clone().map(CheckpointSummary::from);
 
-    // Copy the root + signature out before the attestation row is borrowed for
-    // the answer. `latest_smt_attestation_for_shard` filters on all four
-    // columns, so a present attestation always carries them.
-    let attested = attestation.as_ref().and_then(|checkpoint| {
-        Some((
-            checkpoint.blake3_smt_root.clone()?,
-            checkpoint.blake3_smt_sig_r8x.clone()?,
-            checkpoint.blake3_smt_sig_r8y.clone()?,
-            checkpoint.blake3_smt_sig_s.clone()?,
-        ))
-    });
-    let attested_root_bytes = match &attested {
-        Some((root, _, _, _)) => Some(hex_to_bytes32(root)?),
+    let attested_root_bytes = match &attestation {
+        Some(checkpoint) => Some(hex_to_bytes32(&checkpoint.blake3_smt_root)?),
         None => None,
     };
-
-    let trust = match (&attestation, &attested) {
-        (Some(checkpoint), Some((root, r8x, r8y, s))) => {
-            if attestation_is_trusted(state, checkpoint, &request.shard_id, root, (r8x, r8y, s)) {
-                AttestationTrust::Trusted
-            } else {
+    // Format-3 checkpoints sign the SMT root with their one SLH-DSA signature.
+    let trust = match &attestation {
+        Some(checkpoint) => match checkpoint.verify_own() {
+            Ok(()) => AttestationTrust::Trusted,
+            Err(e) => {
+                tracing::warn!("persistence-challenge: {e}");
                 AttestationTrust::Untrusted
             }
-        }
-        _ => AttestationTrust::Absent,
+        },
+        None => AttestationTrust::Absent,
     };
 
     let presence = match &row {
@@ -594,9 +556,7 @@ async fn answer_challenge(
     // attestation. For `not_found` it carries the attested root and signature
     // with `proof: null`, because the signed denial's digest covers that root
     // and a verifier cannot reconstruct it from `checkpoint` alone.
-    if let (Some(checkpoint), Some((root_hex, r8x, r8y, s)), Some(root_bytes)) =
-        (&attestation, &attested, attested_root_bytes)
-    {
+    if let (Some(checkpoint), Some(root_bytes)) = (&attestation, attested_root_bytes) {
         let mut proof = None;
         if let Some(row) = &row {
             // Key from the **stored** identity, never from caller input.
@@ -627,14 +587,11 @@ async fn answer_challenge(
             proof = Some(built);
         }
         smt = Some(ChallengeSmt {
-            blake3_smt_root: root_hex.clone(),
+            blake3_smt_root: checkpoint.blake3_smt_root.clone(),
             proof,
             checkpoint_id: checkpoint.id.to_string(),
             ledger_root: checkpoint.ledger_root.clone(),
             tree_size: checkpoint.tree_size,
-            signature_r8x: r8x.clone(),
-            signature_r8y: r8y.clone(),
-            signature_s: s.clone(),
         });
     }
 
@@ -747,7 +704,7 @@ async fn answer_challenge(
             answered_at,
         };
         let (r8x, r8y, s) =
-            own_checkpoint::sign_persistence_challenge(key, &answer).map_err(|e| {
+            super::legacy_v4::sign_persistence_challenge(key, &answer).map_err(|e| {
                 tracing::error!("persistence-challenge: sign: {e}");
                 err(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1137,28 +1094,24 @@ mod wire_contract {
         timestamp: i64,
     ) -> CheckpointSummary {
         CheckpointSummary {
-            id: id.to_owned(),
-            format_version: 2,
-            checkpoint_scope: "shard".to_owned(),
-            shard_id: "files".to_owned(),
-            ledger_root: ledger_root.to_owned(),
-            tree_size,
-            checkpoint_timestamp: timestamp,
-            authority_pubkey_hash: Some("hash".to_owned()),
-            authority_pubkey_x: Some("1".to_owned()),
-            authority_pubkey_y: Some("2".to_owned()),
-            sig_r8x: Some("3".to_owned()),
-            sig_r8y: Some("4".to_owned()),
-            sig_s: Some("5".to_owned()),
+            checkpoint: crate::anchoring::own_checkpoint::CheckpointEvidence {
+                checkpoint_id: id.to_owned(),
+                format_version: "3".to_owned(),
+                shard_id: "files".to_owned(),
+                snapshot_root: ledger_root.to_owned(),
+                size: tree_size.to_string(),
+                signed_at_unix: timestamp.to_string(),
+                prior_root: "b".repeat(64),
+                blake3_smt_root: "c".repeat(64),
+                pq_suite: olympus_crypto::checkpoint_pq::CHECKPOINT_PQ_SUITE,
+                key_id_hex: "d".repeat(64),
+                signature_hex: "e".repeat(64),
+            },
+            append_leaf: "f".repeat(64),
+            append_path: serde_json::json!({"path_elements": [], "path_indices": []}),
             anchor_hash: "a".repeat(64),
             ed25519_pubkey_hex: None,
             ed25519_signature_hex: None,
-            transition_original_root: None,
-            transition_leaf: None,
-            transition_path: None,
-            transition_sig_r8x: None,
-            transition_sig_r8y: None,
-            transition_sig_s: None,
         }
     }
 
@@ -1230,12 +1183,10 @@ mod wire_contract {
         };
         let checkpoint = value.get("checkpoint").filter(|c| !c.is_null()).map(|c| {
             PersistenceChallengeCheckpoint {
-                checkpoint_id: leak(&string(&c["id"])),
-                ledger_root: leak(&string(&c["ledgerRoot"])),
-                tree_size: c["treeSize"].as_i64().expect("treeSize"),
-                checkpoint_timestamp: c["checkpointTimestamp"]
-                    .as_i64()
-                    .expect("checkpointTimestamp"),
+                checkpoint_id: leak(&string(&c["checkpointId"])),
+                ledger_root: leak(&string(&c["snapshotRoot"])),
+                tree_size: string(&c["size"]).parse().expect("size"),
+                checkpoint_timestamp: string(&c["signedAtUnix"]).parse().expect("signedAtUnix"),
                 blake3_smt_root: hex_to_bytes32(
                     value["smt"]["blake3SmtRoot"].as_str().expect("smt root"),
                 )
@@ -1405,9 +1356,6 @@ mod wire_contract {
                 checkpoint_id: id.to_owned(),
                 ledger_root: ledger_root.to_owned(),
                 tree_size,
-                signature_r8x: "3".to_owned(),
-                signature_r8y: "4".to_owned(),
-                signature_s: "5".to_owned(),
             });
             let wire_receipt = receipt_input.map(|(root, leaf_index, snapshot_size)| {
                 record_receipt(root, leaf_index, snapshot_size)
