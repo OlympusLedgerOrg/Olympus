@@ -490,3 +490,17 @@ recorded:
   pre-v1 baseline: no external artifacts need continuity, and a bridge would
   create a false continuity claim across the hash change. A deployment that
   needs continuity requires a separate decision.
+
+## Implementation progress
+
+Step 3 (SBT issuers), landing as a PR stack: every credential carries an
+SLH-DSA-SHA2-256s issue leg and, once revoked, a revoke leg beside its BJJ
+signatures (`OLY:SBT:PQ:ISSUE:V1`, `OLY:SBT:PQ:REVOKE:V1`, migration 0066),
+and quorum credentials pin a post-quantum roster and `OLY:SBT:QUORUM:V3`
+approvals (migration 0067). The BJJ legs stay, and both are required, as
+ADR-0046 requires for hybrid checkpoints. The suite is 256s, matching the
+checkpoint key, pending the parameter-set amendment. Issuer keys verify
+against the static pins in `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, with no
+rotation, until the ADR-0041 amendment gives trusted issuers a
+post-quantum key. Trust-list signers remain BJJ until that amendment.
+`docs/sbt-deployment.md` describes the formats.
