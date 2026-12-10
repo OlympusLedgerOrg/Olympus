@@ -105,14 +105,15 @@ dev-only and needs no backfill.
 
 ### Parameter set
 
-[ADR-0048](ADR-0048-post-quantum-archival-suite.md) selects
-**SLH-DSA-SHA2-192s** (FIPS 205 category 3, 16,224-byte signature,
-48-byte public key) for the archival checkpoint suite, including the
-first hybrid checkpoint format. SHA2-256s (64-byte key, 29,792-byte
-signature) is what the `olympus-crypto` signature envelope implements
-today; that is the current state of the code, not the target suite. The
-`s` variant favors signature size for infrequent checkpoints. The sizes
-below are for comparison.
+[ADR-0048](ADR-0048-post-quantum-archival-suite.md), as amended on
+2026-12-10, selects **SLH-DSA-SHA2-256s** (FIPS 205 category 5,
+29,792-byte signature, 64-byte public key) for the archival checkpoint
+suite, including the first hybrid checkpoint format. It is what
+`olympus-crypto`'s `checkpoint_pq` and signature envelope implement. The
+2026-12-06 text selected SHA2-192s; the amendment records why that changed.
+The `s` variant favors signature size for infrequent checkpoints. The sizes
+below are for comparison; measured bundle sizes are in
+[`docs/benchmarks/slh-dsa-parameter-sets.md`](../benchmarks/slh-dsa-parameter-sets.md).
 
 | Set (SHA2 or SHAKE) | Public key | Signature | NIST category |
 | ------------------- | ---------- | --------- | ------------- |
@@ -353,13 +354,15 @@ evidence-based rule is an open question.
   larger and the verifier gets more complex, in exchange for not trusting a
   time the signer chose.
 - **Size.** Each checkpoint row, gossip envelope and checkpoint bundle grows by
-  one 16,224-byte raw signature at SHA2-192s, plus key metadata and any
-  encoding overhead. Every peer stores the peer rows it receives. Measure
-  storage, gossip, and bundle encodings separately. ADR-0045 retains the
-  depth-20 sibling path size.
+  one 29,792-byte raw signature at SHA2-256s (59,584 hex characters on the
+  wire), plus key metadata and any encoding overhead. Every peer stores the
+  peer rows it receives. Storage, gossip and bundle encodings are measured in
+  [`docs/benchmarks/slh-dsa-parameter-sets.md`](../benchmarks/slh-dsa-parameter-sets.md).
+  ADR-0045 retains the depth-20 sibling path size.
 - **Signing cost.** The `s` sets sign slowly and verify quickly. Signing runs
-  on the checkpoint cron, not on the ingest path. The cost has not been
-  measured here. Record it before the first emission.
+  on the checkpoint cron, not on the ingest path. Measured on 2026-12-10 with
+  the pinned `slh-dsa` crate: about 0.4 s to sign and 0.55 ms to verify at
+  SHA2-256s on one cloud x86 core (the same benchmark file).
 - **Checkpoints become PQ-forgery resistant** for the first time, for the
   statement and both attestations, at the cost of a second persisted key. This
   holds only for a verifier whose result is `pinned-key` (see "Non-guarantees
