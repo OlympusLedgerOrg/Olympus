@@ -128,6 +128,10 @@ required-features = [ "redaction", "container" ]
 name = "gen_snapshot_vectors"
 required-features = [ "snapshot" ]
 
+[[example]]
+name = "gen_snapshot_tree_vectors"
+required-features = [ "snapshot-tree" ]
+
 [dev-dependencies]
 # Cross-implementation Poseidon parity test (R6-M1): light-poseidon is the
 # implementation src-tauri's ZK layer uses; this crate's hand-rolled
