@@ -161,6 +161,7 @@ A: See [../SECURITY.md](../SECURITY.md) for coordinated disclosure.
 | [dataset-provenance.md](dataset-provenance.md) | Dataset providers, auditors | 15 min | Canonical dataset-provenance overview |
 | [compliance/eu-ai-act-mapping.md](compliance/eu-ai-act-mapping.md) | Dataset providers, counsel | 15 min | Training-data commitment → AI Act crosswalk |
 | [benchmarks/manifest-throughput.md](benchmarks/manifest-throughput.md) | Dataset engineers | 10 min | Manifest build/commit/proof costs |
+| [benchmarks/slh-dsa-parameter-sets.md](benchmarks/slh-dsa-parameter-sets.md) | Crypto reviewers | 5 min | SLH-DSA 192s vs 256s bundle, credential and storage sizes |
 | [../clients/cli/README.md](../clients/cli/README.md) | Dataset engineers | 10 min | Build, commit and prove dataset manifests |
 | [adr/](adr/)                                       | Architects, crypto experts | varies | Protocol design decisions                                    |
 | [plans/](plans/)                                   | Developers                 | varies | Live design references for in-flight work                    |

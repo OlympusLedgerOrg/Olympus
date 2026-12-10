@@ -392,10 +392,10 @@ this Groth16 retirement. The plain-path/BJJ descriptions above describe
 the intermediate evidence format. For the first federation wire v4 and
 checkpoint bundle v5 release, ADR-0046 requires the checkpoint's SLH-DSA
 signature and key ID alongside the classical signatures. Verifiers require
-both under pinned keys. ADR-0048 selects SHA2-192s for that archival
-signature. The subsequent BLAKE3 snapshot and SLH-DSA-only release uses
-new tree and signature domains, federation wire v5 and checkpoint bundle
-v6. Native Rust checks the final snapshot path and timestamped statement
+both under pinned keys. ADR-0048 selects SHA2-256s for that archival
+signature (amended from SHA2-192s on 2026-12-10). The subsequent BLAKE3
+snapshot and SLH-DSA-only release uses new tree and signature domains,
+federation wire v5 and checkpoint bundle v6. Native Rust checks the final snapshot path and timestamped statement
 against the pinned authority. The JavaScript and Python paths use the
 same suite and trust policy where they verify this evidence.
 
