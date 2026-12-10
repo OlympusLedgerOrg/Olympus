@@ -3,10 +3,13 @@
 
 //! SLH-DSA-SHA2-256s (FIPS 205) signature verification.
 //!
-//! Every post-quantum signature Olympus produces is a pure (not pre-hash)
-//! SLH-DSA-SHA2-256s signature whose FIPS 205 context string is the statement's
-//! domain tag (ADR-0048). This module is the one place this crate checks such a
-//! signature; the statement-specific verifiers re-derive their message and
+//! Olympus post-quantum signatures are pure (not pre-hash) SLH-DSA-SHA2-256s
+//! signatures with a fixed FIPS 205 context string per format: credentials and
+//! checkpoints use their statement's digest domain (for example
+//! `OLY:SBT:PQ:ISSUE:V1`, `OLY:CHECKPOINT:PQ:V1`), and the signature envelope
+//! uses `OLY:SIGNATURE-ENVELOPE:V3`. Callers pass the context. This module is
+//! the one place this crate checks such a signature; the statement-specific
+//! verifiers (such as [`crate::checkpoint_v6`]) re-derive their message and
 //! context and call [`verify_sha2_256s`].
 
 use slh_dsa::{Sha2_256s, Signature, VerifyingKey};
