@@ -161,8 +161,7 @@ async fn authorize_checkpoint_bundle_request<'a>(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    crate::api::middleware::auth::require_admin_auth(headers, pool, &state.bjj_trusted_issuers)
-        .await?;
+    crate::api::middleware::auth::require_admin_auth(headers, pool).await?;
 
     Ok(pool)
 }

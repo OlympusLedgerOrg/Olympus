@@ -87,60 +87,41 @@ fn scopes_for_credential_type(credential_type: &str) -> &'static [&'static str] 
     }
 }
 
-/// Query active SBTs for the given BJJ pubkey, verify each row's
-/// signature against the trusted-issuer set, and return the union of
-/// scopes that PASSED verification.
+/// Query active SBTs for the given holder, verify each row's SLH-DSA issuer
+/// signature, and return the union of scopes that PASSED verification.
 ///
 /// Audit H-7: the previous implementation handed scopes out based on
 /// row existence alone. A DB-tier compromise could insert a forged
 /// `authority_sbt` row and instantly gain admin without a valid
 /// signature. Now every row must:
-///   (a) carry a populated `issuer_pubkey_{x,y}` and
-///       `issued_sig_{r8x,r8y,s}` (rows missing these are skipped — they
-///       can't be verified, so they grant no scopes),
-///   (b) have an issuer pubkey whose `(x, y)` matches an entry in the
-///       trusted-issuer set that grants `TrustRole::CredentialAuthority`
-///       (by default: the bootstrap-minted `olympus:system` pubkey carried
-///       in `AppState`, which holds all roles), AND
-///   (c) recompute commit_id via `compute_commit_id(holder_key,
-///       credential_type, issued_at_unix, details)` and verify the
-///       BJJ-EdDSA signature with `baby_jubjub::verify_signature`
-///       (which itself enforces R8 + pubkey subgroup membership), AND
-///   (d) verify the SLH-DSA-SHA2-256s issuer signature (ADR-0048 step 3)
-///       under the issuer's pinned post-quantum key.
+///   (a) recompute `commit_id` via `compute_commit_id(holder_key,
+///       credential_type, issued_at_unix, details)`,
+///   (b) carry an SLH-DSA-SHA2-256s issuer signature (ADR-0048 step 3)
+///       whose key ID names a key configured as trusted for
+///       `TrustRole::CredentialAuthority` at `issued_at` (by default this
+///       node's own credential key, which holds every credential role), and
+///       that verifies under it, and
+///   (c) for a quorum credential, carry an OLY:SBT:QUORUM:V3 quorum that is
+///       satisfied and anchored by a trusted issuer.
 ///
-/// Returns an empty vec on transient DB error or when the AppState has
-/// no `bjj_authority_pubkey` (federation/SBT unprovisioned).
+/// The holder is still named by its Baby Jubjub API identity
+/// (`bjj:x:y`) until API-key derivation moves off Baby Jubjub; that string
+/// is opaque here and is never used to verify anything. Returns an empty vec
+/// on transient DB error.
 pub(crate) async fn resolve_sbt_scopes(
     pool: &sqlx::PgPool,
     bjj_pubkey_x: &str,
     bjj_pubkey_y: &str,
-    trusted_issuers: &[crate::api::trusted_issuers::TrustedIssuer],
 ) -> Vec<String> {
-    use crate::zk::witness::baby_jubjub::{self, BabyJubJubPubKey};
-
-    if trusted_issuers.is_empty() {
-        // No trusted authority pubkey configured — nothing to verify
-        // against. Fail closed: grant no SBT-derived scopes.
-        return Vec::new();
-    }
-
     let holder_key = format!("bjj:{}:{}", bjj_pubkey_x, bjj_pubkey_y);
 
     #[derive(sqlx::FromRow)]
     struct Row {
-        id: String,
         credential_type: String,
         commit_id: String,
         details: Option<serde_json::Value>,
         issued_at: chrono::NaiveDateTime,
-        issuer_pubkey_x: Option<String>,
-        issuer_pubkey_y: Option<String>,
-        issued_sig_r8x: Option<String>,
-        issued_sig_r8y: Option<String>,
-        issued_sig_s: Option<String>,
         quorum_threshold: Option<i32>,
-        quorum_signers: Option<serde_json::Value>,
         issued_pq_signature:
             Option<sqlx::types::Json<crate::api::credentials::pq::CredentialPqWire>>,
         quorum_pq_roster: Option<serde_json::Value>,
@@ -148,10 +129,8 @@ pub(crate) async fn resolve_sbt_scopes(
     }
 
     let rows: Result<Vec<Row>, _> = sqlx::query_as(
-        r#"SELECT id, credential_type, commit_id, details, issued_at,
-                  issuer_pubkey_x, issuer_pubkey_y,
-                  issued_sig_r8x, issued_sig_r8y, issued_sig_s,
-                  quorum_threshold, quorum_signers, issued_pq_signature,
+        r#"SELECT credential_type, commit_id, details, issued_at,
+                  quorum_threshold, issued_pq_signature,
                   quorum_pq_roster, quorum_pq_approvals
              FROM key_credentials
             WHERE holder_key = $1
@@ -172,49 +151,14 @@ pub(crate) async fn resolve_sbt_scopes(
 
     let mut out: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for r in rows {
-        // (a) Required signature material present?
-        let (Some(ix), Some(iy), Some(r8x), Some(r8y), Some(s)) = (
-            r.issuer_pubkey_x.as_deref(),
-            r.issuer_pubkey_y.as_deref(),
-            r.issued_sig_r8x.as_deref(),
-            r.issued_sig_r8y.as_deref(),
-            r.issued_sig_s.as_deref(),
-        ) else {
-            tracing::debug!(
-                "resolve_sbt_scopes: skipping unsigned credential ({})",
-                r.credential_type
-            );
-            continue;
-        };
-
-        // (b) Issuer present in the trusted set with the CredentialAuthority
-        // role (ADR-0041 role separation — e.g. a ceremony-coordinator-only
-        // entry grants no credential trust) AND authorised at this
-        // credential's `issued_at`? Audit M-3: walk the configured trusted
-        // set rather than just the bootstrap key, so rotation windows and
-        // historical issuers can be honoured.
         let issued_at_unix = r.issued_at.and_utc().timestamp();
-        let Some(issuer) = crate::api::trusted_issuers::issuers_for_role(
-            trusted_issuers,
-            olympus_crypto::trust_list::TrustRole::CredentialAuthority,
-        )
-        .find(|t| t.x_dec == ix && t.y_dec == iy && t.covers(issued_at_unix)) else {
-            tracing::debug!(
-                "resolve_sbt_scopes: skipping credential signed by non-trusted (or out-of-window) issuer ({})",
-                r.credential_type
-            );
-            continue;
-        };
-
-        // (c) Recompute commit_id, parse signature, verify.
         let details = r.details.unwrap_or_else(|| serde_json::json!({}));
 
-        // (c′) Signed expiry: `details.expires_at` (unix seconds) lives inside
+        // Signed expiry: `details.expires_at` (unix seconds) lives inside
         // the JCS-canonicalized details, so it is covered by the commit_id
         // recomputed below — a database write cannot extend it without
         // breaking the signature. Expired (or malformed — fail closed) grants
-        // nothing. Credentials without the key never expire (every pre-expiry
-        // credential has that shape).
+        // nothing. Credentials without the key never expire.
         if crate::api::credentials::details_expired(&details, chrono::Utc::now().timestamp())
             == Some(true)
         {
@@ -224,6 +168,7 @@ pub(crate) async fn resolve_sbt_scopes(
             );
             continue;
         }
+        // (a) Recompute commit_id.
         let recomputed = match crate::api::credentials::compute_commit_id(
             &holder_key,
             &r.credential_type,
@@ -247,94 +192,38 @@ pub(crate) async fn resolve_sbt_scopes(
             continue;
         }
 
-        let Some(sig) = parse_sig_fields(r8x, r8y, s) else {
-            tracing::debug!(
-                "resolve_sbt_scopes: malformed signature on {}",
-                r.credential_type
-            );
-            continue;
-        };
-
-        let pubkey = BabyJubJubPubKey {
-            x: issuer.pubkey.x,
-            y: issuer.pubkey.y,
-        };
-        let msg = digest_to_fr_local(&recomputed);
-        if !baby_jubjub::verify_signature(&pubkey, &sig, msg) {
-            tracing::warn!(
-                "resolve_sbt_scopes: signature verification FAILED on {} — possible tamper",
-                r.credential_type
-            );
-            continue;
-        }
-        // ADR-0048 step 3: the SLH-DSA leg must verify too. A row minted
-        // before migration 0066 has none and grants nothing.
+        // (b) The SLH-DSA issuer signature under a trusted key. A row with
+        // no signature, an untrusted or out-of-window key, or a bad
+        // signature grants nothing.
         if !crate::api::credentials::pq::verify(
-            ix,
-            iy,
             &r.commit_id,
-            crate::api::credentials::pq::Statement::Issue,
+            crate::api::credentials::pq::Statement::Issue { issued_at_unix },
             r.issued_pq_signature.as_deref(),
         ) {
             tracing::warn!(
-                "resolve_sbt_scopes: SLH-DSA signature missing or invalid on {}",
+                "resolve_sbt_scopes: SLH-DSA issuer signature missing, untrusted or invalid on {}",
                 r.credential_type
             );
             continue;
         }
 
-        // A credential declared as quorum-backed grants no scopes unless the
-        // actual M-of-N signatures satisfy the pinned policy and the trusted
-        // issuer explicitly anchors that exact policy. Row existence and a
-        // single issuer signature are insufficient.
+        // (c) A credential declared as quorum-backed grants no scopes unless
+        // the V3 approvals satisfy the pinned threshold and a trusted issuer
+        // anchors that exact roster. Row existence and a single issuer
+        // signature are insufficient.
         if let Some(threshold) = r.quorum_threshold {
-            if threshold < 2 {
+            let quorum = crate::api::credentials::pq::verify_quorum_v3(
+                &r.commit_id,
+                issued_at_unix,
+                threshold,
+                r.quorum_pq_roster.as_ref(),
+                r.quorum_pq_approvals.as_ref(),
+            );
+            if !quorum.accepts() {
                 tracing::warn!(
-                    "resolve_sbt_scopes: rejecting quorum credential {} with threshold < 2",
-                    r.credential_type
-                );
-                continue;
-            }
-            let signers = r
-                .quorum_signers
-                .as_ref()
-                .map(crate::quorum::signers_from_json)
-                .unwrap_or_default();
-            let sigs = match crate::quorum::load_quorum_signatures(pool, &r.id).await {
-                Ok(sigs) => sigs,
-                Err(e) => {
-                    tracing::warn!(
-                        "resolve_sbt_scopes: quorum signature load failed for {}: {e}",
-                        r.credential_type
-                    );
-                    continue;
-                }
-            };
-            let quorum =
-                crate::quorum::verify_quorum(&recomputed, &signers, threshold as usize, &sigs);
-            if !quorum.satisfied
-                || quorum.total_signers < 2
-                || !crate::quorum::issuer_anchors_quorum(
-                    &recomputed,
-                    threshold as usize,
-                    &signers,
-                    &sigs,
-                    Some(ix),
-                    Some(iy),
-                )
-                || !crate::api::credentials::pq::verify_quorum_v3(
-                    ix,
-                    iy,
-                    &r.commit_id,
-                    threshold,
-                    r.quorum_pq_roster.as_ref(),
-                    r.quorum_pq_approvals.as_ref(),
-                )
-                .accepts(signers.len())
-            {
-                tracing::warn!(
-                    "resolve_sbt_scopes: quorum not satisfied/issuer-anchored for {}",
-                    r.credential_type
+                    "resolve_sbt_scopes: quorum rejected for {}: {}",
+                    r.credential_type,
+                    quorum.rejection.unwrap_or_default()
                 );
                 continue;
             }
@@ -345,36 +234,6 @@ pub(crate) async fn resolve_sbt_scopes(
         }
     }
     out.into_iter().collect()
-}
-
-/// 32-byte digest → `Fr` via little-endian mod-order reduction.
-/// Matches `credentials.rs::digest_to_fr` exactly — the BJJ signature
-/// was produced over a value computed this way, so verification has
-/// to use the same reduction.
-fn digest_to_fr_local(digest: &[u8; 32]) -> ark_bn254::Fr {
-    use ark_ff::PrimeField;
-    ark_bn254::Fr::from_le_bytes_mod_order(digest)
-}
-
-/// Parse the three decimal signature components into a
-/// `BabyJubJubSignature`. Returns `None` if any one fails — caller
-/// treats that as "skip this row, can't verify".
-///
-/// Audit L-7: the per-component parser is canonical (rejects empty, leading
-/// zero, non-digit, or values ≥ BN254 modulus). Mirrors
-/// `credentials.rs::parse_fr_decimal` so a tampered row with
-/// `r8x = original + p` (which would silently reduce to the same scalar
-/// under `from_be_bytes_mod_order`) is rejected at the auth layer too.
-fn parse_sig_fields(
-    r8x: &str,
-    r8y: &str,
-    s: &str,
-) -> Option<crate::zk::witness::baby_jubjub::BabyJubJubSignature> {
-    Some(crate::zk::witness::baby_jubjub::BabyJubJubSignature {
-        r8x: crate::api::credentials::parse_fr_decimal(r8x)?,
-        r8y: crate::api::credentials::parse_fr_decimal(r8y)?,
-        s: crate::api::credentials::parse_fr_decimal(s)?,
-    })
 }
 
 // ── Public key-hash helper ────────────────────────────────────────────────────
@@ -447,7 +306,6 @@ pub fn derive_api_key_from_bjj(bjj_priv: &[u8; 32]) -> String {
 pub async fn require_admin_auth(
     headers: &axum::http::HeaderMap,
     pool: &sqlx::PgPool,
-    trusted_issuers: &[crate::api::trusted_issuers::TrustedIssuer],
 ) -> Result<(), (StatusCode, Json<Value>)> {
     use subtle::ConstantTimeEq;
 
@@ -546,7 +404,7 @@ pub async fn require_admin_auth(
     let effective_scopes: Vec<String> =
         match (row.bjj_pubkey_x.as_deref(), row.bjj_pubkey_y.as_deref()) {
             (Some(x), Some(y)) => {
-                let sbt_scopes = resolve_sbt_scopes(pool, x, y, trusted_issuers).await;
+                let sbt_scopes = resolve_sbt_scopes(pool, x, y).await;
                 let mut merged: std::collections::BTreeSet<String> =
                     legacy_scopes.into_iter().collect();
                 merged.extend(sbt_scopes);
@@ -692,7 +550,7 @@ where
         // BJJ binding yet.
         let scopes: Vec<String> = match (row.bjj_pubkey_x.as_deref(), row.bjj_pubkey_y.as_deref()) {
             (Some(x), Some(y)) => {
-                let sbt_scopes = resolve_sbt_scopes(pool, x, y, &state.bjj_trusted_issuers).await;
+                let sbt_scopes = resolve_sbt_scopes(pool, x, y).await;
                 let mut merged: std::collections::BTreeSet<String> =
                     legacy_scopes.iter().cloned().collect();
                 merged.extend(sbt_scopes);

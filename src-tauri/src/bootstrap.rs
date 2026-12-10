@@ -85,10 +85,7 @@ pub async fn run(pool: &PgPool) -> Option<BootstrapResult> {
         b.credential_pq_key = resolve_credential_pq_key(b).await;
         match b.credential_pq_key.as_deref() {
             Some(pq_key) => {
-                if let Err(e) =
-                    ensure_system_sbt(pool, &b.bjj_authority_key, &b.bjj_authority_pubkey, pq_key)
-                        .await
-                {
+                if let Err(e) = ensure_system_sbt(pool, &b.bjj_authority_pubkey, pq_key).await {
                     tracing::warn!("bootstrap: SBT mint: {e}");
                 }
             }
@@ -947,7 +944,7 @@ async fn resolve_credential_pq_key(
     .await;
     match resolved {
         Ok(Ok(Some(key))) => {
-            crate::api::credentials::pq::register_local_key(&b.bjj_authority_pubkey, &key);
+            crate::api::credentials::pq::register_local_key(&key);
             Some(std::sync::Arc::new(key))
         }
         Ok(Ok(None)) => None,
@@ -967,19 +964,20 @@ async fn resolve_credential_pq_key(
 /// Audit H-8: previously inserted with NULL signature columns — a
 /// DB-tier compromise could insert a forged `authority_sbt` row and
 /// instantly gain admin scope via `resolve_sbt_scopes` (audit H-7).
-/// Now self-signed with the BJJ authority key: the same commit_id the
-/// runtime verifier (`api::credentials::compute_commit_id`) recomputes,
-/// signed via `baby_jubjub::sign`. The issuer pubkey is also stored on
-/// the row so `resolve_sbt_scopes` can match against the trusted-issuer
-/// set at runtime (`olympus:system` → this pubkey).
+/// Now signed with this node's SLH-DSA credential key (ADR-0048 step 3)
+/// over the same commit_id the runtime verifier
+/// (`api::credentials::compute_commit_id`) recomputes; the signature's key
+/// ID names the issuer, which `resolve_sbt_scopes` resolves against the
+/// trusted credential keys (this node's own key by default). The holder is
+/// still named by the BJJ API identity until API keys move off Baby Jubjub.
 async fn ensure_system_sbt(
     pool: &PgPool,
-    bjj_priv: &[u8; 32],
     bjj_pubkey: &BabyJubJubPubKey,
     pq_key: &olympus_crypto::signature_envelope::SlhDsaSigningKey,
 ) -> Result<(), sqlx::Error> {
-    // ADR-0048 step 3: a row without the SLH-DSA leg (minted before migration
-    // 0066) no longer verifies, so it does not count; a fresh one is minted.
+    // ADR-0048 step 3: a row without an SLH-DSA signature (minted before
+    // migration 0066) no longer verifies, so it does not count; a fresh one
+    // is minted.
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM key_credentials
          WHERE issuer = 'olympus:system' AND credential_type = 'authority_sbt'
@@ -1019,23 +1017,6 @@ async fn ensure_system_sbt(
     .map_err(|e| sqlx::Error::Protocol(format!("authority SBT details canonicalize: {e}")))?;
     let commit_id_hex = hex::encode(commit_id_bytes);
 
-    // Sign the digest with the BJJ authority key. The verifier in
-    // `api::middleware::auth::resolve_sbt_scopes` (audit H-7) recomputes
-    // commit_id from the row, parses commit_id_hex back to bytes, runs
-    // the same `digest_to_fr`, and verifies with this same pubkey.
-    let msg = {
-        use ark_bn254::Fr;
-        use ark_ff::PrimeField;
-        Fr::from_le_bytes_mod_order(&commit_id_bytes)
-    };
-    let sig = crate::zk::witness::baby_jubjub::sign(bjj_priv, msg)
-        .map_err(|e| sqlx::Error::Protocol(format!("BJJ sign failed: {e}")))?;
-
-    let issuer_x = fr_to_decimal(&bjj_pubkey.x);
-    let issuer_y = fr_to_decimal(&bjj_pubkey.y);
-    let sig_r8x = fr_to_decimal(&sig.r8x);
-    let sig_r8y = fr_to_decimal(&sig.r8y);
-    let sig_s = fr_to_decimal(&sig.s);
     let pq_signature = {
         use rand::RngCore;
         let mut randomizer = zeroize::Zeroizing::new([0u8; 32]);
@@ -1054,15 +1035,11 @@ async fn ensure_system_sbt(
         "INSERT INTO key_credentials (
              id, holder_key, credential_type, issued_at, issuer,
              sbt_nontransferable, commit_id, details,
-             issuer_pubkey_x, issuer_pubkey_y,
-             issued_sig_r8x, issued_sig_r8y, issued_sig_s,
              issued_pq_signature
          ) VALUES (
              $1, $2, 'authority_sbt', $3, 'olympus:system',
              true, $4, $5,
-             $6, $7,
-             $8, $9, $10,
-             $11
+             $6
          )",
     )
     .bind(&cred_id)
@@ -1070,17 +1047,12 @@ async fn ensure_system_sbt(
     .bind(issued_at.naive_utc())
     .bind(&commit_id_hex)
     .bind(&details)
-    .bind(&issuer_x)
-    .bind(&issuer_y)
-    .bind(&sig_r8x)
-    .bind(&sig_r8y)
-    .bind(&sig_s)
     .bind(sqlx::types::Json(&pq_signature))
     .execute(pool)
     .await?;
 
     tracing::info!(
-        "bootstrap: minted self-signed authority SBT {cred_id} (commit_id={commit_id_hex})"
+        "bootstrap: minted SLH-DSA-signed authority SBT {cred_id} (commit_id={commit_id_hex})"
     );
     Ok(())
 }

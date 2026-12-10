@@ -112,9 +112,19 @@ use sqlx::postgres::PgConnection;
 /// Regenerated 2026-12-10 for `0067_credential_quorum_v3` (ADR-0048 step 3),
 /// which adds `key_credentials.quorum_pq_roster` and `quorum_pq_approvals`
 /// with one shape CHECK — 747 inventory rows before, 750 after. The control
-/// run (0066 applied, 0067 absent) reproduced the 0066 result above.
+/// run (0066 applied, 0067 absent) reproduced the 0066 result above. The
+/// 0067 result was
+/// `5ca3f7b9b65ab41b6e2b7a4ecee9aa13495030a7b65a2d00a611735069228c8e`
+/// (750 rows).
+///
+/// Regenerated 2026-12-10 for `0068_credential_drop_baby_jubjub` (ADR-0048
+/// step 3, post-quantum only), which drops the nine Baby Jubjub credential
+/// columns on `key_credentials` and the `credential_quorum_signatures` table
+/// — 750 inventory rows before, 726 after. Run with the documented helper
+/// against the verified PostgreSQL 15.16 package; the control run (0067
+/// applied, 0068 absent) reproduced the 0067 result above exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "5ca3f7b9b65ab41b6e2b7a4ecee9aa13495030a7b65a2d00a611735069228c8e";
+    "79134c85120f114c72f793c72d22c3f8f0159e5c712616c65b16a39868e4bead";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

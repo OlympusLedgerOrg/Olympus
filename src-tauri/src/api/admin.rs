@@ -154,8 +154,7 @@ async fn get_platform_stats(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-    crate::api::middleware::auth::require_admin_auth(&headers, pool, &state.bjj_trusted_issuers)
-        .await?;
+    crate::api::middleware::auth::require_admin_auth(&headers, pool).await?;
 
     let user_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
         .fetch_one(pool)
@@ -192,8 +191,7 @@ async fn list_customers(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-    crate::api::middleware::auth::require_admin_auth(&headers, pool, &state.bjj_trusted_issuers)
-        .await?;
+    crate::api::middleware::auth::require_admin_auth(&headers, pool).await?;
 
     // Clamp the page upper bound too: an unbounded `page` produces a huge
     // OFFSET that Postgres must scan past (sequential-scan DoS).
@@ -248,8 +246,7 @@ async fn export_customers_csv(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-    crate::api::middleware::auth::require_admin_auth(&headers, pool, &state.bjj_trusted_issuers)
-        .await?;
+    crate::api::middleware::auth::require_admin_auth(&headers, pool).await?;
 
     let max_rows = crate::api::pagination::clamp_with_log(
         "GET /admin/customers/export",

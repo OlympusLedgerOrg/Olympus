@@ -1,8 +1,7 @@
 //! Deterministic credential digests and Fr-scalar helpers.
 //!
 //! Pure functions only — no HTTP/`AppError` surface. Split out of the
-//! credentials module so the commit-id / revoke-digest domain separation and
-//! the strict `parse_fr_decimal` decoder can be unit-tested in isolation and
+//! credentials module so the commit-id domain separation and the strict `parse_fr_decimal` decoder can be unit-tested in isolation and
 //! reused across the crate (bootstrap, federation co-sign, auth, ZK manifest).
 
 // ── Commit-hash helper ──────────────────────────────────────────────────────
@@ -140,25 +139,6 @@ pub(super) fn digest_jcs_to_subgroup_scalar(
     Ok(babyjubjub_permissive::SubgroupScalar::reduce_wide_be(&wide))
 }
 
-/// Compute the deterministic revocation digest. Separated from
-/// `commit_id` so a stolen issued-signature can't be replayed as a
-/// revocation.
-pub(super) fn compute_revoke_digest(commit_id_hex: &str, revoked_at_unix: i64) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(b"OLY:SBT:REVOKE:V1");
-    h.update(&(commit_id_hex.len() as u32).to_be_bytes());
-    h.update(commit_id_hex.as_bytes());
-    h.update(&revoked_at_unix.to_be_bytes());
-    *h.finalize().as_bytes()
-}
-
-/// Reduce 32 bytes (BLAKE3 digest) into a BN254 scalar `Fr` exactly the
-/// way the in-circuit verifier expects.
-pub(super) fn digest_to_fr(digest: &[u8; 32]) -> ark_bn254::Fr {
-    use ark_ff::PrimeField;
-    ark_bn254::Fr::from_le_bytes_mod_order(digest)
-}
-
 pub(super) use crate::zk::proof::fr_to_decimal;
 
 /// Parse a decimal string as a BN254 scalar `Fr`, **rejecting** any value
@@ -170,8 +150,7 @@ pub(super) use crate::zk::proof::fr_to_decimal;
 /// is byte-equal to the decimal a holder claims to be presenting.
 ///
 /// This is the choke point for every Fr-shaped field on the credentials
-/// surface: stored Pedersen-commitment coordinates, issuer pubkey
-/// coordinates, BJJ signature `(R8.x, R8.y, S)` fields, and user-supplied
+/// surface: stored Pedersen-commitment coordinates and user-supplied
 /// openings `(m, r)`. All of them must round-trip through their original
 /// decimal form, so all of them must reject the non-canonical encoding.
 pub(crate) fn parse_fr_decimal(s: &str) -> Option<ark_bn254::Fr> {
@@ -238,17 +217,6 @@ mod tests {
             base,
             compute_commit_id("a", "p", 1, &json!({"x": 1})).expect("JCS")
         );
-    }
-
-    #[test]
-    fn revoke_digest_is_distinct_from_commit_id() {
-        let cid = hex::encode(compute_commit_id("a", "p", 1, &json!({})).expect("JCS"));
-        let rd = compute_revoke_digest(&cid, 1);
-        // The two digests are derived from distinct domain tags so they
-        // can never collide — an issued signature is not a valid
-        // revocation signature and vice versa.
-        let bytes = hex::decode(&cid).expect("hex");
-        assert_ne!(&rd[..], &bytes[..]);
     }
 
     // ── Pedersen commitment helpers (PD-3) ─────────────────────────────────

@@ -140,7 +140,7 @@ async fn register_shard(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-    require_admin_auth(&headers, pool, &state.bjj_trusted_issuers).await?;
+    require_admin_auth(&headers, pool).await?;
 
     let shard_id = req.shard_id.trim();
     if !valid_shard_id(shard_id) {
@@ -205,7 +205,7 @@ async fn list_shards(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-    require_admin_auth(&headers, pool, &state.bjj_trusted_issuers).await?;
+    require_admin_auth(&headers, pool).await?;
 
     let rows: Vec<ShardRecord> = sqlx::query_as::<_, ShardRecord>(
         r#"
@@ -258,7 +258,7 @@ async fn set_quorum_threshold(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-    require_admin_auth(&headers, pool, &state.bjj_trusted_issuers).await?;
+    require_admin_auth(&headers, pool).await?;
 
     if let Some(t) = req.threshold {
         // Upper-bounded by i32::MAX: the column is a Postgres INTEGER, and an

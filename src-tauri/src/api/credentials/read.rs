@@ -21,8 +21,8 @@ pub(super) async fn get_credential(
     _rl: RateLimit,
     Path(id): Path<String>,
 ) -> Result<Json<CredentialView>, ApiError> {
-    // Audit M-1: raw credential rows expose the holder BJJ key, issuer
-    // pubkey, signatures, the quorum signer set, and (for non-committed
+    // Audit M-1: raw credential rows expose the holder key, issuer key
+    // IDs, signatures, the quorum roster, and (for non-committed
     // credentials) the plaintext `details`. `read`/`verify` are the default
     // scopes minted to every self-registered account, so gating retrieval on
     // them let any low-privilege key enumerate and disclose the entire
@@ -64,8 +64,8 @@ pub(super) async fn list_credentials(
     _rl: RateLimit,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Audit M-1: raw credential rows expose the holder BJJ key, issuer
-    // pubkey, signatures, the quorum signer set, and (for non-committed
+    // Audit M-1: raw credential rows expose the holder key, issuer key
+    // IDs, signatures, the quorum roster, and (for non-committed
     // credentials) the plaintext `details`. `read`/`verify` are the default
     // scopes minted to every self-registered account, so gating retrieval on
     // them let any low-privilege key enumerate and disclose the entire

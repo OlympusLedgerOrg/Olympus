@@ -1,8 +1,6 @@
-//! `POST /credentials/{id}/revoke` — authority-signed revocation. Pure
-//! code-motion from `credentials/mod.rs`; the revocation digest
-//! (`OLY:SBT:REVOKE:V1`) is built in `super::crypto::compute_revoke_digest`
-//! and is untouched. ADR-0048 step 3 adds the SLH-DSA leg
-//! (`OLY:SBT:PQ:REVOKE:V1`, `super::pq`) beside the BJJ signature.
+//! `POST /credentials/{id}/revoke` — authority-signed revocation: one
+//! SLH-DSA-SHA2-256s signature over `OLY:SBT:PQ:REVOKE:V1` (`super::pq`,
+//! ADR-0048 step 3).
 
 use axum::{
     extract::{Path, State},
@@ -11,10 +9,8 @@ use axum::{
 };
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
-use crate::state::{self, AppState};
-use crate::zk::witness::baby_jubjub;
+use crate::state::AppState;
 
-use super::crypto::{compute_revoke_digest, digest_to_fr, fr_to_decimal};
 use super::types::{CredentialRow, CredentialView};
 use super::{db_err, db_or_503, err, require_admin, ApiError};
 
@@ -37,13 +33,6 @@ pub(super) async fn revoke_credential(
         return Err(err(StatusCode::CONFLICT, "credential is already revoked"));
     }
 
-    let bjj_key = *state::secret_bytes(&state.bjj_authority_key).ok_or_else(|| {
-        err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "BJJ authority key not loaded",
-        )
-    })?;
-
     let pq_key = state.credential_pq_key.clone().ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -54,14 +43,6 @@ pub(super) async fn revoke_credential(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
 
     let revoked_at_unix = chrono::Utc::now().timestamp();
-    let digest = compute_revoke_digest(&row.commit_id, revoked_at_unix);
-    let msg_fr = digest_to_fr(&digest);
-    let sig = baby_jubjub::sign(&bjj_key, msg_fr).map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("BJJ sign (revoke): {e}"),
-        )
-    })?;
     let pq_sig = super::pq::sign_revoke(pq_key, commit_id, revoked_at_unix)
         .await
         .map_err(|e| {
@@ -82,16 +63,10 @@ pub(super) async fn revoke_credential(
     let result = sqlx::query(
         "UPDATE key_credentials
             SET revoked_at = $1,
-                revoked_sig_r8x = $2,
-                revoked_sig_r8y = $3,
-                revoked_sig_s   = $4,
-                revoked_pq_signature = $5
-          WHERE id = $6 AND revoked_at IS NULL",
+                revoked_pq_signature = $2
+          WHERE id = $3 AND revoked_at IS NULL",
     )
     .bind(revoked_at_naive)
-    .bind(fr_to_decimal(&sig.r8x))
-    .bind(fr_to_decimal(&sig.r8y))
-    .bind(fr_to_decimal(&sig.s))
     .bind(sqlx::types::Json(&pq_sig))
     .bind(&id)
     .execute(pool)
