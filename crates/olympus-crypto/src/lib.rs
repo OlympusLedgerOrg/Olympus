@@ -22,6 +22,11 @@ pub mod smt;
 #[cfg(feature = "snapshot")]
 pub mod ledger_snapshot;
 
+/// ADR-0048 step 4: the depth-20 snapshot tree over BLAKE3, replacing the
+/// Poseidon tree in `ledger_snapshot`. Not yet produced or consumed.
+#[cfg(feature = "snapshot-tree")]
+pub mod snapshot_tree;
+
 #[cfg(feature = "redaction")]
 pub mod redaction;
 

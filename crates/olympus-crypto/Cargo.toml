@@ -27,6 +27,10 @@ smt = [ "dep:serde" ]
 # federation checkpoints), not Ed25519, so a single trust anchor verifies all
 # internal ledger state.
 snapshot = [ "poseidon", "dep:serde", "dep:babyjubjub-permissive" ]
+# ADR-0048 step 4: the depth-20 snapshot tree over BLAKE3 (`snapshot_tree`).
+# Pulls no dependencies; off by default only to keep it out of the RISC Zero
+# canonicalization guest's pinned ELF/ImageID (see `trust-list` below).
+snapshot-tree = [  ]
 # Object-level redaction hiding-leaf commitment (ADR-0025/0026): Pedersen on
 # Baby Jubjub + Poseidon leaf. Shared by the in-process prover and both offline
 # verifiers so the leaf computation has one source of truth.
