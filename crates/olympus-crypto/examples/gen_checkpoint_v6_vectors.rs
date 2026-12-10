@@ -27,8 +27,8 @@ use olympus_crypto::checkpoint_pq::{
     checkpoint_pq_key_id, checkpoint_pq_message, CheckpointPqSignature, CHECKPOINT_PQ_SUITE,
 };
 use olympus_crypto::checkpoint_v6::{
-    sign_checkpoint, verify_checkpoint, verify_record, CheckpointV6, SMT_ROOT_DOMAIN_V2,
-    TRANSITION_DOMAIN_V2,
+    anchor_hash, sign_checkpoint, verify_checkpoint, verify_record, CheckpointV6,
+    SMT_ROOT_DOMAIN_V2, TRANSITION_DOMAIN_V2,
 };
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 use olympus_crypto::snapshot_tree::{compute_path, compute_root, leaf_hash, Hash32};
@@ -296,6 +296,7 @@ fn main() {
             "transition": hx(&d.transition),
             "smt_root": hx(&d.smt_root),
             "pq_message": hx(&checkpoint_pq_message(CHECKPOINT_PQ_SUITE, &sig.key_id, &d.statement, &d.transition, &d.smt_root)),
+            "anchor_hash": hx(&anchor_hash(&cp, &sig)),
         },
         "base": base,
         "cases": cases,

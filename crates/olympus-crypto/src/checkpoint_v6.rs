@@ -37,9 +37,24 @@
 //!
 //! Trust is the caller's: both take the trusted public key, resolved from the
 //! verifier's own pins, never from the artifact.
+//!
+//! [`anchor_hash`] is the digest a node submits to external timestamping
+//! (RFC 3161, Rekor, OpenTimestamps) for a v6 checkpoint:
+//!
+//! ```text
+//! anchor = BLAKE3("OLY:CHECKPOINT_ANCHOR:V3" || pq_message || lp(signature))
+//! ```
+//!
+//! where `pq_message` is [`crate::checkpoint_pq::checkpoint_pq_message`] over
+//! the key ID and the three digests above. It commits to the signed statement
+//! and to the signature itself, as the V2 anchor committed to the BJJ
+//! signature.
 
 use crate::length_prefixed;
 use crate::snapshot_tree::{self, Hash32};
+
+/// External-anchor domain for v6 checkpoints.
+pub const ANCHOR_DOMAIN_V3: &[u8] = b"OLY:CHECKPOINT_ANCHOR:V3";
 
 /// Transition attestation domain for BLAKE3 snapshot roots.
 pub const TRANSITION_DOMAIN_V2: &[u8] = b"OLY:SNAPSHOT:PERSIST:V2";
@@ -183,6 +198,23 @@ mod verify {
             MalformedSignature => "malformed_signature",
             InvalidSignature => "invalid_signature",
         }
+    }
+
+    /// External-anchor digest for a signed v6 checkpoint (see the module docs).
+    pub fn anchor_hash(checkpoint: &CheckpointV6, signature: &CheckpointPqSignature) -> Hash32 {
+        let d = checkpoint.digests();
+        let pq_message = crate::checkpoint_pq::checkpoint_pq_message(
+            crate::checkpoint_pq::CHECKPOINT_PQ_SUITE,
+            &signature.key_id,
+            &d.statement,
+            &d.transition,
+            &d.smt_root,
+        );
+        let mut h = blake3::Hasher::new();
+        h.update(ANCHOR_DOMAIN_V3);
+        h.update(&pq_message);
+        h.update(&length_prefixed(&signature.signature));
+        *h.finalize().as_bytes()
     }
 
     /// Sign a v6 checkpoint. `randomizer` must be fresh OS randomness for
@@ -330,5 +362,41 @@ mod tests {
     fn v2_domains_differ_from_v1() {
         assert_ne!(TRANSITION_DOMAIN_V2, crate::SNAPSHOT_PERSIST_PREFIX);
         assert_ne!(SMT_ROOT_DOMAIN_V2, crate::SMT_ROOT_ATTEST_PREFIX);
+    }
+
+    #[cfg(feature = "slh-dsa")]
+    #[test]
+    fn anchor_hash_preimage_binds_message_and_signature() {
+        use crate::checkpoint_pq::{
+            checkpoint_pq_message, CheckpointPqSignature, CHECKPOINT_PQ_SUITE,
+        };
+        let c = cp();
+        let sig = CheckpointPqSignature {
+            key_id: [7; 32],
+            signature: vec![9; 5],
+        };
+        let d = c.digests();
+        let msg = checkpoint_pq_message(
+            CHECKPOINT_PQ_SUITE,
+            &[7; 32],
+            &d.statement,
+            &d.transition,
+            &d.smt_root,
+        );
+        let mut pre = b"OLY:CHECKPOINT_ANCHOR:V3".to_vec();
+        pre.extend_from_slice(&msg);
+        pre.extend_from_slice(&5u32.to_be_bytes());
+        pre.extend_from_slice(&[9; 5]);
+        let base = anchor_hash(&c, &sig);
+        assert_eq!(base, *blake3::hash(&pre).as_bytes());
+        let mut other = sig.clone();
+        other.signature[4] ^= 1;
+        assert_ne!(anchor_hash(&c, &other), base);
+        let mut other = sig.clone();
+        other.key_id[0] ^= 1;
+        assert_ne!(anchor_hash(&c, &other), base);
+        let mut c2 = cp();
+        c2.signed_at_unix += 1;
+        assert_ne!(anchor_hash(&c2, &sig), base);
     }
 }

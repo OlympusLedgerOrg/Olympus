@@ -10,7 +10,7 @@
 use olympus_crypto::checkpoint_pq::{
     checkpoint_pq_message, CheckpointPqSignature, CHECKPOINT_PQ_SUITE,
 };
-use olympus_crypto::checkpoint_v6::{verify_checkpoint, verify_record, CheckpointV6};
+use olympus_crypto::checkpoint_v6::{anchor_hash, verify_checkpoint, verify_record, CheckpointV6};
 use olympus_crypto::snapshot_tree::Hash32;
 use serde_json::{json, Map, Value};
 
@@ -86,6 +86,14 @@ fn digests_and_pq_message_match() {
         &d.smt_root,
     );
     assert_eq!(msg, h32(&v["digests"]["pq_message"]));
+    let sig = CheckpointPqSignature {
+        key_id: h32(&base["key_id"]),
+        signature: hex::decode(base["signature"].as_str().unwrap()).unwrap(),
+    };
+    assert_eq!(
+        anchor_hash(&checkpoint(base), &sig),
+        h32(&v["digests"]["anchor_hash"])
+    );
 }
 
 #[test]

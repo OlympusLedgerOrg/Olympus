@@ -311,6 +311,7 @@
   ],
   "description": "ADR-0048 step 4 checkpoint (bundle v6): BLAKE3 snapshot tree, one SLH-DSA-SHA2-256s signature over OLY:CHECKPOINT:PQ:V1(suite, key_id, statement, transition, smt_root). Rebuild the three digests from `base`, check the pq message, then run every case: apply its mutations to `base` and verify as a checkpoint (append path) or a record (record path). A negative must fail with exactly its expect_error code; tree checks come before the signature.",
   "digests": {
+    "anchor_hash": "04c5f5a467c4501f48396ff55306c697f588ff51c0bf89c609ac74530a5d6a56",
     "pq_message": "58375f3390fbbd2e61651776ade2e38b8be76869d15ff1ea3892d59ad9be2fc8",
     "smt_root": "a77f90e2d1366d9a011ab07b17547c1bd693840b8d95b49ed3557cef752607eb",
     "statement": "a93a96fe3e98ceb1d9e2d4ffce24c9ac91fb9c5065f3c297721c0734c7214f86",
