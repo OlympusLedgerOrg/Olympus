@@ -50,6 +50,7 @@ jobs:
           APT_LISTCHANGES_FRONTEND: none
         run: |
           set -euo pipefail
+          sudo bash scripts/ensure-ubuntu-apt-sources.sh
           for i in 1 2 3; do
             if sudo -E timeout 240 apt-get update -o Acquire::Retries=3; then
               break
@@ -226,6 +227,7 @@ jobs:
           APT_LISTCHANGES_FRONTEND: none
         run: |
           set -euo pipefail
+          sudo bash scripts/ensure-ubuntu-apt-sources.sh
           for i in 1 2 3; do
             if sudo -E timeout 240 apt-get update -o Acquire::Retries=3; then
               break
