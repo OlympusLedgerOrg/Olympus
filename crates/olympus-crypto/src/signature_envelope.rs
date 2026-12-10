@@ -189,6 +189,19 @@ impl SlhDsaSigningKey {
         Ok(Self(key))
     }
 
+    /// Derive a key from its three FIPS 205 seeds (`slh_keygen_internal`).
+    ///
+    /// Deterministic: the same seeds always give the same key, so a caller
+    /// that derives them from persisted secret material gets a persisted key.
+    /// The caller owns where the seeds come from and must keep them secret.
+    pub fn from_seeds(sk_seed: &[u8; 32], sk_prf: &[u8; 32], pk_seed: &[u8; 32]) -> Self {
+        Self(
+            slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::slh_keygen_internal(
+                sk_seed, sk_prf, pk_seed,
+            ),
+        )
+    }
+
     pub(crate) fn sign_hedged(
         &self,
         message: &[u8; 32],
@@ -891,6 +904,22 @@ mod tests {
                 &[seed.wrapping_add(2); 32],
             );
             SlhDsaSigningKey::from_bytes(raw.to_bytes().as_slice()).unwrap()
+        }
+
+        /// `from_seeds` is the same FIPS 205 key generation as the encoded
+        /// round trip: the public key and a hedged signature both match.
+        #[test]
+        fn from_seeds_matches_the_encoded_key() {
+            let encoded = pq_key(0x24);
+            let seeded = SlhDsaSigningKey::from_seeds(&[0x24; 32], &[0x25; 32], &[0x26; 32]);
+            assert_eq!(seeded.public_key_bytes(), encoded.public_key_bytes());
+            let message = [9; 32];
+            assert_eq!(
+                seeded.sign_hedged(&message, b"ctx", &[1; 32]).unwrap(),
+                encoded.sign_hedged(&message, b"ctx", &[1; 32]).unwrap()
+            );
+            let other = SlhDsaSigningKey::from_seeds(&[0x24; 32], &[0x25; 32], &[0x27; 32]);
+            assert_ne!(other.public_key_bytes(), encoded.public_key_bytes());
         }
 
         fn keys() -> (SigningKey, SlhDsaSigningKey) {

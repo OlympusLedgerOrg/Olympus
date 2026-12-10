@@ -1,7 +1,8 @@
 //! `POST /credentials/{id}/revoke` — authority-signed revocation. Pure
 //! code-motion from `credentials/mod.rs`; the revocation digest
 //! (`OLY:SBT:REVOKE:V1`) is built in `super::crypto::compute_revoke_digest`
-//! and is untouched.
+//! and is untouched. ADR-0048 step 3 adds the SLH-DSA leg
+//! (`OLY:SBT:PQ:REVOKE:V1`, `super::pq`) beside the BJJ signature.
 
 use axum::{
     extract::{Path, State},
@@ -43,6 +44,15 @@ pub(super) async fn revoke_credential(
         )
     })?;
 
+    let pq_key = state.credential_pq_key.clone().ok_or_else(|| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SLH-DSA credential key not loaded",
+        )
+    })?;
+    let commit_id = crate::anchoring::checkpoint_pq::decode_hex::<32>(&row.commit_id, "commit_id")
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+
     let revoked_at_unix = chrono::Utc::now().timestamp();
     let digest = compute_revoke_digest(&row.commit_id, revoked_at_unix);
     let msg_fr = digest_to_fr(&digest);
@@ -52,6 +62,14 @@ pub(super) async fn revoke_credential(
             &format!("BJJ sign (revoke): {e}"),
         )
     })?;
+    let pq_sig = super::pq::sign_revoke(pq_key, commit_id, revoked_at_unix)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("SLH-DSA sign (revoke): {e}"),
+            )
+        })?;
     let revoked_at_naive = chrono::DateTime::from_timestamp(revoked_at_unix, 0)
         .map(|t| t.naive_utc())
         .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "bad timestamp"))?;
@@ -66,13 +84,15 @@ pub(super) async fn revoke_credential(
             SET revoked_at = $1,
                 revoked_sig_r8x = $2,
                 revoked_sig_r8y = $3,
-                revoked_sig_s   = $4
-          WHERE id = $5 AND revoked_at IS NULL",
+                revoked_sig_s   = $4,
+                revoked_pq_signature = $5
+          WHERE id = $6 AND revoked_at IS NULL",
     )
     .bind(revoked_at_naive)
     .bind(fr_to_decimal(&sig.r8x))
     .bind(fr_to_decimal(&sig.r8y))
     .bind(fr_to_decimal(&sig.s))
+    .bind(sqlx::types::Json(&pq_sig))
     .bind(&id)
     .execute(pool)
     .await
