@@ -130,11 +130,20 @@ pub(crate) async fn load_record_evidence(
     pool: &PgPool,
     content_hash: &str,
 ) -> Result<RecordEvidence, EvidenceError> {
-    let db = |e: sqlx::Error| EvidenceError::Database(e.to_string());
     let row = fetch_snapshot_row(pool, content_hash)
         .await
-        .map_err(db)?
+        .map_err(|e| EvidenceError::Database(e.to_string()))?
         .ok_or(EvidenceError::NotFound)?;
+    evidence_for_row(pool, row).await
+}
+
+/// [`load_record_evidence`] for a row the caller already fetched, so a caller
+/// that reports the row's identity uses the same read as the verdict.
+pub(crate) async fn evidence_for_row(
+    pool: &PgPool,
+    row: SnapshotRow,
+) -> Result<RecordEvidence, EvidenceError> {
+    let db = |e: sqlx::Error| EvidenceError::Database(e.to_string());
     let (Some(original_root), Some(index)) = (row.original_root.clone(), row.snapshot_index) else {
         return Err(EvidenceError::Pending(pending_detail(&row.record_type)));
     };
@@ -152,7 +161,15 @@ pub(crate) async fn load_record_evidence(
         &row.shard_id,
     )
     .await
-    .map_err(EvidenceError::Database)?;
+    .map_err(|e| {
+        if e.starts_with(own_checkpoint::MALFORMED_ROW_REASON) {
+            EvidenceError::Invalid(e)
+        } else {
+            EvidenceError::Database(e)
+        }
+    })?;
+    // `latest_for_shard` orders by tree size, so if any checkpoint covers the
+    // record, this one does.
     let Some(checkpoint) = checkpoint.filter(|cp| cp.tree_size > index as i64) else {
         return Err(EvidenceError::Pending(
             "Record is committed but no signed checkpoint covers it yet; retry after the \

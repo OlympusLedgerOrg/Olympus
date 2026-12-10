@@ -262,6 +262,16 @@ pub(super) async fn get_blake3_absence_proof(
         own_checkpoint::latest_for_shard(pool, anchoring::CHECKPOINT_SCOPE_SHARD, &query.shard_id)
             .await
             .map_err(|e| {
+                // A latest row that cannot be read is refused like one whose
+                // signature fails: never a fallback to an older root.
+                if e.starts_with(own_checkpoint::MALFORMED_ROW_REASON) {
+                    tracing::warn!("monitor: get_blake3_absence_proof: {e}");
+                    return err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "The shard's latest checkpoint row is malformed; refusing to \
+                         serve absence against it.",
+                    );
+                }
                 tracing::error!("monitor: get_blake3_absence_proof: {e}");
                 err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
             })?

@@ -15,7 +15,10 @@
 //! * the proof must fold to the shard subtree root the latest
 //!   `SmtRootAttestation` signs (ADR-0044), not to `proof.root_hash` (the tree's
 //!   global root), and the attestation must verify under a trusted, in-window
-//!   `CheckpointAuthority` key before the answer may say `proven`. An existence
+//!   `CheckpointAuthority` key before the answer may say `proven` (format-3
+//!   checkpoint PQ keys carry no validity window yet, so today every present
+//!   record answers `pending/untrusted_attestation`; see `answer_challenge`).
+//!   An existence
 //!   proof must also carry the caller's `value_hash`, or a rewritten leaf at the
 //!   same key would still answer `proven`;
 //! * the whole answer — including a denial — is signed over a fresh nonce, so
@@ -78,7 +81,12 @@ pub const MIN_NONCE_BYTES: usize = 16;
 /// Longest accepted `nonce`, in bytes — keeps the signed preimage bounded.
 pub const MAX_NONCE_BYTES: usize = 128;
 
-pub const CHALLENGE_VERSION: u16 = 1;
+/// Version 2 answers carry format-3 checkpoint evidence (`checkpointId`,
+/// `snapshotRoot`, string `size`, one SLH-DSA signature; ADR-0048 step 4).
+/// Version 1 named the Poseidon/BJJ layout this node no longer produces, so a
+/// v1 request is refused as unsupported rather than answered in the new
+/// layout under the old number.
+pub const CHALLENGE_VERSION: u16 = 2;
 
 /// One identical challenge in flight. Keyed by the pair the rate limiter also
 /// keys, so a client polling one record cannot multiply `prove` work.
@@ -176,7 +184,10 @@ impl ChallengeRequestError {
                 .to_owned(),
             Self::Malformed(detail) => format!("Malformed challenge request: {detail}"),
             Self::UnsupportedVersion(version) => {
-                format!("Unsupported challenge_version {version}; this node implements 1.")
+                format!(
+                    "Unsupported challenge_version {version}; this node implements \
+                     {CHALLENGE_VERSION}."
+                )
             }
             Self::InvalidContentHash => {
                 "content_hash must be 64 lowercase hex characters.".to_owned()
@@ -530,15 +541,19 @@ async fn answer_challenge(
         Some(checkpoint) => Some(hex_to_bytes32(&checkpoint.blake3_smt_root)?),
         None => None,
     };
-    // Format-3 checkpoints sign the SMT root with their one SLH-DSA signature.
+    // Format-3 checkpoints sign the SMT root with their one SLH-DSA signature,
+    // but `proven` also needs the signing key to be in its validity window at
+    // the checkpoint's timestamp (ADR-0031 §4). Checkpoint PQ keys carry no
+    // validity window yet (pins are bare keys; windows come with the wire-v5
+    // trust work), so no attestation can be trusted for `proven` today: fail
+    // closed to `pending/untrusted_attestation`, before any proof fold.
     let trust = match &attestation {
-        Some(checkpoint) => match checkpoint.verify_own() {
-            Ok(()) => AttestationTrust::Trusted,
-            Err(e) => {
+        Some(checkpoint) => {
+            if let Err(e) = checkpoint.verify_own() {
                 tracing::warn!("persistence-challenge: {e}");
-                AttestationTrust::Untrusted
             }
-        },
+            AttestationTrust::Untrusted
+        }
         None => AttestationTrust::Absent,
     };
 
@@ -805,8 +820,9 @@ mod tests {
     fn canonical_request_is_accepted() {
         let hash = hash();
         let nonce = nonce();
-        let parsed = parse_challenge_request(&req(1, &hash, "files", &nonce)).expect("accepted");
-        assert_eq!(parsed.challenge_version, 1);
+        let parsed = parse_challenge_request(&req(CHALLENGE_VERSION, &hash, "files", &nonce))
+            .expect("accepted");
+        assert_eq!(parsed.challenge_version, CHALLENGE_VERSION);
         assert_eq!(parsed.content_hash, hash);
         assert_eq!(parsed.shard_id, "files");
         assert_eq!(parsed.nonce, nonce);
@@ -839,7 +855,7 @@ mod tests {
         let hash = hash();
         let nonce = nonce();
         let value = serde_json::json!({
-            "challenge_version": 1,
+            "challenge_version": CHALLENGE_VERSION,
             "content_hash": hash,
             "shard_id": "files",
             "nonce": nonce,
@@ -858,30 +874,35 @@ mod tests {
         let hash = hash();
         let nonce = nonce();
         assert_eq!(
-            parse_challenge_request(&req(2, &hash, "files", &nonce)),
-            Err(ChallengeRequestError::UnsupportedVersion(2))
+            parse_challenge_request(&req(1, &hash, "files", &nonce)),
+            Err(ChallengeRequestError::UnsupportedVersion(1))
         );
 
         let upper = "a".repeat(64).to_ascii_uppercase();
         assert_eq!(
-            parse_challenge_request(&req(1, &upper, "files", &nonce)),
+            parse_challenge_request(&req(CHALLENGE_VERSION, &upper, "files", &nonce)),
             Err(ChallengeRequestError::InvalidContentHash)
         );
         assert_eq!(
-            parse_challenge_request(&req(1, "abc", "files", &nonce)),
+            parse_challenge_request(&req(CHALLENGE_VERSION, "abc", "files", &nonce)),
             Err(ChallengeRequestError::InvalidContentHash)
         );
         assert_eq!(
-            parse_challenge_request(&req(1, &hash, "bad shard", &nonce)),
+            parse_challenge_request(&req(CHALLENGE_VERSION, &hash, "bad shard", &nonce)),
             Err(ChallengeRequestError::InvalidShard)
         );
         assert_eq!(
-            parse_challenge_request(&req(1, &hash, "files", &"s".repeat(MIN_NONCE_BYTES - 1))),
+            parse_challenge_request(&req(
+                CHALLENGE_VERSION,
+                &hash,
+                "files",
+                &"s".repeat(MIN_NONCE_BYTES - 1)
+            )),
             Err(ChallengeRequestError::InvalidNonce)
         );
         let long = "a".repeat(MAX_NONCE_BYTES + 1);
         assert_eq!(
-            parse_challenge_request(&req(1, &hash, "files", &long)),
+            parse_challenge_request(&req(CHALLENGE_VERSION, &hash, "files", &long)),
             Err(ChallengeRequestError::InvalidNonce)
         );
         // The error text promises ASCII; a multi-byte nonce must not pass.
@@ -890,7 +911,7 @@ mod tests {
             .collect::<String>();
         unicode.push(char::from_u32(0xE9).expect("valid test character"));
         assert_eq!(
-            parse_challenge_request(&req(1, &hash, "files", &unicode)),
+            parse_challenge_request(&req(CHALLENGE_VERSION, &hash, "files", &unicode)),
             Err(ChallengeRequestError::InvalidNonce)
         );
     }
@@ -1075,7 +1096,7 @@ mod wire_contract {
         let hash = hash();
         let nonce = nonce();
         let value = serde_json::json!({
-            "challenge_version": 1,
+            "challenge_version": CHALLENGE_VERSION,
             "content_hash": hash,
             "shard_id": "files",
             "nonce": nonce,

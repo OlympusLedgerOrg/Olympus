@@ -533,21 +533,28 @@ pub(in crate::api::ingest) async fn ingest_file(
         err(StatusCode::INTERNAL_SERVER_ERROR, "Ingest failed.")
     })?;
 
-    // Compute the depth-20 Poseidon snapshot + BJJ EdDSA-Poseidon sig.
-    // Runs in two cases:
-    //   * `is_new` — the freshly-INSERTed row. Propagating an error here
-    //     rolls back the INSERT via the surrounding tx, so the ingest
-    //     fails atomically rather than leaving an un-provable row behind.
-    //     This was the source of the user-visible "Record has no Poseidon
-    //     snapshot" 503 from /zk_bundle.
-    //   * `needs_snapshot_backfill` — the row already existed but has a
-    //     NULL `original_root` (legacy pre-0029 or pre-H-5 JSON commit).
-    //     The re-upload's BLAKE3 content_hash matches the existing row,
-    //     so we can safely rematerialise the snapshot from the supplied
-    //     bytes and back-fill the columns. The legacy row joins the leaf
-    //     set as the most recent leaf (snapshot_index = current non-NULL
-    //     leaf count); existing inclusion proofs remain valid because we
-    //     only append.
+    // Append the record to the shard's depth-20 BLAKE3 snapshot tree
+    // (ADR-0048 step 4). Only a freshly-INSERTed row (`is_new`) is appended;
+    // propagating an error rolls back the INSERT via the surrounding tx, so the
+    // ingest fails atomically rather than leaving an un-provable row behind.
+    //
+    // `needs_snapshot_backfill` (an existing row with a NULL `original_root`)
+    // can only be a row from before the BLAKE3 break: a new row always gets
+    // its snapshot in this same transaction. Such a row belongs to the retired
+    // Poseidon lineage and must not be adopted into the fresh one, so the
+    // re-upload is refused with the same reset conflict as any other
+    // pre-BLAKE3 shard content.
+    if row.needs_snapshot_backfill && !row.is_new {
+        return Err(err(
+            StatusCode::CONFLICT,
+            &format!(
+                "record {} predates the BLAKE3 snapshot tree (ADR-0048) and has no \
+                 snapshot; it cannot join the new tree. Reset the development database \
+                 to start a fresh ledger.",
+                row.proof_id
+            ),
+        ));
+    }
     //
     // `granularity` is therefore **first-write-wins**: it only steers the
     // segmentation when the snapshot is actually (re)built here. A later
@@ -560,7 +567,7 @@ pub(in crate::api::ingest) async fn ingest_file(
     // `None` unless this request actually built a snapshot — see
     // `CommitResult::redaction_format`, which documents what that means.
     let mut committed_format = None;
-    if row.is_new || row.needs_snapshot_backfill {
+    if row.is_new {
         // The presence gate above makes this `Some` for redactable inputs; keep
         // the secret inside its `Zeroizing` owner and borrow it only here.
         let blind_secret = if redaction_candidate {

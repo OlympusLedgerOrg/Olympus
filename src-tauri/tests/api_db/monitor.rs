@@ -99,16 +99,15 @@ fn verify_checkpoint_signature(
 /// Verify a `/monitor/proof` body from its parts alone: the leaf is
 /// recomputed from `contentHash`/`originalRoot`, the path folds to the
 /// checkpoint root, and the SLH-DSA signature verifies under the fixture key.
-fn verify_served_record(proof: &Value, content_hash: &str) {
+/// Returns the `checkpoint_v6` reason code on refusal.
+fn check_served_record(proof: &Value, content_hash: &str) -> Result<(), String> {
     let leaf = leaf_hash(
         &unhex32(&Value::from(content_hash)),
         &unhex32(&proof["originalRoot"]),
     );
-    assert_eq!(
-        proof["recordLeaf"],
-        hex::encode(leaf),
-        "the served leaf must be OLY:SNAP:LEAF:V1 over the record's own hashes"
-    );
+    if proof["recordLeaf"] != hex::encode(leaf) {
+        return Err("served leaf is not OLY:SNAP:LEAF:V1 over the record's hashes".to_owned());
+    }
     let siblings: Vec<Hash32> = proof["recordSiblings"]
         .as_array()
         .expect("siblings")
@@ -121,7 +120,6 @@ fn verify_served_record(proof: &Value, content_hash: &str) {
         .iter()
         .map(|b| b.as_u64().unwrap() as u8)
         .collect();
-    assert_eq!(siblings.len(), 20, "SNAPSHOT_DEPTH is 20");
     let index: u64 = proof["recordIndex"].as_str().unwrap().parse().unwrap();
     let (checkpoint, signature) = checkpoint_from_evidence(&proof["checkpoint"]);
     verify_record(
@@ -133,7 +131,17 @@ fn verify_served_record(proof: &Value, content_hash: &str) {
         &pq_public_key(),
         &signature,
     )
-    .expect("the served record evidence must verify under the fixture key");
+    .map_err(|e| e.code())
+}
+
+fn verify_served_record(proof: &Value, content_hash: &str) {
+    assert_eq!(
+        proof["recordSiblings"].as_array().map(Vec::len),
+        Some(20),
+        "SNAPSHOT_DEPTH is 20"
+    );
+    check_served_record(proof, content_hash)
+        .expect("the served record evidence must verify under the fixture key");
 }
 
 fn file_form(shard_id: &str, body: &str) -> Form {
@@ -191,7 +199,10 @@ async fn insert_checkpoint(
         "path_elements": vec!["00".repeat(32); 20],
         "path_indices": vec![0; 20],
     });
-    let pq = serde_json::json!({ "key_id_hex": "22".repeat(32), "signature_hex": "00" });
+    let pq = serde_json::json!({
+        "key_id_hex": "22".repeat(32),
+        "signature_hex": "00".repeat(29_792),
+    });
     sqlx::query(
         "INSERT INTO own_checkpoints
              (format_version, checkpoint_scope, shard_id, ledger_root, tree_size,
@@ -313,6 +324,59 @@ async fn proof_is_pending_until_a_checkpoint_covers_the_record() {
 }
 
 #[tokio::test]
+async fn reupload_of_a_pre_blake3_record_is_refused_not_adopted() {
+    let h = common::boot().await;
+    let pool = PgPool::connect(&h.database_url).await.expect("pool");
+    let shard = common::unique_id("monitor-legacy-reupload");
+    register_shard(h, &shard).await;
+    let body = common::unique_id("legacy-body");
+    let content_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+    // A row from before the break: no original_root, never snapshotted.
+    let proof_id = common::unique_id("legacy-proof");
+    sqlx::query(
+        "INSERT INTO ingest_records
+             (proof_id, shard_id, record_type, record_id, version, content_hash,
+              ledger_entry_hash, ts)
+         VALUES ($1, $2, 'file', $1, 1, $3, $3, now())",
+    )
+    .bind(&proof_id)
+    .bind(&shard)
+    .bind(&content_hash)
+    .execute(&pool)
+    .await
+    .expect("insert pre-BLAKE3 row");
+
+    let resp = h
+        .client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(file_form(&shard, &body))
+        .send()
+        .await
+        .expect("POST /ingest/files");
+    assert_eq!(resp.status(), 409);
+    let detail: Value = resp.json().await.expect("409 JSON");
+    assert!(
+        detail
+            .to_string()
+            .contains("predates the BLAKE3 snapshot tree"),
+        "{detail}"
+    );
+    let (index, suite): (Option<i64>, Option<i16>) = sqlx::query_as(
+        "SELECT snapshot_index, snapshot_suite FROM ingest_records WHERE proof_id = $1",
+    )
+    .bind(&proof_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (index, suite),
+        (None, None),
+        "the legacy row must not join the new tree"
+    );
+}
+
+#[tokio::test]
 async fn proof_serves_an_independently_verifiable_witness() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("pool");
@@ -348,12 +412,28 @@ async fn proof_serves_an_independently_verifiable_witness() {
     );
     verify_served_record(&proof, &content_hash);
 
-    // Binding, not agreement: the same evidence for another record index is
-    // refused by the offline check.
+    // Binding, not agreement: each mutation is refused for its own reason.
     let mut moved = proof.clone();
     moved["recordIndex"] = Value::from("1");
-    let result = std::panic::catch_unwind(|| verify_served_record(&moved, &content_hash));
-    assert!(result.is_err(), "evidence must bind the record's index");
+    assert_eq!(
+        check_served_record(&moved, &content_hash),
+        Err("record:index_mismatch".to_owned()),
+        "the direction bits must bind the record's index"
+    );
+    let mut moved = proof.clone();
+    moved["recordSiblings"][0] = Value::from("ab".repeat(32));
+    assert_eq!(
+        check_served_record(&moved, &content_hash),
+        Err("record:root_mismatch".to_owned()),
+        "a changed sibling must not fold to the signed root"
+    );
+    let mut moved = proof.clone();
+    moved["checkpoint"]["signedAtUnix"] = Value::from("1");
+    assert_eq!(
+        check_served_record(&moved, &content_hash),
+        Err("signature:invalid_signature".to_owned()),
+        "the signature must cover the checkpoint's signing time"
+    );
 }
 
 #[tokio::test]

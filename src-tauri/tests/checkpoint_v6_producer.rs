@@ -23,7 +23,8 @@ use olympus_crypto::snapshot_tree::{compute_root, Hash32};
 use sqlx::PgPool;
 
 use olympus_tauri_lib::anchoring::own_checkpoint::{
-    build_and_persist, fetch_by_id, load_shard_leaves, PRE_BLAKE3_REASON,
+    build_and_persist_for_shard, fetch_by_id, load_shard_leaves, shards_awaiting_checkpoint,
+    PRE_BLAKE3_REASON,
 };
 use olympus_tauri_lib::smt::{PersistentSmt, PgBackend};
 use olympus_tauri_lib::zk::snapshot::{record_leaf, snapshot_new_record, SNAPSHOT_SUITE_BLAKE3};
@@ -103,7 +104,8 @@ async fn write_smt(pool: &PgPool, shard: &str, entries: &[([u8; 32], [u8; 32])])
 }
 
 async fn checkpoint_count(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM own_checkpoints")
+    sqlx::query_scalar("SELECT COUNT(*) FROM own_checkpoints WHERE shard_id = $1")
+        .bind(SHARD)
         .fetch_one(pool)
         .await
         .unwrap()
@@ -114,10 +116,16 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
     let (pool, _pg) = open_pool().await;
     // Only this shard's ingest rows: the other test in this binary runs
     // concurrently on another shard of the same database.
-    sqlx::query("TRUNCATE own_checkpoints, smt_leaves, smt_nodes CASCADE")
+    sqlx::query("TRUNCATE smt_leaves, smt_nodes CASCADE")
         .execute(&pool)
         .await
         .expect("clean slate");
+    // Only this shard's checkpoints: other tests in this binary insert their own.
+    sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1")
+        .bind(SHARD)
+        .execute(&pool)
+        .await
+        .expect("clean shard checkpoints");
     sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
         .bind(SHARD)
         .execute(&pool)
@@ -130,7 +138,7 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
     let entries = smt_entries(SHARD, 5);
 
     // The parser SMT has not caught up: no checkpoint.
-    assert!(build_and_persist(&pool, Some(&key))
+    assert!(build_and_persist_for_shard(&pool, Some(&key), SHARD)
         .await
         .unwrap()
         .is_none());
@@ -138,7 +146,7 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
     let mut wrong = entries.clone();
     wrong[4].1 = [0xdd; 32];
     write_smt(&pool, SHARD, &wrong).await;
-    assert!(build_and_persist(&pool, Some(&key))
+    assert!(build_and_persist_for_shard(&pool, Some(&key), SHARD)
         .await
         .unwrap()
         .is_none());
@@ -149,7 +157,7 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
         .unwrap();
     let smt_root = write_smt(&pool, SHARD, &entries).await;
 
-    let row = build_and_persist(&pool, Some(&key))
+    let row = build_and_persist_for_shard(&pool, Some(&key), SHARD)
         .await
         .expect("checkpoint")
         .expect("a checkpoint-ready snapshot");
@@ -211,7 +219,10 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
 
     // An unchanged tip reuses its row; a row whose SMT root no longer matches
     // is refused rather than re-signed.
-    let again = build_and_persist(&pool, Some(&key)).await.unwrap().unwrap();
+    let again = build_and_persist_for_shard(&pool, Some(&key), SHARD)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(again.id, row.id);
     sqlx::query("UPDATE own_checkpoints SET blake3_smt_root = $1 WHERE id = $2")
         .bind("0".repeat(64))
@@ -219,7 +230,7 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
         .execute(&pool)
         .await
         .unwrap();
-    let err = build_and_persist(&pool, Some(&key))
+    let err = build_and_persist_for_shard(&pool, Some(&key), SHARD)
         .await
         .expect_err("stale SMT root must not be reused");
     assert!(err.contains("refusing to reuse or re-sign"), "{err}");
@@ -308,6 +319,100 @@ async fn writer_and_producer_agree_on_the_canonical_leaf_set() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn every_shard_with_uncovered_records_awaits_a_checkpoint() {
+    // Two idle shards ingested before any tick: both must be scheduled, not
+    // only the one ingested last.
+    let shards = ["await-ckpt-a", "await-ckpt-b"];
+    let (pool, _pg) = open_pool().await;
+    for shard in shards {
+        sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
+            .bind(shard)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1")
+            .bind(shard)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for i in 0..2i64 {
+            let h = hex64(&format!("{shard}-{i}"));
+            sqlx::query(
+                "INSERT INTO ingest_records
+                    (proof_id, shard_id, record_type, record_id, version, content_hash,
+                     ledger_entry_hash, original_root, snapshot_index, snapshot_size,
+                     snapshot_suite, snapshot_committed, ts)
+                 VALUES ($1, $2, 'file', $1, 1, $3, $3, $3, $4, $5, 3, TRUE, $6::timestamp)",
+            )
+            .bind(format!("proof-{shard}-{i}"))
+            .bind(shard)
+            .bind(&h)
+            .bind(i)
+            .bind(i + 1)
+            // a is older than b, so a is never the latest-ingested shard
+            // while b's rows exist, even when the other tests' rows are gone.
+            .bind(if shard == shards[0] {
+                "2024-01-01"
+            } else {
+                "2025-01-01"
+            })
+            .execute(&pool)
+            .await
+            .expect("insert ingest row");
+        }
+    }
+    let awaiting = shards_awaiting_checkpoint(&pool).await.unwrap();
+    for shard in shards {
+        assert!(
+            awaiting.iter().any(|s| s == shard),
+            "{shard} not scheduled: {awaiting:?}"
+        );
+    }
+
+    // A checkpoint covering shard a's whole tree takes it off the list (it is
+    // not the latest-ingested shard); b, still uncovered, stays on it.
+    let path = serde_json::json!({
+        "path_elements": vec!["00".repeat(32); 20],
+        "path_indices": vec![0; 20],
+    });
+    let root = hex64("await-ckpt-a-root");
+    sqlx::query(
+        "INSERT INTO own_checkpoints
+             (format_version, checkpoint_scope, shard_id, ledger_root, tree_size,
+              checkpoint_timestamp, anchor_hash, transition_original_root,
+              transition_leaf, transition_path, blake3_smt_root, pq_signature)
+         VALUES (3, 'shard', $1, $2, 2, 1, $3, $2, $2, $4, $2, $5)",
+    )
+    .bind(shards[0])
+    .bind(&root)
+    .bind(vec![0u8; 32])
+    .bind(path)
+    .bind(serde_json::json!({
+        "key_id_hex": "22".repeat(32),
+        "signature_hex": "00".repeat(29_792),
+    }))
+    .execute(&pool)
+    .await
+    .expect("insert covering checkpoint");
+    let awaiting = shards_awaiting_checkpoint(&pool).await.unwrap();
+    assert!(!awaiting.iter().any(|s| s == shards[0]), "{awaiting:?}");
+    assert!(awaiting.iter().any(|s| s == shards[1]), "{awaiting:?}");
+
+    for shard in shards {
+        sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
+            .bind(shard)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1")
+            .bind(shard)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
 }
 
 // ── Embedded Postgres boot (same pattern as tests/smt_pg_backend.rs) ──────────

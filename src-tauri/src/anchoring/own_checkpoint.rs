@@ -30,6 +30,11 @@ pub const FORMAT_VERSION: i16 = 3;
 pub const PRE_BLAKE3_REASON: &str = "checkpoint predates the BLAKE3 snapshot tree (ADR-0048): \
      its Poseidon root and Baby Jubjub signature are no longer verified";
 
+/// Prefix of every error that means a stored format-3 row could not be read
+/// as one (a field missing or malformed), as opposed to a failed query.
+/// Readers answer it as a refusal (`409`/`503`), not a database error.
+pub const MALFORMED_ROW_REASON: &str = "stored checkpoint row is malformed";
+
 /// One persisted format-3 row in `own_checkpoints`.
 #[derive(Debug, Clone)]
 pub struct OwnCheckpointRow {
@@ -302,6 +307,56 @@ pub async fn build_and_persist(
     }
 }
 
+/// Build and persist a checkpoint for every shard that needs one: each shard
+/// holding records no checkpoint covers yet, plus the most recently ingested
+/// shard (so an unchanged tip is re-offered for anchoring, as before).
+///
+/// A shard that defers or fails is logged and skipped, so it never blocks the
+/// others. `Err` only when the shards cannot be listed. Returns the rows
+/// produced or reused, one per shard, in shard order.
+pub async fn build_and_persist_pending(
+    pool: &PgPool,
+    pq_key: Option<&std::sync::Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
+) -> Result<Vec<OwnCheckpointRow>, String> {
+    let mut rows = Vec::new();
+    for shard in shards_awaiting_checkpoint(pool).await? {
+        match build_and_persist_for_shard(pool, pq_key, &shard).await {
+            Ok(Some(row)) => rows.push(row),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(shard_id = %shard, "checkpoint skipped for this shard: {e}"),
+        }
+    }
+    Ok(rows)
+}
+
+/// The shards [`build_and_persist_pending`] visits, in shard order: every
+/// shard whose BLAKE3 tree is larger than its largest checkpoint, plus the
+/// most recently ingested shard.
+pub async fn shards_awaiting_checkpoint(pool: &PgPool) -> Result<Vec<String>, String> {
+    sqlx::query_scalar(
+        "SELECT r.shard_id
+           FROM ingest_records r
+          WHERE r.snapshot_suite = $1
+            AND r.snapshot_committed = TRUE
+          GROUP BY r.shard_id
+         HAVING MAX(r.snapshot_size) > COALESCE(
+                  (SELECT MAX(c.tree_size) FROM own_checkpoints c
+                    WHERE c.format_version = $2
+                      AND c.checkpoint_scope = 'shard'
+                      AND c.shard_id = r.shard_id), 0)
+             OR r.shard_id = (SELECT l.shard_id FROM ingest_records l
+                               WHERE l.snapshot_suite = $1
+                                 AND l.snapshot_committed = TRUE
+                               ORDER BY l.ts DESC LIMIT 1)
+          ORDER BY r.shard_id",
+    )
+    .bind(SNAPSHOT_SUITE_BLAKE3)
+    .bind(FORMAT_VERSION)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("query shards awaiting a checkpoint: {e}"))
+}
+
 /// Build and persist a checkpoint for one shard's current tip.
 ///
 /// Same contract as [`build_and_persist`], for a caller that names the shard
@@ -410,6 +465,9 @@ pub async fn build_and_persist_for_shard(
     .await?
     {
         ensure_smt_root_reusable(&existing, &smt_root)?;
+        // A reused row is re-offered for anchoring: hold it to the same bar
+        // as a fresh one.
+        existing.verify_own()?;
         return Ok(Some(existing));
     }
 
@@ -505,6 +563,7 @@ pub async fn build_and_persist_for_shard(
         {
             Some(existing) => {
                 ensure_smt_root_reusable(&existing, &smt_root)?;
+                existing.verify_own()?;
                 Ok(Some(existing))
             }
             None => Err(format!(
@@ -549,7 +608,9 @@ struct CheckpointDbRow {
     blake3_smt_root: Option<String>,
     checkpoint_quorum_threshold: Option<i32>,
     checkpoint_quorum_signers: Option<serde_json::Value>,
-    pq_signature: Option<sqlx::types::Json<CheckpointPqWire>>,
+    // Untyped, so a malformed value is reported after the format check (a
+    // legacy row is named as such) and as a malformed row, not a query error.
+    pq_signature: Option<serde_json::Value>,
 }
 
 fn row_to_own_checkpoint(r: CheckpointDbRow) -> Result<OwnCheckpointRow, String> {
@@ -558,11 +619,20 @@ fn row_to_own_checkpoint(r: CheckpointDbRow) -> Result<OwnCheckpointRow, String>
     }
     let anchor_hash: [u8; 32] = r.anchor_hash.as_slice().try_into().map_err(|_| {
         format!(
-            "own_checkpoints.anchor_hash is {} bytes; expected 32",
+            "{MALFORMED_ROW_REASON}: own_checkpoints.anchor_hash is {} bytes; expected 32",
             r.anchor_hash.len()
         )
     })?;
-    let missing = |c: &str| format!("format-3 checkpoint {} lacks {c}", r.id);
+    let missing = |c: &str| format!("{MALFORMED_ROW_REASON}: checkpoint {} lacks {c}", r.id);
+    let pq_signature: CheckpointPqWire = serde_json::from_value(
+        r.pq_signature.ok_or_else(|| missing("pq_signature"))?,
+    )
+    .map_err(|e| {
+        format!(
+            "{MALFORMED_ROW_REASON}: checkpoint {} pq_signature: {e}",
+            r.id
+        )
+    })?;
     Ok(OwnCheckpointRow {
         id: r.id,
         shard_id: r.shard_id.ok_or_else(|| missing("shard_id"))?,
@@ -570,7 +640,7 @@ fn row_to_own_checkpoint(r: CheckpointDbRow) -> Result<OwnCheckpointRow, String>
         tree_size: r.tree_size,
         checkpoint_timestamp: r.checkpoint_timestamp,
         anchor_hash,
-        pq_signature: r.pq_signature.ok_or_else(|| missing("pq_signature"))?.0,
+        pq_signature,
         ed25519_pubkey_hex: r.ed25519_pubkey_hex,
         ed25519_signature_hex: r.ed25519_signature_hex,
         prior_root: r
@@ -626,7 +696,9 @@ pub async fn latest_for_shard(
         .next())
 }
 
-/// Recent checkpoints for one shard, newest first, capped at `limit`.
+/// Recent checkpoints for one shard, largest tree first (the tree is
+/// append-only, so that is the newest state; a clock step cannot reorder it),
+/// capped at `limit`.
 pub async fn list_recent_for_shard(
     pool: &PgPool,
     checkpoint_scope: &str,
@@ -635,7 +707,7 @@ pub async fn list_recent_for_shard(
 ) -> Result<Vec<OwnCheckpointRow>, String> {
     let rows: Vec<CheckpointDbRow> = sqlx::query_as(select_checkpoints!(
         "WHERE format_version = $1 AND checkpoint_scope = $2 AND shard_id = $3
-          ORDER BY checkpoint_timestamp DESC, id DESC LIMIT $4"
+          ORDER BY tree_size DESC, checkpoint_timestamp DESC, id DESC LIMIT $4"
     ))
     .bind(FORMAT_VERSION)
     .bind(checkpoint_scope)
@@ -863,5 +935,46 @@ mod tests {
         assert_eq!(parse_path(&path_json(&sibs, &bits)).unwrap(), (sibs, bits));
         let bad = serde_json::json!({"path_elements": [], "path_indices": [2]});
         assert!(parse_path(&bad).is_err());
+    }
+
+    fn db_row(format_version: i16, pq_signature: Option<serde_json::Value>) -> CheckpointDbRow {
+        let h = "11".repeat(32);
+        CheckpointDbRow {
+            id: Uuid::nil(),
+            format_version,
+            shard_id: Some("files".into()),
+            ledger_root: h.clone(),
+            tree_size: 1,
+            checkpoint_timestamp: 1,
+            anchor_hash: vec![0; 32],
+            ed25519_pubkey_hex: None,
+            ed25519_signature_hex: None,
+            transition_original_root: Some(h.clone()),
+            transition_leaf: Some(h.clone()),
+            transition_path: Some(path_json(&[], &[])),
+            blake3_smt_root: Some(h),
+            checkpoint_quorum_threshold: None,
+            checkpoint_quorum_signers: None,
+            pq_signature,
+        }
+    }
+
+    /// A legacy row is named as pre-BLAKE3 whatever its pq_signature holds;
+    /// a format-3 row with an unreadable field is a malformed row, never a
+    /// query error.
+    #[test]
+    fn row_decoding_names_legacy_and_malformed_rows() {
+        let junk = Some(serde_json::json!({"unexpected": true}));
+        let e = row_to_own_checkpoint(db_row(2, junk.clone())).unwrap_err();
+        assert!(e.starts_with(PRE_BLAKE3_REASON), "{e}");
+        let e = row_to_own_checkpoint(db_row(3, junk)).unwrap_err();
+        assert!(e.starts_with(MALFORMED_ROW_REASON), "{e}");
+        let e = row_to_own_checkpoint(db_row(3, None)).unwrap_err();
+        assert!(
+            e.starts_with(MALFORMED_ROW_REASON) && e.contains("pq_signature"),
+            "{e}"
+        );
+        let ok = serde_json::json!({"key_id_hex": "22".repeat(32), "signature_hex": "ab"});
+        assert!(row_to_own_checkpoint(db_row(3, Some(ok))).is_ok());
     }
 }

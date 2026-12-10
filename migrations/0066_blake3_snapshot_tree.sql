@@ -51,10 +51,17 @@ ALTER TABLE own_checkpoints
                 AND shard_id ~ '^[A-Za-z0-9:._-]+$'
                 AND tree_size >= 1
                 AND checkpoint_timestamp >= 0
-                AND ledger_root ~ '^[0-9a-f]{64}$'
-                AND transition_original_root ~ '^[0-9a-f]{64}$'
-                AND blake3_smt_root ~ '^[0-9a-f]{64}$'
-                AND pq_signature IS NOT NULL
+                -- COALESCE: a NULL column makes `~` NULL, which a CHECK
+                -- would accept. Every signed field must be present.
+                AND COALESCE(ledger_root ~ '^[0-9a-f]{64}$', FALSE)
+                AND COALESCE(transition_original_root ~ '^[0-9a-f]{64}$', FALSE)
+                AND COALESCE(transition_leaf ~ '^[0-9a-f]{64}$', FALSE)
+                AND COALESCE(jsonb_typeof(transition_path) = 'object', FALSE)
+                AND COALESCE(blake3_smt_root ~ '^[0-9a-f]{64}$', FALSE)
+                AND COALESCE(jsonb_typeof(pq_signature) = 'object', FALSE)
+                AND COALESCE(pq_signature->>'key_id_hex' ~ '^[0-9a-f]{64}$', FALSE)
+                AND COALESCE(length(pq_signature->>'signature_hex') = 59584
+                    AND pq_signature->>'signature_hex' ~ '^[0-9a-f]+$', FALSE)
                 AND sig_r8x IS NULL
                 AND sig_r8y IS NULL
                 AND sig_s IS NULL

@@ -172,21 +172,32 @@ enum PinLookup {
     Absent(String),
 }
 
-/// Parse the pin configuration. `None` (or a blank value) means unset.
-/// `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a JSON object whose values are
-/// pinned SLH-DSA public keys in hex; a key's label is free-form (operators
-/// have used the BJJ authority hash, which federation wire v4 still looks up).
-/// Every value must decode: a malformed pin is a configuration error, never an
-/// absent pin, so it can never become a local-key fallback.
 /// One operator pin: its free-form label and the pinned public key.
 type Pin = (String, [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]);
 
-fn parse_pins(config: Option<&str>) -> Result<Option<Vec<Pin>>, String> {
+/// The raw pin map: label -> public key hex. `None` (or a blank value) means
+/// unset. `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a JSON object whose values
+/// are pinned SLH-DSA public keys in hex; a key's label is free-form
+/// (operators have used the BJJ authority hash, which federation wire v4
+/// still looks up).
+fn raw_pins(
+    config: Option<&str>,
+) -> Result<Option<std::collections::BTreeMap<String, String>>, String> {
     let Some(config) = config.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    let keys: std::collections::BTreeMap<String, String> = serde_json::from_str(config)
-        .map_err(|_| "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS must be a JSON object")?;
+    serde_json::from_str(config)
+        .map(Some)
+        .map_err(|_| "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS must be a JSON object".to_owned())
+}
+
+/// Parse and decode every pin (lookup by key ID has to see them all). Every
+/// value must decode: a malformed pin is a configuration error, never an
+/// absent pin, so it can never become a local-key fallback.
+fn parse_pins(config: Option<&str>) -> Result<Option<Vec<Pin>>, String> {
+    let Some(keys) = raw_pins(config)? else {
+        return Ok(None);
+    };
     keys.into_iter()
         .map(|(label, key)| {
             decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(&key, "pinned checkpoint PQ key")
@@ -201,16 +212,18 @@ const UNCONFIGURED: &str = "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS is not configured
 /// Resolve the pin labelled `authority_hash` (federation wire v4 only).
 #[cfg(any(test, feature = "federation"))]
 fn lookup_pin(config: Option<&str>, authority_hash: &str) -> Result<PinLookup, String> {
-    let Some(pins) = parse_pins(config)? else {
+    let Some(pins) = raw_pins(config)? else {
         return Ok(PinLookup::Absent(UNCONFIGURED.to_owned()));
     };
-    Ok(pins
-        .into_iter()
-        .find(|(label, _)| label == authority_hash)
-        .map_or_else(
-            || PinLookup::Absent("missing independently pinned checkpoint PQ key".to_owned()),
-            |(_, key)| PinLookup::Pinned(key),
-        ))
+    // Decode only the entry asked for, so one malformed pin fails its own
+    // peer rather than every wire-v4 peer.
+    let Some(key) = pins.get(authority_hash) else {
+        return Ok(PinLookup::Absent(
+            "missing independently pinned checkpoint PQ key".to_owned(),
+        ));
+    };
+    decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(key, "pinned checkpoint PQ key")
+        .map(PinLookup::Pinned)
 }
 
 /// Resolve the pinned key whose key ID is `key_id` (v6 checkpoints, which
@@ -379,6 +392,25 @@ mod tests {
             }
             PinLookup::Pinned(_) => panic!("an absent authority must not resolve a pin"),
         }
+    }
+
+    /// A malformed pin fails only the peer it belongs to.
+    #[test]
+    fn lookup_pin_isolates_a_malformed_entry() {
+        let config = format!(
+            r#"{{"good":"{}","broken":"not-hex"}}"#,
+            "0a".repeat(SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN)
+        );
+        assert!(matches!(
+            lookup_pin(Some(&config), "good"),
+            Ok(PinLookup::Pinned(_))
+        ));
+        let err = lookup_pin(Some(&config), "broken")
+            .err()
+            .expect("the malformed entry itself is an error");
+        assert!(err.contains("pinned checkpoint PQ key"), "{err}");
+        // Lookup by key ID must see every pin, so there it stays fail-closed.
+        assert!(lookup_pin_by_key_id(Some(&config), &[0; 32]).is_err());
     }
 
     /// `sign_v6` output verifies under the key it was made with.

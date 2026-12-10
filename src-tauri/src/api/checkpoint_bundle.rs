@@ -29,7 +29,7 @@ use axum::{
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::anchoring::own_checkpoint::{OwnCheckpointRow, PRE_BLAKE3_REASON};
+use crate::anchoring::own_checkpoint::{OwnCheckpointRow, MALFORMED_ROW_REASON, PRE_BLAKE3_REASON};
 use crate::state::AppState;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -147,7 +147,11 @@ async fn load_checkpoint_bundle(
     match crate::anchoring::own_checkpoint::fetch_by_id(pool, id).await {
         Ok(Some(row)) => Ok(row),
         Ok(None) => Err(err(StatusCode::NOT_FOUND, "Checkpoint not found.")),
-        Err(e) if e.starts_with(PRE_BLAKE3_REASON) => Err(err(StatusCode::CONFLICT, &e)),
+        // A row that exists but cannot be served is a conflict, not a
+        // database failure.
+        Err(e) if e.starts_with(PRE_BLAKE3_REASON) || e.starts_with(MALFORMED_ROW_REASON) => {
+            Err(err(StatusCode::CONFLICT, &e))
+        }
         Err(e) => {
             tracing::error!("checkpoint bundle: fetch_by_id {id}: {e}");
             Err(err(StatusCode::INTERNAL_SERVER_ERROR, "Database error."))
@@ -163,8 +167,10 @@ fn assemble_checkpoint_bundle(row: OwnCheckpointRow) -> Result<CheckpointBundle,
     ) else {
         return Err(err(
             StatusCode::CONFLICT,
-            "Checkpoint has no Ed25519 signature: it was emitted before \
-             OLYMPUS_INGEST_SIGNING_KEY was configured. Bundles require it.",
+            "Checkpoint has no Ed25519 signature: it was emitted while neither \
+             OLYMPUS_ANCHOR_SIGN_KEY nor its fallback OLYMPUS_INGEST_SIGNING_KEY was \
+             configured. Bundles require it; setting a key signs new checkpoints \
+             only, not this one.",
         ));
     };
 

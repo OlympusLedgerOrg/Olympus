@@ -96,14 +96,25 @@ async fn run_once(
     http: &reqwest::Client,
     pq_key: &Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>,
 ) -> Result<(), String> {
-    let row = match super::own_checkpoint::build_and_persist(pool, Some(pq_key)).await? {
-        Some(r) => r,
-        None => {
-            tracing::debug!("anchor cron: no checkpoint-ready snapshot; skipping tick");
-            return Ok(());
-        }
-    };
+    // Every shard with uncovered records gets its checkpoint this tick; a
+    // shard that defers or fails is logged and does not block the others.
+    let rows = super::own_checkpoint::build_and_persist_pending(pool, Some(pq_key)).await?;
+    if rows.is_empty() {
+        tracing::debug!("anchor cron: no checkpoint-ready snapshot; skipping tick");
+        return Ok(());
+    }
+    for row in rows {
+        anchor_row(pool, cfg, http, &row).await;
+    }
+    Ok(())
+}
 
+async fn anchor_row(
+    pool: &PgPool,
+    cfg: &AnchoringConfig,
+    http: &reqwest::Client,
+    row: &super::own_checkpoint::OwnCheckpointRow,
+) {
     // The own_checkpoints row is now persisted regardless of anchor config.
     // External submission to third-party backends is the opt-in part: only
     // call `anchor_all` when at least one OLYMPUS_ANCHOR_* URL is configured,
@@ -111,20 +122,23 @@ async fn run_once(
     // canonical checkpoint row but makes no outbound network calls.
     if !cfg.any_enabled() {
         tracing::debug!(
-            "anchor cron: own_checkpoint {} persisted (ledger_root={}, tree_size={}); \
-             no OLYMPUS_ANCHOR_* backends configured — skipping external submission",
+            "anchor cron: own_checkpoint {} persisted (shard_id={}, ledger_root={}, \
+             tree_size={}); no OLYMPUS_ANCHOR_* backends configured — skipping external \
+             submission",
             row.id,
+            row.shard_id,
             row.ledger_root,
             row.tree_size,
         );
-        return Ok(());
+        return;
     }
 
     let (ids, errs) = anchor_all(pool, cfg, http, row.anchor_hash, Some(row.id)).await;
     tracing::info!(
-        "anchor cron: tick complete — own_checkpoint={} ledger_root={} tree_size={} — \
+        "anchor cron: own_checkpoint={} shard_id={} ledger_root={} tree_size={} — \
          {} receipt(s) available, {} failure(s)",
         row.id,
+        row.shard_id,
         row.ledger_root,
         row.tree_size,
         ids.len(),
@@ -133,7 +147,6 @@ async fn run_once(
     for (kind, e) in &errs {
         tracing::warn!("anchor cron: {} backend failed: {e}", kind.as_str());
     }
-    Ok(())
 }
 
 #[cfg(test)]

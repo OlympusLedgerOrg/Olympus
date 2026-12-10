@@ -3,7 +3,7 @@
 
 use axum::{extract::State, http::StatusCode, Json};
 
-use super::snapshot_evidence::{fetch_snapshot_row, load_record_evidence, EvidenceError};
+use super::snapshot_evidence::{evidence_for_row, fetch_snapshot_row, EvidenceError};
 use super::*;
 use crate::api::middleware::auth::RateLimit;
 use crate::state::AppState;
@@ -64,10 +64,16 @@ pub(super) async fn verify_proof_bundle(
 
     // A known record without evidence (legacy row, retired Poseidon lineage,
     // or not yet covered by a checkpoint) is `Pending`, never `Invalid`.
+    // One read: the verdict and the identity it reports come from the same row.
     let known = fetch_snapshot_row(pool, &content_hash)
         .await
         .map_err(db_err)?;
-    let response = match load_record_evidence(pool, &content_hash).await {
+    let known_proof_id = known.as_ref().map(|r| r.proof_id.clone());
+    let evidence = match known {
+        Some(row) => evidence_for_row(pool, row).await,
+        None => Err(EvidenceError::NotFound),
+    };
+    let response = match evidence {
         Ok(ev) => {
             let (status, detail) = if ev.server_reports_valid {
                 (
@@ -105,7 +111,7 @@ pub(super) async fn verify_proof_bundle(
         ),
         Err(EvidenceError::Pending(detail)) => build(
             body.proof_id,
-            known.map(|r| r.proof_id),
+            known_proof_id,
             content_hash,
             SnapshotVerifyStatus::Pending,
             detail,
@@ -117,7 +123,7 @@ pub(super) async fn verify_proof_bundle(
             tracing::error!(content_hash = %content_hash, "verify_proof_bundle: {detail}");
             build(
                 body.proof_id,
-                known.map(|r| r.proof_id),
+                known_proof_id,
                 content_hash,
                 SnapshotVerifyStatus::Invalid,
                 "Stored snapshot evidence is inconsistent with the covering checkpoint.",

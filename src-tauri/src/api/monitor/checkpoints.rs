@@ -34,8 +34,15 @@ const MAX_LIMIT: i64 = 200;
 /// SLH-DSA signature, the append witness and the anchor digest, so a third
 /// party can recompute the three `checkpoint_v6` digests, verify the signature
 /// under a key it pinned itself, check the append path and recompute
-/// `anchor_hash`, without trusting this server. Same field set as a checkpoint
-/// bundle (`docs/checkpoint-bundle-schema.md`, v6).
+/// `anchor_hash`, without trusting this server.
+///
+/// It carries the same signed values as a v6 checkpoint bundle
+/// (`docs/checkpoint-bundle-schema.md`) in a different layout: here the
+/// checkpoint fields are flattened camelCase and the append witness is
+/// `appendLeaf` plus `appendPath` (`{path_elements, path_indices}`), where the
+/// bundle nests snake_case objects (`checkpoint.*`, `append.append_siblings`,
+/// `append.append_bits`). A consumer cannot read one with the other's field
+/// paths.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointSummary {
@@ -43,8 +50,10 @@ pub struct CheckpointSummary {
     pub checkpoint: crate::anchoring::own_checkpoint::CheckpointEvidence,
     pub append_leaf: String,
     pub append_path: serde_json::Value,
-    /// 64-char lowercase hex: `OLY:CHECKPOINT_ANCHOR:V3`, externally anchored
-    /// (RFC 3161 / Rekor / OTS).
+    /// 64-char lowercase hex: `OLY:CHECKPOINT_ANCHOR:V3`, the digest this node
+    /// submits for external anchoring (RFC 3161 / Rekor / OTS) when anchor
+    /// backends are configured. Its presence does not mean any anchor
+    /// receipt exists.
     pub anchor_hash: String,
     pub ed25519_pubkey_hex: Option<String>,
     pub ed25519_signature_hex: Option<String>,

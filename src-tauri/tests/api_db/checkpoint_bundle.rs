@@ -158,7 +158,7 @@ async fn bundle_returns_409_for_a_checkpoint_without_ed25519() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("test pool");
     let shard = common::unique_id("bundle-no-ed25519");
-    let id = insert_format3_checkpoint(&pool, &shard, None, &"ab".repeat(64)).await;
+    let id = insert_format3_checkpoint(&pool, &shard, None, &well_formed_sig()).await;
 
     let detail = admin_conflict_detail(h, id).await;
     assert!(
@@ -168,19 +168,73 @@ async fn bundle_returns_409_for_a_checkpoint_without_ed25519() {
 }
 
 #[tokio::test]
-async fn bundle_returns_409_for_a_malformed_stored_pq_signature() {
+async fn bundle_returns_409_for_a_pq_signature_from_an_untrusted_key() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("test pool");
-    let shard = common::unique_id("bundle-bad-pq");
-    // 64 bytes where SLH-DSA-SHA2-256s needs 29,792: refused at decode, before
-    // any key lookup or signature check.
-    let id = insert_format3_checkpoint(&pool, &shard, Some(("00", "00")), &"ab".repeat(64)).await;
+    let shard = common::unique_id("bundle-untrusted-pq");
+    // Well-formed (migration 0066 refuses a malformed one), but key ID 0x22..
+    // is neither pinned nor this node's key: refused at key lookup, before
+    // any signature check, and never served.
+    let id = insert_format3_checkpoint(&pool, &shard, Some(("00", "00")), &well_formed_sig()).await;
 
     let detail = admin_conflict_detail(h, id).await;
     assert!(
-        detail.contains("checkpoint PQ signature must be"),
-        "409 must come from the signature decode, got: {detail:?}"
+        detail.contains("CHECKPOINT_PQ_TRUSTED_KEYS")
+            || detail.contains("pinned checkpoint PQ key"),
+        "409 must come from the signer-key lookup, got: {detail:?}"
     );
+}
+
+#[tokio::test]
+async fn format3_rows_must_carry_every_signed_field() {
+    let h = common::boot().await;
+    let pool = PgPool::connect(&h.database_url).await.expect("test pool");
+    let shard = common::unique_id("bundle-null-field");
+    let id = insert_format3_checkpoint(&pool, &shard, None, &well_formed_sig()).await;
+    for (column, sql) in [
+        (
+            "transition_original_root",
+            "UPDATE own_checkpoints SET transition_original_root = NULL WHERE id = $1",
+        ),
+        (
+            "transition_leaf",
+            "UPDATE own_checkpoints SET transition_leaf = NULL WHERE id = $1",
+        ),
+        (
+            "transition_path",
+            "UPDATE own_checkpoints SET transition_path = NULL WHERE id = $1",
+        ),
+        (
+            "blake3_smt_root",
+            "UPDATE own_checkpoints SET blake3_smt_root = NULL WHERE id = $1",
+        ),
+    ] {
+        let e = sqlx::query(sql)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect_err("a NULL signed field must violate the format-3 check");
+        assert!(
+            e.to_string().contains("own_checkpoints_v2_scope_check"),
+            "{column}: {e}"
+        );
+    }
+    let e = sqlx::query(
+        "UPDATE own_checkpoints SET pq_signature = pq_signature - 'signature_hex' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect_err("a signature object without signature_hex must be refused");
+    assert!(
+        e.to_string().contains("own_checkpoints_v2_scope_check"),
+        "{e}"
+    );
+}
+
+/// The length SLH-DSA-SHA2-256s requires; the bytes are not a valid signature.
+fn well_formed_sig() -> String {
+    "ab".repeat(29_792)
 }
 
 #[tokio::test]
