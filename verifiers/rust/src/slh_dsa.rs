@@ -6,8 +6,9 @@
 //! Every post-quantum signature Olympus produces is a pure (not pre-hash)
 //! SLH-DSA-SHA2-256s signature whose FIPS 205 context string is the statement's
 //! domain tag (ADR-0048). This module is the one place this crate checks such a
-//! signature; the statement-specific verifiers re-derive their message and
-//! context and call [`verify_sha2_256s`].
+//! signature. Nothing here calls it yet: the statement-specific verifiers for
+//! ADR-0048 steps 3 and 4 will re-derive their message and context and call
+//! [`verify_sha2_256s`].
 
 use slh_dsa::{Sha2_256s, Signature, VerifyingKey};
 use thiserror::Error;
