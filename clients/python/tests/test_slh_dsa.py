@@ -114,3 +114,53 @@ def test_backend_failure_is_distinct_from_invalid_signature(monkeypatch, tmp_pat
         verify_slh_dsa_sha2_256s(
             bytes(64), b"m", bytes(29_792), b"c", openssl=tmp_path / "openssl"
         )
+
+
+def test_sbt_pq_shared_vector():
+    from olympus_manifest.slh_dsa import (
+        sbt_pq_issue_message,
+        sbt_pq_key_id,
+        sbt_pq_revoke_message,
+        sbt_quorum_v3_message,
+        verify_sbt_issue_pq,
+        verify_sbt_revoke_pq,
+    )
+
+    v = json.loads(VECTOR_PATH.with_name("sbt_pq_v1.json").read_text(encoding="utf-8"))
+    key = bytes.fromhex(v["issuer_public_key_hex"])
+    key_id = bytes.fromhex(v["issuer_key_id_hex"])
+    commit_id = bytes.fromhex(v["commit_id_hex"])
+    at = v["revoke"]["revoked_at_unix"]
+    assert sbt_pq_key_id(key) == key_id
+    assert sbt_pq_issue_message(key_id, commit_id).hex() == v["issue"]["digest_hex"]
+    assert sbt_pq_revoke_message(key_id, commit_id, at).hex() == v["revoke"]["digest_hex"]
+    assert sbt_pq_revoke_message(key_id, commit_id, at + 1).hex() != v["revoke"]["digest_hex"]
+
+    q = v["quorum"]
+    roster = [bytes.fromhex(k) for k in q["canonical_roster_hex"]]
+    assert sbt_quorum_v3_message(commit_id, q["threshold"], roster).hex() == q["digest_hex"]
+    shuffled = list(reversed(roster)) + [roster[0]]
+    assert sbt_quorum_v3_message(commit_id, q["threshold"], shuffled).hex() == q["digest_hex"]
+    with pytest.raises(ValueError, match="outside"):
+        sbt_quorum_v3_message(commit_id, 1, roster)
+    with pytest.raises(ValueError, match="two distinct"):
+        sbt_quorum_v3_message(commit_id, 2, [roster[0], roster[0]])
+
+    issued = bytes.fromhex(v["issue"]["signature_hex"])
+    revoked = bytes.fromhex(v["revoke"]["signature_hex"])
+    # The key-ID guard fires before any backend call (openssl="" is never run).
+    assert not verify_sbt_issue_pq(
+        key, flip_first_byte(key_id), issued, commit_id=commit_id, openssl=""
+    )
+
+    openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
+    if not openssl:
+        pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
+    assert verify_sbt_issue_pq(key, key_id, issued, commit_id=commit_id, openssl=openssl)
+    assert verify_sbt_revoke_pq(
+        key, key_id, revoked, commit_id=commit_id, revoked_at_unix=at, openssl=openssl
+    )
+    assert not verify_sbt_issue_pq(key, key_id, revoked, commit_id=commit_id, openssl=openssl)
+    assert not verify_sbt_revoke_pq(
+        key, key_id, revoked, commit_id=commit_id, revoked_at_unix=at + 1, openssl=openssl
+    )
