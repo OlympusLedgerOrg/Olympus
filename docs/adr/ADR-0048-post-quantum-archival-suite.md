@@ -522,13 +522,18 @@ measured here", and this ADR required one before first emission.
   quorum credential is 66.1 KB against 120.4 KB.
 - Signing takes the same time for both sets (about 0.4 s); verification
   costs 0.17 ms more at 256s.
-- At the cron's ceiling of one checkpoint per shard every 300 s, each node
-  storing the rows holds about 2.9 GB a year more per busy shard in today's
-  hex JSONB encoding, half that as raw bytes.
+- The checkpoint cron emits a new row only when a shard's tree has grown,
+  at most once per `OLYMPUS_ANCHOR_INTERVAL_SECS`. Per shard, each node
+  storing the rows holds about 0.24 GB a year more at the 3600 s default,
+  2.9 GB at the 300 s cadence in `.env.example`, and 14 GB at the cron's
+  60 s floor, in today's hex JSONB encoding; raw bytes halve each figure.
 
 These are kilobytes per artifact that a person downloads, attaches to a
-filing or verifies offline, and one or two gigabytes a year on the busiest
-possible shard. None is a constraint for a desktop ledger node.
+filing or verifies offline, and a quarter of a gigabyte a year per shard at
+the default cadence. Only an operator who runs the 60 s floor on a shard that
+grows every minute reaches double-digit gigabytes a year, and that operator
+can halve it by storing raw bytes. None is a constraint for a desktop ledger
+node at the default.
 
 **Why 256s is not a label.** The collision argument holds for what it covers:
 neither set raises the ~85-bit generic quantum collision bound, and that bound
