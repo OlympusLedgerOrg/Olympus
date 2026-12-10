@@ -564,3 +564,18 @@ artifact-class table and §2 are amended to match in the same change.
 Storing `pq_signature` as raw bytes rather than hex JSON would halve the
 storage figure; that is an encoding decision for the wire v5 / bundle v6
 format, not for this amendment.
+
+## Implementation progress
+
+Step 3 (SBT issuers), landing as a PR stack: every credential carries an
+SLH-DSA-SHA2-256s issue leg and, once revoked, a revoke leg beside its BJJ
+signatures (`OLY:SBT:PQ:ISSUE:V1`, `OLY:SBT:PQ:REVOKE:V1`, migration 0066),
+and quorum credentials pin a post-quantum roster and `OLY:SBT:QUORUM:V3`
+approvals (migration 0067). The BJJ legs stay, and both are required, as
+ADR-0046 requires for hybrid checkpoints. The suite is 256s, matching the
+checkpoint key; the
+[2026-12-10 amendment](#amendment-2026-12-10-slh-dsa-sha2-256s) settled it. Issuer keys verify
+against the static pins in `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, with no
+rotation, until the ADR-0041 amendment gives trusted issuers a
+post-quantum key. Trust-list signers remain BJJ until that amendment.
+`docs/sbt-deployment.md` describes the formats.
