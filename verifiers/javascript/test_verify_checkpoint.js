@@ -325,7 +325,12 @@ assert.match(wrongKey.err, /key_id_mismatch/);
 const v5 = cli({ ...bundle, schema: "olympus-checkpoint-bundle/v5" });
 assert.equal(v5.status, 2);
 assert.match(v5.err, /predates the BLAKE3 snapshot tree/);
-assert.equal(cli(bundle, "AB".repeat(64)).status, 2);
+const upper = cli(bundle, "AB".repeat(64));
+assert.equal(upper.status, 2);
+assert.match(
+  upper.err,
+  /--pq-public-key must be 128 lowercase hexadecimal characters/,
+);
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log("PASS  CLI exit codes 0 / 1 / 2");
 
