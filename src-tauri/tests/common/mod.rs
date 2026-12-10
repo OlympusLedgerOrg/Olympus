@@ -321,6 +321,7 @@ async fn init() -> Booted {
         bootstrap_result.bjj_authority_key,
     )));
     state.bjj_authority_pubkey = Some(bootstrap_result.bjj_authority_pubkey);
+    state.credential_pq_key = bootstrap_result.credential_pq_key.clone();
     state.bjj_trusted_issuers = trusted;
     // Mirrors `startup/` / bin/olympus-server.rs: without this, every
     // redactable upload (any valid-UTF-8 text, PDF, or OOXML body —

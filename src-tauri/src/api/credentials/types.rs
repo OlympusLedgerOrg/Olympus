@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 
+use super::pq::CredentialPqWire;
 use crate::quorum::{self, QuorumSigner};
 
 /// Reserved key inside a credential's `details` object carrying the signed
@@ -70,6 +71,12 @@ pub(super) struct CredentialRow {
     // Federation quorum columns (migration 0032). NULL on single-sig rows.
     pub(super) quorum_threshold: Option<i32>,
     pub(super) quorum_signers: Option<serde_json::Value>,
+    // ADR-0048 step 3 SLH-DSA legs (migration 0066). NULL on older rows.
+    pub(super) issued_pq_signature: Option<sqlx::types::Json<CredentialPqWire>>,
+    pub(super) revoked_pq_signature: Option<sqlx::types::Json<CredentialPqWire>>,
+    // OLY:SBT:QUORUM:V3 roster and approvals (migration 0067).
+    pub(super) quorum_pq_roster: Option<serde_json::Value>,
+    pub(super) quorum_pq_approvals: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -97,6 +104,10 @@ struct QuorumView {
     total_signers: usize,
     /// The pinned signer set (BJJ pubkey coordinates).
     signers: Vec<QuorumSigner>,
+    /// The pinned OLY:SBT:QUORUM:V3 roster: one SLH-DSA public key (hex) per
+    /// signer. The approvals themselves are served by the verify endpoint's
+    /// counts, like the BJJ co-signatures.
+    pq_roster: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,6 +123,12 @@ pub(super) struct CredentialView {
     issuer_pubkey: Option<SignaturePayload>, // reused shape: (x, y) but `s` always empty
     issued_signature: Option<SignaturePayload>,
     revoked_signature: Option<SignaturePayload>,
+    /// SLH-DSA-SHA2-256s issuer signature (ADR-0048 step 3), required beside
+    /// `issued_signature`.
+    issued_pq_signature: Option<CredentialPqWire>,
+    /// SLH-DSA-SHA2-256s revocation signature, required beside
+    /// `revoked_signature`.
+    revoked_pq_signature: Option<CredentialPqWire>,
     /// Pedersen commitment over `details`. Present iff the row was issued
     /// with `commit: true`; `details` in that case is an empty object and
     /// the cleartext is held only by the original opener.
@@ -171,6 +188,7 @@ impl From<CredentialRow> for CredentialView {
                 threshold,
                 total_signers: signers.len(),
                 signers,
+                pq_roster: r.quorum_pq_roster.clone(),
             }
         });
         CredentialView {
@@ -185,6 +203,8 @@ impl From<CredentialRow> for CredentialView {
             issuer_pubkey,
             issued_signature,
             revoked_signature,
+            issued_pq_signature: r.issued_pq_signature.map(|j| j.0),
+            revoked_pq_signature: r.revoked_pq_signature.map(|j| j.0),
             commitment,
             quorum,
         }
@@ -223,6 +243,10 @@ mod tests {
             commitment_version: None,
             quorum_threshold: None,
             quorum_signers: None,
+            issued_pq_signature: None,
+            revoked_pq_signature: None,
+            quorum_pq_roster: None,
+            quorum_pq_approvals: None,
         }
     }
 

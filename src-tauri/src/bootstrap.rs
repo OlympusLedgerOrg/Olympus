@@ -13,6 +13,10 @@ const SYSTEM_EMAIL: &str = "system@olympus.local";
 pub struct BootstrapResult {
     pub bjj_authority_key: [u8; 32],
     pub bjj_authority_pubkey: BabyJubJubPubKey,
+    /// SLH-DSA credential signing key (ADR-0048 step 3), resolved after the
+    /// BJJ authority because the development key derives from it.
+    pub credential_pq_key:
+        Option<std::sync::Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
     /// Secrets that this bootstrap *freshly created* and that the operator
     /// has no other way to recover (the raw API key is only the hash in DB;
     /// the BJJ private key is never persisted). Set only when the
@@ -76,10 +80,23 @@ pub async fn run(pool: &PgPool) -> Option<BootstrapResult> {
         None
     };
 
-    if let Some(ref b) = bjj {
-        if let Err(e) = ensure_system_sbt(pool, &b.bjj_authority_key, &b.bjj_authority_pubkey).await
-        {
-            tracing::warn!("bootstrap: SBT mint: {e}");
+    let mut bjj = bjj;
+    if let Some(ref mut b) = bjj {
+        b.credential_pq_key = resolve_credential_pq_key(b).await;
+        match b.credential_pq_key.as_deref() {
+            Some(pq_key) => {
+                if let Err(e) =
+                    ensure_system_sbt(pool, &b.bjj_authority_key, &b.bjj_authority_pubkey, pq_key)
+                        .await
+                {
+                    tracing::warn!("bootstrap: SBT mint: {e}");
+                }
+            }
+            None => tracing::warn!(
+                "bootstrap: no SLH-DSA credential key ({}), so no authority SBT is minted \
+                 and credential issuance answers 503",
+                crate::api::credentials::pq::KEY_FILE_ENV
+            ),
         }
     }
 
@@ -273,6 +290,7 @@ async fn ensure_bjj_authority(pool: &PgPool) -> Result<BootstrapResult, String> 
         return Ok(BootstrapResult {
             bjj_authority_key: key,
             bjj_authority_pubkey: pubkey,
+            credential_pq_key: None,
             freshly_generated: FreshlyGenerated::default(),
         });
     }
@@ -341,6 +359,7 @@ async fn ensure_bjj_authority(pool: &PgPool) -> Result<BootstrapResult, String> 
                                     return Ok(BootstrapResult {
                                         bjj_authority_key: key,
                                         bjj_authority_pubkey: pubkey,
+                                        credential_pq_key: None,
                                         freshly_generated: FreshlyGenerated::default(),
                                     });
                                 }
@@ -405,6 +424,7 @@ async fn ensure_bjj_authority(pool: &PgPool) -> Result<BootstrapResult, String> 
                     return Ok(BootstrapResult {
                         bjj_authority_key: key,
                         bjj_authority_pubkey: derived,
+                        credential_pq_key: None,
                         freshly_generated: FreshlyGenerated::default(),
                     });
                 }
@@ -459,6 +479,7 @@ async fn ensure_bjj_authority(pool: &PgPool) -> Result<BootstrapResult, String> 
     Ok(BootstrapResult {
         bjj_authority_key: key,
         bjj_authority_pubkey: pubkey,
+        credential_pq_key: None,
         // Freshly-generated this run — surface to the GUI via
         // `take_initial_secrets` so the operator can copy + persist it.
         // In dev, subsequent restarts load from the keychain (or the DB
@@ -914,6 +935,33 @@ pub async fn ensure_authority_registry_row(
     }
 }
 
+/// Resolve the SLH-DSA credential key off the runtime (key derivation and the
+/// import probe are slow) and publish its public half for local verification.
+async fn resolve_credential_pq_key(
+    b: &BootstrapResult,
+) -> Option<std::sync::Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>> {
+    let bjj_key = zeroize::Zeroizing::new(b.bjj_authority_key);
+    let resolved = tokio::task::spawn_blocking(move || {
+        crate::api::credentials::pq::resolve_signing_key(&bjj_key)
+    })
+    .await;
+    match resolved {
+        Ok(Ok(Some(key))) => {
+            crate::api::credentials::pq::register_local_key(&b.bjj_authority_pubkey, &key);
+            Some(std::sync::Arc::new(key))
+        }
+        Ok(Ok(None)) => None,
+        Ok(Err(e)) => {
+            tracing::error!("bootstrap: credential SLH-DSA key: {e}");
+            None
+        }
+        Err(e) => {
+            tracing::error!("bootstrap: credential SLH-DSA key task: {e}");
+            None
+        }
+    }
+}
+
 /// Mint the system authority SBT on first launch (idempotent).
 ///
 /// Audit H-8: previously inserted with NULL signature columns — a
@@ -928,11 +976,15 @@ async fn ensure_system_sbt(
     pool: &PgPool,
     bjj_priv: &[u8; 32],
     bjj_pubkey: &BabyJubJubPubKey,
+    pq_key: &olympus_crypto::signature_envelope::SlhDsaSigningKey,
 ) -> Result<(), sqlx::Error> {
+    // ADR-0048 step 3: a row without the SLH-DSA leg (minted before migration
+    // 0066) no longer verifies, so it does not count; a fresh one is minted.
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM key_credentials
          WHERE issuer = 'olympus:system' AND credential_type = 'authority_sbt'
-           AND sbt_nontransferable = true AND revoked_at IS NULL)",
+           AND sbt_nontransferable = true AND revoked_at IS NULL
+           AND issued_pq_signature IS NOT NULL)",
     )
     .fetch_one(pool)
     .await?;
@@ -984,18 +1036,33 @@ async fn ensure_system_sbt(
     let sig_r8x = fr_to_decimal(&sig.r8x);
     let sig_r8y = fr_to_decimal(&sig.r8y);
     let sig_s = fr_to_decimal(&sig.s);
+    let pq_signature = {
+        use rand::RngCore;
+        let mut randomizer = zeroize::Zeroizing::new([0u8; 32]);
+        rand::rngs::OsRng
+            .try_fill_bytes(randomizer.as_mut())
+            .map_err(|e| sqlx::Error::Protocol(format!("SLH-DSA randomness: {e}")))?;
+        let signed = olympus_crypto::sbt_pq::sign_sbt_issue(pq_key, &commit_id_bytes, &randomizer)
+            .map_err(|e| sqlx::Error::Protocol(format!("SLH-DSA sign failed: {e}")))?;
+        crate::api::credentials::pq::CredentialPqWire {
+            key_id_hex: hex::encode(signed.key_id),
+            signature_hex: hex::encode(signed.signature),
+        }
+    };
 
     sqlx::query(
         "INSERT INTO key_credentials (
              id, holder_key, credential_type, issued_at, issuer,
              sbt_nontransferable, commit_id, details,
              issuer_pubkey_x, issuer_pubkey_y,
-             issued_sig_r8x, issued_sig_r8y, issued_sig_s
+             issued_sig_r8x, issued_sig_r8y, issued_sig_s,
+             issued_pq_signature
          ) VALUES (
              $1, $2, 'authority_sbt', $3, 'olympus:system',
              true, $4, $5,
              $6, $7,
-             $8, $9, $10
+             $8, $9, $10,
+             $11
          )",
     )
     .bind(&cred_id)
@@ -1008,6 +1075,7 @@ async fn ensure_system_sbt(
     .bind(&sig_r8x)
     .bind(&sig_r8y)
     .bind(&sig_s)
+    .bind(sqlx::types::Json(&pq_signature))
     .execute(pool)
     .await?;
 
