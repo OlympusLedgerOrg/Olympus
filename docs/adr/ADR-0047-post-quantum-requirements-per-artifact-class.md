@@ -81,11 +81,11 @@ ADR's digest bound and verifier gates still apply.
 | Peer checkpoint and federation gossip | Future re-verification, peer authenticity | BJJ statement plus a Tor onion identity (Ed25519) | SLH-DSA-SHA2-256s sidecar, and a post-quantum peer key in the peer registry | Federation receiver policy: a missing leg is a refusal, not a downgrade. |
 | Checkpoint bundle (`olympus-checkpoint-bundle/v4`, v5 after ADR-0045) | Future re-verification | Ed25519, BJJ statement, BLAKE3 anchor | The checkpoint's SLH-DSA leg, carried in the bundle | Bundle verifier, Rust and JavaScript. |
 | Record (zk) bundle, standalone | Future re-verification | BJJ `snapshot_sig` plus the inclusion proof | The ADR-0046 checkpoint signature (and key ID) over the root statement and both attestation statements, re-carried with the path; no per-record signature | Bundle verifier. |
-| Dataset header and sidecar (`olympus-manifest`) | Future re-verification | Ed25519 on the live path; separate pinned hybrid API | ML-DSA-65 operational leg plus SLH-DSA-256s archival leg; **both** keys pinned | `DatasetHeader::verify`, the CLI, and the JavaScript verifier. |
+| Dataset header and sidecar (`olympus-manifest`) | Future re-verification | Ed25519 on the live path; separate pinned hybrid API | ML-DSA-65 operational leg plus SLH-DSA-SHA2-256s archival leg; **both** keys pinned | `DatasetHeader::verify`, the CLI, and the JavaScript verifier. |
 | Redaction bundle | Future re-verification of the release decision | Ed25519 over the segment table, Pedersen and Poseidon commitments | SLH-DSA-SHA2-256s over the release statement | Redaction verifier. The **confidentiality** of the hidden content is a separate requirement this ADR does not meet (§4, §"Non-goals"). |
-| SBT credential | Future re-verification and authorization | BJJ EdDSA over a `BLAKE3-XOF`-derived scalar (`m = BLAKE3-XOF(64) mod l`) | An issuer SLH-DSA-256s leg over the credential statement; ML-DSA-65 optional per signer. **Superseded for the final format by ADR-0048**: SLH-DSA-SHA2-256s only, and an issuer signature cannot stand in for M-of-N approvals. | Trusted issuers (ADR-0041) plus the credential verifier. |
+| SBT credential | Future re-verification and authorization | BJJ EdDSA over a `BLAKE3-XOF`-derived scalar (`m = BLAKE3-XOF(64) mod l`) | An issuer SLH-DSA-SHA2-256s leg over the credential statement; ML-DSA-65 optional per signer. **Superseded for the final format by ADR-0048**: SLH-DSA-SHA2-256s only, and an issuer signature cannot stand in for M-of-N approvals. | Trusted issuers (ADR-0041) plus the credential verifier. |
 | Trust list (`TrustListSnapshotV1`, ADR-0041) | Future re-verification | BJJ EdDSA approvals over the 32-byte `snapshot_digest` | SLH-DSA-SHA2-256s over the same digest | Trust and quorum resolution, with pinned approval signers. |
-| Federation quorum co-signature | Future re-verification | Explicit BJJ M-of-N set (the authoritative check) | ML-DSA-65 per signer (3,309 B each) **or** one issuer SLH-DSA-256s over the credential; never N × 30 KB by default. **Superseded for the final format by ADR-0048**, which requires explicit post-quantum approvals by M distinct roster members. | Credential verifier. |
+| Federation quorum co-signature | Future re-verification | Explicit BJJ M-of-N set (the authoritative check) | ML-DSA-65 per signer (3,309 B each) **or** one issuer SLH-DSA-SHA2-256s over the credential; never N × 30 KB by default. **Superseded for the final format by ADR-0048**, which requires explicit post-quantum approvals by M distinct roster members. | Credential verifier. |
 | Signed admin request (`SignedRequestV1`) | Neither — live authorization (five-minute freshness, replay cache) | Ed25519 | None. If a hybrid leg is carried, both keys must be pinned. | Signed-request middleware. |
 | Operator identity and API key | Neither — live authentication | API key derived from the BJJ private key; the BJJ **public** key is stored | None for the format. Identities must be re-rooted or rotated at the transition. | Authentication plus a rotation plan (open question). |
 | Ceremony and protocol manifest | Future re-verification | Manifest digests with contributor and coordinator signatures | SLH-DSA-SHA2-256s over the manifest digest | Production ceremony gate. |
@@ -158,8 +158,8 @@ Two consequences follow, and they are the point of this section.
 
 1. **A post-quantum signature cannot raise this ceiling.** It stops a forged
    key; it does not make a 256-bit digest collision-resistant at 128 bits.
-   This text first concluded that SLH-DSA-256s over a 256-bit digest "buys a
-   label, not the property". That is true of the collision bound only. A
+   This text first concluded that SLH-DSA-SHA2-256s over a 256-bit digest
+   "buys a label, not the property". That is true of the collision bound only. A
    collision helps an attacker who authored both inputs; substituting a
    record someone else committed needs a second preimage (about 2^128 under
    Grover), and a forged signature defeats every record at once. Category 5

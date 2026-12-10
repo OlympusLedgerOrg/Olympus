@@ -9,8 +9,8 @@ before first emission") asked for. The result is recorded in the
 ## Method
 
 A standalone Rust program (its source is under [Reproducing](#reproducing);
-it is not a workspace member because it needs `flate2`, which Olympus does not
-depend on) used RustCrypto `slh-dsa =0.2.0`, the version
+it is a one-off measurement, so it lives here rather than in the workspace)
+used RustCrypto `slh-dsa =0.2.0`, the version
 `olympus-crypto` pins, with the production call shape: hedged signing of a
 32-byte message under the `OLY:CHECKPOINT:PQ:V1` FIPS 205 context. Release
 build, Rust 1.95, one 4-core Intel Xeon at 2.10 GHz (cloud container).
@@ -83,8 +83,7 @@ ingests during office hours only, or in batches, emits far fewer rows.
 ## Reproducing
 
 The program below is the one that produced these numbers. Put it in a
-scratch crate outside this repository (it needs `flate2`, which Olympus does
-not depend on) and run `cargo run --release`.
+scratch crate outside this repository and run `cargo run --release`.
 
 - **Sample values.** Every decimal field element is a `1` followed by 75
   random digits, and every hex field is random bytes of the schema's width,
