@@ -125,6 +125,13 @@ pub(super) async fn issue_credential(
         )
     })?;
 
+    let pq_key = state.credential_pq_key.clone().ok_or_else(|| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SLH-DSA credential key not loaded — set OLYMPUS_CREDENTIAL_PQ_KEY_FILE",
+        )
+    })?;
+
     let issued_at_unix = chrono::Utc::now().timestamp();
 
     // Signed expiry (details.expires_at). The param is injected into
@@ -229,6 +236,16 @@ pub(super) async fn issue_credential(
     let msg_fr = digest_to_fr(&commit_id_bytes);
     let sig = baby_jubjub::sign(&bjj_key, msg_fr)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("BJJ sign: {e}")))?;
+    // ADR-0048 step 3: the SLH-DSA leg over the same commit_id. Verification
+    // requires both.
+    let pq_sig = super::pq::sign_issue(std::sync::Arc::clone(&pq_key), commit_id_bytes)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("SLH-DSA sign: {e}"),
+            )
+        })?;
 
     let id = Uuid::new_v4().to_string();
     let issuer = body
@@ -261,6 +278,7 @@ pub(super) async fn issue_credential(
                 pool,
                 &bjj_key,
                 bjj_pubkey,
+                &pq_key,
                 &commit_id_bytes,
                 body.quorum_threshold,
                 &body.holder_key,
@@ -274,9 +292,14 @@ pub(super) async fn issue_credential(
     } else {
         None
     };
-    let (q_threshold, q_signers): (Option<i32>, Option<serde_json::Value>) = match &quorum_built {
-        Some(q) => (Some(q.threshold), Some(q.signers_json.clone())),
-        None => (None, None),
+    let (q_threshold, q_signers, q_pq_roster, q_pq_approvals) = match &quorum_built {
+        Some(q) => (
+            Some(q.threshold),
+            Some(q.signers_json.clone()),
+            Some(q.pq_roster_json.clone()),
+            Some(q.pq_approvals_json.clone()),
+        ),
+        None => (None, None, None, None),
     };
 
     // Red-team: the UNIQUE constraint on `commit_id` (migration 0040)
@@ -295,11 +318,13 @@ pub(super) async fn issue_credential(
               issuer_pubkey_x, issuer_pubkey_y,
               issued_sig_r8x, issued_sig_r8y, issued_sig_s,
               commitment_x, commitment_y, commitment_version,
-              quorum_threshold, quorum_signers)
+              quorum_threshold, quorum_signers, issued_pq_signature,
+              quorum_pq_roster, quorum_pq_approvals)
          VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7,
                  $8, $9, $10, $11, $12,
                  $13, $14, $15,
-                 $16, $17)
+                 $16, $17, $18,
+                 $19, $20)
          ON CONFLICT (commit_id) DO NOTHING
          RETURNING id",
     )
@@ -320,6 +345,9 @@ pub(super) async fn issue_credential(
     .bind(cv_param)
     .bind(q_threshold)
     .bind(&q_signers)
+    .bind(sqlx::types::Json(&pq_sig))
+    .bind(&q_pq_roster)
+    .bind(&q_pq_approvals)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;

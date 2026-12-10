@@ -133,3 +133,104 @@ def verify_checkpoint_pq(
     return verify_slh_dsa_sha2_256s(
         public_key, message, signature, _CHECKPOINT_CONTEXT, openssl=openssl
     )
+
+
+# ADR-0048 step 3: SLH-DSA-SHA2-256s credential (SBT) signatures.
+_SBT_KEY_DOMAIN = b"OLY:SBT:PQ:KEY:V1"
+_SBT_ISSUE_CONTEXT = b"OLY:SBT:PQ:ISSUE:V1"
+_SBT_REVOKE_CONTEXT = b"OLY:SBT:PQ:REVOKE:V1"
+_SBT_QUORUM_CONTEXT = b"OLY:SBT:QUORUM:V3"
+_SUITE_LP = len(_CHECKPOINT_SUITE).to_bytes(4, "big") + _CHECKPOINT_SUITE
+
+
+def _require(value: bytes, length: int, what: str) -> None:
+    if not isinstance(value, bytes) or len(value) != length:
+        raise ValueError(f"{what} must be {length} bytes")
+
+
+def sbt_pq_key_id(public_key: bytes) -> bytes:
+    """BLAKE3("OLY:SBT:PQ:KEY:V1" || public key): the key ID a credential names."""
+    _require(public_key, 64, "SLH-DSA-SHA2-256s public key")
+    return blake3(_SBT_KEY_DOMAIN + public_key).digest()
+
+
+def sbt_pq_issue_message(key_id: bytes, commit_id: bytes) -> bytes:
+    """The issuer-signature digest over a raw 32-byte commit_id."""
+    _require(key_id, 32, "Key ID")
+    _require(commit_id, 32, "commit_id")
+    return blake3(_SBT_ISSUE_CONTEXT + _SUITE_LP + key_id + commit_id).digest()
+
+
+def sbt_pq_revoke_message(key_id: bytes, commit_id: bytes, revoked_at_unix: int) -> bytes:
+    """The revocation-signature digest; the time is a signed 64-bit integer."""
+    _require(key_id, 32, "Key ID")
+    _require(commit_id, 32, "commit_id")
+    return blake3(
+        _SBT_REVOKE_CONTEXT
+        + _SUITE_LP
+        + key_id
+        + commit_id
+        + revoked_at_unix.to_bytes(8, "big", signed=True)
+    ).digest()
+
+
+def sbt_quorum_v3_message(claim_id: bytes, threshold: int, roster: list) -> bytes:
+    """The OLY:SBT:QUORUM:V3 approval (ADR-0048 Quorum approvals).
+
+    The roster is deduplicated and sorted. A threshold outside 2..=N, or fewer
+    than two distinct keys, raises ValueError as the producer refuses it.
+    """
+    _require(claim_id, 32, "claim_id")
+    for key in roster:
+        _require(key, 64, "Roster key")
+    members = sorted(set(roster))
+    if len(members) < 2:
+        raise ValueError("SBT quorum roster needs two distinct members")
+    if not 2 <= threshold <= len(members):
+        raise ValueError(f"SBT quorum threshold {threshold} is outside 2..={len(members)}")
+    body = b"".join(_SUITE_LP + len(key).to_bytes(4, "big") + key for key in members)
+    return blake3(
+        _SBT_QUORUM_CONTEXT
+        + len(claim_id).to_bytes(4, "big")
+        + claim_id
+        + threshold.to_bytes(4, "big")
+        + len(members).to_bytes(4, "big")
+        + body
+    ).digest()
+
+
+def verify_sbt_issue_pq(
+    public_key: bytes,
+    key_id: bytes,
+    signature: bytes,
+    *,
+    commit_id: bytes,
+    openssl: Union[str, Path],
+) -> bool:
+    """Verify a credential's SLH-DSA issuer signature under a pinned key."""
+    _require(signature, 29_792, "SLH-DSA-SHA2-256s signature")
+    if sbt_pq_key_id(public_key) != key_id:
+        return False
+    message = sbt_pq_issue_message(key_id, commit_id)
+    return verify_slh_dsa_sha2_256s(
+        public_key, message, signature, _SBT_ISSUE_CONTEXT, openssl=openssl
+    )
+
+
+def verify_sbt_revoke_pq(
+    public_key: bytes,
+    key_id: bytes,
+    signature: bytes,
+    *,
+    commit_id: bytes,
+    revoked_at_unix: int,
+    openssl: Union[str, Path],
+) -> bool:
+    """Verify a credential's SLH-DSA revocation signature under a pinned key."""
+    _require(signature, 29_792, "SLH-DSA-SHA2-256s signature")
+    if sbt_pq_key_id(public_key) != key_id:
+        return False
+    message = sbt_pq_revoke_message(key_id, commit_id, revoked_at_unix)
+    return verify_slh_dsa_sha2_256s(
+        public_key, message, signature, _SBT_REVOKE_CONTEXT, openssl=openssl
+    )

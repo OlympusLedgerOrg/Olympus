@@ -31,11 +31,6 @@ pub mod snapshot_tree;
 /// this crate re-derives can also be authenticated rather than trusted.
 pub mod eddsa;
 
-/// Independent offline verifier for the SBT credential M-of-N quorum
-/// (`OLY:SBT:QUORUM:V2`) — re-derives the full co-sign pre-image and re-runs the
-/// member-only, distinct, threshold-gated counting (audit L6).
-pub mod sbt_quorum;
-
 /// ADR-0030 V3 signed-Merkle redaction bundle offline verifier (Phase 3).
 pub mod redaction;
 

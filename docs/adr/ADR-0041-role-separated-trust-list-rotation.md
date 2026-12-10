@@ -1,7 +1,7 @@
 # ADR-0041: Role-separated trust-list rotation, quorum enforcement, and signer activation
 
 - **Status:** Proposed (2026-07-21)
-- **Amendments:** [Amendment 1](#amendment-1-post-quantum-only-keys-2026-12-10), post-quantum-only keys, proposed 2026-12-10.
+- **Amendments:** [Amendment 1](#amendment-1-post-quantum-only-keys-2026-12-10), post-quantum-only keys, accepted by the owner 2026-12-10.
 - **Decision owners:** Olympus maintainers
 - **Security boundary:** BJJ authority acceptance and local signing-key activation
 - **Builds on:**
@@ -659,7 +659,7 @@ Until then, the current mechanism remains manually distributed startup configura
 
 ## Amendment 1: post-quantum-only keys (2026-12-10)
 
-- **Status:** Proposed 2026-12-10, for owner acceptance.
+- **Status:** Accepted by the owner 2026-12-10 (proposed the same day).
 - **Owner direction (2026-12-10):** drop Baby Jubjub; the repository is post-quantum only. This amendment applies that direction to the trust list. It carries no BJJ key and no hybrid rule.
 - **Required by:** ADR-0048, which says trust-list approvals and rotation history must root in independently provisioned post-quantum trust before they can authorize final-format evidence. Until this amendment is implemented, post-quantum evidence verifies only against statically pinned keys with no rotation: `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` for SBTs and `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` for checkpoints.
 - **Suite:** SLH-DSA-SHA2-256s (FIPS 205), wire name `slh-dsa-sha2-256s`, the suite the SBT and checkpoint signers already use.
