@@ -42,6 +42,15 @@
 //! `normalize_signer` + `BTreeSet` the verifier uses for its eligible set), so
 //! the digest is independent of signer ordering and of non-canonical decimal
 //! encodings — issue-time and verify-time derive byte-identical messages.
+//!
+//! # Post-quantum half (ADR-0048 step 3)
+//!
+//! Every signer also approves the credential under `OLY:SBT:QUORUM:V3`
+//! (`olympus_crypto::sbt_pq`) with its SLH-DSA-SHA2-256s key, over a roster
+//! of one such key per pinned signer, pinned on the row as
+//! `quorum_pq_roster`. A quorum credential verifies only when both this V2
+//! BJJ quorum and the V3 approvals are satisfied and issuer-anchored; see
+//! `api::credentials::pq::verify_quorum_v3`.
 
 use ark_bn254::Fr;
 use ark_ff::PrimeField;

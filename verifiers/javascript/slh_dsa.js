@@ -64,4 +64,143 @@ function verifyCheckpointPq(trustedKey, { statement, transition, smtRoot }, keyI
   return verifySlhDsaSha2_256s(trustedKey, message, signature, checkpointContext);
 }
 
-module.exports = { verifySlhDsaSha2_256s, verifyCheckpointPq };
+const sbtKeyDomain = encoder.encode("OLY:SBT:PQ:KEY:V1");
+const sbtIssueContext = encoder.encode("OLY:SBT:PQ:ISSUE:V1");
+const sbtRevokeContext = encoder.encode("OLY:SBT:PQ:REVOKE:V1");
+const sbtQuorumContext = encoder.encode("OLY:SBT:QUORUM:V3");
+
+function u32be(n) {
+  return Uint8Array.of((n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
+}
+
+function lp(bytes) {
+  return concatBytes(u32be(bytes.length), bytes);
+}
+
+function i64be(value) {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigInt64(0, BigInt(value));
+  return out;
+}
+
+function requireBytes(value, length, what) {
+  if (!(value instanceof Uint8Array) || value.length !== length) {
+    throw new TypeError(`${what} must be ${length} bytes`);
+  }
+}
+
+function bytesEqual(a, b) {
+  return a.length === b.length && a.every((byte, index) => b[index] === byte);
+}
+
+/** BLAKE3("OLY:SBT:PQ:KEY:V1" || public key): the key ID a credential names. */
+function sbtPqKeyId(publicKey) {
+  requireBytes(publicKey, 64, "SLH-DSA-SHA2-256s public key");
+  return blake3(concatBytes(sbtKeyDomain, publicKey));
+}
+
+/** The ADR-0048 step 3 issuer-signature digest over a raw 32-byte commit_id. */
+function sbtPqIssueMessage(keyId, commitId) {
+  requireBytes(keyId, 32, "Key ID");
+  requireBytes(commitId, 32, "commit_id");
+  return blake3(concatBytes(sbtIssueContext, lp(checkpointSuite), keyId, commitId));
+}
+
+/** The revocation-signature digest; `revokedAtUnix` is a signed 64-bit integer. */
+function sbtPqRevokeMessage(keyId, commitId, revokedAtUnix) {
+  requireBytes(keyId, 32, "Key ID");
+  requireBytes(commitId, 32, "commit_id");
+  return blake3(
+    concatBytes(sbtRevokeContext, lp(checkpointSuite), keyId, commitId, i64be(revokedAtUnix)),
+  );
+}
+
+function verifySbtLeg(trustedKey, keyId, signature, message, context) {
+  requireBytes(signature, 29_792, "SLH-DSA-SHA2-256s signature");
+  if (!bytesEqual(sbtPqKeyId(trustedKey), keyId)) return false;
+  return verifySlhDsaSha2_256s(trustedKey, message, signature, context);
+}
+
+/** Verify a credential's SLH-DSA issuer signature under an independently pinned key. */
+function verifySbtIssuePq(trustedKey, commitId, keyId, signature) {
+  requireBytes(keyId, 32, "Key ID");
+  return verifySbtLeg(
+    trustedKey,
+    keyId,
+    signature,
+    sbtPqIssueMessage(keyId, commitId),
+    sbtIssueContext,
+  );
+}
+
+/** Verify a credential's SLH-DSA revocation signature under an independently pinned key. */
+function verifySbtRevokePq(trustedKey, commitId, revokedAtUnix, keyId, signature) {
+  requireBytes(keyId, 32, "Key ID");
+  return verifySbtLeg(
+    trustedKey,
+    keyId,
+    signature,
+    sbtPqRevokeMessage(keyId, commitId, revokedAtUnix),
+    sbtRevokeContext,
+  );
+}
+
+function canonicalRoster(roster) {
+  for (const key of roster) requireBytes(key, 64, "Roster key");
+  const unique = new Map(roster.map((key) => [Buffer.from(key).toString("hex"), key]));
+  return [...unique.keys()].sort().map((hex) => unique.get(hex));
+}
+
+/**
+ * The OLY:SBT:QUORUM:V3 approval message (ADR-0048 Quorum approvals). The
+ * roster is deduplicated and sorted; a threshold outside 2..=N or a roster of
+ * fewer than two distinct keys throws, as the producer refuses it.
+ */
+function sbtQuorumV3Message(claimId, threshold, roster) {
+  requireBytes(claimId, 32, "claim_id");
+  const members = canonicalRoster(roster);
+  if (members.length < 2) throw new RangeError("SBT quorum roster needs two distinct members");
+  if (!Number.isInteger(threshold) || threshold < 2 || threshold > members.length) {
+    throw new RangeError(`SBT quorum threshold ${threshold} is outside 2..=${members.length}`);
+  }
+  const entries = members.map((key) => concatBytes(lp(checkpointSuite), lp(key)));
+  return blake3(
+    concatBytes(sbtQuorumContext, lp(claimId), u32be(threshold), u32be(members.length), ...entries),
+  );
+}
+
+/**
+ * Count distinct roster members whose approval verifies. `threshold` and
+ * `roster` must come from the pinned credential, never from the approvals.
+ * Returns `{ validApprovals, rosterSize, satisfied }`.
+ */
+function verifySbtQuorumV3(claimId, threshold, roster, approvals) {
+  const message = sbtQuorumV3Message(claimId, threshold, roster);
+  const members = canonicalRoster(roster);
+  const counted = new Set();
+  for (const { keyId, signature } of approvals) {
+    const member = members.find((key) => bytesEqual(sbtPqKeyId(key), keyId));
+    if (!member) continue;
+    const hex = Buffer.from(member).toString("hex");
+    if (counted.has(hex)) continue;
+    if (signature.length !== 29_792) continue;
+    if (verifySlhDsaSha2_256s(member, message, signature, sbtQuorumContext)) counted.add(hex);
+  }
+  return {
+    validApprovals: counted.size,
+    rosterSize: members.length,
+    satisfied: counted.size >= threshold,
+  };
+}
+
+module.exports = {
+  verifySlhDsaSha2_256s,
+  verifyCheckpointPq,
+  sbtPqKeyId,
+  sbtPqIssueMessage,
+  sbtPqRevokeMessage,
+  verifySbtIssuePq,
+  verifySbtRevokePq,
+  sbtQuorumV3Message,
+  verifySbtQuorumV3,
+};

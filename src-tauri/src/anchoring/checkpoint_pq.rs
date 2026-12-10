@@ -52,25 +52,34 @@ pub(crate) fn decode_hex<const N: usize>(s: &str, field: &str) -> Result<[u8; N]
 }
 
 pub fn load_signing_key(path: &Path) -> Result<SlhDsaSigningKey, String> {
+    load_signing_key_file(path, "checkpoint")
+}
+
+/// Load a persistent 128-byte raw FIPS 205 SHA2-256s private key. `purpose`
+/// names the key in errors ("checkpoint", "credential").
+pub(crate) fn load_signing_key_file(
+    path: &Path,
+    purpose: &str,
+) -> Result<SlhDsaSigningKey, String> {
     let mut file =
-        std::fs::File::open(path).map_err(|e| format!("open checkpoint signing key: {e}"))?;
+        std::fs::File::open(path).map_err(|e| format!("open {purpose} signing key: {e}"))?;
     if !file
         .metadata()
-        .map_err(|e| format!("inspect checkpoint signing key: {e}"))?
+        .map_err(|e| format!("inspect {purpose} signing key: {e}"))?
         .is_file()
     {
-        return Err("checkpoint signing key must be a regular file".into());
+        return Err(format!("{purpose} signing key must be a regular file"));
     }
     let mut bytes = Zeroizing::new([0u8; SLH_DSA_SHA2_256S_SIGNING_KEY_LEN]);
     file.read_exact(bytes.as_mut())
-        .map_err(|e| format!("read 128-byte checkpoint signing key: {e}"))?;
+        .map_err(|e| format!("read 128-byte {purpose} signing key: {e}"))?;
     let mut extra = Zeroizing::new([0u8; 1]);
     if file
         .read(extra.as_mut())
-        .map_err(|e| format!("read checkpoint signing key: {e}"))?
+        .map_err(|e| format!("read {purpose} signing key: {e}"))?
         != 0
     {
-        return Err("checkpoint signing key must be exactly 128 bytes".into());
+        return Err(format!("{purpose} signing key must be exactly 128 bytes"));
     }
     SlhDsaSigningKey::from_bytes(bytes.as_ref()).map_err(|e| e.to_string())
 }
