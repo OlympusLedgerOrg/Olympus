@@ -573,7 +573,11 @@ async fn answer_challenge(
     // and a verifier cannot reconstruct it from `checkpoint` alone.
     if let (Some(checkpoint), Some(root_bytes)) = (&attestation, attested_root_bytes) {
         let mut proof = None;
-        if let Some(row) = &row {
+        // Only a trusted attestation can lead to a proof-based status, so an
+        // untrusted one is classified without walking the tree: a failed
+        // `prove` cannot turn `pending/untrusted_attestation` into a 500.
+        let needs_proof = matches!(trust, AttestationTrust::Trusted);
+        if let (Some(row), true) = (&row, needs_proof) {
             // Key from the **stored** identity, never from caller input.
             let version_u64 = u64::try_from(row.version).map_err(|_| {
                 err(
