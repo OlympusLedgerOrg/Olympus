@@ -934,7 +934,13 @@ mod tests {
         let bits = vec![0u8, 1];
         assert_eq!(parse_path(&path_json(&sibs, &bits)).unwrap(), (sibs, bits));
         let bad = serde_json::json!({"path_elements": [], "path_indices": [2]});
-        assert!(parse_path(&bad).is_err());
+        assert!(parse_path(&bad)
+            .unwrap_err()
+            .contains("path_indices entries must be 0 or 1"));
+        let missing = serde_json::json!({"path_elements": []});
+        assert!(parse_path(&missing)
+            .unwrap_err()
+            .contains("path_indices missing"));
     }
 
     fn db_row(format_version: i16, pq_signature: Option<serde_json::Value>) -> CheckpointDbRow {
