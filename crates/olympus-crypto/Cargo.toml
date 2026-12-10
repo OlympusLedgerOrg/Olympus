@@ -117,6 +117,10 @@ name = "gen_fuzz_signature_envelope_seed"
 required-features = [ "slh-dsa" ]
 
 [[example]]
+name = "gen_sbt_pq_vectors"
+required-features = [ "slh-dsa" ]
+
+[[example]]
 name = "gen_redaction_vectors"
 required-features = [ "redaction", "container" ]
 
