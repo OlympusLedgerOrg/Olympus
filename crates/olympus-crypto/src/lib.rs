@@ -27,6 +27,12 @@ pub mod ledger_snapshot;
 #[cfg(feature = "snapshot-tree")]
 pub mod snapshot_tree;
 
+/// ADR-0048 step 4: checkpoint bundle v6 statements over the BLAKE3 snapshot
+/// tree, signed only by the `OLY:CHECKPOINT:PQ:V1` SLH-DSA signature
+/// (verification needs the `slh-dsa` feature too).
+#[cfg(feature = "snapshot-tree")]
+pub mod checkpoint_v6;
+
 #[cfg(feature = "redaction")]
 pub mod redaction;
 

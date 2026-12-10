@@ -5,16 +5,11 @@
 //! snapshot inclusion path (ADR-0045 step 4).
 //!
 //! The replacement ADR-0045 names for the retired Groth16 `zk_bundle`
-//! route: instead of a `document_existence` proof over the snapshot path,
-//! it returns the path itself — the leaf (`originalRoot`), the depth-20
-//! Poseidon siblings and direction bits, the signed `snapshotRoot` at
-//! `snapshotIndex` of `snapshotSize`, and the Baby Jubjub snapshot
-//! signature. A caller verifies it offline with
-//! `olympus_crypto::ledger_snapshot::verify_snapshot`, or in the browser with
-//! the auditor's port of it (`app/public-ui/src/lib/ledgerSnapshot.ts`), under
-//! a `checkpoint_authority` key from
-//! `GET /monitor/checkpoint-authorities`; nothing else from this server is
-//! needed, and `serverReportsValid` is only a fast-path hint.
+//! route: the record's BLAKE3 snapshot-tree path (ADR-0048 step 4) under the
+//! newest checkpoint that covers it, with that checkpoint's signed fields and
+//! SLH-DSA signature. A caller verifies it offline with
+//! `olympus_crypto::checkpoint_v6::verify_record` under a checkpoint key it
+//! pinned; `serverReportsValid` is only a fast-path hint.
 //!
 //! The body is the same witness `GET /monitor/proof/{content_hash}` serves,
 //! built by the same loader, so the two routes cannot drift. This route is

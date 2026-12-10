@@ -300,7 +300,7 @@ pub(crate) async fn run_server_bringup(
     // Audit H-A1: spawn the periodic anchor cron BEFORE
     // moving app_state into server::start. The cron clones
     // only the fields it needs (pool, anchoring cfg, http
-    // client, BJJ key + pubkey). It always runs
+    // client); checkpoints are SLH-DSA-signed only. It always runs
     // as the canonical own_checkpoints producer (red-team
     // CR-5/CR-7), but external submission to OLYMPUS_ANCHOR_*
     // backends is gated per-tick on `any_enabled()`, so a
@@ -311,8 +311,6 @@ pub(crate) async fn run_server_bringup(
             pool.clone(),
             app_state.anchoring.clone(),
             app_state.anchor_http.clone(),
-            crate::state::secret_bytes(&app_state.bjj_authority_key).copied(),
-            app_state.bjj_authority_pubkey,
         )
     });
 

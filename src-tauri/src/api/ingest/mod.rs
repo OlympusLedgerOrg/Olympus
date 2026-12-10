@@ -345,14 +345,6 @@ pub(crate) fn authority_public_key_json(
     })
 }
 
-// ── Shared snapshot-signature discriminator ─────────────────────────────────────
-
-/// Algorithm discriminator stored in the `snapshot_sig` JSON object's `alg`
-/// field. The producer (`files::build_snapshot_in_tx`) and the verifier
-/// (`proof_verify::verify_proof_bundle`) both reference this constant so the
-/// on-disk shape is bound to a single signature scheme — the verifier refuses
-/// to attempt BJJ verification against bytes labelled with any other algorithm.
-pub(super) const SNAPSHOT_SIG_ALG: &str = "bjj-eddsa-poseidon";
 // ── Route: POST /ingest/records (REMOVED — audit H-5) ───────────────────
 //
 // The JSON commit endpoint that accepted a client-supplied

@@ -435,20 +435,37 @@ async fn request_checkpoint_cosign(
 /// checkpoint could never accumulate its way to quorum at all.
 pub async fn collect_and_store_checkpoint_quorum(
     pool: &sqlx::PgPool,
-    bjj_key: &[u8; 32],
-    bjj_pubkey: &BabyJubJubPubKey,
-    client: &super::tor::TorHttpClient,
+    _bjj_key: &[u8; 32],
+    _bjj_pubkey: &BabyJubJubPubKey,
+    _client: &super::tor::TorHttpClient,
     checkpoint_id: uuid::Uuid,
 ) -> Result<(), String> {
     let Some(row) = crate::anchoring::own_checkpoint::fetch_by_id(pool, checkpoint_id).await?
     else {
         return Ok(());
     };
-    let Some(authority_pubkey_hash) = row.authority_pubkey_hash.as_deref() else {
-        return Ok(());
-    };
+    // Wire-v4 quorum co-signatures bind a Baby Jubjub authority hash and a
+    // Poseidon root, neither of which a format-3 checkpoint has (ADR-0048
+    // step 4). Collection resumes with SLH-DSA co-signatures in wire v5.
+    tracing::debug!(
+        checkpoint = %row.id,
+        "federation: no wire-v4 quorum co-signatures for a format-3 checkpoint"
+    );
+    Ok(())
+}
+
+#[allow(dead_code)] // wire-v4 collection body, re-pointed at SLH-DSA in wire v5 (ADR-0048)
+async fn collect_v4_quorum(
+    pool: &sqlx::PgPool,
+    bjj_key: &[u8; 32],
+    bjj_pubkey: &BabyJubJubPubKey,
+    client: &super::tor::TorHttpClient,
+    row: crate::anchoring::own_checkpoint::OwnCheckpointRow,
+    authority_pubkey_hash: &str,
+    root_dec: &str,
+) -> Result<(), String> {
     let chain_id = parse_fr(authority_pubkey_hash).map_err(|e| format!("parse chain_id: {e}"))?;
-    let root = parse_fr(&row.ledger_root).map_err(|e| format!("parse root: {e}"))?;
+    let root = parse_fr(root_dec).map_err(|e| format!("parse root: {e}"))?;
     let epoch = row.tree_size;
 
     // Reuse the already-pinned (threshold, signers) if this checkpoint has
@@ -474,14 +491,10 @@ pub async fn collect_and_store_checkpoint_quorum(
             // the row, an unregistered shard, or no override set) falls back
             // to the env default, matching this function's existing
             // no-op-on-missing-data posture rather than erroring.
-            let override_threshold = match row.shard_id.as_deref() {
-                Some(shard_id) => {
-                    crate::api::shards::checkpoint_quorum_threshold_override(pool, shard_id)
-                        .await
-                        .map_err(|e| format!("load shard quorum override: {e}"))?
-                }
-                None => None,
-            };
+            let override_threshold =
+                crate::api::shards::checkpoint_quorum_threshold_override(pool, &row.shard_id)
+                    .await
+                    .map_err(|e| format!("load shard quorum override: {e}"))?;
             let threshold = resolve_checkpoint_quorum_threshold(override_threshold);
             let signers = quorum::trusted_signer_set(pool, bjj_pubkey)
                 .await

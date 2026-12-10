@@ -23,6 +23,10 @@ pub mod transition;
 /// of the `OLY:SMT:ROOT:V1` signing digest.
 pub mod smt_root;
 
+/// ADR-0048 step 4 BLAKE3 snapshot tree — independent re-derivation of the
+/// `OLY:SNAP:*` leaf, node, empty and root-statement hashes and path checks.
+pub mod snapshot_tree;
+
 /// Baby Jubjub EdDSA-Poseidon signature verification, so the signed digests
 /// this crate re-derives can also be authenticated rather than trusted.
 pub mod eddsa;

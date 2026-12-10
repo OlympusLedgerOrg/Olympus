@@ -113,8 +113,20 @@ use sqlx::postgres::PgConnection;
 /// which adds `key_credentials.quorum_pq_roster` and `quorum_pq_approvals`
 /// with one shape CHECK — 747 inventory rows before, 750 after. The control
 /// run (0066 applied, 0067 absent) reproduced the 0066 result above.
+///
+/// Regenerated 2026-12-10 for `0068_blake3_snapshot_tree` (ADR-0048 step 4),
+/// renumbered from 0066 when `0066_credential_pq_signatures` and
+/// `0067_credential_quorum_v3` landed first. It adds
+/// `ingest_records.snapshot_suite` with its check constraint and recreates
+/// `own_checkpoints_v2_scope_check` with a format-3 branch — 750 inventory
+/// rows before, 752 after. Every signed format-3 field (`transition_leaf`,
+/// `transition_path`, the two roots and the `pq_signature` key ID and length)
+/// must be present, since a NULL made the old regex clauses pass, and both
+/// `pq_signature` members must be JSON strings (`->>` renders a number as
+/// digits). The control run (0066 and 0067 applied, 0068 absent) reproduced
+/// the 0067 result above.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "5ca3f7b9b65ab41b6e2b7a4ecee9aa13495030a7b65a2d00a611735069228c8e";
+    "13497db9d47648deedb3f7165b4eb104c0bd8856d586b8bd110973babcbf1aa5";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

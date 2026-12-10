@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /monitor/proof/{content_hash}` — ADR-0021 Monitor API
-//! "get-proof-by-hash" equivalent: the raw, offline-verifiable Poseidon
-//! ledger-snapshot inclusion witness for a committed record.
+//! `GET /monitor/proof/{content_hash}`: ADR-0021 Monitor API
+//! "get-proof-by-hash": a committed record's offline-verifiable BLAKE3
+//! snapshot-tree evidence (ADR-0048 step 4). The record's leaf, its path under
+//! the newest checkpoint that covers it, and that checkpoint's signed fields
+//! and SLH-DSA signature; `olympus_crypto::checkpoint_v6::verify_record` (or
+//! the `verifiers/` ports) checks all of it under a key the caller pinned.
 //!
-//! Reuses `api::ingest::snapshot_evidence` (the exact row-fetch and JSON
-//! parsing `POST /ingest/proofs/verify` uses) so this endpoint and that one
-//! can never disagree about what a stored snapshot means — this one just
-//! returns the witness itself instead of only a verdict.
+//! Built by `api::ingest::snapshot_evidence::load_record_evidence`, shared
+//! with `POST /ingest/proofs/verify`, so the two can never disagree.
 
 use axum::{
     extract::{Path, State},
@@ -17,9 +18,8 @@ use axum::{
 };
 use serde::Serialize;
 
-use olympus_crypto::ledger_snapshot::verify_snapshot;
-
-use crate::api::ingest::snapshot_evidence::{fetch_snapshot_row, parse_stored_snapshot};
+use crate::anchoring::own_checkpoint::CheckpointEvidence;
+use crate::api::ingest::snapshot_evidence::{load_record_evidence, EvidenceError};
 use crate::api::middleware::auth::RateLimit;
 use crate::state::AppState;
 
@@ -29,39 +29,28 @@ fn err(status: StatusCode, detail: &str) -> ApiError {
     (status, Json(serde_json::json!({ "detail": detail })))
 }
 
-/// The raw evidence for one committed record, ready for fully offline
-/// verification against `olympus_crypto::ledger_snapshot::verify_snapshot`
-/// (or the independent `verifiers/rust` / `verifiers/javascript`
-/// reimplementations) — a caller needs nothing else from this server.
+/// One committed record's evidence, ready for offline verification; a caller
+/// needs nothing else from this server.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorProofResponse {
     pub content_hash: String,
     pub proof_id: String,
     pub shard_id: String,
-    /// The snapshot leaf — this record's own chunk-tree root, in canonical
-    /// `fr_to_hex` form. The value `verify_snapshot`'s `original_root`
-    /// parameter expects.
+    /// The record's own root (segment or chunk root): with `content_hash`,
+    /// the input to the `OLY:SNAP:LEAF:V1` leaf hash.
     pub original_root: String,
-    pub snapshot_root: String,
-    pub snapshot_index: u64,
-    pub snapshot_size: u64,
-    /// `SNAPSHOT_DEPTH` (20) sibling hashes, leaf→root order.
-    pub path_elements_hex: Vec<String>,
-    /// `SNAPSHOT_DEPTH` direction bits (0 = left child at that level).
-    pub path_indices: Vec<u8>,
-    pub signature_r8x: String,
-    pub signature_r8y: String,
-    pub signature_s: String,
-    /// Present for a V2 (timestamped) snapshot; `None` for a legacy V1 row
-    /// with no signature-covered signing time.
-    pub signed_at_unix: Option<i64>,
-    /// Whether this server's own trusted-issuer set (the
-    /// `CheckpointAuthority`-role entries `POST /ingest/proofs/verify` also
-    /// checks) verifies this witness. A monitor should not need to trust
-    /// this field — it can and should recompute it — but it is included so a
-    /// client can fast-path the common case and only fall back to full
-    /// offline verification when it disagrees.
+    pub record_leaf: String,
+    pub record_index: String,
+    /// 20 sibling hashes, leaf to root.
+    pub record_siblings: Vec<String>,
+    /// 20 direction bits (1 = this branch is the right child at that level).
+    pub record_bits: Vec<u8>,
+    /// The checkpoint whose signature covers the root the path folds to.
+    pub checkpoint: CheckpointEvidence,
+    /// Whether this server verifies the path and the checkpoint signature
+    /// under its own pinned (or local) checkpoint key. A fast-path hint only:
+    /// recompute it.
     pub server_reports_valid: bool,
 }
 
@@ -75,12 +64,8 @@ pub(super) async fn get_proof(
         .map(Json)
 }
 
-/// Load and parse the stored existence witness for `content_hash`.
-///
 /// Shared by `GET /monitor/proof/{content_hash}` and
-/// `GET /ingest/records/hash/{hash}/inclusion` (ADR-0045 step 4), so the two
-/// routes cannot disagree about what a stored snapshot means or which rows
-/// are refused.
+/// `GET /ingest/records/hash/{hash}/inclusion` (ADR-0045 step 4).
 pub(crate) async fn load_existence_witness(
     state: &AppState,
     content_hash: &str,
@@ -92,104 +77,42 @@ pub(crate) async fn load_existence_witness(
             "content_hash must be a 64-character hex string.",
         ));
     }
-
     let pool = state
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let row = fetch_snapshot_row(pool, &content_hash)
+    let ev = load_record_evidence(pool, &content_hash)
         .await
-        .map_err(|e| {
-            tracing::error!("monitor: get_proof: {e}");
-            err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
-        })?
-        .ok_or_else(|| {
-            err(
+        .map_err(|e| match e {
+            EvidenceError::NotFound => err(
                 StatusCode::NOT_FOUND,
                 "content_hash is not present in the ledger.",
-            )
+            ),
+            EvidenceError::Pending(detail) => err(StatusCode::SERVICE_UNAVAILABLE, detail),
+            EvidenceError::Invalid(detail) => {
+                tracing::error!(content_hash = %content_hash, "monitor: get_proof: {detail}");
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Stored snapshot evidence is inconsistent; refusing to serve a broken witness.",
+                )
+            }
+            EvidenceError::Database(e) => {
+                tracing::error!("monitor: get_proof: {e}");
+                err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+            }
         })?;
-
-    if row.snapshot_sig_legacy {
-        return Err(err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Record carries a pre-BJJ (Ed25519-era) snapshot signature this Monitor API \
-             cannot serve as a verifiable witness. See POST /ingest/proofs/verify for detail.",
-        ));
-    }
-
-    let (original_root, snapshot_root, snapshot_index, snapshot_size, snapshot_path, snapshot_sig) =
-        match (
-            row.original_root,
-            row.snapshot_root,
-            row.snapshot_index,
-            row.snapshot_size,
-            row.snapshot_path,
-            row.snapshot_sig,
-        ) {
-            (Some(or), Some(sr), Some(si), Some(sz), Some(sp), Some(sg)) => {
-                (or, sr, si, sz, sp, sg)
-            }
-            _ => {
-                return Err(err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    crate::api::ingest::snapshot_evidence::pending_detail(&row.record_type),
-                ))
-            }
-        };
-
-    let snapshot = parse_stored_snapshot(
-        &snapshot_root,
-        snapshot_index,
-        snapshot_size,
-        &snapshot_path,
-        &snapshot_sig,
-    )
-    .map_err(|detail| {
-        tracing::error!(
-            content_hash = %content_hash,
-            "monitor: get_proof: stored snapshot is malformed: {detail}"
-        );
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Stored snapshot evidence is malformed — refusing to serve a broken witness.",
-        )
-    })?;
-
-    // Same trust-anchor policy as `POST /ingest/proofs/verify`: every
-    // CheckpointAuthority-role trusted issuer, window-checked at the
-    // witness's own authenticated signing time when it has one.
-    let server_reports_valid = !state.bjj_trusted_issuers.is_empty()
-        && crate::api::trusted_issuers::issuers_for_role(
-            &state.bjj_trusted_issuers,
-            olympus_crypto::trust_list::TrustRole::CheckpointAuthority,
-        )
-        .filter(|issuer| snapshot.signed_at_unix.is_none_or(|t| issuer.covers(t)))
-        .any(|issuer| {
-            verify_snapshot(
-                &snapshot,
-                &content_hash,
-                &original_root,
-                issuer.pubkey.x,
-                issuer.pubkey.y,
-            )
-        });
 
     Ok(MonitorProofResponse {
         content_hash,
-        proof_id: row.proof_id,
-        shard_id: row.shard_id,
-        original_root,
-        snapshot_root: snapshot.snapshot_root,
-        snapshot_index: snapshot.snapshot_index,
-        snapshot_size: snapshot.snapshot_size,
-        path_elements_hex: snapshot.path_elements_hex,
-        path_indices: snapshot.path_indices,
-        signature_r8x: snapshot.signature_r8x,
-        signature_r8y: snapshot.signature_r8y,
-        signature_s: snapshot.signature_s,
-        signed_at_unix: snapshot.signed_at_unix,
-        server_reports_valid,
+        proof_id: ev.row.proof_id,
+        shard_id: ev.row.shard_id,
+        original_root: ev.original_root,
+        record_leaf: hex::encode(ev.leaf),
+        record_index: ev.index.to_string(),
+        record_siblings: ev.siblings.iter().map(hex::encode).collect(),
+        record_bits: ev.bits,
+        checkpoint: ev.checkpoint.evidence(),
+        server_reports_valid: ev.server_reports_valid,
     })
 }

@@ -3,24 +3,146 @@
 
 //! `src-tauri/src/api/monitor/` (ADR-0021 Monitor API) HTTP coverage.
 //!
-//! `own_checkpoints` rows are inserted **directly via SQL** rather than
-//! through `anchoring::own_checkpoint::build_and_persist` — that function
-//! always checkpoints "the globally latest `ingest_records` row across the
-//! whole database" (`ORDER BY ts DESC LIMIT 1`, no per-shard filter), which
-//! would race every other concurrently-running test in this shared binary
-//! that also ingests. Direct SQL inserts give each test full, deterministic
-//! control over `shard_id`/`tree_size`/`checkpoint_timestamp` with zero
-//! cross-test interference — the same reasoning `checkpoint_transition_
-//! attestation.rs` documents for its own manual `ingest_records` inserts,
-//! applied here to `own_checkpoints`. `/monitor/proof` needs no checkpoint
-//! at all (it only reads the record's own frozen snapshot columns), so its
-//! tests ingest a real file through `/ingest/files` like any other test here.
+//! Checkpoints come from two places, chosen per test:
+//!
+//! * **Real, signed format-3 rows** from
+//!   `anchoring::own_checkpoint::build_and_persist_for_shard`, signed with the
+//!   public SLH-DSA test fixture (`tests/common/checkpoint_pq_key.rs`). The
+//!   proof and absence tests need them: those routes serve evidence only under
+//!   a checkpoint whose signature verifies. Each test checkpoints its own
+//!   unique shard, so it never races another test's ingests.
+//! * **Placeholder format-3 rows** inserted with SQL, for the routes that list
+//!   or compare checkpoints without verifying them (`/monitor/checkpoints*`,
+//!   `/monitor/mmd`). These need exact control of `tree_size` and
+//!   `checkpoint_timestamp`, which a real producer cannot give.
+//!
+//! Every served witness is re-verified here with the public
+//! `olympus_crypto::checkpoint_v6` API under the fixture's public key, never
+//! with the server's own verdict.
 
 use crate::common;
 
+use std::sync::{Arc, OnceLock};
+
+use olympus_crypto::checkpoint_pq::CheckpointPqSignature;
+use olympus_crypto::checkpoint_v6::{verify_record, CheckpointV6};
+use olympus_crypto::signature_envelope::SlhDsaSigningKey;
+use olympus_crypto::snapshot_tree::{leaf_hash, Hash32};
+use olympus_tauri_lib::anchoring::own_checkpoint::{build_and_persist_for_shard, OwnCheckpointRow};
 use reqwest::multipart::{Form, Part};
 use serde_json::Value;
 use sqlx::PgPool;
+
+#[path = "../common/checkpoint_pq_key.rs"]
+mod checkpoint_pq_key;
+
+/// The fixture key, loaded once: loading runs a sign/verify probe.
+fn pq_key() -> &'static Arc<SlhDsaSigningKey> {
+    static KEY: OnceLock<Arc<SlhDsaSigningKey>> = OnceLock::new();
+    KEY.get_or_init(checkpoint_pq_key::checkpoint_signing_key)
+}
+
+fn pq_public_key() -> Vec<u8> {
+    pq_key().public_key_bytes().to_vec()
+}
+
+fn unhex32(v: &Value) -> Hash32 {
+    hex::decode(v.as_str().expect("hex string"))
+        .expect("hex")
+        .try_into()
+        .expect("32 bytes")
+}
+
+/// Sign and persist a real checkpoint over `shard_id`'s current tip.
+async fn checkpoint_shard(pool: &PgPool, shard_id: &str) -> OwnCheckpointRow {
+    build_and_persist_for_shard(pool, Some(pq_key()), shard_id)
+        .await
+        .expect("build checkpoint")
+        .expect("the shard's parser SMT and snapshot tree agree after ingest")
+}
+
+/// Rebuild the signed statement from a served `CheckpointEvidence` object.
+fn checkpoint_from_evidence(e: &Value) -> (CheckpointV6, CheckpointPqSignature) {
+    let checkpoint = CheckpointV6 {
+        shard_id: e["shardId"].as_str().unwrap().to_owned(),
+        snapshot_root: unhex32(&e["snapshotRoot"]),
+        size: e["size"].as_str().unwrap().parse().unwrap(),
+        signed_at_unix: e["signedAtUnix"].as_str().unwrap().parse().unwrap(),
+        prior_root: unhex32(&e["priorRoot"]),
+        blake3_smt_root: unhex32(&e["blake3SmtRoot"]),
+    };
+    let signature = CheckpointPqSignature {
+        key_id: unhex32(&e["keyIdHex"]),
+        signature: hex::decode(e["signatureHex"].as_str().unwrap()).unwrap(),
+    };
+    (checkpoint, signature)
+}
+
+/// Verify the checkpoint's SLH-DSA signature under the fixture key, over the
+/// three digests rebuilt from the served fields.
+fn verify_checkpoint_signature(
+    checkpoint: &CheckpointV6,
+    signature: &CheckpointPqSignature,
+) -> Result<(), olympus_crypto::checkpoint_pq::CheckpointPqVerificationError> {
+    let d = checkpoint.digests();
+    olympus_crypto::checkpoint_pq::verify_checkpoint_pq(
+        &pq_public_key(),
+        &olympus_crypto::checkpoint_pq::CheckpointPqDigests {
+            statement: d.statement,
+            transition: d.transition,
+            smt_root: d.smt_root,
+        },
+        signature,
+    )
+}
+
+/// Verify a `/monitor/proof` body from its parts alone: the leaf is
+/// recomputed from `contentHash`/`originalRoot`, the path folds to the
+/// checkpoint root, and the SLH-DSA signature verifies under the fixture key.
+/// Returns the `checkpoint_v6` reason code on refusal.
+fn check_served_record(proof: &Value, content_hash: &str) -> Result<(), String> {
+    let leaf = leaf_hash(
+        &unhex32(&Value::from(content_hash)),
+        &unhex32(&proof["originalRoot"]),
+    );
+    if proof["recordLeaf"] != hex::encode(leaf) {
+        return Err("served leaf is not OLY:SNAP:LEAF:V1 over the record's hashes".to_owned());
+    }
+    let siblings: Vec<Hash32> = proof["recordSiblings"]
+        .as_array()
+        .expect("siblings")
+        .iter()
+        .map(unhex32)
+        .collect();
+    let bits: Vec<u8> = proof["recordBits"]
+        .as_array()
+        .expect("bits")
+        .iter()
+        .map(|b| b.as_u64().unwrap() as u8)
+        .collect();
+    let index: u64 = proof["recordIndex"].as_str().unwrap().parse().unwrap();
+    let (checkpoint, signature) = checkpoint_from_evidence(&proof["checkpoint"]);
+    verify_record(
+        &checkpoint,
+        &leaf,
+        &siblings,
+        &bits,
+        index,
+        &pq_public_key(),
+        &signature,
+    )
+    .map_err(|e| e.code())
+}
+
+fn verify_served_record(proof: &Value, content_hash: &str) {
+    assert_eq!(
+        proof["recordSiblings"].as_array().map(Vec::len),
+        Some(20),
+        "SNAPSHOT_DEPTH is 20"
+    );
+    check_served_record(proof, content_hash)
+        .expect("the served record evidence must verify under the fixture key");
+}
 
 fn file_form(shard_id: &str, body: &str) -> Form {
     Form::new()
@@ -60,30 +182,41 @@ async fn register_shard(h: &common::TestHarness, shard_id: &str) {
     );
 }
 
-/// A minimal, schema-valid `own_checkpoints` row with placeholder (but
-/// non-NULL, satisfying the monitor list/latest/covering queries'
-/// `sig_* IS NOT NULL` filter) signature fields. This module never asserts
-/// on signature *validity* — that is `own_checkpoint.rs`'s / `anchoring`'s
-/// own test suite's job — only on whether the Monitor API serves and scopes
-/// rows correctly.
+/// A schema-valid format-3 `own_checkpoints` row with placeholder roots and
+/// signature. Only for routes that list or compare checkpoints without
+/// verifying them; the root is unique per `(shard, tree_size)` so the dedup
+/// index never collapses two fixtures.
 async fn insert_checkpoint(
     pool: &PgPool,
     shard_id: &str,
     tree_size: i64,
     checkpoint_timestamp: i64,
 ) {
+    let root = blake3::hash(format!("{shard_id}/{tree_size}").as_bytes())
+        .to_hex()
+        .to_string();
+    let path = serde_json::json!({
+        "path_elements": vec!["00".repeat(32); 20],
+        "path_indices": vec![0; 20],
+    });
+    let pq = serde_json::json!({
+        "key_id_hex": "22".repeat(32),
+        "signature_hex": "00".repeat(29_792),
+    });
     sqlx::query(
         "INSERT INTO own_checkpoints
              (format_version, checkpoint_scope, shard_id, ledger_root, tree_size,
-              checkpoint_timestamp, authority_pubkey_hash, authority_pubkey_x,
-              authority_pubkey_y, sig_r8x, sig_r8y, sig_s, anchor_hash)
-         VALUES (2, 'shard', $1, $2, $3, $4, 'ph', 'ph', 'ph', 'ph', 'ph', 'ph', $5)",
+              checkpoint_timestamp, anchor_hash, transition_original_root,
+              transition_leaf, transition_path, blake3_smt_root, pq_signature)
+         VALUES (3, 'shard', $1, $2, $3, $4, $5, $2, $2, $6, $2, $7)",
     )
     .bind(shard_id)
-    .bind(format!("{tree_size}")) // ledger_root: placeholder decimal-shaped string
+    .bind(&root)
     .bind(tree_size)
     .bind(checkpoint_timestamp)
     .bind(vec![0u8; 32])
+    .bind(path)
+    .bind(pq)
     .execute(pool)
     .await
     .expect("insert placeholder own_checkpoints row");
@@ -127,8 +260,9 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
         .expect("GET latest");
     assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.expect("JSON");
-    assert_eq!(body["treeSize"], 30, "latest must be the newest tree_size");
-    assert_eq!(body["checkpointTimestamp"], 1_700_000_200);
+    assert_eq!(body["size"], "30", "latest must be the newest tree_size");
+    assert_eq!(body["signedAtUnix"], "1700000200");
+    assert_eq!(body["formatVersion"], "3");
     assert_eq!(body["shardId"], shard);
 
     let resp = h
@@ -144,8 +278,8 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
     let body: Value = resp.json().await.expect("JSON");
     let checkpoints = body["checkpoints"].as_array().expect("checkpoints array");
     assert_eq!(checkpoints.len(), 2, "limit=2 must cap the result");
-    assert_eq!(checkpoints[0]["treeSize"], 30, "list must be newest-first");
-    assert_eq!(checkpoints[1]["treeSize"], 20);
+    assert_eq!(checkpoints[0]["size"], "30", "list must be newest-first");
+    assert_eq!(checkpoints[1]["size"], "20");
     assert!(
         checkpoints.iter().all(|c| c["shardId"] == shard),
         "no other shard's row may appear: {checkpoints:?}"
@@ -171,17 +305,91 @@ async fn checkpoints_reject_malformed_shard_id() {
 // ── GET /monitor/proof/{content_hash} ───────────────────────────────────────
 
 #[tokio::test]
+async fn proof_is_pending_until_a_checkpoint_covers_the_record() {
+    let h = common::boot().await;
+    let shard = common::unique_id("monitor-proof-pending");
+    register_shard(h, &shard).await;
+    let ingested = ingest_file(h, &shard, &common::unique_id("pending-body")).await;
+    let content_hash = ingested["content_hash"].as_str().unwrap().to_owned();
+
+    let resp = h
+        .client
+        .get(common::url(h, &format!("/monitor/proof/{content_hash}")))
+        .send()
+        .await
+        .expect("GET proof before any checkpoint");
+    // Records carry no signature of their own (ADR-0048): until a checkpoint
+    // signs a root covering the record there is nothing verifiable to serve.
+    assert_eq!(resp.status(), 503);
+}
+
+#[tokio::test]
+async fn reupload_of_a_pre_blake3_record_is_refused_not_adopted() {
+    let h = common::boot().await;
+    let pool = PgPool::connect(&h.database_url).await.expect("pool");
+    let shard = common::unique_id("monitor-legacy-reupload");
+    register_shard(h, &shard).await;
+    let body = common::unique_id("legacy-body");
+    let content_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+    // A row from before the break: no original_root, never snapshotted.
+    let proof_id = common::unique_id("legacy-proof");
+    sqlx::query(
+        "INSERT INTO ingest_records
+             (proof_id, shard_id, record_type, record_id, version, content_hash,
+              ledger_entry_hash, ts)
+         VALUES ($1, $2, 'file', $1, 1, $3, $3, now())",
+    )
+    .bind(&proof_id)
+    .bind(&shard)
+    .bind(&content_hash)
+    .execute(&pool)
+    .await
+    .expect("insert pre-BLAKE3 row");
+
+    let resp = h
+        .client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(file_form(&shard, &body))
+        .send()
+        .await
+        .expect("POST /ingest/files");
+    assert_eq!(resp.status(), 409);
+    let detail: Value = resp.json().await.expect("409 JSON");
+    assert!(
+        detail
+            .to_string()
+            .contains("predates the BLAKE3 snapshot tree"),
+        "{detail}"
+    );
+    let (index, suite): (Option<i64>, Option<i16>) = sqlx::query_as(
+        "SELECT snapshot_index, snapshot_suite FROM ingest_records WHERE proof_id = $1",
+    )
+    .bind(&proof_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (index, suite),
+        (None, None),
+        "the legacy row must not join the new tree"
+    );
+}
+
+#[tokio::test]
 async fn proof_serves_an_independently_verifiable_witness() {
     let h = common::boot().await;
+    let pool = PgPool::connect(&h.database_url).await.expect("pool");
     let shard = common::unique_id("monitor-proof");
     register_shard(h, &shard).await;
 
-    let body = common::unique_id("monitor-proof-body");
-    let ingested = ingest_file(h, &shard, &body).await;
-    let content_hash = ingested["content_hash"]
-        .as_str()
-        .expect("contentHash")
-        .to_owned();
+    // Two records, checkpointed after the second: the first record's evidence
+    // must come from the size-2 tree, not from a per-record signature.
+    let first = ingest_file(h, &shard, &common::unique_id("monitor-proof-body")).await;
+    ingest_file(h, &shard, &common::unique_id("monitor-proof-body-2")).await;
+    let content_hash = first["content_hash"].as_str().unwrap().to_owned();
+    let row = checkpoint_shard(&pool, &shard).await;
+    assert_eq!(row.tree_size, 2);
 
     let resp = h
         .client
@@ -195,48 +403,36 @@ async fn proof_serves_an_independently_verifiable_witness() {
 
     assert_eq!(proof["contentHash"], content_hash);
     assert_eq!(proof["shardId"], shard);
+    assert_eq!(proof["recordIndex"], "0");
+    assert_eq!(proof["checkpoint"]["checkpointId"], row.id.to_string());
+    assert_eq!(proof["checkpoint"]["size"], "2");
     assert_eq!(
         proof["serverReportsValid"], true,
-        "a freshly ingested record's own witness must self-verify: {proof:?}"
+        "a checkpointed record's evidence must self-verify: {proof:?}"
     );
-    let path_elements = proof["pathElementsHex"].as_array().expect("path array");
-    assert_eq!(
-        path_elements.len(),
-        20,
-        "SNAPSHOT_DEPTH is 20 — every witness must carry exactly that many siblings"
-    );
-    let path_indices = proof["pathIndices"].as_array().expect("indices array");
-    assert_eq!(path_indices.len(), 20);
+    verify_served_record(&proof, &content_hash);
 
-    // Independent re-verification: the offline crypto primitive, not this
-    // server's own verdict, using the harness's authority pubkey directly.
-    let snapshot = olympus_crypto::ledger_snapshot::LedgerSnapshot {
-        snapshot_root: proof["snapshotRoot"].as_str().unwrap().to_owned(),
-        snapshot_index: proof["snapshotIndex"].as_u64().unwrap(),
-        snapshot_size: proof["snapshotSize"].as_u64().unwrap(),
-        path_elements_hex: path_elements
-            .iter()
-            .map(|v| v.as_str().unwrap().to_owned())
-            .collect(),
-        path_indices: path_indices
-            .iter()
-            .map(|v| v.as_u64().unwrap() as u8)
-            .collect(),
-        signature_r8x: proof["signatureR8x"].as_str().unwrap().to_owned(),
-        signature_r8y: proof["signatureR8y"].as_str().unwrap().to_owned(),
-        signature_s: proof["signatureS"].as_str().unwrap().to_owned(),
-        signed_at_unix: proof["signedAtUnix"].as_i64(),
-    };
-    let original_root = proof["originalRoot"].as_str().unwrap();
-    assert!(
-        olympus_crypto::ledger_snapshot::verify_snapshot(
-            &snapshot,
-            &content_hash,
-            original_root,
-            h.bjj_authority_pubkey.x,
-            h.bjj_authority_pubkey.y,
-        ),
-        "the served witness must independently verify against the harness's own authority key"
+    // Binding, not agreement: each mutation is refused for its own reason.
+    let mut moved = proof.clone();
+    moved["recordIndex"] = Value::from("1");
+    assert_eq!(
+        check_served_record(&moved, &content_hash),
+        Err("record:index_mismatch".to_owned()),
+        "the direction bits must bind the record's index"
+    );
+    let mut moved = proof.clone();
+    moved["recordSiblings"][0] = Value::from("ab".repeat(32));
+    assert_eq!(
+        check_served_record(&moved, &content_hash),
+        Err("record:root_mismatch".to_owned()),
+        "a changed sibling must not fold to the signed root"
+    );
+    let mut moved = proof.clone();
+    moved["checkpoint"]["signedAtUnix"] = Value::from("1");
+    assert_eq!(
+        check_served_record(&moved, &content_hash),
+        Err("signature:invalid_signature".to_owned()),
+        "the signature must cover the checkpoint's signing time"
     );
 }
 
@@ -276,6 +472,8 @@ async fn inclusion_serves_the_monitor_witness_for_the_record() {
         .as_str()
         .expect("contentHash")
         .to_owned();
+    let pool = PgPool::connect(&h.database_url).await.expect("pool");
+    checkpoint_shard(&pool, &shard).await;
 
     let fetch = |path: String| async move {
         let resp = h
@@ -302,39 +500,16 @@ async fn inclusion_serves_the_monitor_witness_for_the_record() {
     assert_eq!(inclusion, monitor);
     assert_eq!(inclusion["contentHash"], content_hash);
     assert!(
-        inclusion.get("proofJson").is_none() && inclusion.get("circuit").is_none(),
-        "the replacement for zk_bundle must carry the path, not a Groth16 proof: {inclusion:?}"
+        inclusion.get("proofJson").is_none()
+            && inclusion.get("circuit").is_none()
+            && inclusion.get("signatureR8x").is_none(),
+        "the replacement for zk_bundle carries the path and checkpoint, no Groth16 proof \
+         or per-record BJJ signature: {inclusion:?}"
     );
 
     // Independent re-verification with the offline primitive, not the
     // server's own `serverReportsValid`.
-    let indices = inclusion["pathIndices"].as_array().expect("indices");
-    let snapshot = olympus_crypto::ledger_snapshot::LedgerSnapshot {
-        snapshot_root: inclusion["snapshotRoot"].as_str().unwrap().to_owned(),
-        snapshot_index: inclusion["snapshotIndex"].as_u64().unwrap(),
-        snapshot_size: inclusion["snapshotSize"].as_u64().unwrap(),
-        path_elements_hex: inclusion["pathElementsHex"]
-            .as_array()
-            .expect("path")
-            .iter()
-            .map(|v| v.as_str().unwrap().to_owned())
-            .collect(),
-        path_indices: indices.iter().map(|v| v.as_u64().unwrap() as u8).collect(),
-        signature_r8x: inclusion["signatureR8x"].as_str().unwrap().to_owned(),
-        signature_r8y: inclusion["signatureR8y"].as_str().unwrap().to_owned(),
-        signature_s: inclusion["signatureS"].as_str().unwrap().to_owned(),
-        signed_at_unix: inclusion["signedAtUnix"].as_i64(),
-    };
-    assert!(
-        olympus_crypto::ledger_snapshot::verify_snapshot(
-            &snapshot,
-            &content_hash,
-            inclusion["originalRoot"].as_str().unwrap(),
-            h.bjj_authority_pubkey.x,
-            h.bjj_authority_pubkey.y,
-        ),
-        "the served path must verify against the harness's own authority key"
-    );
+    verify_served_record(&inclusion, &content_hash);
 }
 
 #[tokio::test]
@@ -364,84 +539,6 @@ async fn inclusion_rejects_malformed_hash_and_404s_on_unknown_hash() {
 
 // ── GET /monitor/proof/blake3/{content_hash} ────────────────────────────────
 
-/// Reduce a 32-byte digest into the BJJ-EdDSA message scalar, mirroring
-/// `anchoring::own_checkpoint::digest_to_subgroup_scalar` (private, so this
-/// test replicates the "mod l then map into Fr" recipe rather than exercising
-/// it directly — the point of this test is independent verification, not
-/// reuse of the producer's own reduction code).
-fn digest_to_subgroup_scalar(digest: &[u8; 32]) -> ark_bn254::Fr {
-    use ark_ff::PrimeField;
-    let l: num_bigint::BigUint = olympus_tauri_lib::zk::witness::baby_jubjub::BABYJ_SUBGROUP_ORDER
-        .parse()
-        .expect("static decimal");
-    let reduced = num_bigint::BigUint::from_bytes_be(digest) % l;
-    ark_bn254::Fr::from_le_bytes_mod_order(&reduced.to_bytes_le())
-}
-
-/// Insert an `own_checkpoints` row carrying a **real, verifiable**
-/// `SmtRootAttestation` for `shard_id`'s *actual* current persisted BLAKE3
-/// subtree root — signed with the test harness's own BJJ authority key, the
-/// same key `/monitor/proof/blake3` checks incoming attestations against via
-/// `state.bjj_trusted_issuers`. Returns the signed `blake3_smt_root` hex so
-/// callers can assert on it.
-async fn insert_checkpoint_with_smt_attestation(
-    h: &common::TestHarness,
-    pool: &PgPool,
-    shard_id: &str,
-    tree_size: i64,
-    checkpoint_timestamp: i64,
-) -> String {
-    use olympus_tauri_lib::smt::{backend::PgBackend, tree::PersistentSmt};
-
-    let tree = PersistentSmt::open_deferred(PgBackend::new(pool.clone()));
-    let shard_root = tree
-        .shard_subtree_root(shard_id)
-        .await
-        .expect("shard_subtree_root");
-    // `own_checkpoints.ledger_root` is stored as hex (unlike `insert_checkpoint`'s
-    // decimal-shaped Poseidon placeholder above) because
-    // `verify_smt_root_attestation` parses it via `hex_to_bytes32` — this
-    // attestation's `ledger_root` value doesn't need to correspond to a real
-    // Poseidon root for this test, only to be valid, matching hex on both sides.
-    let ledger_root_bytes = [0x42u8; 32];
-
-    let attestation = olympus_crypto::SmtRootAttestation {
-        shard_id: shard_id.as_bytes().to_vec(),
-        ledger_root: ledger_root_bytes,
-        tree_size,
-        blake3_smt_root: shard_root,
-    };
-    let message = digest_to_subgroup_scalar(&attestation.message());
-    let sig = olympus_tauri_lib::zk::witness::baby_jubjub::sign(&h.bjj_authority_key, message)
-        .expect("sign smt root attestation");
-
-    let shard_root_hex = hex::encode(shard_root);
-    let ledger_root_hex = hex::encode(attestation.ledger_root);
-    sqlx::query(
-        "INSERT INTO own_checkpoints
-             (format_version, checkpoint_scope, shard_id, ledger_root, tree_size,
-              checkpoint_timestamp, authority_pubkey_hash, authority_pubkey_x,
-              authority_pubkey_y, sig_r8x, sig_r8y, sig_s, anchor_hash,
-              blake3_smt_root, blake3_smt_sig_r8x, blake3_smt_sig_r8y, blake3_smt_sig_s)
-         VALUES (2, 'shard', $1, $2, $3, $4, 'ph', 'ph', 'ph', 'ph', 'ph', 'ph', $5,
-                 $6, $7, $8, $9)",
-    )
-    .bind(shard_id)
-    .bind(&ledger_root_hex)
-    .bind(tree_size)
-    .bind(checkpoint_timestamp)
-    .bind(vec![0u8; 32])
-    .bind(&shard_root_hex)
-    .bind(olympus_tauri_lib::zk::proof::fr_to_decimal(&sig.r8x))
-    .bind(olympus_tauri_lib::zk::proof::fr_to_decimal(&sig.r8y))
-    .bind(olympus_tauri_lib::zk::proof::fr_to_decimal(&sig.s))
-    .execute(pool)
-    .await
-    .expect("insert own_checkpoints row with smt root attestation");
-
-    shard_root_hex
-}
-
 #[tokio::test]
 async fn blake3_proof_serves_an_independently_verifiable_witness() {
     let h = common::boot().await;
@@ -456,8 +553,7 @@ async fn blake3_proof_serves_an_independently_verifiable_witness() {
         .expect("contentHash")
         .to_owned();
 
-    let shard_root_hex =
-        insert_checkpoint_with_smt_attestation(h, &pool, &shard, 1, 1_700_000_000).await;
+    let shard_root_hex = checkpoint_shard(&pool, &shard).await.blake3_smt_root;
 
     let resp = h
         .client
@@ -492,6 +588,12 @@ async fn blake3_proof_serves_an_independently_verifiable_witness() {
         olympus_crypto::smt::verify_proof_against_shard_root(&proof, &shard, &shard_root),
         "served proof must independently fold to the attested shard root"
     );
+    let (checkpoint, signature) = checkpoint_from_evidence(&body["checkpoint"]);
+    assert_eq!(hex::encode(checkpoint.blake3_smt_root), shard_root_hex);
+    // The root is the one the checkpoint signed: verify that signature over
+    // the statement rebuilt from the served fields.
+    verify_checkpoint_signature(&checkpoint, &signature)
+        .expect("the checkpoint carrying this SMT root must be signed by the fixture key");
 }
 
 #[tokio::test]
@@ -529,7 +631,7 @@ async fn blake3_proof_503s_when_shard_has_no_attestation_yet() {
         .expect("contentHash")
         .to_owned();
 
-    // No own_checkpoints row for this shard at all — the record exists and is
+    // No own_checkpoints row for this shard at all: the record exists and is
     // provable, but nothing has signed a BLAKE3 root covering it yet.
     let resp = h
         .client
@@ -545,41 +647,28 @@ async fn blake3_proof_503s_when_shard_has_no_attestation_yet() {
 
 // ── GET /monitor/proof/blake3/absence ───────────────────────────────────────
 
-/// A checkpoint row that carries a BLAKE3 SMT root but **no** signature over
-/// it — the decoy the absence endpoint must never build a claim against.
-///
-/// The placeholder Poseidon `sig_*` values keep the row visible to the
-/// monitor's checkpoint list/latest queries, which filter only on those three
-/// columns. They do **not** make it a candidate for
-/// `anchoring::own_checkpoint::latest_smt_attestation_for_shard`, which also
-/// requires all three `blake3_smt_sig_*` columns to be non-NULL — an unsigned
-/// root is not something the server may serve an absence claim against. Insert
-/// it beside a signed checkpoint for the same shard; on its own it is
-/// indistinguishable from an empty shard.
-async fn insert_unsigned_smt_root_checkpoint(
-    pool: &PgPool,
-    shard_id: &str,
-    tree_size: i64,
-    checkpoint_timestamp: i64,
-    blake3_smt_root: [u8; 32],
-) {
+/// Copy `id` as a strictly newer row whose SLH-DSA signature has one byte
+/// flipped: a checkpoint the server must refuse to serve absence against.
+async fn insert_forged_newer_copy(pool: &PgPool, id: uuid::Uuid) {
     sqlx::query(
         "INSERT INTO own_checkpoints
              (format_version, checkpoint_scope, shard_id, ledger_root, tree_size,
-              checkpoint_timestamp, authority_pubkey_hash, authority_pubkey_x,
-              authority_pubkey_y, sig_r8x, sig_r8y, sig_s, anchor_hash,
-              blake3_smt_root)
-         VALUES (2, 'shard', $1, $2, $3, $4, 'ph', 'ph', 'ph', 'ph', 'ph', 'ph', $5, $6)",
+              checkpoint_timestamp, anchor_hash, transition_original_root,
+              transition_leaf, transition_path, blake3_smt_root, pq_signature,
+              dedup_enforced)
+         SELECT format_version, checkpoint_scope, shard_id, ledger_root, tree_size,
+                checkpoint_timestamp + 100, anchor_hash, transition_original_root,
+                transition_leaf, transition_path, blake3_smt_root,
+                jsonb_set(pq_signature, '{signature_hex}', to_jsonb(
+                    CASE WHEN left(pq_signature->>'signature_hex', 1) = '0' THEN '1' ELSE '0' END
+                    || substr(pq_signature->>'signature_hex', 2))),
+                FALSE
+           FROM own_checkpoints WHERE id = $1",
     )
-    .bind(shard_id)
-    .bind(format!("{tree_size}"))
-    .bind(tree_size)
-    .bind(checkpoint_timestamp)
-    .bind(vec![0u8; 32])
-    .bind(hex::encode(blake3_smt_root))
+    .bind(id)
     .execute(pool)
     .await
-    .expect("insert unsigned SMT-root checkpoint");
+    .expect("insert forged newer checkpoint");
 }
 
 fn absence_url(h: &common::TestHarness, shard: &str) -> String {
@@ -655,79 +744,64 @@ async fn blake3_absence_forbids_a_write_only_key() {
     );
 }
 
+/// Ingest one record so the shard has a tip, and checkpoint it.
+async fn checkpointed_shard(
+    h: &common::TestHarness,
+    pool: &PgPool,
+    prefix: &str,
+) -> (String, OwnCheckpointRow) {
+    let shard = common::unique_id(prefix);
+    register_shard(h, &shard).await;
+    ingest_file(h, &shard, &common::unique_id(&format!("{prefix}-body"))).await;
+    let row = checkpoint_shard(pool, &shard).await;
+    (shard, row)
+}
+
 #[tokio::test]
-async fn blake3_absence_ignores_an_unsigned_newer_checkpoint() {
+async fn blake3_absence_refuses_when_the_latest_checkpoint_does_not_verify() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("pool");
-    let shard = common::unique_id("monitor-blake3-absence-unsigned");
+    let (shard, row) = checkpointed_shard(h, &pool, "monitor-blake3-absence-forged").await;
 
-    // A properly signed attestation, and then a strictly newer row whose BLAKE3
-    // root carries no signature at all. The loader must skip the newer one and
-    // serve against the older signed root — the mixed table is the whole point:
-    // with the unsigned row as the only row this test would pass on an empty
-    // shard and prove nothing about it.
-    let signed_root_hex =
-        insert_checkpoint_with_smt_attestation(h, &pool, &shard, 1, 1_700_000_000).await;
-    insert_unsigned_smt_root_checkpoint(&pool, &shard, 7, 1_700_000_100, [0x11u8; 32]).await;
-
-    // Guard the fixture: the newest row for this shard must really be the
-    // unsigned one, otherwise a loader that never filtered would have nothing
-    // to wrongly pick and this test would prove nothing.
-    let newest_is_unsigned: bool = sqlx::query_scalar(
-        "SELECT blake3_smt_sig_r8x IS NULL
-           FROM own_checkpoints
-          WHERE shard_id = $1
-          ORDER BY checkpoint_timestamp DESC, id DESC
-          LIMIT 1",
-    )
-    .bind(&shard)
-    .fetch_one(&pool)
-    .await
-    .expect("newest root-bearing checkpoint for this shard");
-    assert!(
-        newest_is_unsigned,
-        "fixture must leave the unsigned row as the newest root-bearing checkpoint"
-    );
-
+    // Fixture guard: before the forgery the route serves, so the 503 below
+    // comes from the forged row and not from an empty or broken shard.
     let resp = h
         .client
         .get(absence_url(h, &shard))
         .header("x-api-key", &h.api_key)
         .send()
         .await
-        .expect("GET absence above an unsigned checkpoint");
+        .expect("GET absence against the signed row");
+    assert_eq!(resp.status(), 200);
+
+    insert_forged_newer_copy(&pool, row.id).await;
+    let resp = h
+        .client
+        .get(absence_url(h, &shard))
+        .header("x-api-key", &h.api_key)
+        .send()
+        .await
+        .expect("GET absence above a forged checkpoint");
     let status = resp.status();
     let body: Value = resp.json().await.expect("JSON");
-
-    // Three distinct ways to fail, all meaningful: an empty shard 503s, a
-    // loader that let the unsigned row through 503s in `require_signed_root`,
-    // and a loader that served the wrong root answers 200 with the wrong root.
-    assert_eq!(
-        status, 200,
-        "the signed root to serve must be found beneath the unsigned row: {body:?}"
+    // Fail closed: the newest checkpoint is what the shard claims now, and an
+    // absence answer against an older root would be stale by construction.
+    assert_eq!(status, 503, "body: {body:?}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("signature does not verify"),
+        "the 503 must name the signature failure: {body:?}"
     );
-    assert_eq!(
-        body["blake3SmtRoot"], signed_root_hex,
-        "the unsigned row's root must never become the absence root: {body:?}"
-    );
-    assert_eq!(
-        body["treeSize"], 1,
-        "tree_size must come from the signed checkpoint, not the unsigned one"
-    );
-    // The fold-to-root property is
-    // `blake3_absence_serves_a_proof_bound_to_the_signed_root`'s job; the root
-    // and tree size above are what distinguish the two rows here.
 }
 
 #[tokio::test]
 async fn blake3_absence_serves_a_proof_bound_to_the_signed_root() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("pool");
-    let shard = common::unique_id("monitor-blake3-absence-signed");
-
-    // An empty shard's BLAKE3 subtree root is well-defined; sign it so the
-    // endpoint has a real, verifiable attestation to serve against.
-    let root_hex = insert_checkpoint_with_smt_attestation(h, &pool, &shard, 1, 1_700_000_000).await;
+    let (shard, row) = checkpointed_shard(h, &pool, "monitor-blake3-absence-signed").await;
+    let root_hex = row.blake3_smt_root.clone();
 
     let resp = h
         .client
@@ -742,7 +816,7 @@ async fn blake3_absence_serves_a_proof_bound_to_the_signed_root() {
 
     assert_eq!(body["shardId"], shard);
     assert_eq!(body["blake3SmtRoot"], root_hex);
-    assert_eq!(body["treeSize"], 1);
+    assert_eq!(body["checkpoint"]["size"], "1");
 
     let proof: olympus_crypto::smt::Proof =
         serde_json::from_value(body["proof"].clone()).expect("proof deserializes");
@@ -757,6 +831,10 @@ async fn blake3_absence_serves_a_proof_bound_to_the_signed_root() {
         olympus_crypto::smt::verify_nonexistence_proof_against_shard_root(absence, &shard, &root),
         "the served proof must independently fold to the signed shard root"
     );
+    let (checkpoint, signature) = checkpoint_from_evidence(&body["checkpoint"]);
+    assert_eq!(checkpoint.blake3_smt_root, root);
+    verify_checkpoint_signature(&checkpoint, &signature)
+        .expect("the root the absence folds to must be signed by the fixture key");
 }
 
 // ── GET /monitor/mmd/{content_hash} ─────────────────────────────────────────
@@ -803,8 +881,8 @@ async fn mmd_reports_pending_then_covered_within_policy_then_breach() {
     assert_eq!(body_json["status"], "covered_within_policy");
     assert_eq!(body_json["elapsedSeconds"], 30);
     assert_eq!(
-        body_json["firstCoveringCheckpoint"]["treeSize"],
-        snapshot_size
+        body_json["firstCoveringCheckpoint"]["size"],
+        snapshot_size.to_string()
     );
 
     // A second record, covered only long after the default 24h MMD: breach.
