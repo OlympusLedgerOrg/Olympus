@@ -13,9 +13,11 @@
 //!
 //! 1. the succinct receipt verifies under the pinned guest image;
 //! 2. the caller's source commitment equals the journal's;
-//! 3. the shard root's `SmtRootAttestation` verifies under the relying
-//!    party's pinned authority key, and the BLAKE3 SMT inclusion proof folds
-//!    to that root;
+//! 3. the format-3 checkpoint that names the shard root carries an SLH-DSA
+//!    signature that verifies under the relying party's pinned checkpoint key
+//!    (ADR-0048 step 4: the signature covers the root through its
+//!    `OLY:SMT:ROOT:V2` digest), and the BLAKE3 SMT inclusion proof folds to
+//!    that root;
 //! 4. the proved leaf's `value_hash` equals the journal's `canonical_digest`.
 //!
 //! No Groth16 proof participates.
@@ -26,9 +28,8 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use risc0_zkvm::{compute_image_id, Digest, InnerReceipt, Receipt, VerifierContext};
 use thiserror::Error;
 
-use crate::eddsa::Signature;
-use crate::pedersen::{Curve, Point};
-use crate::smt_root::{verify_smt_root_attestation, SmtRootAttestation};
+use crate::checkpoint_v6::{self, CheckpointV6};
+use crate::snapshot_tree::Hash32;
 use crate::{verify_smt_inclusion_against_shard_root, SmtInclusionProof};
 
 const CLAIM_MAGIC: [u8; 8] = *b"OLYCAN02";
@@ -75,15 +76,16 @@ pub struct VerifiedCanonicalization {
     pub canonical_digest: [u8; 32],
 }
 
-/// A shard root with the attestation that signs it, as
-/// `GET /monitor/proof/blake3/{content_hash}` serves it.
+/// A shard root with the format-3 checkpoint whose one SLH-DSA signature
+/// covers it, as `GET /monitor/proof/blake3/{content_hash}` serves it. The
+/// signed root is `checkpoint.blake3_smt_root`, for `checkpoint.shard_id`.
 #[derive(Clone, Debug)]
-pub struct AttestedShardRoot {
-    pub shard_id: String,
-    pub ledger_root: [u8; 32],
-    pub tree_size: i64,
-    pub blake3_smt_root: [u8; 32],
-    pub signature: Signature,
+pub struct SignedShardRoot {
+    pub checkpoint: CheckpointV6,
+    /// The signer's key ID as the checkpoint names it.
+    pub key_id: Hash32,
+    /// The 29,792-byte SLH-DSA-SHA2-256s signature.
+    pub signature: Vec<u8>,
 }
 
 #[derive(Debug, Error)]
@@ -112,9 +114,9 @@ pub enum CanonicalizationError {
     MalformedSourceCommitment,
     #[error("source commitment does not match the authenticated receipt journal")]
     SourceCommitmentMismatch,
-    #[error("SMT root attestation does not verify under the pinned authority key: {0}")]
+    #[error("checkpoint does not verify under the pinned checkpoint key: {0}")]
     AttestationRejected(String),
-    #[error("SMT inclusion proof does not fold to the attested shard root")]
+    #[error("SMT inclusion proof does not fold to the signed shard root")]
     MembershipRejected,
     #[error("the proved leaf's value_hash is not the receipt's canonical_digest")]
     ValueHashMismatch,
@@ -169,34 +171,37 @@ pub fn verify_receipt(
     })
 }
 
-/// Steps 3 and 4 for an already-authenticated `canonical_digest`: the root's
-/// attestation verifies under `authority`, the proof folds to that root, and
-/// the proved leaf commits `canonical_digest`.
+/// Steps 3 and 4 for an already-authenticated `canonical_digest`: the
+/// checkpoint's SLH-DSA signature verifies under `trusted_public_key`, the
+/// proof folds to the signed shard root, and the proved leaf commits
+/// `canonical_digest`.
 ///
-/// `authority` is the relying party's pinned `CheckpointAuthority` key. An
-/// `SmtRootAttestation` signs no timestamp, so key-rotation windows cannot be
-/// checked offline; pin the key that was in force.
-pub fn verify_inclusion_under_attested_root(
+/// `trusted_public_key` is the 64-byte checkpoint key the relying party pinned
+/// out of band; the evidence names its signer only by key ID. The pin is
+/// static and present-time: offline verification has no key validity windows.
+pub fn verify_inclusion_under_signed_root(
     canonical_digest: &[u8; 32],
     proof: &SmtInclusionProof,
-    root: &AttestedShardRoot,
-    curve: &Curve,
-    authority: &Point,
+    root: &SignedShardRoot,
+    trusted_public_key: &[u8],
 ) -> Result<(), CanonicalizationError> {
-    let attestation = SmtRootAttestation {
-        shard_id: root.shard_id.as_bytes().to_vec(),
-        ledger_root: root.ledger_root,
-        tree_size: root.tree_size,
-        blake3_smt_root: root.blake3_smt_root,
-    };
-    if root.tree_size <= 0 {
+    if root.checkpoint.size == 0 {
         return Err(CanonicalizationError::AttestationRejected(
-            "tree_size must be positive".to_owned(),
+            "checkpoint covers no records (size 0)".to_owned(),
         ));
     }
-    verify_smt_root_attestation(curve, authority, &root.signature, &attestation)
-        .map_err(|error| CanonicalizationError::AttestationRejected(format!("{error:?}")))?;
-    if !verify_smt_inclusion_against_shard_root(proof, &root.shard_id, &root.blake3_smt_root) {
+    checkpoint_v6::verify_signature(
+        &root.checkpoint,
+        trusted_public_key,
+        &root.key_id,
+        &root.signature,
+    )
+    .map_err(|error| CanonicalizationError::AttestationRejected(error.code()))?;
+    if !verify_smt_inclusion_against_shard_root(
+        proof,
+        &root.checkpoint.shard_id,
+        &root.checkpoint.blake3_smt_root,
+    ) {
         return Err(CanonicalizationError::MembershipRejected);
     }
     if &proof.value_hash != canonical_digest {
@@ -206,45 +211,56 @@ pub fn verify_inclusion_under_attested_root(
 }
 
 /// The whole composite: [`verify_receipt`], then
-/// [`verify_inclusion_under_attested_root`] against the journal's
+/// [`verify_inclusion_under_signed_root`] against the journal's
 /// `canonical_digest`.
 pub fn verify_receipt_inclusion(
     encoded_receipt: &str,
     expected_source_commitment: &str,
     proof: &SmtInclusionProof,
-    root: &AttestedShardRoot,
-    curve: &Curve,
-    authority: &Point,
+    root: &SignedShardRoot,
+    trusted_public_key: &[u8],
 ) -> Result<VerifiedCanonicalization, CanonicalizationError> {
     let verified = verify_receipt(encoded_receipt, expected_source_commitment)?;
-    verify_inclusion_under_attested_root(
+    verify_inclusion_under_signed_root(
         &verified.canonical_digest,
         proof,
         root,
-        curve,
-        authority,
+        trusted_public_key,
     )?;
     Ok(verified)
 }
 
 /// Parse the membership evidence `GET /monitor/proof/blake3/{content_hash}`
-/// returns: the full 256-sibling existence proof plus the shard root and the
-/// `SmtRootAttestation` signature over it. `serverReportsValid` is ignored;
-/// the caller recomputes everything it claims.
+/// returns: the full 256-sibling existence proof, the shard root, and the
+/// format-3 checkpoint whose signature covers it. The top-level `shardId` and
+/// `blake3SmtRoot` must equal the checkpoint's. `serverReportsValid` is
+/// ignored; the caller recomputes everything it claims.
 pub fn parse_monitor_evidence(
     json: &str,
-) -> Result<(SmtInclusionProof, AttestedShardRoot), CanonicalizationError> {
+) -> Result<(SmtInclusionProof, SignedShardRoot), CanonicalizationError> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Evidence {
         shard_id: String,
         proof: ExistenceProofJson,
         blake3_smt_root: String,
-        ledger_root: String,
-        tree_size: i64,
-        signature_r8x: String,
-        signature_r8y: String,
-        signature_s: String,
+        checkpoint: CheckpointJson,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct CheckpointJson {
+        #[allow(dead_code)]
+        checkpoint_id: String,
+        format_version: String,
+        shard_id: String,
+        snapshot_root: String,
+        size: String,
+        signed_at_unix: String,
+        prior_root: String,
+        blake3_smt_root: String,
+        pq_suite: String,
+        key_id_hex: String,
+        signature_hex: String,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -261,15 +277,77 @@ pub fn parse_monitor_evidence(
 
     let malformed = |what: String| CanonicalizationError::MalformedEvidence(what);
     let evidence: Evidence = serde_json::from_str(json).map_err(|e| malformed(e.to_string()))?;
-    let hex32 = |label: &str, value: &str| -> Result<[u8; 32], CanonicalizationError> {
-        let mut out = [0u8; 32];
-        hex::decode_to_slice(value, &mut out)
-            .map_err(|_| malformed(format!("{label} must be 64 hexadecimal characters")))?;
-        Ok(out)
+    let lower_hex =
+        |label: &str, value: &str, bytes: usize| -> Result<Vec<u8>, CanonicalizationError> {
+            if value.len() != 2 * bytes
+                || !value
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(malformed(format!(
+                    "{label} must be {} lowercase hexadecimal characters",
+                    2 * bytes
+                )));
+            }
+            hex::decode(value).map_err(|_| malformed(format!("{label} is not hexadecimal")))
+        };
+    let hex32 = |label: &str, value: &str| -> Result<Hash32, CanonicalizationError> {
+        Ok(lower_hex(label, value, 32)?
+            .try_into()
+            .expect("32 bytes after the length check"))
     };
-    let decimal = |label: &str, value: &str| {
-        crate::pedersen::parse_dec(value)
-            .ok_or_else(|| malformed(format!("{label} must be a decimal integer")))
+    let u64_decimal = |label: &str, value: &str| -> Result<u64, CanonicalizationError> {
+        let canonical = value == "0"
+            || (!value.is_empty()
+                && !value.starts_with('0')
+                && value.bytes().all(|b| b.is_ascii_digit()));
+        value
+            .parse::<u64>()
+            .ok()
+            .filter(|_| canonical)
+            .ok_or_else(|| malformed(format!("{label} must be a canonical decimal u64 string")))
+    };
+
+    let c = evidence.checkpoint;
+    if c.format_version != "3" {
+        return Err(malformed(format!(
+            "checkpoint.formatVersion is {:?}; only format 3 (BLAKE3 snapshot tree, SLH-DSA) is \
+             supported, earlier formats predate ADR-0048 step 4",
+            c.format_version
+        )));
+    }
+    if c.pq_suite != checkpoint_v6::PQ_SUITE {
+        return Err(malformed(format!(
+            "checkpoint.pqSuite must be {:?}",
+            checkpoint_v6::PQ_SUITE
+        )));
+    }
+    let checkpoint = CheckpointV6 {
+        shard_id: c.shard_id,
+        snapshot_root: hex32("checkpoint.snapshotRoot", &c.snapshot_root)?,
+        size: u64_decimal("checkpoint.size", &c.size)?,
+        signed_at_unix: u64_decimal("checkpoint.signedAtUnix", &c.signed_at_unix)?,
+        prior_root: hex32("checkpoint.priorRoot", &c.prior_root)?,
+        blake3_smt_root: hex32("checkpoint.blake3SmtRoot", &c.blake3_smt_root)?,
+    };
+    if evidence.shard_id != checkpoint.shard_id {
+        return Err(malformed(
+            "shardId differs from checkpoint.shardId".to_owned(),
+        ));
+    }
+    if hex32("blake3SmtRoot", &evidence.blake3_smt_root)? != checkpoint.blake3_smt_root {
+        return Err(malformed(
+            "blake3SmtRoot differs from checkpoint.blake3SmtRoot".to_owned(),
+        ));
+    }
+    let root = SignedShardRoot {
+        key_id: hex32("checkpoint.keyIdHex", &c.key_id_hex)?,
+        signature: lower_hex(
+            "checkpoint.signatureHex",
+            &c.signature_hex,
+            crate::slh_dsa::SIGNATURE_LEN,
+        )?,
+        checkpoint,
     };
     let proof = SmtInclusionProof {
         key: evidence.proof.key,
@@ -280,19 +358,6 @@ pub fn parse_monitor_evidence(
         model_hash: evidence.proof.model_hash,
         siblings: evidence.proof.siblings,
         root_hash: evidence.proof.root_hash,
-    };
-    let root = AttestedShardRoot {
-        shard_id: evidence.shard_id,
-        ledger_root: hex32("ledgerRoot", &evidence.ledger_root)?,
-        tree_size: evidence.tree_size,
-        blake3_smt_root: hex32("blake3SmtRoot", &evidence.blake3_smt_root)?,
-        signature: Signature {
-            r8: Point {
-                x: decimal("signatureR8x", &evidence.signature_r8x)?,
-                y: decimal("signatureR8y", &evidence.signature_r8y)?,
-            },
-            s: decimal("signatureS", &evidence.signature_s)?,
-        },
     };
     Ok((proof, root))
 }
@@ -594,50 +659,54 @@ mod tests {
         journal[56..88].try_into().unwrap()
     }
 
-    fn dec(value: &str) -> num_bigint::BigUint {
-        value.parse().expect("pinned decimal")
-    }
+    const EVIDENCE_FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../test_vectors/canonicalization_checkpoint_v6_evidence.json"
+    ));
 
     /// The Rust-generated `shard_scoped_proof` vector (value_hash `[0xAA; 32]`
-    /// in shard `shard-a`) plus an `SmtRootAttestation` over its shard-a root,
-    /// signed by the real producer (`src-tauri` `sign_smt_root`, private key
-    /// `[7u8; 32]`, ledger_root `[0x33; 32]`, tree_size 9) and pinned here as
-    /// data.
-    fn attested_vector() -> (SmtInclusionProof, AttestedShardRoot, Point) {
-        let (proof, shard, shard_a_root, _) = crate::tests::shard_scoped_vector();
-        let root = AttestedShardRoot {
-            shard_id: shard,
-            ledger_root: [0x33; 32],
-            tree_size: 9,
-            blake3_smt_root: shard_a_root,
-            signature: Signature {
-                r8: Point {
-                    x: dec("1361013531116043991721393151800205384694648818044762750654905446436262105001"),
-                    y: dec("20630386032306239747004194204428044746336042407050745297477669625078246195038"),
-                },
-                s: dec("600554930220339675247915619951286825664296582765141897370225967325932929917"),
-            },
-        };
-        let authority = Point {
-            x: dec("14422859473778768188622151430526693594403470008420308922992775064941455773685"),
-            y: dec("7592518773672929099542717438998516546396504563265155469693554058278098107299"),
-        };
-        (proof, root, authority)
+    /// in shard `shard-a`) under a format-3 checkpoint over its shard-a root,
+    /// signed by `olympus_crypto::checkpoint_v6` (deterministic SLH-DSA seeds)
+    /// and pinned as data in `verifiers/test_vectors`.
+    fn signed_vector() -> (
+        serde_json::Value,
+        SmtInclusionProof,
+        SignedShardRoot,
+        Vec<u8>,
+    ) {
+        let fixture: serde_json::Value = serde_json::from_str(EVIDENCE_FIXTURE).unwrap();
+        let evidence = fixture["evidence"].clone();
+        let (proof, root) = parse_monitor_evidence(&evidence.to_string()).unwrap();
+        let public_key = hex::decode(fixture["public_key_hex"].as_str().unwrap()).unwrap();
+        (evidence, proof, root, public_key)
+    }
+
+    fn attestation_code(result: Result<(), CanonicalizationError>) -> String {
+        match result {
+            Err(CanonicalizationError::AttestationRejected(code)) => code,
+            other => panic!("expected AttestationRejected, got {other:?}"),
+        }
     }
 
     #[test]
-    fn inclusion_under_attested_root_accepts_the_committed_digest() {
-        let curve = Curve::baby_jubjub();
-        let (proof, root, authority) = attested_vector();
+    fn fixture_is_the_shard_scoped_vector_under_its_shard_root() {
+        let (_, proof, root, _) = signed_vector();
+        let (vector_proof, shard, shard_a_root, _) = crate::tests::shard_scoped_vector();
+        assert_eq!(proof.siblings, vector_proof.siblings);
         assert_eq!(proof.value_hash, [0xAA; 32]);
-        verify_inclusion_under_attested_root(&[0xAA; 32], &proof, &root, &curve, &authority)
-            .unwrap();
+        assert_eq!(root.checkpoint.shard_id, shard);
+        assert_eq!(root.checkpoint.blake3_smt_root, shard_a_root);
+    }
+
+    #[test]
+    fn inclusion_under_signed_root_accepts_the_committed_digest() {
+        let (_, proof, root, public_key) = signed_vector();
+        verify_inclusion_under_signed_root(&[0xAA; 32], &proof, &root, &public_key).unwrap();
     }
 
     #[test]
     fn inclusion_refuses_a_digest_the_leaf_does_not_commit() {
-        let curve = Curve::baby_jubjub();
-        let (proof, root, authority) = attested_vector();
+        let (_, proof, root, public_key) = signed_vector();
         let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../proofs/zkvm/canonicalization/receipt-fixture.json"
@@ -645,126 +714,110 @@ mod tests {
         .unwrap();
         let digest = fixture_canonical_digest(&fixture);
         let error =
-            verify_inclusion_under_attested_root(&digest, &proof, &root, &curve, &authority)
-                .unwrap_err();
+            verify_inclusion_under_signed_root(&digest, &proof, &root, &public_key).unwrap_err();
         assert!(matches!(error, CanonicalizationError::ValueHashMismatch));
         assert!(error.is_rejection());
     }
 
     #[test]
     fn inclusion_refuses_an_unsigned_or_misattributed_root() {
-        let curve = Curve::baby_jubjub();
-        let (proof, root, authority) = attested_vector();
-
-        // Signature from another key: the pinned authority did not sign it.
-        let other = Point {
-            x: curve.g.x.clone(),
-            y: curve.g.y.clone(),
+        let (_, proof, root, public_key) = signed_vector();
+        let check = |root: &SignedShardRoot, key: &[u8]| {
+            attestation_code(verify_inclusion_under_signed_root(
+                &[0xAA; 32],
+                &proof,
+                root,
+                key,
+            ))
         };
-        assert!(matches!(
-            verify_inclusion_under_attested_root(&[0xAA; 32], &proof, &root, &curve, &other),
-            Err(CanonicalizationError::AttestationRejected(_))
-        ));
 
-        // Any signed field altered: tree_size, ledger_root, the root itself.
-        let mut altered = root.clone();
-        altered.tree_size = 10;
-        assert!(matches!(
-            verify_inclusion_under_attested_root(&[0xAA; 32], &proof, &altered, &curve, &authority),
-            Err(CanonicalizationError::AttestationRejected(_))
-        ));
-        let mut altered = root.clone();
-        altered.ledger_root[0] ^= 1;
-        assert!(matches!(
-            verify_inclusion_under_attested_root(&[0xAA; 32], &proof, &altered, &curve, &authority),
-            Err(CanonicalizationError::AttestationRejected(_))
-        ));
-        let mut altered = root.clone();
-        altered.blake3_smt_root[0] ^= 1;
-        assert!(matches!(
-            verify_inclusion_under_attested_root(&[0xAA; 32], &proof, &altered, &curve, &authority),
-            Err(CanonicalizationError::AttestationRejected(_))
-        ));
+        // Another pinned key: its key ID is not the signer's.
+        let mut other = public_key.clone();
+        other[0] ^= 1;
+        assert_eq!(check(&root, &other), "signature:key_id_mismatch");
+        assert_eq!(
+            check(&root, &public_key[..63]),
+            "signature:malformed_public_key"
+        );
 
-        // Signature scalar tampered.
+        // Any signed field altered: each is covered by the one signature.
         let mut altered = root.clone();
-        altered.signature.s += 1u32;
-        assert!(matches!(
-            verify_inclusion_under_attested_root(&[0xAA; 32], &proof, &altered, &curve, &authority),
-            Err(CanonicalizationError::AttestationRejected(_))
-        ));
+        altered.checkpoint.size = 10;
+        assert_eq!(check(&altered, &public_key), "signature:invalid_signature");
+        let mut altered = root.clone();
+        altered.checkpoint.snapshot_root[0] ^= 1;
+        assert_eq!(check(&altered, &public_key), "signature:invalid_signature");
+        let mut altered = root.clone();
+        altered.checkpoint.prior_root[0] ^= 1;
+        assert_eq!(check(&altered, &public_key), "signature:invalid_signature");
+        let mut altered = root.clone();
+        altered.checkpoint.blake3_smt_root[0] ^= 1;
+        assert_eq!(check(&altered, &public_key), "signature:invalid_signature");
+        let mut altered = root.clone();
+        altered.checkpoint.shard_id = "shard-b".to_owned();
+        assert_eq!(check(&altered, &public_key), "signature:invalid_signature");
+
+        // Signature bytes tampered or truncated.
+        let mut altered = root.clone();
+        altered.signature[100] ^= 1;
+        assert_eq!(check(&altered, &public_key), "signature:invalid_signature");
+        let mut altered = root.clone();
+        altered.signature.pop();
+        assert_eq!(
+            check(&altered, &public_key),
+            "signature:malformed_signature"
+        );
 
         // An empty tree never carries a membership proof.
         let mut altered = root;
-        altered.tree_size = 0;
-        assert!(matches!(
-            verify_inclusion_under_attested_root(&[0xAA; 32], &proof, &altered, &curve, &authority),
-            Err(CanonicalizationError::AttestationRejected(_))
-        ));
+        altered.checkpoint.size = 0;
+        assert!(check(&altered, &public_key).contains("size 0"));
     }
 
     #[test]
     fn inclusion_refuses_a_proof_that_does_not_fold_to_the_signed_root() {
-        let curve = Curve::baby_jubjub();
-        let (mut proof, root, authority) = attested_vector();
+        let (_, mut proof, root, public_key) = signed_vector();
         proof.siblings[0][0] ^= 1;
-        let error =
-            verify_inclusion_under_attested_root(&[0xAA; 32], &proof, &root, &curve, &authority)
-                .unwrap_err();
+        let error = verify_inclusion_under_signed_root(&[0xAA; 32], &proof, &root, &public_key)
+            .unwrap_err();
         assert!(matches!(error, CanonicalizationError::MembershipRejected));
         assert!(error.is_rejection());
     }
 
     #[test]
-    fn monitor_evidence_round_trips_into_the_composite() {
-        let curve = Curve::baby_jubjub();
-        let (proof, root, authority) = attested_vector();
-        let evidence = serde_json::json!({
-            "contentHash": "00".repeat(32),
-            "shardId": root.shard_id,
-            "proof": {
-                "key": proof.key,
-                "value_hash": proof.value_hash,
-                "shard_id": proof.shard_id,
-                "parser_id": proof.parser_id,
-                "canonical_parser_version": proof.canonical_parser_version,
-                "model_hash": proof.model_hash,
-                "siblings": proof.siblings,
-                "root_hash": proof.root_hash,
-            },
-            "checkpointId": "00000000-0000-0000-0000-000000000000",
-            "blake3SmtRoot": hex::encode(root.blake3_smt_root),
-            "ledgerRoot": hex::encode(root.ledger_root),
-            "treeSize": root.tree_size,
-            "signatureR8x": root.signature.r8.x.to_string(),
-            "signatureR8y": root.signature.r8.y.to_string(),
-            "signatureS": root.signature.s.to_string(),
-            "serverReportsValid": false,
-        });
-        let (parsed_proof, parsed_root) = parse_monitor_evidence(&evidence.to_string()).unwrap();
-        assert_eq!(parsed_root.signature, root.signature);
-        assert_eq!(parsed_proof.siblings, proof.siblings);
-        verify_inclusion_under_attested_root(
-            &[0xAA; 32],
-            &parsed_proof,
-            &parsed_root,
-            &curve,
-            &authority,
-        )
-        .unwrap();
+    fn monitor_evidence_parser_is_strict() {
+        let (evidence, ..) = signed_vector();
+        let malformed = |mutate: &dyn Fn(&mut serde_json::Value)| {
+            let mut bad = evidence.clone();
+            mutate(&mut bad);
+            let error = parse_monitor_evidence(&bad.to_string()).unwrap_err();
+            assert!(
+                matches!(error, CanonicalizationError::MalformedEvidence(_)),
+                "{error:?}"
+            );
+            assert!(!error.is_rejection());
+            error.to_string()
+        };
 
-        let mut bad = evidence.clone();
-        bad["signatureS"] = serde_json::json!("0x01");
-        let error = parse_monitor_evidence(&bad.to_string()).unwrap_err();
-        assert!(matches!(error, CanonicalizationError::MalformedEvidence(_)));
-        assert!(!error.is_rejection());
-        let mut bad = evidence;
-        let short = vec![vec![0u8; 31]];
-        bad["proof"]["siblings"] = serde_json::json!(short);
-        assert!(matches!(
-            parse_monitor_evidence(&bad.to_string()),
-            Err(CanonicalizationError::MalformedEvidence(_))
-        ));
+        assert!(malformed(&|e| e["checkpoint"]["formatVersion"] = "2".into()).contains("predate"));
+        // Pre-BLAKE3 evidence shape (BJJ attestation fields) is refused.
+        malformed(&|e| e["checkpoint"]["signatureS"] = "1".into());
+        malformed(&|e| e["checkpoint"]["pqSuite"] = "slh-dsa-sha2-128s".into());
+        malformed(&|e| e["checkpoint"]["size"] = "09".into());
+        malformed(&|e| e["checkpoint"]["size"] = serde_json::json!(9));
+        malformed(&|e| {
+            let upper = e["checkpoint"]["keyIdHex"].as_str().unwrap().to_uppercase();
+            e["checkpoint"]["keyIdHex"] = upper.into();
+        });
+        malformed(&|e| {
+            let sig = e["checkpoint"]["signatureHex"].as_str().unwrap();
+            e["checkpoint"]["signatureHex"] = sig[2..].to_owned().into();
+        });
+        assert!(malformed(&|e| e["shardId"] = "shard-b".into()).contains("shardId"));
+        assert!(
+            malformed(&|e| e["blake3SmtRoot"] = "00".repeat(32).into()).contains("blake3SmtRoot")
+        );
+        malformed(&|e| e["proof"]["siblings"] = serde_json::json!([vec![0u8; 31]]));
     }
 
     /// RISC Zero binds the succinct verifier parameter set into receipt

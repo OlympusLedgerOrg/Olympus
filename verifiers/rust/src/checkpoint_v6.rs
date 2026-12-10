@@ -185,6 +185,20 @@ impl CheckpointV6Error {
     }
 }
 
+/// Verify only the checkpoint's SLH-DSA signature under `trusted_public_key`,
+/// with no snapshot-tree evidence. For callers that hold other evidence
+/// bound to the checkpoint's digests (such as a BLAKE3 SMT proof under its
+/// `blake3_smt_root`). Error codes are the `signature:` codes of
+/// [`verify_checkpoint`].
+pub fn verify_signature(
+    checkpoint: &CheckpointV6,
+    trusted_public_key: &[u8],
+    signer_key_id: &Hash32,
+    signature: &[u8],
+) -> Result<(), CheckpointV6Error> {
+    check_signature(checkpoint, trusted_public_key, signer_key_id, signature)
+}
+
 /// Same order as the producer's `checkpoint_pq::verify_checkpoint_pq`: key
 /// length, key ID, signature length, then FIPS 205 verification.
 fn check_signature(
