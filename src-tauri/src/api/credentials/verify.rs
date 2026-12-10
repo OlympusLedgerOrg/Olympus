@@ -85,6 +85,11 @@ pub(super) struct VerifyResponse {
     /// quorum message, and whether the threshold is met.
     #[serde(skip_serializing_if = "Option::is_none")]
     quorum: Option<QuorumStatus>,
+    /// Present iff the row is a quorum credential: the OLY:SBT:QUORUM:V3
+    /// (ADR-0048) SLH-DSA approvals over the pinned roster. `valid` requires
+    /// it satisfied, issuer-anchored, and one roster key per pinned signer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quorum_pq: Option<super::pq::QuorumV3Status>,
 }
 
 pub(super) async fn verify_credential(
@@ -298,6 +303,7 @@ async fn verify_credential_inner(
     //    could graft their own signer set + co-signatures onto a genuinely
     //    issued credential. It is only consulted for quorum credentials.
     let mut quorum_issuer_anchored = false;
+    let mut quorum_pq = None;
     let quorum = if let Some(threshold) = row.quorum_threshold {
         if !commit_id_canonical {
             tracing::warn!(
@@ -335,7 +341,7 @@ async fn verify_credential_inner(
             let sigs = quorum::load_quorum_signatures(pool, &row.id)
                 .await
                 .map_err(db_err)?;
-            quorum_issuer_anchored = quorum::issuer_anchors_quorum(
+            let bjj_anchored = quorum::issuer_anchors_quorum(
                 &recomputed,
                 threshold as usize,
                 &signers,
@@ -343,6 +349,19 @@ async fn verify_credential_inner(
                 row.issuer_pubkey_x.as_deref(),
                 row.issuer_pubkey_y.as_deref(),
             );
+            // ADR-0048 step 3: the V3 SLH-DSA approvals must also satisfy the
+            // threshold and be anchored by the issuer; both quorum halves
+            // enter the verdict through the anchoring signal.
+            let pq = super::pq::verify_quorum_v3(
+                row.issuer_pubkey_x.as_deref().unwrap_or_default(),
+                row.issuer_pubkey_y.as_deref().unwrap_or_default(),
+                &row.commit_id,
+                threshold,
+                row.quorum_pq_roster.as_ref(),
+                row.quorum_pq_approvals.as_ref(),
+            );
+            quorum_issuer_anchored = bjj_anchored && pq.accepts(signers.len());
+            quorum_pq = Some(pq);
             Some(quorum::verify_quorum(
                 &recomputed,
                 &signers,
@@ -414,6 +433,7 @@ async fn verify_credential_inner(
         expired,
         commitment_opens,
         quorum,
+        quorum_pq,
     }))
 }
 

@@ -105,9 +105,16 @@ use sqlx::postgres::PgConnection;
 /// PostgreSQL 15.16 package; the control run against the pre-change migration
 /// set reproduced the previous value
 /// (`39bbdd6eae68212ceb3cddd4c6c2795f272a433654a38a4d6954aac24eafaac9`,
-/// 743 rows) exactly.
+/// 743 rows) exactly. The 0066 result was
+/// `d307f69747db18b83cd66e77437eecea5fcbce3732642ad66380a84a6e85e4d9`
+/// (747 rows).
+///
+/// Regenerated 2026-12-10 for `0067_credential_quorum_v3` (ADR-0048 step 3),
+/// which adds `key_credentials.quorum_pq_roster` and `quorum_pq_approvals`
+/// with one shape CHECK — 747 inventory rows before, 750 after. The control
+/// run (0066 applied, 0067 absent) reproduced the 0066 result above.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "d307f69747db18b83cd66e77437eecea5fcbce3732642ad66380a84a6e85e4d9";
+    "5ca3f7b9b65ab41b6e2b7a4ecee9aa13495030a7b65a2d00a611735069228c8e";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

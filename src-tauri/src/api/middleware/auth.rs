@@ -143,13 +143,16 @@ pub(crate) async fn resolve_sbt_scopes(
         quorum_signers: Option<serde_json::Value>,
         issued_pq_signature:
             Option<sqlx::types::Json<crate::api::credentials::pq::CredentialPqWire>>,
+        quorum_pq_roster: Option<serde_json::Value>,
+        quorum_pq_approvals: Option<serde_json::Value>,
     }
 
     let rows: Result<Vec<Row>, _> = sqlx::query_as(
         r#"SELECT id, credential_type, commit_id, details, issued_at,
                   issuer_pubkey_x, issuer_pubkey_y,
                   issued_sig_r8x, issued_sig_r8y, issued_sig_s,
-                  quorum_threshold, quorum_signers, issued_pq_signature
+                  quorum_threshold, quorum_signers, issued_pq_signature,
+                  quorum_pq_roster, quorum_pq_approvals
              FROM key_credentials
             WHERE holder_key = $1
               AND revoked_at IS NULL
@@ -319,6 +322,15 @@ pub(crate) async fn resolve_sbt_scopes(
                     Some(ix),
                     Some(iy),
                 )
+                || !crate::api::credentials::pq::verify_quorum_v3(
+                    ix,
+                    iy,
+                    &r.commit_id,
+                    threshold,
+                    r.quorum_pq_roster.as_ref(),
+                    r.quorum_pq_approvals.as_ref(),
+                )
+                .accepts(signers.len())
             {
                 tracing::warn!(
                     "resolve_sbt_scopes: quorum not satisfied/issuer-anchored for {}",
