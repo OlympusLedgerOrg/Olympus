@@ -564,10 +564,7 @@ mod tests {
             scan_word_spans(b"<r>ok").is_ok(),
             "unclosed element is not a tokenizer error"
         );
-        assert!(
-            scan_word_spans(b"<r ok").is_err(),
-            "unterminated start tag"
-        );
+        assert!(scan_word_spans(b"<r ok").is_err(), "unterminated start tag");
         assert!(
             scan_word_spans(b"<r><!-- x</r>").is_err(),
             "unterminated comment"
