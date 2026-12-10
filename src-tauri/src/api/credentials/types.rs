@@ -74,6 +74,9 @@ pub(super) struct CredentialRow {
     // ADR-0048 step 3 SLH-DSA legs (migration 0066). NULL on older rows.
     pub(super) issued_pq_signature: Option<sqlx::types::Json<CredentialPqWire>>,
     pub(super) revoked_pq_signature: Option<sqlx::types::Json<CredentialPqWire>>,
+    // OLY:SBT:QUORUM:V3 roster and approvals (migration 0067).
+    pub(super) quorum_pq_roster: Option<serde_json::Value>,
+    pub(super) quorum_pq_approvals: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -101,6 +104,10 @@ struct QuorumView {
     total_signers: usize,
     /// The pinned signer set (BJJ pubkey coordinates).
     signers: Vec<QuorumSigner>,
+    /// The pinned OLY:SBT:QUORUM:V3 roster: one SLH-DSA public key (hex) per
+    /// signer. The approvals themselves are served by the verify endpoint's
+    /// counts, like the BJJ co-signatures.
+    pq_roster: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -181,6 +188,7 @@ impl From<CredentialRow> for CredentialView {
                 threshold,
                 total_signers: signers.len(),
                 signers,
+                pq_roster: r.quorum_pq_roster.clone(),
             }
         });
         CredentialView {
@@ -237,6 +245,8 @@ mod tests {
             quorum_signers: None,
             issued_pq_signature: None,
             revoked_pq_signature: None,
+            quorum_pq_roster: None,
+            quorum_pq_approvals: None,
         }
     }
 

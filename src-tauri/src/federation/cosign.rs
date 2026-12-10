@@ -37,8 +37,9 @@ use crate::zk::witness::baby_jubjub::{self, BabyJubJubPubKey, BabyJubJubSignatur
 /// Per-request budget for an outbound co-sign call. Tor adds round-trips, so
 /// this matches the gossip loop's generous timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Cap on a peer's co-sign response body — a few hundred bytes of JSON.
-pub(crate) const MAX_COSIGN_BYTES: usize = 64 * 1024;
+/// Cap on a peer's co-sign response body: the BJJ signature plus one
+/// SLH-DSA-SHA2-256s approval (59,584 hex characters) and its key ID.
+pub(crate) const MAX_COSIGN_BYTES: usize = 128 * 1024;
 /// `Host` header for Tor-routed requests (the onion proxy targets loopback).
 const LOOPBACK_HOST: &str = "127.0.0.1";
 
@@ -75,6 +76,10 @@ pub struct CosignRequest {
     pub quorum_threshold: u32,
     #[serde(default)]
     pub quorum_signers: Vec<QuorumSigner>,
+    /// ADR-0048 OLY:SBT:QUORUM:V3 roster: one SLH-DSA public key (lowercase
+    /// hex) per pinned signer. The peer co-signs only if its own key is on it.
+    #[serde(default)]
+    pub quorum_pq_roster: Vec<String>,
     /// Requester's BJJ authority pubkey + quorum signature (authn token).
     pub requester_pubkey_x: String,
     pub requester_pubkey_y: String,
@@ -92,6 +97,17 @@ pub struct CosignResponse {
     pub r8x: String,
     pub r8y: String,
     pub s: String,
+    /// The peer's OLY:SBT:QUORUM:V3 approval over the request's roster.
+    #[serde(default)]
+    pub pq_approval: Option<crate::api::credentials::pq::CredentialPqWire>,
+}
+
+/// Decode a V3 roster: every entry a 64-byte SLH-DSA key in lowercase hex.
+fn decode_roster(roster: &[String]) -> Option<Vec<olympus_crypto::sbt_pq::SbtPqPublicKey>> {
+    roster
+        .iter()
+        .map(|key| crate::anchoring::checkpoint_pq::decode_hex::<64>(key, "roster key").ok())
+        .collect()
 }
 
 /// Recompute the `commit_id` a co-sign request binds, dispatching on whether it
@@ -206,7 +222,43 @@ pub async fn cosign_credential(
         ));
     }
 
-    // 3. Co-sign the quorum message with this node's authority key.
+    // 3. ADR-0048 OLY:SBT:QUORUM:V3: approve only a roster that carries one
+    //    key per pinned signer and includes this node's own key, so the
+    //    approval can only ever be counted for this node.
+    let pq_key = state.credential_pq_key.clone().ok_or_else(|| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SLH-DSA credential key not loaded",
+        )
+    })?;
+    let roster = decode_roster(&req.quorum_pq_roster)
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "malformed SLH-DSA quorum roster"))?;
+    if roster.len() != req.quorum_signers.len() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "SLH-DSA quorum roster must have one key per pinned signer",
+        ));
+    }
+    let own_key: olympus_crypto::sbt_pq::SbtPqPublicKey = pq_key
+        .public_key_bytes()
+        .try_into()
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "SLH-DSA key"))?;
+    if !roster.contains(&own_key) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "this node's SLH-DSA key is not on the quorum roster",
+        ));
+    }
+    let pq_approval = crate::api::credentials::pq::sign_quorum_v3(
+        pq_key,
+        commit_id,
+        req.quorum_threshold,
+        roster,
+    )
+    .await
+    .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("SLH-DSA quorum: {e}")))?;
+
+    // 4. Co-sign the quorum message with this node's authority key.
     let sig = baby_jubjub::sign(&bjj_key, msg)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("BJJ sign: {e}")))?;
 
@@ -216,6 +268,7 @@ pub async fn cosign_credential(
         r8x: super::checkpoint::fr_to_decimal(&sig.r8x),
         r8y: super::checkpoint::fr_to_decimal(&sig.r8y),
         s: super::checkpoint::fr_to_decimal(&sig.s),
+        pq_approval: Some(pq_approval),
     }))
 }
 
@@ -269,8 +322,15 @@ pub async fn collect_cosignatures(
     commitment: Option<(&str, &str)>,
     threshold: usize,
     signers: &[QuorumSigner],
+    pq_roster: &[olympus_crypto::sbt_pq::SbtPqPublicKey],
     threshold_remaining: usize,
-) -> Result<Vec<CollectedSignature>, String> {
+) -> Result<
+    Vec<(
+        CollectedSignature,
+        crate::api::credentials::pq::CredentialPqWire,
+    )>,
+    String,
+> {
     if threshold_remaining == 0 {
         return Ok(Vec::new());
     }
@@ -306,6 +366,7 @@ pub async fn collect_cosignatures(
         commit_id: hex::encode(commit_id),
         quorum_threshold: threshold as u32,
         quorum_signers: signers.to_vec(),
+        quorum_pq_roster: pq_roster.iter().map(hex::encode).collect(),
         requester_pubkey_x: super::checkpoint::fr_to_decimal(&requester_pubkey.x),
         requester_pubkey_y: super::checkpoint::fr_to_decimal(&requester_pubkey.y),
         requester_r8x: super::checkpoint::fr_to_decimal(&requester_sig.r8x),
@@ -318,7 +379,7 @@ pub async fn collect_cosignatures(
         .await
         .map_err(|e| format!("list peers: {e}"))?;
 
-    let mut collected: Vec<CollectedSignature> = Vec::new();
+    let mut collected = Vec::new();
     for p in &peers {
         if collected.len() >= threshold_remaining {
             break;
@@ -333,19 +394,40 @@ pub async fn collect_cosignatures(
                 let Some(sig) = parse_sig(&resp.r8x, &resp.r8y, &resp.s) else {
                     continue;
                 };
-                if baby_jubjub::verify_signature(&pinned, &sig, msg) {
-                    collected.push(CollectedSignature {
-                        signer: QuorumSigner {
-                            x: p.bjj_pubkey_x.clone(),
-                            y: p.bjj_pubkey_y.clone(),
+                // The V3 approval must verify under the SLH-DSA key pinned
+                // for this same peer. A peer counts only with both legs.
+                let pq_ok = resp.pq_approval.as_ref().is_some_and(|approval| {
+                    crate::api::credentials::pq::roster_key_for_signer(
+                        &p.bjj_pubkey_x,
+                        &p.bjj_pubkey_y,
+                    )
+                    .is_ok_and(|member| {
+                        crate::api::credentials::pq::approval_verifies(
+                            commit_id,
+                            threshold as u32,
+                            pq_roster,
+                            &member,
+                            approval,
+                        )
+                    })
+                });
+                if baby_jubjub::verify_signature(&pinned, &sig, msg) && pq_ok {
+                    let approval = resp.pq_approval.expect("checked above");
+                    collected.push((
+                        CollectedSignature {
+                            signer: QuorumSigner {
+                                x: p.bjj_pubkey_x.clone(),
+                                y: p.bjj_pubkey_y.clone(),
+                            },
+                            r8x: resp.r8x,
+                            r8y: resp.r8y,
+                            s: resp.s,
                         },
-                        r8x: resp.r8x,
-                        r8y: resp.r8y,
-                        s: resp.s,
-                    });
+                        approval,
+                    ));
                 } else {
                     tracing::debug!(
-                        "federation: co-sign from {} did not verify against pinned pubkey",
+                        "federation: co-sign from {} did not verify against its pinned BJJ and SLH-DSA keys",
                         p.onion_address
                     );
                 }
@@ -436,6 +518,7 @@ mod tests {
             commit_id: String::new(),
             quorum_threshold: 1,
             quorum_signers: vec![],
+            quorum_pq_roster: vec![],
             requester_pubkey_x: "1".into(),
             requester_pubkey_y: "2".into(),
             requester_r8x: "0".into(),
@@ -465,6 +548,7 @@ mod tests {
             commit_id: String::new(),
             quorum_threshold: 1,
             quorum_signers: vec![],
+            quorum_pq_roster: vec![],
             requester_pubkey_x: "1".into(),
             requester_pubkey_y: "2".into(),
             requester_r8x: "0".into(),
@@ -490,6 +574,7 @@ mod tests {
             commit_id: String::new(),
             quorum_threshold: 1,
             quorum_signers: vec![],
+            quorum_pq_roster: vec![],
             requester_pubkey_x: "1".into(),
             requester_pubkey_y: "2".into(),
             requester_r8x: "0".into(),
@@ -511,6 +596,7 @@ mod tests {
             commit_id: String::new(),
             quorum_threshold: 1,
             quorum_signers: vec![],
+            quorum_pq_roster: vec![],
             requester_pubkey_x: "1".into(),
             requester_pubkey_y: "2".into(),
             requester_r8x: "0".into(),
