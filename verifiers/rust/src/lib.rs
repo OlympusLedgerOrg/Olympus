@@ -34,6 +34,11 @@ pub mod eddsa;
 /// ADR-0030 V3 signed-Merkle redaction bundle offline verifier (Phase 3).
 pub mod redaction;
 
+/// SLH-DSA-SHA2-256s (FIPS 205) verification. No verifier in this crate calls
+/// it yet; the post-quantum credential and checkpoint verifiers (ADR-0048 steps
+/// 3 and 4) are to share it.
+pub mod slh_dsa;
+
 /// Node-hash domain prefix and separator — must match
 /// `crates/olympus-crypto/src/lib.rs` (`NODE_PREFIX`, `SEP`), the authority.
 const NODE_PREFIX: &[u8] = b"OLY:NODE:V1";
