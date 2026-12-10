@@ -6,9 +6,9 @@
  * Reads the build-time channel stamp from `/health` (see
  * `src-tauri/src/server/handlers.rs::release_metadata` and
  * `docs/archive/preview-release-channel.md`). The Rust const is the single
- * source of truth: it is stamped by `src-tauri/build.rs` into the same binary
- * that carries the ZK ceremony artifacts, so it cannot drift from the thing it
- * describes the way a separate frontend-side build define could.
+ * source of truth: it is stamped by `src-tauri/build.rs` into the binary it
+ * describes, so it cannot drift from that binary the way a separate
+ * frontend-side build define could.
  *
  * Returns `null` while the server is still starting. Callers must treat that
  * as "unknown", not as "stable" — a preview build must never render as a

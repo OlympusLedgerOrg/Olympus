@@ -83,6 +83,7 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
+          sudo bash scripts/ensure-ubuntu-apt-sources.sh
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
