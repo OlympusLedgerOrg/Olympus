@@ -157,7 +157,7 @@ fn main() {
     for (name, doc) in CASES {
         let bytes = doc.as_bytes();
         let spans = xml_word::scan_word_spans(bytes);
-        let (words, preimage_hex) = match &spans {
+        let (words, preimage_hex) = match spans.as_ref().ok() {
             Some(words) => (
                 words
                     .iter()
