@@ -405,6 +405,10 @@ mod tests {
     #[test]
     fn inclusion_rejections_name_their_rule() {
         let ls = leaves(3);
+        assert_eq!(
+            compute_path(&ls, 3),
+            Err(SnapshotTreeError::IndexOutOfRange { index: 3, size: 3 })
+        );
         let (root, sibs, bits) = compute_path(&ls, 1).unwrap();
         let ok = |l: &Hash32, s: &[Hash32], b: &[u8], i: u64, n: u64, r: &Hash32| {
             verify_inclusion(l, s, b, i, n, r)
@@ -501,6 +505,74 @@ mod tests {
                 size: 0,
                 expected: 0
             })
+        );
+    }
+
+    #[test]
+    fn every_error_has_its_pinned_code() {
+        use SnapshotTreeError::*;
+        let cases = [
+            (
+                PathLength {
+                    siblings: 0,
+                    bits: 0,
+                },
+                "path_length",
+            ),
+            (InvalidDirectionBit(0), "invalid_direction_bit"),
+            (
+                IndexMismatch {
+                    derived: 0,
+                    claimed: 1,
+                },
+                "index_mismatch",
+            ),
+            (SizeTooLarge(0), "size_too_large"),
+            (IndexOutOfRange { index: 0, size: 0 }, "index_out_of_range"),
+            (
+                NotAppendPosition {
+                    index: 0,
+                    size: 0,
+                    expected: 0,
+                },
+                "not_append_position",
+            ),
+            (RootMismatch, "root_mismatch"),
+            (PriorRootMismatch, "prior_root_mismatch"),
+        ];
+        for (err, code) in cases {
+            assert_eq!(err.code(), code);
+        }
+    }
+
+    #[test]
+    fn full_capacity_is_the_largest_buildable_tree() {
+        let mut ls = vec![[3u8; 32]; SNAPSHOT_CAPACITY as usize];
+        let last = SNAPSHOT_CAPACITY - 1;
+        let (root, sibs, bits) = compute_path(&ls, last).unwrap();
+        verify_inclusion(&ls[0], &sibs, &bits, last, SNAPSHOT_CAPACITY, &root).unwrap();
+        let prior = compute_root(&ls[..ls.len() - 1]).unwrap();
+        verify_append(&ls[0], &sibs, &bits, last, SNAPSHOT_CAPACITY, &prior, &root).unwrap();
+        ls.push([3u8; 32]);
+        assert_eq!(
+            compute_root(&ls),
+            Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
+        );
+        assert_eq!(
+            compute_path(&ls, 0),
+            Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
+        );
+        assert_eq!(
+            verify_append(
+                &ls[0],
+                &sibs,
+                &bits,
+                last,
+                SNAPSHOT_CAPACITY + 1,
+                &prior,
+                &root
+            ),
+            Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
         );
     }
 
