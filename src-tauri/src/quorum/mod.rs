@@ -92,17 +92,16 @@ impl QuorumMessage {
         ))
     }
 
-    // The three ADR-0041 trust domains below differ from the SBT/checkpoint
-    // constructors in where the BLAKE3 digest is computed: `olympus-crypto`
+    // The three ADR-0041 trust domains below differ from the checkpoint
+    // constructor in where the BLAKE3 digest is computed: `olympus-crypto`
     // owns the domain-prefixed byte layouts (so offline verifiers can
     // reproduce them without this crate) and returns the raw 32-byte digest,
     // which is reduced into `Fr` here via `from_le_bytes_mod_order` — the
-    // **same** reduction `quorum_cosign_message` / `checkpoint_quorum_message`
-    // apply to their own digests, so all five domains present identical
-    // digest→field-element semantics to `verify_generic_quorum` and to
-    // signers. Domain separation is carried entirely by the BLAKE3 prefixes;
-    // no trust-domain digest can collide with an SBT/checkpoint digest
-    // without a BLAKE3 prefix collision.
+    // **same** reduction `checkpoint_quorum_message` applies to its own
+    // digest, so all four domains present identical digest→field-element
+    // semantics to `verify_generic_quorum` and to signers. Domain separation
+    // is carried entirely by the BLAKE3 prefixes; no trust-domain digest can
+    // collide with a checkpoint digest without a BLAKE3 prefix collision.
 
     /// The routine trust-rotation domain (`OLY:TRUST:ROTATE:V1`, ADR-0041 §5).
     pub(crate) fn trust_rotation(
