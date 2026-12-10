@@ -39,8 +39,9 @@ pub mod sbt_quorum;
 /// ADR-0030 V3 signed-Merkle redaction bundle offline verifier (Phase 3).
 pub mod redaction;
 
-/// SLH-DSA-SHA2-256s (FIPS 205) verification, shared by the post-quantum
-/// credential and checkpoint verifiers (ADR-0048).
+/// SLH-DSA-SHA2-256s (FIPS 205) verification (ADR-0048): used by the
+/// checkpoint verifier; the post-quantum credential verifier (step 3) is to
+/// reuse it.
 pub mod slh_dsa;
 
 /// ADR-0048 step 4 checkpoint statements (bundle v6) — independent
