@@ -56,7 +56,14 @@ pub(super) struct VerifyResponse {
     issuer_trusted: bool,
     commit_id_matches: bool,
     issued_signature_valid: bool,
+    /// `true` iff the SLH-DSA-SHA2-256s issuer signature (ADR-0048 step 3)
+    /// verifies over `commit_id` under the issuer's pinned post-quantum key
+    /// (or this node's own key for its own credentials). `valid` requires it
+    /// and `issued_signature_valid` both.
+    issued_pq_signature_valid: bool,
     revoked_signature_valid: Option<bool>,
+    /// The SLH-DSA leg of the revocation signature. Present iff revoked.
+    revoked_pq_signature_valid: Option<bool>,
     is_revoked: bool,
     /// `Some(true)` iff the signed `details.expires_at` (unix seconds) has
     /// passed — or is malformed, which fails closed. `Some(false)` when the
@@ -221,6 +228,22 @@ async fn verify_credential_inner(
         })()
         .unwrap_or(false);
 
+    // 2b. The SLH-DSA leg over the same commit_id (ADR-0048 step 3).
+    let issued_pq_signature_valid = commit_id_matches
+        && match (
+            row.issuer_pubkey_x.as_deref(),
+            row.issuer_pubkey_y.as_deref(),
+        ) {
+            (Some(x), Some(y)) => super::pq::verify(
+                x,
+                y,
+                &row.commit_id,
+                super::pq::Statement::Issue,
+                row.issued_pq_signature.as_deref(),
+            ),
+            _ => false,
+        };
+
     // 3. If revoked, verify the revocation signature too.
     let is_revoked = row.revoked_at.is_some();
     let revoked_signature_valid = if is_revoked {
@@ -244,6 +267,24 @@ async fn verify_credential_inner(
     } else {
         None
     };
+
+    let revoked_pq_signature_valid = row.revoked_at.map(|revoked_at| {
+        match (
+            row.issuer_pubkey_x.as_deref(),
+            row.issuer_pubkey_y.as_deref(),
+        ) {
+            (Some(x), Some(y)) => super::pq::verify(
+                x,
+                y,
+                &row.commit_id,
+                super::pq::Statement::Revoke {
+                    revoked_at_unix: revoked_at.and_utc().timestamp(),
+                },
+                row.revoked_pq_signature.as_deref(),
+            ),
+            _ => false,
+        }
+    });
 
     // 4. Quorum: if this is a quorum credential, verify the stored
     //    co-signatures against the pinned signer set over the recomputed
@@ -348,9 +389,11 @@ async fn verify_credential_inner(
     //    expiry, trust-anchoring and quorum into one verdict so a relying
     //    party can't accept a revoked-, expired- or untrusted-issuer
     //    credential by reading a lower-level boolean in isolation.
+    // Both issuer legs must verify (ADR-0048 step 3, as ADR-0046 requires
+    // for checkpoints), so they enter the fold as one signal.
     let valid = overall_valid(
         commit_id_matches,
-        issued_signature_valid,
+        issued_signature_valid && issued_pq_signature_valid,
         issuer_trusted,
         is_revoked,
         is_expired,
@@ -364,7 +407,9 @@ async fn verify_credential_inner(
         issuer_trusted,
         commit_id_matches,
         issued_signature_valid,
+        issued_pq_signature_valid,
         revoked_signature_valid,
+        revoked_pq_signature_valid,
         is_revoked,
         expired,
         commitment_opens,
