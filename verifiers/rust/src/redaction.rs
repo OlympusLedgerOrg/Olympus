@@ -1282,13 +1282,10 @@ fn xml_skip_markup(bytes: &[u8], i: usize) -> Option<usize> {
     None
 }
 
-/// Word spans `(start, end)` in document order. `None` on invalid UTF-8 or
-/// unterminated markup — never an empty word list. Stops at
-/// [`MAX_REDACTION_SEGMENTS`] words; the caller rejects the count anyway.
-fn xml_word_ranges(bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
-    if std::str::from_utf8(bytes).is_err() {
-        return None;
-    }
+/// Word spans `(start, end)` in document order, with one segment reserved for the skeleton.
+fn xml_word_ranges(bytes: &[u8]) -> Result<Vec<(usize, usize)>, RejectReason> {
+    let malformed = || RejectReason("xml-word: not valid UTF-8 or unterminated markup");
+    std::str::from_utf8(bytes).map_err(|_| malformed())?;
     let mut i = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         3
     } else {
@@ -1297,7 +1294,7 @@ fn xml_word_ranges(bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
     let mut words = Vec::new();
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            i = xml_skip_markup(bytes, i)?;
+            i = xml_skip_markup(bytes, i).ok_or_else(malformed)?;
             continue;
         }
         let start = i;
@@ -1305,12 +1302,8 @@ fn xml_word_ranges(bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
             i += 1;
         }
         if i > start {
-            // `xml_word_spans` refuses `words + 1 > MAX_REDACTION_SEGMENTS`,
-            // so the rest of the document cannot change the outcome. Stop at
-            // the cap: millions of one-byte words must not grow this list to
-            // the artifact's size before the count check runs.
-            if words.len() as u64 == MAX_REDACTION_SEGMENTS {
-                return Some(words);
+            if words.len() as u64 == MAX_REDACTION_SEGMENTS - 1 {
+                return Err(RejectReason("artifact segment count mismatch"));
             }
             words.push((start, i));
         }
@@ -1318,7 +1311,7 @@ fn xml_word_ranges(bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
             i += 1;
         }
     }
-    Some(words)
+    Ok(words)
 }
 
 fn xml_skeleton_preimage(bytes: &[u8], words: &[(usize, usize)]) -> Vec<u8> {
@@ -1335,16 +1328,11 @@ fn xml_skeleton_preimage(bytes: &[u8], words: &[(usize, usize)]) -> Vec<u8> {
 /// Re-derive every `xml-word` span from the artifact alone: words `0..W-1`, then
 /// the one skeleton `W` (whole-artifact span, preimage carried as its kind).
 fn xml_word_spans(artifact: &[u8]) -> Result<Vec<ArtifactSpan>, RejectReason> {
-    let words = xml_word_ranges(artifact).ok_or(RejectReason(
-        "xml-word: not valid UTF-8 or unterminated markup",
-    ))?;
+    let words = xml_word_ranges(artifact)?;
     if words.is_empty() {
         return Err(RejectReason("xml-word: artifact has no words"));
     }
     let total = words.len() + 1;
-    if total as u64 > MAX_REDACTION_SEGMENTS {
-        return Err(RejectReason("artifact segment count mismatch"));
-    }
     let mut out = Vec::with_capacity(total);
     for (i, &(start, end)) in words.iter().enumerate() {
         out.push(ArtifactSpan {
@@ -1861,6 +1849,19 @@ mod tests {
                 "{label}: expected rejection reason containing {expected:?}, got {got:?}"
             ),
         }
+    }
+
+    #[test]
+    fn xml_word_scan_reserves_a_segment_for_the_skeleton() {
+        let max_words = MAX_REDACTION_SEGMENTS as usize - 1;
+        let mut doc = b"a ".repeat(max_words);
+        assert_eq!(xml_word_ranges(&doc).unwrap().len(), max_words);
+
+        doc.extend_from_slice(b"a<");
+        assert_eq!(
+            xml_word_ranges(&doc),
+            Err(RejectReason("artifact segment count mismatch"))
+        );
     }
 
     #[test]
@@ -2522,7 +2523,7 @@ mod tests {
             let name = case["name"].as_str().unwrap();
             let doc = case["doc"].as_str().unwrap().as_bytes();
             let words = xml_word_ranges(doc)
-                .unwrap_or_else(|| panic!("{name}: tokenizer must parse the fixture"));
+                .unwrap_or_else(|err| panic!("{name}: tokenizer must parse the fixture: {err:?}"));
             let golden = case["words"].as_array().unwrap();
             assert_eq!(words.len(), golden.len(), "{name}: word count");
             for (i, (w, g)) in words.iter().zip(golden).enumerate() {
