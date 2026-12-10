@@ -43,6 +43,7 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       deps: ${{ steps.filter.outputs.deps }}
       js-verifier: ${{ steps.filter.outputs.js-verifier }}
+      canonical-wasm: ${{ steps.filter.outputs.canonical-wasm }}
       docs: ${{ steps.filter.outputs.docs }}
       agent-docs: ${{ steps.filter.outputs.agent-docs }}
       serena: ${{ steps.filter.outputs.serena }}
@@ -177,6 +178,15 @@ jobs:
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
               # so a vectors-only change must re-run it (parity with rust-verifier).
               - 'verifiers/test_vectors/**'
+            canonical-wasm:
+              # Everything that feeds the committed canonical-JSON WASM build:
+              # the binding crate, the canonicalizer it wraps, the committed
+              # output, the build script and the pinned toolchain.
+              - 'crates/olympus-canonical-wasm/**'
+              - 'crates/olympus-crypto/**'
+              - 'app/public-ui/src/wasm/olympus-canonical/**'
+              - 'scripts/build-canonical-wasm.sh'
+              - 'rust-toolchain.toml'
             ci:
               - '.github/actions/**'
               - '.github/workflows/**'
@@ -660,6 +670,39 @@ jobs:
       - name: Lint Rust verifier targets
         working-directory: verifiers/rust
         run: cargo clippy --locked --all-targets -- -D warnings
+
+  # ── Canonical-JSON WASM drift check ──────────────────────────────────────────
+  # The UI hashes declared JSON with a committed wasm-bindgen build of
+  # olympus-crypto's canonicalizer (app/public-ui/src/wasm/olympus-canonical),
+  # so a UI build needs no Rust toolchain. That only stays honest if the
+  # committed bytes are what the source builds to: a canonicalizer change that
+  # skipped the rebuild would make the browser hash JSON differently from
+  # /ingest/files. The script rebuilds to a temp dir and diffs.
+  canonical-wasm:
+    name: canonical-JSON WASM matches source
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.canonical-wasm == 'true' || needs.changes.outputs.ci == 'true'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The build runs PR-controlled build scripts and proc macros.
+          persist-credentials: false
+
+      # rust-toolchain.toml pins the channel and the wasm32 target; rustup
+      # installs both on the first cargo call. The output depends on that pin.
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # The version the committed output was built with. (install-action's
+      # pinned manifest stops at 0.15.0, so build it from crates.io.)
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.15.1 --locked
+
+      - name: Rebuild and diff against the committed output
+        run: scripts/build-canonical-wasm.sh --check
 
   # ── JavaScript reference verifier ────────────────────────────────────────────
   # Parity with the Rust verifier conformance job above. Without this the JS
