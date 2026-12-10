@@ -342,13 +342,18 @@ pub(crate) fn approval_verifies(
     roster: &[SbtPqPublicKey],
     member: &SbtPqPublicKey,
     approval: &CredentialPqWire,
-) -> bool {
-    let Ok(signed) = approval.decode() else {
-        return false;
-    };
-    signed.key_id == sbt_pq::sbt_pq_key_id(member)
-        && sbt_pq::verify_sbt_quorum_v3(commit_id, threshold, roster, &[signed])
-            .is_ok_and(|outcome| outcome.valid_approvals == 1)
+) -> Result<(), &'static str> {
+    let signed = approval
+        .decode()
+        .map_err(|_| "approval is not a well-formed SLH-DSA signature")?;
+    if signed.key_id != sbt_pq::sbt_pq_key_id(member) {
+        return Err("approval key ID is not this member's");
+    }
+    match sbt_pq::verify_sbt_quorum_v3(commit_id, threshold, roster, &[signed]) {
+        Ok(outcome) if outcome.valid_approvals == 1 => Ok(()),
+        Ok(_) => Err("approval does not verify over this roster and threshold"),
+        Err(_) => Err("roster or threshold is outside the quorum bounds"),
+    }
 }
 
 /// Count stored V3 approvals over the stored roster and threshold.
@@ -377,12 +382,27 @@ pub struct QuorumV3Status {
     /// that key is on the roster: the issuer attested to this exact roster
     /// and threshold, so a database write cannot graft on another roster.
     pub issuer_anchored: bool,
+    /// Why the stored V3 data does not satisfy the quorum, if it doesn't.
+    pub rejection: Option<&'static str>,
 }
 
+const NO_V3_DATA: &str = "V3 roster or approvals are missing or malformed";
+const V3_OUT_OF_BOUNDS: &str = "V3 roster or threshold is outside the quorum bounds";
+const V3_BELOW_THRESHOLD: &str = "fewer than threshold distinct roster members approved";
+const V3_NOT_ANCHORED: &str = "no approval verifies under the issuer's trusted key on the roster";
+const V3_ROSTER_SIZE: &str = "V3 roster does not hold one key per pinned BJJ signer";
+
 impl QuorumV3Status {
+    /// Why the credential is refused, or `None` when it is satisfied,
+    /// anchored, and the roster has one key per pinned BJJ signer.
+    pub fn rejection_for(&self, bjj_signer_count: usize) -> Option<&'static str> {
+        self.rejection
+            .or((self.roster_size != bjj_signer_count).then_some(V3_ROSTER_SIZE))
+    }
+
     /// Satisfied, anchored, and the roster has one key per pinned BJJ signer.
     pub fn accepts(&self, bjj_signer_count: usize) -> bool {
-        self.satisfied && self.issuer_anchored && self.roster_size == bjj_signer_count
+        self.rejection_for(bjj_signer_count).is_none()
     }
 }
 
@@ -418,26 +438,27 @@ fn verify_quorum_v3_with_config(
     approvals: Option<&serde_json::Value>,
 ) -> QuorumV3Status {
     let threshold_u32 = u32::try_from(threshold).unwrap_or(0);
-    let failed = |roster_size| QuorumV3Status {
+    let failed = |roster_size, reason| QuorumV3Status {
         threshold: threshold_u32,
         roster_size,
         valid_approvals: 0,
         satisfied: false,
         issuer_anchored: false,
+        rejection: Some(reason),
     };
     let (Some(roster), Some(approvals), Ok(commit_id)) = (
         roster.and_then(roster_from_json),
         approvals.and_then(approvals_from_json),
         decode_hex::<32>(commit_id_hex, "credential commit_id"),
     ) else {
-        return failed(0);
+        return failed(0, NO_V3_DATA);
     };
     let mut canonical = roster.clone();
     canonical.sort();
     canonical.dedup();
     let Ok(outcome) = sbt_pq::verify_sbt_quorum_v3(&commit_id, threshold_u32, &roster, &approvals)
     else {
-        return failed(canonical.len());
+        return failed(canonical.len(), V3_OUT_OF_BOUNDS);
     };
     let issuer_anchored = approvals.iter().any(|approval| {
         trusted_key(config, issuer_x, issuer_y, &approval.key_id).is_ok_and(|key| {
@@ -451,12 +472,20 @@ fn verify_quorum_v3_with_config(
                 .is_ok_and(|one| one.valid_approvals == 1)
         })
     });
+    let rejection = if !outcome.satisfied() {
+        Some(V3_BELOW_THRESHOLD)
+    } else if !issuer_anchored {
+        Some(V3_NOT_ANCHORED)
+    } else {
+        None
+    };
     QuorumV3Status {
         threshold: threshold_u32,
         roster_size: outcome.roster_size,
         valid_approvals: outcome.valid_approvals,
         satisfied: outcome.satisfied(),
         issuer_anchored,
+        rejection,
     }
 }
 
@@ -522,17 +551,20 @@ mod tests {
         // Another BJJ issuer cannot borrow the local key.
         let other = check(None, "12", Statement::Issue, Some(issued)).unwrap_err();
         assert!(other.contains("no pinned SLH-DSA key"), "{other}");
-        // Each leg is bound to its own statement and time.
-        assert!(check(None, X, Statement::Issue, Some(revoked)).is_err());
-        assert!(check(
+        // Each leg is bound to its own statement and time: the key resolves,
+        // and the signature itself fails over the other statement's digest.
+        let replayed = check(None, X, Statement::Issue, Some(revoked)).unwrap_err();
+        assert!(replayed.contains("verification failed"), "{replayed}");
+        let moved = check(
             None,
             X,
             Statement::Revoke {
-                revoked_at_unix: 100
+                revoked_at_unix: 100,
             },
-            Some(revoked)
+            Some(revoked),
         )
-        .is_err());
+        .unwrap_err();
+        assert!(moved.contains("verification failed"), "{moved}");
         let missing = check(None, X, Statement::Issue, None).unwrap_err();
         assert!(missing.contains("no SLH-DSA signature"), "{missing}");
     }
@@ -551,16 +583,19 @@ mod tests {
         check(Some(&remote), "12", Statement::Issue, Some(issued)).unwrap();
         let bad = check(Some("{not json"), X, Statement::Issue, Some(issued)).unwrap_err();
         assert!(bad.contains("JSON object"), "{bad}");
+        // A config error is reported as-is, before any key lookup could fall
+        // back to the local key.
         let err = String::from("must be valid UTF-8");
-        assert!(verify_with_config(
+        let unreadable = verify_with_config(
             Err(&err),
             X,
             Y,
             &hex::encode(COMMIT_ID),
             Statement::Issue,
-            Some(issued)
+            Some(issued),
         )
-        .is_err());
+        .unwrap_err();
+        assert_eq!(unreadable, err);
     }
 
     #[test]
@@ -571,7 +606,8 @@ mod tests {
         if tampered == *issued {
             tampered.signature_hex.replace_range(0..2, "00");
         }
-        assert!(check(None, X, Statement::Issue, Some(&tampered)).is_err());
+        let flipped = check(None, X, Statement::Issue, Some(&tampered)).unwrap_err();
+        assert!(flipped.contains("verification failed"), "{flipped}");
         let wrong_commit = verify_with_config(
             Ok(None),
             X,
@@ -630,15 +666,16 @@ mod tests {
         let ok = v3(2, roster, &[issuer, peer]);
         assert_eq!(ok.valid_approvals, 2);
         assert!(ok.satisfied && ok.issuer_anchored);
-        assert!(ok.accepts(2));
+        assert_eq!(ok.rejection_for(2), None);
         // One roster key per pinned BJJ signer: a 3-signer row with a
         // 2-key roster is refused.
-        assert!(!ok.accepts(3));
+        assert_eq!(ok.rejection_for(3), Some(V3_ROSTER_SIZE));
 
         // The peer alone is below threshold and does not anchor the roster.
         let peer_only = v3(2, roster, &[peer, peer]);
         assert_eq!(peer_only.valid_approvals, 1);
         assert!(!peer_only.satisfied && !peer_only.issuer_anchored);
+        assert_eq!(peer_only.rejection, Some(V3_BELOW_THRESHOLD));
 
         // A stored roster or threshold changed after approval invalidates
         // every approval, so nothing counts and nothing anchors.
@@ -650,14 +687,16 @@ mod tests {
         let grafted = v3(2, &swapped, &[issuer, peer]);
         assert_eq!(grafted.valid_approvals, 0);
         assert!(!grafted.issuer_anchored);
+        assert_eq!(grafted.rejection, Some(V3_BELOW_THRESHOLD));
         // Threshold 1 is outside ADR-0048's bound: refused outright.
         let lowered = v3(1, roster, &[issuer, peer]);
         assert!(!lowered.satisfied && !lowered.issuer_anchored);
+        assert_eq!(lowered.rejection, Some(V3_OUT_OF_BOUNDS));
 
         // Missing columns (a quorum row written before migration 0067).
         let missing =
             verify_quorum_v3_with_config(None, X, Y, &hex::encode(COMMIT_ID), 2, None, None);
-        assert!(!missing.accepts(2));
+        assert_eq!(missing.rejection_for(2), Some(NO_V3_DATA));
     }
 
     #[test]
@@ -672,11 +711,31 @@ mod tests {
             roster[1]
         );
 
-        assert!(approval_verifies(&COMMIT_ID, 2, roster, &roster[1], peer));
+        assert_eq!(
+            approval_verifies(&COMMIT_ID, 2, roster, &roster[1], peer),
+            Ok(())
+        );
         // The issuer's approval is not the peer's, even though it is valid.
-        assert!(!approval_verifies(
-            &COMMIT_ID, 2, roster, &roster[1], issuer
-        ));
-        assert!(!approval_verifies(&COMMIT_ID, 3, roster, &roster[1], peer));
+        assert_eq!(
+            approval_verifies(&COMMIT_ID, 2, roster, &roster[1], issuer),
+            Err("approval key ID is not this member's")
+        );
+        // A valid approval checked against a different roster (still in
+        // bounds) fails the signature, not the key-ID or bounds check.
+        let mut wider = roster.clone();
+        wider.push(
+            derive_dev_key(&[6; 32])
+                .public_key_bytes()
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(
+            approval_verifies(&COMMIT_ID, 2, &wider, &roster[1], peer),
+            Err("approval does not verify over this roster and threshold")
+        );
+        assert_eq!(
+            approval_verifies(&COMMIT_ID, 3, roster, &roster[1], peer),
+            Err("roster or threshold is outside the quorum bounds")
+        );
     }
 }

@@ -409,6 +409,7 @@ pub async fn collect_cosignatures(
                             &member,
                             approval,
                         )
+                        .is_ok()
                     })
                 });
                 if baby_jubjub::verify_signature(&pinned, &sig, msg) && pq_ok {

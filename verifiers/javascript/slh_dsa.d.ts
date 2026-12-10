@@ -20,3 +20,48 @@ export function verifyCheckpointPq(
   keyId: Uint8Array,
   signature: Uint8Array,
 ): boolean;
+
+/** BLAKE3("OLY:SBT:PQ:KEY:V1" || public key). */
+export function sbtPqKeyId(publicKey: Uint8Array): Uint8Array;
+
+/** ADR-0048 step 3 issuer-signature digest over a raw 32-byte commit_id. */
+export function sbtPqIssueMessage(keyId: Uint8Array, commitId: Uint8Array): Uint8Array;
+
+/** ADR-0048 step 3 revocation-signature digest. */
+export function sbtPqRevokeMessage(
+  keyId: Uint8Array,
+  commitId: Uint8Array,
+  revokedAtUnix: number | bigint,
+): Uint8Array;
+
+/** Verify a credential's SLH-DSA issuer signature under an independently pinned key. */
+export function verifySbtIssuePq(
+  trustedKey: Uint8Array,
+  commitId: Uint8Array,
+  keyId: Uint8Array,
+  signature: Uint8Array,
+): boolean;
+
+/** Verify a credential's SLH-DSA revocation signature under an independently pinned key. */
+export function verifySbtRevokePq(
+  trustedKey: Uint8Array,
+  commitId: Uint8Array,
+  revokedAtUnix: number | bigint,
+  keyId: Uint8Array,
+  signature: Uint8Array,
+): boolean;
+
+/** The OLY:SBT:QUORUM:V3 approval message. Throws RangeError outside 2 <= M <= N, N >= 2. */
+export function sbtQuorumV3Message(
+  claimId: Uint8Array,
+  threshold: number,
+  roster: Uint8Array[],
+): Uint8Array;
+
+/** Count distinct roster members whose OLY:SBT:QUORUM:V3 approval verifies. */
+export function verifySbtQuorumV3(
+  claimId: Uint8Array,
+  threshold: number,
+  roster: Uint8Array[],
+  approvals: { keyId: Uint8Array; signature: Uint8Array }[],
+): { validApprovals: number; rosterSize: number; satisfied: boolean };
