@@ -113,9 +113,12 @@ use sqlx::postgres::PgConnection;
 /// NULL made the old regex clauses pass. Same 745 rows; the previous value
 /// (`660c838170ba15014fc99b8e275e4ad4843d3231a271fc12b0d02c12ce64ab02`) was
 /// produced by the pre-change file above. Run with the documented helper
-/// against PostgreSQL 16.
+/// against PostgreSQL 16. A second review round then required both
+/// `pq_signature` members to be JSON strings (`->>` renders a number as
+/// digits), moving it from `3f5ec5a0470bff7b8e183e5f11d346265e21169c65f1b18224e3dd00b7566264`
+/// to this value, same 745 rows.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "3f5ec5a0470bff7b8e183e5f11d346265e21169c65f1b18224e3dd00b7566264";
+    "736a69c78c16d571190f54c19a99b43e29995abd5bedfa48c4ca67332b87c3db";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

@@ -59,6 +59,9 @@ ALTER TABLE own_checkpoints
                 AND COALESCE(jsonb_typeof(transition_path) = 'object', FALSE)
                 AND COALESCE(blake3_smt_root ~ '^[0-9a-f]{64}$', FALSE)
                 AND COALESCE(jsonb_typeof(pq_signature) = 'object', FALSE)
+                -- `->>` would render a JSON number as digits: require strings.
+                AND COALESCE(jsonb_typeof(pq_signature->'key_id_hex') = 'string', FALSE)
+                AND COALESCE(jsonb_typeof(pq_signature->'signature_hex') = 'string', FALSE)
                 AND COALESCE(pq_signature->>'key_id_hex' ~ '^[0-9a-f]{64}$', FALSE)
                 AND COALESCE(length(pq_signature->>'signature_hex') = 59584
                     AND pq_signature->>'signature_hex' ~ '^[0-9a-f]+$', FALSE)

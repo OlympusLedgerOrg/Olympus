@@ -167,10 +167,10 @@ fn assemble_checkpoint_bundle(row: OwnCheckpointRow) -> Result<CheckpointBundle,
     ) else {
         return Err(err(
             StatusCode::CONFLICT,
-            "Checkpoint has no Ed25519 signature: it was emitted while neither \
-             OLYMPUS_ANCHOR_SIGN_KEY nor its fallback OLYMPUS_INGEST_SIGNING_KEY was \
-             configured. Bundles require it; setting a key signs new checkpoints \
-             only, not this one.",
+            "Checkpoint has no Ed25519 signature: no usable Ed25519 key was available \
+             when it was emitted (OLYMPUS_ANCHOR_SIGN_KEY, else OLYMPUS_INGEST_SIGNING_KEY; \
+             a malformed OLYMPUS_ANCHOR_SIGN_KEY blocks the fallback). Bundles require \
+             it; fixing the key signs new checkpoints only, not this one.",
         ));
     };
 
