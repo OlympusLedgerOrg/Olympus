@@ -787,7 +787,7 @@ mod tests {
     #[test]
     fn monitor_evidence_parser_is_strict() {
         let (evidence, ..) = signed_vector();
-        let malformed = |mutate: &dyn Fn(&mut serde_json::Value)| {
+        let malformed = |expected: &str, mutate: &dyn Fn(&mut serde_json::Value)| {
             let mut bad = evidence.clone();
             mutate(&mut bad);
             let error = parse_monitor_evidence(&bad.to_string()).unwrap_err();
@@ -796,28 +796,54 @@ mod tests {
                 "{error:?}"
             );
             assert!(!error.is_rejection());
-            error.to_string()
+            let message = error.to_string();
+            assert!(
+                message.contains(expected),
+                "expected {expected:?} in {message:?}"
+            );
         };
 
-        assert!(malformed(&|e| e["checkpoint"]["formatVersion"] = "2".into()).contains("predate"));
+        malformed("predate ADR-0048 step 4", &|e| {
+            e["checkpoint"]["formatVersion"] = "2".into()
+        });
         // Pre-BLAKE3 evidence shape (BJJ attestation fields) is refused.
-        malformed(&|e| e["checkpoint"]["signatureS"] = "1".into());
-        malformed(&|e| e["checkpoint"]["pqSuite"] = "slh-dsa-sha2-128s".into());
-        malformed(&|e| e["checkpoint"]["size"] = "09".into());
-        malformed(&|e| e["checkpoint"]["size"] = serde_json::json!(9));
-        malformed(&|e| {
-            let upper = e["checkpoint"]["keyIdHex"].as_str().unwrap().to_uppercase();
-            e["checkpoint"]["keyIdHex"] = upper.into();
+        malformed("unknown field `signatureS`", &|e| {
+            e["checkpoint"]["signatureS"] = "1".into()
         });
-        malformed(&|e| {
-            let sig = e["checkpoint"]["signatureHex"].as_str().unwrap();
-            e["checkpoint"]["signatureHex"] = sig[2..].to_owned().into();
+        malformed("checkpoint.pqSuite must be", &|e| {
+            e["checkpoint"]["pqSuite"] = "slh-dsa-sha2-128s".into()
         });
-        assert!(malformed(&|e| e["shardId"] = "shard-b".into()).contains("shardId"));
-        assert!(
-            malformed(&|e| e["blake3SmtRoot"] = "00".repeat(32).into()).contains("blake3SmtRoot")
+        malformed(
+            "checkpoint.size must be a canonical decimal u64 string",
+            &|e| e["checkpoint"]["size"] = "09".into(),
         );
-        malformed(&|e| e["proof"]["siblings"] = serde_json::json!([vec![0u8; 31]]));
+        malformed("invalid type: integer `9`, expected a string", &|e| {
+            e["checkpoint"]["size"] = serde_json::json!(9)
+        });
+        malformed(
+            "checkpoint.keyIdHex must be 64 lowercase hexadecimal characters",
+            &|e| {
+                let upper = e["checkpoint"]["keyIdHex"].as_str().unwrap().to_uppercase();
+                e["checkpoint"]["keyIdHex"] = upper.into();
+            },
+        );
+        malformed(
+            "checkpoint.signatureHex must be 59584 lowercase hexadecimal characters",
+            &|e| {
+                let sig = e["checkpoint"]["signatureHex"].as_str().unwrap();
+                e["checkpoint"]["signatureHex"] = sig[2..].to_owned().into();
+            },
+        );
+        malformed("shardId differs from checkpoint.shardId", &|e| {
+            e["shardId"] = "shard-b".into()
+        });
+        malformed(
+            "blake3SmtRoot differs from checkpoint.blake3SmtRoot",
+            &|e| e["blake3SmtRoot"] = "00".repeat(32).into(),
+        );
+        malformed("invalid length 31, expected an array of length 32", &|e| {
+            e["proof"]["siblings"] = serde_json::json!([vec![0u8; 31]])
+        });
     }
 
     /// RISC Zero binds the succinct verifier parameter set into receipt
