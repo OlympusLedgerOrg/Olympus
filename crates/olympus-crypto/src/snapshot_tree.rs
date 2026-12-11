@@ -79,6 +79,10 @@ pub enum SnapshotTreeError {
     RootMismatch,
     #[error("path folded with the empty leaf does not reproduce the prior root")]
     PriorRootMismatch,
+    #[error(
+        "sibling at level {level} covers only slots at or after size {size}          but is not the canonical empty subtree"
+    )]
+    NonCanonicalPadding { level: usize, size: u64 },
 }
 
 impl SnapshotTreeError {
@@ -95,6 +99,7 @@ impl SnapshotTreeError {
             Self::NotAppendPosition { .. } => "not_append_position",
             Self::RootMismatch => "root_mismatch",
             Self::PriorRootMismatch => "prior_root_mismatch",
+            Self::NonCanonicalPadding { .. } => "non_canonical_padding",
         }
     }
 }
@@ -174,6 +179,31 @@ fn check_path_shape(siblings: &[Hash32], bits: &[u8], index: u64) -> Result<(), 
     Ok(())
 }
 
+/// Require canonical empty padding wherever the path itself proves it.
+///
+/// At level `d`, the sibling subtree covers a contiguous range of
+/// `2^d` slots. When that range starts at or after `size`, every slot in
+/// it is unoccupied in a canonical tree, so the sibling must be
+/// `empty[d]`. A sibling range that straddles `size` contains both
+/// occupied and unoccupied slots; this one path cannot decompose it, so
+/// no equality is available there. Append verification closes the
+/// boundary at the appended slot, and consistency proofs (Phase 2) are
+/// what bind the straddling subtrees across checkpoints.
+fn check_canonical_padding(
+    siblings: &[Hash32],
+    index: u64,
+    size: u64,
+) -> Result<(), SnapshotTreeError> {
+    let empty = empty_hashes();
+    for (level, sibling) in siblings.iter().enumerate() {
+        let sibling_start = ((index >> level) ^ 1) << level;
+        if sibling_start >= size && *sibling != empty[level] {
+            return Err(SnapshotTreeError::NonCanonicalPadding { level, size });
+        }
+    }
+    Ok(())
+}
+
 /// Fold `leaf` up a path. The caller has already checked the path's shape.
 fn fold(leaf: &Hash32, siblings: &[Hash32], bits: &[u8]) -> Hash32 {
     siblings
@@ -203,6 +233,7 @@ pub fn verify_inclusion(
     if index >= size {
         return Err(SnapshotTreeError::IndexOutOfRange { index, size });
     }
+    check_canonical_padding(siblings, index, size)?;
     if fold(leaf, siblings, bits) != *root {
         return Err(SnapshotTreeError::RootMismatch);
     }
@@ -236,6 +267,7 @@ pub fn verify_append(
             expected: size.saturating_sub(1),
         });
     }
+    check_canonical_padding(siblings, index, size)?;
     let empty_leaf = empty_hashes()[0];
     if fold(&empty_leaf, siblings, bits) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
@@ -450,7 +482,7 @@ mod tests {
         bad_sibs[19][0] ^= 1;
         assert_eq!(
             ok(&ls[1], &bad_sibs, &bits, 1, 3, &root),
-            Err(SnapshotTreeError::RootMismatch)
+            Err(SnapshotTreeError::NonCanonicalPadding { level: 19, size: 3 })
         );
     }
 
@@ -540,9 +572,56 @@ mod tests {
             ),
             (RootMismatch, "root_mismatch"),
             (PriorRootMismatch, "prior_root_mismatch"),
+            (
+                NonCanonicalPadding { level: 0, size: 1 },
+                "non_canonical_padding",
+            ),
         ];
         for (err, code) in cases {
             assert_eq!(err.code(), code);
+        }
+    }
+
+    #[test]
+    fn hidden_leaf_witnesses_are_refused_as_non_canonical_padding() {
+        // Inclusion: size 3, index 2. The level-0 sibling is slot 3,
+        // entirely at/after size, so a hidden leaf there must be refused
+        // even when the supplied root folds from that hidden leaf.
+        let ls = leaves(4);
+        let (hidden_root, sibs, bits) = compute_path(&ls, 2).unwrap();
+        assert_eq!(
+            verify_inclusion(&ls[2], &sibs, &bits, 2, 3, &hidden_root),
+            Err(SnapshotTreeError::NonCanonicalPadding { level: 0, size: 3 })
+        );
+
+        // Append: the same hidden slot is the appended slot's sibling.
+        // Prior/new roots are exactly the folds of this witness, so only
+        // canonical-padding enforcement can refuse it.
+        let prior_root = fold(&empty_hashes()[0], &sibs, &bits);
+        assert_eq!(
+            verify_append(&ls[2], &sibs, &bits, 2, 3, &prior_root, &hidden_root),
+            Err(SnapshotTreeError::NonCanonicalPadding { level: 0, size: 3 })
+        );
+
+        // Boundary sizes around powers of two still verify canonically,
+        // and producer roots are the canonical roots (unchanged).
+        for n in [1usize, 2, 3, 4, 5, 7, 8, 9] {
+            let ls = leaves(n);
+            let root = compute_root(&ls).unwrap();
+            let (path_root, sibs, bits) = compute_path(&ls, (n - 1) as u64).unwrap();
+            assert_eq!(path_root, root);
+            verify_inclusion(&ls[n - 1], &sibs, &bits, (n - 1) as u64, n as u64, &root).unwrap();
+            let prior = compute_root(&ls[..n - 1]).unwrap();
+            verify_append(
+                &ls[n - 1],
+                &sibs,
+                &bits,
+                (n - 1) as u64,
+                n as u64,
+                &prior,
+                &root,
+            )
+            .unwrap();
         }
     }
 

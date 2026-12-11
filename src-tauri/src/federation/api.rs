@@ -148,6 +148,7 @@ async fn receive_checkpoint(
         "signature_verified": outcome.signature_verified,
         "proof_verified": outcome.proof_verified,
         "equivocation_detected": outcome.equivocation_detected,
+        "equivocation_proven": outcome.equivocation_proven,
         "auto_blocked": outcome.auto_blocked,
         "replayed": outcome.replayed,
     })))

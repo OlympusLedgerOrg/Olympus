@@ -41,6 +41,7 @@ use uuid::Uuid;
 use olympus_tauri_lib::anchoring::checkpoint_pq::CheckpointPqWire;
 use olympus_tauri_lib::federation::checkpoint::{store_peer_checkpoint, PeerCheckpoint};
 use olympus_tauri_lib::federation::equivocation::check_and_flag;
+use olympus_tauri_lib::federation::verify::latest_accepted_anchor;
 
 #[derive(Debug)]
 struct TestPeer {
@@ -469,6 +470,50 @@ async fn database_refuses_a_v5_row_whose_signature_names_another_key() {
             "{name}: {err}"
         );
     }
+}
+
+#[tokio::test]
+async fn flagged_rows_never_anchor_and_below_anchor_rows_are_quarantined() {
+    let (pool, _pg) = open_pool().await;
+    let peer = insert_peer(&pool).await;
+
+    // Accepted anchor at size 9, then a same-size fork at size 10: both
+    // size-10 rows flag, and neither becomes the anchor.
+    assert!(!detect_and_store(&pool, &peer, &checkpoint(&peer, 11, 9, 1_700_200_000)).await);
+    assert!(!detect_and_store(&pool, &peer, &checkpoint(&peer, 12, 10, 1_700_200_100)).await);
+    assert!(detect_and_store(&pool, &peer, &checkpoint(&peer, 13, 10, 1_700_200_200)).await);
+    let mut conn = pool.acquire().await.expect("anchor conn");
+    assert_eq!(
+        latest_accepted_anchor(&mut conn, &peer.key_id_hex, "files")
+            .await
+            .expect("anchor lookup"),
+        Some((9, root(11))),
+        "flagged fork rows must not anchor; the size-9 row remains the anchor"
+    );
+    drop(conn);
+
+    // A below-anchor arrival is retained as flagged evidence but stored
+    // unverified (the production classification quarantines it), so the
+    // anchor is unchanged and the co-sign gate cannot find it verified.
+    let below = checkpoint(&peer, 14, 8, 1_700_200_300);
+    let mut tx = pool.begin().await.expect("below tx");
+    store_peer_checkpoint(&mut tx, peer.id, &below, false, true)
+        .await
+        .expect("store quarantined below-anchor evidence");
+    tx.commit().await.expect("commit below");
+    let mut conn = pool.acquire().await.expect("anchor conn");
+    assert_eq!(
+        latest_accepted_anchor(&mut conn, &peer.key_id_hex, "files")
+            .await
+            .expect("anchor lookup"),
+        Some((9, root(11)))
+    );
+    drop(conn);
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &below).await.unwrap(),
+        None,
+        "quarantined below-anchor evidence must not be co-signable"
+    );
 }
 
 // ── SLH-DSA checkpoint quorum (ADR-0033 on ADR-0048 step 4) ──

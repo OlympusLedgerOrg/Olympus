@@ -108,6 +108,23 @@ def _check_size(size: int) -> None:
         raise SnapshotTreeError("size_too_large", f"size {size}")
 
 
+def _check_canonical_padding(siblings: Sequence[bytes], index: int, size: int) -> None:
+    """Canonical empty padding where this path proves it.
+
+    A sibling subtree whose slot range starts at or after ``size`` must
+    be ``empty[level]``. Straddling sibling ranges cannot be decomposed
+    from one path.
+    """
+    empty = empty_hashes()
+    for level, sibling in enumerate(siblings):
+        sibling_start = ((index >> level) ^ 1) << level
+        if sibling_start >= size and _hash32(sibling, "sibling") != empty[level]:
+            raise SnapshotTreeError(
+                "non_canonical_padding",
+                f"sibling at level {level} covers only slots at or after size {size}",
+            )
+
+
 def _fold(leaf: bytes, siblings: Sequence[bytes], bits: Sequence[int]) -> bytes:
     acc = _hash32(leaf, "leaf")
     for sib, bit in zip(siblings, bits):
@@ -128,6 +145,7 @@ def verify_inclusion(
     _check_size(size)
     if index >= size:
         raise SnapshotTreeError("index_out_of_range", f"index {index}, size {size}")
+    _check_canonical_padding(siblings, index, size)
     if _fold(leaf, siblings, bits) != _hash32(root, "root"):
         raise SnapshotTreeError("root_mismatch", "path does not fold to the signed root")
 
@@ -146,6 +164,7 @@ def verify_append(
     _check_size(size)
     if size == 0 or index != size - 1:
         raise SnapshotTreeError("not_append_position", f"index {index}, size {size}")
+    _check_canonical_padding(siblings, index, size)
     if _fold(empty_hashes()[0], siblings, bits) != _hash32(prior_root, "prior_root"):
         raise SnapshotTreeError("prior_root_mismatch", "empty-leaf fold is not the prior root")
     if _fold(leaf, siblings, bits) != _hash32(new_root, "new_root"):
