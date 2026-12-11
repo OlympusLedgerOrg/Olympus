@@ -272,7 +272,9 @@ pub async fn store_peer_checkpoint(
 
     // A concurrent exact replay may win the unique-index race after the
     // pre-verification replay lookup. Return the durable row id, never the
-    // discarded random UUID from an `ON CONFLICT DO NOTHING` insert.
+    // discarded random UUID from an `ON CONFLICT DO NOTHING` insert. The
+    // lookup keys on every column of the statement index, so a statement
+    // that differs only in its prior or SMT root gets its own row's id.
     let (stored_id,): (Uuid,) = sqlx::query_as(
         "SELECT id FROM peer_checkpoints
           WHERE wire_version = 5
@@ -281,6 +283,8 @@ pub async fn store_peer_checkpoint(
             AND ledger_root = $3
             AND tree_size = $4
             AND checkpoint_timestamp = $5
+            AND prior_root = $6
+            AND blake3_smt_root = $7
           LIMIT 1",
     )
     .bind(&cp.pq_signature.key_id_hex)
@@ -288,6 +292,8 @@ pub async fn store_peer_checkpoint(
     .bind(&cp.snapshot_root_hex)
     .bind(tree_size)
     .bind(timestamp)
+    .bind(&cp.prior_root_hex)
+    .bind(&cp.blake3_smt_root_hex)
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| format!("store: {e}"))?;

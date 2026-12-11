@@ -133,6 +133,16 @@ fn checkpoint(peer: &TestPeer, root_n: u64, tree_size: u64, ts: u64) -> PeerChec
 /// exactly as the production path does. Returns whether equivocation was
 /// detected.
 async fn detect_and_store(pool: &PgPool, peer: &TestPeer, cp: &PeerCheckpoint) -> bool {
+    detect_and_store_with_id(pool, peer, cp).await.0
+}
+
+/// [`detect_and_store`], also returning the row id `store_peer_checkpoint`
+/// reported (what the receive API hands back to the sender).
+async fn detect_and_store_with_id(
+    pool: &PgPool,
+    peer: &TestPeer,
+    cp: &PeerCheckpoint,
+) -> (bool, Uuid) {
     let mut tx = pool.begin().await.expect("begin tx");
     let lock_key = format!("checkpoint-signer-v5:{}:{}", peer.key_id_hex, cp.shard_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
@@ -141,11 +151,11 @@ async fn detect_and_store(pool: &PgPool, peer: &TestPeer, cp: &PeerCheckpoint) -
         .await
         .expect("advisory lock");
     let equivocated = check_and_flag(&mut tx, cp).await.expect("check_and_flag");
-    store_peer_checkpoint(&mut tx, peer.id, cp, true, equivocated)
+    let id = store_peer_checkpoint(&mut tx, peer.id, cp, true, equivocated)
         .await
         .expect("store");
     tx.commit().await.expect("commit");
-    equivocated
+    (equivocated, id)
 }
 
 async fn detected_count(pool: &PgPool, peer_id: Uuid) -> i64 {
@@ -210,21 +220,42 @@ async fn same_snapshot_root_with_a_different_smt_or_prior_root_is_flagged() {
     let peer = insert_peer(&pool).await;
 
     let first = checkpoint(&peer, 11, 5, 1_700_000_000);
-    assert!(!detect_and_store(&pool, &peer, &first).await);
+    let (flagged, first_id) = detect_and_store_with_id(&pool, &peer, &first).await;
+    assert!(!flagged);
 
     let mut other_smt = first.clone();
     other_smt.blake3_smt_root_hex = "06".repeat(32);
+    let (flagged, smt_id) = detect_and_store_with_id(&pool, &peer, &other_smt).await;
     assert!(
-        detect_and_store(&pool, &peer, &other_smt).await,
+        flagged,
         "a different signed SMT root under the same snapshot root must be flagged"
     );
 
     let mut other_prior = first.clone();
     other_prior.prior_root_hex = root(99);
+    let (flagged, prior_id) = detect_and_store_with_id(&pool, &peer, &other_prior).await;
     assert!(
-        detect_and_store(&pool, &peer, &other_prior).await,
+        flagged,
         "a different signed prior root under the same snapshot root must be flagged"
     );
+
+    // Each statement reports its own row, never the first one's.
+    assert_ne!(
+        smt_id, first_id,
+        "SMT-root variant returned the first row's id"
+    );
+    assert_ne!(
+        prior_id, first_id,
+        "prior-root variant returned the first row's id"
+    );
+    assert_ne!(prior_id, smt_id, "the two variants returned the same id");
+    let (smt_root,): (String,) =
+        sqlx::query_as("SELECT blake3_smt_root FROM peer_checkpoints WHERE id = $1")
+            .bind(smt_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load SMT-root variant");
+    assert_eq!(smt_root, other_smt.blake3_smt_root_hex);
 
     assert_eq!(
         detected_count(&pool, peer.id).await,
