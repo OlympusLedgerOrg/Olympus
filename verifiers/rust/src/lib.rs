@@ -44,6 +44,11 @@ pub mod slh_dsa;
 /// anchor, with checkpoint and record verification.
 pub mod checkpoint_v6;
 
+/// `OLY:CHECKPOINT:QUORUM:V3` checkpoint co-signatures (ADR-0033 on ADR-0048
+/// step 4) — independent re-derivation of the approval message and the
+/// M-of-N count over a pinned roster.
+pub mod checkpoint_quorum_v3;
+
 /// Node-hash domain prefix and separator — must match
 /// `crates/olympus-crypto/src/lib.rs` (`NODE_PREFIX`, `SEP`), the authority.
 const NODE_PREFIX: &[u8] = b"OLY:NODE:V1";
