@@ -4,25 +4,27 @@
 //! `POST /federation/persistence-challenge` — ADR-0031 §4 (Option 1,
 //! submitter-scoped). A caller who knows a `(content_hash, shard_id)` asks
 //! whether the node's *signed* view of the ledger still contains that record,
-//! and receives a BJJ-signed answer: `proven`, `pending` (with a reason),
-//! `unproven`, or `not_found`.
+//! and receives an answer signed with the node's checkpoint SLH-DSA key
+//! (`OLY:PERSISTENCE:CHALLENGE:V2`, ADR-0048 step 4): `proven`, `pending`
+//! (with a reason), `unproven`, or `not_found`.
 //!
 //! Three properties make the answer evidence rather than a claim:
 //!
 //! * the record key is rebuilt from the **stored row's** identity
 //!   (`record_type`/`record_id`/`version`), never from caller input — dedup can
 //!   return an identity that differs from the one a re-upload asked for;
-//! * the proof must fold to the shard subtree root the latest
-//!   `SmtRootAttestation` signs (ADR-0044), not to `proof.root_hash` (the tree's
-//!   global root), and the attestation must verify under a trusted, in-window
-//!   `CheckpointAuthority` key before the answer may say `proven` (format-3
-//!   checkpoint PQ keys carry no validity window yet, so today every present
-//!   record answers `pending/untrusted_attestation`; see `answer_challenge`).
-//!   An existence
+//! * the proof must fold to the shard SMT root the latest format-3
+//!   checkpoint signs (ADR-0044), not to `proof.root_hash` (the tree's global
+//!   root), and that checkpoint must verify under a key pinned in
+//!   `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` whose validity window covers the
+//!   checkpoint's timestamp before the answer may say `proven`. The node's own
+//!   key, unpinned, is not enough: a root no third party was told to accept is
+//!   not a `proven` (see `answer_challenge`). An existence
 //!   proof must also carry the caller's `value_hash`, or a rewritten leaf at the
 //!   same key would still answer `proven`;
-//! * the whole answer — including a denial — is signed over a fresh nonce, so
-//!   it cannot be replayed from before a deletion (ADR-0031 §4 "Answer").
+//! * the whole answer — including a denial — is signed over a fresh nonce and
+//!   the checkpoint's own signed message, so it cannot be replayed from before
+//!   a deletion (ADR-0031 §4 "Answer").
 //!
 //! `pending` is not an accusation, and the only accusing status is `unproven`,
 //! which requires the flag written at commit time (`smt_committed = TRUE`) and a
@@ -49,13 +51,11 @@ use axum::{
 use serde::Deserialize;
 use sqlx::PgPool;
 
+use olympus_crypto::persistence_challenge_v2::PersistenceChallengeAnswerV2;
 use olympus_crypto::smt::{
     verify_existence_proof_against_shard_root, verify_nonexistence_proof_against_shard_root, Proof,
 };
-use olympus_crypto::{
-    PersistenceChallengeAnswer, PersistenceChallengeCheckpoint, PersistenceChallengeReason,
-    PersistenceChallengeReceipt, PersistenceChallengeStatus,
-};
+use olympus_crypto::{PersistenceChallengeReason, PersistenceChallengeStatus};
 
 use crate::anchoring::{self, own_checkpoint};
 use crate::api::ingest::sanitize_shard;
@@ -81,12 +81,13 @@ pub const MIN_NONCE_BYTES: usize = 16;
 /// Longest accepted `nonce`, in bytes — keeps the signed preimage bounded.
 pub const MAX_NONCE_BYTES: usize = 128;
 
-/// Version 2 answers carry format-3 checkpoint evidence (`checkpointId`,
-/// `snapshotRoot`, string `size`, one SLH-DSA signature; ADR-0048 step 4).
-/// Version 1 named the Poseidon/BJJ layout this node no longer produces, so a
-/// v1 request is refused as unsupported rather than answered in the new
-/// layout under the old number.
-pub const CHALLENGE_VERSION: u16 = 2;
+/// Version 3 answers are signed with the node's checkpoint SLH-DSA key over
+/// `OLY:PERSISTENCE:CHALLENGE:V2`, bind the checkpoint by its own signed
+/// message, and carry no Poseidon ingest receipt (ADR-0048 step 4). Version 2
+/// (format-3 checkpoint evidence, Baby Jubjub answer signature) and version 1
+/// (Poseidon/BJJ throughout) are refused as unsupported rather than answered
+/// in the new layout under an old number.
+pub const CHALLENGE_VERSION: u16 = 3;
 
 /// One identical challenge in flight. Keyed by the pair the rate limiter also
 /// keys, so a client polling one record cannot multiply `prove` work.
@@ -351,23 +352,24 @@ pub struct ChallengeSmt {
     pub tree_size: i64,
 }
 
-/// The BJJ signature over the answer digest, plus the authority public key so a
-/// denial is verifiable even when `checkpoint` is `null` (a shard that has
-/// never produced an attestation still has an authority key).
+/// The SLH-DSA signature over the `OLY:PERSISTENCE:CHALLENGE:V2` answer
+/// digest, by the node's checkpoint key. `publicKey` is a hint only: a
+/// verifier resolves the key from its own pin by `keyId`, never from the
+/// answer.
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerSignature {
-    pub r8x: String,
-    pub r8y: String,
-    pub s: String,
-    pub authority_pubkey_x: String,
-    pub authority_pubkey_y: String,
+    pub suite: &'static str,
+    pub key_id: String,
+    pub public_key: String,
+    pub signature: String,
 }
 
 /// The wire answer (ADR-0031 §4). `checkpoint` is the `CheckpointSummary`
-/// object `GET /monitor/checkpoints/latest` serves and `receipt` is the object
-/// `GET /ingest/records/{proof_id}` returns — both embedded verbatim (their own
-/// field naming included), not re-shaped into a third envelope.
+/// object `GET /monitor/checkpoints/latest` serves, embedded verbatim (its own
+/// field naming included). `checkpointMessage` is that checkpoint's signed
+/// `checkpoint_pq_message`, which the answer signature covers; a verifier
+/// recomputes it from `checkpoint`.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChallengeResponse {
@@ -379,10 +381,10 @@ pub struct ChallengeResponse {
     pub nonce: String,
     pub content_hash: String,
     pub shard_id: String,
-    pub answered_at: i64,
+    pub answered_at: u64,
     pub checkpoint: Option<CheckpointSummary>,
+    pub checkpoint_message: Option<String>,
     pub smt: Option<ChallengeSmt>,
-    pub receipt: Option<crate::api::ingest::RecordProofResponse>,
     pub answer_signature: AnswerSignature,
 }
 
@@ -490,7 +492,6 @@ fn proof_shape_of(
 /// The row a challenge answers about.
 #[derive(Debug, sqlx::FromRow)]
 struct ChallengeRow {
-    proof_id: String,
     record_type: String,
     record_id: String,
     version: i32,
@@ -500,7 +501,6 @@ struct ChallengeRow {
 /// The answer itself, run under the per-pair flight lock so duplicates share
 /// one `prove` walk.
 async fn answer_challenge(
-    state: &AppState,
     pool: &PgPool,
     request: &ChallengeRequest,
     expected_value: &[u8; 32],
@@ -508,7 +508,7 @@ async fn answer_challenge(
     // Row lookup is scoped to the pair: dedup is per `(content_hash, shard_id)`
     // (migration 0038), so a hash alone can name records in two shards.
     let row = sqlx::query_as::<_, ChallengeRow>(
-        "SELECT proof_id, record_type, record_id, version, smt_committed
+        "SELECT record_type, record_id, version, smt_committed
          FROM ingest_records
          WHERE content_hash = $1 AND shard_id = $2
          LIMIT 1",
@@ -541,19 +541,14 @@ async fn answer_challenge(
         Some(checkpoint) => Some(hex_to_bytes32(&checkpoint.blake3_smt_root)?),
         None => None,
     };
-    // Format-3 checkpoints sign the SMT root with their one SLH-DSA signature,
-    // but `proven` also needs the signing key to be in its validity window at
-    // the checkpoint's timestamp (ADR-0031 §4). Checkpoint PQ keys carry no
-    // validity window yet (pins are bare keys; windows come with the wire-v5
-    // trust work), so no attestation can be trusted for `proven` today: fail
-    // closed to `pending/untrusted_attestation`, before any proof fold.
+    // Format-3 checkpoints sign the SMT root with their one SLH-DSA signature.
+    // `proven` needs that signature to verify AND its key to be pinned in
+    // OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS with a window covering the
+    // checkpoint's timestamp (ADR-0031 §4). Anything else, including the
+    // node's own unpinned key, fails closed to `pending/untrusted_attestation`,
+    // before any proof fold.
     let trust = match &attestation {
-        Some(checkpoint) => {
-            if let Err(e) = checkpoint.verify_own() {
-                tracing::warn!("persistence-challenge: {e}");
-            }
-            AttestationTrust::Untrusted
-        }
+        Some(checkpoint) => attestation_trust(checkpoint),
         None => AttestationTrust::Absent,
     };
 
@@ -633,110 +628,62 @@ async fn answer_challenge(
         }
     };
 
-    // The receipt must be the object `GET /ingest/records/{id}` serves: same
-    // snapshot-signature public key, and only rows whose Poseidon snapshot is
-    // fully described (root, index, size) can enter the digest at all. Pre-0029
-    // rows carry a root but no index/size, and embedding them would sign zeroes
-    // the wire reports as null.
-    let mut receipt = match &row {
-        Some(row) => crate::api::ingest::proof_response_for_id(pool, &row.proof_id)
-            .await
-            .map_err(|e| {
-                tracing::error!("persistence-challenge: receipt: {e}");
-                err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
-            })?,
-        None => None,
-    };
-    if let Some(receipt) = receipt.as_mut() {
-        receipt.signature_public_key = crate::api::ingest::authority_public_key_json(state);
-    }
-    let receipt = receipt.filter(|receipt| {
-        receipt.poseidon_root.is_some()
-            && receipt.leaf_index.is_some()
-            && receipt.snapshot_size.is_some()
-    });
-
     let answered_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as i64;
+        .as_secs();
 
-    let checkpoint_id = attestation
-        .as_ref()
-        .map(|checkpoint| checkpoint.id.to_string());
-    let (r8x, r8y, s, authority_x, authority_y) = {
-        let key = crate::state::secret_bytes(&state.bjj_authority_key).ok_or_else(|| {
-            err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "No BJJ authority key is loaded; the node cannot sign an answer.",
-            )
-        })?;
-        let pubkey = state.bjj_authority_pubkey.as_ref().ok_or_else(|| {
-            err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "No BJJ authority public key is loaded; the node cannot sign an answer.",
-            )
-        })?;
-
-        let checkpoint_answer = match (&attestation, &checkpoint_id, attested_root_bytes) {
-            (Some(checkpoint), Some(checkpoint_id), Some(root)) => {
-                Some(PersistenceChallengeCheckpoint {
-                    checkpoint_id,
-                    ledger_root: &checkpoint.ledger_root,
-                    tree_size: checkpoint.tree_size,
-                    checkpoint_timestamp: checkpoint.checkpoint_timestamp,
-                    blake3_smt_root: root,
-                })
-            }
-            _ => None,
-        };
-        let receipt_answer = match &receipt {
-            Some(receipt) => Some(PersistenceChallengeReceipt {
-                poseidon_root: receipt.poseidon_root.as_deref().ok_or_else(|| {
-                    err(StatusCode::INTERNAL_SERVER_ERROR, "Receipt lost its root.")
-                })?,
-                leaf_index: receipt.leaf_index.ok_or_else(|| {
-                    err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Receipt lost its leaf index.",
-                    )
-                })?,
-                snapshot_size: receipt.snapshot_size.ok_or_else(|| {
-                    err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Receipt lost its snapshot size.",
-                    )
-                })?,
-            }),
-            None => None,
-        };
-
-        let answer = PersistenceChallengeAnswer {
-            challenge_version: request.challenge_version,
-            status,
-            reason,
-            nonce: &request.nonce,
-            content_hash: &request.content_hash,
-            shard_id: &request.shard_id,
-            checkpoint: checkpoint_answer,
-            receipt: receipt_answer,
-            answered_at,
-        };
-        let (r8x, r8y, s) = sign_answer(key, &answer).map_err(|e| {
-            tracing::error!("persistence-challenge: sign: {e}");
+    // The answer binds the checkpoint by its own signed message, which commits
+    // to the signer, shard, roots, size and time.
+    let checkpoint_message = match &attestation {
+        Some(checkpoint) => Some(checkpoint_message_of(checkpoint).map_err(|e| {
+            tracing::error!("persistence-challenge: checkpoint message: {e}");
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to sign the challenge answer.",
+                "Stored checkpoint is malformed; cannot bind the answer to it.",
             )
-        })?;
-        (
-            r8x,
-            r8y,
-            s,
-            crate::zk::proof::fr_to_decimal(&pubkey.x),
-            crate::zk::proof::fr_to_decimal(&pubkey.y),
-        )
+        })?),
+        None => None,
     };
+
+    let key = anchoring::checkpoint_pq::local_signer().ok_or_else(|| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "No checkpoint signing key is loaded; the node cannot sign an answer.",
+        )
+    })?;
+    let public_key_hex = hex::encode(key.public_key_bytes());
+    let (version, nonce, content_hash, shard_id) = (
+        request.challenge_version,
+        request.nonce.clone(),
+        request.content_hash.clone(),
+        request.shard_id.clone(),
+    );
+    // SLH-DSA-SHA2-256s signing takes hundreds of milliseconds: keep it off
+    // the async workers.
+    let signed = tokio::task::spawn_blocking(move || {
+        let answer = PersistenceChallengeAnswerV2 {
+            challenge_version: version,
+            status,
+            reason,
+            nonce: &nonce,
+            content_hash: &content_hash,
+            shard_id: &shard_id,
+            checkpoint_message,
+            answered_at,
+        };
+        anchoring::checkpoint_pq::sign_persistence_answer(&key, &answer)
+    })
+    .await
+    .map_err(|e| format!("signing task: {e}"))
+    .and_then(|r| r)
+    .map_err(|e| {
+        tracing::error!("persistence-challenge: sign: {e}");
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to sign the challenge answer.",
+        )
+    })?;
 
     Ok(ChallengeResponse {
         challenge_version: request.challenge_version,
@@ -747,14 +694,13 @@ async fn answer_challenge(
         shard_id: request.shard_id.clone(),
         answered_at,
         checkpoint: checkpoint_summary,
+        checkpoint_message: checkpoint_message.map(hex::encode),
         smt,
-        receipt,
         answer_signature: AnswerSignature {
-            r8x,
-            r8y,
-            s,
-            authority_pubkey_x: authority_x,
-            authority_pubkey_y: authority_y,
+            suite: olympus_crypto::checkpoint_pq::CHECKPOINT_PQ_SUITE,
+            key_id: hex::encode(signed.key_id),
+            public_key: public_key_hex,
+            signature: hex::encode(&signed.signature),
         },
     })
 }
@@ -789,36 +735,58 @@ pub(crate) async fn persistence_challenge(
     );
     let answer = {
         let _flight = guard.flight().lock().await;
-        answer_challenge(&state, pool, &request, &expected_value).await
+        answer_challenge(pool, &request, &expected_value).await
     };
     drop(guard);
 
     answer.map(Json)
 }
 
-/// BJJ-EdDSA-sign a challenge answer (ADR-0031 §4), returning `(r8x, r8y, s)`
-/// as canonical decimal `Fr` strings. The digest, including the nonce and
-/// status, comes from `olympus_crypto::persistence_challenge_message`; it is
-/// reduced modulo the Baby Jubjub prime-subgroup order `l` and mapped into
-/// `Fr`, the same reduction SBT-open signing uses. The answer moves to an
-/// SLH-DSA signature with the challenge's next version (ADR-0048).
-fn sign_answer(
-    bjj_key: &[u8; 32],
-    answer: &PersistenceChallengeAnswer<'_>,
-) -> Result<(String, String, String), String> {
-    use ark_ff::PrimeField;
-    let l: num_bigint::BigUint = crate::zk::witness::baby_jubjub::BABYJ_SUBGROUP_ORDER
-        .parse()
-        .expect("static decimal");
-    let digest = olympus_crypto::persistence_challenge_message(answer);
-    let reduced = num_bigint::BigUint::from_bytes_be(&digest) % l;
-    let msg = ark_bn254::Fr::from_le_bytes_mod_order(&reduced.to_bytes_le());
-    let sig = crate::zk::witness::baby_jubjub::sign(bjj_key, msg)
-        .map_err(|e| format!("BJJ sign persistence challenge: {e}"))?;
-    Ok((
-        crate::zk::proof::fr_to_decimal(&sig.r8x),
-        crate::zk::proof::fr_to_decimal(&sig.r8y),
-        crate::zk::proof::fr_to_decimal(&sig.s),
+/// Trust stage (ADR-0031 §4): the checkpoint's SLH-DSA signature verifies,
+/// and its key is pinned with a window covering the checkpoint's timestamp.
+fn attestation_trust(checkpoint: &own_checkpoint::OwnCheckpointRow) -> AttestationTrust {
+    if let Err(e) = checkpoint.verify_own() {
+        tracing::warn!("persistence-challenge: {e}");
+        return AttestationTrust::Untrusted;
+    }
+    let key_id = match checkpoint.pq_signature.decode() {
+        Ok(signature) => signature.key_id,
+        Err(e) => {
+            tracing::warn!("persistence-challenge: checkpoint {}: {e}", checkpoint.id);
+            return AttestationTrust::Untrusted;
+        }
+    };
+    match anchoring::checkpoint_pq::pinned_in_window(&key_id, checkpoint.checkpoint_timestamp) {
+        Ok(true) => AttestationTrust::Trusted,
+        Ok(false) => {
+            tracing::debug!(
+                "persistence-challenge: checkpoint {} key {} is not pinned in window",
+                checkpoint.id,
+                hex::encode(key_id)
+            );
+            AttestationTrust::Untrusted
+        }
+        Err(e) => {
+            tracing::warn!("persistence-challenge: {e}");
+            AttestationTrust::Untrusted
+        }
+    }
+}
+
+/// The checkpoint's own signed message (`checkpoint_pq_message`), which the
+/// answer binds.
+fn checkpoint_message_of(
+    checkpoint: &own_checkpoint::OwnCheckpointRow,
+) -> Result<[u8; 32], String> {
+    let cp = checkpoint.checkpoint()?;
+    let signature = checkpoint.pq_signature.decode()?;
+    let d = cp.digests();
+    Ok(olympus_crypto::checkpoint_pq::checkpoint_pq_message(
+        olympus_crypto::checkpoint_pq::CHECKPOINT_PQ_SUITE,
+        &signature.key_id,
+        &d.statement,
+        &d.transition,
+        &d.smt_root,
     ))
 }
 
@@ -1107,28 +1075,22 @@ mod tests {
 #[cfg(test)]
 mod wire_contract {
     use super::*;
+    use olympus_crypto::checkpoint_pq::{
+        checkpoint_pq_key_id, checkpoint_pq_message, CheckpointPqSignature, CHECKPOINT_PQ_SUITE,
+    };
+    use olympus_crypto::checkpoint_v6::CheckpointV6;
+    use olympus_crypto::persistence_challenge_v2::{
+        sign_persistence_challenge_v2, verify_persistence_challenge_v2,
+    };
+    use olympus_crypto::signature_envelope::SlhDsaSigningKey;
     use serde_json::Value;
 
-    fn hash() -> String {
-        std::iter::repeat('a').take(64).collect()
-    }
-
-    fn nonce() -> String {
-        (0..32).map(|i| char::from(b'a' + (i % 26) as u8)).collect()
-    }
-
-    fn leak(value: &str) -> &'static str {
-        Box::leak(value.to_owned().into_boxed_str())
-    }
-
     fn request() -> ChallengeRequest {
-        let hash = hash();
-        let nonce = nonce();
         let value = serde_json::json!({
             "challenge_version": CHALLENGE_VERSION,
-            "content_hash": hash,
+            "content_hash": "a".repeat(64),
             "shard_id": "files",
-            "nonce": nonce,
+            "nonce": (0..32).map(|i| char::from(b'a' + (i % 26) as u8)).collect::<String>(),
         });
         parse_challenge_request(
             &olympus_crypto::canonical::canonicalize_bytes(value.to_string().as_bytes())
@@ -1137,24 +1099,34 @@ mod wire_contract {
         .expect("request")
     }
 
-    fn checkpoint_summary(
-        id: &str,
-        ledger_root: &str,
-        tree_size: i64,
-        timestamp: i64,
-    ) -> CheckpointSummary {
+    fn signing_key() -> SlhDsaSigningKey {
+        SlhDsaSigningKey::from_seeds(&[3; 32], &[4; 32], &[5; 32])
+    }
+
+    fn checkpoint() -> CheckpointV6 {
+        CheckpointV6 {
+            shard_id: "files".to_owned(),
+            snapshot_root: [0x11; 32],
+            size: 9,
+            signed_at_unix: 1_700_000_000,
+            prior_root: [0x22; 32],
+            blake3_smt_root: [0x44; 32],
+        }
+    }
+
+    fn checkpoint_summary(cp: &CheckpointV6, key_id: &[u8; 32]) -> CheckpointSummary {
         CheckpointSummary {
             checkpoint: crate::anchoring::own_checkpoint::CheckpointEvidence {
-                checkpoint_id: id.to_owned(),
+                checkpoint_id: "checkpoint-id".to_owned(),
                 format_version: "3".to_owned(),
-                shard_id: "files".to_owned(),
-                snapshot_root: ledger_root.to_owned(),
-                size: tree_size.to_string(),
-                signed_at_unix: timestamp.to_string(),
-                prior_root: "b".repeat(64),
-                blake3_smt_root: "c".repeat(64),
-                pq_suite: olympus_crypto::checkpoint_pq::CHECKPOINT_PQ_SUITE,
-                key_id_hex: "d".repeat(64),
+                shard_id: cp.shard_id.clone(),
+                snapshot_root: hex::encode(cp.snapshot_root),
+                size: cp.size.to_string(),
+                signed_at_unix: cp.signed_at_unix.to_string(),
+                prior_root: hex::encode(cp.prior_root),
+                blake3_smt_root: hex::encode(cp.blake3_smt_root),
+                pq_suite: CHECKPOINT_PQ_SUITE,
+                key_id_hex: hex::encode(key_id),
                 signature_hex: "e".repeat(64),
             },
             append_leaf: "f".repeat(64),
@@ -1165,39 +1137,15 @@ mod wire_contract {
         }
     }
 
-    fn answer(
-        request: &ChallengeRequest,
-        status: PersistenceChallengeStatus,
-        reason: Option<PersistenceChallengeReason>,
-        checkpoint: Option<(&str, &str, i64, i64, [u8; 32])>,
-        receipt: Option<(&str, u64, u64)>,
-        answered_at: i64,
-    ) -> PersistenceChallengeAnswer<'static> {
-        PersistenceChallengeAnswer {
-            challenge_version: request.challenge_version,
-            status,
-            reason,
-            nonce: leak(&request.nonce),
-            content_hash: leak(&request.content_hash),
-            shard_id: leak(&request.shard_id),
-            checkpoint: checkpoint.map(|(id, ledger_root, tree_size, timestamp, root)| {
-                PersistenceChallengeCheckpoint {
-                    checkpoint_id: leak(id),
-                    ledger_root: leak(ledger_root),
-                    tree_size,
-                    checkpoint_timestamp: timestamp,
-                    blake3_smt_root: root,
-                }
-            }),
-            receipt: receipt.map(|(poseidon_root, leaf_index, snapshot_size)| {
-                PersistenceChallengeReceipt {
-                    poseidon_root: leak(poseidon_root),
-                    leaf_index,
-                    snapshot_size,
-                }
-            }),
-            answered_at,
-        }
+    fn message_of(cp: &CheckpointV6, key_id: &[u8; 32]) -> [u8; 32] {
+        let d = cp.digests();
+        checkpoint_pq_message(
+            CHECKPOINT_PQ_SUITE,
+            key_id,
+            &d.statement,
+            &d.transition,
+            &d.smt_root,
+        )
     }
 
     fn status_of(value: &str) -> PersistenceChallengeStatus {
@@ -1221,215 +1169,124 @@ mod wire_contract {
         }
     }
 
-    /// Rebuild the signed inputs using **only** the JSON. Any digest input the
-    /// wire omits makes this panic or produce a different digest — the property
-    /// ADR-0031 §4 promises a verifier, and the reason a denial also needs the
-    /// attested root (the checkpoint object does not carry it).
-    fn answer_from_wire(value: &Value) -> PersistenceChallengeAnswer<'static> {
-        let string = |v: &Value| {
+    fn h32(v: &Value) -> [u8; 32] {
+        hex_to_bytes32(v.as_str().unwrap_or_else(|| panic!("not a string: {v}"))).expect("hex")
+    }
+
+    /// What a verifier does with the JSON alone: recompute the checkpoint
+    /// message from the embedded checkpoint (it must equal
+    /// `checkpointMessage`), rebuild the answer, and verify the signature under
+    /// its own pinned key. Any digest input the wire omits makes this panic or
+    /// fail verification.
+    fn verify_from_wire(value: &Value, pinned: &[u8]) {
+        let s = |v: &Value| {
             v.as_str()
                 .unwrap_or_else(|| panic!("not a string: {v}"))
                 .to_owned()
         };
-        let checkpoint = value.get("checkpoint").filter(|c| !c.is_null()).map(|c| {
-            PersistenceChallengeCheckpoint {
-                checkpoint_id: leak(&string(&c["checkpointId"])),
-                ledger_root: leak(&string(&c["snapshotRoot"])),
-                tree_size: string(&c["size"]).parse().expect("size"),
-                checkpoint_timestamp: string(&c["signedAtUnix"]).parse().expect("signedAtUnix"),
-                blake3_smt_root: hex_to_bytes32(
-                    value["smt"]["blake3SmtRoot"].as_str().expect("smt root"),
-                )
-                .expect("hex root"),
-            }
+        let checkpoint_message = value.get("checkpoint").filter(|c| !c.is_null()).map(|c| {
+            let cp = CheckpointV6 {
+                shard_id: s(&c["shardId"]),
+                snapshot_root: h32(&c["snapshotRoot"]),
+                size: s(&c["size"]).parse().expect("size"),
+                signed_at_unix: s(&c["signedAtUnix"]).parse().expect("signedAtUnix"),
+                prior_root: h32(&c["priorRoot"]),
+                blake3_smt_root: h32(&c["blake3SmtRoot"]),
+            };
+            let recomputed = message_of(&cp, &h32(&c["keyIdHex"]));
+            assert_eq!(recomputed, h32(&value["checkpointMessage"]));
+            recomputed
         });
-        let receipt =
-            value
-                .get("receipt")
-                .filter(|r| !r.is_null())
-                .map(|r| PersistenceChallengeReceipt {
-                    // Verbatim `GET /ingest/records/{id}` shape: snake_case.
-                    poseidon_root: leak(&string(&r["poseidon_root"])),
-                    leaf_index: r["leaf_index"].as_u64().expect("leaf_index"),
-                    snapshot_size: r["snapshot_size"].as_u64().expect("snapshot_size"),
-                });
-        PersistenceChallengeAnswer {
-            challenge_version: value["challengeVersion"]
-                .as_u64()
-                .expect("challengeVersion") as u16,
-            status: status_of(&string(&value["status"])),
-            reason: reason_of(&string(&value["reason"])),
-            nonce: leak(&string(&value["nonce"])),
-            content_hash: leak(&string(&value["contentHash"])),
-            shard_id: leak(&string(&value["shardId"])),
-            checkpoint,
-            receipt,
-            answered_at: value["answeredAt"].as_i64().expect("answeredAt"),
-        }
-    }
-
-    fn record_receipt(
-        poseidon_root: &str,
-        leaf_index: u64,
-        snapshot_size: u64,
-    ) -> crate::api::ingest::RecordProofResponse {
-        crate::api::ingest::RecordProofResponse {
-            proof_id: "proof".to_owned(),
-            record_id: "record".to_owned(),
-            shard_id: "files".to_owned(),
-            record_type: "document".to_owned(),
-            content_hash: hash(),
-            original_root: None,
-            merkle_root: "root".to_owned(),
-            ledger_entry_hash: "entry".to_owned(),
-            timestamp: "2026-01-01T00:00:00Z".to_owned(),
-            batch_id: None,
-            poseidon_root: Some(poseidon_root.to_owned()),
-            canonicalization: None,
-            merkle_proof: serde_json::json!([]),
-            signature: None,
-            issuer: "issuer".to_owned(),
-            signature_public_key: None,
-            leaf_index: Some(leaf_index),
-            snapshot_size: Some(snapshot_size),
-            merkle_proof_valid: None,
-            original_hash: None,
-            is_redacted: false,
-        }
-    }
-
-    fn response(
-        request: &ChallengeRequest,
-        status: &'static str,
-        reason: &'static str,
-        checkpoint: Option<CheckpointSummary>,
-        smt: Option<ChallengeSmt>,
-        receipt: Option<crate::api::ingest::RecordProofResponse>,
-        answered_at: i64,
-    ) -> ChallengeResponse {
-        ChallengeResponse {
-            challenge_version: request.challenge_version,
-            status,
-            reason,
-            nonce: request.nonce.clone(),
-            content_hash: request.content_hash.clone(),
-            shard_id: request.shard_id.clone(),
-            answered_at,
-            checkpoint,
-            smt,
-            receipt,
-            answer_signature: AnswerSignature {
-                r8x: "1".to_owned(),
-                r8y: "2".to_owned(),
-                s: "3".to_owned(),
-                authority_pubkey_x: "4".to_owned(),
-                authority_pubkey_y: "5".to_owned(),
-            },
-        }
+        assert_eq!(
+            checkpoint_message.is_none(),
+            value["checkpointMessage"].is_null()
+        );
+        let (nonce, content_hash, shard_id) = (
+            s(&value["nonce"]),
+            s(&value["contentHash"]),
+            s(&value["shardId"]),
+        );
+        let answer = PersistenceChallengeAnswerV2 {
+            challenge_version: value["challengeVersion"].as_u64().expect("version") as u16,
+            status: status_of(&s(&value["status"])),
+            reason: reason_of(&s(&value["reason"])),
+            nonce: &nonce,
+            content_hash: &content_hash,
+            shard_id: &shard_id,
+            checkpoint_message,
+            answered_at: value["answeredAt"].as_u64().expect("answeredAt"),
+        };
+        let sig = &value["answerSignature"];
+        assert_eq!(sig["suite"], CHECKPOINT_PQ_SUITE);
+        let signed = CheckpointPqSignature {
+            key_id: h32(&sig["keyId"]),
+            signature: hex::decode(s(&sig["signature"])).expect("hex signature"),
+        };
+        verify_persistence_challenge_v2(pinned, &answer, &signed).expect("verifies from the wire");
     }
 
     #[test]
-    fn every_digest_input_is_recoverable_from_the_wire() {
+    fn a_verifier_can_check_every_answer_from_the_wire_alone() {
         let request = request();
-        let root = [0x44u8; 32];
-        let checkpoint = (
-            "checkpoint-id",
-            "12345678901234567890",
-            9i64,
-            1_700_000_000i64,
-            root,
-        );
-        let receipt = ("98765432109876543210", 42u64, 43u64);
-        let answered_at = 1_700_000_100i64;
+        let key = signing_key();
+        let pk = key.public_key_bytes();
+        let key_id = checkpoint_pq_key_id(&pk.clone().try_into().unwrap());
+        let cp = checkpoint();
+        let answered_at = 1_700_000_100u64;
 
         let cases = [
-            // A denial still carries the attested root + signature so the
-            // signature over its digest can be checked.
-            (
-                PersistenceChallengeStatus::NotFound,
-                None,
-                Some(checkpoint),
-                None,
-                "not_found",
-                "",
-                true,
-            ),
-            (
-                PersistenceChallengeStatus::Proven,
-                None,
-                Some(checkpoint),
-                Some(receipt),
-                "proven",
-                "",
-                true,
-            ),
-            (
-                PersistenceChallengeStatus::Unproven,
-                None,
-                Some(checkpoint),
-                None,
-                "unproven",
-                "",
-                true,
-            ),
-            // No attestation at all: nothing root-shaped is signed.
+            // A denial still binds the checkpoint it is relative to.
+            (PersistenceChallengeStatus::NotFound, None, true),
+            (PersistenceChallengeStatus::Proven, None, true),
+            (PersistenceChallengeStatus::Unproven, None, true),
+            // No checkpoint at all: nothing checkpoint-shaped is signed.
             (
                 PersistenceChallengeStatus::Pending,
                 Some(PersistenceChallengeReason::NoAttestation),
-                None,
-                None,
-                "pending",
-                "no_attestation",
                 false,
             ),
         ];
-
-        for (status, reason, checkpoint_input, receipt_input, status_str, reason_str, has_smt) in
-            cases
-        {
-            let answer = answer(
-                &request,
+        for (status, reason, has_checkpoint) in cases {
+            let checkpoint_message = has_checkpoint.then(|| message_of(&cp, &key_id));
+            let answer = PersistenceChallengeAnswerV2 {
+                challenge_version: request.challenge_version,
                 status,
                 reason,
-                checkpoint_input,
-                receipt_input,
+                nonce: &request.nonce,
+                content_hash: &request.content_hash,
+                shard_id: &request.shard_id,
+                checkpoint_message,
                 answered_at,
-            );
-            let expected = olympus_crypto::persistence_challenge_message(&answer);
-
-            let summary = checkpoint_input.map(|(id, ledger_root, tree_size, ts, _)| {
-                checkpoint_summary(id, ledger_root, tree_size, ts)
-            });
-            let smt = checkpoint_input.map(|(id, ledger_root, tree_size, _, root)| ChallengeSmt {
-                blake3_smt_root: hex::encode(root),
-                proof: None,
-                checkpoint_id: id.to_owned(),
-                ledger_root: ledger_root.to_owned(),
-                tree_size,
-            });
-            let wire_receipt = receipt_input.map(|(root, leaf_index, snapshot_size)| {
-                record_receipt(root, leaf_index, snapshot_size)
-            });
-            let wire = response(
-                &request,
-                status_str,
-                reason_str,
-                summary,
-                smt,
-                wire_receipt,
+            };
+            let signed = sign_persistence_challenge_v2(&key, &answer, &[6; 32]).expect("sign");
+            let wire = ChallengeResponse {
+                challenge_version: request.challenge_version,
+                status: status.as_str(),
+                reason: reason.map(|r| r.as_str()).unwrap_or(""),
+                nonce: request.nonce.clone(),
+                content_hash: request.content_hash.clone(),
+                shard_id: request.shard_id.clone(),
                 answered_at,
-            );
+                checkpoint: has_checkpoint.then(|| checkpoint_summary(&cp, &key_id)),
+                checkpoint_message: checkpoint_message.map(hex::encode),
+                smt: None,
+                answer_signature: AnswerSignature {
+                    suite: CHECKPOINT_PQ_SUITE,
+                    key_id: hex::encode(signed.key_id),
+                    public_key: hex::encode(&pk),
+                    signature: hex::encode(&signed.signature),
+                },
+            };
             let json = serde_json::to_value(&wire).expect("serialize");
-            assert_eq!(
-                json["smt"].is_null(),
-                !has_smt,
-                "smt presence for {status_str}"
-            );
-            assert_eq!(
-                olympus_crypto::persistence_challenge_message(&answer_from_wire(&json)),
-                expected,
-                "digest inputs must round-trip through the wire for {status_str}"
-            );
+            verify_from_wire(&json, &pk);
+
+            // Tampering with a bound field on the wire breaks verification.
+            if has_checkpoint {
+                let mut tampered = json.clone();
+                tampered["checkpoint"]["priorRoot"] = Value::String("33".repeat(32));
+                let r = std::panic::catch_unwind(|| verify_from_wire(&tampered, &pk));
+                assert!(r.is_err(), "a changed prior root must not verify");
+            }
         }
     }
 }
