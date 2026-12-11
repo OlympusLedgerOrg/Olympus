@@ -12,6 +12,14 @@ pub struct PeerNode {
     pub onion_address: String,
     pub bjj_pubkey_x: String,
     pub bjj_pubkey_y: String,
+    /// The peer's checkpoint SLH-DSA-SHA2-256s public key (128 lowercase hex
+    /// characters), pinned at registration: its wire-v5 checkpoints must
+    /// verify under it. `None` for a peer registered before wire v5.
+    #[serde(default)]
+    pub pq_public_key_hex: Option<String>,
+    /// The key ID of `pq_public_key_hex`: the peer's checkpoint identity.
+    #[serde(default)]
+    pub pq_key_id_hex: Option<String>,
     pub trust_status: String,
     /// Credential types this node has explicitly authorised the peer to ask
     /// it to co-sign. Empty is fail-closed.
@@ -41,6 +49,9 @@ pub struct AddPeerRequest {
     pub onion_address: String,
     pub bjj_pubkey_x: String,
     pub bjj_pubkey_y: String,
+    /// The peer's checkpoint SLH-DSA public key, as its
+    /// `GET /federation/identity` reports it (obtain it out of band).
+    pub pq_public_key_hex: String,
     #[serde(default)]
     pub cosign_credential_types: Vec<String>,
 }
@@ -74,10 +85,14 @@ pub enum AddPeerError {
     InvalidOnionAddress(String),
     #[error("invalid BJJ pubkey: {0}")]
     InvalidPubkey(String),
+    #[error("invalid checkpoint SLH-DSA key: {0}")]
+    InvalidPqKey(String),
     #[error("invalid co-sign policy: {0}")]
     InvalidCosignPolicy(String),
     #[error("BJJ signing identity is already registered")]
     DuplicateIdentity,
+    #[error("checkpoint SLH-DSA key is already registered")]
+    DuplicatePqIdentity,
     #[error("database error: {0}")]
     Db(#[from] sqlx::Error),
 }
@@ -187,37 +202,52 @@ pub async fn add_peer(pool: &PgPool, req: &AddPeerRequest) -> Result<PeerNode, A
         .map_err(|e| AddPeerError::InvalidPubkey(format!("subgroup check: {e}")))?;
     let canonical_x = crate::zk::proof::fr_to_decimal(&px);
     let canonical_y = crate::zk::proof::fr_to_decimal(&py);
+    let pq_key_id_hex = pq_key_id(&req.pq_public_key_hex)?;
     let cosign_types = normalize_cosign_policy(&req.cosign_credential_types)?;
 
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO peer_nodes
-            (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y, cosign_credential_types)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+            (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y,
+             pq_public_key_hex, pq_key_id_hex, cosign_credential_types)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(id)
     .bind(&req.name)
     .bind(&req.onion_address)
     .bind(&canonical_x)
     .bind(&canonical_y)
+    .bind(&req.pq_public_key_hex)
+    .bind(&pq_key_id_hex)
     .bind(serde_json::json!(cosign_types))
     .execute(pool)
     .await
-    .map_err(|e| {
-        let duplicate_identity = e.as_database_error().and_then(|db| db.constraint())
-            == Some("peer_nodes_active_bjj_identity_unique");
-        if duplicate_identity {
-            AddPeerError::DuplicateIdentity
-        } else {
-            AddPeerError::Db(e)
-        }
-    })?;
+    .map_err(
+        |e| match e.as_database_error().and_then(|db| db.constraint()) {
+            Some("peer_nodes_active_bjj_identity_unique") => AddPeerError::DuplicateIdentity,
+            Some("peer_nodes_active_pq_identity_unique") => AddPeerError::DuplicatePqIdentity,
+            _ => AddPeerError::Db(e),
+        },
+    )?;
 
     let row = sqlx::query_as::<_, PeerNode>("SELECT * FROM peer_nodes WHERE id = $1")
         .bind(id)
         .fetch_one(pool)
         .await?;
     Ok(row)
+}
+
+/// Validate a peer's checkpoint SLH-DSA public key and return its key ID, the
+/// identity its wire-v5 checkpoints carry. Lowercase only, so one key has one
+/// stored spelling and the active-identity index can't be sidestepped.
+fn pq_key_id(public_key_hex: &str) -> Result<String, AddPeerError> {
+    let key = crate::anchoring::checkpoint_pq::decode_hex::<
+        { olympus_crypto::signature_envelope::SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN },
+    >(public_key_hex, "pq_public_key_hex")
+    .map_err(AddPeerError::InvalidPqKey)?;
+    Ok(hex::encode(
+        olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&key),
+    ))
 }
 
 const COSIGNABLE_CREDENTIAL_TYPES: &[&str] = &[
@@ -268,7 +298,7 @@ pub async fn update_trust(
     }
     // Removal is evidence-preserving and final for this UUID. Operators may
     // register a replacement endpoint, but cannot silently reactivate a
-    // retired alias and bypass the active BJJ-identity uniqueness guard.
+    // retired alias and bypass the active-identity uniqueness guards.
     let result = sqlx::query(
         "UPDATE peer_nodes
             SET trust_status = $1
@@ -327,7 +357,30 @@ pub async fn record_pull_error(
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_cosign_policy, validate_v3_onion_address, AddPeerError};
+    use super::{normalize_cosign_policy, pq_key_id, validate_v3_onion_address, AddPeerError};
+
+    #[test]
+    fn pq_key_id_is_the_checkpoint_key_id_of_a_well_formed_key() {
+        let key = [3u8; 64];
+        assert_eq!(
+            pq_key_id(&hex::encode(key)).unwrap(),
+            hex::encode(olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&key))
+        );
+        for (bad, why) in [
+            ("03".repeat(63), "short"),
+            ("03".repeat(65), "long"),
+            ("0A".repeat(64), "uppercase"),
+            ("zz".repeat(64), "not hex"),
+        ] {
+            match pq_key_id(&bad) {
+                Err(AddPeerError::InvalidPqKey(reason)) => assert_eq!(
+                    reason, "pq_public_key_hex must be 128 lowercase hexadecimal characters",
+                    "{why}"
+                ),
+                other => panic!("{why}: expected InvalidPqKey, got {other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn accepts_bare_v3_onion_hostname() {

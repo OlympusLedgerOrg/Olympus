@@ -722,14 +722,13 @@ async fn answer_challenge(
             receipt: receipt_answer,
             answered_at,
         };
-        let (r8x, r8y, s) =
-            super::legacy_v4::sign_persistence_challenge(key, &answer).map_err(|e| {
-                tracing::error!("persistence-challenge: sign: {e}");
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to sign the challenge answer.",
-                )
-            })?;
+        let (r8x, r8y, s) = sign_answer(key, &answer).map_err(|e| {
+            tracing::error!("persistence-challenge: sign: {e}");
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to sign the challenge answer.",
+            )
+        })?;
         (
             r8x,
             r8y,
@@ -795,6 +794,32 @@ pub(crate) async fn persistence_challenge(
     drop(guard);
 
     answer.map(Json)
+}
+
+/// BJJ-EdDSA-sign a challenge answer (ADR-0031 §4), returning `(r8x, r8y, s)`
+/// as canonical decimal `Fr` strings. The digest, including the nonce and
+/// status, comes from `olympus_crypto::persistence_challenge_message`; it is
+/// reduced modulo the Baby Jubjub prime-subgroup order `l` and mapped into
+/// `Fr`, the same reduction SBT-open signing uses. The answer moves to an
+/// SLH-DSA signature with the challenge's next version (ADR-0048).
+fn sign_answer(
+    bjj_key: &[u8; 32],
+    answer: &PersistenceChallengeAnswer<'_>,
+) -> Result<(String, String, String), String> {
+    use ark_ff::PrimeField;
+    let l: num_bigint::BigUint = crate::zk::witness::baby_jubjub::BABYJ_SUBGROUP_ORDER
+        .parse()
+        .expect("static decimal");
+    let digest = olympus_crypto::persistence_challenge_message(answer);
+    let reduced = num_bigint::BigUint::from_bytes_be(&digest) % l;
+    let msg = ark_bn254::Fr::from_le_bytes_mod_order(&reduced.to_bytes_le());
+    let sig = crate::zk::witness::baby_jubjub::sign(bjj_key, msg)
+        .map_err(|e| format!("BJJ sign persistence challenge: {e}"))?;
+    Ok((
+        crate::zk::proof::fr_to_decimal(&sig.r8x),
+        crate::zk::proof::fr_to_decimal(&sig.r8y),
+        crate::zk::proof::fr_to_decimal(&sig.s),
+    ))
 }
 
 #[cfg(test)]

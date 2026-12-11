@@ -4,8 +4,6 @@
 use std::io::Read;
 use std::path::Path;
 
-#[cfg(feature = "federation")]
-use olympus_crypto::checkpoint_pq::CheckpointPqDigests;
 use olympus_crypto::checkpoint_pq::CheckpointPqSignature;
 use olympus_crypto::signature_envelope::{
     SlhDsaSigningKey, SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN, SLH_DSA_SHA2_256S_SIGNATURE_LEN,
@@ -15,7 +13,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckpointPqWire {
     pub key_id_hex: String,
@@ -97,42 +95,6 @@ pub(crate) fn sign_v6(
         .map_err(|e| e.to_string())
 }
 
-/// Federation wire v4's PQ digests (Poseidon root, BJJ authority). Only peer
-/// checkpoints still arriving on wire v4 use this, until wire v5 (ADR-0048).
-#[cfg(feature = "federation")]
-pub(crate) fn digests_v2(
-    shard_id: &str,
-    ledger_root: &str,
-    tree_size: i64,
-    timestamp: i64,
-    authority_hash: &str,
-    previous_root_hex: &str,
-    smt_root_hex: &str,
-) -> Result<CheckpointPqDigests, String> {
-    let root = crate::zk::proof::parse_fr(ledger_root).map_err(|e| e.to_string())?;
-    let authority = crate::zk::proof::parse_fr(authority_hash).map_err(|e| e.to_string())?;
-    let root_bytes = decode_hex(&crate::zk::chunk::fr_to_hex(root), "checkpoint ledger root")?;
-    let previous = decode_hex(previous_root_hex, "checkpoint previous root")?;
-    let smt = decode_hex(smt_root_hex, "checkpoint SMT root")?;
-    Ok(CheckpointPqDigests {
-        statement: super::checkpoint_statement_digest_v2(
-            super::CHECKPOINT_SCOPE_SHARD,
-            shard_id,
-            &root,
-            tree_size,
-            timestamp,
-            &authority,
-        ),
-        transition: olympus_crypto::persist_message(&previous, &root_bytes, tree_size),
-        smt_root: olympus_crypto::smt_root_attest_message(
-            shard_id.as_bytes(),
-            &root_bytes,
-            tree_size,
-            &smt,
-        ),
-    })
-}
-
 /// The local node's own checkpoint PQ public key, published by the producer.
 ///
 /// Own-checkpoint emission and bundle export verify rows this node produced. An
@@ -152,6 +114,13 @@ pub(crate) fn register_local_key(key: &SlhDsaSigningKey) {
     if let Ok(bytes) = <[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]>::try_from(key.public_key_bytes()) {
         let _ = LOCAL_PUBLIC_KEY.set(bytes);
     }
+}
+
+/// The local checkpoint public key, once the anchor cron has loaded it.
+/// Federation publishes it so peers can pin this node (wire v5).
+#[cfg(feature = "federation")]
+pub(crate) fn local_public_key() -> Option<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]> {
+    LOCAL_PUBLIC_KEY.get().copied()
 }
 
 /// Read `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`.
@@ -186,9 +155,8 @@ type Pin = (String, [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]);
 
 /// The raw pin map: label -> public key hex. `None` (or a blank value) means
 /// unset. `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a JSON object whose values
-/// are pinned SLH-DSA public keys in hex; a key's label is free-form
-/// (operators have used the BJJ authority hash, which federation wire v4
-/// still looks up).
+/// are pinned SLH-DSA public keys in hex. Keys are looked up by key ID, so a
+/// label is free-form.
 fn raw_pins(
     config: Option<&str>,
 ) -> Result<Option<std::collections::BTreeMap<String, String>>, String> {
@@ -217,23 +185,6 @@ fn parse_pins(config: Option<&str>) -> Result<Option<Vec<Pin>>, String> {
 }
 
 const UNCONFIGURED: &str = "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS is not configured";
-
-/// Resolve the pin labelled `authority_hash` (federation wire v4 only).
-#[cfg(any(test, feature = "federation"))]
-fn lookup_pin(config: Option<&str>, authority_hash: &str) -> Result<PinLookup, String> {
-    let Some(pins) = raw_pins(config)? else {
-        return Ok(PinLookup::Absent(UNCONFIGURED.to_owned()));
-    };
-    // Decode only the entry asked for, so one malformed pin fails its own
-    // peer rather than every wire-v4 peer.
-    let Some(key) = pins.get(authority_hash) else {
-        return Ok(PinLookup::Absent(
-            "missing independently pinned checkpoint PQ key".to_owned(),
-        ));
-    };
-    decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(key, "pinned checkpoint PQ key")
-        .map(PinLookup::Pinned)
-}
 
 /// Resolve the pinned key whose key ID is `key_id` (v6 checkpoints, which
 /// name their signer only by key ID).
@@ -284,23 +235,6 @@ fn trusted_key_for_own_with_config(
             "{pin_error}; no local checkpoint PQ key is loaded either"
         )),
     }
-}
-
-/// Verify a wire-v4 peer checkpoint's PQ leg against the pin labelled with its
-/// BJJ authority hash. Fail-closed: an unpinned authority is an error.
-#[cfg(feature = "federation")]
-pub(crate) fn verify(
-    authority_hash: &str,
-    digests: &CheckpointPqDigests,
-    signature: &CheckpointPqWire,
-) -> Result<(), String> {
-    let config = pin_config()?;
-    let key = match lookup_pin(config.as_deref(), authority_hash)? {
-        PinLookup::Pinned(key) => key,
-        PinLookup::Absent(error) => return Err(error),
-    };
-    olympus_crypto::checkpoint_pq::verify_checkpoint_pq(&key, digests, &signature.decode()?)
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -387,39 +321,18 @@ mod tests {
         }
     }
 
-    /// Wire v4 still looks pins up by label.
+    /// One malformed pin fails every lookup: lookup by key ID has to see
+    /// them all, so a broken entry can never read as "not pinned".
     #[test]
-    fn lookup_pin_treats_only_missing_labels_as_unpinned() {
-        let config = format!(r#"{{"test-authority":"{}"}}"#, "0a".repeat(64));
-        match lookup_pin(Some(&config), "test-authority").expect("valid pin parses") {
-            PinLookup::Pinned(key) => assert_eq!(key, [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]),
-            PinLookup::Absent(error) => panic!("expected a pin, got {error}"),
-        }
-        match lookup_pin(Some(&config), "someone-else").expect("a missing entry is not an error") {
-            PinLookup::Absent(error) => {
-                assert!(error.contains("missing independently pinned"), "{error}")
-            }
-            PinLookup::Pinned(_) => panic!("an absent authority must not resolve a pin"),
-        }
-    }
-
-    /// A malformed pin fails only the peer it belongs to.
-    #[test]
-    fn lookup_pin_isolates_a_malformed_entry() {
+    fn a_malformed_pin_fails_lookup_by_key_id() {
         let config = format!(
             r#"{{"good":"{}","broken":"not-hex"}}"#,
             "0a".repeat(SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN)
         );
-        assert!(matches!(
-            lookup_pin(Some(&config), "good"),
-            Ok(PinLookup::Pinned(_))
-        ));
-        let err = lookup_pin(Some(&config), "broken")
+        let err = lookup_pin_by_key_id(Some(&config), &[0; 32])
             .err()
-            .expect("the malformed entry itself is an error");
+            .expect("the malformed entry is an error");
         assert!(err.contains("pinned checkpoint PQ key"), "{err}");
-        // Lookup by key ID must see every pin, so there it stays fail-closed.
-        assert!(lookup_pin_by_key_id(Some(&config), &[0; 32]).is_err());
     }
 
     /// `sign_v6` output verifies under the key it was made with.
