@@ -806,32 +806,6 @@ fn ensure_smt_root_reusable(
     ))
 }
 
-/// Pin the M-of-N checkpoint-quorum parameters a row was co-signed under
-/// (ADR-0033). One-shot: set on the first viable collection attempt only.
-/// Returns the number of rows updated.
-pub async fn set_checkpoint_quorum_params(
-    pool: &PgPool,
-    checkpoint_id: Uuid,
-    threshold: u32,
-    signers: &[crate::quorum::QuorumSigner],
-) -> Result<u64, sqlx::Error> {
-    let signers_json = serde_json::to_value(signers)
-        .map_err(|e| sqlx::Error::Protocol(format!("serialize quorum signers: {e}")))?;
-    let result = sqlx::query(
-        "UPDATE own_checkpoints
-            SET checkpoint_quorum_threshold = $1,
-                checkpoint_quorum_signers = $2
-          WHERE id = $3
-            AND checkpoint_quorum_threshold IS NULL",
-    )
-    .bind(threshold as i32)
-    .bind(signers_json)
-    .bind(checkpoint_id)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
-}
-
 /// File ingest commits the snapshot tree and the parser SMT separately, so a
 /// database snapshot may hold only the first write. Compare the actual leaves
 /// before signing; the bookkeeping flag can lag the SMT.
