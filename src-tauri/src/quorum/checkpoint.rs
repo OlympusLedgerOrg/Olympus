@@ -97,8 +97,9 @@ fn checkpoint_quorum_threshold_config_error_for(raw: Option<&str>) -> Option<Str
 /// The configured default checkpoint-quorum threshold `M`, read from
 /// [`CHECKPOINT_QUORUM_THRESHOLD_ENV`].
 ///
-/// Defaults to `1` (single-signer — the collector then never needs a peer
-/// co-signature) when unset. An explicitly-set value is validated by
+/// Defaults to `1` when unset, which means no checkpoint quorum: ADR-0048
+/// requires `2 <= M <= N` for an `OLY:CHECKPOINT:QUORUM:V3` quorum, so the
+/// collector does not run below 2. An explicitly-set value is validated by
 /// [`checkpoint_quorum_threshold_config_error`] at startup, so the defensive
 /// fallback below should be unreachable in a running app; it is kept so a
 /// library caller cannot pin an unsatisfiable `0`.

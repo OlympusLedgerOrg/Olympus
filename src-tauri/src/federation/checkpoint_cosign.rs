@@ -381,9 +381,10 @@ async fn request_checkpoint_cosign(
 /// error) when: no checkpoint signing key is loaded, the id no longer
 /// resolves, the row was signed by a different key than the one loaded, the
 /// roster would have fewer than two keys (ADR-0048: a one-key node makes no
-/// quorum claim), the configured threshold is outside `2 <= M <= N` (logged
-/// and not pinned, so a later roster change gets a fresh attempt), or the
-/// quorum is already satisfied.
+/// quorum claim), the threshold is below 2 (the default
+/// `OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD` of 1 means no checkpoint quorum), the
+/// threshold exceeds the roster (logged and not pinned, so a later roster
+/// change gets a fresh attempt), or the quorum is already satisfied.
 ///
 /// Pins `(threshold, roster)` on the **first attempt**, not when the threshold
 /// is first met: approvals accumulate across rounds only if every round signs
@@ -432,10 +433,19 @@ pub async fn collect_and_store_checkpoint_quorum(
             if roster.len() < 2 {
                 return Ok(());
             }
-            if threshold < 2 || threshold as usize > roster.len() {
+            if threshold < 2 {
+                // The default threshold is 1: no checkpoint quorum is
+                // configured, and ADR-0048 makes no 1-of-N quorum claim.
+                tracing::debug!(
+                    checkpoint = %row.id,
+                    "federation: checkpoint quorum threshold {threshold} is below 2; not collecting"
+                );
+                return Ok(());
+            }
+            if threshold as usize > roster.len() {
                 tracing::warn!(
-                    "federation: checkpoint quorum threshold {threshold} is outside 2..={}; \
-                     skipping collection for checkpoint {} until the roster or threshold changes",
+                    "federation: checkpoint quorum threshold {threshold} exceeds the {}-key \
+                     roster; skipping collection for checkpoint {} until the roster grows",
                     roster.len(),
                     row.id
                 );
