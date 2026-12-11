@@ -552,8 +552,12 @@ pub(crate) fn approval_verifies(
     {
         return Err("approval key ID is not a roster member's");
     }
-    match sbt_pq::verify_sbt_quorum_v3(commit_id, threshold, roster, &[signed]) {
-        Ok(outcome) if outcome.valid_approvals == 1 => Ok(()),
+    // A single-approval collection check, not a credential verdict: the
+    // unanchored count is the right surface here. Acceptance goes through
+    // verify_quorum_v3_with_config below, which requires the anchor.
+    match sbt_pq::count_sbt_quorum_v3_approvals_unanchored(commit_id, threshold, roster, &[signed])
+    {
+        Ok(count) if count.valid_approvals == 1 => Ok(()),
         Ok(_) => Err("approval does not verify over this roster and threshold"),
         Err(_) => Err("roster or threshold is outside the quorum bounds"),
     }
@@ -649,29 +653,51 @@ fn verify_quorum_v3_with_config(
     let mut canonical = roster.clone();
     canonical.sort();
     canonical.dedup();
-    let Ok(outcome) = sbt_pq::verify_sbt_quorum_v3(&commit_id, threshold_u32, &roster, &approvals)
-    else {
-        return failed(canonical.len(), V3_OUT_OF_BOUNDS);
-    };
-    let issuer_anchored = approvals.iter().any(|approval| {
-        trusted_key(
-            config,
-            &approval.key_id,
-            TrustRole::CredentialAuthority,
-            issued_at_unix,
-        )
-        .is_ok_and(|key| {
-            canonical.contains(&key)
-                && sbt_pq::verify_sbt_quorum_v3(
-                    &commit_id,
-                    threshold_u32,
-                    &roster,
-                    std::slice::from_ref(approval),
-                )
-                .is_ok_and(|one| one.valid_approvals == 1)
+    // The trusted-issuer set: every key holding CredentialAuthority at
+    // issuance, resolved from configuration, never from the row. A pin
+    // configuration that does not parse trusts nobody.
+    let trusted_issuers: Vec<SbtPqPublicKey> = trusted_keys(config)
+        .map(|keys| {
+            keys.into_iter()
+                .filter(|key| {
+                    key.authorizes(TrustRole::CredentialAuthority, issued_at_unix)
+                        .is_ok()
+                })
+                .map(|key| key.public_key)
+                .collect()
         })
-    });
-    let rejection = if !outcome.satisfied() {
+        .unwrap_or_default();
+    // With a trust set, the anchored verdict; without one, the count alone
+    // for status reporting, anchored false — acceptance still fails closed
+    // through the rejection below.
+    let (valid_approvals, roster_size, issuer_anchored) = if trusted_issuers.is_empty() {
+        match sbt_pq::count_sbt_quorum_v3_approvals_unanchored(
+            &commit_id,
+            threshold_u32,
+            &roster,
+            &approvals,
+        ) {
+            Ok(count) => (count.valid_approvals, count.roster_size, false),
+            Err(_) => return failed(canonical.len(), V3_OUT_OF_BOUNDS),
+        }
+    } else {
+        match sbt_pq::verify_sbt_quorum_v3(
+            &commit_id,
+            threshold_u32,
+            &roster,
+            &approvals,
+            &trusted_issuers,
+        ) {
+            Ok(outcome) => (
+                outcome.valid_approvals,
+                outcome.roster_size,
+                outcome.issuer_anchored,
+            ),
+            Err(_) => return failed(canonical.len(), V3_OUT_OF_BOUNDS),
+        }
+    };
+    let satisfied = valid_approvals >= threshold_u32 as usize;
+    let rejection = if !satisfied {
         Some(V3_BELOW_THRESHOLD)
     } else if !issuer_anchored {
         Some(V3_NOT_ANCHORED)
@@ -680,9 +706,9 @@ fn verify_quorum_v3_with_config(
     };
     QuorumV3Status {
         threshold: threshold_u32,
-        roster_size: outcome.roster_size,
-        valid_approvals: outcome.valid_approvals,
-        satisfied: outcome.satisfied(),
+        roster_size,
+        valid_approvals,
+        satisfied,
         issuer_anchored,
         rejection,
     }

@@ -21,10 +21,6 @@ pub struct PeerNode {
     #[serde(default)]
     pub pq_key_id_hex: Option<String>,
     pub trust_status: String,
-    /// Credential types this node has explicitly authorised the peer to ask
-    /// it to co-sign. Empty is fail-closed.
-    #[serde(default)]
-    pub cosign_credential_types: serde_json::Value,
     pub last_seen_at: Option<chrono::NaiveDateTime>,
     pub added_at: chrono::NaiveDateTime,
     /// Soft-removal timestamp. Signed checkpoints remain linked to this row;
@@ -43,7 +39,12 @@ pub struct PeerNode {
     pub last_pull_error_msg: Option<String>,
 }
 
+/// Unknown fields are refused, so a request still carrying the retired
+/// per-peer `cosign_credential_types` policy (migration 0072) fails loudly
+/// rather than silently granting nothing: credential co-sign policy lives on
+/// the requester's pin in `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AddPeerRequest {
     pub name: Option<String>,
     pub onion_address: String,
@@ -52,8 +53,6 @@ pub struct AddPeerRequest {
     /// The peer's checkpoint SLH-DSA public key, as its
     /// `GET /federation/identity` reports it (obtain it out of band).
     pub pq_public_key_hex: String,
-    #[serde(default)]
-    pub cosign_credential_types: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,8 +86,6 @@ pub enum AddPeerError {
     InvalidPubkey(String),
     #[error("invalid checkpoint SLH-DSA key: {0}")]
     InvalidPqKey(String),
-    #[error("invalid co-sign policy: {0}")]
-    InvalidCosignPolicy(String),
     #[error("BJJ signing identity is already registered")]
     DuplicateIdentity,
     #[error("checkpoint SLH-DSA key is already registered")]
@@ -203,14 +200,13 @@ pub async fn add_peer(pool: &PgPool, req: &AddPeerRequest) -> Result<PeerNode, A
     let canonical_x = crate::zk::proof::fr_to_decimal(&px);
     let canonical_y = crate::zk::proof::fr_to_decimal(&py);
     let pq_key_id_hex = pq_key_id(&req.pq_public_key_hex)?;
-    let cosign_types = normalize_cosign_policy(&req.cosign_credential_types)?;
 
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO peer_nodes
             (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y,
-             pq_public_key_hex, pq_key_id_hex, cosign_credential_types)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+             pq_public_key_hex, pq_key_id_hex)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(id)
     .bind(&req.name)
@@ -219,7 +215,6 @@ pub async fn add_peer(pool: &PgPool, req: &AddPeerRequest) -> Result<PeerNode, A
     .bind(&canonical_y)
     .bind(&req.pq_public_key_hex)
     .bind(&pq_key_id_hex)
-    .bind(serde_json::json!(cosign_types))
     .execute(pool)
     .await
     .map_err(
@@ -248,27 +243,6 @@ fn pq_key_id(public_key_hex: &str) -> Result<String, AddPeerError> {
     Ok(hex::encode(
         olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&key),
     ))
-}
-
-const COSIGNABLE_CREDENTIAL_TYPES: &[&str] = &[
-    "authority_sbt",
-    "press_credential",
-    "foia_requester",
-    "court_observer",
-    "verifier_only",
-];
-
-fn normalize_cosign_policy(types: &[String]) -> Result<Vec<String>, AddPeerError> {
-    let mut out = std::collections::BTreeSet::new();
-    for credential_type in types {
-        if !COSIGNABLE_CREDENTIAL_TYPES.contains(&credential_type.as_str()) {
-            return Err(AddPeerError::InvalidCosignPolicy(format!(
-                "unsupported credential type {credential_type:?}"
-            )));
-        }
-        out.insert(credential_type.clone());
-    }
-    Ok(out.into_iter().collect())
 }
 
 pub async fn remove_peer(pool: &PgPool, peer_id: Uuid) -> Result<bool, sqlx::Error> {
@@ -357,7 +331,7 @@ pub async fn record_pull_error(
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_cosign_policy, pq_key_id, validate_v3_onion_address, AddPeerError};
+    use super::{pq_key_id, validate_v3_onion_address, AddPeerError, AddPeerRequest};
 
     #[test]
     fn pq_key_id_is_the_checkpoint_key_id_of_a_well_formed_key() {
@@ -382,6 +356,29 @@ mod tests {
         }
     }
 
+    /// The retired per-peer co-sign policy (migration 0072) is refused by
+    /// name rather than ignored, so an operator script still sending it learns
+    /// that it no longer grants or limits anything.
+    #[test]
+    fn registration_refuses_the_retired_cosign_policy_field() {
+        let base = serde_json::json!({
+            "onion_address": "x.onion",
+            "bjj_pubkey_x": "1",
+            "bjj_pubkey_y": "2",
+            "pq_public_key_hex": "00",
+        });
+        serde_json::from_value::<AddPeerRequest>(base.clone()).expect("positive control");
+        let mut retired = base;
+        retired["cosign_credential_types"] = serde_json::json!(["press_credential"]);
+        let err = serde_json::from_value::<AddPeerRequest>(retired)
+            .expect_err("the retired field must be refused");
+        assert!(
+            err.to_string()
+                .contains("unknown field `cosign_credential_types`"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn accepts_bare_v3_onion_hostname() {
         validate_v3_onion_address("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaam2dqd.onion")
@@ -403,23 +400,5 @@ mod tests {
             let err = validate_v3_onion_address(bad).expect_err("must reject invalid host");
             assert!(matches!(err, AddPeerError::InvalidOnionAddress(_)));
         }
-    }
-
-    #[test]
-    fn cosign_policy_is_explicit_normalized_and_fail_closed() {
-        assert!(normalize_cosign_policy(&[]).unwrap().is_empty());
-        assert_eq!(
-            normalize_cosign_policy(&[
-                "verifier_only".to_owned(),
-                "authority_sbt".to_owned(),
-                "verifier_only".to_owned(),
-            ])
-            .unwrap(),
-            vec!["authority_sbt".to_owned(), "verifier_only".to_owned()]
-        );
-        assert!(matches!(
-            normalize_cosign_policy(&["attacker_defined".to_owned()]),
-            Err(AddPeerError::InvalidCosignPolicy(_))
-        ));
     }
 }

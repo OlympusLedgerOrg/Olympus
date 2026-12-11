@@ -43,6 +43,10 @@ pub const SBT_PQ_ISSUE_DOMAIN_V1: &[u8] = b"OLY:SBT:PQ:ISSUE:V1";
 pub const SBT_PQ_REVOKE_DOMAIN_V1: &[u8] = b"OLY:SBT:PQ:REVOKE:V1";
 /// Digest domain and FIPS 205 context of a quorum approval (ADR-0048).
 pub const SBT_QUORUM_V3_DOMAIN: &[u8] = b"OLY:SBT:QUORUM:V3";
+/// Largest SBT quorum roster (distinct members) issuance or verification
+/// accepts. Bounds the worst-case bundle: 10 approvals is ~598 KB of wire
+/// JSON. Approvals presented beyond the roster size are likewise refused.
+pub const SBT_QUORUM_V3_MAX_ROSTER: usize = 10;
 
 /// An SLH-DSA-SHA2-256s public key.
 pub type SbtPqPublicKey = [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
@@ -70,8 +74,17 @@ pub enum SbtPqVerificationError {
 pub enum SbtQuorumV3Error {
     #[error("SBT quorum roster needs at least two distinct members, got {0}")]
     RosterTooSmall(usize),
+    #[error("SBT quorum roster has {0} distinct members, over the maximum of 10")]
+    RosterTooLarge(usize),
     #[error("SBT quorum threshold {threshold} is outside 2..={roster_size}")]
     ThresholdOutOfRange { threshold: u32, roster_size: usize },
+    #[error("SBT quorum presents {approvals} approvals for a roster of {roster_size}")]
+    TooManyApprovals {
+        approvals: usize,
+        roster_size: usize,
+    },
+    #[error("SBT quorum verification requires a non-empty trusted-issuer set")]
+    MissingTrustedIssuers,
 }
 
 /// BLAKE3 of the key domain followed by the 64-byte FIPS 205 public key.
@@ -116,10 +129,14 @@ fn canonical_roster(roster: &[SbtPqPublicKey]) -> Vec<SbtPqPublicKey> {
     set.into_iter().collect()
 }
 
-/// Check ADR-0048's `2 <= M <= N`, `N >= 2` bound on the deduplicated roster.
+/// Check ADR-0048's `2 <= M <= N <= 10`, `N >= 2` bound on the deduplicated
+/// roster.
 fn check_quorum_bounds(threshold: u32, roster_size: usize) -> Result<(), SbtQuorumV3Error> {
     if roster_size < 2 {
         return Err(SbtQuorumV3Error::RosterTooSmall(roster_size));
+    }
+    if roster_size > SBT_QUORUM_V3_MAX_ROSTER {
+        return Err(SbtQuorumV3Error::RosterTooLarge(roster_size));
     }
     if threshold < 2 || threshold as usize > roster_size {
         return Err(SbtQuorumV3Error::ThresholdOutOfRange {
@@ -274,35 +291,57 @@ pub enum SbtQuorumV3SigningError {
     Signing(#[from] SlhDsaSigningError),
 }
 
-/// How many distinct roster members approved, out of how many required.
+/// How many distinct roster members approved, out of how many required, and
+/// whether one of them is a trusted issuer. The verdict is
+/// [`SbtQuorumV3Outcome::accepts`]: threshold alone never accepts, because a
+/// threshold-meeting roster nobody trusted attested to is a graft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SbtQuorumV3Outcome {
     pub valid_approvals: usize,
     pub threshold: u32,
     pub roster_size: usize,
+    /// A counted approval came from a member of the caller's trusted-issuer
+    /// set: a trusted issuer attested to this exact roster and threshold.
+    pub issuer_anchored: bool,
 }
 
 impl SbtQuorumV3Outcome {
-    pub fn satisfied(&self) -> bool {
+    /// At least `threshold` distinct roster members approved.
+    pub fn threshold_met(&self) -> bool {
         self.valid_approvals >= self.threshold as usize
+    }
+
+    /// Threshold met and issuer-anchored: the only accepting verdict.
+    pub fn accepts(&self) -> bool {
+        self.threshold_met() && self.issuer_anchored
     }
 }
 
-/// Count the distinct roster members whose approval verifies.
-///
-/// `threshold` and `roster` must come from the pinned credential row, never
-/// from values carried beside the approvals. Each approval names its signer
-/// by key ID; one that names no roster member, repeats a member already
-/// counted, or fails to verify is not counted. A roster or threshold outside
-/// ADR-0048's bound is an error, so it can never report a satisfied quorum.
-pub fn verify_sbt_quorum_v3(
+/// A bare approval count, with no trust judgement. Not a verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SbtQuorumV3Count {
+    pub valid_approvals: usize,
+    pub roster_size: usize,
+}
+
+/// Count the distinct roster members whose approval verifies, returning the
+/// counted members. Caps are enforced here so every caller inherits them: a
+/// roster over [`SBT_QUORUM_V3_MAX_ROSTER`], or more approvals presented
+/// than roster members, is an error before any signature is checked.
+fn count_quorum_approvals(
     claim_id: &[u8; 32],
     threshold: u32,
     roster: &[SbtPqPublicKey],
     approvals: &[SbtPqSignature],
-) -> Result<SbtQuorumV3Outcome, SbtQuorumV3Error> {
+) -> Result<(std::collections::BTreeSet<SbtPqPublicKey>, usize), SbtQuorumV3Error> {
     let message = sbt_quorum_v3_message(claim_id, threshold, roster)?;
     let roster = canonical_roster(roster);
+    if approvals.len() > roster.len() {
+        return Err(SbtQuorumV3Error::TooManyApprovals {
+            approvals: approvals.len(),
+            roster_size: roster.len(),
+        });
+    }
     let mut counted = std::collections::BTreeSet::new();
     for approval in approvals {
         let Some(member) = roster
@@ -318,10 +357,61 @@ pub fn verify_sbt_quorum_v3(
             counted.insert(*member);
         }
     }
+    Ok((counted, roster.len()))
+}
+
+/// Count distinct roster approvals **without** any issuer-anchor check.
+///
+/// This is not a verification verdict and must never accept a credential:
+/// a grafted roster can meet threshold with no trusted issuer behind it.
+/// It exists for callers that apply their own trust policy around the count
+/// (the server's status reporting, single-approval collection checks).
+/// Offline verifiers use [`verify_sbt_quorum_v3`].
+pub fn count_sbt_quorum_v3_approvals_unanchored(
+    claim_id: &[u8; 32],
+    threshold: u32,
+    roster: &[SbtPqPublicKey],
+    approvals: &[SbtPqSignature],
+) -> Result<SbtQuorumV3Count, SbtQuorumV3Error> {
+    let (counted, roster_size) = count_quorum_approvals(claim_id, threshold, roster, approvals)?;
+    Ok(SbtQuorumV3Count {
+        valid_approvals: counted.len(),
+        roster_size,
+    })
+}
+
+/// Verify a quorum credential: count distinct roster approvals and require
+/// the issuer anchor.
+///
+/// `threshold` and `roster` must come from the pinned credential row, never
+/// from values carried beside the approvals. `trusted_issuers` is the
+/// caller's independently pinned set of keys trusted to issue (already
+/// role- and time-filtered by the caller, as the server does); it must be
+/// non-empty — an absent trust set fails closed with
+/// [`SbtQuorumV3Error::MissingTrustedIssuers`] rather than reporting an
+/// unanchored count a caller might accept. Each approval names its signer
+/// by key ID; one that names no roster member, repeats a member already
+/// counted, or fails to verify is not counted. A roster or threshold
+/// outside ADR-0048's bound, a roster over the cap, or more approvals than
+/// roster members is an error, so none can report an accepted quorum.
+pub fn verify_sbt_quorum_v3(
+    claim_id: &[u8; 32],
+    threshold: u32,
+    roster: &[SbtPqPublicKey],
+    approvals: &[SbtPqSignature],
+    trusted_issuers: &[SbtPqPublicKey],
+) -> Result<SbtQuorumV3Outcome, SbtQuorumV3Error> {
+    if trusted_issuers.is_empty() {
+        return Err(SbtQuorumV3Error::MissingTrustedIssuers);
+    }
+    let (counted, roster_size) = count_quorum_approvals(claim_id, threshold, roster, approvals)?;
     Ok(SbtQuorumV3Outcome {
         valid_approvals: counted.len(),
         threshold,
-        roster_size: roster.len(),
+        roster_size,
+        issuer_anchored: counted
+            .iter()
+            .any(|member| trusted_issuers.contains(member)),
     })
 }
 
@@ -532,23 +622,52 @@ mod tests {
                 approval
             );
         }
-        let outcome = verify_sbt_quorum_v3(&claim_id, threshold, &roster, &approvals).unwrap();
+        let outcome = verify_sbt_quorum_v3(
+            &claim_id,
+            threshold,
+            &roster,
+            &approvals,
+            &[public(&keys[0])],
+        )
+        .unwrap();
         assert_eq!(outcome.valid_approvals, threshold as usize);
-        assert!(outcome.satisfied());
+        assert!(outcome.threshold_met());
+        assert!(outcome.issuer_anchored && outcome.accepts());
 
         // A repeated approval counts once, so one member cannot fill a quorum.
         let repeated = vec![approvals[0].clone(), approvals[0].clone()];
-        let outcome = verify_sbt_quorum_v3(&claim_id, threshold, &roster, &repeated).unwrap();
+        let outcome = verify_sbt_quorum_v3(
+            &claim_id,
+            threshold,
+            &roster,
+            &repeated,
+            &[public(&keys[0])],
+        )
+        .unwrap();
         assert_eq!(outcome.valid_approvals, 1);
-        assert!(!outcome.satisfied());
+        assert!(!outcome.threshold_met() && !outcome.accepts());
 
         // The approvals are over this threshold and roster: changing either
         // after the fact invalidates every one of them.
-        let lowered = verify_sbt_quorum_v3(&claim_id, threshold + 1, &roster, &approvals).unwrap();
+        let lowered = verify_sbt_quorum_v3(
+            &claim_id,
+            threshold + 1,
+            &roster,
+            &approvals,
+            &[public(&keys[0])],
+        )
+        .unwrap();
         assert_eq!(lowered.valid_approvals, 0);
         let mut swapped = roster.clone();
         swapped[2] = public(&key(200));
-        let swapped = verify_sbt_quorum_v3(&claim_id, threshold, &swapped, &approvals).unwrap();
+        let swapped = verify_sbt_quorum_v3(
+            &claim_id,
+            threshold,
+            &swapped,
+            &approvals,
+            &[public(&keys[0])],
+        )
+        .unwrap();
         assert_eq!(swapped.valid_approvals, 0);
 
         // An approval from outside the roster is not counted, even if valid
@@ -561,6 +680,7 @@ mod tests {
             threshold,
             &roster,
             &[approvals[0].clone(), foreign],
+            &[public(&keys[0])],
         )
         .unwrap();
         assert_eq!(outcome.valid_approvals, 1);
@@ -568,8 +688,34 @@ mod tests {
         // A tampered approval is not counted.
         let mut tampered = approvals.clone();
         tampered[1].signature[100] ^= 1;
-        let outcome = verify_sbt_quorum_v3(&claim_id, threshold, &roster, &tampered).unwrap();
+        let outcome = verify_sbt_quorum_v3(
+            &claim_id,
+            threshold,
+            &roster,
+            &tampered,
+            &[public(&keys[0])],
+        )
+        .unwrap();
         assert_eq!(outcome.valid_approvals, 1);
+
+        // Threshold met but no counted approval from a trusted issuer: the
+        // grafted-roster shape. It must not accept.
+        let unanchored = verify_sbt_quorum_v3(
+            &claim_id,
+            threshold,
+            &roster,
+            &approvals,
+            &[public(&keys[2])],
+        )
+        .unwrap();
+        assert!(unanchored.threshold_met());
+        assert!(!unanchored.issuer_anchored && !unanchored.accepts());
+
+        // No trust set at all fails closed, never an unanchored verdict.
+        assert_eq!(
+            verify_sbt_quorum_v3(&claim_id, threshold, &roster, &approvals, &[]),
+            Err(SbtQuorumV3Error::MissingTrustedIssuers)
+        );
     }
 
     #[test]
@@ -595,12 +741,44 @@ mod tests {
             })
         );
         assert_eq!(
-            verify_sbt_quorum_v3(&[0; 32], 1, &[a, b], &[]),
+            verify_sbt_quorum_v3(&[0; 32], 1, &[a, b], &[], &[a]),
             Err(SbtQuorumV3Error::ThresholdOutOfRange {
                 threshold: 1,
                 roster_size: 2
             })
         );
         assert!(sbt_quorum_v3_message(&[0; 32], 2, &[a, b]).is_ok());
+
+        // Roster cap: 10 distinct members is in bounds, 11 is refused at
+        // message construction, so issuance and verification agree.
+        let roster10: Vec<SbtPqPublicKey> = (0..10u8).map(|i| [i; 64]).collect();
+        assert!(sbt_quorum_v3_message(&[0; 32], 10, &roster10).is_ok());
+        let mut roster11 = roster10.clone();
+        roster11.push([10; 64]);
+        assert_eq!(
+            sbt_quorum_v3_message(&[0; 32], 2, &roster11),
+            Err(SbtQuorumV3Error::RosterTooLarge(11))
+        );
+
+        // Approvals presented beyond the roster size are refused before any
+        // signature work; exactly roster-size approvals are in bounds (here
+        // malformed, so none count, but the bundle is not cap-rejected).
+        let approval = SbtPqSignature {
+            key_id: [0; 32],
+            signature: Vec::new(),
+        };
+        assert_eq!(
+            verify_sbt_quorum_v3(&[0; 32], 2, &[a, b], &vec![approval.clone(); 3], &[a]),
+            Err(SbtQuorumV3Error::TooManyApprovals {
+                approvals: 3,
+                roster_size: 2
+            })
+        );
+        let at_cap =
+            verify_sbt_quorum_v3(&[0; 32], 10, &roster10, &vec![approval; 10], &[roster10[0]])
+                .unwrap();
+        assert_eq!(at_cap.roster_size, 10);
+        assert_eq!(at_cap.valid_approvals, 0);
+        assert!(!at_cap.accepts());
     }
 }

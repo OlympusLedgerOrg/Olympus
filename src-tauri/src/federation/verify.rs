@@ -317,7 +317,6 @@ mod tests {
             pq_public_key_hex: Some(s(&b["trusted_public_key"])),
             pq_key_id_hex: Some(s(&b["key_id"])),
             trust_status: "trusted".to_owned(),
-            cosign_credential_types: serde_json::json!([]),
             last_seen_at: None,
             added_at: Utc::now().naive_utc(),
             removed_at: None,
