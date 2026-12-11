@@ -531,18 +531,31 @@ mod tests {
             x: zero(),
             y: &curve.p - 1u32,
         };
+        assert!(order_two.x < curve.p && order_two.y < curve.p);
         assert!(curve.on_curve(&order_two));
         assert!(!curve.in_prime_subgroup(&order_two), "order-2 torsion");
-        for alias in [
-            Point {
-                x: curve.p.clone(),
-                y: one(),
-            },
-            Point {
-                x: zero(),
-                y: &curve.p + 1u32,
-            },
+        for (alias, canonical_coordinates) in [
+            (
+                Point {
+                    x: curve.p.clone(),
+                    y: one(),
+                },
+                (false, true),
+            ),
+            (
+                Point {
+                    x: zero(),
+                    y: &curve.p + 1u32,
+                },
+                (true, false),
+            ),
         ] {
+            assert!(curve.on_curve(&alias), "identity alias curve equation");
+            assert_eq!(
+                (alias.x < curve.p, alias.y < curve.p),
+                canonical_coordinates,
+                "identity alias coordinate bounds"
+            );
             assert!(!curve.in_prime_subgroup(&alias), "identity alias {alias:?}");
         }
         assert!(curve.in_prime_subgroup(&curve.identity()));

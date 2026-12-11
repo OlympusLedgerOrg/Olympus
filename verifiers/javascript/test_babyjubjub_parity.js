@@ -106,8 +106,8 @@ async function main() {
     ["alias (p,1)", [P, 1n]],
     ["alias (0,1+p)", [0n, 1n + P]],
   ]) {
+    assert.strictEqual(bjjInPrimeSubgroup(A), false, `${name} subgroup verdict (circom_compat)`);
     assert.ok(!eddsa.verifyPoseidon(12345n, forgedSig, A), `${name} A must be rejected`);
-    assert.ok(!bjjInPrimeSubgroup(A), `${name} must not be in prime subgroup (circom_compat)`);
     // verifier.js is the Pedersen leg: identity is in the subgroup there
     // (eddsa excludes it separately); torsion/aliases must still fail.
     assert.strictEqual(
@@ -118,7 +118,8 @@ async function main() {
   }
   assert.ok(bjjInPrimeSubgroup(B8), "B8 must be in prime subgroup");
   assert.ok(pedersenInPrimeSubgroup({ x: B8[0], y: B8[1] }), "B8 in subgroup (verifier.js)");
-  // Torsion R8 under a genuine key is refused too.
+  // The signature point must meet the same subgroup requirement as the key.
+  assert.strictEqual(bjjInPrimeSubgroup([0n, P - 1n]), false, "torsion R8 subgroup verdict");
   assert.ok(
     !eddsa.verifyPoseidon(12345n, { R8: [0n, P - 1n], S: 42n }, B8),
     "torsion R8 must be rejected",

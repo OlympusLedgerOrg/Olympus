@@ -27,6 +27,12 @@ CLI_DIR = pathlib.Path(__file__).resolve().parents[2] / "cli"
 FIXTURES = CLI_DIR / "tests" / "fixtures"
 PROOF = json.loads((FIXTURES / "ledger_bundle.json").read_text())
 MANIFEST = (FIXTURES / "ledger_manifest.json").read_bytes()
+# Public key for the deterministic test signer in regenerate_ledger_binding_fixtures.
+# Keep this independent of the key claimed by the bundle being verified.
+FIXTURE_AUTHORITY_PIN = (
+    "10008904215758672712301921390103276914560970639198330003191798091575396537586,"
+    "4248994950335582469565918396064301842621917648780630931308885212607957636924"
+)
 
 
 def _cli() -> str:
@@ -45,7 +51,15 @@ def _cli() -> str:
 def _verify(tmp_path: pathlib.Path, manifest_name: str) -> subprocess.CompletedProcess:
     (tmp_path / "ledger.json").write_text(json.dumps(PROOF))
     return subprocess.run(
-        [_cli(), "verify", "ledger.json", "--manifest", manifest_name],
+        [
+            _cli(),
+            "verify",
+            "ledger.json",
+            "--manifest",
+            manifest_name,
+            "--authority-key",
+            FIXTURE_AUTHORITY_PIN,
+        ],
         cwd=tmp_path,
         capture_output=True,
         text=True,

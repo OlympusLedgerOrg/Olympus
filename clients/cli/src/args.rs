@@ -17,6 +17,7 @@ pub const BOOL_FLAGS: &[&str] = &["shard-from-subdir"];
 pub struct Args {
     values: HashMap<String, String>,
     flags: HashSet<String>,
+    option_names: HashSet<String>,
     positional: Vec<String>,
 }
 
@@ -26,11 +27,17 @@ impl Args {
         let toks: Vec<String> = tokens.into_iter().collect();
         let mut values = HashMap::new();
         let mut flags = HashSet::new();
+        let mut option_names = HashSet::new();
         let mut positional = Vec::new();
         let mut i = 0;
         while i < toks.len() {
             let t = &toks[i];
             if let Some(rest) = t.strip_prefix("--") {
+                option_names.insert(
+                    rest.split_once('=')
+                        .map_or(rest, |(key, _)| key)
+                        .to_string(),
+                );
                 if let Some((k, v)) = rest.split_once('=') {
                     // Treat `--key=` (empty RHS) as absent, not present-but-empty,
                     // so `req()` reports it missing rather than yielding "".
@@ -60,6 +67,7 @@ impl Args {
         Self {
             values,
             flags,
+            option_names,
             positional,
         }
     }
@@ -98,14 +106,12 @@ impl Args {
     /// `--authority-key` was ignored and the bundle still printed VALID).
     pub fn unknown_keys(&self, allowed: &[&str]) -> Vec<String> {
         let mut unknown: Vec<String> = self
-            .values
-            .keys()
-            .chain(self.flags.iter())
+            .option_names
+            .iter()
             .filter(|k| !allowed.contains(&k.as_str()))
             .cloned()
             .collect();
         unknown.sort();
-        unknown.dedup();
         unknown
     }
 }
@@ -142,6 +148,13 @@ mod tests {
         assert!(a.req("out").is_err());
         let b = args(&["--out", ""]);
         assert!(b.req("out").is_err());
+    }
+
+    #[test]
+    fn unknown_keys_reports_empty_options_without_treating_them_as_values() {
+        let a = args(&["--z=", "--a", "", "--z", "", "--out="]);
+        assert_eq!(a.unknown_keys(&["out"]), ["a", "z"]);
+        assert_eq!(a.req("out"), Err("missing required --out".into()));
     }
 
     #[test]
