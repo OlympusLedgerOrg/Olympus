@@ -68,6 +68,8 @@ const sbtKeyDomain = encoder.encode("OLY:SBT:PQ:KEY:V1");
 const sbtIssueContext = encoder.encode("OLY:SBT:PQ:ISSUE:V1");
 const sbtRevokeContext = encoder.encode("OLY:SBT:PQ:REVOKE:V1");
 const sbtQuorumContext = encoder.encode("OLY:SBT:QUORUM:V3");
+/** Largest SBT quorum roster (distinct members) accepted; bounds bundle size. */
+const SBT_QUORUM_V3_MAX_ROSTER = 10;
 
 function u32be(n) {
   return Uint8Array.of((n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
@@ -153,13 +155,19 @@ function canonicalRoster(roster) {
 
 /**
  * The OLY:SBT:QUORUM:V3 approval message (ADR-0048 Quorum approvals). The
- * roster is deduplicated and sorted; a threshold outside 2..=N or a roster of
- * fewer than two distinct keys throws, as the producer refuses it.
+ * roster is deduplicated and sorted; a threshold outside 2..=N, a roster of
+ * fewer than two distinct keys, or a roster over the cap of
+ * SBT_QUORUM_V3_MAX_ROSTER distinct keys throws, as the producer refuses it.
  */
 function sbtQuorumV3Message(claimId, threshold, roster) {
   requireBytes(claimId, 32, "claim_id");
   const members = canonicalRoster(roster);
   if (members.length < 2) throw new RangeError("SBT quorum roster needs two distinct members");
+  if (members.length > SBT_QUORUM_V3_MAX_ROSTER) {
+    throw new RangeError(
+      `SBT quorum roster has ${members.length} distinct members, over the maximum of ${SBT_QUORUM_V3_MAX_ROSTER}`,
+    );
+  }
   if (!Number.isInteger(threshold) || threshold < 2 || threshold > members.length) {
     throw new RangeError(`SBT quorum threshold ${threshold} is outside 2..=${members.length}`);
   }
@@ -170,26 +178,60 @@ function sbtQuorumV3Message(claimId, threshold, roster) {
 }
 
 /**
- * Count distinct roster members whose approval verifies. `threshold` and
- * `roster` must come from the pinned credential, never from the approvals.
- * Returns `{ validApprovals, rosterSize, satisfied }`.
+ * Count distinct roster members whose approval verifies, returning the
+ * counted members. Internal: a bare count is not a verdict, because a
+ * grafted roster can meet threshold with no trusted issuer behind it.
+ * More approvals presented than roster members throws before any
+ * signature is checked.
  */
-function verifySbtQuorumV3(claimId, threshold, roster, approvals) {
+function countSbtQuorumV3Approvals(claimId, threshold, roster, approvals) {
   const message = sbtQuorumV3Message(claimId, threshold, roster);
   const members = canonicalRoster(roster);
-  const counted = new Set();
+  if (approvals.length > members.length) {
+    throw new RangeError(
+      `SBT quorum presents ${approvals.length} approvals for a roster of ${members.length}`,
+    );
+  }
+  const counted = new Map();
   for (const { keyId, signature } of approvals) {
     const member = members.find((key) => bytesEqual(sbtPqKeyId(key), keyId));
     if (!member) continue;
     const hex = Buffer.from(member).toString("hex");
     if (counted.has(hex)) continue;
     if (signature.length !== 29_792) continue;
-    if (verifySlhDsaSha2_256s(member, message, signature, sbtQuorumContext)) counted.add(hex);
+    if (verifySlhDsaSha2_256s(member, message, signature, sbtQuorumContext)) {
+      counted.set(hex, member);
+    }
   }
+  return { counted: [...counted.values()], rosterSize: members.length };
+}
+
+/**
+ * Verify a quorum credential: count distinct roster approvals and require
+ * the issuer anchor. `threshold` and `roster` must come from the pinned
+ * credential, never from the approvals. `trustedIssuers` is the caller's
+ * independently pinned set of public keys trusted to issue (already role-
+ * and time-filtered by the caller); it is required and must be non-empty —
+ * an absent trust set throws rather than reporting an unanchored count a
+ * caller might accept. Returns `{ validApprovals, rosterSize, satisfied,
+ * issuerAnchored, accepted }`; accept only when `accepted` is true.
+ */
+function verifySbtQuorumV3(claimId, threshold, roster, approvals, trustedIssuers) {
+  if (!Array.isArray(trustedIssuers) || trustedIssuers.length === 0) {
+    throw new TypeError("SBT quorum verification requires a non-empty trusted-issuer set");
+  }
+  for (const key of trustedIssuers) requireBytes(key, 64, "Trusted issuer key");
+  const { counted, rosterSize } = countSbtQuorumV3Approvals(claimId, threshold, roster, approvals);
+  const issuerAnchored = counted.some((member) =>
+    trustedIssuers.some((key) => bytesEqual(key, member)),
+  );
+  const satisfied = counted.length >= threshold;
   return {
-    validApprovals: counted.size,
-    rosterSize: members.length,
-    satisfied: counted.size >= threshold,
+    validApprovals: counted.length,
+    rosterSize,
+    satisfied,
+    issuerAnchored,
+    accepted: satisfied && issuerAnchored,
   };
 }
 
@@ -203,4 +245,5 @@ module.exports = {
   verifySbtRevokePq,
   sbtQuorumV3Message,
   verifySbtQuorumV3,
+  SBT_QUORUM_V3_MAX_ROSTER,
 };

@@ -51,17 +51,31 @@ export function verifySbtRevokePq(
   signature: Uint8Array,
 ): boolean;
 
-/** The OLY:SBT:QUORUM:V3 approval message. Throws RangeError outside 2 <= M <= N, N >= 2. */
+/** Largest SBT quorum roster (distinct members) accepted. */
+export const SBT_QUORUM_V3_MAX_ROSTER: number;
+
+/** The OLY:SBT:QUORUM:V3 approval message. Throws RangeError outside 2 <= M <= N <= 10, N >= 2. */
 export function sbtQuorumV3Message(
   claimId: Uint8Array,
   threshold: number,
   roster: Uint8Array[],
 ): Uint8Array;
 
-/** Count distinct roster members whose OLY:SBT:QUORUM:V3 approval verifies. */
+/**
+ * Verify a quorum credential and require the issuer anchor. `trustedIssuers`
+ * (public keys trusted to issue) is required and must be non-empty; an absent
+ * trust set throws. Accept only when `accepted` is true.
+ */
 export function verifySbtQuorumV3(
   claimId: Uint8Array,
   threshold: number,
   roster: Uint8Array[],
   approvals: { keyId: Uint8Array; signature: Uint8Array }[],
-): { validApprovals: number; rosterSize: number; satisfied: boolean };
+  trustedIssuers: Uint8Array[],
+): {
+  validApprovals: number;
+  rosterSize: number;
+  satisfied: boolean;
+  issuerAnchored: boolean;
+  accepted: boolean;
+};
