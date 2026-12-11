@@ -1,6 +1,6 @@
 [package]
 name = "olympus-manifest"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Olympus dataset-manifest schema, Merkle commitment, and inclusion/exclusion/version-link proofs (ADR-0027)"
 license = "Apache-2.0"

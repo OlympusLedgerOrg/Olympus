@@ -17,8 +17,13 @@
 //! child; each added record, the reverse. The redaction circuit is the natural
 //! ZK pairing for the "removed" half (a removal is a redaction).
 //!
-//! The `diff_root` domain `OLY:MANIFEST:DIFF:V1` is a manifest-layer commitment,
-//! independent of (and disjoint from) the protocol SMT leaf/node domains.
+//! The `diff_root` domain `OLY:MANIFEST:DIFF:V2` is a manifest-layer commitment,
+//! independent of (and disjoint from) the protocol SMT leaf/node domains. V2
+//! binds the diff endpoints (dataset, versions, roots, record counts) into the
+//! commitment; V1 bound only the change set, so a diff could be re-pointed at
+//! other endpoints. A record whose content hash changes under the same
+//! identity is a removal of the old hash plus an addition of the new one, so
+//! an in-place edit is never invisible in the change set.
 
 use std::collections::BTreeSet;
 
@@ -28,11 +33,11 @@ use olympus_crypto::length_prefixed;
 
 use crate::commit::SealedManifest;
 use crate::proof::{verify, ProofKind, RecordProofBundle, Verdict};
-use crate::{decode_hash32, DiffSummary, RecordIndex, Result};
+use crate::{decode_hash32, DatasetManifest, DiffSummary, ManifestError, RecordIndex, Result};
 
 /// Domain-separation tag for the manifest change-set commitment (`diff_root`).
 /// Manifest-layer; disjoint from the protocol SMT domains in `olympus-crypto`.
-pub const DIFF_DOMAIN: &[u8] = b"OLY:MANIFEST:DIFF:V1";
+pub const DIFF_DOMAIN: &[u8] = b"OLY:MANIFEST:DIFF:V2";
 
 /// One record added or removed between two dataset versions.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -51,6 +56,10 @@ pub struct RecordRef {
 /// The change set between a parent and child dataset version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManifestDiff {
+    /// Dataset both endpoints belong to. Bound into `diff_root`; a diff
+    /// artifact without it (pre-V2) fails verification closed.
+    #[serde(default)]
+    pub dataset_id: String,
     /// Parent version number.
     pub parent_version: u64,
     /// Parent `manifest_root` (lower-hex).
@@ -59,6 +68,13 @@ pub struct ManifestDiff {
     pub child_version: u64,
     /// Child `manifest_root` (lower-hex).
     pub child_root: String,
+    /// Parent total record count. Bound into `diff_root` and reconciled by
+    /// [`verify_link`]: `child = parent - removed + added`.
+    #[serde(default)]
+    pub parent_record_count: u64,
+    /// Child total record count.
+    #[serde(default)]
+    pub child_record_count: u64,
     /// Records present in the child but not the parent.
     pub added: Vec<RecordRef>,
     /// Records present in the parent but not the child.
@@ -70,21 +86,81 @@ const KIND_REMOVE: u8 = 0;
 const KIND_ADD: u8 = 1;
 
 impl ManifestDiff {
-    /// Commitment over the ordered change set (added ∪ removed).
+    /// Reject change sets a genuine [`compute_diff`] cannot produce: duplicate
+    /// entries, one identity added (or removed) with two hashes, or an
+    /// identity both removed and added with the *same* hash (a no-op dressed
+    /// as change). A modified record — same identity, different hash — is the
+    /// one legitimate remove+add pair.
+    pub fn validate(&self) -> Result<()> {
+        use std::collections::HashMap;
+        type Id<'a> = (&'a str, &'a str, u64);
+        let mut seen: HashMap<(u8, Id), &str> = HashMap::new();
+        let mut removed_hash: HashMap<Id, &str> = HashMap::new();
+        let mut added_hash: HashMap<Id, &str> = HashMap::new();
+        for (kind, refs) in [(KIND_REMOVE, &self.removed), (KIND_ADD, &self.added)] {
+            for r in refs {
+                let id = (r.shard_id.as_str(), r.record_id.as_str(), r.version);
+                if seen.insert((kind, id), &r.content_hash).is_some() {
+                    return Err(ManifestError::InvalidDiff(format!(
+                        "duplicate {} entry for {}/{}/v{}",
+                        if kind == KIND_ADD { "added" } else { "removed" },
+                        r.shard_id,
+                        r.record_id,
+                        r.version
+                    )));
+                }
+                let map = if kind == KIND_ADD {
+                    &mut added_hash
+                } else {
+                    &mut removed_hash
+                };
+                if let Some(prev) = map.insert(id, &r.content_hash) {
+                    if prev != r.content_hash {
+                        return Err(ManifestError::InvalidDiff(format!(
+                            "conflicting {} hashes for {}/{}/v{}",
+                            if kind == KIND_ADD { "added" } else { "removed" },
+                            r.shard_id,
+                            r.record_id,
+                            r.version
+                        )));
+                    }
+                }
+            }
+        }
+        for (id, old) in &removed_hash {
+            if let Some(new) = added_hash.get(id) {
+                if old == new {
+                    return Err(ManifestError::InvalidDiff(format!(
+                        "record {}/{}/v{} both removed and added with the same hash",
+                        id.0, id.1, id.2
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Commitment over the endpoints and the ordered change set.
     ///
     /// ```text
     /// BLAKE3(
-    ///     "OLY:MANIFEST:DIFF:V1" ||
+    ///     "OLY:MANIFEST:DIFF:V2" ||
+    ///     lp(dataset_id) ||
+    ///     u64_be(parent_version) || parent_root[32] || u64_be(parent_record_count) ||
+    ///     u64_be(child_version)  || child_root[32]  || u64_be(child_record_count) ||
     ///     u32_be(count) ||
     ///     for each entry sorted by (kind, shard_id, record_id, version):
     ///         u8(kind) || lp(shard_id) || lp(record_id) || u64_be(version) || content_hash[32]
     /// )
     /// ```
     ///
-    /// The kind byte and length prefixes make the preimage unambiguous; sorting
-    /// makes it order-independent. Errors only if a `content_hash` is malformed.
+    /// Binding the endpoints stops a diff artifact being re-pointed at other
+    /// versions/roots/counts than the ones it was computed between. The kind
+    /// byte and length prefixes make the preimage unambiguous; sorting makes
+    /// it order-independent. Errors on a malformed hash or an invalid
+    /// change set ([`validate`](Self::validate)).
     pub fn diff_root(&self) -> Result<[u8; 32]> {
-        // Build a canonical, sorted entry list (kind, ref).
+        self.validate()?;
         let mut entries: BTreeSet<(u8, &RecordRef)> = BTreeSet::new();
         for r in &self.removed {
             entries.insert((KIND_REMOVE, r));
@@ -95,6 +171,13 @@ impl ManifestDiff {
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(DIFF_DOMAIN);
+        hasher.update(&length_prefixed(self.dataset_id.as_bytes()));
+        hasher.update(&self.parent_version.to_be_bytes());
+        hasher.update(&decode_hash32("parent_root", &self.parent_root)?);
+        hasher.update(&self.parent_record_count.to_be_bytes());
+        hasher.update(&self.child_version.to_be_bytes());
+        hasher.update(&decode_hash32("child_root", &self.child_root)?);
+        hasher.update(&self.child_record_count.to_be_bytes());
         hasher.update(&(entries.len() as u32).to_be_bytes());
         for (kind, r) in &entries {
             let ch = decode_hash32("content_hash", &r.content_hash)?;
@@ -108,7 +191,7 @@ impl ManifestDiff {
     }
 
     /// Build the [`DiffSummary`] this diff produces (for sealing into a child
-    /// manifest).
+    /// manifest). Counts are the validated change-set sizes.
     pub fn summary(&self) -> Result<DiffSummary> {
         Ok(DiffSummary {
             added: self.added.len() as u64,
@@ -120,13 +203,21 @@ impl ManifestDiff {
 
 /// Compute the change set between two record indexes by `(shard_id, record_id,
 /// version)` identity. `content_hash` for a removal is taken from the parent;
-/// for an addition, from the child.
+/// for an addition, from the child. A record present in both under the same
+/// identity but with a different `content_hash` is an in-place modification:
+/// it appears as a removal of the old hash **and** an addition of the new
+/// one, so `child = parent - removed + added` still reconciles and the edit
+/// is visible in the change set.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_diff(
+    dataset_id: &str,
     parent_version: u64,
     parent_root: &str,
+    parent_record_count: u64,
     parent: &RecordIndex,
     child_version: u64,
     child_root: &str,
+    child_record_count: u64,
     child: &RecordIndex,
 ) -> ManifestDiff {
     use std::collections::HashMap;
@@ -150,56 +241,120 @@ pub fn compute_diff(
     let mut added = Vec::new();
     let mut removed = Vec::new();
     for (id, ch) in &c {
-        if !p.contains_key(id) {
-            added.push(RecordRef {
+        match p.get(id) {
+            // New record, or same identity with changed content (modification:
+            // the addition half; the removal half is emitted below).
+            None => added.push(RecordRef {
                 shard_id: id.0.clone(),
                 record_id: id.1.clone(),
                 version: id.2,
                 content_hash: ch.clone(),
-            });
+            }),
+            Some(old) if old != ch => added.push(RecordRef {
+                shard_id: id.0.clone(),
+                record_id: id.1.clone(),
+                version: id.2,
+                content_hash: ch.clone(),
+            }),
+            Some(_) => {}
         }
     }
     for (id, ch) in &p {
-        if !c.contains_key(id) {
-            removed.push(RecordRef {
+        match c.get(id) {
+            None => removed.push(RecordRef {
                 shard_id: id.0.clone(),
                 record_id: id.1.clone(),
                 version: id.2,
                 content_hash: ch.clone(),
-            });
+            }),
+            Some(new) if new != ch => removed.push(RecordRef {
+                shard_id: id.0.clone(),
+                record_id: id.1.clone(),
+                version: id.2,
+                content_hash: ch.clone(),
+            }),
+            Some(_) => {}
         }
     }
     added.sort();
     removed.sort();
 
     ManifestDiff {
+        dataset_id: dataset_id.to_string(),
         parent_version,
         parent_root: parent_root.to_string(),
         child_version,
         child_root: child_root.to_string(),
+        parent_record_count,
+        child_record_count,
         added,
         removed,
     }
 }
 
+/// Reject an index whose record count disagrees with its manifest, or that
+/// carries one identity twice (flattening would silently keep the last).
+fn check_index(manifest: &DatasetManifest, index: &RecordIndex, role: &str) -> Result<()> {
+    use std::collections::HashSet;
+    if index.record_count() as u64 != manifest.record_count {
+        return Err(ManifestError::InvalidDiff(format!(
+            "{role} index has {} records but manifest {} v{} declares {}",
+            index.record_count(),
+            manifest.dataset_id,
+            manifest.version,
+            manifest.record_count
+        )));
+    }
+    let mut seen = HashSet::new();
+    for shard in &index.shards {
+        for r in &shard.records {
+            if !seen.insert((&shard.shard_id, &r.record_id, r.version)) {
+                return Err(ManifestError::InvalidDiff(format!(
+                    "duplicate record {}/{} v{} in {role} index",
+                    shard.shard_id, r.record_id, r.version
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Seal `child` as an incremental version on top of `parent`, attaching the
 /// [`ParentRef`](crate::ParentRef) and [`DiffSummary`].
 ///
-/// Returns the sealed child manifest and the full [`ManifestDiff`] artifact (the
-/// latter is committed by reference via `diff_root`, and used to drive
-/// per-record link verification).
+/// Both manifests must belong to the same dataset and the child version must
+/// be greater than the parent version; indexes must reconcile with their
+/// manifests. Returns the [`ManifestDiff`] artifact (committed by reference
+/// via `diff_root`, and used to drive per-record link verification).
 pub fn seal_incremental(
     parent: &SealedManifest,
     child: &mut SealedManifest,
     parent_index: &RecordIndex,
     child_index: &RecordIndex,
 ) -> Result<ManifestDiff> {
+    if parent.manifest.dataset_id != child.manifest.dataset_id {
+        return Err(ManifestError::InvalidDiff(format!(
+            "dataset mismatch: parent is {:?}, child is {:?}",
+            parent.manifest.dataset_id, child.manifest.dataset_id
+        )));
+    }
+    if child.manifest.version <= parent.manifest.version {
+        return Err(ManifestError::InvalidDiff(format!(
+            "child version {} is not greater than parent version {}",
+            child.manifest.version, parent.manifest.version
+        )));
+    }
+    check_index(&parent.manifest, parent_index, "parent")?;
+    check_index(&child.manifest, child_index, "child")?;
     let diff = compute_diff(
+        &parent.manifest.dataset_id,
         parent.manifest.version,
         &parent.manifest.manifest_root,
+        parent.manifest.record_count,
         parent_index,
         child.manifest.version,
         &child.manifest.manifest_root,
+        child.manifest.record_count,
         child_index,
     );
     child.manifest.parent = Some(crate::ParentRef {
@@ -223,6 +378,11 @@ pub enum LinkVerdict {
     NoDiff,
     /// The diff summary's `diff_root` / counts disagree with the diff artifact.
     DiffMismatch,
+    /// The diff artifact's endpoints (dataset, versions, roots, record
+    /// counts) disagree with the parent/child manifests, the lineage is not
+    /// monotonic, or the counts do not reconcile
+    /// (`child != parent - removed + added`).
+    EndpointMismatch,
 }
 
 impl LinkVerdict {
@@ -232,29 +392,60 @@ impl LinkVerdict {
     }
 }
 
-/// Verify the **structural** link between a child manifest document and its
-/// declared parent + diff: the child binds the parent's root/version and the
-/// diff summary matches the diff artifact. O(diff size); does not re-verify
-/// per-record membership (use [`verify_removed`] / [`verify_added`] for that).
+/// Verify the **structural** link between a child manifest document, its
+/// declared parent manifest, and the diff artifact: the child binds the
+/// parent's root/version, the diff's endpoints match both manifests exactly
+/// (dataset, versions, roots, record counts), the lineage is monotonic, the
+/// record counts reconcile, and the diff summary matches the diff artifact.
+/// O(diff size); does not re-verify per-record membership (use
+/// [`verify_removed`] / [`verify_added`] for that).
 ///
-/// Takes the [`DatasetManifest`](crate::DatasetManifest) document directly, so a
-/// verifier can check the link from committed artifacts alone without the
-/// (large) record index.
+/// Takes the [`DatasetManifest`] documents directly, so a verifier can check
+/// the link from committed artifacts alone without the (large) record index.
+/// The caller is responsible for establishing that `parent` is the real
+/// anchored parent manifest; everything in `child` and `diff` is then bound
+/// to it.
 pub fn verify_link(
-    child: &crate::DatasetManifest,
-    parent_version: u64,
-    parent_root: &str,
+    parent: &DatasetManifest,
+    child: &DatasetManifest,
     diff: &ManifestDiff,
 ) -> Result<LinkVerdict> {
     let Some(parent_ref) = &child.parent else {
         return Ok(LinkVerdict::NoParent);
     };
-    if parent_ref.version != parent_version || parent_ref.manifest_root != parent_root {
+    if parent_ref.version != parent.version || parent_ref.manifest_root != parent.manifest_root {
         return Ok(LinkVerdict::ParentMismatch);
+    }
+    // A crafted duplicate/conflicting change set is rejected outright,
+    // before any count derived from it is trusted.
+    diff.validate()?;
+    // Endpoints: the diff must describe exactly these two manifests, of one
+    // dataset, in monotonic lineage. This is what stops a diff artifact (or
+    // a relabelled child) being re-pointed at other versions/roots/counts.
+    if diff.dataset_id != parent.dataset_id
+        || diff.dataset_id != child.dataset_id
+        || diff.parent_version != parent.version
+        || diff.parent_root != parent.manifest_root
+        || diff.parent_record_count != parent.record_count
+        || diff.child_version != child.version
+        || diff.child_root != child.manifest_root
+        || diff.child_record_count != child.record_count
+        || child.version <= parent.version
+    {
+        return Ok(LinkVerdict::EndpointMismatch);
+    }
+    // Count arithmetic: child = parent - removed + added. A modified record
+    // is one removal plus one addition, so it nets to zero here.
+    let reconciled =
+        (parent.record_count as i128) - (diff.removed.len() as i128) + (diff.added.len() as i128);
+    if reconciled != child.record_count as i128 {
+        return Ok(LinkVerdict::EndpointMismatch);
     }
     let Some(summary) = &child.diff else {
         return Ok(LinkVerdict::NoDiff);
     };
+    // summary() also validates the change set (duplicates/conflicts), so a
+    // crafted duplicate-entry diff errors here rather than inflating counts.
     let expected = diff.summary()?;
     if summary != &expected {
         return Ok(LinkVerdict::DiffMismatch);
@@ -337,20 +528,26 @@ mod tests {
     #[test]
     fn diff_root_is_deterministic_and_order_independent() {
         let d1 = compute_diff(
+            "ds",
             1,
-            "00",
+            &"00".repeat(32),
+            2,
             &index(vec![rec("keep", 1), rec("drop", 2)]),
             2,
-            "11",
+            &"11".repeat(32),
+            2,
             &index(vec![rec("keep", 1), rec("new", 3)]),
         );
         // Recompute with parent/child record order shuffled → same diff_root.
         let d2 = compute_diff(
+            "ds",
             1,
-            "00",
+            &"00".repeat(32),
+            2,
             &index(vec![rec("drop", 2), rec("keep", 1)]),
             2,
-            "11",
+            &"11".repeat(32),
+            2,
             &index(vec![rec("new", 3), rec("keep", 1)]),
         );
         assert_eq!(d1.diff_root().unwrap(), d2.diff_root().unwrap());
@@ -362,7 +559,7 @@ mod tests {
 
     #[test]
     fn diff_domain_is_pinned() {
-        assert_eq!(DIFF_DOMAIN, b"OLY:MANIFEST:DIFF:V1");
+        assert_eq!(DIFF_DOMAIN, b"OLY:MANIFEST:DIFF:V2");
     }
 
     #[test]
@@ -376,7 +573,7 @@ mod tests {
 
         // Structural link verifies.
         assert_eq!(
-            verify_link(&child.manifest, 1, &parent.manifest.manifest_root, &diff).unwrap(),
+            verify_link(&parent.manifest, &child.manifest, &diff).unwrap(),
             LinkVerdict::Valid
         );
 
@@ -402,8 +599,10 @@ mod tests {
         let mut child = seal("ds", 2, 0, DatasetMetadata::default(), &child_index).unwrap();
         let diff = seal_incremental(&parent, &mut child, &parent_index, &child_index).unwrap();
         // Wrong parent root.
+        let mut wrong_parent = parent.manifest.clone();
+        wrong_parent.manifest_root = "ab".repeat(32);
         assert_eq!(
-            verify_link(&child.manifest, 1, &"ab".repeat(32), &diff).unwrap(),
+            verify_link(&wrong_parent, &child.manifest, &diff).unwrap(),
             LinkVerdict::ParentMismatch
         );
     }
@@ -441,5 +640,92 @@ mod tests {
         assert_eq!(verify(&drop_exc, &child_root).unwrap(), Verdict::Valid);
         // …but they describe different records, so the removal must be rejected.
         assert!(!verify_removed(&keep_inc, &parent_root, &drop_exc, &child_root).unwrap());
+    }
+    fn sealed_pair() -> (SealedManifest, SealedManifest, RecordIndex, RecordIndex) {
+        // v1 = {a, b}; v2 = {a edited in place, b} (Slice 4 H2 shape).
+        let parent_index = index(vec![rec("a", 1), rec("b", 2)]);
+        let child_index = index(vec![rec("a", 9), rec("b", 2)]);
+        let parent = seal("ds", 1, 0, DatasetMetadata::default(), &parent_index).unwrap();
+        let child = seal("ds", 2, 0, DatasetMetadata::default(), &child_index).unwrap();
+        (parent, child, parent_index, child_index)
+    }
+
+    #[test]
+    fn in_place_edit_is_remove_plus_add_not_invisible() {
+        let (parent, mut child, parent_index, child_index) = sealed_pair();
+        assert_ne!(parent.manifest.manifest_root, child.manifest.manifest_root);
+        let diff = seal_incremental(&parent, &mut child, &parent_index, &child_index).unwrap();
+        assert_eq!(diff.removed.len(), 1, "old hash must be removed");
+        assert_eq!(diff.added.len(), 1, "new hash must be added");
+        assert_eq!(diff.removed[0].record_id, "a");
+        assert_eq!(diff.added[0].record_id, "a");
+        assert_ne!(diff.removed[0].content_hash, diff.added[0].content_hash);
+        assert_eq!(
+            verify_link(&parent.manifest, &child.manifest, &diff).unwrap(),
+            LinkVerdict::Valid
+        );
+    }
+
+    #[test]
+    fn seal_incremental_rejects_cross_dataset_and_non_monotonic() {
+        let parent_index = index(vec![rec("a", 1)]);
+        let child_index = index(vec![rec("z", 3)]);
+        let parent = seal("ds", 1, 0, DatasetMetadata::default(), &parent_index).unwrap();
+        let mut other = seal("other", 2, 0, DatasetMetadata::default(), &child_index).unwrap();
+        let err = seal_incremental(&parent, &mut other, &parent_index, &child_index).unwrap_err();
+        assert!(err.to_string().contains("dataset mismatch"), "{err}");
+
+        let mut same_version = seal("ds", 1, 0, DatasetMetadata::default(), &child_index).unwrap();
+        let err =
+            seal_incremental(&parent, &mut same_version, &parent_index, &child_index).unwrap_err();
+        assert!(err.to_string().contains("not greater"), "{err}");
+    }
+
+    #[test]
+    fn verify_link_binds_diff_endpoints_and_child_labels() {
+        let (parent, mut child, parent_index, child_index) = sealed_pair();
+        let diff = seal_incremental(&parent, &mut child, &parent_index, &child_index).unwrap();
+
+        // Bogus diff endpoints (Slice 4 M6).
+        let mut bogus = diff.clone();
+        bogus.parent_version = 99;
+        bogus.child_root = "cd".repeat(32);
+        assert_eq!(
+            verify_link(&parent.manifest, &child.manifest, &bogus).unwrap(),
+            LinkVerdict::EndpointMismatch
+        );
+
+        // Child relabelled v42 / renamed / record_count 999.
+        let mut relabelled = child.manifest.clone();
+        relabelled.version = 42;
+        relabelled.dataset_id = "renamed".to_string();
+        relabelled.record_count = 999;
+        assert_eq!(
+            verify_link(&parent.manifest, &relabelled, &diff).unwrap(),
+            LinkVerdict::EndpointMismatch
+        );
+
+        // Count arithmetic that does not reconcile.
+        let mut bad_count = child.manifest.clone();
+        bad_count.record_count += 1;
+        let mut bad_diff = diff.clone();
+        bad_diff.child_record_count += 1;
+        assert_eq!(
+            verify_link(&parent.manifest, &bad_count, &bad_diff).unwrap(),
+            LinkVerdict::EndpointMismatch
+        );
+    }
+
+    #[test]
+    fn duplicate_diff_entries_are_rejected_not_counted() {
+        let (parent, mut child, parent_index, child_index) = sealed_pair();
+        let mut diff = seal_incremental(&parent, &mut child, &parent_index, &child_index).unwrap();
+        // Duplicate the added entry x5 and edit the summary count to match
+        // (Slice 4 M6): validation must error, not print inflated counts.
+        let entry = diff.added[0].clone();
+        diff.added = vec![entry; 5];
+        child.manifest.diff.as_mut().unwrap().added = 5;
+        let err = verify_link(&parent.manifest, &child.manifest, &diff).unwrap_err();
+        assert!(err.to_string().contains("duplicate added entry"), "{err}");
     }
 }

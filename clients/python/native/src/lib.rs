@@ -112,6 +112,7 @@ fn verify_bundle(bundle_json: &str, expected_root: &[u8]) -> PyResult<&'static s
         Ok(Verdict::ContentMismatch) => "content_mismatch",
         Ok(Verdict::KindMismatch) => "kind_mismatch",
         Ok(Verdict::SmtInvalid) => "smt_invalid",
+        Ok(Verdict::LabelMismatch) => "label_mismatch",
         Err(_) => "malformed",
     })
 }

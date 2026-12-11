@@ -12,7 +12,7 @@ import pathlib
 import pytest
 
 from olympus_manifest import hashing, verify, verify_against_manifest
-from olympus_manifest.proof import Verdict
+from olympus_manifest.proof import RECORD_PROOF_SCHEMA, Verdict
 
 VECTORS = json.loads((pathlib.Path(__file__).parent / "vectors.json").read_text())
 
@@ -107,7 +107,7 @@ def test_tampered_sibling_breaks_smt():
 @pytest.mark.parametrize(
     "bad",
     [
-        {},  # empty
+        {},
         {"manifest_root": "zz", "kind": "inclusion", "smt_proof": {}},  # bad hex
         {"kind": "inclusion", "smt_proof": {}},  # missing manifest_root
         {  # missing identity fields
@@ -120,10 +120,17 @@ def test_tampered_sibling_breaks_smt():
     ],
 )
 def test_malformed_bundles_never_raise(bad):
-    # Untrusted input must yield a deterministic Verdict, never an exception.
-    v = verify(bad, b"\x00" * 32)
-    assert v in (Verdict.MALFORMED, Verdict.ROOT_MISMATCH)
-    assert not v.is_valid
+    # Supply the schema to exercise malformed fields after the label gate.
+    if isinstance(bad, dict):
+        bad = {"schema": RECORD_PROOF_SCHEMA, **bad}
+    assert verify(bad, b"\x00" * 32) is Verdict.MALFORMED
+
+
+def test_missing_proof_schema_rejected():
+    bundle = dict(VECTORS["inclusion_bundle"])
+    del bundle["schema"]
+    root = bytes.fromhex(VECTORS["manifest_root"])
+    assert verify(bundle, root) is Verdict.LABEL_MISMATCH
 
 
 def test_smt_verifiers_never_raise_on_garbage():
@@ -137,8 +144,10 @@ def test_smt_verifiers_never_raise_on_garbage():
 
 
 def test_verify_against_manifest_handles_bad_root():
+    manifest = json.loads(json.dumps(VECTORS["manifest"]))
+    manifest["manifest_root"] = "zz"
     assert (
-        verify_against_manifest(VECTORS["inclusion_bundle"], {"manifest_root": "zz"})
+        verify_against_manifest(VECTORS["inclusion_bundle"], manifest)
         is Verdict.MALFORMED
     )
 
@@ -222,3 +231,27 @@ def test_shard_scoped_verifiers_never_raise_on_garbage():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_relabelled_labels_fail_closed():
+    manifest = VECTORS["manifest"]
+    bundle = VECTORS["inclusion_bundle"]
+    assert verify_against_manifest(bundle, manifest) is Verdict.VALID
+
+    for field, value in [
+        ("schema", "olympus.record-proof/v9"),
+        ("dataset_id", "other"),
+        ("version", 42),
+    ]:
+        bad = json.loads(json.dumps(bundle))
+        bad[field] = value
+        assert verify_against_manifest(bad, manifest) is Verdict.LABEL_MISMATCH
+
+    # Manifest metadata claiming a model the root was not built with.
+    bad_manifest = json.loads(json.dumps(manifest))
+    bad_manifest["metadata"]["model_hash"] = "model-X-CLAIMED"
+    assert verify_against_manifest(bundle, bad_manifest) is Verdict.LABEL_MISMATCH
+
+    bad_manifest = json.loads(json.dumps(manifest))
+    bad_manifest["schema"] = "bogus"
+    assert verify_against_manifest(bundle, bad_manifest) is Verdict.LABEL_MISMATCH

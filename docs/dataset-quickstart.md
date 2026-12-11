@@ -139,27 +139,29 @@ olympus diff \
 sealed incremental v2 on parent v1
   added:     1
   removed:   1
-  diff_root: 6a8e167967430be459294dea1c45928bd0c603a791c46f76cb6e24f29c2b640c
+  diff_root: …
 ```
 
-`link` checks that the child names the parent you expect and that its diff
-summary matches the diff file. Give it the parent's version and root from the
-anchored parent manifest:
+`link` checks that the child names the parent you expect, that the diff
+artifact's endpoints (dataset, versions, roots, record counts) match both
+manifests, and that its diff summary matches the diff file. Give it the
+anchored parent manifest itself:
 
 ```bash
 olympus link --child manifest_v2_linked.json --diff diff.json \
-  --parent-version 1 --parent-root <manifest_root of v1>
+  --parent-manifest manifest_v1.json
 ```
 
 ```text
-VALID LINK: v2 is parent v1 − 1 + 1 (diff_root 6a8e167967430be459294dea1c45928bd0c603a791c46f76cb6e24f29c2b640c)
+VALID LINK: v2 is parent v1 − 1 + 1 (diff_root …)
 ```
 
 Each of these was rejected, with exit status 1:
 
 | Change | Result |
 |---|---|
-| wrong `--parent-root`, or wrong `--parent-version` | `ParentMismatch` |
+| a different parent manifest than the child names | `ParentMismatch` |
+| diff endpoints relabelled (version/root/count/dataset) | `EndpointMismatch` |
 | a record's `content_hash` edited in `diff.json` | `DiffMismatch` |
 | the child from step 7's `build`, before `diff` filled in its parent | `NoParent` |
 

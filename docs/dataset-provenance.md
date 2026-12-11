@@ -384,12 +384,11 @@ olympus diff --parent-manifest m1.json --parent-index i1.json \
 # sealed incremental v2 on parent v1
 #   added:     1
 #   removed:   1
-#   diff_root: c7161cc4c80adf4b0038e1222dc50adc8aae1b54fe2879e4f54d4f6b5c8b7c3e
+#   diff_root: 818599fe909a3293c04716421fb9cd339ff6e3ab3356be9aa2aac619208acf4c
 
-olympus link --child m2_linked.json --parent-version 1 \
-  --parent-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee \
+olympus link --child m2_linked.json --parent-manifest m1.json \
   --diff diff.json
-# VALID LINK: v2 is parent v1 − 1 + 1 (diff_root c7161cc4…)
+# VALID LINK: v2 is parent v1 − 1 + 1 (diff_root 818599fe…)
 ```
 
 The record-level half of the link is ordinary proofs — removal is inclusion in

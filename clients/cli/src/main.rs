@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use args::Args;
 use olympus_manifest::commit::{seal, SealedManifest};
 use olympus_manifest::diff::{seal_incremental, verify_link, LinkVerdict};
-use olympus_manifest::proof::{verify, ProofKind, RecordProofBundle, Verdict};
+use olympus_manifest::proof::{verify_against_manifest, ProofKind, RecordProofBundle, Verdict};
 use olympus_manifest::{DatasetManifest, DatasetMetadata, ManifestError, RecordIndex};
 use scan::ShardMode;
 
@@ -381,14 +381,9 @@ fn cmd_verify(a: &Args) -> Result<bool, String> {
     let bundle: RecordProofBundle = read_json(a.req("proof")?)?;
     let manifest: DatasetManifest = read_json(a.req("manifest")?)?;
 
-    if bundle.dataset_id != manifest.dataset_id || bundle.version != manifest.version {
-        eprintln!(
-            "warning: proof targets {} v{} but manifest is {} v{}",
-            bundle.dataset_id, bundle.version, manifest.dataset_id, manifest.version
-        );
-    }
-    let expected_root = manifest.root_bytes().map_err(me)?;
-    let verdict = verify(&bundle, &expected_root).map_err(me)?;
+    // Labels fail closed: schema/dataset/version/metadata-provenance
+    // mismatches are LabelMismatch, never a warning followed by VALID.
+    let verdict = verify_against_manifest(&bundle, &manifest).map_err(me)?;
 
     let label = match bundle.kind {
         ProofKind::Inclusion => "INCLUSION",
@@ -659,34 +654,26 @@ fn cmd_diff(a: &Args) -> Result<bool, String> {
 // ── link ─────────────────────────────────────────────────────────────────────
 
 const LINK_USAGE: &str = "\
-olympus link --child <path> --parent-version <n> --parent-root <hex> --diff <path>
+olympus link --child <path> --parent-manifest <path> --diff <path>
 
     --child <path>           Child manifest document (required)
-    --parent-version <n>     Expected parent version (required)
-    --parent-root <hex>      Expected parent manifest_root (required)
+    --parent-manifest <path> Parent manifest document (required); the diff
+                             endpoints and child labels are bound to it
     --diff <path>            Diff artifact (required)
 ";
 
 fn cmd_link(a: &Args) -> Result<bool, String> {
-    require(
-        a,
-        &["child", "parent-version", "parent-root", "diff"],
-        LINK_USAGE,
-    )?;
+    require(a, &["child", "parent-manifest", "diff"], LINK_USAGE)?;
     let child: DatasetManifest = read_json(a.req("child")?)?;
-    let parent_version: u64 = a
-        .req("parent-version")?
-        .parse()
-        .map_err(|_| "bad --parent-version")?;
-    let parent_root = a.req("parent-root")?;
+    let parent: DatasetManifest = read_json(a.req("parent-manifest")?)?;
     let diff: olympus_manifest::diff::ManifestDiff = read_json(a.req("diff")?)?;
 
-    let verdict = verify_link(&child, parent_version, parent_root, &diff).map_err(me)?;
+    let verdict = verify_link(&parent, &child, &diff).map_err(me)?;
     if verdict == LinkVerdict::Valid {
         println!(
             "VALID LINK: v{} is parent v{} − {} + {} (diff_root {})",
             child.version,
-            parent_version,
+            parent.version,
             diff.removed.len(),
             diff.added.len(),
             hex::encode(diff.diff_root().map_err(me)?),
