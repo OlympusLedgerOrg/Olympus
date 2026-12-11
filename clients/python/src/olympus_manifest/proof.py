@@ -12,6 +12,9 @@ from enum import Enum
 
 from . import hashing, smt
 
+RECORD_PROOF_SCHEMA = "olympus.record-proof/v1"
+MANIFEST_SCHEMA = "olympus.dataset-manifest/v1"
+
 
 class Verdict(str, Enum):
     """Outcome of verifying a record proof bundle."""
@@ -23,6 +26,7 @@ class Verdict(str, Enum):
     KIND_MISMATCH = "kind_mismatch"
     SMT_INVALID = "smt_invalid"
     MALFORMED = "malformed"
+    LABEL_MISMATCH = "label_mismatch"
 
     @property
     def is_valid(self) -> bool:
@@ -48,6 +52,8 @@ def verify(bundle: dict, expected_root: bytes) -> Verdict:
     try:
         if not isinstance(bundle, dict):
             return Verdict.MALFORMED
+        if bundle.get("schema") != RECORD_PROOF_SCHEMA:
+            return Verdict.LABEL_MISMATCH
         sp = bundle["smt_proof"]
         kind = bundle["kind"]
         if not isinstance(sp, dict) or kind not in ("inclusion", "exclusion"):
@@ -102,11 +108,40 @@ def verify(bundle: dict, expected_root: bytes) -> Verdict:
 
 
 def verify_against_manifest(bundle: dict, manifest: dict) -> Verdict:
-    """Convenience: verify ``bundle`` against ``manifest['manifest_root']``.
+    """Verify ``bundle`` against ``manifest``, binding every label.
+
+    Bundle and manifest schemas, dataset and version must agree, and — for
+    inclusion, where the SMT proof carries the leaf-bound provenance triple —
+    the manifest metadata ``parser_id`` / ``canonical_parser_version`` /
+    ``model_hash`` must match that triple. Any mismatch is
+    :attr:`Verdict.LABEL_MISMATCH`, never a warning followed by ``VALID``.
+    (Exclusion proofs carry no provenance triple; their labels are still
+    bound to the manifest.)
 
     Returns :attr:`Verdict.MALFORMED` if the manifest's ``manifest_root`` is
     missing or not valid hex.
     """
+    if not isinstance(bundle, dict) or not isinstance(manifest, dict):
+        return Verdict.MALFORMED
+    if (
+        manifest.get("schema") != MANIFEST_SCHEMA
+        or bundle.get("schema") != RECORD_PROOF_SCHEMA
+        or bundle.get("dataset_id") != manifest.get("dataset_id")
+        or bundle.get("version") != manifest.get("version")
+    ):
+        return Verdict.LABEL_MISMATCH
+    if bundle.get("kind") == "inclusion":
+        sp = bundle.get("smt_proof")
+        metadata = manifest.get("metadata")
+        if not isinstance(sp, dict) or not isinstance(metadata, dict):
+            return Verdict.MALFORMED
+        if (
+            sp.get("parser_id") != metadata.get("parser_id")
+            or sp.get("canonical_parser_version")
+            != metadata.get("canonical_parser_version")
+            or sp.get("model_hash") != metadata.get("model_hash")
+        ):
+            return Verdict.LABEL_MISMATCH
     try:
         expected_root = bytes.fromhex(manifest["manifest_root"])
     except (KeyError, ValueError, TypeError):

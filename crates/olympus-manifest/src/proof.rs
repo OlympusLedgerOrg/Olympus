@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use olympus_crypto::smt::{verify_existence_proof, verify_nonexistence_proof, Proof};
 
 use crate::commit::{record_tree_key, SealedManifest};
-use crate::{decode_hash32, ManifestError, Result};
+use crate::{decode_hash32, DatasetManifest, ManifestError, Result, MANIFEST_SCHEMA};
 
 /// Schema tag for a record proof bundle.
 pub const RECORD_PROOF_SCHEMA: &str = "olympus.record-proof/v1";
@@ -138,6 +138,10 @@ pub enum Verdict {
     KindMismatch,
     /// The SMT membership proof itself did not verify.
     SmtInvalid,
+    /// A human-readable label (bundle/manifest schema, dataset, version, or
+    /// manifest metadata provenance) disagrees with the proof/manifest it
+    /// claims to describe.
+    LabelMismatch,
 }
 
 impl Verdict {
@@ -155,6 +159,9 @@ impl Verdict {
 /// committed root (by hashing the anchored manifest document); this function
 /// proves the record relationship *given* that root.
 pub fn verify(bundle: &RecordProofBundle, expected_root: &[u8; 32]) -> Result<Verdict> {
+    if bundle.schema != RECORD_PROOF_SCHEMA {
+        return Ok(Verdict::LabelMismatch);
+    }
     let claimed_root = decode_hash32("manifest_root", &bundle.manifest_root)?;
     if &claimed_root != expected_root {
         return Ok(Verdict::RootMismatch);
@@ -191,6 +198,39 @@ pub fn verify(bundle: &RecordProofBundle, expected_root: &[u8; 32]) -> Result<Ve
         }
         _ => Ok(Verdict::KindMismatch),
     }
+}
+
+/// Verify a record proof against a manifest document, binding every label:
+/// bundle and manifest schemas, dataset, version, and — for inclusion, where
+/// the SMT proof carries the leaf-bound provenance triple — the manifest
+/// metadata `parser_id` / `canonical_parser_version` / `model_hash` against
+/// that triple. Any mismatch is [`Verdict::LabelMismatch`], never a warning
+/// followed by `Valid`. (Exclusion proofs carry no provenance triple; their
+/// labels are still bound to the manifest.)
+///
+/// The caller is responsible for establishing that `manifest` is the real
+/// anchored document (by hashing the committed blob).
+pub fn verify_against_manifest(
+    bundle: &RecordProofBundle,
+    manifest: &DatasetManifest,
+) -> Result<Verdict> {
+    if manifest.schema != MANIFEST_SCHEMA
+        || bundle.schema != RECORD_PROOF_SCHEMA
+        || bundle.dataset_id != manifest.dataset_id
+        || bundle.version != manifest.version
+    {
+        return Ok(Verdict::LabelMismatch);
+    }
+    if let (ProofKind::Inclusion, Proof::Existence(p)) = (bundle.kind, &bundle.smt_proof) {
+        let m = &manifest.metadata;
+        if p.parser_id != m.parser_id
+            || p.canonical_parser_version != m.canonical_parser_version
+            || p.model_hash != m.model_hash
+        {
+            return Ok(Verdict::LabelMismatch);
+        }
+    }
+    verify(bundle, &manifest.root_bytes()?)
 }
 
 #[cfg(test)]
@@ -293,5 +333,48 @@ mod tests {
         let mut bundle = s.prove_inclusion("alpha", "a-1", 1).unwrap();
         bundle.kind = ProofKind::Exclusion;
         assert_eq!(verify(&bundle, &root).unwrap(), Verdict::KindMismatch);
+    }
+    #[test]
+    fn relabelled_bundle_and_manifest_labels_fail_closed() {
+        let s = sealed();
+        let root = s.manifest_root();
+        let bundle = s.prove_inclusion("alpha", "a-1", 1).unwrap();
+        assert_eq!(
+            verify_against_manifest(&bundle, &s.manifest).unwrap(),
+            Verdict::Valid
+        );
+
+        // Bundle schema / dataset / version relabels (Slice 4 M5).
+        for mutate in [
+            |b: &mut RecordProofBundle| b.schema = "olympus.record-proof/v9".to_string(),
+            |b: &mut RecordProofBundle| b.dataset_id = "other".to_string(),
+            |b: &mut RecordProofBundle| b.version = 42,
+        ] {
+            let mut b = bundle.clone();
+            mutate(&mut b);
+            assert_eq!(
+                verify_against_manifest(&b, &s.manifest).unwrap(),
+                Verdict::LabelMismatch
+            );
+        }
+        // Schema is also bound by the root-only verifier.
+        let mut b = bundle.clone();
+        b.schema = "bogus".to_string();
+        assert_eq!(verify(&b, &root).unwrap(), Verdict::LabelMismatch);
+
+        // Manifest metadata claiming a model the root was not built with.
+        let mut manifest = s.manifest.clone();
+        manifest.metadata.model_hash = "model-X-CLAIMED".to_string();
+        assert_eq!(
+            verify_against_manifest(&bundle, &manifest).unwrap(),
+            Verdict::LabelMismatch
+        );
+        // Manifest schema relabel.
+        let mut manifest = s.manifest.clone();
+        manifest.schema = "bogus".to_string();
+        assert_eq!(
+            verify_against_manifest(&bundle, &manifest).unwrap(),
+            Verdict::LabelMismatch
+        );
     }
 }

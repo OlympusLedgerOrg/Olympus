@@ -114,8 +114,8 @@ olympus diff \
 #  -> sealed incremental v2 on parent v1   added: N   removed: M   diff_root: ...
 
 # Verify the version link from committed artifacts alone:
-olympus link --child m2_linked.json --parent-version 1 \
-    --parent-root <v1 manifest_root> --diff diff.json
+olympus link --child m2_linked.json --parent-manifest m1.json \
+    --diff diff.json
 ```
 
 The record-level guarantee behind a link is established with ordinary proofs:

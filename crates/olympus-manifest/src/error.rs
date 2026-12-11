@@ -69,6 +69,12 @@ pub enum ManifestError {
     /// Canonical JSON serialization failed (JCS / RFC 8785).
     #[error("canonical serialization error: {0}")]
     Canonical(String),
+
+    /// A version diff / incremental seal is structurally invalid: dataset or
+    /// lineage mismatch, duplicate change-set entries, or counts that do not
+    /// reconcile with the endpoint manifests.
+    #[error("invalid dataset diff: {0}")]
+    InvalidDiff(String),
 }
 
 /// Crate result alias.

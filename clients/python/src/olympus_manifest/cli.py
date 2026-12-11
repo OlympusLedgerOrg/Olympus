@@ -12,7 +12,7 @@ import json
 import sys
 
 from .client import OlympusClient, hash_file, scan
-from .proof import verify
+from .proof import verify_against_manifest
 
 
 def _verify(args: argparse.Namespace) -> int:
@@ -20,11 +20,7 @@ def _verify(args: argparse.Namespace) -> int:
         bundle = json.load(f)
     with open(args.manifest) as f:
         manifest = json.load(f)
-    if bundle.get("dataset_id") != manifest.get("dataset_id") or bundle.get(
-        "version"
-    ) != manifest.get("version"):
-        print("warning: proof and manifest target different dataset/version", file=sys.stderr)
-    verdict = verify(bundle, bytes.fromhex(manifest["manifest_root"]))
+    verdict = verify_against_manifest(bundle, manifest)
     label = bundle.get("kind", "?").upper()
     if verdict.is_valid:
         rel = "is committed in" if bundle["kind"] == "inclusion" else "is absent from"

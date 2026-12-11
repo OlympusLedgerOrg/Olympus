@@ -143,7 +143,7 @@ fn full_pipeline_build_prove_verify_diff_link() {
     assert!(ok, "build v2 failed: {err}");
 
     // ── tamper detection: the v1 inclusion proof must NOT verify against the
-    // v2 manifest (different root → RootMismatch → non-zero exit).
+    // v2 manifest (version label mismatch fails closed → non-zero exit).
     let (ok, out, err) = run(
         root,
         &["verify", "--proof", "inc.json", "--manifest", "m2.json"],
@@ -152,8 +152,8 @@ fn full_pipeline_build_prove_verify_diff_link() {
     // Assert the specific cryptographic failure mode, not just a non-zero exit.
     let combined = format!("{out}{err}");
     assert!(
-        combined.contains("RootMismatch") && combined.contains("INVALID INCLUSION"),
-        "expected a RootMismatch INVALID INCLUSION marker, got stdout={out:?} stderr={err:?}"
+        combined.contains("LabelMismatch") && combined.contains("INVALID INCLUSION"),
+        "expected a LabelMismatch INVALID INCLUSION marker, got stdout={out:?} stderr={err:?}"
     );
 
     // ── seal the incremental diff (v2 = v1 − drop + new) ──────────────────────
@@ -179,21 +179,14 @@ fn full_pipeline_build_prove_verify_diff_link() {
     assert!(out.contains("added:     1"), "{out}");
     assert!(out.contains("removed:   1"), "{out}");
 
-    // Pull parent root out of m1.json for the link check.
-    let m1: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("m1.json")).unwrap()).unwrap();
-    let parent_root = m1["manifest_root"].as_str().unwrap();
-
     let (ok, out, err) = run(
         root,
         &[
             "link",
             "--child",
             "m2_linked.json",
-            "--parent-version",
-            "1",
-            "--parent-root",
-            parent_root,
+            "--parent-manifest",
+            "m1.json",
             "--diff",
             "diff.json",
         ],
@@ -387,7 +380,7 @@ const DOC_OTHER_MODEL_ROOT: &str =
 const DOC_RELICENSED_BLOB: &str =
     "9cf4e678ce0922f29c04890b6eae5da6065aebd025d0aed8db654e6fcb3b2383";
 const DOC_V2_ROOT: &str = "b04f3bf2c7ed8f0ac89fde4af5612cbff8f4e8b42056e701162581b89b6c8f31";
-const DOC_V2_DIFF_ROOT: &str = "c7161cc4c80adf4b0038e1222dc50adc8aae1b54fe2879e4f54d4f6b5c8b7c3e";
+const DOC_V2_DIFF_ROOT: &str = "818599fe909a3293c04716421fb9cd339ff6e3ab3356be9aa2aac619208acf4c";
 
 /// The page's v1 build, with only the metadata under test substituted.
 fn v1_build_args<'a>(
