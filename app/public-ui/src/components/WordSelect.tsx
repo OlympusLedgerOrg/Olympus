@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * ADR-0029 B-3 (frontend): pick committed **words** to hide in a `pdf-textrun`
- * document.
+ * ADR-0029 B-3 / RFC-0002 (frontend): pick committed **words** to hide in a
+ * `pdf-textrun` or `xml-word` document.
  *
  * A word-granularity commitment turns the producer checklist from "a few dozen
  * indirect objects" into "every word on every page", so the object affordance
@@ -23,8 +23,9 @@
  * segments would misrepresent what the document contains.
  *
  * **Page filter (ADR-0029 B-4, multi-page half).** `describe` resolves a 1-based
- * page for every word, and a real document is thousands of words across dozens
- * of pages. With only a text search and the {@link MAX_VISIBLE_WORDS} row cap,
+ * page for every PDF word; an `xml-word` has no page, so all its words land in
+ * the single "unpaged" group and the menu stays hidden. A real PDF is thousands
+ * of words across dozens of pages. With only a text search and the {@link MAX_VISIBLE_WORDS} row cap,
  * words past the first few hundred were *unreachable*: an operator who wanted a
  * word on page 12 had to already know its text, and a common word ("the") filled
  * the cap with page-1 hits. Picking a page narrows the set the cap applies to, so
@@ -75,9 +76,9 @@ export interface WordSelectProps {
 }
 
 /**
- * Searchable checklist of the committed words in a `pdf-textrun` document.
- * Renders only the redactable word segments; container leaves are summarised as
- * a count beneath the list. See the module docs for why.
+ * Searchable checklist of the committed words in a `pdf-textrun` or `xml-word`
+ * document. Renders only the redactable word segments; container leaves are
+ * summarised as a count beneath the list. See the module docs for why.
  */
 export function WordSelect({
   segments,

@@ -160,6 +160,16 @@ describe("useRedactionAudit", () => {
     expect(result.current.error).toMatch(/format/);
   });
 
+  it("accepts an xml-word bundle now that its verifier arm has landed", async () => {
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile({ format: "xml-word" }));
+    });
+    expect(result.current.stage).toBe("idle");
+    expect(result.current.error).toBeNull();
+    expect(result.current.parsed?.format).toBe("xml-word");
+  });
+
   it("rejects a bundle missing the signature", async () => {
     const { result } = renderHook(() => useRedactionAudit());
     await act(async () => {

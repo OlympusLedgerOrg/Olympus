@@ -166,6 +166,66 @@ fn pdf_object_bundle_from_real_producer_is_accepted_by_offline_verifier() {
     assert_eq!(verify(&bundle), Ok(()));
 }
 
+/// RFC-0002: hide one XML word through the shipping producer and verify the
+/// result offline. This is the link the signed golden vectors cannot prove on
+/// their own — they are emitted by the same `produce_bundle` call, so this test
+/// and the vectors together cover both the producer and the three verifiers.
+#[cfg(feature = "xml-segmenter")]
+const SAMPLE_XML: &[u8] =
+    b"<?xml version=\"1.0\"?>\n<report>\n  <patient>Alice</patient>\n  <note>keep</note>\n</report>\n";
+
+#[cfg(feature = "xml-segmenter")]
+#[test]
+fn xml_word_bundle_from_real_producer_is_accepted_by_offline_verifier() {
+    let (manifest, artifact, v3) = produce(SAMPLE_XML, &[0]);
+    assert_eq!(manifest.format.as_tag(), "xml-word");
+    assert!(
+        !String::from_utf8_lossy(&artifact).contains("Alice"),
+        "the redacted word must not survive into the artifact"
+    );
+
+    let bundle = to_verifier_bundle(&v3, &artifact);
+    assert_eq!(verify(&bundle), Ok(()));
+}
+
+#[cfg(feature = "xml-segmenter")]
+#[test]
+fn xml_word_tampered_tag_breaks_the_skeleton_leaf() {
+    let (_, mut artifact, v3) = produce(SAMPLE_XML, &[0]);
+    let at = artifact
+        .windows(b"<report".len())
+        .position(|w| w == b"<report")
+        .expect("the report tag is in the artifact")
+        + 2;
+    artifact[at] ^= 0x01;
+
+    let bundle = to_verifier_bundle(&v3, &artifact);
+    assert_eq!(verify(&bundle), Err(RejectReason("fold != original_root")));
+}
+
+#[cfg(feature = "xml-segmenter")]
+#[test]
+fn xml_word_skeleton_cannot_be_redacted() {
+    let (manifest, artifact, v3) = produce(SAMPLE_XML, &[0]);
+    let mut bundle = to_verifier_bundle(&v3, &artifact);
+    let skeleton = bundle.segments.last_mut().expect("skeleton row");
+    skeleton.redacted = true;
+    skeleton.leaf_hex = Some(
+        manifest
+            .segments
+            .last()
+            .expect("skeleton segment")
+            .leaf_hex
+            .clone(),
+    );
+    skeleton.blinding_decimal = None;
+
+    assert_eq!(
+        verify(&bundle),
+        Err(RejectReason("xml-word skeleton leaf marked redacted"))
+    );
+}
+
 /// The producer's destroyed representation for `pdf-object` is ADR-0034's
 /// structural null via a file rebuild — *not* the in-place NUL-fill ADR-0030
 /// used to describe. Pinning it here means a silent revert to NUL-filling

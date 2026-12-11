@@ -63,23 +63,29 @@ const MAX_REDACTION_SEGMENTS: u64 = 1 << 16;
 /// This arm re-derives all of it from the artifact — the tokenizer, the word
 /// spans, the skeleton runs — and never reads the bundle's `label` to decide a
 /// segment's kind.
-const FORMATS: [&str; 5] = [
+const FORMATS: [&str; 6] = [
     "pdf-object",
     "pdf-xref-stream",
     "text-line",
     "ooxml-part",
     "pdf-textrun",
+    "xml-word",
 ];
 /// Formats that are recognised but refused, with the reason surfaced to the
 /// caller so a rejection is never mistaken for an unknown/typo'd tag.
 ///
-/// Empty since RFC-0001 promoted `pdf-textrun`; kept because the mechanism is
-/// how a future format gets refused *by name* rather than falling through to
-/// "unknown format", which would be indistinguishable from a typo.
+/// Empty: RFC-0001 promoted `pdf-textrun` and RFC-0002 step 2 promoted
+/// `xml-word`. Kept because the mechanism is how a future format gets refused
+/// *by name* rather than falling through to "unknown format", which would be
+/// indistinguishable from a typo.
 const REJECTED_FORMATS: [(&str, &str); 0] = [];
 /// Destruction token written over a redacted word inside a literal `( … )`
 /// operand. Must match `pdf_textrun::REDACTED_WORD_TOKEN` byte for byte.
 const REDACTED_WORD_TOKEN: &[u8] = b"REDACTED";
+/// Destruction token written over a redacted `xml-word` word. Must equal
+/// `xml_word::REDACTED_XML_WORD` byte for byte: eight bytes, no `<`, `&` or
+/// whitespace, so it stays exactly one word and leaks no length.
+const REDACTED_XML_WORD_TOKEN: &[u8] = b"REDACTED";
 const REDACTION_TEXT_TOKEN: &[u8] = b"[REDACTED]\n";
 /// pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL. Includes
 /// NUL (0x00) and FF (0x0c), which Rust `is_ascii_whitespace` EXCLUDES — hardcode.
@@ -142,7 +148,8 @@ struct ArtifactSpan {
     kind: Option<TextRunKind>,
 }
 
-/// A `pdf-textrun` segment kind, as re-derived by the verifier.
+/// A segment kind the verifier re-derives from the artifact, for the formats
+/// whose leaves are not a plain slice (the word formats' container leaves).
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum TextRunKind {
     /// A word inside a literal `( … )` show operand. Redacts to `REDACTED`.
@@ -155,6 +162,9 @@ enum TextRunKind {
     /// word spans and the `/Length` value elided, re-encoded as length-prefixed
     /// runs. Never redactable.
     Container(Vec<u8>),
+    /// The one `xml-word` skeleton leaf: the whole-document preimage with every
+    /// word span elided as a length-prefixed run. Never redactable.
+    XmlWordSkeleton(Vec<u8>),
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -294,11 +304,21 @@ fn revealed_content_bytes(
         "pdf-textrun" => match kind {
             Some(TextRunKind::WordLiteral) | Some(TextRunKind::WordHex) => Ok(slice.to_vec()),
             Some(TextRunKind::Container(preimage)) => Ok(preimage.clone()),
+            Some(TextRunKind::XmlWordSkeleton(_)) => {
+                Err(RejectReason("pdf-textrun segment kind mismatch"))
+            }
             None => Err(RejectReason("pdf-textrun segment kind not derived")),
         },
         // Plain-slice formats: the committed content IS the raw artifact slice
         // (text line block / full pdf object span).
         "pdf-object" | "text-line" => Ok(slice.to_vec()),
+        // A word's committed bytes are its artifact slice; the skeleton's are the
+        // preimage re-derived from this artifact by `xml_word_spans`.
+        "xml-word" => match kind {
+            Some(TextRunKind::XmlWordSkeleton(preimage)) => Ok(preimage.clone()),
+            None => Ok(slice.to_vec()),
+            Some(_) => Err(RejectReason("xml-word segment kind mismatch")),
+        },
         "ooxml-part" => {
             // committed = lp(label) || payload
             let mut v = lp(label.as_bytes());
@@ -1184,6 +1204,157 @@ fn pdf_textrun_spans(artifact: &[u8]) -> Result<Vec<ArtifactSpan>, RejectReason>
     Ok(out)
 }
 
+// ── xml-word: character-data tokenizer + skeleton encoding ──────────────────
+//
+// A byte-exact port of `src-tauri/src/zk/segment/xml_word.rs` and of the other
+// two verifiers' arms. Words are maximal runs of non-XML-whitespace bytes in
+// character data; markup is skipped and never tokenized. The signed vectors in
+// `verifiers/test_vectors/xml_word_vectors.json` come from the real producer, so
+// a tokenizer divergence fails conformance instead of certifying a bundle the
+// producer never made.
+
+/// XML whitespace: SP, TAB, CR, LF. Deliberately not `is_ascii_whitespace`,
+/// which also admits FF and VT.
+fn is_xml_ws(b: u8) -> bool {
+    matches!(b, 0x20 | 0x09 | 0x0d | 0x0a)
+}
+
+fn xml_find(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    if from > hay.len() {
+        return None;
+    }
+    hay[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| from + p)
+}
+
+/// Skip one markup construct starting at `bytes[i] == b'<'`; `None` if it is
+/// unterminated. Quote tracking keeps `>` inside an attribute value from ending
+/// a tag, and `[ … ]` tracking does the same for a DOCTYPE internal subset.
+fn xml_skip_markup(bytes: &[u8], i: usize) -> Option<usize> {
+    let rest = &bytes[i..];
+    if rest.starts_with(b"<!--") {
+        return xml_find(bytes, i + 4, b"-->").map(|end| end + 3);
+    }
+    if rest.starts_with(b"<![CDATA[") {
+        return xml_find(bytes, i + 9, b"]]>").map(|end| end + 3);
+    }
+    if rest.starts_with(b"<?") {
+        return xml_find(bytes, i + 2, b"?>").map(|end| end + 2);
+    }
+    if rest.starts_with(b"<!") {
+        let mut j = i + 2;
+        let mut in_subset = false;
+        let mut quote: Option<u8> = None;
+        while j < bytes.len() {
+            let b = bytes[j];
+            match quote {
+                Some(q) if b == q => quote = None,
+                Some(_) => {}
+                None => match b {
+                    b'"' | b'\'' => quote = Some(b),
+                    b'[' => in_subset = true,
+                    b']' => in_subset = false,
+                    b'>' if !in_subset => return Some(j + 1),
+                    _ => {}
+                },
+            }
+            j += 1;
+        }
+        return None;
+    }
+    let mut j = i + 1;
+    let mut quote: Option<u8> = None;
+    while j < bytes.len() {
+        let b = bytes[j];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'>' => return Some(j + 1),
+                _ => {}
+            },
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Word spans `(start, end)` in document order, with one segment reserved for the skeleton.
+fn xml_word_ranges(bytes: &[u8]) -> Result<Vec<(usize, usize)>, RejectReason> {
+    let malformed = || RejectReason("xml-word: not valid UTF-8 or unterminated markup");
+    std::str::from_utf8(bytes).map_err(|_| malformed())?;
+    let mut i = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else {
+        0
+    };
+    let mut words = Vec::new();
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            i = xml_skip_markup(bytes, i).ok_or_else(malformed)?;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'<' && !is_xml_ws(bytes[i]) {
+            i += 1;
+        }
+        if i > start {
+            if words.len() as u64 == MAX_REDACTION_SEGMENTS - 1 {
+                return Err(RejectReason("artifact segment count mismatch"));
+            }
+            words.push((start, i));
+        }
+        while i < bytes.len() && is_xml_ws(bytes[i]) {
+            i += 1;
+        }
+    }
+    Ok(words)
+}
+
+fn xml_skeleton_preimage(bytes: &[u8], words: &[(usize, usize)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len() + 4 * (words.len() + 1));
+    let mut pos = 0usize;
+    for &(start, end) in words {
+        out.extend_from_slice(&lp(&bytes[pos..start]));
+        pos = end;
+    }
+    out.extend_from_slice(&lp(&bytes[pos..]));
+    out
+}
+
+/// Re-derive every `xml-word` span from the artifact alone: words `0..W-1`, then
+/// the one skeleton `W` (whole-artifact span, preimage carried as its kind).
+fn xml_word_spans(artifact: &[u8]) -> Result<Vec<ArtifactSpan>, RejectReason> {
+    let words = xml_word_ranges(artifact)?;
+    if words.is_empty() {
+        return Err(RejectReason("xml-word: artifact has no words"));
+    }
+    let total = words.len() + 1;
+    let mut out = Vec::with_capacity(total);
+    for (i, &(start, end)) in words.iter().enumerate() {
+        out.push(ArtifactSpan {
+            segment_id: i as u32,
+            offset: start as u64,
+            length: (end - start) as u64,
+            label: None,
+            kind: None,
+        });
+    }
+    out.push(ArtifactSpan {
+        segment_id: words.len() as u32,
+        offset: 0,
+        length: artifact.len() as u64,
+        label: None,
+        kind: Some(TextRunKind::XmlWordSkeleton(xml_skeleton_preimage(
+            artifact, &words,
+        ))),
+    });
+    Ok(out)
+}
+
 fn artifact_spans(
     format: &str,
     artifact: &[u8],
@@ -1208,6 +1379,13 @@ fn artifact_spans(
         }
         "pdf-textrun" => {
             let spans = pdf_textrun_spans(artifact)?;
+            if spans.len() != expected_n {
+                return Err(RejectReason("artifact segment count mismatch"));
+            }
+            Ok(spans)
+        }
+        "xml-word" => {
+            let spans = xml_word_spans(artifact)?;
             if spans.len() != expected_n {
                 return Err(RejectReason("artifact segment count mismatch"));
             }
@@ -1247,6 +1425,22 @@ fn validate_redacted_bytes(
             // the container intact. The producer refuses to build this; refuse to
             // certify it too, rather than assuming the producer was honest.
             _ => Err(RejectReason("pdf-textrun container leaf marked redacted")),
+        },
+        "xml-word" => match kind {
+            // The skeleton binds the whole document; hiding it would destroy the
+            // very thing that proves the markup intact. The producer refuses to
+            // build this; refuse to certify it too.
+            Some(TextRunKind::XmlWordSkeleton(_)) => {
+                Err(RejectReason("xml-word skeleton leaf marked redacted"))
+            }
+            None => {
+                if slice == REDACTED_XML_WORD_TOKEN {
+                    Ok(())
+                } else {
+                    Err(RejectReason("redacted xml word bytes not destroyed"))
+                }
+            }
+            Some(_) => Err(RejectReason("xml-word segment kind mismatch")),
         },
         "text-line" => {
             if slice == REDACTION_TEXT_TOKEN {
@@ -1384,6 +1578,7 @@ pub fn verify_bundle(
     }
 
     let ooxml = format == "ooxml-part";
+    let dense_words = format == "xml-word";
     let mut prev: Option<u32> = None;
     for (i, s) in bundle.segments.iter().enumerate() {
         if let Some(p) = prev {
@@ -1396,6 +1591,9 @@ pub fn verify_bundle(
             && (s.segment_id as usize != i || s.label.as_deref().map(str::is_empty).unwrap_or(true))
         {
             return reject("ooxml-part requires dense 0..N-1 ids + label");
+        }
+        if dense_words && s.segment_id as usize != i {
+            return reject("xml-word requires dense 0..N-1 ids");
         }
         if s.redacted {
             match s.leaf_hex.as_deref() {
@@ -1532,6 +1730,11 @@ mod tests {
         serde_json::from_str(raw).expect("parse redaction_textrun_vectors.json")
     }
 
+    fn xml_word_vectors() -> Value {
+        let raw = include_str!("../../test_vectors/xml_word_vectors.json");
+        serde_json::from_str(raw).expect("parse xml_word_vectors.json")
+    }
+
     fn textrun_ctx(d: &Value) -> Ctx {
         Ctx {
             curve: Curve::baby_jubjub(),
@@ -1646,6 +1849,19 @@ mod tests {
                 "{label}: expected rejection reason containing {expected:?}, got {got:?}"
             ),
         }
+    }
+
+    #[test]
+    fn xml_word_scan_reserves_a_segment_for_the_skeleton() {
+        let max_words = MAX_REDACTION_SEGMENTS as usize - 1;
+        let mut doc = b"a ".repeat(max_words);
+        assert_eq!(xml_word_ranges(&doc).unwrap().len(), max_words);
+
+        doc.extend_from_slice(b"a<");
+        assert_eq!(
+            xml_word_ranges(&doc),
+            Err(RejectReason("artifact segment count mismatch"))
+        );
     }
 
     #[test]
@@ -2283,6 +2499,126 @@ mod tests {
             &ooxml_hidden,
             "ooxml hidden bytes after EOCD",
             "hidden bytes after ooxml EOCD",
+        );
+    }
+
+    // ── RFC-0002: xml-word arm ───────────────────────────────────────────────
+
+    fn xml_word_ctx(d: &Value) -> Ctx {
+        Ctx {
+            curve: Curve::baby_jubjub(),
+            vk: issuer(d),
+        }
+    }
+
+    /// Pin the tokenizer against the producer's golden spans and skeleton
+    /// preimages. Every case in the file is covered, including the control cases
+    /// (BOM, NBSP is not a separator, `<` in quotes, DOCTYPE subsets).
+    #[test]
+    fn xml_word_tokenizer_parity_with_producer_vectors() {
+        let d = xml_word_vectors();
+        let cases = d["cases"].as_array().expect("cases[]");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let doc = case["doc"].as_str().unwrap().as_bytes();
+            let words = xml_word_ranges(doc)
+                .unwrap_or_else(|err| panic!("{name}: tokenizer must parse the fixture: {err:?}"));
+            let golden = case["words"].as_array().unwrap();
+            assert_eq!(words.len(), golden.len(), "{name}: word count");
+            for (i, (w, g)) in words.iter().zip(golden).enumerate() {
+                assert_eq!(
+                    w.0,
+                    g["start"].as_u64().unwrap() as usize,
+                    "{name}: word {i} start"
+                );
+                assert_eq!(
+                    w.1,
+                    g["end"].as_u64().unwrap() as usize,
+                    "{name}: word {i} end"
+                );
+            }
+            if let Some(hex_pre) = case["skeleton_preimage_hex"].as_str() {
+                assert_eq!(
+                    hex::encode(xml_skeleton_preimage(doc, &words)),
+                    hex_pre,
+                    "{name}: skeleton preimage"
+                );
+            }
+        }
+    }
+
+    /// Every signed bundle in the file was built by the real producer's
+    /// segmenter and signer. Verifying it end-to-end here proves the tokenizer,
+    /// the span table, the skeleton preimage, the fold and the signature agree
+    /// across implementations rather than this file agreeing with itself.
+    #[test]
+    fn xml_word_bundles_verify_end_to_end() {
+        let d = xml_word_vectors();
+        let c = xml_word_ctx(&d);
+        let mut verified = 0usize;
+        for case in d["cases"].as_array().unwrap() {
+            let Some(bundle) = case.get("bundle").filter(|v| v.is_object()) else {
+                continue;
+            };
+            let b = parse_bundle(bundle);
+            verify(&c, &b, true)
+                .unwrap_or_else(|e| panic!("case {}: {e:?}", case["name"].as_str().unwrap()));
+            verified += 1;
+        }
+        assert!(verified >= 2, "vectors must carry signed bundles");
+    }
+
+    #[test]
+    fn xml_word_rejects_tampered_artifacts_for_the_right_reason() {
+        let d = xml_word_vectors();
+        let c = xml_word_ctx(&d);
+        let neg = &d["negatives"];
+        must_reject(
+            &c,
+            &parse_bundle(&neg["tampered_markup_bundle"]),
+            "tampered markup",
+            "fold != original_root",
+        );
+        must_reject(
+            &c,
+            &parse_bundle(&neg["skeleton_redacted_bundle"]),
+            "skeleton redacted",
+            "xml-word skeleton leaf marked redacted",
+        );
+    }
+
+    #[test]
+    fn xml_word_rejects_an_undestroyed_redacted_word() {
+        let d = xml_word_vectors();
+        let c = xml_word_ctx(&d);
+        let mut b = parse_bundle(&d["cases"][0]["bundle"]);
+        let mut artifact = hex::decode(b.artifact_hex.as_deref().unwrap()).unwrap();
+        let redacted = b
+            .segments
+            .iter()
+            .find(|s| s.redacted)
+            .expect("the fixture redacts a word");
+        let off = redacted.artifact_offset as usize;
+        let len = redacted.artifact_length as usize;
+        assert_eq!(len, REDACTED_XML_WORD_TOKEN.len());
+        artifact[off..off + len].copy_from_slice(b"SECRET!!");
+        b.artifact_hex = Some(hex::encode(&artifact));
+        let got = verify(&c, &b, true).expect_err("plaintext over the token must reject");
+        assert_eq!(got.0, "redacted xml word bytes not destroyed");
+    }
+
+    #[test]
+    fn xml_word_rejects_a_bundle_span_that_disagrees_with_the_artifact() {
+        let d = xml_word_vectors();
+        let c = xml_word_ctx(&d);
+        let mut b = parse_bundle(&d["cases"][0]["bundle"]);
+        b.segments[0].artifact_offset += 1;
+        must_reject(
+            &c,
+            &b,
+            "shifted word span",
+            "bundle offset/length != artifact-derived span",
         );
     }
 
