@@ -81,11 +81,11 @@ Status reflects the v0.10 tree:
 | **H-7** | SBT scope path must verify signature, not trust DB rows | **Addressed** | `api::middleware::auth` skips unsigned rows, checks the issuer is trusted, recomputes `commit_id`, and BJJ-EdDSA-verifies every credential before granting scopes. |
 | **H-8** | Unsigned authority SBT at bootstrap | **Addressed** | `bootstrap::ensure_system_sbt` mints the bootstrap authority SBT *self-signed* (BJJ-EdDSA over the recomputed `commit_id`), populating the `issued_sig_*` / issuer-pubkey columns — no unsigned row can grant admin. |
 | **H-10** | Federation admin routes need `AuthenticatedKey` + admin scope | **Addressed** | `federation::api` admin handlers (peer add/remove/trust, identity rotate) take the `AuthenticatedKey` extractor and call `require_admin` (admin scope) before any work; the Tor-exposed `tor_router` is a separate router that cannot reach the admin paths. |
-| **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v4 requires the signed append-consistency path. The receiver folds the previous and current roots and checks the leaf position against the signed tree size before storage. |
+| **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v5 requires the append witness for the newest leaf. The receiver folds the signed prior root and the snapshot root from it and checks the leaf position against the signed tree size before storage. |
 | **H-12 / F-3** | Equivocation default-on without operator opt-in | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` defaults to false; auto-block requires explicit opt-in plus a verified signature plus a detected equivocation. |
-| **Checkpoint wire v4** | Incomplete signed checkpoint evidence | **Addressed** | Wire v4 binds the complete shard-scoped BJJ statement, append witness and BLAKE3 SMT-root attestation to a SHA2-256s signature. Trust pins come from `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` and are keyed by the existing BJJ authority hash. Older wire versions are refused. Contiguous v4 checkpoints must append to the prior accepted v4 root. |
-| **Cryptographic peer identity** | Duplicate BJJ keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | One active peer row per canonical BJJ identity is enforced in migration 0051. Checkpoints persist signer coordinates, equivocation and advisory locks key on identity+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
-| **Verified replay fast path** | A replay could bypass a mandatory check | **Addressed** | The receiver verifies all v4 evidence before looking up the authenticated statement. An exact statement replay reuses the existing row and reports `replayed=true`. |
+| **Checkpoint wire v5** | Incomplete signed checkpoint evidence | **Addressed** | Wire v5 carries a format-3 checkpoint (ADR-0048 step 4): one SLH-DSA-SHA2-256s signature over the BLAKE3 root statement, the append transition and the shard's parser-SMT root, with no Baby Jubjub signature. It must verify under the key pinned for the peer at registration. Wire v4 and older are refused by name. A contiguous checkpoint (one leaf past the newest accepted) must name the root accepted at the previous height as its prior root. |
+| **Cryptographic peer identity** | Duplicate keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | A peer's checkpoint identity is its SLH-DSA key ID, unique among active peer rows (migration 0070; the BJJ identity stays unique too, migration 0051). Checkpoints persist the signer's key ID, equivocation and advisory locks key on key ID+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
+| **Verified replay fast path** | A replay could bypass a mandatory check | **Addressed** | The receiver verifies all v5 evidence before looking up the authenticated statement. An exact statement replay reuses the existing row and reports `replayed=true`. |
 
 If you see a finding in the audit document that is **not** listed here, treat
 it as outstanding and consult the audit's recommended order of operations
@@ -117,6 +117,26 @@ first successful bootstrap (when the `.onion` address is logged at
 startup). A bare `tar -czf hs-keys-$(date +%F).tgz tor/` is sufficient;
 restore by extracting back over the same path before starting the
 desktop.
+
+## Registering a peer
+
+A peer is pinned by its checkpoint SLH-DSA public key. Read it from the peer's
+`GET /federation/identity` (`pq_public_key_hex`, with its `pq_key_id_hex`)
+through a channel you trust, then register it (`admin` scope):
+
+```bash
+curl -X POST -H "X-API-Key: $OLYMPUS_ADMIN_KEY" -H "Content-Type: application/json" \
+     http://127.0.0.1:$PORT/federation/peers \
+     -d '{"onion_address": "<56 chars>.onion", "bjj_pubkey_x": "<decimal>",
+          "bjj_pubkey_y": "<decimal>", "pq_public_key_hex": "<128 hex>"}'
+```
+
+The node stores the key and its key ID. Every wire-v5 checkpoint the peer
+sends must carry that key ID and verify under that key. A peer registered
+before wire v5 has no key and its checkpoints are refused; there is no update
+path, because ADR-0048 step 4 is a clean break and dev databases are reset.
+The identity endpoint reports `null` for both fields until the node has
+loaded `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`.
 
 ## 3. Rotating the hidden-service identity
 
@@ -206,8 +226,10 @@ operators can review and act manually via
 
 ## 6. Wire format
 
-`PeerCheckpoint` carries an explicit `wire_version` (currently `4`).
-The verify path rejects any value that doesn't match. When the wire
+`PeerCheckpoint` carries an explicit `wire_version` (currently `5`).
+The receiver checks it before parsing the rest, rejects a wire-v4 or older
+envelope with a reason naming the BLAKE3 break, and rejects any other value
+that doesn't match. When the wire
 format changes in a future release, bump
 `PEER_CHECKPOINT_WIRE_VERSION` in `federation/mod.rs` and ensure peers
 upgrade in lockstep (a partial-upgrade federation will see all
