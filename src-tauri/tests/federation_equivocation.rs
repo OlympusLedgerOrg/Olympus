@@ -24,6 +24,12 @@
 //! Database: boots an embedded Postgres (pg_embed, as CI does) by default, or
 //! connects to `OLYMPUS_TEST_PG_URL` when set (a throwaway database).
 //!
+//! Since ADR-0048 step 4 (PR 8b) this target also covers the SLH-DSA
+//! checkpoint-quorum storage (`quorum::checkpoint::*_v3`, migration 0071) and
+//! the co-sign endpoint's independent-verification gate
+//! (`checkpoint_cosign::requester_verified_checkpoint`), which reads the rows
+//! this receive path stores. They share the harness and the CI job.
+//!
 //! Gated on the `federation` feature: the code under test
 //! (`olympus_tauri_lib::federation`) is only compiled with it. Run via
 //! `cargo test -p olympus-desktop --features federation --test federation_equivocation`.
@@ -463,6 +469,246 @@ async fn database_refuses_a_v5_row_whose_signature_names_another_key() {
             "{name}: {err}"
         );
     }
+}
+
+// ── SLH-DSA checkpoint quorum (ADR-0033 on ADR-0048 step 4) ──
+
+use olympus_crypto::checkpoint_pq::CheckpointPqSignature;
+use olympus_tauri_lib::federation::checkpoint_cosign::requester_verified_checkpoint;
+use olympus_tauri_lib::quorum::checkpoint::{
+    load_checkpoint_quorum_approvals_v3, load_checkpoint_quorum_pin_v3, pin_checkpoint_quorum_v3,
+    store_checkpoint_quorum_approvals_v3,
+};
+
+/// A minimal own-checkpoint row for the quorum tables' foreign key. Format 1
+/// has no shape requirements beyond the NOT NULL columns; the quorum storage
+/// does not read the row.
+async fn insert_own_checkpoint(pool: &PgPool) -> Uuid {
+    let (id,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO own_checkpoints
+             (ledger_root, tree_size, checkpoint_timestamp, anchor_hash, format_version)
+         VALUES ('1', 1, 1700000000, $1, 1)
+         RETURNING id",
+    )
+    .bind(Uuid::new_v4().as_bytes().to_vec())
+    .fetch_one(pool)
+    .await
+    .expect("insert own checkpoint");
+    id
+}
+
+fn approval(seed: u8) -> CheckpointPqSignature {
+    CheckpointPqSignature {
+        key_id: [seed; 32],
+        signature: vec![seed; 29_792],
+    }
+}
+
+fn constraint_of(err: &sqlx::Error) -> Option<String> {
+    err.as_database_error()
+        .and_then(|e| e.constraint())
+        .map(str::to_owned)
+}
+
+#[tokio::test]
+async fn checkpoint_quorum_pin_is_canonical_and_the_first_pin_wins() {
+    let (pool, _pg) = open_pool().await;
+    let id = insert_own_checkpoint(&pool).await;
+    let (k1, k2, k3) = ([1u8; 64], [2u8; 64], [3u8; 64]);
+
+    let pin = pin_checkpoint_quorum_v3(&pool, id, 2, &[k3, k1, k1, k2])
+        .await
+        .expect("pin");
+    assert_eq!(pin.threshold, 2);
+    assert_eq!(
+        pin.roster,
+        vec![k1, k2, k3],
+        "roster stored sorted and deduplicated"
+    );
+
+    // A later attempt with a drifted roster or threshold keeps the first pin:
+    // approvals from earlier rounds signed that message.
+    let again = pin_checkpoint_quorum_v3(&pool, id, 2, &[k1, k2])
+        .await
+        .expect("second pin");
+    assert_eq!(again, pin);
+    assert_eq!(
+        load_checkpoint_quorum_pin_v3(&pool, id).await.unwrap(),
+        Some(pin)
+    );
+
+    // The database itself refuses a pin outside 2 <= M <= N.
+    let other = insert_own_checkpoint(&pool).await;
+    for (name, threshold, roster) in [
+        (
+            "threshold one",
+            1,
+            serde_json::json!([hex::encode(k1), hex::encode(k2)]),
+        ),
+        (
+            "threshold above roster",
+            3,
+            serde_json::json!([hex::encode(k1), hex::encode(k2)]),
+        ),
+        ("one-key roster", 2, serde_json::json!([hex::encode(k1)])),
+        (
+            "roster not an array",
+            2,
+            serde_json::json!({"k": hex::encode(k1)}),
+        ),
+    ] {
+        let err = sqlx::query(
+            "INSERT INTO checkpoint_quorum_pins_v3 (checkpoint_id, threshold, roster)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(other)
+        .bind(threshold)
+        .bind(roster)
+        .execute(&pool)
+        .await
+        .expect_err(name);
+        assert_eq!(
+            constraint_of(&err).as_deref(),
+            Some("checkpoint_quorum_pins_v3_bounds"),
+            "{name}: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn checkpoint_quorum_approvals_need_a_pin_and_store_once_per_signer() {
+    let (pool, _pg) = open_pool().await;
+    let id = insert_own_checkpoint(&pool).await;
+
+    // No pin yet: an approval has nothing to bind to.
+    let err = store_checkpoint_quorum_approvals_v3(&pool, id, &[approval(1)])
+        .await
+        .expect_err("approval without a pin");
+    assert_eq!(
+        constraint_of(&err).as_deref(),
+        Some("checkpoint_quorum_approvals_v3_checkpoint_id_fkey"),
+        "{err}"
+    );
+
+    pin_checkpoint_quorum_v3(&pool, id, 2, &[[1u8; 64], [2u8; 64]])
+        .await
+        .expect("pin");
+    store_checkpoint_quorum_approvals_v3(&pool, id, &[approval(2), approval(1), approval(2)])
+        .await
+        .expect("store");
+    // A retry in a later round is a no-op, not an error.
+    store_checkpoint_quorum_approvals_v3(&pool, id, &[approval(1)])
+        .await
+        .expect("store again");
+    assert_eq!(
+        load_checkpoint_quorum_approvals_v3(&pool, id)
+            .await
+            .unwrap(),
+        vec![approval(1), approval(2)]
+    );
+
+    let err = sqlx::query(
+        "INSERT INTO checkpoint_quorum_approvals_v3
+             (checkpoint_id, signer_key_id_hex, signature_hex)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(id)
+    .bind("03".repeat(32))
+    .bind("03".repeat(100))
+    .execute(&pool)
+    .await
+    .expect_err("short signature");
+    assert_eq!(
+        constraint_of(&err).as_deref(),
+        Some("checkpoint_quorum_approvals_v3_signature"),
+        "{err}"
+    );
+}
+
+/// The co-sign endpoint approves only a checkpoint this node already verified
+/// from that signer, field for field, and never one flagged as equivocation.
+#[tokio::test]
+async fn cosign_gate_requires_the_exact_verified_unflagged_checkpoint() {
+    let (pool, _pg) = open_pool().await;
+    let peer = insert_peer(&pool).await;
+    let cp = checkpoint(&peer, 11, 5, 1_700_100_000);
+
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &cp).await.unwrap(),
+        None
+    );
+
+    // Stored but not verified: refused, and only because of the `verified`
+    // flag. The control marks the same row verified (the gate then finds
+    // it), and unmarking it brings the refusal back, so the `None` is the
+    // `verified = TRUE` filter and not some other mismatch.
+    let unverified = checkpoint(&peer, 33, 9, 1_700_100_900);
+    let mut store = pool.begin().await.unwrap();
+    let unverified_id = store_peer_checkpoint(&mut store, peer.id, &unverified, false, false)
+        .await
+        .expect("store unverified");
+    store.commit().await.unwrap();
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &unverified)
+            .await
+            .unwrap(),
+        None
+    );
+    let set_verified = |verified: bool| {
+        sqlx::query("UPDATE peer_checkpoints SET verified = $1 WHERE id = $2")
+            .bind(verified)
+            .bind(unverified_id)
+            .execute(&pool)
+    };
+    set_verified(true).await.expect("control: mark verified");
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &unverified)
+            .await
+            .unwrap(),
+        Some(false),
+        "control: the same row is found once verified"
+    );
+    set_verified(false).await.expect("unmark verified");
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &unverified)
+            .await
+            .unwrap(),
+        None,
+        "unverified again: refused"
+    );
+
+    assert!(!detect_and_store(&pool, &peer, &cp).await);
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &cp).await.unwrap(),
+        Some(false)
+    );
+
+    // Every signed field must match: a different SMT or prior root is a
+    // different checkpoint.
+    let mut other_smt = cp.clone();
+    other_smt.blake3_smt_root_hex = "06".repeat(32);
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &other_smt)
+            .await
+            .unwrap(),
+        None
+    );
+    let mut other_prior = cp.clone();
+    other_prior.prior_root_hex = root(99);
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &other_prior)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Once the signer equivocates at that height, the checkpoint is flagged
+    // and the gate reports it, so the endpoint refuses to approve it.
+    assert!(detect_and_store(&pool, &peer, &checkpoint(&peer, 22, 5, 1_700_100_060)).await);
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &cp).await.unwrap(),
+        Some(true)
+    );
 }
 
 // ── Embedded-Postgres harness (mirrors checkpoint_v6_producer.rs) ──

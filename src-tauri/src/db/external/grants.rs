@@ -138,6 +138,14 @@ pub(super) const EXTERNAL_PG_TABLE_GRANTS: &[ExternalPgTableGrant] = &[
         privileges: &["SELECT", "INSERT"],
     },
     ExternalPgTableGrant {
+        name: "checkpoint_quorum_pins_v3",
+        privileges: &["SELECT", "INSERT"],
+    },
+    ExternalPgTableGrant {
+        name: "checkpoint_quorum_approvals_v3",
+        privileges: &["SELECT", "INSERT"],
+    },
+    ExternalPgTableGrant {
         name: "redaction_segment_manifests",
         privileges: &["SELECT", "INSERT"],
     },

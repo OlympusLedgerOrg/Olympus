@@ -116,6 +116,51 @@ pub(crate) fn register_local_key(key: &SlhDsaSigningKey) {
     }
 }
 
+/// The loaded checkpoint signing key, for federation checkpoint co-signing.
+static LOCAL_SIGNER: std::sync::OnceLock<std::sync::Arc<SlhDsaSigningKey>> =
+    std::sync::OnceLock::new();
+
+/// Publish the loaded checkpoint signing key: its public half for
+/// [`verify_own`] (see [`register_local_key`]) and the key itself for
+/// federation co-signing, which approves peers' checkpoints with this node's
+/// checkpoint key (`OLY:CHECKPOINT:QUORUM:V3`, ADR-0048 step 4). The anchor
+/// cron already holds the key for the process's lifetime; this shares it.
+pub(crate) fn register_local_signer(key: std::sync::Arc<SlhDsaSigningKey>) {
+    register_local_key(&key);
+    let _ = LOCAL_SIGNER.set(key);
+}
+
+/// The checkpoint signing key, once the anchor cron has loaded it.
+#[cfg(feature = "federation")]
+pub(crate) fn local_signer() -> Option<std::sync::Arc<SlhDsaSigningKey>> {
+    LOCAL_SIGNER.get().cloned()
+}
+
+/// Sign an `OLY:CHECKPOINT:QUORUM:V3` approval with fresh OS randomness
+/// (hedged FIPS 205).
+#[cfg(feature = "federation")]
+pub(crate) fn sign_quorum_v3(
+    key: &SlhDsaSigningKey,
+    checkpoint: &olympus_crypto::checkpoint_v6::CheckpointV6,
+    origin_key_id: &[u8; 32],
+    threshold: u32,
+    roster: &[[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]],
+) -> Result<CheckpointPqSignature, String> {
+    let mut randomizer = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng
+        .try_fill_bytes(randomizer.as_mut())
+        .map_err(|e| format!("checkpoint quorum signing randomness: {e}"))?;
+    olympus_crypto::checkpoint_quorum::sign_checkpoint_quorum_v3(
+        key,
+        checkpoint,
+        origin_key_id,
+        threshold,
+        roster,
+        &randomizer,
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// The local checkpoint public key, once the anchor cron has loaded it.
 /// Federation publishes it so peers can pin this node (wire v5).
 #[cfg(feature = "federation")]
@@ -143,29 +188,72 @@ fn pin_config_from(result: Result<String, std::env::VarError>) -> Result<Option<
 }
 
 /// Result of resolving an operator pin.
+// The window is read only by the federation-gated persistence challenge.
+#[cfg_attr(not(feature = "federation"), allow(dead_code))]
 enum PinLookup {
-    /// A valid pin.
-    Pinned([u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]),
+    /// A valid pin and its validity window.
+    Pinned([u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], PinWindow),
     /// No pin: the variable is unset/blank, or no entry matches.
     Absent(String),
 }
 
-/// One operator pin: its free-form label and the pinned public key.
-type Pin = (String, [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]);
+/// One operator pin: its free-form label, the pinned public key, and its
+/// optional validity window.
+type Pin = (String, [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], PinWindow);
 
-/// The raw pin map: label -> public key hex. `None` (or a blank value) means
-/// unset. `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a JSON object whose values
-/// are pinned SLH-DSA public keys in hex. Keys are looked up by key ID, so a
-/// label is free-form.
+/// A pin's validity window in Unix seconds, both ends inclusive and optional.
+/// Only the persistence challenge consults it (ADR-0031 §4: `proven` needs a
+/// pinned key in its window at the checkpoint time); every other reader
+/// resolves the key by ID alone, as before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PinWindow {
+    pub valid_from: Option<i64>,
+    pub valid_until: Option<i64>,
+}
+
+impl PinWindow {
+    /// Whether `at` lies inside the window; an open end is unbounded.
+    #[cfg_attr(not(feature = "federation"), allow(dead_code))]
+    pub(crate) fn covers(&self, at: i64) -> bool {
+        self.valid_from.is_none_or(|from| at >= from)
+            && self.valid_until.is_none_or(|until| at <= until)
+    }
+}
+
+/// A pin value: the bare public key hex, or an object that adds a window.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RawPin {
+    Key(String),
+    Windowed(RawWindowedPin),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWindowedPin {
+    public_key: String,
+    #[serde(default)]
+    valid_from: Option<i64>,
+    #[serde(default)]
+    valid_until: Option<i64>,
+}
+
+/// The raw pin map: label -> public key hex or `{"public_key", "valid_from",
+/// "valid_until"}`. `None` (or a blank value) means unset.
+/// `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a JSON object whose values are
+/// pinned SLH-DSA public keys in hex, optionally with a validity window. Keys
+/// are looked up by key ID, so a label is free-form.
 fn raw_pins(
     config: Option<&str>,
-) -> Result<Option<std::collections::BTreeMap<String, String>>, String> {
+) -> Result<Option<std::collections::BTreeMap<String, RawPin>>, String> {
     let Some(config) = config.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    serde_json::from_str(config)
-        .map(Some)
-        .map_err(|_| "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS must be a JSON object".to_owned())
+    serde_json::from_str(config).map(Some).map_err(|_| {
+        "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS must be a JSON object whose values are a \
+         public key in hex or {\"public_key\", \"valid_from\", \"valid_until\"}"
+            .to_owned()
+    })
 }
 
 /// Parse and decode every pin (lookup by key ID has to see them all). Every
@@ -176,9 +264,26 @@ fn parse_pins(config: Option<&str>) -> Result<Option<Vec<Pin>>, String> {
         return Ok(None);
     };
     keys.into_iter()
-        .map(|(label, key)| {
+        .map(|(label, raw)| {
+            let (key, window) = match raw {
+                RawPin::Key(key) => (key, PinWindow::default()),
+                RawPin::Windowed(pin) => (
+                    pin.public_key,
+                    PinWindow {
+                        valid_from: pin.valid_from,
+                        valid_until: pin.valid_until,
+                    },
+                ),
+            };
+            if let (Some(from), Some(until)) = (window.valid_from, window.valid_until) {
+                if from > until {
+                    return Err(format!(
+                        "pinned checkpoint PQ key {label}: valid_from is after valid_until"
+                    ));
+                }
+            }
             decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(&key, "pinned checkpoint PQ key")
-                .map(|key| (label, key))
+                .map(|key| (label, key, window))
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
@@ -194,7 +299,7 @@ fn lookup_pin_by_key_id(config: Option<&str>, key_id: &[u8; 32]) -> Result<PinLo
     };
     Ok(pins
         .into_iter()
-        .find(|(_, key)| olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(key) == *key_id)
+        .find(|(_, key, _)| olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(key) == *key_id)
         .map_or_else(
             || {
                 PinLookup::Absent(format!(
@@ -202,7 +307,7 @@ fn lookup_pin_by_key_id(config: Option<&str>, key_id: &[u8; 32]) -> Result<PinLo
                     hex::encode(key_id)
                 ))
             },
-            |(_, key)| PinLookup::Pinned(key),
+            |(_, key, window)| PinLookup::Pinned(key, window),
         ))
 }
 
@@ -223,7 +328,7 @@ fn trusted_key_for_own_with_config(
     key_id: &[u8; 32],
 ) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
     let pin_error = match lookup_pin_by_key_id(config, key_id)? {
-        PinLookup::Pinned(key) => return Ok(key),
+        PinLookup::Pinned(key, _) => return Ok(key),
         PinLookup::Absent(error) => error,
     };
     match local {
@@ -235,6 +340,46 @@ fn trusted_key_for_own_with_config(
             "{pin_error}; no local checkpoint PQ key is loaded either"
         )),
     }
+}
+
+/// Whether `key_id` is pinned in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` with a
+/// validity window covering `at` (ADR-0031 §4's "trusted, in-window" key).
+/// The locally loaded key does not count: an unpinned key is not one a third
+/// party has been told to accept. Malformed configuration is an error.
+#[cfg(feature = "federation")]
+pub(crate) fn pinned_in_window(key_id: &[u8; 32], at: i64) -> Result<bool, String> {
+    pinned_in_window_with_config(pin_config()?.as_deref(), key_id, at)
+}
+
+#[cfg(feature = "federation")]
+fn pinned_in_window_with_config(
+    config: Option<&str>,
+    key_id: &[u8; 32],
+    at: i64,
+) -> Result<bool, String> {
+    Ok(match lookup_pin_by_key_id(config, key_id)? {
+        PinLookup::Pinned(_, window) => window.covers(at),
+        PinLookup::Absent(_) => false,
+    })
+}
+
+/// Sign an `OLY:PERSISTENCE:CHALLENGE:V2` answer with fresh OS randomness
+/// (hedged FIPS 205).
+#[cfg(feature = "federation")]
+pub(crate) fn sign_persistence_answer(
+    key: &SlhDsaSigningKey,
+    answer: &olympus_crypto::persistence_challenge_v2::PersistenceChallengeAnswerV2<'_>,
+) -> Result<CheckpointPqSignature, String> {
+    let mut randomizer = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng
+        .try_fill_bytes(randomizer.as_mut())
+        .map_err(|e| format!("persistence answer signing randomness: {e}"))?;
+    olympus_crypto::persistence_challenge_v2::sign_persistence_challenge_v2(
+        key,
+        answer,
+        &randomizer,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -317,7 +462,7 @@ mod tests {
         );
         match lookup_pin_by_key_id(Some(&config), &key_id(&local)).unwrap() {
             PinLookup::Absent(e) => assert!(e.contains("is not pinned"), "{e}"),
-            PinLookup::Pinned(_) => panic!("an unpinned key ID must not resolve"),
+            PinLookup::Pinned(..) => panic!("an unpinned key ID must not resolve"),
         }
     }
 
@@ -333,6 +478,46 @@ mod tests {
             .err()
             .expect("the malformed entry is an error");
         assert!(err.contains("pinned checkpoint PQ key"), "{err}");
+    }
+
+    /// A pin may carry a validity window; a bare key is unbounded. Only a
+    /// pinned key counts, and an inverted or unknown-field window is refused.
+    #[cfg(feature = "federation")]
+    #[test]
+    fn pin_windows_bound_the_persistence_trust_check() {
+        let a = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let b = [0x0b; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let config = format!(
+            r#"{{"bare":"{}","windowed":{{"public_key":"{}","valid_from":100,"valid_until":200}}}}"#,
+            hex::encode(a),
+            hex::encode(b)
+        );
+        let at = |id: &[u8; 32], t| pinned_in_window_with_config(Some(&config), id, t).unwrap();
+        assert!(at(&key_id(&a), i64::MIN) && at(&key_id(&a), i64::MAX));
+        assert!(!at(&key_id(&b), 99));
+        assert!(at(&key_id(&b), 100) && at(&key_id(&b), 200));
+        assert!(!at(&key_id(&b), 201));
+        // Unpinned (including the local key): never in window.
+        assert!(!at(&key_id(&test_public_key()), 150));
+        assert!(!pinned_in_window_with_config(None, &key_id(&a), 150).unwrap());
+        // Windowed pins still resolve for every other reader.
+        assert_eq!(
+            trusted_key_for_own_with_config(Some(&config), None, &key_id(&b)).unwrap(),
+            b
+        );
+
+        let inverted = format!(
+            r#"{{"w":{{"public_key":"{}","valid_from":2,"valid_until":1}}}}"#,
+            hex::encode(b)
+        );
+        let e = pinned_in_window_with_config(Some(&inverted), &key_id(&b), 1).unwrap_err();
+        assert!(e.contains("valid_from is after valid_until"), "{e}");
+        let unknown = format!(
+            r#"{{"w":{{"public_key":"{}","roles":[]}}}}"#,
+            hex::encode(b)
+        );
+        let e = pinned_in_window_with_config(Some(&unknown), &key_id(&b), 1).unwrap_err();
+        assert!(e.contains("must be a JSON object"), "{e}");
     }
 
     /// `sign_v6` output verifies under the key it was made with.

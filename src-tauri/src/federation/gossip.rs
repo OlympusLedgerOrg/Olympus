@@ -17,7 +17,6 @@ use super::checkpoint::{self, PeerCheckpoint};
 use super::peer::{self, PeerNode};
 use super::tor::{TorHandle, TorHttpClient};
 use super::FederationConfig;
-use crate::zk::witness::baby_jubjub::BabyJubJubPubKey;
 
 /// Per-request wall-clock budget for an outbound gossip call. Tor adds
 /// several round-trips of latency, so this is deliberately generous.
@@ -45,8 +44,6 @@ const LOOPBACK_HOST: &str = "127.0.0.1";
 pub fn spawn(
     pool: PgPool,
     config: FederationConfig,
-    bjj_key: [u8; 32],
-    bjj_pubkey: BabyJubJubPubKey,
     tor: Arc<TorHandle>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -60,7 +57,7 @@ pub fn spawn(
         loop {
             tokio::time::sleep(interval).await;
 
-            if let Err(e) = sync_round(&pool, &config, &bjj_key, &bjj_pubkey, &client).await {
+            if let Err(e) = sync_round(&pool, &config, &client).await {
                 tracing::warn!("federation: gossip round failed: {}", e);
             }
         }
@@ -71,8 +68,6 @@ pub fn spawn(
 async fn sync_round(
     pool: &PgPool,
     config: &FederationConfig,
-    bjj_key: &[u8; 32],
-    bjj_pubkey: &BabyJubJubPubKey,
     client: &TorHttpClient,
 ) -> Result<(), String> {
     let peers = peer::list_trusted_peers(pool)
@@ -157,8 +152,6 @@ async fn sync_round(
     if let Some((_, checkpoint_id)) = own_checkpoint {
         if let Err(e) = super::checkpoint_cosign::collect_and_store_checkpoint_quorum(
             pool,
-            bjj_key,
-            bjj_pubkey,
             client,
             checkpoint_id,
         )
