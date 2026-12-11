@@ -41,13 +41,19 @@ pretends to federate). To run it:
      [Registering a peer](#registering-a-peer)), and only while the peer is
      `trusted`. `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a separate control:
      it is read when this node verifies **its own** stored checkpoints
-     (bundle export, record evidence, anchored absence). It maps a free-form
-     label to a 128-character lowercase public key, and lookup is by the key
-     ID derived from that key, not by the label:
+     (bundle export, record evidence, anchored absence, persistence
+     challenge). It maps a free-form label to a 128-character lowercase
+     public key, optionally with a validity window in inclusive Unix seconds
+     (either bound may be left out), and lookup is by the key ID derived from
+     that key, not by the label:
 
      ```json
-     {"<label>": "<slh_dsa_public_key_hex>"}
+     {"<label>": "<slh_dsa_public_key_hex>",
+      "<label-2>": {"public_key": "<hex>", "valid_from": 1765000000, "valid_until": 1796536000}}
      ```
+
+     Only the persistence challenge reads the window (see
+     [Persistence challenge](#persistence-challenge-adr-0031-4)).
 
      It is optional for a single node: without a matching pin, own rows
      verify under the local key loaded from the file above when its key ID
@@ -272,6 +278,23 @@ not flagged as equivocation. It also refuses when it is not on the roster,
 or when the requester is not a trusted peer on the roster. Pins and
 approvals are insert-only (`checkpoint_quorum_pins_v3`,
 `checkpoint_quorum_approvals_v3`). Bundles do not export them yet.
+
+### Persistence challenge (ADR-0031 §4)
+
+`POST /federation/persistence-challenge` (`challenge_version` 3) answers
+whether this node's signed view of a shard still holds a
+`(content_hash, shard_id)` record: `proven`, `pending` with a reason,
+`unproven` or `not_found`. Every answer, including a denial, is an
+`OLY:PERSISTENCE:CHALLENGE:V2` SLH-DSA signature by this node's checkpoint
+key over the caller's nonce and the checkpoint's own signed message
+(`checkpointMessage`, recomputable from the embedded `checkpoint`). Verify it
+under your own pin for `answerSignature.keyId`, not the `publicKey` the
+answer carries. Without a loaded checkpoint key the route answers `503`.
+
+`proven` needs the latest checkpoint to verify **and** its key to be pinned
+in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` with a window covering the
+checkpoint's timestamp. An unpinned key, including this node's own, answers
+`pending` / `untrusted_attestation`.
 
 ---
 
