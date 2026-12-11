@@ -71,7 +71,7 @@ async fn get_smt_stats(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-    require_admin_auth(&headers, pool, &state.bjj_trusted_issuers).await?;
+    require_admin_auth(&headers, pool).await?;
 
     let db_err = |e: sqlx::Error| {
         tracing::error!("smt_stats: database error: {e}");

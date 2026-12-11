@@ -690,6 +690,19 @@ describe("<RedactTab> word commitments (ADR-0029 B-3)", () => {
     expect(screen.queryByText(/OBJECTS — check to hide/)).not.toBeInTheDocument();
   });
 
+  it("renders the same word selector for an xml-word commitment (RFC-0002)", () => {
+    // `describesWords` must route XML words to the searchable word list too, or
+    // the tab offers the plain checklist for ids that mix words with the
+    // skeleton — rows the redact call can only reject.
+    setup({
+      manifest: manifest([0, 1], "xml-word"),
+      segments: wordSegments,
+    });
+    expect(screen.getByTestId("word-select")).toBeInTheDocument();
+    expect(screen.getByText("CONFIDENTIAL")).toBeInTheDocument();
+    expect(screen.queryByText(/OBJECTS — check to hide/)).not.toBeInTheDocument();
+  });
+
   it("refuses the plain checklist when a word listing is unavailable", () => {
     // The regression this guards: the manifest lists EVERY committed segment,
     // and for pdf-textrun that is words plus the container leaves that bind

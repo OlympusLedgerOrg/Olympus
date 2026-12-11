@@ -43,6 +43,11 @@ pub mod pdf_textrun;
 pub mod pdf_xref;
 #[path = "segment/text.rs"]
 pub mod text;
+/// RFC-0002 XML word-run segmentation: one leaf per word in character data plus
+/// one skeleton leaf over the whole document with the word spans elided.
+#[cfg(feature = "xml-segmenter")]
+#[path = "segment/xml_word.rs"]
+pub mod xml_word;
 
 /// Upper bound on committed segments for the **ADR-0030 V3** variable-depth fold.
 /// Pinned (migration-class): a change must land in this module, both offline
@@ -83,6 +88,11 @@ pub enum SegmentFormat {
     /// manifest/bundle is only produced when the `textrun-segmenter` feature is
     /// built; the tag itself round-trips regardless.
     PdfTextRun,
+    /// XML word granularity — one segment per word in character data, plus one
+    /// skeleton leaf over the whole document with the word spans elided
+    /// (RFC-0002; [`xml_word`]). A manifest is only produced when the
+    /// `xml-segmenter` feature is built; the tag itself round-trips regardless.
+    XmlWord,
 }
 
 impl SegmentFormat {
@@ -95,6 +105,7 @@ impl SegmentFormat {
             SegmentFormat::TextLine => "text-line",
             SegmentFormat::OoxmlPart => "ooxml-part",
             SegmentFormat::PdfTextRun => "pdf-textrun",
+            SegmentFormat::XmlWord => "xml-word",
         }
     }
 
@@ -106,6 +117,7 @@ impl SegmentFormat {
             "text-line" => Some(SegmentFormat::TextLine),
             "ooxml-part" => Some(SegmentFormat::OoxmlPart),
             "pdf-textrun" => Some(SegmentFormat::PdfTextRun),
+            "xml-word" => Some(SegmentFormat::XmlWord),
             _ => None,
         }
     }
@@ -670,10 +682,44 @@ pub fn detect_format(bytes: &[u8]) -> Option<SegmentFormat> {
     if looks_like_ooxml(bytes) {
         return Some(SegmentFormat::OoxmlPart);
     }
+    // RFC-0002: a UTF-8 document that opens with an `<?xml` declaration is
+    // routed to word segmentation — the ONE deliberate format move this
+    // feature makes: such a file committed as `text-line` before. Deliberately
+    // narrow elsewhere: a declaration-less `<root>` document, HTML, and code
+    // files stay on `text-line`. Gated: without the feature there is no
+    // segmenter for the tag, and `segment_document_with` would panic on it.
+    #[cfg(feature = "xml-segmenter")]
+    {
+        if looks_like_xml(bytes) {
+            return Some(SegmentFormat::XmlWord);
+        }
+    }
     if std::str::from_utf8(bytes).is_ok() && !bytes.is_empty() {
         return Some(SegmentFormat::TextLine);
     }
     None
+}
+
+/// RFC-0002 detection: optional UTF-8 BOM, optional leading XML whitespace, then
+/// an `<?xml` declaration. The delimiter check stops `<?xmlfoo` matching.
+#[cfg(feature = "xml-segmenter")]
+fn looks_like_xml(bytes: &[u8]) -> bool {
+    let b = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let mut i = 0usize;
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    let rest = &b[i..];
+    // Valid UTF-8 is part of the sniff, not just the prefix: the XML segmenter
+    // refuses non-UTF-8, and falling through to "no segmenter" here saves the
+    // caller from fetching a blind secret for bytes that can only end as a
+    // chunk commitment anyway.
+    std::str::from_utf8(bytes).is_ok()
+        && rest.starts_with(b"<?xml")
+        && rest
+            .get(5)
+            .copied()
+            .is_some_and(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'?'))
 }
 
 /// Cheap OOXML sniff: a ZIP (`PK\x03\x04`) that names an OOXML content-types
@@ -702,6 +748,10 @@ pub fn segmenter_for(format: SegmentFormat) -> Option<Box<dyn Segmenter>> {
         SegmentFormat::PdfTextRun => Some(Box::new(pdf_textrun::PdfTextRunSegmenter)),
         #[cfg(not(feature = "textrun-segmenter"))]
         SegmentFormat::PdfTextRun => None,
+        #[cfg(feature = "xml-segmenter")]
+        SegmentFormat::XmlWord => Some(Box::new(xml_word::XmlWordSegmenter)),
+        #[cfg(not(feature = "xml-segmenter"))]
+        SegmentFormat::XmlWord => None,
     }
 }
 
@@ -729,11 +779,20 @@ pub fn segment_document(
 ///   is built) so sub-page text can be redacted, then **fails closed** to the
 ///   same object schemes for a PDF with no extractable text runs.
 ///
-/// Non-PDF formats (text, OOXML) have one natural granularity and ignore the
-/// parameter. The format tag recorded on the returned manifest reflects whichever
-/// scheme succeeded, so the producer dispatches the right redaction path. Any
-/// error (unsupported, malformed, over-capacity) is returned to the caller, which
-/// falls back to the non-redactable chunk commitment.
+/// Non-PDF formats (text, OOXML, XML) have one natural granularity and ignore
+/// the parameter. The format tag recorded on the returned manifest reflects
+/// whichever scheme succeeded, so the producer dispatches the right redaction
+/// path.
+///
+/// **XML fallback (RFC-0002).** An `<?xml` document that `xml-word` cannot take
+/// (no words to hide, over the segment cap, or an unparsable token) is committed
+/// as `text-line` instead, exactly as it was before the XML format existed. That
+/// is deliberate: detection is a sniff, not a promise, and a word-granularity
+/// failure must not demote an upload below the format it used to get. Bytes that
+/// are not valid UTF-8 cannot be `text-line` either and fall through to the
+/// caller's chunk commitment. Any other error (unsupported, malformed,
+/// over-capacity) is returned to the caller, which falls back to the chunk
+/// commitment.
 pub fn segment_document_with(
     bytes: &[u8],
     blind_secret: &[u8],
@@ -741,6 +800,23 @@ pub fn segment_document_with(
 ) -> Result<SegmentManifest, SegmentError> {
     match detect_format(bytes) {
         Some(SegmentFormat::PdfObject) => pdf_segment(bytes, blind_secret, granularity),
+        #[cfg(feature = "xml-segmenter")]
+        Some(SegmentFormat::XmlWord) => {
+            match xml_word::XmlWordSegmenter.extract(bytes, blind_secret) {
+                Ok(manifest) => Ok(manifest),
+                Err(xml_err) => {
+                    if std::str::from_utf8(bytes).is_ok() && !bytes.is_empty() {
+                        tracing::info!(
+                            error = %xml_err,
+                            "xml-word extraction failed; committing the document as text-line"
+                        );
+                        text::TextSegmenter.extract(bytes, blind_secret)
+                    } else {
+                        Err(xml_err)
+                    }
+                }
+            }
+        }
         Some(other) => segmenter_for(other)
             .expect("detected format always has a segmenter")
             .extract(bytes, blind_secret),
@@ -974,6 +1050,7 @@ mod tests {
             SegmentFormat::TextLine,
             SegmentFormat::OoxmlPart,
             SegmentFormat::PdfTextRun,
+            SegmentFormat::XmlWord,
         ] {
             assert_eq!(SegmentFormat::from_tag(f.as_tag()), Some(f));
         }
@@ -1000,6 +1077,51 @@ mod tests {
         assert!(segmenter_for(SegmentFormat::PdfObject).is_some());
         assert!(segmenter_for(SegmentFormat::TextLine).is_some());
         assert!(segmenter_for(SegmentFormat::OoxmlPart).is_some());
+        #[cfg(feature = "xml-segmenter")]
+        assert!(segmenter_for(SegmentFormat::XmlWord).is_some());
+        #[cfg(not(feature = "xml-segmenter"))]
+        assert!(segmenter_for(SegmentFormat::XmlWord).is_none());
+    }
+
+    #[test]
+    fn detect_xml_requires_a_declaration() {
+        #[cfg(feature = "xml-segmenter")]
+        assert_eq!(
+            detect_format(b"<?xml version=\"1.0\"?><r>x</r>"),
+            Some(SegmentFormat::XmlWord)
+        );
+        #[cfg(not(feature = "xml-segmenter"))]
+        assert_eq!(
+            detect_format(b"<?xml version=\"1.0\"?><r>x</r>"),
+            Some(SegmentFormat::TextLine)
+        );
+        // No declaration: stays on the text scheme, so no existing upload
+        // silently changes format.
+        assert_eq!(detect_format(b"<r>x</r>"), Some(SegmentFormat::TextLine));
+        // A near-miss must not match the declaration sniff.
+        assert_eq!(detect_format(b"<?xmlfoo"), Some(SegmentFormat::TextLine));
+        // A declaration-prefixed binary is not an XML document: no segmenter,
+        // so it goes to the chunk commitment without needing a blind secret.
+        assert_eq!(detect_format(b"<?xml version=\"1.0\"?>\xff\xfe"), None);
+    }
+
+    #[cfg(feature = "xml-segmenter")]
+    #[test]
+    fn xml_without_words_falls_back_to_text_line() {
+        // RFC-0002: detection is a sniff. A declaration-bearing document that
+        // has no word to hide must not be demoted below the `text-line` format
+        // it got before the XML segmenter existed.
+        let doc = b"<?xml version=\"1.0\"?>\n<r>\n</r>\n";
+        let m = segment_document(doc, &[0x5au8; 32]).unwrap();
+        assert_eq!(m.format, SegmentFormat::TextLine);
+        assert!(m.recompute_root().is_ok());
+
+        // A document with a word still takes the XML word path.
+        let word_doc = b"<?xml version=\"1.0\"?>\n<r>hidden</r>\n";
+        assert_eq!(
+            segment_document(word_doc, &[0x5au8; 32]).unwrap().format,
+            SegmentFormat::XmlWord
+        );
     }
 
     #[test]

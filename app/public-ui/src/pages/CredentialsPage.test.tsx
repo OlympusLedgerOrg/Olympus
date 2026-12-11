@@ -30,9 +30,8 @@ const SAMPLE_CRED = {
   issuer: "issuer-x",
   commit_id: "commit-1",
   details: {},
-  issuer_pubkey: { r8x: "x", r8y: "y" },
-  issued_signature: { r8x: "rx", r8y: "ry", s: "s" },
-  revoked_signature: null,
+  issued_pq_signature: { key_id_hex: "ab".repeat(32), signature_hex: "cd" },
+  revoked_pq_signature: null,
   commitment: null,
 };
 
@@ -223,6 +222,8 @@ describe("<CredentialsPage>", () => {
       "POST /credentials/cred-2/verify": (_url, init) => {
         verifyBody = String(init?.body);
         return Promise.resolve({
+          valid: true,
+          issuer_trusted: true,
           commit_id_matches: true,
           issued_signature_valid: true,
           revoked_signature_valid: null,

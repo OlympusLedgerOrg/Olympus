@@ -1,20 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! ADR-0048 step 3: the SLH-DSA-SHA2-256s leg of credential signatures.
+//! ADR-0048 step 3: credential signatures are SLH-DSA-SHA2-256s only.
 //!
-//! Every credential carries a Baby Jubjub issuer signature *and* an SLH-DSA
-//! one (`olympus_crypto::sbt_pq`), and a revocation carries both too. A
-//! verifier requires both legs, as ADR-0046 does for checkpoints.
+//! An issuer is identified by its `OLY:SBT:PQ:KEY:V1` key ID and nothing else
+//! (no Baby Jubjub key). Issuance, revocation and quorum approvals are each one
+//! SLH-DSA signature (`olympus_crypto::sbt_pq`).
 //!
-//! The issuer's SLH-DSA key is resolved from
-//! `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` (a JSON object mapping the issuer's
-//! BJJ `"x:y"` decimal coordinates to its 128-hex-character public key). This
-//! is the static pinned key set ADR-0048 allows until the ADR-0041 amendment
-//! gives trusted issuers a post-quantum key. When an issuer is not pinned, a
-//! credential this node issued still verifies under its own loaded key, the
-//! same local fallback `anchoring::checkpoint_pq::verify_own` uses; a
-//! credential naming any other key fails.
+//! Trusted keys come from `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, a JSON object
+//! keyed by key ID (lowercase hex). A value is either the 128-hex-character
+//! public key, which grants every credential role with no time window, or an
+//! object `{"public_key", "roles", "valid_from", "valid_until",
+//! "cosign_credential_types"}` that limits the ADR-0041 roles and the window
+//! and lists the credential types this node will co-sign at that key's
+//! request (none by default). A label that is not its key's ID is a
+//! configuration error. This is the static pinned key set ADR-0048 allows
+//! until ADR-0041's trust list carries post-quantum keys (amendment 1). This
+//! node's own key is always trusted for every credential role.
 
 use std::sync::{Arc, OnceLock};
 
@@ -26,9 +28,9 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use olympus_crypto::trust_list::TrustRole;
+
 use crate::anchoring::checkpoint_pq::decode_hex;
-use crate::zk::proof::fr_to_decimal;
-use crate::zk::witness::baby_jubjub::BabyJubJubPubKey;
 
 /// Path to the persistent 128-byte FIPS 205 credential signing key.
 pub(crate) const KEY_FILE_ENV: &str = "OLYMPUS_CREDENTIAL_PQ_KEY_FILE";
@@ -45,7 +47,7 @@ pub struct CredentialPqWire {
 }
 
 impl CredentialPqWire {
-    fn decode(&self) -> Result<SbtPqSignature, String> {
+    pub(crate) fn decode(&self) -> Result<SbtPqSignature, String> {
         Ok(SbtPqSignature {
             key_id: decode_hex(&self.key_id_hex, "credential PQ key ID")?,
             signature: decode_hex::<SLH_DSA_SHA2_256S_SIGNATURE_LEN>(
@@ -107,24 +109,19 @@ fn derive_dev_key(bjj_authority_key: &[u8; 32]) -> SlhDsaSigningKey {
     SlhDsaSigningKey::from_seeds(&seed(0), &seed(1), &seed(2))
 }
 
-/// This node's BJJ issuer identity and the public half of its SLH-DSA key.
-struct LocalIssuer {
-    x_dec: String,
-    y_dec: String,
-    public_key: SbtPqPublicKey,
+/// The public half of this node's credential key, trusted for every role.
+static LOCAL_KEY: OnceLock<SbtPqPublicKey> = OnceLock::new();
+
+/// Publish this node's public key for [`trusted_key`] and the quorum roster.
+pub(crate) fn register_local_key(key: &SlhDsaSigningKey) {
+    if let Ok(public_key) = SbtPqPublicKey::try_from(key.public_key_bytes()) {
+        let _ = LOCAL_KEY.set(public_key);
+    }
 }
 
-static LOCAL_ISSUER: OnceLock<LocalIssuer> = OnceLock::new();
-
-/// Publish the local issuer's keys for the unpinned fallback in [`trusted_key`].
-pub(crate) fn register_local_key(bjj_pubkey: &BabyJubJubPubKey, key: &SlhDsaSigningKey) {
-    if let Ok(public_key) = SbtPqPublicKey::try_from(key.public_key_bytes()) {
-        let _ = LOCAL_ISSUER.set(LocalIssuer {
-            x_dec: fr_to_decimal(&bjj_pubkey.x),
-            y_dec: fr_to_decimal(&bjj_pubkey.y),
-            public_key,
-        });
-    }
+/// This node's credential key ID, if a key is loaded.
+pub(crate) fn local_key_id() -> Option<[u8; 32]> {
+    LOCAL_KEY.get().map(sbt_pq::sbt_pq_key_id)
 }
 
 async fn sign_with(
@@ -167,7 +164,7 @@ pub(crate) async fn sign_revoke(
 }
 
 /// Read `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`. A value that is not UTF-8 is an
-/// error, never an absent pin that could reach the local fallback.
+/// error, never an absent pin set.
 fn pin_config() -> Result<Option<String>, String> {
     match std::env::var(TRUSTED_KEYS_ENV) {
         Ok(value) => Ok(Some(value)),
@@ -178,72 +175,271 @@ fn pin_config() -> Result<Option<String>, String> {
     }
 }
 
-/// Resolve the SLH-DSA key trusted for the BJJ issuer `(x_dec, y_dec)`.
-///
-/// A pin wins whenever one exists. With no pin for this issuer, only this
-/// node's own key is accepted, and only for this node's own BJJ identity and a
-/// signature that names that key. Malformed configuration is an error on both
-/// paths, so it never becomes a fallback.
-fn trusted_key(
-    config: Option<&str>,
-    x_dec: &str,
-    y_dec: &str,
-    key_id: &[u8; 32],
-) -> Result<SbtPqPublicKey, String> {
-    if let Some(config) = config.map(str::trim).filter(|value| !value.is_empty()) {
-        let pins: std::collections::HashMap<String, String> = serde_json::from_str(config)
-            .map_err(|_| format!("{TRUSTED_KEYS_ENV} must be a JSON object"))?;
-        if let Some(pin) = pins.get(&format!("{x_dec}:{y_dec}")) {
-            return decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(pin, "pinned credential PQ key");
+/// The ADR-0041 roles a credential key can hold.
+const CREDENTIAL_ROLES: [TrustRole; 3] = [
+    TrustRole::CredentialAuthority,
+    TrustRole::RevocationAuthority,
+    TrustRole::FederationAuthority,
+];
+
+/// One trusted credential key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrustedKey {
+    public_key: SbtPqPublicKey,
+    roles: Vec<TrustRole>,
+    valid_from: Option<i64>,
+    valid_until: Option<i64>,
+    /// Credential types this node co-signs when this key requests a quorum.
+    cosign_credential_types: Vec<String>,
+}
+
+impl TrustedKey {
+    fn local(public_key: SbtPqPublicKey) -> Self {
+        Self {
+            public_key,
+            roles: CREDENTIAL_ROLES.to_vec(),
+            valid_from: None,
+            valid_until: None,
+            cosign_credential_types: Vec::new(),
         }
     }
-    match LOCAL_ISSUER.get() {
-        Some(local)
-            if local.x_dec == x_dec
-                && local.y_dec == y_dec
-                && sbt_pq::sbt_pq_key_id(&local.public_key) == *key_id =>
-        {
-            Ok(local.public_key)
+
+    /// `Ok` when this key holds `role` at `at` (Unix seconds).
+    fn authorizes(&self, role: TrustRole, at: i64) -> Result<(), String> {
+        if !self.roles.contains(&role) {
+            return Err(format!(
+                "credential key does not hold the {} role",
+                role.wire_tag()
+            ));
         }
-        _ => Err("no pinned SLH-DSA key for this credential issuer".to_owned()),
+        if self.valid_from.is_some_and(|from| at < from)
+            || self.valid_until.is_some_and(|until| at > until)
+        {
+            return Err("credential key is outside its validity window".to_owned());
+        }
+        Ok(())
     }
 }
 
-/// Which signature a stored SLH-DSA leg claims to be.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PinValue {
+    PublicKey(String),
+    Scoped(ScopedPin),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopedPin {
+    public_key: String,
+    roles: Vec<String>,
+    #[serde(default)]
+    valid_from: Option<i64>,
+    #[serde(default)]
+    valid_until: Option<i64>,
+    #[serde(default)]
+    cosign_credential_types: Vec<String>,
+}
+
+/// Parse the pin set. Every entry is checked, so one bad entry rejects the
+/// whole configuration rather than silently dropping a key.
+fn parse_pins(config: Option<&str>) -> Result<Vec<TrustedKey>, String> {
+    let Some(config) = config.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let pins: std::collections::BTreeMap<String, PinValue> = serde_json::from_str(config)
+        .map_err(|e| format!("{TRUSTED_KEYS_ENV} must be a JSON object of key ID to key: {e}"))?;
+    pins.into_iter()
+        .map(|(label, value)| {
+            let (pk_hex, roles, valid_from, valid_until, cosign_credential_types) = match value {
+                PinValue::PublicKey(pk) => (pk, CREDENTIAL_ROLES.to_vec(), None, None, Vec::new()),
+                PinValue::Scoped(pin) => {
+                    let roles = pin
+                        .roles
+                        .iter()
+                        .map(|tag| {
+                            TrustRole::from_wire_tag(tag)
+                                .filter(|role| CREDENTIAL_ROLES.contains(role))
+                                .ok_or_else(|| {
+                                    format!("{TRUSTED_KEYS_ENV}: {tag:?} is not a credential role")
+                                })
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if roles.is_empty() {
+                        return Err(format!("{TRUSTED_KEYS_ENV}: {label} grants no roles"));
+                    }
+                    if let (Some(from), Some(until)) = (pin.valid_from, pin.valid_until) {
+                        if from > until {
+                            return Err(format!(
+                                "{TRUSTED_KEYS_ENV}: {label} has valid_from after valid_until"
+                            ));
+                        }
+                    }
+                    (
+                        pin.public_key,
+                        roles,
+                        pin.valid_from,
+                        pin.valid_until,
+                        pin.cosign_credential_types,
+                    )
+                }
+            };
+            let public_key = decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(
+                &pk_hex,
+                "pinned credential PQ key",
+            )?;
+            if hex::encode(sbt_pq::sbt_pq_key_id(&public_key)) != label {
+                return Err(format!(
+                    "{TRUSTED_KEYS_ENV}: label {label} is not the key ID of its public key"
+                ));
+            }
+            Ok(TrustedKey {
+                public_key,
+                roles,
+                valid_from,
+                valid_until,
+                cosign_credential_types,
+            })
+        })
+        .collect()
+}
+
+/// Every trusted credential key: this node's own, then the pins. A pin for
+/// this node's own key replaces the unrestricted local entry, so an operator
+/// can narrow it.
+fn trusted_keys(config: Option<&str>) -> Result<Vec<TrustedKey>, String> {
+    let pins = parse_pins(config)?;
+    let mut keys = Vec::with_capacity(pins.len() + 1);
+    if let Some(local) = LOCAL_KEY.get() {
+        if !pins.iter().any(|pin| pin.public_key == *local) {
+            keys.push(TrustedKey::local(*local));
+        }
+    }
+    keys.extend(pins);
+    Ok(keys)
+}
+
+/// Resolve the trusted key named by `key_id` and check it holds `role` at
+/// `at`. The key always comes from configuration, never from the credential.
+fn trusted_key(
+    config: Option<&str>,
+    key_id: &[u8; 32],
+    role: TrustRole,
+    at: i64,
+) -> Result<SbtPqPublicKey, String> {
+    trusted_entry(config, key_id, role, at).map(|key| key.public_key)
+}
+
+fn trusted_entry(
+    config: Option<&str>,
+    key_id: &[u8; 32],
+    role: TrustRole,
+    at: i64,
+) -> Result<TrustedKey, String> {
+    let key = trusted_keys(config)?
+        .into_iter()
+        .find(|key| sbt_pq::sbt_pq_key_id(&key.public_key) == *key_id)
+        .ok_or_else(|| "no trusted SLH-DSA key has this credential's key ID".to_owned())?;
+    key.authorizes(role, at)?;
+    Ok(key)
+}
+
+/// Whether this node co-signs a `credential_type` quorum requested by the key
+/// that made `requester_approval`: the key must be pinned, hold
+/// `CredentialAuthority` at `issued_at_unix`, and list the type under
+/// `cosign_credential_types`. Fails closed: an unlisted type, a bare pin, or
+/// this node's own unpinned key is refused. The approval's signature is
+/// checked separately ([`approval_verifies`]).
+#[cfg(feature = "federation")]
+pub(crate) fn may_request_cosign(
+    requester_approval: &CredentialPqWire,
+    credential_type: &str,
+    issued_at_unix: i64,
+) -> Result<(), String> {
+    may_request_cosign_with_config(
+        pin_config()?.as_deref(),
+        requester_approval,
+        credential_type,
+        issued_at_unix,
+    )
+}
+
+#[cfg(any(feature = "federation", test))]
+fn may_request_cosign_with_config(
+    config: Option<&str>,
+    requester_approval: &CredentialPqWire,
+    credential_type: &str,
+    issued_at_unix: i64,
+) -> Result<(), String> {
+    let signed = requester_approval.decode()?;
+    let key = trusted_entry(
+        config,
+        &signed.key_id,
+        TrustRole::CredentialAuthority,
+        issued_at_unix,
+    )
+    .map_err(|e| format!("requester is not trusted: {e}"))?;
+    if !key
+        .cosign_credential_types
+        .iter()
+        .any(|allowed| allowed == credential_type)
+    {
+        return Err(format!(
+            "requester is not authorised to co-sign {credential_type} credentials"
+        ));
+    }
+    Ok(())
+}
+
+/// Which signature a stored SLH-DSA signature claims to be.
 pub(crate) enum Statement {
-    Issue,
+    /// An issuer signature, checked against `CredentialAuthority` at issuance.
+    Issue { issued_at_unix: i64 },
+    /// A revocation, checked against `RevocationAuthority` at revocation.
     Revoke { revoked_at_unix: i64 },
 }
 
-/// Verify a stored SLH-DSA leg for the BJJ issuer `(x_dec, y_dec)`. A missing
-/// or malformed signature, an unpinned issuer, or a failed check is `false`.
+/// Verify a stored credential signature. A missing or malformed signature, an
+/// untrusted or out-of-role key, or a failed check is `false`.
 pub(crate) fn verify(
-    x_dec: &str,
-    y_dec: &str,
     commit_id_hex: &str,
     statement: Statement,
     wire: Option<&CredentialPqWire>,
 ) -> bool {
     match verify_with_config(
         pin_config().as_ref().map(Option::as_deref),
-        x_dec,
-        y_dec,
         commit_id_hex,
         statement,
         wire,
     ) {
         Ok(()) => true,
         Err(reason) => {
-            tracing::debug!("credential SLH-DSA leg rejected: {reason}");
+            tracing::debug!("credential SLH-DSA signature rejected: {reason}");
             false
         }
     }
 }
 
+/// Whether the issuer signature's key ID names a key trusted for
+/// `CredentialAuthority` at `issued_at_unix`. Trust only: the signature itself
+/// is checked by [`verify`].
+pub(crate) fn key_trusted_to_issue(wire: Option<&CredentialPqWire>, issued_at_unix: i64) -> bool {
+    let Some(signed) = wire.and_then(|wire| wire.decode().ok()) else {
+        return false;
+    };
+    pin_config().is_ok_and(|config| {
+        trusted_key(
+            config.as_deref(),
+            &signed.key_id,
+            TrustRole::CredentialAuthority,
+            issued_at_unix,
+        )
+        .is_ok()
+    })
+}
+
 fn verify_with_config(
     config: Result<Option<&str>, &String>,
-    x_dec: &str,
-    y_dec: &str,
     commit_id_hex: &str,
     statement: Statement,
     wire: Option<&CredentialPqWire>,
@@ -253,10 +449,23 @@ fn verify_with_config(
         .ok_or("credential has no SLH-DSA signature")?
         .decode()?;
     let commit_id = decode_hex::<32>(commit_id_hex, "credential commit_id")?;
-    let key = trusted_key(config, x_dec, y_dec, &signed.key_id)?;
     match statement {
-        Statement::Issue => sbt_pq::verify_sbt_issue(&key, &commit_id, &signed),
+        Statement::Issue { issued_at_unix } => {
+            let key = trusted_key(
+                config,
+                &signed.key_id,
+                TrustRole::CredentialAuthority,
+                issued_at_unix,
+            )?;
+            sbt_pq::verify_sbt_issue(&key, &commit_id, &signed)
+        }
         Statement::Revoke { revoked_at_unix } => {
+            let key = trusted_key(
+                config,
+                &signed.key_id,
+                TrustRole::RevocationAuthority,
+                revoked_at_unix,
+            )?;
             sbt_pq::verify_sbt_revoke(&key, &commit_id, revoked_at_unix, &signed)
         }
     }
@@ -265,33 +474,24 @@ fn verify_with_config(
 
 // ── OLY:SBT:QUORUM:V3 (ADR-0048 Quorum approvals) ─────────────────────────
 
-/// The SLH-DSA key a quorum signer contributes to the roster: this node's own
-/// key for its own BJJ identity, otherwise the operator's pin for that peer.
-/// A signer with neither cannot be on a V3 roster, so issuance fails closed.
-pub(crate) fn roster_key_for_signer(x_dec: &str, y_dec: &str) -> Result<SbtPqPublicKey, String> {
-    roster_key_with_config(pin_config()?.as_deref(), x_dec, y_dec)
+/// The roster for a new quorum credential: every key trusted for
+/// `FederationAuthority` now, this node's own included, sorted and deduped.
+pub(crate) fn federation_roster(now: i64) -> Result<Vec<SbtPqPublicKey>, String> {
+    federation_roster_with_config(pin_config()?.as_deref(), now)
 }
 
-fn roster_key_with_config(
+fn federation_roster_with_config(
     config: Option<&str>,
-    x_dec: &str,
-    y_dec: &str,
-) -> Result<SbtPqPublicKey, String> {
-    if let Some(local) = LOCAL_ISSUER.get() {
-        if local.x_dec == x_dec && local.y_dec == y_dec {
-            return Ok(local.public_key);
-        }
-    }
-    if let Some(config) = config.map(str::trim).filter(|value| !value.is_empty()) {
-        let pins: std::collections::HashMap<String, String> = serde_json::from_str(config)
-            .map_err(|_| format!("{TRUSTED_KEYS_ENV} must be a JSON object"))?;
-        if let Some(pin) = pins.get(&format!("{x_dec}:{y_dec}")) {
-            return decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(pin, "pinned credential PQ key");
-        }
-    }
-    Err(format!(
-        "quorum signer {x_dec}:{y_dec} has no SLH-DSA key pinned in {TRUSTED_KEYS_ENV}"
-    ))
+    now: i64,
+) -> Result<Vec<SbtPqPublicKey>, String> {
+    let mut roster: Vec<SbtPqPublicKey> = trusted_keys(config)?
+        .into_iter()
+        .filter(|key| key.authorizes(TrustRole::FederationAuthority, now).is_ok())
+        .map(|key| key.public_key)
+        .collect();
+    roster.sort();
+    roster.dedup();
+    Ok(roster)
 }
 
 /// The roster as stored on the credential row: lowercase hex public keys.
@@ -304,7 +504,7 @@ pub(crate) fn roster_to_json(roster: &[SbtPqPublicKey]) -> serde_json::Value {
     )
 }
 
-fn roster_from_json(value: &serde_json::Value) -> Option<Vec<SbtPqPublicKey>> {
+pub(crate) fn roster_from_json(value: &serde_json::Value) -> Option<Vec<SbtPqPublicKey>> {
     value
         .as_array()?
         .iter()
@@ -334,20 +534,23 @@ pub(crate) async fn sign_quorum_v3(
     .await
 }
 
-/// Verify one approval against one roster member, as the issuer collects them.
+/// Verify one approval as the issuer collects them: its key ID must name a
+/// roster member, and it must verify over this roster and threshold.
 #[cfg(any(feature = "federation", test))]
 pub(crate) fn approval_verifies(
     commit_id: &[u8; 32],
     threshold: u32,
     roster: &[SbtPqPublicKey],
-    member: &SbtPqPublicKey,
     approval: &CredentialPqWire,
 ) -> Result<(), &'static str> {
     let signed = approval
         .decode()
         .map_err(|_| "approval is not a well-formed SLH-DSA signature")?;
-    if signed.key_id != sbt_pq::sbt_pq_key_id(member) {
-        return Err("approval key ID is not this member's");
+    if !roster
+        .iter()
+        .any(|member| sbt_pq::sbt_pq_key_id(member) == signed.key_id)
+    {
+        return Err("approval key ID is not a roster member's");
     }
     match sbt_pq::verify_sbt_quorum_v3(commit_id, threshold, roster, &[signed]) {
         Ok(outcome) if outcome.valid_approvals == 1 => Ok(()),
@@ -356,21 +559,7 @@ pub(crate) fn approval_verifies(
     }
 }
 
-/// Count stored V3 approvals over the stored roster and threshold.
-pub(crate) fn count_quorum_v3(
-    commit_id: &[u8; 32],
-    threshold: u32,
-    roster: &[SbtPqPublicKey],
-    approvals: &[CredentialPqWire],
-) -> Option<sbt_pq::SbtQuorumV3Outcome> {
-    let approvals: Vec<SbtPqSignature> = approvals
-        .iter()
-        .filter_map(|wire| wire.decode().ok())
-        .collect();
-    sbt_pq::verify_sbt_quorum_v3(commit_id, threshold, roster, &approvals).ok()
-}
-
-/// The V3 half of a quorum credential's verdict.
+/// A quorum credential's verdict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuorumV3Status {
     pub threshold: u32,
@@ -378,50 +567,55 @@ pub struct QuorumV3Status {
     pub valid_approvals: usize,
     /// At least `threshold` distinct roster members approved.
     pub satisfied: bool,
-    /// The issuer's own approval verifies under its trusted SLH-DSA key and
-    /// that key is on the roster: the issuer attested to this exact roster
-    /// and threshold, so a database write cannot graft on another roster.
+    /// An approval on the roster verifies under a key trusted for
+    /// `CredentialAuthority` at issuance: the issuer attested to this exact
+    /// roster and threshold, so a database write cannot graft on another.
     pub issuer_anchored: bool,
-    /// Why the stored V3 data does not satisfy the quorum, if it doesn't.
+    /// Why the stored quorum is refused, if it is.
     pub rejection: Option<&'static str>,
 }
 
-const NO_V3_DATA: &str = "V3 roster or approvals are missing or malformed";
-const V3_OUT_OF_BOUNDS: &str = "V3 roster or threshold is outside the quorum bounds";
+const NO_V3_DATA: &str = "quorum roster or approvals are missing or malformed";
+const V3_OUT_OF_BOUNDS: &str = "quorum roster or threshold is outside the quorum bounds";
 const V3_BELOW_THRESHOLD: &str = "fewer than threshold distinct roster members approved";
-const V3_NOT_ANCHORED: &str = "no approval verifies under the issuer's trusted key on the roster";
-const V3_ROSTER_SIZE: &str = "V3 roster does not hold one key per pinned BJJ signer";
+const V3_NOT_ANCHORED: &str = "no approval verifies under a trusted issuer key on the roster";
 
 impl QuorumV3Status {
-    /// Why the credential is refused, or `None` when it is satisfied,
-    /// anchored, and the roster has one key per pinned BJJ signer.
-    pub fn rejection_for(&self, bjj_signer_count: usize) -> Option<&'static str> {
-        self.rejection
-            .or((self.roster_size != bjj_signer_count).then_some(V3_ROSTER_SIZE))
-    }
-
-    /// Satisfied, anchored, and the roster has one key per pinned BJJ signer.
-    pub fn accepts(&self, bjj_signer_count: usize) -> bool {
-        self.rejection_for(bjj_signer_count).is_none()
+    /// Satisfied and anchored.
+    pub fn accepts(&self) -> bool {
+        self.rejection.is_none()
     }
 }
 
-/// Verify the stored V3 roster and approvals of a quorum credential. Every
+/// Verify the stored roster and approvals of a quorum credential. Every
 /// input comes from the pinned credential row. Missing, malformed or
 /// out-of-bound data reports an unsatisfied, unanchored status.
 pub(crate) fn verify_quorum_v3(
-    issuer_x: &str,
-    issuer_y: &str,
     commit_id_hex: &str,
+    issued_at_unix: i64,
     threshold: i32,
     roster: Option<&serde_json::Value>,
     approvals: Option<&serde_json::Value>,
 ) -> QuorumV3Status {
+    let config = pin_config();
+    let config = match &config {
+        Ok(config) => config.as_deref(),
+        Err(e) => {
+            tracing::debug!("credential quorum: {e}");
+            return QuorumV3Status {
+                threshold: u32::try_from(threshold).unwrap_or(0),
+                roster_size: 0,
+                valid_approvals: 0,
+                satisfied: false,
+                issuer_anchored: false,
+                rejection: Some(NO_V3_DATA),
+            };
+        }
+    };
     verify_quorum_v3_with_config(
-        pin_config().ok().flatten().as_deref(),
-        issuer_x,
-        issuer_y,
+        config,
         commit_id_hex,
+        issued_at_unix,
         threshold,
         roster,
         approvals,
@@ -430,9 +624,8 @@ pub(crate) fn verify_quorum_v3(
 
 fn verify_quorum_v3_with_config(
     config: Option<&str>,
-    issuer_x: &str,
-    issuer_y: &str,
     commit_id_hex: &str,
+    issued_at_unix: i64,
     threshold: i32,
     roster: Option<&serde_json::Value>,
     approvals: Option<&serde_json::Value>,
@@ -461,7 +654,13 @@ fn verify_quorum_v3_with_config(
         return failed(canonical.len(), V3_OUT_OF_BOUNDS);
     };
     let issuer_anchored = approvals.iter().any(|approval| {
-        trusted_key(config, issuer_x, issuer_y, &approval.key_id).is_ok_and(|key| {
+        trusted_key(
+            config,
+            &approval.key_id,
+            TrustRole::CredentialAuthority,
+            issued_at_unix,
+        )
+        .is_ok_and(|key| {
             canonical.contains(&key)
                 && sbt_pq::verify_sbt_quorum_v3(
                     &commit_id,
@@ -493,9 +692,16 @@ fn verify_quorum_v3_with_config(
 mod tests {
     use super::*;
 
-    const X: &str = "11";
-    const Y: &str = "22";
     const COMMIT_ID: [u8; 32] = [7; 32];
+    const ISSUED_AT: i64 = 50;
+
+    fn public(key: &SlhDsaSigningKey) -> SbtPqPublicKey {
+        key.public_key_bytes().try_into().unwrap()
+    }
+
+    fn key_id_hex(public_key: &SbtPqPublicKey) -> String {
+        hex::encode(sbt_pq::sbt_pq_key_id(public_key))
+    }
 
     /// One key, registered as this node's, and one issue + revoke signature.
     /// Built once: SLH-DSA-SHA2-256s signing is slow.
@@ -504,28 +710,39 @@ mod tests {
             OnceLock::new();
         FIXTURE.get_or_init(|| {
             let key = derive_dev_key(&[3; 32]);
-            let _ = LOCAL_ISSUER.set(LocalIssuer {
-                x_dec: X.into(),
-                y_dec: Y.into(),
-                public_key: key.public_key_bytes().try_into().unwrap(),
-            });
+            register_local_key(&key);
             let issued = sbt_pq::sign_sbt_issue(&key, &COMMIT_ID, &[1; 32]).unwrap();
             let revoked = sbt_pq::sign_sbt_revoke(&key, &COMMIT_ID, 99, &[1; 32]).unwrap();
             (
-                key.public_key_bytes().try_into().unwrap(),
+                public(&key),
                 CredentialPqWire::encode(issued),
                 CredentialPqWire::encode(revoked),
             )
         })
     }
 
+    /// A second, unregistered key and its issue signature.
+    fn remote_fixture() -> &'static (SbtPqPublicKey, CredentialPqWire) {
+        static FIXTURE: OnceLock<(SbtPqPublicKey, CredentialPqWire)> = OnceLock::new();
+        FIXTURE.get_or_init(|| {
+            let key = derive_dev_key(&[4; 32]);
+            let issued = sbt_pq::sign_sbt_issue(&key, &COMMIT_ID, &[1; 32]).unwrap();
+            (public(&key), CredentialPqWire::encode(issued))
+        })
+    }
+
+    fn issue() -> Statement {
+        Statement::Issue {
+            issued_at_unix: ISSUED_AT,
+        }
+    }
+
     fn check(
         config: Option<&str>,
-        x: &str,
         statement: Statement,
         wire: Option<&CredentialPqWire>,
     ) -> Result<(), String> {
-        verify_with_config(Ok(config), x, Y, &hex::encode(COMMIT_ID), statement, wire)
+        verify_with_config(Ok(config), &hex::encode(COMMIT_ID), statement, wire)
     }
 
     #[test]
@@ -536,28 +753,28 @@ mod tests {
     }
 
     #[test]
-    fn local_issuer_verifies_without_a_pin_and_only_for_its_own_identity() {
-        let (_, issued, revoked) = fixture();
-        check(None, X, Statement::Issue, Some(issued)).unwrap();
+    fn the_local_key_verifies_without_a_pin_and_an_unknown_key_id_does_not() {
+        let (local, issued, revoked) = fixture();
+        assert_eq!(local_key_id(), Some(sbt_pq::sbt_pq_key_id(local)));
+        check(None, issue(), Some(issued)).unwrap();
         check(
             None,
-            X,
             Statement::Revoke {
                 revoked_at_unix: 99,
             },
             Some(revoked),
         )
         .unwrap();
-        // Another BJJ issuer cannot borrow the local key.
-        let other = check(None, "12", Statement::Issue, Some(issued)).unwrap_err();
-        assert!(other.contains("no pinned SLH-DSA key"), "{other}");
-        // Each leg is bound to its own statement and time: the key resolves,
-        // and the signature itself fails over the other statement's digest.
-        let replayed = check(None, X, Statement::Issue, Some(revoked)).unwrap_err();
+        // A key nobody pinned is refused by key ID before any signature check.
+        let (_, remote_issued) = remote_fixture();
+        let unknown = check(None, issue(), Some(remote_issued)).unwrap_err();
+        assert!(unknown.contains("no trusted SLH-DSA key"), "{unknown}");
+        // Each signature is bound to its own statement and time: the key
+        // resolves, and the signature fails over the other digest.
+        let replayed = check(None, issue(), Some(revoked)).unwrap_err();
         assert!(replayed.contains("verification failed"), "{replayed}");
         let moved = check(
             None,
-            X,
             Statement::Revoke {
                 revoked_at_unix: 100,
             },
@@ -565,37 +782,108 @@ mod tests {
         )
         .unwrap_err();
         assert!(moved.contains("verification failed"), "{moved}");
-        let missing = check(None, X, Statement::Issue, None).unwrap_err();
+        let missing = check(None, issue(), None).unwrap_err();
         assert!(missing.contains("no SLH-DSA signature"), "{missing}");
     }
 
     #[test]
-    fn a_pin_wins_over_the_local_key_and_bad_config_never_falls_back() {
-        let (public, issued, _) = fixture();
-        let pinned = format!(r#"{{"{X}:{Y}":"{}"}}"#, hex::encode(public));
-        check(Some(&pinned), X, Statement::Issue, Some(issued)).unwrap();
-        // A pin to another key rejects this signature by key ID.
-        let other = format!(r#"{{"{X}:{Y}":"{}"}}"#, "0a".repeat(64));
-        let err = check(Some(&other), X, Statement::Issue, Some(issued)).unwrap_err();
-        assert!(err.contains("key ID"), "{err}");
-        // A pin for a remote issuer verifies that issuer's credential.
-        let remote = format!(r#"{{"12:{Y}":"{}"}}"#, hex::encode(public));
-        check(Some(&remote), "12", Statement::Issue, Some(issued)).unwrap();
-        let bad = check(Some("{not json"), X, Statement::Issue, Some(issued)).unwrap_err();
+    fn a_pin_trusts_a_remote_key_by_key_id_and_bad_config_never_falls_back() {
+        fixture();
+        let (remote, remote_issued) = remote_fixture();
+        let pinned = format!(r#"{{"{}":"{}"}}"#, key_id_hex(remote), hex::encode(remote));
+        check(Some(&pinned), issue(), Some(remote_issued)).unwrap();
+        // A label that is not the key's ID rejects the whole configuration.
+        let mislabelled = format!(r#"{{"{}":"{}"}}"#, "ab".repeat(32), hex::encode(remote));
+        let err = check(Some(&mislabelled), issue(), Some(remote_issued)).unwrap_err();
+        assert!(err.contains("is not the key ID of its public key"), "{err}");
+        let bad = check(Some("{not json"), issue(), Some(remote_issued)).unwrap_err();
         assert!(bad.contains("JSON object"), "{bad}");
         // A config error is reported as-is, before any key lookup could fall
         // back to the local key.
+        let (_, issued, _) = fixture();
         let err = String::from("must be valid UTF-8");
-        let unreadable = verify_with_config(
-            Err(&err),
-            X,
-            Y,
-            &hex::encode(COMMIT_ID),
-            Statement::Issue,
-            Some(issued),
+        let unreadable =
+            verify_with_config(Err(&err), &hex::encode(COMMIT_ID), issue(), Some(issued))
+                .unwrap_err();
+        assert_eq!(unreadable, err);
+    }
+
+    #[test]
+    fn a_scoped_pin_limits_roles_and_the_validity_window() {
+        fixture();
+        let (remote, remote_issued) = remote_fixture();
+        let scoped = |roles: &str, window: &str| {
+            format!(
+                r#"{{"{}":{{"public_key":"{}","roles":[{roles}]{window}}}}}"#,
+                key_id_hex(remote),
+                hex::encode(remote)
+            )
+        };
+        let revoker = scoped(r#""revocation_authority""#, "");
+        let err = check(Some(&revoker), issue(), Some(remote_issued)).unwrap_err();
+        assert!(
+            err.contains("does not hold the credential_authority role"),
+            "{err}"
+        );
+
+        let issuer = r#""credential_authority""#;
+        check(
+            Some(&scoped(issuer, r#","valid_from":10,"valid_until":60"#)),
+            issue(),
+            Some(remote_issued),
+        )
+        .unwrap();
+        let expired = scoped(issuer, r#","valid_until":49"#);
+        let err = check(Some(&expired), issue(), Some(remote_issued)).unwrap_err();
+        assert!(err.contains("outside its validity window"), "{err}");
+
+        let checkpoint = scoped(r#""checkpoint_authority""#, "");
+        let err = check(Some(&checkpoint), issue(), Some(remote_issued)).unwrap_err();
+        assert!(err.contains("is not a credential role"), "{err}");
+        let none = scoped("", "");
+        let err = check(Some(&none), issue(), Some(remote_issued)).unwrap_err();
+        assert!(err.contains("grants no roles"), "{err}");
+        let inverted = scoped(issuer, r#","valid_from":60,"valid_until":10"#);
+        let err = check(Some(&inverted), issue(), Some(remote_issued)).unwrap_err();
+        assert!(err.contains("valid_from after valid_until"), "{err}");
+    }
+
+    #[test]
+    fn cosign_requests_need_a_pinned_issuer_listing_the_type() {
+        fixture();
+        let (remote, remote_issued) = remote_fixture();
+        let pin = |types: &str| {
+            format!(
+                r#"{{"{}":{{"public_key":"{}","roles":["credential_authority"],"cosign_credential_types":[{types}]}}}}"#,
+                key_id_hex(remote),
+                hex::encode(remote)
+            )
+        };
+        let press = pin(r#""press_credential""#);
+        may_request_cosign_with_config(Some(&press), remote_issued, "press_credential", ISSUED_AT)
+            .unwrap();
+        let err =
+            may_request_cosign_with_config(Some(&press), remote_issued, "authority_sbt", ISSUED_AT)
+                .unwrap_err();
+        assert!(
+            err.contains("not authorised to co-sign authority_sbt"),
+            "{err}"
+        );
+        // A bare pin trusts the key but lists no types.
+        let bare = format!(r#"{{"{}":"{}"}}"#, key_id_hex(remote), hex::encode(remote));
+        let err = may_request_cosign_with_config(
+            Some(&bare),
+            remote_issued,
+            "press_credential",
+            ISSUED_AT,
         )
         .unwrap_err();
-        assert_eq!(unreadable, err);
+        assert!(err.contains("not authorised to co-sign"), "{err}");
+        // An unpinned key is not trusted at all.
+        let err =
+            may_request_cosign_with_config(None, remote_issued, "press_credential", ISSUED_AT)
+                .unwrap_err();
+        assert!(err.contains("requester is not trusted"), "{err}");
     }
 
     #[test]
@@ -606,17 +894,10 @@ mod tests {
         if tampered == *issued {
             tampered.signature_hex.replace_range(0..2, "00");
         }
-        let flipped = check(None, X, Statement::Issue, Some(&tampered)).unwrap_err();
+        let flipped = check(None, issue(), Some(&tampered)).unwrap_err();
         assert!(flipped.contains("verification failed"), "{flipped}");
-        let wrong_commit = verify_with_config(
-            Ok(None),
-            X,
-            Y,
-            &hex::encode([8; 32]),
-            Statement::Issue,
-            Some(issued),
-        )
-        .unwrap_err();
+        let wrong_commit =
+            verify_with_config(Ok(None), &hex::encode([8; 32]), issue(), Some(issued)).unwrap_err();
         assert!(
             wrong_commit.contains("verification failed"),
             "{wrong_commit}"
@@ -629,10 +910,11 @@ mod tests {
         static FIXTURE: OnceLock<(Vec<SbtPqPublicKey>, CredentialPqWire, CredentialPqWire)> =
             OnceLock::new();
         FIXTURE.get_or_init(|| {
-            let (local_public, _, _) = fixture();
+            fixture();
             let local = derive_dev_key(&[3; 32]);
             let peer = derive_dev_key(&[4; 32]);
-            let roster = vec![*local_public, peer.public_key_bytes().try_into().unwrap()];
+            let mut roster = vec![public(&local), public(&peer)];
+            roster.sort();
             let sign = |key: &SlhDsaSigningKey| {
                 CredentialPqWire::encode(
                     sbt_pq::sign_sbt_quorum_v3(key, &COMMIT_ID, 2, &roster, &[2; 32]).unwrap(),
@@ -651,9 +933,8 @@ mod tests {
     ) -> QuorumV3Status {
         verify_quorum_v3_with_config(
             None,
-            X,
-            Y,
             &hex::encode(COMMIT_ID),
+            ISSUED_AT,
             threshold,
             Some(&roster_to_json(roster)),
             Some(&serde_json::to_value(approvals).unwrap()),
@@ -661,29 +942,28 @@ mod tests {
     }
 
     #[test]
-    fn quorum_v3_requires_threshold_anchoring_and_a_full_roster() {
+    fn quorum_v3_requires_threshold_and_an_issuer_anchor() {
         let (roster, issuer, peer) = quorum_fixture();
         let ok = v3(2, roster, &[issuer, peer]);
         assert_eq!(ok.valid_approvals, 2);
-        assert!(ok.satisfied && ok.issuer_anchored);
-        assert_eq!(ok.rejection_for(2), None);
-        // One roster key per pinned BJJ signer: a 3-signer row with a
-        // 2-key roster is refused.
-        assert_eq!(ok.rejection_for(3), Some(V3_ROSTER_SIZE));
+        assert!(ok.satisfied && ok.issuer_anchored && ok.accepts());
 
-        // The peer alone is below threshold and does not anchor the roster.
+        // The peer alone is below threshold, and the peer is not trusted as
+        // an issuer, so nothing anchors the roster either.
         let peer_only = v3(2, roster, &[peer, peer]);
         assert_eq!(peer_only.valid_approvals, 1);
         assert!(!peer_only.satisfied && !peer_only.issuer_anchored);
         assert_eq!(peer_only.rejection, Some(V3_BELOW_THRESHOLD));
 
-        // A stored roster or threshold changed after approval invalidates
-        // every approval, so nothing counts and nothing anchors.
+        // A stored roster changed after approval invalidates every approval,
+        // so nothing counts and nothing anchors.
         let mut swapped = roster.clone();
-        swapped[1] = derive_dev_key(&[5; 32])
-            .public_key_bytes()
-            .try_into()
+        let issuer_key = sbt_pq::sbt_pq_key_id(&fixture().0);
+        let other = roster
+            .iter()
+            .position(|key| sbt_pq::sbt_pq_key_id(key) != issuer_key)
             .unwrap();
+        swapped[other] = public(&derive_dev_key(&[5; 32]));
         let grafted = v3(2, &swapped, &[issuer, peer]);
         assert_eq!(grafted.valid_approvals, 0);
         assert!(!grafted.issuer_anchored);
@@ -693,49 +973,95 @@ mod tests {
         assert!(!lowered.satisfied && !lowered.issuer_anchored);
         assert_eq!(lowered.rejection, Some(V3_OUT_OF_BOUNDS));
 
-        // Missing columns (a quorum row written before migration 0067).
+        // Missing columns.
         let missing =
-            verify_quorum_v3_with_config(None, X, Y, &hex::encode(COMMIT_ID), 2, None, None);
-        assert_eq!(missing.rejection_for(2), Some(NO_V3_DATA));
+            verify_quorum_v3_with_config(None, &hex::encode(COMMIT_ID), ISSUED_AT, 2, None, None);
+        assert_eq!(missing.rejection, Some(NO_V3_DATA));
     }
 
     #[test]
-    fn roster_keys_come_from_the_local_key_or_a_pin_and_approvals_bind_their_member() {
+    fn quorum_v3_is_unanchored_when_the_issuer_key_is_not_trusted_at_issuance() {
         let (roster, issuer, peer) = quorum_fixture();
-        assert_eq!(roster_key_with_config(None, X, Y).unwrap(), roster[0]);
-        let err = roster_key_with_config(None, "12", Y).unwrap_err();
-        assert!(err.contains("no SLH-DSA key pinned"), "{err}");
-        let pins = format!(r#"{{"12:{Y}":"{}"}}"#, hex::encode(roster[1]));
-        assert_eq!(
-            roster_key_with_config(Some(&pins), "12", Y).unwrap(),
-            roster[1]
+        let local = fixture().0;
+        // Narrow the local key to revocation only: the approvals still count,
+        // but no approval comes from a key trusted to issue.
+        let pins = format!(
+            r#"{{"{}":{{"public_key":"{}","roles":["revocation_authority"]}}}}"#,
+            key_id_hex(&local),
+            hex::encode(local)
         );
+        let status = verify_quorum_v3_with_config(
+            Some(&pins),
+            &hex::encode(COMMIT_ID),
+            ISSUED_AT,
+            2,
+            Some(&roster_to_json(roster)),
+            Some(&serde_json::to_value([issuer, peer]).unwrap()),
+        );
+        assert!(status.satisfied && !status.issuer_anchored);
+        assert_eq!(status.rejection, Some(V3_NOT_ANCHORED));
+    }
 
+    #[test]
+    fn the_federation_roster_is_every_key_holding_the_role_now() {
+        let (local, _, _) = fixture();
+        let (remote, _) = remote_fixture();
         assert_eq!(
-            approval_verifies(&COMMIT_ID, 2, roster, &roster[1], peer),
-            Ok(())
+            federation_roster_with_config(None, 0).unwrap(),
+            vec![*local]
         );
-        // The issuer's approval is not the peer's, even though it is valid.
+        let pins = format!(
+            r#"{{"{}":{{"public_key":"{}","roles":["federation_authority"],"valid_until":100}}}}"#,
+            key_id_hex(remote),
+            hex::encode(remote)
+        );
+        let mut both = vec![*local, *remote];
+        both.sort();
         assert_eq!(
-            approval_verifies(&COMMIT_ID, 2, roster, &roster[1], issuer),
-            Err("approval key ID is not this member's")
+            federation_roster_with_config(Some(&pins), 100).unwrap(),
+            both
+        );
+        // Past its window the peer drops off the roster.
+        assert_eq!(
+            federation_roster_with_config(Some(&pins), 101).unwrap(),
+            vec![*local]
+        );
+    }
+
+    #[test]
+    fn approvals_must_come_from_a_roster_member_and_verify_over_its_roster() {
+        let (roster, issuer, peer) = quorum_fixture();
+        assert_eq!(approval_verifies(&COMMIT_ID, 2, roster, peer), Ok(()));
+        assert_eq!(approval_verifies(&COMMIT_ID, 2, roster, issuer), Ok(()));
+        // A roster that leaves the signer out refuses it by key ID.
+        let peer_id = peer.decode().unwrap().key_id;
+        let without_peer: Vec<SbtPqPublicKey> = roster
+            .iter()
+            .copied()
+            .filter(|key| sbt_pq::sbt_pq_key_id(key) != peer_id)
+            .chain([public(&derive_dev_key(&[6; 32]))])
+            .collect();
+        assert_eq!(
+            approval_verifies(&COMMIT_ID, 2, &without_peer, peer),
+            Err("approval key ID is not a roster member's")
         );
         // A valid approval checked against a different roster (still in
         // bounds) fails the signature, not the key-ID or bounds check.
         let mut wider = roster.clone();
-        wider.push(
-            derive_dev_key(&[6; 32])
-                .public_key_bytes()
-                .try_into()
-                .unwrap(),
-        );
+        wider.push(public(&derive_dev_key(&[6; 32])));
         assert_eq!(
-            approval_verifies(&COMMIT_ID, 2, &wider, &roster[1], peer),
+            approval_verifies(&COMMIT_ID, 2, &wider, peer),
             Err("approval does not verify over this roster and threshold")
         );
         assert_eq!(
-            approval_verifies(&COMMIT_ID, 3, roster, &roster[1], peer),
+            approval_verifies(&COMMIT_ID, 3, roster, peer),
             Err("roster or threshold is outside the quorum bounds")
+        );
+        let mut garbled = peer.clone();
+        garbled.signature_hex.truncate(10);
+        assert_eq!(
+            approval_verifies(&COMMIT_ID, 2, roster, &garbled),
+            Err("approval is not a well-formed SLH-DSA signature")
         );
     }
 }

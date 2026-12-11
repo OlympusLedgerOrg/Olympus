@@ -45,9 +45,8 @@ use crate::zk::witness::baby_jubjub::{self, BabyJubJubError, BabyJubJubPubKey};
 
 /// Domain tag for checkpoint-quorum co-signatures.
 ///
-/// Disjoint from the SBT quorum tag (`OLY:SBT:QUORUM:V2`,
-/// [`super::QUORUM_COSIGN_PREFIX`]), the single-issuer credential signature
-/// (bare `commit_id`), and revocation (`OLY:SBT:REVOKE:V1`). A signature minted
+/// Disjoint from the trust-list transition tags (`OLY:TRUST:*:V1`, ADR-0041)
+/// that share this verifier. A signature minted
 /// in one of those roles can never verify in another — the prefix enters the
 /// BLAKE3 pre-image, so a different role yields a different message field
 /// element. `V2` adds the `chain_id` + `epoch` binding over the `V1` (root-only)
@@ -206,8 +205,8 @@ pub fn verify_checkpoint_quorum(
     // in-set co-signatures and reports `satisfied` for `valid >= threshold >= 1`
     // — 1-of-1 included, which is intentional and pinned by the domain-separation
     // test in `mod.rs`. Any *acceptance* policy — a minimum M/N, and above all the
-    // issuer-anchor the SBT path enforces (`issuer_anchors_quorum`, which is what
-    // stops a DB-tier signer-set graft) — must be applied by the future Phase-2
+    // issuer anchor the SBT quorum enforces (an approval under a trusted
+    // issuer key, which is what stops a DB-tier signer-set graft) — must be applied by the future Phase-2
     // producer that wires this to a real acceptance path. This verifier has no
     // authority anchor of its own, so it must not be exposed on an acceptance
     // path without one; the degenerate-bounds check belongs there too, not here,
@@ -396,23 +395,6 @@ mod tests {
             m(&cid, epoch, &root, 2, &signers),
             m(&cid, epoch, &root, 2, &reordered)
         );
-    }
-
-    #[test]
-    fn message_is_domain_separated_from_sbt_quorum() {
-        // The same value bound as a checkpoint root vs. an SBT commit_id must
-        // yield different messages — the domain tag (and the framing) differ,
-        // both entering the BLAKE3 pre-image. Stops cross-role replay.
-        use ark_ff::BigInteger;
-        let (s1, _) = signer_for(&[1u8; 32]);
-        let signers = vec![s1];
-        let root = Fr::from(42u64);
-        let mut root_be = [0u8; 32];
-        root_be.copy_from_slice(&root.into_bigint().to_bytes_be());
-
-        let cp_msg = checkpoint_quorum_message(&Fr::from(1u64), 1, &root, 1, &signers);
-        let sbt_msg = crate::quorum::quorum_cosign_message(&root_be, 1, &signers);
-        assert_ne!(cp_msg, sbt_msg);
     }
 
     #[test]

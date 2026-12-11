@@ -1,10 +1,10 @@
 /// Operator-facing Soulbound Token (SBT) page.
 ///
 /// Issue, list, revoke, and verify Olympus-native credentials. Every
-/// credential is BJJ-signed by the federation authority key at issue and
-/// revocation, so a holder can take the JSON payload to a court / lawyer
-/// / auditor and have them verify it offline against the federation's
-/// public key — no Olympus node contact required.
+/// credential is signed with the issuer's SLH-DSA-SHA2-256s key (ADR-0048)
+/// at issue and revocation, so a holder can take the JSON payload to a
+/// court / lawyer / auditor and have them verify it offline against the
+/// issuer's public key — no Olympus node contact required.
 ///
 /// Backend wiring: src-tauri/src/api/credentials.rs
 import { useCallback, useEffect, useState } from "react";
@@ -26,7 +26,8 @@ const COMMON_TYPES = [
   "authority_sbt",
 ] as const;
 
-type Signature = { r8x: string; r8y: string; s: string };
+// One SLH-DSA-SHA2-256s signature; the key ID names the issuer.
+type Signature = { key_id_hex: string; signature_hex: string };
 
 // Pedersen commitment over `details`. Present iff the row was issued with
 // `commit: true`; in that case `details` is `{}` and only the commitment is
@@ -42,9 +43,8 @@ type Credential = {
   issuer: string;
   commit_id: string;
   details: Record<string, unknown>;
-  issuer_pubkey: { r8x: string; r8y: string } | null;
-  issued_signature: Signature | null;
-  revoked_signature: Signature | null;
+  issued_pq_signature: Signature | null;
+  revoked_pq_signature: Signature | null;
   commitment?: Commitment | null;
 };
 
@@ -224,6 +224,8 @@ const CredentialsPage: React.FC = () => {
         init.body = JSON.stringify({ opening });
       }
       const r = await apiFetch<{
+        valid: boolean;
+        issuer_trusted: boolean;
         commit_id_matches: boolean;
         issued_signature_valid: boolean;
         revoked_signature_valid: boolean | null;
@@ -231,13 +233,15 @@ const CredentialsPage: React.FC = () => {
         commitment_opens?: boolean | null;
       }>(`/credentials/${c.id}/verify`, init);
       window.alert(
-        `commit_id matches:      ${r.commit_id_matches}\n` +
+        `valid:                  ${r.valid}\n` +
+          `issuer key trusted:     ${r.issuer_trusted}\n` +
+          `commit_id matches:      ${r.commit_id_matches}\n` +
           `issued signature valid: ${r.issued_signature_valid}\n` +
           (r.is_revoked ? `revoked sig valid:      ${r.revoked_signature_valid ?? "n/a"}\n` : "") +
           (r.commitment_opens != null ? `commitment opens:       ${r.commitment_opens}\n` : "") +
           `\nThis is a server-side re-check. The real verification is\n` +
-          `done OFFLINE by anyone with the federation's BJJ pubkey:\n` +
-          `BLAKE3 the commit and check the iden3 BJJ signature.`,
+          `done OFFLINE by anyone with the issuer's SLH-DSA public key:\n` +
+          `BLAKE3 the commit and check the SLH-DSA-SHA2-256s signature.`,
       );
     } catch (e) {
       setError(errMsg(e));
@@ -266,9 +270,9 @@ const CredentialsPage: React.FC = () => {
           maxWidth: 720,
         }}
       >
-        Olympus-native Soulbound Tokens — non-transferable credentials cryptographically signed by
-        the federation's BJJ authority key. Verifiable offline by anyone holding the federation
-        pubkey; no blockchain involved.
+        Olympus-native Soulbound Tokens — non-transferable credentials signed with the issuer's
+        post-quantum SLH-DSA key. Verifiable offline by anyone holding the issuer's public key; no
+        blockchain involved.
       </p>
 
       {justIssued && (

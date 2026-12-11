@@ -29,12 +29,26 @@ use super::types::{
 };
 
 /// The formats this endpoint can describe, for the rejection message. Built from
-/// the same `cfg` that gates the match arm below, so the message can never
+/// the same `cfg`s that gate the match arms below, so the message can never
 /// advertise a format this build does not actually handle.
-#[cfg(feature = "textrun-segmenter")]
-const SUPPORTED_FORMATS: &str = "pdf-object, pdf-xref-stream, pdf-textrun";
-#[cfg(not(feature = "textrun-segmenter"))]
-const SUPPORTED_FORMATS: &str = "pdf-object, pdf-xref-stream";
+fn supported_formats() -> &'static str {
+    #[cfg(all(feature = "textrun-segmenter", feature = "xml-segmenter"))]
+    {
+        "pdf-object, pdf-xref-stream, pdf-textrun, xml-word"
+    }
+    #[cfg(all(feature = "textrun-segmenter", not(feature = "xml-segmenter")))]
+    {
+        "pdf-object, pdf-xref-stream, pdf-textrun"
+    }
+    #[cfg(all(not(feature = "textrun-segmenter"), feature = "xml-segmenter"))]
+    {
+        "pdf-object, pdf-xref-stream, xml-word"
+    }
+    #[cfg(all(not(feature = "textrun-segmenter"), not(feature = "xml-segmenter")))]
+    {
+        "pdf-object, pdf-xref-stream"
+    }
+}
 
 pub(crate) async fn describe_redaction(
     State(state): State<AppState>,
@@ -90,44 +104,56 @@ pub(crate) async fn describe_redaction(
     // Annotated rather than inferred: without `textrun-segmenter` the only arm
     // producing a non-empty `segments` is compiled out, and a bare `Vec::new()`
     // has no inferable element type in that configuration.
-    let (objects, segments): (Vec<ObjectDescription>, Vec<SegmentDescription>) = match manifest
-        .format
-    {
-        SegmentFormat::PdfObject => (
-            describe_objects(&original).map_err(|e| {
-                err(
+    let (objects, segments): (Vec<ObjectDescription>, Vec<SegmentDescription>) =
+        match manifest.format {
+            SegmentFormat::PdfObject => (
+                describe_objects(&original).map_err(|e| {
+                    err(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        &format!("could not classify objects: {e}"),
+                    )
+                })?,
+                Vec::new(),
+            ),
+            SegmentFormat::PdfXrefStream => (
+                describe_objects_xref_stream(&original).map_err(|e| {
+                    err(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        &format!("could not classify objects: {e}"),
+                    )
+                })?,
+                Vec::new(),
+            ),
+            #[cfg(feature = "textrun-segmenter")]
+            SegmentFormat::PdfTextRun => (
+                Vec::new(),
+                crate::zk::segment::pdf_textrun::describe_segments(&original).map_err(|e| {
+                    err(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        &format!("could not describe segments: {e}"),
+                    )
+                })?,
+            ),
+            #[cfg(feature = "xml-segmenter")]
+            SegmentFormat::XmlWord => (
+                Vec::new(),
+                crate::zk::segment::xml_word::describe_segments(&original).map_err(|e| {
+                    err(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        &format!("could not describe segments: {e}"),
+                    )
+                })?,
+            ),
+            _ => {
+                return Err(err(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    &format!("could not classify objects: {e}"),
-                )
-            })?,
-            Vec::new(),
-        ),
-        SegmentFormat::PdfXrefStream => (
-            describe_objects_xref_stream(&original).map_err(|e| {
-                err(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    &format!("could not classify objects: {e}"),
-                )
-            })?,
-            Vec::new(),
-        ),
-        #[cfg(feature = "textrun-segmenter")]
-        SegmentFormat::PdfTextRun => (
-            Vec::new(),
-            crate::zk::segment::pdf_textrun::describe_segments(&original).map_err(|e| {
-                err(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    &format!("could not describe segments: {e}"),
-                )
-            })?,
-        ),
-        _ => {
-            return Err(err(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                &format!("describe is only available for PDF commitments ({SUPPORTED_FORMATS})."),
-            ))
-        }
-    };
+                    &format!(
+                        "describe is only available for segmented commitments ({}).",
+                        supported_formats()
+                    ),
+                ))
+            }
+        };
 
     // Fail closed if the described set does not exactly match the committed
     // manifest set. The parse above is the same one the format's segmenter

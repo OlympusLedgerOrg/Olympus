@@ -128,16 +128,26 @@ use sqlx::postgres::PgConnection;
 /// `13497db9d47648deedb3f7165b4eb104c0bd8856d586b8bd110973babcbf1aa5`
 /// (752 rows).
 ///
+/// Regenerated 2026-12-10 for `0069_credential_drop_baby_jubjub` (ADR-0048
+/// step 3, post-quantum only; written as 0068 and renumbered when
+/// `0068_blake3_snapshot_tree` landed first), which drops the nine Baby
+/// Jubjub credential columns on `key_credentials` and the
+/// `credential_quorum_signatures` table — 752 inventory rows before,
+/// 728 after. Run with the documented helper against the verified
+/// PostgreSQL 15.16 package; the control run (0068 applied, 0069 absent)
+/// reproduced the 0068 result above exactly. The 0069 result was
+/// `14c03a0da6480236dcf5d5aebf8c2ef2d0aa72f3dd491d3f61b5629fd73468fc` (728 rows).
+///
 /// Regenerated 2026-12-10 for `0070_federation_wire_v5` (ADR-0048 step 4,
 /// federation wire v5). It adds `peer_nodes.pq_public_key_hex` and
 /// `pq_key_id_hex` with a shape CHECK and an active-identity unique index,
 /// adds `peer_checkpoints.signer_key_id_hex`, `prior_root` and
 /// `blake3_smt_root`, drops NOT NULL from `authority_pubkey_hash`, recreates
 /// `peer_checkpoints_current_identity_check` with a wire-v5 branch, and adds
-/// three wire-v5 indexes — 752 inventory rows before, 762 after. The control
-/// run (0068 applied, 0070 absent) reproduced the 0068 result above.
+/// three wire-v5 indexes — 728 inventory rows before, 738 after. The control
+/// run (0069 applied, 0070 absent) reproduced the 0069 result above.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "e71b17fc912a3481d8bb69c618230f76fd90992d3a883061f7463954e6ed64a7";
+    "793c603fe7101d43d13545b902584711a9af70afc87cf31df1194746da58e631";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

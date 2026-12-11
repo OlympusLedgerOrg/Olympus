@@ -16,6 +16,7 @@ import { describe, it, expect } from "vitest";
 // `vite/client` ambient module types (no node types in tsconfig.app.json).
 import vectorsRaw from "../../../../verifiers/test_vectors/redaction_vectors.json?raw";
 import textrunVectorsRaw from "../../../../verifiers/test_vectors/redaction_textrun_vectors.json?raw";
+import xmlWordVectorsRaw from "../../../../verifiers/test_vectors/xml_word_vectors.json?raw";
 
 import {
   BJJ_L,
@@ -101,6 +102,25 @@ interface RedactionVectors {
 
 const data: RedactionVectors = JSON.parse(vectorsRaw);
 const ISSUER = data.issuer_ed25519_pubkey_hex;
+
+interface XmlWordVectors {
+  format: string;
+  redacted_token_hex: string;
+  blind_secret_hex: string;
+  issuer_ed25519_pubkey_hex: string;
+  cases: Array<{
+    name: string;
+    doc: string;
+    words: Array<{ start: number; end: number; text: string }>;
+    skeleton_preimage_hex: string | null;
+    bundle?: V3Bundle | null;
+  }>;
+  negatives: {
+    tampered_markup_bundle: V3Bundle;
+    skeleton_redacted_bundle: V3Bundle;
+  };
+}
+const xmlData: XmlWordVectors = JSON.parse(xmlWordVectorsRaw);
 const FORMATS = ["pdf-object", "text-line", "pdf-xref-stream", "ooxml-part"] as const;
 
 /** Decode a bundle's own embedded artifact bytes for the fold reconstruction. */
@@ -158,6 +178,56 @@ describe("redactionBinding V3: ADR-0030 signed-Merkle conformance", () => {
       // from the documented `leaf-content-{i}` rule + an independent blinding is
       // producer-only — instead we just assert the fold root which already binds
       // every leaf. (Leaf-rule pinning is covered by the per-format bundles.)
+    });
+  });
+
+  describe("RFC-0002 xml-word", () => {
+    it("verifies every producer-signed bundle end-to-end", () => {
+      let signed = 0;
+      for (const c of xmlData.cases) {
+        if (!c.bundle) continue;
+        const r = verifyRedactionBundleV3(
+          c.bundle,
+          artifactOf(c.bundle),
+          xmlData.issuer_ed25519_pubkey_hex,
+          "xml-word",
+        );
+        expect(r.ok, `${c.name}: ${r.reason}`).toBe(true);
+        signed += 1;
+      }
+      expect(signed).toBeGreaterThanOrEqual(2);
+    });
+
+    it("rejects an undestroyed redacted word", () => {
+      const b = xmlData.cases.find((c) => c.bundle)!.bundle!;
+      const artifact = artifactOf(b);
+      const red = b.segments.find((s) => s.redacted)!;
+      artifact.set(new TextEncoder().encode("SECRET!!"), red.artifact_offset);
+      const r = verifyRedactionBundleV3(b, artifact, xmlData.issuer_ed25519_pubkey_hex, "xml-word");
+      expect(r.ok).toBe(false);
+      expect(r.reason).toMatch(/redacted xml word bytes not destroyed/);
+    });
+
+    it("rejects a tampered declaration and a redacted skeleton", () => {
+      const tampered = structuredClone(xmlData.negatives.tampered_markup_bundle);
+      const r1 = verifyRedactionBundleV3(
+        tampered,
+        artifactOf(tampered),
+        xmlData.issuer_ed25519_pubkey_hex,
+        "xml-word",
+      );
+      expect(r1.ok).toBe(false);
+      expect(r1.reason).toMatch(/fold != original_root/);
+
+      const skeleton = xmlData.negatives.skeleton_redacted_bundle;
+      const r2 = verifyRedactionBundleV3(
+        skeleton,
+        artifactOf(skeleton),
+        xmlData.issuer_ed25519_pubkey_hex,
+        "xml-word",
+      );
+      expect(r2.ok).toBe(false);
+      expect(r2.reason).toMatch(/xml-word skeleton leaf marked redacted/);
     });
   });
 

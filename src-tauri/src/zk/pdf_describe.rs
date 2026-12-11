@@ -92,10 +92,11 @@ pub struct ObjectDescription {
 /// "word" produced by a content stream with no whitespace at all.
 pub const WORD_TEXT_CHARS: usize = 64;
 
-/// One committed `pdf-textrun` segment, described for the producer UI.
+/// One committed word-format segment (`pdf-textrun` or `xml-word`), described
+/// for the producer UI.
 ///
-/// The word formats commit a **partition** of the artifact (RFC-0001): word
-/// leaves in `0..W-1` and container leaves in `W..N-1`. Both are listed, because
+/// The word formats commit a **partition** of the artifact (RFC-0001 /
+/// RFC-0002): word leaves in `0..W-1` and container leaves in `W..N-1`. Both are listed, because
 /// the describe contract is that the described set equals the committed set —
 /// but only words are hideable, and [`Self::redactable`] says so per row rather
 /// than making the UI re-derive the `id < W` boundary.
@@ -115,7 +116,7 @@ pub struct SegmentDescription {
     /// would destroy the proof that the container is intact.
     pub redactable: bool,
     /// The indirect object this segment lives in (for a word, the content
-    /// object that shows it).
+    /// object that shows it). `0` for `xml-word`, which has no PDF object.
     pub obj_id: u32,
     /// 1-based page, when the page tree resolves it. Fail-soft.
     pub page: Option<u32>,

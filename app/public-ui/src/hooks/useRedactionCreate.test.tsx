@@ -207,6 +207,47 @@ describe("useRedactionCreate flow", () => {
     expect(result.current.descriptions).toBeNull();
   });
 
+  it("reads word segments for an xml-word commitment (RFC-0002)", async () => {
+    // The REDACT tab needs the same word listing for XML: the manifest only
+    // carries ids and labels, and the label deliberately omits the plaintext.
+    mockedManifest.mockResolvedValue(manifest([0, 1], "xml-word"));
+    mockedDescribe.mockResolvedValue({
+      contentHash: CONTENT_HASH,
+      format: "xml-word",
+      objectCount: 0,
+      objects: [],
+      segmentCount: 2,
+      segments: [
+        {
+          segmentId: 0,
+          kind: "word",
+          redactable: true,
+          objId: 0,
+          page: null,
+          text: "alpha",
+          byteLength: 5,
+        },
+        {
+          segmentId: 1,
+          kind: "skeleton",
+          redactable: false,
+          objId: 0,
+          page: null,
+          text: null,
+          byteLength: 60,
+        },
+      ],
+    });
+    const { result } = renderHook(() => useRedactionCreate());
+    await act(async () => {
+      await result.current.onFile(file(320));
+    });
+    expect(mockedDescribe).toHaveBeenCalled();
+    expect(result.current.segments).toHaveLength(2);
+    expect(result.current.segments?.[0].text).toBe("alpha");
+    expect(result.current.descriptions).toBeNull();
+  });
+
   it("enriches the checklist via /redaction/describe on the browser path (ADR-0029 A2)", async () => {
     mockedDescribe.mockResolvedValue({
       contentHash: CONTENT_HASH,

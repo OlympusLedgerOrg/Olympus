@@ -1,48 +1,39 @@
-//! Quorum-issuance support: signer-set assembly and local + peer co-signature
-//! collection. The explicit signature set is the only quorum attestation; the
-//! feature-gated Groth16 `federation_quorum` proof was removed (ADR-0045).
-//! Digest construction lives in `crate::quorum` and is untouched.
+//! Quorum-issuance support: OLY:SBT:QUORUM:V3 roster assembly and local +
+//! peer approval collection (ADR-0048 step 3). The explicit approval set is
+//! the only quorum attestation; the Groth16 `federation_quorum` proof was
+//! removed (ADR-0045) and the Baby Jubjub V2 co-signatures by migration 0069.
+
+use std::sync::Arc;
 
 use axum::http::StatusCode;
+use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 
-use crate::quorum::{self, CollectedSignature, QuorumSigner, QuorumStatus};
-use crate::state::AppState;
-use crate::zk::witness::baby_jubjub::{self, BabyJubJubPubKey};
-
-use super::crypto::fr_to_decimal;
-#[cfg(feature = "federation")]
-use super::db_err;
+use super::pq::{self, QuorumV3Status};
 use super::{err, ApiError};
+use crate::quorum;
+use crate::state::AppState;
 
-/// Everything a quorum issuance produces, threaded back into the INSERT and
-/// the post-insert signature persistence.
+/// Everything a quorum issuance produces, threaded back into the INSERT.
 pub(super) struct QuorumBuilt {
     pub(super) threshold: i32,
-    pub(super) signers_json: serde_json::Value,
-    pub(super) collected: Vec<CollectedSignature>,
-    pub(super) status: QuorumStatus,
-    /// ADR-0048 OLY:SBT:QUORUM:V3: one SLH-DSA key per pinned signer, and
-    /// the approvals collected over that roster and the threshold.
+    pub(super) status: QuorumV3Status,
+    /// The pinned roster (hex SLH-DSA keys) and the approvals over it.
     pub(super) pq_roster_json: serde_json::Value,
     pub(super) pq_approvals_json: serde_json::Value,
 }
 
-/// Validate the requested quorum parameters against the pinned signer-set size
-/// (audit M-2). Returns `Err(message)` — surfaced as a 422 — for any quorum that
-/// a single key could satisfy on its own, or that asks for more signatures than
-/// there are signers. `Ok(())` means a genuine multi-party M-of-N (`2 <= M <= N`,
-/// `N >= 2`).
+/// Validate the requested quorum parameters against the roster size (audit
+/// M-2). Returns `Err(message)` — surfaced as a 422 — for any quorum that a
+/// single key could satisfy on its own, or that asks for more approvals than
+/// there are roster members. `Ok(())` means a genuine multi-party M-of-N
+/// (`2 <= M <= N`, `N >= 2`).
 fn validate_quorum_params(threshold: usize, n: usize) -> Result<(), String> {
     if n < 2 {
         return Err(format!(
-            "quorum credentials require a multi-signer set (N >= 2), but only {n} signer(s) are \
-             pinned (the local authority key{}). Register at least one trusted peer, or issue a \
-             non-quorum credential.",
-            if cfg!(feature = "federation") {
-                " + trusted peers"
-            } else {
-                " — this is a non-federation build with no peers"
-            }
+            "quorum credentials require a multi-member roster (N >= 2), but only {n} SLH-DSA \
+             key(s) hold the federation_authority role. Pin at least one peer's credential key \
+             in {}, or issue a non-quorum credential.",
+            pq::TRUSTED_KEYS_ENV
         ));
     }
     if threshold < 2 {
@@ -55,24 +46,21 @@ fn validate_quorum_params(threshold: usize, n: usize) -> Result<(), String> {
     }
     if threshold > n {
         return Err(format!(
-            "quorum_threshold {threshold} exceeds the pinned signer-set size {n} \
-             (authority + trusted peers); register more peers or lower the threshold"
+            "quorum_threshold {threshold} exceeds the roster size {n}; pin more peers or lower \
+             the threshold"
         ));
     }
     Ok(())
 }
 
-/// Assemble the pinned signer set and gather the local + peer co-signatures.
-/// Returns a 409 if the quorum can't be reached, or a 422 if the requested
-/// threshold exceeds the signer set.
+/// Assemble the roster and gather the local + peer approvals. Returns a 409
+/// if the quorum can't be reached, or a 422 if the requested threshold does
+/// not fit the roster.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_quorum(
-    // Only the federation build reads `state` (peer co-signature collection).
+    // Only the federation build reads `state` (peer approval collection).
     #[cfg_attr(not(feature = "federation"), allow(unused_variables))] state: &AppState,
-    pool: &sqlx::PgPool,
-    bjj_key: &[u8; 32],
-    bjj_pubkey: &BabyJubJubPubKey,
-    pq_key: &std::sync::Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>,
+    pq_key: &Arc<SlhDsaSigningKey>,
     commit_id_bytes: &[u8; 32],
     threshold_req: Option<u32>,
     holder_key: &str,
@@ -81,49 +69,32 @@ pub(super) async fn build_quorum(
     details_for_cosign: Option<&serde_json::Value>,
     commitment_for_cosign: Option<(&str, &str)>,
 ) -> Result<QuorumBuilt, ApiError> {
-    let authority_signer = QuorumSigner {
-        x: fr_to_decimal(&bjj_pubkey.x),
-        y: fr_to_decimal(&bjj_pubkey.y),
-    };
+    // The roster is every key trusted for FederationAuthority now. The
+    // issuing node's own key must be on it: its approval is what anchors
+    // the roster to a trusted issuer.
+    let roster = pq::federation_roster(issued_at_unix)
+        .map_err(|e| err(StatusCode::SERVICE_UNAVAILABLE, &e))?;
+    let own_key_id = pq::local_key_id();
+    if !roster
+        .iter()
+        .any(|key| Some(olympus_crypto::sbt_pq::sbt_pq_key_id(key)) == own_key_id)
+    {
+        return Err(err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "this node's SLH-DSA credential key does not hold the federation_authority role",
+        ));
+    }
 
-    // Pinned signer set N = authority + trusted peers (federation builds), or
-    // just the authority (vanilla build — only threshold 1 is reachable).
-    #[cfg(feature = "federation")]
-    let pinned = quorum::trusted_signer_set(pool, bjj_pubkey)
-        .await
-        .map_err(db_err)?;
-    #[cfg(not(feature = "federation"))]
-    let pinned = vec![authority_signer.clone()];
-
-    let threshold = threshold_req
-        .unwrap_or_else(quorum::configured_threshold)
-        .max(1);
+    let threshold = threshold_req.unwrap_or_else(quorum::configured_threshold);
     // Audit M-2 — fail closed on a degenerate "quorum". A quorum credential
     // exists to prove multi-party agreement, so a single key MUST NOT be able
-    // to satisfy its own M-of-N (olympus-dev-standards: "a single node MUST NOT
-    // satisfy its own quorum cert"). Two degenerate cases produced exactly that
-    // and used to issue silently:
-    //   * N == 1 (no trusted peers / vanilla non-federation build) — only the
-    //     issuing node is pinned, so any "quorum" is self-satisfied.
-    //   * threshold < 2 — even with N >= 2, M = 1 means any one signer (incl.
-    //     the issuer alone) satisfies it.
-    // Reject both with a 422 rather than minting a credential whose `quorum: true`
-    // naming overstates its trust. (`> pinned.len()` is still rejected below.)
-    if let Err(msg) = validate_quorum_params(threshold as usize, pinned.len()) {
+    // to satisfy its own M-of-N.
+    if let Err(msg) = validate_quorum_params(threshold as usize, roster.len()) {
         return Err(err(StatusCode::UNPROCESSABLE_ENTITY, &msg));
     }
 
-    // ADR-0048 step 3: every pinned signer also contributes its SLH-DSA key
-    // to the V3 roster. A signer without one (an unpinned peer) cannot make
-    // a V3 approval that anyone could check, so refuse rather than issue a
-    // quorum that could never verify.
-    let roster = pinned
-        .iter()
-        .map(|signer| super::pq::roster_key_for_signer(&signer.x, &signer.y))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
-    let local_pq_approval = super::pq::sign_quorum_v3(
-        std::sync::Arc::clone(pq_key),
+    let local_approval = pq::sign_quorum_v3(
+        Arc::clone(pq_key),
         *commit_id_bytes,
         threshold,
         roster.clone(),
@@ -136,32 +107,13 @@ pub(super) async fn build_quorum(
         )
     })?;
     #[allow(unused_mut)]
-    let mut pq_approvals = vec![local_pq_approval];
+    let mut approvals = vec![local_approval];
 
-    // The issuing node's own quorum signature is always one of the signers.
-    // The message binds threshold + the pinned set so neither can be altered
-    // after issuance without invalidating it (audit R3-01).
-    let msg = quorum::quorum_cosign_message(commit_id_bytes, threshold as usize, &pinned);
-    let local_sig = baby_jubjub::sign(bjj_key, msg).map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("BJJ quorum sign: {e}"),
-        )
-    })?;
-    // `mut` is used only in the federation build (peer co-signatures are
-    // appended); the vanilla build leaves it as the lone authority signature.
-    #[allow(unused_mut)]
-    let mut collected = vec![CollectedSignature {
-        signer: authority_signer,
-        r8x: fr_to_decimal(&local_sig.r8x),
-        r8y: fr_to_decimal(&local_sig.r8y),
-        s: fr_to_decimal(&local_sig.s),
-    }];
-
-    // Collect co-signatures from peers over Tor (federation builds only).
+    // Collect approvals from peers over Tor (federation builds only). The
+    // local approval rides along as the request's authentication.
     #[cfg(feature = "federation")]
     {
-        let remaining = (threshold as usize).saturating_sub(collected.len());
+        let remaining = (threshold as usize).saturating_sub(approvals.len());
         if remaining > 0 {
             match crate::federation::cosign::collect_cosignatures(
                 state,
@@ -171,71 +123,61 @@ pub(super) async fn build_quorum(
                 issued_at_unix,
                 details_for_cosign,
                 commitment_for_cosign,
-                threshold as usize,
-                &pinned,
+                threshold,
                 &roster,
+                &approvals[0],
                 remaining,
             )
             .await
             {
-                Ok(remote) => {
-                    for (signature, approval) in remote {
-                        collected.push(signature);
-                        pq_approvals.push(approval);
-                    }
-                }
-                Err(e) => tracing::warn!("quorum: peer co-sign collection failed: {e}"),
+                Ok(remote) => approvals.extend(remote),
+                Err(e) => tracing::warn!("quorum: peer approval collection failed: {e}"),
             }
         }
     }
-    // Silence unused-variable warnings in the non-federation build (peer
-    // collection is the only consumer of these).
     #[cfg(not(feature = "federation"))]
     let _ = (
-        pool,
         holder_key,
         credential_type,
-        issued_at_unix,
         details_for_cosign,
         commitment_for_cosign,
     );
 
-    let status = quorum::verify_quorum(commit_id_bytes, &pinned, threshold as usize, &collected);
-    if !status.satisfied {
+    let pq_roster_json = pq::roster_to_json(&roster);
+    let pq_approvals_json = serde_json::to_value(&approvals).map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("serialize approvals: {e}"),
+        )
+    })?;
+    // Verify exactly what will be stored, by the same check verification
+    // uses, so issuance cannot mint a quorum that would never verify.
+    let status = pq::verify_quorum_v3(
+        &hex::encode(commit_id_bytes),
+        issued_at_unix,
+        threshold as i32,
+        Some(&pq_roster_json),
+        Some(&pq_approvals_json),
+    );
+    if !status.accepts() {
         return Err(err(
             StatusCode::CONFLICT,
             &format!(
-                "federation quorum not reached: collected {} of {} required signatures \
-                 from {} pinned signers",
-                status.valid_signatures, status.threshold, status.total_signers
-            ),
-        ));
-    }
-
-    let pq_outcome = super::pq::count_quorum_v3(commit_id_bytes, threshold, &roster, &pq_approvals);
-    if !pq_outcome.is_some_and(|outcome| outcome.satisfied()) {
-        return Err(err(
-            StatusCode::CONFLICT,
-            &format!(
-                "federation quorum not reached: {} of {} required SLH-DSA approvals",
-                pq_outcome.map_or(0, |outcome| outcome.valid_approvals),
-                threshold
+                "federation quorum not reached: {} of {} required SLH-DSA approvals from a \
+                 {}-member roster ({})",
+                status.valid_approvals,
+                threshold,
+                status.roster_size,
+                status.rejection.unwrap_or_default()
             ),
         ));
     }
 
     Ok(QuorumBuilt {
         threshold: threshold as i32,
-        signers_json: quorum::signers_to_json(&pinned),
-        collected,
         status,
-        pq_roster_json: super::pq::roster_to_json(&roster),
-        pq_approvals_json: serde_json::to_value(&pq_approvals).map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("serialize approvals: {e}"),
-            )
-        })?,
+        pq_roster_json,
+        pq_approvals_json,
     })
 }
 

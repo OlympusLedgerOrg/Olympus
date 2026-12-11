@@ -47,7 +47,8 @@ export function CommitResultPanel({ result, granularity, onReset }: CommitResult
           wrong. */}
       {granularity === "word" &&
         !!result.redaction_format &&
-        result.redaction_format !== "pdf-textrun" && (
+        result.redaction_format !== "pdf-textrun" &&
+        result.redaction_format !== "xml-word" && (
           <div style={notice}>
             Word granularity was requested but could not be applied to this document; it was
             committed at <code>{result.redaction_format}</code> instead, so redaction will not offer

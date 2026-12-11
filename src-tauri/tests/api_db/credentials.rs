@@ -126,7 +126,7 @@ async fn issue_commit_returns_opening_and_verify_round_trips() {
     assert_eq!(verify_ok.status(), 200);
     let v_ok: Value = verify_ok.json().await.expect("JSON");
     assert_eq!(v_ok["issued_signature_valid"], Value::Bool(true));
-    assert_eq!(v_ok["issued_pq_signature_valid"], Value::Bool(true));
+    assert_eq!(v_ok["issuer_trusted"], Value::Bool(true));
     assert_eq!(v_ok["valid"], Value::Bool(true));
     assert_eq!(v_ok["commit_id_matches"], Value::Bool(true));
     assert_eq!(v_ok["commitment_opens"], Value::Bool(true));
@@ -183,8 +183,12 @@ async fn revoke_credential_round_trip() {
     assert_eq!(revoke.status(), 200);
     let revoked_body: Value = revoke.json().await.expect("JSON");
     assert!(revoked_body["revoked_at"].is_string());
-    assert!(revoked_body["revoked_signature"]["s"].is_string());
     assert!(revoked_body["revoked_pq_signature"]["signature_hex"].is_string());
+    // ADR-0048 step 3: no Baby Jubjub signature is issued or served.
+    assert!(
+        revoked_body.get("revoked_signature").is_none(),
+        "{revoked_body}"
+    );
 
     // Verify now reports is_revoked + revoked_signature_valid.
     let verify = common::post_json_with_key(
@@ -198,7 +202,6 @@ async fn revoke_credential_round_trip() {
     let v: Value = verify.json().await.expect("JSON");
     assert_eq!(v["is_revoked"], Value::Bool(true));
     assert_eq!(v["revoked_signature_valid"], Value::Bool(true));
-    assert_eq!(v["revoked_pq_signature_valid"], Value::Bool(true));
 
     // Double revoke → 409.
     let again = common::post_json_with_key(
@@ -307,7 +310,7 @@ async fn issue_without_admin_scope_is_403() {
 
 // ── Audit M-1: credential read/list is admin-only ───────────────────────────
 //
-// Raw credential rows leak holder BJJ keys, issuer pubkeys, signatures and
+// Raw credential rows leak holder keys, issuer key IDs, signatures and
 // (uncommitted) details. `read`/`verify` are the default scopes on every
 // self-registered account, so they must NOT be able to enumerate or fetch
 // credential rows. Transparency verification stays available via
@@ -547,18 +550,19 @@ async fn issue_with_expiry_validates_and_enforces() {
     );
 }
 
-/// ADR-0048 step 3: a credential needs both issuer legs. Removing or replacing
-/// the stored SLH-DSA signature leaves the BJJ signature valid but makes the
-/// verdict invalid, because verification requires both.
+/// ADR-0048 step 3: the SLH-DSA issuer signature is the credential's only
+/// signature and its key ID its only issuer identity. A flipped byte fails the
+/// signature while the key stays trusted; an unknown key ID fails trust; a
+/// missing signature fails both. Each makes the verdict invalid.
 #[tokio::test]
-async fn credential_without_a_valid_slh_dsa_leg_is_invalid() {
+async fn credential_validity_rests_on_its_slh_dsa_signature() {
     let h = common::boot().await;
     let issue = common::post_json_with_key(
         &h.client,
         &common::url(h, "/credentials"),
         &h.api_key,
         &json!({
-            "holder_key": holder("pq-leg"),
+            "holder_key": holder("pq-only"),
             "credential_type": "press",
             "details": { "role": "journalist" },
         }),
@@ -570,6 +574,12 @@ async fn credential_without_a_valid_slh_dsa_leg_is_invalid() {
     let pq = &body["issued_pq_signature"];
     assert_eq!(pq["key_id_hex"].as_str().map(str::len), Some(64));
     assert_eq!(pq["signature_hex"].as_str().map(str::len), Some(59_584));
+    for retired in ["issuer_pubkey", "issued_signature", "revoked_signature"] {
+        assert!(
+            body.get(retired).is_none(),
+            "{retired} is still served: {body}"
+        );
+    }
 
     let verify = || async {
         common::post_json_with_key(
@@ -585,44 +595,67 @@ async fn credential_without_a_valid_slh_dsa_leg_is_invalid() {
     };
     let v = verify().await;
     assert_eq!(v["valid"], Value::Bool(true), "{v}");
-    assert_eq!(v["issued_pq_signature_valid"], Value::Bool(true), "{v}");
+    assert_eq!(v["issued_signature_valid"], Value::Bool(true), "{v}");
+    assert_eq!(v["issuer_trusted"], Value::Bool(true), "{v}");
 
     let pool = sqlx::PgPool::connect(&h.database_url).await.expect("pool");
-    // Flip one signature byte: the SLH-DSA check now fails.
-    let mut tampered = pq["signature_hex"].as_str().expect("hex").to_owned();
-    let flipped = if tampered.starts_with('0') { "1" } else { "0" };
-    tampered.replace_range(0..1, flipped);
-    sqlx::query(
-        "UPDATE key_credentials
-            SET issued_pq_signature = jsonb_set(issued_pq_signature, '{signature_hex}', to_jsonb($1::text))
-          WHERE id = $2",
-    )
-    .bind(&tampered)
-    .bind(&id)
-    .execute(&pool)
-    .await
-    .expect("tamper");
+    let set_field = |field: &'static str, value: String| {
+        let pool = pool.clone();
+        let id = id.clone();
+        async move {
+            sqlx::query(
+                "UPDATE key_credentials
+                    SET issued_pq_signature = jsonb_set(issued_pq_signature, $1::text[], to_jsonb($2::text))
+                  WHERE id = $3",
+            )
+            .bind(vec![field.to_owned()])
+            .bind(value)
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .expect("tamper");
+        }
+    };
+    let flip = |hex: &str| {
+        let mut out = hex.to_owned();
+        let first = if out.starts_with('0') { "1" } else { "0" };
+        out.replace_range(0..1, first);
+        out
+    };
+
+    // Flip one signature byte: the key still resolves, the signature fails.
+    let signature = pq["signature_hex"].as_str().expect("hex").to_owned();
+    set_field("signature_hex", flip(&signature)).await;
     let v = verify().await;
-    assert_eq!(v["issued_signature_valid"], Value::Bool(true), "{v}");
-    assert_eq!(v["issued_pq_signature_valid"], Value::Bool(false), "{v}");
+    assert_eq!(v["issuer_trusted"], Value::Bool(true), "{v}");
+    assert_eq!(v["issued_signature_valid"], Value::Bool(false), "{v}");
+    assert_eq!(v["valid"], Value::Bool(false), "{v}");
+    set_field("signature_hex", signature).await;
+
+    // Point the key ID at a key nobody trusts: trust fails first.
+    let key_id = pq["key_id_hex"].as_str().expect("hex").to_owned();
+    set_field("key_id_hex", flip(&key_id)).await;
+    let v = verify().await;
+    assert_eq!(v["issuer_trusted"], Value::Bool(false), "{v}");
+    assert_eq!(v["issued_signature_valid"], Value::Bool(false), "{v}");
     assert_eq!(v["valid"], Value::Bool(false), "{v}");
 
-    // A row with no SLH-DSA leg at all (as written before migration 0066).
+    // A row with no SLH-DSA signature at all (as written before migration 0066).
     sqlx::query("UPDATE key_credentials SET issued_pq_signature = NULL WHERE id = $1")
         .bind(&id)
         .execute(&pool)
         .await
         .expect("strip");
     let v = verify().await;
-    assert_eq!(v["issued_signature_valid"], Value::Bool(true), "{v}");
-    assert_eq!(v["issued_pq_signature_valid"], Value::Bool(false), "{v}");
+    assert_eq!(v["issuer_trusted"], Value::Bool(false), "{v}");
+    assert_eq!(v["issued_signature_valid"], Value::Bool(false), "{v}");
     assert_eq!(v["valid"], Value::Bool(false), "{v}");
 }
 
-/// Bootstrap mints its authority SBT with both legs, so it verifies under the
-/// node's own SLH-DSA key with no pin configured.
+/// Bootstrap mints its authority SBT with an SLH-DSA signature, so it verifies
+/// under the node's own credential key with no pin configured.
 #[tokio::test]
-async fn bootstrap_authority_sbt_carries_a_verifying_slh_dsa_leg() {
+async fn bootstrap_authority_sbt_carries_a_verifying_slh_dsa_signature() {
     let h = common::boot().await;
     let pool = sqlx::PgPool::connect(&h.database_url).await.expect("pool");
     let id: String = sqlx::query_scalar(
@@ -644,6 +677,6 @@ async fn bootstrap_authority_sbt_carries_a_verifying_slh_dsa_leg() {
     .json()
     .await
     .expect("JSON");
-    assert_eq!(v["issued_pq_signature_valid"], Value::Bool(true), "{v}");
+    assert_eq!(v["issued_signature_valid"], Value::Bool(true), "{v}");
     assert_eq!(v["valid"], Value::Bool(true), "{v}");
 }

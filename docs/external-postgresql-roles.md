@@ -268,7 +268,6 @@ migration-only.
 | `operators`                    | `SELECT`, `INSERT`             |
 | `anchor_receipts`              | `SELECT`, `INSERT`             |
 | `peer_checkpoints`             | `SELECT`, `INSERT`             |
-| `credential_quorum_signatures` | `SELECT`, `INSERT`             |
 | `peer_nodes`                   | `SELECT`, `INSERT`             |
 | `smt_nodes`                    | `SELECT`, `INSERT`             |
 | `smt_leaves`                   | `SELECT`, `INSERT`             |
@@ -291,7 +290,7 @@ grant.
 
 | Table                      | Privilege | Columns                                                                                                                                                                             |
 | -------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key_credentials`          | `UPDATE`  | `revoked_at`, `revoked_sig_r8x`, `revoked_sig_r8y`, `revoked_sig_s`                                                                                                                 |
+| `key_credentials`          | `UPDATE`  | `revoked_at`, `revoked_pq_signature`                                                                                                                                                |
 | `password_recovery_tokens` | `UPDATE`  | `used_at`                                                                                                                                                                           |
 | `users`                    | `UPDATE`  | `password_hash`, `role`                                                                                                                                                             |
 | `api_keys`                 | `UPDATE`  | `key_hash`, `revoked_at`, `scopes`, `operator_id`, `ed25519_public_key`                                                                                                             |

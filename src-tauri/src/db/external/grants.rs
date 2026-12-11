@@ -110,10 +110,6 @@ pub(super) const EXTERNAL_PG_TABLE_GRANTS: &[ExternalPgTableGrant] = &[
         privileges: &["SELECT", "INSERT"],
     },
     ExternalPgTableGrant {
-        name: "credential_quorum_signatures",
-        privileges: &["SELECT", "INSERT"],
-    },
-    ExternalPgTableGrant {
         name: "peer_nodes",
         privileges: &["SELECT", "INSERT"],
     },
@@ -178,12 +174,7 @@ pub(super) const EXTERNAL_PG_COLUMN_GRANTS: &[ExternalPgColumnGrant] = &[
     ExternalPgColumnGrant {
         table_name: "key_credentials",
         privilege: "UPDATE",
-        columns: &[
-            "revoked_at",
-            "revoked_sig_r8x",
-            "revoked_sig_r8y",
-            "revoked_sig_s",
-        ],
+        columns: &["revoked_at", "revoked_pq_signature"],
     },
     ExternalPgColumnGrant {
         table_name: "password_recovery_tokens",
