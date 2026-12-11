@@ -1103,6 +1103,10 @@ mod wire_contract {
         SlhDsaSigningKey::from_seeds(&[3; 32], &[4; 32], &[5; 32])
     }
 
+    fn other_key() -> SlhDsaSigningKey {
+        SlhDsaSigningKey::from_seeds(&[6; 32], &[7; 32], &[8; 32])
+    }
+
     fn checkpoint() -> CheckpointV6 {
         CheckpointV6 {
             shard_id: "files".to_owned(),
@@ -1178,7 +1182,10 @@ mod wire_contract {
     /// `checkpointMessage`), rebuild the answer, and verify the signature under
     /// its own pinned key. Any digest input the wire omits makes this panic or
     /// fail verification.
-    fn verify_from_wire(value: &Value, pinned: &[u8]) {
+    /// Verifies a wire answer, or names why it does not: `checkpoint_message_mismatch`
+    /// when the summary does not recompute to `checkpointMessage`, else the
+    /// crypto module's reason code.
+    fn verify_from_wire(value: &Value, pinned: &[u8]) -> Result<(), &'static str> {
         let s = |v: &Value| {
             v.as_str()
                 .unwrap_or_else(|| panic!("not a string: {v}"))
@@ -1193,10 +1200,13 @@ mod wire_contract {
                 prior_root: h32(&c["priorRoot"]),
                 blake3_smt_root: h32(&c["blake3SmtRoot"]),
             };
-            let recomputed = message_of(&cp, &h32(&c["keyIdHex"]));
-            assert_eq!(recomputed, h32(&value["checkpointMessage"]));
-            recomputed
+            message_of(&cp, &h32(&c["keyIdHex"]))
         });
+        if let Some(recomputed) = checkpoint_message {
+            if recomputed != h32(&value["checkpointMessage"]) {
+                return Err("checkpoint_message_mismatch");
+            }
+        }
         assert_eq!(
             checkpoint_message.is_none(),
             value["checkpointMessage"].is_null()
@@ -1222,7 +1232,7 @@ mod wire_contract {
             key_id: h32(&sig["keyId"]),
             signature: hex::decode(s(&sig["signature"])).expect("hex signature"),
         };
-        verify_persistence_challenge_v2(pinned, &answer, &signed).expect("verifies from the wire");
+        verify_persistence_challenge_v2(pinned, &answer, &signed).map_err(|e| e.code())
     }
 
     #[test]
@@ -1278,15 +1288,34 @@ mod wire_contract {
                 },
             };
             let json = serde_json::to_value(&wire).expect("serialize");
-            verify_from_wire(&json, &pk);
+            assert_eq!(verify_from_wire(&json, &pk), Ok(()));
 
             // Tampering with a bound field on the wire breaks verification.
             if has_checkpoint {
+                // A summary that no longer matches the claimed message.
                 let mut tampered = json.clone();
                 tampered["checkpoint"]["priorRoot"] = Value::String("33".repeat(32));
-                let r = std::panic::catch_unwind(|| verify_from_wire(&tampered, &pk));
-                assert!(r.is_err(), "a changed prior root must not verify");
+                assert_eq!(
+                    verify_from_wire(&tampered, &pk),
+                    Err("checkpoint_message_mismatch")
+                );
+                // A consistent summary and message that the signature does
+                // not cover: the signature check itself rejects it.
+                let mut cp2 = cp.clone();
+                cp2.prior_root = [0x33; 32];
+                tampered["checkpointMessage"] =
+                    Value::String(hex::encode(message_of(&cp2, &key_id)));
+                assert_eq!(verify_from_wire(&tampered, &pk), Err("invalid_signature"));
             }
+            // Any other signed field changed on the wire fails the signature.
+            let mut tampered = json.clone();
+            tampered["nonce"] = Value::String("another-nonce".into());
+            assert_eq!(verify_from_wire(&tampered, &pk), Err("invalid_signature"));
+            // An answer under a key other than the pinned one is refused by key ID.
+            assert_eq!(
+                verify_from_wire(&json, &other_key().public_key_bytes()),
+                Err("key_id_mismatch")
+            );
         }
     }
 }
