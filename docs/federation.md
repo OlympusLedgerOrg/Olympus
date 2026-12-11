@@ -42,14 +42,16 @@ pretends to federate). To run it:
      `trusted`. `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a separate control:
      it is read when this node verifies **its own** stored checkpoints
      (bundle export, record evidence, anchored absence, persistence
-     challenge). It maps a free-form label to a 128-character lowercase
-     public key, optionally with a validity window in inclusive Unix seconds
-     (either bound may be left out), and lookup is by the key ID derived from
-     that key, not by the label:
+     challenge). It maps each key's ID to its 128-character lowercase public
+     key, optionally with a validity window in inclusive Unix seconds (either
+     bound may be left out). The ID is the lowercase hex of
+     `BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || pk)`, as `GET /federation/identity`
+     reports it in `pq_key_id_hex`. A label that is not its key's ID is a
+     configuration error, and lookup is by key ID:
 
      ```json
-     {"<label>": "<slh_dsa_public_key_hex>",
-      "<label-2>": {"public_key": "<hex>", "valid_from": 1765000000, "valid_until": 1796536000}}
+     {"<key_id_hex>": "<slh_dsa_public_key_hex>",
+      "<key_id_hex_2>": {"public_key": "<hex>", "valid_from": 1765000000, "valid_until": 1796536000}}
      ```
 
      Only the persistence challenge reads the window (see
@@ -316,9 +318,12 @@ privacy-preserving ZK attestation:
 - Build with `--features federation` (peer co-signing needs the Tor transport)
   and set `OLYMPUS_FEDERATION_QUORUM_THRESHOLD` to the default `M` (or pass
   `quorum_threshold` per request).
-- When adding each peer, set `cosign_credential_types` to the exact credential
-  types that peer may ask this node to co-sign. The default is an empty,
-  fail-closed policy; trust status alone never authorizes credential issuance.
+- Pin each co-signing node's credential key in
+  `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` with `cosign_credential_types` listing
+  the exact credential types it may ask this node to co-sign. The default is
+  an empty, fail-closed policy; peer trust status alone never authorizes
+  credential issuance. (Peer registration no longer takes this field:
+  migration 0072 dropped it from `peer_nodes`.)
 - Issue a quorum credential:
   ```bash
   curl -XPOST localhost:$PORT/credentials -H "x-api-key: $ADMIN" \
