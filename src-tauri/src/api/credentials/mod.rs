@@ -1,9 +1,10 @@
 //! Olympus-native Soulbound Tokens (SBTs).
 //!
-//! Every credential row is BJJ-EdDSA-signed by the federation authority
-//! key at issue time and (when revoked) again at revocation time. Anyone
-//! holding the federation BJJ public key can re-verify the credential
-//! offline — no contact with the Olympus node required, no blockchain.
+//! Every credential row is signed with the issuer's SLH-DSA-SHA2-256s key
+//! (ADR-0048 step 3, [`pq`]) at issue time and (when revoked) again at
+//! revocation time. Anyone holding the issuer's public key can re-verify the
+//! credential offline — no contact with the Olympus node required, no
+//! blockchain. The issuer is named by the key ID inside the signature.
 //!
 //! Wire shape
 //! ----------
@@ -24,10 +25,9 @@
 //! keys and string values, and exact-decimal numbers instead of ECMAScript
 //! doubles. A stock JCS library therefore does **not** reproduce these bytes;
 //! `crates/olympus-crypto/src/canonical.rs` is authoritative. Key ordering
-//! still never changes the digest. The signature is over the
-//! commit_id reinterpreted as a BN254 `Fr` field element (via
-//! `from_le_bytes_mod_order`), which is the same domain the in-circuit
-//! verifier expects.
+//! still never changes the digest. The signature is over an
+//! `OLY:SBT:PQ:ISSUE:V1` digest binding the suite, key ID and commit_id
+//! (`olympus_crypto::sbt_pq`).
 //!
 //! Routes
 //! ------
@@ -36,15 +36,16 @@
 //! * `GET /credentials?holder=..&type=..` — list, optionally filtered.
 //! * `POST /credentials/{id}/revoke` — revoke (admin scope).
 //! * `POST /credentials/{id}/verify` — server-side re-verify (debugging
-//!   convenience; the real check is offline against the BJJ pubkey).
+//!   convenience; the real check is offline against the issuer's key).
 //!
 //! Module layout (pure code-motion split, no behavioral change):
 //! * [`issue`] — `POST /credentials` (plaintext / Pedersen-commit / quorum)
 //! * [`read`] — `GET /credentials` + `GET /credentials/{id}`
 //! * [`revoke`] — `POST /credentials/{id}/revoke`
 //! * [`verify`] — `POST /credentials/{id}/verify`
-//! * [`quorum`] — quorum-issuance support (signer set, co-sign, ZK proof)
-//! * [`crypto`] — commit-id / revoke-digest construction (domain separation)
+//! * [`quorum`] — quorum-issuance support (V3 roster, peer approvals)
+//! * [`pq`] — SLH-DSA signing, trusted keys and quorum V3 verification
+//! * [`crypto`] — commit-id construction (domain separation)
 //! * [`types`] — `CredentialRow` / `CredentialView`
 
 use axum::{

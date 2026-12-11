@@ -6,15 +6,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
-use crate::quorum::{self, QuorumStatus};
-use crate::state::{self, AppState};
+use crate::state::AppState;
 use crate::zk::pedersen;
-use crate::zk::witness::baby_jubjub;
 
 use super::crypto::{
     compute_commit_id, compute_commit_id_for_commitment, digest_jcs_to_subgroup_scalar,
-    digest_to_fr, fr_to_decimal,
+    fr_to_decimal,
 };
+use super::pq::QuorumV3Status;
 use super::quorum::build_quorum;
 use super::types::{CredentialRow, CredentialView};
 use super::{db_err, db_or_503, err, require_admin, ApiError};
@@ -42,13 +41,13 @@ pub(super) struct IssueRequest {
     #[serde(default)]
     commit: bool,
     /// If true, issue as an M-of-N federation quorum credential: the issuing
-    /// node co-signs with its trusted peers (over Tor) until `quorum_threshold`
-    /// valid signatures are collected from the pinned signer set. Fails closed
-    /// (409) if the quorum can't be reached.
+    /// node collects OLY:SBT:QUORUM:V3 approvals from its trusted peers (over
+    /// Tor) until `quorum_threshold` roster members have approved. Fails
+    /// closed (409) if the quorum can't be reached.
     #[serde(default)]
     quorum: bool,
     /// Quorum threshold `M`. Defaults to `OLYMPUS_FEDERATION_QUORUM_THRESHOLD`
-    /// (or 1) when omitted. Must be `>= 1` and `<=` the pinned signer-set size.
+    /// when omitted. Must be `>= 2` and `<=` the roster size.
     #[serde(default)]
     quorum_threshold: Option<u32>,
     /// Optional expiry, unix seconds, strictly in the future. Embedded into
@@ -85,7 +84,7 @@ pub(super) struct IssueResponse {
     /// Present iff the issue request had `quorum: true` — the live quorum
     /// status (valid / threshold / total) computed at issue time.
     #[serde(skip_serializing_if = "Option::is_none")]
-    quorum_status: Option<QuorumStatus>,
+    quorum_status: Option<QuorumV3Status>,
 }
 
 pub(super) async fn issue_credential(
@@ -111,19 +110,6 @@ pub(super) async fn issue_credential(
     } else {
         body.details
     };
-
-    let bjj_key = *state::secret_bytes(&state.bjj_authority_key).ok_or_else(|| {
-        err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "BJJ authority key not loaded — set OLYMPUS_BJJ_AUTHORITY_KEY",
-        )
-    })?;
-    let bjj_pubkey = state.bjj_authority_pubkey.as_ref().ok_or_else(|| {
-        err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "BJJ authority pubkey not loaded",
-        )
-    })?;
 
     let pq_key = state.credential_pq_key.clone().ok_or_else(|| {
         err(
@@ -233,11 +219,7 @@ pub(super) async fn issue_credential(
         (cid, details.clone(), None, None)
     };
     let commit_id_hex = hex::encode(commit_id_bytes);
-    let msg_fr = digest_to_fr(&commit_id_bytes);
-    let sig = baby_jubjub::sign(&bjj_key, msg_fr)
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("BJJ sign: {e}")))?;
-    // ADR-0048 step 3: the SLH-DSA leg over the same commit_id. Verification
-    // requires both.
+    // ADR-0048 step 3: the issuer's one SLH-DSA signature over commit_id.
     let pq_sig = super::pq::sign_issue(std::sync::Arc::clone(&pq_key), commit_id_bytes)
         .await
         .map_err(|e| {
@@ -261,10 +243,10 @@ pub(super) async fn issue_credential(
             None => (None, None, None),
         };
 
-    // Federation quorum (opt-in). Assemble the signer set, collect the local +
-    // peer co-signatures, verify the threshold is met, and (best-effort) build
-    // the ZK quorum proof. Co-signers recompute commit_id from the commitment
-    // coords (committed rows) or the cleartext details (plaintext rows).
+    // Federation quorum (opt-in). Assemble the V3 roster, collect the local +
+    // peer approvals and verify the threshold is met. Co-signers recompute
+    // commit_id from the commitment coords (committed rows) or the cleartext
+    // details (plaintext rows).
     let commitment_ref = cx_param.as_deref().zip(cy_param.as_deref());
     let details_ref = if commitment_ref.is_some() {
         None
@@ -275,9 +257,6 @@ pub(super) async fn issue_credential(
         Some(
             build_quorum(
                 &state,
-                pool,
-                &bjj_key,
-                bjj_pubkey,
                 &pq_key,
                 &commit_id_bytes,
                 body.quorum_threshold,
@@ -292,14 +271,13 @@ pub(super) async fn issue_credential(
     } else {
         None
     };
-    let (q_threshold, q_signers, q_pq_roster, q_pq_approvals) = match &quorum_built {
+    let (q_threshold, q_pq_roster, q_pq_approvals) = match &quorum_built {
         Some(q) => (
             Some(q.threshold),
-            Some(q.signers_json.clone()),
             Some(q.pq_roster_json.clone()),
             Some(q.pq_approvals_json.clone()),
         ),
-        None => (None, None, None, None),
+        None => (None, None, None),
     };
 
     // Red-team: the UNIQUE constraint on `commit_id` (migration 0040)
@@ -315,16 +293,13 @@ pub(super) async fn issue_credential(
         "INSERT INTO key_credentials
              (id, holder_key, credential_type, issued_at, issuer,
               sbt_nontransferable, commit_id, details,
-              issuer_pubkey_x, issuer_pubkey_y,
-              issued_sig_r8x, issued_sig_r8y, issued_sig_s,
               commitment_x, commitment_y, commitment_version,
-              quorum_threshold, quorum_signers, issued_pq_signature,
+              quorum_threshold, issued_pq_signature,
               quorum_pq_roster, quorum_pq_approvals)
          VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7,
-                 $8, $9, $10, $11, $12,
-                 $13, $14, $15,
-                 $16, $17, $18,
-                 $19, $20)
+                 $8, $9, $10,
+                 $11, $12,
+                 $13, $14)
          ON CONFLICT (commit_id) DO NOTHING
          RETURNING id",
     )
@@ -335,16 +310,10 @@ pub(super) async fn issue_credential(
     .bind(&issuer)
     .bind(&commit_id_hex)
     .bind(&stored_details)
-    .bind(fr_to_decimal(&bjj_pubkey.x))
-    .bind(fr_to_decimal(&bjj_pubkey.y))
-    .bind(fr_to_decimal(&sig.r8x))
-    .bind(fr_to_decimal(&sig.r8y))
-    .bind(fr_to_decimal(&sig.s))
     .bind(&cx_param)
     .bind(&cy_param)
     .bind(cv_param)
     .bind(q_threshold)
-    .bind(&q_signers)
     .bind(sqlx::types::Json(&pq_sig))
     .bind(&q_pq_roster)
     .bind(&q_pq_approvals)
@@ -354,7 +323,7 @@ pub(super) async fn issue_credential(
 
     // If `inserted_id` is None, a concurrent issuance already wrote a
     // row with this `commit_id`. Resolve the existing row's `id` so
-    // downstream code (quorum-sig persistence, response shape) operates
+    // downstream code (the response shape) operates
     // on the canonical row regardless of which caller won the race.
     let won_insert = inserted_id.is_some();
     let id = match inserted_id {
@@ -374,22 +343,12 @@ pub(super) async fn issue_credential(
         }
     };
 
-    // Quorum side-effects belong ONLY to the caller that actually inserted the
-    // row. That writer owns the row's `quorum_*` columns ($16-$19 above) and
-    // its collected-signature set, so persisting + advertising its quorum
-    // state is correct. On the idempotent lost-race path (`won_insert ==
-    // false`) the canonical row was written by the *winning* caller with ITS
-    // quorum options; persisting THIS request's `q.collected` against that row
-    // would cross-contaminate the winner's signature set, and reporting THIS
-    // request's `quorum_status` would misdescribe the stored row. So skip both
-    // and let the returned canonical row speak for itself.
+    // The quorum status describes THIS request's roster and approvals, which
+    // are on the row only if this caller won the insert. On the idempotent
+    // lost-race path the canonical row carries the winner's quorum, so report
+    // nothing rather than misdescribe it.
     let quorum_status = if won_insert {
-        if let Some(q) = &quorum_built {
-            quorum::store_quorum_signatures_tx(&mut tx, &id, &q.collected)
-                .await
-                .map_err(db_err)?;
-        }
-        quorum_built.as_ref().map(|q| q.status.clone())
+        quorum_built.map(|q| q.status)
     } else {
         None
     };

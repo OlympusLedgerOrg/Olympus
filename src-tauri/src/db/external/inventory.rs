@@ -124,9 +124,20 @@ use sqlx::postgres::PgConnection;
 /// must be present, since a NULL made the old regex clauses pass, and both
 /// `pq_signature` members must be JSON strings (`->>` renders a number as
 /// digits). The control run (0066 and 0067 applied, 0068 absent) reproduced
-/// the 0067 result above.
+/// the 0067 result above. The 0068 result was
+/// `13497db9d47648deedb3f7165b4eb104c0bd8856d586b8bd110973babcbf1aa5`
+/// (752 rows).
+///
+/// Regenerated 2026-12-10 for `0069_credential_drop_baby_jubjub` (ADR-0048
+/// step 3, post-quantum only; written as 0068 and renumbered when
+/// `0068_blake3_snapshot_tree` landed first), which drops the nine Baby
+/// Jubjub credential columns on `key_credentials` and the
+/// `credential_quorum_signatures` table — 752 inventory rows before,
+/// 728 after. Run with the documented helper against the verified
+/// PostgreSQL 15.16 package; the control run (0068 applied, 0069 absent)
+/// reproduced the 0068 result above exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "13497db9d47648deedb3f7165b4eb104c0bd8856d586b8bd110973babcbf1aa5";
+    "14c03a0da6480236dcf5d5aebf8c2ef2d0aa72f3dd491d3f61b5629fd73468fc";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

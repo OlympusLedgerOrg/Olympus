@@ -168,7 +168,7 @@ pub(super) async fn admin_create_user(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-    require_admin_auth(&headers, pool, &state.bjj_trusted_issuers).await?;
+    require_admin_auth(&headers, pool).await?;
 
     if body.role != "user" && body.role != "admin" {
         return Err(err(
@@ -563,7 +563,7 @@ pub(super) async fn admin_delete_user(
     // env-only operator key, so an admin-role key holder could create users
     // but not delete them (and the route 503'd entirely when no operator key
     // was configured). Aligning the gate removes that divergent policy.
-    require_admin_auth(&headers, pool, &state.bjj_trusted_issuers).await?;
+    require_admin_auth(&headers, pool).await?;
 
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE id = $1::text")
         .bind(user_id)

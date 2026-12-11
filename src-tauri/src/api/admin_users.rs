@@ -72,8 +72,7 @@ fn db_or_503(state: &AppState) -> Result<&sqlx::PgPool, ApiError> {
 /// at the next request.
 async fn require_admin_auth(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     let pool = db_or_503(state)?;
-    crate::api::middleware::auth::require_admin_auth(headers, pool, &state.bjj_trusted_issuers)
-        .await
+    crate::api::middleware::auth::require_admin_auth(headers, pool).await
 }
 
 const VALID_SCOPES: &[&str] = crate::api::middleware::auth::VALID_API_SCOPES;

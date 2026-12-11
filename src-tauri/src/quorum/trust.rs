@@ -356,7 +356,6 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
-    use crate::quorum::{quorum_cosign_message, verify_quorum};
     use crate::zk::proof::parse_fr;
 
     /// A trust-list key whose coordinates are the canonical big-endian bytes
@@ -644,13 +643,14 @@ mod tests {
         assert_eq!(cross_threshold.valid_signatures, 0);
     }
 
-    /// ADR-0041 §5 regression: all five quorum domains routed through the
-    /// shared verifier — SBT, checkpoint, rotation, recovery, genesis — are
+    /// ADR-0041 §5 regression: all four quorum domains routed through the
+    /// shared verifier — checkpoint, rotation, recovery, genesis — are
     /// pairwise non-replayable. One signer signs once in each domain over
     /// inputs derived from the same bytes; each signature satisfies its own
-    /// 1-of-1 domain and counts zero in the other four.
+    /// 1-of-1 domain and counts zero in the other three. (The SBT domain left
+    /// this verifier for SLH-DSA in ADR-0048 step 3.)
     #[test]
-    fn all_five_domains_are_pairwise_non_replayable() {
+    fn all_four_domains_are_pairwise_non_replayable() {
         let priv_key = [42u8; 32];
         let trust_key = trust_key_for(&priv_key);
         let quorum_signer = quorum_signer_from_trust_pubkey(&trust_key).expect("convert");
@@ -674,16 +674,6 @@ mod tests {
         let snap = snapshot();
 
         // One signature per domain, all by the same key.
-        let sbt_sig = {
-            let msg = quorum_cosign_message(&commit_id, 1, &signers);
-            let sig = baby_jubjub::sign(&priv_key, msg).expect("sign");
-            CollectedSignature {
-                signer: quorum_signer.clone(),
-                r8x: fr_to_decimal(&sig.r8x),
-                r8y: fr_to_decimal(&sig.r8y),
-                s: fr_to_decimal(&sig.s),
-            }
-        };
         let checkpoint_sig = crate::quorum::checkpoint::cosign_checkpoint(
             &priv_key, &chain_id, 1, &root, 1, &signers,
         )
@@ -695,8 +685,7 @@ mod tests {
                 .expect("sign");
         let genesis_sig = approve_trust_genesis(&priv_key, &snap, &recovery_policy).expect("sign");
 
-        let labelled: [(&str, &CollectedSignature); 5] = [
-            ("sbt", &sbt_sig),
+        let labelled: [(&str, &CollectedSignature); 4] = [
             ("checkpoint", &checkpoint_sig),
             ("rotation", &rotation_sig),
             ("recovery", &recovery_sig),
@@ -708,7 +697,6 @@ mod tests {
         let count_in_domain = |domain: &str, sig: &CollectedSignature| -> usize {
             let sigs = std::slice::from_ref(sig);
             match domain {
-                "sbt" => verify_quorum(&commit_id, &signers, 1, sigs).valid_signatures,
                 "checkpoint" => {
                     crate::quorum::checkpoint::verify_checkpoint_quorum(
                         &chain_id, 1, &root, &signers, 1, sigs,
@@ -775,15 +763,13 @@ mod tests {
         }
     }
 
-    /// Pin the exact `Fr` messages the SBT and checkpoint domains produce for
-    /// fixed inputs. The trust constructors share `verify_generic_quorum`
-    /// with these two domains, so this guards the "existing SBT and
-    /// checkpoint message construction and behavior remain unchanged"
-    /// half of ADR-0041 §5 at the message level — any refactor of the shared
-    /// core that perturbs either legacy message fails here loudly (the
-    /// committed cross-language golden vectors are the end-to-end half).
+    /// Pin the exact `Fr` message the checkpoint domain produces for fixed
+    /// inputs. The trust constructors share `verify_generic_quorum` with it,
+    /// so this guards the "existing checkpoint message construction and
+    /// behavior remain unchanged" half of ADR-0041 §5 at the message level —
+    /// any refactor of the shared core that perturbs it fails here loudly.
     #[test]
-    fn legacy_sbt_and_checkpoint_messages_are_unchanged_by_the_trust_domains() {
+    fn checkpoint_message_is_unchanged_by_the_trust_domains() {
         let signers = vec![
             QuorumSigner {
                 x: "7".into(),
@@ -794,11 +780,6 @@ mod tests {
                 y: "10".into(),
             },
         ];
-        let sbt = quorum_cosign_message(&[0x5Au8; 32], 2, &signers);
-        assert_eq!(
-            fr_to_decimal(&sbt),
-            "20192933143121735260623838180047851867270600891771514248241989857672050855723"
-        );
         let checkpoint = crate::quorum::checkpoint::checkpoint_quorum_message(
             &Fr::from(3u64),
             77,
