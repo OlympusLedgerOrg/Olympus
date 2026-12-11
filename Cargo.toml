@@ -55,15 +55,11 @@ exclude = [
 ]
 resolver = "2"
 
-# Backport of gtk-rs/gtk-rs-core#1343 (GHSA-wrw7-89jp-8q8g) onto the glib
-# 0.18.5 line that Tauri's webkit2gtk-4.1 / GTK 0.18 stack pins. The
-# vendored crate at `crates/glib-0.18.5-patched/` is byte-identical to
-# the upstream 0.18.5 release except for the 2-line fix in
-# `src/variant_iter.rs`. Retire this `[patch]` (and delete the vendored
-# crate) as soon as Tauri ships a webkit2gtk binding using glib ≥ 0.20.
-# See `crates/glib-0.18.5-patched/PROVENANCE.md` and issue #948.
+# The glib 0.18.5 patch (GHSA-wrw7-89jp-8q8g backport) is retired: the
+# Tauri fork's GTK4 / WebKitGTK 6 stack uses glib 0.22, so glib 0.18 is no
+# longer in the graph. The vendored `crates/glib-0.18.5-patched/` tree and its
+# provenance job can be deleted in a follow-up (issue #948).
 [patch.crates-io]
-glib = { path = "crates/glib-0.18.5-patched" }
 # ppv-lite86 0.2.20 leaves u64x4_generic::shuffle1230/shuffle3012 as
 # `unimplemented!()`, panicking ("not implemented") on the generic (non-x86)
 # path used by aarch64 — which breaks blake-hash/Blake-512 and thus BJJ keygen
