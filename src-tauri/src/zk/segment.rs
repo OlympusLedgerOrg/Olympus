@@ -608,11 +608,12 @@ pub(crate) fn pdf_object_is_structural_container(body: &[u8]) -> Option<bool> {
         i
     }
     /// Skip one value starting at `i`, tracking bracket depth iteratively and
-    /// honouring literal/hex strings and comments. `None` past the depth cap.
+    /// honouring literal/hex strings and comments. `None` for malformed values
+    /// or when the depth cap is exceeded.
     fn skip_value(b: &[u8], mut i: usize) -> Option<usize> {
         i = skip_ws_comments(b, i);
         match b.get(i) {
-            None => Some(i),
+            None | Some(b']' | b'>') => None,
             Some(b'/') => Some(name_end(b, i + 1)),
             Some(b'(') => {
                 i += 1;
@@ -631,42 +632,35 @@ pub(crate) fn pdf_object_is_structural_container(body: &[u8]) -> Option<bool> {
                         _ => i += 1,
                     }
                 }
-                Some(i)
+                (depth == 0).then_some(i)
             }
             Some(b'<') if b.get(i + 1) != Some(&b'<') => {
                 while i < b.len() && b[i] != b'>' {
                     i += 1;
                 }
-                Some((i + 1).min(b.len()))
+                (i < b.len()).then_some(i + 1)
             }
             Some(b'<') | Some(b'[') => {
+                let mut closers = [0; MAX_PDF_DICT_DEPTH];
                 let mut depth = 0usize;
                 while i < b.len() {
                     match b[i] {
                         b'<' if b.get(i + 1) == Some(&b'<') => {
+                            *closers.get_mut(depth)? = b'>';
                             depth += 1;
-                            if depth > MAX_PDF_DICT_DEPTH {
-                                return None;
-                            }
                             i += 2;
-                        }
-                        b'>' if b.get(i + 1) == Some(&b'>') => {
-                            depth = depth.checked_sub(1)?;
-                            i += 2;
-                            if depth == 0 {
-                                return Some(i);
-                            }
                         }
                         b'[' => {
+                            *closers.get_mut(depth)? = b']';
                             depth += 1;
-                            if depth > MAX_PDF_DICT_DEPTH {
-                                return None;
-                            }
                             i += 1;
                         }
-                        b']' => {
+                        c @ (b'>' | b']') => {
                             depth = depth.checked_sub(1)?;
-                            i += 1;
+                            if closers[depth] != c || (c == b'>' && b.get(i + 1) != Some(&b'>')) {
+                                return None;
+                            }
+                            i += if c == b'>' { 2 } else { 1 };
                             if depth == 0 {
                                 return Some(i);
                             }
@@ -708,11 +702,11 @@ pub(crate) fn pdf_object_is_structural_container(body: &[u8]) -> Option<bool> {
     }
 
     // No dictionary at all (a number, string, array, …) cannot be a container.
-    let Some(open) = body.windows(2).position(|w| w == b"<<") else {
+    let start = skip_ws_comments(body, 0);
+    if body.get(start..start + 2) != Some(b"<<") {
         return Some(false);
-    };
-    let open = open + 2;
-    let mut i = open;
+    }
+    let mut i = start + 2;
     let (mut type_container, mut has_n, mut has_first, mut has_w, mut has_size) =
         (false, false, false, false, false);
     loop {
@@ -737,11 +731,13 @@ pub(crate) fn pdf_object_is_structural_container(body: &[u8]) -> Option<bool> {
         let value_name = (body.get(vi) == Some(&b'/'))
             .then(|| decode_pdf_name(&body[vi + 1..name_end(body, vi + 1)]))
             .flatten();
-        let mut ve = vi;
+        let digits = vi + usize::from(body.get(vi) == Some(&b'+'));
+        let mut ve = digits;
         while ve < body.len() && body[ve].is_ascii_digit() {
             ve += 1;
         }
-        let bare_int = ve > vi && skip_value(body, vi) == Some(ve);
+        let next = skip_value(body, vi)?;
+        let bare_int = ve > digits && next == ve;
         match key.as_slice() {
             b"Type" => {
                 if matches!(value_name.as_deref(), Some(b"ObjStm") | Some(b"XRef")) {
@@ -754,7 +750,7 @@ pub(crate) fn pdf_object_is_structural_container(body: &[u8]) -> Option<bool> {
             b"Size" => has_size |= bare_int,
             _ => {}
         }
-        i = skip_value(body, ke)?;
+        i = next;
     }
 }
 
@@ -1212,6 +1208,8 @@ mod tests {
             b"<< /Type /Annot /Type /ObjStm /N 1 /First 4 >>",
             b"<< /Type 123 /Type /ObjStm /N 1 /First 4 >>",
             b"<< /N 1 /First 4 >>",
+            b" % ignored <<\r\n<< /N +1 /First +4 >>",
+            b"<< /Type /Annot /Type /ObjStm >>",
             b"<< /X << /Type /Annot >> /N 1 /First 4 >>",
             b"<< /Type /XRef /Size 7 /W [1 4 2] >>",
             b"<< /Size 7 /W [1 4 2] >>",
@@ -1234,12 +1232,41 @@ mod tests {
             b"<< /X << /Type /ObjStm >> >>",
             b"42",
             b"(a string)",
+            b"(a literal <<)",
+            b"% << /Type /ObjStm >>\n42",
+            b"<< /N +1 0 R /First +4 >>\nstream\nx\nendstream",
+            b"<< /N -1 /First +4 >>\nstream\nx\nendstream",
         ] {
             assert_eq!(
                 pdf_object_is_structural_container(body),
                 Some(false),
                 "content must not classify: {}",
                 String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    #[test]
+    fn structural_container_walk_checks_delimiters_and_depth() {
+        assert_eq!(
+            pdf_object_is_structural_container(b"<< /A [<< /B (text) >>] >>"),
+            Some(false)
+        );
+        for body in [&b"<< /A [>> >>"[..], b"<< /A << /B 1 ] >>", b"<< /A [1"] {
+            assert_eq!(
+                pdf_object_is_structural_container(body),
+                None,
+                "malformed value must be refused: {body:?}"
+            );
+        }
+        for depth in [MAX_PDF_DICT_DEPTH, MAX_PDF_DICT_DEPTH + 1] {
+            let mut body = b"<< /A ".to_vec();
+            body.extend(std::iter::repeat_n(b'[', depth));
+            body.extend(std::iter::repeat_n(b']', depth));
+            body.extend(b" >>");
+            assert_eq!(
+                pdf_object_is_structural_container(&body),
+                (depth == MAX_PDF_DICT_DEPTH).then_some(false)
             );
         }
     }

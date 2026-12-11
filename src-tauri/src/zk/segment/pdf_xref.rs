@@ -932,7 +932,7 @@ pub(crate) fn logical_objects(b: &[u8]) -> Result<BTreeMap<u32, (u16, Vec<u8>)>,
                     // to prevent. Reject.
                     None => {
                         return Err(malformed(format!(
-                            "object {obj_id}: dictionary nesting exceeds the parser cap"
+                            "object {obj_id}: dictionary could not be walked to exclude containers"
                         )));
                     }
                 }
@@ -1075,16 +1075,31 @@ fn prepare_rebuild(
     redacted_ids: &[u32],
 ) -> Result<(BTreeMap<u32, (u16, Vec<u8>)>, HashSet<u32>, Option<Vec<u8>>), SegmentError> {
     let bodies = logical_objects(bytes)?;
+    // The manifest and the rebuilt artifact must describe the same object set.
+    // An old manifest may also name a structural container excluded by extraction.
+    let mut manifest_ids = HashSet::with_capacity(manifest.segments.len());
+    for segment in &manifest.segments {
+        let id = segment.segment_id;
+        if !manifest_ids.insert(id) {
+            return Err(malformed(format!("duplicate object {id} in manifest")));
+        }
+        if !bodies.contains_key(&id) {
+            return Err(malformed(format!(
+                "object {id} present in manifest but not in the uploaded artifact"
+            )));
+        }
+    }
+    if bodies.len() != manifest_ids.len() {
+        return Err(malformed(
+            "logical object count differs from the committed manifest",
+        ));
+    }
     // Validate the redaction set against the committed manifest.
     for &id in redacted_ids {
-        if !manifest.segments.iter().any(|s| s.segment_id == id) {
+        if !manifest_ids.contains(&id) {
             return Err(SegmentError::UnknownSegment(id));
         }
-        let (_generation, body) = bodies.get(&id).ok_or_else(|| {
-            malformed(format!(
-                "object {id} present in manifest but not in the uploaded artifact"
-            ))
-        })?;
+        let (_generation, body) = &bodies[&id];
         // Fail closed BEFORE the rebuild if a selected object is the structural
         // skeleton (Catalog / Pages / Page): nulling it produces a corrupt PDF
         // rather than hiding content. See `segment::pdf_structural_object_type`.
@@ -1626,6 +1641,31 @@ mod tests {
             ModernPdfSegmenter.apply_redaction(&pdf, &m, &[999]),
             Err(SegmentError::UnknownSegment(999))
         ));
+    }
+
+    #[test]
+    fn both_rebuild_paths_require_the_same_object_set() {
+        let pdf = build_modern_pdf();
+        let manifest = ModernPdfSegmenter.extract(&pdf, SECRET).unwrap();
+        let mut missing = manifest.clone();
+        missing.segments.last_mut().unwrap().segment_id = u32::MAX;
+        let mut shorter = manifest.clone();
+        shorter.segments.pop();
+        for (stale, reason) in [
+            (missing, "not in the uploaded artifact"),
+            (shorter, "logical object count differs"),
+        ] {
+            for err in [
+                ModernPdfSegmenter
+                    .apply_redaction(&pdf, &stale, &[])
+                    .unwrap_err(),
+                ModernPdfSegmenter
+                    .apply_redaction_with_spans(&pdf, &stale, &[])
+                    .unwrap_err(),
+            ] {
+                assert!(err.to_string().contains(reason), "unexpected error: {err}");
+            }
+        }
     }
 
     #[test]

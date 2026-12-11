@@ -581,6 +581,44 @@ fn parse_xref_section(
     parse_trailer_info(b, c.i)
 }
 
+/// Validate the indirect-object header and locate its logical body.
+fn object_body_start(region: &[u8], obj_id: u32, generation: u16) -> Result<usize, PdfObjectError> {
+    let mut header = Cursor::new(region, 0);
+    let mismatch = || {
+        PdfObjectError::MalformedXref(format!(
+            "xref entry {obj_id} {generation} does not match its object header"
+        ))
+    };
+    if header.read_u64() != Some(obj_id as u64) || header.read_u64() != Some(generation as u64) {
+        return Err(mismatch());
+    }
+    header.skip_ws();
+    if !header.at_keyword(b"obj")
+        || region
+            .get(header.i + b"obj".len())
+            .is_some_and(|&c| !pdf_ws(c))
+    {
+        return Err(mismatch());
+    }
+    Ok(header.i + b"obj".len())
+}
+
+/// The committed span keeps its framing; only classification uses the body.
+fn is_structural_container(
+    region: &[u8],
+    obj_id: u32,
+    generation: u16,
+) -> Result<Option<bool>, PdfObjectError> {
+    let start = object_body_start(region, obj_id, generation)?;
+    let body = region
+        .strip_suffix(b"endobj")
+        .and_then(|region| region.get(start..))
+        .ok_or_else(|| {
+            PdfObjectError::MalformedXref(format!("object {obj_id}: missing body framing"))
+        })?;
+    Ok(crate::zk::segment::pdf_object_is_structural_container(body))
+}
+
 /// Find the `[start, end)` byte span of the indirect object whose header is at
 /// `offset`: from the header through the end of its `endobj` keyword.
 fn object_span(
@@ -608,22 +646,7 @@ fn object_span(
         obj_id,
         offset: offset as u64,
     };
-    let mut header = Cursor::new(region, 0);
-    if header.read_u64() != Some(obj_id as u64) || header.read_u64() != Some(generation as u64) {
-        return Err(PdfObjectError::MalformedXref(format!(
-            "xref entry {obj_id} {generation} does not match its object header"
-        )));
-    }
-    header.skip_ws();
-    if !header.at_keyword(b"obj")
-        || region
-            .get(header.i + b"obj".len())
-            .is_some_and(|&c| !pdf_ws(c))
-    {
-        return Err(PdfObjectError::MalformedXref(format!(
-            "xref entry {obj_id} {generation} does not match its object header"
-        )));
-    }
+    object_body_start(region, obj_id, generation)?;
     let first_endobj = find(region, b"endobj");
     // A content stream's binary payload may itself contain the bytes `endobj`.
     // If a `stream` token precedes the first `endobj`, the real object end is the
@@ -776,7 +799,7 @@ pub fn extract_object_spans(pdf_bytes: &[u8]) -> Result<Vec<ObjectSpan>, PdfObje
         // traditional path previously had no exclusion at all, so even a
         // properly typed container in the xref table leaked). Classification
         // is by shape, so a duplicate/absent/non-name `/Type` cannot shadow it.
-        match crate::zk::segment::pdf_object_is_structural_container(&pdf_bytes[start..end]) {
+        match is_structural_container(&pdf_bytes[start..end], obj_id, generation)? {
             Some(true) => continue,
             Some(false) => {}
             None => {
@@ -948,7 +971,7 @@ fn rebuild_redacted(
     // A manifest committed before the container exclusion (audit H1) may
     // still name an ObjStm/xref-stream container as a segment; emitting it
     // verbatim would leak packed plaintext even though extraction now
-    // excludes it. Fail closed — such a document must be re-ingested.
+    // excludes it. Fail closed without changing the existing commitment.
     for obj in &manifest.objects {
         let start = obj.byte_offset as usize;
         let end = start
@@ -958,13 +981,22 @@ fn rebuild_redacted(
                 obj_id: obj.obj_id,
                 offset: obj.byte_offset,
             })?;
-        if crate::zk::segment::pdf_object_is_structural_container(&pdf_bytes[start..end])
-            != Some(false)
-        {
-            return Err(PdfObjectError::MalformedXref(format!(
-                "manifest commits structural container object {}; re-ingest required",
-                obj.obj_id
-            )));
+        match is_structural_container(&pdf_bytes[start..end], obj.obj_id, obj.generation)? {
+            Some(false) => {}
+            Some(true) => {
+                return Err(PdfObjectError::MalformedXref(format!(
+                    "manifest commits structural container object {}; the existing record's \
+                     manifest cannot be rebuilt and its root remains unchanged. Upload the \
+                     document to a different shard to create a new record with a current manifest",
+                    obj.obj_id
+                )));
+            }
+            None => {
+                return Err(PdfObjectError::MalformedXref(format!(
+                    "object {}: dictionary could not be walked to exclude containers",
+                    obj.obj_id
+                )));
+            }
         }
     }
 
@@ -1300,6 +1332,21 @@ mod tests {
             );
             assert!(find(&artifact, b"5 0 obj").is_none(), "prefix {prefix:?}");
         }
+        let pdf = build("/Type /ObjStm", "");
+        let mut manifest = extract_objects(&pdf, TEST_BLIND_SECRET).unwrap();
+        let mut former_container = manifest.objects.last().unwrap().clone();
+        let start = find(&pdf, b"5 0 obj").unwrap();
+        let end = start + find(&pdf[start..], b"endobj").unwrap() + b"endobj".len();
+        former_container.obj_id = 5;
+        former_container.byte_offset = start as u64;
+        former_container.byte_length = (end - start) as u64;
+        manifest.objects.push(former_container);
+        let err = apply_redaction(&pdf, &manifest, &[4])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("its root remains unchanged"), "{err}");
+        assert!(err.contains("different shard"), "{err}");
+
         for (extra, needle) in [(" /XRefStm 0", "XRefStm"), (" /Encrypt 5 0 R", "Encrypt")] {
             match extract_object_spans(&build("/Type /ObjStm", extra)) {
                 Err(PdfObjectError::MalformedXref(m)) => {

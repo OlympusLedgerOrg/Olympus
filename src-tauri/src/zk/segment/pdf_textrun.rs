@@ -827,6 +827,17 @@ impl Segmenter for PdfTextRunSegmenter {
             gidx += co.words.len() as u32;
         }
 
+        // Refuse extra live segments as well as missing ones. Check the word
+        // and container counts separately so they cannot cancel each other out.
+        let expected_words = word_count as usize;
+        if word_pos.len() != expected_words
+            || new_bodies.len() != manifest.segments.len() - expected_words
+        {
+            return Err(malformed(
+                "live segment counts differ from the committed manifest",
+            ));
+        }
+
         // No object-level redaction — the content is already blanked in new_bodies.
         let (artifact, obj_spans) =
             rebuild_traditional_with_spans(&new_bodies, &HashSet::new(), root_ref.as_deref())?;
@@ -1739,6 +1750,20 @@ mod tests {
         assert_eq!(&art[off..off + len], b"0000000000");
         assert_eq!(len, 10, "length-preserving: no reflow");
         assert!(!art.windows(10).any(|w| w == b"48656c6c6f"));
+    }
+
+    #[test]
+    fn word_rebuild_rejects_extra_live_container_segments() {
+        let pdf = build_text_pdf(b"BT /F1 12 Tf 72 720 Td (alpha beta) Tj ET");
+        let mut manifest = PdfTextRunSegmenter.extract(&pdf, SECRET).unwrap();
+        assert!(manifest.segments.pop().unwrap().label.is_some());
+        let err = PdfTextRunSegmenter
+            .apply_redaction_with_spans(&pdf, &manifest, &[0])
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("live segment counts differ"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
