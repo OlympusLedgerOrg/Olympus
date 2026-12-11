@@ -382,4 +382,19 @@ mod tests {
         };
         assert!(verify_checkpoint_pq(&pk, &digests, &signed).is_err());
     }
+
+    #[test]
+    fn reason_codes_are_stable() {
+        use PersistenceChallengeV2Error as E;
+        let pinned = [
+            (E::ReasonMismatch, "reason_mismatch"),
+            (E::MalformedPublicKey, "malformed_public_key"),
+            (E::KeyIdMismatch, "key_id_mismatch"),
+            (E::MalformedSignature, "malformed_signature"),
+            (E::InvalidSignature, "invalid_signature"),
+        ];
+        for (error, code) in pinned {
+            assert_eq!(error.code(), code, "{error:?}");
+        }
+    }
 }
