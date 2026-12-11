@@ -98,7 +98,7 @@ record_id, version)`; an inclusion proof folds the leaf to `manifest_root`.
   `manifest_root`. A verifier establishes the expected root by hashing the
   ledger-anchored manifest blob and checking that its `content_hash` is the
   committed one. The root is only as trustworthy as that anchor. One command
-  does both offline: `olympus verify <ledger-proof.json> --manifest <blob>`;
+  does both offline: `olympus verify <ledger-proof.json> --manifest <blob> --authority-key <x>,<y>`;
   a node is needed only to fetch the proof.
 - **Version link.** `parent` + `diff_root` give a structural link. The
   record-level guarantee is on demand: each removed record has an inclusion
@@ -207,7 +207,7 @@ answer is evidence, not a compliance conclusion.
 
 1. Fetch the anchored manifest blob and the ledger proof for its `content_hash`
    (`olympus fetch --hash <content_hash> --server <url>`), then bind them
-   offline: `olympus verify <ledger-proof.json> --manifest <blob>`. The command
+   offline: `olympus verify <ledger-proof.json> --manifest <blob> --authority-key <x>,<y>`. The command
    recomputes BLAKE3 over the blob and refuses it unless the digest equals the
    proof's `content_hash` — a field the snapshot signature covers — before it
    reports the manifest root. The Python SDK performs the same check as
@@ -265,7 +265,9 @@ That is the `blake3::hash(&bytes)` the node computes for `/ingest/files`
 (`src-tauri/src/api/ingest/files/route.rs`), so comparing it with the ledger
 record is the whole of the blob↔anchor check. Fetching the ledger proof needs a
 node, but binding it to a blob does not: `olympus verify <ledger-proof.json>
---manifest m1.json` refuses the manifest unless its BLAKE3 equals the proof's
+--manifest m1.json --authority-key <x>,<y>` (the pinned ledger authority
+public key, obtained out of band; the bundle-embedded key is never trusted)
+refuses the manifest unless its BLAKE3 equals the proof's
 `content_hash`, and only then reports `manifest_root`. Everything below needs
 no node at all.
 

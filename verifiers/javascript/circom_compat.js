@@ -127,10 +127,25 @@ function bjjOnCurve(P) {
   return modP(BJJ_A * x2 + y2 - 1n - modP(BJJ_D * x2 * y2)) === 0n;
 }
 
+function bjjCanonical(P) {
+  return (
+    Array.isArray(P) &&
+    P.length === 2 &&
+    typeof P[0] === "bigint" &&
+    typeof P[1] === "bigint" &&
+    P[0] >= 0n &&
+    P[0] < BN254_R &&
+    P[1] >= 0n &&
+    P[1] < BN254_R
+  );
+}
+
 function bjjInPrimeSubgroup(P) {
-  if (!bjjOnCurve(P)) return false;
+  // Canonical coordinates first: aliases like (p, 1) must not reduce to the
+  // identity and slip past (audit Slice 3, H1/M2).
+  if (!bjjCanonical(P) || !bjjOnCurve(P)) return false;
   const multiplied = bjjMulUnbounded(P, BJJ_L);
-  return multiplied[0] === 0n && multiplied[1] === 1n && !(modP(P[0]) === 0n && modP(P[1]) === 1n);
+  return multiplied[0] === 0n && multiplied[1] === 1n && !(P[0] === 0n && P[1] === 1n);
 }
 
 function poseidon(inputs) {
@@ -209,9 +224,12 @@ class Eddsa {
   verifyPoseidon(msg, sig, A) {
     if (typeof sig !== "object" || sig === null) return false;
     if (!Array.isArray(sig.R8) || sig.R8.length !== 2) return false;
-    if (!bjjOnCurve(sig.R8)) return false;
+    // Subgroup + identity + canonical-coordinate guards on both points:
+    // without them an order-2/identity/alias A forges any message with
+    // s = 42, R8 = 42*B8 (audit Slice 3, M2).
+    if (!bjjInPrimeSubgroup(sig.R8)) return false;
     if (!Array.isArray(A) || A.length !== 2) return false;
-    if (!bjjOnCurve(A)) return false;
+    if (!bjjInPrimeSubgroup(A)) return false;
     const S = BigInt(sig.S);
     if (S < 0n || S >= BJJ_L) return false;
 

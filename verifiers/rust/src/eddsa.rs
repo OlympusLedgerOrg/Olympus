@@ -341,4 +341,48 @@ mod tests {
             "identity pubkey must be rejected (would otherwise forge any message)"
         );
     }
+
+    /// Audit Slice 3, H1: order-2 and identity-alias pubkeys forged any
+    /// message (`s = 42`, `R8 = 42*G`) because the subgroup test reduced
+    /// `l mod l`. All must now be refused as pubkeys; a torsion `R8` too.
+    #[test]
+    fn torsion_and_alias_pubkey_forgeries_are_refused() {
+        let curve = Curve::baby_jubjub();
+        let s = BigUint::from(42u32);
+        let sig = Signature {
+            r8: curve.scalar_mul(&curve.g, &s),
+            s: s.clone(),
+        };
+        let msg = BigUint::from(12345u32);
+        let forged_keys = [
+            Point {
+                x: BigUint::from(0u32),
+                y: &curve.p - 1u32,
+            },
+            Point {
+                x: curve.p.clone(),
+                y: BigUint::from(1u32),
+            },
+            Point {
+                x: BigUint::from(0u32),
+                y: &curve.p + 1u32,
+            },
+        ];
+        for pk in &forged_keys {
+            assert_eq!(
+                verify(&curve, pk, &sig, &msg),
+                Err(EddsaError::PubkeyNotInSubgroup),
+                "torsion/alias pubkey {pk:?} must be rejected"
+            );
+        }
+        let torsion_r8 = Signature {
+            r8: forged_keys[0].clone(),
+            s,
+        };
+        assert_eq!(
+            verify(&curve, &curve.g, &torsion_r8, &msg),
+            Err(EddsaError::R8NotInSubgroup),
+            "torsion R8 must be rejected"
+        );
+    }
 }
