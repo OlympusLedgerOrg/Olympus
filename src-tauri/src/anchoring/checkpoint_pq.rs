@@ -197,8 +197,8 @@ enum PinLookup {
     Absent(String),
 }
 
-/// One operator pin: its free-form label, the pinned public key, and its
-/// optional validity window.
+/// One operator pin: its label (the key ID of its key, in lowercase hex), the
+/// pinned public key, and its optional validity window.
 type Pin = (String, [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], PinWindow);
 
 /// A pin's validity window in Unix seconds, both ends inclusive and optional.
@@ -238,11 +238,12 @@ struct RawWindowedPin {
     valid_until: Option<i64>,
 }
 
-/// The raw pin map: label -> public key hex or `{"public_key", "valid_from",
-/// "valid_until"}`. `None` (or a blank value) means unset.
+/// The raw pin map: key ID hex -> public key hex or `{"public_key",
+/// "valid_from", "valid_until"}`. `None` (or a blank value) means unset.
 /// `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a JSON object whose values are
-/// pinned SLH-DSA public keys in hex, optionally with a validity window. Keys
-/// are looked up by key ID, so a label is free-form.
+/// pinned SLH-DSA public keys in hex, optionally with a validity window, each
+/// under its own key ID (ADR-0041's pin-file rule, shared with
+/// `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`).
 fn raw_pins(
     config: Option<&str>,
 ) -> Result<Option<std::collections::BTreeMap<String, RawPin>>, String> {
@@ -282,8 +283,17 @@ fn parse_pins(config: Option<&str>) -> Result<Option<Vec<Pin>>, String> {
                     ));
                 }
             }
-            decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(&key, "pinned checkpoint PQ key")
-                .map(|key| (label, key, window))
+            let key =
+                decode_hex::<SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN>(&key, "pinned checkpoint PQ key")?;
+            // The label names the key, so an operator reading the pin list
+            // sees the same identifier that checkpoints, peers and logs use.
+            if label != hex::encode(olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&key)) {
+                return Err(format!(
+                    "pinned checkpoint PQ key {label}: the label is not the key ID of its \
+                     public key"
+                ));
+            }
+            Ok((label, key, window))
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
@@ -450,11 +460,16 @@ mod tests {
         assert!(error.contains("valid UTF-8"), "{error}");
     }
 
-    /// A pin resolves by key ID whatever its label, and wins over the local key.
+    /// The label a pin must carry: its key's ID in lowercase hex.
+    fn label(key: &[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]) -> String {
+        hex::encode(key_id(key))
+    }
+
+    /// A pin resolves by key ID, and wins over the local key.
     #[test]
     fn pins_resolve_by_key_id() {
         let pinned = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
-        let config = format!(r#"{{"any-label":"{}"}}"#, hex::encode(pinned));
+        let config = format!(r#"{{"{}":"{}"}}"#, label(&pinned), hex::encode(pinned));
         let local = test_public_key();
         assert_eq!(
             trusted_key_for_own_with_config(Some(&config), Some(&local), &key_id(&pinned)).unwrap(),
@@ -470,14 +485,56 @@ mod tests {
     /// them all, so a broken entry can never read as "not pinned".
     #[test]
     fn a_malformed_pin_fails_lookup_by_key_id() {
+        let good = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
         let config = format!(
-            r#"{{"good":"{}","broken":"not-hex"}}"#,
-            "0a".repeat(SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN)
+            r#"{{"{}":"{}","broken":"not-hex"}}"#,
+            label(&good),
+            hex::encode(good)
         );
-        let err = lookup_pin_by_key_id(Some(&config), &[0; 32])
+        let err = lookup_pin_by_key_id(Some(&config), &key_id(&good))
             .err()
             .expect("the malformed entry is an error");
-        assert!(err.contains("pinned checkpoint PQ key"), "{err}");
+        assert_eq!(
+            err,
+            format!(
+                "pinned checkpoint PQ key must be {} lowercase hexadecimal characters",
+                2 * SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN
+            )
+        );
+    }
+
+    /// A pin's label must be its key's ID: another key's ID, a free-form
+    /// name or uppercase hex is a configuration error, even for a lookup of
+    /// some other key, so a mislabelled list never half-loads.
+    #[test]
+    fn a_pin_label_must_be_its_key_id() {
+        let a = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let b = [0x0b; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        for wrong in [
+            label(&b),
+            "checkpoint-signer".to_owned(),
+            label(&a).to_uppercase(),
+        ] {
+            let config = format!(r#"{{"{wrong}":"{}"}}"#, hex::encode(a));
+            for lookup in [key_id(&a), key_id(&b)] {
+                let err = lookup_pin_by_key_id(Some(&config), &lookup)
+                    .err()
+                    .expect("a mislabelled pin is an error");
+                assert_eq!(
+                    err,
+                    format!(
+                        "pinned checkpoint PQ key {wrong}: the label is not the key ID of its \
+                         public key"
+                    )
+                );
+            }
+        }
+        // Positive control: the same key under its own ID resolves.
+        let config = format!(r#"{{"{}":"{}"}}"#, label(&a), hex::encode(a));
+        assert!(matches!(
+            lookup_pin_by_key_id(Some(&config), &key_id(&a)).unwrap(),
+            PinLookup::Pinned(key, _) if key == a
+        ));
     }
 
     /// A pin may carry a validity window; a bare key is unbounded. Only a
@@ -488,8 +545,10 @@ mod tests {
         let a = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
         let b = [0x0b; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
         let config = format!(
-            r#"{{"bare":"{}","windowed":{{"public_key":"{}","valid_from":100,"valid_until":200}}}}"#,
+            r#"{{"{}":"{}","{}":{{"public_key":"{}","valid_from":100,"valid_until":200}}}}"#,
+            label(&a),
             hex::encode(a),
+            label(&b),
             hex::encode(b)
         );
         let at = |id: &[u8; 32], t| pinned_in_window_with_config(Some(&config), id, t).unwrap();
@@ -507,13 +566,15 @@ mod tests {
         );
 
         let inverted = format!(
-            r#"{{"w":{{"public_key":"{}","valid_from":2,"valid_until":1}}}}"#,
+            r#"{{"{}":{{"public_key":"{}","valid_from":2,"valid_until":1}}}}"#,
+            label(&b),
             hex::encode(b)
         );
         let e = pinned_in_window_with_config(Some(&inverted), &key_id(&b), 1).unwrap_err();
         assert!(e.contains("valid_from is after valid_until"), "{e}");
         let unknown = format!(
-            r#"{{"w":{{"public_key":"{}","roles":[]}}}}"#,
+            r#"{{"{}":{{"public_key":"{}","roles":[]}}}}"#,
+            label(&b),
             hex::encode(b)
         );
         let e = pinned_in_window_with_config(Some(&unknown), &key_id(&b), 1).unwrap_err();

@@ -155,8 +155,13 @@ use sqlx::postgres::PgConnection;
 /// with their keys, foreign keys and CHECKs — 738 inventory rows before, 757
 /// after. The control run (0070 applied, 0071 absent) reproduced the 0070
 /// result above.
+///
+/// Regenerated 2026-12-11 for `0072_drop_peer_cosign_policy` (ADR-0048 step
+/// 4, PR 8d). It drops `peer_nodes.cosign_credential_types` and its CHECK —
+/// 757 inventory rows before, 755 after. The control run (0071 applied, 0072
+/// absent) reproduced the 0071 result above.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "f0b66595f107fb00c129fae0ba7f7483fc0dc3e36527c158fdbd5df4fd8b7971";
+    "7e1bfa5d1b29d0bc7f57b5b1a9451e3e0f0133c00ce0821dd27f6ad709a1d11e";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {
