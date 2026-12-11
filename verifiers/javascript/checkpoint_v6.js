@@ -156,14 +156,17 @@ function checkSignature(cp, trustedPublicKey, signerKeyId, signature) {
   if (!(signature instanceof Uint8Array) || signature.length !== SIGNATURE_LEN) {
     fail("malformed_signature", `the signature must be ${SIGNATURE_LEN} bytes`);
   }
+  // Compute the signed message outside the try: a digest-construction
+  // failure (for example a negative signed_at_unix, which u64be refuses)
+  // is a malformed checkpoint, not an invalid signature, and must not be
+  // swallowed into `invalid_signature`. Only the verification itself is
+  // mapped to a boolean verdict.
+  const message = pqMessage(signerKeyId, digests(cp));
   let ok;
   try {
-    ok = slh_dsa_sha2_256s.verify(
-      signature,
-      pqMessage(signerKeyId, digests(cp)),
-      trustedPublicKey,
-      { context: PQ_DOMAIN_V1 },
-    );
+    ok = slh_dsa_sha2_256s.verify(signature, message, trustedPublicKey, {
+      context: PQ_DOMAIN_V1,
+    });
   } catch {
     ok = false;
   }
@@ -195,10 +198,21 @@ function verifyCheckpoint(
   signerKeyId,
   signature,
 ) {
-  const size = Number(cp.size);
-  if (size === 0) throw new CheckpointV6Error("empty_checkpoint", "checkpoint covers no records");
+  // Keep the size exact (number, BigInt or decimal string): Number(cp.size)
+  // rounds a u64 size before the tree checks see it. The append index is
+  // size - 1 in the same exact arithmetic, so an out-of-range size still
+  // fails the shape check as `append:index_mismatch`, matching the other
+  // verifiers, instead of comparing against a rounded index.
+  const size =
+    typeof cp.size === "bigint" ||
+    Number.isInteger(cp.size) ||
+    (typeof cp.size === "string" && /^-?[0-9]+$/.test(cp.size))
+      ? BigInt(cp.size)
+      : cp.size;
+  if (size === 0n) throw new CheckpointV6Error("empty_checkpoint", "checkpoint covers no records");
+  const index = typeof size === "bigint" ? size - 1n : size - 1;
   treeStep("append", () =>
-    tree.verifyAppend(appendLeaf, siblings, bits, size - 1, size, cp.priorRoot, cp.snapshotRoot),
+    tree.verifyAppend(appendLeaf, siblings, bits, index, cp.size, cp.priorRoot, cp.snapshotRoot),
   );
   checkSignature(cp, trustedPublicKey, signerKeyId, signature);
 }
@@ -218,7 +232,7 @@ function verifyRecord(
   signature,
 ) {
   treeStep("record", () =>
-    tree.verifyInclusion(recordLeaf, siblings, bits, index, Number(cp.size), cp.snapshotRoot),
+    tree.verifyInclusion(recordLeaf, siblings, bits, index, cp.size, cp.snapshotRoot),
   );
   checkSignature(cp, trustedPublicKey, signerKeyId, signature);
 }

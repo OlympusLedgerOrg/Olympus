@@ -756,7 +756,7 @@
         "verdict": "REJECT",
         "code": "record:size_too_large"
       },
-      "status": "pending-js-fix",
+      "status": "locked",
       "note": "Python/Rust REJECT record:size_too_large; JS on main throws MALFORMED (Number(size) rounds u64 max). Expectation assumes the parallel JS integer-width fix."
     },
     {
@@ -892,7 +892,7 @@
         "verdict": "MALFORMED",
         "code": null
       },
-      "status": "pending-js-fix",
+      "status": "locked",
       "note": "Python/Rust MALFORMED (not a u64); JS on main REJECTs signature:invalid_signature because checkSignature's catch-all swallows the u64be RangeError. Expectation assumes the parallel JS fix narrowing that catch."
     },
     {
@@ -2015,7 +2015,7 @@
         "code": null
       },
       "expect_detail": "exit 2",
-      "status": "pending-js-fix",
+      "status": "locked",
       "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). File order v5 then v6 (last-wins parser sees valid v6 and may ACCEPT). JS bundle parser on main does not reject duplicate JSON keys (N28b/N28d ACCEPT, N28c REJECTs at the digests step); expectation assumes the parallel JS duplicate-key fix."
     },
     {
@@ -2034,7 +2034,7 @@
         "code": null
       },
       "expect_detail": "exit 2",
-      "status": "pending-js-fix",
+      "status": "locked",
       "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Nested checkpoint.size duplicated 5 then 6. JS bundle parser on main does not reject duplicate JSON keys (N28b/N28d ACCEPT, N28c REJECTs at the digests step); expectation assumes the parallel JS duplicate-key fix."
     },
     {
@@ -2053,7 +2053,7 @@
         "code": null
       },
       "expect_detail": "exit 2",
-      "status": "pending-js-fix",
+      "status": "locked",
       "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Nested checkpoint.size duplicated 6 then 5 (last-wins parser sees valid 5 and may ACCEPT). JS bundle parser on main does not reject duplicate JSON keys (N28b/N28d ACCEPT, N28c REJECTs at the digests step); expectation assumes the parallel JS duplicate-key fix."
     },
     {
