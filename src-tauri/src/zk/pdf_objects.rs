@@ -426,6 +426,24 @@ fn parse_trailer_info(b: &[u8], from: usize) -> Result<TrailerInfo, PdfObjectErr
         })?;
         i = skip_pdf_ws_comments(b, key_end);
         match key.as_slice() {
+            // Hybrid files keep compressed objects reachable only through the
+            // `/XRefStm` cross-reference stream, which this segmenter does not
+            // walk: committing the table objects alone would silently drop
+            // (and, before the container exclusion, re-emit) packed content.
+            // Reject so dispatch falls through to the modern segmenter / chunk
+            // fallback instead of committing a partial document (audit H1).
+            b"XRefStm" => {
+                return Err(PdfObjectError::MalformedXref(
+                    "hybrid PDF trailer /XRefStm is not handled by the traditional segmenter"
+                        .into(),
+                ));
+            }
+            // Encrypted input cannot be segmented soundly by byte rules.
+            b"Encrypt" => {
+                return Err(PdfObjectError::MalformedXref(
+                    "encrypted PDF trailer /Encrypt is not segmentable".into(),
+                ));
+            }
             b"Prev" => {
                 if saw_prev {
                     return Err(PdfObjectError::MalformedXref(
@@ -751,6 +769,22 @@ pub fn extract_object_spans(pdf_bytes: &[u8]) -> Result<Vec<ObjectSpan>, PdfObje
             ),
         };
         let (start, end) = object_span(pdf_bytes, obj_id, generation, offset, scan_end)?;
+        // Structural containers (ObjStm / xref stream) are never committed or
+        // re-emitted, in this path exactly as in the modern one: re-emitting a
+        // container verbatim carries a redacted member's packed plaintext
+        // through inside its compressed stream (audit Slice 2 H1 — the
+        // traditional path previously had no exclusion at all, so even a
+        // properly typed container in the xref table leaked). Classification
+        // is by shape, so a duplicate/absent/non-name `/Type` cannot shadow it.
+        match crate::zk::segment::pdf_object_is_structural_container(&pdf_bytes[start..end]) {
+            Some(true) => continue,
+            Some(false) => {}
+            None => {
+                return Err(PdfObjectError::MalformedXref(format!(
+                    "object {obj_id}: dictionary could not be walked to exclude containers"
+                )));
+            }
+        }
         spans.push(ObjectSpan {
             obj_id,
             generation,
@@ -908,6 +942,29 @@ fn rebuild_redacted(
         let body = &pdf_bytes[start..end];
         if let Some(kind) = crate::zk::segment::pdf_structural_object_type(body) {
             return Err(PdfObjectError::StructuralObject { obj_id: id, kind });
+        }
+    }
+
+    // A manifest committed before the container exclusion (audit H1) may
+    // still name an ObjStm/xref-stream container as a segment; emitting it
+    // verbatim would leak packed plaintext even though extraction now
+    // excludes it. Fail closed — such a document must be re-ingested.
+    for obj in &manifest.objects {
+        let start = obj.byte_offset as usize;
+        let end = start
+            .checked_add(obj.byte_length as usize)
+            .filter(|&end| end <= pdf_bytes.len())
+            .ok_or(PdfObjectError::ObjectOutOfBounds {
+                obj_id: obj.obj_id,
+                offset: obj.byte_offset,
+            })?;
+        if crate::zk::segment::pdf_object_is_structural_container(&pdf_bytes[start..end])
+            != Some(false)
+        {
+            return Err(PdfObjectError::MalformedXref(format!(
+                "manifest commits structural container object {}; re-ingest required",
+                obj.obj_id
+            )));
         }
     }
 
@@ -1186,6 +1243,71 @@ mod tests {
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
         ])
+    }
+
+    /// Audit Slice 2 H1 (traditional path): an ObjStm-shaped container in the
+    /// xref table — properly typed or `/Type`-shadowed — is never committed
+    /// or re-emitted, and hybrid `/XRefStm` / encrypted `/Encrypt` trailers
+    /// are rejected fail-closed instead of silently committed.
+    #[test]
+    fn traditional_container_is_excluded_and_hybrid_encrypt_rejected() {
+        fn build(dict_prefix: &str, trailer_extra: &str) -> Vec<u8> {
+            let secret = "H1SECRET-plaintext";
+            let bodies: Vec<Vec<u8>> = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".to_vec(),
+                format!("<< /Type /Annot /Contents ({secret}) >>").into_bytes(),
+                format!(
+                    "<< {dict_prefix} /N 1 /First 4 /Length 64 >>\nstream\n\
+                     4 0 << /Type /Annot /Contents ({secret}) >>\nendstream"
+                )
+                .into_bytes(),
+            ];
+            let mut buf = b"%PDF-1.7\n".to_vec();
+            let mut offsets = Vec::new();
+            for (i, body) in bodies.iter().enumerate() {
+                offsets.push(buf.len());
+                buf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+                buf.extend_from_slice(body);
+                buf.extend_from_slice(b"\nendobj\n");
+            }
+            let xref_off = buf.len();
+            buf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+            for off in &offsets {
+                buf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+            }
+            buf.extend_from_slice(
+                format!(
+                    "trailer\n<< /Size 6 /Root 1 0 R{trailer_extra} >>\n\
+                     startxref\n{xref_off}\n%%EOF\n"
+                )
+                .as_bytes(),
+            );
+            buf
+        }
+
+        for prefix in ["/Type /ObjStm", "/Type /Annot /Type /ObjStm", ""] {
+            let pdf = build(prefix, "");
+            let spans = extract_object_spans(&pdf).unwrap();
+            let ids: Vec<u32> = spans.iter().map(|s| s.obj_id).collect();
+            assert_eq!(ids, vec![1, 2, 3, 4], "prefix {prefix:?}");
+            let manifest = extract_objects(&pdf, TEST_BLIND_SECRET).unwrap();
+            let artifact = apply_redaction(&pdf, &manifest, &[4]).unwrap();
+            assert!(
+                find(&artifact, b"H1SECRET-plaintext").is_none(),
+                "prefix {prefix:?}"
+            );
+            assert!(find(&artifact, b"5 0 obj").is_none(), "prefix {prefix:?}");
+        }
+        for (extra, needle) in [(" /XRefStm 0", "XRefStm"), (" /Encrypt 5 0 R", "Encrypt")] {
+            match extract_object_spans(&build("/Type /ObjStm", extra)) {
+                Err(PdfObjectError::MalformedXref(m)) => {
+                    assert!(m.contains(needle), "unexpected reason: {m}")
+                }
+                other => panic!("expected MalformedXref for {extra}, got {other:?}"),
+            }
+        }
     }
 
     #[test]

@@ -589,6 +589,15 @@ fn parse_xref_stream(
         }
         let (ds, de) = dict_slice(b, off).ok_or_else(|| malformed("xref stream: no dict"))?;
         let dict = &b[ds..de];
+        // Encrypted input cannot be segmented soundly by byte rules: object
+        // bodies are ciphertext, so committing/redacting them as plaintext
+        // segments would misrepresent the document. Reject fail-closed
+        // (audit Slice 2 H1); the caller routes to the chunk fallback.
+        if dict_outer_value(dict, b"Encrypt")?.is_some() {
+            return Err(malformed(
+                "encrypted PDF (/Encrypt in xref stream dictionary) is not segmentable",
+            ));
+        }
         if !crate::zk::segment::pdf_object_type_name(&b[off..de + 2]).is(b"XRef") {
             return Err(malformed("startxref does not point at an /XRef stream"));
         }
@@ -911,18 +920,21 @@ pub(crate) fn logical_objects(b: &[u8]) -> Result<BTreeMap<u32, (u16, Vec<u8>)>,
                 // Every active ObjStm is a structural container, even when all of
                 // its old type-2 members were shadowed by newer direct/free xref
                 // entries. Re-emitting such an unreferenced container verbatim
-                // would otherwise leak the shadowed plaintext.
-                let ty = crate::zk::segment::pdf_object_type_name(body);
-                if ty.is(b"ObjStm") || ty.is(b"XRef") {
-                    continue;
-                }
-                // An object whose dictionary we could not walk cannot be shown to
-                // be a non-container, and treating it as content would re-emit it
-                // verbatim — the leak this check exists to prevent. Reject.
-                if ty == crate::zk::segment::PdfObjectType::Unparseable {
-                    return Err(malformed(format!(
-                        "object {obj_id}: dictionary nesting exceeds the parser cap"
-                    )));
+                // would otherwise leak the shadowed plaintext. Classification is
+                // by shape, not first `/Type` (audit Slice 2 H1): a duplicate,
+                // absent, or non-name `/Type` cannot shadow the container shape.
+                match crate::zk::segment::pdf_object_is_structural_container(body) {
+                    Some(true) => continue,
+                    Some(false) => {}
+                    // An object whose dictionary we could not walk cannot be
+                    // shown to be a non-container, and treating it as content
+                    // would re-emit it verbatim — the leak this check exists
+                    // to prevent. Reject.
+                    None => {
+                        return Err(malformed(format!(
+                            "object {obj_id}: dictionary nesting exceeds the parser cap"
+                        )));
+                    }
                 }
                 bodies.insert(obj_id, (generation, body.to_vec()));
             }
@@ -1365,6 +1377,96 @@ mod tests {
         assert!(find(&artifact, b"Obj#53tm").is_none());
         assert!(find(&artifact, b"shadowed-plaintext").is_none());
         assert!(find(&artifact, b"3 0 obj\nnull\nendobj").is_some());
+    }
+
+    /// Audit Slice 2 H1 (modern path): a shadowed ObjStm container packing a
+    /// copy of the redacted object must be excluded however its `/Type` is
+    /// shadowed — duplicate benign-first, absent, non-name first, or nested.
+    /// Before the shape-based exclusion each variant was committed as segment
+    /// 5 and re-emitted verbatim, leaking the secret inside its stream.
+    #[test]
+    fn shadowed_container_variants_are_never_committed_or_reemitted() {
+        for dict_prefix in [
+            "/Type /ObjStm",
+            "/Type /Annot /Type /ObjStm",
+            "",
+            "/Type 123 /Type /ObjStm",
+            "/X << /Type /Annot >>",
+        ] {
+            let secret = b"H1SECRET-plaintext";
+            let packed = format!(
+                "4 0 << /Type /Annot /Contents ({}) >>",
+                String::from_utf8_lossy(secret)
+            );
+            let compressed = zlib(packed.as_bytes());
+            let mut buf = b"%PDF-1.7\n".to_vec();
+            let mut offsets = Vec::new();
+            for body in [
+                "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+                "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".to_string(),
+                format!(
+                    "<< /Type /Annot /Contents ({}) >>",
+                    String::from_utf8_lossy(secret)
+                ),
+            ] {
+                offsets.push(buf.len());
+                buf.extend_from_slice(
+                    format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).as_bytes(),
+                );
+            }
+            offsets.push(buf.len());
+            buf.extend_from_slice(
+                format!(
+                    "5 0 obj\n<< {dict_prefix} /N 1 /First 4 /Length {} \
+                     /Filter /FlateDecode >>\nstream\n",
+                    compressed.len()
+                )
+                .as_bytes(),
+            );
+            buf.extend_from_slice(&compressed);
+            buf.extend_from_slice(b"\nendstream\nendobj\n");
+            let xref_off = buf.len();
+            let mut rows = Vec::new();
+            let mut push = |t: u8, f2: u32, f3: u16| {
+                rows.push(t);
+                rows.extend_from_slice(&f2.to_be_bytes());
+                rows.extend_from_slice(&f3.to_be_bytes());
+            };
+            push(0, 0, 65535);
+            for off in &offsets {
+                push(1, *off as u32, 0);
+            }
+            push(1, xref_off as u32, 0);
+            let xref = zlib(&rows);
+            buf.extend_from_slice(
+                format!(
+                    "6 0 obj\n<< /Type /XRef /Size 7 /W [1 4 2] /Root 1 0 R \
+                     /Length {} /Filter /FlateDecode >>\nstream\n",
+                    xref.len()
+                )
+                .as_bytes(),
+            );
+            buf.extend_from_slice(&xref);
+            buf.extend_from_slice(b"\nendstream\nendobj\n");
+            buf.extend_from_slice(format!("startxref\n{xref_off}\n%%EOF\n").as_bytes());
+
+            let manifest = ModernPdfSegmenter.extract(&buf, SECRET).unwrap();
+            let ids: Vec<u32> = manifest.segments.iter().map(|s| s.segment_id).collect();
+            assert_eq!(ids, vec![1, 2, 3, 4], "prefix {dict_prefix:?}");
+            let artifact = ModernPdfSegmenter
+                .apply_redaction(&buf, &manifest, &[4])
+                .unwrap();
+            assert!(
+                find(&artifact, b"5 0 obj").is_none(),
+                "prefix {dict_prefix:?}"
+            );
+            assert!(find(&artifact, secret).is_none(), "prefix {dict_prefix:?}");
+            assert!(
+                find(&artifact, &compressed).is_none(),
+                "container payload must not survive, prefix {dict_prefix:?}"
+            );
+        }
     }
 
     #[test]
