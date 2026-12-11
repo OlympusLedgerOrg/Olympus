@@ -638,10 +638,13 @@ async fn cosign_gate_requires_the_exact_verified_unflagged_checkpoint() {
         None
     );
 
-    // Stored but not verified: still refused.
+    // Stored but not verified: refused, and only because of the `verified`
+    // flag. The control marks the same row verified (the gate then finds
+    // it), and unmarking it brings the refusal back, so the `None` is the
+    // `verified = TRUE` filter and not some other mismatch.
     let unverified = checkpoint(&peer, 33, 9, 1_700_100_900);
     let mut store = pool.begin().await.unwrap();
-    store_peer_checkpoint(&mut store, peer.id, &unverified, false, false)
+    let unverified_id = store_peer_checkpoint(&mut store, peer.id, &unverified, false, false)
         .await
         .expect("store unverified");
     store.commit().await.unwrap();
@@ -650,6 +653,28 @@ async fn cosign_gate_requires_the_exact_verified_unflagged_checkpoint() {
             .await
             .unwrap(),
         None
+    );
+    let set_verified = |verified: bool| {
+        sqlx::query("UPDATE peer_checkpoints SET verified = $1 WHERE id = $2")
+            .bind(verified)
+            .bind(unverified_id)
+            .execute(&pool)
+    };
+    set_verified(true).await.expect("control: mark verified");
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &unverified)
+            .await
+            .unwrap(),
+        Some(false),
+        "control: the same row is found once verified"
+    );
+    set_verified(false).await.expect("unmark verified");
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &unverified)
+            .await
+            .unwrap(),
+        None,
+        "unverified again: refused"
     );
 
     assert!(!detect_and_store(&pool, &peer, &cp).await);
