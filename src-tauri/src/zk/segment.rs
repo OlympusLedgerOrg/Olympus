@@ -560,6 +560,200 @@ pub(crate) fn pdf_object_type_name(body: &[u8]) -> PdfObjectType {
     }
 }
 
+/// Whether a PDF indirect object is a structural container (object stream or
+/// cross-reference stream) that must never be committed or re-emitted.
+///
+/// Classification is by **shape, not declared type alone** (audit Slice 2 H1):
+/// a container whose first `/Type` reads `/Annot`, whose `/Type` is absent or
+/// non-name, or which sits in a traditional xref table was previously committed
+/// as ordinary content and re-emitted verbatim, carrying a redacted member's
+/// packed plaintext through inside its compressed stream. An object is a
+/// container when **any** outer `/Type` value (duplicate keys included) decodes
+/// to `ObjStm`/`XRef`, or its outer dict carries the ObjStm shape (`/N` +
+/// `/First` integers and a stream) or the xref-stream shape (`/W` + `/Size`
+/// and a stream) regardless of `/Type`. Duplicate `/Type` keys are tolerated
+/// only in the fail-closed direction: every value is scanned, so a benign
+/// first value cannot shadow a container second one.
+///
+/// `None` means the outer dictionary could not be walked (nesting past
+/// [`MAX_PDF_DICT_DEPTH`] or malformed); callers must reject rather than treat
+/// the object as content, mirroring [`PdfObjectType::Unparseable`].
+pub(crate) fn pdf_object_is_structural_container(body: &[u8]) -> Option<bool> {
+    fn is_ws(b: u8) -> bool {
+        matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0c | 0x00)
+    }
+    fn is_delim(b: u8) -> bool {
+        matches!(
+            b,
+            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        )
+    }
+    fn skip_ws_comments(b: &[u8], mut i: usize) -> usize {
+        loop {
+            while i < b.len() && is_ws(b[i]) {
+                i += 1;
+            }
+            if b.get(i) != Some(&b'%') {
+                return i;
+            }
+            while i < b.len() && !matches!(b[i], b'\r' | b'\n') {
+                i += 1;
+            }
+        }
+    }
+    fn name_end(b: &[u8], mut i: usize) -> usize {
+        while i < b.len() && !is_ws(b[i]) && !is_delim(b[i]) {
+            i += 1;
+        }
+        i
+    }
+    /// Skip one value starting at `i`, tracking bracket depth iteratively and
+    /// honouring literal/hex strings and comments. `None` for malformed values
+    /// or when the depth cap is exceeded.
+    fn skip_value(b: &[u8], mut i: usize) -> Option<usize> {
+        i = skip_ws_comments(b, i);
+        match b.get(i) {
+            None | Some(b']' | b'>') => None,
+            Some(b'/') => Some(name_end(b, i + 1)),
+            Some(b'(') => {
+                i += 1;
+                let mut depth = 1usize;
+                while i < b.len() && depth > 0 {
+                    match b[i] {
+                        b'\\' => i += 2,
+                        b'(' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b')' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                (depth == 0).then_some(i)
+            }
+            Some(b'<') if b.get(i + 1) != Some(&b'<') => {
+                while i < b.len() && b[i] != b'>' {
+                    i += 1;
+                }
+                (i < b.len()).then_some(i + 1)
+            }
+            Some(b'<') | Some(b'[') => {
+                let mut closers = [0; MAX_PDF_DICT_DEPTH];
+                let mut depth = 0usize;
+                while i < b.len() {
+                    match b[i] {
+                        b'<' if b.get(i + 1) == Some(&b'<') => {
+                            *closers.get_mut(depth)? = b'>';
+                            depth += 1;
+                            i += 2;
+                        }
+                        b'[' => {
+                            *closers.get_mut(depth)? = b']';
+                            depth += 1;
+                            i += 1;
+                        }
+                        c @ (b'>' | b']') => {
+                            depth = depth.checked_sub(1)?;
+                            if closers[depth] != c || (c == b'>' && b.get(i + 1) != Some(&b'>')) {
+                                return None;
+                            }
+                            i += if c == b'>' { 2 } else { 1 };
+                            if depth == 0 {
+                                return Some(i);
+                            }
+                        }
+                        b'(' => i = skip_value(b, i)?,
+                        b'<' => i = skip_value(b, i)?,
+                        b'%' => i = skip_ws_comments(b, i),
+                        _ => i += 1,
+                    }
+                }
+                None
+            }
+            Some(_) => {
+                // Number (possibly an `N G R` reference), bool, or null: one
+                // token, plus the reference tail when present.
+                let start = i;
+                while i < b.len() && !is_ws(b[i]) && !is_delim(b[i]) {
+                    i += 1;
+                }
+                if i == start {
+                    return Some(i + 1);
+                }
+                let g = skip_ws_comments(b, i);
+                let mut g2 = g;
+                while g2 < b.len() && b[g2].is_ascii_digit() {
+                    g2 += 1;
+                }
+                if g2 > g {
+                    let r = skip_ws_comments(b, g2);
+                    if b.get(r) == Some(&b'R')
+                        && (r + 1 >= b.len() || is_ws(b[r + 1]) || is_delim(b[r + 1]))
+                    {
+                        return Some(r + 1);
+                    }
+                }
+                Some(i)
+            }
+        }
+    }
+
+    // No dictionary at all (a number, string, array, …) cannot be a container.
+    let start = skip_ws_comments(body, 0);
+    if body.get(start..start + 2) != Some(b"<<") {
+        return Some(false);
+    }
+    let mut i = start + 2;
+    let (mut type_container, mut has_n, mut has_first, mut has_w, mut has_size) =
+        (false, false, false, false, false);
+    loop {
+        i = skip_ws_comments(body, i);
+        if body.get(i..i + 2) == Some(b">>") {
+            let after = skip_ws_comments(body, i + 2);
+            let has_stream = body[after..].starts_with(b"stream")
+                && body.get(after + 6).is_some_and(|&c| is_ws(c) || c == b'%');
+            return Some(
+                type_container || (has_stream && ((has_n && has_first) || (has_w && has_size))),
+            );
+        }
+        if body.get(i) != Some(&b'/') {
+            return None; // malformed outer dict — cannot show non-container
+        }
+        let ks = i + 1;
+        let ke = name_end(body, ks);
+        let key = decode_pdf_name(&body[ks..ke])?;
+        let vi = skip_ws_comments(body, ke);
+        // Capture the value's shape before skipping it: a name, a bare
+        // non-negative integer (not an `N G R` reference), or an array.
+        let value_name = (body.get(vi) == Some(&b'/'))
+            .then(|| decode_pdf_name(&body[vi + 1..name_end(body, vi + 1)]))
+            .flatten();
+        let digits = vi + usize::from(body.get(vi) == Some(&b'+'));
+        let mut ve = digits;
+        while ve < body.len() && body[ve].is_ascii_digit() {
+            ve += 1;
+        }
+        let next = skip_value(body, vi)?;
+        let bare_int = ve > digits && next == ve;
+        match key.as_slice() {
+            b"Type" => {
+                if matches!(value_name.as_deref(), Some(b"ObjStm") | Some(b"XRef")) {
+                    type_container = true;
+                }
+            }
+            b"N" => has_n |= bare_int,
+            b"First" => has_first |= bare_int,
+            b"W" => has_w |= body.get(vi) == Some(&b'['),
+            b"Size" => has_size |= bare_int,
+            _ => {}
+        }
+        i = next;
+    }
+}
+
 // ── The per-format contract ───────────────────────────────────────────────────
 
 /// The byte span of one segment in the **produced (redacted) artifact** —
@@ -1002,6 +1196,81 @@ mod tests {
     /// cap REFUSES the object rather than reporting "no /Type". Reporting absence
     /// would classify it as non-structural and permit the redaction, which is the
     /// opposite of the fail-closed direction this gate exists for.
+    /// Audit Slice 2 H1: container classification is by shape. Every
+    /// shadowing variant that leaked in the PoC must classify as a container,
+    /// and ordinary content (including a stream dict with only one of
+    /// `/N`/`/First`, and a nested `/Type /ObjStm`) must not.
+    #[test]
+    fn structural_container_classification_is_by_shape() {
+        let stream = b"stream\nx\nendstream";
+        for dict in [
+            &b"<< /Type /ObjStm /N 1 /First 4 >>"[..],
+            b"<< /Type /Annot /Type /ObjStm /N 1 /First 4 >>",
+            b"<< /Type 123 /Type /ObjStm /N 1 /First 4 >>",
+            b"<< /N 1 /First 4 >>",
+            b" % ignored <<\r\n<< /N +1 /First +4 >>",
+            b"<< /Type /Annot /Type /ObjStm >>",
+            b"<< /X << /Type /Annot >> /N 1 /First 4 >>",
+            b"<< /Type /XRef /Size 7 /W [1 4 2] >>",
+            b"<< /Size 7 /W [1 4 2] >>",
+        ] {
+            let mut body = dict.to_vec();
+            body.push(b'\n');
+            body.extend_from_slice(stream);
+            assert_eq!(
+                pdf_object_is_structural_container(&body),
+                Some(true),
+                "container shape must classify: {}",
+                String::from_utf8_lossy(dict)
+            );
+        }
+        for body in [
+            &b"<< /Type /Annot /Contents (x) >>"[..],
+            b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 >>\nstream\nx\nendstream",
+            b"<< /N 1 >>\nstream\nx\nendstream",
+            b"<< /First 4 >>\nstream\nx\nendstream",
+            b"<< /X << /Type /ObjStm >> >>",
+            b"42",
+            b"(a string)",
+            b"(a literal <<)",
+            b"% << /Type /ObjStm >>\n42",
+            b"<< /N +1 0 R /First +4 >>\nstream\nx\nendstream",
+            b"<< /N -1 /First +4 >>\nstream\nx\nendstream",
+        ] {
+            assert_eq!(
+                pdf_object_is_structural_container(body),
+                Some(false),
+                "content must not classify: {}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    #[test]
+    fn structural_container_walk_checks_delimiters_and_depth() {
+        assert_eq!(
+            pdf_object_is_structural_container(b"<< /A [<< /B (text) >>] >>"),
+            Some(false)
+        );
+        for body in [&b"<< /A [>> >>"[..], b"<< /A << /B 1 ] >>", b"<< /A [1"] {
+            assert_eq!(
+                pdf_object_is_structural_container(body),
+                None,
+                "malformed value must be refused: {body:?}"
+            );
+        }
+        for depth in [MAX_PDF_DICT_DEPTH, MAX_PDF_DICT_DEPTH + 1] {
+            let mut body = b"<< /A ".to_vec();
+            body.extend(std::iter::repeat_n(b'[', depth));
+            body.extend(std::iter::repeat_n(b']', depth));
+            body.extend(b" >>");
+            assert_eq!(
+                pdf_object_is_structural_container(&body),
+                (depth == MAX_PDF_DICT_DEPTH).then_some(false)
+            );
+        }
+    }
+
     #[test]
     fn object_type_nesting_is_capped_and_refuses() {
         let mut body = b"<< /A ".to_vec();
