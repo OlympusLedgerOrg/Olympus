@@ -616,8 +616,16 @@ mod tests {
             decode_roster(&[key_hex(1), key_hex(2)]).unwrap(),
             vec![[1u8; 64], [2u8; 64]]
         );
-        assert!(decode_roster(&[key_hex(0xab).to_uppercase()]).is_err());
-        assert!(decode_roster(&[hex::encode([1u8; 32])]).is_err());
+        const REASON: &str = "roster key must be 128 lowercase hexadecimal characters";
+        // Right length (128), wrong case: refused for the case.
+        let upper = key_hex(0xab).to_uppercase();
+        assert_eq!(upper.len(), 128);
+        assert_eq!(decode_roster(&[upper]).unwrap_err(), REASON);
+        // Lowercase, but a 32-byte key: refused for the length.
+        assert_eq!(
+            decode_roster(&[hex::encode([1u8; 32])]).unwrap_err(),
+            REASON
+        );
     }
 
     #[test]
