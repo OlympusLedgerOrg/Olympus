@@ -18,7 +18,12 @@ const { execFileSync } = require("child_process");
 const { ed25519 } = require("@noble/curves/ed25519.js");
 
 const v6 = require("./checkpoint_v6.js");
-const { verifyBundle, MalformedBundle, VerificationFailure } = require("./verify.js");
+const {
+  verifyBundle,
+  parseBundleJson,
+  MalformedBundle,
+  VerificationFailure,
+} = require("./verify.js");
 
 const v = JSON.parse(
   fs.readFileSync(path.join(__dirname, "../test_vectors/checkpoint_v6_vectors.json"), "utf8"),
@@ -328,6 +333,58 @@ assert.match(v5.err, /predates the BLAKE3 snapshot tree/);
 const upper = cli(bundle, "AB".repeat(64));
 assert.equal(upper.status, 2);
 assert.match(upper.err, /--pq-public-key must be 128 lowercase hexadecimal characters/);
+// Duplicate JSON keys are malformed, never last-wins: a bundle whose bytes
+// state two schemas or two sizes must not verify against whichever value
+// came last (differential corpus N28b/N28d accepted before this check; the
+// Rust verifier's serde parser refuses the same bytes as a duplicate field).
+function cliRaw(text) {
+  const file = path.join(tmp, `raw${Math.random().toString(16).slice(2)}.json`);
+  fs.writeFileSync(file, text);
+  try {
+    execFileSync(
+      "node",
+      [
+        path.join(__dirname, "verify.js"),
+        "verify-checkpoint",
+        "--bundle",
+        file,
+        "--pq-public-key",
+        base.trusted_public_key,
+      ],
+      { stdio: "pipe" },
+    );
+    return { status: 0 };
+  } catch (e) {
+    if (typeof e.status !== "number") throw e;
+    return { status: e.status, err: e.stderr.toString() };
+  }
+}
+const bundleText = JSON.stringify(bundle);
+const dupSchema = cliRaw(
+  bundleText.replace(
+    '"schema":"olympus-checkpoint-bundle/v6"',
+    '"schema":"olympus-checkpoint-bundle/v5","schema":"olympus-checkpoint-bundle/v6"',
+  ),
+);
+assert.equal(dupSchema.status, 2);
+assert.match(dupSchema.err, /MALFORMED: duplicate JSON object key "schema"/);
+console.log("PASS  duplicate top-level schema key refused as malformed");
+const dupSize = cliRaw(
+  bundleText.replace(`"size":"${base.size}"`, `"size":"999","size":"${base.size}"`),
+);
+assert.equal(dupSize.status, 2);
+assert.match(dupSize.err, /MALFORMED: duplicate JSON object key "size"/);
+console.log("PASS  duplicate nested size key refused as malformed");
+assert.throws(
+  () => parseBundleJson('{"a":[{"b":1,"b":2}]}'),
+  (e) => e instanceof MalformedBundle && e.message.includes('duplicate JSON object key "b"'),
+);
+assert.deepStrictEqual(parseBundleJson('{"a":"x\\"y","b":[1,-2.5e3,true,null]}'), {
+  a: 'x"y',
+  b: [1, -2500, true, null],
+});
+console.log("PASS  strict bundle JSON parser (duplicates at any depth)");
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log("PASS  CLI exit codes 0 / 1 / 2");
 

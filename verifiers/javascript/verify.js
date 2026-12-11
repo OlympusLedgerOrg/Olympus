@@ -37,6 +37,148 @@ const malformed = (msg) => {
   throw new MalformedBundle(msg);
 };
 
+/**
+ * Parse bundle JSON, refusing duplicate object keys at any depth.
+ *
+ * JSON.parse is last-wins, so a bundle whose bytes state two schemas or
+ * two sizes would verify against whichever value came last while another
+ * reader (the Rust verifier's serde parser) refuses the same bytes as a
+ * duplicate field. A checkpoint bundle is evidence: its bytes must mean
+ * one thing, so duplicates are malformed here too, not a coin flip.
+ */
+function parseBundleJson(text) {
+  let pos = 0;
+  const fail = (msg) => {
+    throw new SyntaxError(`${msg} at position ${pos}`);
+  };
+  const skipWhitespace = () => {
+    while (pos < text.length && " \t\n\r".includes(text[pos])) pos++;
+  };
+  function parseString() {
+    // text[pos] is the opening quote.
+    pos++;
+    let out = "";
+    while (pos < text.length) {
+      const ch = text[pos++];
+      if (ch === '"') return out;
+      if (ch === "\\") {
+        const esc = text[pos++];
+        const simple = {
+          '"': '"',
+          "\\": "\\",
+          "/": "/",
+          b: "\b",
+          f: "\f",
+          n: "\n",
+          r: "\r",
+          t: "\t",
+        };
+        if (esc === "u") {
+          const hex = text.slice(pos, pos + 4);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail("invalid \\u escape in string");
+          out += String.fromCharCode(parseInt(hex, 16));
+          pos += 4;
+        } else if (Object.hasOwn(simple, esc)) {
+          out += simple[esc];
+        } else {
+          fail(`invalid escape \\${esc} in string`);
+        }
+      } else if (ch < " ") {
+        fail("unescaped control character in string");
+      } else {
+        out += ch;
+      }
+    }
+    fail("unterminated string");
+  }
+  function parseValue(depth) {
+    if (depth > 128) fail("JSON nesting too deep");
+    skipWhitespace();
+    const ch = text[pos];
+    if (ch === "{") {
+      pos++;
+      const obj = {};
+      const seen = new Set();
+      skipWhitespace();
+      if (text[pos] === "}") {
+        pos++;
+        return obj;
+      }
+      for (;;) {
+        skipWhitespace();
+        if (text[pos] !== '"') fail("object key must be a string");
+        const key = parseString();
+        if (seen.has(key)) malformed(`duplicate JSON object key ${JSON.stringify(key)}`);
+        seen.add(key);
+        skipWhitespace();
+        if (text[pos] !== ":") fail("expected ':' after object key");
+        pos++;
+        const value = parseValue(depth + 1);
+        // defineProperty so a "__proto__" key is data, not a prototype set.
+        Object.defineProperty(obj, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        skipWhitespace();
+        if (text[pos] === ",") {
+          pos++;
+          continue;
+        }
+        if (text[pos] === "}") {
+          pos++;
+          return obj;
+        }
+        fail("expected ',' or '}' in object");
+      }
+    }
+    if (ch === "[") {
+      pos++;
+      const arr = [];
+      skipWhitespace();
+      if (text[pos] === "]") {
+        pos++;
+        return arr;
+      }
+      for (;;) {
+        arr.push(parseValue(depth + 1));
+        skipWhitespace();
+        if (text[pos] === ",") {
+          pos++;
+          continue;
+        }
+        if (text[pos] === "]") {
+          pos++;
+          return arr;
+        }
+        fail("expected ',' or ']' in array");
+      }
+    }
+    if (ch === '"') return parseString();
+    for (const [literal, value] of [
+      ["true", true],
+      ["false", false],
+      ["null", null],
+    ]) {
+      if (text.startsWith(literal, pos)) {
+        pos += literal.length;
+        return value;
+      }
+    }
+    const number = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/.exec(text.slice(pos));
+    if (number) {
+      pos += number[0].length;
+      return Number(number[0]);
+    }
+    fail(`unexpected token ${JSON.stringify(ch)}`);
+  }
+  const value = parseValue(0);
+  skipWhitespace();
+  if (pos !== text.length) fail("trailing characters after JSON value");
+  return value;
+}
+
 function requireObject(value, name, keys) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     malformed(`${name} must be an object`);
@@ -291,8 +433,12 @@ function main(argv) {
   }
   let bundle;
   try {
-    bundle = JSON.parse(fs.readFileSync(bundlePath, "utf8"));
+    bundle = parseBundleJson(fs.readFileSync(bundlePath, "utf8"));
   } catch (e) {
+    if (e instanceof MalformedBundle) {
+      console.error(`MALFORMED: ${e.message}`);
+      process.exit(2);
+    }
     console.error(`cannot read bundle ${bundlePath}: ${e.message}`);
     process.exit(2);
   }
@@ -322,4 +468,11 @@ if (require.main === module) {
   }
 }
 
-module.exports = { SCHEMA, MalformedBundle, VerificationFailure, parseBundle, verifyBundle };
+module.exports = {
+  SCHEMA,
+  MalformedBundle,
+  VerificationFailure,
+  parseBundle,
+  parseBundleJson,
+  verifyBundle,
+};

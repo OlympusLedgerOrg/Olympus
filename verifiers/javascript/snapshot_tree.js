@@ -110,9 +110,14 @@ function checkShape(siblings, bits, index) {
     }
     derived += bit * 2 ** level;
   });
-  if (derived !== index) {
+  // The index may arrive as a BigInt or decimal string so that values past
+  // the safe-integer range are compared exactly instead of being rounded
+  // through Number first. Only an index the bits can encode can match.
+  const claimed = typeof index === "bigint" || typeof index === "string" ? String(index) : index;
+  if (String(derived) !== String(claimed)) {
     throw new SnapshotTreeError("index_mismatch", `bits encode ${derived}, claimed ${index}`);
   }
+  return derived;
 }
 
 function fold(leaf, siblings, bits) {
@@ -128,15 +133,34 @@ function equal(a, b) {
 }
 
 function checkSize(size) {
-  if (!Number.isSafeInteger(size) || size < 0) throw new TypeError(`bad size: ${size}`);
-  if (size > SNAPSHOT_CAPACITY) throw new SnapshotTreeError("size_too_large", `size ${size}`);
+  // Keep the size exact until the capacity check: routing a u64 size
+  // through Number rounds it (u64 max becomes 18446744073709552000) and
+  // the safe-integer check then misreports a too-large tree as a malformed
+  // size instead of `size_too_large`, diverging from the Rust and Python
+  // verifiers. BigInt and decimal-string sizes compare exactly; a plain
+  // number must still be a safe integer.
+  let exact;
+  if (typeof size === "bigint") {
+    exact = size;
+  } else if (typeof size === "string" && /^-?[0-9]+$/.test(size)) {
+    exact = BigInt(size);
+  } else if (Number.isSafeInteger(size)) {
+    exact = BigInt(size);
+  } else {
+    throw new TypeError(`bad size: ${size}`);
+  }
+  if (exact < 0n) throw new TypeError(`bad size: ${size}`);
+  if (exact > BigInt(SNAPSHOT_CAPACITY)) {
+    throw new SnapshotTreeError("size_too_large", `size ${size}`);
+  }
+  return Number(exact);
 }
 
 /** Throw unless `leaf` sits at `index` in the size-`size` tree with root `root`. */
 function verifyInclusion(leaf, siblings, bits, index, size, root) {
-  checkShape(siblings, bits, index);
-  checkSize(size);
-  if (index >= size) {
+  const derivedIndex = checkShape(siblings, bits, index);
+  const sizeNumber = checkSize(size);
+  if (derivedIndex >= sizeNumber) {
     throw new SnapshotTreeError("index_out_of_range", `index ${index}, size ${size}`);
   }
   if (!equal(fold(leaf, siblings, bits), hash32(root, "root"))) {
@@ -146,9 +170,9 @@ function verifyInclusion(leaf, siblings, bits, index, size, root) {
 
 /** Throw unless appending `leaf` turns `priorRoot` (size - 1) into `newRoot` (size). */
 function verifyAppend(leaf, siblings, bits, index, size, priorRoot, newRoot) {
-  checkShape(siblings, bits, index);
-  checkSize(size);
-  if (size === 0 || index !== size - 1) {
+  const derivedIndex = checkShape(siblings, bits, index);
+  const sizeNumber = checkSize(size);
+  if (sizeNumber === 0 || derivedIndex !== sizeNumber - 1) {
     throw new SnapshotTreeError("not_append_position", `index ${index}, size ${size}`);
   }
   if (!equal(fold(emptyHashes()[0], siblings, bits), hash32(priorRoot, "priorRoot"))) {
