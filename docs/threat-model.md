@@ -176,7 +176,7 @@ Document → Canonicalize → Hash → Merkle Tree → Signed Checkpoint → Roo
   previously-published Ed25519 or BJJ pubkey. If an old key is compromised
   after rotation, the published bundle still verifies against the embedded
   pubkey, and revocation is an out-of-band publishing concern. See
-  [`docs/court-evidence.md` §6.1](court-evidence.md#61-bundle-byte-identity-and-bjj-key-rotation).
+  [`docs/court-evidence.md` §6.1](court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation).
   An in-band PKI revocation mechanism is a **v1.0 roadmap item**.
 - **v0.10 trusted-setup ceremony** — v0.10 ships with a single-contributor dev
   Phase 2 ceremony. Production startup refuses to run against it (audit

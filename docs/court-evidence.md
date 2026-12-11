@@ -29,8 +29,9 @@ and CKPT-1 are implemented in the current tree:
 - GRV-1 capped `nPublic` and public-signal length in the standalone
   Groth16 verifier; that verifier is deleted (ADR-0045 step 6), so the
   fix is moot rather than outstanding.
-- v2 `own_checkpoints` are explicitly shard-scoped and deduplicate on
-  `(format_version, checkpoint_scope, shard_id, ledger_root, tree_size)`.
+- Checkpoints are explicitly shard-scoped. Since ADR-0048 step 4 they are
+  format 3: one SLH-DSA-SHA2-256s signature over the shard's BLAKE3
+  snapshot root, its append transition and its SMT root.
 
 This does not by itself make every deployment court-ready: §7 lists
 what Olympus does not prove, and each claim in §2 still has to be
@@ -146,8 +147,8 @@ available; Olympus reloads and revalidates it before leasing pending receipts.
 | #   | Claim                                                          | What proves it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | **The hash is well-formed**                                    | BLAKE3 digest of a canonical representation of the source data: JCS/RFC 8785 structure, plus two documented divergences from a stock JCS implementation — NFC normalization of keys and string values, and exact-decimal numbers instead of ECMAScript doubles (`crates/olympus-crypto/src/canonical.rs` is authoritative). Same bytes on every machine.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| 2   | **The hash is included in a Merkle tree at a specific index**  | The signed depth-20 Poseidon snapshot path served by `GET /monitor/proof/{content_hash}` (ADR-0045 step 4): the path folds to the snapshot root, its index bits equal the claimed index, and the snapshot is BJJ-signed by a checkpoint-authority key the verifier obtains independently. Reference implementation `olympus_crypto::ledger_snapshot::verify_snapshot`; no Groth16 proof and no verification key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 3   | **The scoped Merkle statement was signed by the Olympus node** | Two-layer signature: (a) **Baby Jubjub EdDSA-Poseidon** over the v2 statement digest binding format version, scope=`shard`, `shard_id`, root, tree size, timestamp, and authority hash; (b) **Ed25519** (RFC 8032) over `anchor_hash = BLAKE3(OLY:CHECKPOINT_ANCHOR:V2 \|\| version \|\| lp(scope) \|\| lp(shard) \|\| lp(root) \|\| size \|\| timestamp \|\| lp(authority) \|\| lp(sig_r8x_dec) \|\| lp(sig_r8y_dec) \|\| lp(sig_s_dec))`, pinned at emission time. Verifiable with the node's published Ed25519 key and BJJ authority pubkey (`(Ax, Ay)`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 2   | **The hash is included in a Merkle tree at a specific index**  | The depth-20 BLAKE3 snapshot path served by `GET /monitor/proof/{content_hash}` (ADR-0048 step 4): the record's leaf and its path under the newest checkpoint that covers it fold to that checkpoint's `snapshot_root`, the index bits equal the claimed index, and the checkpoint's SLH-DSA signature verifies under a checkpoint key the verifier obtains independently. Reference implementation `olympus_crypto::checkpoint_v6::verify_record`, ported as `verify_record` in `verifiers/rust` and `clients/python` and `verifyRecord` in `verifiers/javascript`. A record with no covering checkpoint yet is reported pending, never served unsigned. No Groth16 proof and no verification key.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 3   | **The scoped Merkle statement was signed by the Olympus node** | (a) One **SLH-DSA-SHA2-256s** (FIPS 205) signature by the node's checkpoint key, named by its key ID, over `OLY:CHECKPOINT:PQ:V1` and three digests: the root statement (`OLY:SNAP:ROOT:V3`: shard, snapshot root, tree size, timestamp), the append transition `prior_root → snapshot_root` (`OLY:SNAPSHOT:PERSIST:V2`), and the shard's BLAKE3 SMT root (`OLY:SMT:ROOT:V2`). (b) **Ed25519** (RFC 8032) over `anchor_hash = BLAKE3(OLY:CHECKPOINT_ANCHOR:V3 \|\| pq_message \|\| lp(signature))`, pinned at emission time; the external anchors in row 4 timestamp this digest. Verifiable with the node's checkpoint SLH-DSA public key, obtained independently, and its published Ed25519 key. Baby Jubjub signs no checkpoint.                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 4   | **The signed checkpoint existed by the timestamp**             | Three independent anchors, see §1.1 for which checks fire online vs. offline and the env-var preconditions for each: <ul><li>**RFC 3161 TSA** — accredited authority signs `SHA-256(checkpoint)` at time `T`. Olympus enforces nonce-echo at submission; full cert-chain verification with `openssl ts -verify -in <receipt> -queryfile <hash> -CAfile <tsa-cert-chain>`.</li><li>**Sigstore Rekor** — append-only public transparency log. SET ECDSA verification at submission, against the log key resolved from the vendored Sigstore trust root by the entry's own `logID` (`OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` overrides it, for a private Rekor); independently verifiable via `rekor-cli get --uuid <UUID>`.</li><li>**OpenTimestamps** — the background cron (default 6h cadence) upgrades pending receipts only after finding a Bitcoin attestation on the expected branch. `metadata.phase == "upgraded"` records that structural claim; the operator must still run `ots verify <receipt> -f <file>` against Bitcoin before relying on it. No trust in the calendar is required after that independent verification succeeds.</li></ul> |
 | 5   | **The redaction was correct** _(when applicable)_              | ADR-0030 V3 signed-Merkle replay: the verifier parses the redacted artifact, derives segment spans from the artifact rather than trusting bundle offsets, recomputes every revealed leaf, checks deterministic destruction of redacted spans, folds the leaves to the signed `original_root`, and verifies the issuer Ed25519 signature over the segment table.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
@@ -166,8 +167,9 @@ in [`verifiers/`](../verifiers/) instead — independent reference
 implementations in Rust and JavaScript that re-derive the protocol's
 primitives so the math is checkable without trusting any Olympus code.
 
-The JavaScript checkpoint verifier checks a v5 bundle using the out-of-band
-SLH-DSA public key. No command below verifies a Groth16 proof: ADR-0045
+The JavaScript checkpoint verifier checks a v6 bundle using the out-of-band
+SLH-DSA public key, and refuses v5 and older (Poseidon/Baby Jubjub) bundles
+by name. No command below verifies a Groth16 proof: ADR-0045
 retired Groth16, and the Rust verifier's former `verify` subcommand is
 deleted.
 
@@ -175,32 +177,34 @@ deleted.
 # 1. BLAKE3 canonical digest (matches Olympus's hash on any machine)
 echo -n '<canonical_json_bytes>' | b3sum
 
-# 2. Record existence (ADR-0045 step 4; no Groth16). Fetch the signed
-#    snapshot path from GET /monitor/proof/{content_hash} and check it with
-#    olympus_crypto::ledger_snapshot::verify_snapshot (or the browser
-#    auditor, app/public-ui/src/lib/ledgerSnapshot.ts, which is held to the
-#    same Rust-generated vectors) against a checkpoint-authority key from
-#    an independent channel. There is no standalone CLI for this step yet.
+# 2. Record existence (ADR-0048 step 4; no Groth16). Fetch the record's
+#    BLAKE3 snapshot path and its covering checkpoint from
+#    GET /monitor/proof/{content_hash} and check them with checkpoint_v6
+#    verify_record (verifiers/rust, clients/python) or verifyRecord
+#    (verifiers/javascript/checkpoint_v6.js) under a checkpoint SLH-DSA key
+#    from an independent channel. There is no standalone CLI for this step
+#    yet.
 
 # 2b. Canonicalization + inclusion (ADR-0045 step 5; no Groth16). This
 #     authenticates the fixed-image RISC Zero receipt and its fixed-width
-#     journal, binds the expected source commitment, verifies the shard root's
-#     SmtRootAttestation under the authority key you pin, folds the BLAKE3 SMT
-#     proof to that root, and requires the leaf's value_hash to equal the
-#     receipt's canonical_digest. <evidence.json> is the body of
+#     journal, binds the expected source commitment, verifies the format-3
+#     checkpoint's SLH-DSA signature (which covers the shard's SMT root)
+#     under the checkpoint key you pin, folds the BLAKE3 SMT proof to that
+#     root, and requires the leaf's value_hash to equal the receipt's
+#     canonical_digest. <evidence.json> is the body of
 #     GET /monitor/proof/blake3/{canonical_digest_hex}.
 cargo run --release -- verify-canonicalization \
     --canonicalization-receipt-file <receipt.b64> \
     --source-commitment <64-lowercase-hex> \
     --smt-evidence <evidence.json> \
-    --authority-x <decimal> --authority-y <decimal>
+    --pq-public-key <128-lowercase-hex>
 # The verifier derives the accepted RISC Zero image ID from the committed guest
 # bytes and separately checks the committed .id pin; neither comes from the
-# evidence. The authority key must come from an independent channel: an
-# SmtRootAttestation signs no timestamp, so pin the key in force at the
-# checkpoint.
+# evidence. The checkpoint key must come from an independent channel, and it
+# should be the key in force at the checkpoint's timestamp: the offline
+# verifier cannot check key validity windows.
 
-# 3. Verify a checkpoint bundle v5 with an independently trusted key.
+# 3. Verify a checkpoint bundle v6 with an independently trusted key.
 cd verifiers/javascript
 node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex>
 
@@ -238,9 +242,11 @@ the two bundle kinds carry different evidence:
   independently, not anything the bundle asserts about itself. Skipping it because step 3 printed "All JS-side checks
   passed" is a common operator error and a real evidentiary gap — step 3
   verifies a checkpoint, not a document.
-- **A checkpoint bundle v5** (steps 3–6). Step 3 completes the checkpoint
-  verification: a v5 bundle carries the SLH-DSA and BJJ signatures, the
-  signed append witness, the SMT-root attestation and the anchor hash, and
+- **A checkpoint bundle v6** (steps 3–6). Step 3 completes the checkpoint
+  verification: a v6 bundle carries the one SLH-DSA signature (which also
+  covers the append transition and the SMT root), the append path from
+  `prior_root`, the anchor hash and its Ed25519 signature (see
+  [`checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md)), and
   carries no document inclusion proof, so steps 2 and 2b do not apply to
   it. Steps 4–6 are checked against parties
   Olympus has no control over (the TSA, the Rekor log, the Bitcoin chain)
@@ -250,16 +256,16 @@ the two bundle kinds carry different evidence:
 
 ## 4. Cryptographic primitives and why they are admissible
 
-| Primitive                  | Standard                                                                                                                                                 | Peer review                                                                                                                                                                                                                                  |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| BLAKE3                     | BLAKE3 specification (O'Connor et al., 2020)                                                                                                             | Wide adoption (cargo, GnuTLS, Wireguard tooling). No published attacks.                                                                                                                                                                      |
-| Ed25519                    | RFC 8032                                                                                                                                                 | Used by SSH, TLS 1.3, signal, GPG modern, US government in NIST FIPS-186-5.                                                                                                                                                                  |
-| Baby Jubjub EdDSA-Poseidon | iden3 reference impl (Belles-Muñoz, Whitehat et al.); permissive re-implementation at [`crates/babyjubjub-permissive`](../crates/babyjubjub-permissive). | Used by Polygon Hermez, Iden3, Privacy & Scaling Explorations zkSNARK stack. The permissive crate is byte-for-byte compatible with the iden3 reference (parity tests in [`crates/babyjubjub-permissive/`](../crates/babyjubjub-permissive)). |
-| Poseidon (BN254)           | Grassi, Khovratovich, Rechberger et al. 2019 (eprint 2019/458)                                                                                           | Standard ZK-friendly hash; deployed in Zcash, Polygon Hermez, Mina, dozens of zkSNARK projects.                                                                                                                                              |
-| RISC Zero zkVM             | RISC-V execution proved with a STARK-based zkVM and recursive receipt compression                                                                        | Open-source implementation and proof format; Olympus pins the guest program, toolchain version, builder image digest, and accepted receipt kind.                                                                                             |
-| RFC 3161                   | IETF RFC 3161 (2001), updated by RFC 5816                                                                                                                | Accepted as evidence in US federal cases; **eIDAS-recognised in the EU** (Regulation 910/2014).                                                                                                                                              |
-| Sigstore Rekor             | Sigstore project (Linux Foundation / OpenSSF)                                                                                                            | Used by PyPI, npm, RubyGems, Kubernetes for package signing. Public, auditable.                                                                                                                                                              |
-| OpenTimestamps             | Todd 2016, currently maintained by the OTS project                                                                                                       | Anchors via Bitcoin; Bitcoin transactions have themselves been admitted as evidence (e.g. _United States v. Costanzo_, 9th Cir. 2020).                                                                                                       |
+| Primitive         | Standard                                                                          | Peer review                                                                                                                                                                    |
+| ----------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| BLAKE3            | BLAKE3 specification (O'Connor et al., 2020)                                      | Wide adoption (cargo, GnuTLS, Wireguard tooling). No published attacks.                                                                                                        |
+| Ed25519           | RFC 8032                                                                          | Used by SSH, TLS 1.3, signal, GPG modern, US government in NIST FIPS-186-5.                                                                                                    |
+| SLH-DSA-SHA2-256s | NIST FIPS 205 (2024), stateless hash-based signatures (SPHINCS+)                  | Selected in the NIST post-quantum standardisation process after multi-year public review; security rests only on the hash function (SHA-2). Signs every checkpoint (ADR-0048). |
+| Poseidon (BN254)  | Grassi, Khovratovich, Rechberger et al. 2019 (eprint 2019/458)                    | Standard ZK-friendly hash; deployed in Zcash, Polygon Hermez, Mina. Still used inside redaction (ADR-0030); no checkpoint, snapshot tree or signature uses it.                 |
+| RISC Zero zkVM    | RISC-V execution proved with a STARK-based zkVM and recursive receipt compression | Open-source implementation and proof format; Olympus pins the guest program, toolchain version, builder image digest, and accepted receipt kind.                               |
+| RFC 3161          | IETF RFC 3161 (2001), updated by RFC 5816                                         | Accepted as evidence in US federal cases; **eIDAS-recognised in the EU** (Regulation 910/2014).                                                                                |
+| Sigstore Rekor    | Sigstore project (Linux Foundation / OpenSSF)                                     | Used by PyPI, npm, RubyGems, Kubernetes for package signing. Public, auditable.                                                                                                |
+| OpenTimestamps    | Todd 2016, currently maintained by the OTS project                                | Anchors via Bitcoin; Bitcoin transactions have themselves been admitted as evidence (e.g. _United States v. Costanzo_, 9th Cir. 2020).                                         |
 
 All primitives are open standards with public peer review. None rely
 on novel or proprietary cryptography. Under the **Daubert** factors
@@ -282,10 +288,11 @@ ADR-0045 removed the need rather than running the ceremony:
 
 - **Record existence** is the signed snapshot path itself (§2, row 2).
   A Merkle path under a signed root needs no setup; its security is
-  that of Poseidon and the BJJ signature.
+  that of BLAKE3 and the SLH-DSA checkpoint signature (ADR-0048 step 4).
 - **Canonicalization** is a RISC Zero succinct receipt (STARK-based,
   transparent: no trusted setup) composed with a BLAKE3 SMT membership
-  proof under a BJJ-signed shard root (ADR-0045 step 5).
+  proof under a shard root that an SLH-DSA-signed checkpoint covers
+  (ADR-0045 step 5).
 - **Quorum** attestation is the explicit signature set, not a circuit.
 
 The desktop binary has no Groth16 prover or verifier (ADR-0045 step 6),
@@ -301,8 +308,8 @@ binary):
 
 1. **Key persistence.** The Ed25519 signing key
    (`OLYMPUS_INGEST_SIGNING_KEY`), the independent object-redaction blinding
-   secret (`OLYMPUS_REDACTION_BLIND_SECRET`), and the Baby Jubjub authority key
-   (`OLYMPUS_BJJ_AUTHORITY_KEY`) are generated once on dedicated
+   secret (`OLYMPUS_REDACTION_BLIND_SECRET`), and the checkpoint SLH-DSA key
+   (`OLYMPUS_CHECKPOINT_PQ_KEY_FILE`) are generated once on dedicated
    hardware, the public keys are registered with the parties who will
    verify (e.g. the agency's CA, a notary, the journalist's editor),
    and the private keys are stored in a hardware security module or
@@ -355,33 +362,34 @@ NOTHING` (migration 0051). Equal snapshots in different shards do not
    calendar separately or wait for the cron, both of which weaken
    the "no trust in any private party" claim.
 5. **Periodic public posting.** A digest of the latest checkpoint
-   ID + ledger root is published at a fixed cadence (RSS,
+   ID + snapshot root is published at a fixed cadence (RSS,
    mailing-list, governmental gazette, etc.) so opposing counsel can
    cite a public record predating the dispute.
 
-### 6.1 Bundle byte-identity and BJJ key rotation
+### 6.1 Bundle byte-identity and checkpoint key rotation
 
 The Ed25519 signature in the bundle is **pinned at checkpoint
 emission time** in the `own_checkpoints` row (PR #1168 + migration
-0042), and the BJJ authority pubkey coordinates `(Ax, Ay)` are read
-from the row's own pinned `authority_pubkey_x/y` columns — never from
-the node's current in-memory key — with a Poseidon-hash check that
-they match the row's stored `authority_pubkey_hash`. The producer
-refuses (409 Conflict) only when the row itself is internally
-inconsistent (missing pinned coordinates on a pre-pinning legacy row,
-or a coordinate/hash mismatch indicating tampering).
+0042). A format-3 row stores its SLH-DSA signature and names its
+signer only by key ID; export resolves the public key from a pin in
+`OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` with that key ID, else from this
+node's own loaded key when the ID matches, and verifies the row before
+serving it. The key is never read from the row. The producer refuses
+(409 Conflict) a row whose key resolves nowhere, a row that fails
+verification, and a format 1/2 (Poseidon-era) row, which it names as
+predating the BLAKE3 snapshot tree.
 
 Consequence for rotation:
 
 - Re-exporting an unchanged checkpoint row produces a byte-identical
   bundle.
-- Rotating the BJJ authority key does **not** block export of old
-  checkpoints: each row carries its issuing pubkey, and the
-  authority-key registry (migration 0056) keeps the retired key in
-  the trusted-issuer set with a bounded validity window. Escrowing
-  the old private key remains prudent (it is the only way to ever
-  re-_sign_ anything historical), but it is no longer required merely
-  to export evidence.
+- After rotating the checkpoint SLH-DSA key, old checkpoints export
+  only while the retired key stays pinned in
+  `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` (labelled by its key ID). Pin
+  it before switching keys. A validity window on the pin bounds the
+  persistence challenge's `proven` answer and nothing else. Escrowing
+  the old private key remains prudent, but export needs only the
+  public key.
 - After rotating the Ed25519 ingest signing key, the embedded
   signature in the bundle is still verifiable against the
   `ed25519_pubkey_hex` field (which records the _issuing_ pubkey).
@@ -414,7 +422,7 @@ describe the threat model the code is hardened against; the
   → Bitcoin) remain verifiable indefinitely.
 - **Revocation of compromised signing keys.** See §6.1. v0.10 has no
   in-band mechanism for revoking a previously-published Ed25519 or
-  BJJ pubkey; revocation is an out-of-band publishing concern.
+  checkpoint SLH-DSA key; revocation is an out-of-band publishing concern.
 
 ---
 
