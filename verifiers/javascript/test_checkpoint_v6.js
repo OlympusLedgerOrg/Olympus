@@ -106,4 +106,75 @@ for (const c of v.cases) {
   }
 }
 
+// Integer width (differential corpus N13/N15): a u64 size must stay exact
+// until the capacity check, and a digest-construction failure must not be
+// reported as an invalid signature.
+function expectCode(name, fn, code) {
+  assert.throws(
+    fn,
+    (e) => e instanceof v6.CheckpointV6Error && e.code === code,
+    `${name}: expected ${code}`,
+  );
+  console.log(`PASS  ${name}`);
+}
+const U64_MAX = "18446744073709551615";
+expectCode(
+  "record size u64 max is record:size_too_large, not a rounded malformed size",
+  () =>
+    v6.verifyRecord(
+      { ...base, size: U64_MAX },
+      b(v.base.record_leaf),
+      v.base.record_siblings.map(b),
+      v.base.record_bits,
+      v.base.record_index,
+      b(v.base.trusted_public_key),
+      b(v.base.key_id),
+      b(v.base.signature),
+    ),
+  "record:size_too_large",
+);
+expectCode(
+  "append size u64 max is append:index_mismatch",
+  () =>
+    v6.verifyCheckpoint(
+      { ...base, size: U64_MAX },
+      b(v.base.append_leaf),
+      v.base.append_siblings.map(b),
+      v.base.append_bits,
+      b(v.base.trusted_public_key),
+      b(v.base.key_id),
+      b(v.base.signature),
+    ),
+  "append:index_mismatch",
+);
+expectCode(
+  "append size negative is append:index_mismatch",
+  () =>
+    v6.verifyCheckpoint(
+      { ...base, size: -1 },
+      b(v.base.append_leaf),
+      v.base.append_siblings.map(b),
+      v.base.append_bits,
+      b(v.base.trusted_public_key),
+      b(v.base.key_id),
+      b(v.base.signature),
+    ),
+  "append:index_mismatch",
+);
+assert.throws(
+  () =>
+    v6.verifyCheckpoint(
+      { ...base, signedAtUnix: -1 },
+      b(v.base.append_leaf),
+      v.base.append_siblings.map(b),
+      v.base.append_bits,
+      b(v.base.trusted_public_key),
+      b(v.base.key_id),
+      b(v.base.signature),
+    ),
+  (e) => e instanceof RangeError && /not a u64/.test(e.message),
+  "negative signed_at_unix: expected RangeError, not signature:invalid_signature",
+);
+console.log("PASS  negative signed_at_unix is malformed, not invalid_signature");
+
 console.log(`checkpoint v6: digests, anchor and ${v.cases.length} cases OK`);
