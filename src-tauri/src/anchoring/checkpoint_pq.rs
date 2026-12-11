@@ -116,6 +116,51 @@ pub(crate) fn register_local_key(key: &SlhDsaSigningKey) {
     }
 }
 
+/// The loaded checkpoint signing key, for federation checkpoint co-signing.
+static LOCAL_SIGNER: std::sync::OnceLock<std::sync::Arc<SlhDsaSigningKey>> =
+    std::sync::OnceLock::new();
+
+/// Publish the loaded checkpoint signing key: its public half for
+/// [`verify_own`] (see [`register_local_key`]) and the key itself for
+/// federation co-signing, which approves peers' checkpoints with this node's
+/// checkpoint key (`OLY:CHECKPOINT:QUORUM:V3`, ADR-0048 step 4). The anchor
+/// cron already holds the key for the process's lifetime; this shares it.
+pub(crate) fn register_local_signer(key: std::sync::Arc<SlhDsaSigningKey>) {
+    register_local_key(&key);
+    let _ = LOCAL_SIGNER.set(key);
+}
+
+/// The checkpoint signing key, once the anchor cron has loaded it.
+#[cfg(feature = "federation")]
+pub(crate) fn local_signer() -> Option<std::sync::Arc<SlhDsaSigningKey>> {
+    LOCAL_SIGNER.get().cloned()
+}
+
+/// Sign an `OLY:CHECKPOINT:QUORUM:V3` approval with fresh OS randomness
+/// (hedged FIPS 205).
+#[cfg(feature = "federation")]
+pub(crate) fn sign_quorum_v3(
+    key: &SlhDsaSigningKey,
+    checkpoint: &olympus_crypto::checkpoint_v6::CheckpointV6,
+    origin_key_id: &[u8; 32],
+    threshold: u32,
+    roster: &[[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]],
+) -> Result<CheckpointPqSignature, String> {
+    let mut randomizer = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng
+        .try_fill_bytes(randomizer.as_mut())
+        .map_err(|e| format!("checkpoint quorum signing randomness: {e}"))?;
+    olympus_crypto::checkpoint_quorum::sign_checkpoint_quorum_v3(
+        key,
+        checkpoint,
+        origin_key_id,
+        threshold,
+        roster,
+        &randomizer,
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// The local checkpoint public key, once the anchor cron has loaded it.
 /// Federation publishes it so peers can pin this node (wire v5).
 #[cfg(feature = "federation")]

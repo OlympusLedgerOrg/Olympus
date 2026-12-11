@@ -250,6 +250,29 @@ upgrade in lockstep (a partial-upgrade federation will see all
 cross-version pulls fail with a clear "wire_version X not supported"
 error rather than silently misparsing).
 
+### Checkpoint co-signatures (ADR-0033)
+
+Peers can co-sign each other's checkpoints, so a checkpoint can carry M-of-N
+approvals from independent operators. Set
+`OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD` to `M` (at least 2; the default of 1
+collects nothing), or per shard with
+`PATCH /admin/shards/{shard_id}/checkpoint-quorum-threshold`. Each gossip round, after pushing its newest checkpoint, the node:
+
+1. Pins `(M, roster)` once for that checkpoint. The roster is its own
+   checkpoint key plus every trusted peer's pinned key. With fewer than two
+   keys, or `M` larger than the roster, nothing is pinned and the next round
+   tries again.
+2. Signs its own `OLY:CHECKPOINT:QUORUM:V3` approval, then asks roster peers
+   (`POST /federation/checkpoint-cosign`) until `M` approvals count. A peer's
+   approval counts only if it names that peer's pinned key ID and verifies.
+
+A node approves only a checkpoint it has already received through gossip
+and stored as verified from that signer, equal in every signed field, and
+not flagged as equivocation. It also refuses when it is not on the roster,
+or when the requester is not a trusted peer on the roster. Pins and
+approvals are insert-only (`checkpoint_quorum_pins_v3`,
+`checkpoint_quorum_approvals_v3`). Bundles do not export them yet.
+
 ---
 
 ## 7. M-of-N quorum credentials

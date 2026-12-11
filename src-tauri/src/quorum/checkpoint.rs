@@ -25,14 +25,16 @@
 //! set co-signs a checkpoint with — the disjoint domain tag keeps the two from
 //! ever being confused.
 //!
-//! Phase 2 PR-1 (this file): the V2 message + verifier, the signing primitive,
-//! and the persistence (`store_*`/`load_*`, table in migration 0048). The live
-//! producer — collecting peer co-signatures over Tor and persisting them in the
-//! gossip loop — is [`crate::federation::checkpoint_cosign`] (PR-2, ADR-0033
-//! "Remaining producer work"), gated behind the `federation` feature like the
-//! rest of Tor peering; `store_*`/`load_*` carry a feature-conditional
-//! `#[allow(dead_code)]` since a default (non-`federation`) build genuinely has
-//! no caller for them.
+//! Format-3 checkpoints (ADR-0048 step 4) are co-signed with SLH-DSA instead:
+//! the `OLY:CHECKPOINT:QUORUM:V3` message, signing and counting live in
+//! `olympus_crypto::checkpoint_quorum`, and this file keeps only their
+//! persistence (`pin_*`/`store_*`/`load_*_v3`, tables in migration 0071),
+//! which the federation producer [`crate::federation::checkpoint_cosign`]
+//! calls. Those carry a feature-conditional `#[allow(dead_code)]` because a
+//! default (non-`federation`) build has no caller. The Baby Jubjub V2 message
+//! and verifier above remain only as the trust-list domain-separation witness
+//! in `super::trust`'s tests, and go with the rest of Baby Jubjub; nothing
+//! produces or stores a V2 co-signature any more.
 
 use ark_bn254::Fr;
 use ark_ff::PrimeField;
@@ -42,6 +44,8 @@ use uuid::Uuid;
 use super::{normalize_signer, CollectedSignature, QuorumSigner, QuorumStatus};
 use crate::zk::proof::fr_to_decimal;
 use crate::zk::witness::baby_jubjub::{self, BabyJubJubError, BabyJubJubPubKey};
+use olympus_crypto::checkpoint_pq::CheckpointPqSignature;
+use olympus_crypto::checkpoint_quorum::CheckpointPqPublicKey;
 
 /// Domain tag for checkpoint-quorum co-signatures.
 ///
@@ -93,8 +97,9 @@ fn checkpoint_quorum_threshold_config_error_for(raw: Option<&str>) -> Option<Str
 /// The configured default checkpoint-quorum threshold `M`, read from
 /// [`CHECKPOINT_QUORUM_THRESHOLD_ENV`].
 ///
-/// Defaults to `1` (single-signer — the collector then never needs a peer
-/// co-signature) when unset. An explicitly-set value is validated by
+/// Defaults to `1` when unset, which means no checkpoint quorum: ADR-0048
+/// requires `2 <= M <= N` for an `OLY:CHECKPOINT:QUORUM:V3` quorum, so the
+/// collector does not run below 2. An explicitly-set value is validated by
 /// [`checkpoint_quorum_threshold_config_error`] at startup, so the defensive
 /// fallback below should be unreachable in a running app; it is kept so a
 /// library caller cannot pin an unsatisfiable `0`.
@@ -261,71 +266,139 @@ pub fn cosign_checkpoint(
     })
 }
 
-/// Persist the collected checkpoint-quorum signatures for an `own_checkpoints`
-/// row. Idempotent per `(checkpoint, signer)` via the UNIQUE constraint in
-/// migration 0048. Mirrors [`super::store_quorum_signatures_tx`] for credentials.
-// PR-2 (the federation gossip-loop producer, `federation::checkpoint_cosign`)
-// is the first caller; it only exists under the `federation` feature, so a
-// default build still has no caller for these two.
+/// The quorum parameters every `OLY:CHECKPOINT:QUORUM:V3` approval of one
+/// format-3 checkpoint binds (ADR-0048 step 4), pinned on the first
+/// collection attempt in `checkpoint_quorum_pins_v3` (migration 0071).
 #[cfg_attr(not(feature = "federation"), allow(dead_code))]
-pub async fn store_checkpoint_quorum_signatures(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointQuorumPinV3 {
+    pub threshold: u32,
+    /// Canonical order: sorted and deduplicated, as the approval message
+    /// hashes it.
+    pub roster: Vec<CheckpointPqPublicKey>,
+}
+
+/// Pin `(threshold, roster)` for `checkpoint_id` unless a pin exists, and
+/// return the pin that is in force. The first pin wins: approvals collected
+/// in later rounds must sign the same message, so a roster that drifted since
+/// (a peer added or removed) never replaces it. The database CHECK enforces
+/// `2 <= M <= N`.
+#[cfg_attr(not(feature = "federation"), allow(dead_code))]
+pub async fn pin_checkpoint_quorum_v3(
     pool: &PgPool,
     checkpoint_id: Uuid,
-    sigs: &[CollectedSignature],
+    threshold: u32,
+    roster: &[CheckpointPqPublicKey],
+) -> Result<CheckpointQuorumPinV3, String> {
+    let canonical: std::collections::BTreeSet<CheckpointPqPublicKey> =
+        roster.iter().copied().collect();
+    let roster_json = serde_json::Value::Array(
+        canonical
+            .iter()
+            .map(|k| serde_json::Value::String(hex::encode(k)))
+            .collect(),
+    );
+    let threshold = i32::try_from(threshold).map_err(|_| "threshold out of range".to_owned())?;
+    sqlx::query(
+        "INSERT INTO checkpoint_quorum_pins_v3 (checkpoint_id, threshold, roster)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (checkpoint_id) DO NOTHING",
+    )
+    .bind(checkpoint_id)
+    .bind(threshold)
+    .bind(roster_json)
+    .execute(pool)
+    .await
+    .map_err(|e| format!("pin checkpoint quorum: {e}"))?;
+    load_checkpoint_quorum_pin_v3(pool, checkpoint_id)
+        .await?
+        .ok_or_else(|| "checkpoint quorum pin vanished after insert".to_owned())
+}
+
+/// The pin for `checkpoint_id`, if any. A stored roster entry that does not
+/// decode to a 64-byte key is an error, never skipped: dropping a member
+/// would change the message every approval signed.
+#[cfg_attr(not(feature = "federation"), allow(dead_code))]
+pub async fn load_checkpoint_quorum_pin_v3(
+    pool: &PgPool,
+    checkpoint_id: Uuid,
+) -> Result<Option<CheckpointQuorumPinV3>, String> {
+    let row: Option<(i32, serde_json::Value)> = sqlx::query_as(
+        "SELECT threshold, roster FROM checkpoint_quorum_pins_v3 WHERE checkpoint_id = $1",
+    )
+    .bind(checkpoint_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("load checkpoint quorum pin: {e}"))?;
+    let Some((threshold, roster)) = row else {
+        return Ok(None);
+    };
+    let roster = roster
+        .as_array()
+        .ok_or_else(|| "pinned checkpoint quorum roster is not an array".to_owned())?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .and_then(|s| crate::anchoring::checkpoint_pq::decode_hex::<64>(s, "roster").ok())
+                .ok_or_else(|| "pinned checkpoint quorum roster is corrupt".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(CheckpointQuorumPinV3 {
+        threshold: u32::try_from(threshold)
+            .map_err(|_| "pinned checkpoint quorum threshold is negative".to_owned())?,
+        roster,
+    }))
+}
+
+/// Persist approvals for a pinned checkpoint. Idempotent per signer key ID.
+/// Callers store only approvals that verified under the pinned roster.
+#[cfg_attr(not(feature = "federation"), allow(dead_code))]
+pub async fn store_checkpoint_quorum_approvals_v3(
+    pool: &PgPool,
+    checkpoint_id: Uuid,
+    approvals: &[CheckpointPqSignature],
 ) -> Result<(), sqlx::Error> {
-    for cs in sigs {
+    for a in approvals {
         sqlx::query(
-            "INSERT INTO checkpoint_quorum_signatures
-                 (checkpoint_id, signer_pubkey_x, signer_pubkey_y, sig_r8x, sig_r8y, sig_s)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (checkpoint_id, signer_pubkey_x, signer_pubkey_y) DO NOTHING",
+            "INSERT INTO checkpoint_quorum_approvals_v3
+                 (checkpoint_id, signer_key_id_hex, signature_hex)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (checkpoint_id, signer_key_id_hex) DO NOTHING",
         )
         .bind(checkpoint_id)
-        .bind(&cs.signer.x)
-        .bind(&cs.signer.y)
-        .bind(&cs.r8x)
-        .bind(&cs.r8y)
-        .bind(&cs.s)
+        .bind(hex::encode(a.key_id))
+        .bind(hex::encode(&a.signature))
         .execute(pool)
         .await?;
     }
     Ok(())
 }
 
-/// Load all stored checkpoint-quorum signatures for an `own_checkpoints` row.
+/// Load every stored approval for a checkpoint.
 #[cfg_attr(not(feature = "federation"), allow(dead_code))]
-pub async fn load_checkpoint_quorum_signatures(
+pub async fn load_checkpoint_quorum_approvals_v3(
     pool: &PgPool,
     checkpoint_id: Uuid,
-) -> Result<Vec<CollectedSignature>, sqlx::Error> {
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        signer_pubkey_x: String,
-        signer_pubkey_y: String,
-        sig_r8x: String,
-        sig_r8y: String,
-        sig_s: String,
-    }
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT signer_pubkey_x, signer_pubkey_y, sig_r8x, sig_r8y, sig_s
-           FROM checkpoint_quorum_signatures
-          WHERE checkpoint_id = $1",
+) -> Result<Vec<CheckpointPqSignature>, String> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT signer_key_id_hex, signature_hex
+           FROM checkpoint_quorum_approvals_v3
+          WHERE checkpoint_id = $1
+          ORDER BY signer_key_id_hex",
     )
     .bind(checkpoint_id)
     .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| CollectedSignature {
-            signer: QuorumSigner {
-                x: r.signer_pubkey_x,
-                y: r.signer_pubkey_y,
-            },
-            r8x: r.sig_r8x,
-            r8y: r.sig_r8y,
-            s: r.sig_s,
+    .await
+    .map_err(|e| format!("load checkpoint quorum approvals: {e}"))?;
+    rows.into_iter()
+        .map(|(key_id, signature)| {
+            Ok(CheckpointPqSignature {
+                key_id: crate::anchoring::checkpoint_pq::decode_hex::<32>(&key_id, "key_id")?,
+                signature: hex::decode(&signature)
+                    .map_err(|e| format!("stored approval signature: {e}"))?,
+            })
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

@@ -361,20 +361,12 @@ pub(crate) async fn run_server_bringup(
                 crate::state::secret_bytes(&app_state.bjj_authority_key).copied(),
                 app_state.bjj_authority_pubkey,
             ) {
-                (Some(pool), Some(bjj_key), Some(bjj_pubkey)) => {
+                (Some(pool), Some(_), Some(_)) => {
                     // Clone AppState for the verify-only
                     // Tor-facing listener BEFORE app_state
                     // is moved into server::start below.
                     let tor_state = app_state.clone();
-                    Some((
-                        pool,
-                        fed_cfg,
-                        bjj_key,
-                        bjj_pubkey,
-                        state_dir,
-                        tor_handle_cell,
-                        tor_state,
-                    ))
+                    Some((pool, fed_cfg, state_dir, tor_handle_cell, tor_state))
                 }
                 _ => {
                     tracing::warn!(
@@ -406,9 +398,7 @@ pub(crate) async fn run_server_bringup(
     // owns the `Arc<TorHandle>` for its lifetime, keeping the
     // hidden service alive.
     #[cfg(feature = "federation")]
-    if let Some((pool, fed_cfg, bjj_key, bjj_pubkey, state_dir, tor_handle_cell, tor_state)) =
-        federation_bootstrap
-    {
+    if let Some((pool, fed_cfg, state_dir, tor_handle_cell, tor_state)) = federation_bootstrap {
         tokio::spawn(async move {
             // Bind the verify-only Tor-facing listener and
             // point the hidden service at IT, not the full
@@ -438,9 +428,7 @@ pub(crate) async fn run_server_bringup(
                     // if already set (a second bootstrap),
                     // which keeps the first live handle.
                     let _ = tor_handle_cell.set(handle.clone());
-                    let _gossip = crate::federation::gossip::spawn(
-                        pool, fed_cfg, bjj_key, bjj_pubkey, handle,
-                    );
+                    let _gossip = crate::federation::gossip::spawn(pool, fed_cfg, handle);
                 }
                 Err(e) => {
                     tracing::error!("federation: Tor bootstrap failed; gossip not started: {e}");

@@ -275,6 +275,8 @@ migration-only.
 | `ingest_records`               | `SELECT`, `INSERT`             |
 | `own_checkpoints`              | `SELECT`, `INSERT`             |
 | `checkpoint_quorum_signatures` | `SELECT`, `INSERT`             |
+| `checkpoint_quorum_pins_v3`    | `SELECT`, `INSERT`             |
+| `checkpoint_quorum_approvals_v3` | `SELECT`, `INSERT`           |
 | `redaction_segment_manifests`  | `SELECT`, `INSERT`             |
 | `signed_request_nonces`        | `INSERT`, `DELETE`             |
 | `anchor_submission_claims`     | `SELECT`, `INSERT`             |

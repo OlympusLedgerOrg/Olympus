@@ -289,17 +289,9 @@ async fn main() {
                 state::secret_bytes(&app_state.bjj_authority_key).copied(),
                 app_state.bjj_authority_pubkey,
             ) {
-                (Some(pool), Some(bjj_key), Some(bjj_pubkey)) => {
+                (Some(pool), Some(_), Some(_)) => {
                     let tor_state = app_state.clone();
-                    Some((
-                        pool,
-                        fed_cfg,
-                        bjj_key,
-                        bjj_pubkey,
-                        state_dir,
-                        tor_handle_cell,
-                        tor_state,
-                    ))
+                    Some((pool, fed_cfg, state_dir, tor_handle_cell, tor_state))
                 }
                 _ => {
                     tracing::warn!(
@@ -338,9 +330,7 @@ async fn main() {
 
     // ── Tor hidden service + gossip, off the critical path ───────────────────
     #[cfg(feature = "federation")]
-    if let Some((pool, fed_cfg, bjj_key, bjj_pubkey, state_dir, tor_handle_cell, tor_state)) =
-        federation_bootstrap
-    {
+    if let Some((pool, fed_cfg, state_dir, tor_handle_cell, tor_state)) = federation_bootstrap {
         use olympus_tauri_lib::federation;
         tokio::spawn(async move {
             let tor_local_port = match server::start_tor_listener(tor_state).await {
@@ -359,8 +349,7 @@ async fn main() {
                     );
                     let handle = std::sync::Arc::new(handle);
                     let _ = tor_handle_cell.set(handle.clone());
-                    let _gossip =
-                        federation::gossip::spawn(pool, fed_cfg, bjj_key, bjj_pubkey, handle);
+                    let _gossip = federation::gossip::spawn(pool, fed_cfg, handle);
                 }
                 Err(e) => {
                     tracing::error!("federation: Tor bootstrap failed; gossip not started: {e}")

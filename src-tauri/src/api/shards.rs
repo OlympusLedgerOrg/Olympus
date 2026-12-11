@@ -234,8 +234,8 @@ async fn list_shards(
 /// [`checkpoint_quorum_threshold_override`], read by
 /// `federation::checkpoint_cosign::collect_and_store_checkpoint_quorum`.
 /// `threshold: None` clears the override back to the env default. Since a
-/// checkpoint's `(threshold, signers)` are pinned once on first collection
-/// attempt (`own_checkpoint::set_checkpoint_quorum_params`'s one-shot guard —
+/// checkpoint's `(threshold, roster)` are pinned once on first collection
+/// attempt (`quorum::checkpoint::pin_checkpoint_quorum_v3`, insert-only —
 /// ADR-0033 "why pin on first attempt, not first success"), setting or
 /// clearing this override never retroactively changes an already-pinned
 /// checkpoint row; it only takes effect on the next one.
