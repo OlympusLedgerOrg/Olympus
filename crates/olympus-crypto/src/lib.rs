@@ -45,6 +45,11 @@ pub mod checkpoint_pq;
 #[cfg(feature = "slh-dsa")]
 pub mod sbt_pq;
 
+/// ADR-0033 checkpoint quorum approvals (`OLY:CHECKPOINT:QUORUM:V3`) over a
+/// format-3 checkpoint, signed with SLH-DSA-SHA2-256s (ADR-0048 step 4).
+#[cfg(all(feature = "snapshot-tree", feature = "slh-dsa"))]
+pub mod checkpoint_quorum;
+
 pub mod request_envelope;
 
 /// ADR-0041 trust-list types + canonical encoders. Dependency-free (BLAKE3 over
