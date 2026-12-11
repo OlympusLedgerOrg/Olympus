@@ -1,6 +1,6 @@
 {
   "name": "@olympus/verifier",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "JavaScript/TypeScript verifier for Olympus commitments",
   "main": "verifier.js",
   "types": "verifier.d.ts",

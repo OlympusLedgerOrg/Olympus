@@ -725,11 +725,18 @@ function bjjAdd(P, Q) {
   return { x: x3, y: y3 };
 }
 
-/** Scalar multiplication k*P via double-and-add. */
+/** Scalar multiplication k*P via double-and-add, k reduced mod l.
+ * Only valid for points already known in the prime-order subgroup; never
+ * use it to test subgroup membership (audit Slice 3, H1). */
 function bjjMul(P, k) {
+  return bjjMulUnbounded(P, ((k % BJJ_L) + BJJ_L) % BJJ_L);
+}
+
+/** Scalar multiplication without reducing k mod l (subgroup test). */
+function bjjMulUnbounded(P, k) {
   let R = { x: 0n, y: 1n }; // identity
   let base = P;
-  let e = ((k % BJJ_L) + BJJ_L) % BJJ_L;
+  let e = k;
   while (e > 0n) {
     if (e & 1n) R = bjjAdd(R, base);
     base = bjjAdd(base, base);
@@ -745,9 +752,15 @@ function bjjOnCurve(P) {
   return modP(BJJ_A * x2 + y2 - 1n - ((BJJ_D * x2) % BJJ_P) * y2) === 0n;
 }
 
-/** True iff P is in the prime-order subgroup (l*P == identity). */
+/** True iff P is in the prime-order subgroup: canonical coordinates
+ * (< p, refusing identity aliases like (p, 1)), on-curve, and
+ * l*P == identity with l not reduced mod l. Identity is in the subgroup;
+ * signature verifiers exclude it separately. */
 function bjjInPrimeSubgroup(P) {
-  const o = bjjMul(P, BJJ_L);
+  if (typeof P?.x !== "bigint" || typeof P?.y !== "bigint") return false;
+  if (P.x < 0n || P.x >= BJJ_P || P.y < 0n || P.y >= BJJ_P) return false;
+  if (!bjjOnCurve(P)) return false;
+  const o = bjjMulUnbounded(P, BJJ_L);
   return o.x === 0n && o.y === 1n;
 }
 

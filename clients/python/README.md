@@ -49,7 +49,7 @@ Returned `Verdict` values: `VALID`, `ROOT_MISMATCH`, `KEY_MISMATCH`,
 
 `verify` trusts a `manifest_root` you already hold. To establish it from a
 fetched ledger proof plus the manifest bytes — the same check as
-`olympus verify <bundle> --manifest <blob>` — use `bind_manifest`:
+`olympus verify <bundle> --manifest <blob> --authority-key <x>,<y>` — use `bind_manifest`:
 
 ```python
 from olympus_manifest import bind_manifest

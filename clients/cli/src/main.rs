@@ -365,17 +365,48 @@ fn cmd_prove(a: &Args) -> Result<bool, String> {
 
 const VERIFY_USAGE: &str = "\
 olympus verify --proof <path> --manifest <path>
-olympus verify <bundle.json> [--manifest <path>]
+olympus verify <bundle.json> --authority-key <x>,<y> [--manifest <path>]
 
     --proof <path>      Record proof bundle to verify (record-proof mode)
     --manifest <path>   Manifest providing the trusted manifest_root; with a
                         positional olympus-proof-v1 bundle, binds that blob to
                         the proof's content_hash
+    --authority-key <x>,<y>
+                        Pinned Baby Jubjub authority public key (decimal
+                        coordinates) for a positional olympus-proof-v1 bundle,
+                        obtained out of band from the ledger operator.
+                        Required: the bundle-embedded signature_public_key is
+                        never trusted on its own, and must equal this pin.
 ";
 
 fn cmd_verify(a: &Args) -> Result<bool, String> {
+    // Fail closed on unknown flags: a misspelled trust flag must not be
+    // silently ignored while the verdict prints VALID (audit Slice 3, C1).
+    let unknown = a.unknown_keys(&["proof", "manifest", "authority-key"]);
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown flag(s) for verify: {}\n\n{VERIFY_USAGE}",
+            unknown
+                .iter()
+                .map(|k| format!("--{k}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if a.positional().len() > 1 {
+        return Err(format!(
+            "verify takes at most one bundle path\n\n{VERIFY_USAGE}"
+        ));
+    }
     if a.positional().len() == 1 && a.opt("proof").is_none() {
-        return cmd_verify_protocol(&a.positional()[0], a.opt("manifest"));
+        return cmd_verify_protocol(
+            &a.positional()[0],
+            a.opt("manifest"),
+            a.opt("authority-key"),
+        );
+    }
+    if a.opt("authority-key").is_some() {
+        return Err("--authority-key applies only to a positional olympus-proof-v1 bundle".into());
     }
     require(a, &["proof", "manifest"], VERIFY_USAGE)?;
     let bundle: RecordProofBundle = read_json(a.req("proof")?)?;
@@ -433,11 +464,47 @@ fn bind_manifest(path: &str, content_hash: &str) -> Result<DatasetManifest, Stri
         .map_err(|e| format!("{path} is not an Olympus dataset manifest: {e}"))
 }
 
+/// Parse a pinned authority key `<x>,<y>` (decimal Baby Jubjub coordinates,
+/// the same encoding as the bundle's `signature_public_key`).
+fn parse_authority_key(pin: &str) -> Result<(Fr, Fr), String> {
+    let (x, y) = pin
+        .split_once(',')
+        .ok_or("--authority-key must be <x>,<y> decimal coordinates")?;
+    let parse = |s: &str, what: &str| {
+        s.trim()
+            .parse::<Fr>()
+            .map_err(|_| format!("invalid --authority-key {what} coordinate"))
+    };
+    Ok((parse(x, "x")?, parse(y, "y")?))
+}
+
 /// Verify the portable `olympus-proof-v1` artifact without contacting a node.
+///
+/// `authority_key` is the pinned ledger authority public key, obtained out of
+/// band. It is required: the bundle-embedded `signature_public_key` proves
+/// only internal consistency, so trusting it would let anyone mint VALID
+/// evidence under a fresh key (audit Slice 3, C1). The embedded key must
+/// equal the pin before the signature leg is evaluated.
 ///
 /// With `manifest`, the artifact is also bound to that blob: the file's BLAKE3
 /// must equal the proof's `content_hash` before the manifest root is reported.
-fn cmd_verify_protocol(path: &str, manifest: Option<&str>) -> Result<bool, String> {
+fn cmd_verify_protocol(
+    path: &str,
+    manifest: Option<&str>,
+    authority_key: Option<&str>,
+) -> Result<bool, String> {
+    let (pin_x, pin_y) = match authority_key {
+        Some(pin) => parse_authority_key(pin)?,
+        None => {
+            return Err(
+                "refusing to verify an olympus-proof-v1 bundle without a pinned \
+                 authority key: pass --authority-key <x>,<y> with the ledger \
+                 operator's Baby Jubjub public key obtained out of band; the \
+                 bundle-embedded signature_public_key is not trusted"
+                    .into(),
+            )
+        }
+    };
     let raw: serde_json::Value = read_json(path)?;
     let obj = raw
         .as_object()
@@ -549,6 +616,9 @@ fn cmd_verify_protocol(path: &str, manifest: Option<&str>) -> Result<bool, Strin
         .ok_or("public key y missing")?
         .parse::<Fr>()
         .map_err(|_| "invalid public key y")?;
+    if px != pin_x || py != pin_y {
+        return Err("bundle signature_public_key does not match the pinned --authority-key".into());
+    }
     let valid = olympus_crypto::ledger_snapshot::verify_snapshot(
         &snapshot,
         content_hash,

@@ -26,7 +26,8 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
-const { buildEddsa } = require("./circom_compat.js");
+const { buildEddsa, bjjInPrimeSubgroup } = require("./circom_compat.js");
+const { bjjInPrimeSubgroup: pedersenInPrimeSubgroup } = require("./verifier.js");
 
 async function main() {
   const eddsa = await buildEddsa();
@@ -88,6 +89,40 @@ async function main() {
 
     checked++;
   }
+
+  // Audit Slice 3, H1/M2 regressions: order-2, identity, and identity-alias
+  // pubkeys forged any message (s = 42, R8 = 42*B8). All must be refused.
+  const P = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+  const B8 = [
+    5299619240641551281634865583518297030282874472190772894086521144482721001553n,
+    16950150798460657717958625567821834550301663161624707787222815936182638968203n,
+  ];
+  // R8 = 42*B8 via repeated addition through a genuine signature is overkill;
+  // any R8 works for the guard check because rejection precedes the equation.
+  const forgedSig = { R8: B8, S: 42n };
+  for (const [name, A] of [
+    ["order-2", [0n, P - 1n]],
+    ["identity", [0n, 1n]],
+    ["alias (p,1)", [P, 1n]],
+    ["alias (0,1+p)", [0n, 1n + P]],
+  ]) {
+    assert.ok(!eddsa.verifyPoseidon(12345n, forgedSig, A), `${name} A must be rejected`);
+    assert.ok(!bjjInPrimeSubgroup(A), `${name} must not be in prime subgroup (circom_compat)`);
+    // verifier.js is the Pedersen leg: identity is in the subgroup there
+    // (eddsa excludes it separately); torsion/aliases must still fail.
+    assert.strictEqual(
+      pedersenInPrimeSubgroup({ x: A[0], y: A[1] }),
+      name === "identity",
+      `${name} subgroup verdict (verifier.js)`,
+    );
+  }
+  assert.ok(bjjInPrimeSubgroup(B8), "B8 must be in prime subgroup");
+  assert.ok(pedersenInPrimeSubgroup({ x: B8[0], y: B8[1] }), "B8 in subgroup (verifier.js)");
+  // Torsion R8 under a genuine key is refused too.
+  assert.ok(
+    !eddsa.verifyPoseidon(12345n, { R8: [0n, P - 1n], S: 42n }, B8),
+    "torsion R8 must be rejected",
+  );
 
   console.log(
     `OK: ${checked} babyjubjub-permissive vectors match JS verifier ` +

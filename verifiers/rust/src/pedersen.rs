@@ -141,8 +141,17 @@ impl Curve {
     }
 
     /// Scalar multiplication `k*P` via double-and-add, with `k` reduced mod `l`.
+    /// Only valid for points already known to be in the prime-order subgroup;
+    /// never use it to *test* subgroup membership (audit Slice 3, H1).
     pub fn scalar_mul(&self, p: &Point, k: &BigUint) -> Point {
-        let mut e = k % &self.l;
+        self.scalar_mul_unbounded(p, &(k % &self.l))
+    }
+
+    /// Scalar multiplication without reducing `k` mod `l`. Required for the
+    /// subgroup test `l*P == identity`: reducing first computes `0*P` for
+    /// every point, torsion included, making the test vacuous.
+    fn scalar_mul_unbounded(&self, p: &Point, k: &BigUint) -> Point {
+        let mut e = k.clone();
         let mut acc = self.identity();
         let mut base = p.clone();
         while e != zero() {
@@ -164,9 +173,15 @@ impl Curve {
         lhs == rhs
     }
 
-    /// True iff `P` lies in the prime-order subgroup (`l*P == identity`).
+    /// True iff `P` lies in the prime-order subgroup: canonical coordinates
+    /// (`< p`, so identity aliases like `(p, 1)` are refused), on-curve, and
+    /// `l*P == identity` with the scalar *not* reduced mod `l`. The identity
+    /// itself is in the subgroup; signature verifiers exclude it separately.
     pub fn in_prime_subgroup(&self, p: &Point) -> bool {
-        self.scalar_mul(p, &self.l) == self.identity()
+        p.x < self.p
+            && p.y < self.p
+            && self.on_curve(p)
+            && self.scalar_mul_unbounded(p, &self.l) == self.identity()
     }
 
     /// `(p - 1) / 2`, the sign threshold used by point compression.
@@ -504,6 +519,34 @@ mod tests {
             !verify_pedersen_commitment(&curve, &tampered),
             "corrupted compressed bytes must fail"
         );
+    }
+
+    #[test]
+    fn subgroup_rejects_torsion_and_identity_aliases() {
+        // Audit Slice 3, H1: the subgroup test used to reduce l mod l, so it
+        // accepted every point. Order-2 (0, p-1) and the identity aliases
+        // (p, 1) / (0, 1+p) must all be refused; G and identity accepted.
+        let curve = Curve::baby_jubjub();
+        let order_two = Point {
+            x: zero(),
+            y: &curve.p - 1u32,
+        };
+        assert!(curve.on_curve(&order_two));
+        assert!(!curve.in_prime_subgroup(&order_two), "order-2 torsion");
+        for alias in [
+            Point {
+                x: curve.p.clone(),
+                y: one(),
+            },
+            Point {
+                x: zero(),
+                y: &curve.p + 1u32,
+            },
+        ] {
+            assert!(!curve.in_prime_subgroup(&alias), "identity alias {alias:?}");
+        }
+        assert!(curve.in_prime_subgroup(&curve.identity()));
+        assert!(curve.in_prime_subgroup(&curve.g));
     }
 
     #[test]

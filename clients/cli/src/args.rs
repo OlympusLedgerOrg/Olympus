@@ -91,6 +91,23 @@ impl Args {
     pub fn positional(&self) -> &[String] {
         &self.positional
     }
+
+    /// Flag names present but not in `allowed`, sorted. Security-sensitive
+    /// commands use this to fail closed on a misspelled or invented flag
+    /// instead of silently ignoring it (audit Slice 3, C1: an invented
+    /// `--authority-key` was ignored and the bundle still printed VALID).
+    pub fn unknown_keys(&self, allowed: &[&str]) -> Vec<String> {
+        let mut unknown: Vec<String> = self
+            .values
+            .keys()
+            .chain(self.flags.iter())
+            .filter(|k| !allowed.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        unknown.sort();
+        unknown.dedup();
+        unknown
+    }
 }
 
 #[cfg(test)]
@@ -133,6 +150,22 @@ mod tests {
         let a = args(&["--shard-from-subdir", "input"]);
         assert!(a.has("shard-from-subdir"));
         assert_eq!(a.positional(), ["input"]);
+    }
+
+    #[test]
+    fn unknown_keys_reports_unlisted_flags() {
+        let a = args(&[
+            "bundle.json",
+            "--manifest",
+            "m.json",
+            "--authority-key",
+            "1,2",
+            "--bogus",
+        ]);
+        assert_eq!(a.unknown_keys(&["manifest", "authority-key"]), ["bogus"]);
+        assert!(a
+            .unknown_keys(&["manifest", "authority-key", "bogus"])
+            .is_empty());
     }
 
     #[test]

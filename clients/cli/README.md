@@ -158,13 +158,18 @@ Verify an exported `olympus-proof-v1` artifact without contacting an Olympus
 node:
 
 ```text
-olympus verify proof.json
+olympus verify proof.json --authority-key <x>,<y>
 ```
 
-The command checks the canonical `bundle_hash`, reconstructs the Poseidon
-snapshot root from the explicit left/right path, and verifies the BJJ signature
-against the embedded `signature_public_key`. It returns a non-zero exit code
-for malformed or invalid artifacts.
+`--authority-key` is required: it pins the ledger operator's Baby Jubjub
+authority public key (decimal coordinates, obtained out of band). The
+bundle-embedded `signature_public_key` is never trusted on its own — it must
+equal the pin — because anyone can mint a self-consistent bundle under a
+fresh key. The command checks the canonical `bundle_hash`, reconstructs the
+Poseidon snapshot root from the explicit left/right path, and verifies the
+BJJ signature against the pinned key. It returns a non-zero exit code for
+malformed or invalid artifacts, for a missing/mismatched pin, and for
+unknown flags.
 
 **Bind a fetched proof to its manifest blob.** Step 1 of the auditor path needs
 both halves: the proof says the blob's BLAKE3 is anchored, and the blob supplies
@@ -172,7 +177,7 @@ the `manifest_root`. One offline command checks the join:
 
 ```bash
 olympus fetch --hash <content_hash> --server https://node.example > ledger.json
-olympus verify ledger.json --manifest manifest.json
+olympus verify ledger.json --manifest manifest.json --authority-key <x>,<y>
 #  -> Manifest: BOUND to content_hash <content_hash> (manifest_root <hex>)
 ```
 

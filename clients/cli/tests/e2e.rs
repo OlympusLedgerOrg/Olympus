@@ -738,11 +738,57 @@ fn ledger_proof_binds_the_manifest_blob() {
     let bound_root = bound_root["manifest_root"].as_str().unwrap();
     write(root.join("manifest.json"), &manifest);
     write(root.join("ledger.json"), &fixture("ledger_bundle.json"));
+    // The fixture bundle is signed under the deterministic test key
+    // (PrivateKey::from_bytes(&[3u8; 32])); pin its public coordinates.
+    let bundle: serde_json::Value = serde_json::from_slice(&fixture("ledger_bundle.json")).unwrap();
+    let pin = format!(
+        "{},{}",
+        bundle["signature_public_key"]["x"].as_str().unwrap(),
+        bundle["signature_public_key"]["y"].as_str().unwrap()
+    );
 
-    // Matching blob: the signed proof verifies and reports the bound root.
+    // Audit Slice 3, C1: without a pinned authority key the bundle-embedded
+    // key must not be trusted — no VALID, nonzero exit.
     let (ok, out, err) = run(
         root,
         &["verify", "ledger.json", "--manifest", "manifest.json"],
+    );
+    assert!(!ok, "unpinned bundle must be refused: {out}{err}");
+    assert!(!out.contains("Result: VALID"), "{out}");
+    assert!(err.contains("--authority-key"), "{err}");
+
+    // A pin that does not match the embedded key is refused.
+    let (ok, out, err) = run(root, &["verify", "ledger.json", "--authority-key", "1,2"]);
+    assert!(!ok, "mismatched pin must be refused: {out}{err}");
+    assert!(err.contains("does not match the pinned"), "{err}");
+
+    // Unknown flags fail closed instead of being silently ignored.
+    let (ok, out, err) = run(
+        root,
+        &[
+            "verify",
+            "ledger.json",
+            "--authority-key",
+            &pin,
+            "--bogus-flag",
+            "1",
+        ],
+    );
+    assert!(!ok, "unknown flag must be refused: {out}{err}");
+    assert!(err.contains("unknown flag"), "{err}");
+
+    // Matching blob + pinned key: the signed proof verifies and reports the
+    // bound root.
+    let (ok, out, err) = run(
+        root,
+        &[
+            "verify",
+            "ledger.json",
+            "--manifest",
+            "manifest.json",
+            "--authority-key",
+            &pin,
+        ],
     );
     let combined = format!("{out}{err}");
     assert!(ok, "the signed fixture should verify: {combined}");
@@ -759,7 +805,14 @@ fn ledger_proof_binds_the_manifest_blob() {
     write(root.join("tampered.json"), &tampered);
     let (ok, out, err) = run(
         root,
-        &["verify", "ledger.json", "--manifest", "tampered.json"],
+        &[
+            "verify",
+            "ledger.json",
+            "--manifest",
+            "tampered.json",
+            "--authority-key",
+            &pin,
+        ],
     );
     let combined = format!("{out}{err}");
     assert!(!ok, "a tampered blob must be refused: {combined}");
