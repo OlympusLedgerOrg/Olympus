@@ -68,13 +68,16 @@ What Olympus has today, stated plainly:
 
 - The ledger's leaves and tree nodes are BLAKE3, so a quantum computer weakens
   them but does not break them outright.  The ~85-bit ceiling above is theirs.
-- Checkpoints, the file-commit snapshot root, SBT credentials, federation
-  quorum signatures and trust-list approvals use the Baby Jubjub authority key
-  (elliptic curve).  The Ed25519
-  anchor on evidence bundles, dataset headers, redaction bundles and signed
-  requests is also elliptic curve; the bundles also carry a Baby Jubjub
-  statement and a BLAKE3 anchor digest.  Both curves are forgeable by a
-  future quantum adversary.
+- Checkpoints carry one SLH-DSA-SHA2-256s signature (FIPS 205, hash-based;
+  ADR-0048 step 4), which covers the file-commit snapshot root, its append
+  transition and the shard's SMT root; federation checkpoint co-signatures
+  and persistence-challenge answers use the same scheme, and so do SBT
+  credentials and their quorum approvals (ADR-0048 step 3).  Its security
+  rests on SHA-2, so a quantum computer weakens it as it weakens a hash and
+  does not break it.  The Ed25519 anchor on evidence bundles, dataset
+  headers, redaction bundles and signed requests is still elliptic curve,
+  and so are trust-list approvals; those are forgeable by a future quantum
+  adversary.
 - The API key is derived from the Baby Jubjub private key while the Baby
   Jubjub **public** key is stored, so one break of that curve would yield the
   private key and the API key for an identity that still uses it.
@@ -120,11 +123,12 @@ previous entry.  Breaking or reordering this chain is mathematically equivalent
 to changing a fingerprint — it cannot be done without detection.
 
 ### 3. Forged Audit Proofs
-Each checkpoint over a batch of documents is signed using the operator's
-persistent Baby Jubjub authority key under EdDSA-Poseidon.  A signed checkpoint
-commits to the set of documents in a given batch.  A verifier can check the
-signature independently against the operator's published authority pubkey and
-confirm no documents were added or removed after signing.
+Each checkpoint is signed with the operator's persistent checkpoint key under
+SLH-DSA-SHA2-256s.  A signed checkpoint commits to the shard's BLAKE3 snapshot
+root (every record so far, in order), the append step from the previous root,
+and the shard's SMT root.  A verifier can check the signature independently
+against the operator's published checkpoint public key and confirm no
+documents were added, removed or reordered after signing.
 
 ### 4. Over-Redaction or Secret Redaction
 When a document is released with portions redacted, Olympus can prove
@@ -153,14 +157,14 @@ Document → Canonicalize → Hash → Merkle Tree → Signed Checkpoint → Roo
    the batch.  An efficient "inclusion proof" can later show that a specific
    document was part of that batch without revealing the others.
 
-4. **Signed Checkpoint** — The batch root is signed with the operator's Baby
-   Jubjub authority key under EdDSA-Poseidon.  Anyone with the corresponding
-   authority pubkey can verify the signature is authentic.  (The same checkpoint
-   payload is *separately* signed with Ed25519 when it is submitted to a
-   Sigstore Rekor transparency log — see §3 of the mitigations table.)
+4. **Signed Checkpoint** — The root is signed with the operator's checkpoint
+   key under SLH-DSA-SHA2-256s.  Anyone with the corresponding public key can
+   verify the signature is authentic.  (The anchor digest, which commits to
+   that signature, is *separately* signed with Ed25519 and submitted to the
+   external timestamping services — see §3 of the mitigations table.)
 
-5. **Root-Committed Ledger** — Every signed checkpoint commits to the current
-   sparse-Merkle-tree root (`ledger_root`, `tree_size`).  Removing or reordering
+5. **Root-Committed Ledger** — Every signed checkpoint commits to the shard's
+   current snapshot root and tree size and to its sparse-Merkle-tree root.  Removing or reordering
    any record would produce a different SMT root than the one already signed
    into a previously-anchored checkpoint, and the divergence is detectable
    against any preserved anchor (RFC 3161 timestamp, Rekor receipt, or
@@ -173,7 +177,7 @@ Document → Canonicalize → Hash → Merkle Tree → Signed Checkpoint → Roo
 - **Key compromise** — If the signing key is stolen, an attacker could sign
   forged headers.  Key management and rotation are outside this protocol.
 - **In-band key revocation** — v0.10 has no in-band mechanism for revoking a
-  previously-published Ed25519 or BJJ pubkey. If an old key is compromised
+  previously-published Ed25519 or checkpoint SLH-DSA key. If an old key is compromised
   after rotation, the published bundle still verifies against the embedded
   pubkey, and revocation is an out-of-band publishing concern. See
   [`docs/court-evidence.md` §6.1](court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation).
@@ -240,24 +244,24 @@ repository, with links to the relevant source evidence.
 | Per-record content binding | `ledger_entry_hash = BLAKE3("OLY:LEDGER_ENTRY:V2" \|\| lp(shard_id) \|\| lp(record_id) \|\| lp(record_type) \|\| be64(version) \|\| lp(content_hash) \|\| lp(proof_id))` where `lp(x)` is a 4-byte big-endian length prefix — a stable digest that pins each record to its full location (shard/record/version) and identity (content + proof id), not to a predecessor. The V1 form bound only `content_hash` + `proof_id` joined with raw `\|` separators (injection-ambiguous and blind to shard/record); see audit finding 7. | [`src-tauri/src/api/ingest/files/route.rs`](../src-tauri/src/api/ingest/files/route.rs) — `ledger_entry_hash` construction |
 | SMT-root commitment | Every ingest updates the sparse Merkle tree in-place; the resulting `ledger_root` is what gets signed into a checkpoint, so any removal/reorder produces a root that won't match a previously-anchored checkpoint. Persistent SMT writers serialize via `acquire_write_lock` (audit H-4 — `pg_advisory_lock` on Postgres, `tokio::Mutex` on Mem backends) so concurrent batches cannot race on the read-modify-write. ADR-0022 lazy deep-node storage (PRs #1172/#1175/#1176, migration 0044) persists only nodes at depth ≤ 72 and recomputes deeper nodes on read from the leaf canopy; roots and proofs are byte-identical to the in-memory parity oracle (`olympus_crypto::smt::SparseMerkleTree`). | [`crates/olympus-crypto/src/smt.rs`](../crates/olympus-crypto/src/smt.rs) — `update(key, value_hash, parser_id, canonical_parser_version)` recomputes internal nodes; [`src-tauri/src/smt/tree.rs`](../src-tauri/src/smt/tree.rs) — `LAZY_DEPTH`, `CANOPY_RECOMPUTE_CAP`, write-lock + cache-refresh sequence; [`src-tauri/src/federation/checkpoint.rs`](../src-tauri/src/federation/checkpoint.rs) — checkpoint binds `ledger_root` + `tree_size` |
 | Narrow-scope mutations only | DB schema does not allow arbitrary updates: <ul><li>`ingest_records` permits only one-shot attach of `zk_bundle` (retired by ADR-0045: nothing writes it, and step 7 drops the column) and bounded snapshot-column writes.</li><li>`peer_checkpoints` is mutated only to flag equivocation; peer removal is a soft delete and the checkpoint FK is `ON DELETE RESTRICT`, preserving evidence.</li><li>An OTS row has one monotonic `pending` → `upgraded` transition. The merged receipt must contain a structurally reachable Bitcoin attestation, but metadata remains `bitcoin_attestation_verified=false` and `verified_at=NULL` pending independent chain verification.</li><li>v2 `own_checkpoints` are INSERT-only; migration 0053 puts all newly emitted states under a timestamp-independent partial unique index while preserving historical duplicate rows as evidence.</li></ul>There is no application path that overwrites the cryptographic identity of a checkpoint after insert. | [`migrations/0053_adversarial_audit_hardening.sql`](../migrations/0053_adversarial_audit_hardening.sql); [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs); [`src-tauri/src/anchoring/store.rs`](../src-tauri/src/anchoring/store.rs); [`src-tauri/src/federation/equivocation.rs`](../src-tauri/src/federation/equivocation.rs); [`docs/court-evidence.md` §6](court-evidence.md#6-chain-of-custody--typical-operator-practice) |
-| SMT root consistency across federation peers | Wire v3 labels every checkpoint as scope=`shard` with an authenticated `shard_id`; it never advertises one shard snapshot as a global ledger root. The checkpoint signature binds scope, shard, root, height, timestamp, and authority identity. A separately signed Poseidon path proves the final leaf changes the immediately preceding tree root into the current root. The receiver verifies that append witness, binds Groth16 public signals to `ledger_root` and `tree_size`, deduplicates an already-verified statement before pairing work, and keys equivocation/evidence on canonical BJJ identity rather than replaceable peer UUID. | [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs); [`src-tauri/src/federation/verify.rs`](../src-tauri/src/federation/verify.rs); [`src-tauri/src/federation/equivocation.rs`](../src-tauri/src/federation/equivocation.rs) |
+| SMT root consistency across federation peers | Wire v5 gossips format-3 checkpoints, each shard-scoped with an authenticated `shard_id`; it never advertises one shard snapshot as a global ledger root. The one SLH-DSA signature binds shard, snapshot root, tree size and timestamp, the append transition from `prior_root`, and the shard's SMT root. The receiver verifies the append path and the signature under the key pinned for that peer at registration, deduplicates an already-verified statement, and keys replay, equivocation and append-chain checks on the signer's key ID rather than the replaceable peer UUID. Wire v4 is refused by name. | [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs); [`src-tauri/src/federation/verify.rs`](../src-tauri/src/federation/verify.rs); [`src-tauri/src/federation/equivocation.rs`](../src-tauri/src/federation/equivocation.rs) |
 
 ### T3 — Forged Audit Proofs
 
 | Property | Mitigation | Evidence |
 |----------|-----------|---------|
-| BJJ-EdDSA checkpoint signing | Each checkpoint is signed with the persistent Baby Jubjub authority key over the complete v2 statement: version, shard scope/id, canonical decimal root, height, timestamp, and authority hash. The external BLAKE3 anchor additionally binds canonical signature components using length prefixes. | [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs); [`src-tauri/src/anchoring/mod.rs`](../src-tauri/src/anchoring/mod.rs) — `checkpoint_signing_message_v2`, `checkpoint_anchor_hash_v2` |
+| SLH-DSA checkpoint signing | Each checkpoint is signed once with the persistent checkpoint SLH-DSA-SHA2-256s key over `OLY:CHECKPOINT:PQ:V1`: the key ID and three BLAKE3 digests (`OLY:SNAP:ROOT:V3`, `OLY:SNAPSHOT:PERSIST:V2`, `OLY:SMT:ROOT:V2`) binding shard, root, height, timestamp, prior root and SMT root. The row is verified before it is inserted. The external anchor `OLY:CHECKPOINT_ANCHOR:V3` binds that message and the signature with a length prefix. | [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs); [`crates/olympus-crypto/src/checkpoint_v6.rs`](../crates/olympus-crypto/src/checkpoint_v6.rs) — `sign_checkpoint`, `anchor_hash` |
 | Ed25519 sign-on-persist of `anchor_hash` | The 32-byte `anchor_hash` (BLAKE3 domain digest above) is additionally signed with the operator's Ed25519 ingest key at the moment the `own_checkpoints` row is written (PR [#1168](https://github.com/OlympusLedgerOrg/Olympus/pull/1168) + migration 0042). Pinned at emission so a re-exported bundle is byte-identical to the original. Signing key resolved with the same precedence the Rekor path uses: dedicated `OLYMPUS_ANCHOR_SIGN_KEY` → fallback `OLYMPUS_INGEST_SIGNING_KEY`. | [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs) — `sign_anchor_hash_ed25519()`, `resolve_ed25519_signing_key()` |
-| Federation peer signature verification with signal binding | Peers require wire v3 and canonical encodings, verify the complete scoped BJJ statement and signed append-consistency witness against the pinned key, require its authority hash to match that key, and bind Groth16 public signals to root/size. Exact authenticated statements already stored with `verified=true` bypass repeat Groth16 work. Equivocation locks, indexes, and blocking use canonical `(BJJ x, BJJ y, scope, shard)` identity, so a replacement UUID cannot hide a fork. | [`src-tauri/src/federation/verify.rs`](../src-tauri/src/federation/verify.rs); [`migrations/0053_adversarial_audit_hardening.sql`](../migrations/0053_adversarial_audit_hardening.sql) |
-| Canonicalization-to-inclusion composition | `canonicalization_receipt_inclusion` (ADR-0045 step 5) verifies a RISC Zero receipt against the fixed Olympus guest image, validates the one-section journal and expected source commitment, verifies the shard's `SmtRootAttestation` under a trusted checkpoint-authority key valid at the checkpoint, folds a BLAKE3 SMT existence proof to that signed shard root, and requires the leaf's `value_hash` to equal the journal's `canonical_digest`. Ingest canonicalizes declared JSON before committing it, which is what makes that equation hold. No Groth16 proof participates; every `unified_*` identifier answers `410`. | [`src-tauri/src/api/zk/mod.rs`](../src-tauri/src/api/zk/mod.rs); [`src-tauri/src/zk/canonicalization.rs`](../src-tauri/src/zk/canonicalization.rs); [`docs/adr/ADR-0040-risc-zero-canonicalization-receipts.md`](adr/ADR-0040-risc-zero-canonicalization-receipts.md); [`docs/adr/ADR-0045-leave-groth16.md`](adr/ADR-0045-leave-groth16.md) |
+| Federation peer signature verification | A peer's checkpoint is stored only if it verifies under the SLH-DSA key pinned on that peer's row at registration (`peer_nodes.pq_public_key_hex`), in canonical encodings, with the append path checked. Every checkpoint is verified first; an exact statement already stored as verified then reuses its row instead of being stored twice. Equivocation locks, indexes and blocking key on the signer's key ID, shard, root, prior root and SMT root, so a replacement UUID cannot hide a fork. Co-signatures (`OLY:CHECKPOINT:QUORUM:V3`) are given only for a checkpoint already stored as verified from that signer, equal in every signed field and not flagged. | [`src-tauri/src/federation/verify.rs`](../src-tauri/src/federation/verify.rs); [`src-tauri/src/federation/checkpoint_cosign.rs`](../src-tauri/src/federation/checkpoint_cosign.rs); [`migrations/0070_federation_wire_v5.sql`](../migrations/0070_federation_wire_v5.sql) |
+| Canonicalization-to-inclusion composition | `canonicalization_receipt_inclusion` (ADR-0045 step 5) verifies a RISC Zero receipt against the fixed Olympus guest image, validates the one-section journal and expected source commitment, verifies a stored format-3 checkpoint's SLH-DSA signature, which covers the shard's SMT root, under a pinned (or this node's own) checkpoint key, folds a BLAKE3 SMT existence proof to that signed shard root, and requires the leaf's `value_hash` to equal the journal's `canonical_digest`. Ingest canonicalizes declared JSON before committing it, which is what makes that equation hold. No Groth16 proof participates; every `unified_*` identifier answers `410`. | [`src-tauri/src/api/zk/mod.rs`](../src-tauri/src/api/zk/mod.rs); [`src-tauri/src/zk/canonicalization.rs`](../src-tauri/src/zk/canonicalization.rs); [`docs/adr/ADR-0040-risc-zero-canonicalization-receipts.md`](adr/ADR-0040-risc-zero-canonicalization-receipts.md); [`docs/adr/ADR-0045-leave-groth16.md`](adr/ADR-0045-leave-groth16.md) |
 | Ed25519 signing on the Rekor anchor path | Two distinct guarantees, deliberately not conflated. **Log authenticity:** the signed entry timestamp is verified with ECDSA P-256 at submission against the log key resolved from the vendored Sigstore trust root by the entry's own `logID`, validated at its `integratedTime` (`OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` overrides for a private Rekor) — this proves *Rekor* countersigned the entry, and nothing about who submitted it (audit M-A2). **Operator attribution:** the entry payload is additionally signed with the operator's Ed25519 key, but the SET check does not inspect that signature, and Olympus ships no binding from that public key to an operator identity. Attribution therefore requires a verifier to check the embedded Ed25519 signature independently *and* to obtain the operator's public key through a trusted channel. | [`src-tauri/src/anchoring/rekor.rs`](../src-tauri/src/anchoring/rekor.rs) |
 | RFC 3161 timestamp token | Domain-separated BLAKE3 checkpoint digest submitted to the TSA. Receipt acceptance requires the exact nonce and `TSTInfo.messageImprint`, a valid CMS signature, an ESS signer-certificate binding (including `issuerSerial` when present), and a signer chain trusted for the time-stamping purpose at token `genTime`. Windows requires operator-reviewed roots from `OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS` and never promotes certificates from the current-user ROOT store; Unix also uses its system trust paths. SHA-256 OID `AlgorithmIdentifier` parameters must be absent or canonical DER NULL (`05 00`); invalid receipts are refused before storage. | [`src-tauri/src/anchoring/rfc3161.rs`](../src-tauri/src/anchoring/rfc3161.rs); [`src-tauri/src/anchoring/tstinfo.rs`](../src-tauri/src/anchoring/tstinfo.rs) |
 | OpenTimestamps upgrade | A bounded Timestamp AST parser derives the pending commitment from the original anchored hash, parses the calendar response as a commitment-rooted subtree, requires a Bitcoin attestation, merges it into the original tree, and reparses the persisted bytes. Pending rows are claimed with cross-process leases and rotate through bounded exponential backoff, so the same oldest batch cannot starve later receipts. The node records the claimed height/root but deliberately leaves `bitcoin_attestation_verified=false` and `verified_at=NULL`; a tag supplied by a calendar is not Bitcoin consensus verification. | [`src-tauri/src/anchoring/ots_tree.rs`](../src-tauri/src/anchoring/ots_tree.rs); [`src-tauri/src/anchoring/ots.rs`](../src-tauri/src/anchoring/ots.rs); [`src-tauri/src/anchoring/store.rs`](../src-tauri/src/anchoring/store.rs); [`migrations/0052_harden_anchor_retry_state.sql`](../migrations/0052_harden_anchor_retry_state.sql) |
-| Anchor cron actually runs (PR #1165) | Before PR #1165 the anchor cron read a never-written BLAKE3 column from `ingest_records` and was silently inert — the `anchor_receipts` table stayed empty under any operator configuration. PR #1165 introduced `own_checkpoints` as the canonical producer; the cron now ticks once per `OLYMPUS_ANCHOR_INTERVAL_SECS`, builds an existence proof + BJJ signature + Ed25519 signature, inserts a row, then calls the RFC 3161 / Rekor / OTS backends for each configured URL. Migration 0052 suppresses known duplicates by `(kind, hash, target)` and provides at-least-once retry semantics, with a lease before network I/O and bounded retry after failure. If a remote accepts a submission but the local process cannot durably record that outcome, a later retry may re-submit it. **Anchoring is opt-in per backend:** zero URLs configured = producer-only mode (rows in `own_checkpoints`, none in `anchor_receipts`). | [`src-tauri/src/anchoring/cron.rs`](../src-tauri/src/anchoring/cron.rs); [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs); [`src-tauri/src/anchoring/store.rs`](../src-tauri/src/anchoring/store.rs); [`migrations/0052_harden_anchor_retry_state.sql`](../migrations/0052_harden_anchor_retry_state.sql); [`docs/court-evidence.md` §1.1](court-evidence.md#11-what-the-v09-binary-actually-enforces-online) |
-| Independent court-side verification | The standalone Rust verifier has no Groth16 path (ADR-0045 step 6 deleted `olympus-verifier verify`); it repeats the complete canonicalization composite (`olympus-verifier verify-canonicalization`): the fixed-image RISC Zero receipt, journal and source commitment, then the `SmtRootAttestation` under an authority key the relying party pins, the BLAKE3 SMT fold to the signed shard root, and `value_hash == canonical_digest`. An `SmtRootAttestation` signs no timestamp, so key-validity windows are checked only server-side. JS `verify-checkpoint --bundle` runs the checkpoint signature-layer checks. See [`docs/court-evidence.md` §3](court-evidence.md#3-independent-verification--minimal-commands) for the operator runbook. | [`verifiers/rust/src/canonicalization.rs`](../verifiers/rust/src/canonicalization.rs); [`verifiers/rust/src/bin/verify.rs`](../verifiers/rust/src/bin/verify.rs); [`verifiers/javascript/verify.js`](../verifiers/javascript/verify.js) |
+| Anchor cron actually runs (PR #1165) | Before PR #1165 the anchor cron read a never-written BLAKE3 column from `ingest_records` and was silently inert — the `anchor_receipts` table stayed empty under any operator configuration. PR #1165 introduced `own_checkpoints` as the canonical producer; the cron now ticks once per `OLYMPUS_ANCHOR_INTERVAL_SECS`, checkpoints every shard whose BLAKE3 snapshot tree outgrew its newest checkpoint (one SLH-DSA signature plus an Ed25519 signature over the anchor digest), inserts a row, then calls the RFC 3161 / Rekor / OTS backends for each configured URL. Migration 0052 suppresses known duplicates by `(kind, hash, target)` and provides at-least-once retry semantics, with a lease before network I/O and bounded retry after failure. If a remote accepts a submission but the local process cannot durably record that outcome, a later retry may re-submit it. **Anchoring is opt-in per backend:** zero URLs configured = producer-only mode (rows in `own_checkpoints`, none in `anchor_receipts`). | [`src-tauri/src/anchoring/cron.rs`](../src-tauri/src/anchoring/cron.rs); [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs); [`src-tauri/src/anchoring/store.rs`](../src-tauri/src/anchoring/store.rs); [`migrations/0052_harden_anchor_retry_state.sql`](../migrations/0052_harden_anchor_retry_state.sql); [`docs/court-evidence.md` §1.1](court-evidence.md#11-what-the-v09-binary-actually-enforces-online) |
+| Independent court-side verification | The standalone Rust verifier has no Groth16 path (ADR-0045 step 6 deleted `olympus-verifier verify`); it repeats the complete canonicalization composite (`olympus-verifier verify-canonicalization`): the fixed-image RISC Zero receipt, journal and source commitment, then the format-3 checkpoint's SLH-DSA signature under a checkpoint key the relying party pins (`--pq-public-key`), the BLAKE3 SMT fold to the signed shard root, and `value_hash == canonical_digest`. The offline verifier cannot check key-validity windows, so the relying party pins the key in force at the checkpoint. JS `verify-checkpoint --bundle` checks a v6 checkpoint bundle and refuses v5 and older by name. See [`docs/court-evidence.md` §3](court-evidence.md#3-independent-verification--minimal-commands) for the operator runbook. | [`verifiers/rust/src/canonicalization.rs`](../verifiers/rust/src/canonicalization.rs); [`verifiers/rust/src/bin/verify.rs`](../verifiers/rust/src/bin/verify.rs); [`verifiers/javascript/verify.js`](../verifiers/javascript/verify.js) |
 | Production ceremony enforcement (retired) | Moot since ADR-0045 step 6: nothing loads a Groth16 proving or verifying key, so production startup no longer verifies ceremony manifests or reads `OLYMPUS_CEREMONY_TRUSTED_CONTRIBUTORS_JSON`. The authenticated-contributor, coordinator/self-attestation and dev-ceremony gates were removed with the code they protected; no evidence path depends on a trusted setup. | [`docs/adr/ADR-0045-leave-groth16.md`](adr/ADR-0045-leave-groth16.md) |
 | Bootstrap secrets handling | Initial API key + BJJ authority private key are surfaced once via the in-app `InitialSecretsModal` (the sole sanctioned channel) and zeroized after handoff. No `eprintln!` / `tracing::*` of raw secrets anywhere in `src-tauri/src/` (audit C-1 / PR [#1161](https://github.com/OlympusLedgerOrg/Olympus/pull/1161)). Frontend stores secrets in JS module-level variables only — not localStorage / sessionStorage. | [`src-tauri/src/bootstrap.rs`](../src-tauri/src/bootstrap.rs); [`src-tauri/src/commands/secrets.rs`](../src-tauri/src/commands/secrets.rs) — `take_initial_secrets`; [`app/public-ui/src/components/InitialSecretsModal.tsx`](../app/public-ui/src/components/InitialSecretsModal.tsx) |
-| Dual-root / snapshot binding | Current file commits write a signed Poseidon `snapshot_root`; legacy `merkle_root` / `poseidon_root` fields are compatibility aliases when surfaced. Under ADR-0045 a record's Poseidon snapshot path and the parser-bound BLAKE3 SMT root are each verified as plain paths under their own signed roots; the unified Groth16 circuit that once tied them together is retired (`410`). The SMT leaf hash itself binds `shard_id`, `key`, `value_hash`, `parser_id`, `canonical_parser_version`, and `model_hash`; it does **not** include the compatibility `poseidon_root` column. | [`src-tauri/src/api/ingest/files/snapshot.rs`](../src-tauri/src/api/ingest/files/snapshot.rs) — signed snapshot write; [`src-tauri/src/api/monitor/proof_blake3.rs`](../src-tauri/src/api/monitor/proof_blake3.rs) — BLAKE3 SMT membership under the signed shard root |
+| Dual-root / snapshot binding | File commits append each record to the shard's BLAKE3 snapshot tree (ADR-0048 step 4); legacy `merkle_root` / `poseidon_root` fields are compatibility aliases when surfaced. A record's snapshot path and the parser-bound BLAKE3 SMT proof are each verified as plain paths under roots that one format-3 checkpoint signature covers; the unified Groth16 circuit that once tied them together is retired (`410`). The SMT leaf hash itself binds `shard_id`, `key`, `value_hash`, `parser_id`, `canonical_parser_version`, and `model_hash`; it does **not** include the compatibility `poseidon_root` column. | [`src-tauri/src/api/ingest/files/snapshot.rs`](../src-tauri/src/api/ingest/files/snapshot.rs) — snapshot append; [`src-tauri/src/api/monitor/proof_blake3.rs`](../src-tauri/src/api/monitor/proof_blake3.rs) — BLAKE3 SMT membership under the signed shard root |
 
 ### T4 — Over-Redaction or Secret Redaction
 
@@ -274,63 +278,42 @@ repository, with links to the relevant source evidence.
 > document identity and ledger sequence. See
 > [`docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md`](audits/archive/SECURITY_AUDIT_REPORT_V5.md).
 
-#### T4a — Dual-Anchor Binding Requirement
+#### T4a — Binding the canonical content to the ledger
 
-Olympus commits two separate roots for every document that participates in
-ZK-based selective disclosure:
+The Groth16 dual-root design this section used to describe (a Poseidon root
+as circuit input beside the BLAKE3 commitment, tied together by the
+`unified_*` circuits) is retired: ADR-0045 removed Groth16, and ADR-0048
+step 4 replaced the Poseidon snapshot tree with BLAKE3. Every `unified_*`
+identifier answers `410`. Two plain bindings remain, each a path under a
+root that a format-3 checkpoint's one SLH-DSA signature covers:
 
-1. **BLAKE3 Merkle root** (`root_b3`) — the operational ledger commitment,
-   stored as the leaf value in the CD-HS-ST Sparse Merkle Tree.
-2. **Poseidon Merkle root** (`root_poseidon`) — the ZK-circuit input, built
-   from the same canonicalized document parts but using a hash function
-   compatible with Groth16 arithmetic circuits.
+1. **Record existence.** A record's snapshot leaf is
+   `BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))`, so
+   the path from `GET /monitor/proof/{content_hash}` binds the record's
+   content hash, and its redaction or chunk root, to an index under the
+   signed `snapshot_root`.
+2. **Canonical content.** `canonicalization_receipt_inclusion` requires the
+   RISC Zero receipt's `canonical_digest` to equal the `value_hash` of the
+   SMT leaf it proves under the signed SMT root. Ingest commits the
+   canonical form of declared JSON, which is what makes that equation hold.
 
-The **combined** `unified_canonicalization_inclusion_root` protocol supplies the
-missing content-to-inclusion link. Its fixed-image RISC Zero receipt binds the
-private source commitment to the exact Rust canonicalizer's digest; the host
-maps that authenticated digest to `canonicalHash`; and the existing Groth16
-public inputs (`canonicalHash`, `merkleRoot`, `ledgerRoot`, `treeSize`) carry the
-commitment through the Poseidon inclusion paths. The SMT leaf hash itself does
-not include the compatibility `poseidon_root` column, so verifiers must perform
-the complete receipt-plus-Groth16 composition rather than treating either layer
-as sufficient alone.
+**Root-swap attack.** A prover who pairs a valid receipt for document _D′_
+with an inclusion proof for document _D_ fails step 2's equality, because the
+two digests differ. A prover who presents a path under a root no checkpoint
+signed fails the signature check. Neither binding needs a second hash
+function, so there is no cross-hash link to forge.
 
-**Root-swap attack (without dual anchoring):**
-Without dual anchoring, a prover could present:
-- A valid SMT inclusion proof for a committed `root_b3` that corresponds to
-  document _D_, and
-- A valid Groth16 proof whose public input (`poseidon_root`) was derived from
-  a *different* document _D′_.
-
-Because there would be no link between the canonical source and the Poseidon
-root, the verifier would have no way to detect that the ZK proof describes a
-different document than the one named by the source commitment. The composite
-protocol closes this gap by binding the receipt-derived canonical digest to the
-Groth16 section commitment before accepting its inclusion paths.
-
-**Verification steps a verifier MUST perform:**
-
-1. **SMT inclusion proof** — Verify that the leaf at the expected CD-HS-ST key
-   commits to `root_b3` at a specific ledger sequence number.  This proves
-   that the operator committed _this specific document_ at that sequence;
-   the leaf alone does not pin `root_poseidon` — that pinning comes from
-   step 3 below via the unified circuit's public inputs.
-2. **BLAKE3 Merkle proof** — Verify the document's BLAKE3 Merkle path against
-   `root_b3`.  This links the leaf hash back to the actual document bytes.
-3. **Canonicalization receipt + Groth16 verification** — Verify the receipt
-   against the fixed Olympus image, match its source commitment, derive the
-   one-section `canonicalHash`, and require that value as Groth16 public signal
-   zero. Then verify the Groth16 inclusion paths through the Poseidon Merkle root
-   and ledger root.
-
-Only when all three checks pass can a verifier conclude:
-- The document is on the ledger (step 1 + 2).
-- The revealed content is an authentic, non-forged subset of that document
-  (step 3).
+**Verification steps a verifier MUST perform:** verify the checkpoint's
+SLH-DSA signature under an independently pinned key, fold the path to the
+signed root it names, and, for canonical content, check the receipt and the
+digest equality. `docs/court-evidence.md` §3 gives the commands.
 
 **Implementation evidence:**
 - [`src-tauri/src/api/ingest/files/snapshot.rs`](../src-tauri/src/api/ingest/files/snapshot.rs) —
-  signed `snapshot_root` written after server-side file hashing.
+  appends each record to the shard's BLAKE3 snapshot tree after server-side
+  file hashing; the next checkpoint signs the root.
+- [`crates/olympus-crypto/src/checkpoint_v6.rs`](../crates/olympus-crypto/src/checkpoint_v6.rs) —
+  `verify_record`, and the three digests the checkpoint signature covers.
 - [`src-tauri/src/api/redaction/`](../src-tauri/src/api/redaction/) —
   V3 signed-Merkle redaction bundles and manifest-backed redaction transforms.
 

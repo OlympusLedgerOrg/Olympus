@@ -105,7 +105,7 @@ which data a model actually trained on.
 |  Axum HTTP Server (src-tauri/src/)                |
 |  - Ingest, ledger, redaction, admin routes        |
 |  - Auth middleware (API key validation)           |
-|  - Canonicalization receipts, BJJ signatures      |
+|  - Canonicalization receipts, SLH-DSA checkpoints |
 +-------------------+-------------------------------+
                     | sqlx
                     v
@@ -132,7 +132,8 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 |-----------|-----------|
 | BLAKE3 (domain-separated) | All ledger hashing, CD-HS-ST leaf/node hashes, global keys |
 | Ed25519 (ed25519-dalek) | Shard header signing, checkpoint roots |
-| Baby Jubjub + Poseidon (BN254) | EdDSA signatures over checkpoints, SBTs and attestations; the depth-20 snapshot tree; Pedersen credential commitments |
+| SLH-DSA-SHA2-256s (FIPS 205) | The one signature on every checkpoint (ADR-0048 step 4); federation co-signatures and persistence-challenge answers by the same checkpoint key; credential signatures under a separate key (ADR-0048 step 3) |
+| Baby Jubjub + Poseidon (BN254) | API-key derivation and Pedersen credential commitments; Poseidon inside redaction (ADR-0030). No checkpoint, snapshot tree or credential signature uses them |
 | RISC Zero 3.1.0 | Fixed-image canonicalization receipt, composed with a signed BLAKE3 SMT membership proof as `canonicalization_receipt_inclusion` (ADR-0045) |
 | Tor (arti-client 0.49) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
 | RFC 3161 | Accredited TSA receipts on every checkpoint (`anchoring/rfc3161.rs`) |
@@ -153,11 +154,10 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 │   ├── src/api/middleware/auth.rs  AuthenticatedKey, RateLimit, BJJ-derived API keys, SBT-scope resolver
 │   ├── src/state.rs                AppState (DB pool, BJJ keys, proofs_dir, rate limiters)
 │   ├── src/bootstrap.rs            first-launch: keys, authority SBT, system user
-│   ├── src/merkle.rs               BLAKE3 + Poseidon Merkle tree
 │   ├── src/integrity/              file-level integrity helpers
-│   ├── src/zk/                     receipt verification, Poseidon snapshot tree, redaction
+│   ├── src/zk/                     receipt verification, BLAKE3 snapshot tree, redaction
 │   │   ├── canonicalization.rs     fixed-image RISC Zero receipt verification
-│   │   └── snapshot.rs             signed depth-20 Poseidon ledger snapshot
+│   │   └── snapshot.rs             depth-20 BLAKE3 ledger snapshot (ADR-0048 step 4)
 │   ├── src/federation/             Tor hidden service + peer gossip (feature = "federation")
 │   └── src/anchoring/              RFC 3161 + Rekor + OpenTimestamps clients
 ├── crates/olympus-crypto/          shared crypto utilities (no PyO3)
@@ -269,19 +269,22 @@ for the implementation.
 ## ZK proof pipeline
 
 No proof Olympus serves or checks is a Groth16 proof. ADR-0045 retired the
-Circom/Groth16 stack in steps: `federation_quorum` (the explicit BJJ signature
-set attests quorums), `non_existence` (anchored absence is
+Circom/Groth16 stack in steps: `federation_quorum` (an explicit signature set
+attests quorums), `non_existence` (anchored absence is
 `GET /monitor/proof/blake3/absence`), `document_existence` (record existence is
-the signed depth-20 Poseidon snapshot path from `GET /monitor/proof/{content_hash}`),
+the record's depth-20 BLAKE3 snapshot path under a signed checkpoint, from
+`GET /monitor/proof/{content_hash}`; ADR-0048 step 4 replaced the Poseidon tree),
 and the `unified_*` canonicalization circuits. Step 6 deleted the prover,
 verifier, key loaders, witness builders and ceremony-manifest checks from the
 desktop crate, and step 7 deleted the Circom sources, ceremony keys, setup
 scripts and the database columns that held proofs. `/zk/prove` and `/zk/verify` answer every retired identifier
 `410 Gone` with a pointer to its replacement.
 
-Anchored absence uses the shard's signed `SmtRootAttestation`: the server
-verifies its signature under a trusted `CheckpointAuthority` key and checks
-that the non-existence proof folds to that root. The endpoint requires
+Anchored absence uses the shard's latest format-3 checkpoint, whose SLH-DSA
+signature covers the shard's BLAKE3 SMT root (`OLY:SMT:ROOT:V2`): the server
+verifies that signature under a pinned (or its own) checkpoint key, never
+falling back to an older root, and checks that the non-existence proof folds
+to the signed SMT root. The endpoint requires
 `read`, `verify`, or `admin` scope and is excluded from the Tor public router
 because its present/absent response would expose an existence oracle.
 
@@ -290,8 +293,9 @@ The one live `/zk/verify` statement is `canonicalization_receipt_inclusion`
 shared Rust JCS/NFC/decimal canonicalizer over private source bytes and commits
 a journal holding a source commitment, the canonical length and the canonical
 digest. The verifier authenticates the receipt, matches the caller's source
-commitment, verifies the shard root's `SmtRootAttestation` under a trusted
-`CheckpointAuthority` key, folds the BLAKE3 SMT membership proof to that root,
+commitment, verifies a stored format-3 checkpoint's SLH-DSA signature, which
+covers the shard's SMT root, under a pinned (or its own) checkpoint key, folds
+the BLAKE3 SMT membership proof to that root,
 and requires the leaf's `value_hash` to equal the canonical digest. That holds
 because `/ingest/files` commits the canonical form of declared JSON.
 
@@ -319,13 +323,15 @@ signed checkpoint to time, evidence-grade:
   receipts upgradeable to Bitcoin block headers; verifiable with
   `ots verify`.
 
-The anchored payload is the **domain-separated, shard-scoped v2** BLAKE3
-digest (`OLY:CHECKPOINT_ANCHOR:V2 || version || lp(scope) || lp(shard_id) ||
-lp(ledger_root) || tree_size || timestamp || lp(authority) ||
-lp(sig_r8x_dec) || lp(sig_r8y_dec) || lp(sig_s_dec)`),
-not the raw `ledger_root`. The BJJ signature covers the corresponding
-`OLY:CHECKPOINT:STATEMENT:V2` tuple, so scope, shard, height, and timestamp
-cannot be relabeled after signing.
+The anchored payload is the **domain-separated** BLAKE3 digest
+`OLY:CHECKPOINT_ANCHOR:V3 || pq_message || lp(signature)`, not the raw
+snapshot root. `pq_message` is the `OLY:CHECKPOINT:PQ:V1` message the
+checkpoint's one SLH-DSA signature covers: the signer's key ID and three
+digests binding shard, snapshot root, tree size and timestamp
+(`OLY:SNAP:ROOT:V3`), the append transition from `prior_root`
+(`OLY:SNAPSHOT:PERSIST:V2`) and the shard's SMT root (`OLY:SMT:ROOT:V2`). So
+shard, height, timestamp and the signature itself cannot be relabeled after
+anchoring (`olympus_crypto::checkpoint_v6`).
 See [`docs/court-evidence.md`](court-evidence.md) for the expert-witness
 verification protocol.
 
@@ -336,8 +342,11 @@ Built with `cargo tauri build --features federation`. Adds:
 - Tor hidden service (`arti-client 0.49`) for inbound peer traffic
 - Outbound `.onion` HTTP via the same Arti runtime
 - Peer node management (add/remove/trust transitions)
-- BJJ-signed checkpoint gossip
-- Equivocation detection with an in-memory seen-set + auto-blocking
+- Wire v5 checkpoint gossip: a peer's format-3 checkpoint is stored only if
+  it verifies under the SLH-DSA key pinned for that peer at registration
+- Checkpoint co-signatures (`OLY:CHECKPOINT:QUORUM:V3`) and persistence
+  challenges (`OLY:PERSISTENCE:CHALLENGE:V2`), both by the checkpoint key
+- Equivocation detection keyed on the signer's key ID, with auto-blocking
 
 See [`src-tauri/src/federation/`](../src-tauri/src/federation/) for the
 implementation.
@@ -389,9 +398,11 @@ invalidates historical proofs.
 - **Node / empty-leaf / signing domains** stay versioned and disjoint:
   `OLY:NODE:V1`, `OLY:EMPTY-LEAF:V1`, `OLY:SBT:OPEN:V1`,
   `OLY:SBT:COMMIT:V1`, `OLY:SBT:REVOKE:V1`, `OLY:SBT:QUORUM:V2`,
-  `OLY:CHECKPOINT:QUORUM:V2`, `OLY:CHECKPOINT:STATEMENT:V2`,
-  `OLY:CHECKPOINT_ANCHOR:V2`,
-  `OLY:APIKEY:V1`, and `OLY:SNAPSHOT:PERSIST:V1`.
+  `OLY:CHECKPOINT:PQ:V1`, `OLY:CHECKPOINT:PQ:KEY:V1`, `OLY:SNAP:LEAF:V1`,
+  `OLY:SNAP:NODE:V1`, `OLY:SNAP:ROOT:V3`, `OLY:SNAPSHOT:PERSIST:V2`,
+  `OLY:SMT:ROOT:V2`, `OLY:CHECKPOINT_ANCHOR:V3`,
+  `OLY:CHECKPOINT:QUORUM:V3`, `OLY:PERSISTENCE:CHALLENGE:V2`, and
+  `OLY:APIKEY:V1`.
 - **Persistent Ed25519 ingest-signing key** — ephemeral keys make
   historical signed roots unverifiable.
 - **Persistent Baby Jubjub authority key** — same property, and
@@ -420,12 +431,13 @@ The app is self-contained — no external services are required to run a base no
   checkout. See [`external-postgresql-roles.md`](external-postgresql-roles.md).
 - BLAKE3 CD-HS-ST sparse Merkle tree
 - Ed25519 root signing (persistent authority key)
-- Baby Jubjub signatures over Poseidon (BN254) digests for checkpoints, SBTs and
-  attestations (arkworks 0.6); no Groth16 prover or verifier (ADR-0045)
+- SLH-DSA-SHA2-256s checkpoints over a depth-20 BLAKE3 snapshot tree (ADR-0048
+  step 4); no Groth16 prover or verifier (ADR-0045)
 - `/zk/prove` and `/zk/verify` HTTP endpoints for RISC Zero canonicalization
   receipts bound to a signed BLAKE3 SMT root (scope-gated via API key)
 - Federation feature (`--features federation`): Tor hidden service, peer trust
-  management, checkpoint gossip, equivocation detection
+  management, wire-v5 checkpoint gossip, SLH-DSA checkpoint co-signing,
+  equivocation detection
 - External anchoring (RFC 3161 / Sigstore Rekor / OpenTimestamps): every
   checkpoint can be co-signed by an accredited TSA, registered in a public
   transparency log, and committed to Bitcoin via OTS — giving outside parties
