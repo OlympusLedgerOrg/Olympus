@@ -72,27 +72,74 @@ const approvals = q.approvals.map((a) => ({
   keyId: hex(a.key_id_hex),
   signature: hex(a.signature_hex),
 }));
-assert.deepEqual(verifySbtQuorumV3(commitId, q.threshold, roster, approvals), {
+const issuer = roster.find((member) =>
+  approvals.some((a) => Buffer.from(sbtPqKeyId(member)).equals(Buffer.from(a.keyId))),
+);
+const nonApprover = roster.find(
+  (member) => !approvals.some((a) => Buffer.from(sbtPqKeyId(member)).equals(Buffer.from(a.keyId))),
+);
+assert.deepEqual(verifySbtQuorumV3(commitId, q.threshold, roster, approvals, [issuer]), {
   validApprovals: 2,
   rosterSize: 3,
   satisfied: true,
+  issuerAnchored: true,
+  accepted: true,
 });
+// Threshold met but no counted approval from a trusted issuer: the
+// grafted-roster shape. It must not accept.
+const unanchored = verifySbtQuorumV3(commitId, q.threshold, roster, approvals, [nonApprover]);
+assert.equal(unanchored.satisfied, true);
+assert.equal(unanchored.issuerAnchored, false);
+assert.equal(unanchored.accepted, false, "unanchored quorum does not accept");
+// No trust set at all fails closed, never an unanchored verdict.
+for (const missing of [undefined, null, []]) {
+  assert.throws(() => verifySbtQuorumV3(commitId, q.threshold, roster, approvals, missing), {
+    name: "TypeError",
+    message: /requires a non-empty trusted-issuer set/,
+  });
+}
 assert.equal(
-  verifySbtQuorumV3(commitId, q.threshold, roster, [approvals[0], approvals[0]]).validApprovals,
+  verifySbtQuorumV3(commitId, q.threshold, roster, [approvals[0], approvals[0]], [issuer])
+    .validApprovals,
   1,
   "a repeated approval counts once",
 );
 assert.equal(
-  verifySbtQuorumV3(commitId, q.threshold + 1, roster, approvals).validApprovals,
+  verifySbtQuorumV3(commitId, q.threshold + 1, roster, approvals, [issuer]).validApprovals,
   0,
   "approvals bind the threshold",
 );
 const swapped = [roster[0], roster[1], flip(roster[2])];
 assert.equal(
-  verifySbtQuorumV3(commitId, q.threshold, swapped, approvals).validApprovals,
+  verifySbtQuorumV3(commitId, q.threshold, swapped, approvals, [issuer]).validApprovals,
   0,
   "approvals bind the roster",
 );
+// Caps: roster of 11 distinct members refused; more approvals than roster
+// members refused; exactly 10 members / 10 approvals is in bounds (here
+// malformed approvals, so none count, but the bundle is not cap-rejected).
+const roster10 = Array.from({ length: 10 }, (_, i) => new Uint8Array(64).fill(i));
+assert.ok(sbtQuorumV3Message(commitId, 10, roster10));
+assert.throws(() => sbtQuorumV3Message(commitId, 2, [...roster10, new Uint8Array(64).fill(10)]), {
+  name: "RangeError",
+  message: /over the maximum of 10/,
+});
+assert.throws(
+  () =>
+    verifySbtQuorumV3(commitId, 2, roster, [...approvals, approvals[0], approvals[1]], [issuer]),
+  { name: "RangeError", message: /presents 4 approvals for a roster of 3/ },
+);
+const malformed = { keyId: new Uint8Array(32), signature: new Uint8Array(0) };
+const atCap = verifySbtQuorumV3(
+  commitId,
+  10,
+  roster10,
+  Array.from({ length: 10 }, () => malformed),
+  [roster10[0]],
+);
+assert.equal(atCap.rosterSize, 10);
+assert.equal(atCap.validApprovals, 0);
+assert.equal(atCap.accepted, false);
 assert.throws(() => sbtQuorumV3Message(commitId, 1, roster), {
   name: "RangeError",
   message: /threshold 1 is outside 2\.\.=3/,

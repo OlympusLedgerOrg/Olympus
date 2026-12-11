@@ -306,10 +306,17 @@ statement. A verifier counts at most one approval per distinct roster member
 and rejects the claim unless at least `threshold` members signed this exact
 message.
 
-SBT quorum credentials require 2 ≤ M ≤ N with N ≥ 2. Issuance must reject a
+SBT quorum credentials require 2 ≤ M ≤ N ≤ 10 with N ≥ 2: the roster is
+capped at ten distinct members, bounding the worst-case bundle, and a
+bundle presenting more approvals than roster members is refused before any
+signature is checked. Issuance must reject a
 request outside that bound, and verification must reject a
 credential whose pinned `quorum_threshold` or roster violates it, using the
-threshold pinned on the credential row. This is separate from ADR-0041's
+threshold pinned on the credential row. Acceptance also requires the issuer
+anchor in every verifier, offline ones included: at least one counted
+approval must come from a key in the verifier's independently pinned
+trusted-issuer set, and a verifier given no trust set fails closed rather
+than reporting an unanchored count. This is separate from ADR-0041's
 `LocalOnly` 1-of-1 configuration, which covers local checkpoint and
 trust-list signing and never authorizes an SBT quorum credential.
 

@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use olympus_crypto::sbt_pq::SBT_QUORUM_V3_MAX_ROSTER;
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 
 use super::pq::{self, QuorumV3Status};
@@ -25,8 +26,8 @@ pub(super) struct QuorumBuilt {
 /// Validate the requested quorum parameters against the roster size (audit
 /// M-2). Returns `Err(message)` — surfaced as a 422 — for any quorum that a
 /// single key could satisfy on its own, or that asks for more approvals than
-/// there are roster members. `Ok(())` means a genuine multi-party M-of-N
-/// (`2 <= M <= N`, `N >= 2`).
+/// there are roster members, or the roster exceeds the cap. `Ok(())` means
+/// a genuine multi-party M-of-N (`2 <= M <= N <= 10`, `N >= 2`).
 fn validate_quorum_params(threshold: usize, n: usize) -> Result<(), String> {
     if n < 2 {
         return Err(format!(
@@ -42,6 +43,13 @@ fn validate_quorum_params(threshold: usize, n: usize) -> Result<(), String> {
              a single signer (including the issuing node alone) satisfy it. Set {} or pass an \
              explicit quorum_threshold >= 2.",
             quorum::QUORUM_THRESHOLD_ENV,
+        ));
+    }
+    if n > SBT_QUORUM_V3_MAX_ROSTER {
+        return Err(format!(
+            "quorum roster has {n} members, over the maximum of {SBT_QUORUM_V3_MAX_ROSTER}; \
+             narrow the federation_authority pins in {}",
+            pq::TRUSTED_KEYS_ENV
         ));
     }
     if threshold > n {
@@ -201,6 +209,12 @@ mod tests {
     #[test]
     fn rejects_threshold_above_n() {
         assert!(validate_quorum_params(4, 3).is_err());
+    }
+
+    #[test]
+    fn rejects_roster_over_the_cap() {
+        assert!(validate_quorum_params(2, 11).is_err());
+        assert!(validate_quorum_params(10, 10).is_ok());
     }
 
     #[test]
