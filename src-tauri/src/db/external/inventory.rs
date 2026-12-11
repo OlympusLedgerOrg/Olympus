@@ -148,8 +148,15 @@ use sqlx::postgres::PgConnection;
 /// run (0069 applied, 0070 absent) reproduced the 0069 result above.
 /// Regenerated again 2026-12-11 when the wire-v5 statement index gained
 /// `prior_root` and `blake3_smt_root` (row count unchanged, 738).
+///
+/// Regenerated 2026-12-11 for `0071_checkpoint_quorum_v3` (ADR-0033 on
+/// SLH-DSA, ADR-0048 step 4). It adds the insert-only
+/// `checkpoint_quorum_pins_v3` and `checkpoint_quorum_approvals_v3` tables
+/// with their keys, foreign keys and CHECKs — 738 inventory rows before, 757
+/// after. The control run (0070 applied, 0071 absent) reproduced the 0070
+/// result above.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "8c5c114f1e6a85a68c33780ff42900a5dece2ac5f4bd39e484b75a13e35000ee";
+    "f0b66595f107fb00c129fae0ba7f7483fc0dc3e36527c158fdbd5df4fd8b7971";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {
