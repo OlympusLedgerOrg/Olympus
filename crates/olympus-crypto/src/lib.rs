@@ -50,6 +50,12 @@ pub mod sbt_pq;
 #[cfg(all(feature = "snapshot-tree", feature = "slh-dsa"))]
 pub mod checkpoint_quorum;
 
+/// Persistence-challenge answers over format-3 checkpoints
+/// (`OLY:PERSISTENCE:CHALLENGE:V2`), signed with SLH-DSA-SHA2-256s (ADR-0031 §4
+/// on ADR-0048 step 4).
+#[cfg(all(feature = "persistence-challenge", feature = "slh-dsa"))]
+pub mod persistence_challenge_v2;
+
 pub mod request_envelope;
 
 /// ADR-0041 trust-list types + canonical encoders. Dependency-free (BLAKE3 over
