@@ -41,13 +41,21 @@ pretends to federate). To run it:
      [Registering a peer](#registering-a-peer)), and only while the peer is
      `trusted`. `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a separate control:
      it is read when this node verifies **its own** stored checkpoints
-     (bundle export, record evidence, anchored absence). It maps a free-form
-     label to a 128-character lowercase public key, and lookup is by the key
-     ID derived from that key, not by the label:
+     (bundle export, record evidence, anchored absence, persistence
+     challenge). It maps each key's ID to its 128-character lowercase public
+     key, optionally with a validity window in inclusive Unix seconds (either
+     bound may be left out). The ID is the lowercase hex of
+     `BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || pk)`, as `GET /federation/identity`
+     reports it in `pq_key_id_hex`. A label that is not its key's ID is a
+     configuration error, and lookup is by key ID:
 
      ```json
-     {"<label>": "<slh_dsa_public_key_hex>"}
+     {"<key_id_hex>": "<slh_dsa_public_key_hex>",
+      "<key_id_hex_2>": {"public_key": "<hex>", "valid_from": 1765000000, "valid_until": 1796536000}}
      ```
+
+     Only the persistence challenge reads the window (see
+     [Persistence challenge](#persistence-challenge-adr-0031-4)).
 
      It is optional for a single node: without a matching pin, own rows
      verify under the local key loaded from the file above when its key ID
@@ -273,6 +281,23 @@ or when the requester is not a trusted peer on the roster. Pins and
 approvals are insert-only (`checkpoint_quorum_pins_v3`,
 `checkpoint_quorum_approvals_v3`). Bundles do not export them yet.
 
+### Persistence challenge (ADR-0031 §4)
+
+`POST /federation/persistence-challenge` (`challenge_version` 3) answers
+whether this node's signed view of a shard still holds a
+`(content_hash, shard_id)` record: `proven`, `pending` with a reason,
+`unproven` or `not_found`. Every answer, including a denial, is an
+`OLY:PERSISTENCE:CHALLENGE:V2` SLH-DSA signature by this node's checkpoint
+key over the caller's nonce and the checkpoint's own signed message
+(`checkpointMessage`, recomputable from the embedded `checkpoint`). Verify it
+under your own pin for `answerSignature.keyId`, not the `publicKey` the
+answer carries. Without a loaded checkpoint key the route answers `503`.
+
+`proven` needs the latest checkpoint to verify **and** its key to be pinned
+in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` with a window covering the
+checkpoint's timestamp. An unpinned key, including this node's own, answers
+`pending` / `untrusted_attestation`.
+
 ---
 
 ## 7. M-of-N quorum credentials
@@ -293,9 +318,12 @@ privacy-preserving ZK attestation:
 - Build with `--features federation` (peer co-signing needs the Tor transport)
   and set `OLYMPUS_FEDERATION_QUORUM_THRESHOLD` to the default `M` (or pass
   `quorum_threshold` per request).
-- When adding each peer, set `cosign_credential_types` to the exact credential
-  types that peer may ask this node to co-sign. The default is an empty,
-  fail-closed policy; trust status alone never authorizes credential issuance.
+- Pin each co-signing node's credential key in
+  `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` with `cosign_credential_types` listing
+  the exact credential types it may ask this node to co-sign. The default is
+  an empty, fail-closed policy; peer trust status alone never authorizes
+  credential issuance. (Peer registration no longer takes this field:
+  migration 0072 dropped it from `peer_nodes`.)
 - Issue a quorum credential:
   ```bash
   curl -XPOST localhost:$PORT/credentials -H "x-api-key: $ADMIN" \
