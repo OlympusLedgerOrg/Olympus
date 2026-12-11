@@ -116,8 +116,13 @@ pub async fn verify_and_store(
     // replay recheck below.
     let mut tx = pool.begin().await.map_err(|e| format!("begin tx: {e}"))?;
     let statement_lock = format!(
-        "checkpoint-statement-v5:{key_id}:{}:{}:{}:{}",
-        cp.shard_id, cp.snapshot_root_hex, cp.tree_size, cp.signed_at_unix
+        "checkpoint-statement-v5:{key_id}:{}:{}:{}:{}:{}:{}",
+        cp.shard_id,
+        cp.snapshot_root_hex,
+        cp.tree_size,
+        cp.signed_at_unix,
+        cp.prior_root_hex,
+        cp.blake3_smt_root_hex
     );
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(statement_lock)
@@ -221,7 +226,10 @@ fn replayed(checkpoint_id: Uuid, equivocation_detected: bool) -> VerifyOutcome {
 }
 
 /// Find a previously verified durable row for the authenticated signed
-/// statement. The unique wire-v5 statement index guarantees at most one match.
+/// statement: every signed field, including `prior_root` and
+/// `blake3_smt_root`, so a checkpoint that differs only in one of those is not
+/// mistaken for a replay (it reaches equivocation detection instead). The
+/// unique wire-v5 statement index guarantees at most one match.
 async fn find_verified_statement_replay(
     conn: &mut sqlx::PgConnection,
     cp: &PeerCheckpoint,
@@ -236,6 +244,8 @@ async fn find_verified_statement_replay(
             AND ledger_root = $3
             AND tree_size = $4
             AND checkpoint_timestamp = $5
+            AND prior_root = $6
+            AND blake3_smt_root = $7
             AND verified = true
           LIMIT 1",
     )
@@ -244,6 +254,8 @@ async fn find_verified_statement_replay(
     .bind(&cp.snapshot_root_hex)
     .bind(tree_size)
     .bind(timestamp)
+    .bind(&cp.prior_root_hex)
+    .bind(&cp.blake3_smt_root_hex)
     .fetch_optional(conn)
     .await
     .map_err(|e| format!("checkpoint replay lookup: {e}"))

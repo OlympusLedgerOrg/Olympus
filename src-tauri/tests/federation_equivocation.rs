@@ -199,6 +199,40 @@ async fn same_timestamp_different_root_is_flagged() {
     );
 }
 
+/// CodeRabbit on #2096: the v6 signature also covers `prior_root` and the
+/// BLAKE3 SMT root, so a second signed checkpoint that repeats the snapshot
+/// root, size and time but changes either of those is a different statement.
+/// It must be stored as evidence and flagged, not swallowed as a replay (the
+/// statement index used to omit both fields, so the INSERT would collide).
+#[tokio::test]
+async fn same_snapshot_root_with_a_different_smt_or_prior_root_is_flagged() {
+    let (pool, _pg) = open_pool().await;
+    let peer = insert_peer(&pool).await;
+
+    let first = checkpoint(&peer, 11, 5, 1_700_000_000);
+    assert!(!detect_and_store(&pool, &peer, &first).await);
+
+    let mut other_smt = first.clone();
+    other_smt.blake3_smt_root_hex = "06".repeat(32);
+    assert!(
+        detect_and_store(&pool, &peer, &other_smt).await,
+        "a different signed SMT root under the same snapshot root must be flagged"
+    );
+
+    let mut other_prior = first.clone();
+    other_prior.prior_root_hex = root(99);
+    assert!(
+        detect_and_store(&pool, &peer, &other_prior).await,
+        "a different signed prior root under the same snapshot root must be flagged"
+    );
+
+    assert_eq!(
+        detected_count(&pool, peer.id).await,
+        3,
+        "all three statements must be stored and flagged"
+    );
+}
+
 #[tokio::test]
 async fn same_height_different_timestamp_is_flagged() {
     let (pool, _pg) = open_pool().await;

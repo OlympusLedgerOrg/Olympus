@@ -146,8 +146,10 @@ use sqlx::postgres::PgConnection;
 /// `peer_checkpoints_current_identity_check` with a wire-v5 branch, and adds
 /// three wire-v5 indexes — 728 inventory rows before, 738 after. The control
 /// run (0069 applied, 0070 absent) reproduced the 0069 result above.
+/// Regenerated again 2026-12-11 when the wire-v5 statement index gained
+/// `prior_root` and `blake3_smt_root` (row count unchanged, 738).
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "793c603fe7101d43d13545b902584711a9af70afc87cf31df1194746da58e631";
+    "8c5c114f1e6a85a68c33780ff42900a5dece2ac5f4bd39e484b75a13e35000ee";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

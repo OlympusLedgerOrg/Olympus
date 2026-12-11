@@ -23,34 +23,35 @@ pretends to federate). To run it:
    # or, for dev:  cargo tauri dev -- --features federation
    ```
 2. Persist a BJJ authority key (`OLYMPUS_BJJ_AUTHORITY_KEY`, or let bootstrap
-   generate one) — checkpoints are signed under it.
-3. Provision the checkpoint post-quantum key and its trust pins **before
-   startup**. Wire v4 checkpoints carry an SLH-DSA-SHA2-256s signature and the
-   receiver refuses one that lacks it, so a node without this step cannot
-   federate at all:
+   generate one). It no longer signs checkpoints, but the node still derives
+   its bootstrap API key from it and a peer registration still carries its
+   public coordinates.
+3. Provision the checkpoint post-quantum key **before startup**. Wire v5
+   checkpoints are signed with SLH-DSA-SHA2-256s alone and the receiver
+   refuses anything else, so a node without this step cannot federate at all:
    - Write a persistent 128-byte raw FIPS 205 SHA2-256s **private** key to a
      file and set `OLYMPUS_CHECKPOINT_PQ_KEY_FILE` to its path. The anchor cron
      loads it once at startup; if it is missing or invalid the node logs
      `checkpoint production disabled` and emits no checkpoints rather than
      signing under an ephemeral key. Keep it as carefully as the BJJ key — a
      regenerated key cannot re-sign history.
-   - Set `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` to a JSON object mapping each
-     accepted **decimal BJJ authority hash** to that authority's
-     **128-character lowercase SHA2-256s public key**:
+   - Incoming checkpoints are **not** trusted through an environment pin.
+     Wire v5 verifies a peer's checkpoint only under the SLH-DSA key stored
+     on that peer's row at registration (see
+     [Registering a peer](#registering-a-peer)), and only while the peer is
+     `trusted`. `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a separate control:
+     it is read when this node verifies **its own** stored checkpoints
+     (bundle export, record evidence, anchored absence). It maps a free-form
+     label to a 128-character lowercase public key, and lookup is by the key
+     ID derived from that key, not by the label:
 
      ```json
-     {"<bjj_authority_hash_decimal>": "<slh_dsa_public_key_hex>"}
+     {"<label>": "<slh_dsa_public_key_hex>"}
      ```
 
-     Keys of the object are authority hashes, **not** PQ key ids. Pin every peer
-     whose checkpoints you will store: an unpinned authority is refused, never
-     accepted on the key its checkpoint carries. Pin your **own** authority too
-     — your own authority hash is the `authority_pubkey_hash` on your latest
-     `own_checkpoints` row (an exported bundle prints it as well). A self-pin
-     takes precedence for your own rows; if it is absent, own-checkpoint
-     emission and `GET /admin/checkpoints/{id}/bundle` still verify against the
-     local key from the file above, but a row under any other authority still
-     needs its own pin.
+     It is optional for a single node: without a matching pin, own rows
+     verify under the local key loaded from the file above when its key ID
+     matches.
 4. Set `OLYMPUS_FEDERATION_ENABLED=1`.
 
 On startup `main.rs` then bootstraps the Tor hidden service
@@ -122,13 +123,26 @@ desktop.
 
 A peer is pinned by its checkpoint SLH-DSA public key. Read it from the peer's
 `GET /federation/identity` (`pq_public_key_hex`, with its `pq_key_id_hex`)
-through a channel you trust, then register it (`admin` scope):
+through a channel you trust, then register it. Both calls below need an
+`admin`-scoped API key from the `api_keys` table in the `X-API-Key` header
+(for example the bootstrap key, or one minted with
+`POST /admin/users/{user_id}/keys`); the `OLYMPUS_ADMIN_KEY` operator secret
+is a different header (`x-admin-key`) and does not authenticate these routes.
 
 ```bash
-curl -X POST -H "X-API-Key: $OLYMPUS_ADMIN_KEY" -H "Content-Type: application/json" \
+curl -X POST -H "X-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
      http://127.0.0.1:$PORT/federation/peers \
      -d '{"onion_address": "<56 chars>.onion", "bjj_pubkey_x": "<decimal>",
           "bjj_pubkey_y": "<decimal>", "pq_public_key_hex": "<128 hex>"}'
+```
+
+The response carries the new peer's `id`. A registered peer is not trusted
+yet, and its checkpoints are refused until you activate it:
+
+```bash
+curl -X PUT -H "X-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
+     http://127.0.0.1:$PORT/federation/peers/<id>/trust \
+     -d '{"trust_status": "trusted"}'
 ```
 
 The node stores the key and its key ID. Every wire-v5 checkpoint the peer
@@ -145,7 +159,7 @@ re-organization, hostname leak), use
 **`POST /federation/identity/rotate`** (`admin` scope).
 
 ```bash
-curl -X POST -H "X-API-Key: $OLYMPUS_ADMIN_KEY" \
+curl -X POST -H "X-API-Key: $ADMIN_API_KEY" \
      http://127.0.0.1:$PORT/federation/identity/rotate
 ```
 

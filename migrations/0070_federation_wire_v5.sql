@@ -144,14 +144,19 @@ ALTER TABLE peer_checkpoints
     );
 
 -- Wire-v5 counterparts of 0064's statement, height and timestamp indexes,
--- keyed by the signer's key ID.
+-- keyed by the signer's key ID. The statement key holds every signed field
+-- (the v6 signature also covers prior_root and blake3_smt_root), so two
+-- signed checkpoints that differ only in one of those are two statements:
+-- the second is stored and flagged as equivocation, never taken as a replay.
 CREATE UNIQUE INDEX peer_checkpoints_v5_statement_unique
     ON peer_checkpoints (
         signer_key_id_hex,
         shard_id,
         ledger_root,
         tree_size,
-        checkpoint_timestamp
+        checkpoint_timestamp,
+        prior_root,
+        blake3_smt_root
     )
     WHERE wire_version = 5;
 

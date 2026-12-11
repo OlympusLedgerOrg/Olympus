@@ -1,7 +1,8 @@
 //! Equivocation detection — flag peers that publish conflicting checkpoints.
 //!
 //! If the same checkpoint signing key (wire v5: the SLH-DSA key ID) publishes
-//! two different roots for the same shard timestamp or shard height, that's a
+//! two different signed statements (snapshot, prior or SMT root) for the same
+//! shard timestamp or shard height, that's a
 //! provable equivocation (fork). Peer UUIDs are delivery/configuration
 //! records, not cryptographic identities.
 
@@ -12,8 +13,9 @@ use super::checkpoint::PeerCheckpoint;
 
 /// Check whether the signer of `cp` already has a stored checkpoint that
 /// conflicts with it. A conflict is a prior verified wire-v5 row from the same
-/// key ID and shard with a **different** root at **either** the same signing
-/// time **or** the same tree size (audit A1-03(b): two different roots at the
+/// key ID and shard with a **different** signed statement (snapshot root,
+/// prior root or BLAKE3 SMT root) at **either** the same signing time **or**
+/// the same tree size (audit A1-03(b): two different roots at the
 /// same height but different timestamps used to escape detection). If a
 /// conflict is found, mark all of the colliding rows (and, transitively, the
 /// incoming row once stored) as equivocating.
@@ -45,7 +47,8 @@ pub async fn check_and_flag(
            AND signer_key_id_hex = $1
            AND shard_id = $2
            AND verified = true
-           AND ledger_root != $3
+           AND (ledger_root, prior_root, blake3_smt_root)
+               IS DISTINCT FROM ($3, $6, $7)
            AND (checkpoint_timestamp = $4 OR tree_size = $5)
          LIMIT 1
          FOR UPDATE",
@@ -55,6 +58,8 @@ pub async fn check_and_flag(
     .bind(root)
     .bind(timestamp)
     .bind(tree_size)
+    .bind(&cp.prior_root_hex)
+    .bind(&cp.blake3_smt_root_hex)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|e| e.to_string())?;
@@ -71,8 +76,8 @@ pub async fn check_and_flag(
     // row is flagged separately: it hasn't been inserted yet (the INSERT runs
     // after this in the same tx), so the caller passes `equivocated = true` to
     // `store_peer_checkpoint`. This UPDATE is deliberately not widened to
-    // `ledger_root = <incoming>`: that would over-flag an unrelated prior row
-    // that carried the same root at a different timestamp/height.
+    // rows matching the incoming statement: that would over-flag an unrelated
+    // prior row that carried the same roots at a different timestamp/height.
     sqlx::query(
         "UPDATE peer_checkpoints
          SET equivocation_detected = true
@@ -80,7 +85,8 @@ pub async fn check_and_flag(
            AND signer_key_id_hex = $1
            AND shard_id = $2
            AND verified = true
-           AND ledger_root != $3
+           AND (ledger_root, prior_root, blake3_smt_root)
+               IS DISTINCT FROM ($3, $6, $7)
            AND (checkpoint_timestamp = $4 OR tree_size = $5)",
     )
     .bind(key_id)
@@ -88,6 +94,8 @@ pub async fn check_and_flag(
     .bind(root)
     .bind(timestamp)
     .bind(tree_size)
+    .bind(&cp.prior_root_hex)
+    .bind(&cp.blake3_smt_root_hex)
     .execute(&mut *conn)
     .await
     .map_err(|e| e.to_string())?;
