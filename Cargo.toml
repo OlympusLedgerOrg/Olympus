@@ -55,15 +55,11 @@ exclude = [
 ]
 resolver = "2"
 
-# Backport of gtk-rs/gtk-rs-core#1343 (GHSA-wrw7-89jp-8q8g) onto the glib
-# 0.18.5 line that Tauri's webkit2gtk-4.1 / GTK 0.18 stack pins. The
-# vendored crate at `crates/glib-0.18.5-patched/` is byte-identical to
-# the upstream 0.18.5 release except for the 2-line fix in
-# `src/variant_iter.rs`. Retire this `[patch]` (and delete the vendored
-# crate) as soon as Tauri ships a webkit2gtk binding using glib ≥ 0.20.
-# See `crates/glib-0.18.5-patched/PROVENANCE.md` and issue #948.
+# The glib 0.18.5 patch (GHSA-wrw7-89jp-8q8g backport) is retired: the
+# Tauri fork's GTK4 / WebKitGTK 6 stack uses glib 0.22, so glib 0.18 is no
+# longer in the graph. The vendored `crates/glib-0.18.5-patched/` tree and its
+# provenance job can be deleted in a follow-up (issue #948).
 [patch.crates-io]
-glib = { path = "crates/glib-0.18.5-patched" }
 # ppv-lite86 0.2.20 leaves u64x4_generic::shuffle1230/shuffle3012 as
 # `unimplemented!()`, panicking ("not implemented") on the generic (non-x86)
 # path used by aarch64 — which breaks blake-hash/Blake-512 and thus BJJ keygen
@@ -74,8 +70,8 @@ glib = { path = "crates/glib-0.18.5-patched" }
 ppv-lite86 = { path = "crates/ppv-lite86-patched" }
 
 # Olympus-pinned Tauri fork. This commit is the fork/dev protected-branch merge
-# that includes the resource rerun and upstream sync work needed by the desktop
-# shell. Keep this pinned to a commit for reproducible builds.
+# of 2026-11-28 (upstream sync, PR #19 on the fork), which carries the GTK4 /
+# WebKitGTK 6 ports. Keep this pinned to a commit for reproducible builds.
 #
 # Ownership: OlympusLedgerOrg maintainers own review of this fork pin. Before
 # moving the rev, compare the fork commit against upstream tauri-apps/tauri,
@@ -83,14 +79,21 @@ ppv-lite86 = { path = "crates/ppv-lite86-patched" }
 # Security tracking: monitor upstream Tauri advisories, RustSec, and Dependabot
 # Tauri updates; incorporate upstream security fixes by syncing the fork first,
 # then updating this pinned rev and Cargo.lock in the same PR.
-tauri = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "1afd9bd871f7100fab6bdc6002f029203b7f38e7" }
-tauri-build = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "1afd9bd871f7100fab6bdc6002f029203b7f38e7" }
-tauri-codegen = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "1afd9bd871f7100fab6bdc6002f029203b7f38e7" }
-tauri-macros = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "1afd9bd871f7100fab6bdc6002f029203b7f38e7" }
-tauri-plugin = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "1afd9bd871f7100fab6bdc6002f029203b7f38e7" }
-tauri-runtime = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "1afd9bd871f7100fab6bdc6002f029203b7f38e7" }
-tauri-runtime-wry = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "1afd9bd871f7100fab6bdc6002f029203b7f38e7" }
-tauri-utils = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "1afd9bd871f7100fab6bdc6002f029203b7f38e7" }
+tauri = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
+tauri-build = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
+tauri-codegen = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
+tauri-macros = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
+tauri-plugin = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
+tauri-runtime = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
+tauri-runtime-wry = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
+tauri-utils = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
+# The fork's GTK4 / WebKitGTK 6 ports of tao and wry live under `ports/` in the
+# same repo. The fork redirects them with its own `[patch.crates-io]`, but Cargo
+# ignores a dependency's patch section, and the ports share version numbers with
+# the GTK3 releases on crates.io. Without these two lines Olympus would build the
+# fork's Tauri crates against GTK3 tao/wry. Keep them on the same rev as above.
+tao = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
+wry = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "4be4382de0260ea320d80d911bb113f1dca00eff" }
 
 [profile.release]
 lto = true

@@ -132,7 +132,8 @@ jobs:
           for i in 1 2 3; do
             if sudo -E timeout 600 apt-get install -y \
               -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
-              libwebkit2gtk-4.1-dev \
+              libgtk-4-dev \
+              libwebkitgtk-6.0-dev \
               libappindicator3-dev \
               librsvg2-dev \
               patchelf; then
