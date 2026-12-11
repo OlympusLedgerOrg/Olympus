@@ -12,7 +12,7 @@ import pathlib
 import pytest
 
 from olympus_manifest import hashing, verify, verify_against_manifest
-from olympus_manifest.proof import Verdict
+from olympus_manifest.proof import RECORD_PROOF_SCHEMA, Verdict
 
 VECTORS = json.loads((pathlib.Path(__file__).parent / "vectors.json").read_text())
 
@@ -107,7 +107,7 @@ def test_tampered_sibling_breaks_smt():
 @pytest.mark.parametrize(
     "bad",
     [
-        {},  # empty
+        {},
         {"manifest_root": "zz", "kind": "inclusion", "smt_proof": {}},  # bad hex
         {"kind": "inclusion", "smt_proof": {}},  # missing manifest_root
         {  # missing identity fields
@@ -120,10 +120,17 @@ def test_tampered_sibling_breaks_smt():
     ],
 )
 def test_malformed_bundles_never_raise(bad):
-    # Untrusted input must yield a deterministic Verdict, never an exception.
-    v = verify(bad, b"\x00" * 32)
-    assert v in (Verdict.MALFORMED, Verdict.ROOT_MISMATCH)
-    assert not v.is_valid
+    # Supply the schema to exercise malformed fields after the label gate.
+    if isinstance(bad, dict):
+        bad = {"schema": RECORD_PROOF_SCHEMA, **bad}
+    assert verify(bad, b"\x00" * 32) is Verdict.MALFORMED
+
+
+def test_missing_proof_schema_rejected():
+    bundle = dict(VECTORS["inclusion_bundle"])
+    del bundle["schema"]
+    root = bytes.fromhex(VECTORS["manifest_root"])
+    assert verify(bundle, root) is Verdict.LABEL_MISMATCH
 
 
 def test_smt_verifiers_never_raise_on_garbage():
