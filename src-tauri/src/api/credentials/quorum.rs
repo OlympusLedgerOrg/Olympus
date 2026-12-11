@@ -213,7 +213,8 @@ mod tests {
 
     #[test]
     fn rejects_roster_over_the_cap() {
-        assert!(validate_quorum_params(2, 11).is_err());
+        let err = validate_quorum_params(2, 11).unwrap_err();
+        assert!(err.contains("over the maximum of 10"), "{err}");
         assert!(validate_quorum_params(10, 10).is_ok());
     }
 
