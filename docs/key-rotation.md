@@ -17,7 +17,7 @@ verification of old-key signatures rests entirely on the operator-configured tru
 windows and on out-of-band notice to relying parties. Rotation limits future exposure; it does
 not retroactively distrust anything a compromised key already signed within its window.
 
-Read [court-evidence.md §6.1](court-evidence.md#61-bundle-byte-identity-and-bjj-key-rotation)
+Read [court-evidence.md §6.1](court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation)
 if you export checkpoint bundles for legal use — it explains why historical export survives
 rotation (per-row pinned keys) and what escrow still buys you.
 
