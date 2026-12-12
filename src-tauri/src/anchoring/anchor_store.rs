@@ -165,8 +165,14 @@ pub fn anchor_pins_config_error() -> Option<String> {
     load_anchor_pins_from_env().err()
 }
 
-const ANCHOR_COLUMNS: &str = "signer_key_id_hex, shard_id, anchor_size, anchor_root, \
-     checkpoint_statement_hash, source, pinned_at::text AS pinned_at, pinned_by, note";
+// The column list is spliced in with `concat!` so every query stays a
+// `&'static str` (sqlx 0.9 `SqlSafeStr`): no runtime string composition.
+macro_rules! anchor_columns {
+    () => {
+        "signer_key_id_hex, shard_id, anchor_size, anchor_root, \
+         checkpoint_statement_hash, source, pinned_at::text AS pinned_at, pinned_by, note"
+    };
+}
 
 /// The current anchor for `(signer_key_id_hex, shard_id)`, if any.
 pub async fn get_anchor(
@@ -174,8 +180,10 @@ pub async fn get_anchor(
     signer_key_id_hex: &str,
     shard_id: &str,
 ) -> Result<Option<CheckpointAnchor>, String> {
-    sqlx::query_as(&format!(
-        "SELECT {ANCHOR_COLUMNS} FROM checkpoint_anchors \
+    sqlx::query_as(concat!(
+        "SELECT ",
+        anchor_columns!(),
+        " FROM checkpoint_anchors \
           WHERE signer_key_id_hex = $1 AND shard_id = $2"
     ))
     .bind(signer_key_id_hex)
@@ -187,8 +195,10 @@ pub async fn get_anchor(
 
 /// Every current anchor, ordered for stable operator display.
 pub async fn list_anchors(pool: &PgPool) -> Result<Vec<CheckpointAnchor>, String> {
-    sqlx::query_as(&format!(
-        "SELECT {ANCHOR_COLUMNS} FROM checkpoint_anchors \
+    sqlx::query_as(concat!(
+        "SELECT ",
+        anchor_columns!(),
+        " FROM checkpoint_anchors \
           ORDER BY signer_key_id_hex, shard_id"
     ))
     .fetch_all(pool)
@@ -222,8 +232,10 @@ pub async fn set_anchor(
         .begin()
         .await
         .map_err(|e| format!("open anchor transaction: {e}"))?;
-    let old: Option<CheckpointAnchor> = sqlx::query_as(&format!(
-        "SELECT {ANCHOR_COLUMNS} FROM checkpoint_anchors \
+    let old: Option<CheckpointAnchor> = sqlx::query_as(concat!(
+        "SELECT ",
+        anchor_columns!(),
+        " FROM checkpoint_anchors \
           WHERE signer_key_id_hex = $1 AND shard_id = $2 FOR UPDATE"
     ))
     .bind(signer_key_id_hex)
@@ -254,7 +266,7 @@ pub async fn set_anchor(
         );
     }
 
-    let row: CheckpointAnchor = sqlx::query_as(&format!(
+    let row: CheckpointAnchor = sqlx::query_as(concat!(
         "INSERT INTO checkpoint_anchors \
             (signer_key_id_hex, shard_id, anchor_size, anchor_root, source, pinned_by, note) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) \
@@ -266,7 +278,8 @@ pub async fn set_anchor(
             pinned_at = NOW(), \
             pinned_by = EXCLUDED.pinned_by, \
             note = EXCLUDED.note \
-         RETURNING {ANCHOR_COLUMNS}"
+         RETURNING ",
+        anchor_columns!()
     ))
     .bind(signer_key_id_hex)
     .bind(shard_id)
