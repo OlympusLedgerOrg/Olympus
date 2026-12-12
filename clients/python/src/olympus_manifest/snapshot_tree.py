@@ -24,7 +24,7 @@ from collections.abc import Sequence
 
 from .hashing import b3, length_prefixed
 
-SNAPSHOT_DEPTH = 20
+SNAPSHOT_DEPTH = 32  # ADR-0050
 SNAPSHOT_CAPACITY = 1 << SNAPSHOT_DEPTH
 
 LEAF_DOMAIN = b"OLY:SNAP:LEAF:V1"
@@ -69,7 +69,7 @@ def node_hash(left: bytes, right: bytes) -> bytes:
 
 
 def empty_hashes() -> list[bytes]:
-    """Empty-subtree roots for heights 0 to 20."""
+    """Empty-subtree roots for heights 0 to 32."""
     out = [b3(EMPTY_DOMAIN)]
     for d in range(SNAPSHOT_DEPTH):
         out.append(node_hash(out[d], out[d]))

@@ -42,9 +42,9 @@ pub struct MonitorProofResponse {
     pub original_root: String,
     pub record_leaf: String,
     pub record_index: String,
-    /// 20 sibling hashes, leaf to root.
+    /// `SNAPSHOT_DEPTH` (32) sibling hashes, leaf to root.
     pub record_siblings: Vec<String>,
-    /// 20 direction bits (1 = this branch is the right child at that level).
+    /// `SNAPSHOT_DEPTH` (32) direction bits (1 = this branch is the right child at that level).
     pub record_bits: Vec<u8>,
     /// The checkpoint whose signature covers the root the path folds to.
     pub checkpoint: CheckpointEvidence,

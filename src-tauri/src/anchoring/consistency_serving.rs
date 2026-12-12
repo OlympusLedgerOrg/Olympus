@@ -44,7 +44,8 @@ use std::time::Duration;
 
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use olympus_crypto::snapshot_tree::{
-    consistency_digest, empty_hashes, frontier_cover, verify_consistency, Hash32, SNAPSHOT_CAPACITY,
+    consistency_digest, empty_hashes, frontier_cover, verify_consistency, Hash32,
+    SNAPSHOT_CAPACITY, SNAPSHOT_DEPTH,
 };
 use serde::Serialize;
 use sqlx::PgPool;
@@ -69,7 +70,7 @@ const MAX_CONCURRENT_GENERATIONS: usize = 2;
 const GENERATION_QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Per-origin proof-serving allowance, separate from the shared bucket.
 const PROOF_REQUESTS_PER_MINUTE: u32 = 20;
-/// Cache bound. Entries are ≤40 hashes plus hex; 256 is ample for the
+/// Cache bound. Entries are ≤64 hashes plus hex; 256 is ample for the
 /// gossip pattern (many peers, same anchor sizes).
 const MAX_CACHED_PROOFS: usize = 256;
 
@@ -348,8 +349,10 @@ async fn load_suffix_rows(
 }
 
 /// Validate suffix rows (contiguous indices from `prior_size`, BLAKE3
-/// suite) and convert each to its snapshot leaf. CPU work over up to
-/// 2^20 rows, so the caller runs it inside the blocking proof task.
+/// suite) and convert each to its snapshot leaf. CPU work over every
+/// suffix row (bounded by the shard's ingested records, at most
+/// `SNAPSHOT_CAPACITY` = 2^32), so the caller runs it inside the blocking
+/// proof task.
 fn suffix_leaf_hashes(
     rows: &[ShardLeaf],
     prior_size: u64,
@@ -429,7 +432,7 @@ pub async fn serve_consistency_proof(
     // Resolve the prior checkpoint (anchor-plausibility) before taking a
     // generation permit: a refused size must not queue behind real work.
     let (prior_root, frontier_checkpoint) = if prior_size == 0 {
-        (empty_hashes()[20], Some(target.id))
+        (empty_hashes()[SNAPSHOT_DEPTH], Some(target.id))
     } else if prior_size == size {
         (root, None)
     } else {
