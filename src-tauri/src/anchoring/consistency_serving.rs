@@ -562,7 +562,11 @@ mod tests {
 
     #[test]
     fn suffix_cover_rejects_wrong_leaf_count() {
-        assert!(suffix_cover(&leaves(3), 4, 8).is_err());
+        // Rejected for the leaf count, not some other internal failure.
+        assert!(matches!(
+            suffix_cover(&leaves(3), 4, 8),
+            Err(ProofServingError::Internal(m)) if m.contains("got 3 leaves for [4, 8)")
+        ));
         assert_eq!(suffix_cover(&[], 8, 8).unwrap().len(), 0);
     }
 }
