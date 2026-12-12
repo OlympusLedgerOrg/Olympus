@@ -88,8 +88,9 @@ producer, JavaScript and Python suites.
 - **D2 — Frontier persistence.** Persist the frontier cover per
   checkpoint (ordered hash list, positions derived from size, at most
   640 bytes) rather than regenerating from leaves. The producer API
-  (`frontier_cover`) is in this PR; the database schema and serving
-  path are Phase 3 wiring, deliberately not included here.
+  (`frontier_cover`) and the frontier schema (`checkpoint_frontiers`,
+  migration `0073`, from Phase 3 PR-1) are in this PR; the serving
+  path is Phase 3 PR-2.
 - **D3 — Auto-block scope.** Proven-equivocation-only, default-off:
   operators opt in with `OLYMPUS_FEDERATION_AUTO_BLOCK=1`. Already
   merged in Phase 1.
