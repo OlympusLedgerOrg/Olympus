@@ -929,3 +929,178 @@ async fn mmd_404s_on_unknown_content_hash() {
         .expect("GET mmd unknown");
     assert_eq!(resp.status(), 404);
 }
+
+/// Phase 3 PR-2: consistency proof serving through both doors (the
+/// federation door only in `federation` builds). Real
+/// checkpoints at sizes 3 and 5; the served envelope is folded here
+/// against the size-3 root taken from the checkpoint row itself, never
+/// trusting a server verdict. Implausible anchor sizes refuse.
+#[tokio::test]
+async fn consistency_proof_serving_both_doors() {
+    use olympus_crypto::snapshot_tree::{empty_hashes, verify_consistency};
+
+    let h = common::boot().await;
+    let pool = PgPool::connect(&h.database_url).await.expect("pool");
+    let shard = common::unique_id("monitor-consistency");
+    register_shard(h, &shard).await;
+    for i in 0..3 {
+        ingest_file(h, &shard, &common::unique_id(&format!("consistency-a-{i}"))).await;
+    }
+    let prior = checkpoint_shard(&pool, &shard).await;
+    assert_eq!(prior.tree_size, 3);
+    for i in 0..2 {
+        ingest_file(h, &shard, &common::unique_id(&format!("consistency-b-{i}"))).await;
+    }
+    let latest = checkpoint_shard(&pool, &shard).await;
+    assert_eq!(latest.tree_size, 5);
+
+    let fold = |env: &Value, prior_size: u64, prior_root: &Hash32| {
+        let nodes: Vec<Hash32> = env["nodes"]
+            .as_array()
+            .expect("nodes array")
+            .iter()
+            .map(unhex32)
+            .collect();
+        verify_consistency(
+            &shard,
+            prior_size,
+            prior_root,
+            5,
+            &unhex32(&Value::from(latest.ledger_root.clone())),
+            &nodes,
+            &unhex32(&env["digest"]),
+        )
+        .expect("served consistency proof must fold to both checkpoint roots");
+        assert_eq!(env["prior_size"].as_u64(), Some(prior_size));
+        assert!(
+            env.get("prior_root").is_none(),
+            "prior_root absent by design"
+        );
+    };
+
+    // Monitor door, anchored at the size-3 checkpoint.
+    let resp = h
+        .client
+        .get(common::url(
+            h,
+            &format!("/monitor/checkpoints/latest?shard_id={shard}&anchor_size=3"),
+        ))
+        .send()
+        .await
+        .expect("GET latest anchor_size=3");
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.expect("JSON");
+    assert_eq!(body["anchoring"], "consistency-proof");
+    fold(
+        &body["consistency"],
+        3,
+        &unhex32(&Value::from(prior.ledger_root.clone())),
+    );
+
+    // Genesis anchor folds from the empty root.
+    let resp = h
+        .client
+        .get(common::url(
+            h,
+            &format!("/monitor/checkpoints/latest?shard_id={shard}&anchor_size=0"),
+        ))
+        .send()
+        .await
+        .expect("GET latest anchor_size=0");
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.expect("JSON");
+    fold(&body["consistency"], 0, &empty_hashes()[20]);
+
+    // No anchor_size: labelled unanchored, no envelope.
+    let resp = h
+        .client
+        .get(common::url(
+            h,
+            &format!("/monitor/checkpoints/latest?shard_id={shard}"),
+        ))
+        .send()
+        .await
+        .expect("GET latest");
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.expect("JSON");
+    assert_eq!(body["anchoring"], "unanchored");
+    assert!(body.get("consistency").is_none());
+
+    // Implausible anchor (no checkpoint at size 4) refuses; anchor past
+    // the latest size is a validation error.
+    let resp = h
+        .client
+        .get(common::url(
+            h,
+            &format!("/monitor/checkpoints/latest?shard_id={shard}&anchor_size=4"),
+        ))
+        .send()
+        .await
+        .expect("GET latest anchor_size=4");
+    assert_eq!(resp.status(), 404);
+    let resp = h
+        .client
+        .get(common::url(
+            h,
+            &format!("/monitor/checkpoints/latest?shard_id={shard}&anchor_size=6"),
+        ))
+        .send()
+        .await
+        .expect("GET latest anchor_size=6");
+    assert_eq!(resp.status(), 422);
+
+    // Federation door serves the same envelope for the same sizes. The
+    // route is mounted only in `federation` builds, which the api_db
+    // suite does not enable by default; CI's `federation-check` job runs
+    // this test with the feature on.
+    #[cfg(feature = "federation")]
+    {
+        let resp = h
+            .client
+            .post(common::url(h, "/federation/consistency-proof"))
+            .json(&serde_json::json!({
+                "shard_id": shard,
+                "prior_size": 3,
+                "size": 5,
+            }))
+            .send()
+            .await
+            .expect("POST /federation/consistency-proof");
+        assert_eq!(resp.status(), 200);
+        let env: Value = resp.json().await.expect("JSON");
+        fold(&env, 3, &unhex32(&Value::from(prior.ledger_root.clone())));
+
+        // Non-checkpoint target size refuses at the federation door too.
+        let resp = h
+            .client
+            .post(common::url(h, "/federation/consistency-proof"))
+            .json(&serde_json::json!({
+                "shard_id": shard,
+                "prior_size": 3,
+                "size": 4,
+            }))
+            .send()
+            .await
+            .expect("POST consistency-proof size=4");
+        assert_eq!(resp.status(), 404);
+    }
+    // Without the feature the path is not routed: the server answers
+    // its 501 fallback rather than serving or refusing a proof.
+    #[cfg(not(feature = "federation"))]
+    {
+        let resp = h
+            .client
+            .post(common::url(h, "/federation/consistency-proof"))
+            .json(&serde_json::json!({
+                "shard_id": shard,
+                "prior_size": 3,
+                "size": 5,
+            }))
+            .send()
+            .await
+            .expect("POST /federation/consistency-proof");
+        assert_eq!(resp.status(), 501);
+        let body: Value = resp.json().await.expect("JSON");
+        assert_eq!(body["error"], "not_implemented");
+    }
+}

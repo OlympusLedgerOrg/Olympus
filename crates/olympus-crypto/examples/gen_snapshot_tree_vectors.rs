@@ -655,6 +655,19 @@ fn main() {
         c.root = compute_root(&ls8[..7]).unwrap();
         c.digest = consistency_digest("files", 8, &c.prior_root, 8, &c.root, &c.nodes);
         consistency.push(c);
+        // Size 0 to 0 with matching but non-empty roots: the empty proof
+        // never folds, so the size-0 root must equal the canonical empty root.
+        let mut c = consistency_case(
+            "size 0 to 0 with a non-empty prior root",
+            &ls8,
+            0,
+            0,
+            Some("prior_root_mismatch"),
+        );
+        c.prior_root = [0u8; 32];
+        c.root = [0u8; 32];
+        c.digest = consistency_digest("files", 0, &c.prior_root, 0, &c.root, &c.nodes);
+        consistency.push(c);
     }
     // Large sizes (ADR-0050), built from uniform subtree hashes. Covers that
     // start at or past 2^31 are where 32-bit signed bit tricks go wrong.

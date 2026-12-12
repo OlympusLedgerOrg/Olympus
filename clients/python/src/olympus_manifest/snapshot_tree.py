@@ -269,6 +269,14 @@ def verify_consistency(
             "envelope does not bind this shard, sizes, roots and nodes",
         )
     if prior_size == size:
+        # The empty proof never folds, so a size-0 prior root is checked
+        # against the canonical empty root here, not left to the fold.
+        if prior_size == 0 and _hash32(prior_root, "prior_root") != empty_hashes()[
+            SNAPSHOT_DEPTH
+        ]:
+            raise SnapshotTreeError(
+                "prior_root_mismatch", "size-0 prior root is not the empty root"
+            )
         if _hash32(prior_root, "prior_root") != _hash32(root, "root"):
             raise SnapshotTreeError("root_mismatch", "equal sizes, different roots")
         return

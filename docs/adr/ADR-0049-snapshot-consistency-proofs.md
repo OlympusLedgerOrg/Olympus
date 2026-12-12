@@ -45,7 +45,8 @@ root; both must match roots the caller has already authenticated
 (checkpoint signatures bind shard/root/size). Special cases: `m = n`
 is the empty proof and requires equal roots (different roots at equal
 size is equivocation, not consistency); `m = 0` requires the prior root
-to be `empty[20]`, enforced by the fold; `n = m + 1` agrees with the
+to be `empty[20]`, enforced by the fold or, for the empty `0 -> 0`
+proof, by a direct comparison; `n = m + 1` agrees with the
 existing append verification. At most 40 hashes (1,280 bytes raw);
 exhaustive small sizes and sampled capacity boundaries measure at most
 39.
@@ -77,8 +78,9 @@ Surfaces: producer generation + verification in
 the independent Rust verifier, the JavaScript verifier and the Python
 port, held to shared vectors in
 `verifiers/test_vectors/snapshot_tree_vectors.json` (`consistency_cases`)
-plus exhaustive `m <= n <= 64` tests against brute-force roots in the
-producer, JavaScript and Python suites.
+plus exhaustive `m <= n <= 64` tests: against brute-force roots in the
+JavaScript and Python suites, and in the producer against the sparse
+`compute_root`, which a unit test checks against a naive full build.
 
 ## Decisions (accepted 2026-12-11)
 
@@ -88,10 +90,12 @@ producer, JavaScript and Python suites.
 - **D2 — Frontier persistence.** Persist the frontier cover per
   checkpoint (ordered hash list, positions derived from size, at most
   640 bytes) rather than regenerating from leaves. The producer API
-  (`frontier_cover`) is in this PR; the database schema and serving
-  path are Phase 3 wiring, deliberately not included here.
-- **D3 — Auto-block scope.** Proven-equivocation-only, default-on.
-  Already merged in Phase 1.
+  (`frontier_cover`) and the frontier schema (`checkpoint_frontiers`,
+  migration `0073`, from Phase 3 PR-1) are in this PR, and so is the
+  serving path (Phase 3 PR-2), which reads the persisted frontier.
+- **D3 — Auto-block scope.** Proven-equivocation-only, default-off:
+  operators opt in with `OLYMPUS_FEDERATION_AUTO_BLOCK=1`. Already
+  merged in Phase 1.
 - **D4 — Mixed-version federation.** Hard cutover pre-v1; no
   capability negotiation or quarantine compatibility for proof-less
   peers (Phase 3).

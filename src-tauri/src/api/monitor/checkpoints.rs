@@ -7,15 +7,18 @@
 use axum::{
     extract::{Query, State},
     http::StatusCode,
-    Json,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::anchoring::consistency_serving::{
+    serve_consistency_proof, ConsistencyEnvelope, ProofServingError,
+};
 use crate::anchoring::own_checkpoint::{latest_for_shard, list_recent_for_shard, OwnCheckpointRow};
 use crate::anchoring::CHECKPOINT_SCOPE_SHARD;
 use crate::api::ingest::sanitize_shard;
 use crate::api::middleware::auth::RateLimit;
-use crate::state::AppState;
+use crate::state::{AppState, RateLimitOrigin};
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 
@@ -82,6 +85,31 @@ pub struct CheckpointsResponse {
 #[derive(Deserialize)]
 pub(super) struct ShardQuery {
     shard_id: String,
+    /// Phase 3 PR-2: when supplied, the response carries the consistency
+    /// proof from this size to the latest checkpoint's size, served
+    /// through the shared proof budget. `i64` so negative values reach
+    /// handler validation (422), not a query-parse rejection.
+    #[serde(default)]
+    anchor_size: Option<i64>,
+}
+
+/// Latest-checkpoint response: the checkpoint summary plus its
+/// anchoring label. `anchoring` is `"unanchored"` when no `anchor_size`
+/// was supplied — the checkpoint's size/root are there for the caller
+/// to pin, and nothing in the response claims more. With `anchor_size`
+/// it is `"consistency-proof"` and `consistency` carries the envelope
+/// `{prior_size, nodes, digest}` (snake_case, verbatim the federation
+/// envelope; `prior_root` absent by design — the caller's pin supplies
+/// it). The server does not claim "anchored": it cannot know the
+/// caller's pinned root, only that it served a proof from that size.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LatestCheckpointResponse {
+    #[serde(flatten)]
+    pub checkpoint: CheckpointSummary,
+    pub anchoring: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consistency: Option<ConsistencyEnvelope>,
 }
 
 #[derive(Deserialize)]
@@ -134,8 +162,9 @@ pub(super) async fn list_checkpoints(
 pub(super) async fn latest_checkpoint(
     State(state): State<AppState>,
     _rl: RateLimit,
+    origin: Option<Extension<RateLimitOrigin>>,
     Query(query): Query<ShardQuery>,
-) -> Result<Json<CheckpointSummary>, ApiError> {
+) -> Result<Json<LatestCheckpointResponse>, ApiError> {
     validate_shard(&query.shard_id)?;
 
     let pool = state
@@ -156,5 +185,42 @@ pub(super) async fn latest_checkpoint(
             )
         })?;
 
-    Ok(Json(CheckpointSummary::from(row)))
+    let size = u64::try_from(row.tree_size)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Database error."))?;
+    let (anchoring, consistency) = match query.anchor_size {
+        None => ("unanchored", None),
+        Some(anchor_size) => {
+            let prior_size = u64::try_from(anchor_size)
+                .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "anchor_size must be >= 0"))?;
+            if prior_size > size {
+                return Err(err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "anchor_size exceeds the latest checkpoint size",
+                ));
+            }
+            let origin = origin
+                .map(|Extension(o)| o)
+                .unwrap_or(RateLimitOrigin::Local);
+            let envelope = serve_consistency_proof(pool, origin, &query.shard_id, prior_size, size)
+                .await
+                .map_err(|e| {
+                    if matches!(e, ProofServingError::Internal(_)) {
+                        tracing::error!("monitor: latest_checkpoint consistency: {e}");
+                        err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "consistency proof unavailable",
+                        )
+                    } else {
+                        err(e.status_code(), &e.to_string())
+                    }
+                })?;
+            ("consistency-proof", Some(envelope))
+        }
+    };
+
+    Ok(Json(LatestCheckpointResponse {
+        checkpoint: CheckpointSummary::from(row),
+        anchoring,
+        consistency,
+    }))
 }
