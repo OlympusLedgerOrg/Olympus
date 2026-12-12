@@ -187,6 +187,91 @@ fn consistency_case(
     }
 }
 
+fn fold_path(leaf: &Hash32, siblings: &[Hash32], bits: &[u8]) -> Hash32 {
+    siblings.iter().zip(bits).fold(*leaf, |acc, (sib, &bit)| {
+        if bit == 0 {
+            node_hash(&acc, sib)
+        } else {
+            node_hash(sib, &acc)
+        }
+    })
+}
+
+/// `u[h]` is the hash of a full aligned height-`h` subtree whose every slot
+/// holds `leaf`: the stand-in for trees too large to build.
+fn uniform_levels(leaf: Hash32) -> Vec<Hash32> {
+    let mut u = vec![leaf];
+    for d in 0..SNAPSHOT_DEPTH {
+        u.push(node_hash(&u[d], &u[d]));
+    }
+    u
+}
+
+/// Root of the size-`size` tree of uniform leaves, top-down: only the
+/// subtree straddling `size` is split at each level.
+fn uniform_root(u: &[Hash32], size: u64) -> Hash32 {
+    fn rec(u: &[Hash32], empty: &[Hash32], lo: u64, height: usize, size: u64) -> Hash32 {
+        if lo >= size {
+            return empty[height];
+        }
+        if lo + (1u64 << height) <= size {
+            return u[height];
+        }
+        let half = 1u64 << (height - 1);
+        node_hash(
+            &rec(u, empty, lo, height - 1, size),
+            &rec(u, empty, lo + half, height - 1, size),
+        )
+    }
+    rec(u, &empty_hashes(), 0, SNAPSHOT_DEPTH, size)
+}
+
+/// Minimal aligned cover of `[start, end)` as subtree heights, left to right.
+fn cover_heights(start: u64, end: u64) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut pos = start;
+    while pos < end {
+        let mut height = if pos == 0 {
+            SNAPSHOT_DEPTH
+        } else {
+            pos.trailing_zeros() as usize
+        };
+        while pos + (1u64 << height) > end {
+            height -= 1;
+        }
+        out.push(height);
+        pos += 1u64 << height;
+    }
+    out
+}
+
+/// A consistency case over uniform trees of sizes `m` and `n`.
+fn uniform_consistency_case(
+    note: &'static str,
+    u: &[Hash32],
+    m: u64,
+    n: u64,
+    expect_error: Option<&'static str>,
+) -> ConsistencyCase {
+    let prior_root = uniform_root(u, m);
+    let root = uniform_root(u, n);
+    let mut heights = cover_heights(0, m);
+    heights.extend(cover_heights(m, n));
+    let nodes: Vec<Hash32> = heights.iter().map(|&h| u[h]).collect();
+    let digest = consistency_digest("files", m, &prior_root, n, &root, &nodes);
+    ConsistencyCase {
+        note,
+        shard_id: "files",
+        prior_size: m,
+        prior_root,
+        size: n,
+        root,
+        nodes,
+        digest,
+        expect_error,
+    }
+}
+
 fn main() {
     let empty = empty_hashes();
 
@@ -285,7 +370,7 @@ fn main() {
     inclusion.push(Case {
         size: SNAPSHOT_CAPACITY + 1,
         expect_error: Some("size_too_large"),
-        ..base("size 2^20 + 1")
+        ..base("size 2^32 + 1")
     });
     inclusion.push(Case {
         leaf: ls[2],
@@ -305,6 +390,16 @@ fn main() {
         siblings: s3,
         expect_error: Some("non_canonical_padding"),
         ..base("level-19 sibling bit flipped")
+    });
+    // The top sibling's range starts at 2^31: a reader that derives sibling
+    // ranges with 32-bit signed shifts sees a negative start there and
+    // skips the padding rule, answering root_mismatch instead.
+    let mut s4 = sibs.clone();
+    s4[SNAPSHOT_DEPTH - 1][0] ^= 0x80;
+    inclusion.push(Case {
+        siblings: s4,
+        expect_error: Some("non_canonical_padding"),
+        ..base("level-31 sibling bit flipped")
     });
     // Hidden leaf: a six-leaf tree presented as size 5 at index 4. The
     // level-0 sibling is the hidden slot 5, and the root really folds
@@ -354,6 +449,40 @@ fn main() {
         root: full_root,
         prior_root: None,
         expect_error: None,
+    });
+
+    // High indices (ADR-0050): slot 2^31 of a size-(2^31 + 1) tree, built
+    // from uniform subtree hashes since the tree itself is too large to
+    // build. Every sibling below the top covers slots past the size and
+    // must be canonical padding; the top sibling is the full left half.
+    let high_leaf = h("high-leaf");
+    let high_u = uniform_levels(high_leaf);
+    let high_index = 1u64 << 31;
+    let mut high_sibs: Vec<Hash32> = empty[..SNAPSHOT_DEPTH - 1].to_vec();
+    high_sibs.push(high_u[SNAPSHOT_DEPTH - 1]);
+    let mut high_bits = vec![0u8; SNAPSHOT_DEPTH];
+    high_bits[SNAPSHOT_DEPTH - 1] = 1;
+    let high_root = fold_path(&high_leaf, &high_sibs, &high_bits);
+    assert_eq!(high_root, uniform_root(&high_u, high_index + 1));
+    let high = |note| Case {
+        note,
+        leaf: high_leaf,
+        siblings: high_sibs.clone(),
+        bits: high_bits.clone(),
+        index: high_index,
+        size: high_index + 1,
+        root: high_root,
+        prior_root: None,
+        expect_error: None,
+    };
+    inclusion.push(high("valid: index 2^31 of 2^31 + 1"));
+    let mut hidden_high = high_sibs.clone();
+    hidden_high[5] = high_u[5];
+    inclusion.push(Case {
+        root: fold_path(&high_leaf, &hidden_high, &high_bits),
+        siblings: hidden_high,
+        expect_error: Some("non_canonical_padding"),
+        ..high("index 2^31: level-5 padding replaced by occupied slots")
     });
 
     // Append cases: 4 -> 5.
@@ -407,6 +536,18 @@ fn main() {
             size: 0,
             expect_error: Some("not_append_position"),
             ..abase("size 0 cannot be an append")
+        },
+        // The 2^31 -> 2^31 + 1 append over the high-index path above.
+        Case {
+            note: "valid: append index 2^31, size 2^31 -> 2^31 + 1",
+            leaf: high_leaf,
+            siblings: high_sibs.clone(),
+            bits: high_bits.clone(),
+            index: high_index,
+            size: high_index + 1,
+            root: high_root,
+            prior_root: Some(uniform_root(&high_u, high_index)),
+            expect_error: None,
         },
         // Hidden-leaf append witness: prior/new roots are the exact folds
         // of the six-leaf path, presented as the size 4 -> 5 append.
@@ -513,6 +654,65 @@ fn main() {
         );
         c.root = compute_root(&ls8[..7]).unwrap();
         c.digest = consistency_digest("files", 8, &c.prior_root, 8, &c.root, &c.nodes);
+        consistency.push(c);
+    }
+    // Large sizes (ADR-0050), built from uniform subtree hashes. Covers that
+    // start at or past 2^31 are where 32-bit signed bit tricks go wrong.
+    {
+        let u = uniform_levels(h("uniform-leaf"));
+        for (note, m, n) in [
+            (
+                "valid: uniform 2^31 + 3 -> 2^32 - 1",
+                (1u64 << 31) + 3,
+                SNAPSHOT_CAPACITY - 1,
+            ),
+            (
+                "valid: uniform 1 -> 2^32 (widest suffix)",
+                1,
+                SNAPSHOT_CAPACITY,
+            ),
+            (
+                "valid: uniform 2^31 - 1 -> 2^32 - 1 (widest frontier)",
+                (1u64 << 31) - 1,
+                SNAPSHOT_CAPACITY - 1,
+            ),
+        ] {
+            consistency.push(uniform_consistency_case(note, &u, m, n, None));
+        }
+        let mut c = uniform_consistency_case(
+            "uniform 2^31 + 3 -> 2^32 - 1, last node dropped",
+            &u,
+            (1u64 << 31) + 3,
+            SNAPSHOT_CAPACITY - 1,
+            Some("consistency_node_count"),
+        );
+        c.nodes.pop();
+        c.digest = consistency_digest(
+            "files",
+            c.prior_size,
+            &c.prior_root,
+            c.size,
+            &c.root,
+            &c.nodes,
+        );
+        consistency.push(c);
+        let mut c = uniform_consistency_case(
+            "uniform 2^31 + 3 -> 2^32 - 1, suffix node from another tree",
+            &u,
+            (1u64 << 31) + 3,
+            SNAPSHOT_CAPACITY - 1,
+            Some("root_mismatch"),
+        );
+        let last = c.nodes.len() - 1;
+        c.nodes[last] = h("not-a-subtree");
+        c.digest = consistency_digest(
+            "files",
+            c.prior_size,
+            &c.prior_root,
+            c.size,
+            &c.root,
+            &c.nodes,
+        );
         consistency.push(c);
     }
 

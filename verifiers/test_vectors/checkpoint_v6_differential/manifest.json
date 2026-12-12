@@ -981,7 +981,7 @@
       "note": "append sibling level 0 mutated (canonical-padding check fires first; Phase 0)"
     },
     {
-      "id": "N17-sibling-flip-19",
+      "id": "N17-sibling-flip-31",
       "class": "N17",
       "layer": "A",
       "kind": "checkpoint",
@@ -995,10 +995,10 @@
         "code": "append:non_canonical_padding"
       },
       "status": "locked",
-      "note": "append sibling level 19 mutated (canonical-padding check fires first; Phase 0)"
+      "note": "append sibling level 31 mutated (canonical-padding check fires first; Phase 0)"
     },
     {
-      "id": "N17-siblings-19",
+      "id": "N17-siblings-31",
       "class": "N17",
       "layer": "A",
       "kind": "checkpoint",
@@ -1012,10 +1012,10 @@
         "code": "append:path_length"
       },
       "status": "locked",
-      "note": "19 siblings/bits"
+      "note": "31 siblings/bits"
     },
     {
-      "id": "N17-siblings-21",
+      "id": "N17-siblings-33",
       "class": "N17",
       "layer": "A",
       "kind": "checkpoint",
@@ -1029,10 +1029,10 @@
         "code": "append:path_length"
       },
       "status": "locked",
-      "note": "21 siblings/bits"
+      "note": "33 siblings/bits"
     },
     {
-      "id": "N17-bits-19",
+      "id": "N17-bits-31",
       "class": "N17",
       "layer": "A",
       "kind": "checkpoint",
@@ -1046,7 +1046,7 @@
         "code": "append:path_length"
       },
       "status": "locked",
-      "note": "20 siblings, 19 bits"
+      "note": "32 siblings, 31 bits"
     },
     {
       "id": "N17-bit-2",

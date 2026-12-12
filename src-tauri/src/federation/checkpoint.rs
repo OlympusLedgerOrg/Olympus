@@ -40,7 +40,7 @@ pub struct PeerCheckpoint {
     pub blake3_smt_root_hex: String,
     /// The leaf appended at index `tree_size - 1`.
     pub appended_leaf_hex: String,
-    /// Its path, `{"path_elements": [hex; 20], "path_indices": [0|1; 20]}`.
+    /// Its path, `{"path_elements": [hex; 32], "path_indices": [0|1; 32]}`.
     pub append_path: serde_json::Value,
     pub pq_signature: CheckpointPqWire,
 }

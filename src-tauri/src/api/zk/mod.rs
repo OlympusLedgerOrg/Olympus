@@ -110,7 +110,7 @@ fn retired_identifier_error(circuit: &str) -> Option<ApiError> {
         }
         RETIRED_DOCUMENT_EXISTENCE_ID => {
             "document_existence is retired (ADR-0045): record existence is now the \
-             signed depth-20 snapshot path itself, verified offline with no Groth16 \
+             signed snapshot path itself, verified offline with no Groth16 \
              proof. Fetch it from GET /monitor/proof/{content_hash} and verify it \
              against a trust anchor from GET /monitor/checkpoint-authorities"
         }

@@ -23,7 +23,8 @@
 use std::collections::HashMap;
 
 use olympus_crypto::snapshot_tree::{
-    consistency_digest, empty_hashes, frontier_cover, verify_consistency, Hash32, SNAPSHOT_CAPACITY,
+    consistency_digest, empty_hashes, frontier_cover, verify_consistency, Hash32,
+    SNAPSHOT_CAPACITY, SNAPSHOT_DEPTH,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -371,10 +372,14 @@ pub fn encode_frontier(frontier: &[Hash32]) -> Vec<u8> {
     frontier.iter().flat_map(|h| h.iter().copied()).collect()
 }
 
+/// Largest stored frontier: one 32-byte hash per tree level (1024 bytes at
+/// depth 32). Migration `0074` holds the column to the same bound.
+pub const MAX_FRONTIER_BYTES: usize = SNAPSHOT_DEPTH * 32;
+
 pub fn decode_frontier(bytes: &[u8]) -> Result<Vec<Hash32>, String> {
-    if !bytes.len().is_multiple_of(32) || bytes.len() > 640 {
+    if !bytes.len().is_multiple_of(32) || bytes.len() > MAX_FRONTIER_BYTES {
         return Err(format!(
-            "stored frontier is {} bytes; expected a multiple of 32 up to 640",
+            "stored frontier is {} bytes; expected a multiple of 32 up to {MAX_FRONTIER_BYTES}",
             bytes.len()
         ));
     }
@@ -638,6 +643,9 @@ mod tests {
             frontier
         );
         assert!(decode_frontier(&[0u8; 33]).is_err());
-        assert!(decode_frontier(&vec![0u8; 672]).is_err());
+        // The bound is one hash per level: 1024 bytes decodes, 1056 does not.
+        assert_eq!(MAX_FRONTIER_BYTES, 1024);
+        assert_eq!(decode_frontier(&[0u8; 1024]).unwrap().len(), SNAPSHOT_DEPTH);
+        assert!(decode_frontier(&[0u8; 1056]).is_err());
     }
 }

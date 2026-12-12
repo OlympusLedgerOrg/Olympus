@@ -657,7 +657,7 @@ pub(in crate::api::ingest) async fn ingest_file(
         err(StatusCode::INTERNAL_SERVER_ERROR, "Ingest failed.")
     })?;
 
-    // Append the record to the shard's depth-20 BLAKE3 snapshot tree
+    // Append the record to the shard's depth-32 BLAKE3 snapshot tree
     // (ADR-0048 step 4). Only a freshly-INSERTed row (`is_new`) is appended;
     // propagating an error rolls back the INSERT via the surrounding tx, so the
     // ingest fails atomically rather than leaving an un-provable row behind.

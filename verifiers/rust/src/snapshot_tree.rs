@@ -17,8 +17,8 @@
 //! producer crate, so `verifiers/test_vectors/snapshot_tree_vectors.json` can
 //! hold both to one rejection reason.
 
-/// Tree height; capacity is `2^20` records.
-pub const SNAPSHOT_DEPTH: usize = 20;
+/// Tree height; capacity is `2^32` records (ADR-0050).
+pub const SNAPSHOT_DEPTH: usize = 32;
 /// Largest legal tree size.
 pub const SNAPSHOT_CAPACITY: u64 = 1 << SNAPSHOT_DEPTH;
 
@@ -34,13 +34,13 @@ pub type Hash32 = [u8; 32];
 /// Why a path or append transition was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SnapshotTreeError {
-    #[error("path has {siblings} siblings and {bits} direction bits; both must be 20")]
+    #[error("path has {siblings} siblings and {bits} direction bits; both must be 32")]
     PathLength { siblings: usize, bits: usize },
     #[error("direction bit at level {0} is not 0 or 1")]
     InvalidDirectionBit(usize),
     #[error("direction bits encode index {derived}, not the claimed index {claimed}")]
     IndexMismatch { derived: u64, claimed: u64 },
-    #[error("tree size {0} exceeds capacity 2^20")]
+    #[error("tree size {0} exceeds capacity 2^32")]
     SizeTooLarge(u64),
     #[error("index {index} is not below tree size {size}")]
     IndexOutOfRange { index: u64, size: u64 },
@@ -107,7 +107,7 @@ pub fn node_hash(left: &Hash32, right: &Hash32) -> Hash32 {
     *h.finalize().as_bytes()
 }
 
-/// Empty-subtree roots for heights 0 to 20.
+/// Empty-subtree roots for heights 0 to 32.
 pub fn empty_hashes() -> Vec<Hash32> {
     let mut out = vec![*blake3::hash(EMPTY_DOMAIN).as_bytes()];
     for d in 0..SNAPSHOT_DEPTH {
