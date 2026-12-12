@@ -15,7 +15,7 @@
 //! values in the same transaction.
 //!
 //! A *frontier* is the persisted cover of `[0, tree_size)` for one
-//! checkpoint (decision D2, ≤20 hashes). Frontiers are fold-verified
+//! checkpoint (decision D2, ≤`SNAPSHOT_DEPTH` = 32 hashes). Frontiers are fold-verified
 //! against the checkpoint root before they are stored, and a stored
 //! frontier is never rewritten: a conflicting re-store is an error,
 //! not an update.
@@ -105,7 +105,7 @@ pub fn validate_anchor_input(
     match source {
         "pin" | "tofu" => Ok(()),
         "genesis" => {
-            let empty_root = hex::encode(empty_hashes()[20]);
+            let empty_root = hex::encode(empty_hashes()[SNAPSHOT_DEPTH]);
             if anchor_size != 0 || anchor_root != empty_root {
                 return Err(format!(
                     "genesis anchor must be size 0 with the empty-tree root {empty_root}"
@@ -354,7 +354,7 @@ pub fn verify_frontier(
         return Err(format!("frontier tree size {tree_size} out of range"));
     }
     let root = parse_hash64(root_hex, "checkpoint root")?;
-    let empty_root = empty_hashes()[20];
+    let empty_root = empty_hashes()[SNAPSHOT_DEPTH];
     let digest = consistency_digest(shard_id, 0, &empty_root, tree_size as u64, &root, frontier);
     verify_consistency(
         shard_id,
@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn genesis_anchor_must_be_the_empty_tree() {
-        let empty_root = hex::encode(empty_hashes()[20]);
+        let empty_root = hex::encode(empty_hashes()[SNAPSHOT_DEPTH]);
         validate_anchor_input(&hex64(1), "files", 0, &empty_root, "genesis").unwrap();
         assert!(validate_anchor_input(&hex64(1), "files", 1, &empty_root, "genesis").is_err());
         assert!(validate_anchor_input(&hex64(1), "files", 0, &hex64(2), "genesis").is_err());
