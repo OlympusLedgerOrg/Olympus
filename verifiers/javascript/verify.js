@@ -3,27 +3,39 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Verify an Olympus checkpoint bundle v6 (ADR-0048 step 4) under an SLH-DSA
- * public key the caller pinned out of band.
+ * Verify an Olympus checkpoint bundle (schema v7, or legacy v6) under an
+ * SLH-DSA public key the caller pinned out of band, and — for a VALID
+ * verdict — an anchor (size + root) the caller pinned out of band.
  *
- *   node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128 hex>
+ *   node verify.js verify-checkpoint --bundle <bundle.json> \
+ *       --pq-public-key <128 hex> [--anchor <size>:<64 hex>]
  *
- * Exit 0: every check passed. Exit 1: a check failed. Exit 2: the bundle is
- * malformed, of another schema version, or the arguments are wrong.
+ * Exit 0: VALID (anchored: the carried consistency proof folds from the
+ * caller's pinned anchor to the signed root). Exit 3: UNANCHORED (the
+ * cryptography verifies but no anchor pin / no consistency proof anchors
+ * it — never read as VALID). Exit 1: INVALID, a check failed. Exit 2: the
+ * bundle is malformed, of another schema version, or the arguments are
+ * wrong.
  *
- * A v6 checkpoint carries one signature, SLH-DSA-SHA2-256s over the
- * statement, append-transition and SMT-root digests. Bundles of schema v5 or
- * older bound a Poseidon snapshot root and Baby Jubjub signatures; this
- * verifier refuses them by name instead of guessing.
+ * A checkpoint carries one signature, SLH-DSA-SHA2-256s over the
+ * statement, append-transition and SMT-root digests. Schema v7 adds an
+ * optional consistency proof from a carried anchor; the carried anchor is
+ * evidence, not trust, and is compared against the caller's pin before
+ * folding. Legacy v6 bundles carry no proof and verify as UNANCHORED.
+ * Bundles of schema v5 or older bound a Poseidon snapshot root and Baby
+ * Jubjub signatures; this verifier refuses them by name instead of
+ * guessing. `signed_at_unix` is signer-claimed time (Slice 3 H2): no
+ * verdict here shows the key was authorised at that time.
  */
 "use strict";
 
 const fs = require("fs");
 const { ed25519 } = require("@noble/curves/ed25519.js");
 const v6 = require("./checkpoint_v6.js");
-const { SNAPSHOT_DEPTH } = require("./snapshot_tree.js");
+const { SNAPSHOT_DEPTH, SnapshotTreeError, verifyConsistency } = require("./snapshot_tree.js");
 
-const SCHEMA = "olympus-checkpoint-bundle/v6";
+const SCHEMA = "olympus-checkpoint-bundle/v7";
+const LEGACY_SCHEMA = "olympus-checkpoint-bundle/v6";
 const FORMAT_VERSION = "3";
 const U64_MAX = (1n << 64n) - 1n;
 const SHARD_ID = /^[A-Za-z0-9:._-]{1,128}$/;
@@ -216,16 +228,27 @@ function parseBundle(bundle) {
         `root and Baby Jubjub signatures, which this verifier no longer checks`,
     );
   }
-  if (schema !== SCHEMA) malformed(`unsupported bundle schema: ${JSON.stringify(schema)}`);
-  requireObject(bundle, "bundle", [
-    "schema",
-    "checkpoint",
-    "append",
-    "digests",
-    "pq_signature",
-    "ed25519",
-    "anchor_hash",
-  ]);
+  if (schema !== SCHEMA && schema !== LEGACY_SCHEMA) {
+    malformed(`unsupported bundle schema: ${JSON.stringify(schema)}`);
+  }
+  const legacy = schema === LEGACY_SCHEMA;
+  requireObject(
+    bundle,
+    "bundle",
+    legacy
+      ? ["schema", "checkpoint", "append", "digests", "pq_signature", "ed25519", "anchor_hash"]
+      : [
+          "schema",
+          "anchoring",
+          "checkpoint",
+          "append",
+          "digests",
+          "pq_signature",
+          "ed25519",
+          "anchor_hash",
+          "consistency",
+        ],
+  );
 
   const c = requireObject(bundle.checkpoint, "checkpoint", [
     "id",
@@ -330,18 +353,50 @@ function parseBundle(bundle) {
   }
   const anchorHash = requireLowerHex(h.value_hex, "anchor_hash.value_hex", 64);
 
-  return { checkpoint, append, stated, pqSignature, ed, anchorHash };
+  // Schema v7 consistency block. The label travels with the artifact and
+  // must agree with the block's presence; a disagreement is malformed,
+  // not a verdict either way.
+  let consistency = null;
+  if (!legacy) {
+    if (bundle.anchoring !== "anchored" && bundle.anchoring !== "unanchored") {
+      malformed('anchoring must be "anchored" or "unanchored"');
+    }
+    if ((bundle.anchoring === "anchored") !== (bundle.consistency !== null)) {
+      malformed("anchoring label disagrees with the consistency block's presence");
+    }
+    if (bundle.consistency !== null) {
+      const k = requireObject(bundle.consistency, "consistency", [
+        "anchor_size",
+        "anchor_root",
+        "nodes",
+        "digest",
+      ]);
+      if (!Array.isArray(k.nodes) || k.nodes.length > 40) {
+        malformed("consistency.nodes must hold at most 40 entries");
+      }
+      consistency = {
+        anchorSize: requireU64String(k.anchor_size, "consistency.anchor_size"),
+        anchorRoot: requireLowerHex(k.anchor_root, "consistency.anchor_root", 64),
+        nodes: k.nodes.map((n, i) => requireLowerHex(n, `consistency.nodes[${i}]`, 64)),
+        digest: requireLowerHex(k.digest, "consistency.digest", 64),
+      };
+    }
+  }
+
+  return { checkpoint, append, stated, pqSignature, ed, anchorHash, consistency, legacy };
 }
 
 const hx = (u) => Buffer.from(u).toString("hex");
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /**
- * Verify a parsed bundle object under `pinnedPublicKey` (64 bytes). Returns
- * the lines to print on success; throws MalformedBundle or
- * VerificationFailure.
+ * Verify a parsed bundle object under `pinnedPublicKey` (64 bytes) and an
+ * optional pinned anchor `{ size: BigInt, root: Uint8Array }`. Returns
+ * `{ verdict, reason, lines }` where verdict is "VALID" (anchored) or
+ * "UNANCHORED" (cryptography verifies, anchoring absent); throws
+ * MalformedBundle or VerificationFailure (INVALID).
  */
-function verifyBundle(bundle, pinnedPublicKey) {
+function verifyBundle(bundle, pinnedPublicKey, anchorPin = null) {
   const p = parseBundle(bundle);
   const lines = [];
   const fail = (msg) => {
@@ -358,10 +413,10 @@ function verifyBundle(bundle, pinnedPublicKey) {
     ["smt_root", "smtRoot"],
   ]) {
     if (!same(d[key], p.stated[key])) {
-      fail(`[1/4 digests] digests.${name} is not the digest of the checkpoint fields`);
+      fail(`[1/5 digests] digests.${name} is not the digest of the checkpoint fields`);
     }
   }
-  lines.push(`OK   [1/4 digests]    statement ${hx(d.statement)}`);
+  lines.push(`OK   [1/5 digests]    statement ${hx(d.statement)}`);
 
   // 2. The append path from prior_root to snapshot_root at index size - 1,
   //    then the one SLH-DSA signature under the caller's pin.
@@ -376,44 +431,89 @@ function verifyBundle(bundle, pinnedPublicKey) {
       p.pqSignature.signature,
     );
   } catch (e) {
-    if (e instanceof v6.CheckpointV6Error) fail(`[2/4 checkpoint] ${e.code}: ${e.message}`);
+    if (e instanceof v6.CheckpointV6Error) fail(`[2/5 checkpoint] ${e.code}: ${e.message}`);
     throw e;
   }
   lines.push(
-    `OK   [2/4 checkpoint] append path and SLH-DSA-SHA2-256s signature under the pinned key ${hx(p.pqSignature.keyId)}`,
+    `OK   [2/5 checkpoint] append path and SLH-DSA-SHA2-256s signature under the pinned key ${hx(p.pqSignature.keyId)}`,
   );
 
   // 3. The external-anchor digest commits to the signed message and the
   //    signature itself.
   const anchor = v6.anchorHash(p.checkpoint, p.pqSignature.keyId, p.pqSignature.signature);
   if (!same(anchor, p.anchorHash)) {
-    fail(`[3/4 anchor] recomputed ${hx(anchor)}, bundle states ${hx(p.anchorHash)}`);
+    fail(`[3/5 anchor] recomputed ${hx(anchor)}, bundle states ${hx(p.anchorHash)}`);
   }
-  lines.push(`OK   [3/4 anchor]     BLAKE3 ${hx(anchor)}`);
+  lines.push(`OK   [3/5 anchor]     BLAKE3 ${hx(anchor)}`);
 
   // 4. Ed25519 over the anchor digest (strict RFC 8032, as the producer's
   //    verify_strict). The key is the one the bundle names: this proves which
   //    Ed25519 key signed the anchor, not that the key is trusted.
   if (!same(p.ed.message, anchor))
-    fail("[4/4 Ed25519] ed25519.message_hex is not the anchor digest");
+    fail("[4/5 Ed25519] ed25519.message_hex is not the anchor digest");
   let edOk;
   try {
     edOk = ed25519.verify(p.ed.signature, anchor, p.ed.pubkey, { zip215: false });
   } catch {
     edOk = false;
   }
-  if (!edOk) fail("[4/4 Ed25519] signature does not verify over the anchor digest");
-  lines.push(`OK   [4/4 Ed25519]    signer ${hx(p.ed.pubkey)}`);
+  if (!edOk) fail("[4/5 Ed25519] signature does not verify over the anchor digest");
+  lines.push(`OK   [4/5 Ed25519]    signer ${hx(p.ed.pubkey)}`);
 
   lines.push(
-    `shard ${p.checkpoint.shardId}, size ${p.checkpoint.size}, root ${hx(p.checkpoint.snapshotRoot)}, signed_at_unix ${p.checkpoint.signedAtUnix}`,
+    `shard ${p.checkpoint.shardId}, size ${p.checkpoint.size}, root ${hx(p.checkpoint.snapshotRoot)}, signed_at_unix ${p.checkpoint.signedAtUnix} (claimed-time)`,
   );
-  return lines;
+
+  // 5. Anchoring. The carried anchor is evidence, not trust: VALID needs
+  //    the caller's own pin, an exact match with the carried anchor, and
+  //    a proof that folds from the pinned anchor to the signed root.
+  if (p.consistency === null) {
+    const reason = p.legacy ? "legacy_v6_no_consistency_proof" : "no_consistency_proof";
+    lines.push(
+      p.legacy
+        ? "UNANCHORED (signature valid; legacy v6 bundle carries no consistency proof)"
+        : "UNANCHORED (signature valid; bundle carries no consistency proof)",
+    );
+    return { verdict: "UNANCHORED", reason, lines };
+  }
+  if (anchorPin === null) {
+    lines.push("UNANCHORED (signature valid; no anchor pin supplied)");
+    return { verdict: "UNANCHORED", reason: "no_anchor_pin", lines };
+  }
+  if (anchorPin.size !== p.consistency.anchorSize || !same(anchorPin.root, p.consistency.anchorRoot)) {
+    fail(
+      `[5/5 consistency] anchor_mismatch: carried anchor size ${p.consistency.anchorSize} ` +
+        `root ${hx(p.consistency.anchorRoot)} is not the pinned anchor size ${anchorPin.size} ` +
+        `root ${hx(anchorPin.root)}`,
+    );
+  }
+  try {
+    verifyConsistency(
+      p.checkpoint.shardId,
+      anchorPin.size,
+      anchorPin.root,
+      p.checkpoint.size,
+      p.checkpoint.snapshotRoot,
+      p.consistency.nodes,
+      p.consistency.digest,
+    );
+  } catch (e) {
+    if (e instanceof SnapshotTreeError) fail(`[5/5 consistency] ${e.code}: ${e.message}`);
+    throw e;
+  }
+  lines.push(
+    `OK   [5/5 consistency] proof folds from pinned anchor size ${anchorPin.size} root ${hx(anchorPin.root)}`,
+  );
+  lines.push(
+    `VALID (anchored: signer ${hx(p.pqSignature.keyId)}, shard ${p.checkpoint.shardId}, ` +
+      `anchor size ${anchorPin.size} root ${hx(anchorPin.root)})`,
+  );
+  return { verdict: "VALID", reason: null, lines };
 }
 
 function usage(msg) {
   console.error(
-    `${msg}\nusage: node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128 lowercase hex>`,
+    `${msg}\nusage: node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128 lowercase hex> [--anchor <size>:<64 lowercase hex>]`,
   );
   process.exit(2);
 }
@@ -422,10 +522,20 @@ function main(argv) {
   if (argv[0] !== "verify-checkpoint") usage(`unknown subcommand: ${argv[0] || "(none)"}`);
   let bundlePath = null;
   let key = null;
+  let anchor = null;
   for (let i = 1; i < argv.length; i++) {
     if (argv[i] === "--bundle") bundlePath = argv[++i];
     else if (argv[i] === "--pq-public-key") key = argv[++i];
+    else if (argv[i] === "--anchor") anchor = argv[++i];
     else usage(`unknown argument: ${argv[i]}`);
+  }
+  let anchorPin = null;
+  if (anchor !== null) {
+    const m = /^(0|[1-9][0-9]*):([0-9a-f]{64})$/.exec(anchor ?? "");
+    if (!m || BigInt(m[1]) > U64_MAX) {
+      usage("--anchor must be <size>:<64 lowercase hex>");
+    }
+    anchorPin = { size: BigInt(m[1]), root: Uint8Array.from(Buffer.from(m[2], "hex")) };
   }
   if (!bundlePath) usage("missing --bundle");
   if (typeof key !== "string" || !/^[0-9a-f]{128}$/.test(key)) {
@@ -443,16 +553,16 @@ function main(argv) {
     process.exit(2);
   }
   try {
-    for (const line of verifyBundle(bundle, Uint8Array.from(Buffer.from(key, "hex")))) {
-      console.log(line);
-    }
+    const result = verifyBundle(bundle, Uint8Array.from(Buffer.from(key, "hex")), anchorPin);
+    for (const line of result.lines) console.log(line);
+    if (result.verdict === "UNANCHORED") process.exit(3);
   } catch (e) {
     if (e instanceof MalformedBundle) {
       console.error(`MALFORMED: ${e.message}`);
       process.exit(2);
     }
     if (e instanceof VerificationFailure) {
-      console.error(`FAIL ${e.message}`);
+      console.error(`INVALID ${e.message}`);
       process.exit(1);
     }
     throw e;
@@ -470,6 +580,7 @@ if (require.main === module) {
 
 module.exports = {
   SCHEMA,
+  LEGACY_SCHEMA,
   MalformedBundle,
   VerificationFailure,
   parseBundle,

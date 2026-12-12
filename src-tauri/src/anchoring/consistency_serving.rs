@@ -379,6 +379,25 @@ fn suffix_leaf_hashes(
         .collect()
 }
 
+/// The root a bundle export carries as `anchor_root` for `anchor_size`:
+/// the empty-tree root for genesis, else the own checkpoint root at that
+/// size (`None` when no own checkpoint exists there — the size is not
+/// anchor-plausible). Unlike the wire envelope, a bundle carries the
+/// anchor root as evidence; verifiers compare it against their own pin
+/// and never trust it (Phase 3 PR-5).
+pub async fn bundle_anchor_root(
+    pool: &PgPool,
+    shard_id: &str,
+    anchor_size: u64,
+) -> Result<Option<String>, ProofServingError> {
+    if anchor_size == 0 {
+        return Ok(Some(hex::encode(empty_hashes()[20])));
+    }
+    Ok(own_checkpoint_at_size(pool, shard_id, anchor_size)
+        .await?
+        .map(|c| c.ledger_root))
+}
+
 /// Serve the consistency proof `prior_size -> size` for `shard_id` from
 /// this node's own checkpoints, charging the shared proof budget.
 /// `origin` separates the local and Tor buckets (Slice 7 pattern): the
