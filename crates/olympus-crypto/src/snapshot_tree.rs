@@ -469,7 +469,8 @@ pub fn consistency_digest(
 /// derived from the sizes, envelope digest, frontier folds (with canonical
 /// empty padding) to `prior_root`, frontier+suffix folds to `root`.
 /// `prior_size == size` is the empty proof and requires equal roots;
-/// `prior_size == 0` requires `prior_root == empty[20]` via the fold.
+/// `prior_size == 0` requires `prior_root == empty[20]`, via the fold or,
+/// for the empty 0 -> 0 proof, by a direct comparison.
 /// Both roots must already be authenticated by the caller (checkpoint
 /// signatures); this proves extension, not checkpoint authenticity.
 #[allow(clippy::too_many_arguments)]
@@ -507,6 +508,11 @@ pub fn verify_consistency(
         return Err(SnapshotTreeError::ConsistencyDigestMismatch);
     }
     if prior_size == size {
+        // The empty proof never folds, so a size-0 prior root is checked
+        // against the canonical empty root here, not left to the fold.
+        if prior_size == 0 && *prior_root != empty_hashes()[SNAPSHOT_DEPTH] {
+            return Err(SnapshotTreeError::PriorRootMismatch);
+        }
         if prior_root != root {
             return Err(SnapshotTreeError::RootMismatch);
         }

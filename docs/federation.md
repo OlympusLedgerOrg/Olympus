@@ -351,16 +351,26 @@ digest — a served proof proves nothing until it folds to roots you
 already trust. Serving only: checkpoint acceptance does not require
 proofs yet (that is Phase 3 PR-3, with the wire-v6 cutover).
 
-Only checkpoint sizes are served: `size` must be a stored checkpoint
-size for the shard and `prior_size` must be `0` (genesis) or another
-stored checkpoint size; anything else answers `404`. The monitor door
-is `GET /monitor/checkpoints/latest?shard_id=...&anchor_size=N`, which
-carries the same envelope plus an `anchoring` label (`"unanchored"`
-when no `anchor_size` is supplied). Both doors share one budget:
-4 KiB request cap on the federation route, a per-origin rate bucket
-separate from the shared 60/min, two concurrent generations, and a
-bounded proof cache. The proof bucket is layered under the shared
-60/min ceiling, like the persistence-challenge budget.
+Only checkpoint sizes are served. A negative size, `size` above `2^20`,
+or `prior_size` greater than `size` answers `422` before any checkpoint
+lookup. Otherwise `size` must be a stored checkpoint size for the shard
+and `prior_size` must be `0` (genesis) or another stored checkpoint
+size; a size that is not a stored checkpoint answers `404`. The monitor
+door is `GET /monitor/checkpoints/latest?shard_id=...&anchor_size=N`,
+which returns the latest checkpoint with the same envelope nested under
+`consistency` (read `prior_size`, `nodes` and `digest` from there) and
+an `anchoring` label; with no `anchor_size` the label is `"unanchored"`
+and `consistency` is absent. Both doors share one budget: 4 KiB request
+cap on the federation route, a per-origin rate bucket separate from the
+shared 60/min, two concurrent generations, and a bounded proof cache.
+Every request whose sizes pass the `422` checks is charged to the proof
+bucket before any proof lookup; on the monitor door that is after the
+latest-checkpoint read every call to that route makes, and a request
+without `anchor_size` is never charged. The shared 60/min limiter
+applies to every Tor request but, on the local listener, only to
+requests that carry authentication material. An unauthenticated local
+proof request is therefore bounded by the proof bucket alone, and its
+`422` refusals and the monitor door's checkpoint read are not limited.
 
 ---
 
