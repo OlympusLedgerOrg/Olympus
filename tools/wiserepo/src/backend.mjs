@@ -46,6 +46,55 @@ export class ModelRequestError extends Error {
   }
 }
 
+// Ollama model references come from outside this module: WISEREPO_OLLAMA_MODEL,
+// the per-tool WISEREPO_MODEL_* overrides, and models.defaults.local in
+// tools/agent-policy/policy.json. That makes them data read from the
+// environment or a file, which is exactly what CodeQL's js/file-access-to-http
+// traces into the /api/show and /api/chat bodies. Validate every reference here
+// and let only a string rebuilt from the strict match through: returning the
+// caller's own value would leave the request body carrying the raw input.
+//
+// The grammar is Ollama's `<name>[:<tag>]`, optionally registry/namespace
+// prefixed, optionally pinned by a digest (`name@sha256:<64 hex>`): letters,
+// digits, `.`, `_`, `:`, `/`, `+`, `-` before that suffix. The first character
+// must be alphanumeric or `_` so a value can never read as a relative path
+// (`./x`) or a command-line option (`-x`).
+const MODEL_NAME_PATTERN = /^[a-zA-Z0-9_][a-zA-Z0-9._:/+-]{0,127}$/;
+const MODEL_DIGEST_SUFFIX = /^(.*)@sha256:([a-f0-9]{64})$/;
+
+/**
+ * Validate an Ollama model reference and return a clean copy of it.
+ *
+ * Throws `ModelRequestError` — a blocking, operator-visible failure — rather
+ * than letting an unvalidated config value reach a request. The message names
+ * the bad value and a working example, because the fix is always "edit
+ * WISEREPO_OLLAMA_MODEL / WISEREPO_MODEL_* / policy.json".
+ */
+export function validatedModelName(model) {
+  if (typeof model !== "string") {
+    throw new ModelRequestError(
+      `model must be a non-empty string, got ${model === null ? "null" : typeof model}`,
+    );
+  }
+  const trimmed = model.trim();
+  // Split off an optional digest first: `@` is not part of a name, and the
+  // 64 lowercase hex characters are strict enough to catch a truncated paste.
+  const digest = MODEL_DIGEST_SUFFIX.exec(trimmed);
+  const name = digest ? digest[1] : trimmed;
+  const match = MODEL_NAME_PATTERN.exec(name);
+  if (!match) {
+    const shown = trimmed.length > 128 ? `${trimmed.slice(0, 128)}…` : trimmed;
+    throw new ModelRequestError(
+      `model ${JSON.stringify(shown)} is not a valid Ollama model reference ` +
+        `(expected 1-128 characters matching ${MODEL_NAME_PATTERN}, ` +
+        `e.g. qwen2.5-coder:7b-instruct)`,
+    );
+  }
+  // Built from the matches, not from the argument: this is the value every
+  // request body below carries.
+  return digest ? `${match[0]}@sha256:${digest[2]}` : `${match[0]}`;
+}
+
 /**
  * The endpoint to talk to, validated on every call rather than once at import.
  *
@@ -471,7 +520,11 @@ async function digestFromTags(model) {
   }
 }
 
-async function showModel(model) {
+async function showModel(rawModel) {
+  // Validate before the cache lookup and before the `try` below: an invalid
+  // name must fail loudly, and the swallow-all catch must not turn it into a
+  // silent fallback. `model` is the clean copy every request uses from here on.
+  const model = validatedModelName(rawModel);
   if (modelInfoCache.has(model)) return modelInfoCache.get(model);
   let info = { digest: null, declaredContextLength: null };
   try {
@@ -558,10 +611,13 @@ export async function callModel({
   onProgress = defaultProgressReporter(),
   onStats,
 }) {
+  // One validated copy feeds the /api/show probe, the /api/chat body and the
+  // 404 hint, so no request can carry the raw config value.
+  const modelName = validatedModelName(model);
   const url = `${ollamaBaseUrl().replace(/\/+$/, "")}/api/chat`;
   const options = {
     temperature: temperature ?? DEFAULT_TEMPERATURE,
-    num_ctx: await effectiveNumCtx(model),
+    num_ctx: await effectiveNumCtx(modelName),
   };
   // Ollama's cap is num_predict, not max_tokens. Only set it when a caller
   // actually asked for one -- omitting it lets the model run to its natural
@@ -575,7 +631,7 @@ export async function callModel({
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model,
+        model: modelName,
         think: DEFAULT_THINK,
         keep_alive: DEFAULT_KEEP_ALIVE,
         // stream: true is what makes progress reporting possible at all; the
@@ -591,7 +647,7 @@ export async function callModel({
     timeoutMs ?? DEFAULT_TIMEOUT_MS,
     async (res) => {
       if (!res.ok) {
-        throw classifyHttpFailure(res.status, await res.text(), { model });
+        throw classifyHttpFailure(res.status, await res.text(), { model: modelName });
       }
       return readCompletion(res, "Ollama", onProgress, onStats);
     },

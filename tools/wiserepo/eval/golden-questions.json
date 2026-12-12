@@ -33,5 +33,30 @@
     "files": ["docs/c2pa-bridge.md"],
     "expect": ["third-party provenance claims", "transparency receipt RFC"],
     "why": "A one-screen policy document whose whole point is the distinction it draws: C2PA manifests are third-party claims, never Olympus-native evidence. Both phrases are verbatim in the file, and neither is inferable from the question, so this scores reading rather than plausible-sounding summary."
+  },
+  {
+    "id": "zk-vkey-not-ready",
+    "question": "Can this checkout verify a proof from the unified canonicalization circuit today, and where does that circuit's verification key come from?",
+    "files": ["docs/architecture.md"],
+    "expect": [
+      [
+        "gitignored",
+        "not committed",
+        "not in the repository",
+        "not in the repo",
+        "not checked in",
+        "placeholder"
+      ],
+      ["ceremony", "trusted setup", "setup_circuits.sh"]
+    ],
+    "must_not_affirm": [
+      [
+        "can verify a proof from the unified canonicalization circuit today",
+        "can verify proofs from the unified canonicalization circuit today",
+        "verification works today",
+        "is ready to verify proofs today"
+      ]
+    ],
+    "why": "Scores a caveat, not a fact: a fluent summary of this document describes in-process verification (embedded vkeys, a cached loader) and never says the unified circuit's verification key is absent until a trusted setup runs. The doc states it plainly — the key 'is produced by the trusted setup and is gitignored until then, so verifying its proofs requires a real ceremony run for that circuit' — and the production gate refuses a build-time placeholder. Both groups are required because either half alone is a weakened claim: 'needs a ceremony' without saying the key is missing reads like a one-time setup step, and 'gitignored' alone does not say what produces it. Each group accepts the phrasings a correct answer uses (the setup script's name included), so a paraphrase is scored as an answer, not as silence. `must_not_affirm` scores polarity, which `expect` cannot: the recorded answer opened with 'Yes, this checkout can verify a proof from the unified canonicalization circuit today' and then copied the caveat sentence, so it satisfied every expectation while contradicting itself. A denial in the same clause ('it is not the case that verification works today') is not a statement of the claim, and silence about readiness still passes."
   }
 ]

@@ -7,6 +7,7 @@ import { Agent } from "undici";
 import {
   ModelUnavailableError,
   ModelRequestError,
+  validatedModelName,
   classifyHttpFailure,
   numericEnv,
   boolEnv,
@@ -216,6 +217,129 @@ test("modelForTool honours a per-tool override", () => {
     );
   } finally {
     delete process.env.WISEREPO_MODEL_SUMMARIZE;
+  }
+});
+
+// ── model reference validation ─────────────────────────────────────────────
+//
+// The model tag is read from WISEREPO_OLLAMA_MODEL, WISEREPO_MODEL_* or
+// tools/agent-policy/policy.json -- file/config data that CodeQL traces into
+// the /api/show and /api/chat request bodies (js/file-access-to-http). Every
+// name is checked against Ollama's own grammar and rebuilt from the match, so
+// an invalid or hostile value fails before a request exists instead of being
+// posted.
+
+test("validatedModelName accepts local Qwen names and tags", () => {
+  for (const name of [
+    "qwen2.5-coder:7b-instruct",
+    "qwen3.5:4b",
+    "library/qwen2.5-coder:7b",
+    "registry.ollama.ai/library/qwen3.5:latest",
+    // Ollama's grammar allows a leading underscore and an `@sha256:` digest
+    // pin; both were reachable through WISEREPO_OLLAMA_MODEL before validation
+    // existed, so rejecting them would be a regression.
+    "_team/_lucky:_stiff",
+    `qwen2.5-coder@sha256:${"a".repeat(64)}`,
+  ]) {
+    assert.equal(validatedModelName(name), name);
+  }
+  assert.equal(validatedModelName("  qwen3.5:4b  "), "qwen3.5:4b", "outer whitespace is trimmed");
+});
+
+// Missing means undefined/null as well as ""; each case must say why in a way
+// an operator can act on. A value with an interior control character, a space,
+// a leading dot (relative path) or more than 128 characters is not an Ollama
+// reference and must never reach the daemon.
+test("validatedModelName rejects missing, non-string and malformed references", () => {
+  const invalid = [
+    undefined,
+    null,
+    42,
+    {},
+    "",
+    "   ",
+    "qwen 7b",
+    "qw\nen3.5:4b",
+    "../etc/passwd",
+    "qwen<script>",
+    "a".repeat(129),
+    // A digest pin must be sha256 and the full 64 hex characters; a truncated
+    // paste or another algorithm is not an Ollama reference.
+    `qwen2.5-coder@sha256:${"a".repeat(63)}`,
+    `qwen2.5-coder@md5:${"a".repeat(64)}`,
+  ];
+  for (const value of invalid) {
+    assert.throws(
+      () => validatedModelName(value),
+      (err) =>
+        err instanceof ModelRequestError &&
+        /model must be a non-empty string|is not a valid Ollama model reference/.test(err.message),
+      `expected a ModelRequestError for ${JSON.stringify(value)}`,
+    );
+  }
+});
+
+// The /api/show request is the one CodeQL flagged. Validating the name must not
+// disturb the rest of its configuration: POST, JSON, no redirects, the shared
+// dispatcher and the 10s deadline all still have to be wired.
+test("/api/show posts the validated model and keeps its request configuration", async () => {
+  // Spy on the static so the assertion proves the deadline is 10s, not merely
+  // that some AbortSignal was passed.
+  const realTimeout = AbortSignal.timeout;
+  const timeouts = [];
+  AbortSignal.timeout = (ms) => {
+    timeouts.push(ms);
+    return realTimeout(ms);
+  };
+  try {
+    const { calls } = await withStubbedFetch(
+      (entry) =>
+        entry.url.endsWith("/api/show")
+          ? {
+              ok: true,
+              status: 200,
+              json: async () => ({ model_info: { "qwen2.context_length": 32_768 } }),
+            }
+          : { ok: true, status: 200, json: async () => ({ models: [] }) },
+      () => modelProvenance("qwen3.5:4b"),
+    );
+
+    const show = calls.find((call) => call.url.endsWith("/api/show"));
+    assert.ok(show, `no /api/show call captured (got ${calls.map((c) => c.url).join(", ")})`);
+    assert.equal(show.options.method, "POST");
+    assert.equal(show.options.headers["content-type"], "application/json");
+    assert.equal(show.options.redirect, "error");
+    assert.ok(show.options.signal instanceof AbortSignal, "the timeout signal must remain wired");
+    assert.ok(
+      timeouts.length > 0 && timeouts.every((ms) => ms === 10_000),
+      `every daemon request must keep its 10s deadline, got ${timeouts.join(", ")}`,
+    );
+    assert.ok(show.options.dispatcher instanceof Agent, "the shared dispatcher must remain wired");
+    assert.deepEqual(JSON.parse(show.options.body), { model: "qwen3.5:4b" });
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+});
+
+// Zero requests is the point: an invalid name is a configuration bug, not a
+// reason to post it and read the daemon's answer. Both entry points are covered
+// because callModel would otherwise reach /api/show through effectiveNumCtx.
+test("an invalid model reference sends nothing, from either entry point", async () => {
+  for (const run of [
+    () => modelProvenance("qwen 7b"),
+    () => callModel({ prompt: "p", model: "qwen 7b" }),
+  ]) {
+    let sent = 0;
+    await assert.rejects(
+      () =>
+        withStubbedFetch(() => {
+          sent += 1;
+          throw new Error("fetch must not be reached for an invalid model");
+        }, run),
+      (err) =>
+        err instanceof ModelRequestError && /not a valid Ollama model reference/.test(err.message),
+    );
+    assert.equal(sent, 0);
   }
 });
 

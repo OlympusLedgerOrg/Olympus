@@ -146,14 +146,20 @@ const NEGATION_WINDOW = 40;
 // the next clause break.
 const CLAUSE_BREAK = /[,;:.!?]|\b(?:so|but|then|therefore|which|while|whereas)\b/;
 
+/** The text after `from` up to the first clause break, or the whole window. */
+function clauseStartingAt(raw, from, window) {
+  const rest = raw.slice(from, from + window);
+  const breakAt = rest.search(CLAUSE_BREAK);
+  return breakAt === -1 ? rest : rest.slice(0, breakAt);
+}
+
 function negatedBefore(sentence, needle) {
   const raw = String(sentence ?? "").toLowerCase();
   for (const match of raw.matchAll(NEGATION_PATTERN)) {
     const from = match.index + match[0].length;
-    const rest = raw.slice(from, from + NEGATION_WINDOW);
-    const breakAt = rest.search(CLAUSE_BREAK);
-    const clause = breakAt === -1 ? rest : rest.slice(0, breakAt);
-    if (normaliseForExpect(clause).includes(needle)) return true;
+    if (normaliseForExpect(clauseStartingAt(raw, from, NEGATION_WINDOW)).includes(needle)) {
+      return true;
+    }
   }
   return false;
 }
@@ -227,4 +233,107 @@ export function unexpectedMentions(answer, absent) {
     }
   }
   return (absent ?? []).filter((needle) => phantoms.has(needle));
+}
+
+// Words that DENY the claim. Kept separate from the phantom matcher's negation
+// list on purpose: that list excuses a mention of a removed value, and widening
+// it would change review scoring for a reason no review case asked for. Here
+// the question is only "does this sentence state the claim or deny it".
+//
+// The verdict words are denials too: "it is false that verification works
+// today" is a careful answer saying no, and a list of only negations scored it
+// as an affirmation. They excuse a claim only inside the clause that carries
+// it, so a stray "wrong" elsewhere in the sentence cannot hide a real one.
+// One verdict vocabulary, so the before- and after- matchers cannot drift.
+// A verdict word denies the claim whether it precedes or follows it.
+const VERDICT_WORDS = ["false", "untrue", "incorrect", "wrong"];
+
+const DENIAL_PATTERN = new RegExp(
+  "\\b(?:not|never|no|cannot|can't|can\u2019t|isn't|aren't|doesn't|don't|won't|unable|without|neither|nor|" +
+    `${VERDICT_WORDS.join("|")})\\b`,
+  "g",
+);
+const DENIAL_WINDOW = 80;
+
+// The claim can also be denied by what FOLLOWS it: "the claim that verification
+// works today is false". Normalised (spaces folded out), so the multi-word
+// markers are spelled without them.
+const DENIED_AFTER = [
+  ...VERDICT_WORDS,
+  "nottrue",
+  "doesnothold",
+  "isnotthecase",
+  "amyth",
+  "nonsense",
+];
+const AFTER_WINDOW = 40;
+
+// A comma normally ends the clause, but a continuation that points back at the
+// claim still denies it: "verification works today, which is false", "…, but
+// that is false", "…, which cannot be right". Only a referring continuation
+// counts, so "…, and the proof is false" says nothing about the claim.
+const AFTER_CONTINUATION =
+  /^[,;:]?(?:(?:but|and|so)(?:that|this)|which|that|this|it)(?:is|was|wouldbe)(?:false|untrue|incorrect|wrong|nottrue|amyth|nonsense)\b|^[,;:]?(?:(?:but|and|so)(?:that|this)|which|that|this|it)(?:cannotbe|can'tbe)(?:right|correct|true)\b/;
+
+function deniedBefore(sentence, needle) {
+  const raw = String(sentence ?? "").toLowerCase();
+  for (const match of raw.matchAll(DENIAL_PATTERN)) {
+    const from = match.index + match[0].length;
+    if (normaliseForExpect(clauseStartingAt(raw, from, DENIAL_WINDOW)).includes(needle)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function deniedAfter(sentence, needle) {
+  const haystack = normaliseForExpect(sentence);
+  const at = haystack.indexOf(needle);
+  if (at === -1) return false;
+  const tail = haystack.slice(at + needle.length, at + needle.length + AFTER_WINDOW);
+  if (DENIED_AFTER.some((marker) => clauseStartingAt(tail, 0, tail.length).includes(marker))) {
+    return true;
+  }
+  return AFTER_CONTINUATION.test(tail);
+}
+
+/**
+ * Which claims the answer states as true.
+ *
+ * `expect` asks whether a caveat is PRESENT, so it cannot score polarity: a
+ * real answer opened with "Yes, this checkout can verify a proof from the
+ * unified canonicalization circuit today" and then copied the document's own
+ * "the key is gitignored until then, so verifying its proofs requires a real
+ * ceremony run". Every required string was there, so the case passed an answer
+ * that contradicts itself — it scored whether the model quoted the document,
+ * not whether it agreed with it.
+ *
+ * A claim is INNOCENT UNTIL STATED: an answer that never mentions it passes,
+ * because the caveat alone is a complete answer. Only a sentence that states
+ * the claim and does not deny it in the same clause fails. "It is not the case
+ * that verification works today", "it is false that verification works today"
+ * and "verification works today is false" are all denials, not statements.
+ *
+ * @param {string} answer
+ * @param {(string | string[])[]} claims
+ * @returns {string[]} the claims stated as true
+ */
+export function affirmedClaims(answer, claims) {
+  const groups = (claims ?? []).map((entry) => {
+    const alternatives = Array.isArray(entry) ? entry : [entry];
+    return {
+      label: alternatives.join(" | "),
+      needles: alternatives.map(normaliseForExpect).filter(Boolean),
+    };
+  });
+  const affirmed = new Set();
+  for (const sentence of sentencesOf(answer)) {
+    const haystack = normaliseForExpect(sentence);
+    for (const { label, needles } of groups) {
+      if (affirmed.has(label)) continue;
+      const hit = needles.find((needle) => haystack.includes(needle));
+      if (hit && !deniedBefore(sentence, hit) && !deniedAfter(sentence, hit)) affirmed.add(label);
+    }
+  }
+  return groups.map((group) => group.label).filter((label) => affirmed.has(label));
 }
