@@ -78,6 +78,13 @@ async fn main() {
         }
     }
 
+    // Phase 3 PR-1 (D5): malformed anchor pins fail closed here too,
+    // before the database is touched.
+    if let Some(reason) = anchoring::anchor_store::anchor_pins_config_error() {
+        eprintln!("[olympus-server] FATAL: {reason}");
+        std::process::exit(2);
+    }
+
     // ── App-data dir (embedded PG cluster + federation Tor state live here) ──
     // Desktop uses Tauri's `app_data_dir()`; headless takes it from env so the
     // container can mount a persistent volume. Default to a cwd-relative dir so
@@ -242,6 +249,14 @@ async fn main() {
                     None
                 }
             };
+    }
+
+    // Phase 3 PR-1: apply anchor pins + frontier backfill before crons.
+    if let Some(ref pool) = app_state.pool {
+        if let Err(reason) = anchoring::anchor_store::startup_anchor_store(pool).await {
+            eprintln!("[olympus-server] FATAL: checkpoint anchor store: {reason}");
+            std::process::exit(2);
+        }
     }
 
     // ── Anchor crons (mirror main.rs) ────────────────────────────────────────

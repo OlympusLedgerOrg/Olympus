@@ -19,9 +19,10 @@ use super::checkpoint;
 use super::equivocation;
 use super::peer::{self, AddPeerError, AddPeerRequest, UpdateTrustRequest};
 use super::smt_reconcile::reconcile_smt_handler as reconcile_smt;
+use crate::anchoring::anchor_store::{self, CheckpointAnchor};
 use crate::api::admin_routes::{
-    FEDERATION_CHECKPOINTS, FEDERATION_IDENTITY_ROTATE, FEDERATION_PEER, FEDERATION_PEERS,
-    FEDERATION_PEER_TRUST, FEDERATION_SMT_RECONCILE, FEDERATION_STATUS,
+    FEDERATION_ANCHORS, FEDERATION_CHECKPOINTS, FEDERATION_IDENTITY_ROTATE, FEDERATION_PEER,
+    FEDERATION_PEERS, FEDERATION_PEER_TRUST, FEDERATION_SMT_RECONCILE, FEDERATION_STATUS,
 };
 use crate::api::middleware::auth::AuthenticatedKey;
 use crate::state::AppState;
@@ -232,6 +233,74 @@ async fn add_peer_handler(
     }
 }
 
+/// Phase 3 PR-1 anchor administration. Registering a peer and trusting
+/// a history are different acts: this endpoint is the operator action
+/// that pins (or TOFU-confirms, or genesis-anchors) one
+/// `(signer_key_id, shard)` anchor. It changes no acceptance behaviour
+/// until PR-3; the response echoes the full anchor it set, and every
+/// set/re-pin appends an audit event (see `anchoring::anchor_store`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetAnchorRequest {
+    signer_key_id: String,
+    shard: String,
+    size: i64,
+    root: String,
+    /// `pin` (default), `tofu`, or `genesis`.
+    #[serde(default = "default_anchor_source")]
+    source: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+fn default_anchor_source() -> String {
+    "pin".to_owned()
+}
+
+async fn list_anchors_handler(
+    State(state): State<AppState>,
+    auth: AuthenticatedKey,
+) -> Result<Json<Vec<CheckpointAnchor>>, ApiError> {
+    require_admin(&auth)?;
+    let pool = db_or_503(&state)?;
+    anchor_store::list_anchors(pool)
+        .await
+        .map(Json)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))
+}
+
+async fn set_anchor_handler(
+    State(state): State<AppState>,
+    auth: AuthenticatedKey,
+    Json(req): Json<SetAnchorRequest>,
+) -> Result<(StatusCode, Json<CheckpointAnchor>), ApiError> {
+    require_admin(&auth)?;
+    let pool = db_or_503(&state)?;
+    // Malformed anchor material is a client bug, not a server bug.
+    if let Err(reason) = anchor_store::validate_anchor_input(
+        &req.signer_key_id,
+        &req.shard,
+        req.size,
+        &req.root,
+        &req.source,
+    ) {
+        return Err(err(StatusCode::BAD_REQUEST, &reason));
+    }
+    anchor_store::set_anchor(
+        pool,
+        &req.signer_key_id,
+        &req.shard,
+        req.size,
+        &req.root,
+        &req.source,
+        "admin-api",
+        req.note.as_deref(),
+    )
+    .await
+    .map(|anchor| (StatusCode::CREATED, Json(anchor)))
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))
+}
+
 async fn remove_peer_handler(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
@@ -414,6 +483,10 @@ pub fn admin_router() -> Router<AppState> {
     Router::new()
         .route(FEDERATION_PEERS, get(list_peers))
         .route(FEDERATION_PEERS, post(add_peer_handler))
+        // One method per `.route(...)` line: the admin_routes source scan
+        // only sees single-line registrations (same pattern as PEERS).
+        .route(FEDERATION_ANCHORS, get(list_anchors_handler))
+        .route(FEDERATION_ANCHORS, post(set_anchor_handler))
         .route(FEDERATION_PEER, delete(remove_peer_handler))
         .route(FEDERATION_PEER_TRUST, put(update_trust_handler))
         .route(FEDERATION_CHECKPOINTS, get(list_checkpoints))

@@ -468,6 +468,16 @@ pub async fn build_and_persist_for_shard(
         // A reused row is re-offered for anchoring: hold it to the same bar
         // as a fresh one.
         existing.verify_own()?;
+        // Phase 3 PR-1 (D2): a pre-frontier row reused here gains its
+        // persisted frontier now; identical re-store is a no-op.
+        super::anchor_store::store_own_frontier(
+            pool,
+            existing.id,
+            &existing.shard_id,
+            &existing.ledger_root,
+            &leaves,
+        )
+        .await?;
         return Ok(Some(existing));
     }
 
@@ -564,6 +574,14 @@ pub async fn build_and_persist_for_shard(
             Some(existing) => {
                 ensure_smt_root_reusable(&existing, &smt_root)?;
                 existing.verify_own()?;
+                super::anchor_store::store_own_frontier(
+                    pool,
+                    existing.id,
+                    &existing.shard_id,
+                    &existing.ledger_root,
+                    &leaves,
+                )
+                .await?;
                 Ok(Some(existing))
             }
             None => Err(format!(
@@ -573,6 +591,10 @@ pub async fn build_and_persist_for_shard(
             )),
         };
     }
+    // Phase 3 PR-1 (D2): persist the frontier cover with the checkpoint,
+    // fold-verified against the signed root before store.
+    super::anchor_store::store_own_frontier(pool, row.id, &row.shard_id, &row.ledger_root, &leaves)
+        .await?;
     Ok(Some(row))
 }
 
