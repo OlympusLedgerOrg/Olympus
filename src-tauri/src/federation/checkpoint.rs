@@ -258,6 +258,63 @@ pub async fn build_own_checkpoint(pool: &PgPool) -> Result<Option<(PeerCheckpoin
     Ok(Some((PeerCheckpoint::from_own(&row)?, row.id)))
 }
 
+/// The wire-v6 envelope for this node's newest checkpoint of one shard
+/// (Phase 3 PR-4 per-shard gossip: one shard's checkpoint must not
+/// starve another's announcement behind a single latest-by-timestamp
+/// selection). Verified before emission, like [`build_own_checkpoint`].
+pub async fn build_own_checkpoint_for_shard(
+    pool: &PgPool,
+    shard_id: &str,
+) -> Result<Option<(PeerCheckpoint, Uuid)>, String> {
+    let Some(row) = crate::anchoring::own_checkpoint::latest_for_shard(
+        pool,
+        crate::anchoring::CHECKPOINT_SCOPE_SHARD,
+        shard_id,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    row.verify_own()?;
+    Ok(Some((PeerCheckpoint::from_own(&row)?, row.id)))
+}
+
+/// One verified envelope per shard this node checkpoints, newest per
+/// shard, bounded so a many-shard node cannot turn one gossip round
+/// into an unbounded push fan-out. A shard whose row no longer
+/// verifies is skipped with a warning, never emitted and never
+/// blocking the other shards.
+pub async fn build_own_checkpoints_per_shard(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<(PeerCheckpoint, Uuid)>, String> {
+    let shards: Vec<(String,)> = sqlx::query_as(
+        "SELECT DISTINCT shard_id FROM own_checkpoints
+          WHERE format_version = 3 AND checkpoint_scope = 'shard'
+            AND shard_id IS NOT NULL
+          ORDER BY shard_id
+          LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("query checkpoint shards: {e}"))?;
+    let mut out = Vec::new();
+    for (shard_id,) in shards {
+        match build_own_checkpoint_for_shard(pool, &shard_id).await {
+            Ok(Some(cp)) => out.push(cp),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    shard = %shard_id,
+                    "federation: skipping own checkpoint emission for shard: {e}"
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Store a checkpoint received from a peer, after
 /// [`super::verify::verify_and_store`] verified it.
 ///

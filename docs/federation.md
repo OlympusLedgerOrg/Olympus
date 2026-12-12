@@ -266,7 +266,21 @@ source). Registering a peer does not anchor it. Acceptance states:
 
 Promotion is a loop under the per-(signer, shard) advisory lock:
 pinning an anchor, or advancing it, promotes the honest quarantined
-backlog in size order. Existing pre-v6 rows are
+backlog in size order. Gossip is per (signer, shard) throughout
+(Phase 3 PR-4): own checkpoints are announced newest-per-shard,
+pulls fetch each tracked shard's latest (`GET
+/federation/checkpoint/latest?shard_id=...`), and
+`quarantined_pending_proof` rows are retried on the gossip cadence
+with exponential backoff per (signer, shard) — signer first, then
+other trusted peers, under per-round and per-peer fetch caps. A
+proof that cannot be fetched, or does not fold from the anchor,
+leaves the row quarantined and visible; it never expires into
+acceptance and is never equivocation. On promotion the peer
+checkpoint's frontier is derived from the verifying proof (or
+extended from the anchored row's frontier on a contiguous append),
+fold-verified against the signed root, and persisted with the
+checkpoint. Equivocation-evidence gossip is not part of this
+(decision D7); split-view detection remains later work. Existing pre-v6 rows are
 `quarantined_unanchored`; re-anchoring surfaces any forked branch in
 the backlog as quarantined/proven rather than silently anchoring it —
 expect that moment on upgrade and investigate before re-pinning.

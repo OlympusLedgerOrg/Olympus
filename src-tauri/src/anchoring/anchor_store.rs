@@ -26,7 +26,8 @@
 use std::collections::HashMap;
 
 use olympus_crypto::snapshot_tree::{
-    consistency_digest, empty_hashes, frontier_cover, verify_consistency, Hash32, SNAPSHOT_CAPACITY,
+    consistency_digest, empty_hashes, frontier_cover, node_hash, verify_consistency, Hash32,
+    SNAPSHOT_CAPACITY,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -427,6 +428,77 @@ pub async fn apply_anchor_pins(pool: &PgPool, pins: &[AnchorPin]) -> Result<(), 
     Ok(())
 }
 
+/// Aligned cover positions partitioning `[start, end)`: greedy largest
+/// aligned blocks, mirroring `olympus_crypto::snapshot_tree` (positions
+/// derive from the sizes alone). The derivation below is never trusted
+/// on its own — [`store_frontier_tx`] fold-verifies the result against
+/// the signed checkpoint root before storing, so a position bug here
+/// fails closed instead of persisting a wrong frontier.
+fn cover_positions(start: u64, end: u64) -> Vec<(u64, usize)> {
+    let mut out = Vec::new();
+    let mut pos = start;
+    while pos < end {
+        let mut height = if pos == 0 {
+            20usize
+        } else {
+            pos.trailing_zeros() as usize
+        };
+        while pos + (1u64 << height) > end {
+            height -= 1;
+        }
+        out.push((pos, height));
+        pos += 1u64 << height;
+    }
+    out
+}
+
+/// Derive the frontier cover of `[0, size)` from a verifying
+/// consistency proof's nodes (frontier of `[0, prior_size)` followed by
+/// the suffix cover of `[prior_size, size)`), by stack-merging adjacent
+/// equal-height blocks. This is how a peer checkpoint's frontier is
+/// persisted on promotion (Phase 3 PR-4): the nodes are untrusted wire
+/// data, but the caller only derives after `verify_consistency` folded
+/// them to the pinned anchor root and the signed checkpoint root, and
+/// [`store_frontier_tx`] fold-verifies the derived frontier again
+/// before storing. The contiguous-append case is the same derivation
+/// with `nodes = frontier(prior) ++ [appended_leaf]`. Requires
+/// `prior_size < size`: an empty restatement proof derives nothing.
+pub fn frontier_from_proof(
+    prior_size: u64,
+    size: u64,
+    nodes: &[Hash32],
+) -> Result<Vec<Hash32>, String> {
+    if prior_size > size || size > SNAPSHOT_CAPACITY {
+        return Err(format!(
+            "frontier derivation sizes out of order: {prior_size} -> {size}"
+        ));
+    }
+    let mut positions = cover_positions(0, prior_size);
+    positions.extend(cover_positions(prior_size, size));
+    if nodes.len() != positions.len() {
+        return Err(format!(
+            "frontier derivation node count {} does not match positions {} for {prior_size} -> {size}",
+            nodes.len(),
+            positions.len()
+        ));
+    }
+    let mut stack: Vec<(usize, Hash32)> = Vec::new();
+    for (node, &(_, height)) in nodes.iter().zip(&positions) {
+        let mut height = height;
+        let mut hash = *node;
+        while let Some(&(top_height, top_hash)) = stack.last() {
+            if top_height != height {
+                break;
+            }
+            stack.pop();
+            hash = node_hash(&top_hash, &hash);
+            height += 1;
+        }
+        stack.push((height, hash));
+    }
+    Ok(stack.into_iter().map(|(_, hash)| hash).collect())
+}
+
 /// Fold-check a frontier against its checkpoint root: the frontier of
 /// size `n` is exactly the consistency-proof node list for `0 -> n`,
 /// so Phase 2 verification is the fold.
@@ -484,6 +556,35 @@ pub async fn store_frontier(
     root_hex: &str,
     frontier: &[Hash32],
 ) -> Result<(), String> {
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| format!("acquire connection for frontier store: {e}"))?;
+    store_frontier_tx(
+        &mut *conn,
+        checkpoint_kind,
+        checkpoint_id,
+        shard_id,
+        tree_size,
+        root_hex,
+        frontier,
+    )
+    .await
+}
+
+/// Transaction-scoped [`store_frontier`]: promotion persists the peer
+/// frontier in the same transaction that anchors the checkpoint, so an
+/// anchored row never lacks the frontier its proof implied.
+#[allow(clippy::too_many_arguments)]
+pub async fn store_frontier_tx(
+    conn: &mut sqlx::PgConnection,
+    checkpoint_kind: &str,
+    checkpoint_id: Uuid,
+    shard_id: &str,
+    tree_size: i64,
+    root_hex: &str,
+    frontier: &[Hash32],
+) -> Result<(), String> {
     if checkpoint_kind != "own" && checkpoint_kind != "peer" {
         return Err(format!("unknown checkpoint kind {checkpoint_kind:?}"));
     }
@@ -510,7 +611,7 @@ pub async fn store_frontier(
         )
         .bind(checkpoint_kind)
         .bind(checkpoint_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|e| format!("re-read checkpoint frontier: {e}"))?;
         match existing {
@@ -527,6 +628,29 @@ pub async fn store_frontier(
     } else {
         Ok(())
     }
+}
+
+/// The stored frontier for one checkpoint, if any, decoded. Callers
+/// fold-verify before trusting it (the contiguous-append derivation
+/// re-verifies the extended frontier against the new signed root).
+pub async fn get_frontier_tx(
+    conn: &mut sqlx::PgConnection,
+    checkpoint_kind: &str,
+    checkpoint_id: Uuid,
+) -> Result<Option<(String, i64, Vec<Hash32>)>, String> {
+    let row: Option<(String, i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT shard_id, tree_size, frontier FROM checkpoint_frontiers \
+          WHERE checkpoint_kind = $1 AND checkpoint_id = $2",
+    )
+    .bind(checkpoint_kind)
+    .bind(checkpoint_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(|e| format!("read checkpoint frontier: {e}"))?;
+    row.map(|(shard_id, tree_size, bytes)| {
+        decode_frontier(&bytes).map(|frontier| (shard_id, tree_size, frontier))
+    })
+    .transpose()
 }
 
 /// Compute, fold-verify, and persist the frontier for an own checkpoint
@@ -726,5 +850,43 @@ mod tests {
         );
         assert!(decode_frontier(&[0u8; 33]).is_err());
         assert!(decode_frontier(&vec![0u8; 672]).is_err());
+    }
+
+    #[test]
+    fn frontier_derived_from_proof_equals_producer_frontier() {
+        use olympus_crypto::snapshot_tree::{compute_root, consistency_nodes};
+        // Exhaustive small sizes: derivation from proof nodes must equal
+        // the producer frontier of the full tree, and fold to its root.
+        for n in 0..=64usize {
+            let leaves: Vec<Hash32> = (0..n as u8).map(|i| [i.wrapping_mul(7); 32]).collect();
+            let expected = frontier_cover(&leaves).unwrap();
+            let root = compute_root(&leaves).unwrap();
+            for m in 0..n {
+                let nodes = consistency_nodes(&leaves, m as u64).unwrap();
+                let derived = frontier_from_proof(m as u64, n as u64, &nodes).unwrap();
+                assert_eq!(derived, expected, "m={m} n={n}");
+                verify_frontier("files", n as i64, &hex::encode(root), &derived).unwrap();
+            }
+            // Contiguous append: frontier(n-1) ++ [leaf] derives frontier(n).
+            if n > 0 {
+                let mut nodes = frontier_cover(&leaves[..n - 1]).unwrap();
+                nodes.push(leaves[n - 1]);
+                let derived = frontier_from_proof((n - 1) as u64, n as u64, &nodes).unwrap();
+                assert_eq!(derived, expected, "append n={n}");
+            }
+        }
+        // Wrong node count and size order refuse; a tampered node derives
+        // a frontier that does not fold to the signed root (fail-closed
+        // at store time, never persisted).
+        assert!(frontier_from_proof(5, 13, &[[0u8; 32]]).is_err());
+        assert!(frontier_from_proof(13, 5, &[]).is_err());
+        // Empty proof (restatement) carries no nodes to derive from.
+        assert!(frontier_from_proof(13, 13, &[]).is_err());
+        let leaves: Vec<Hash32> = (0..13u8).map(|i| [i; 32]).collect();
+        let root = compute_root(&leaves).unwrap();
+        let mut nodes = consistency_nodes(&leaves, 5).unwrap();
+        nodes[0] = [0xff; 32];
+        let derived = frontier_from_proof(5, 13, &nodes).unwrap();
+        assert!(verify_frontier("files", 13, &hex::encode(root), &derived).is_err());
     }
 }

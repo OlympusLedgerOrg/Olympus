@@ -321,6 +321,310 @@ async fn anchor_is_frozen(
     Ok(frozen)
 }
 
+/// Persist the peer frontier implied by an anchored acceptance, in the
+/// acceptance transaction (Phase 3 PR-4). Two derivations, both
+/// fold-verified again at store time against the signed root, so wire
+/// data is never trusted as stored evidence:
+///
+/// - proof-carried acceptance: derive `frontier(tree_size)` from the
+///   verifying proof nodes;
+/// - contiguous append / anchor restatement: extend (or copy) the
+///   stored frontier of the anchored row at the anchor size, when one
+///   exists. A pin without a stored frontier (operator-pinned root, no
+///   row) simply leaves this checkpoint frontier-less until a later
+///   proof-carried acceptance derives one — absence is stated, never
+///   fabricated.
+async fn persist_peer_frontier_tx(
+    conn: &mut sqlx::PgConnection,
+    checkpoint_id: Uuid,
+    cp: &PeerCheckpoint,
+    anchor: &CheckpointAnchor,
+    proof_verified: bool,
+) -> Result<(), String> {
+    let (tree_size, _) = cp.db_size_and_time()?;
+    // An empty proof (prior_size == tree_size, anchor restatement)
+    // carries no nodes to derive from; it falls through to the copy
+    // path below.
+    if proof_verified {
+        if let Some(proof) = cp
+            .consistency
+            .as_ref()
+            .filter(|p| p.prior_size < cp.tree_size)
+        {
+            let nodes: Result<Vec<Hash32>, String> = proof
+                .nodes
+                .iter()
+                .map(|n| decode_hash(n, "consistency node"))
+                .collect();
+            let frontier =
+                anchor_store::frontier_from_proof(proof.prior_size, cp.tree_size, &nodes?)?;
+            return anchor_store::store_frontier_tx(
+                conn,
+                "peer",
+                checkpoint_id,
+                &cp.shard_id,
+                tree_size,
+                &cp.snapshot_root_hex,
+                &frontier,
+            )
+            .await;
+        }
+    }
+    // Contiguous append or restatement: start from the anchored row's
+    // stored frontier at the anchor size, if there is one.
+    let prior_row: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM peer_checkpoints
+          WHERE wire_version = 6
+            AND signer_key_id_hex = $1
+            AND shard_id = $2
+            AND verified = TRUE
+            AND acceptance_status = 'anchored_accepted'
+            AND tree_size = $3
+            AND ledger_root = $4
+            AND id <> $5
+          ORDER BY received_at
+          LIMIT 1",
+    )
+    .bind(&cp.pq_signature.key_id_hex)
+    .bind(&cp.shard_id)
+    .bind(anchor.anchor_size)
+    .bind(&anchor.anchor_root)
+    .bind(checkpoint_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("anchored frontier row lookup: {e}"))?;
+    let Some((prior_id,)) = prior_row else {
+        return Ok(());
+    };
+    let Some((shard_id, size, frontier)) =
+        anchor_store::get_frontier_tx(conn, "peer", prior_id).await?
+    else {
+        return Ok(());
+    };
+    if shard_id != cp.shard_id || size != anchor.anchor_size {
+        return Ok(());
+    }
+    let derived = if tree_size == anchor.anchor_size {
+        frontier
+    } else if tree_size == anchor.anchor_size + 1 && cp.prior_root_hex == anchor.anchor_root {
+        let mut nodes = frontier;
+        nodes.push(decode_hash(&cp.appended_leaf_hex, "appended leaf")?);
+        anchor_store::frontier_from_proof(anchor.anchor_size as u64, cp.tree_size, &nodes)?
+    } else {
+        return Ok(());
+    };
+    anchor_store::store_frontier_tx(
+        conn,
+        "peer",
+        checkpoint_id,
+        &cp.shard_id,
+        tree_size,
+        &cp.snapshot_root_hex,
+        &derived,
+    )
+    .await
+}
+
+/// One quarantined-pending-proof row the gossip retry loop may fetch a
+/// proof for: fetchable only against a pinned anchor it is ahead of.
+#[derive(Debug, Clone)]
+pub struct PendingProofRow {
+    pub checkpoint_id: Uuid,
+    pub signer_key_id_hex: String,
+    pub shard_id: String,
+    pub tree_size: i64,
+    pub anchor_size: i64,
+    /// The peer row that delivered it; gossip tries the signer first.
+    pub peer_id: Uuid,
+}
+
+/// Quarantined-pending-proof rows with a pinned anchor behind them,
+/// ordered per (signer, shard) by size so the retry loop tracks each
+/// anchor independently — one shard's quarantine cannot starve
+/// another's promotion (Phase 3 PR-4). Bounded by `limit`.
+pub async fn quarantined_pending_proof(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<PendingProofRow>, String> {
+    let rows: Vec<(Uuid, String, String, i64, i64, Uuid)> = sqlx::query_as(
+        "SELECT c.id, c.signer_key_id_hex, c.shard_id, c.tree_size,
+                a.anchor_size, c.peer_id
+           FROM peer_checkpoints c
+           JOIN checkpoint_anchors a
+             ON a.signer_key_id_hex = c.signer_key_id_hex
+            AND a.shard_id = c.shard_id
+          WHERE c.wire_version = 6
+            AND c.verified = TRUE
+            AND c.acceptance_status = 'quarantined_pending_proof'
+            AND c.tree_size > a.anchor_size
+          ORDER BY c.signer_key_id_hex, c.shard_id, c.tree_size, c.received_at
+          LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("quarantined pending-proof lookup: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(checkpoint_id, signer_key_id_hex, shard_id, tree_size, anchor_size, peer_id)| {
+                PendingProofRow {
+                    checkpoint_id,
+                    signer_key_id_hex,
+                    shard_id,
+                    tree_size,
+                    anchor_size,
+                    peer_id,
+                }
+            },
+        )
+        .collect())
+}
+
+/// Promote one quarantined-pending-proof row with a proof fetched by
+/// gossip (Phase 3 PR-4 retry). The row's signature was verified when
+/// it was stored; this re-checks everything acceptance depends on
+/// under the per-(signer, shard) advisory lock: still quarantined, a
+/// pinned anchor behind it, anchor not frozen, no conflicting signed
+/// statement, and the fetched nodes fold from the anchor root to the
+/// row's signed root with the digest recomputed. An invalid or
+/// withholding proof changes nothing — the row stays quarantined,
+/// never equivocation, never auto-block. On promotion the peer
+/// frontier is derived and persisted in the same transaction, the
+/// anchor advances, and the contiguous promotion loop runs.
+pub async fn promote_with_fetched_proof(
+    pool: &PgPool,
+    checkpoint_id: Uuid,
+    proof: &super::checkpoint::ConsistencyWire,
+) -> Result<String, String> {
+    // Resolve the lock identity first; the row is re-read under lock.
+    let identity: Option<(String, String)> = sqlx::query_as(
+        "SELECT signer_key_id_hex, shard_id FROM peer_checkpoints
+          WHERE id = $1 AND wire_version = 6 AND verified = TRUE",
+    )
+    .bind(checkpoint_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("pending-proof row lookup: {e}"))?;
+    let Some((key_id, shard_id)) = identity else {
+        return Ok("not_found".to_owned());
+    };
+    let mut tx = pool.begin().await.map_err(|e| format!("begin tx: {e}"))?;
+    let lock_identity = format!("checkpoint-signer-v6:{key_id}:{shard_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(lock_identity)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("advisory lock: {e}"))?;
+    let row: Option<(String, i64, String)> = sqlx::query_as(
+        "SELECT acceptance_status, tree_size, ledger_root
+           FROM peer_checkpoints WHERE id = $1 FOR UPDATE",
+    )
+    .bind(checkpoint_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| format!("pending-proof row re-read: {e}"))?;
+    let Some((status, tree_size, root_hex)) = row else {
+        return Ok("not_found".to_owned());
+    };
+    if status != "quarantined_pending_proof" {
+        return Ok(status);
+    }
+    let Some(anchor) = anchor_store::get_anchor_tx(&mut tx, &key_id, &shard_id).await? else {
+        return Ok(status);
+    };
+    if tree_size <= anchor.anchor_size
+        || proof.prior_size != anchor.anchor_size as u64
+        || anchor_is_frozen(&mut tx, &key_id, &shard_id, &anchor).await?
+    {
+        return Ok(status);
+    }
+    // A conflicting signed statement means this row is evidence, not a
+    // promotion candidate; equivocation handling owns it.
+    let (conflict,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(
+             SELECT 1 FROM peer_checkpoints o
+              WHERE o.wire_version IN (5, 6)
+                AND o.signer_key_id_hex = $1
+                AND o.shard_id = $2
+                AND o.id <> $3
+                AND o.verified = TRUE
+                AND (o.tree_size = $4
+                     OR o.checkpoint_timestamp =
+                        (SELECT checkpoint_timestamp FROM peer_checkpoints WHERE id = $3))
+                AND (o.tree_size, o.ledger_root, o.prior_root, o.blake3_smt_root)
+                    IS DISTINCT FROM
+                    (SELECT tree_size, ledger_root, prior_root, blake3_smt_root
+                       FROM peer_checkpoints WHERE id = $3)
+         )",
+    )
+    .bind(&key_id)
+    .bind(&shard_id)
+    .bind(checkpoint_id)
+    .bind(tree_size)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| format!("pending-proof conflict lookup: {e}"))?;
+    if conflict {
+        return Ok(status);
+    }
+    let nodes: Result<Vec<Hash32>, String> = proof
+        .nodes
+        .iter()
+        .map(|n| decode_hash(n, "consistency node"))
+        .collect();
+    let verified = (|| -> Result<Vec<Hash32>, String> {
+        let nodes = nodes?;
+        let prior_root = decode_hash(&anchor.anchor_root, "anchor root")?;
+        let root = decode_hash(&root_hex, "checkpoint root")?;
+        let digest = decode_hash(&proof.digest, "consistency digest")?;
+        verify_consistency(
+            &shard_id,
+            proof.prior_size,
+            &prior_root,
+            tree_size as u64,
+            &root,
+            &nodes,
+            &digest,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(nodes)
+    })();
+    let Ok(nodes) = verified else {
+        // Bad proof: quarantine stands. Withholding and forgery are
+        // delay, not rejection and never equivocation.
+        return Ok(status);
+    };
+    let frontier = anchor_store::frontier_from_proof(proof.prior_size, tree_size as u64, &nodes)?;
+    sqlx::query(
+        "UPDATE peer_checkpoints
+            SET acceptance_status = 'anchored_accepted',
+                equivocation_detected = FALSE,
+                anchor_size = $2, anchor_root = $3
+          WHERE id = $1",
+    )
+    .bind(checkpoint_id)
+    .bind(anchor.anchor_size)
+    .bind(&anchor.anchor_root)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("fetched-proof promotion: {e}"))?;
+    anchor_store::store_frontier_tx(
+        &mut tx,
+        "peer",
+        checkpoint_id,
+        &shard_id,
+        tree_size,
+        &root_hex,
+        &frontier,
+    )
+    .await?;
+    anchor_store::advance_anchor_tx(&mut tx, &anchor, tree_size, &root_hex).await?;
+    promote_quarantined(&mut tx, &key_id, &shard_id).await?;
+    tx.commit().await.map_err(|e| format!("commit tx: {e}"))?;
+    Ok("anchored_accepted".to_owned())
+}
+
 /// Promotion is a loop, not an event: while a quarantined row is the
 /// contiguous extension of the current anchor (signed `prior_root`
 /// equal to the anchor root, no conflicting signed statement), promote
@@ -365,8 +669,8 @@ async fn promote_quarantined(
         .await
         .map_err(|e| format!("anchor restatement promotion: {e}"))?;
 
-        let candidate: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT c.id, c.ledger_root
+        let candidate: Option<(Uuid, String, Option<serde_json::Value>)> = sqlx::query_as(
+            "SELECT c.id, c.ledger_root, c.append_transition
                FROM peer_checkpoints c
               WHERE c.wire_version = 6
                 AND c.signer_key_id_hex = $1
@@ -401,7 +705,7 @@ async fn promote_quarantined(
         .fetch_optional(&mut *conn)
         .await
         .map_err(|e| format!("quarantine promotion lookup: {e}"))?;
-        let Some((row_id, root)) = candidate else {
+        let Some((row_id, root, append_transition)) = candidate else {
             return Ok(Some(anchor));
         };
         sqlx::query(
@@ -417,6 +721,61 @@ async fn promote_quarantined(
         .execute(&mut *conn)
         .await
         .map_err(|e| format!("quarantine promotion: {e}"))?;
+        // Peer frontier on promotion (PR-4): extend the anchored row's
+        // stored frontier with the candidate's appended leaf when both
+        // exist; fold-verified at store time. Absence stays absence.
+        if let Some(leaf_hex) = append_transition
+            .as_ref()
+            .and_then(|v| v.get("appended_leaf_hex"))
+            .and_then(serde_json::Value::as_str)
+        {
+            let prior_row: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT id FROM peer_checkpoints
+                  WHERE wire_version = 6
+                    AND signer_key_id_hex = $1
+                    AND shard_id = $2
+                    AND verified = TRUE
+                    AND acceptance_status = 'anchored_accepted'
+                    AND tree_size = $3
+                    AND ledger_root = $4
+                    AND id <> $5
+                  ORDER BY received_at
+                  LIMIT 1",
+            )
+            .bind(key_id)
+            .bind(shard_id)
+            .bind(anchor.anchor_size)
+            .bind(&anchor.anchor_root)
+            .bind(row_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| format!("anchored frontier row lookup: {e}"))?;
+            if let Some((prior_id,)) = prior_row {
+                if let Some((f_shard, f_size, frontier)) =
+                    anchor_store::get_frontier_tx(conn, "peer", prior_id).await?
+                {
+                    if f_shard == shard_id && f_size == anchor.anchor_size {
+                        let mut nodes = frontier;
+                        nodes.push(decode_hash(leaf_hex, "appended leaf")?);
+                        let derived = anchor_store::frontier_from_proof(
+                            anchor.anchor_size as u64,
+                            (anchor.anchor_size + 1) as u64,
+                            &nodes,
+                        )?;
+                        anchor_store::store_frontier_tx(
+                            conn,
+                            "peer",
+                            row_id,
+                            shard_id,
+                            anchor.anchor_size + 1,
+                            &root,
+                            &derived,
+                        )
+                        .await?;
+                    }
+                }
+            }
+        }
         anchor_store::advance_anchor_tx(conn, &anchor, anchor.anchor_size + 1, &root).await?;
     }
 }
@@ -650,6 +1009,7 @@ pub async fn verify_and_store(
         let mut final_anchor = anchor.clone();
         if acceptance == Acceptance::AnchoredAccepted {
             if let Some(a) = &anchor {
+                persist_peer_frontier_tx(&mut tx, row.id, cp, a, proof_verified).await?;
                 if tree_size > a.anchor_size {
                     final_anchor = Some(
                         anchor_store::advance_anchor_tx(
@@ -749,6 +1109,7 @@ pub async fn verify_and_store(
     let mut final_anchor = anchor.clone();
     if acceptance == Acceptance::AnchoredAccepted {
         if let Some(a) = &anchor {
+            persist_peer_frontier_tx(&mut tx, checkpoint_id, cp, a, proof_verified).await?;
             if tree_size > a.anchor_size {
                 final_anchor = Some(
                     anchor_store::advance_anchor_tx(&mut tx, a, tree_size, &cp.snapshot_root_hex)

@@ -173,10 +173,30 @@ async fn receive_checkpoint(
 /// byte-identical for the same logical checkpoint (the `AGENTS.md`
 /// invariant). The push path in `gossip::push_checkpoint`
 /// uses the same `canonical_checkpoint_bytes` helper.
-async fn get_latest_checkpoint(State(state): State<AppState>) -> Result<Response, ApiError> {
+#[derive(Deserialize)]
+struct LatestCheckpointQuery {
+    /// Phase 3 PR-4: pull one shard's latest instead of the single
+    /// latest-by-timestamp checkpoint, so per-(signer, shard) gossip
+    /// tracking is not starved by another shard's newer checkpoint.
+    shard_id: Option<String>,
+}
+
+async fn get_latest_checkpoint(
+    State(state): State<AppState>,
+    Query(query): Query<LatestCheckpointQuery>,
+) -> Result<Response, ApiError> {
     let pool = db_or_503(&state)?;
 
-    match checkpoint::build_own_checkpoint(pool).await {
+    let built = match &query.shard_id {
+        Some(shard_id) => {
+            if !crate::api::ingest::sanitize_shard(shard_id) {
+                return Err(err(StatusCode::BAD_REQUEST, "shard_id is invalid"));
+            }
+            checkpoint::build_own_checkpoint_for_shard(pool, shard_id).await
+        }
+        None => checkpoint::build_own_checkpoint(pool).await,
+    };
+    match built {
         Ok(Some((cp, _id))) => {
             let bytes = checkpoint::canonical_checkpoint_bytes(&cp)
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
