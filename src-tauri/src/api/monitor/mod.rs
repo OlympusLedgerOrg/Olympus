@@ -11,7 +11,11 @@
 //! * `GET /monitor/checkpoints` — recent signed checkpoints for one shard,
 //!   newest first (a "get-sth-history" equivalent).
 //! * `GET /monitor/checkpoints/latest` — the single latest signed checkpoint
-//!   for one shard (a "get-sth" equivalent).
+//!   for one shard (a "get-sth" equivalent). With `?anchor_size=N` it also
+//!   carries the consistency proof from size `N` to the latest size
+//!   (Phase 3 PR-2), served through the same budget as
+//!   `POST /federation/consistency-proof`; without it the response is
+//!   labelled `"anchoring": "unanchored"`.
 //! * `GET /monitor/proof/{content_hash}` — the raw, offline-verifiable
 //!   Poseidon ledger-snapshot inclusion witness for a committed record (a
 //!   "get-proof-by-hash" equivalent). Serves exactly the evidence
@@ -82,7 +86,7 @@ use crate::state::AppState;
 pub use checkpoint_authorities::{
     CheckpointAuthoritiesResponse, CheckpointAuthorityEntry, WINDOW_BOUNDS_INCLUSIVE,
 };
-pub use checkpoints::{CheckpointSummary, CheckpointsResponse};
+pub use checkpoints::{CheckpointSummary, CheckpointsResponse, LatestCheckpointResponse};
 pub use mmd::MmdResponse;
 pub(crate) use proof::load_existence_witness;
 pub use proof::MonitorProofResponse;

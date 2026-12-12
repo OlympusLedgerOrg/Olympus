@@ -1066,6 +1066,16 @@ jobs:
           --no-default-features --features federation
           --lib --test federation_equivocation
 
+      # The federation door of this `api_db` test is compiled only with
+      # `federation`, which the embedded-PostgreSQL jobs do not enable, so
+      # this is the one run that exercises it.
+      - name: Federation consistency-proof door (api_db)
+        timeout-minutes: 40
+        run: >-
+          cargo nextest run --locked --profile ci -p olympus-desktop
+          --no-default-features --features federation
+          --test api_db -E 'test(consistency_proof_serving_both_doors)'
+
   # ── Embedded PostgreSQL binaries, fetched once per run ───────────────────────
   # The three jobs that boot embedded PostgreSQL (`federation-check`,
   # `tauri-unit`, `external-db-contract`) used to each restore

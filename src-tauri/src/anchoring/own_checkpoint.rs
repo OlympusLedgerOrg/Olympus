@@ -468,6 +468,20 @@ pub async fn build_and_persist_for_shard(
         // A reused row is re-offered for anchoring: hold it to the same bar
         // as a fresh one.
         existing.verify_own()?;
+        // Phase 3 PR-1 (D2): a pre-frontier row reused here gains its
+        // persisted frontier now; identical re-store is a no-op.
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|e| format!("acquire connection: {e}"))?;
+        super::anchor_store::store_own_frontier(
+            &mut conn,
+            existing.id,
+            &existing.shard_id,
+            &existing.ledger_root,
+            &leaves,
+        )
+        .await?;
         return Ok(Some(existing));
     }
 
@@ -519,6 +533,13 @@ pub async fn build_and_persist_for_shard(
     // Refuse to persist anything this node could not itself verify.
     row.verify_own()?;
 
+    // The checkpoint and its frontier commit together: a frontier-write
+    // failure rolls the INSERT back, so no checkpoint is published without
+    // the frontier that proof serving needs.
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("open checkpoint transaction: {e}"))?;
     let result = sqlx::query(
         "INSERT INTO own_checkpoints
             (id, format_version, checkpoint_scope, shard_id,
@@ -546,11 +567,12 @@ pub async fn build_and_persist_for_shard(
     .bind(&row.append_path)
     .bind(&row.blake3_smt_root)
     .bind(sqlx::types::Json(&row.pq_signature))
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| format!("insert own_checkpoints: {e}"))?;
 
     if result.rows_affected() == 0 {
+        drop(tx);
         // A row for this (shard, root, size) appeared concurrently: return the
         // survivor instead of the discarded one (CKPT-1).
         return match fetch_existing_for_snapshot(
@@ -564,6 +586,18 @@ pub async fn build_and_persist_for_shard(
             Some(existing) => {
                 ensure_smt_root_reusable(&existing, &smt_root)?;
                 existing.verify_own()?;
+                let mut conn = pool
+                    .acquire()
+                    .await
+                    .map_err(|e| format!("acquire connection: {e}"))?;
+                super::anchor_store::store_own_frontier(
+                    &mut conn,
+                    existing.id,
+                    &existing.shard_id,
+                    &existing.ledger_root,
+                    &leaves,
+                )
+                .await?;
                 Ok(Some(existing))
             }
             None => Err(format!(
@@ -573,6 +607,19 @@ pub async fn build_and_persist_for_shard(
             )),
         };
     }
+    // Phase 3 PR-1 (D2): persist the frontier cover with the checkpoint,
+    // fold-verified against the signed root before store.
+    super::anchor_store::store_own_frontier(
+        &mut tx,
+        row.id,
+        &row.shard_id,
+        &row.ledger_root,
+        &leaves,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("commit checkpoint transaction: {e}"))?;
     Ok(Some(row))
 }
 

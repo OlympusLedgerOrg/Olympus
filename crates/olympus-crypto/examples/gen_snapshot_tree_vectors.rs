@@ -21,8 +21,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use olympus_crypto::snapshot_tree::{
-    compute_path, compute_root, empty_hashes, leaf_hash, node_hash, root_statement, verify_append,
-    verify_inclusion, Hash32, SNAPSHOT_CAPACITY, SNAPSHOT_DEPTH, SNAP_EMPTY_DOMAIN,
+    compute_path, compute_root, consistency_digest, consistency_nodes, empty_hashes, leaf_hash,
+    node_hash, root_statement, verify_append, verify_consistency, verify_inclusion, Hash32,
+    SNAPSHOT_CAPACITY, SNAPSHOT_DEPTH, SNAP_CONSISTENCY_DOMAIN_V1, SNAP_EMPTY_DOMAIN,
     SNAP_LEAF_DOMAIN, SNAP_NODE_DOMAIN, SNAP_ROOT_DOMAIN_V3,
 };
 use serde_json::{json, Value};
@@ -104,6 +105,85 @@ impl Case {
             v["prior_root"] = json!(hx(&prior));
         }
         v
+    }
+}
+
+struct ConsistencyCase {
+    note: &'static str,
+    shard_id: &'static str,
+    prior_size: u64,
+    prior_root: Hash32,
+    size: u64,
+    root: Hash32,
+    nodes: Vec<Hash32>,
+    digest: Hash32,
+    expect_error: Option<&'static str>,
+}
+
+impl ConsistencyCase {
+    fn check_and_emit(&self) -> Value {
+        let got = verify_consistency(
+            self.shard_id,
+            self.prior_size,
+            &self.prior_root,
+            self.size,
+            &self.root,
+            &self.nodes,
+            &self.digest,
+        );
+        match (self.expect_error, &got) {
+            (None, Ok(())) => {}
+            (Some(code), Err(e)) if e.code() == code => {}
+            _ => panic!(
+                "case {:?}: expected {:?}, got {got:?}",
+                self.note, self.expect_error
+            ),
+        }
+        json!({
+            "note": self.note,
+            "shard_id": self.shard_id,
+            "prior_size": self.prior_size,
+            "prior_root": hx(&self.prior_root),
+            "size": self.size,
+            "root": hx(&self.root),
+            "nodes": self.nodes.iter().map(hx).collect::<Vec<_>>(),
+            "digest": hx(&self.digest),
+            "expect_valid": self.expect_error.is_none(),
+            "expect_error": self.expect_error,
+        })
+    }
+}
+
+/// A consistency case over `ls[..size]` extending `ls[..prior_size]`,
+/// with the envelope digest computed over the presented fields.
+fn consistency_case(
+    note: &'static str,
+    ls: &[Hash32],
+    prior_size: usize,
+    size: usize,
+    expect_error: Option<&'static str>,
+) -> ConsistencyCase {
+    let prior_root = compute_root(&ls[..prior_size]).unwrap();
+    let root = compute_root(&ls[..size]).unwrap();
+    let nodes = consistency_nodes(&ls[..size], prior_size as u64).unwrap();
+    let digest = consistency_digest(
+        "files",
+        prior_size as u64,
+        &prior_root,
+        size as u64,
+        &root,
+        &nodes,
+    );
+    ConsistencyCase {
+        note,
+        shard_id: "files",
+        prior_size: prior_size as u64,
+        prior_root,
+        size: size as u64,
+        root,
+        nodes,
+        digest,
+        expect_error,
     }
 }
 
@@ -352,6 +432,103 @@ fn main() {
         },
     ];
 
+    // Consistency-proof cases (Phase 2 core): frontier+suffix covers with
+    // the OLY:SNAP:CONSISTENCY:V1 envelope digest.
+    let ls8 = leaves(8);
+    let mut consistency = vec![
+        consistency_case("valid: genesis 0 -> 8", &ls8, 0, 8, None),
+        consistency_case("valid: 3 -> 8", &ls8, 3, 8, None),
+        consistency_case("valid: single append 7 -> 8", &ls8, 7, 8, None),
+        consistency_case("valid: equal sizes 8 -> 8 empty proof", &ls8, 8, 8, None),
+    ];
+    {
+        // Prior size past size.
+        let mut c = consistency_case(
+            "prior size exceeds size",
+            &ls8,
+            3,
+            8,
+            Some("consistency_size_order"),
+        );
+        c.prior_size = 9;
+        consistency.push(c);
+        // Size past capacity.
+        let mut c = consistency_case("size exceeds capacity", &ls8, 3, 8, Some("size_too_large"));
+        c.size = SNAPSHOT_CAPACITY + 1;
+        consistency.push(c);
+        // Truncated / extended node lists.
+        let mut c = consistency_case(
+            "truncated node list",
+            &ls8,
+            3,
+            8,
+            Some("consistency_node_count"),
+        );
+        c.nodes.pop();
+        consistency.push(c);
+        let mut c = consistency_case(
+            "extended node list",
+            &ls8,
+            3,
+            8,
+            Some("consistency_node_count"),
+        );
+        c.nodes.push([0u8; 32]);
+        consistency.push(c);
+        // Envelope transplanted to another shard.
+        let mut c = consistency_case(
+            "wrong shard envelope",
+            &ls8,
+            3,
+            8,
+            Some("consistency_digest_mismatch"),
+        );
+        c.shard_id = "other";
+        consistency.push(c);
+        // Rewritten leaf inside [0, prior_size): frontier folds elsewhere.
+        let mut forked = ls8.clone();
+        forked[1] = h("forked-leaf");
+        let mut c = consistency_case(
+            "rewritten prior leaf",
+            &ls8,
+            3,
+            8,
+            Some("prior_root_mismatch"),
+        );
+        c.nodes = consistency_nodes(&forked, 3).unwrap();
+        c.digest = consistency_digest("files", 3, &c.prior_root, 8, &c.root, &c.nodes);
+        consistency.push(c);
+        // Hidden leaf beyond size: root of the 9-leaf tree at size 8.
+        let mut c = consistency_case("hidden leaf beyond size", &ls8, 3, 8, Some("root_mismatch"));
+        c.root = compute_root(&leaves(9)).unwrap();
+        c.digest = consistency_digest("files", 3, &c.prior_root, 8, &c.root, &c.nodes);
+        consistency.push(c);
+        // Equal sizes, different roots: equivocation, not consistency.
+        let mut c = consistency_case(
+            "equal sizes different roots",
+            &ls8,
+            8,
+            8,
+            Some("root_mismatch"),
+        );
+        c.root = compute_root(&ls8[..7]).unwrap();
+        c.digest = consistency_digest("files", 8, &c.prior_root, 8, &c.root, &c.nodes);
+        consistency.push(c);
+        // Size 0 to 0 with matching but non-empty roots: the empty proof
+        // never folds, so the size-0 root must equal the canonical empty root.
+        let mut c = consistency_case(
+            "size 0 to 0 with a non-empty prior root",
+            &ls8,
+            0,
+            0,
+            Some("prior_root_mismatch"),
+        );
+        c.prior_root = [0u8; 32];
+        c.root = [0u8; 32];
+        c.digest = consistency_digest("files", 0, &c.prior_root, 0, &c.root, &c.nodes);
+        consistency.push(c);
+    }
+
     let fixture = json!({
         "description": "ADR-0048 step 4 BLAKE3 snapshot tree. Reproduce every hash; verify each inclusion case with olympus_crypto::snapshot_tree::verify_inclusion and each append case with verify_append, checking in the order path length, direction bits, index, size, canonical padding, root. A negative must fail with exactly its expect_error code.",
         "generator": "cargo run -p olympus-crypto --example gen_snapshot_tree_vectors --features snapshot-tree",
@@ -362,6 +539,7 @@ fn main() {
             "node": String::from_utf8_lossy(SNAP_NODE_DOMAIN),
             "empty": String::from_utf8_lossy(SNAP_EMPTY_DOMAIN),
             "root_statement": String::from_utf8_lossy(SNAP_ROOT_DOMAIN_V3),
+            "consistency": String::from_utf8_lossy(SNAP_CONSISTENCY_DOMAIN_V1),
         },
         "empty_hashes": empty.iter().map(hx).collect::<Vec<_>>(),
         "leaf_cases": leaf_cases,
@@ -370,6 +548,7 @@ fn main() {
         "trees": trees,
         "inclusion_cases": inclusion.iter().map(Case::check_and_emit).collect::<Vec<_>>(),
         "append_cases": append.iter().map(Case::check_and_emit).collect::<Vec<_>>(),
+        "consistency_cases": consistency.iter().map(ConsistencyCase::check_and_emit).collect::<Vec<_>>(),
     });
 
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

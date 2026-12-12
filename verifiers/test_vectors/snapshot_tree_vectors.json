@@ -380,9 +380,215 @@
     }
   ],
   "capacity": 1048576,
+  "consistency_cases": [
+    {
+      "digest": "3f1e6c5f020c587dcfc8936047446e1c58878884dc9ad61da2212455a0cbd121",
+      "expect_error": null,
+      "expect_valid": true,
+      "nodes": [
+        "01321d81b33d6f5bf75c973872081336b044d59d1b3cbb9ee11bc30b97a6bd10"
+      ],
+      "note": "valid: genesis 0 -> 8",
+      "prior_root": "555a610b38b5924ed913a731136b19b1c6e3979b1170b39e36a93f11ef11cb86",
+      "prior_size": 0,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "3c552b386b3c715c02ed8d766ca6ddf43ba19a609bec756535f1529eba3b8ae8",
+      "expect_error": null,
+      "expect_valid": true,
+      "nodes": [
+        "15eee2a9d5f5f7fc4e1e6e24386c6738f4c89c002e39033ba62a60fcbd4750e3",
+        "32da706797adceefbc598f45e6767f369b690d3f20f906dd569667cce43dbf90",
+        "4649033612fe29cbcc09ad22cd738c3f75126b578d67b7836fa66de0be6fd81a",
+        "f71d54f343a109b9ffe68c9f5060934eacbbbad8b8ebe2f831d5b788559fa48f"
+      ],
+      "note": "valid: 3 -> 8",
+      "prior_root": "8186f5ec92070b51b7f0808935ede15b300f82334b2847b8424c14480385c70a",
+      "prior_size": 3,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "84036c535a8a49ea0af5db23eddb876fed8c8019d10fbd2a2098b2c6feff7f9b",
+      "expect_error": null,
+      "expect_valid": true,
+      "nodes": [
+        "79ddfcd3f463ef3a83a43831aecc009685a29bbc4cf0bcf3e3cf6cda378e9b9d",
+        "41c14a9f83f5fabbe29cb69a886c1a23c6f5e06449183c98511c22209d35e142",
+        "25fd1620a3578519a13e0b7addc5fc12599a806d20ed6157e90a5cc3b297c11d",
+        "4648c20dc32e8656b38a34cb72dd89b2cf86a8e08a494f6ebab336a660ab09ec"
+      ],
+      "note": "valid: single append 7 -> 8",
+      "prior_root": "7e3287c700d426a2c851959383867e2a8855d471a8bed64086157e906a979767",
+      "prior_size": 7,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "08570fb8a9c89f494d67becfa4b3e1507cfe3ba5a3fb782d42f73ccb43b99d75",
+      "expect_error": null,
+      "expect_valid": true,
+      "nodes": [],
+      "note": "valid: equal sizes 8 -> 8 empty proof",
+      "prior_root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "prior_size": 8,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "3c552b386b3c715c02ed8d766ca6ddf43ba19a609bec756535f1529eba3b8ae8",
+      "expect_error": "consistency_size_order",
+      "expect_valid": false,
+      "nodes": [
+        "15eee2a9d5f5f7fc4e1e6e24386c6738f4c89c002e39033ba62a60fcbd4750e3",
+        "32da706797adceefbc598f45e6767f369b690d3f20f906dd569667cce43dbf90",
+        "4649033612fe29cbcc09ad22cd738c3f75126b578d67b7836fa66de0be6fd81a",
+        "f71d54f343a109b9ffe68c9f5060934eacbbbad8b8ebe2f831d5b788559fa48f"
+      ],
+      "note": "prior size exceeds size",
+      "prior_root": "8186f5ec92070b51b7f0808935ede15b300f82334b2847b8424c14480385c70a",
+      "prior_size": 9,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "3c552b386b3c715c02ed8d766ca6ddf43ba19a609bec756535f1529eba3b8ae8",
+      "expect_error": "size_too_large",
+      "expect_valid": false,
+      "nodes": [
+        "15eee2a9d5f5f7fc4e1e6e24386c6738f4c89c002e39033ba62a60fcbd4750e3",
+        "32da706797adceefbc598f45e6767f369b690d3f20f906dd569667cce43dbf90",
+        "4649033612fe29cbcc09ad22cd738c3f75126b578d67b7836fa66de0be6fd81a",
+        "f71d54f343a109b9ffe68c9f5060934eacbbbad8b8ebe2f831d5b788559fa48f"
+      ],
+      "note": "size exceeds capacity",
+      "prior_root": "8186f5ec92070b51b7f0808935ede15b300f82334b2847b8424c14480385c70a",
+      "prior_size": 3,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "files",
+      "size": 1048577
+    },
+    {
+      "digest": "3c552b386b3c715c02ed8d766ca6ddf43ba19a609bec756535f1529eba3b8ae8",
+      "expect_error": "consistency_node_count",
+      "expect_valid": false,
+      "nodes": [
+        "15eee2a9d5f5f7fc4e1e6e24386c6738f4c89c002e39033ba62a60fcbd4750e3",
+        "32da706797adceefbc598f45e6767f369b690d3f20f906dd569667cce43dbf90",
+        "4649033612fe29cbcc09ad22cd738c3f75126b578d67b7836fa66de0be6fd81a"
+      ],
+      "note": "truncated node list",
+      "prior_root": "8186f5ec92070b51b7f0808935ede15b300f82334b2847b8424c14480385c70a",
+      "prior_size": 3,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "3c552b386b3c715c02ed8d766ca6ddf43ba19a609bec756535f1529eba3b8ae8",
+      "expect_error": "consistency_node_count",
+      "expect_valid": false,
+      "nodes": [
+        "15eee2a9d5f5f7fc4e1e6e24386c6738f4c89c002e39033ba62a60fcbd4750e3",
+        "32da706797adceefbc598f45e6767f369b690d3f20f906dd569667cce43dbf90",
+        "4649033612fe29cbcc09ad22cd738c3f75126b578d67b7836fa66de0be6fd81a",
+        "f71d54f343a109b9ffe68c9f5060934eacbbbad8b8ebe2f831d5b788559fa48f",
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "note": "extended node list",
+      "prior_root": "8186f5ec92070b51b7f0808935ede15b300f82334b2847b8424c14480385c70a",
+      "prior_size": 3,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "3c552b386b3c715c02ed8d766ca6ddf43ba19a609bec756535f1529eba3b8ae8",
+      "expect_error": "consistency_digest_mismatch",
+      "expect_valid": false,
+      "nodes": [
+        "15eee2a9d5f5f7fc4e1e6e24386c6738f4c89c002e39033ba62a60fcbd4750e3",
+        "32da706797adceefbc598f45e6767f369b690d3f20f906dd569667cce43dbf90",
+        "4649033612fe29cbcc09ad22cd738c3f75126b578d67b7836fa66de0be6fd81a",
+        "f71d54f343a109b9ffe68c9f5060934eacbbbad8b8ebe2f831d5b788559fa48f"
+      ],
+      "note": "wrong shard envelope",
+      "prior_root": "8186f5ec92070b51b7f0808935ede15b300f82334b2847b8424c14480385c70a",
+      "prior_size": 3,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "other",
+      "size": 8
+    },
+    {
+      "digest": "49f5e2e8b317e9c772b5178ebbaac1a60e08f195aaa1582d311b8debf3278191",
+      "expect_error": "prior_root_mismatch",
+      "expect_valid": false,
+      "nodes": [
+        "80339f7a6780c243b2f27158aaf062bc51e3d5b61b3ec13bd910de7edcbb23d5",
+        "32da706797adceefbc598f45e6767f369b690d3f20f906dd569667cce43dbf90",
+        "4649033612fe29cbcc09ad22cd738c3f75126b578d67b7836fa66de0be6fd81a",
+        "f71d54f343a109b9ffe68c9f5060934eacbbbad8b8ebe2f831d5b788559fa48f"
+      ],
+      "note": "rewritten prior leaf",
+      "prior_root": "8186f5ec92070b51b7f0808935ede15b300f82334b2847b8424c14480385c70a",
+      "prior_size": 3,
+      "root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "2272a1f90f2e0c5bda7fba783ad823685d167ef4dd854f143fdb1d5ba2502fc6",
+      "expect_error": "root_mismatch",
+      "expect_valid": false,
+      "nodes": [
+        "15eee2a9d5f5f7fc4e1e6e24386c6738f4c89c002e39033ba62a60fcbd4750e3",
+        "32da706797adceefbc598f45e6767f369b690d3f20f906dd569667cce43dbf90",
+        "4649033612fe29cbcc09ad22cd738c3f75126b578d67b7836fa66de0be6fd81a",
+        "f71d54f343a109b9ffe68c9f5060934eacbbbad8b8ebe2f831d5b788559fa48f"
+      ],
+      "note": "hidden leaf beyond size",
+      "prior_root": "8186f5ec92070b51b7f0808935ede15b300f82334b2847b8424c14480385c70a",
+      "prior_size": 3,
+      "root": "692700870d846ac1d850a7694519efd28328e93f53d94ae958694af7ea38cd41",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "fce35a632b77dea4dd8df6c743db5a6db31d8aea8692d9410c39d572b0f4aa75",
+      "expect_error": "root_mismatch",
+      "expect_valid": false,
+      "nodes": [],
+      "note": "equal sizes different roots",
+      "prior_root": "7503e1adcf6dd3e5922a83ad63c1eb887e259b70e91ce6c8c4c442d54f449518",
+      "prior_size": 8,
+      "root": "7e3287c700d426a2c851959383867e2a8855d471a8bed64086157e906a979767",
+      "shard_id": "files",
+      "size": 8
+    },
+    {
+      "digest": "8751d540033a82fafbb0bda5363e8f3deb580e6620ccfbf96bf050aa1a5b7232",
+      "expect_error": "prior_root_mismatch",
+      "expect_valid": false,
+      "nodes": [],
+      "note": "size 0 to 0 with a non-empty prior root",
+      "prior_root": "0000000000000000000000000000000000000000000000000000000000000000",
+      "prior_size": 0,
+      "root": "0000000000000000000000000000000000000000000000000000000000000000",
+      "shard_id": "files",
+      "size": 0
+    }
+  ],
   "depth": 20,
   "description": "ADR-0048 step 4 BLAKE3 snapshot tree. Reproduce every hash; verify each inclusion case with olympus_crypto::snapshot_tree::verify_inclusion and each append case with verify_append, checking in the order path length, direction bits, index, size, canonical padding, root. A negative must fail with exactly its expect_error code.",
   "domains": {
+    "consistency": "OLY:SNAP:CONSISTENCY:V1",
     "empty": "OLY:SNAP:EMPTY:V1",
     "leaf": "OLY:SNAP:LEAF:V1",
     "node": "OLY:SNAP:NODE:V1",

@@ -24,6 +24,7 @@ const LEAF_DOMAIN = utf8("OLY:SNAP:LEAF:V1");
 const NODE_DOMAIN = utf8("OLY:SNAP:NODE:V1");
 const EMPTY_DOMAIN = utf8("OLY:SNAP:EMPTY:V1");
 const ROOT_DOMAIN_V3 = utf8("OLY:SNAP:ROOT:V3");
+const CONSISTENCY_DOMAIN_V1 = utf8("OLY:SNAP:CONSISTENCY:V1");
 
 class SnapshotTreeError extends Error {
   constructor(code, message) {
@@ -201,6 +202,127 @@ function verifyAppend(leaf, siblings, bits, index, size, priorRoot, newRoot) {
   }
 }
 
+// Minimal aligned-subtree partition of [start, end) as [start, height]
+// pairs; positions derive from the range alone, never from the wire.
+function coverPositions(start, end) {
+  const out = [];
+  let pos = start;
+  while (pos < end) {
+    let height = pos === 0 ? SNAPSHOT_DEPTH : Math.log2(pos & -pos);
+    while (pos + 2 ** height > end) height--;
+    out.push([pos, height]);
+    pos += 2 ** height;
+  }
+  return out;
+}
+
+// Fold an ordered cover of [0, size) plus canonical empty padding.
+function foldCover(nodes, positions, size) {
+  const empty = emptyHashes();
+  const stack = [];
+  const push = (height, hash) => {
+    let h = height;
+    let acc = hash;
+    while (stack.length && stack[stack.length - 1][0] === h) {
+      acc = nodeHash(stack.pop()[1], acc);
+      h++;
+    }
+    stack.push([h, acc]);
+  };
+  nodes.forEach((node, i) => push(positions[i][1], hash32(node, "node")));
+  for (const [, height] of coverPositions(size, SNAPSHOT_CAPACITY)) push(height, empty[height]);
+  return stack[0][1];
+}
+
+/** Envelope digest binding shard, sizes, roots and nodes. Binds, not authenticates. */
+function consistencyDigest(shardId, priorSize, priorRoot, size, root, nodes) {
+  return blake3(
+    concat(
+      CONSISTENCY_DOMAIN_V1,
+      lp(utf8(shardId)),
+      u64be(priorSize),
+      u64be(size),
+      lp(hash32(priorRoot, "priorRoot")),
+      lp(hash32(root, "root")),
+      u64be(nodes.length),
+      ...nodes.map((n) => hash32(n, "node")),
+    ),
+  );
+}
+
+/**
+ * Throw unless the size-`size` tree extends the size-`priorSize` tree:
+ * frontier cover then suffix cover, exact node count, envelope digest,
+ * both folds with canonical empty padding. Roots must be authenticated.
+ */
+function verifyConsistency(shardId, priorSize, priorRoot, size, root, nodes, digest) {
+  const sizeNumber = checkSize(size);
+  let priorNumber;
+  try {
+    priorNumber = checkSize(priorSize);
+  } catch (e) {
+    // A prior size past capacity is necessarily past `size` (already
+    // capacity-checked): report order, matching Rust/Python.
+    if (e instanceof SnapshotTreeError && e.code === "size_too_large") {
+      throw new SnapshotTreeError(
+        "consistency_size_order",
+        `prior size ${priorSize} exceeds size ${size}`,
+      );
+    }
+    throw e;
+  }
+  if (priorNumber > sizeNumber) {
+    throw new SnapshotTreeError(
+      "consistency_size_order",
+      `prior size ${priorSize} exceeds size ${size}`,
+    );
+  }
+  const frontier = coverPositions(0, priorNumber);
+  const expected =
+    priorNumber === sizeNumber
+      ? 0
+      : frontier.length + coverPositions(priorNumber, sizeNumber).length;
+  if (nodes.length !== expected) {
+    throw new SnapshotTreeError(
+      "consistency_node_count",
+      `${nodes.length} nodes; sizes derive exactly ${expected}`,
+    );
+  }
+  const want = consistencyDigest(shardId, priorNumber, priorRoot, sizeNumber, root, nodes);
+  if (!equal(want, hash32(digest, "digest"))) {
+    throw new SnapshotTreeError(
+      "consistency_digest_mismatch",
+      "envelope does not bind this shard, sizes, roots and nodes",
+    );
+  }
+  if (priorNumber === sizeNumber) {
+    // The empty proof never folds, so a size-0 prior root is checked
+    // against the canonical empty root here, not left to the fold.
+    if (
+      priorNumber === 0 &&
+      !equal(hash32(priorRoot, "priorRoot"), emptyHashes()[SNAPSHOT_DEPTH])
+    ) {
+      throw new SnapshotTreeError("prior_root_mismatch", "size-0 prior root is not the empty root");
+    }
+    if (!equal(hash32(priorRoot, "priorRoot"), hash32(root, "root"))) {
+      throw new SnapshotTreeError("root_mismatch", "equal sizes, different roots");
+    }
+    return;
+  }
+  if (
+    !equal(
+      foldCover(nodes.slice(0, frontier.length), frontier, priorNumber),
+      hash32(priorRoot, "priorRoot"),
+    )
+  ) {
+    throw new SnapshotTreeError("prior_root_mismatch", "frontier does not fold to the prior root");
+  }
+  const positions = frontier.concat(coverPositions(priorNumber, sizeNumber));
+  if (!equal(foldCover(nodes, positions, sizeNumber), hash32(root, "root"))) {
+    throw new SnapshotTreeError("root_mismatch", "frontier+suffix does not fold to the root");
+  }
+}
+
 module.exports = {
   SNAPSHOT_DEPTH,
   SNAPSHOT_CAPACITY,
@@ -211,4 +333,6 @@ module.exports = {
   rootStatement,
   verifyInclusion,
   verifyAppend,
+  consistencyDigest,
+  verifyConsistency,
 };

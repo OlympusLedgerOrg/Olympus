@@ -33,6 +33,7 @@ pub const KEY_SIGNING_DEV_GENERATE: &str = "/key/signing/dev-generate";
 pub const KEY_OPERATOR_ENROLL: &str = "/key/operator/enroll";
 
 pub const FEDERATION_PEERS: &str = "/federation/peers";
+pub const FEDERATION_ANCHORS: &str = "/federation/anchors";
 pub const FEDERATION_PEER: &str = "/federation/peers/{peer_id}";
 pub const FEDERATION_PEER_TRUST: &str = "/federation/peers/{peer_id}/trust";
 pub const FEDERATION_CHECKPOINTS: &str = "/federation/checkpoints";
@@ -104,6 +105,11 @@ pub const SIGNED_ADMIN_MUTATION_ROUTES: &[SignedAdminMutationRoute] = &[
         scope: ADMIN_SCOPE,
     },
     SignedAdminMutationRoute {
+        method: "POST",
+        path_pattern: FEDERATION_ANCHORS,
+        scope: ADMIN_SCOPE,
+    },
+    SignedAdminMutationRoute {
         method: "DELETE",
         path_pattern: FEDERATION_PEER,
         scope: ADMIN_SCOPE,
@@ -141,6 +147,7 @@ mod tests {
         ("POST", KEY_ADMIN_GENERATE),
         ("POST", KEY_ADMIN_RELOAD_KEYS),
         ("POST", FEDERATION_PEERS),
+        ("POST", FEDERATION_ANCHORS),
         ("DELETE", FEDERATION_PEER),
         ("PUT", FEDERATION_PEER_TRUST),
         ("POST", FEDERATION_IDENTITY_ROTATE),
@@ -218,6 +225,7 @@ mod tests {
         ("KEY_ADMIN_GENERATE", KEY_ADMIN_GENERATE),
         ("KEY_ADMIN_RELOAD_KEYS", KEY_ADMIN_RELOAD_KEYS),
         ("FEDERATION_PEERS", FEDERATION_PEERS),
+        ("FEDERATION_ANCHORS", FEDERATION_ANCHORS),
         ("FEDERATION_PEER", FEDERATION_PEER),
         ("FEDERATION_PEER_TRUST", FEDERATION_PEER_TRUST),
         ("FEDERATION_SMT_RECONCILE", FEDERATION_SMT_RECONCILE),

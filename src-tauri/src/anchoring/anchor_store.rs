@@ -1,0 +1,696 @@
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Consistency Phase 3 PR-1: checkpoint anchor store + frontier
+//! persistence (foundation only — no acceptance or wire change).
+//!
+//! An *anchor* is the one checkpoint per `(signer_key_id, shard)` a
+//! verifier trusts as the starting point for consistency proofs
+//! (Phase 3 plan §3). Anchors are set only by operator action: the
+//! pins file ([`ANCHOR_PINS_FILE_ENV`], JSON, fail-closed at startup),
+//! the admin API (pin / TOFU confirmation), or an explicit genesis
+//! choice. Nothing here reads wire data, and nothing yet *requires*
+//! proofs for acceptance — that is PR-3. Every anchor set/re-pin
+//! appends a `checkpoint_anchor_events` audit row with old and new
+//! values in the same transaction.
+//!
+//! A *frontier* is the persisted cover of `[0, tree_size)` for one
+//! checkpoint (decision D2, ≤20 hashes). Frontiers are fold-verified
+//! against the checkpoint root before they are stored, and a stored
+//! frontier is never rewritten: a conflicting re-store is an error,
+//! not an update.
+
+use std::collections::HashMap;
+
+use olympus_crypto::snapshot_tree::{
+    consistency_digest, empty_hashes, frontier_cover, verify_consistency, Hash32, SNAPSHOT_CAPACITY,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::own_checkpoint::{load_shard_leaves, tree_leaves};
+
+/// Env var naming the JSON anchor-pins file (decision D5). Absent =
+/// no config pins; present but malformed = startup fails closed.
+pub const ANCHOR_PINS_FILE_ENV: &str = "OLYMPUS_CHECKPOINT_ANCHOR_PINS_FILE";
+
+const MAX_PINS_FILE_BYTES: u64 = 1024 * 1024;
+
+/// One entry of the pins file: `{signer_key_id, shard, size, root}`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnchorPin {
+    pub signer_key_id: String,
+    pub shard: String,
+    pub size: i64,
+    pub root: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// One row of `checkpoint_anchors`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct CheckpointAnchor {
+    pub signer_key_id_hex: String,
+    pub shard_id: String,
+    pub anchor_size: i64,
+    pub anchor_root: String,
+    pub checkpoint_statement_hash: Option<String>,
+    pub source: String,
+    pub pinned_at: String,
+    pub pinned_by: String,
+    pub note: Option<String>,
+}
+
+fn is_lower_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn parse_hash64(s: &str, what: &str) -> Result<Hash32, String> {
+    if !is_lower_hex64(s) {
+        return Err(format!("{what} must be 64 lowercase hex characters"));
+    }
+    let bytes = hex::decode(s).map_err(|e| format!("{what}: {e}"))?;
+    bytes
+        .try_into()
+        .map_err(|_| format!("{what} must be 32 bytes"))
+}
+
+/// Validate one anchor triple. `source` is `pin`, `tofu`, or `genesis`;
+/// genesis is exactly `(0, empty root)` — anything else labelled
+/// genesis is a trust decision wearing a constant's clothes.
+pub fn validate_anchor_input(
+    signer_key_id_hex: &str,
+    shard_id: &str,
+    anchor_size: i64,
+    anchor_root: &str,
+    source: &str,
+) -> Result<(), String> {
+    if !is_lower_hex64(signer_key_id_hex) {
+        return Err("signer_key_id must be 64 lowercase hex characters".to_owned());
+    }
+    if shard_id.is_empty() || !crate::api::ingest::sanitize_shard(shard_id) {
+        return Err(format!("invalid shard_id {shard_id:?}"));
+    }
+    if anchor_size < 0 || anchor_size as u64 > SNAPSHOT_CAPACITY {
+        return Err(format!(
+            "anchor size {anchor_size} outside 0..={SNAPSHOT_CAPACITY}"
+        ));
+    }
+    parse_hash64(anchor_root, "anchor root")?;
+    match source {
+        "pin" | "tofu" => Ok(()),
+        "genesis" => {
+            let empty_root = hex::encode(empty_hashes()[20]);
+            if anchor_size != 0 || anchor_root != empty_root {
+                return Err(format!(
+                    "genesis anchor must be size 0 with the empty-tree root {empty_root}"
+                ));
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "anchor source must be pin, tofu, or genesis, got {other:?}"
+        )),
+    }
+}
+
+/// Parse and validate pins-file JSON: an array of [`AnchorPin`], no
+/// duplicate `(signer_key_id, shard)` pairs.
+pub fn parse_anchor_pins(json: &str) -> Result<Vec<AnchorPin>, String> {
+    let pins: Vec<AnchorPin> =
+        serde_json::from_str(json).map_err(|e| format!("anchor pins file is not valid: {e}"))?;
+    let mut seen = std::collections::HashSet::new();
+    for pin in &pins {
+        validate_anchor_input(&pin.signer_key_id, &pin.shard, pin.size, &pin.root, "pin")
+            .map_err(|e| format!("anchor pin for shard {:?}: {e}", pin.shard))?;
+        if !seen.insert((pin.signer_key_id.clone(), pin.shard.clone())) {
+            return Err(format!(
+                "anchor pins file lists signer {} shard {:?} twice",
+                pin.signer_key_id, pin.shard
+            ));
+        }
+    }
+    Ok(pins)
+}
+
+/// Load the pins file named by [`ANCHOR_PINS_FILE_ENV`], if set.
+/// Every failure is an error: a configured-but-unreadable pins file
+/// must fail startup closed, never start unanchored by accident.
+pub fn load_anchor_pins_from_env() -> Result<Option<Vec<AnchorPin>>, String> {
+    let Some(path) = std::env::var_os(ANCHOR_PINS_FILE_ENV) else {
+        return Ok(None);
+    };
+    let meta =
+        std::fs::metadata(&path).map_err(|e| format!("{ANCHOR_PINS_FILE_ENV}={path:?}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{ANCHOR_PINS_FILE_ENV}={path:?} is not a file"));
+    }
+    if meta.len() > MAX_PINS_FILE_BYTES {
+        return Err(format!(
+            "{ANCHOR_PINS_FILE_ENV}={path:?} exceeds {MAX_PINS_FILE_BYTES} bytes"
+        ));
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{ANCHOR_PINS_FILE_ENV}={path:?}: {e}"))?;
+    parse_anchor_pins(&text).map(Some)
+}
+
+/// Preflight form: `Some(reason)` when the pins configuration is
+/// malformed, mirroring the checkpoint-quorum threshold check.
+pub fn anchor_pins_config_error() -> Option<String> {
+    load_anchor_pins_from_env().err()
+}
+
+// The column list is spliced in with `concat!` so every query stays a
+// `&'static str` (sqlx 0.9 `SqlSafeStr`): no runtime string composition.
+macro_rules! anchor_columns {
+    () => {
+        "signer_key_id_hex, shard_id, anchor_size, anchor_root, \
+         checkpoint_statement_hash, source, pinned_at::text AS pinned_at, pinned_by, note"
+    };
+}
+
+/// The current anchor for `(signer_key_id_hex, shard_id)`, if any.
+pub async fn get_anchor(
+    pool: &PgPool,
+    signer_key_id_hex: &str,
+    shard_id: &str,
+) -> Result<Option<CheckpointAnchor>, String> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        anchor_columns!(),
+        " FROM checkpoint_anchors \
+          WHERE signer_key_id_hex = $1 AND shard_id = $2"
+    ))
+    .bind(signer_key_id_hex)
+    .bind(shard_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("query checkpoint anchor: {e}"))
+}
+
+/// Every current anchor, ordered for stable operator display.
+pub async fn list_anchors(pool: &PgPool) -> Result<Vec<CheckpointAnchor>, String> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        anchor_columns!(),
+        " FROM checkpoint_anchors \
+          ORDER BY signer_key_id_hex, shard_id"
+    ))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("list checkpoint anchors: {e}"))
+}
+
+/// Set (or re-pin) one anchor, appending the audit event with old and
+/// new values in the same transaction. Re-setting the identical anchor
+/// is a no-op that writes no event, so pins-file application at every
+/// startup does not spam the audit trail.
+#[allow(clippy::too_many_arguments)]
+pub async fn set_anchor(
+    pool: &PgPool,
+    signer_key_id_hex: &str,
+    shard_id: &str,
+    anchor_size: i64,
+    anchor_root: &str,
+    source: &str,
+    pinned_by: &str,
+    note: Option<&str>,
+) -> Result<CheckpointAnchor, String> {
+    validate_anchor_input(
+        signer_key_id_hex,
+        shard_id,
+        anchor_size,
+        anchor_root,
+        source,
+    )?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("open anchor transaction: {e}"))?;
+    // `FOR UPDATE` below locks nothing when no row exists yet, so two
+    // first-time writers for one pair would both read `old = None` and the
+    // second's audit event would hide the first. A transaction-scoped
+    // advisory lock on the pair serialises them; the second then reads the
+    // first's committed row.
+    let lock_identity = format!("checkpoint-anchor-v1:{signer_key_id_hex}:{shard_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(lock_identity)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("lock checkpoint anchor pair: {e}"))?;
+    let old: Option<CheckpointAnchor> = sqlx::query_as(concat!(
+        "SELECT ",
+        anchor_columns!(),
+        " FROM checkpoint_anchors \
+          WHERE signer_key_id_hex = $1 AND shard_id = $2 FOR UPDATE"
+    ))
+    .bind(signer_key_id_hex)
+    .bind(shard_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| format!("lock checkpoint anchor: {e}"))?;
+
+    if let Some(old) = &old {
+        if old.anchor_size == anchor_size && old.anchor_root == anchor_root && old.source == source
+        {
+            tx.commit()
+                .await
+                .map_err(|e| format!("commit anchor transaction: {e}"))?;
+            return Ok(old.clone());
+        }
+        tracing::warn!(
+            signer_key_id = %signer_key_id_hex,
+            shard_id = %shard_id,
+            old_size = old.anchor_size,
+            old_root = %old.anchor_root,
+            old_source = %old.source,
+            new_size = anchor_size,
+            new_root = %anchor_root,
+            new_source = %source,
+            actor = %pinned_by,
+            "checkpoint anchor re-pinned"
+        );
+    }
+
+    let row: CheckpointAnchor = sqlx::query_as(concat!(
+        "INSERT INTO checkpoint_anchors \
+            (signer_key_id_hex, shard_id, anchor_size, anchor_root, source, pinned_by, note) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         ON CONFLICT (signer_key_id_hex, shard_id) DO UPDATE SET \
+            anchor_size = EXCLUDED.anchor_size, \
+            anchor_root = EXCLUDED.anchor_root, \
+            checkpoint_statement_hash = NULL, \
+            source = EXCLUDED.source, \
+            pinned_at = NOW(), \
+            pinned_by = EXCLUDED.pinned_by, \
+            note = EXCLUDED.note \
+         RETURNING ",
+        anchor_columns!()
+    ))
+    .bind(signer_key_id_hex)
+    .bind(shard_id)
+    .bind(anchor_size)
+    .bind(anchor_root)
+    .bind(source)
+    .bind(pinned_by)
+    .bind(note)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| format!("upsert checkpoint anchor: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO checkpoint_anchor_events \
+            (id, signer_key_id_hex, shard_id, old_anchor_size, old_anchor_root, old_source, \
+             new_anchor_size, new_anchor_root, new_source, actor, note) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(signer_key_id_hex)
+    .bind(shard_id)
+    .bind(old.as_ref().map(|o| o.anchor_size))
+    .bind(old.as_ref().map(|o| o.anchor_root.as_str()))
+    .bind(old.as_ref().map(|o| o.source.as_str()))
+    .bind(anchor_size)
+    .bind(anchor_root)
+    .bind(source)
+    .bind(pinned_by)
+    .bind(note)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("append checkpoint anchor event: {e}"))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("commit anchor transaction: {e}"))?;
+    Ok(row)
+}
+
+/// Apply pins-file entries as `source='pin'` anchors. Config pins win
+/// over DB anchors on conflict (the conflict is logged by
+/// [`set_anchor`]); silently preferring either side is how anchors get
+/// swapped.
+pub async fn apply_anchor_pins(pool: &PgPool, pins: &[AnchorPin]) -> Result<(), String> {
+    for pin in pins {
+        set_anchor(
+            pool,
+            &pin.signer_key_id,
+            &pin.shard,
+            pin.size,
+            &pin.root,
+            "pin",
+            "pins-file",
+            pin.note.as_deref(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Fold-check a frontier against its checkpoint root: the frontier of
+/// size `n` is exactly the consistency-proof node list for `0 -> n`,
+/// so Phase 2 verification is the fold.
+pub fn verify_frontier(
+    shard_id: &str,
+    tree_size: i64,
+    root_hex: &str,
+    frontier: &[Hash32],
+) -> Result<(), String> {
+    if tree_size < 0 || tree_size as u64 > SNAPSHOT_CAPACITY {
+        return Err(format!("frontier tree size {tree_size} out of range"));
+    }
+    let root = parse_hash64(root_hex, "checkpoint root")?;
+    let empty_root = empty_hashes()[20];
+    let digest = consistency_digest(shard_id, 0, &empty_root, tree_size as u64, &root, frontier);
+    verify_consistency(
+        shard_id,
+        0,
+        &empty_root,
+        tree_size as u64,
+        &root,
+        frontier,
+        &digest,
+    )
+    .map_err(|e| format!("frontier does not fold to checkpoint root: {e}"))
+}
+
+pub fn encode_frontier(frontier: &[Hash32]) -> Vec<u8> {
+    frontier.iter().flat_map(|h| h.iter().copied()).collect()
+}
+
+pub fn decode_frontier(bytes: &[u8]) -> Result<Vec<Hash32>, String> {
+    if !bytes.len().is_multiple_of(32) || bytes.len() > 640 {
+        return Err(format!(
+            "stored frontier is {} bytes; expected a multiple of 32 up to 640",
+            bytes.len()
+        ));
+    }
+    Ok(bytes
+        .chunks_exact(32)
+        .map(|c| c.try_into().expect("32-byte chunk"))
+        .collect())
+}
+
+/// Persist one checkpoint's frontier after fold-verifying it against
+/// the checkpoint root. Insert-only: re-storing the identical frontier
+/// is a no-op; a different frontier for the same checkpoint is an
+/// error (leaf/checkpoint divergence must surface, not overwrite).
+pub async fn store_frontier(
+    conn: &mut sqlx::PgConnection,
+    checkpoint_kind: &str,
+    checkpoint_id: Uuid,
+    shard_id: &str,
+    tree_size: i64,
+    root_hex: &str,
+    frontier: &[Hash32],
+) -> Result<(), String> {
+    if checkpoint_kind != "own" && checkpoint_kind != "peer" {
+        return Err(format!("unknown checkpoint kind {checkpoint_kind:?}"));
+    }
+    verify_frontier(shard_id, tree_size, root_hex, frontier)?;
+    let encoded = encode_frontier(frontier);
+    let inserted = sqlx::query(
+        "INSERT INTO checkpoint_frontiers \
+            (checkpoint_kind, checkpoint_id, shard_id, tree_size, frontier) \
+         VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (checkpoint_kind, checkpoint_id) DO NOTHING",
+    )
+    .bind(checkpoint_kind)
+    .bind(checkpoint_id)
+    .bind(shard_id)
+    .bind(tree_size)
+    .bind(&encoded)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| format!("store checkpoint frontier: {e}"))?;
+    if inserted.rows_affected() == 0 {
+        let existing: Option<(String, i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT shard_id, tree_size, frontier FROM checkpoint_frontiers \
+              WHERE checkpoint_kind = $1 AND checkpoint_id = $2",
+        )
+        .bind(checkpoint_kind)
+        .bind(checkpoint_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| format!("re-read checkpoint frontier: {e}"))?;
+        match existing {
+            Some((s, n, bytes)) if s == shard_id && n == tree_size && bytes == encoded => Ok(()),
+            Some(_) => Err(format!(
+                "checkpoint {checkpoint_id} already has a different stored frontier; \
+                 refusing to overwrite stored evidence"
+            )),
+            None => Err(format!(
+                "frontier insert for checkpoint {checkpoint_id} conflicted but no row \
+                 could be re-read"
+            )),
+        }
+    } else {
+        Ok(())
+    }
+}
+
+/// Compute, fold-verify, and persist the frontier for an own checkpoint
+/// whose leaves are in memory (the producer hook).
+pub async fn store_own_frontier(
+    conn: &mut sqlx::PgConnection,
+    checkpoint_id: Uuid,
+    shard_id: &str,
+    root_hex: &str,
+    leaves: &[Hash32],
+) -> Result<(), String> {
+    let frontier = frontier_cover(leaves).map_err(|e| format!("frontier cover: {e}"))?;
+    store_frontier(
+        conn,
+        "own",
+        checkpoint_id,
+        shard_id,
+        leaves.len() as i64,
+        root_hex,
+        &frontier,
+    )
+    .await
+}
+
+/// Outcome of [`backfill_own_frontiers`]: rows stored, and one message
+/// per checkpoint whose frontier could not be generated or did not
+/// fold to its signed root. Failures are reported, never skipped
+/// silently — a non-folding frontier means leaf/checkpoint divergence.
+#[derive(Debug, Default)]
+pub struct FrontierBackfillReport {
+    pub stored: usize,
+    pub failures: Vec<String>,
+}
+
+/// Generate frontiers for existing format-3 own checkpoints that lack
+/// one, from stored leaves, fold-checking each against its signed
+/// root. Idempotent; a no-op once every checkpoint has a frontier.
+pub async fn backfill_own_frontiers(pool: &PgPool) -> Result<FrontierBackfillReport, String> {
+    let missing: Vec<(Uuid, String, String, i64)> = sqlx::query_as(
+        "SELECT c.id, c.shard_id, c.ledger_root, c.tree_size \
+           FROM own_checkpoints c \
+           LEFT JOIN checkpoint_frontiers f \
+             ON f.checkpoint_kind = 'own' AND f.checkpoint_id = c.id \
+          WHERE c.format_version = $1 AND c.shard_id IS NOT NULL AND f.checkpoint_id IS NULL \
+          ORDER BY c.shard_id, c.tree_size",
+    )
+    .bind(super::own_checkpoint::FORMAT_VERSION)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("query checkpoints missing frontiers: {e}"))?;
+
+    let mut report = FrontierBackfillReport::default();
+    let mut leaves_by_shard: HashMap<String, Result<Vec<Hash32>, String>> = HashMap::new();
+    for (id, shard_id, root_hex, tree_size) in missing {
+        if !leaves_by_shard.contains_key(&shard_id) {
+            let loaded = async {
+                let mut conn = pool
+                    .acquire()
+                    .await
+                    .map_err(|e| format!("acquire connection: {e}"))?;
+                let rows = load_shard_leaves(&mut conn, &shard_id).await?;
+                tree_leaves(&rows)
+            }
+            .await;
+            leaves_by_shard.insert(shard_id.clone(), loaded);
+        }
+        let outcome = (|| -> Result<Vec<Hash32>, String> {
+            let leaves = leaves_by_shard[&shard_id].as_ref().map_err(Clone::clone)?;
+            if tree_size < 0 || tree_size as usize > leaves.len() {
+                return Err(format!(
+                    "checkpoint tree_size {tree_size} exceeds {} stored leaves",
+                    leaves.len()
+                ));
+            }
+            frontier_cover(&leaves[..tree_size as usize])
+                .map_err(|e| format!("frontier cover: {e}"))
+        })();
+        match outcome {
+            Ok(frontier) => {
+                let stored = match pool.acquire().await {
+                    Ok(mut conn) => {
+                        store_frontier(
+                            &mut conn, "own", id, &shard_id, tree_size, &root_hex, &frontier,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(format!("acquire connection: {e}")),
+                };
+                match stored {
+                    Ok(()) => report.stored += 1,
+                    Err(e) => report
+                        .failures
+                        .push(format!("checkpoint {id} shard {shard_id}: {e}")),
+                }
+            }
+            Err(e) => report
+                .failures
+                .push(format!("checkpoint {id} shard {shard_id}: {e}")),
+        }
+    }
+    Ok(report)
+}
+
+/// Startup wiring shared by both binaries: load + apply the pins file
+/// (fail-closed), then backfill own-checkpoint frontiers with a
+/// fold-check report. Pins errors are fatal to the caller; backfill
+/// failures are logged loudly but do not block startup — the affected
+/// checkpoints simply have no frontier until the divergence is fixed,
+/// and PR-2 serving must treat a missing frontier as unservable.
+pub async fn startup_anchor_store(pool: &PgPool) -> Result<(), String> {
+    if let Some(pins) = load_anchor_pins_from_env()? {
+        apply_anchor_pins(pool, &pins).await?;
+        tracing::info!(pins = pins.len(), "checkpoint anchor pins applied");
+    }
+    match backfill_own_frontiers(pool).await {
+        Ok(report) => {
+            if report.stored > 0 {
+                tracing::info!(
+                    stored = report.stored,
+                    "backfilled own-checkpoint frontiers"
+                );
+            }
+            for failure in &report.failures {
+                tracing::error!("frontier backfill: {failure}");
+            }
+        }
+        Err(e) => tracing::error!("frontier backfill failed: {e}"),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex64(byte: u8) -> String {
+        hex::encode([byte; 32])
+    }
+
+    /// Assert `r` failed, and for the stated reason.
+    #[track_caller]
+    fn assert_err_contains<T: std::fmt::Debug>(r: Result<T, String>, reason: &str) {
+        let e = r.expect_err("expected a refusal");
+        assert!(e.contains(reason), "refused for {e:?}, expected {reason:?}");
+    }
+
+    #[test]
+    fn pins_parse_and_validate() {
+        let json = format!(
+            r#"[{{"signer_key_id":"{}","shard":"files","size":7,"root":"{}"}}]"#,
+            hex64(1),
+            hex64(2)
+        );
+        let pins = parse_anchor_pins(&json).unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].size, 7);
+
+        // Duplicate (signer, shard) is a configuration error.
+        let dup = format!(
+            r#"[{{"signer_key_id":"{0}","shard":"files","size":7,"root":"{1}"}},
+                {{"signer_key_id":"{0}","shard":"files","size":8,"root":"{1}"}}]"#,
+            hex64(1),
+            hex64(2)
+        );
+        assert!(parse_anchor_pins(&dup).unwrap_err().contains("twice"));
+
+        // Unknown fields and uppercase hex fail closed.
+        let unknown = format!(
+            r#"[{{"signer_key_id":"{}","shard":"files","size":7,"root":"{}","extra":1}}]"#,
+            hex64(1),
+            hex64(2)
+        );
+        assert_err_contains(parse_anchor_pins(&unknown), "unknown field `extra`");
+        let upper = format!(
+            r#"[{{"signer_key_id":"{}","shard":"files","size":7,"root":"{}"}}]"#,
+            hex64(0xab).to_uppercase(),
+            hex64(2)
+        );
+        assert_err_contains(
+            parse_anchor_pins(&upper),
+            "signer_key_id must be 64 lowercase hex characters",
+        );
+        assert_err_contains(
+            parse_anchor_pins("not json"),
+            "anchor pins file is not valid",
+        );
+        assert_err_contains(parse_anchor_pins("{}"), "invalid type: map");
+    }
+
+    #[test]
+    fn genesis_anchor_must_be_the_empty_tree() {
+        let empty_root = hex::encode(empty_hashes()[20]);
+        validate_anchor_input(&hex64(1), "files", 0, &empty_root, "genesis").unwrap();
+        let genesis = "genesis anchor must be size 0 with the empty-tree root";
+        assert_err_contains(
+            validate_anchor_input(&hex64(1), "files", 1, &empty_root, "genesis"),
+            genesis,
+        );
+        assert_err_contains(
+            validate_anchor_input(&hex64(1), "files", 0, &hex64(2), "genesis"),
+            genesis,
+        );
+        assert_err_contains(
+            validate_anchor_input(&hex64(1), "files", 0, &hex64(2), "wire"),
+            "anchor source must be pin, tofu, or genesis, got \"wire\"",
+        );
+        assert_err_contains(
+            validate_anchor_input(&hex64(1), "files", -1, &hex64(2), "pin"),
+            "anchor size -1 outside",
+        );
+    }
+
+    #[test]
+    fn frontier_folds_to_root_and_tampering_fails() {
+        let leaves: Vec<Hash32> = (0..13u8).map(|i| [i; 32]).collect();
+        let root = olympus_crypto::snapshot_tree::compute_root(&leaves).unwrap();
+        let frontier = frontier_cover(&leaves).unwrap();
+        verify_frontier("files", 13, &hex::encode(root), &frontier).unwrap();
+
+        // A mutated frontier hash must not fold to the signed root.
+        let mut tampered = frontier.clone();
+        tampered[0][0] ^= 1;
+        assert_err_contains(
+            verify_frontier("files", 13, &hex::encode(root), &tampered),
+            "frontier does not fold to checkpoint root: path folds to a root that differs",
+        );
+        // Wrong size derives a different exact node count.
+        assert_err_contains(
+            verify_frontier("files", 12, &hex::encode(root), &frontier),
+            "proof has 3 nodes; sizes derive exactly 2",
+        );
+        // Encode/decode round-trips and rejects ragged storage.
+        assert_eq!(
+            decode_frontier(&encode_frontier(&frontier)).unwrap(),
+            frontier
+        );
+        assert_err_contains(decode_frontier(&[0u8; 33]), "stored frontier is 33 bytes");
+        assert_err_contains(
+            decode_frontier(&vec![0u8; 672]),
+            "stored frontier is 672 bytes",
+        );
+    }
+}

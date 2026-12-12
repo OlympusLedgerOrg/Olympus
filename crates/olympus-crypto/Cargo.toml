@@ -1,6 +1,6 @@
 [package]
 name = "olympus-crypto"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Shared Olympus protocol crypto primitives"
 license = "Apache-2.0"
@@ -139,6 +139,10 @@ required-features = [ "snapshot-tree" ]
 [[example]]
 name = "gen_checkpoint_v6_vectors"
 required-features = [ "snapshot-tree", "slh-dsa" ]
+
+[[example]]
+name = "consistency_cost"
+required-features = [ "snapshot-tree" ]
 
 [[example]]
 name = "gen_checkpoint_quorum_v3_vectors"

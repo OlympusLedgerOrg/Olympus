@@ -69,6 +69,82 @@ for (const c of v.append_cases) {
   );
 }
 
+for (const c of v.consistency_cases) {
+  check(c, () =>
+    tree.verifyConsistency(
+      c.shard_id,
+      c.prior_size,
+      b(c.prior_root),
+      c.size,
+      b(c.root),
+      c.nodes.map(b),
+      b(c.digest),
+    ),
+  );
+}
+
+// Exhaustive m <= n <= 64 against brute-force roots. Generation helpers
+// here are test-local; the shipped surface is verify + digest only.
+{
+  const { blake3 } = require("@noble/hashes/blake3.js");
+  const leaves = Array.from({ length: 64 }, (_, i) =>
+    tree.leafHash(
+      blake3(new TextEncoder().encode(`content-${i}`)),
+      blake3(new TextEncoder().encode(`original-${i}`)),
+    ),
+  );
+  const empty = tree.emptyHashes();
+  const rootOf = (ls) => {
+    let level = ls.slice();
+    for (let d = 0; d < tree.SNAPSHOT_DEPTH; d++) {
+      const next = [];
+      for (let i = 0; i < level.length; i += 2) {
+        next.push(tree.nodeHash(level[i], level[i + 1] || empty[d]));
+      }
+      level = next.length ? next : [empty[d + 1]];
+    }
+    return level[0];
+  };
+  const cover = (a, end) => {
+    const out = [];
+    let pos = a;
+    while (pos < end) {
+      let h = pos === 0 ? tree.SNAPSHOT_DEPTH : Math.log2(pos & -pos);
+      while (pos + 2 ** h > end) h--;
+      out.push([pos, h]);
+      pos += 2 ** h;
+    }
+    return out;
+  };
+  const subtree = (start, h) => {
+    let level = leaves.slice(start, start + 2 ** h);
+    while (level.length > 1) {
+      const next = [];
+      for (let i = 0; i < level.length; i += 2) next.push(tree.nodeHash(level[i], level[i + 1]));
+      level = next;
+    }
+    return level[0];
+  };
+  let checked = 0;
+  for (let n = 0; n <= 64; n++) {
+    for (let m = 0; m <= n; m++) {
+      const priorRoot = rootOf(leaves.slice(0, m));
+      const root = rootOf(leaves.slice(0, n));
+      const nodes =
+        m === n
+          ? []
+          : cover(0, m)
+              .concat(cover(m, n))
+              .map(([start, h]) => subtree(start, h));
+      assert.ok(nodes.length <= 40, `m=${m} n=${n}`);
+      const digest = tree.consistencyDigest("files", m, priorRoot, n, root, nodes);
+      tree.verifyConsistency("files", m, priorRoot, n, root, nodes, digest);
+      checked++;
+    }
+  }
+  console.log(`consistency exhaustive: ${checked} (m, n) pairs OK`);
+}
+
 console.log(
-  `snapshot tree: ${paths} paths, ${v.inclusion_cases.length} inclusion and ${v.append_cases.length} append cases OK`,
+  `snapshot tree: ${paths} paths, ${v.inclusion_cases.length} inclusion, ${v.append_cases.length} append and ${v.consistency_cases.length} consistency cases OK`,
 );
