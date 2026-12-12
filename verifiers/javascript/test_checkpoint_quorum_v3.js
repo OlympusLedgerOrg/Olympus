@@ -74,13 +74,27 @@ function checkpointOf(f) {
   };
 }
 
-function run(f) {
+function run(f, mode) {
+  const approvals = f.approvals.map((a) => ({ keyId: b(a.key_id), signature: b(a.signature) }));
+  const trusted = (f.trusted_witnesses || []).map(b);
+  if (mode === "federation") {
+    return q.verifyQuorumV3Federation(
+      checkpointOf(f),
+      b(f.origin_key_id),
+      f.threshold,
+      f.roster.map(b),
+      approvals,
+      trusted,
+      f.pinned_roster.map(b),
+    );
+  }
   return q.verifyQuorumV3(
     checkpointOf(f),
     b(f.origin_key_id),
     f.threshold,
     f.roster.map(b),
-    f.approvals.map((a) => ({ keyId: b(a.key_id), signature: b(a.signature) })),
+    approvals,
+    trusted,
   );
 }
 
@@ -123,21 +137,26 @@ for (const c of v.cases) {
   const f = apply(base, c.mutations);
   if (c.expect_error) {
     assert.throws(
-      () => run(f),
+      () => run(f, c.mode),
       (e) => e instanceof q.CheckpointQuorumV3Error && e.code === c.expect_error,
       `${c.name}: expected ${c.expect_error} (${c.why})`,
     );
   } else {
-    const out = run(f);
+    const out = run(f, c.mode);
     assert.strictEqual(out.validApprovals, c.expect_valid_approvals, `${c.name}: ${c.why}`);
-    assert.strictEqual(out.satisfied, c.expect_satisfied, `${c.name}: ${c.why}`);
+    assert.strictEqual(out.thresholdMet, c.expect_satisfied, `${c.name}: ${c.why}`);
+    assert.strictEqual(out.originApproved, c.expect_origin_approved, c.name);
+    assert.strictEqual(out.trustedCounted, c.expect_trusted_counted, c.name);
+    assert.strictEqual(out.anchored, c.expect_anchored, c.name);
+    assert.strictEqual(out.accepts, c.expect_accepts, c.name);
+    assert.strictEqual(out.rejection, c.expect_rejection, c.name);
     assert.strictEqual(out.duplicateApprovals, c.expect_duplicate_approvals, c.name);
     assert.strictEqual(out.notChecked, c.expect_not_checked, c.name);
     assert.strictEqual(out.threshold, f.threshold, c.name);
   }
   n += 1;
 }
-assert.ok(n >= 24, "every case ran");
+assert.ok(n >= 32, "every case ran");
 
 // An approval is not a checkpoint signature: the origin's own approval does
 // not verify as its checkpoint signature (checkpoint message, checkpoint
@@ -158,5 +177,16 @@ assert.strictEqual(
   }),
   true,
 );
+
+// The bare count is named unanchored and carries no anchor verdict.
+const bare = q.countQuorumV3ApprovalsUnanchored(
+  checkpointOf(base),
+  b(base.origin_key_id),
+  base.threshold,
+  roster,
+  base.approvals.map((a) => ({ keyId: b(a.key_id), signature: b(a.signature) })),
+);
+assert.strictEqual(bare.thresholdMet, true);
+assert.strictEqual("anchored" in bare, false);
 
 console.log(`checkpoint quorum V3 vectors: ${n} cases passed`);

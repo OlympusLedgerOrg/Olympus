@@ -31,6 +31,17 @@
 //! makes no quorum claim. The verifier supplies every roster key from
 //! independently pinned trust and the threshold from the stored row, never
 //! from values carried beside the approvals.
+//!
+//! Counting is not acceptance. [`verify_checkpoint_quorum_v3`] (offline)
+//! and [`verify_checkpoint_quorum_v3_federation`] additionally require an
+//! explicit, non-empty trusted-witness set, the origin on the roster with
+//! a counted approval, and at least one counted non-origin trusted
+//! witness; offline the roster must be a subset of `trusted ∪ {origin}`
+//! (a grafted roster fails), in federation it must exactly match the
+//! pinned roster. The bare count survives only as
+//! [`count_checkpoint_quorum_v3_approvals_unanchored`], named
+//! non-authoritative. Quorum is a witness layer: anchored here means
+//! witness-anchored, never a substitute for consistency anchoring.
 
 use crate::checkpoint_pq::{
     checkpoint_pq_key_id, checkpoint_pq_message, CheckpointPqSignature, CHECKPOINT_PQ_SUITE,
@@ -71,6 +82,8 @@ pub enum CheckpointQuorumV3Error {
         approvals: usize,
         roster_size: usize,
     },
+    #[error("checkpoint quorum verification requires a non-empty trusted-witness set")]
+    MissingTrustedWitnesses,
 }
 
 impl CheckpointQuorumV3Error {
@@ -81,6 +94,7 @@ impl CheckpointQuorumV3Error {
             Self::RosterTooLarge(_) => "roster_too_large",
             Self::ThresholdOutOfRange { .. } => "threshold_out_of_range",
             Self::TooManyApprovals { .. } => "too_many_approvals",
+            Self::MissingTrustedWitnesses => "empty_trusted_witness_set",
         }
     }
 }
@@ -95,9 +109,9 @@ pub enum CheckpointQuorumV3SigningError {
     Signing(#[from] SlhDsaSigningError),
 }
 
-/// How many distinct roster members approved, out of how many required.
+/// A bare approval count, with no trust judgement. Not a verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CheckpointQuorumV3Outcome {
+pub struct CheckpointQuorumV3Count {
     pub valid_approvals: usize,
     pub threshold: u32,
     pub roster_size: usize,
@@ -109,9 +123,75 @@ pub struct CheckpointQuorumV3Outcome {
     pub not_checked: usize,
 }
 
-impl CheckpointQuorumV3Outcome {
-    pub fn satisfied(&self) -> bool {
+impl CheckpointQuorumV3Count {
+    /// At least `threshold` distinct roster members approved. Counting
+    /// only: a grafted roster can meet the threshold unanchored.
+    pub fn threshold_met(&self) -> bool {
         self.valid_approvals >= self.threshold as usize
+    }
+}
+
+/// Why a counted quorum is not witness-anchored. Stable reason codes
+/// shared with the offline verifiers' vectors; check order is the
+/// declaration order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointQuorumV3AnchorRejection {
+    /// The expected origin is not a roster member.
+    OriginNotOnRoster,
+    /// Offline: a non-origin roster member is outside the trusted set.
+    RosterNotSubsetOfTrusted,
+    /// Federation: the roster does not exactly match the pinned roster.
+    RosterPinMismatch,
+    /// The origin's approval is absent or did not verify.
+    OriginApprovalMissing,
+    /// No counted non-origin approval came from the trusted set (for
+    /// example the only trusted witness was blocked and removed).
+    NoTrustedWitnessCounted,
+}
+
+impl CheckpointQuorumV3AnchorRejection {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::OriginNotOnRoster => "origin_not_on_roster",
+            Self::RosterNotSubsetOfTrusted => "roster_not_subset_of_trusted",
+            Self::RosterPinMismatch => "roster_pin_mismatch",
+            Self::OriginApprovalMissing => "origin_approval_missing",
+            Self::NoTrustedWitnessCounted => "no_trusted_witness_counted",
+        }
+    }
+}
+
+/// The witness-anchored verdict: counting plus the anchor conditions.
+/// `accepts()` is the only accepting judgement; threshold alone never
+/// accepts, because a threshold-meeting roster nobody trusted attested
+/// to is a graft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointQuorumV3Outcome {
+    pub valid_approvals: usize,
+    pub threshold: u32,
+    pub roster_size: usize,
+    pub duplicate_approvals: usize,
+    pub not_checked: usize,
+    /// The origin is on the roster and its approval counted.
+    pub origin_approved: bool,
+    /// Counted non-origin approvals from the trusted-witness set.
+    pub trusted_counted: usize,
+    /// Every anchor condition held (origin, roster trust, trusted
+    /// witness). Witness-anchored only; consistency anchoring is a
+    /// separate verdict this never substitutes for.
+    pub anchored: bool,
+    /// First failed anchor condition, if any.
+    pub rejection: Option<CheckpointQuorumV3AnchorRejection>,
+}
+
+impl CheckpointQuorumV3Outcome {
+    pub fn threshold_met(&self) -> bool {
+        self.valid_approvals >= self.threshold as usize
+    }
+
+    /// Threshold met and witness-anchored.
+    pub fn accepts(&self) -> bool {
+        self.threshold_met() && self.anchored
     }
 }
 
@@ -216,27 +296,26 @@ fn approval_verifies(
         .is_ok()
 }
 
-/// Count the distinct roster members whose approval verifies.
-///
-/// `threshold` and `roster` must come from pinned trust and the stored row,
-/// never from values carried beside the approvals. Each approval names its
-/// signer by key ID; one that names no roster member is not counted. Each
-/// roster member gets one attempt, so a later approval naming an attempted
-/// member is reported as a duplicate and never verified, even when the first
-/// attempt was invalid. The origin's approval is attempted first, then the
-/// remaining approvals in presented order; verification stops once the
-/// threshold is met and reports the unexamined remainder as `not_checked`.
-/// A roster over the cap, a threshold outside the bound, or more approvals
-/// than roster members is an error before any signature is checked, so none
-/// can report a satisfied quorum. This is a counting outcome, not anchored
-/// acceptance: the trusted-witness anchor is a separate package step.
-pub fn verify_checkpoint_quorum_v3(
+struct Counted {
+    counted: std::collections::BTreeSet<CheckpointPqPublicKey>,
+    duplicate_approvals: usize,
+    not_checked: usize,
+}
+
+/// Counting core shared by the unanchored count and the anchored
+/// verdicts. Ordering is origin first, then trusted non-origin members,
+/// then the rest, so early exit at the threshold can only happen after
+/// every anchor-relevant approval has been attempted: a trusted witness
+/// presented late is never skipped by untrusted approvals presented
+/// early. `trusted` is empty only on the unanchored counting path.
+fn count_approvals(
     checkpoint: &CheckpointV6,
     origin_key_id: &[u8; 32],
     threshold: u32,
     roster: &[CheckpointPqPublicKey],
     approvals: &[CheckpointPqSignature],
-) -> Result<CheckpointQuorumV3Outcome, CheckpointQuorumV3Error> {
+    trusted: &[CheckpointPqPublicKey],
+) -> Result<Counted, CheckpointQuorumV3Error> {
     let roster = canonical_roster(roster);
     check_bounds(threshold, roster.len())?;
     if approvals.len() > roster.len() {
@@ -246,14 +325,22 @@ pub fn verify_checkpoint_quorum_v3(
         });
     }
     let message = checkpoint_quorum_v3_message(checkpoint, origin_key_id, threshold, &roster)?;
-    // Origin first, stable for the rest. The anchor package will insert
-    // trusted non-origin members between those two groups; until then no
-    // trusted set exists at this layer to order by.
-    let ordered: Vec<&CheckpointPqSignature> = approvals
-        .iter()
-        .filter(|a| &a.key_id == origin_key_id)
-        .chain(approvals.iter().filter(|a| &a.key_id != origin_key_id))
-        .collect();
+    let member_of = |approval: &CheckpointPqSignature| {
+        roster
+            .iter()
+            .find(|key| checkpoint_pq_key_id(key) == approval.key_id)
+    };
+    let group = |approval: &CheckpointPqSignature| {
+        if &approval.key_id == origin_key_id {
+            0
+        } else if member_of(approval).is_some_and(|member| trusted.contains(member)) {
+            1
+        } else {
+            2
+        }
+    };
+    let mut ordered: Vec<&CheckpointPqSignature> = approvals.iter().collect();
+    ordered.sort_by_key(|approval| group(approval));
     let mut attempted = std::collections::BTreeSet::new();
     let mut counted = std::collections::BTreeSet::new();
     let mut duplicate_approvals = 0usize;
@@ -263,10 +350,7 @@ pub fn verify_checkpoint_quorum_v3(
             not_checked = ordered.len() - index;
             break;
         }
-        let Some(member) = roster
-            .iter()
-            .find(|key| checkpoint_pq_key_id(key) == approval.key_id)
-        else {
+        let Some(member) = member_of(approval) else {
             continue;
         };
         if !attempted.insert(*member) {
@@ -277,13 +361,159 @@ pub fn verify_checkpoint_quorum_v3(
             counted.insert(*member);
         }
     }
-    Ok(CheckpointQuorumV3Outcome {
-        valid_approvals: counted.len(),
-        threshold,
-        roster_size: roster.len(),
+    Ok(Counted {
+        counted,
         duplicate_approvals,
         not_checked,
     })
+}
+
+/// Count distinct roster approvals **without** any witness-anchor check.
+///
+/// This is not a verification verdict and must never accept a checkpoint
+/// as witnessed: a grafted roster can meet threshold with no trusted
+/// witness behind it. It exists for collection bookkeeping (single-
+/// approval checks, collector early-exit) that applies its own trust
+/// policy around the count. Acceptance surfaces use
+/// [`verify_checkpoint_quorum_v3`] or
+/// [`verify_checkpoint_quorum_v3_federation`].
+///
+/// `threshold` and `roster` must come from pinned trust and the stored
+/// row, never from values carried beside the approvals. Each member
+/// gets one attempt; the origin is attempted first; verification stops
+/// at the threshold. Caps are errors before any signature is checked.
+pub fn count_checkpoint_quorum_v3_approvals_unanchored(
+    checkpoint: &CheckpointV6,
+    origin_key_id: &[u8; 32],
+    threshold: u32,
+    roster: &[CheckpointPqPublicKey],
+    approvals: &[CheckpointPqSignature],
+) -> Result<CheckpointQuorumV3Count, CheckpointQuorumV3Error> {
+    let counted = count_approvals(checkpoint, origin_key_id, threshold, roster, approvals, &[])?;
+    Ok(CheckpointQuorumV3Count {
+        valid_approvals: counted.counted.len(),
+        threshold,
+        roster_size: canonical_roster(roster).len(),
+        duplicate_approvals: counted.duplicate_approvals,
+        not_checked: counted.not_checked,
+    })
+}
+
+fn anchored_outcome(
+    checkpoint: &CheckpointV6,
+    origin_key_id: &[u8; 32],
+    threshold: u32,
+    roster: &[CheckpointPqPublicKey],
+    approvals: &[CheckpointPqSignature],
+    trusted_witnesses: &[CheckpointPqPublicKey],
+    roster_rejection: Option<CheckpointQuorumV3AnchorRejection>,
+) -> Result<CheckpointQuorumV3Outcome, CheckpointQuorumV3Error> {
+    if trusted_witnesses.is_empty() {
+        return Err(CheckpointQuorumV3Error::MissingTrustedWitnesses);
+    }
+    let trusted = canonical_roster(trusted_witnesses);
+    let roster = canonical_roster(roster);
+    let counted = count_approvals(
+        checkpoint,
+        origin_key_id,
+        threshold,
+        &roster,
+        approvals,
+        &trusted,
+    )?;
+    let origin_member = roster
+        .iter()
+        .find(|key| checkpoint_pq_key_id(key) == *origin_key_id);
+    let origin_approved = origin_member.is_some_and(|member| counted.counted.contains(member));
+    let trusted_counted = counted
+        .counted
+        .iter()
+        .filter(|member| Some(*member) != origin_member && trusted.contains(member))
+        .count();
+    let rejection = if origin_member.is_none() {
+        Some(CheckpointQuorumV3AnchorRejection::OriginNotOnRoster)
+    } else if roster_rejection.is_some() {
+        roster_rejection
+    } else if !origin_approved {
+        Some(CheckpointQuorumV3AnchorRejection::OriginApprovalMissing)
+    } else if trusted_counted == 0 {
+        Some(CheckpointQuorumV3AnchorRejection::NoTrustedWitnessCounted)
+    } else {
+        None
+    };
+    Ok(CheckpointQuorumV3Outcome {
+        valid_approvals: counted.counted.len(),
+        threshold,
+        roster_size: roster.len(),
+        duplicate_approvals: counted.duplicate_approvals,
+        not_checked: counted.not_checked,
+        origin_approved,
+        trusted_counted,
+        anchored: rejection.is_none(),
+        rejection,
+    })
+}
+
+/// Verify a checkpoint quorum offline: count distinct roster approvals
+/// and require the witness anchor.
+///
+/// `trusted_witnesses` is the caller's independently pinned witness set
+/// (never from the wire or bundle); it must be non-empty — an absent
+/// trust set fails closed rather than reporting an unanchored count a
+/// caller might accept. The origin must be on the roster with a counted
+/// approval, at least one counted non-origin approval must come from
+/// the trusted set, and every non-origin roster member must be trusted:
+/// a grafted roster of attacker keys with a self-made M-of-N counts but
+/// does not anchor. Blocked witnesses are removed from the trusted set
+/// by the caller; their approvals then do not count toward anchoring.
+pub fn verify_checkpoint_quorum_v3(
+    checkpoint: &CheckpointV6,
+    origin_key_id: &[u8; 32],
+    threshold: u32,
+    roster: &[CheckpointPqPublicKey],
+    approvals: &[CheckpointPqSignature],
+    trusted_witnesses: &[CheckpointPqPublicKey],
+) -> Result<CheckpointQuorumV3Outcome, CheckpointQuorumV3Error> {
+    let trusted = canonical_roster(trusted_witnesses);
+    let members = canonical_roster(roster);
+    let subset = members
+        .iter()
+        .all(|member| checkpoint_pq_key_id(member) == *origin_key_id || trusted.contains(member));
+    anchored_outcome(
+        checkpoint,
+        origin_key_id,
+        threshold,
+        roster,
+        approvals,
+        trusted_witnesses,
+        (!subset).then_some(CheckpointQuorumV3AnchorRejection::RosterNotSubsetOfTrusted),
+    )
+}
+
+/// Verify a checkpoint quorum for federation acceptance: as
+/// [`verify_checkpoint_quorum_v3`], except the roster must **exactly
+/// match** `pinned_roster` (the insert-only pin) instead of being a
+/// subset of the trusted set. `trusted_witnesses` comes from local
+/// trusted-peer pins plus the local key, never from the wire.
+pub fn verify_checkpoint_quorum_v3_federation(
+    checkpoint: &CheckpointV6,
+    origin_key_id: &[u8; 32],
+    threshold: u32,
+    roster: &[CheckpointPqPublicKey],
+    approvals: &[CheckpointPqSignature],
+    trusted_witnesses: &[CheckpointPqPublicKey],
+    pinned_roster: &[CheckpointPqPublicKey],
+) -> Result<CheckpointQuorumV3Outcome, CheckpointQuorumV3Error> {
+    let exact = canonical_roster(roster) == canonical_roster(pinned_roster);
+    anchored_outcome(
+        checkpoint,
+        origin_key_id,
+        threshold,
+        roster,
+        approvals,
+        trusted_witnesses,
+        (!exact).then_some(CheckpointQuorumV3AnchorRejection::RosterPinMismatch),
+    )
 }
 
 #[cfg(test)]
@@ -335,6 +565,13 @@ mod tests {
             .collect()
     }
 
+    fn keys(b: &Value, field: &str) -> Vec<CheckpointPqPublicKey> {
+        b[field]
+            .as_array()
+            .map(|a| a.iter().map(|k| bytes(k).try_into().unwrap()).collect())
+            .unwrap_or_default()
+    }
+
     fn approvals(b: &Value) -> Vec<CheckpointPqSignature> {
         b["approvals"]
             .as_array()
@@ -379,10 +616,19 @@ mod tests {
             .unwrap();
             assert_eq!(&signed, approval);
         }
-        let outcome =
-            verify_checkpoint_quorum_v3(&cp, &origin, threshold, &roster, &expected).unwrap();
+        let outcome = verify_checkpoint_quorum_v3(
+            &cp,
+            &origin,
+            threshold,
+            &roster,
+            &expected,
+            &keys(b, "trusted_witnesses"),
+        )
+        .unwrap();
         assert_eq!(outcome.valid_approvals, expected.len());
-        assert!(outcome.satisfied());
+        assert!(outcome.origin_approved && outcome.anchored && outcome.accepts());
+        assert_eq!(outcome.trusted_counted, 1);
+        assert_eq!(outcome.rejection, None);
     }
 
     fn slot<'a>(root: &'a mut Value, path: &str) -> &'a mut Value {
@@ -424,13 +670,27 @@ mod tests {
         for case in v["cases"].as_array().unwrap() {
             let fields = apply(&v["base"], &case["mutations"]);
             let f = &fields;
-            let result = verify_checkpoint_quorum_v3(
-                &checkpoint(f),
-                &h32(&f["origin_key_id"]),
-                f["threshold"].as_u64().unwrap() as u32,
-                &roster(f),
-                &approvals(f),
-            );
+            let trusted = keys(f, "trusted_witnesses");
+            let result = if case["mode"].as_str() == Some("federation") {
+                verify_checkpoint_quorum_v3_federation(
+                    &checkpoint(f),
+                    &h32(&f["origin_key_id"]),
+                    f["threshold"].as_u64().unwrap() as u32,
+                    &roster(f),
+                    &approvals(f),
+                    &trusted,
+                    &keys(f, "pinned_roster"),
+                )
+            } else {
+                verify_checkpoint_quorum_v3(
+                    &checkpoint(f),
+                    &h32(&f["origin_key_id"]),
+                    f["threshold"].as_u64().unwrap() as u32,
+                    &roster(f),
+                    &approvals(f),
+                    &trusted,
+                )
+            };
             let name = case["name"].as_str().unwrap();
             match case["expect_error"].as_str() {
                 Some(code) => assert_eq!(result.unwrap_err().code(), code, "{name}"),
@@ -442,8 +702,33 @@ mod tests {
                         "{name}"
                     );
                     assert_eq!(
-                        outcome.satisfied(),
+                        outcome.threshold_met(),
                         case["expect_satisfied"].as_bool().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        outcome.origin_approved,
+                        case["expect_origin_approved"].as_bool().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        outcome.trusted_counted as u64,
+                        case["expect_trusted_counted"].as_u64().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        outcome.anchored,
+                        case["expect_anchored"].as_bool().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        outcome.accepts(),
+                        case["expect_accepts"].as_bool().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        outcome.rejection.map(|r| r.code()),
+                        case["expect_rejection"].as_str(),
                         "{name}"
                     );
                     assert_eq!(
@@ -473,7 +758,7 @@ mod tests {
         // The approver signs its own checkpoint over the same fields; that
         // signature names the approver as origin, so it is not an approval.
         let own = sign_checkpoint(&approver, &cp, &randomizer).unwrap();
-        let outcome = verify_checkpoint_quorum_v3(
+        let outcome = count_checkpoint_quorum_v3_approvals_unanchored(
             &cp,
             &own.key_id,
             threshold,
@@ -515,10 +800,27 @@ mod tests {
         };
         let mut approvals = approvals(b);
         approvals[1] = forged;
-        let outcome =
-            verify_checkpoint_quorum_v3(&cp, &origin, threshold, &roster, &approvals).unwrap();
+        let outcome = count_checkpoint_quorum_v3_approvals_unanchored(
+            &cp, &origin, threshold, &roster, &approvals,
+        )
+        .unwrap();
         assert_eq!(outcome.valid_approvals, 1);
-        assert!(!outcome.satisfied());
+        assert!(!outcome.threshold_met());
+        // The same set anchored: origin counted, no trusted witness did.
+        let anchored = verify_checkpoint_quorum_v3(
+            &cp,
+            &origin,
+            threshold,
+            &roster,
+            &approvals,
+            &keys(b, "trusted_witnesses"),
+        )
+        .unwrap();
+        assert!(!anchored.anchored && !anchored.accepts());
+        assert_eq!(
+            anchored.rejection.map(|r| r.code()),
+            Some("no_trusted_witness_counted")
+        );
     }
 
     #[test]
