@@ -204,8 +204,10 @@ pub async fn get_anchor_tx(
     signer_key_id_hex: &str,
     shard_id: &str,
 ) -> Result<Option<CheckpointAnchor>, String> {
-    sqlx::query_as(&format!(
-        "SELECT {ANCHOR_COLUMNS} FROM checkpoint_anchors \
+    sqlx::query_as(concat!(
+        "SELECT ",
+        anchor_columns!(),
+        " FROM checkpoint_anchors \
           WHERE signer_key_id_hex = $1 AND shard_id = $2 FOR UPDATE"
     ))
     .bind(signer_key_id_hex)
@@ -235,13 +237,14 @@ pub async fn advance_anchor_tx(
         ));
     }
     parse_hash64(new_root, "anchor root")?;
-    let row: CheckpointAnchor = sqlx::query_as(&format!(
+    let row: CheckpointAnchor = sqlx::query_as(concat!(
         "UPDATE checkpoint_anchors \
             SET anchor_size = $3, anchor_root = $4, pinned_at = NOW(), \
                 pinned_by = 'consistency-proof' \
           WHERE signer_key_id_hex = $1 AND shard_id = $2 \
             AND anchor_size = $5 AND anchor_root = $6 \
-          RETURNING {ANCHOR_COLUMNS}"
+          RETURNING ",
+        anchor_columns!()
     ))
     .bind(&old.signer_key_id_hex)
     .bind(&old.shard_id)
@@ -249,7 +252,7 @@ pub async fn advance_anchor_tx(
     .bind(new_root)
     .bind(old.anchor_size)
     .bind(&old.anchor_root)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|e| format!("advance checkpoint anchor: {e}"))?
     .ok_or_else(|| {
