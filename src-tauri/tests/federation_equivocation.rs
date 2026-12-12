@@ -508,9 +508,12 @@ async fn flagged_rows_never_anchor_and_below_anchor_rows_are_quarantined() {
         Some((9, root(11)))
     );
     drop(conn);
+    // The gate finds the verified row and reports it flagged (`Some(true)`),
+    // which `checkpoint_cosign` refuses with 409; `None` would mean the
+    // verified evidence had been lost.
     assert_eq!(
         requester_verified_checkpoint(&pool, &below).await.unwrap(),
-        None,
+        Some(true),
         "quarantined below-anchor evidence must not be co-signable"
     );
     let mut tx = pool.begin().await.expect("conflict tx");
