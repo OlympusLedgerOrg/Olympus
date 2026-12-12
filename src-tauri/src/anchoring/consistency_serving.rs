@@ -312,15 +312,16 @@ async fn stored_frontier(
     decode_frontier(&bytes).map_err(ProofServingError::Internal)
 }
 
-/// Leaves `[prior_size, size)` in snapshot order, as an indexed range
+/// Rows `[prior_size, size)` in snapshot order, as an indexed range
 /// scan. The predicate matches `load_shard_leaves` (the ingest index
-/// assignment predicate); contiguity and suite are checked per row.
-async fn load_suffix_leaves(
+/// assignment predicate); contiguity and suite are checked per row by
+/// [`suffix_leaf_hashes`], off the async runtime.
+async fn load_suffix_rows(
     pool: &PgPool,
     shard_id: &str,
     prior_size: u64,
     size: u64,
-) -> Result<Vec<Hash32>, ProofServingError> {
+) -> Result<Vec<ShardLeaf>, ProofServingError> {
     let rows: Vec<ShardLeaf> = sqlx::query_as(
         "SELECT snapshot_index, snapshot_suite, content_hash, original_root, \
                 record_type, record_id, version \
@@ -343,6 +344,16 @@ async fn load_suffix_leaves(
             rows.len()
         )));
     }
+    Ok(rows)
+}
+
+/// Validate suffix rows (contiguous indices from `prior_size`, BLAKE3
+/// suite) and convert each to its snapshot leaf. CPU work over up to
+/// 2^20 rows, so the caller runs it inside the blocking proof task.
+fn suffix_leaf_hashes(
+    rows: &[ShardLeaf],
+    prior_size: u64,
+) -> Result<Vec<Hash32>, ProofServingError> {
     rows.iter()
         .enumerate()
         .map(|(i, row)| {
@@ -447,10 +458,10 @@ pub async fn serve_consistency_proof(
         }
         None => Vec::new(),
     };
-    let suffix_leaves = if prior_size == 0 || prior_size == size {
+    let suffix_rows = if prior_size == 0 || prior_size == size {
         Vec::new()
     } else {
-        load_suffix_leaves(pool, shard_id, prior_size, size).await?
+        load_suffix_rows(pool, shard_id, prior_size, size).await?
     };
 
     let shard_owned = shard_id.to_owned();
@@ -458,6 +469,7 @@ pub async fn serve_consistency_proof(
     // not release it while suffix hashing continues.
     let envelope = tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        let suffix_leaves = suffix_leaf_hashes(&suffix_rows, prior_size)?;
         assemble_proof(
             &shard_owned,
             prior_size,
