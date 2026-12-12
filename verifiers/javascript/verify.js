@@ -480,7 +480,10 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null) {
     lines.push("UNANCHORED (signature valid; no anchor pin supplied)");
     return { verdict: "UNANCHORED", reason: "no_anchor_pin", lines };
   }
-  if (anchorPin.size !== p.consistency.anchorSize || !same(anchorPin.root, p.consistency.anchorRoot)) {
+  if (
+    anchorPin.size !== p.consistency.anchorSize ||
+    !same(anchorPin.root, p.consistency.anchorRoot)
+  ) {
     fail(
       `[5/5 consistency] anchor_mismatch: carried anchor size ${p.consistency.anchorSize} ` +
         `root ${hx(p.consistency.anchorRoot)} is not the pinned anchor size ${anchorPin.size} ` +
