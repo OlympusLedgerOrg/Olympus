@@ -211,7 +211,6 @@ migrations/0048_checkpoint_quorum_signatures.sql
 migrations/0049_own_checkpoints_transition_attestation.sql
 migrations/0050_signed_request_nonces.sql
 scripts/check_adr_index.mjs
-scripts/check_glib_upstream.sh
 scripts/check_light_poseidon_upstream.sh
 scripts/dev.py
 scripts/doctor-network-windows.ps1

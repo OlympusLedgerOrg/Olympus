@@ -4,9 +4,6 @@
 [cargo-vet]
 version = "0.10"
 
-[policy.glib]
-audit-as-crates-io = true
-
 [policy.light-poseidon]
 audit-as-crates-io = true
 
@@ -1774,10 +1771,6 @@ criteria = "safe-to-deploy"
 version = "0.22.11"
 criteria = "safe-to-deploy"
 suggest = false
-
-[[exemptions.glib]]
-version = "0.18.5"
-criteria = "safe-to-deploy"
 
 [[exemptions.glib]]
 version = "0.22.11"
