@@ -344,10 +344,14 @@ an `anchoring` label; with no `anchor_size` the label is `"unanchored"`
 and `consistency` is absent. Both doors share one budget: 4 KiB request
 cap on the federation route, a per-origin rate bucket separate from the
 shared 60/min, two concurrent generations, and a bounded proof cache.
-Every request is charged to the proof bucket. The shared 60/min limiter
+Every request whose sizes pass the `422` checks is charged to the proof
+bucket before any proof lookup; on the monitor door that is after the
+latest-checkpoint read every call to that route makes, and a request
+without `anchor_size` is never charged. The shared 60/min limiter
 applies to every Tor request but, on the local listener, only to
-requests that carry authentication material, so an unauthenticated
-local request is bounded by the proof bucket alone.
+requests that carry authentication material. An unauthenticated local
+proof request is therefore bounded by the proof bucket alone, and its
+`422` refusals and the monitor door's checkpoint read are not limited.
 
 ---
 
