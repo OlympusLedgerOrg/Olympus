@@ -286,7 +286,7 @@ scores all three model-backed tools against golden cases in `eval/`:
 
 | suite | cases | a pass means |
 | --- | --- | --- |
-| `qa` | `eval/golden-questions.json` | the answer contains every `expect` string; each case also names the files to ground on |
+| `qa` | `eval/golden-questions.json` | the answer contains every `expect` string and states no claim listed in `must_not_affirm`; each case also names the files to ground on |
 | `review` | `eval/golden-review.json` | three cases, each on a different two-revision range of the fixture (so no two send the same prompt): the review names the **planted bug** by its consequence (any of several accepted phrasings of `extra page`, never the `+ 1` token the hunk literally shows); it does **not** state the removed line (`lastPage - 1`) as current behaviour — naming it as removed passes; and on the **clean** range (`HEAD~1..HEAD`, whose only change is that fix) it flags nothing, so a review that calls the correct fix a defect fails |
 | `summarize` | `eval/golden-summarize.json` | the summary names the surface it summarized |
 
@@ -296,6 +296,17 @@ Without that, a review that discussed only one hunk passed the phantom case on
 the other function's identifier appearing in the diff it copied back. Phantom
 scanning still reads the whole answer — showing a removed line as live is a
 failure wherever it appears.
+
+`expect` can only ask whether a caveat is PRESENT, so it cannot score whether
+the answer agrees with it. `qa/zk-vkey-not-ready` needed the difference: a
+recorded answer opened with "yes, this checkout can verify a proof from the
+unified canonicalization circuit today" and then copied the document's
+"gitignored until then … requires a real ceremony run". Every required string
+was there and the answer contradicted itself. A case can now carry
+`must_not_affirm`: claims the answer must not state as true. Silence about the
+claim passes, a fenced quotation does not count, and a denial of the claim in
+the same clause — before it ("it is not the case that …", "it is false that …")
+or after it ("… is false", "…, which is false") — is a denial, not a statement.
 
 Every case in every suite additionally fails if the answer cites a `path` or
 `path:line` that does not resolve in the tree being scored. Citation checking is

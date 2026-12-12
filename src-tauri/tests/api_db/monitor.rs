@@ -1051,7 +1051,8 @@ async fn consistency_proof_serving_both_doors() {
 
     // Federation door serves the same envelope for the same sizes. The
     // route is mounted only in `federation` builds, which the api_db
-    // suite does not enable by default.
+    // suite does not enable by default; CI's `federation-check` job runs
+    // this test with the feature on.
     #[cfg(feature = "federation")]
     {
         let resp = h

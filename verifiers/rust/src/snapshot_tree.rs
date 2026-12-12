@@ -345,6 +345,11 @@ pub fn verify_consistency(
         return Err(SnapshotTreeError::ConsistencyDigestMismatch);
     }
     if prior_size == size {
+        // The empty proof never folds, so a size-0 prior root is checked
+        // against the canonical empty root here, not left to the fold.
+        if prior_size == 0 && *prior_root != empty_hashes()[SNAPSHOT_DEPTH] {
+            return Err(SnapshotTreeError::PriorRootMismatch);
+        }
         if prior_root != root {
             return Err(SnapshotTreeError::RootMismatch);
         }

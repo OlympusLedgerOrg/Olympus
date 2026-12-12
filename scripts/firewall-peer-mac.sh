@@ -16,8 +16,11 @@
 #                              buddy reaches the host's API through an SSH
 #                              tunnel, never directly.
 #
-#   The buddy tunnels the host's API, not a database:
-#     ssh -N -L 18001:localhost:8001 <host-user>@<host-tailscale-ip>
+#   The buddy tunnels the host's API, not a database, as the host's
+#   dedicated forwarding-only olympus-buddy account (no shell/PTY/agent/X11,
+#   no scp/sftp, forwards only to the API port):
+#     ssh -o StrictHostKeyChecking=yes -N -L 18001:localhost:8001 \
+#       olympus-buddy@<host-tailscale-ip>
 #
 #   The host runs scripts/firewall-peer-windows.ps1, sets
 #   OLYMPUS_API_PORT=8001 and prints the current steps.
@@ -133,18 +136,35 @@ NEXT STEPS
        open /Applications/Tailscale.app
        tailscale up
 
-  3. Open the tunnel to the host's API (keep this terminal open):
-       ssh -N -L 18001:localhost:8001 <host-user>@<host-tailscale-ip>
+  3. Verify the host key BEFORE first connect. The host prints its
+     fingerprint with ssh-keygen -lf and shares it out of band. Fetch the
+     presented key to a temp file, compare fingerprints, and only append
+     it to known_hosts if they match exactly:
+       ssh-keyscan -t ed25519 <host-tailscale-ip> > /tmp/olympus-host-key.pub
+       ssh-keygen -lf /tmp/olympus-host-key.pub
+       # Compare the SHA256:... fingerprint with the host's. If — and only
+       # if — it matches:
+       cat /tmp/olympus-host-key.pub >> ~/.ssh/known_hosts
+       rm /tmp/olympus-host-key.pub
+     Never append ssh-keyscan output to known_hosts unverified: whoever
+     answers first contact would become the trusted host.
 
-  4. Use http://localhost:18001 and send the host's API key as the X-API-Key
+  4. Open the tunnel to the host's API (keep this terminal open). You log
+     in as olympus-buddy, a forwarding-only account: shell, scp/sftp and
+     forwards to any port but 8001 are refused by the host:
+       ssh -o StrictHostKeyChecking=yes -o ForwardAgent=no \
+         -o ForwardX11=no -o RequestTTY=no \
+         -N -L 18001:localhost:8001 olympus-buddy@<host-tailscale-ip>
+
+  5. Use http://localhost:18001 and send the host's API key as the X-API-Key
      header. Keep "localhost" in the URL: the server rejects any other Host
      header. Check the tunnel without a key:
        curl http://localhost:18001/health
 
-  5. Your own node (optional) keeps its own embedded database. Nothing is
+  6. Your own node (optional) keeps its own embedded database. Nothing is
      shared, and no database port is tunneled.
 
-  6. To verify pf rules are active:
+  7. To verify pf rules are active:
        sudo pfctl -a ${ANCHOR_NAME} -s rules
 
 SUMMARY

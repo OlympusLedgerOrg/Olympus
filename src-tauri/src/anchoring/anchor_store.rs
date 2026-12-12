@@ -205,8 +205,10 @@ pub async fn get_anchor_tx(
     signer_key_id_hex: &str,
     shard_id: &str,
 ) -> Result<Option<CheckpointAnchor>, String> {
-    sqlx::query_as(&format!(
-        "SELECT {ANCHOR_COLUMNS} FROM checkpoint_anchors \
+    sqlx::query_as(concat!(
+        "SELECT ",
+        anchor_columns!(),
+        " FROM checkpoint_anchors \
           WHERE signer_key_id_hex = $1 AND shard_id = $2 FOR UPDATE"
     ))
     .bind(signer_key_id_hex)
@@ -236,13 +238,14 @@ pub async fn advance_anchor_tx(
         ));
     }
     parse_hash64(new_root, "anchor root")?;
-    let row: CheckpointAnchor = sqlx::query_as(&format!(
+    let row: CheckpointAnchor = sqlx::query_as(concat!(
         "UPDATE checkpoint_anchors \
             SET anchor_size = $3, anchor_root = $4, pinned_at = NOW(), \
                 pinned_by = 'consistency-proof' \
           WHERE signer_key_id_hex = $1 AND shard_id = $2 \
             AND anchor_size = $5 AND anchor_root = $6 \
-          RETURNING {ANCHOR_COLUMNS}"
+          RETURNING ",
+        anchor_columns!()
     ))
     .bind(&old.signer_key_id_hex)
     .bind(&old.shard_id)
@@ -250,7 +253,7 @@ pub async fn advance_anchor_tx(
     .bind(new_root)
     .bind(old.anchor_size)
     .bind(&old.anchor_root)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|e| format!("advance checkpoint anchor: {e}"))?
     .ok_or_else(|| {
@@ -320,6 +323,17 @@ pub async fn set_anchor(
         .begin()
         .await
         .map_err(|e| format!("open anchor transaction: {e}"))?;
+    // `FOR UPDATE` below locks nothing when no row exists yet, so two
+    // first-time writers for one pair would both read `old = None` and the
+    // second's audit event would hide the first. A transaction-scoped
+    // advisory lock on the pair serialises them; the second then reads the
+    // first's committed row.
+    let lock_identity = format!("checkpoint-anchor-v1:{signer_key_id_hex}:{shard_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(lock_identity)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("lock checkpoint anchor pair: {e}"))?;
     let old: Option<CheckpointAnchor> = sqlx::query_as(concat!(
         "SELECT ",
         anchor_columns!(),
@@ -548,7 +562,7 @@ pub fn decode_frontier(bytes: &[u8]) -> Result<Vec<Hash32>, String> {
 /// is a no-op; a different frontier for the same checkpoint is an
 /// error (leaf/checkpoint divergence must surface, not overwrite).
 pub async fn store_frontier(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     checkpoint_kind: &str,
     checkpoint_id: Uuid,
     shard_id: &str,
@@ -601,7 +615,7 @@ pub async fn store_frontier_tx(
     .bind(shard_id)
     .bind(tree_size)
     .bind(&encoded)
-    .execute(pool)
+    .execute(&mut *conn)
     .await
     .map_err(|e| format!("store checkpoint frontier: {e}"))?;
     if inserted.rows_affected() == 0 {
@@ -656,7 +670,7 @@ pub async fn get_frontier_tx(
 /// Compute, fold-verify, and persist the frontier for an own checkpoint
 /// whose leaves are in memory (the producer hook).
 pub async fn store_own_frontier(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     checkpoint_id: Uuid,
     shard_id: &str,
     root_hex: &str,
@@ -664,7 +678,7 @@ pub async fn store_own_frontier(
 ) -> Result<(), String> {
     let frontier = frontier_cover(leaves).map_err(|e| format!("frontier cover: {e}"))?;
     store_frontier(
-        pool,
+        conn,
         "own",
         checkpoint_id,
         shard_id,
@@ -730,9 +744,16 @@ pub async fn backfill_own_frontiers(pool: &PgPool) -> Result<FrontierBackfillRep
         })();
         match outcome {
             Ok(frontier) => {
-                match store_frontier(pool, "own", id, &shard_id, tree_size, &root_hex, &frontier)
-                    .await
-                {
+                let stored = match pool.acquire().await {
+                    Ok(mut conn) => {
+                        store_frontier(
+                            &mut conn, "own", id, &shard_id, tree_size, &root_hex, &frontier,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(format!("acquire connection: {e}")),
+                };
+                match stored {
                     Ok(()) => report.stored += 1,
                     Err(e) => report
                         .failures
@@ -783,6 +804,13 @@ mod tests {
         hex::encode([byte; 32])
     }
 
+    /// Assert `r` failed, and for the stated reason.
+    #[track_caller]
+    fn assert_err_contains<T: std::fmt::Debug>(r: Result<T, String>, reason: &str) {
+        let e = r.expect_err("expected a refusal");
+        assert!(e.contains(reason), "refused for {e:?}, expected {reason:?}");
+    }
+
     #[test]
     fn pins_parse_and_validate() {
         let json = format!(
@@ -809,25 +837,44 @@ mod tests {
             hex64(1),
             hex64(2)
         );
-        assert!(parse_anchor_pins(&unknown).is_err());
+        assert_err_contains(parse_anchor_pins(&unknown), "unknown field `extra`");
         let upper = format!(
             r#"[{{"signer_key_id":"{}","shard":"files","size":7,"root":"{}"}}]"#,
             hex64(0xab).to_uppercase(),
             hex64(2)
         );
-        assert!(parse_anchor_pins(&upper).is_err());
-        assert!(parse_anchor_pins("not json").is_err());
-        assert!(parse_anchor_pins("{}").is_err());
+        assert_err_contains(
+            parse_anchor_pins(&upper),
+            "signer_key_id must be 64 lowercase hex characters",
+        );
+        assert_err_contains(
+            parse_anchor_pins("not json"),
+            "anchor pins file is not valid",
+        );
+        assert_err_contains(parse_anchor_pins("{}"), "invalid type: map");
     }
 
     #[test]
     fn genesis_anchor_must_be_the_empty_tree() {
         let empty_root = hex::encode(empty_hashes()[20]);
         validate_anchor_input(&hex64(1), "files", 0, &empty_root, "genesis").unwrap();
-        assert!(validate_anchor_input(&hex64(1), "files", 1, &empty_root, "genesis").is_err());
-        assert!(validate_anchor_input(&hex64(1), "files", 0, &hex64(2), "genesis").is_err());
-        assert!(validate_anchor_input(&hex64(1), "files", 0, &hex64(2), "wire").is_err());
-        assert!(validate_anchor_input(&hex64(1), "files", -1, &hex64(2), "pin").is_err());
+        let genesis = "genesis anchor must be size 0 with the empty-tree root";
+        assert_err_contains(
+            validate_anchor_input(&hex64(1), "files", 1, &empty_root, "genesis"),
+            genesis,
+        );
+        assert_err_contains(
+            validate_anchor_input(&hex64(1), "files", 0, &hex64(2), "genesis"),
+            genesis,
+        );
+        assert_err_contains(
+            validate_anchor_input(&hex64(1), "files", 0, &hex64(2), "wire"),
+            "anchor source must be pin, tofu, or genesis, got \"wire\"",
+        );
+        assert_err_contains(
+            validate_anchor_input(&hex64(1), "files", -1, &hex64(2), "pin"),
+            "anchor size -1 outside",
+        );
     }
 
     #[test]
@@ -840,16 +887,25 @@ mod tests {
         // A mutated frontier hash must not fold to the signed root.
         let mut tampered = frontier.clone();
         tampered[0][0] ^= 1;
-        assert!(verify_frontier("files", 13, &hex::encode(root), &tampered).is_err());
-        // Wrong size derives a different exact node count / fold.
-        assert!(verify_frontier("files", 12, &hex::encode(root), &frontier).is_err());
+        assert_err_contains(
+            verify_frontier("files", 13, &hex::encode(root), &tampered),
+            "frontier does not fold to checkpoint root: path folds to a root that differs",
+        );
+        // Wrong size derives a different exact node count.
+        assert_err_contains(
+            verify_frontier("files", 12, &hex::encode(root), &frontier),
+            "proof has 3 nodes; sizes derive exactly 2",
+        );
         // Encode/decode round-trips and rejects ragged storage.
         assert_eq!(
             decode_frontier(&encode_frontier(&frontier)).unwrap(),
             frontier
         );
-        assert!(decode_frontier(&[0u8; 33]).is_err());
-        assert!(decode_frontier(&vec![0u8; 672]).is_err());
+        assert_err_contains(decode_frontier(&[0u8; 33]), "stored frontier is 33 bytes");
+        assert_err_contains(
+            decode_frontier(&vec![0u8; 672]),
+            "stored frontier is 672 bytes",
+        );
     }
 
     #[test]
