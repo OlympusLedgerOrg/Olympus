@@ -31,7 +31,6 @@ const ignoredPrefixes = [
   ".github/actions/",
   "app/public-ui/dist/",
   "app/public-ui/coverage/",
-  "crates/glib-0.18.5-patched/",
   "crates/ppv-lite86-patched/",
   "node_modules/",
   "pg-embed-local/",

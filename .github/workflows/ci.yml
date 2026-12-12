@@ -1475,28 +1475,6 @@ jobs:
       - name: Verify vendored trust root matches the published TUF target
         run: bash scripts/check_sigstore_trusted_root.sh
 
-  # ── Vendored glib-0.18.5-patched provenance (audit M-SC-1) ───────────────────
-  # Fails CI if `crates/glib-0.18.5-patched/` has drifted from the published
-  # `glib-0.18.5` crate beyond the documented GHSA-wrw7-89jp-8q8g backport.
-  # This ~52k-LoC tree links into every Linux build; the other two vendored
-  # trees (light-poseidon, and circomlib until ADR-0045 deleted it) had this gate. See
-  # `crates/glib-0.18.5-patched/PROVENANCE.md` for the re-vendor procedure.
-  glib-provenance:
-    name: glib provenance check
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # No job token in git config while this job runs PR-controlled
-          # code: scripts/check_glib_upstream.sh is PR-modifiable.
-          persist-credentials: false
-      - name: Verify vendored copy matches published crate
-        run: bash scripts/check_glib_upstream.sh
-
   # ── Rust verifier fuzz ───────────────────────────────────────────────────────
   cargo-fuzz-verifier:
     name: Cargo fuzz Olympus verifier (30 s per target)

@@ -43,7 +43,6 @@ verifiers/test_vectors/
 clients/cli/tests/fixtures/
 
 # Vendored or patched upstream trees should stay close to upstream.
-crates/glib-0.18.5-patched/
 crates/ppv-lite86-patched/
 pg-embed-local/
 proofs/vendor/
