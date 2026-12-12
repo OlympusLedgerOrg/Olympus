@@ -120,6 +120,22 @@ function checkShape(siblings, bits, index) {
   return derived;
 }
 
+// Canonical empty padding where this path proves it: a sibling subtree
+// whose slot range starts at or after `size` must be empty[level].
+// Straddling sibling ranges cannot be decomposed from one path.
+function checkCanonicalPadding(siblings, index, size) {
+  const empty = emptyHashes();
+  siblings.forEach((sibling, level) => {
+    const siblingStart = ((index >> level) ^ 1) << level;
+    if (siblingStart >= size && !equal(hash32(sibling, "sibling"), empty[level])) {
+      throw new SnapshotTreeError(
+        "non_canonical_padding",
+        `sibling at level ${level} covers only slots at or after size ${size}`,
+      );
+    }
+  });
+}
+
 function fold(leaf, siblings, bits) {
   let acc = hash32(leaf, "leaf");
   siblings.forEach((sib, level) => {
@@ -163,6 +179,7 @@ function verifyInclusion(leaf, siblings, bits, index, size, root) {
   if (derivedIndex >= sizeNumber) {
     throw new SnapshotTreeError("index_out_of_range", `index ${index}, size ${size}`);
   }
+  checkCanonicalPadding(siblings, derivedIndex, sizeNumber);
   if (!equal(fold(leaf, siblings, bits), hash32(root, "root"))) {
     throw new SnapshotTreeError("root_mismatch", "path does not fold to the signed root");
   }
@@ -175,6 +192,7 @@ function verifyAppend(leaf, siblings, bits, index, size, priorRoot, newRoot) {
   if (sizeNumber === 0 || derivedIndex !== sizeNumber - 1) {
     throw new SnapshotTreeError("not_append_position", `index ${index}, size ${size}`);
   }
+  checkCanonicalPadding(siblings, derivedIndex, sizeNumber);
   if (!equal(fold(emptyHashes()[0], siblings, bits), hash32(priorRoot, "priorRoot"))) {
     throw new SnapshotTreeError("prior_root_mismatch", "empty-leaf fold is not the prior root");
   }

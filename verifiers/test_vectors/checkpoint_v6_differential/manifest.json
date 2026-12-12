@@ -11,9 +11,9 @@
       "generator": "generate_corpus_a.js",
       "file": "corpus_a.json",
       "fixtures": 69,
-      "bytes": 4400379,
-      "sha256": "ef13e15f54ba1e20b25ed87338a69b0a210539094d35008f3f7e8a3de8dbed34",
-      "note": "SHA-256 differs from the 2026-12-10 run corpus (67db1345...) only by the corrected N17 sibling-flip expectation and description text; fixture fields are byte-identical."
+      "bytes": 4400349,
+      "sha256": "272ea2fe0f5b2a1873aa7dd250c0f3d0067651e8e69ad390543d12eda507613f",
+      "note": "SHA-256 updated for Phase 0 canonical-padding expectation on N17 sibling flips; fixture fields are byte-identical."
     },
     "corpus_raw": {
       "generator": "generate_raw_corpus.js",
@@ -975,10 +975,10 @@
       ],
       "expect": {
         "verdict": "REJECT",
-        "code": "append:prior_root_mismatch"
+        "code": "append:non_canonical_padding"
       },
       "status": "locked",
-      "note": "append sibling level 0 mutated (prior-root fold fires first; expectation corrected 2026-12-10) Corrected expectation: append:prior_root_mismatch (unanimous in all three runtimes; prior-root fold fires before the append fold)."
+      "note": "append sibling level 0 mutated (canonical-padding check fires first; Phase 0)"
     },
     {
       "id": "N17-sibling-flip-19",
@@ -992,10 +992,10 @@
       ],
       "expect": {
         "verdict": "REJECT",
-        "code": "append:prior_root_mismatch"
+        "code": "append:non_canonical_padding"
       },
       "status": "locked",
-      "note": "append sibling level 19 mutated (prior-root fold fires first; expectation corrected 2026-12-10) Corrected expectation: append:prior_root_mismatch (unanimous in all three runtimes; prior-root fold fires before the append fold)."
+      "note": "append sibling level 19 mutated (canonical-padding check fires first; Phase 0)"
     },
     {
       "id": "N17-siblings-19",

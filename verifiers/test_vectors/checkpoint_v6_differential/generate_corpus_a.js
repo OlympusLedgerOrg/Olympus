@@ -216,8 +216,8 @@ add("N16","N16","checkpoint",false,"signature:invalid_signature",flip(baseF(),"b
 add("N17-leaf-flip","N17","checkpoint",false,"append:root_mismatch",flip(baseF(),"append_leaf",0),"append leaf mutated");
 for (const lvl of [0,19]) {
   const f = baseF(); const sibs=[...f.append_siblings]; const x=b(sibs[lvl]); x[0]^=1; sibs[lvl]=hx(x);
-  add(`N17-sibling-flip-${lvl}`,"N17","checkpoint",false,"append:prior_root_mismatch",
-    {...f,append_siblings:sibs},`append sibling level ${lvl} mutated (prior-root fold fires first; expectation corrected 2026-12-10)`);
+  add(`N17-sibling-flip-${lvl}`,"N17","checkpoint",false,"append:non_canonical_padding",
+    {...f,append_siblings:sibs},`append sibling level ${lvl} mutated (canonical-padding check fires first; Phase 0)`);
 }
 add("N17-siblings-19","N17","checkpoint",false,"append:path_length",
   {...baseF(),append_siblings:base.append_siblings.slice(0,19),append_bits:base.append_bits.slice(0,19)},"19 siblings/bits");

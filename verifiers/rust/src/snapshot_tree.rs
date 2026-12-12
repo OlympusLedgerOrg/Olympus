@@ -49,6 +49,11 @@ pub enum SnapshotTreeError {
     RootMismatch,
     #[error("path folded with the empty leaf does not reproduce the prior root")]
     PriorRootMismatch,
+    #[error(
+        "sibling at level {level} covers only slots at or after size {size} \
+         but is not the canonical empty subtree"
+    )]
+    NonCanonicalPadding { level: usize, size: u64 },
 }
 
 impl SnapshotTreeError {
@@ -63,6 +68,7 @@ impl SnapshotTreeError {
             Self::NotAppendPosition { .. } => "not_append_position",
             Self::RootMismatch => "root_mismatch",
             Self::PriorRootMismatch => "prior_root_mismatch",
+            Self::NonCanonicalPadding { .. } => "non_canonical_padding",
         }
     }
 }
@@ -139,6 +145,24 @@ fn check_shape(siblings: &[Hash32], bits: &[u8], index: u64) -> Result<(), Snaps
     Ok(())
 }
 
+/// Canonical empty padding where this path proves it: a sibling subtree
+/// whose slot range starts at or after `size` must be `empty[level]`.
+/// Straddling sibling ranges cannot be decomposed from one path.
+fn check_canonical_padding(
+    siblings: &[Hash32],
+    index: u64,
+    size: u64,
+) -> Result<(), SnapshotTreeError> {
+    let empty = empty_hashes();
+    for (level, sibling) in siblings.iter().enumerate() {
+        let sibling_start = ((index >> level) ^ 1) << level;
+        if sibling_start >= size && *sibling != empty[level] {
+            return Err(SnapshotTreeError::NonCanonicalPadding { level, size });
+        }
+    }
+    Ok(())
+}
+
 fn fold(leaf: &Hash32, siblings: &[Hash32], bits: &[u8]) -> Hash32 {
     let mut acc = *leaf;
     for (sib, &bit) in siblings.iter().zip(bits) {
@@ -167,6 +191,7 @@ pub fn verify_inclusion(
     if index >= size {
         return Err(SnapshotTreeError::IndexOutOfRange { index, size });
     }
+    check_canonical_padding(siblings, index, size)?;
     if fold(leaf, siblings, bits) != *root {
         return Err(SnapshotTreeError::RootMismatch);
     }
@@ -191,6 +216,7 @@ pub fn verify_append(
     if size == 0 || index != size - 1 {
         return Err(SnapshotTreeError::NotAppendPosition { index, size });
     }
+    check_canonical_padding(siblings, index, size)?;
     if fold(&empty_hashes()[0], siblings, bits) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
     }

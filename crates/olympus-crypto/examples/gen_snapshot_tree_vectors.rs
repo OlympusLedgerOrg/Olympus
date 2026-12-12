@@ -223,8 +223,24 @@ fn main() {
     s3[19][0] ^= 0x80;
     inclusion.push(Case {
         siblings: s3,
-        expect_error: Some("root_mismatch"),
+        expect_error: Some("non_canonical_padding"),
         ..base("level-19 sibling bit flipped")
+    });
+    // Hidden leaf: a six-leaf tree presented as size 5 at index 4. The
+    // level-0 sibling is the hidden slot 5, and the root really folds
+    // from it; only canonical-padding enforcement refuses the witness.
+    let ls6 = leaves(6);
+    let (hidden_root, hidden_sibs, hidden_bits) = compute_path(&ls6, 4).unwrap();
+    inclusion.push(Case {
+        note: "hidden leaf at slot 5 presented as size 5",
+        leaf: ls6[4],
+        siblings: hidden_sibs.clone(),
+        bits: hidden_bits.clone(),
+        index: 4,
+        size: 5,
+        root: hidden_root,
+        prior_root: None,
+        expect_error: Some("non_canonical_padding"),
     });
     let mut wrong_root = root5;
     wrong_root[0] ^= 1;
@@ -312,10 +328,32 @@ fn main() {
             expect_error: Some("not_append_position"),
             ..abase("size 0 cannot be an append")
         },
+        // Hidden-leaf append witness: prior/new roots are the exact folds
+        // of the six-leaf path, presented as the size 4 -> 5 append.
+        Case {
+            note: "hidden leaf at slot 5 in append witness",
+            leaf: ls6[4],
+            siblings: hidden_sibs.clone(),
+            bits: hidden_bits.clone(),
+            index: 4,
+            size: 5,
+            root: hidden_root,
+            prior_root: Some(hidden_sibs.iter().zip(&hidden_bits).fold(
+                empty[0],
+                |acc, (sib, &bit)| {
+                    if bit == 0 {
+                        node_hash(&acc, sib)
+                    } else {
+                        node_hash(sib, &acc)
+                    }
+                },
+            )),
+            expect_error: Some("non_canonical_padding"),
+        },
     ];
 
     let fixture = json!({
-        "description": "ADR-0048 step 4 BLAKE3 snapshot tree. Reproduce every hash; verify each inclusion case with olympus_crypto::snapshot_tree::verify_inclusion and each append case with verify_append, checking in the order path length, direction bits, index, size, root. A negative must fail with exactly its expect_error code.",
+        "description": "ADR-0048 step 4 BLAKE3 snapshot tree. Reproduce every hash; verify each inclusion case with olympus_crypto::snapshot_tree::verify_inclusion and each append case with verify_append, checking in the order path length, direction bits, index, size, canonical padding, root. A negative must fail with exactly its expect_error code.",
         "generator": "cargo run -p olympus-crypto --example gen_snapshot_tree_vectors --features snapshot-tree",
         "depth": SNAPSHOT_DEPTH,
         "capacity": SNAPSHOT_CAPACITY,
