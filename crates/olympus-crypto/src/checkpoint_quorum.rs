@@ -27,7 +27,7 @@
 //! FIPS 205 context, so a peer's co-signature over node A's `files` shard can
 //! never verify as that peer's own checkpoint for a shard of the same name.
 //!
-//! ADR-0048 *Acceptance scope* fixes `2 <= M <= N`, `N >= 2`: a single key
+//! The caps core fixes `2 <= M <= N <= 16`, `N >= 2`: a single key
 //! makes no quorum claim. The verifier supplies every roster key from
 //! independently pinned trust and the threshold from the stored row, never
 //! from values carried beside the approvals.
@@ -47,6 +47,13 @@ use thiserror::Error;
 /// Digest domain and FIPS 205 context of a checkpoint quorum approval.
 pub const CHECKPOINT_QUORUM_V3_DOMAIN: &[u8] = b"OLY:CHECKPOINT:QUORUM:V3";
 
+/// Largest checkpoint-quorum roster (distinct members) signing or
+/// verification accepts. Sixteen approvals are about 955 KB of hex-JSON
+/// wire data; a larger federation selects a witness subset. Approvals
+/// presented beyond the roster size are likewise refused before any
+/// signature is checked.
+pub const CHECKPOINT_QUORUM_V3_MAX_ROSTER: usize = 16;
+
 /// An SLH-DSA-SHA2-256s checkpoint public key.
 pub type CheckpointPqPublicKey = [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
 
@@ -55,8 +62,15 @@ pub type CheckpointPqPublicKey = [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
 pub enum CheckpointQuorumV3Error {
     #[error("checkpoint quorum roster needs at least two distinct members, got {0}")]
     RosterTooSmall(usize),
+    #[error("checkpoint quorum roster has {0} distinct members, over the maximum of 16")]
+    RosterTooLarge(usize),
     #[error("checkpoint quorum threshold {threshold} is outside 2..={roster_size}")]
     ThresholdOutOfRange { threshold: u32, roster_size: usize },
+    #[error("checkpoint quorum presents {approvals} approvals for a roster of {roster_size}")]
+    TooManyApprovals {
+        approvals: usize,
+        roster_size: usize,
+    },
 }
 
 impl CheckpointQuorumV3Error {
@@ -64,7 +78,9 @@ impl CheckpointQuorumV3Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::RosterTooSmall(_) => "roster_too_small",
+            Self::RosterTooLarge(_) => "roster_too_large",
             Self::ThresholdOutOfRange { .. } => "threshold_out_of_range",
+            Self::TooManyApprovals { .. } => "too_many_approvals",
         }
     }
 }
@@ -85,6 +101,12 @@ pub struct CheckpointQuorumV3Outcome {
     pub valid_approvals: usize,
     pub threshold: u32,
     pub roster_size: usize,
+    /// Approvals naming a roster member already attempted. Each member gets
+    /// one attempt: a later approval is never verified, even if the first
+    /// attempt was invalid.
+    pub duplicate_approvals: usize,
+    /// Approvals not examined because the threshold was already met.
+    pub not_checked: usize,
 }
 
 impl CheckpointQuorumV3Outcome {
@@ -103,6 +125,9 @@ fn canonical_roster(roster: &[CheckpointPqPublicKey]) -> Vec<CheckpointPqPublicK
 fn check_bounds(threshold: u32, roster_size: usize) -> Result<(), CheckpointQuorumV3Error> {
     if roster_size < 2 {
         return Err(CheckpointQuorumV3Error::RosterTooSmall(roster_size));
+    }
+    if roster_size > CHECKPOINT_QUORUM_V3_MAX_ROSTER {
+        return Err(CheckpointQuorumV3Error::RosterTooLarge(roster_size));
     }
     if threshold < 2 || threshold as usize > roster_size {
         return Err(CheckpointQuorumV3Error::ThresholdOutOfRange {
@@ -195,9 +220,16 @@ fn approval_verifies(
 ///
 /// `threshold` and `roster` must come from pinned trust and the stored row,
 /// never from values carried beside the approvals. Each approval names its
-/// signer by key ID; one that names no roster member, repeats a member already
-/// counted, or fails to verify is not counted. A roster or threshold outside
-/// ADR-0048's bound is an error, so it can never report a satisfied quorum.
+/// signer by key ID; one that names no roster member is not counted. Each
+/// roster member gets one attempt, so a later approval naming an attempted
+/// member is reported as a duplicate and never verified, even when the first
+/// attempt was invalid. The origin's approval is attempted first, then the
+/// remaining approvals in presented order; verification stops once the
+/// threshold is met and reports the unexamined remainder as `not_checked`.
+/// A roster over the cap, a threshold outside the bound, or more approvals
+/// than roster members is an error before any signature is checked, so none
+/// can report a satisfied quorum. This is a counting outcome, not anchored
+/// acceptance: the trusted-witness anchor is a separate package step.
 pub fn verify_checkpoint_quorum_v3(
     checkpoint: &CheckpointV6,
     origin_key_id: &[u8; 32],
@@ -205,17 +237,40 @@ pub fn verify_checkpoint_quorum_v3(
     roster: &[CheckpointPqPublicKey],
     approvals: &[CheckpointPqSignature],
 ) -> Result<CheckpointQuorumV3Outcome, CheckpointQuorumV3Error> {
-    let message = checkpoint_quorum_v3_message(checkpoint, origin_key_id, threshold, roster)?;
     let roster = canonical_roster(roster);
+    check_bounds(threshold, roster.len())?;
+    if approvals.len() > roster.len() {
+        return Err(CheckpointQuorumV3Error::TooManyApprovals {
+            approvals: approvals.len(),
+            roster_size: roster.len(),
+        });
+    }
+    let message = checkpoint_quorum_v3_message(checkpoint, origin_key_id, threshold, &roster)?;
+    // Origin first, stable for the rest. The anchor package will insert
+    // trusted non-origin members between those two groups; until then no
+    // trusted set exists at this layer to order by.
+    let ordered: Vec<&CheckpointPqSignature> = approvals
+        .iter()
+        .filter(|a| &a.key_id == origin_key_id)
+        .chain(approvals.iter().filter(|a| &a.key_id != origin_key_id))
+        .collect();
+    let mut attempted = std::collections::BTreeSet::new();
     let mut counted = std::collections::BTreeSet::new();
-    for approval in approvals {
+    let mut duplicate_approvals = 0usize;
+    let mut not_checked = 0usize;
+    for (index, approval) in ordered.iter().enumerate() {
+        if counted.len() >= threshold as usize {
+            not_checked = ordered.len() - index;
+            break;
+        }
         let Some(member) = roster
             .iter()
             .find(|key| checkpoint_pq_key_id(key) == approval.key_id)
         else {
             continue;
         };
-        if counted.contains(member) {
+        if !attempted.insert(*member) {
+            duplicate_approvals += 1;
             continue;
         }
         if approval_verifies(member, &message, approval) {
@@ -226,6 +281,8 @@ pub fn verify_checkpoint_quorum_v3(
         valid_approvals: counted.len(),
         threshold,
         roster_size: roster.len(),
+        duplicate_approvals,
+        not_checked,
     })
 }
 
@@ -387,6 +444,16 @@ mod tests {
                     assert_eq!(
                         outcome.satisfied(),
                         case["expect_satisfied"].as_bool().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        outcome.duplicate_approvals as u64,
+                        case["expect_duplicate_approvals"].as_u64().unwrap(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        outcome.not_checked as u64,
+                        case["expect_not_checked"].as_u64().unwrap(),
                         "{name}"
                     );
                 }

@@ -18,7 +18,8 @@
 //! keeps the first `n` bytes of a hex value, and `{"copy": from, "to": path}`
 //! copies one value over another. A case expects either `expect_error` (a
 //! roster or threshold refused before any signature is checked) or
-//! `expect_valid_approvals` and `expect_satisfied`. The generator runs every
+//! `expect_valid_approvals`, `expect_satisfied`,
+//! `expect_duplicate_approvals` and `expect_not_checked`. The generator runs every
 //! case through the crate and panics on any disagreement.
 
 use std::fs;
@@ -104,7 +105,7 @@ fn checkpoint(f: &Value) -> CheckpointV6 {
     }
 }
 
-fn run(f: &Value) -> Result<(usize, bool), &'static str> {
+fn run(f: &Value) -> Result<(usize, bool, usize, usize), &'static str> {
     let roster: Vec<CheckpointPqPublicKey> = f["roster"]
         .as_array()
         .unwrap()
@@ -132,7 +133,14 @@ fn run(f: &Value) -> Result<(usize, bool), &'static str> {
         &roster,
         &approvals,
     )
-    .map(|o| (o.valid_approvals, o.satisfied()))
+    .map(|o| {
+        (
+            o.valid_approvals,
+            o.satisfied(),
+            o.duplicate_approvals,
+            o.not_checked,
+        )
+    })
     .map_err(|e| e.code())
 }
 
@@ -196,7 +204,33 @@ fn main() {
     reordered.reverse();
     reordered.push(roster_hex[1].clone());
 
-    let valid = |n: usize, sat: bool| json!({"expect_valid_approvals": n, "expect_satisfied": sat});
+    let valid = |n: usize, sat: bool| {
+        json!({
+            "expect_valid_approvals": n,
+            "expect_satisfied": sat,
+            "expect_duplicate_approvals": 0,
+            "expect_not_checked": 0,
+        })
+    };
+    let valid_counted = |n: usize, sat: bool, duplicates: usize, not_checked: usize| {
+        json!({
+            "expect_valid_approvals": n,
+            "expect_satisfied": sat,
+            "expect_duplicate_approvals": duplicates,
+            "expect_not_checked": not_checked,
+        })
+    };
+    // Approval sets for the counting rules: an invalid first attempt by the
+    // origin, the origin's valid approval after it, and the second member.
+    let mut invalid_origin = approvals[0].clone();
+    let mut invalid_sig = hex::decode(invalid_origin["signature"].as_str().unwrap()).unwrap();
+    invalid_sig[0] ^= 1;
+    invalid_origin["signature"] = json!(hx(&invalid_sig));
+    let duplicate_after_invalid = json!([invalid_origin, approvals[0], approvals[1]]);
+    let origin_first = json!([approvals[1], invalid_origin, approvals[0]]);
+    let early_exit = json!([approvals[0], approvals[1], approvals[1]]);
+    let too_many = json!([approvals[0], approvals[1], approvals[0], approvals[1]]);
+    let roster_over_cap: Vec<Value> = (0u8..17).map(|i| json!(hx(&[i; 64]))).collect();
     let error = |code: &str| json!({"expect_error": code});
     let specs: Vec<(&str, &str, Vec<Value>, Value)> = vec![
         (
@@ -227,7 +261,7 @@ fn main() {
             "duplicate_approval",
             "one member's approval counts once",
             vec![json!({"copy": "approvals.0", "to": "approvals.1"})],
-            valid(1, false),
+            valid_counted(1, false, 1, 0),
         ),
         (
             "outsider_approval",
@@ -239,7 +273,7 @@ fn main() {
             "key_id_swapped",
             "an approval verifies only under the member its key ID names",
             vec![json!({"copy": "approvals.0.key_id", "to": "approvals.1.key_id"})],
-            valid(1, false),
+            valid_counted(1, false, 1, 0),
         ),
         (
             "threshold_changed",
@@ -296,6 +330,36 @@ fn main() {
             valid(0, false),
         ),
         (
+            "duplicate_after_invalid_attempt",
+            "one attempt per member: a valid approval after an invalid attempt by the same member is a duplicate, never verified",
+            vec![json!({"set": "approvals", "value": duplicate_after_invalid})],
+            valid_counted(1, false, 1, 0),
+        ),
+        (
+            "origin_attempted_first",
+            "the origin's approval is attempted before the rest, so its invalid first attempt cannot be shadowed by presentation order",
+            vec![json!({"set": "approvals", "value": origin_first})],
+            valid_counted(1, false, 1, 0),
+        ),
+        (
+            "early_exit_not_checked",
+            "verification stops at the threshold and reports the remainder not_checked",
+            vec![json!({"set": "approvals", "value": early_exit})],
+            valid_counted(2, true, 0, 1),
+        ),
+        (
+            "approvals_over_roster",
+            "more approvals than roster members is refused before any signature is checked",
+            vec![json!({"set": "approvals", "value": too_many})],
+            error("too_many_approvals"),
+        ),
+        (
+            "roster_over_cap",
+            "a roster over the cap of 16 distinct members is refused",
+            vec![json!({"set": "roster", "value": roster_over_cap})],
+            error("roster_too_large"),
+        ),
+        (
             "threshold_one",
             "a 1-of-N quorum is refused (ADR-0048: 2 <= M)",
             vec![json!({"set": "threshold", "value": 1})],
@@ -325,7 +389,9 @@ fn main() {
                 got,
                 Ok((
                     expect["expect_valid_approvals"].as_u64().unwrap() as usize,
-                    expect["expect_satisfied"].as_bool().unwrap()
+                    expect["expect_satisfied"].as_bool().unwrap(),
+                    expect["expect_duplicate_approvals"].as_u64().unwrap() as usize,
+                    expect["expect_not_checked"].as_u64().unwrap() as usize,
                 )),
                 "{name}"
             ),

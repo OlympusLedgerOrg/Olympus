@@ -131,4 +131,6 @@ def test_shared_case(case):
     out = run(fields, openssl)
     assert out.valid_approvals == case["expect_valid_approvals"], case["why"]
     assert out.satisfied == case["expect_satisfied"], case["why"]
+    assert out.duplicate_approvals == case["expect_duplicate_approvals"], case["why"]
+    assert out.not_checked == case["expect_not_checked"], case["why"]
     assert out.threshold == fields["threshold"]

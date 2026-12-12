@@ -140,7 +140,7 @@ fn base_approval_digest_from_framing() {
 fn every_shared_case_reaches_its_verdict() {
     let v = vectors();
     let cases = v["cases"].as_array().unwrap();
-    assert!(cases.len() >= 19);
+    assert!(cases.len() >= 24);
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let f = apply(&v["base"], &case["mutations"]);
@@ -157,6 +157,16 @@ fn every_shared_case_reaches_its_verdict() {
                 assert_eq!(
                     out.satisfied(),
                     case["expect_satisfied"].as_bool().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    out.duplicate_approvals as u64,
+                    case["expect_duplicate_approvals"].as_u64().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    out.not_checked as u64,
+                    case["expect_not_checked"].as_u64().unwrap(),
                     "{name}"
                 );
                 assert_eq!(out.threshold as u64, f["threshold"].as_u64().unwrap());

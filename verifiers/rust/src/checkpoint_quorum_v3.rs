@@ -18,9 +18,13 @@
 //! message, so an approval is never a checkpoint signature.
 //!
 //! The threshold and roster must come from the caller's pin, never from the
-//! approvals. `N ≥ 2` (after deduplication) and `2 ≤ M ≤ N` are enforced, with
-//! the producer's error codes; a malformed or invalid approval is not counted
-//! rather than returned as an error, as in the producer.
+//! approvals. `2 ≤ M ≤ N ≤ 16` and `N ≥ 2` (after deduplication) are
+//! enforced, with the producer's error codes; more approvals than roster
+//! members is refused before any signature is checked. Each member gets one
+//! attempt, the origin is attempted first, and verification stops at the
+//! threshold, reporting duplicates and the unexamined remainder. A malformed
+//! or invalid approval is not counted rather than returned as an error, as in
+//! the producer.
 
 use std::collections::BTreeSet;
 
@@ -31,13 +35,23 @@ use crate::snapshot_tree::Hash32;
 /// Domain tag and FIPS 205 context of every approval.
 pub const QUORUM_DOMAIN_V3: &[u8] = b"OLY:CHECKPOINT:QUORUM:V3";
 
+/// Largest roster (distinct members) verification accepts, as in the producer.
+pub const MAX_ROSTER: usize = 16;
+
 /// Why a threshold and roster were refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CheckpointQuorumV3Error {
     #[error("checkpoint quorum roster needs at least two distinct members, got {0}")]
     RosterTooSmall(usize),
+    #[error("checkpoint quorum roster has {0} distinct members, over the maximum of 16")]
+    RosterTooLarge(usize),
     #[error("checkpoint quorum threshold {threshold} is outside 2..={roster_size}")]
     ThresholdOutOfRange { threshold: u32, roster_size: usize },
+    #[error("checkpoint quorum presents {approvals} approvals for a roster of {roster_size}")]
+    TooManyApprovals {
+        approvals: usize,
+        roster_size: usize,
+    },
 }
 
 impl CheckpointQuorumV3Error {
@@ -45,7 +59,9 @@ impl CheckpointQuorumV3Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::RosterTooSmall(_) => "roster_too_small",
+            Self::RosterTooLarge(_) => "roster_too_large",
             Self::ThresholdOutOfRange { .. } => "threshold_out_of_range",
+            Self::TooManyApprovals { .. } => "too_many_approvals",
         }
     }
 }
@@ -63,6 +79,10 @@ pub struct QuorumOutcome {
     pub valid_approvals: usize,
     pub threshold: u32,
     pub roster_size: usize,
+    /// Approvals naming a roster member already attempted; never verified.
+    pub duplicate_approvals: usize,
+    /// Approvals not examined because the threshold was already met.
+    pub not_checked: usize,
 }
 
 impl QuorumOutcome {
@@ -87,6 +107,9 @@ fn canonical_roster(
 fn check_bounds(threshold: u32, roster_size: usize) -> Result<(), CheckpointQuorumV3Error> {
     if roster_size < 2 {
         return Err(CheckpointQuorumV3Error::RosterTooSmall(roster_size));
+    }
+    if roster_size > MAX_ROSTER {
+        return Err(CheckpointQuorumV3Error::RosterTooLarge(roster_size));
     }
     if threshold < 2 || threshold as usize > roster_size {
         return Err(CheckpointQuorumV3Error::ThresholdOutOfRange {
@@ -126,6 +149,10 @@ pub fn quorum_v3_message(
 }
 
 /// Count the distinct roster members whose approval verifies.
+///
+/// One attempt per member, origin first, early exit at the threshold; caps
+/// are refused before any signature is checked. Identical counting and
+/// reason codes to the producer.
 pub fn verify_quorum_v3(
     checkpoint: &CheckpointV6,
     origin_key_id: &Hash32,
@@ -133,17 +160,37 @@ pub fn verify_quorum_v3(
     roster: &[[u8; slh_dsa::PUBLIC_KEY_LEN]],
     approvals: &[Approval],
 ) -> Result<QuorumOutcome, CheckpointQuorumV3Error> {
-    let message = quorum_v3_message(checkpoint, origin_key_id, threshold, roster)?;
     let members = canonical_roster(roster);
+    check_bounds(threshold, members.len())?;
+    if approvals.len() > members.len() {
+        return Err(CheckpointQuorumV3Error::TooManyApprovals {
+            approvals: approvals.len(),
+            roster_size: members.len(),
+        });
+    }
+    let message = quorum_v3_message(checkpoint, origin_key_id, threshold, &members)?;
+    let ordered: Vec<&Approval> = approvals
+        .iter()
+        .filter(|a| &a.key_id == origin_key_id)
+        .chain(approvals.iter().filter(|a| &a.key_id != origin_key_id))
+        .collect();
+    let mut attempted = BTreeSet::new();
     let mut counted = BTreeSet::new();
-    for approval in approvals {
+    let mut duplicate_approvals = 0usize;
+    let mut not_checked = 0usize;
+    for (index, approval) in ordered.iter().enumerate() {
+        if counted.len() >= threshold as usize {
+            not_checked = ordered.len() - index;
+            break;
+        }
         let Some(member) = members
             .iter()
             .find(|key| checkpoint_v6::key_id(key.as_slice()) == approval.key_id)
         else {
             continue;
         };
-        if counted.contains(member) {
+        if !attempted.insert(*member) {
+            duplicate_approvals += 1;
             continue;
         }
         if slh_dsa::verify_sha2_256s(member, &message, QUORUM_DOMAIN_V3, &approval.signature)
@@ -156,5 +203,7 @@ pub fn verify_quorum_v3(
         valid_approvals: counted.len(),
         threshold,
         roster_size: members.len(),
+        duplicate_approvals,
+        not_checked,
     })
 }

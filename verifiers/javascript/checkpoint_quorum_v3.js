@@ -16,10 +16,13 @@
 // message, so an approval is never a checkpoint signature and vice versa.
 //
 // The threshold and roster must come from the caller's pin, never from the
-// approvals. `2 <= M <= N` and `N >= 2` (after deduplication) are enforced:
-// a violation throws CheckpointQuorumV3Error with the producer's code
-// (`roster_too_small` or `threshold_out_of_range`). Malformed or invalid
-// approvals are not counted rather than thrown, as in the producer.
+// approvals. `2 <= M <= N <= 16` and `N >= 2` (after deduplication) are
+// enforced: a violation throws CheckpointQuorumV3Error with the producer's
+// code. More approvals than roster members is refused before any signature
+// is checked. Each member gets one attempt, the origin is attempted first,
+// and verification stops at the threshold, reporting duplicates and the
+// unexamined remainder. Malformed or invalid approvals are not counted
+// rather than thrown, as in the producer.
 "use strict";
 
 const { blake3 } = require("@noble/hashes/blake3.js");
@@ -28,6 +31,7 @@ const v6 = require("./checkpoint_v6.js");
 
 const QUORUM_DOMAIN_V3 = new TextEncoder().encode("OLY:CHECKPOINT:QUORUM:V3");
 const SUITE = new TextEncoder().encode(v6.PQ_SUITE);
+const MAX_ROSTER = 16;
 
 class CheckpointQuorumV3Error extends Error {
   constructor(code, message) {
@@ -82,6 +86,12 @@ function checkBounds(threshold, rosterSize) {
       `checkpoint quorum roster needs at least two distinct members, got ${rosterSize}`,
     );
   }
+  if (rosterSize > MAX_ROSTER) {
+    throw new CheckpointQuorumV3Error(
+      "roster_too_large",
+      `checkpoint quorum roster has ${rosterSize} distinct members, over the maximum of ${MAX_ROSTER}`,
+    );
+  }
   if (!Number.isInteger(threshold) || threshold < 2 || threshold > rosterSize) {
     throw new CheckpointQuorumV3Error(
       "threshold_out_of_range",
@@ -115,31 +125,57 @@ function approvalVerifies(member, message, signature) {
 
 /**
  * Count distinct roster members whose approval verifies. `approvals` is a
- * list of `{ keyId, signature }` (Uint8Arrays). Returns
- * `{ validApprovals, threshold, rosterSize, satisfied }`.
+ * list of `{ keyId, signature }` (Uint8Arrays). One attempt per member,
+ * origin first, early exit at the threshold. Returns
+ * `{ validApprovals, threshold, rosterSize, duplicateApprovals, notChecked,
+ * satisfied }`.
  */
 function verifyQuorumV3(cp, originKeyId, threshold, roster, approvals) {
-  const message = quorumV3Message(cp, originKeyId, threshold, roster);
   const members = canonicalRoster(roster);
+  checkBounds(threshold, members.length);
+  if (approvals.length > members.length) {
+    throw new CheckpointQuorumV3Error(
+      "too_many_approvals",
+      `checkpoint quorum presents ${approvals.length} approvals for a roster of ${members.length}`,
+    );
+  }
+  const message = quorumV3Message(cp, originKeyId, threshold, members);
   const ids = members.map((key) => v6.keyId(key));
+  const isOrigin = (a) => a.keyId instanceof Uint8Array && equal(a.keyId, originKeyId);
+  const ordered = [...approvals.filter(isOrigin), ...approvals.filter((a) => !isOrigin(a))];
+  const attempted = new Set();
   const counted = new Set();
-  for (const { keyId, signature } of approvals) {
+  let duplicateApprovals = 0;
+  let notChecked = 0;
+  for (let index = 0; index < ordered.length; index += 1) {
+    if (counted.size >= threshold) {
+      notChecked = ordered.length - index;
+      break;
+    }
+    const { keyId, signature } = ordered[index];
     const at = ids.findIndex((id) => keyId instanceof Uint8Array && equal(id, keyId));
     if (at < 0) continue;
     const hex = toHex(members[at]);
-    if (counted.has(hex)) continue;
+    if (attempted.has(hex)) {
+      duplicateApprovals += 1;
+      continue;
+    }
+    attempted.add(hex);
     if (approvalVerifies(members[at], message, signature)) counted.add(hex);
   }
   return {
     validApprovals: counted.size,
     threshold,
     rosterSize: members.length,
+    duplicateApprovals,
+    notChecked,
     satisfied: counted.size >= threshold,
   };
 }
 
 module.exports = {
   QUORUM_DOMAIN_V3,
+  MAX_ROSTER,
   CheckpointQuorumV3Error,
   quorumV3Message,
   verifyQuorumV3,

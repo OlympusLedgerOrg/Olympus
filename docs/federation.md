@@ -374,16 +374,21 @@ collects nothing), or per shard with
 `PATCH /admin/shards/{shard_id}/checkpoint-quorum-threshold`. Each gossip round, after pushing its newest checkpoint, the node:
 
 1. Pins `(M, roster)` once for that checkpoint. The roster is its own
-   checkpoint key plus every trusted peer's pinned key. With fewer than two
-   keys, or `M` larger than the roster, nothing is pinned and the next round
-   tries again.
+   checkpoint key plus trusted peers' pinned keys, capped at 16 distinct
+   members (`2 <= M <= N <= 16`); a larger federation pins a deterministic
+   witness subset including this node. With fewer than two keys, or `M`
+   larger than the roster, nothing is pinned and the next round tries again.
+   A legacy pin over the cap is retained as evidence and never truncated,
+   but nothing collects under it.
 2. Signs its own `OLY:CHECKPOINT:QUORUM:V3` approval, then asks roster peers
    (`POST /federation/checkpoint-cosign`) until `M` approvals count. A peer's
    approval counts only if it names that peer's pinned key ID and verifies.
 
 A node approves only a checkpoint it has already received through gossip
-and stored as verified from that signer, equal in every signed field, and
-not flagged as equivocation. It also refuses when it is not on the roster,
+and stored as `anchored_accepted` from that signer, equal in every signed
+field, and not flagged as equivocation. Counting gives each roster member
+one attempt, attempts the origin first, stops at `M`, and refuses more
+approvals than roster members before any signature is checked. It also refuses when it is not on the roster,
 or when the requester is not a trusted peer on the roster. Pins and
 approvals are insert-only (`checkpoint_quorum_pins_v3`,
 `checkpoint_quorum_approvals_v3`). Bundles do not export them yet.

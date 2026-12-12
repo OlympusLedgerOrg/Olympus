@@ -131,11 +131,13 @@ for (const c of v.cases) {
     const out = run(f);
     assert.strictEqual(out.validApprovals, c.expect_valid_approvals, `${c.name}: ${c.why}`);
     assert.strictEqual(out.satisfied, c.expect_satisfied, `${c.name}: ${c.why}`);
+    assert.strictEqual(out.duplicateApprovals, c.expect_duplicate_approvals, c.name);
+    assert.strictEqual(out.notChecked, c.expect_not_checked, c.name);
     assert.strictEqual(out.threshold, f.threshold, c.name);
   }
   n += 1;
 }
-assert.ok(n >= 19, "every case ran");
+assert.ok(n >= 24, "every case ran");
 
 // An approval is not a checkpoint signature: the origin's own approval does
 // not verify as its checkpoint signature (checkpoint message, checkpoint
