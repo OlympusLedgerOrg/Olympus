@@ -11,7 +11,14 @@
 //! * `GET /monitor/checkpoints` — recent signed checkpoints for one shard,
 //!   newest first (a "get-sth-history" equivalent).
 //! * `GET /monitor/checkpoints/latest` — the single latest signed checkpoint
-//!   for one shard (a "get-sth" equivalent). With `?anchor_size=N` it also
+//!   for one shard (a "get-sth" equivalent). Checkpoint rows are verified
+//!   before serving (Phase 3 PR-6): a malformed or unverifiable row — a
+//!   planted huge-`tree_size` row included — is skipped and logged, never
+//!   served, on latest, list, MMD and the membership proofs. Served rows
+//!   carry an in-body `anchoring` label, `"unanchored"` unless a
+//!   consistency proof is served with them; the server never claims
+//!   `"anchored"`, which only the caller's pin can establish. With
+//!   `?anchor_size=N` latest also
 //!   carries the consistency proof from size `N` to the latest size
 //!   (Phase 3 PR-2), served through the same budget as
 //!   `POST /federation/consistency-proof`; without it the response is
@@ -86,7 +93,9 @@ use crate::state::AppState;
 pub use checkpoint_authorities::{
     CheckpointAuthoritiesResponse, CheckpointAuthorityEntry, WINDOW_BOUNDS_INCLUSIVE,
 };
-pub use checkpoints::{CheckpointSummary, CheckpointsResponse, LatestCheckpointResponse};
+pub use checkpoints::{
+    CheckpointSummary, CheckpointsResponse, LatestCheckpointResponse, MonitorCheckpoint,
+};
 pub use mmd::MmdResponse;
 pub(crate) use proof::load_existence_witness;
 pub use proof::MonitorProofResponse;

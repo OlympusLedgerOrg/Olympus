@@ -11,8 +11,16 @@ import argparse
 import json
 import sys
 
+from .checkpoint_bundle import (
+    InvalidBundle,
+    MalformedBundle,
+    parse_anchor_pin,
+    parse_bundle_json,
+    verify_bundle,
+)
 from .client import OlympusClient, hash_file, scan
 from .proof import verify_against_manifest
+from .slh_dsa import OpenSSLVerificationError
 
 
 def _verify(args: argparse.Namespace) -> int:
@@ -31,6 +39,51 @@ def _verify(args: argparse.Namespace) -> int:
         return 0
     print(f"INVALID {label}: {verdict.value}")
     return 1
+
+
+def _verify_checkpoint(args: argparse.Namespace) -> int:
+    import re
+    from pathlib import Path
+
+    if not re.fullmatch(r"[0-9a-f]{128}", args.pq_public_key or ""):
+        print(
+            "ERROR: --pq-public-key must be 128 lowercase hexadecimal characters",
+            file=sys.stderr,
+        )
+        return 2
+    anchor_pin = None
+    if args.anchor is not None:
+        anchor_pin = parse_anchor_pin(args.anchor)
+        if anchor_pin is None:
+            print("ERROR: --anchor must be <size>:<64 lowercase hex>", file=sys.stderr)
+            return 2
+    if not Path(args.openssl).is_absolute():
+        print("ERROR: --openssl must be an absolute path", file=sys.stderr)
+        return 2
+    try:
+        text = Path(args.bundle).read_text(encoding="utf-8")
+    except OSError as e:
+        print(f"ERROR: cannot read bundle {args.bundle}: {e}", file=sys.stderr)
+        return 2
+    try:
+        result = verify_bundle(
+            parse_bundle_json(text),
+            bytes.fromhex(args.pq_public_key),
+            anchor_pin,
+            openssl=args.openssl,
+        )
+    except MalformedBundle as e:
+        print(f"MALFORMED: {e}", file=sys.stderr)
+        return 2
+    except InvalidBundle as e:
+        print(f"INVALID {e}", file=sys.stderr)
+        return 1
+    except OpenSSLVerificationError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+    for line in result.lines:
+        print(line)
+    return 0 if result.verdict == "VALID" else 3
 
 
 def _hash(args: argparse.Namespace) -> int:
@@ -71,6 +124,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--proof", required=True)
     p.add_argument("--manifest", required=True)
     p.set_defaults(func=_verify)
+
+    p = sub.add_parser(
+        "verify-checkpoint",
+        help="verify a checkpoint bundle (v7 anchored VALID exit 0; "
+        "UNANCHORED exit 3; INVALID exit 1; malformed exit 2)",
+    )
+    p.add_argument("--bundle", required=True)
+    p.add_argument("--pq-public-key", required=True)
+    p.add_argument("--anchor", help="pinned anchor <size>:<64 lowercase hex root>")
+    p.add_argument(
+        "--openssl",
+        required=True,
+        help="absolute path of a trusted OpenSSL 3.5+ executable",
+    )
+    p.set_defaults(func=_verify_checkpoint)
 
     p = sub.add_parser("hash", help="BLAKE3-hash a file")
     p.add_argument("file")

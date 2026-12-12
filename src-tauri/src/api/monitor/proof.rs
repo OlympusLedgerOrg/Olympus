@@ -52,6 +52,10 @@ pub struct MonitorProofResponse {
     /// under its own pinned (or local) checkpoint key. A fast-path hint only:
     /// recompute it.
     pub server_reports_valid: bool,
+    /// `"unanchored"`: the checkpoint is verified before serving, but
+    /// anchoring is established only by the caller's pin plus a
+    /// consistency proof (Phase 3 PR-6). Never `"anchored"` from here.
+    pub anchoring: &'static str,
 }
 
 pub(super) async fn get_proof(
@@ -114,5 +118,6 @@ pub(crate) async fn load_existence_witness(
         record_bits: ev.bits,
         checkpoint: ev.checkpoint.evidence(),
         server_reports_valid: ev.server_reports_valid,
+        anchoring: "unanchored",
     })
 }

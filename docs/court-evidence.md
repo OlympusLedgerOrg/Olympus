@@ -204,9 +204,13 @@ cargo run --release -- verify-canonicalization \
 # should be the key in force at the checkpoint's timestamp: the offline
 # verifier cannot check key validity windows.
 
-# 3. Verify a checkpoint bundle v6 with an independently trusted key.
+# 3. Verify a checkpoint bundle with an independently trusted key and a
+#    pinned anchor. VALID (exit 0) requires --anchor to match the bundle's
+#    carried anchor and the consistency proof to fold from it; without a
+#    pin, or for a legacy v6 bundle, the verdict is UNANCHORED (exit 3),
+#    never VALID. signed_at_unix is claimed-time.
 cd verifiers/javascript
-node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex>
+node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex> --anchor <size>:<64-lowercase-hex-root>
 
 # 4. RFC 3161 TSA receipt (no Olympus code involved)
 openssl ts -verify -in <rfc3161_receipt.tsr> \
@@ -242,8 +246,8 @@ the two bundle kinds carry different evidence:
   independently, not anything the bundle asserts about itself. Skipping it because step 3 printed "All JS-side checks
   passed" is a common operator error and a real evidentiary gap — step 3
   verifies a checkpoint, not a document.
-- **A checkpoint bundle v6** (steps 3–6). Step 3 completes the checkpoint
-  verification: a v6 bundle carries the one SLH-DSA signature (which also
+- **A checkpoint bundle** (steps 3–6). Step 3 completes the checkpoint
+  verification: a bundle carries the one SLH-DSA signature (which also
   covers the append transition and the SMT root), the append path from
   `prior_root`, the anchor hash and its Ed25519 signature (see
   [`checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md)), and

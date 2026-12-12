@@ -40,13 +40,13 @@ use axum::{
 use chrono::Utc;
 use serde::Serialize;
 
-use crate::anchoring::own_checkpoint::first_covering_for_shard;
+use crate::anchoring::own_checkpoint::first_covering_verified_for_shard;
 use crate::anchoring::CHECKPOINT_SCOPE_SHARD;
 use crate::api::ingest::snapshot_evidence::{fetch_snapshot_row, pending_detail};
 use crate::api::middleware::auth::RateLimit;
 use crate::state::AppState;
 
-use super::checkpoints::CheckpointSummary;
+use super::checkpoints::MonitorCheckpoint;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 
@@ -111,7 +111,7 @@ pub struct MmdResponse {
     /// (when it is `None`). Either way: how long has this record been
     /// waiting, or how long did it wait.
     pub elapsed_seconds: i64,
-    pub first_covering_checkpoint: Option<CheckpointSummary>,
+    pub first_covering_checkpoint: Option<MonitorCheckpoint>,
 }
 
 pub(super) async fn get_mmd_evidence(
@@ -168,13 +168,17 @@ pub(super) async fn get_mmd_evidence(
     let ingested_at_unix = row.ts.and_utc().timestamp();
     let mmd_seconds = state.mmd_policy.mmd_seconds;
 
-    let covering =
-        first_covering_for_shard(pool, CHECKPOINT_SCOPE_SHARD, &row.shard_id, snapshot_size)
-            .await
-            .map_err(|e| {
-                tracing::error!("monitor: get_mmd_evidence: {e}");
-                err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
-            })?;
+    let covering = first_covering_verified_for_shard(
+        pool,
+        CHECKPOINT_SCOPE_SHARD,
+        &row.shard_id,
+        snapshot_size,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!("monitor: get_mmd_evidence: {e}");
+        err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+    })?;
 
     let (elapsed_seconds, status, first_covering_checkpoint) = match covering {
         Some(cp) => {
@@ -185,7 +189,7 @@ pub(super) async fn get_mmd_evidence(
             // report a negative delay.
             let delay = (cp.checkpoint_timestamp - ingested_at_unix).max(0);
             let status = classify(true, delay, mmd_seconds);
-            (delay, status, Some(CheckpointSummary::from(cp)))
+            (delay, status, Some(MonitorCheckpoint::from(cp)))
         }
         None => {
             let elapsed = (Utc::now().timestamp() - ingested_at_unix).max(0);

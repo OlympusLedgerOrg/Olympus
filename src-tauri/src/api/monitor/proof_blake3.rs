@@ -68,6 +68,17 @@ pub struct MonitorBlake3ProofResponse {
     pub content_hash: String,
     pub shard_id: String,
     pub proof: Proof,
+    /// `"existence"` or `"non_existence"`, named in the body (Slice 4 M1):
+    /// a non-existence proof on this membership door is never reported
+    /// valid — absence is the authenticated route's claim, against its
+    /// own signed root.
+    pub proof_kind: &'static str,
+    /// Tree size of the checkpoint whose signed root this proof folds to,
+    /// as a decimal string (the checkpoint evidence carries it too; named
+    /// at the top level so the proof's root is never anonymous).
+    pub checkpoint_tree_size: String,
+    /// `"unanchored"` — see `MonitorProofResponse::anchoring`.
+    pub anchoring: &'static str,
     /// The `own_checkpoints.id` this proof is anchored to.
     pub checkpoint_id: String,
     /// The signed shard-subtree root the proof verifies against — NOT
@@ -135,7 +146,9 @@ pub(super) async fn get_blake3_proof(
         )
     })?;
 
-    let checkpoint = own_checkpoint::latest_for_shard(
+    // Verified-only (Phase 3 PR-6): a planted unverifiable row cannot
+    // shadow the signed checkpoint this proof folds to.
+    let checkpoint = own_checkpoint::latest_verified_for_shard(
         pool,
         anchoring::CHECKPOINT_SCOPE_SHARD,
         &identity.shard_id,
@@ -163,15 +176,26 @@ pub(super) async fn get_blake3_proof(
         }
     };
     let checkpoint_valid = checkpoint.verify_own().is_ok();
+    let proof_kind = match &proof {
+        Proof::Existence(_) => "existence",
+        Proof::NonExistence(_) => "non_existence",
+    };
 
     Ok(Json(MonitorBlake3ProofResponse {
         content_hash,
         shard_id: identity.shard_id,
         proof,
+        proof_kind,
+        checkpoint_tree_size: checkpoint.tree_size.to_string(),
+        anchoring: "unanchored",
         checkpoint_id: checkpoint.id.to_string(),
         blake3_smt_root: checkpoint.blake3_smt_root.clone(),
         checkpoint: checkpoint.evidence(),
-        server_reports_valid: proof_folds_to_shard_root && checkpoint_valid,
+        // Slice 4 M1: a non-existence proof folding to the signed root
+        // proves absence, not membership — never report it valid here.
+        server_reports_valid: proof_kind == "existence"
+            && proof_folds_to_shard_root
+            && checkpoint_valid,
     }))
 }
 
@@ -212,6 +236,13 @@ pub struct MonitorBlake3AbsenceResponse {
     pub record_id: String,
     pub version: u64,
     pub proof: Proof,
+    /// Always `"non_existence"` on this route, named so the claim's kind
+    /// travels with the body.
+    pub proof_kind: &'static str,
+    /// Tree size of the checkpoint whose signed root this absence folds to.
+    pub checkpoint_tree_size: String,
+    /// `"unanchored"` — see `MonitorProofResponse::anchoring`.
+    pub anchoring: &'static str,
     /// The `own_checkpoints.id` whose signed root this absence is relative to.
     pub checkpoint_id: String,
     /// The signed shard-subtree root the proof folds to — never `proof`'s own
@@ -336,6 +367,9 @@ pub(super) async fn get_blake3_absence_proof(
         record_id: query.record_id,
         version: query.version,
         proof,
+        proof_kind: "non_existence",
+        checkpoint_tree_size: checkpoint.tree_size.to_string(),
+        anchoring: "unanchored",
         checkpoint_id: checkpoint.id.to_string(),
         blake3_smt_root: checkpoint.blake3_smt_root.clone(),
         checkpoint: checkpoint.evidence(),

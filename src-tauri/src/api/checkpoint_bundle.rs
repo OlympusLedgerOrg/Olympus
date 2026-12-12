@@ -2,13 +2,22 @@
 //! bundle JSON documented in `docs/checkpoint-bundle-schema.md` and referenced
 //! by `docs/court-evidence.md` §3.
 //!
-//! Schema v6 (ADR-0048 step 4). A checkpoint covers one shard's BLAKE3
+//! Schema v7 (Phase 3 PR-5; checkpoint format 3, ADR-0048 step 4). A
+//! checkpoint covers one shard's BLAKE3
 //! snapshot tree and carries one signature, SLH-DSA-SHA2-256s over the three
 //! [`olympus_crypto::checkpoint_v6`] digests. The bundle carries the signed
 //! fields, the one-leaf append witness from `prior_root` to `snapshot_root`,
 //! the PQ signature, the Ed25519 signature over the external-anchor digest,
 //! and that digest. A verifier recomputes every digest itself; the `digests`
 //! block is a convenience it must not trust.
+//!
+//! With `?anchor_size=<n>` (`0` is genesis) the bundle is `anchoring:
+//! "anchored"` and carries a consistency proof from that size, generated
+//! through the shared proof-serving budget; without it the bundle is
+//! `anchoring: "unanchored"` with `consistency: null` — producible per
+//! decision D8, and labelled so the label travels with the artifact.
+//! Neither label is a verdict: VALID requires the verifier's own pinned
+//! anchor to match the carried anchor and the proof to fold.
 //!
 //! Numeric fields the cryptography commits to are strings, never JSON numbers,
 //! so JavaScript readers cannot round them. Rows from checkpoint formats 1-2
@@ -21,16 +30,19 @@
 //! [`assemble_checkpoint_bundle`] (verify every signed layer, then emit).
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
     Json, Router,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::anchoring::consistency_serving::{
+    bundle_anchor_root, serve_consistency_proof, ProofServingError,
+};
 use crate::anchoring::own_checkpoint::{OwnCheckpointRow, MALFORMED_ROW_REASON, PRE_BLAKE3_REASON};
-use crate::state::AppState;
+use crate::state::{AppState, RateLimitOrigin};
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 
@@ -39,9 +51,9 @@ fn err(status: StatusCode, detail: &str) -> ApiError {
 }
 
 /// The bundle schema identifier this producer emits.
-pub const BUNDLE_SCHEMA: &str = "olympus-checkpoint-bundle/v6";
+pub const BUNDLE_SCHEMA: &str = "olympus-checkpoint-bundle/v7";
 
-// ── Response schema (v6) ──────────────────────────────────────────────────────
+// ── Response schema (v7) ──────────────────────────────────────────────────────
 //
 // Mirrors `docs/checkpoint-bundle-schema.md`. Field names are stable wire
 // format; renaming any of them is a schema bump. They match
@@ -50,12 +62,28 @@ pub const BUNDLE_SCHEMA: &str = "olympus-checkpoint-bundle/v6";
 #[derive(Serialize)]
 pub struct CheckpointBundle {
     pub schema: &'static str,
+    /// `"anchored"` when `consistency` carries a proof, else
+    /// `"unanchored"`. A producer label, never a verdict.
+    pub anchoring: &'static str,
     pub checkpoint: CheckpointFields,
     pub append: AppendWitness,
     pub digests: DigestsBlock,
     pub pq_signature: PqSignatureBlock,
     pub ed25519: Ed25519Block,
     pub anchor_hash: AnchorHashBlock,
+    /// Consistency proof from the carried anchor, or `null`. The carried
+    /// `anchor_root` is evidence for a third party, not trust: verifiers
+    /// compare it against their own pin before folding.
+    pub consistency: Option<ConsistencyBlock>,
+}
+
+#[derive(Serialize)]
+pub struct ConsistencyBlock {
+    /// Decimal string, like every crypto-committed integer in the bundle.
+    pub anchor_size: String,
+    pub anchor_root: String,
+    pub nodes: Vec<String>,
+    pub digest: String,
 }
 
 #[derive(Serialize)]
@@ -115,14 +143,89 @@ pub struct AnchorHashBlock {
 
 // ── Handler ───────────────────────────────────────────────────────────────────
 
+#[derive(Deserialize)]
+struct BundleQuery {
+    /// Anchor size for the consistency proof (`0` is genesis). `i64` so
+    /// negative values reach handler validation (422), not a query-parse
+    /// rejection — the monitor `anchor_size` precedent.
+    #[serde(default)]
+    anchor_size: Option<i64>,
+}
+
 async fn get_checkpoint_bundle(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(query): Query<BundleQuery>,
     headers: HeaderMap,
 ) -> Result<Json<CheckpointBundle>, ApiError> {
     let pool = authorize_checkpoint_bundle_request(&state, &headers).await?;
     let row = load_checkpoint_bundle(pool, id).await?;
-    Ok(Json(assemble_checkpoint_bundle(row)?))
+    let consistency = match query.anchor_size {
+        None => None,
+        Some(anchor_size) => Some(generate_consistency(pool, &row, anchor_size).await?),
+    };
+    Ok(Json(assemble_checkpoint_bundle(row, consistency)?))
+}
+
+/// Generate the consistency proof from `anchor_size` to the bundle
+/// checkpoint's size through the shared proof-serving budget (admin
+/// export charges it too: one budget, every door). The anchor size must
+/// be anchor-plausible — genesis or a stored own-checkpoint size — or
+/// the export is refused `422` rather than emitting an unanchored
+/// bundle the caller asked to anchor.
+async fn generate_consistency(
+    pool: &sqlx::PgPool,
+    row: &OwnCheckpointRow,
+    anchor_size: i64,
+) -> Result<ConsistencyBlock, ApiError> {
+    let size = u64::try_from(row.tree_size).unwrap_or(0);
+    if anchor_size < 0 || anchor_size as u64 > size {
+        return Err(err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "anchor_size must satisfy 0 <= anchor_size <= checkpoint size.",
+        ));
+    }
+    let anchor_size = anchor_size as u64;
+    let map_err = |e: ProofServingError| match e {
+        ProofServingError::NotAvailable => err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "anchor_size is not anchor-plausible: no own checkpoint at that size for the shard.",
+        ),
+        ProofServingError::Invalid(m) => err(StatusCode::UNPROCESSABLE_ENTITY, &m),
+        ProofServingError::RateLimited => err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Consistency proof rate limit exceeded.",
+        ),
+        ProofServingError::Busy => err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Consistency proof generation busy; retry.",
+        ),
+        ProofServingError::Internal(m) => err(StatusCode::CONFLICT, &m),
+    };
+    let anchor_root = bundle_anchor_root(pool, &row.shard_id, anchor_size)
+        .await
+        .map_err(map_err)?
+        .ok_or_else(|| {
+            err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "anchor_size is not anchor-plausible: no own checkpoint at that size for the shard.",
+            )
+        })?;
+    let envelope = serve_consistency_proof(
+        pool,
+        RateLimitOrigin::Local,
+        &row.shard_id,
+        anchor_size,
+        size,
+    )
+    .await
+    .map_err(map_err)?;
+    Ok(ConsistencyBlock {
+        anchor_size: anchor_size.to_string(),
+        anchor_root,
+        nodes: envelope.nodes,
+        digest: envelope.digest,
+    })
 }
 
 /// Pool availability (`503`) then the admin gate. The pool check stays first:
@@ -158,7 +261,10 @@ async fn load_checkpoint_bundle(
     }
 }
 
-fn assemble_checkpoint_bundle(row: OwnCheckpointRow) -> Result<CheckpointBundle, ApiError> {
+fn assemble_checkpoint_bundle(
+    row: OwnCheckpointRow,
+    consistency: Option<ConsistencyBlock>,
+) -> Result<CheckpointBundle, ApiError> {
     let conflict = |e: String| err(StatusCode::CONFLICT, &e);
     let (Some(ed_pk), Some(ed_sig)) = (
         row.ed25519_pubkey_hex.clone(),
@@ -183,6 +289,11 @@ fn assemble_checkpoint_bundle(row: OwnCheckpointRow) -> Result<CheckpointBundle,
     let (leaf, siblings, bits) = row.append_witness().map_err(conflict)?;
     Ok(CheckpointBundle {
         schema: BUNDLE_SCHEMA,
+        anchoring: if consistency.is_some() {
+            "anchored"
+        } else {
+            "unanchored"
+        },
         checkpoint: CheckpointFields {
             id: row.id,
             format_version: crate::anchoring::own_checkpoint::FORMAT_VERSION.to_string(),
@@ -235,6 +346,7 @@ fn assemble_checkpoint_bundle(row: OwnCheckpointRow) -> Result<CheckpointBundle,
                             lp(signature)), where pq_message is the 32-byte message the \
                             SLH-DSA signature signs. See docs/checkpoint-bundle-schema.md.",
         },
+        consistency,
     })
 }
 

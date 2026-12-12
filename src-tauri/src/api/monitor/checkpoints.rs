@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use crate::anchoring::consistency_serving::{
     serve_consistency_proof, ConsistencyEnvelope, ProofServingError,
 };
-use crate::anchoring::own_checkpoint::{latest_for_shard, list_recent_for_shard, OwnCheckpointRow};
+use crate::anchoring::own_checkpoint::{
+    latest_verified_for_shard, list_recent_verified_for_shard, OwnCheckpointRow,
+};
 use crate::anchoring::CHECKPOINT_SCOPE_SHARD;
 use crate::api::ingest::sanitize_shard;
 use crate::api::middleware::auth::RateLimit;
@@ -75,11 +77,34 @@ impl From<OwnCheckpointRow> for CheckpointSummary {
     }
 }
 
+/// One monitor-served checkpoint plus its anchoring label. The label is
+/// always `"unanchored"` on list/MMD rows: the checkpoint is verified
+/// before serving (Phase 3 PR-6), but verification under this node's key
+/// is not anchoring — only the caller's own pin, checked against a
+/// consistency proof, establishes that. The label travels in the body so
+/// a client that ignores it has been told.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorCheckpoint {
+    #[serde(flatten)]
+    pub checkpoint: CheckpointSummary,
+    pub anchoring: &'static str,
+}
+
+impl From<OwnCheckpointRow> for MonitorCheckpoint {
+    fn from(r: OwnCheckpointRow) -> Self {
+        Self {
+            checkpoint: CheckpointSummary::from(r),
+            anchoring: "unanchored",
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointsResponse {
     pub shard_id: String,
-    pub checkpoints: Vec<CheckpointSummary>,
+    pub checkpoints: Vec<MonitorCheckpoint>,
 }
 
 #[derive(Deserialize)]
@@ -146,7 +171,7 @@ pub(super) async fn list_checkpoints(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let rows = list_recent_for_shard(pool, CHECKPOINT_SCOPE_SHARD, &query.shard_id, limit)
+    let rows = list_recent_verified_for_shard(pool, CHECKPOINT_SCOPE_SHARD, &query.shard_id, limit)
         .await
         .map_err(|e| {
             tracing::error!("monitor: list_checkpoints: {e}");
@@ -155,7 +180,7 @@ pub(super) async fn list_checkpoints(
 
     Ok(Json(CheckpointsResponse {
         shard_id: query.shard_id,
-        checkpoints: rows.into_iter().map(CheckpointSummary::from).collect(),
+        checkpoints: rows.into_iter().map(MonitorCheckpoint::from).collect(),
     }))
 }
 
@@ -172,7 +197,7 @@ pub(super) async fn latest_checkpoint(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let row = latest_for_shard(pool, CHECKPOINT_SCOPE_SHARD, &query.shard_id)
+    let row = latest_verified_for_shard(pool, CHECKPOINT_SCOPE_SHARD, &query.shard_id)
         .await
         .map_err(|e| {
             tracing::error!("monitor: latest_checkpoint: {e}");
