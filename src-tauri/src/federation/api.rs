@@ -548,10 +548,10 @@ pub fn admin_router() -> Router<AppState> {
     Router::new()
         .route(FEDERATION_PEERS, get(list_peers))
         .route(FEDERATION_PEERS, post(add_peer_handler))
-        .route(
-            FEDERATION_ANCHORS,
-            get(list_anchors_handler).post(set_anchor_handler),
-        )
+        // One method per `.route(...)` line: the admin_routes source scan
+        // only sees single-line registrations (same pattern as PEERS).
+        .route(FEDERATION_ANCHORS, get(list_anchors_handler))
+        .route(FEDERATION_ANCHORS, post(set_anchor_handler))
         .route(FEDERATION_PEER, delete(remove_peer_handler))
         .route(FEDERATION_PEER_TRUST, put(update_trust_handler))
         .route(FEDERATION_CHECKPOINTS, get(list_checkpoints))
