@@ -10,7 +10,7 @@ use axum::{
     http::{header, StatusCode},
     response::Response,
     routing::{delete, get, post, put},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -20,12 +20,15 @@ use super::equivocation;
 use super::peer::{self, AddPeerError, AddPeerRequest, UpdateTrustRequest};
 use super::smt_reconcile::reconcile_smt_handler as reconcile_smt;
 use crate::anchoring::anchor_store::{self, CheckpointAnchor};
+use crate::anchoring::consistency_serving::{
+    serve_consistency_proof, ConsistencyEnvelope, MAX_CONSISTENCY_PROOF_REQUEST_BYTES,
+};
 use crate::api::admin_routes::{
     FEDERATION_ANCHORS, FEDERATION_CHECKPOINTS, FEDERATION_IDENTITY_ROTATE, FEDERATION_PEER,
     FEDERATION_PEERS, FEDERATION_PEER_TRUST, FEDERATION_SMT_RECONCILE, FEDERATION_STATUS,
 };
 use crate::api::middleware::auth::AuthenticatedKey;
-use crate::state::AppState;
+use crate::state::{AppState, RateLimitOrigin};
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 
@@ -400,6 +403,63 @@ async fn federation_status(
     })))
 }
 
+/// `POST /federation/consistency-proof` request: three small fields.
+/// Sizes are `i64` so negative values reach handler validation (422)
+/// instead of an extractor parse rejection.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConsistencyProofRequest {
+    shard_id: String,
+    prior_size: i64,
+    size: i64,
+}
+
+/// POST /federation/consistency-proof — serve the consistency proof
+/// `prior_size -> size` for one of this node's own checkpoints
+/// (Phase 3 PR-2, serving only; acceptance does not require proofs
+/// until PR-3).
+///
+/// No signer authentication for soundness (plan §1): the nodes fold to
+/// the requester's pinned anchor root and the signed checkpoint root,
+/// or they do not. The envelope carries no `prior_root` — the
+/// requester's pin supplies it. Abuse is bounded by the shared proof
+/// budget in `anchoring::consistency_serving` (separate rate bucket,
+/// generation semaphore, cache), charged explicitly here so the local
+/// door pays too. Only checkpoint sizes are served: `size` must be a
+/// stored own-checkpoint size and `prior_size` anchor-plausible
+/// (0 or a stored own-checkpoint size).
+async fn consistency_proof(
+    State(state): State<AppState>,
+    origin: Option<Extension<RateLimitOrigin>>,
+    Json(req): Json<ConsistencyProofRequest>,
+) -> Result<Json<ConsistencyEnvelope>, ApiError> {
+    let pool = db_or_503(&state)?;
+    let prior_size = u64::try_from(req.prior_size)
+        .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "prior_size must be >= 0"))?;
+    let size = u64::try_from(req.size)
+        .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "size must be >= 0"))?;
+    let origin = origin
+        .map(|Extension(o)| o)
+        .unwrap_or(RateLimitOrigin::Local);
+    serve_consistency_proof(pool, origin, &req.shard_id, prior_size, size)
+        .await
+        .map(Json)
+        .map_err(|e| {
+            if matches!(
+                e,
+                crate::anchoring::consistency_serving::ProofServingError::Internal(_)
+            ) {
+                tracing::error!("federation consistency-proof: {e}");
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "consistency proof unavailable",
+                )
+            } else {
+                err(e.status_code(), &e.to_string())
+            }
+        })
+}
+
 // ── Routers ─────────────────────────────────────────────────────────────────
 
 /// Routes exposed on the Tor hidden service (peer-facing).
@@ -418,6 +478,11 @@ pub fn tor_router() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(super::gossip::MAX_CHECKPOINT_BYTES)),
         )
         .route("/federation/checkpoint/latest", get(get_latest_checkpoint))
+        .route(
+            "/federation/consistency-proof",
+            post(consistency_proof)
+                .layer(DefaultBodyLimit::max(MAX_CONSISTENCY_PROOF_REQUEST_BYTES)),
+        )
         .route(
             "/federation/cosign",
             post(super::cosign::cosign_credential)

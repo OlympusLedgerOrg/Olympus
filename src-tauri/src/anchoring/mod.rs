@@ -40,6 +40,7 @@ use uuid::Uuid;
 pub mod anchor_store;
 pub mod api;
 pub mod checkpoint_pq;
+pub mod consistency_serving;
 pub mod cron;
 pub mod http_limits;
 pub mod ots;
