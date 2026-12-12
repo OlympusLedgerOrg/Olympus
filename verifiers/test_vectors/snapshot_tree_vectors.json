@@ -571,6 +571,18 @@
       "root": "7e3287c700d426a2c851959383867e2a8855d471a8bed64086157e906a979767",
       "shard_id": "files",
       "size": 8
+    },
+    {
+      "digest": "8751d540033a82fafbb0bda5363e8f3deb580e6620ccfbf96bf050aa1a5b7232",
+      "expect_error": "prior_root_mismatch",
+      "expect_valid": false,
+      "nodes": [],
+      "note": "size 0 to 0 with a non-empty prior root",
+      "prior_root": "0000000000000000000000000000000000000000000000000000000000000000",
+      "prior_size": 0,
+      "root": "0000000000000000000000000000000000000000000000000000000000000000",
+      "shard_id": "files",
+      "size": 0
     }
   ],
   "depth": 20,

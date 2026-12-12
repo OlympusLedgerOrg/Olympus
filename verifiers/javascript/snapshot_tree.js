@@ -296,6 +296,14 @@ function verifyConsistency(shardId, priorSize, priorRoot, size, root, nodes, dig
     );
   }
   if (priorNumber === sizeNumber) {
+    // The empty proof never folds, so a size-0 prior root is checked
+    // against the canonical empty root here, not left to the fold.
+    if (
+      priorNumber === 0 &&
+      !equal(hash32(priorRoot, "priorRoot"), emptyHashes()[SNAPSHOT_DEPTH])
+    ) {
+      throw new SnapshotTreeError("prior_root_mismatch", "size-0 prior root is not the empty root");
+    }
     if (!equal(hash32(priorRoot, "priorRoot"), hash32(root, "root"))) {
       throw new SnapshotTreeError("root_mismatch", "equal sizes, different roots");
     }

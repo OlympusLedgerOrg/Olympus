@@ -2,6 +2,7 @@
 //! commitment opening, quorum). Pure code-motion from `credentials/mod.rs`.
 
 use axum::{
+    body::Bytes,
     extract::{Path, State},
     http::StatusCode,
     Json,
@@ -18,6 +19,62 @@ use super::issue::OpeningPayload;
 use super::pq::{QuorumV3Status, Statement};
 use super::types::CredentialRow;
 use super::{db_err, db_or_503, err, ApiError};
+
+/// Route body cap for `POST /credentials/{id}/verify` (audit Slice 10 M1).
+///
+/// The only legitimate body is an optional commitment opening: two
+/// decimal field elements (`m`, `r`, each <= 77 digits), which
+/// serializes to under 250 bytes; the common case sends no body at all.
+/// 4 KiB leaves >16x headroom while refusing the 128 MiB global
+/// allowance this anonymous Tor route previously inherited.
+pub(super) const CREDENTIAL_VERIFY_BODY_LIMIT: usize = 4 * 1024;
+
+/// Concurrent credential verifications (local and Tor share the inner
+/// handler, so they share the budget). Each admitted request can run
+/// up to ~12 SLH-DSA verifications (issuer, revocation, quorum
+/// approvals) synchronously; the rate limit bounds requests per
+/// minute, not how many run at once.
+const MAX_CONCURRENT_CREDENTIAL_VERIFICATIONS: usize = 4;
+static CREDENTIAL_VERIFY_PERMITS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_CONCURRENT_CREDENTIAL_VERIFICATIONS);
+const CREDENTIAL_VERIFY_QUEUE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn acquire_verify_permit(
+    permits: &tokio::sync::Semaphore,
+    queue_timeout: std::time::Duration,
+) -> Result<tokio::sync::SemaphorePermit<'_>, ApiError> {
+    tokio::time::timeout(queue_timeout, permits.acquire())
+        .await
+        .map_err(|_| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Credential verification queue is full; retry shortly.",
+            )
+        })?
+        .map_err(|_| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Credential verification is unavailable.",
+            )
+        })
+}
+
+/// Parse the optional verify body. Empty means "no opening" (the common
+/// case); anything else must be the JSON opening object. This replaces
+/// `Option<Json<VerifyRequest>>`, whose extractor swallows every
+/// rejection — including the route body limit's 413 — as `None`, which
+/// would have let an oversized body proceed as a bodyless verify.
+fn parse_verify_body(body: &Bytes) -> Result<VerifyRequest, ApiError> {
+    if body.is_empty() {
+        return Ok(VerifyRequest::default());
+    }
+    serde_json::from_slice(body).map_err(|_| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "body must be empty or a JSON object with an optional 'opening'",
+        )
+    })
+}
 
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct VerifyRequest {
@@ -81,7 +138,7 @@ pub(super) async fn verify_credential(
     auth: AuthenticatedKey,
     _rl: RateLimit,
     Path(id): Path<String>,
-    body: Option<Json<VerifyRequest>>,
+    body: Bytes,
 ) -> Result<Json<VerifyResponse>, ApiError> {
     if !auth.has_scope("verify") && !auth.has_scope("read") && !auth.has_scope("admin") {
         return Err(err(
@@ -100,7 +157,7 @@ pub(super) async fn verify_credential_public(
     State(state): State<AppState>,
     _rl: RateLimit,
     Path(id): Path<String>,
-    body: Option<Json<VerifyRequest>>,
+    body: Bytes,
 ) -> Result<Json<VerifyResponse>, ApiError> {
     verify_credential_inner(state, id, body).await
 }
@@ -108,9 +165,14 @@ pub(super) async fn verify_credential_public(
 async fn verify_credential_inner(
     state: AppState,
     id: String,
-    body: Option<Json<VerifyRequest>>,
+    body: Bytes,
 ) -> Result<Json<VerifyResponse>, ApiError> {
-    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let req = parse_verify_body(&body)?;
+    // Bound concurrent DB + SLH-DSA work before either starts. The permit
+    // is held for the whole handler, so a request timeout dropping this
+    // future is the only early release.
+    let _permit =
+        acquire_verify_permit(&CREDENTIAL_VERIFY_PERMITS, CREDENTIAL_VERIFY_QUEUE_TIMEOUT).await?;
     let pool = db_or_503(&state)?;
 
     let row: CredentialRow = sqlx::query_as("SELECT * FROM key_credentials WHERE id = $1")
@@ -440,5 +502,57 @@ mod tests {
     fn commit_mismatch_or_bad_signature_is_invalid() {
         assert!(!overall_valid(false, true, true, false, false, None, None));
         assert!(!overall_valid(true, false, true, false, false, None, None));
+    }
+}
+
+#[cfg(test)]
+mod body_cap_tests {
+    use super::*;
+
+    #[test]
+    fn largest_legitimate_opening_fits_well_under_the_cap() {
+        // Two maximal decimal field elements (77 digits each).
+        let body = serde_json::json!({
+            "opening": { "m": "9".repeat(77), "r": "9".repeat(77) }
+        });
+        let serialized = serde_json::to_vec(&body).expect("serializes");
+        assert!(
+            serialized.len() * 8 < CREDENTIAL_VERIFY_BODY_LIMIT,
+            "legitimate opening is {} bytes, cap is {CREDENTIAL_VERIFY_BODY_LIMIT}",
+            serialized.len()
+        );
+        let parsed = parse_verify_body(&Bytes::from(serialized)).expect("parses");
+        assert!(parsed.opening.is_some());
+    }
+
+    #[test]
+    fn empty_body_means_no_opening_and_malformed_body_is_refused() {
+        let parsed = parse_verify_body(&Bytes::new()).expect("empty body is legitimate");
+        assert!(parsed.opening.is_none());
+        let refused = parse_verify_body(&Bytes::from_static(b"not json"))
+            .expect_err("malformed body must not silently become a bodyless verify");
+        assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn verify_permit_bounds_concurrency_and_times_out() {
+        let permits = tokio::sync::Semaphore::new(2);
+        let _first = acquire_verify_permit(&permits, std::time::Duration::from_secs(1))
+            .await
+            .expect("first permit");
+        let second = acquire_verify_permit(&permits, std::time::Duration::from_secs(1))
+            .await
+            .expect("second permit");
+        let refused = acquire_verify_permit(&permits, std::time::Duration::from_millis(10)).await;
+        assert_eq!(
+            refused
+                .expect_err("third concurrent verify must queue out")
+                .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        drop(second);
+        let _third = acquire_verify_permit(&permits, std::time::Duration::from_secs(1))
+            .await
+            .expect("permit frees when a verification finishes");
     }
 }

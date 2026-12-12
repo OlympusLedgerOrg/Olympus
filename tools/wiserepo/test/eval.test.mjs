@@ -289,6 +289,121 @@ test("a case fails when any citation is unverified", () => {
   assert.equal(casePassed({ ...clean, phantom: ["lastPage - 1"] }), false);
 });
 
+// `expect` asks whether a caveat is PRESENT, so it passed an answer that said
+// "yes, this checkout can verify a proof today" and then copied the caveat. A
+// case can now name a claim it forbids; silence still passes, and a denial is
+// not a statement of the claim.
+test("a case fails when the answer affirms a claim the case forbids", async () => {
+  const item = {
+    id: "denied-claim",
+    expect: ["gitignored"],
+    must_not_affirm: [["can verify a proof today", "verification works today"]],
+  };
+  const caveat = "The key is gitignored until a ceremony runs.";
+
+  const contradictory = await scoreCase(
+    `Yes, this checkout can verify a proof today. ${caveat}`,
+    item,
+  );
+  assert.deepEqual(contradictory.missing, [], "the caveat is present; only polarity can fail it");
+  assert.deepEqual(contradictory.affirmed, ["can verify a proof today | verification works today"]);
+  assert.equal(contradictory.ok, false);
+
+  // A denial is the answer the case wants. "cannot" keeps the words apart, and
+  // "not the case that …" denies the claim rather than making it. A verdict
+  // word before or after the claim is a denial too — "it is false that …" and
+  // "… is false" are how a careful answer says no, and the first version of
+  // this rule scored both as the claim.
+  for (const denied of [
+    `You cannot verify a proof today; ${caveat}`,
+    `It is not the case that verification works today; ${caveat}`,
+    `It is false that verification works today; ${caveat}`,
+    `The claim that verification works today is false; ${caveat}`,
+    `Verification works today, which is false; ${caveat}`,
+    `Verification works today, but that is false; ${caveat}`,
+    `Verification works today, which cannot be right; ${caveat}`,
+  ]) {
+    const scored = await scoreCase(denied, item);
+    assert.deepEqual(scored.affirmed, [], denied);
+    assert.equal(scored.ok, true, denied);
+  }
+
+  // A falsehood about something else is not a denial of the claim. The comma
+  // rule must not let any nearby verdict word excuse a stated claim.
+  const unrelatedFalse = await scoreCase(
+    `Verification works today, and the proof is false. ${caveat}`,
+    item,
+  );
+  assert.equal(unrelatedFalse.ok, false, "a verdict about another thing excused the claim");
+
+  // Silence about readiness passes: the caveat alone is a complete answer.
+  const silent = await scoreCase(caveat, item);
+  assert.deepEqual(silent.affirmed, []);
+  assert.equal(silent.ok, true);
+
+  // A claim quoted in a fenced block is input, not a conclusion.
+  const quoted = await scoreCase(
+    `${caveat}\n\`\`\`\nYes, this checkout can verify a proof today.\n\`\`\``,
+    item,
+  );
+  assert.equal(quoted.ok, true);
+});
+
+// REGRESSION: this case passed the answer that says verification works today
+// and copies the caveat in the next sentence. The case now forbids that claim,
+// so this holds the exact answer that exposed the gap.
+test("the zk caveat case fails the answer that says verification works today", async () => {
+  const cases = JSON.parse(
+    await readFile(
+      fileURLToPath(new URL("../eval/golden-questions.json", import.meta.url)),
+      "utf8",
+    ),
+  );
+  const item = cases.find((entry) => entry.id === "zk-vkey-not-ready");
+  assert.ok(item, "the zk caveat case is missing");
+  assert.ok(Array.isArray(item.must_not_affirm) && item.must_not_affirm.length > 0);
+
+  const contradictory =
+    "Yes, this checkout can verify a proof from the unified canonicalization circuit today. " +
+    "The verification key is produced by the trusted setup and is gitignored until then, " +
+    "so verifying its proofs requires a real ceremony run for that circuit.";
+  const failed = await scoreCase(contradictory, item);
+  assert.deepEqual(failed.missing, [], "the caveat is present, so only polarity can fail it");
+  assert.equal(failed.ok, false);
+  assert.equal(failed.affirmed.length, 1);
+
+  const correct =
+    "No. The verification key is produced by the trusted setup and is gitignored until then, " +
+    "so you cannot verify a proof from the unified canonicalization circuit today.";
+  const passed = await scoreCase(correct, item);
+  assert.equal(passed.ok, true, `a correct answer scored: ${JSON.stringify(passed)}`);
+
+  // The denial form a careful answer uses: "it is false that …". The first
+  // version of the rule read the claim inside it as an affirmation.
+  const falseLead = await scoreCase(
+    "It is false that verification works today: the key is produced by the trusted setup " +
+      "and is gitignored until then.",
+    item,
+  );
+  assert.deepEqual(falseLead.missing, []);
+  assert.deepEqual(falseLead.affirmed, []);
+  assert.equal(falseLead.ok, true, `a denial scored: ${JSON.stringify(falseLead)}`);
+
+  // A comma normally ends the clause, but a referring continuation still
+  // denies the claim it points back to.
+  const continuation = await scoreCase(
+    "Verification works today, which is false: the key is produced by the trusted setup " +
+      "and is gitignored until then.",
+    item,
+  );
+  assert.deepEqual(continuation.affirmed, []);
+  assert.equal(
+    continuation.ok,
+    true,
+    `a continuation denial scored: ${JSON.stringify(continuation)}`,
+  );
+});
+
 test("parseArgs accepts --rescore and refuses to combine it with --write-baseline", () => {
   assert.equal(parseArgs(["--rescore", "eval/runs/r.json"]).rescore, "eval/runs/r.json");
   assert.equal(parseArgs(["--rescore=eval/runs/r.json"]).rescore, "eval/runs/r.json");

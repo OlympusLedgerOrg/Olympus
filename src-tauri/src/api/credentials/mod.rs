@@ -49,6 +49,7 @@
 //! * [`types`] — `CredentialRow` / `CredentialView`
 
 use axum::{
+    extract::DefaultBodyLimit,
     http::StatusCode,
     routing::{get, post},
     Json, Router,
@@ -140,9 +141,9 @@ pub(crate) use types::details_expired;
 use issue::issue_credential;
 use read::{get_credential, list_credentials};
 use revoke::revoke_credential;
-use verify::verify_credential;
 #[cfg(feature = "federation")]
 use verify::verify_credential_public;
+use verify::{verify_credential, CREDENTIAL_VERIFY_BODY_LIMIT};
 
 // ── Router ──────────────────────────────────────────────────────────────────
 
@@ -151,7 +152,10 @@ pub fn router() -> Router<AppState> {
         .route("/credentials", post(issue_credential).get(list_credentials))
         .route("/credentials/{id}", get(get_credential))
         .route("/credentials/{id}/revoke", post(revoke_credential))
-        .route("/credentials/{id}/verify", post(verify_credential))
+        .route(
+            "/credentials/{id}/verify",
+            post(verify_credential).layer(DefaultBodyLimit::max(CREDENTIAL_VERIFY_BODY_LIMIT)),
+        )
 }
 
 /// Public transparency subset of credential routes mounted on the federation
@@ -167,5 +171,66 @@ pub fn router() -> Router<AppState> {
 /// to genuinely-public transparency.
 #[cfg(feature = "federation")]
 pub fn public_router() -> Router<AppState> {
-    Router::new().route("/credentials/{id}/verify", post(verify_credential_public))
+    Router::new().route(
+        "/credentials/{id}/verify",
+        post(verify_credential_public).layer(DefaultBodyLimit::max(CREDENTIAL_VERIFY_BODY_LIMIT)),
+    )
+}
+
+/// Audit Slice 10 M1: the Tor credential-verify route must refuse an
+/// oversized body at the extractor (413, before parse/DB/SLH-DSA work),
+/// while legitimate bodies — empty, or a maximal opening — reach the
+/// handler. The poolless test state answers 503, which only a routed,
+/// admitted request gets.
+#[cfg(all(test, feature = "federation"))]
+mod federation_router_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    async fn status_of(body: Body) -> StatusCode {
+        public_router()
+            .with_state(AppState::new(None))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/credentials/cred-1/verify")
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .expect("request builds"),
+            )
+            .await
+            .expect("router is infallible")
+            .status()
+    }
+
+    #[tokio::test]
+    async fn credential_verify_route_caps_body_before_handler() {
+        assert_eq!(
+            status_of(Body::empty()).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "bodyless verify is legitimate and must reach the handler"
+        );
+
+        let opening = serde_json::json!({
+            "opening": { "m": "9".repeat(77), "r": "9".repeat(77) }
+        })
+        .to_string();
+        assert_eq!(
+            status_of(Body::from(opening)).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "maximal legitimate opening must reach the handler"
+        );
+
+        let oversized = serde_json::json!({
+            "opening": { "m": "9".repeat(CREDENTIAL_VERIFY_BODY_LIMIT), "r": "1" }
+        })
+        .to_string();
+        assert_eq!(
+            status_of(Body::from(oversized)).await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "oversized credential-verify body must be refused before the handler"
+        );
+    }
 }
