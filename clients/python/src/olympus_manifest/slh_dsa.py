@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Olympus Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Opt-in verification of pure SLH-DSA-SHA2-256s using OpenSSL 3.5+."""
+"""Opt-in verification of pure SLH-DSA-SHA2-256s (and the bundle Ed25519
+leg) using a trusted OpenSSL 3.5+ executable."""
 
 import subprocess
 from pathlib import Path
@@ -233,4 +234,74 @@ def verify_sbt_revoke_pq(
     message = sbt_pq_revoke_message(key_id, commit_id, revoked_at_unix)
     return verify_slh_dsa_sha2_256s(
         public_key, message, signature, _SBT_REVOKE_CONTEXT, openssl=openssl
+    )
+
+
+# SubjectPublicKeyInfo for Ed25519 (1.3.101.112): fixed 12-byte prefix,
+# then the 32 raw public-key bytes.
+_ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+
+def verify_ed25519(
+    public_key: bytes,
+    message: bytes,
+    signature: bytes,
+    *,
+    openssl: Union[str, Path],
+) -> bool:
+    """Verify an Ed25519 signature via the caller's trusted OpenSSL.
+
+    Returns False for an invalid signature (including a public key
+    OpenSSL refuses to load) and raises
+    :class:`OpenSSLVerificationError` on backend failure, never a
+    verdict. OpenSSL's Ed25519 verification is strict RFC 8032.
+    """
+    if not isinstance(public_key, bytes) or len(public_key) != 32:
+        raise ValueError("Ed25519 public key must be 32 bytes")
+    if not isinstance(signature, bytes) or len(signature) != 64:
+        raise ValueError("Ed25519 signature must be 64 bytes")
+    executable = Path(openssl)
+    if not executable.is_absolute():
+        raise ValueError("OpenSSL executable path must be absolute")
+
+    with TemporaryDirectory(prefix="olympus-ed25519-") as directory:
+        root = Path(directory)
+        key_file = root / "key.der"
+        message_file = root / "message.bin"
+        signature_file = root / "signature.bin"
+        key_file.write_bytes(_ED25519_SPKI_PREFIX + public_key)
+        message_file.write_bytes(message)
+        signature_file.write_bytes(signature)
+        command = [
+            str(executable),
+            "pkeyutl",
+            "-verify",
+            "-pubin",
+            "-keyform",
+            "DER",
+            "-inkey",
+            str(key_file),
+            "-rawin",
+            "-in",
+            str(message_file),
+            "-sigfile",
+            str(signature_file),
+        ]
+        try:
+            result = subprocess.run(
+                command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10
+            )
+        except (OSError, subprocess.TimeoutExpired, NotImplementedError) as exc:
+            raise OpenSSLVerificationError("Could not run OpenSSL for Ed25519") from exc
+
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1 and result.stdout.strip() == b"Signature Verification Failure":
+        return False
+    # A bundle-named key OpenSSL cannot load is an invalid signature leg,
+    # not a backend failure: the key is attacker-chosen evidence.
+    if b"Could not read key" in result.stderr or b"Unable to load" in result.stderr:
+        return False
+    raise OpenSSLVerificationError(
+        f"OpenSSL could not verify Ed25519 (exit {result.returncode})."
     )
