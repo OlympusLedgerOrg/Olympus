@@ -7,12 +7,14 @@
  * canonicalized first (ADR-0045 step 5), so its ledger hash is BLAKE3 over the
  * canonical form and two encodings of one JSON value share one record.
  *
- * A redaction upload (one sent with `original_hash`) is never canonicalized,
- * so a redacted JSON file is recorded under its raw hash. That is why the raw
- * hash is always returned for declared JSON, and why JSON that ingest would
- * refuse to canonicalize (malformed, or over the size cap) still resolves:
- * with the raw hash and the `refusal` reason, rather than rejecting, so the
- * file can still be looked up or committed as a redaction.
+ * A verified redaction upload (one whose `original_hash` resolves to a
+ * committed record in the shard) is never canonicalized, so a redacted JSON
+ * file is recorded under its raw hash; an unresolvable `original_hash` is
+ * refused, and the size cap applies regardless of the label. That is why
+ * the raw hash is always returned for declared JSON, and why JSON that
+ * ingest would refuse to canonicalize (malformed, or over the size cap)
+ * still resolves: with the raw hash and the `refusal` reason, rather than
+ * rejecting, so the file can still be looked up or committed as a redaction.
  */
 
 import { hashBytes, hashFile } from "./blake3";
@@ -32,7 +34,7 @@ export interface LedgerFileHash {
   rawHash?: string;
   /**
    * Set when the file declares JSON but ingest would refuse to canonicalize it
-   * (`422`/`413` without `original_hash`). `hash` is then the raw-bytes hash,
+   * (`422` without a resolvable `original_hash`; `413` over the cap regardless). `hash` is then the raw-bytes hash,
    * which is what a redaction upload of the file is recorded under.
    */
   refusal?: string;

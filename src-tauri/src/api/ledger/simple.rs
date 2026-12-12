@@ -221,6 +221,7 @@ pub(super) async fn simple_document_ingest(
             StatusCode::OK,
             Json(SimpleIngestionResponse {
                 status: "exists",
+                anchored: false,
                 commit_id: upsert_row.commit_id,
                 doc_hash: upsert_row.doc_hash,
                 shard_id: upsert_row.shard_id,
@@ -228,7 +229,7 @@ pub(super) async fn simple_document_ingest(
                     .epoch_timestamp
                     .format("%Y-%m-%dT%H:%M:%S")
                     .to_string(),
-                message: "Document already recorded in the ledger.".to_owned(),
+                message: "Document already recorded (UNANCHORED — no checkpoint covers simple-ledger commits; this is not a verified ledger record).".to_owned(),
                 steps,
             }),
         ));
@@ -236,7 +237,7 @@ pub(super) async fn simple_document_ingest(
 
     steps.push(IngestionStep {
         step: 3,
-        label: "Recorded in ledger".to_owned(),
+        label: "Recorded (unanchored)".to_owned(),
         status: "ok",
         detail: format!("Commit ID: {}", upsert_row.commit_id),
     });
@@ -278,11 +279,12 @@ pub(super) async fn simple_document_ingest(
         StatusCode::CREATED,
         Json(SimpleIngestionResponse {
             status: "success",
+            anchored: false,
             commit_id: upsert_row.commit_id,
             doc_hash: upsert_row.doc_hash,
             shard_id: DEFAULT_SHARD.to_owned(),
             epoch: now.format("%Y-%m-%dT%H:%M:%S").to_string(),
-            message: "Document recorded successfully in the ledger.".to_owned(),
+            message: "Document recorded (UNANCHORED — no checkpoint covers simple-ledger commits; this is not a verified ledger record).".to_owned(),
             steps,
         }),
     ))
@@ -366,31 +368,81 @@ pub(super) async fn simple_document_verify(
         ));
     };
 
-    Ok(Json(match row {
+    Ok(Json(simple_verification_response(row)))
+}
+
+/// Build the simple-verify verdict for a looked-up row.
+///
+/// Audit Slice 6 H1: a `doc_commits` row is never checkpointed, so its
+/// presence — honest or planted — proves nothing anchored. The verdict is
+/// therefore never verified: a present row is `unanchored`, an absent one
+/// `not_found`, whatever `merkle_root` the row claims. Anchored
+/// verification is the checkpointed ingest + monitor-proof path.
+fn simple_verification_response(row: Option<DocCommitRow>) -> SimpleVerificationResponse {
+    match row {
         Some(r) => SimpleVerificationResponse {
-            verified: true,
+            verified: false,
+            anchored: false,
+            verdict: "unanchored",
             commit_id: Some(r.commit_id),
             doc_hash: Some(r.doc_hash),
             epoch: Some(r.epoch_timestamp.format("%Y-%m-%dT%H:%M:%S").to_string()),
             shard_id: Some(r.shard_id),
             merkle_root: r.merkle_root,
-            message: "Document verified — this record exists in the ledger.".to_owned(),
+            message: "UNANCHORED — a simple-ledger row exists for this document, but no checkpoint covers simple-ledger commits, so this is not a verified ledger record."
+                .to_owned(),
         },
         None => SimpleVerificationResponse {
             verified: false,
+            anchored: false,
+            verdict: "not_found",
             commit_id: None,
             doc_hash: None,
             epoch: None,
             shard_id: None,
             merkle_root: None,
-            message: "Document not found in the ledger.".to_owned(),
+            message: "Document not found in the simple ledger.".to_owned(),
         },
-    }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn planted_row(merkle_root: Option<String>) -> DocCommitRow {
+        DocCommitRow {
+            id: "row".to_owned(),
+            request_id: None,
+            doc_hash: "77".repeat(32),
+            commit_id: "0xdeadbeef".to_owned(),
+            epoch_timestamp: chrono::NaiveDate::from_ymd_opt(2020, 1, 1)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+            shard_id: "forged-shard".to_owned(),
+            merkle_root,
+            zk_proof: None,
+        }
+    }
+
+    #[test]
+    fn planted_simple_row_is_unanchored_never_verified() {
+        // Slice 6 H1 PoC: a planted row (never-submitted document, backdated
+        // epoch, forged shard) previously returned verified:true. Even a row
+        // claiming a merkle_root is a DB assertion, not a checkpoint proof.
+        for root in [None, Some("ab".repeat(32))] {
+            let resp = simple_verification_response(Some(planted_row(root)));
+            assert!(!resp.verified);
+            assert!(!resp.anchored);
+            assert_eq!(resp.verdict, "unanchored");
+            assert!(resp.message.starts_with("UNANCHORED"), "{}", resp.message);
+        }
+        let resp = simple_verification_response(None);
+        assert!(!resp.verified);
+        assert!(!resp.anchored);
+        assert_eq!(resp.verdict, "not_found");
+    }
 
     #[test]
     fn sanitize_filename_strips_control_and_caps_length() {

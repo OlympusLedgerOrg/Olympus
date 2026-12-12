@@ -30,6 +30,17 @@
 //! `POST /ledger/ingest/simple` requires a valid API key with one of the
 //! write-side scopes (`ingest`, `write`, `commit`, or `admin`).
 //! `POST /ledger/verify/simple` is public (rate-limited only).
+//!
+//! # Anchoring (audit Slice 6 H1)
+//!
+//! Simple-ledger commits (`doc_commits`) are **never checkpointed**: no
+//! snapshot tree, SMT leaf or signed checkpoint covers them, and nothing
+//! ever updates the row. A database row alone is not a verified ledger
+//! record, so these routes never report one as verified. Ingest answers
+//! `anchored: false`; verify answers `verified: false`,
+//! `anchored: false`, `verdict: "unanchored"` for a present row and
+//! `verdict: "not_found"` for an absent one. Anchored verification is the
+//! checkpointed `/ingest/files` + monitor-proof path.
 use axum::{
     http::StatusCode,
     routing::{get, post},
@@ -158,6 +169,10 @@ pub struct IngestionStep {
 #[derive(Serialize)]
 pub struct SimpleIngestionResponse {
     pub status: &'static str,
+    /// Always `false`: a simple-ledger commit is covered by no checkpoint
+    /// (audit Slice 6 H1). Present so clients cannot mistake `status:
+    /// "success"` for an anchored ledger record.
+    pub anchored: bool,
     pub commit_id: String,
     pub doc_hash: String,
     pub shard_id: String,
@@ -168,7 +183,16 @@ pub struct SimpleIngestionResponse {
 
 #[derive(Serialize)]
 pub struct SimpleVerificationResponse {
+    /// Always `false` on this route: a `doc_commits` row is unanchored
+    /// database state, not a verified ledger record (audit Slice 6 H1).
+    /// Breaking change: this previously reported `true` for any row
+    /// present, including a planted one.
     pub verified: bool,
+    /// Always `false`: no checkpoint covers simple-ledger commits.
+    pub anchored: bool,
+    /// `"unanchored"` when a row is present, `"not_found"` when absent.
+    /// Never a verified verdict — see the module docs.
+    pub verdict: &'static str,
     pub commit_id: Option<String>,
     pub doc_hash: Option<String>,
     pub epoch: Option<String>,
