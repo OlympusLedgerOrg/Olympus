@@ -90,8 +90,9 @@ producer, JavaScript and Python suites.
   640 bytes) rather than regenerating from leaves. The producer API
   (`frontier_cover`) is in this PR; the database schema and serving
   path are Phase 3 wiring, deliberately not included here.
-- **D3 — Auto-block scope.** Proven-equivocation-only, default-on.
-  Already merged in Phase 1.
+- **D3 — Auto-block scope.** Proven-equivocation-only, default-off:
+  operators opt in with `OLYMPUS_FEDERATION_AUTO_BLOCK=1`. Already
+  merged in Phase 1.
 - **D4 — Mixed-version federation.** Hard cutover pre-v1; no
   capability negotiation or quarantine compatibility for proof-less
   peers (Phase 3).
