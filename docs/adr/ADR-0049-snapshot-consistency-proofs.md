@@ -3,12 +3,10 @@
 
 # ADR-0049: Snapshot-tree consistency proofs
 
-**Status:** Proposed (2026-12-11; Phase 2 core implemented, wire format not frozen until Phase 3 design D1).
-The Phase 2 proof core is implemented in the PR introducing this ADR; the
-wire format is **not frozen** until the Phase 3 acceptance design is
-reviewed (decision D1 below), at which point this ADR is accepted with the
-frozen format or amended.
-**Date:** 2026-12-11
+**Status:** Accepted (2026-12-12). Phase 2 core and Phase 3 acceptance
+wiring (PR-1…PR-6) are implemented; this ADR freezes the formats below
+(decision D1).
+**Date:** 2026-12-11; accepted 2026-12-12
 
 ## Context
 
@@ -60,9 +58,53 @@ digest = BLAKE3("OLY:SNAP:CONSISTENCY:V1" || lp(shard_id)
                 || u64be(node_count) || nodes…)
 ```
 
-The digest binds; it does not authenticate. Phase 3 must carry it over
-an authenticated channel (signed federation push / cosignature) or take
-shard and roots from signature-bound checkpoints, and must state which.
+The digest binds; it does not authenticate. Phase 3 authentication is by
+construction, with no added signature over the envelope: `shard_id`, `n`
+and `root_n` come from the candidate checkpoint, whose SLH-DSA signature
+under the pinned key binds them; `m` and `root_m` come from the
+verifier's own anchor record, never from the wire, the bundle, or the
+serving peer; `nodes` are untrusted and authenticate themselves by
+folding to both roots; the digest is always recomputed, never trusted
+as supplied. Proof *serving* therefore needs no signer authentication
+for soundness — anyone may serve nodes, because the folds decide —
+while the checkpoint itself still needs its signature under the pin.
+
+## Frozen formats (D1)
+
+- **Federation wire v6** envelope: optional
+  `consistency: {prior_size, nodes, digest}`. `prior_root` is
+  deliberately absent: it is the verifier's anchor, and carrying it
+  invites trusting it. Wire v5 and older are refused by name (hard
+  cutover, D4); there is no dual-accept window, because a window is a
+  downgrade path.
+- **Checkpoint bundle v7** (`olympus-checkpoint-bundle/v7`):
+  `consistency: {anchor_size, anchor_root, nodes, digest} | null` plus
+  an `anchoring` label travelling with the artifact. Here
+  `anchor_root` *is* carried, because a bundle is evidence for a third
+  party — but it is evidence, not trust: the verifier compares it
+  against the operator's pin and only then folds. A bundle whose
+  carried anchor differs from the pin is INVALID for that pin, not
+  "valid under its own anchor."
+- **Verdicts, identical in JS/Rust/Python:** VALID (exit 0) only with a
+  pinned key and a pinned anchor exactly matching the carried anchor
+  and a proof folding from that anchor, and the verdict names its
+  anchor. UNANCHORED (exit 3) when cryptography verifies but anchoring
+  is absent — no pin, no proof, or a legacy v6 bundle. INVALID
+  (exit 1) with a reason code for any failed check. There is no
+  fourth, unlabelled state, and no VALID without a named anchor.
+- **Acceptance:** a peer checkpoint is `anchored_accepted` only if it
+  extends the operator-pinned anchor under a verifying consistency
+  proof (or the contiguous append witness). Everything else
+  quarantines labelled or is proven equivocation; only anchored rows
+  anchor, cosign, or serve as latest. An invalid or withheld proof is
+  never equivocation and never auto-blocks; equivocation evidence is
+  only ever two conflicting signed statements.
+- **Claimed time:** `signed_at` is signer-claimed time. It never
+  orders acceptance (tree size against the anchor does), and verdicts
+  label it claimed-time. Fresh acceptance paths require fresh time;
+  historical verification against a retained closed-window pin is
+  labelled claimed-time, never plain VALID. Pin removal on compromise
+  remains the operator rule.
 
 Verification check order, identical in every runtime: size within
 capacity, `m <= n`, exact node count derived from `(m, n)`, envelope
@@ -83,17 +125,20 @@ producer, JavaScript and Python suites.
 ## Decisions (accepted 2026-12-11)
 
 - **D1 — Format freeze timing.** Design Phase 3 wire needs before
-  freezing `V1`; freeze with this ADR's acceptance. This PR therefore
-  ships the core and a Proposed ADR, not a frozen wire format.
+  freezing `V1`; freeze with this ADR's acceptance. Done: the frozen
+  formats are recorded above.
 - **D2 — Frontier persistence.** Persist the frontier cover per
   checkpoint (ordered hash list, positions derived from size, at most
   640 bytes) rather than regenerating from leaves. The producer API
   (`frontier_cover`) and the frontier schema (`checkpoint_frontiers`,
   migration `0073`, from Phase 3 PR-1) are in this PR; the serving
   path is Phase 3 PR-2.
-- **D3 — Auto-block scope.** Proven-equivocation-only, default-off:
-  operators opt in with `OLYMPUS_FEDERATION_AUTO_BLOCK=1`. Already
-  merged in Phase 1.
+- **D3 — Auto-block scope.** Proven-equivocation-only, default-on
+  (flipped in Phase 3 PR-3; merged Phase 1 code was opt-in, and the
+  earlier text claiming otherwise was wrong). The signature gate runs
+  before classification, so a forged push cannot block a peer, and a
+  bad proof quarantines instead of blocking.
+  `OLYMPUS_FEDERATION_AUTO_BLOCK=0` opts out.
 - **D4 — Mixed-version federation.** Hard cutover pre-v1; no
   capability negotiation or quarantine compatibility for proof-less
   peers (Phase 3).
@@ -111,14 +156,24 @@ producer, JavaScript and Python suites.
 
 ## Consequences
 
-- Phase 3 can wire acceptance (federation, gossip, monitor, offline
-  bundle/CLI) against a tested core; until then no acceptance behaviour
-  changes and no append-only claim strengthens.
+- Phase 3 acceptance is wired (federation, gossip, monitor, offline
+  bundle/CLI) against the tested core. The honest claim is anchored
+  extension: a checkpoint proven to extend the verifier's pinned
+  anchor. No surface may claim unanchored append-only, and a fork
+  shown to a fresh verifier before that verifier's anchor is not
+  stopped by this mechanism — pinning (or explicit, labelled TOFU
+  confirmation) is the operator act that creates the anchor.
 - New public API and new `SnapshotTreeError` variants are breaking for
   exhaustive matches pre-v1: `olympus-crypto` 0.5.0 -> 0.6.0,
   `olympus-verifier` and `@olympus/verifier` 0.2.0 -> 0.3.0, Python
   `olympus-manifest` 0.3.0 -> 0.4.0, lockfiles updated.
 - Proof generation from a leaf list is linear in the suffix subtree
-  sizes; serving arbitrary historical proofs is bounded by the
-  persisted frontier (D2) plus on-demand suffix generation, with
-  rate limits a Phase 3 / Slice 10 concern.
+  sizes; serving is checkpoint-sizes-only, bounded by the persisted
+  frontier (D2) plus on-demand suffix generation under a shared
+  rate/concurrency budget. Leaves and frontiers are retained
+  indefinitely for v1; pruning would make old anchors unprovable and
+  must become part of the anchor contract before it ships.
+- Residual (D6): snapshot consistency does not prove the SMT
+  append-only. A checkpoint binds both roots at one size; SMT history
+  rewriting between checkpoints remains a stated residual for v1 (see
+  the threat model).

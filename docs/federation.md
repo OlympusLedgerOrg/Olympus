@@ -26,7 +26,7 @@ pretends to federate). To run it:
    generate one). It no longer signs checkpoints, but the node still derives
    its bootstrap API key from it and a peer registration still carries its
    public coordinates.
-3. Provision the checkpoint post-quantum key **before startup**. Wire v5
+3. Provision the checkpoint post-quantum key **before startup**. Wire v6
    checkpoints are signed with SLH-DSA-SHA2-256s alone and the receiver
    refuses anything else, so a node without this step cannot federate at all:
    - Write a persistent 128-byte raw FIPS 205 SHA2-256s **private** key to a
@@ -36,7 +36,7 @@ pretends to federate). To run it:
      signing under an ephemeral key. Keep it as carefully as the BJJ key — a
      regenerated key cannot re-sign history.
    - Incoming checkpoints are **not** trusted through an environment pin.
-     Wire v5 verifies a peer's checkpoint only under the SLH-DSA key stored
+     Wire v6 verifies a peer's checkpoint only under the SLH-DSA key stored
      on that peer's row at registration (see
      [Registering a peer](#registering-a-peer)), and only while the peer is
      `trusted`. `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a separate control:
@@ -156,7 +156,7 @@ curl -X PUT -H "X-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
 
 The node stores the key and its key ID. Every wire-v6 checkpoint the peer
 sends must carry that key ID and verify under that key. A peer registered
-before wire v5 has no key and its checkpoints are refused; there is no update
+before the SLH-DSA key pin existed has no key and its checkpoints are refused; there is no update
 path, because ADR-0048 step 4 is a clean break and dev databases are reset.
 The identity endpoint reports `null` for both fields until the node has
 loaded `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`.
@@ -297,6 +297,58 @@ unblocking. Equivocation events are persisted on the
 `acceptance_status = 'proven_equivocation'`) regardless of the
 auto-block setting. Acceptance orders by tree size against the
 anchor; `signed_at` is claimed time and never orders acceptance.
+
+### Upgrading to wire v6 (migration runbook)
+
+Wire v6 is a hard cutover (decision D4): mixed fleets partition until
+upgraded, and there is no dual-accept window, because a window is a
+downgrade path. Sequence the upgrade deliberately:
+
+1. **Deploy** the wire-v6 build to every peer in the federation as
+   close together as operations allow. Cross-version pulls fail with a
+   clear `wire_version` error rather than misparsing; that partition is
+   the accepted cost, stated here so it is not mistaken for an outage
+   bug.
+2. **Read the frontier backfill report.** Own checkpoints gain a
+   persisted frontier cover (fold-checked); a backfill failure is
+   reported loudly and that checkpoint cannot serve proofs until it is
+   resolved. Do not paper over it by re-signing history.
+3. **Pin anchors** per `(signer key ID, shard)` — the pins file
+   (`OLYMPUS_CHECKPOINT_ANCHOR_PINS_FILE`, JSON, fail-closed at
+   startup: malformed config is fatal before the database is touched)
+   or `POST /federation/anchors`. Pin a checkpoint you have
+   independent reason to trust, or genesis. Registering a peer does
+   not anchor it, and absent pins everything stays
+   `quarantined_unanchored`: fail-closed, but operationally loud.
+   TOFU is an explicit, labelled operator confirmation through the
+   admin API or pins file only — never automatic, and never a desktop
+   click-through in this phase.
+4. **Watch promotion.** Pinning or advancing an anchor promotes the
+   honest quarantined backlog in size order, fetching proofs where
+   needed. Existing pre-v6 peer rows all start
+   `quarantined_unanchored`; re-anchoring is the moment a forked
+   branch in the backlog, if one exists, becomes visible as
+   quarantined or proven equivocation instead of silently anchoring.
+   Expect that moment and investigate before re-pinning — do not
+   re-pin past an unexplained backlog to make it go away.
+5. **Confirm no unexplained quarantine remains.** Rows stuck in
+   `quarantined_pending_proof` mean a proof could not be fetched or
+   did not fold from your anchor; gossip retries with backoff, and a
+   withheld proof is delay, not equivocation. A frozen anchor means
+   proven equivocation implicated the anchor checkpoint itself:
+   promotion and cosigning stop until you explicitly re-pin after
+   investigating which signed statement you trust.
+6. **Bundles need no re-issue.** v7 is emitted (anchored only when an
+   anchor is supplied at export; otherwise labelled unanchored and
+   never VALID-labelled); legacy v6 bundles verify as UNANCHORED
+   (exit 3), never VALID. Anchored re-export is an admin action.
+
+Recovery is re-pinning, and it is always an operator decision with an
+audit trail (`checkpoint_anchor_events`), never an automatic fallback
+to a newer or larger checkpoint. `signed_at` is claimed time and
+never orders acceptance; if a key is compromised, remove its pin —
+historical verification against a retained closed-window pin is
+labelled claimed-time, never plain VALID.
 
 ## 6. Wire format
 
