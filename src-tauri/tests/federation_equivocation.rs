@@ -492,12 +492,11 @@ async fn flagged_rows_never_anchor_and_below_anchor_rows_are_quarantined() {
     );
     drop(conn);
 
-    // A below-anchor arrival is retained as flagged evidence but stored
-    // unverified (the production classification quarantines it), so the
-    // anchor is unchanged and the co-sign gate cannot find it verified.
+    // Authenticated below-anchor evidence is verified but quarantined:
+    // it cannot advance the anchor or pass the co-sign gate.
     let below = checkpoint(&peer, 14, 8, 1_700_200_300);
     let mut tx = pool.begin().await.expect("below tx");
-    store_peer_checkpoint(&mut tx, peer.id, &below, false, true)
+    store_peer_checkpoint(&mut tx, peer.id, &below, true, true)
         .await
         .expect("store quarantined below-anchor evidence");
     tx.commit().await.expect("commit below");
@@ -513,6 +512,12 @@ async fn flagged_rows_never_anchor_and_below_anchor_rows_are_quarantined() {
         requester_verified_checkpoint(&pool, &below).await.unwrap(),
         None,
         "quarantined below-anchor evidence must not be co-signable"
+    );
+    let mut tx = pool.begin().await.expect("conflict tx");
+    let same_height = checkpoint(&peer, 15, 8, 1_700_200_400);
+    assert!(
+        check_and_flag(&mut tx, &same_height).await.unwrap(),
+        "quarantined, verified evidence must count in conflict detection"
     );
 }
 

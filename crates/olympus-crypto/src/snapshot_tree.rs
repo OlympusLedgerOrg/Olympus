@@ -179,6 +179,11 @@ fn check_path_shape(siblings: &[Hash32], bits: &[u8], index: u64) -> Result<(), 
     Ok(())
 }
 
+/// Start of the sibling subtree at `level` on the path from `index`.
+fn sibling_range_start(index: u64, level: usize) -> u64 {
+    ((index >> level) ^ 1) << level
+}
+
 /// Require canonical empty padding wherever the path itself proves it.
 ///
 /// At level `d`, the sibling subtree covers a contiguous range of
@@ -196,7 +201,7 @@ fn check_canonical_padding(
 ) -> Result<(), SnapshotTreeError> {
     let empty = empty_hashes();
     for (level, sibling) in siblings.iter().enumerate() {
-        let sibling_start = ((index >> level) ^ 1) << level;
+        let sibling_start = sibling_range_start(index, level);
         if sibling_start >= size && *sibling != empty[level] {
             return Err(SnapshotTreeError::NonCanonicalPadding { level, size });
         }
@@ -580,6 +585,16 @@ mod tests {
         for (err, code) in cases {
             assert_eq!(err.code(), code);
         }
+    }
+
+    #[test]
+    fn sibling_ranges_flip_the_path_branch_at_each_level() {
+        assert_eq!(sibling_range_start(2, 0), 3);
+        assert_eq!(sibling_range_start(3, 0), 2);
+        assert_eq!(sibling_range_start(5, 1), 6);
+        assert_eq!(sibling_range_start(6, 1), 4);
+        assert_eq!(sibling_range_start(9, 2), 12);
+        assert_eq!(sibling_range_start(12, 2), 8);
     }
 
     #[test]

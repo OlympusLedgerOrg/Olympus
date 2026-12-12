@@ -91,7 +91,7 @@ Status reflects the v0.10 tree:
 | **H-8** | Unsigned authority SBT at bootstrap | **Addressed** | `bootstrap::ensure_system_sbt` mints the bootstrap authority SBT *self-signed* (BJJ-EdDSA over the recomputed `commit_id`), populating the `issued_sig_*` / issuer-pubkey columns — no unsigned row can grant admin. |
 | **H-10** | Federation admin routes need `AuthenticatedKey` + admin scope | **Addressed** | `federation::api` admin handlers (peer add/remove/trust, identity rotate) take the `AuthenticatedKey` extractor and call `require_admin` (admin scope) before any work; the Tor-exposed `tor_router` is a separate router that cannot reach the admin paths. |
 | **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v5 requires the append witness for the newest leaf. The receiver folds the signed prior root and the snapshot root from it and checks the leaf position against the signed tree size before storage. |
-| **H-12 / F-3** | Equivocation default-on without operator opt-in | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` defaults to true for equivocation proven under the pinned key (signature-verified same-size/same-timestamp conflict or broken contiguous chain); a forged push naming a peer key is rejected before classification and cannot block that peer. Set it to `0` to opt out. |
+| **H-12 / F-3** | Equivocation default-on without operator opt-in | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` defaults to false. It applies only to equivocation proven under the pinned key (signature-verified same-size/same-timestamp conflict or broken contiguous chain); a forged push naming a peer key is rejected before classification and cannot block that peer. Set it to `1` to opt in. |
 | **Checkpoint wire v5** | Incomplete signed checkpoint evidence | **Addressed** | Wire v5 carries a format-3 checkpoint (ADR-0048 step 4): one SLH-DSA-SHA2-256s signature over the BLAKE3 root statement, the append transition and the shard's parser-SMT root, with no Baby Jubjub signature. It must verify under the key pinned for the peer at registration. Wire v4 and older are refused by name. A contiguous checkpoint (one leaf past the newest accepted) must name the root accepted at the previous height as its prior root. |
 | **Cryptographic peer identity** | Duplicate keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | A peer's checkpoint identity is its SLH-DSA key ID, unique among active peer rows (migration 0070; the BJJ identity stays unique too, migration 0051). Checkpoints persist the signer's key ID, equivocation and advisory locks key on key ID+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
 | **Verified replay fast path** | A replay could bypass a mandatory check | **Addressed** | The receiver verifies all v5 evidence before looking up the authenticated statement. An exact statement replay reuses the existing row and reports `replayed=true`. |
@@ -102,8 +102,8 @@ before relying on federation in production.
 
 > **Tuning.** `OLYMPUS_FEDERATION_SYNC_INTERVAL` (seconds, floored at 10,
 > default 300) sets the gossip cadence. Auto-blocking proven
-> equivocators is on by default; `OLYMPUS_FEDERATION_AUTO_BLOCK=0`
-> opts out (see §5).
+> equivocators is off by default; `OLYMPUS_FEDERATION_AUTO_BLOCK=1`
+> opts in (see §5).
 
 ## 2. Hidden-service identity
 
@@ -237,13 +237,13 @@ on every row.
 
 ## 5. Equivocation response
 
-Auto-blocking is **on by default for proven equivocation only**: a
+Auto-blocking is **opt-in, for proven equivocation only**: a
 checkpoint that verified under the key pinned for the peer and either
 conflicts with a stored checkpoint at the same size or timestamp, or
 breaks the contiguous append chain from the accepted anchor. The
 signature gate runs before classification, so a forged push naming a
 peer's key is rejected and can never block that peer (audit H-12 / F-3).
-Set `OLYMPUS_FEDERATION_AUTO_BLOCK=0` to opt out; manual blocking via
+Set `OLYMPUS_FEDERATION_AUTO_BLOCK=1` to opt in; manual blocking via
 `PUT /federation/peers/{id}/trust` with `{"trust_status": "blocked"}`
 remains available, as does manual unblocking.
 
@@ -251,16 +251,19 @@ Below-latest and non-contiguous arrivals are **flagged, not proven**:
 without a consistency proof they cannot be bound to the accepted
 anchor, but they may still be honest. They never auto-block, never
 become the anchor future checkpoints must extend, and are never
-co-signed. A below-anchor arrival is retained as flagged evidence but
-not stored verified. Flagged rows in general stop anchoring: the
+co-signed. An authenticated below-anchor arrival is stored verified and
+flagged so it can establish a conflict with a later signed arrival. The
 accepted anchor is the newest verified, unflagged row, and the co-sign
 gate already refuses flagged checkpoints. Monitor latest/list serve
 this node's own checkpoints, not peer rows; peer evidence remains
 visible to operators through the admin checkpoint list. A quarantined
 non-contiguous row is promoted (unflagged) once the accepted anchor
 catches up and its signed `prior_root` chain-binds it to that anchor
-with no conflicting row, so one missed checkpoint does not quarantine
-an honest peer permanently.
+with no conflicting row. This requires the missing signed checkpoints
+to arrive: current gossip pulls the latest, and the periodic producer
+may never have signed an intermediate size. Recovery for that case
+requires authenticated consistency proofs or production of a valid
+signed intermediate history; a jump must not advance the anchor.
 
 Equivocation events are persisted on the `peer_checkpoints` row
 (`equivocation_detected = TRUE`) regardless of the auto-block setting.

@@ -162,9 +162,8 @@ pub async fn latest_accepted_anchor(
 /// same-timestamp conflicting row, was only ever suspicious (a proven
 /// conflict always has a conflicting counterpart, and a broken-chain row's
 /// prior root can never become the anchor root at that size). Without this,
-/// one missed checkpoint would quarantine an honest peer forever, because
-/// gossip only ever pulls the latest. Loops so a run of quarantined rows
-/// promotes in order.
+/// a later checkpoint would remain quarantined even after the missing
+/// signed intermediate rows arrive. Loops to promote them in order.
 async fn promote_quarantined_chain(
     conn: &mut sqlx::PgConnection,
     key_id: &str,
@@ -192,10 +191,12 @@ async fn promote_quarantined_chain(
                        AND o.signer_key_id_hex = c.signer_key_id_hex
                        AND o.shard_id = c.shard_id
                        AND o.id <> c.id
-                       AND ((o.tree_size = c.tree_size AND o.ledger_root <> c.ledger_root)
-                         OR (o.checkpoint_timestamp = c.checkpoint_timestamp
-                             AND (o.tree_size <> c.tree_size
-                                  OR o.ledger_root <> c.ledger_root)))
+                       AND o.verified = TRUE
+                       AND (o.tree_size = c.tree_size
+                            OR o.checkpoint_timestamp = c.checkpoint_timestamp)
+                       AND (o.tree_size, o.ledger_root, o.prior_root, o.blake3_smt_root)
+                           IS DISTINCT FROM
+                           (c.tree_size, c.ledger_root, c.prior_root, c.blake3_smt_root)
                 )",
         )
         .bind(key_id)
@@ -320,12 +321,10 @@ pub async fn verify_and_store(
     );
     let equivocated = arrival != Arrival::Accepted;
     let equivocation_proven = arrival == Arrival::ProvenEquivocation;
-    let below_anchor = matches!(&anchor, Some((latest_size, _)) if tree_size <= *latest_size);
 
-    // Auto-block — default-on, but only for equivocation proven under the
-    // pinned key. The signature gate above means a forged push naming a
-    // peer's key never reaches here, preserving the H-12 defence; an
-    // operator can still opt out with OLYMPUS_FEDERATION_AUTO_BLOCK=0.
+    // Auto-block is opt-in and only for equivocation proven under the
+    // pinned key. The signature gate above means an unauthenticated push
+    // naming a peer's key never reaches here (H-12).
     // In-tx so it's atomic with detection + store.
     let auto_blocked = if equivocation_proven && config.auto_block_equivocators {
         equivocation::auto_block_identity(&mut tx, key_id)
@@ -336,14 +335,11 @@ pub async fn verify_and_store(
         false
     };
 
-    // A below-anchor arrival is retained as flagged evidence but not
-    // stored verified: it must not anchor, be co-signed, or be replayed
-    // as accepted. Other flagged rows keep verified = signature/proof
-    // verified, with the flag excluding them from every anchor query.
-    let stored_verified = !below_anchor;
+    // Cryptographic verification and anchor eligibility are independent.
+    // Authenticated below-anchor rows stay verified for conflict detection;
+    // the quarantine flag excludes them from anchors and co-signing.
     let checkpoint_id =
-        checkpoint::store_peer_checkpoint(&mut tx, peer.id, cp, stored_verified, equivocated)
-            .await?;
+        checkpoint::store_peer_checkpoint(&mut tx, peer.id, cp, true, equivocated).await?;
     if arrival == Arrival::Accepted {
         promote_quarantined_chain(&mut tx, key_id, &cp.shard_id).await?;
     }

@@ -75,17 +75,14 @@ pub struct FederationConfig {
     pub auto_block_equivocators: bool,
 }
 
-/// `OLYMPUS_FEDERATION_AUTO_BLOCK`: unset means on (proven equivocation
-/// only); an explicit `0`/`false`/`no`/`off` opts out; anything else that
-/// is set keeps it on rather than silently disabling a safety response.
+/// `OLYMPUS_FEDERATION_AUTO_BLOCK`: only explicit true values opt in.
 pub fn parse_auto_block(value: Option<&str>) -> bool {
-    match value {
-        None => true,
-        Some(v) => !matches!(
+    value.is_some_and(|v| {
+        matches!(
             v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        ),
-    }
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 impl Default for FederationConfig {
@@ -100,15 +97,15 @@ impl Default for FederationConfig {
                 .and_then(|v| v.parse().ok())
                 .map(|v: u64| v.max(10))
                 .unwrap_or(300),
-            // Auto-block defaults ON, but only for equivocation proven
+            // Auto-block is opt-in, and only for equivocation proven
             // under the pinned key (verify::Arrival::ProvenEquivocation):
             // verify_and_store verifies the append witness and SLH-DSA
             // signature under the pinned key before classification, so a
             // forged push naming a peer's pubkey is rejected and can never
             // block that peer (the H-12 weaponisation defence). Below-
             // latest / non-contiguous arrivals are flagged, never blocked.
-            // Operators may opt out with
-            // `OLYMPUS_FEDERATION_AUTO_BLOCK=0` (or `false`).
+            // Operators may opt in with
+            // `OLYMPUS_FEDERATION_AUTO_BLOCK=1` (or `true`).
             auto_block_equivocators: parse_auto_block(
                 std::env::var("OLYMPUS_FEDERATION_AUTO_BLOCK")
                     .ok()
@@ -123,8 +120,11 @@ mod config_tests {
     use super::parse_auto_block;
 
     #[test]
-    fn auto_block_defaults_on_with_explicit_opt_out() {
-        assert!(parse_auto_block(None));
+    fn auto_block_requires_explicit_opt_in() {
+        assert!(!parse_auto_block(None));
+        assert!(!parse_auto_block(Some("")));
+        assert!(!parse_auto_block(Some("typo")));
+        assert!(parse_auto_block(Some(" ON ")));
         assert!(parse_auto_block(Some("1")));
         assert!(parse_auto_block(Some("true")));
         assert!(!parse_auto_block(Some("0")));
