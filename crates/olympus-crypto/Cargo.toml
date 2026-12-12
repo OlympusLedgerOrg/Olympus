@@ -141,6 +141,10 @@ name = "gen_checkpoint_v6_vectors"
 required-features = [ "snapshot-tree", "slh-dsa" ]
 
 [[example]]
+name = "consistency_cost"
+required-features = [ "snapshot-tree" ]
+
+[[example]]
 name = "gen_checkpoint_quorum_v3_vectors"
 required-features = [ "snapshot-tree", "slh-dsa" ]
 

@@ -320,6 +320,29 @@ in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` with a window covering the
 checkpoint's timestamp. An unpinned key, including this node's own, answers
 `pending` / `untrusted_attestation`.
 
+### Consistency proof serving (Phase 3 PR-2)
+
+`POST /federation/consistency-proof` with
+`{"shard_id": "...", "prior_size": N, "size": M}` serves the proof that
+this node's size-`M` checkpoint extends its size-`N` checkpoint, as
+`{"prior_size": N, "nodes": [hex, ...], "digest": hex}`. `prior_root`
+is deliberately absent: verify against your own pinned anchor root for
+size `N` and the signed checkpoint root for size `M`, recomputing the
+digest — a served proof proves nothing until it folds to roots you
+already trust. Serving only: checkpoint acceptance does not require
+proofs yet (that is Phase 3 PR-3, with the wire-v6 cutover).
+
+Only checkpoint sizes are served: `size` must be a stored checkpoint
+size for the shard and `prior_size` must be `0` (genesis) or another
+stored checkpoint size; anything else answers `404`. The monitor door
+is `GET /monitor/checkpoints/latest?shard_id=...&anchor_size=N`, which
+carries the same envelope plus an `anchoring` label (`"unanchored"`
+when no `anchor_size` is supplied). Both doors share one budget:
+4 KiB request cap on the federation route, a per-origin rate bucket
+separate from the shared 60/min, two concurrent generations, and a
+bounded proof cache. The proof bucket is layered under the shared
+60/min ceiling, like the persistence-challenge budget.
+
 ---
 
 ## 7. M-of-N quorum credentials
