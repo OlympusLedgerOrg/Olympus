@@ -11,15 +11,15 @@ Olympus turns a file into a portable cryptographic receipt. You commit only the 
 This brief separates two things deliberately:
 
 - **What works in the demo today** — the commit → verify → portable proof bundle loop, plus an independent offline verifier.
-- **What is implemented in-tree but audit-/ceremony-gated** — the zero-knowledge proof system, multi-operator Tor federation, and external anchoring.
+- **What is implemented in-tree but audit-gated** — the zero-knowledge proof system, multi-operator Tor federation, and external anchoring.
 
 Keeping that line crisp is the point of this document. The demonstrated core is real and runnable now; the advanced layers are built but are the maturity-and-audit target of this grant.
 
 ## Pre-v1 / As-Is Status
 
-This repository is a pre-v1, as-is technical release intended for review, demonstration, and continued hardening. It should not be treated as a production-trust v1.0 release until the multi-contributor Groth16 Phase 2 ceremony, public provenance publication, proof-bundle/verifier hardening, remediation or documented deferral of known internal-review findings, external security review preparation, public-interest user pilot, and reviewer-packet documentation updates are complete.
+This repository is a pre-v1, as-is technical release intended for review, demonstration, and continued hardening. It should not be treated as a production-trust v1.0 release until public provenance publication, proof-bundle/verifier hardening, remediation or documented deferral of known internal-review findings, external security review preparation, public-interest user pilot, and reviewer-packet documentation updates are complete.
 
-Pre-v1 development databases should be treated as disposable. A v1.0 release may require wiping or reinitializing local dev databases and regenerating development proof artifacts; records committed only to pre-v1 dev databases are not represented as permanent public-interest records across the v1 boundary. Durable reliance begins with the v1 release path, production ceremony artifacts, documented migrations, and verifier-compatible proof bundles.
+Pre-v1 development databases should be treated as disposable. A v1.0 release may require wiping or reinitializing local dev databases and regenerating development proof artifacts; records committed only to pre-v1 dev databases are not represented as permanent public-interest records across the v1 boundary. Durable reliance begins with the v1 release path, documented migrations, and verifier-compatible proof bundles.
 
 The remaining blocker is not basic functionality; it is production trust.
 
@@ -52,11 +52,11 @@ These steps are demonstrated end-to-end in the working prototype (see [DEMO.md](
 
 This is the honest demonstrated surface. The demo does **not** exercise the ZK, federation, or anchoring layers below — those are covered by the automated test suite.
 
-## Implemented In-Tree, Audit-/Ceremony-Gated
+## Implemented In-Tree, Audit-Gated
 
 These are built and live in the repository, but are not part of the default demo build and are the work this grant would harden and validate:
 
-- **Zero-knowledge proofs.** Three in-tree Groth16 circuits cover document existence, non-existence, and a structured-section commitment linked through Merkle and SMT inclusion. The raw unified circuit proves neither canonicalization nor a signature. The public canonicalization/inclusion protocol composes it with a fixed-image RISC Zero receipt that executes the shared Rust canonicalizer. These paths are callable from the desktop binary through scope-gated `/zk/prove` and `/zk/verify` routes (the `prover` feature is on by default; local RISC Zero proving additionally requires supported Linux tooling). The feature-gated federation quorum circuit is also implemented for next-phase quorum policy work. Redaction is no longer a Groth16 circuit; it is verified through signed Merkle replay in the Rust/JavaScript verifier path. **The current Groth16 proving/verification keys are single-contributor development artifacts** (Hermez Phase 1 powers-of-tau, power 20, generated 2026-06-08). A multi-contributor Phase 2 ceremony is the remaining blocker before these proofs should be treated as production-grade. This is stated plainly because it is the most important caveat in the project.
+- **Zero-knowledge proofs.** Groth16 is retired (ADR-0045): no Circom circuit and no ceremony artifact is tracked in the repository. The five retired identifiers — `non_existence`, `document_existence`, and the three `unified_*` circuits — answer `410 Gone`, and the `federation_quorum` circuit is deleted outright, its explicit signature set being the only quorum attestation. Record existence is the signed depth-20 snapshot path itself, verified offline against a pinned checkpoint authority. Canonicalization is proven by a RISC Zero receipt — a fixed guest image that runs the shared Rust canonicalizer — composed with a plain BLAKE3 SMT membership proof under a signed `SmtRootAttestation` root, served as `canonicalization_receipt_inclusion` through the scope-gated `/zk/verify` route (local proving runs through `/zk/prove`, which is not exposed remotely and needs supported Linux tooling). Anchored absence is a plain BLAKE3 non-membership proof against a signed shard root. Redaction is verified through signed Merkle replay in the Rust/JavaScript verifier path.
 - **Multi-operator federation over Tor.** Hidden-service transport, peer trust management, checkpoint gossip, and equivocation detection are implemented in-tree **behind the opt-in `federation` cargo feature** (`--features federation`). It is **off in the default build**, and when enabled it depends on the live Tor network.
 - **External anchoring.** RFC 3161 (accredited timestamping authorities), Sigstore Rekor (public transparency log), and Bitcoin via OpenTimestamps are implemented and wired into the server, giving outside parties verification paths that do not require trusting the Olympus operators. Live-network validation against real TSAs, Rekor, and OTS calendars is part of the pilot work, not yet a demonstrated end-to-end claim.
 
@@ -76,7 +76,7 @@ The demonstrated core and the gated layers above are the same for every reviewer
 
 ### Press freedom & human rights
 
-Olympus gives journalists, FOIA/open-records users, human-rights defenders, and civil-society organizations a way to prove that a leaked, published, or obtained document is the exact artifact it claims to be — and to do so without trusting, or even being online with, the institution that produced it. Offline and out-of-band verification, redaction bundles that bind a released excerpt to the committed original, and trust distributed across independent operators (federation/anchoring) are the layers that matter most for adversarial, repressive, or censored environments. These are precisely the audit-/ceremony-gated layers this grant would mature.
+Olympus gives journalists, FOIA/open-records users, human-rights defenders, and civil-society organizations a way to prove that a leaked, published, or obtained document is the exact artifact it claims to be — and to do so without trusting, or even being online with, the institution that produced it. Offline and out-of-band verification, redaction bundles that bind a released excerpt to the committed original, and trust distributed across independent operators (federation/anchoring) are the layers that matter most for adversarial, repressive, or censored environments. These are precisely the audit-gated layers this grant would mature.
 
 ### Civic transparency & public records
 
@@ -84,7 +84,6 @@ The same machinery lets institutions publish cryptographic receipts that citizen
 
 ## Funding Would Unlock
 
-- a multi-contributor Phase 2 trusted-setup ceremony (the remaining ZK blocker)
 - third-party cryptographic / security review
 - live-network anchoring validation against real TSAs, Rekor, and OTS calendars
 - hardened proof bundle format and verifier tooling
@@ -106,4 +105,4 @@ To hand a reviewer something concrete, package these together:
 
 ## Current Status
 
-Olympus is an active pre-v1 prototype. The demonstrated path — startup, ingest, verify, bad-key rejection, duplicate rejection, proof-bundle export, and independent offline bundle verification — works locally today. The ZK proof system, Tor federation, and external anchoring are implemented in-tree and are the maturity-and-audit target of this grant; the single largest gate is the multi-contributor trusted-setup ceremony for the ZK keys.
+Olympus is an active pre-v1 prototype. The demonstrated path — startup, ingest, verify, bad-key rejection, duplicate rejection, proof-bundle export, and independent offline bundle verification — works locally today. The ZK proof system, Tor federation, and external anchoring are implemented in-tree and are the maturity-and-audit target of this grant; the project is intentionally structured around external security review before v1.0.
