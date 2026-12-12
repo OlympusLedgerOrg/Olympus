@@ -167,9 +167,16 @@ use sqlx::postgres::PgConnection;
 /// CHECKs and indexes — 755 inventory rows before, 815 after. Computed with
 /// this file's SQL and digest over the sqlx-applied migration set on
 /// PostgreSQL 16; the control run (0072 applied, 0073 absent) reproduced the
-/// 0072 result above exactly (755 rows).
+/// 0072 result above exactly (755 rows). The 0073 result was
+/// `bec66b8c1e6255b399f9d57c42a289320c51e5efa98dceeef5d14e741c6c2e23`
+/// (815 rows).
+///
+/// Regenerated 2026-12-12 for `0074_federation_wire_v6` (ADR-0049 Phase 3
+/// PR-3) — 815 inventory rows before, 818 after. Run with the documented
+/// helper against the verified PostgreSQL 15.16 package; the control run
+/// (0073 applied, 0074 absent) reproduced the 0073 result above exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "bec66b8c1e6255b399f9d57c42a289320c51e5efa98dceeef5d14e741c6c2e23";
+    "68c828a5c0a41924e29099965aa87aacdeddf892521c50fcc99d088188cab018";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {
