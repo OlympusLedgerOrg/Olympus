@@ -310,7 +310,9 @@ async fn trusted_peer_key(
 /// Whether this node stored a `verified` wire-v6 checkpoint from `cp`'s
 /// signer whose every signed field equals `cp`'s: `None` if not, otherwise
 /// its Phase 3 acceptance status. It never trusts the request's own
-/// claim, only what the receive path already checked and stored.
+/// claim, only what the receive path already checked and stored. At most
+/// one row can match: `peer_checkpoints_v6_statement_unique` covers
+/// exactly these columns for wire v6.
 pub async fn requester_verified_checkpoint(
     pool: &sqlx::PgPool,
     cp: &PeerCheckpoint,
@@ -329,8 +331,7 @@ pub async fn requester_verified_checkpoint(
             AND tree_size = $4
             AND checkpoint_timestamp = $5
             AND prior_root = $6
-            AND blake3_smt_root = $7
-         HAVING COUNT(*) > 0",
+            AND blake3_smt_root = $7",
     )
     .bind(&cp.pq_signature.key_id_hex)
     .bind(&cp.shard_id)
