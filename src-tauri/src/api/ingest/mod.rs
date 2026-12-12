@@ -19,6 +19,7 @@
 //! POST /ingest/proofs/verify                    — offline proof bundle verification
 
 use axum::{
+    extract::DefaultBodyLimit,
     http::StatusCode,
     routing::{get, post},
     Json, Router,
@@ -41,7 +42,7 @@ mod zk_bundle;
 
 use files::ingest_file;
 use inclusion::get_record_inclusion;
-use proof_verify::verify_proof_bundle;
+use proof_verify::{verify_proof_bundle, PROOF_VERIFY_BODY_LIMIT};
 use read::{get_record, verify_by_hash};
 use zk_bundle::retired_zk_bundle;
 // ── Error helper ──────────────────────────────────────────────────────────────
@@ -389,7 +390,10 @@ pub fn router() -> Router<AppState> {
             get(retired_zk_bundle),
         )
         .route("/ingest/records/{proof_id}", get(get_record))
-        .route("/ingest/proofs/verify", post(verify_proof_bundle))
+        .route(
+            "/ingest/proofs/verify",
+            post(verify_proof_bundle).layer(DefaultBodyLimit::max(PROOF_VERIFY_BODY_LIMIT)),
+        )
 }
 
 /// Read/verify-only subset safe to expose over the federation Tor onion
@@ -401,7 +405,10 @@ pub fn public_router() -> Router<AppState> {
     Router::new()
         .route("/ingest/records/hash/{hash}/verify", get(verify_by_hash))
         .route("/ingest/records/{proof_id}", get(get_record))
-        .route("/ingest/proofs/verify", post(verify_proof_bundle))
+        .route(
+            "/ingest/proofs/verify",
+            post(verify_proof_bundle).layer(DefaultBodyLimit::max(PROOF_VERIFY_BODY_LIMIT)),
+        )
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -424,6 +431,47 @@ mod tests {
         assert!(!sanitize_shard("has space"));
         assert!(!sanitize_shard("../escape"));
         assert!(!sanitize_shard(&"x".repeat(129)));
+    }
+
+    /// Audit Slice 10 M1: the proof-verify route must refuse an oversized
+    /// body at the extractor (413, before JSON parse/DB/SLH-DSA work),
+    /// while a legitimate body reaches the handler — here the poolless
+    /// test state answers 503, which only a routed, admitted request gets.
+    #[tokio::test]
+    async fn proof_verify_route_caps_body_before_handler() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        async fn status_of(body: String) -> StatusCode {
+            router()
+                .with_state(AppState::new(None))
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/ingest/proofs/verify")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .expect("request builds"),
+                )
+                .await
+                .expect("router is infallible")
+                .status()
+        }
+
+        let legit = serde_json::json!({ "content_hash": "a".repeat(64) }).to_string();
+        assert_eq!(status_of(legit).await, StatusCode::SERVICE_UNAVAILABLE);
+
+        let oversized = serde_json::json!({
+            "content_hash": "a".repeat(64),
+            "merkle_proof": "x".repeat(PROOF_VERIFY_BODY_LIMIT),
+        })
+        .to_string();
+        assert_eq!(
+            status_of(oversized).await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "oversized proof-verify body must be refused before the handler"
+        );
     }
 
     #[test]
