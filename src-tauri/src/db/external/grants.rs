@@ -173,6 +173,21 @@ pub(super) const EXTERNAL_PG_TABLE_GRANTS: &[ExternalPgTableGrant] = &[
         name: "trust_accepted_transitions",
         privileges: &["SELECT", "INSERT"],
     },
+    // Consistency Phase 3 PR-1 (migration 0073). Anchor events and
+    // frontiers are insert-only evidence; anchors re-pin through the
+    // column-scoped UPDATE grant below.
+    ExternalPgTableGrant {
+        name: "checkpoint_anchors",
+        privileges: &["SELECT", "INSERT"],
+    },
+    ExternalPgTableGrant {
+        name: "checkpoint_anchor_events",
+        privileges: &["SELECT", "INSERT"],
+    },
+    ExternalPgTableGrant {
+        name: "checkpoint_frontiers",
+        privileges: &["SELECT", "INSERT"],
+    },
 ];
 
 /// The live runtime can update only fields written by an audited SQL path.
@@ -235,7 +250,28 @@ pub(super) const EXTERNAL_PG_COLUMN_GRANTS: &[ExternalPgColumnGrant] = &[
     ExternalPgColumnGrant {
         table_name: "peer_checkpoints",
         privilege: "UPDATE",
-        columns: &["equivocation_detected"],
+        // acceptance_status/anchor_* are written by Phase 3 PR-3
+        // acceptance; the grant lands with the columns (migration 0073)
+        // so PR-3 is a behaviour change only.
+        columns: &[
+            "equivocation_detected",
+            "acceptance_status",
+            "anchor_size",
+            "anchor_root",
+        ],
+    },
+    ExternalPgColumnGrant {
+        table_name: "checkpoint_anchors",
+        privilege: "UPDATE",
+        columns: &[
+            "anchor_size",
+            "anchor_root",
+            "checkpoint_statement_hash",
+            "source",
+            "pinned_at",
+            "pinned_by",
+            "note",
+        ],
     },
     ExternalPgColumnGrant {
         table_name: "peer_nodes",

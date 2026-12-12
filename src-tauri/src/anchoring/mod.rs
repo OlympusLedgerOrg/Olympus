@@ -37,6 +37,7 @@ use std::future::Future;
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub mod anchor_store;
 pub mod api;
 pub mod checkpoint_pq;
 pub mod cron;

@@ -698,7 +698,7 @@ fn live_session_policy_accepts_a_least_privilege_role_pair() {
 
 #[test]
 fn release_runtime_privilege_manifest_is_complete_and_least_privilege() {
-    assert_eq!(EXTERNAL_PG_TABLE_GRANTS.len(), 36);
+    assert_eq!(EXTERNAL_PG_TABLE_GRANTS.len(), 39);
     assert_eq!(EXTERNAL_PG_SEQUENCE_GRANTS.len(), 2);
 
     for (index, grant) in EXTERNAL_PG_TABLE_GRANTS.iter().enumerate() {

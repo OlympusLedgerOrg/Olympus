@@ -59,6 +59,14 @@ pub(crate) fn run_preflight_checks() {
         std::process::exit(2);
     }
 
+    // Phase 3 PR-1 (D5): a configured-but-malformed anchor pins file is
+    // fatal in every environment — starting unanchored by accident is
+    // the failure the pins file exists to prevent.
+    if let Some(reason) = crate::anchoring::anchor_store::anchor_pins_config_error() {
+        eprintln!("[olympus-desktop] FATAL: {reason}");
+        std::process::exit(2);
+    }
+
     let prod_config_errors = production_runtime_config_errors();
     if !prod_config_errors.is_empty() {
         eprintln!(
@@ -295,6 +303,17 @@ pub(crate) async fn run_server_bringup(
     if let Some(ref pool) = app_state.pool {
         app_state.trust_resolver =
             reconcile_trust_chain_or_exit(pool, crate::env::is_production()).await;
+    }
+
+    // Phase 3 PR-1: apply anchor pins and backfill own-checkpoint
+    // frontiers before the anchor cron or gossip can run. A pins
+    // failure here (the file changed after preflight, or the DB write
+    // failed) is fatal for the same reason preflight is.
+    if let Some(ref pool) = app_state.pool {
+        if let Err(reason) = crate::anchoring::anchor_store::startup_anchor_store(pool).await {
+            eprintln!("[olympus-desktop] FATAL: checkpoint anchor store: {reason}");
+            std::process::exit(2);
+        }
     }
 
     // Audit H-A1: spawn the periodic anchor cron BEFORE
