@@ -1099,6 +1099,19 @@ mod tests {
     }
 
     #[test]
+    fn frontier_cover_at_capacity_boundary() {
+        // A full tree is one aligned subtree: its frontier is the bare root.
+        let mut ls = vec![[3u8; 32]; SNAPSHOT_CAPACITY as usize];
+        let frontier = frontier_cover(&ls).unwrap();
+        assert_eq!(frontier, vec![compute_root(&ls).unwrap()]);
+        ls.push([3u8; 32]);
+        assert_eq!(
+            frontier_cover(&ls),
+            Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
+        );
+    }
+
+    #[test]
     fn consistency_at_capacity_boundary() {
         let ls = vec![[3u8; 32]; SNAPSHOT_CAPACITY as usize];
         for m in [0u64, 1, SNAPSHOT_CAPACITY / 2 - 1, SNAPSHOT_CAPACITY - 1] {

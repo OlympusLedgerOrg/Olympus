@@ -202,7 +202,6 @@ function verifyAppend(leaf, siblings, bits, index, size, priorRoot, newRoot) {
   }
 }
 
-
 // Minimal aligned-subtree partition of [start, end) as [start, height]
 // pairs; positions derive from the range alone, never from the wire.
 function coverPositions(start, end) {
@@ -302,7 +301,12 @@ function verifyConsistency(shardId, priorSize, priorRoot, size, root, nodes, dig
     }
     return;
   }
-  if (!equal(foldCover(nodes.slice(0, frontier.length), frontier, priorNumber), hash32(priorRoot, "priorRoot"))) {
+  if (
+    !equal(
+      foldCover(nodes.slice(0, frontier.length), frontier, priorNumber),
+      hash32(priorRoot, "priorRoot"),
+    )
+  ) {
     throw new SnapshotTreeError("prior_root_mismatch", "frontier does not fold to the prior root");
   }
   const positions = frontier.concat(coverPositions(priorNumber, sizeNumber));

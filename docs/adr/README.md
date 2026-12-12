@@ -41,7 +41,7 @@ are valid history; new ADRs use the `ADR-NNNN-` form.
 | [ADR-0046](ADR-0046-slh-dsa-replaces-ml-dsa.md)                        | SLH-DSA replaces ML-DSA, and signs every checkpoint                                | Accepted (2026-12-06)                                        |
 | [ADR-0047](ADR-0047-post-quantum-requirements-per-artifact-class.md)   | Post-quantum requirements per artifact class                                       | Accepted (2026-12-06). Decision document only — no code, no dependency, no migration, no wire-format change |
 | [ADR-0048](ADR-0048-post-quantum-archival-suite.md)                    | Post-quantum archival suite                                                        | Accepted (2026-12-06); implementation gated on readiness items |
-| [ADR-0049](ADR-0049-snapshot-consistency-proofs.md) | Snapshot-tree consistency proofs (frontier+suffix cover, OLY:SNAP:CONSISTENCY:V1) | Proposed (2026-12-11); Phase 2 core implemented, wire format not frozen until Phase 3 design (D1) |
+| [ADR-0049](ADR-0049-snapshot-consistency-proofs.md) | Snapshot-tree consistency proofs (frontier+suffix cover, OLY:SNAP:CONSISTENCY:V1) | Proposed (2026-12-11; Phase 2 core implemented, wire format not frozen until Phase 3 design D1) |
 
 When adding an ADR: pick the next unused number, use the `ADR-NNNN-slug.md`
 naming form, include a Status line near the top, and add a row here in the

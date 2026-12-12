@@ -88,7 +88,10 @@ for (const c of v.consistency_cases) {
 {
   const { blake3 } = require("@noble/hashes/blake3.js");
   const leaves = Array.from({ length: 64 }, (_, i) =>
-    tree.leafHash(blake3(new TextEncoder().encode(`content-${i}`)), blake3(new TextEncoder().encode(`original-${i}`))),
+    tree.leafHash(
+      blake3(new TextEncoder().encode(`content-${i}`)),
+      blake3(new TextEncoder().encode(`original-${i}`)),
+    ),
   );
   const empty = tree.emptyHashes();
   const rootOf = (ls) => {
@@ -128,7 +131,11 @@ for (const c of v.consistency_cases) {
       const priorRoot = rootOf(leaves.slice(0, m));
       const root = rootOf(leaves.slice(0, n));
       const nodes =
-        m === n ? [] : cover(0, m).concat(cover(m, n)).map(([start, h]) => subtree(start, h));
+        m === n
+          ? []
+          : cover(0, m)
+              .concat(cover(m, n))
+              .map(([start, h]) => subtree(start, h));
       assert.ok(nodes.length <= 40, `m=${m} n=${n}`);
       const digest = tree.consistencyDigest("files", m, priorRoot, n, root, nodes);
       tree.verifyConsistency("files", m, priorRoot, n, root, nodes, digest);
