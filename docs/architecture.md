@@ -157,7 +157,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 │   ├── src/integrity/              file-level integrity helpers
 │   ├── src/zk/                     receipt verification, BLAKE3 snapshot tree, redaction
 │   │   ├── canonicalization.rs     fixed-image RISC Zero receipt verification
-│   │   └── snapshot.rs             depth-20 BLAKE3 ledger snapshot (ADR-0048 step 4)
+│   │   └── snapshot.rs             depth-32 BLAKE3 ledger snapshot (ADR-0048 step 4, ADR-0050)
 │   ├── src/federation/             Tor hidden service + peer gossip (feature = "federation")
 │   └── src/anchoring/              RFC 3161 + Rekor + OpenTimestamps clients
 ├── crates/olympus-crypto/          shared crypto utilities (no PyO3)
@@ -272,7 +272,7 @@ No proof Olympus serves or checks is a Groth16 proof. ADR-0045 retired the
 Circom/Groth16 stack in steps: `federation_quorum` (an explicit signature set
 attests quorums), `non_existence` (anchored absence is
 `GET /monitor/proof/blake3/absence`), `document_existence` (record existence is
-the record's depth-20 BLAKE3 snapshot path under a signed checkpoint, from
+the record's depth-32 BLAKE3 snapshot path under a signed checkpoint, from
 `GET /monitor/proof/{content_hash}`; ADR-0048 step 4 replaced the Poseidon tree),
 and the `unified_*` canonicalization circuits. Step 6 deleted the prover,
 verifier, key loaders, witness builders and ceremony-manifest checks from the
@@ -431,7 +431,7 @@ The app is self-contained — no external services are required to run a base no
   checkout. See [`external-postgresql-roles.md`](external-postgresql-roles.md).
 - BLAKE3 CD-HS-ST sparse Merkle tree
 - Ed25519 root signing (persistent authority key)
-- SLH-DSA-SHA2-256s checkpoints over a depth-20 BLAKE3 snapshot tree (ADR-0048
+- SLH-DSA-SHA2-256s checkpoints over a depth-32 BLAKE3 snapshot tree (ADR-0048
   step 4); no Groth16 prover or verifier (ADR-0045)
 - `/zk/prove` and `/zk/verify` HTTP endpoints for RISC Zero canonicalization
   receipts bound to a signed BLAKE3 SMT root (scope-gated via API key)

@@ -143,6 +143,6 @@ def test_consistency_exhaustive_small_sizes():
         for m in range(n + 1):
             prior_root, root = root_of(leaves[:m]), root_of(leaves[:n])
             nodes = [] if m == n else [subtree(s, h) for s, h in cover(0, m) + cover(m, n)]
-            assert len(nodes) <= 40, (m, n)
+            assert len(nodes) <= 2 * tree.SNAPSHOT_DEPTH, (m, n)
             digest = tree.consistency_digest("files", m, prior_root, n, root, nodes)
             tree.verify_consistency("files", m, prior_root, n, root, nodes, digest)

@@ -1,6 +1,6 @@
 # Checkpoint Bundle Schema (`bundle.json`)
 
-> **Status:** v6 (ADR-0048 step 4). A checkpoint covers one shard's depth-20
+> **Status:** v6 (ADR-0048 step 4). A checkpoint covers one shard's depth-32
 > BLAKE3 snapshot tree and carries **one** signature, SLH-DSA-SHA2-256s.
 > Bundles of schema v5 and older bound a Poseidon snapshot root and Baby
 > Jubjub signatures; the node no longer emits them and `verify.js` refuses
@@ -59,8 +59,8 @@ below; `verify.js` rejects a missing or extra key.
   },
   "append": {
     "append_leaf": "<64 hex: the leaf at index size - 1>",
-    "append_siblings": ["<64 hex>", "... 20 entries, leaf to root"],
-    "append_bits": [0, "... 20 entries, each 0 or 1, leaf to root"]
+    "append_siblings": ["<64 hex>", "... 32 entries, leaf to root"],
+    "append_bits": [0, "... 32 entries, each 0 or 1, leaf to root"]
   },
   "digests": {
     "statement": "<64 hex>",

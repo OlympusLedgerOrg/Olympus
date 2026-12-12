@@ -15,7 +15,7 @@
 //! values in the same transaction.
 //!
 //! A *frontier* is the persisted cover of `[0, tree_size)` for one
-//! checkpoint (decision D2, ≤20 hashes). Frontiers are fold-verified
+//! checkpoint (decision D2, ≤`SNAPSHOT_DEPTH` = 32 hashes). Frontiers are fold-verified
 //! against the checkpoint root before they are stored, and a stored
 //! frontier is never rewritten: a conflicting re-store is an error,
 //! not an update.
@@ -23,7 +23,8 @@
 use std::collections::HashMap;
 
 use olympus_crypto::snapshot_tree::{
-    consistency_digest, empty_hashes, frontier_cover, verify_consistency, Hash32, SNAPSHOT_CAPACITY,
+    consistency_digest, empty_hashes, frontier_cover, verify_consistency, Hash32,
+    SNAPSHOT_CAPACITY, SNAPSHOT_DEPTH,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -104,7 +105,7 @@ pub fn validate_anchor_input(
     match source {
         "pin" | "tofu" => Ok(()),
         "genesis" => {
-            let empty_root = hex::encode(empty_hashes()[20]);
+            let empty_root = hex::encode(empty_hashes()[SNAPSHOT_DEPTH]);
             if anchor_size != 0 || anchor_root != empty_root {
                 return Err(format!(
                     "genesis anchor must be size 0 with the empty-tree root {empty_root}"
@@ -364,7 +365,7 @@ pub fn verify_frontier(
         return Err(format!("frontier tree size {tree_size} out of range"));
     }
     let root = parse_hash64(root_hex, "checkpoint root")?;
-    let empty_root = empty_hashes()[20];
+    let empty_root = empty_hashes()[SNAPSHOT_DEPTH];
     let digest = consistency_digest(shard_id, 0, &empty_root, tree_size as u64, &root, frontier);
     verify_consistency(
         shard_id,
@@ -382,10 +383,14 @@ pub fn encode_frontier(frontier: &[Hash32]) -> Vec<u8> {
     frontier.iter().flat_map(|h| h.iter().copied()).collect()
 }
 
+/// Largest stored frontier: one 32-byte hash per tree level (1024 bytes at
+/// depth 32). Migration `0074` holds the column to the same bound.
+pub const MAX_FRONTIER_BYTES: usize = SNAPSHOT_DEPTH * 32;
+
 pub fn decode_frontier(bytes: &[u8]) -> Result<Vec<Hash32>, String> {
-    if !bytes.len().is_multiple_of(32) || bytes.len() > 640 {
+    if !bytes.len().is_multiple_of(32) || bytes.len() > MAX_FRONTIER_BYTES {
         return Err(format!(
-            "stored frontier is {} bytes; expected a multiple of 32 up to 640",
+            "stored frontier is {} bytes; expected a multiple of 32 up to {MAX_FRONTIER_BYTES}",
             bytes.len()
         ));
     }
@@ -642,7 +647,7 @@ mod tests {
 
     #[test]
     fn genesis_anchor_must_be_the_empty_tree() {
-        let empty_root = hex::encode(empty_hashes()[20]);
+        let empty_root = hex::encode(empty_hashes()[SNAPSHOT_DEPTH]);
         validate_anchor_input(&hex64(1), "files", 0, &empty_root, "genesis").unwrap();
         let genesis = "genesis anchor must be size 0 with the empty-tree root";
         assert_err_contains(
@@ -688,9 +693,12 @@ mod tests {
             frontier
         );
         assert_err_contains(decode_frontier(&[0u8; 33]), "stored frontier is 33 bytes");
+        // The bound is one hash per level: 1024 bytes decodes, 1056 does not.
+        assert_eq!(MAX_FRONTIER_BYTES, 1024);
+        assert_eq!(decode_frontier(&[0u8; 1024]).unwrap().len(), SNAPSHOT_DEPTH);
         assert_err_contains(
-            decode_frontier(&vec![0u8; 672]),
-            "stored frontier is 672 bytes",
+            decode_frontier(&[0u8; 1056]),
+            "stored frontier is 1056 bytes",
         );
     }
 }
