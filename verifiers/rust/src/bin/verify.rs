@@ -16,6 +16,18 @@
 //! ```
 //!
 //! Exits 0 on accept, 1 on clean reject, 2 on malformed inputs / parse error.
+//!
+//! Checkpoint bundles (schema v7, legacy v6):
+//!
+//! ```text
+//! cargo run --release -- verify-checkpoint \
+//!     --bundle <bundle.json> --pq-public-key <128 lowercase hex> \
+//!     [--anchor <size>:<64 lowercase hex>]
+//! ```
+//!
+//! Exits 0 only for VALID (anchored against the caller's pinned anchor),
+//! 3 for UNANCHORED (cryptography verifies, anchoring absent — including
+//! every legacy v6 bundle), 1 for INVALID, 2 for malformed.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,6 +36,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use olympus_verifier::canonicalization::{self, CanonicalizationError};
+use olympus_verifier::checkpoint_bundle::{self, BundleError, BundleVerdict};
 
 #[derive(Parser)]
 #[command(
@@ -42,6 +55,30 @@ enum Cmd {
     /// in a shard root Olympus signed (ADR-0045 step 5): a RISC Zero
     /// canonicalization receipt plus BLAKE3 SMT membership evidence.
     VerifyCanonicalization(VerifyCanonicalizationArgs),
+
+    /// Verify a checkpoint bundle (schema v7, legacy v6) under a pinned
+    /// SLH-DSA key and, for a VALID verdict, a pinned anchor. Without an
+    /// anchor pin — or with a legacy v6 bundle — the verdict is
+    /// UNANCHORED (exit 3), never VALID.
+    VerifyCheckpoint(VerifyCheckpointArgs),
+}
+
+#[derive(Parser)]
+struct VerifyCheckpointArgs {
+    /// Path to the checkpoint bundle JSON.
+    #[arg(long = "bundle")]
+    bundle: PathBuf,
+
+    /// Pinned SLH-DSA-SHA2-256s checkpoint public key (64 bytes) as 128
+    /// lowercase hexadecimal characters, obtained out of band.
+    #[arg(long = "pq-public-key")]
+    pq_public_key: String,
+
+    /// Pinned anchor as `<size>:<64 lowercase hex root>`, obtained out of
+    /// band. VALID requires the bundle's carried anchor to match it
+    /// exactly and the consistency proof to fold from it.
+    #[arg(long = "anchor")]
+    anchor: Option<String>,
 }
 
 #[derive(Parser)]
@@ -71,6 +108,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::VerifyCanonicalization(args) => run_verify_canonicalization(args),
+        Cmd::VerifyCheckpoint(args) => run_verify_checkpoint(args),
     }
 }
 
@@ -168,3 +206,62 @@ fn fail_canonicalization(error: CanonicalizationError) -> ExitCode {
     eprintln!("ERROR: canonicalization evidence is malformed or unavailable: {error}");
     ExitCode::from(2)
 }
+
+fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
+    let pinned = &args.pq_public_key;
+    if pinned.len() != 2 * olympus_verifier::slh_dsa::PUBLIC_KEY_LEN
+        || !pinned
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        eprintln!(
+            "ERROR: --pq-public-key must be exactly {} lowercase hexadecimal characters",
+            2 * olympus_verifier::slh_dsa::PUBLIC_KEY_LEN
+        );
+        return ExitCode::from(2);
+    }
+    let public_key = hex::decode(pinned).expect("validated lowercase hex");
+    let anchor_pin = match &args.anchor {
+        None => None,
+        Some(value) => match checkpoint_bundle::parse_anchor_pin(value) {
+            Some(pin) => Some(pin),
+            None => {
+                eprintln!("ERROR: --anchor must be <size>:<64 lowercase hex>");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let text = match read_bounded_utf8(&args.bundle, MAX_BUNDLE_BYTES) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!(
+                "ERROR: failed to load bundle from {}: {error}",
+                args.bundle.display()
+            );
+            return ExitCode::from(2);
+        }
+    };
+    match checkpoint_bundle::verify_bundle_json(&text, &public_key, anchor_pin) {
+        Ok((verdict, lines)) => {
+            for line in lines {
+                println!("{line}");
+            }
+            match verdict {
+                BundleVerdict::Valid { .. } => ExitCode::SUCCESS,
+                BundleVerdict::Unanchored { .. } => ExitCode::from(3),
+            }
+        }
+        Err(BundleError::Invalid(message)) => {
+            eprintln!("INVALID {message}");
+            ExitCode::from(1)
+        }
+        Err(BundleError::Malformed(message)) => {
+            eprintln!("MALFORMED: {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Bound on a checkpoint bundle: the hex SLH-DSA signature (~58 KiB) plus
+/// paths and the consistency proof.
+const MAX_BUNDLE_BYTES: usize = 1024 * 1024;

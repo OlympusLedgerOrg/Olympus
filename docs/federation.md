@@ -26,7 +26,7 @@ pretends to federate). To run it:
    generate one). It no longer signs checkpoints, but the node still derives
    its bootstrap API key from it and a peer registration still carries its
    public coordinates.
-3. Provision the checkpoint post-quantum key **before startup**. Wire v5
+3. Provision the checkpoint post-quantum key **before startup**. Wire v6
    checkpoints are signed with SLH-DSA-SHA2-256s alone and the receiver
    refuses anything else, so a node without this step cannot federate at all:
    - Write a persistent 128-byte raw FIPS 205 SHA2-256s **private** key to a
@@ -36,7 +36,7 @@ pretends to federate). To run it:
      signing under an ephemeral key. Keep it as carefully as the BJJ key — a
      regenerated key cannot re-sign history.
    - Incoming checkpoints are **not** trusted through an environment pin.
-     Wire v5 verifies a peer's checkpoint only under the SLH-DSA key stored
+     Wire v6 verifies a peer's checkpoint only under the SLH-DSA key stored
      on that peer's row at registration (see
      [Registering a peer](#registering-a-peer)), and only while the peer is
      `trusted`. `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` is a separate control:
@@ -156,7 +156,7 @@ curl -X PUT -H "X-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
 
 The node stores the key and its key ID. Every wire-v6 checkpoint the peer
 sends must carry that key ID and verify under that key. A peer registered
-before wire v5 has no key and its checkpoints are refused; there is no update
+before the SLH-DSA key pin existed has no key and its checkpoints are refused; there is no update
 path, because ADR-0048 step 4 is a clean break and dev databases are reset.
 The identity endpoint reports `null` for both fields until the node has
 loaded `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`.
@@ -266,7 +266,21 @@ source). Registering a peer does not anchor it. Acceptance states:
 
 Promotion is a loop under the per-(signer, shard) advisory lock:
 pinning an anchor, or advancing it, promotes the honest quarantined
-backlog in size order. Existing pre-v6 rows are
+backlog in size order. Gossip is per (signer, shard) throughout
+(Phase 3 PR-4): own checkpoints are announced newest-per-shard,
+pulls fetch each tracked shard's latest (`GET
+/federation/checkpoint/latest?shard_id=...`), and
+`quarantined_pending_proof` rows are retried on the gossip cadence
+with exponential backoff per (signer, shard) — signer first, then
+other trusted peers, under per-round and per-peer fetch caps. A
+proof that cannot be fetched, or does not fold from the anchor,
+leaves the row quarantined and visible; it never expires into
+acceptance and is never equivocation. On promotion the peer
+checkpoint's frontier is derived from the verifying proof (or
+extended from the anchored row's frontier on a contiguous append),
+fold-verified against the signed root, and persisted with the
+checkpoint. Equivocation-evidence gossip is not part of this
+(decision D7); split-view detection remains later work. Existing pre-v6 rows are
 `quarantined_unanchored`; re-anchoring surfaces any forked branch in
 the backlog as quarantined/proven rather than silently anchoring it —
 expect that moment on upgrade and investigate before re-pinning.
@@ -283,6 +297,58 @@ unblocking. Equivocation events are persisted on the
 `acceptance_status = 'proven_equivocation'`) regardless of the
 auto-block setting. Acceptance orders by tree size against the
 anchor; `signed_at` is claimed time and never orders acceptance.
+
+### Upgrading to wire v6 (migration runbook)
+
+Wire v6 is a hard cutover (decision D4): mixed fleets partition until
+upgraded, and there is no dual-accept window, because a window is a
+downgrade path. Sequence the upgrade deliberately:
+
+1. **Deploy** the wire-v6 build to every peer in the federation as
+   close together as operations allow. Cross-version pulls fail with a
+   clear `wire_version` error rather than misparsing; that partition is
+   the accepted cost, stated here so it is not mistaken for an outage
+   bug.
+2. **Read the frontier backfill report.** Own checkpoints gain a
+   persisted frontier cover (fold-checked); a backfill failure is
+   reported loudly and that checkpoint cannot serve proofs until it is
+   resolved. Do not paper over it by re-signing history.
+3. **Pin anchors** per `(signer key ID, shard)` — the pins file
+   (`OLYMPUS_CHECKPOINT_ANCHOR_PINS_FILE`, JSON, fail-closed at
+   startup: malformed config is fatal before the database is touched)
+   or `POST /federation/anchors`. Pin a checkpoint you have
+   independent reason to trust, or genesis. Registering a peer does
+   not anchor it, and absent pins everything stays
+   `quarantined_unanchored`: fail-closed, but operationally loud.
+   TOFU is an explicit, labelled operator confirmation through the
+   admin API or pins file only — never automatic, and never a desktop
+   click-through in this phase.
+4. **Watch promotion.** Pinning or advancing an anchor promotes the
+   honest quarantined backlog in size order, fetching proofs where
+   needed. Existing pre-v6 peer rows all start
+   `quarantined_unanchored`; re-anchoring is the moment a forked
+   branch in the backlog, if one exists, becomes visible as
+   quarantined or proven equivocation instead of silently anchoring.
+   Expect that moment and investigate before re-pinning — do not
+   re-pin past an unexplained backlog to make it go away.
+5. **Confirm no unexplained quarantine remains.** Rows stuck in
+   `quarantined_pending_proof` mean a proof could not be fetched or
+   did not fold from your anchor; gossip retries with backoff, and a
+   withheld proof is delay, not equivocation. A frozen anchor means
+   proven equivocation implicated the anchor checkpoint itself:
+   promotion and cosigning stop until you explicitly re-pin after
+   investigating which signed statement you trust.
+6. **Bundles need no re-issue.** v7 is emitted (anchored only when an
+   anchor is supplied at export; otherwise labelled unanchored and
+   never VALID-labelled); legacy v6 bundles verify as UNANCHORED
+   (exit 3), never VALID. Anchored re-export is an admin action.
+
+Recovery is re-pinning, and it is always an operator decision with an
+audit trail (`checkpoint_anchor_events`), never an automatic fallback
+to a newer or larger checkpoint. `signed_at` is claimed time and
+never orders acceptance; if a key is compromised, remove its pin —
+historical verification against a retained closed-window pin is
+labelled claimed-time, never plain VALID.
 
 ## 6. Wire format
 
@@ -351,16 +417,24 @@ digest — a served proof proves nothing until it folds to roots you
 already trust. Serving only: checkpoint acceptance does not require
 proofs yet (that is Phase 3 PR-3, with the wire-v6 cutover).
 
-Only checkpoint sizes are served. A negative size, `size` above `2^20`,
+Only checkpoint sizes are served. A negative size, `size` above `2^32`,
 or `prior_size` greater than `size` answers `422` before any checkpoint
-lookup. Otherwise `size` must be a stored checkpoint size for the shard
-and `prior_size` must be `0` (genesis) or another stored checkpoint
-size; a size that is not a stored checkpoint answers `404`. The monitor
+lookup. Otherwise `size` must be a stored, verified checkpoint size for the shard
+and `prior_size` must be `0` (genesis) or another stored, verified checkpoint size; a size that is not a stored checkpoint answers `404`. The monitor
 door is `GET /monitor/checkpoints/latest?shard_id=...&anchor_size=N`,
 which returns the latest checkpoint with the same envelope nested under
 `consistency` (read `prior_size`, `nodes` and `digest` from there) and
 an `anchoring` label; with no `anchor_size` the label is `"unanchored"`
-and `consistency` is absent. Both doors share one budget: 4 KiB request
+and `consistency` is absent. Monitor checkpoint serving is verified-only (Phase 3 PR-6): latest,
+list, MMD and the membership proofs skip and log malformed or
+unverifiable checkpoint rows (a planted huge-`tree_size` row cannot
+shadow the signed checkpoint), and every served row or proof carries
+its `anchoring` label in the body (`"unanchored"`, or
+`"consistency-proof"` when an `anchor_size` is supplied; never
+`"anchored"`, which only your pin can establish). Membership
+responses also name `proofKind` (`existence` / `non_existence`) and
+`checkpointTreeSize`; a non-existence proof on the membership door is
+never reported valid. Both doors share one budget: 4 KiB request
 cap on the federation route, a per-origin rate bucket separate from the
 shared 60/min, two concurrent generations, and a bounded proof cache.
 Every request whose sizes pass the `422` checks is charged to the proof

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Build a checkpoint bundle v6 from the shared checkpoint vectors (the
+ * Build a checkpoint bundle (legacy v6 shape) from the shared checkpoint vectors (the
  * checkpoint, append path and SLH-DSA signature all come from the producer
  * crate) and exercise verify.js: the CLI exit codes, and every check
  * rejecting a tampered bundle for its own reason.
@@ -121,9 +121,10 @@ const bundle = sealAnchor({
 // The vectors' anchor digest is the one the producer would stamp.
 assert.equal(bundle.anchor_hash.value_hex, v.digests.anchor_hash);
 
-const lines = verifyBundle(bundle, pinned);
-assert.equal(lines.length, 5);
-console.log("PASS  valid bundle");
+const legacy = verifyBundle(bundle, pinned);
+assert.equal(legacy.verdict, "UNANCHORED");
+assert.equal(legacy.reason, "legacy_v6_no_consistency_proof");
+console.log("PASS  legacy v6 bundle verifies as UNANCHORED, never VALID");
 
 function expectRejection(name, tamper, kind, needle, key = pinned) {
   const t = tamper(structuredClone(bundle));
@@ -150,7 +151,7 @@ expectRejection(
 );
 expectRejection(
   "unknown schema",
-  (t) => ({ ...t, schema: "olympus-checkpoint-bundle/v7" }),
+  (t) => ({ ...t, schema: "olympus-checkpoint-bundle/v8" }),
   MalformedBundle,
   "unsupported bundle schema",
 );
@@ -217,13 +218,13 @@ expectRejection(
   "stated digest that the fields do not produce",
   (t) => ((t.digests.statement = "00".repeat(32)), t),
   VerificationFailure,
-  "[1/4 digests] digests.statement",
+  "[1/5 digests] digests.statement",
 );
 expectRejection(
   "relabelled shard with restated digests and a resealed anchor",
   (t) => sealAnchor(restateDigests(((t.checkpoint.shard_id = "other"), t))),
   VerificationFailure,
-  "[2/4 checkpoint] signature:invalid_signature",
+  "[2/5 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "moved signing time",
@@ -232,7 +233,7 @@ expectRejection(
       restateDigests(((t.checkpoint.signed_at_unix = String(base.signed_at_unix + 1)), t)),
     ),
   VerificationFailure,
-  "[2/4 checkpoint] signature:invalid_signature",
+  "[2/5 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "SMT root swapped",
@@ -243,13 +244,13 @@ expectRejection(
       ),
     ),
   VerificationFailure,
-  "[2/4 checkpoint] signature:invalid_signature",
+  "[2/5 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "append path direction flipped",
   (t) => ((t.append.append_bits[0] ^= 1), t),
   VerificationFailure,
-  "[2/4 checkpoint] append:index_mismatch",
+  "[2/5 checkpoint] append:index_mismatch",
 );
 expectRejection(
   "prior root changed",
@@ -258,45 +259,45 @@ expectRejection(
       restateDigests(((t.checkpoint.prior_root = flipHex(t.checkpoint.prior_root, 31)), t)),
     ),
   VerificationFailure,
-  "[2/4 checkpoint] append:prior_root_mismatch",
+  "[2/5 checkpoint] append:prior_root_mismatch",
 );
 expectRejection(
   "size zero",
   (t) => sealAnchor(restateDigests(((t.checkpoint.size = "0"), t))),
   VerificationFailure,
-  "[2/4 checkpoint] empty_checkpoint",
+  "[2/5 checkpoint] empty_checkpoint",
 );
 expectRejection(
   "PQ signature byte flipped",
   (t) =>
     sealAnchor(((t.pq_signature.signature_hex = flipHex(t.pq_signature.signature_hex, 100)), t)),
   VerificationFailure,
-  "[2/4 checkpoint] signature:invalid_signature",
+  "[2/5 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "pinned key is another key",
   (t) => t,
   VerificationFailure,
-  "[2/4 checkpoint] signature:key_id_mismatch",
+  "[2/5 checkpoint] signature:key_id_mismatch",
   new Uint8Array(64).fill(1),
 );
 expectRejection(
   "anchor digest changed",
   (t) => ((t.anchor_hash.value_hex = "00".repeat(32)), t),
   VerificationFailure,
-  "[3/4 anchor]",
+  "[3/5 anchor]",
 );
 expectRejection(
   "Ed25519 signs a different message",
   (t) => ((t.ed25519.message_hex = "00".repeat(32)), t),
   VerificationFailure,
-  "[4/4 Ed25519] ed25519.message_hex",
+  "[4/5 Ed25519] ed25519.message_hex",
 );
 expectRejection(
   "Ed25519 signature byte flipped",
   (t) => ((t.ed25519.signature_hex = flipHex(t.ed25519.signature_hex, 0)), t),
   VerificationFailure,
-  "[4/4 Ed25519] signature does not verify",
+  "[4/5 Ed25519] signature does not verify",
 );
 
 // The CLI maps the verdicts to exit codes.
@@ -323,7 +324,7 @@ function cli(b_, key = base.trusted_public_key) {
     return { status: e.status, err: e.stderr.toString() };
   }
 }
-assert.equal(cli(bundle).status, 0);
+assert.equal(cli(bundle).status, 3); // legacy v6: UNANCHORED
 const wrongKey = cli(bundle, "01".repeat(64));
 assert.equal(wrongKey.status, 1);
 assert.match(wrongKey.err, /key_id_mismatch/);
@@ -385,7 +386,48 @@ assert.deepStrictEqual(parseBundleJson('{"a":"x\\"y","b":[1,-2.5e3,true,null]}')
 });
 console.log("PASS  strict bundle JSON parser (duplicates at any depth)");
 
-fs.rmSync(tmp, { recursive: true, force: true });
-console.log("PASS  CLI exit codes 0 / 1 / 2");
+// Shared differential fixtures: verdict, exit code and reason must agree
+// across the JS, Rust and Python bundle verifiers (Phase 3 PR-5).
+const fixtures = JSON.parse(
+  fs.readFileSync(
+    path.join(__dirname, "../test_vectors/checkpoint_bundle_v7_vectors.json"),
+    "utf8",
+  ),
+);
+for (const c of fixtures.cases) {
+  const pin =
+    c.anchor_pin === null
+      ? null
+      : {
+          size: BigInt(c.anchor_pin.split(":")[0]),
+          root: b(c.anchor_pin.split(":")[1]),
+        };
+  if (c.expect_verdict === "INVALID") {
+    assert.throws(
+      () => verifyBundle(c.bundle, b(fixtures.pq_public_key), pin),
+      (e) => e instanceof VerificationFailure && e.message.includes(c.expect_reason),
+      c.name,
+    );
+  } else {
+    const r = verifyBundle(c.bundle, b(fixtures.pq_public_key), pin);
+    assert.equal(r.verdict, c.expect_verdict, c.name);
+    assert.equal(r.reason, c.expect_reason, c.name);
+  }
+  console.log(`PASS  differential fixture: ${c.name}`);
+}
+// The anchoring label must agree with the consistency block.
+{
+  const anchored = fixtures.cases[0].bundle;
+  const lying = structuredClone(anchored);
+  lying.anchoring = "unanchored";
+  assert.throws(
+    () => verifyBundle(lying, pinned),
+    (e) => e instanceof MalformedBundle && e.message.includes("anchoring label disagrees"),
+  );
+  console.log("PASS  anchoring label disagreeing with consistency block is malformed");
+}
 
-console.log("\nAll verify.js v6 tests passed.");
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log("PASS  CLI exit codes 0 / 1 / 2 / 3");
+
+console.log("\nAll verify.js bundle tests passed.");

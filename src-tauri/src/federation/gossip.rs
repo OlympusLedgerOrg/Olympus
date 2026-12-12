@@ -5,8 +5,9 @@
 //! `.onion` host — the [`TorHttpClient`] connects via `arti` instead, so the
 //! URI authority (`<peer>.onion`) drives Tor routing.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
@@ -37,6 +38,65 @@ pub(crate) const MAX_CHECKPOINT_BYTES: usize = 1024 * 1024;
 /// `.onion` (the authority drives Tor routing; the header satisfies the guard).
 const LOOPBACK_HOST: &str = "127.0.0.1";
 
+/// Bounds on one gossip round's fan-out (Phase 3 PR-4 rate limits; the
+/// serving side already has its own bucket/semaphore from PR-2).
+/// Sequential requests, each under [`REQUEST_TIMEOUT`], plus these caps
+/// keep a many-shard / many-quarantine round finite.
+const MAX_OWN_SHARDS_PER_ROUND: i64 = 16;
+const MAX_KNOWN_SHARDS_PER_PEER: i64 = 16;
+const MAX_PENDING_ROWS_PER_ROUND: i64 = 64;
+const MAX_PROOF_FETCHES_PER_ROUND: usize = 16;
+const MAX_PROOF_FETCHES_PER_PEER: usize = 4;
+
+/// Retry backoff for one `(signer, shard)` quarantine group. In-memory
+/// only: a restart retries promptly once, which is bounded by the
+/// per-round fetch caps; the quarantined row itself is durable and
+/// never expires into acceptance.
+#[derive(Debug, Clone, Copy)]
+struct RetryState {
+    attempts: u32,
+    next_due: Instant,
+}
+
+type RetryMap = HashMap<(String, String), RetryState>;
+
+/// Exponential backoff on the gossip cadence: base, 2x, 4x, ... capped
+/// at 32x. `attempts` is the failure count so far (>= 1 after the
+/// first failure).
+fn backoff_delay(base: Duration, attempts: u32) -> Duration {
+    let shift = attempts.saturating_sub(1).min(5);
+    base * (1u32 << shift)
+}
+
+/// Pick this round's retry targets from pending rows (ordered per
+/// `(signer, shard)` by size): the smallest quarantined size per group
+/// only — promoting it advances the anchor for the rest — skipping
+/// groups still in backoff, capped per round. One shard's quarantine
+/// cannot starve another's: groups are independent.
+fn select_retry_groups(
+    rows: &[super::verify::PendingProofRow],
+    retry: &RetryMap,
+    now: Instant,
+    cap: usize,
+) -> Vec<super::verify::PendingProofRow> {
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let key = (row.signer_key_id_hex.clone(), row.shard_id.clone());
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if retry.get(&key).is_some_and(|state| state.next_due > now) {
+            continue;
+        }
+        out.push(row.clone());
+        if out.len() >= cap {
+            break;
+        }
+    }
+    out
+}
+
 /// Spawn the background gossip task. Returns a `JoinHandle` for shutdown.
 ///
 /// `tor` is held for the task's lifetime so the hidden service stays up and
@@ -54,10 +114,11 @@ pub fn spawn(
             config.sync_interval_secs
         );
 
+        let mut retry: RetryMap = HashMap::new();
         loop {
             tokio::time::sleep(interval).await;
 
-            if let Err(e) = sync_round(&pool, &config, &client).await {
+            if let Err(e) = sync_round(&pool, &config, &client, &mut retry).await {
                 tracing::warn!("federation: gossip round failed: {}", e);
             }
         }
@@ -69,6 +130,7 @@ async fn sync_round(
     pool: &PgPool,
     config: &FederationConfig,
     client: &TorHttpClient,
+    retry: &mut RetryMap,
 ) -> Result<(), String> {
     let peers = peer::list_trusted_peers(pool)
         .await
@@ -78,56 +140,90 @@ async fn sync_round(
         return Ok(());
     }
 
-    // Build our own wire-v6 checkpoint from the newest format-3 local row. A
-    // failure here (a row that no longer verifies, a transient DB error) must
-    // NOT abort the whole round — that would turn a
-    // local producer-side problem into full federation blindness (we'd skip
-    // every peer pull too). Fall back to None and skip only the push leg this
-    // round; the pull loop below still runs. Falling back to None never emits
-    // an unverifiable envelope.
-    let own_checkpoint = match checkpoint::build_own_checkpoint(pool).await {
-        Ok(cp) => cp,
-        Err(e) => {
-            tracing::warn!("federation: skipping outbound checkpoint emission this round: {e}");
-            None
-        }
-    };
+    // Build our own wire-v6 checkpoints, newest per shard (PR-4: a
+    // single latest-by-timestamp selection starves every other shard's
+    // announcement). A failure must NOT abort the whole round — that
+    // would turn a local producer-side problem into full federation
+    // blindness (we'd skip every peer pull too). Fall back to empty and
+    // skip only the push leg this round; the pull loop below still
+    // runs. Falling back never emits an unverifiable envelope: each
+    // shard's row is re-verified before emission.
+    let own_checkpoints =
+        match checkpoint::build_own_checkpoints_per_shard(pool, MAX_OWN_SHARDS_PER_ROUND).await {
+            Ok(cps) => cps,
+            Err(e) => {
+                tracing::warn!("federation: skipping outbound checkpoint emission this round: {e}");
+                Vec::new()
+            }
+        };
 
     for p in &peers {
-        // Push our checkpoint to the peer.
-        if let Some((ref cp, _)) = own_checkpoint {
+        // Push our checkpoint for each shard to the peer.
+        for (cp, _) in &own_checkpoints {
             if let Err(e) = push_checkpoint(client, &p.onion_address, cp).await {
                 tracing::debug!("federation: push to {} failed: {e}", p.onion_address);
             }
         }
 
-        // Pull the peer's latest checkpoint.
-        // Audit L-F2: persist pull failures to peer_nodes so admin tooling
-        // can show "this peer has been failing for N rounds" without
-        // operators having to tail logs. On success, touch_last_seen
-        // clears the error fields so a recovered peer shows healthy
-        // immediately.
-        match pull_checkpoint(client, &p.onion_address).await {
-            Ok(Some(remote_cp)) => {
-                match process_received_checkpoint(pool, config, client, p, &remote_cp).await {
-                    Ok(()) => {
-                        let _ = peer::touch_last_seen(pool, p.id).await;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "federation: process checkpoint from {} failed: {e}",
-                            p.onion_address
-                        );
-                        let _ = peer::record_pull_error(pool, p.id, &format!("process: {e}")).await;
+        // Pull the peer's latest checkpoint per shard this node tracks
+        // for that signer (pinned anchors + quarantined rows), so one
+        // shard's newer checkpoint cannot starve another shard's pull.
+        // No tracked shard yet: pull the single latest as discovery.
+        // Audit L-F2: persist pull failures to peer_nodes so admin
+        // tooling can show "this peer has been failing for N rounds"
+        // without operators having to tail logs. On success,
+        // touch_last_seen clears the error fields so a recovered peer
+        // shows healthy immediately.
+        let known_shards = known_shards_for_peer(pool, p).await.unwrap_or_default();
+        let pull_shards: Vec<Option<String>> = if known_shards.is_empty() {
+            vec![None]
+        } else {
+            known_shards.into_iter().map(Some).collect()
+        };
+        for shard in &pull_shards {
+            match pull_checkpoint(client, &p.onion_address, shard.as_deref()).await {
+                Ok(Some(remote_cp)) => {
+                    match process_received_checkpoint(pool, config, client, p, &remote_cp).await {
+                        Ok(()) => {
+                            let _ = peer::touch_last_seen(pool, p.id).await;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "federation: process checkpoint from {} failed: {e}",
+                                p.onion_address
+                            );
+                            let _ =
+                                peer::record_pull_error(pool, p.id, &format!("process: {e}")).await;
+                        }
                     }
                 }
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::debug!("federation: pull from {} failed: {e}", p.onion_address);
-                let _ = peer::record_pull_error(pool, p.id, &format!("pull: {e}")).await;
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::debug!("federation: pull from {} failed: {e}", p.onion_address);
+                    let _ = peer::record_pull_error(pool, p.id, &format!("pull: {e}")).await;
+                }
             }
         }
+    }
+
+    // Phase 3 PR-4: retry quarantined-pending-proof rows. Push
+    // announces, pull anchors, and a proof that was withheld (or a
+    // peer that was down) is retried on the gossip cadence with
+    // backoff, per (signer, shard), from the signer first and then
+    // other trusted peers — any server of nodes will do, they fold or
+    // they do not. A row that cannot fetch a proof stays quarantined
+    // and visible; it never expires into acceptance. Equivocation
+    // evidence gossip is explicitly not this (decision D7, later).
+    if let Err(e) = retry_pending_proofs(
+        pool,
+        client,
+        &peers,
+        retry,
+        Duration::from_secs(config.sync_interval_secs),
+    )
+    .await
+    {
+        tracing::warn!("federation: quarantined proof retry failed: {e}");
     }
 
     // ADR-0033 "Remaining producer work": now that the push loop above has
@@ -142,18 +238,18 @@ async fn sync_round(
     // whole-function collection failure (DB error, corrupt pinned state) is
     // not something the retry-next-round loop self-heals on its own.
     //
-    // Issue #1633: pass the exact row `id` the push loop just attempted
+    // Issue #1633: pass the exact row `id`s the push loop just attempted
     // delivery for, rather than letting the collector independently re-query
     // "latest gossipable". The anchor cron is an independent producer — if it
     // inserts a newer row in the window between the push loop above and this
     // call, an identity-less re-query would target a checkpoint no peer has
     // actually received yet. Collecting by this exact id is unaffected by
     // that race: it always targets what was just pushed.
-    if let Some((_, checkpoint_id)) = own_checkpoint {
+    for (_, checkpoint_id) in &own_checkpoints {
         if let Err(e) = super::checkpoint_cosign::collect_and_store_checkpoint_quorum(
             pool,
             client,
-            checkpoint_id,
+            *checkpoint_id,
         )
         .await
         {
@@ -201,8 +297,17 @@ async fn push_checkpoint(
 async fn pull_checkpoint(
     client: &TorHttpClient,
     onion_address: &str,
+    shard_id: Option<&str>,
 ) -> Result<Option<PeerCheckpoint>, String> {
-    let uri = format!("http://{onion_address}/federation/checkpoint/latest");
+    // Shard IDs reaching here come from this node's own anchor /
+    // quarantine records (sanitised on acceptance), so the query value
+    // needs no escaping beyond that invariant.
+    let uri = match shard_id {
+        Some(shard_id) => {
+            format!("http://{onion_address}/federation/checkpoint/latest?shard_id={shard_id}")
+        }
+        None => format!("http://{onion_address}/federation/checkpoint/latest"),
+    };
     let req = Request::builder()
         .method(Method::GET)
         .uri(&uri)
@@ -306,8 +411,8 @@ async fn fetch_consistency_proof(
 /// fetch exactly that proof from the peer and re-present the
 /// checkpoint with it, promoting the stored row in place. A fetch
 /// failure leaves the row quarantined and visible — withholding is
-/// delay, not rejection, and never equivocation. Retry/backoff across
-/// rounds is PR-4.
+/// delay, not rejection, and never equivocation. The row is then
+/// retried across rounds by [`retry_pending_proofs`] (PR-4).
 async fn process_received_checkpoint(
     pool: &PgPool,
     config: &FederationConfig,
@@ -348,4 +453,207 @@ async fn process_received_checkpoint(
         }
     }
     Ok(())
+}
+
+/// Shards this node tracks for `peer`'s signer: pinned anchors plus
+/// quarantined rows. Bounded; empty means discovery pull only.
+async fn known_shards_for_peer(pool: &PgPool, peer: &PeerNode) -> Result<Vec<String>, String> {
+    let Some(key_id) = peer.pq_key_id_hex.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT shard_id FROM checkpoint_anchors WHERE signer_key_id_hex = $1
+          UNION
+         SELECT shard_id FROM peer_checkpoints
+          WHERE signer_key_id_hex = $1
+            AND acceptance_status LIKE 'quarantined%'
+          ORDER BY 1
+          LIMIT $2",
+    )
+    .bind(key_id)
+    .bind(MAX_KNOWN_SHARDS_PER_PEER)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("known shards lookup: {e}"))?;
+    Ok(rows.into_iter().map(|(shard_id,)| shard_id).collect())
+}
+
+/// One retry pass over quarantined-pending-proof rows (PR-4). Sources
+/// are tried signer-first, then other trusted peers; every fetched
+/// proof is judged by [`super::verify::promote_with_fetched_proof`]
+/// against this node's anchor, so a hostile or withholding source can
+/// only delay promotion. Fetch caps bound the round; failures back
+/// off per `(signer, shard)` and the row stays quarantined.
+async fn retry_pending_proofs(
+    pool: &PgPool,
+    client: &TorHttpClient,
+    peers: &[PeerNode],
+    retry: &mut RetryMap,
+    base_interval: Duration,
+) -> Result<(), String> {
+    let rows = super::verify::quarantined_pending_proof(pool, MAX_PENDING_ROWS_PER_ROUND).await?;
+    // Prune backoff state for groups no longer quarantined.
+    let live: HashSet<(String, String)> = rows
+        .iter()
+        .map(|r| (r.signer_key_id_hex.clone(), r.shard_id.clone()))
+        .collect();
+    retry.retain(|key, _| live.contains(key));
+
+    let now = Instant::now();
+    let targets = select_retry_groups(&rows, retry, now, MAX_PROOF_FETCHES_PER_ROUND);
+    let mut fetches_per_peer: HashMap<uuid::Uuid, usize> = HashMap::new();
+    let mut fetches = 0usize;
+    for row in targets {
+        // Signer first (the delivering peer, or any peer pinned to the
+        // signer key), then the remaining trusted peers.
+        let mut sources: Vec<&PeerNode> = peers
+            .iter()
+            .filter(|p| {
+                p.id == row.peer_id
+                    || p.pq_key_id_hex.as_deref() == Some(row.signer_key_id_hex.as_str())
+            })
+            .collect();
+        sources.extend(peers.iter().filter(|p| {
+            p.id != row.peer_id
+                && p.pq_key_id_hex.as_deref() != Some(row.signer_key_id_hex.as_str())
+        }));
+        let mut promoted = false;
+        for source in sources {
+            if fetches >= MAX_PROOF_FETCHES_PER_ROUND
+                || fetches_per_peer.get(&source.id).copied().unwrap_or(0)
+                    >= MAX_PROOF_FETCHES_PER_PEER
+            {
+                continue;
+            }
+            fetches += 1;
+            *fetches_per_peer.entry(source.id).or_insert(0) += 1;
+            let proof = match fetch_consistency_proof(
+                client,
+                &source.onion_address,
+                &row.shard_id,
+                row.anchor_size,
+                row.tree_size as u64,
+            )
+            .await
+            {
+                Ok(proof) => proof,
+                Err(e) => {
+                    tracing::debug!(
+                        peer = %source.onion_address,
+                        shard = %row.shard_id,
+                        "federation: proof retry fetch failed, row stays quarantined: {e}"
+                    );
+                    continue;
+                }
+            };
+            match super::verify::promote_with_fetched_proof(pool, row.checkpoint_id, &proof).await {
+                Ok(status) if status == "anchored_accepted" => {
+                    tracing::info!(
+                        shard = %row.shard_id,
+                        size = row.tree_size,
+                        "federation: quarantined checkpoint anchored by fetched proof"
+                    );
+                    promoted = true;
+                    break;
+                }
+                Ok(status) => {
+                    tracing::debug!(
+                        peer = %source.onion_address,
+                        shard = %row.shard_id,
+                        status = %status,
+                        "federation: fetched proof did not promote; row stays quarantined"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        shard = %row.shard_id,
+                        "federation: fetched-proof promotion errored, row stays quarantined: {e}"
+                    );
+                }
+            }
+        }
+        let key = (row.signer_key_id_hex.clone(), row.shard_id.clone());
+        if promoted {
+            retry.remove(&key);
+        } else {
+            let attempts = retry.get(&key).map(|state| state.attempts + 1).unwrap_or(1);
+            retry.insert(
+                key,
+                RetryState {
+                    attempts,
+                    next_due: Instant::now() + backoff_delay(base_interval, attempts),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::verify::PendingProofRow;
+    use super::*;
+
+    fn row(signer: &str, shard: &str, size: i64) -> PendingProofRow {
+        PendingProofRow {
+            checkpoint_id: uuid::Uuid::new_v4(),
+            signer_key_id_hex: signer.to_owned(),
+            shard_id: shard.to_owned(),
+            tree_size: size,
+            anchor_size: 1,
+            peer_id: uuid::Uuid::new_v4(),
+        }
+    }
+
+    #[test]
+    fn backoff_grows_exponentially_and_caps() {
+        let base = Duration::from_secs(300);
+        assert_eq!(backoff_delay(base, 1), base);
+        assert_eq!(backoff_delay(base, 2), base * 2);
+        assert_eq!(backoff_delay(base, 3), base * 4);
+        assert_eq!(backoff_delay(base, 6), base * 32);
+        assert_eq!(backoff_delay(base, 100), base * 32);
+    }
+
+    #[test]
+    fn retry_selection_is_per_signer_shard_and_respects_backoff() {
+        let now = Instant::now();
+        // Ordered per (signer, shard) by size, as the query returns.
+        let rows = vec![
+            row("aa", "files", 10),
+            row("aa", "files", 12),
+            row("aa", "other", 7),
+            row("bb", "files", 9),
+        ];
+        let selected = select_retry_groups(&rows, &HashMap::new(), now, 16);
+        // Smallest per group; the second "files" row waits for the
+        // anchor to advance, other shard/signer are not starved.
+        assert_eq!(
+            selected
+                .iter()
+                .map(|r| (
+                    r.signer_key_id_hex.as_str(),
+                    r.shard_id.as_str(),
+                    r.tree_size
+                ))
+                .collect::<Vec<_>>(),
+            vec![("aa", "files", 10), ("aa", "other", 7), ("bb", "files", 9)]
+        );
+        // A group in backoff is skipped; the others still retry.
+        let mut retry = HashMap::new();
+        retry.insert(
+            ("aa".to_owned(), "files".to_owned()),
+            RetryState {
+                attempts: 2,
+                next_due: now + Duration::from_secs(60),
+            },
+        );
+        let selected = select_retry_groups(&rows, &retry, now, 16);
+        assert_eq!(selected.len(), 2);
+        assert!(selected
+            .iter()
+            .all(|r| r.shard_id != "files" || r.signer_key_id_hex == "bb"));
+        // Round cap bounds the fan-out.
+        assert_eq!(select_retry_groups(&rows, &HashMap::new(), now, 2).len(), 2);
+    }
 }

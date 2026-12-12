@@ -1247,12 +1247,12 @@
       "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
-        "verdict": "ACCEPT",
+        "verdict": "UNANCHORED",
         "code": null
       },
-      "expect_detail": "exit 0",
+      "expect_detail": "exit 3, legacy v6 bundle verifies as UNANCHORED (Phase 3 PR-5)",
       "status": "locked",
-      "note": "SUBSTITUTE for producer-captured bundle: assembled from checkpoint_v6_vectors.json base + Ed25519 anchor sealing (secret fill(9)) exactly as test_verify_checkpoint.js; NOT captured from a running node."
+      "note": "SUBSTITUTE for producer-captured bundle: assembled from checkpoint_v6_vectors.json base + Ed25519 anchor sealing (secret fill(9)) exactly as test_verify_checkpoint.js; NOT captured from a running node. Legacy v6: cryptography verifies but no consistency proof, so UNANCHORED exit 3, never VALID."
     },
     {
       "id": "P6",

@@ -44,6 +44,10 @@ pub mod slh_dsa;
 /// anchor, with checkpoint and record verification.
 pub mod checkpoint_v6;
 
+/// Checkpoint bundle verdicts (schema v7, legacy v6 UNANCHORED) — anchored
+/// VALID only against the caller's pinned anchor (Phase 3 PR-5).
+pub mod checkpoint_bundle;
+
 /// `OLY:CHECKPOINT:QUORUM:V3` checkpoint co-signatures (ADR-0033 on ADR-0048
 /// step 4) — independent re-derivation of the approval message and the
 /// M-of-N count over a pinned roster.
