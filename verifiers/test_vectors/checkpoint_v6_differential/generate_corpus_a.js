@@ -43,8 +43,8 @@ const CTX = utf8("OLY:CHECKPOINT:PQ:V1");
 const sign = (msg, ctx=CTX, key=kp) =>
   hx(slh_dsa_sha2_256s.sign(msg, key.secretKey, { context: ctx, extraEntropy: Buffer.alloc(32,4) }));
 
-// --- snapshot tree construction (depth 20, empty-leaf padding) ---
-const DEPTH = 20;
+// --- snapshot tree construction (verifier depth, 32 since ADR-0050; empty-leaf padding) ---
+const DEPTH = tree.SNAPSHOT_DEPTH;
 const empty = tree.emptyHashes();
 const leaf = (i) => tree.leafHash(H(`content-${i}`), H(`original-${i}`));
 function levels(leaves) {
@@ -200,7 +200,7 @@ add("N12","N12","checkpoint",false,"append:prior_root_mismatch",flip(baseF(),"pr
 add("N13-size6","N13","checkpoint",false,"append:index_mismatch",set(baseF(),"size","6"),"size 6, size-5 append path");
 add("N13-size-u64max","N13","checkpoint",false,null,set(baseF(),"size","18446744073709551615"),"size u64 max, append path for 4");
 add("N13-size-2pow63","N13","checkpoint",false,null,set(baseF(),"size","9223372036854775808"),"size 2^63, append path for 4");
-add("N13-size-capacity-plus1-record","N13","record",false,"record:size_too_large",set(baseF(),"size","1048577"),"record under size capacity+1");
+add("N13-size-capacity-plus1-record","N13","record",false,"record:size_too_large",set(baseF(),"size",String(tree.SNAPSHOT_CAPACITY + 1)),"record under size capacity+1");
 add("N13-size-u64max-record","N13","record",false,null,set(baseF(),"size","18446744073709551615"),"record under size u64 max");
 add("N13-size-negative","N13","checkpoint",false,null,set(baseF(),"size","-1"),"size -1 (decimal string)");
 add("N13-size-over-u64","N13","checkpoint",false,null,set(baseF(),"size","18446744073709551616"),"size 2^64 (decimal string)");
@@ -214,17 +214,17 @@ add("N15-signed-over-i64","N15","checkpoint",false,"signature:invalid_signature"
 add("N15-signed-u64max","N15","checkpoint",false,"signature:invalid_signature",set(baseF(),"signed_at_unix","18446744073709551615"),"signed-at u64 max (unsigned)");
 add("N16","N16","checkpoint",false,"signature:invalid_signature",flip(baseF(),"blake3_smt_root",0),"SMT root mutated");
 add("N17-leaf-flip","N17","checkpoint",false,"append:root_mismatch",flip(baseF(),"append_leaf",0),"append leaf mutated");
-for (const lvl of [0,19]) {
+for (const lvl of [0,DEPTH-1]) {
   const f = baseF(); const sibs=[...f.append_siblings]; const x=b(sibs[lvl]); x[0]^=1; sibs[lvl]=hx(x);
   add(`N17-sibling-flip-${lvl}`,"N17","checkpoint",false,"append:non_canonical_padding",
     {...f,append_siblings:sibs},`append sibling level ${lvl} mutated (canonical-padding check fires first; Phase 0)`);
 }
-add("N17-siblings-19","N17","checkpoint",false,"append:path_length",
-  {...baseF(),append_siblings:base.append_siblings.slice(0,19),append_bits:base.append_bits.slice(0,19)},"19 siblings/bits");
-add("N17-siblings-21","N17","checkpoint",false,"append:path_length",
-  {...baseF(),append_siblings:[...base.append_siblings,base.append_siblings[0]],append_bits:[...base.append_bits,0]},"21 siblings/bits");
-add("N17-bits-19","N17","checkpoint",false,"append:path_length",
-  {...baseF(),append_bits:base.append_bits.slice(0,19)},"20 siblings, 19 bits");
+add(`N17-siblings-${DEPTH-1}`,"N17","checkpoint",false,"append:path_length",
+  {...baseF(),append_siblings:base.append_siblings.slice(0,DEPTH-1),append_bits:base.append_bits.slice(0,DEPTH-1)},`${DEPTH-1} siblings/bits`);
+add(`N17-siblings-${DEPTH+1}`,"N17","checkpoint",false,"append:path_length",
+  {...baseF(),append_siblings:[...base.append_siblings,base.append_siblings[0]],append_bits:[...base.append_bits,0]},`${DEPTH+1} siblings/bits`);
+add(`N17-bits-${DEPTH-1}`,"N17","checkpoint",false,"append:path_length",
+  {...baseF(),append_bits:base.append_bits.slice(0,DEPTH-1)},`${DEPTH} siblings, ${DEPTH-1} bits`);
 { const bits=[...base.append_bits]; bits[0]=2;
   add("N17-bit-2","N17","checkpoint",false,"append:invalid_direction_bit",
     {...baseF(),append_bits:bits},"direction bit value 2 at level 0"); }

@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Olympus Contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- 0074_federation_wire_v6.sql
+-- 0075_federation_wire_v6.sql
 --
 -- Consistency Phase 3 PR-3 (federation acceptance, wire v6 hard
 -- cutover, decision D4). Wire v6 is the wire-v5 signed checkpoint plus

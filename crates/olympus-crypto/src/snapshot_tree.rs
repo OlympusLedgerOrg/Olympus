@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! ADR-0048 step 4: the depth-20 ledger snapshot tree over BLAKE3.
+//! ADR-0048 step 4: the ledger snapshot tree over BLAKE3, depth 32 since
+//! ADR-0050 (it was depth 20 when ADR-0048 introduced it).
 //!
 //! This replaces the depth-20 Poseidon append tree in `zk::snapshot` and
 //! [`crate::ledger_snapshot`]. Nothing produces or consumes it yet: this module
@@ -25,7 +26,7 @@
 //! Tree shape: depth [`SNAPSHOT_DEPTH`], zero-based indices, leaves filled left
 //! to right. A tree of `size` leaves keeps every slot `>= size` at `empty[0]`,
 //! so its root is the fold of the occupied prefix padded with `empty[d]`
-//! subtrees. A path is 20 siblings plus 20 direction bits in leaf-to-root
+//! subtrees. A path is 32 siblings plus 32 direction bits in leaf-to-root
 //! order; bit `d` is bit `d` of the index (`1` = this node is the right child).
 //!
 //! Security note (ADR-0048 *Acceptance scope*): every claim that rests on a
@@ -33,10 +34,11 @@
 
 use crate::length_prefixed;
 
-/// Height of the snapshot tree. Capacity is `2^20` = 1,048,576 records.
-pub const SNAPSHOT_DEPTH: usize = 20;
+/// Height of the snapshot tree. Capacity is `2^32` = 4,294,967,296 records
+/// per shard (ADR-0050; depth 20 capped a shard at 1,048,576).
+pub const SNAPSHOT_DEPTH: usize = 32;
 
-/// Largest legal tree size (`2^20`).
+/// Largest legal tree size (`2^32`).
 pub const SNAPSHOT_CAPACITY: u64 = 1 << SNAPSHOT_DEPTH;
 
 /// Leaf domain: binds a record's `content_hash` to its `original_root`.
@@ -234,7 +236,7 @@ fn fold(leaf: &Hash32, siblings: &[Hash32], bits: &[u8]) -> Hash32 {
 
 /// Verify that `leaf` sits at `index` in the size-`size` tree whose root is
 /// `root`. Checks, in order: path length, direction bits are binary and derive
-/// `index`, `size <= 2^20`, `index < size`, and the fold equals `root`.
+/// `index`, `size <= 2^32`, `index < size`, and the fold equals `root`.
 pub fn verify_inclusion(
     leaf: &Hash32,
     siblings: &[Hash32],
@@ -295,6 +297,17 @@ pub fn verify_append(
     Ok(())
 }
 
+/// The producer-side capacity gate every leaf-slice function shares. It
+/// takes the bare count so the `2^32` boundary is testable without
+/// allocating a 128 GiB leaf slice.
+fn check_leaf_count(len: usize) -> Result<u64, SnapshotTreeError> {
+    let size = len as u64;
+    if size > SNAPSHOT_CAPACITY {
+        return Err(SnapshotTreeError::SizeTooLarge(size));
+    }
+    Ok(size)
+}
+
 /// Producer side: the root of the tree whose occupied slots are `leaves`, in
 /// index order. `O(len)` hashes plus one empty-subtree hash per level.
 pub fn compute_root(leaves: &[Hash32]) -> Result<Hash32, SnapshotTreeError> {
@@ -309,10 +322,7 @@ pub fn compute_path(
     leaves: &[Hash32],
     index: u64,
 ) -> Result<(Hash32, Vec<Hash32>, Vec<u8>), SnapshotTreeError> {
-    let size = leaves.len() as u64;
-    if size > SNAPSHOT_CAPACITY {
-        return Err(SnapshotTreeError::SizeTooLarge(size));
-    }
+    let size = check_leaf_count(leaves.len())?;
     if index >= size {
         return Err(SnapshotTreeError::IndexOutOfRange { index, size });
     }
@@ -347,7 +357,7 @@ fn cover_positions(start: u64, end: u64) -> Vec<(u64, usize)> {
 }
 
 /// Fold an ordered cover of `[0, size)` plus canonical empty padding for
-/// `[size, capacity)` up to the depth-20 root.
+/// `[size, capacity)` up to the depth-[`SNAPSHOT_DEPTH`] root.
 fn fold_cover(nodes: &[Hash32], positions: &[(u64, usize)], size: u64) -> Hash32 {
     let empty = empty_hashes();
     let mut stack: Vec<(usize, Hash32)> = Vec::new();
@@ -391,12 +401,9 @@ fn subtree_hash(leaves: &[Hash32], start: u64, height: usize) -> Hash32 {
 /// tree — the ordered subtree hashes partitioning `[0, size)`, at most
 /// [`SNAPSHOT_DEPTH`] hashes. This is the per-checkpoint data Phase 3
 /// persists (positions derive from `size` alone, so storage is the bare
-/// ordered hash list, ≤640 bytes); the DB schema itself is Phase 3 wiring.
+/// ordered hash list, ≤1024 bytes); the DB schema itself is Phase 3 wiring.
 pub fn frontier_cover(leaves: &[Hash32]) -> Result<Vec<Hash32>, SnapshotTreeError> {
-    let size = leaves.len() as u64;
-    if size > SNAPSHOT_CAPACITY {
-        return Err(SnapshotTreeError::SizeTooLarge(size));
-    }
+    let size = check_leaf_count(leaves.len())?;
     Ok(cover_positions(0, size)
         .into_iter()
         .map(|(start, height)| subtree_hash(leaves, start, height))
@@ -406,15 +413,12 @@ pub fn frontier_cover(leaves: &[Hash32]) -> Result<Vec<Hash32>, SnapshotTreeErro
 /// Producer side: consistency-proof nodes proving the size-`leaves.len()`
 /// tree extends its size-`prior_size` prefix: frontier cover of
 /// `[0, prior_size)` followed by suffix cover of `[prior_size, size)`.
-/// At most 40 hashes; empty when `prior_size == size`.
+/// At most `2 * SNAPSHOT_DEPTH` (64) hashes; empty when `prior_size == size`.
 pub fn consistency_nodes(
     leaves: &[Hash32],
     prior_size: u64,
 ) -> Result<Vec<Hash32>, SnapshotTreeError> {
-    let size = leaves.len() as u64;
-    if size > SNAPSHOT_CAPACITY {
-        return Err(SnapshotTreeError::SizeTooLarge(size));
-    }
+    let size = check_leaf_count(leaves.len())?;
     if prior_size > size {
         return Err(SnapshotTreeError::ConsistencySizeOrder {
             prior: prior_size,
@@ -465,11 +469,11 @@ pub fn consistency_digest(
 /// (frontier cover then suffix cover; positions derived from the sizes) and
 /// the envelope `digest` binding shard, sizes, roots and nodes.
 ///
-/// Checks, in order: `size <= 2^20`, `prior_size <= size`, exact node count
+/// Checks, in order: `size <= 2^32`, `prior_size <= size`, exact node count
 /// derived from the sizes, envelope digest, frontier folds (with canonical
 /// empty padding) to `prior_root`, frontier+suffix folds to `root`.
 /// `prior_size == size` is the empty proof and requires equal roots;
-/// `prior_size == 0` requires `prior_root == empty[20]`, via the fold or,
+/// `prior_size == 0` requires `prior_root == empty[32]`, via the fold or,
 /// for the empty 0 -> 0 proof, by a direct comparison.
 /// Both roots must already be authenticated by the caller (checkpoint
 /// signatures); this proves extension, not checkpoint authenticity.
@@ -533,9 +537,7 @@ fn build(
     leaves: &[Hash32],
     want: Option<u64>,
 ) -> Result<(Hash32, Option<Vec<Hash32>>), SnapshotTreeError> {
-    if leaves.len() as u64 > SNAPSHOT_CAPACITY {
-        return Err(SnapshotTreeError::SizeTooLarge(leaves.len() as u64));
-    }
+    check_leaf_count(leaves.len())?;
     let empty = empty_hashes();
     let mut level: Vec<Hash32> = leaves.to_vec();
     let mut siblings = want.map(|_| Vec::with_capacity(SNAPSHOT_DEPTH));
@@ -571,17 +573,58 @@ mod tests {
             .collect()
     }
 
-    /// Independent full-tree reference: materialise all 2^20 slots once per
-    /// level without the sparse shortcut. Slow, so used on one size only.
+    /// Independent reference: recurse top-down from the root, splitting
+    /// every subtree that holds a leaf and taking `empty[h]` for one that
+    /// holds none. `build` instead folds bottom-up level by level, so the
+    /// two share only `node_hash` and the empty table. (At depth 32 the
+    /// 2^32-slot materialisation this replaced would need 128 GiB.)
     fn naive_root(leaves: &[Hash32]) -> Hash32 {
-        let empty0 = empty_hashes()[0];
-        let mut level: Vec<Hash32> = (0..SNAPSHOT_CAPACITY as usize)
-            .map(|i| leaves.get(i).copied().unwrap_or(empty0))
-            .collect();
-        while level.len() > 1 {
-            level = level.chunks(2).map(|p| node_hash(&p[0], &p[1])).collect();
+        fn rec(leaves: &[Hash32], empty: &[Hash32], lo: u64, height: usize) -> Hash32 {
+            if lo >= leaves.len() as u64 {
+                return empty[height];
+            }
+            if height == 0 {
+                return leaves[lo as usize];
+            }
+            let half = 1u64 << (height - 1);
+            node_hash(
+                &rec(leaves, empty, lo, height - 1),
+                &rec(leaves, empty, lo + half, height - 1),
+            )
         }
-        level[0]
+        rec(leaves, &empty_hashes(), 0, SNAPSHOT_DEPTH)
+    }
+
+    /// `u[h]` is the hash of any full aligned height-`h` subtree whose every
+    /// slot holds `leaf`. Capacity-boundary tests use it to build roots,
+    /// paths and covers of trees of up to 2^32 leaves without the leaves.
+    fn uniform_levels(leaf: Hash32) -> Vec<Hash32> {
+        let mut u = vec![leaf];
+        for h in 0..SNAPSHOT_DEPTH {
+            u.push(node_hash(&u[h], &u[h]));
+        }
+        u
+    }
+
+    /// Top-down reference root of the size-`size` tree whose occupied slots
+    /// all hold the leaf behind `u`: a fully occupied subtree is `u[h]`, an
+    /// empty one `empty[h]`, and only the one straddling `size` per level
+    /// is split, so this costs `O(SNAPSHOT_DEPTH)` hashes at any size.
+    fn uniform_root(u: &[Hash32], size: u64) -> Hash32 {
+        fn rec(u: &[Hash32], empty: &[Hash32], lo: u64, height: usize, size: u64) -> Hash32 {
+            if lo >= size {
+                return empty[height];
+            }
+            if lo + (1u64 << height) <= size {
+                return u[height];
+            }
+            let half = 1u64 << (height - 1);
+            node_hash(
+                &rec(u, empty, lo, height - 1, size),
+                &rec(u, empty, lo + half, height - 1, size),
+            )
+        }
+        rec(u, &empty_hashes(), 0, SNAPSHOT_DEPTH, size)
     }
 
     #[test]
@@ -640,8 +683,25 @@ mod tests {
 
     #[test]
     fn sparse_root_matches_full_materialisation() {
-        let ls = leaves(5);
-        assert_eq!(compute_root(&ls).unwrap(), naive_root(&ls));
+        for n in [0usize, 1, 2, 3, 5, 8, 9, 16, 17, 64, 100] {
+            let ls = leaves(n);
+            assert_eq!(compute_root(&ls).unwrap(), naive_root(&ls), "n={n}");
+        }
+    }
+
+    #[test]
+    fn uniform_reference_agrees_with_the_producer() {
+        // The capacity tests trust `uniform_root`; pin it to `compute_root`
+        // wherever both can run.
+        let leaf = [3u8; 32];
+        let u = uniform_levels(leaf);
+        for n in 0..=33usize {
+            assert_eq!(
+                compute_root(&vec![leaf; n]).unwrap(),
+                uniform_root(&u, n as u64),
+                "n={n}"
+            );
+        }
     }
 
     #[test]
@@ -672,7 +732,7 @@ mod tests {
             ok(&ls[1], &sibs[..19], &bits, 1, 3, &root),
             Err(SnapshotTreeError::PathLength {
                 siblings: 19,
-                bits: 20
+                bits: SNAPSHOT_DEPTH
             })
         );
         let mut bad_bits = bits.clone();
@@ -870,25 +930,28 @@ mod tests {
     }
 
     #[test]
-    fn full_capacity_is_the_largest_buildable_tree() {
-        let mut ls = vec![[3u8; 32]; SNAPSHOT_CAPACITY as usize];
+    fn full_capacity_is_the_largest_legal_tree() {
+        // A full 2^32-leaf tree cannot be built in a test (128 GiB of
+        // leaves), so the path of its last slot is assembled from uniform
+        // subtree hashes: every sibling of slot 2^32 - 1 is a full left
+        // subtree, `u[level]`.
+        let leaf = [3u8; 32];
+        let u = uniform_levels(leaf);
         let last = SNAPSHOT_CAPACITY - 1;
-        let (root, sibs, bits) = compute_path(&ls, last).unwrap();
-        verify_inclusion(&ls[0], &sibs, &bits, last, SNAPSHOT_CAPACITY, &root).unwrap();
-        let prior = compute_root(&ls[..ls.len() - 1]).unwrap();
-        verify_append(&ls[0], &sibs, &bits, last, SNAPSHOT_CAPACITY, &prior, &root).unwrap();
-        ls.push([3u8; 32]);
+        let sibs: Vec<Hash32> = u[..SNAPSHOT_DEPTH].to_vec();
+        let bits = vec![1u8; SNAPSHOT_DEPTH];
+        let root = uniform_root(&u, SNAPSHOT_CAPACITY);
+        assert_eq!(root, u[SNAPSHOT_DEPTH]);
+        verify_inclusion(&leaf, &sibs, &bits, last, SNAPSHOT_CAPACITY, &root).unwrap();
+        let prior = uniform_root(&u, last);
+        verify_append(&leaf, &sibs, &bits, last, SNAPSHOT_CAPACITY, &prior, &root).unwrap();
         assert_eq!(
-            compute_root(&ls),
-            Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
-        );
-        assert_eq!(
-            compute_path(&ls, 0),
+            verify_inclusion(&leaf, &sibs, &bits, last, SNAPSHOT_CAPACITY + 1, &root),
             Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
         );
         assert_eq!(
             verify_append(
-                &ls[0],
+                &leaf,
                 &sibs,
                 &bits,
                 last,
@@ -898,11 +961,48 @@ mod tests {
             ),
             Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
         );
+        // The producer gate every leaf-slice function shares, at the boundary.
+        assert_eq!(
+            check_leaf_count(SNAPSHOT_CAPACITY as usize),
+            Ok(SNAPSHOT_CAPACITY)
+        );
+        assert_eq!(
+            check_leaf_count(SNAPSHOT_CAPACITY as usize + 1),
+            Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
+        );
+    }
+
+    #[test]
+    fn high_indices_keep_their_padding_rule() {
+        // Index 2^31 sits at the start of the right half: every sibling
+        // below the top covers slots at or after a size of 2^31 + 1, so
+        // each must be canonical empty padding, and only the top sibling
+        // (the full left half) is free. A reader that computes sibling
+        // ranges in 32-bit signed integers loses this rule exactly here.
+        let leaf = [5u8; 32];
+        let u = uniform_levels(leaf);
+        let empty = empty_hashes();
+        let index = 1u64 << 31;
+        let size = index + 1;
+        let mut sibs: Vec<Hash32> = empty[..SNAPSHOT_DEPTH - 1].to_vec();
+        sibs.push(u[SNAPSHOT_DEPTH - 1]);
+        let mut bits = vec![0u8; SNAPSHOT_DEPTH];
+        bits[SNAPSHOT_DEPTH - 1] = 1;
+        let root = fold(&leaf, &sibs, &bits);
+        assert_eq!(root, uniform_root(&u, size));
+        verify_inclusion(&leaf, &sibs, &bits, index, size, &root).unwrap();
+        let mut hidden = sibs.clone();
+        hidden[5] = u[5];
+        let hidden_root = fold(&leaf, &hidden, &bits);
+        assert_eq!(
+            verify_inclusion(&leaf, &hidden, &bits, index, size, &hidden_root),
+            Err(SnapshotTreeError::NonCanonicalPadding { level: 5, size })
+        );
     }
 
     #[test]
     fn last_slot_of_a_full_tree_is_addressable() {
-        // Index 2^20 - 1 sets every direction bit; check without building 1M leaves.
+        // Index 2^32 - 1 sets every direction bit; check without building the tree.
         let bits = vec![1u8; SNAPSHOT_DEPTH];
         let sibs = vec![[0u8; 32]; SNAPSHOT_DEPTH];
         let leaf = [9u8; 32];
@@ -1107,24 +1207,43 @@ mod tests {
     #[test]
     fn frontier_cover_at_capacity_boundary() {
         // A full tree is one aligned subtree: its frontier is the bare root.
-        let mut ls = vec![[3u8; 32]; SNAPSHOT_CAPACITY as usize];
-        let frontier = frontier_cover(&ls).unwrap();
-        assert_eq!(frontier, vec![compute_root(&ls).unwrap()]);
-        ls.push([3u8; 32]);
         assert_eq!(
-            frontier_cover(&ls),
-            Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
+            cover_positions(0, SNAPSHOT_CAPACITY),
+            vec![(0, SNAPSHOT_DEPTH)]
         );
+        // A power-of-two size below capacity is likewise one subtree.
+        let u = uniform_levels([3u8; 32]);
+        assert_eq!(frontier_cover(&[[3u8; 32]; 64]).unwrap(), vec![u[6]]);
+        // One short of capacity sets every bit of the size: one hash per level.
+        let below = cover_positions(0, SNAPSHOT_CAPACITY - 1);
+        assert_eq!(below.len(), SNAPSHOT_DEPTH);
+        assert_eq!(SNAPSHOT_DEPTH * 32, 1024, "frontier storage bound");
     }
 
     #[test]
     fn consistency_at_capacity_boundary() {
-        let ls = vec![[3u8; 32]; SNAPSHOT_CAPACITY as usize];
-        for m in [0u64, 1, SNAPSHOT_CAPACITY / 2 - 1, SNAPSHOT_CAPACITY - 1] {
-            let prior_root = compute_root(&ls[..m as usize]).unwrap();
-            let root = compute_root(&ls).unwrap();
-            let nodes = consistency_nodes(&ls, m).unwrap();
-            assert!(nodes.len() <= 40, "m={m} nodes={}", nodes.len());
+        // Uniform leaves make every aligned subtree `u[h]`, so the proof
+        // nodes and both roots of any (m, 2^32) pair cost O(depth) hashes.
+        let leaf = [3u8; 32];
+        let u = uniform_levels(leaf);
+        let root = uniform_root(&u, SNAPSHOT_CAPACITY);
+        for m in [
+            0u64,
+            1,
+            (1 << 20) + 1,
+            SNAPSHOT_CAPACITY / 2 - 1,
+            SNAPSHOT_CAPACITY / 2 + 3,
+            SNAPSHOT_CAPACITY - 1,
+        ] {
+            let prior_root = uniform_root(&u, m);
+            let mut positions = cover_positions(0, m);
+            positions.extend(cover_positions(m, SNAPSHOT_CAPACITY));
+            let nodes: Vec<Hash32> = positions.iter().map(|&(_, h)| u[h]).collect();
+            assert!(
+                nodes.len() <= 2 * SNAPSHOT_DEPTH,
+                "m={m} nodes={}",
+                nodes.len()
+            );
             let digest =
                 consistency_digest("files", m, &prior_root, SNAPSHOT_CAPACITY, &root, &nodes);
             verify_consistency(
@@ -1138,5 +1257,23 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn consistency_proofs_stay_within_twice_the_depth() {
+        // The widest proofs: a one-leaf prior against a size one short of
+        // capacity, and a prior with every low bit set.
+        for (m, n) in [
+            (1u64, SNAPSHOT_CAPACITY - 1),
+            ((1 << 31) - 1, SNAPSHOT_CAPACITY - 1),
+            (SNAPSHOT_CAPACITY - 1, SNAPSHOT_CAPACITY),
+        ] {
+            let count = cover_positions(0, m).len() + cover_positions(m, n).len();
+            assert!(count <= 2 * SNAPSHOT_DEPTH, "m={m} n={n} count={count}");
+        }
+        assert_eq!(
+            cover_positions(0, 1).len() + cover_positions(1, SNAPSHOT_CAPACITY - 1).len(),
+            2 * SNAPSHOT_DEPTH - 1
+        );
     }
 }

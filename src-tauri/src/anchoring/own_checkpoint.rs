@@ -57,7 +57,7 @@ pub struct OwnCheckpointRow {
     pub prior_root: String,
     /// The leaf appended at index `tree_size - 1` (stored in `transition_leaf`).
     pub appended_leaf: String,
-    /// Its path, `{"path_elements": [hex; 20], "path_indices": [0|1; 20]}`
+    /// Its path, `{"path_elements": [hex; 32], "path_indices": [0|1; 32]}`
     /// (stored in `transition_path`).
     pub append_path: serde_json::Value,
     /// The shard's parser-SMT subtree root at this checkpoint (ADR-0044).
