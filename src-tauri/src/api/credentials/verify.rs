@@ -551,7 +551,7 @@ mod body_cap_tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         drop(second);
-        acquire_verify_permit(&permits, std::time::Duration::from_secs(1))
+        let _third = acquire_verify_permit(&permits, std::time::Duration::from_secs(1))
             .await
             .expect("permit frees when a verification finishes");
     }
