@@ -58,6 +58,7 @@ pub(crate) const MAX_FUTURE_SKEW_SECS: i64 = 300;
 /// credential being approved must be freshly issued; one hour covers
 /// approval-collection retries over Tor without letting a backdated
 /// credential collect fresh approvals.
+#[cfg(any(feature = "federation", test))]
 pub(crate) const COSIGN_MAX_ISSUED_AGE_SECS: i64 = 3600;
 
 /// The time anchor every credential verdict carries: signing time is
