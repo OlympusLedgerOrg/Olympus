@@ -299,7 +299,6 @@ src-tauri/src/federation/gossip.rs
 src-tauri/src/federation/mod.rs
 src-tauri/src/federation/peer.rs
 src-tauri/src/federation/tor.rs
-src-tauri/src/federation/verify.rs
 src-tauri/src/ingest_provenance.rs
 src-tauri/src/integrity/batch.rs
 src-tauri/src/integrity/mod.rs

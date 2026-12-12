@@ -18,7 +18,7 @@
 //! bug lived. They deliberately do NOT sign the checkpoints (the signature
 //! gate is covered by the unit tests in `verify.rs`, against the shared
 //! signed vector); the point here is the detect+store interaction against
-//! live Postgres. Since wire v5 the signer's identity is its checkpoint
+//! live Postgres. Since wire v5/v6 the signer's identity is its checkpoint
 //! SLH-DSA key ID.
 //!
 //! Database: boots an embedded Postgres (pg_embed, as CI does) by default, or
@@ -112,7 +112,7 @@ fn root(n: u64) -> String {
     format!("{n:064x}")
 }
 
-/// A minimal wire-v5 checkpoint signed (in name only) by `peer`. Only the
+/// A minimal wire-v6 checkpoint signed (in name only) by `peer`. Only the
 /// fields the DB layer reads are meaningful here.
 fn checkpoint(peer: &TestPeer, root_n: u64, tree_size: u64, ts: u64) -> PeerCheckpoint {
     PeerCheckpoint {
@@ -132,6 +132,7 @@ fn checkpoint(peer: &TestPeer, root_n: u64, tree_size: u64, ts: u64) -> PeerChec
             key_id_hex: peer.key_id_hex.clone(),
             signature_hex: "02".repeat(29_792),
         },
+        consistency: None,
     }
 }
 
@@ -151,14 +152,19 @@ async fn detect_and_store_with_id(
     cp: &PeerCheckpoint,
 ) -> (bool, Uuid) {
     let mut tx = pool.begin().await.expect("begin tx");
-    let lock_key = format!("checkpoint-signer-v5:{}:{}", peer.key_id_hex, cp.shard_id);
+    let lock_key = format!("checkpoint-signer-v6:{}:{}", peer.key_id_hex, cp.shard_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(lock_key)
         .execute(&mut *tx)
         .await
         .expect("advisory lock");
     let equivocated = check_and_flag(&mut tx, cp).await.expect("check_and_flag");
-    let id = store_peer_checkpoint(&mut tx, peer.id, cp, true, equivocated)
+    let status = if equivocated {
+        "proven_equivocation"
+    } else {
+        "quarantined_unanchored"
+    };
+    let id = store_peer_checkpoint(&mut tx, peer.id, cp, true, equivocated, status, None, None)
         .await
         .expect("store");
     tx.commit().await.expect("commit");
@@ -352,9 +358,18 @@ async fn unverified_prior_conflict_does_not_trigger_equivocation() {
     let prior = checkpoint(&peer, 301, 12, 1_700_003_000);
 
     let mut tx = pool.begin().await.expect("begin prior tx");
-    store_peer_checkpoint(&mut tx, peer.id, &prior, false, false)
-        .await
-        .expect("store unverified prior evidence");
+    store_peer_checkpoint(
+        &mut tx,
+        peer.id,
+        &prior,
+        false,
+        false,
+        "quarantined_unanchored",
+        None,
+        None,
+    )
+    .await
+    .expect("store unverified prior evidence");
     tx.commit().await.expect("commit prior evidence");
 
     let incoming = checkpoint(&peer, 302, 12, 1_700_003_001);
@@ -428,7 +443,7 @@ async fn replacement_peer_uuid_cannot_bypass_identity_equivocation_or_erase_evid
 
 #[tokio::test]
 async fn database_refuses_a_v5_row_whose_signature_names_another_key() {
-    // Migration 0069's wire-v5 branch: the stored signer must be the key the
+    // Migration 0075's wire-v6 branch: the stored signer must be the key the
     // signature names, and every signed field must be present.
     let (pool, _pg) = open_pool().await;
     let peer = insert_peer(&pool).await;
@@ -449,7 +464,7 @@ async fn database_refuses_a_v5_row_whose_signature_names_another_key() {
                  (peer_id, wire_version, checkpoint_scope, shard_id, signer_key_id_hex,
                   ledger_root, prior_root, blake3_smt_root, tree_size,
                   checkpoint_timestamp, pq_signature, append_transition, verified)
-             VALUES ($1, 5, 'shard', 'files', $2, $3, $4, $5, 4, 1700004000, $6, $7, true)",
+             VALUES ($1, 6, 'shard', 'files', $2, $3, $4, $5, 4, 1700004000, $6, $7, true)",
         )
         .bind(peer.id)
         .bind(&peer.key_id_hex)
@@ -477,9 +492,21 @@ async fn flagged_rows_never_anchor_and_below_anchor_rows_are_quarantined() {
     let (pool, _pg) = open_pool().await;
     let peer = insert_peer(&pool).await;
 
-    // Accepted anchor at size 9, then a same-size fork at size 10: both
-    // size-10 rows flag, and neither becomes the anchor.
+    // Pinned anchor at size 9, then a same-size fork at size 10: both
+    // size-10 rows are proven, and neither becomes the anchor.
     assert!(!detect_and_store(&pool, &peer, &checkpoint(&peer, 11, 9, 1_700_200_000)).await);
+    olympus_tauri_lib::anchoring::anchor_store::set_anchor(
+        &pool,
+        &peer.key_id_hex,
+        "files",
+        9,
+        &root(11),
+        "pin",
+        "test",
+        None,
+    )
+    .await
+    .expect("pin anchor");
     assert!(!detect_and_store(&pool, &peer, &checkpoint(&peer, 12, 10, 1_700_200_100)).await);
     assert!(detect_and_store(&pool, &peer, &checkpoint(&peer, 13, 10, 1_700_200_200)).await);
     let mut conn = pool.acquire().await.expect("anchor conn");
@@ -496,9 +523,18 @@ async fn flagged_rows_never_anchor_and_below_anchor_rows_are_quarantined() {
     // it cannot advance the anchor or pass the co-sign gate.
     let below = checkpoint(&peer, 14, 8, 1_700_200_300);
     let mut tx = pool.begin().await.expect("below tx");
-    store_peer_checkpoint(&mut tx, peer.id, &below, true, true)
-        .await
-        .expect("store quarantined below-anchor evidence");
+    store_peer_checkpoint(
+        &mut tx,
+        peer.id,
+        &below,
+        true,
+        true,
+        "quarantined_suspicious",
+        None,
+        None,
+    )
+    .await
+    .expect("store quarantined below-anchor evidence");
     tx.commit().await.expect("commit below");
     let mut conn = pool.acquire().await.expect("anchor conn");
     assert_eq!(
@@ -508,12 +544,12 @@ async fn flagged_rows_never_anchor_and_below_anchor_rows_are_quarantined() {
         Some((9, root(11)))
     );
     drop(conn);
-    // The gate finds the verified row and reports it flagged (`Some(true)`),
-    // which `checkpoint_cosign` refuses with 409; `None` would mean the
-    // verified evidence had been lost.
+    // The gate finds the verified row and reports its quarantined
+    // status, which `checkpoint_cosign` refuses with 409; `None` would
+    // mean the verified evidence had been lost.
     assert_eq!(
         requester_verified_checkpoint(&pool, &below).await.unwrap(),
-        Some(true),
+        Some("quarantined_suspicious".to_owned()),
         "quarantined below-anchor evidence must not be co-signable"
     );
     let mut tx = pool.begin().await.expect("conflict tx");
@@ -678,10 +714,11 @@ async fn checkpoint_quorum_approvals_need_a_pin_and_store_once_per_signer() {
     );
 }
 
-/// The co-sign endpoint approves only a checkpoint this node already verified
-/// from that signer, field for field, and never one flagged as equivocation.
+/// The co-sign endpoint approves only a checkpoint this node already
+/// anchored from that signer, field for field; quarantined and proven
+/// rows are reported by status and refused.
 #[tokio::test]
-async fn cosign_gate_requires_the_exact_verified_unflagged_checkpoint() {
+async fn cosign_gate_requires_the_exact_anchored_checkpoint() {
     let (pool, _pg) = open_pool().await;
     let peer = insert_peer(&pool).await;
     let cp = checkpoint(&peer, 11, 5, 1_700_100_000);
@@ -697,9 +734,18 @@ async fn cosign_gate_requires_the_exact_verified_unflagged_checkpoint() {
     // `verified = TRUE` filter and not some other mismatch.
     let unverified = checkpoint(&peer, 33, 9, 1_700_100_900);
     let mut store = pool.begin().await.unwrap();
-    let unverified_id = store_peer_checkpoint(&mut store, peer.id, &unverified, false, false)
-        .await
-        .expect("store unverified");
+    let unverified_id = store_peer_checkpoint(
+        &mut store,
+        peer.id,
+        &unverified,
+        false,
+        false,
+        "quarantined_unanchored",
+        None,
+        None,
+    )
+    .await
+    .expect("store unverified");
     store.commit().await.unwrap();
     assert_eq!(
         requester_verified_checkpoint(&pool, &unverified)
@@ -718,8 +764,8 @@ async fn cosign_gate_requires_the_exact_verified_unflagged_checkpoint() {
         requester_verified_checkpoint(&pool, &unverified)
             .await
             .unwrap(),
-        Some(false),
-        "control: the same row is found once verified"
+        Some("quarantined_unanchored".to_owned()),
+        "control: the same row is found once verified, still unanchored"
     );
     set_verified(false).await.expect("unmark verified");
     assert_eq!(
@@ -731,9 +777,23 @@ async fn cosign_gate_requires_the_exact_verified_unflagged_checkpoint() {
     );
 
     assert!(!detect_and_store(&pool, &peer, &cp).await);
+    // Verified but unanchored: found by status, refused by the endpoint.
     assert_eq!(
         requester_verified_checkpoint(&pool, &cp).await.unwrap(),
-        Some(false)
+        Some("quarantined_unanchored".to_owned())
+    );
+    // Anchoring the exact row is what makes it co-signable.
+    sqlx::query(
+        "UPDATE peer_checkpoints SET acceptance_status = 'anchored_accepted' \
+          WHERE signer_key_id_hex = $1 AND tree_size = 5",
+    )
+    .bind(&peer.key_id_hex)
+    .execute(&pool)
+    .await
+    .expect("anchor row");
+    assert_eq!(
+        requester_verified_checkpoint(&pool, &cp).await.unwrap(),
+        Some("anchored_accepted".to_owned())
     );
 
     // Every signed field must match: a different SMT or prior root is a
@@ -755,12 +815,13 @@ async fn cosign_gate_requires_the_exact_verified_unflagged_checkpoint() {
         None
     );
 
-    // Once the signer equivocates at that height, the checkpoint is flagged
-    // and the gate reports it, so the endpoint refuses to approve it.
+    // Once the signer equivocates at that height, both rows are proven
+    // (the anchored row demotes) and the gate reports it, so the
+    // endpoint refuses to approve it.
     assert!(detect_and_store(&pool, &peer, &checkpoint(&peer, 22, 5, 1_700_100_060)).await);
     assert_eq!(
         requester_verified_checkpoint(&pool, &cp).await.unwrap(),
-        Some(true)
+        Some("proven_equivocation".to_owned())
     );
 }
 

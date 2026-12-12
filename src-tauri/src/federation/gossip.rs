@@ -22,7 +22,7 @@ use super::FederationConfig;
 /// several round-trips of latency, so this is deliberately generous.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Upper bound on a peer's checkpoint response body. A wire-v5
+/// Upper bound on a peer's checkpoint response body. A wire-v6
 /// `PeerCheckpoint` is about 62 KB of JSON, almost all of it the 29,792-byte
 /// SLH-DSA signature in hex; cap the read so a hostile peer can't stream an
 /// unbounded body into our heap.
@@ -78,7 +78,7 @@ async fn sync_round(
         return Ok(());
     }
 
-    // Build our own wire-v5 checkpoint from the newest format-3 local row. A
+    // Build our own wire-v6 checkpoint from the newest format-3 local row. A
     // failure here (a row that no longer verifies, a transient DB error) must
     // NOT abort the whole round — that would turn a
     // local producer-side problem into full federation blindness (we'd skip
@@ -109,7 +109,7 @@ async fn sync_round(
         // immediately.
         match pull_checkpoint(client, &p.onion_address).await {
             Ok(Some(remote_cp)) => {
-                match process_received_checkpoint(pool, config, p, &remote_cp).await {
+                match process_received_checkpoint(pool, config, client, p, &remote_cp).await {
                     Ok(()) => {
                         let _ = peer::touch_last_seen(pool, p.id).await;
                     }
@@ -246,19 +246,106 @@ async fn pull_checkpoint(
     Ok(Some(cp))
 }
 
+/// Cap on a peer's consistency-proof response body: at most 40 hex
+/// hashes plus framing, so 16 KiB is generous headroom.
+const MAX_CONSISTENCY_PROOF_BYTES: usize = 16 * 1024;
+
+/// Fetch the consistency proof `prior_size -> size` for `shard_id` from
+/// a peer. The response is untrusted nodes plus a digest the receiver
+/// recomputes against its own anchor; a forged proof simply fails to
+/// promote the quarantined row.
+async fn fetch_consistency_proof(
+    client: &TorHttpClient,
+    onion_address: &str,
+    shard_id: &str,
+    prior_size: i64,
+    size: u64,
+) -> Result<checkpoint::ConsistencyWire, String> {
+    let body = serde_json::to_vec(&serde_json::json!({
+        "shard_id": shard_id,
+        "prior_size": prior_size,
+        "size": size,
+    }))
+    .map_err(|e| format!("serialize proof request: {e}"))?;
+    let uri = format!("http://{onion_address}/federation/consistency-proof");
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&uri)
+        .header(hyper::header::HOST, LOOPBACK_HOST)
+        .header(hyper::header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body)))
+        .map_err(|e| format!("build request: {e}"))?;
+    let resp = tokio::time::timeout(REQUEST_TIMEOUT, client.request(req))
+        .await
+        .map_err(|_| "request timed out".to_string())?
+        .map_err(|e| format!("HTTP: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("peer returned {}", resp.status()));
+    }
+    let bytes = tokio::time::timeout(
+        REQUEST_TIMEOUT,
+        Limited::new(resp.into_body(), MAX_CONSISTENCY_PROOF_BYTES).collect(),
+    )
+    .await
+    .map_err(|_| "request timed out while reading body".to_string())?
+    .map_err(|e| format!("read body: {e}"))?
+    .to_bytes();
+    serde_json::from_slice(&bytes).map_err(|e| format!("parse consistency proof: {e}"))
+}
+
 /// Verify and store a checkpoint received from a peer.
 ///
 /// Audit H-11 / H-5 / H-12: delegates the entire verify-then-store
 /// pipeline (append witness and SLH-DSA signature → replay →
-/// equivocation → conditional auto-block → store) to the shared
-/// `super::verify::verify_and_store`. The push handler in `api.rs`
-/// uses the same call, so push and pull can never drift.
+/// equivocation → acceptance → conditional auto-block → store) to the
+/// shared `super::verify::verify_and_store`. The push handler in
+/// `api.rs` uses the same call, so push and pull can never drift.
+///
+/// Push announces, pull anchors (Phase 3 PR-3): when the pulled
+/// checkpoint quarantines pending proof against this node's anchor,
+/// fetch exactly that proof from the peer and re-present the
+/// checkpoint with it, promoting the stored row in place. A fetch
+/// failure leaves the row quarantined and visible — withholding is
+/// delay, not rejection, and never equivocation. Retry/backoff across
+/// rounds is PR-4.
 async fn process_received_checkpoint(
     pool: &PgPool,
     config: &FederationConfig,
+    client: &TorHttpClient,
     peer: &PeerNode,
     cp: &PeerCheckpoint,
 ) -> Result<(), String> {
-    super::verify::verify_and_store(pool, config, peer, cp).await?;
+    let outcome = super::verify::verify_and_store(pool, config, peer, cp).await?;
+    if outcome.acceptance_status == "quarantined_pending_proof" {
+        if let Some(anchor_size) = outcome.anchor_size {
+            match fetch_consistency_proof(
+                client,
+                &peer.onion_address,
+                &cp.shard_id,
+                anchor_size,
+                cp.tree_size,
+            )
+            .await
+            {
+                Ok(proof) => {
+                    let mut with_proof = cp.clone();
+                    with_proof.consistency = Some(proof);
+                    let promoted =
+                        super::verify::verify_and_store(pool, config, peer, &with_proof).await?;
+                    tracing::debug!(
+                        peer = %peer.onion_address,
+                        status = %promoted.acceptance_status,
+                        "federation: proof fetch re-presentation"
+                    );
+                }
+                Err(e) => {
+                    tracing::debug!(
+                        peer = %peer.onion_address,
+                        "federation: consistency proof fetch failed, row stays quarantined: {e}"
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }
