@@ -930,7 +930,8 @@ async fn mmd_404s_on_unknown_content_hash() {
     assert_eq!(resp.status(), 404);
 }
 
-/// Phase 3 PR-2: consistency proof serving through both doors. Real
+/// Phase 3 PR-2: consistency proof serving through both doors (the
+/// federation door only in `federation` builds). Real
 /// checkpoints at sizes 3 and 5; the served envelope is folded here
 /// against the size-3 root taken from the checkpoint row itself, never
 /// trusting a server verdict. Implausible anchor sizes refuse.
@@ -1048,33 +1049,57 @@ async fn consistency_proof_serving_both_doors() {
         .expect("GET latest anchor_size=6");
     assert_eq!(resp.status(), 422);
 
-    // Federation door serves the same envelope for the same sizes.
-    let resp = h
-        .client
-        .post(common::url(h, "/federation/consistency-proof"))
-        .json(&serde_json::json!({
-            "shard_id": shard,
-            "prior_size": 3,
-            "size": 5,
-        }))
-        .send()
-        .await
-        .expect("POST /federation/consistency-proof");
-    assert_eq!(resp.status(), 200);
-    let env: Value = resp.json().await.expect("JSON");
-    fold(&env, 3, &unhex32(&Value::from(prior.ledger_root.clone())));
+    // Federation door serves the same envelope for the same sizes. The
+    // route is mounted only in `federation` builds, which the api_db
+    // suite does not enable by default.
+    #[cfg(feature = "federation")]
+    {
+        let resp = h
+            .client
+            .post(common::url(h, "/federation/consistency-proof"))
+            .json(&serde_json::json!({
+                "shard_id": shard,
+                "prior_size": 3,
+                "size": 5,
+            }))
+            .send()
+            .await
+            .expect("POST /federation/consistency-proof");
+        assert_eq!(resp.status(), 200);
+        let env: Value = resp.json().await.expect("JSON");
+        fold(&env, 3, &unhex32(&Value::from(prior.ledger_root.clone())));
 
-    // Non-checkpoint target size refuses at the federation door too.
-    let resp = h
-        .client
-        .post(common::url(h, "/federation/consistency-proof"))
-        .json(&serde_json::json!({
-            "shard_id": shard,
-            "prior_size": 3,
-            "size": 4,
-        }))
-        .send()
-        .await
-        .expect("POST consistency-proof size=4");
-    assert_eq!(resp.status(), 404);
+        // Non-checkpoint target size refuses at the federation door too.
+        let resp = h
+            .client
+            .post(common::url(h, "/federation/consistency-proof"))
+            .json(&serde_json::json!({
+                "shard_id": shard,
+                "prior_size": 3,
+                "size": 4,
+            }))
+            .send()
+            .await
+            .expect("POST consistency-proof size=4");
+        assert_eq!(resp.status(), 404);
+    }
+    // Without the feature the path is not routed: the server answers
+    // its 501 fallback rather than serving or refusing a proof.
+    #[cfg(not(feature = "federation"))]
+    {
+        let resp = h
+            .client
+            .post(common::url(h, "/federation/consistency-proof"))
+            .json(&serde_json::json!({
+                "shard_id": shard,
+                "prior_size": 3,
+                "size": 5,
+            }))
+            .send()
+            .await
+            .expect("POST /federation/consistency-proof");
+        assert_eq!(resp.status(), 501);
+        let body: Value = resp.json().await.expect("JSON");
+        assert_eq!(body["error"], "not_implemented");
+    }
 }
