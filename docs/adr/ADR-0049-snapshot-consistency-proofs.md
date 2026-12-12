@@ -3,8 +3,8 @@
 
 # ADR-0049: Snapshot-tree consistency proofs
 
-**Status:** Accepted (2026-12-12). Phase 2 core and Phase 3 acceptance
-wiring (PR-1…PR-6) are implemented; this ADR freezes the formats below
+**Status:** Accepted (2026-12-12)
+Phase 2 core and Phase 3 acceptance wiring (PR-1…PR-6) are implemented; this ADR freezes the formats below
 (decision D1).
 **Date:** 2026-12-11; accepted 2026-12-12
 
