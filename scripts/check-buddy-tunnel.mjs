@@ -44,10 +44,7 @@ const REQUIRED = [
 // Patterns that must never come back: blind host-key trust, or tunneling
 // as the operator's own account.
 const FORBIDDEN = [
-  [
-    "blind ssh-keyscan append to known_hosts",
-    /ssh-keyscan[^\n]*>>\s*~\/\.ssh\/known_hosts/,
-  ],
+  ["blind ssh-keyscan append to known_hosts", /ssh-keyscan[^\n]*>>\s*~\/\.ssh\/known_hosts/],
   ["tunnel as operator Windows account", /<your-windows-username>@/],
   ["tunnel as generic host user", /<host-user>@/],
   ["tunnel as placeholder user", /ssh -N -L 18001:localhost:8001 <you>@/],

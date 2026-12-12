@@ -20,8 +20,7 @@ const GOOD = {
     "X11Forwarding no",
     "ForceCommand cmd.exe /C exit 1",
     "ssh-keygen -lf host.pub",
-    "ssh -o StrictHostKeyChecking=yes -N -L 18001:localhost:8001 " +
-      "olympus-buddy@100.64.0.1",
+    "ssh -o StrictHostKeyChecking=yes -N -L 18001:localhost:8001 " + "olympus-buddy@100.64.0.1",
     "remove the old unrestricted key",
   ].join("\n"),
 };
@@ -33,8 +32,7 @@ test("restricted setup passes", () => {
 test("blind ssh-keyscan append is rejected", () => {
   const bad = {
     ...GOOD,
-    "setup.md":
-      GOOD["setup.md"] + "\nssh-keyscan 100.64.0.1 >> ~/.ssh/known_hosts",
+    "setup.md": GOOD["setup.md"] + "\nssh-keyscan 100.64.0.1 >> ~/.ssh/known_hosts",
   };
   const problems = evaluateBuddySetup(bad);
   assert.ok(problems.some((p) => p.includes("blind ssh-keyscan")));
@@ -44,8 +42,7 @@ test("tunnel as the operator account is rejected", () => {
   const bad = {
     ...GOOD,
     "setup.md":
-      GOOD["setup.md"] +
-      "\nssh -N -L 18001:localhost:8001 <your-windows-username>@100.64.0.1",
+      GOOD["setup.md"] + "\nssh -N -L 18001:localhost:8001 <your-windows-username>@100.64.0.1",
   };
   const problems = evaluateBuddySetup(bad);
   assert.ok(problems.some((p) => p.includes("operator Windows account")));
