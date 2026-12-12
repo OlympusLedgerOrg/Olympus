@@ -31,6 +31,7 @@ LEAF_DOMAIN = b"OLY:SNAP:LEAF:V1"
 NODE_DOMAIN = b"OLY:SNAP:NODE:V1"
 EMPTY_DOMAIN = b"OLY:SNAP:EMPTY:V1"
 ROOT_DOMAIN_V3 = b"OLY:SNAP:ROOT:V3"
+CONSISTENCY_DOMAIN_V1 = b"OLY:SNAP:CONSISTENCY:V1"
 
 
 class SnapshotTreeError(ValueError):
@@ -169,3 +170,116 @@ def verify_append(
         raise SnapshotTreeError("prior_root_mismatch", "empty-leaf fold is not the prior root")
     if _fold(leaf, siblings, bits) != _hash32(new_root, "new_root"):
         raise SnapshotTreeError("root_mismatch", "path does not fold to the new root")
+
+
+def _cover_positions(start: int, end: int) -> list[tuple[int, int]]:
+    """Minimal aligned-subtree partition of ``[start, end)``.
+
+    Positions derive from the range alone, never from the wire.
+    """
+    out: list[tuple[int, int]] = []
+    pos = start
+    while pos < end:
+        height = SNAPSHOT_DEPTH if pos == 0 else (pos & -pos).bit_length() - 1
+        while pos + (1 << height) > end:
+            height -= 1
+        out.append((pos, height))
+        pos += 1 << height
+    return out
+
+
+def _fold_cover(nodes: Sequence[bytes], positions: list[tuple[int, int]], size: int) -> bytes:
+    """Fold an ordered cover of ``[0, size)`` plus canonical empty padding."""
+    empty = empty_hashes()
+    stack: list[tuple[int, bytes]] = []
+
+    def push(height: int, digest: bytes) -> None:
+        while stack and stack[-1][0] == height:
+            digest = node_hash(stack.pop()[1], digest)
+            height += 1
+        stack.append((height, digest))
+
+    for node, (_, height) in zip(nodes, positions):
+        push(height, _hash32(node, "node"))
+    for _, height in _cover_positions(size, SNAPSHOT_CAPACITY):
+        push(height, empty[height])
+    return stack[0][1]
+
+
+def consistency_digest(
+    shard_id: str,
+    prior_size: int,
+    prior_root: bytes,
+    size: int,
+    root: bytes,
+    nodes: Sequence[bytes],
+) -> bytes:
+    """Envelope digest binding shard, sizes, roots and nodes.
+
+    Binds; does not authenticate — Phase 3 carries it over an
+    authenticated channel or takes shard/roots from signed checkpoints.
+    """
+    return b3(
+        CONSISTENCY_DOMAIN_V1,
+        length_prefixed(shard_id.encode("utf-8")),
+        _u64(prior_size),
+        _u64(size),
+        length_prefixed(_hash32(prior_root, "prior_root")),
+        length_prefixed(_hash32(root, "root")),
+        _u64(len(nodes)),
+        *(_hash32(node, "node") for node in nodes),
+    )
+
+
+def verify_consistency(
+    shard_id: str,
+    prior_size: int,
+    prior_root: bytes,
+    size: int,
+    root: bytes,
+    nodes: Sequence[bytes],
+    digest: bytes,
+) -> None:
+    """Raise unless the size-``size`` tree extends the prior tree.
+
+    Frontier cover of ``[0, prior_size)`` then suffix cover of
+    ``[prior_size, size)``; exact node count, envelope digest, both
+    folds with canonical empty padding. Roots must be authenticated.
+    """
+    _check_size(size)
+    if type(prior_size) is int and prior_size > size:
+        raise SnapshotTreeError(
+            "consistency_size_order", f"prior size {prior_size} exceeds size {size}"
+        )
+    _check_size(prior_size)
+    frontier = _cover_positions(0, prior_size)
+    expected = (
+        0
+        if prior_size == size
+        else len(frontier) + len(_cover_positions(prior_size, size))
+    )
+    if len(nodes) != expected:
+        raise SnapshotTreeError(
+            "consistency_node_count", f"{len(nodes)} nodes; sizes derive exactly {expected}"
+        )
+    want = consistency_digest(shard_id, prior_size, prior_root, size, root, nodes)
+    if want != _hash32(digest, "digest"):
+        raise SnapshotTreeError(
+            "consistency_digest_mismatch",
+            "envelope does not bind this shard, sizes, roots and nodes",
+        )
+    if prior_size == size:
+        if _hash32(prior_root, "prior_root") != _hash32(root, "root"):
+            raise SnapshotTreeError("root_mismatch", "equal sizes, different roots")
+        return
+    if _fold_cover(nodes[: len(frontier)], frontier, prior_size) != _hash32(
+        prior_root, "prior_root"
+    ):
+        raise SnapshotTreeError(
+            "prior_root_mismatch", "frontier does not fold to the prior root"
+        )
+    positions = frontier + _cover_positions(prior_size, size)
+    if _fold_cover(nodes, positions, size) != _hash32(root, "root"):
+        raise SnapshotTreeError(
+            "root_mismatch", "frontier+suffix does not fold to the root"
+        )

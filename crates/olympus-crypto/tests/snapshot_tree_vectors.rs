@@ -8,8 +8,8 @@
 #![cfg(feature = "snapshot-tree")]
 
 use olympus_crypto::snapshot_tree::{
-    compute_path, compute_root, empty_hashes, leaf_hash, node_hash, root_statement, verify_append,
-    verify_inclusion, Hash32,
+    compute_path, compute_root, consistency_digest, empty_hashes, leaf_hash, node_hash,
+    root_statement, verify_append, verify_consistency, verify_inclusion, Hash32,
 };
 use serde_json::Value;
 
@@ -125,6 +125,41 @@ fn inclusion_and_append_cases_give_the_pinned_verdicts() {
             c["size"].as_u64().unwrap(),
             &h32(&c["prior_root"]),
             &h32(&c["root"]),
+        );
+        check(c, r);
+    }
+}
+
+#[test]
+fn consistency_cases_give_the_pinned_verdicts() {
+    let v = vectors();
+    for c in v["consistency_cases"].as_array().unwrap() {
+        let nodes = h32s(&c["nodes"]);
+        // For valid cases the pinned digest is the envelope over the
+        // presented fields; negatives may present mutated fields.
+        if c["expect_error"].is_null() {
+            assert_eq!(
+                consistency_digest(
+                    c["shard_id"].as_str().unwrap(),
+                    c["prior_size"].as_u64().unwrap(),
+                    &h32(&c["prior_root"]),
+                    c["size"].as_u64().unwrap(),
+                    &h32(&c["root"]),
+                    &nodes,
+                ),
+                h32(&c["digest"]),
+                "{}",
+                c["note"]
+            );
+        }
+        let r = verify_consistency(
+            c["shard_id"].as_str().unwrap(),
+            c["prior_size"].as_u64().unwrap(),
+            &h32(&c["prior_root"]),
+            c["size"].as_u64().unwrap(),
+            &h32(&c["root"]),
+            &nodes,
+            &h32(&c["digest"]),
         );
         check(c, r);
     }

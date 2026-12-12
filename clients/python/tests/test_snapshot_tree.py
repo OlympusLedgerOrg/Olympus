@@ -83,3 +83,66 @@ def test_append_case(case):
             b(case["root"]),
         ),
     )
+
+
+
+@pytest.mark.parametrize("case", VECTORS["consistency_cases"], ids=lambda c: c["note"])
+def test_consistency_case(case):
+    _check(
+        case,
+        lambda: tree.verify_consistency(
+            case["shard_id"],
+            case["prior_size"],
+            b(case["prior_root"]),
+            case["size"],
+            b(case["root"]),
+            [b(n) for n in case["nodes"]],
+            b(case["digest"]),
+        ),
+    )
+
+
+def test_consistency_exhaustive_small_sizes():
+    """All m <= n <= 64 against brute-force roots (test-local generation)."""
+    from blake3 import blake3
+
+    leaves = [
+        tree.leaf_hash(blake3(f"content-{i}".encode()).digest(), blake3(f"original-{i}".encode()).digest())
+        for i in range(64)
+    ]
+    empty = tree.empty_hashes()
+
+    def root_of(ls):
+        level = list(ls)
+        for d in range(tree.SNAPSHOT_DEPTH):
+            if not level:
+                return empty[tree.SNAPSHOT_DEPTH]
+            level = [
+                tree.node_hash(level[i], level[i + 1] if i + 1 < len(level) else empty[d])
+                for i in range(0, len(level), 2)
+            ]
+        return level[0]
+
+    def cover(a, end):
+        out, pos = [], a
+        while pos < end:
+            h = tree.SNAPSHOT_DEPTH if pos == 0 else (pos & -pos).bit_length() - 1
+            while pos + (1 << h) > end:
+                h -= 1
+            out.append((pos, h))
+            pos += 1 << h
+        return out
+
+    def subtree(start, h):
+        level = leaves[start : start + (1 << h)]
+        while len(level) > 1:
+            level = [tree.node_hash(level[i], level[i + 1]) for i in range(0, len(level), 2)]
+        return level[0]
+
+    for n in range(65):
+        for m in range(n + 1):
+            prior_root, root = root_of(leaves[:m]), root_of(leaves[:n])
+            nodes = [] if m == n else [subtree(s, h) for s, h in cover(0, m) + cover(m, n)]
+            assert len(nodes) <= 40, (m, n)
+            digest = tree.consistency_digest("files", m, prior_root, n, root, nodes)
+            tree.verify_consistency("files", m, prior_root, n, root, nodes, digest)

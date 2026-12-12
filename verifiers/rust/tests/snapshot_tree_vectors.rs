@@ -6,8 +6,8 @@
 //! reason.
 
 use olympus_verifier::snapshot_tree::{
-    empty_hashes, leaf_hash, node_hash, root_statement, verify_append, verify_inclusion, Hash32,
-    SnapshotTreeError,
+    empty_hashes, leaf_hash, node_hash, root_statement, verify_append, verify_consistency,
+    verify_inclusion, Hash32, SnapshotTreeError,
 };
 use serde_json::Value;
 
@@ -119,6 +119,23 @@ fn cases_give_pinned_verdicts() {
             u(&c["size"]),
             &h32(&c["prior_root"]),
             &h32(&c["root"]),
+        );
+        check(c, r);
+    }
+}
+
+#[test]
+fn consistency_cases_give_pinned_verdicts() {
+    let v = vectors();
+    for c in v["consistency_cases"].as_array().unwrap() {
+        let r = verify_consistency(
+            c["shard_id"].as_str().unwrap(),
+            c["prior_size"].as_u64().unwrap(),
+            &h32(&c["prior_root"]),
+            c["size"].as_u64().unwrap(),
+            &h32(&c["root"]),
+            &h32s(&c["nodes"]),
+            &h32(&c["digest"]),
         );
         check(c, r);
     }

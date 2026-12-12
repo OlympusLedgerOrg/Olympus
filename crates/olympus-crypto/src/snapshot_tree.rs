@@ -47,6 +47,9 @@ pub const SNAP_NODE_DOMAIN: &[u8] = b"OLY:SNAP:NODE:V1";
 pub const SNAP_EMPTY_DOMAIN: &[u8] = b"OLY:SNAP:EMPTY:V1";
 /// Root-statement domain: the checkpoint's signed statement over the root.
 pub const SNAP_ROOT_DOMAIN_V3: &[u8] = b"OLY:SNAP:ROOT:V3";
+/// Consistency-proof envelope domain (Phase 2 core; wire format not frozen
+/// until the Phase 3 acceptance design is reviewed — decision D1).
+pub const SNAP_CONSISTENCY_DOMAIN_V1: &[u8] = b"OLY:SNAP:CONSISTENCY:V1";
 
 /// One raw 32-byte BLAKE3 output.
 pub type Hash32 = [u8; 32];
@@ -83,6 +86,12 @@ pub enum SnapshotTreeError {
         "sibling at level {level} covers only slots at or after size {size}          but is not the canonical empty subtree"
     )]
     NonCanonicalPadding { level: usize, size: u64 },
+    #[error("consistency proof sizes out of order: prior size {prior} exceeds size {size}")]
+    ConsistencySizeOrder { prior: u64, size: u64 },
+    #[error("consistency proof has {actual} nodes; sizes derive exactly {expected}")]
+    ConsistencyNodeCount { expected: usize, actual: usize },
+    #[error("consistency envelope digest does not bind this shard, sizes, roots and nodes")]
+    ConsistencyDigestMismatch,
 }
 
 impl SnapshotTreeError {
@@ -100,6 +109,9 @@ impl SnapshotTreeError {
             Self::RootMismatch => "root_mismatch",
             Self::PriorRootMismatch => "prior_root_mismatch",
             Self::NonCanonicalPadding { .. } => "non_canonical_padding",
+            Self::ConsistencySizeOrder { .. } => "consistency_size_order",
+            Self::ConsistencyNodeCount { .. } => "consistency_node_count",
+            Self::ConsistencyDigestMismatch => "consistency_digest_mismatch",
         }
     }
 }
@@ -310,6 +322,205 @@ pub fn compute_path(
         .map(|d| ((index >> d) & 1) as u8)
         .collect();
     Ok((root, siblings, bits))
+}
+
+/// Minimal aligned-subtree partition of `[start, end)` as `(start, height)`
+/// pairs in left-to-right order. Positions are a pure function of the range,
+/// so a proof carries hashes only, never indices.
+fn cover_positions(start: u64, end: u64) -> Vec<(u64, usize)> {
+    let mut out = Vec::new();
+    let mut pos = start;
+    while pos < end {
+        // Largest aligned subtree at `pos` that does not pass `end`.
+        let mut height = if pos == 0 {
+            SNAPSHOT_DEPTH
+        } else {
+            pos.trailing_zeros() as usize
+        };
+        while pos + (1u64 << height) > end {
+            height -= 1;
+        }
+        out.push((pos, height));
+        pos += 1u64 << height;
+    }
+    out
+}
+
+/// Fold an ordered cover of `[0, size)` plus canonical empty padding for
+/// `[size, capacity)` up to the depth-20 root.
+fn fold_cover(nodes: &[Hash32], positions: &[(u64, usize)], size: u64) -> Hash32 {
+    let empty = empty_hashes();
+    let mut stack: Vec<(usize, Hash32)> = Vec::new();
+    let push = |stack: &mut Vec<(usize, Hash32)>, height: usize, hash: Hash32| {
+        let mut height = height;
+        let mut hash = hash;
+        while let Some(&(top_height, top_hash)) = stack.last() {
+            if top_height != height {
+                break;
+            }
+            stack.pop();
+            hash = node_hash(&top_hash, &hash);
+            height += 1;
+        }
+        stack.push((height, hash));
+    };
+    for (node, &(_, height)) in nodes.iter().zip(positions) {
+        push(&mut stack, height, *node);
+    }
+    for (_, height) in cover_positions(size, SNAPSHOT_CAPACITY) {
+        push(&mut stack, height, empty[height]);
+    }
+    debug_assert_eq!(stack.len(), 1);
+    stack[0].1
+}
+
+/// Hash of the aligned subtree `leaves[start..start + 2^height]`.
+fn subtree_hash(leaves: &[Hash32], start: u64, height: usize) -> Hash32 {
+    let mut level: Vec<Hash32> =
+        leaves[start as usize..start as usize + (1usize << height)].to_vec();
+    while level.len() > 1 {
+        level = level
+            .chunks(2)
+            .map(|pair| node_hash(&pair[0], &pair[1]))
+            .collect();
+    }
+    level[0]
+}
+
+/// Producer side (decision D2): the frontier cover of a size-`leaves.len()`
+/// tree — the ordered subtree hashes partitioning `[0, size)`, at most
+/// [`SNAPSHOT_DEPTH`] hashes. This is the per-checkpoint data Phase 3
+/// persists (positions derive from `size` alone, so storage is the bare
+/// ordered hash list, ≤640 bytes); the DB schema itself is Phase 3 wiring.
+pub fn frontier_cover(leaves: &[Hash32]) -> Result<Vec<Hash32>, SnapshotTreeError> {
+    let size = leaves.len() as u64;
+    if size > SNAPSHOT_CAPACITY {
+        return Err(SnapshotTreeError::SizeTooLarge(size));
+    }
+    Ok(cover_positions(0, size)
+        .into_iter()
+        .map(|(start, height)| subtree_hash(leaves, start, height))
+        .collect())
+}
+
+/// Producer side: consistency-proof nodes proving the size-`leaves.len()`
+/// tree extends its size-`prior_size` prefix: frontier cover of
+/// `[0, prior_size)` followed by suffix cover of `[prior_size, size)`.
+/// At most 40 hashes; empty when `prior_size == size`.
+pub fn consistency_nodes(
+    leaves: &[Hash32],
+    prior_size: u64,
+) -> Result<Vec<Hash32>, SnapshotTreeError> {
+    let size = leaves.len() as u64;
+    if size > SNAPSHOT_CAPACITY {
+        return Err(SnapshotTreeError::SizeTooLarge(size));
+    }
+    if prior_size > size {
+        return Err(SnapshotTreeError::ConsistencySizeOrder {
+            prior: prior_size,
+            size,
+        });
+    }
+    if prior_size == size {
+        return Ok(Vec::new());
+    }
+    let mut nodes = frontier_cover(&leaves[..prior_size as usize])?;
+    for (start, height) in cover_positions(prior_size, size) {
+        nodes.push(subtree_hash(leaves, start, height));
+    }
+    Ok(nodes)
+}
+
+/// The consistency envelope digest:
+/// `BLAKE3("OLY:SNAP:CONSISTENCY:V1" || lp(shard_id) || u64be(prior_size)
+/// || u64be(size) || lp(prior_root) || lp(root) || u64be(node_count)
+/// || nodes…)`, so a proof cannot be transplanted across shards, sizes or
+/// checkpoint pairs. The digest binds; it does not authenticate — Phase 3
+/// must carry it over an authenticated channel (signed push / cosignature)
+/// or take shard and roots from signature-bound checkpoints.
+pub fn consistency_digest(
+    shard_id: &str,
+    prior_size: u64,
+    prior_root: &Hash32,
+    size: u64,
+    root: &Hash32,
+    nodes: &[Hash32],
+) -> Hash32 {
+    let mut h = blake3::Hasher::new();
+    h.update(SNAP_CONSISTENCY_DOMAIN_V1);
+    h.update(&length_prefixed(shard_id.as_bytes()));
+    h.update(&prior_size.to_be_bytes());
+    h.update(&size.to_be_bytes());
+    h.update(&length_prefixed(prior_root));
+    h.update(&length_prefixed(root));
+    h.update(&(nodes.len() as u64).to_be_bytes());
+    for node in nodes {
+        h.update(node);
+    }
+    *h.finalize().as_bytes()
+}
+
+/// Verify that the size-`size` tree with `root` is an append-only extension
+/// of the size-`prior_size` tree with `prior_root`, given proof `nodes`
+/// (frontier cover then suffix cover; positions derived from the sizes) and
+/// the envelope `digest` binding shard, sizes, roots and nodes.
+///
+/// Checks, in order: `size <= 2^20`, `prior_size <= size`, exact node count
+/// derived from the sizes, envelope digest, frontier folds (with canonical
+/// empty padding) to `prior_root`, frontier+suffix folds to `root`.
+/// `prior_size == size` is the empty proof and requires equal roots;
+/// `prior_size == 0` requires `prior_root == empty[20]` via the fold.
+/// Both roots must already be authenticated by the caller (checkpoint
+/// signatures); this proves extension, not checkpoint authenticity.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_consistency(
+    shard_id: &str,
+    prior_size: u64,
+    prior_root: &Hash32,
+    size: u64,
+    root: &Hash32,
+    nodes: &[Hash32],
+    digest: &Hash32,
+) -> Result<(), SnapshotTreeError> {
+    if size > SNAPSHOT_CAPACITY {
+        return Err(SnapshotTreeError::SizeTooLarge(size));
+    }
+    if prior_size > size {
+        return Err(SnapshotTreeError::ConsistencySizeOrder {
+            prior: prior_size,
+            size,
+        });
+    }
+    let frontier = cover_positions(0, prior_size);
+    let expected = if prior_size == size {
+        0
+    } else {
+        frontier.len() + cover_positions(prior_size, size).len()
+    };
+    if nodes.len() != expected {
+        return Err(SnapshotTreeError::ConsistencyNodeCount {
+            expected,
+            actual: nodes.len(),
+        });
+    }
+    if consistency_digest(shard_id, prior_size, prior_root, size, root, nodes) != *digest {
+        return Err(SnapshotTreeError::ConsistencyDigestMismatch);
+    }
+    if prior_size == size {
+        if prior_root != root {
+            return Err(SnapshotTreeError::RootMismatch);
+        }
+        return Ok(());
+    }
+    if fold_cover(&nodes[..frontier.len()], &frontier, prior_size) != *prior_root {
+        return Err(SnapshotTreeError::PriorRootMismatch);
+    }
+    let mut positions = frontier;
+    positions.extend(cover_positions(prior_size, size));
+    if fold_cover(nodes, &positions, size) != *root {
+        return Err(SnapshotTreeError::RootMismatch);
+    }
+    Ok(())
 }
 
 fn build(
@@ -581,6 +792,18 @@ mod tests {
                 NonCanonicalPadding { level: 0, size: 1 },
                 "non_canonical_padding",
             ),
+            (
+                ConsistencySizeOrder { prior: 2, size: 1 },
+                "consistency_size_order",
+            ),
+            (
+                ConsistencyNodeCount {
+                    expected: 1,
+                    actual: 0,
+                },
+                "consistency_node_count",
+            ),
+            (ConsistencyDigestMismatch, "consistency_digest_mismatch"),
         ];
         for (err, code) in cases {
             assert_eq!(err.code(), code);
@@ -687,5 +910,214 @@ mod tests {
             &root,
         )
         .unwrap();
+    }
+    fn consistency_case(
+        ls: &[Hash32],
+        m: usize,
+        n: usize,
+    ) -> (Hash32, Hash32, Vec<Hash32>, Hash32) {
+        let prior_root = compute_root(&ls[..m]).unwrap();
+        let root = compute_root(&ls[..n]).unwrap();
+        let nodes = consistency_nodes(&ls[..n], m as u64).unwrap();
+        let digest = consistency_digest("files", m as u64, &prior_root, n as u64, &root, &nodes);
+        (prior_root, root, nodes, digest)
+    }
+
+    #[test]
+    fn consistency_exhaustive_small_sizes() {
+        let ls = leaves(64);
+        for n in 0..=64usize {
+            for m in 0..=n {
+                let (prior_root, root, nodes, digest) = consistency_case(&ls, m, n);
+                assert!(nodes.len() <= 40, "m={m} n={n} nodes={}", nodes.len());
+                verify_consistency(
+                    "files",
+                    m as u64,
+                    &prior_root,
+                    n as u64,
+                    &root,
+                    &nodes,
+                    &digest,
+                )
+                .unwrap_or_else(|e| panic!("m={m} n={n}: {e}"));
+                // Frontier alone folds to the prior root (D2 persisted form).
+                if m < n {
+                    let frontier = frontier_cover(&ls[..m]).unwrap();
+                    assert_eq!(&nodes[..frontier.len()], &frontier[..]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn consistency_single_append_agrees_with_verify_append() {
+        let ls = leaves(9);
+        for n in 1..=9usize {
+            let (prior_root, root, nodes, digest) = consistency_case(&ls, n - 1, n);
+            verify_consistency(
+                "files",
+                (n - 1) as u64,
+                &prior_root,
+                n as u64,
+                &root,
+                &nodes,
+                &digest,
+            )
+            .unwrap();
+            let (_, sibs, bits) = compute_path(&ls[..n], (n - 1) as u64).unwrap();
+            verify_append(
+                &ls[n - 1],
+                &sibs,
+                &bits,
+                (n - 1) as u64,
+                n as u64,
+                &prior_root,
+                &root,
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn consistency_rejections_name_their_rule() {
+        let ls = leaves(8);
+        let (prior_root, root, nodes, digest) = consistency_case(&ls, 3, 8);
+        let verify =
+            |shard: &str, m: u64, pr: &Hash32, n: u64, r: &Hash32, ns: &[Hash32], d: &Hash32| {
+                verify_consistency(shard, m, pr, n, r, ns, d)
+            };
+        // m > n, and size beyond capacity.
+        assert_eq!(
+            verify("files", 9, &prior_root, 8, &root, &nodes, &digest),
+            Err(SnapshotTreeError::ConsistencySizeOrder { prior: 9, size: 8 })
+        );
+        assert_eq!(
+            verify(
+                "files",
+                3,
+                &prior_root,
+                SNAPSHOT_CAPACITY + 1,
+                &root,
+                &nodes,
+                &digest
+            ),
+            Err(SnapshotTreeError::SizeTooLarge(SNAPSHOT_CAPACITY + 1))
+        );
+        // Truncated and extended node lists.
+        assert_eq!(
+            verify(
+                "files",
+                3,
+                &prior_root,
+                8,
+                &root,
+                &nodes[..nodes.len() - 1],
+                &digest
+            ),
+            Err(SnapshotTreeError::ConsistencyNodeCount {
+                expected: nodes.len(),
+                actual: nodes.len() - 1
+            })
+        );
+        let mut extended = nodes.clone();
+        extended.push([0u8; 32]);
+        assert_eq!(
+            verify("files", 3, &prior_root, 8, &root, &extended, &digest),
+            Err(SnapshotTreeError::ConsistencyNodeCount {
+                expected: nodes.len(),
+                actual: nodes.len() + 1
+            })
+        );
+        // Wrong shard / swapped roots: envelope digest refuses transplant.
+        assert_eq!(
+            verify("other", 3, &prior_root, 8, &root, &nodes, &digest),
+            Err(SnapshotTreeError::ConsistencyDigestMismatch)
+        );
+        assert_eq!(
+            verify("files", 3, &root, 8, &prior_root, &nodes, &digest),
+            Err(SnapshotTreeError::ConsistencyDigestMismatch)
+        );
+        // Rewritten leaf inside [0, m): frontier no longer folds to prior root.
+        let mut forked = ls.clone();
+        forked[1] = [0xabu8; 32];
+        let fork_nodes = consistency_nodes(&forked, 3).unwrap();
+        let fork_digest = consistency_digest("files", 3, &prior_root, 8, &root, &fork_nodes);
+        assert_eq!(
+            verify("files", 3, &prior_root, 8, &root, &fork_nodes, &fork_digest),
+            Err(SnapshotTreeError::PriorRootMismatch)
+        );
+        // Hidden leaf beyond n: a root folding from a leaf at slot 8 is not
+        // the size-8 root, and the suffix cover cannot smuggle it in.
+        let hidden_root = compute_root(&leaves(9)).unwrap();
+        let hidden_digest = consistency_digest("files", 3, &prior_root, 8, &hidden_root, &nodes);
+        assert_eq!(
+            verify(
+                "files",
+                3,
+                &prior_root,
+                8,
+                &hidden_root,
+                &nodes,
+                &hidden_digest
+            ),
+            Err(SnapshotTreeError::RootMismatch)
+        );
+        // m == n with different roots is equivocation, not consistency.
+        let eq_digest = consistency_digest("files", 8, &root, 8, &prior_root, &[]);
+        assert_eq!(
+            verify("files", 8, &root, 8, &prior_root, &[], &eq_digest),
+            Err(SnapshotTreeError::RootMismatch)
+        );
+        // Genesis: prior root must be the empty root.
+        let (genesis_prior, genesis_root, genesis_nodes, genesis_digest) =
+            consistency_case(&ls, 0, 8);
+        assert_eq!(genesis_prior, empty_hashes()[SNAPSHOT_DEPTH]);
+        verify(
+            "files",
+            0,
+            &genesis_prior,
+            8,
+            &genesis_root,
+            &genesis_nodes,
+            &genesis_digest,
+        )
+        .unwrap();
+        let bad_genesis_digest =
+            consistency_digest("files", 0, &root, 8, &genesis_root, &genesis_nodes);
+        assert_eq!(
+            verify(
+                "files",
+                0,
+                &root,
+                8,
+                &genesis_root,
+                &genesis_nodes,
+                &bad_genesis_digest
+            ),
+            Err(SnapshotTreeError::PriorRootMismatch)
+        );
+    }
+
+    #[test]
+    fn consistency_at_capacity_boundary() {
+        let ls = vec![[3u8; 32]; SNAPSHOT_CAPACITY as usize];
+        for m in [0u64, 1, SNAPSHOT_CAPACITY / 2 - 1, SNAPSHOT_CAPACITY - 1] {
+            let prior_root = compute_root(&ls[..m as usize]).unwrap();
+            let root = compute_root(&ls).unwrap();
+            let nodes = consistency_nodes(&ls, m).unwrap();
+            assert!(nodes.len() <= 40, "m={m} nodes={}", nodes.len());
+            let digest =
+                consistency_digest("files", m, &prior_root, SNAPSHOT_CAPACITY, &root, &nodes);
+            verify_consistency(
+                "files",
+                m,
+                &prior_root,
+                SNAPSHOT_CAPACITY,
+                &root,
+                &nodes,
+                &digest,
+            )
+            .unwrap();
+        }
     }
 }

@@ -26,6 +26,7 @@ const LEAF_DOMAIN: &[u8] = b"OLY:SNAP:LEAF:V1";
 const NODE_DOMAIN: &[u8] = b"OLY:SNAP:NODE:V1";
 const EMPTY_DOMAIN: &[u8] = b"OLY:SNAP:EMPTY:V1";
 const ROOT_DOMAIN_V3: &[u8] = b"OLY:SNAP:ROOT:V3";
+const CONSISTENCY_DOMAIN_V1: &[u8] = b"OLY:SNAP:CONSISTENCY:V1";
 
 /// One raw 32-byte BLAKE3 output.
 pub type Hash32 = [u8; 32];
@@ -54,6 +55,12 @@ pub enum SnapshotTreeError {
          but is not the canonical empty subtree"
     )]
     NonCanonicalPadding { level: usize, size: u64 },
+    #[error("consistency proof sizes out of order: prior size {prior} exceeds size {size}")]
+    ConsistencySizeOrder { prior: u64, size: u64 },
+    #[error("consistency proof has {actual} nodes; sizes derive exactly {expected}")]
+    ConsistencyNodeCount { expected: usize, actual: usize },
+    #[error("consistency envelope digest does not bind this shard, sizes, roots and nodes")]
+    ConsistencyDigestMismatch,
 }
 
 impl SnapshotTreeError {
@@ -69,6 +76,9 @@ impl SnapshotTreeError {
             Self::RootMismatch => "root_mismatch",
             Self::PriorRootMismatch => "prior_root_mismatch",
             Self::NonCanonicalPadding { .. } => "non_canonical_padding",
+            Self::ConsistencySizeOrder { .. } => "consistency_size_order",
+            Self::ConsistencyNodeCount { .. } => "consistency_node_count",
+            Self::ConsistencyDigestMismatch => "consistency_digest_mismatch",
         }
     }
 }
@@ -221,6 +231,131 @@ pub fn verify_append(
         return Err(SnapshotTreeError::PriorRootMismatch);
     }
     if fold(leaf, siblings, bits) != *new_root {
+        return Err(SnapshotTreeError::RootMismatch);
+    }
+    Ok(())
+}
+
+/// Minimal aligned-subtree partition of `[start, end)` as `(start, height)`
+/// pairs; positions derive from the range alone, never from the wire.
+fn cover_positions(start: u64, end: u64) -> Vec<(u64, usize)> {
+    let mut out = Vec::new();
+    let mut pos = start;
+    while pos < end {
+        let mut height = if pos == 0 {
+            SNAPSHOT_DEPTH
+        } else {
+            pos.trailing_zeros() as usize
+        };
+        while pos + (1u64 << height) > end {
+            height -= 1;
+        }
+        out.push((pos, height));
+        pos += 1u64 << height;
+    }
+    out
+}
+
+/// Fold an ordered cover of `[0, size)` plus canonical empty padding.
+fn fold_cover(nodes: &[Hash32], positions: &[(u64, usize)], size: u64) -> Hash32 {
+    let empty = empty_hashes();
+    let mut stack: Vec<(usize, Hash32)> = Vec::new();
+    let push = |stack: &mut Vec<(usize, Hash32)>, height: usize, hash: Hash32| {
+        let mut height = height;
+        let mut hash = hash;
+        while let Some(&(top_height, top_hash)) = stack.last() {
+            if top_height != height {
+                break;
+            }
+            stack.pop();
+            hash = node_hash(&top_hash, &hash);
+            height += 1;
+        }
+        stack.push((height, hash));
+    };
+    for (node, &(_, height)) in nodes.iter().zip(positions) {
+        push(&mut stack, height, *node);
+    }
+    for (_, height) in cover_positions(size, SNAPSHOT_CAPACITY) {
+        push(&mut stack, height, empty[height]);
+    }
+    stack[0].1
+}
+
+/// Consistency envelope digest binding shard, sizes, roots and ordered
+/// nodes under `OLY:SNAP:CONSISTENCY:V1`. Binds; does not authenticate.
+pub fn consistency_digest(
+    shard_id: &str,
+    prior_size: u64,
+    prior_root: &Hash32,
+    size: u64,
+    root: &Hash32,
+    nodes: &[Hash32],
+) -> Hash32 {
+    let mut h = blake3::Hasher::new();
+    h.update(CONSISTENCY_DOMAIN_V1);
+    h.update(&lp(shard_id.as_bytes()));
+    h.update(&prior_size.to_be_bytes());
+    h.update(&size.to_be_bytes());
+    h.update(&lp(prior_root));
+    h.update(&lp(root));
+    h.update(&(nodes.len() as u64).to_be_bytes());
+    for node in nodes {
+        h.update(node);
+    }
+    *h.finalize().as_bytes()
+}
+
+/// Verify the size-`size` tree extends the size-`prior_size` tree:
+/// frontier cover of `[0, prior_size)` then suffix cover of
+/// `[prior_size, size)`, exact node count, envelope digest, both folds
+/// with canonical empty padding. Roots must already be authenticated.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_consistency(
+    shard_id: &str,
+    prior_size: u64,
+    prior_root: &Hash32,
+    size: u64,
+    root: &Hash32,
+    nodes: &[Hash32],
+    digest: &Hash32,
+) -> Result<(), SnapshotTreeError> {
+    if size > SNAPSHOT_CAPACITY {
+        return Err(SnapshotTreeError::SizeTooLarge(size));
+    }
+    if prior_size > size {
+        return Err(SnapshotTreeError::ConsistencySizeOrder {
+            prior: prior_size,
+            size,
+        });
+    }
+    let frontier = cover_positions(0, prior_size);
+    let expected = if prior_size == size {
+        0
+    } else {
+        frontier.len() + cover_positions(prior_size, size).len()
+    };
+    if nodes.len() != expected {
+        return Err(SnapshotTreeError::ConsistencyNodeCount {
+            expected,
+            actual: nodes.len(),
+        });
+    }
+    if consistency_digest(shard_id, prior_size, prior_root, size, root, nodes) != *digest {
+        return Err(SnapshotTreeError::ConsistencyDigestMismatch);
+    }
+    if prior_size == size {
+        if prior_root != root {
+            return Err(SnapshotTreeError::RootMismatch);
+        }
+        return Ok(());
+    }
+    if fold_cover(&nodes[..frontier.len()], &frontier, prior_size) != *prior_root {
+        return Err(SnapshotTreeError::PriorRootMismatch);
+    }
+    let mut positions = frontier;
+    positions.extend(cover_positions(prior_size, size));
+    if fold_cover(nodes, &positions, size) != *root {
         return Err(SnapshotTreeError::RootMismatch);
     }
     Ok(())
