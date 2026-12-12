@@ -570,12 +570,8 @@ pub async fn store_frontier(
     root_hex: &str,
     frontier: &[Hash32],
 ) -> Result<(), String> {
-    let mut conn = pool
-        .acquire()
-        .await
-        .map_err(|e| format!("acquire connection for frontier store: {e}"))?;
     store_frontier_tx(
-        &mut *conn,
+        conn,
         checkpoint_kind,
         checkpoint_id,
         shard_id,
