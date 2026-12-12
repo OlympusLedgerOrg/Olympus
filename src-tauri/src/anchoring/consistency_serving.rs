@@ -29,8 +29,9 @@
 //! trusted as supplied — binds shard, sizes, both roots and nodes. The
 //! format is not frozen until PR-7 (decision D1).
 //!
-//! Limits (Slice 10): a separate per-origin rate bucket (proof fetch can
-//! neither starve nor be starved by the shared 60/min bucket), a
+//! Limits (Slice 10): a separate per-origin rate bucket layered under
+//! the shared 60/min ceiling (proof fetch gets its own allowance within
+//! it, like the persistence-challenge budget), a
 //! generation semaphore (2 concurrent, queue with timeout → 503), and a
 //! size-bounded cache keyed by `(shard, prior_size, size, root)` —
 //! proofs are immutable once both checkpoints exist. Cache hits still
@@ -430,7 +431,7 @@ pub async fn serve_consistency_proof(
         )
     };
 
-    let _permit = tokio::time::timeout(
+    let permit = tokio::time::timeout(
         GENERATION_QUEUE_TIMEOUT,
         budget.generations.clone().acquire_owned(),
     )
@@ -453,7 +454,10 @@ pub async fn serve_consistency_proof(
     };
 
     let shard_owned = shard_id.to_owned();
+    // Permit moves into the blocking worker: a cancelled request must
+    // not release it while suffix hashing continues.
     let envelope = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         assemble_proof(
             &shard_owned,
             prior_size,

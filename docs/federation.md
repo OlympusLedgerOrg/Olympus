@@ -340,7 +340,8 @@ carries the same envelope plus an `anchoring` label (`"unanchored"`
 when no `anchor_size` is supplied). Both doors share one budget:
 4 KiB request cap on the federation route, a per-origin rate bucket
 separate from the shared 60/min, two concurrent generations, and a
-bounded proof cache.
+bounded proof cache. The proof bucket is layered under the shared
+60/min ceiling, like the persistence-challenge budget.
 
 ---
 
