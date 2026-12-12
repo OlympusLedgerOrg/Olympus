@@ -32,7 +32,14 @@ Most tools deliver one of the four.
 | **C2PA** | Captures provenance at creation time | Does not help with documents that already exist |
 | **Arweave / Filecoin** | Distributed storage | Cannot be checked without going online; not redaction-aware |
 
-Olympus covers all four in one workflow. It also writes its proofs into Bitcoin and into public, append-only logs, so the timestamps do not rest on Olympus being trusted — those systems become part of the proof chain rather than a substitute for it.
+Olympus covers all four in one workflow. When external anchoring is
+configured, it also writes its proofs into Bitcoin and into public,
+append-only logs, so those timestamps do not rest on Olympus being
+trusted — those systems become part of the proof chain rather than a
+substitute for it. Checkpoint history claims are anchored claims: a
+consistency proof shows a later checkpoint extends the anchor a
+verifier pinned, and a verdict without a named anchor is reported
+UNANCHORED, never VALID (ADR-0049).
 
 ---
 
@@ -63,11 +70,11 @@ For training datasets:
 
 For documents:
 
-- **Proves a document existed** at a specific moment in time, anchored to Bitcoin, to a public transparency log, and to timestamps from accredited third-party services
+- **Proves a document existed** by a specific moment in time when external anchoring is configured (Bitcoin, a public transparency log, accredited timestamping); signer-claimed timestamps alone are labelled claimed-time
 - **Proves the document was not altered** because any change produces a different cryptographic proof
 - **Proves redactions were honest** without revealing the redacted content
 - **Keeps the original document local** so only the proof leaves your machine
-- **Runs without a trusted server** so there is no single operator that can quietly rewrite history
+- **Runs without a trusted server** so rewriting history after a verifier's pinned anchor is detectable; a fork shown to a fresh verifier before its anchor is not excluded, which is why verdicts name their anchor
 - **Works offline for verification** so third parties can check evidence later without needing a live service
 - **Fits court-oriented workflows** where the verification path matters as much as the record itself
 - **Lets anyone run a node** — the more independent operators there are, the harder the system is to pressure
@@ -152,7 +159,7 @@ Olympus predates the July 13, 2026 submission window. The submission documents a
 
 Olympus is honest about what it protects and what it doesn't.
 
-It defends against: malicious record alteration, tampered timestamps, and operators who can't be fully trusted.
+It defends against: malicious record alteration, tampered timestamps, forked checkpoint history after a pinned anchor, and operators who can't be fully trusted.
 
 It does not promise: that all relevant records were submitted, that submitted content is confidential, or that the system remains available if the operator goes offline.
 

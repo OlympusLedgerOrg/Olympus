@@ -766,6 +766,134 @@ pub async fn list_recent_for_shard(
     rows.into_iter().map(row_to_own_checkpoint).collect()
 }
 
+/// How many malformed/unverifiable rows a verified-only reader scans past
+/// before giving up. Bounded so a database full of planted rows cannot turn
+/// one monitor request into unbounded SLH-DSA verifications (Slice 10);
+/// one planted huge-`tree_size` row — the Slice 5 shadowing case — is
+/// skipped well inside the bound.
+pub const MAX_UNVERIFIED_SKIPPED: i64 = 16;
+
+/// Keep the first `limit` candidates that decode and verify, logging and
+/// skipping the rest. Split from the queries so the planted-row behaviour
+/// is unit-testable without a database or a signing key.
+fn retain_verified(
+    candidates: Vec<Result<OwnCheckpointRow, String>>,
+    limit: usize,
+    verify: impl Fn(&OwnCheckpointRow) -> Result<(), String>,
+) -> Vec<OwnCheckpointRow> {
+    let mut kept = Vec::with_capacity(limit.min(candidates.len()));
+    for candidate in candidates {
+        if kept.len() >= limit {
+            break;
+        }
+        match candidate {
+            Ok(row) => match verify(&row) {
+                Ok(()) => kept.push(row),
+                Err(e) => tracing::warn!(
+                    checkpoint = %row.id,
+                    shard_id = %row.shard_id,
+                    tree_size = row.tree_size,
+                    "skipping unverifiable own checkpoint row: {e}"
+                ),
+            },
+            Err(e) => tracing::warn!("skipping malformed own checkpoint row: {e}"),
+        }
+    }
+    kept
+}
+
+fn verified_rows(
+    candidates: Vec<Result<OwnCheckpointRow, String>>,
+    limit: usize,
+) -> Vec<OwnCheckpointRow> {
+    retain_verified(candidates, limit, |row| row.verify_own())
+}
+
+/// [`list_recent_for_shard`], verified-only (Phase 3 PR-6): rows that fail
+/// [`OwnCheckpointRow::verify_own`] — signature, append witness or stored
+/// anchor hash — are skipped and logged, never served, so a planted
+/// huge-`tree_size` row cannot shadow the real checkpoint on the monitor
+/// surface. Scans at most `limit + MAX_UNVERIFIED_SKIPPED` candidates.
+pub async fn list_recent_verified_for_shard(
+    pool: &PgPool,
+    checkpoint_scope: &str,
+    shard_id: &str,
+    limit: i64,
+) -> Result<Vec<OwnCheckpointRow>, String> {
+    let rows: Vec<CheckpointDbRow> = sqlx::query_as(select_checkpoints!(
+        "WHERE format_version = $1 AND checkpoint_scope = $2 AND shard_id = $3
+          ORDER BY tree_size DESC, checkpoint_timestamp DESC, id DESC LIMIT $4"
+    ))
+    .bind(FORMAT_VERSION)
+    .bind(checkpoint_scope)
+    .bind(shard_id)
+    .bind(limit + MAX_UNVERIFIED_SKIPPED)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("query recent own_checkpoints for shard: {e}"))?;
+    Ok(verified_rows(
+        rows.into_iter().map(row_to_own_checkpoint).collect(),
+        limit.max(0) as usize,
+    ))
+}
+
+/// The newest *verified* checkpoint for one shard: the monitor "get-sth"
+/// row. Unlike the absence route — which must refuse rather than fall
+/// back to an older root — latest/list serving skips unverifiable rows,
+/// because the signed checkpoint it does serve is self-authenticating
+/// evidence and the planted row gains nothing by being skipped.
+pub async fn latest_verified_for_shard(
+    pool: &PgPool,
+    checkpoint_scope: &str,
+    shard_id: &str,
+) -> Result<Option<OwnCheckpointRow>, String> {
+    Ok(
+        list_recent_verified_for_shard(pool, checkpoint_scope, shard_id, 1)
+            .await?
+            .into_iter()
+            .next(),
+    )
+}
+
+/// The verified checkpoint at exactly `tree_size` for one shard, for
+/// consistency-proof serving. Unverifiable rows at that size are skipped;
+/// two *verified* rows signing different roots at one size are own-
+/// checkpoint equivocation and fail closed rather than picking one.
+pub async fn verified_at_size_for_shard(
+    pool: &PgPool,
+    checkpoint_scope: &str,
+    shard_id: &str,
+    tree_size: i64,
+) -> Result<Option<OwnCheckpointRow>, String> {
+    let rows: Vec<CheckpointDbRow> = sqlx::query_as(select_checkpoints!(
+        "WHERE format_version = $1 AND checkpoint_scope = $2
+            AND shard_id = $3 AND tree_size = $4
+          ORDER BY checkpoint_timestamp DESC, id DESC LIMIT $5"
+    ))
+    .bind(FORMAT_VERSION)
+    .bind(checkpoint_scope)
+    .bind(shard_id)
+    .bind(tree_size)
+    .bind(MAX_UNVERIFIED_SKIPPED + 1)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("query own_checkpoint at size: {e}"))?;
+    let verified = verified_rows(
+        rows.into_iter().map(row_to_own_checkpoint).collect(),
+        (MAX_UNVERIFIED_SKIPPED + 1) as usize,
+    );
+    let mut roots = verified.iter().map(|r| &r.ledger_root);
+    if let Some(first) = roots.next() {
+        if roots.any(|r| r != first) {
+            return Err(format!(
+                "multiple verified own checkpoint roots at shard {shard_id} size \
+                 {tree_size}; refusing to serve proofs from an equivocated size"
+            ));
+        }
+    }
+    Ok(verified.into_iter().next())
+}
+
 /// The newest checkpoint for one shard whose signed parser-SMT root is exactly
 /// `blake3_smt_root_hex` (ADR-0045 step 5). A proof against an older signed
 /// root stays valid evidence, since the ledger is insert-only.
@@ -811,6 +939,37 @@ pub async fn first_covering_for_shard(
     .await
     .map_err(|e| format!("query first covering own_checkpoint: {e}"))?;
     row.map(row_to_own_checkpoint).transpose()
+}
+
+/// [`first_covering_for_shard`], verified-only, ordered by size first: the
+/// first covering checkpoint is the smallest tree that can contain the
+/// leaf, and an unverifiable row — planted huge, or backdated to look
+/// early — is skipped and logged instead of flipping MMD coverage
+/// (Phase 3 PR-6). Scans at most `MAX_UNVERIFIED_SKIPPED + 1` candidates.
+pub async fn first_covering_verified_for_shard(
+    pool: &PgPool,
+    checkpoint_scope: &str,
+    shard_id: &str,
+    min_tree_size: i64,
+) -> Result<Option<OwnCheckpointRow>, String> {
+    let rows: Vec<CheckpointDbRow> = sqlx::query_as(select_checkpoints!(
+        "WHERE format_version = $1 AND checkpoint_scope = $2
+            AND shard_id = $3 AND tree_size >= $4
+          ORDER BY tree_size ASC, checkpoint_timestamp ASC, id ASC LIMIT $5"
+    ))
+    .bind(FORMAT_VERSION)
+    .bind(checkpoint_scope)
+    .bind(shard_id)
+    .bind(min_tree_size)
+    .bind(MAX_UNVERIFIED_SKIPPED + 1)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("query first covering own_checkpoint: {e}"))?;
+    Ok(
+        verified_rows(rows.into_iter().map(row_to_own_checkpoint).collect(), 1)
+            .into_iter()
+            .next(),
+    )
 }
 
 async fn fetch_existing_for_snapshot(
@@ -1003,5 +1162,66 @@ mod tests {
         );
         let ok = serde_json::json!({"key_id_hex": "22".repeat(32), "signature_hex": "ab"});
         assert!(row_to_own_checkpoint(db_row(3, Some(ok))).is_ok());
+    }
+
+    fn own_row(tree_size: i64) -> OwnCheckpointRow {
+        let h = "11".repeat(32);
+        OwnCheckpointRow {
+            id: Uuid::new_v4(),
+            shard_id: "files".into(),
+            ledger_root: h.clone(),
+            tree_size,
+            checkpoint_timestamp: 1,
+            anchor_hash: [0; 32],
+            pq_signature: CheckpointPqWire {
+                key_id_hex: "22".repeat(32),
+                signature_hex: "ab".into(),
+            },
+            ed25519_pubkey_hex: None,
+            ed25519_signature_hex: None,
+            prior_root: h.clone(),
+            appended_leaf: h.clone(),
+            append_path: path_json(&[], &[]),
+            blake3_smt_root: h,
+            checkpoint_quorum_threshold: None,
+            checkpoint_quorum_signers: None,
+        }
+    }
+
+    /// Phase 3 PR-6: a planted huge-`tree_size` row (and a malformed one)
+    /// ahead of the real checkpoint is skipped, not served and not fatal —
+    /// the real row still fills the page. The verifier here is the test's
+    /// stand-in for `verify_own`: only sizes the node actually signed pass.
+    #[test]
+    fn retain_verified_skips_planted_and_malformed_rows() {
+        let candidates = vec![
+            Ok(own_row(1_000_000)),
+            Err(format!("{MALFORMED_ROW_REASON}: planted")),
+            Ok(own_row(5)),
+            Ok(own_row(3)),
+        ];
+        let kept = retain_verified(candidates, 2, |row| {
+            if row.tree_size <= 5 {
+                Ok(())
+            } else {
+                Err("signature:invalid_signature".into())
+            }
+        });
+        assert_eq!(
+            kept.iter().map(|r| r.tree_size).collect::<Vec<_>>(),
+            vec![5, 3],
+            "the planted huge row must not shadow the signed checkpoints"
+        );
+    }
+
+    #[test]
+    fn retain_verified_stops_at_limit_without_verifying_the_rest() {
+        let verified = std::cell::Cell::new(0);
+        let kept = retain_verified(vec![Ok(own_row(5)), Ok(own_row(3))], 1, |_| {
+            verified.set(verified.get() + 1);
+            Ok(())
+        });
+        assert_eq!(kept.len(), 1);
+        assert_eq!(verified.get(), 1, "no verification past the page limit");
     }
 }

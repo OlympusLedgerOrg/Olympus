@@ -155,21 +155,18 @@ pub(crate) async fn evidence_for_row(
     let leaf = record_leaf(&row.content_hash, &original_root)
         .map_err(|e| EvidenceError::Invalid(format!("Stored record leaf: {e}")))?;
 
-    let checkpoint = own_checkpoint::latest_for_shard(
+    // Verified-only (Phase 3 PR-6): a planted huge-`tree_size` row is
+    // skipped and logged instead of shadowing the signed checkpoint that
+    // actually covers this record.
+    let checkpoint = own_checkpoint::latest_verified_for_shard(
         pool,
         crate::anchoring::CHECKPOINT_SCOPE_SHARD,
         &row.shard_id,
     )
     .await
-    .map_err(|e| {
-        if e.starts_with(own_checkpoint::MALFORMED_ROW_REASON) {
-            EvidenceError::Invalid(e)
-        } else {
-            EvidenceError::Database(e)
-        }
-    })?;
-    // `latest_for_shard` orders by tree size, so if any checkpoint covers the
-    // record, this one does.
+    .map_err(EvidenceError::Database)?;
+    // `latest_verified_for_shard` orders by tree size, so if any verified
+    // checkpoint covers the record, this one does.
     let Some(checkpoint) = checkpoint.filter(|cp| cp.tree_size > index as i64) else {
         return Err(EvidenceError::Pending(
             "Record is committed but no signed checkpoint covers it yet; retry after the \
