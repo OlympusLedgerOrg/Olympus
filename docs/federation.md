@@ -90,11 +90,11 @@ Status reflects the v0.10 tree:
 | **H-7** | SBT scope path must verify signature, not trust DB rows | **Addressed** | `api::middleware::auth` skips unsigned rows, checks the issuer is trusted, recomputes `commit_id`, and BJJ-EdDSA-verifies every credential before granting scopes. |
 | **H-8** | Unsigned authority SBT at bootstrap | **Addressed** | `bootstrap::ensure_system_sbt` mints the bootstrap authority SBT *self-signed* (BJJ-EdDSA over the recomputed `commit_id`), populating the `issued_sig_*` / issuer-pubkey columns — no unsigned row can grant admin. |
 | **H-10** | Federation admin routes need `AuthenticatedKey` + admin scope | **Addressed** | `federation::api` admin handlers (peer add/remove/trust, identity rotate) take the `AuthenticatedKey` extractor and call `require_admin` (admin scope) before any work; the Tor-exposed `tor_router` is a separate router that cannot reach the admin paths. |
-| **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v5 requires the append witness for the newest leaf. The receiver folds the signed prior root and the snapshot root from it and checks the leaf position against the signed tree size before storage. |
-| **H-12 / F-3** | Equivocation default-on without operator opt-in | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` defaults to false. It applies only to equivocation proven under the pinned key (signature-verified same-size/same-timestamp conflict or broken contiguous chain); a forged push naming a peer key is rejected before classification and cannot block that peer. Set it to `1` to opt in. |
-| **Checkpoint wire v5** | Incomplete signed checkpoint evidence | **Addressed** | Wire v5 carries a format-3 checkpoint (ADR-0048 step 4): one SLH-DSA-SHA2-256s signature over the BLAKE3 root statement, the append transition and the shard's parser-SMT root, with no Baby Jubjub signature. It must verify under the key pinned for the peer at registration. Wire v4 and older are refused by name. A contiguous checkpoint (one leaf past the newest accepted) must name the root accepted at the previous height as its prior root. |
+| **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v6 requires the append witness for the newest leaf. The receiver folds the signed prior root and the snapshot root from it and checks the leaf position against the signed tree size before storage. |
+| **H-12 / F-3** | Equivocation auto-block weaponisation | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` is default-on for proven equivocation only (decision D3, flipped in Phase 3 PR-3): signature-verified same-size/same-timestamp conflict, or a signed root conflicting with the pinned anchor at its size. The signature gate runs before classification, so a forged push naming a peer key is rejected and cannot block that peer, and a bad or missing consistency proof quarantines instead of blocking. Set it to `0` to opt out. |
+| **Checkpoint wire v6** | Fork splice / unanchored acceptance | **Addressed** | Wire v6 carries a format-3 checkpoint (ADR-0048 step 4) plus an optional consistency-proof envelope. It must verify under the key pinned for the peer at registration, and it is `anchored_accepted` only if it extends the operator's pinned anchor under a verifying consistency proof (or the contiguous append witness). Everything else quarantines labelled or is proven equivocation; only anchored rows anchor, cosign, or serve as latest. Wire v5 and older are refused by name (hard cutover, decision D4). |
 | **Cryptographic peer identity** | Duplicate keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | A peer's checkpoint identity is its SLH-DSA key ID, unique among active peer rows (migration 0070; the BJJ identity stays unique too, migration 0051). Checkpoints persist the signer's key ID, equivocation and advisory locks key on key ID+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
-| **Verified replay fast path** | A replay could bypass a mandatory check | **Addressed** | The receiver verifies all v5 evidence before looking up the authenticated statement. An exact statement replay reuses the existing row and reports `replayed=true`. |
+| **Verified replay fast path** | A replay could bypass a mandatory check | **Addressed** | The receiver verifies all v6 evidence before looking up the authenticated statement. An exact statement replay reuses the existing row and reports `replayed=true`. |
 
 If you see a finding in the audit document that is **not** listed here, treat
 it as outstanding and consult the audit's recommended order of operations
@@ -102,8 +102,8 @@ before relying on federation in production.
 
 > **Tuning.** `OLYMPUS_FEDERATION_SYNC_INTERVAL` (seconds, floored at 10,
 > default 300) sets the gossip cadence. Auto-blocking proven
-> equivocators is off by default; `OLYMPUS_FEDERATION_AUTO_BLOCK=1`
-> opts in (see §5).
+> equivocators is on by default; `OLYMPUS_FEDERATION_AUTO_BLOCK=0`
+> opts out (see §5).
 
 ## 2. Hidden-service identity
 
@@ -154,7 +154,7 @@ curl -X PUT -H "X-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
      -d '{"trust_status": "trusted"}'
 ```
 
-The node stores the key and its key ID. Every wire-v5 checkpoint the peer
+The node stores the key and its key ID. Every wire-v6 checkpoint the peer
 sends must carry that key ID and verify under that key. A peer registered
 before wire v5 has no key and its checkpoints are refused; there is no update
 path, because ADR-0048 step 4 is a clean break and dev databases are reset.
@@ -235,45 +235,64 @@ SELECT name, onion_address,
 Or via the admin API: `GET /federation/peers` returns the same fields
 on every row.
 
-## 5. Equivocation response
+## 5. Acceptance and equivocation response
 
-Auto-blocking is **opt-in, for proven equivocation only**: a
-checkpoint that verified under the key pinned for the peer and either
-conflicts with a stored checkpoint at the same size or timestamp, or
-breaks the contiguous append chain from the accepted anchor. The
-signature gate runs before classification, so a forged push naming a
-peer's key is rejected and can never block that peer (audit H-12 / F-3).
-Set `OLYMPUS_FEDERATION_AUTO_BLOCK=1` to opt in; manual blocking via
-`PUT /federation/peers/{id}/trust` with `{"trust_status": "blocked"}`
-remains available, as does manual unblocking.
+A signature-verified checkpoint is **anchored only against a pin**.
+Pin an anchor per `(signer key ID, shard)` with the pins file
+(`OLYMPUS_CHECKPOINT_ANCHOR_PINS_FILE`, JSON, fail-closed at startup)
+or `POST /federation/anchors` (admin; `pin`, `tofu`, or `genesis`
+source). Registering a peer does not anchor it. Acceptance states:
 
-Below-latest and non-contiguous arrivals are **flagged, not proven**:
-without a consistency proof they cannot be bound to the accepted
-anchor, but they may still be honest. They never auto-block, never
-become the anchor future checkpoints must extend, and are never
-co-signed. An authenticated below-anchor arrival is stored verified and
-flagged so it can establish a conflict with a later signed arrival. The
-accepted anchor is the newest verified, unflagged row, and the co-sign
-gate already refuses flagged checkpoints. Monitor latest/list serve
-this node's own checkpoints, not peer rows; peer evidence remains
-visible to operators through the admin checkpoint list. A quarantined
-non-contiguous row is promoted (unflagged) once the accepted anchor
-catches up and its signed `prior_root` chain-binds it to that anchor
-with no conflicting row. This requires the missing signed checkpoints
-to arrive: current gossip pulls the latest, and the periodic producer
-may never have signed an intermediate size. Recovery for that case
-requires authenticated consistency proofs or production of a valid
-signed intermediate history; a jump must not advance the anchor.
+- `anchored_accepted` — extends the pinned anchor under a verifying
+  consistency proof, or is the contiguous append (`prior_root` equal
+  to the anchor root). The anchor advances; only these rows anchor,
+  cosign, or serve as latest.
+- `quarantined_unanchored` — no anchor pinned yet (TOFU candidate).
+- `quarantined_pending_proof` — ahead of the anchor without a
+  verifying proof. Push announces, pull anchors: the pull path
+  fetches the proof for its own anchor from
+  `POST /federation/consistency-proof` and re-presents the checkpoint;
+  a re-push carrying the proof promotes in place. Withholding a proof
+  is delay, not rejection, and never equivocation.
+- `quarantined_suspicious` — below the anchor without a historical
+  match. Flagged, never anchors, never co-signed.
+- `historical_verified` — below the anchor and matching anchored
+  history (or genesis). Never moves the anchor backwards.
+- `proven_equivocation` — a signed same-size/same-timestamp conflict,
+  or a signed root differing from the anchor at the anchor size. Both
+  signed statements are flagged and demoted. If the anchor checkpoint
+  itself is implicated, the anchor freezes (no promotion, no
+  cosigning) until an explicit operator re-pin.
 
-Equivocation events are persisted on the `peer_checkpoints` row
-(`equivocation_detected = TRUE`) regardless of the auto-block setting.
+Promotion is a loop under the per-(signer, shard) advisory lock:
+pinning an anchor, or advancing it, promotes the honest quarantined
+backlog in size order. Existing pre-v6 rows are
+`quarantined_unanchored`; re-anchoring surfaces any forked branch in
+the backlog as quarantined/proven rather than silently anchoring it —
+expect that moment on upgrade and investigate before re-pinning.
+
+Auto-blocking is **default-on, for proven equivocation only**
+(decision D3). The signature gate runs before classification, so a
+forged push naming a peer's key is rejected and can never block that
+peer (audit H-12 / F-3), and a bad proof quarantines instead of
+blocking. Set `OLYMPUS_FEDERATION_AUTO_BLOCK=0` to opt out; manual
+blocking via `PUT /federation/peers/{id}/trust` with
+`{"trust_status": "blocked"}` remains available, as does manual
+unblocking. Equivocation events are persisted on the
+`peer_checkpoints` row (`equivocation_detected = TRUE`,
+`acceptance_status = 'proven_equivocation'`) regardless of the
+auto-block setting. Acceptance orders by tree size against the
+anchor; `signed_at` is claimed time and never orders acceptance.
 
 ## 6. Wire format
 
-`PeerCheckpoint` carries an explicit `wire_version` (currently `5`).
-The receiver checks it before parsing the rest, rejects a wire-v4 or older
-envelope with a reason naming the BLAKE3 break, and rejects any other value
-that doesn't match. When the wire
+`PeerCheckpoint` carries an explicit `wire_version` (currently `6`).
+The receiver checks it before parsing the rest, rejects a wire-v5
+envelope with a reason naming consistency-proof acceptance, a wire-v4
+or older envelope with a reason naming the BLAKE3 break, and any other
+value that doesn't match. The v6 envelope adds an optional
+`consistency` object `{prior_size, nodes, digest}` — `prior_root` is
+deliberately absent, because the receiver's pin supplies it. When the wire
 format changes in a future release, bump
 `PEER_CHECKPOINT_WIRE_VERSION` in `federation/mod.rs` and ensure peers
 upgrade in lockstep (a partial-upgrade federation will see all

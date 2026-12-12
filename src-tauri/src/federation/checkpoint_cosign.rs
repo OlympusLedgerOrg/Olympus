@@ -5,7 +5,7 @@
 //!
 //! Federation peers co-sign a node's format-3 checkpoint with
 //! `olympus_crypto::checkpoint_quorum` (`OLY:CHECKPOINT:QUORUM:V3`), each under
-//! its own checkpoint SLH-DSA key: the identity wire v5 pins for it in
+//! its own checkpoint SLH-DSA key: the identity wire v6 pins for it in
 //! `peer_nodes.pq_public_key_hex`. There is no separate co-sign key. Two sides:
 //!
 //!   * [`checkpoint_cosign`] — the Tor-exposed `POST /federation/checkpoint-cosign`
@@ -13,9 +13,11 @@
 //!     one of *its own* trusted peers, by the requester's own approval under
 //!     the key pinned for it. It also requires that it has **already
 //!     independently received and verified** that exact signed checkpoint
-//!     from that peer through ordinary gossip (`peer_checkpoints`, wire v5,
-//!     `verified = true`, every signed field equal), and that the checkpoint is
-//!     not flagged as equivocation. Only then does it return its own approval.
+//!     from that peer through ordinary gossip (`peer_checkpoints`, wire v6,
+//!     `verified = true`, every signed field equal), and that the checkpoint
+//!     is `anchored_accepted` under this node's pin (Phase 3 PR-3: never
+//!     lend a signature to a checkpoint this node has not itself anchored).
+//!     Only then does it return its own approval.
 //!     Without this gate a peer would approve any checkpoint a requester cared
 //!     to ask about.
 //!
@@ -72,7 +74,7 @@ fn err(status: StatusCode, detail: &str) -> ApiError {
     (status, Json(serde_json::json!({ "error": detail })))
 }
 
-/// Co-sign request: the origin's wire-v5 checkpoint, the quorum parameters
+/// Co-sign request: the origin's wire-v6 checkpoint, the quorum parameters
 /// the approval binds, and the origin's own approval (its authentication).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -252,8 +254,8 @@ pub async fn checkpoint_cosign(
     }
 
     // 3. Independent verification: approve only a checkpoint this node has
-    //    already verified from this signer through gossip, field for field,
-    //    and never one flagged as equivocation.
+    //    already anchored from this signer through gossip, field for field.
+    //    Quarantined or proven rows never collect this node's signature.
     match requester_verified_checkpoint(pool, &req.checkpoint).await? {
         None => {
             return Err(err(
@@ -261,13 +263,19 @@ pub async fn checkpoint_cosign(
                 "no independently verified checkpoint matches this one from this signer",
             ))
         }
-        Some(true) => {
+        Some(status) if status == "proven_equivocation" => {
             return Err(err(
                 StatusCode::CONFLICT,
-                "this checkpoint is flagged as equivocation",
+                "this checkpoint is proven equivocation",
             ))
         }
-        Some(false) => {}
+        Some(status) if status != "anchored_accepted" => {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "this checkpoint is not anchored at this node",
+            ))
+        }
+        Some(_) => {}
     }
 
     // 4. Approve with this node's checkpoint key.
@@ -299,22 +307,21 @@ async fn trusted_peer_key(
         .filter(|pk| hex::encode(checkpoint_pq_key_id(pk)) == key_id_hex))
 }
 
-/// Whether this node stored a `verified` wire-v5 checkpoint from `cp`'s
+/// Whether this node stored a `verified` wire-v6 checkpoint from `cp`'s
 /// signer whose every signed field equals `cp`'s: `None` if not, otherwise
-/// whether any such row is flagged as equivocation. It never trusts the
-/// request's own claim, only what the receive path already checked and
-/// stored.
+/// its Phase 3 acceptance status. It never trusts the request's own
+/// claim, only what the receive path already checked and stored.
 pub async fn requester_verified_checkpoint(
     pool: &sqlx::PgPool,
     cp: &PeerCheckpoint,
-) -> Result<Option<bool>, ApiError> {
+) -> Result<Option<String>, ApiError> {
     let (tree_size, timestamp) = cp
         .db_size_and_time()
         .map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
-    let row: Option<(bool,)> = sqlx::query_as(
-        "SELECT bool_or(equivocation_detected)
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT acceptance_status
            FROM peer_checkpoints
-          WHERE wire_version = 5
+          WHERE wire_version = 6
             AND verified = TRUE
             AND signer_key_id_hex = $1
             AND shard_id = $2
@@ -335,7 +342,7 @@ pub async fn requester_verified_checkpoint(
     .fetch_optional(pool)
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
-    Ok(row.map(|(flagged,)| flagged))
+    Ok(row.map(|(status,)| status))
 }
 
 /// POST a checkpoint co-sign request to one peer over Tor and parse its
@@ -592,6 +599,7 @@ mod tests {
                 key_id_hex: String::new(),
                 signature_hex: String::new(),
             },
+            consistency: None,
         };
         let mut doc = serde_json::to_value(CheckpointCosignRequest {
             checkpoint,

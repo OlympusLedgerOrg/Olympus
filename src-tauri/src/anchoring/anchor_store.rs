@@ -1,16 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Consistency Phase 3 PR-1: checkpoint anchor store + frontier
-//! persistence (foundation only — no acceptance or wire change).
+//! Consistency Phase 3 PR-1/PR-3: checkpoint anchor store + frontier
+//! persistence. PR-1 laid the foundation; PR-3 acceptance advances
+//! anchors through [`advance_anchor_tx`] inside the federation
+//! acceptance transaction.
 //!
 //! An *anchor* is the one checkpoint per `(signer_key_id, shard)` a
 //! verifier trusts as the starting point for consistency proofs
 //! (Phase 3 plan §3). Anchors are set only by operator action: the
 //! pins file ([`ANCHOR_PINS_FILE_ENV`], JSON, fail-closed at startup),
 //! the admin API (pin / TOFU confirmation), or an explicit genesis
-//! choice. Nothing here reads wire data, and nothing yet *requires*
-//! proofs for acceptance — that is PR-3. Every anchor set/re-pin
+//! choice. Nothing here reads wire data: acceptance requires proofs
+//! (PR-3) and advances the anchor only on a verifying proof or the
+//! contiguous append witness. Every anchor set/re-pin
 //! appends a `checkpoint_anchor_events` audit row with old and new
 //! values in the same transaction.
 //!
@@ -191,6 +194,90 @@ pub async fn get_anchor(
     .fetch_optional(pool)
     .await
     .map_err(|e| format!("query checkpoint anchor: {e}"))
+}
+
+/// In-transaction anchor read for federation acceptance (PR-3): the
+/// caller holds the per-(signer, shard) advisory lock, so the anchor
+/// it reads is the anchor it advances.
+pub async fn get_anchor_tx(
+    conn: &mut sqlx::PgConnection,
+    signer_key_id_hex: &str,
+    shard_id: &str,
+) -> Result<Option<CheckpointAnchor>, String> {
+    sqlx::query_as(&format!(
+        "SELECT {ANCHOR_COLUMNS} FROM checkpoint_anchors \
+          WHERE signer_key_id_hex = $1 AND shard_id = $2 FOR UPDATE"
+    ))
+    .bind(signer_key_id_hex)
+    .bind(shard_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(|e| format!("query checkpoint anchor: {e}"))
+}
+
+/// Advance an existing anchor to a checkpoint whose consistency proof
+/// (or contiguous append witness) verified against it, inside the
+/// caller's acceptance transaction. Monotonic: the new size must
+/// exceed the old, and the source/pin provenance is preserved — the
+/// advance is the pin's consequence, not a new trust decision. The
+/// audit event records old and new values with actor
+/// `consistency-proof`.
+pub async fn advance_anchor_tx(
+    conn: &mut sqlx::PgConnection,
+    old: &CheckpointAnchor,
+    new_size: i64,
+    new_root: &str,
+) -> Result<CheckpointAnchor, String> {
+    if new_size <= old.anchor_size {
+        return Err(format!(
+            "anchor advance must be monotonic: {new_size} <= {}",
+            old.anchor_size
+        ));
+    }
+    parse_hash64(new_root, "anchor root")?;
+    let row: CheckpointAnchor = sqlx::query_as(&format!(
+        "UPDATE checkpoint_anchors \
+            SET anchor_size = $3, anchor_root = $4, pinned_at = NOW(), \
+                pinned_by = 'consistency-proof' \
+          WHERE signer_key_id_hex = $1 AND shard_id = $2 \
+            AND anchor_size = $5 AND anchor_root = $6 \
+          RETURNING {ANCHOR_COLUMNS}"
+    ))
+    .bind(&old.signer_key_id_hex)
+    .bind(&old.shard_id)
+    .bind(new_size)
+    .bind(new_root)
+    .bind(old.anchor_size)
+    .bind(&old.anchor_root)
+    .fetch_optional(conn)
+    .await
+    .map_err(|e| format!("advance checkpoint anchor: {e}"))?
+    .ok_or_else(|| {
+        "anchor changed under acceptance; refusing to advance a stale anchor".to_owned()
+    })?;
+    sqlx::query(
+        "INSERT INTO checkpoint_anchor_events \
+            (id, signer_key_id_hex, shard_id, old_anchor_size, old_anchor_root, old_source, \
+             new_anchor_size, new_anchor_root, new_source, actor, note) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'consistency-proof', $10)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&old.signer_key_id_hex)
+    .bind(&old.shard_id)
+    .bind(old.anchor_size)
+    .bind(&old.anchor_root)
+    .bind(&old.source)
+    .bind(new_size)
+    .bind(new_root)
+    .bind(&old.source)
+    .bind(format!(
+        "advanced on verified consistency proof {} -> {new_size}",
+        old.anchor_size
+    ))
+    .execute(conn)
+    .await
+    .map_err(|e| format!("append checkpoint anchor event: {e}"))?;
+    Ok(row)
 }
 
 /// Every current anchor, ordered for stable operator display.

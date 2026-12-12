@@ -1,8 +1,20 @@
-//! Verify-then-store pipeline for inbound peer checkpoints (wire v5).
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Verify-then-store pipeline for inbound peer checkpoints (wire v6).
 //!
-//! A checkpoint is verified completely (append witness and SLH-DSA signature
-//! under the key pinned for the peer) before replay handling, durable storage
-//! or equivocation detection.
+//! A checkpoint is verified completely (append witness and SLH-DSA
+//! signature under the key pinned for the peer) before replay handling,
+//! durable storage or equivocation detection. Signature verification is
+//! necessary but not sufficient for acceptance (Phase 3 PR-3): a
+//! checkpoint is `anchored_accepted` only if it extends the operator's
+//! pinned anchor for `(signer, shard)` under a verifying consistency
+//! proof — or the contiguous append witness, the `m = n-1` case of the
+//! same check. Everything else is stored quarantined and labelled, or
+//! proven equivocation. Only anchored rows anchor, cosign, or serve as
+//! latest. Acceptance orders by tree size against the anchor;
+//! `signed_at` is a claimed time that labels, never orders (Slice 3 H2
+//! split: the fresh-time gate is a separate package).
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -11,37 +23,50 @@ use super::checkpoint::{self, PeerCheckpoint};
 use super::equivocation;
 use super::peer::PeerNode;
 use super::FederationConfig;
+use crate::anchoring::anchor_store::{self, CheckpointAnchor};
 use olympus_crypto::signature_envelope::SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN;
+use olympus_crypto::snapshot_tree::{empty_hashes, verify_consistency, Hash32};
 
-/// Outcome of [`verify_and_store`]. Caller can use these flags for
+/// Outcome of [`verify_and_store`]. Caller can use these fields for
 /// metrics / response bodies; the function itself is fail-closed and
-/// will Err out on any verification failure before storing.
+/// will Err out on any signature failure before storing. A quarantined
+/// outcome is a successful store, not an acceptance.
 #[derive(Debug)]
 pub struct VerifyOutcome {
     pub checkpoint_id: Uuid,
-    /// Always `true` on success — kept in the response shape so a
-    /// future "store-as-unverified" mode (e.g. backfill) can flip it
-    /// without changing the API.
+    /// Always `true` on success: the SLH-DSA signature verified under
+    /// the key pinned for the peer.
     pub signature_verified: bool,
-    /// True when the signed append-consistency witness verified.
+    /// True when acceptance was earned by proof: a verifying
+    /// consistency proof from the anchor, the contiguous append
+    /// witness, or a historical match below the anchor.
     pub proof_verified: bool,
-    /// `true` iff this checkpoint conflicts with a previously-stored one
-    /// from the same signer at the same timestamp or height, breaks the
-    /// append chain, or arrives below / non-contiguously past the accepted
-    /// anchor without a consistency proof. Only meaningful when
-    /// `signature_verified == true`.
+    /// Derived evidence flag: proven equivocation or suspicious
+    /// quarantine. Pending-proof and unanchored rows are not flagged —
+    /// waiting for a proof or a pin is not wrongdoing.
     pub equivocation_detected: bool,
     /// `true` only for equivocation proven under the pinned key: a
-    /// signature-verified same-size/same-timestamp conflict or a broken
-    /// contiguous append chain. Below-latest and non-contiguous arrivals
-    /// are flagged but not proven, so they never auto-block.
+    /// signature-verified same-size/same-timestamp conflict, or a
+    /// signed root conflicting with the anchor at the anchor size. A
+    /// bad or missing consistency proof is never proven.
     pub equivocation_proven: bool,
     /// Whether the auto-block actually fired. Always implies
     /// `signature_verified && equivocation_proven &&
-    /// config.auto_block_equivocators`.
+    /// config.auto_block_equivocators` (default-on, decision D3).
     pub auto_blocked: bool,
-    /// An already-verified statement reused its stored row.
+    /// An already-verified statement reused its stored row. A replay
+    /// may still promote a quarantined row when it now carries (or the
+    /// anchor now allows) a verifying proof.
     pub replayed: bool,
+    /// Phase 3 acceptance state of the stored row.
+    pub acceptance_status: String,
+    /// The anchor after this arrival (size/root), if one exists. A
+    /// verdict names its anchor or it is unanchored.
+    pub anchor_size: Option<i64>,
+    pub anchor_root: Option<String>,
+    /// A proven equivocation implicates the anchor checkpoint itself:
+    /// no promotion or cosigning until the operator re-pins.
+    pub anchor_frozen: bool,
 }
 
 /// The checkpoint SLH-DSA public key pinned for `peer` at registration.
@@ -52,9 +77,12 @@ fn pinned_key(peer: &PeerNode) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN],
     crate::anchoring::checkpoint_pq::decode_hex(key_hex, "pinned peer checkpoint PQ key")
 }
 
-/// Verify a wire-v5 checkpoint from `peer`: the envelope's version, shard and
-/// encodings, that its signer is the key pinned for the peer, then the append
-/// witness and the SLH-DSA signature (`olympus_crypto::checkpoint_v6`).
+/// Verify a wire-v6 checkpoint from `peer`: the envelope's version, shard
+/// and encodings, that its signer is the key pinned for the peer, then
+/// the append witness and the SLH-DSA signature
+/// (`olympus_crypto::checkpoint_v6`). The carried consistency envelope,
+/// if any, is shape-checked here; whether it extends this node's anchor
+/// is acceptance, decided in [`verify_and_store`].
 fn verify_checkpoint(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), String> {
     // Wire-version gate (audit L-F1). `parse_canonical_checkpoint` already
     // refuses other versions; this keeps the guarantee for any caller that
@@ -70,6 +98,18 @@ fn verify_checkpoint(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), String>
         return Err("checkpoint shard_id is invalid".to_owned());
     }
     cp.db_size_and_time()?;
+    if let Some(proof) = &cp.consistency {
+        if proof.prior_size > cp.tree_size {
+            return Err("consistency prior_size exceeds tree_size".to_owned());
+        }
+        if proof.nodes.len() > 40 {
+            return Err("consistency proof carries more than 40 nodes".to_owned());
+        }
+        decode_hash(&proof.digest, "consistency digest")?;
+        for node in &proof.nodes {
+            decode_hash(node, "consistency node")?;
+        }
+    }
     let key = pinned_key(peer)?;
     let checkpoint = cp.checkpoint()?;
     let (leaf, siblings, bits) = cp.append_witness()?;
@@ -90,62 +130,157 @@ fn verify_checkpoint(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), String>
     .map_err(|e| format!("checkpoint rejected: {e} ({})", e.code()))
 }
 
-/// How an arrival relates to the accepted anchor. `Proven` is the only
-/// class that may auto-block: the checkpoint already verified under the
-/// key pinned for the peer, so a same-size/same-timestamp conflict or a
-/// broken contiguous chain is signed evidence, not an allegation a third
-/// party can fabricate by naming the peer's key (H-12). `Suspicious`
-/// arrivals are flagged and never anchor, but a below-latest or
-/// non-contiguous checkpoint can still be honest until consistency
-/// proofs (Phase 2/3) can bind it to the anchor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Arrival {
-    Accepted,
-    ProvenEquivocation,
-    Suspicious,
+fn decode_hash(s: &str, what: &str) -> Result<Hash32, String> {
+    crate::anchoring::checkpoint_pq::decode_hex(s, what)
 }
 
-fn classify_arrival(
+/// Phase 3 acceptance states (migration 0073 CHECK constraint).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Acceptance {
+    AnchoredAccepted,
+    QuarantinedUnanchored,
+    QuarantinedPendingProof,
+    QuarantinedSuspicious,
+    HistoricalVerified,
+    ProvenEquivocation,
+}
+
+impl Acceptance {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::AnchoredAccepted => "anchored_accepted",
+            Self::QuarantinedUnanchored => "quarantined_unanchored",
+            Self::QuarantinedPendingProof => "quarantined_pending_proof",
+            Self::QuarantinedSuspicious => "quarantined_suspicious",
+            Self::HistoricalVerified => "historical_verified",
+            Self::ProvenEquivocation => "proven_equivocation",
+        }
+    }
+
+    /// The derived `equivocation_detected` evidence flag.
+    fn flagged(self) -> bool {
+        matches!(self, Self::ProvenEquivocation | Self::QuarantinedSuspicious)
+    }
+}
+
+/// Classify a signature-verified arrival against the anchor. Pure: the
+/// caller supplies the conflict, proof and historical-match facts it
+/// established under the advisory lock.
+///
+/// Invalid proof is not equivocation: a size jump without a verifying
+/// proof quarantines pending proof (the receiver pulls the proof, or a
+/// re-push carries it), and a below-anchor arrival without a historical
+/// match quarantines suspicious. Neither auto-blocks. Proven is only a
+/// signed conflict: same size/timestamp against a stored statement, or
+/// a signed root differing from the anchor at the anchor size.
+#[allow(clippy::too_many_arguments)]
+fn classify_acceptance(
     tree_size: i64,
+    root_hex: &str,
     prior_root_hex: &str,
     anchor: Option<&(i64, String)>,
-    has_flagged_history: bool,
     conflict: bool,
-) -> Arrival {
+    proof_verified: bool,
+    historical_match: bool,
+    anchor_frozen: bool,
+) -> Acceptance {
     if conflict {
-        return Arrival::ProvenEquivocation;
+        return Acceptance::ProvenEquivocation;
     }
-    match anchor {
-        Some((latest_size, latest_root)) if tree_size == latest_size + 1 => {
-            if latest_root == prior_root_hex {
-                Arrival::Accepted
-            } else {
-                Arrival::ProvenEquivocation
-            }
+    let Some((anchor_size, anchor_root)) = anchor else {
+        return Acceptance::QuarantinedUnanchored;
+    };
+    if tree_size == *anchor_size {
+        return if root_hex == anchor_root {
+            Acceptance::AnchoredAccepted
+        } else {
+            Acceptance::ProvenEquivocation
+        };
+    }
+    if anchor_frozen {
+        // The anchor itself is implicated: nothing promotes past it
+        // until the operator re-pins. Quarantine, never guess a branch.
+        return if tree_size > *anchor_size {
+            Acceptance::QuarantinedPendingProof
+        } else {
+            Acceptance::QuarantinedSuspicious
+        };
+    }
+    if tree_size > *anchor_size {
+        let contiguous = tree_size == anchor_size + 1 && prior_root_hex == anchor_root;
+        if proof_verified || contiguous {
+            Acceptance::AnchoredAccepted
+        } else {
+            Acceptance::QuarantinedPendingProof
         }
-        Some((latest_size, _)) if tree_size <= *latest_size => Arrival::Suspicious,
-        Some(_) => Arrival::Suspicious,
-        None if has_flagged_history => Arrival::Suspicious,
-        None => Arrival::Accepted,
+    } else if historical_match {
+        Acceptance::HistoricalVerified
+    } else {
+        Acceptance::QuarantinedSuspicious
     }
 }
 
-/// The accepted anchor for `(key_id, shard)`: newest verified row that is
-/// not flagged. Flagged rows are evidence, never an anchor — otherwise a
-/// fork branch could become the chain head future checkpoints must extend.
+/// Does the carried consistency envelope prove extension from `anchor`
+/// to this checkpoint? Every digest input is authenticated elsewhere:
+/// shard/size/root from the signed checkpoint, prior size/root from
+/// the operator's anchor record; nodes are untrusted and fold or fail.
+fn carried_proof_verifies(cp: &PeerCheckpoint, anchor: &CheckpointAnchor) -> bool {
+    let Some(proof) = &cp.consistency else {
+        return false;
+    };
+    if proof.prior_size != anchor.anchor_size as u64 {
+        return false;
+    }
+    let Ok(prior_root) = decode_hash(&anchor.anchor_root, "anchor root") else {
+        return false;
+    };
+    let Ok(root) = decode_hash(&cp.snapshot_root_hex, "snapshot root") else {
+        return false;
+    };
+    let Ok(digest) = decode_hash(&proof.digest, "consistency digest") else {
+        return false;
+    };
+    let nodes: Result<Vec<Hash32>, String> = proof
+        .nodes
+        .iter()
+        .map(|n| decode_hash(n, "consistency node"))
+        .collect();
+    let Ok(nodes) = nodes else {
+        return false;
+    };
+    verify_consistency(
+        &cp.shard_id,
+        proof.prior_size,
+        &prior_root,
+        cp.tree_size,
+        &root,
+        &nodes,
+        &digest,
+    )
+    .is_ok()
+}
+
+/// The accepted anchor for `(key_id, shard)`: the operator's anchor
+/// record if one exists, else the newest anchored-accepted row.
+/// Quarantined and flagged rows are evidence, never an anchor —
+/// otherwise a fork branch could become the chain head future
+/// checkpoints must extend.
 pub async fn latest_accepted_anchor(
     conn: &mut sqlx::PgConnection,
     key_id: &str,
     shard_id: &str,
 ) -> Result<Option<(i64, String)>, String> {
+    if let Some(anchor) = anchor_store::get_anchor_tx(conn, key_id, shard_id).await? {
+        return Ok(Some((anchor.anchor_size, anchor.anchor_root)));
+    }
     sqlx::query_as(
         "SELECT tree_size, ledger_root
            FROM peer_checkpoints
-          WHERE wire_version = 5
+          WHERE wire_version IN (5, 6)
             AND signer_key_id_hex = $1
             AND shard_id = $2
             AND verified = TRUE
-            AND equivocation_detected = FALSE
+            AND acceptance_status = 'anchored_accepted'
           ORDER BY tree_size DESC
           LIMIT 1",
     )
@@ -156,38 +291,95 @@ pub async fn latest_accepted_anchor(
     .map_err(|e| format!("latest-checkpoint lookup: {e}"))
 }
 
-/// Promote quarantined non-contiguous rows once the accepted anchor catches
-/// up and chain-binds them: a flagged, verified row at `anchor + 1` whose
-/// signed `prior_root` is the anchor root, with no same-size or
-/// same-timestamp conflicting row, was only ever suspicious (a proven
-/// conflict always has a conflicting counterpart, and a broken-chain row's
-/// prior root can never become the anchor root at that size). Without this,
-/// a later checkpoint would remain quarantined even after the missing
-/// signed intermediate rows arrive. Loops to promote them in order.
-async fn promote_quarantined_chain(
+/// A proven equivocation implicates the anchor checkpoint itself: a
+/// proven row exists at the anchor size. The anchor freezes — no
+/// promotion, no cosigning — until an explicit operator re-pin.
+/// Choosing a fork branch by algorithm is what the anchor prevents.
+async fn anchor_is_frozen(
     conn: &mut sqlx::PgConnection,
     key_id: &str,
     shard_id: &str,
-) -> Result<(), String> {
+    anchor: &CheckpointAnchor,
+) -> Result<bool, String> {
+    let (frozen,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(
+             SELECT 1 FROM peer_checkpoints
+              WHERE wire_version IN (5, 6)
+                AND signer_key_id_hex = $1
+                AND shard_id = $2
+                AND verified = TRUE
+                AND tree_size = $3
+                AND acceptance_status = 'proven_equivocation'
+         )",
+    )
+    .bind(key_id)
+    .bind(shard_id)
+    .bind(anchor.anchor_size)
+    .fetch_one(conn)
+    .await
+    .map_err(|e| format!("anchor freeze lookup: {e}"))?;
+    Ok(frozen)
+}
+
+/// Promotion is a loop, not an event: while a quarantined row is the
+/// contiguous extension of the current anchor (signed `prior_root`
+/// equal to the anchor root, no conflicting signed statement), promote
+/// it and advance the anchor, in size order, inside the caller's
+/// per-(signer, shard) advisory-lock transaction. Size-jump rows need
+/// a proof this loop does not hold; they promote when a re-push carries
+/// one or the pull path fetches one. Returns the final anchor.
+async fn promote_quarantined(
+    conn: &mut sqlx::PgConnection,
+    key_id: &str,
+    shard_id: &str,
+) -> Result<Option<CheckpointAnchor>, String> {
     loop {
-        let Some((anchor_size, anchor_root)) =
-            latest_accepted_anchor(conn, key_id, shard_id).await?
-        else {
-            return Ok(());
+        let Some(anchor) = anchor_store::get_anchor_tx(conn, key_id, shard_id).await? else {
+            return Ok(None);
         };
-        let promoted = sqlx::query(
-            "UPDATE peer_checkpoints c
-                SET equivocation_detected = FALSE
-              WHERE c.wire_version = 5
+        if anchor_is_frozen(conn, key_id, shard_id, &anchor).await? {
+            return Ok(Some(anchor));
+        }
+        // A quarantined row restating the anchor checkpoint itself
+        // (same size and root) is anchored by the pin.
+        sqlx::query(
+            "UPDATE peer_checkpoints
+                SET acceptance_status = 'anchored_accepted',
+                    equivocation_detected = FALSE,
+                    anchor_size = $3, anchor_root = $4
+              WHERE wire_version = 6
+                AND signer_key_id_hex = $1
+                AND shard_id = $2
+                AND verified = TRUE
+                AND acceptance_status IN
+                    ('quarantined_unanchored', 'quarantined_pending_proof',
+                     'quarantined_suspicious')
+                AND tree_size = $3
+                AND ledger_root = $4",
+        )
+        .bind(key_id)
+        .bind(shard_id)
+        .bind(anchor.anchor_size)
+        .bind(&anchor.anchor_root)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| format!("anchor restatement promotion: {e}"))?;
+
+        let candidate: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT c.id, c.ledger_root
+               FROM peer_checkpoints c
+              WHERE c.wire_version = 6
                 AND c.signer_key_id_hex = $1
                 AND c.shard_id = $2
                 AND c.verified = TRUE
-                AND c.equivocation_detected = TRUE
+                AND c.acceptance_status IN
+                    ('quarantined_unanchored', 'quarantined_pending_proof',
+                     'quarantined_suspicious')
                 AND c.tree_size = $3
                 AND c.prior_root = $4
                 AND NOT EXISTS (
                     SELECT 1 FROM peer_checkpoints o
-                     WHERE o.wire_version = 5
+                     WHERE o.wire_version IN (5, 6)
                        AND o.signer_key_id_hex = c.signer_key_id_hex
                        AND o.shard_id = c.shard_id
                        AND o.id <> c.id
@@ -197,194 +389,81 @@ async fn promote_quarantined_chain(
                        AND (o.tree_size, o.ledger_root, o.prior_root, o.blake3_smt_root)
                            IS DISTINCT FROM
                            (c.tree_size, c.ledger_root, c.prior_root, c.blake3_smt_root)
-                )",
+                )
+              ORDER BY c.received_at
+              LIMIT 1
+              FOR UPDATE OF c",
         )
         .bind(key_id)
         .bind(shard_id)
-        .bind(anchor_size + 1)
-        .bind(&anchor_root)
+        .bind(anchor.anchor_size + 1)
+        .bind(&anchor.anchor_root)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| format!("quarantine promotion lookup: {e}"))?;
+        let Some((row_id, root)) = candidate else {
+            return Ok(Some(anchor));
+        };
+        sqlx::query(
+            "UPDATE peer_checkpoints
+                SET acceptance_status = 'anchored_accepted',
+                    equivocation_detected = FALSE,
+                    anchor_size = $2, anchor_root = $3
+              WHERE id = $1",
+        )
+        .bind(row_id)
+        .bind(anchor.anchor_size)
+        .bind(&anchor.anchor_root)
         .execute(&mut *conn)
         .await
         .map_err(|e| format!("quarantine promotion: {e}"))?;
-        if promoted.rows_affected() == 0 {
-            return Ok(());
-        }
+        anchor_store::advance_anchor_tx(conn, &anchor, anchor.anchor_size + 1, &root).await?;
     }
 }
 
-/// Verify a checkpoint received from `peer` and, only if verification
-/// succeeds, persist it + run equivocation detection.
-///
-/// Used by both the push handler (`api::receive_checkpoint`) and the
-/// pull loop (`gossip::process_received_checkpoint`).
-pub async fn verify_and_store(
+/// Run the promotion loop after an operator sets/re-pins an anchor
+/// (admin API): pinning is what un-quarantines an honest backlog, so
+/// the backlog must not wait for the next arrival. Takes the same
+/// per-(signer, shard) advisory lock as acceptance.
+pub async fn promote_after_anchor_set(
     pool: &PgPool,
-    config: &FederationConfig,
-    peer: &PeerNode,
-    cp: &PeerCheckpoint,
-) -> Result<VerifyOutcome, String> {
-    verify_checkpoint(peer, cp)?;
-    // The signer's durable identity is the verified key ID; peer UUID aliases
-    // are never identities.
-    let key_id = cp.pq_signature.key_id_hex.as_str();
-
-    // All mandatory evidence was checked before looking up the durable replay.
-    // Key on the authenticated statement so hedged signatures can differ.
-    let mut replay_conn = pool
-        .acquire()
-        .await
-        .map_err(|e| format!("replay connection: {e}"))?;
-    let initial_replay = find_verified_statement_replay(&mut replay_conn, cp).await?;
-    drop(replay_conn);
-    if let Some((checkpoint_id, equivocation_detected)) = initial_replay {
-        return Ok(replayed(checkpoint_id, equivocation_detected));
-    }
-
-    // Single-flight by the complete signed statement. Concurrent losers wait
-    // here, then observe the durable row produced by the lock holder in the
-    // replay recheck below.
+    key_id: &str,
+    shard_id: &str,
+) -> Result<Option<CheckpointAnchor>, String> {
     let mut tx = pool.begin().await.map_err(|e| format!("begin tx: {e}"))?;
-    let statement_lock = format!(
-        "checkpoint-statement-v5:{key_id}:{}:{}:{}:{}:{}:{}",
-        cp.shard_id,
-        cp.snapshot_root_hex,
-        cp.tree_size,
-        cp.signed_at_unix,
-        cp.prior_root_hex,
-        cp.blake3_smt_root_hex
-    );
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-        .bind(statement_lock)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| format!("statement advisory lock: {e}"))?;
-    if let Some((checkpoint_id, equivocation_detected)) =
-        find_verified_statement_replay(&mut tx, cp).await?
-    {
-        return Ok(replayed(checkpoint_id, equivocation_detected));
-    }
-
-    // Detection, auto-block and store are ATOMIC and serialized per signer
-    // and shard (audit A1-03(a)): two concurrent pushes with the same
-    // timestamp but different roots must not each detect before the other
-    // stored. The transaction-scoped advisory lock makes the second wait for
-    // the first to commit, then see the conflicting row. Keying it on the key
-    // ID means two UUID aliases for one key cannot race past detection (H-12).
-    let lock_identity = format!("checkpoint-signer-v5:{key_id}:{}", cp.shard_id);
+    let lock_identity = format!("checkpoint-signer-v6:{key_id}:{shard_id}");
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(lock_identity)
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("advisory lock: {e}"))?;
-
-    // Append-chain linkage (fresh-height splice defence). The signature
-    // covers `prior_root`, but the signer chooses it: a signer holding its own
-    // key could fork its history by signing `(prior = R_n', root = R_{n+1}')`
-    // after we accepted `(R_n, size n)`, with a fresh timestamp and height
-    // that equivocation detection never compares. So a CONTIGUOUS checkpoint
-    // (`tree_size == latest + 1`) must extend the exact root we accepted at
-    // the previous height; a mismatch is a history splice and proven
-    // equivocation. Below-latest and non-contiguous arrivals cannot be
-    // bound to the anchor without a consistency proof, so they are flagged
-    // and quarantined from anchoring until Phase 3 (see docs/federation.md).
-    let anchor = latest_accepted_anchor(&mut tx, key_id, &cp.shard_id).await?;
-    let (has_flagged_history,): (bool,) = sqlx::query_as(
-        "SELECT EXISTS(
-             SELECT 1 FROM peer_checkpoints
-              WHERE wire_version = 5
-                AND signer_key_id_hex = $1
-                AND shard_id = $2
-                AND equivocation_detected = TRUE
-         )",
-    )
-    .bind(key_id)
-    .bind(&cp.shard_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| format!("flagged-history lookup: {e}"))?;
-    let (tree_size, _) = cp.db_size_and_time()?;
-
-    // Equivocation detection, before the store INSERT so it sees prior rows,
-    // not this one. A broken contiguous chain is folded in as proven
-    // equivocation; below-latest / non-contiguous arrivals are flagged
-    // suspicious (quarantined from anchoring) without being treated as
-    // proof, because only a consistency proof can bind them to the anchor.
-    let conflict = equivocation::check_and_flag(&mut tx, cp)
-        .await
-        .map_err(|e| format!("equivocation check: {e}"))?;
-    let arrival = classify_arrival(
-        tree_size,
-        &cp.prior_root_hex,
-        anchor.as_ref(),
-        has_flagged_history,
-        conflict,
-    );
-    let equivocated = arrival != Arrival::Accepted;
-    let equivocation_proven = arrival == Arrival::ProvenEquivocation;
-
-    // Auto-block is opt-in and only for equivocation proven under the
-    // pinned key. The signature gate above means an unauthenticated push
-    // naming a peer's key never reaches here (H-12).
-    // In-tx so it's atomic with detection + store.
-    let auto_blocked = if equivocation_proven && config.auto_block_equivocators {
-        equivocation::auto_block_identity(&mut tx, key_id)
-            .await
-            .map_err(|e| format!("auto-block: {e}"))?;
-        true
-    } else {
-        false
-    };
-
-    // Cryptographic verification and anchor eligibility are independent.
-    // Authenticated below-anchor rows stay verified for conflict detection;
-    // the quarantine flag excludes them from anchors and co-signing.
-    let checkpoint_id =
-        checkpoint::store_peer_checkpoint(&mut tx, peer.id, cp, true, equivocated).await?;
-    if arrival == Arrival::Accepted {
-        promote_quarantined_chain(&mut tx, key_id, &cp.shard_id).await?;
-    }
-
+    let anchor = promote_quarantined(&mut tx, key_id, shard_id).await?;
     tx.commit().await.map_err(|e| format!("commit tx: {e}"))?;
-
-    Ok(VerifyOutcome {
-        checkpoint_id,
-        signature_verified: true,
-        proof_verified: true,
-        equivocation_detected: equivocated,
-        equivocation_proven,
-        auto_blocked,
-        replayed: false,
-    })
+    Ok(anchor)
 }
 
-fn replayed(checkpoint_id: Uuid, equivocation_detected: bool) -> VerifyOutcome {
-    VerifyOutcome {
-        checkpoint_id,
-        signature_verified: true,
-        proof_verified: true,
-        equivocation_detected,
-        // A replay reports the stored flag only: the row may be merely
-        // suspicious, and replaying it must not re-fire auto-block.
-        equivocation_proven: false,
-        auto_blocked: false,
-        replayed: true,
-    }
+struct StoredRow {
+    id: Uuid,
+    equivocation_detected: bool,
+    acceptance_status: String,
+    anchor_size: Option<i64>,
+    anchor_root: Option<String>,
 }
 
 /// Find a previously verified durable row for the authenticated signed
 /// statement: every signed field, including `prior_root` and
-/// `blake3_smt_root`, so a checkpoint that differs only in one of those is not
-/// mistaken for a replay (it reaches equivocation detection instead). The
-/// unique wire-v5 statement index guarantees at most one match.
+/// `blake3_smt_root`, so a checkpoint that differs only in one of those
+/// is not mistaken for a replay (it reaches equivocation detection
+/// instead). The unique statement index guarantees at most one match.
 async fn find_verified_statement_replay(
     conn: &mut sqlx::PgConnection,
     cp: &PeerCheckpoint,
-) -> Result<Option<(Uuid, bool)>, String> {
+) -> Result<Option<StoredRow>, String> {
     let (tree_size, timestamp) = cp.db_size_and_time()?;
-    sqlx::query_as(
-        "SELECT id, equivocation_detected
+    let row: Option<(Uuid, bool, String, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT id, equivocation_detected, acceptance_status, anchor_size, anchor_root
            FROM peer_checkpoints
-          WHERE wire_version = 5
+          WHERE wire_version = 6
             AND signer_key_id_hex = $1
             AND shard_id = $2
             AND ledger_root = $3
@@ -404,7 +483,302 @@ async fn find_verified_statement_replay(
     .bind(&cp.blake3_smt_root_hex)
     .fetch_optional(conn)
     .await
-    .map_err(|e| format!("checkpoint replay lookup: {e}"))
+    .map_err(|e| format!("checkpoint replay lookup: {e}"))?;
+    Ok(row.map(
+        |(id, equivocation_detected, acceptance_status, anchor_size, anchor_root)| StoredRow {
+            id,
+            equivocation_detected,
+            acceptance_status,
+            anchor_size,
+            anchor_root,
+        },
+    ))
+}
+
+fn outcome_from_row(row: &StoredRow, replayed: bool) -> VerifyOutcome {
+    VerifyOutcome {
+        checkpoint_id: row.id,
+        signature_verified: true,
+        proof_verified: matches!(
+            row.acceptance_status.as_str(),
+            "anchored_accepted" | "historical_verified"
+        ),
+        equivocation_detected: row.equivocation_detected,
+        equivocation_proven: row.acceptance_status == "proven_equivocation",
+        // A replay never re-fires auto-block.
+        auto_blocked: false,
+        replayed,
+        acceptance_status: row.acceptance_status.clone(),
+        anchor_size: row.anchor_size,
+        anchor_root: row.anchor_root.clone(),
+        anchor_frozen: false,
+    }
+}
+
+/// Verify a checkpoint received from `peer` and, only if the signature
+/// verifies, persist it with its Phase 3 acceptance state.
+///
+/// Used by both the push handler (`api::receive_checkpoint`) and the
+/// pull loop (`gossip::process_received_checkpoint`). Push announces,
+/// pull anchors: a quarantined-pending-proof outcome tells the pull
+/// path which proof to fetch and re-present.
+pub async fn verify_and_store(
+    pool: &PgPool,
+    config: &FederationConfig,
+    peer: &PeerNode,
+    cp: &PeerCheckpoint,
+) -> Result<VerifyOutcome, String> {
+    verify_checkpoint(peer, cp)?;
+    // The signer's durable identity is the verified key ID; peer UUID
+    // aliases are never identities.
+    let key_id = cp.pq_signature.key_id_hex.as_str();
+    let (tree_size, _) = cp.db_size_and_time()?;
+
+    let mut tx = pool.begin().await.map_err(|e| format!("begin tx: {e}"))?;
+    // Single-flight by the complete signed statement, then serialized
+    // per signer and shard (audit A1-03(a)): detection, acceptance,
+    // anchor advance and store are atomic, so two concurrent arrivals
+    // cannot each promote past the other or race equivocation
+    // detection. Keying on the key ID means two UUID aliases for one
+    // key cannot race (H-12).
+    let statement_lock = format!(
+        "checkpoint-statement-v6:{key_id}:{}:{}:{}:{}:{}:{}",
+        cp.shard_id,
+        cp.snapshot_root_hex,
+        cp.tree_size,
+        cp.signed_at_unix,
+        cp.prior_root_hex,
+        cp.blake3_smt_root_hex
+    );
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(statement_lock)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("statement advisory lock: {e}"))?;
+    let lock_identity = format!("checkpoint-signer-v6:{key_id}:{}", cp.shard_id);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(lock_identity)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("advisory lock: {e}"))?;
+
+    let anchor = anchor_store::get_anchor_tx(&mut tx, key_id, &cp.shard_id).await?;
+    let anchor_pair = anchor
+        .as_ref()
+        .map(|a| (a.anchor_size, a.anchor_root.clone()));
+    let frozen = match &anchor {
+        Some(a) => anchor_is_frozen(&mut tx, key_id, &cp.shard_id, a).await?,
+        None => false,
+    };
+    let proof_verified = anchor
+        .as_ref()
+        .is_some_and(|a| carried_proof_verifies(cp, a));
+    // Below-anchor history claim: the same size/root already anchored
+    // or historical, or the genesis checkpoint itself.
+    let historical_match = if anchor_pair
+        .as_ref()
+        .is_some_and(|(size, _)| tree_size < *size)
+    {
+        let (matched,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS(
+                 SELECT 1 FROM peer_checkpoints
+                  WHERE wire_version IN (5, 6)
+                    AND signer_key_id_hex = $1
+                    AND shard_id = $2
+                    AND verified = TRUE
+                    AND tree_size = $3
+                    AND ledger_root = $4
+                    AND acceptance_status IN ('anchored_accepted', 'historical_verified')
+             )",
+        )
+        .bind(key_id)
+        .bind(&cp.shard_id)
+        .bind(tree_size)
+        .bind(&cp.snapshot_root_hex)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| format!("historical lookup: {e}"))?;
+        matched || (tree_size == 0 && cp.snapshot_root_hex == hex::encode(empty_hashes()[20]))
+    } else {
+        false
+    };
+
+    // Replay: a quarantined row re-presented with a proof (or after a
+    // pin landed) promotes in place; terminal rows return as stored.
+    if let Some(row) = find_verified_statement_replay(&mut tx, cp).await? {
+        let terminal = matches!(
+            row.acceptance_status.as_str(),
+            "anchored_accepted" | "historical_verified" | "proven_equivocation"
+        );
+        if terminal {
+            let mut outcome = outcome_from_row(&row, true);
+            outcome.anchor_frozen = frozen;
+            if outcome.anchor_size.is_none() {
+                outcome.anchor_size = anchor_pair.as_ref().map(|(s, _)| *s);
+                outcome.anchor_root = anchor_pair.as_ref().map(|(_, r)| r.clone());
+            }
+            return Ok(outcome);
+        }
+        let acceptance = classify_acceptance(
+            tree_size,
+            &cp.snapshot_root_hex,
+            &cp.prior_root_hex,
+            anchor_pair.as_ref(),
+            false,
+            proof_verified,
+            historical_match,
+            frozen,
+        );
+        let stamp = match acceptance {
+            Acceptance::AnchoredAccepted | Acceptance::HistoricalVerified => anchor_pair.clone(),
+            _ => None,
+        };
+        sqlx::query(
+            "UPDATE peer_checkpoints
+                SET acceptance_status = $2, equivocation_detected = $3,
+                    anchor_size = $4, anchor_root = $5
+              WHERE id = $1",
+        )
+        .bind(row.id)
+        .bind(acceptance.as_str())
+        .bind(acceptance.flagged())
+        .bind(stamp.as_ref().map(|(s, _)| *s))
+        .bind(stamp.as_ref().map(|(_, r)| r.as_str()))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("replay promotion: {e}"))?;
+        let mut final_anchor = anchor.clone();
+        if acceptance == Acceptance::AnchoredAccepted {
+            if let Some(a) = &anchor {
+                if tree_size > a.anchor_size {
+                    final_anchor = Some(
+                        anchor_store::advance_anchor_tx(
+                            &mut tx,
+                            a,
+                            tree_size,
+                            &cp.snapshot_root_hex,
+                        )
+                        .await?,
+                    );
+                }
+            }
+            final_anchor = promote_quarantined(&mut tx, key_id, &cp.shard_id)
+                .await?
+                .or(final_anchor);
+        }
+        // Proven on replay means the signed root conflicts with the
+        // anchor at its size; auto-block fires on the same terms as a
+        // fresh arrival (signature already verified above).
+        let proven = acceptance == Acceptance::ProvenEquivocation;
+        let auto_blocked = if proven && config.auto_block_equivocators {
+            equivocation::auto_block_identity(&mut tx, key_id)
+                .await
+                .map_err(|e| format!("auto-block: {e}"))?;
+            true
+        } else {
+            false
+        };
+        tx.commit().await.map_err(|e| format!("commit tx: {e}"))?;
+        return Ok(VerifyOutcome {
+            checkpoint_id: row.id,
+            signature_verified: true,
+            proof_verified: matches!(
+                acceptance,
+                Acceptance::AnchoredAccepted | Acceptance::HistoricalVerified
+            ),
+            equivocation_detected: acceptance.flagged(),
+            equivocation_proven: proven,
+            auto_blocked,
+            replayed: true,
+            acceptance_status: acceptance.as_str().to_owned(),
+            anchor_size: final_anchor.as_ref().map(|a| a.anchor_size),
+            anchor_root: final_anchor.as_ref().map(|a| a.anchor_root.clone()),
+            anchor_frozen: frozen
+                || proven && tree_size == anchor_pair.map(|(s, _)| s).unwrap_or(-1),
+        });
+    }
+
+    // Equivocation detection, before the store INSERT so it sees prior
+    // rows, not this one. A same-size/same-timestamp signed conflict is
+    // proven; everything else is acceptance classification.
+    let conflict = equivocation::check_and_flag(&mut tx, cp)
+        .await
+        .map_err(|e| format!("equivocation check: {e}"))?;
+    let acceptance = classify_acceptance(
+        tree_size,
+        &cp.snapshot_root_hex,
+        &cp.prior_root_hex,
+        anchor_pair.as_ref(),
+        conflict,
+        proof_verified,
+        historical_match,
+        frozen,
+    );
+    let proven = acceptance == Acceptance::ProvenEquivocation;
+
+    // Auto-block is default-on (D3) and only for equivocation proven
+    // under the pinned key. The signature gate above means an
+    // unauthenticated push naming a peer's key never reaches here, and
+    // a bad proof quarantines instead of blocking (H-12). In-tx so it
+    // is atomic with detection + store.
+    let auto_blocked = if proven && config.auto_block_equivocators {
+        equivocation::auto_block_identity(&mut tx, key_id)
+            .await
+            .map_err(|e| format!("auto-block: {e}"))?;
+        true
+    } else {
+        false
+    };
+
+    let stamp = match acceptance {
+        Acceptance::AnchoredAccepted | Acceptance::HistoricalVerified => anchor_pair.clone(),
+        _ => None,
+    };
+    let checkpoint_id = checkpoint::store_peer_checkpoint(
+        &mut tx,
+        peer.id,
+        cp,
+        true,
+        acceptance.flagged(),
+        acceptance.as_str(),
+        stamp.as_ref().map(|(s, _)| *s),
+        stamp.as_ref().map(|(_, r)| r.as_str()),
+    )
+    .await?;
+
+    let mut final_anchor = anchor.clone();
+    if acceptance == Acceptance::AnchoredAccepted {
+        if let Some(a) = &anchor {
+            if tree_size > a.anchor_size {
+                final_anchor = Some(
+                    anchor_store::advance_anchor_tx(&mut tx, a, tree_size, &cp.snapshot_root_hex)
+                        .await?,
+                );
+            }
+        }
+        final_anchor = promote_quarantined(&mut tx, key_id, &cp.shard_id)
+            .await?
+            .or(final_anchor);
+    }
+
+    tx.commit().await.map_err(|e| format!("commit tx: {e}"))?;
+
+    Ok(VerifyOutcome {
+        checkpoint_id,
+        signature_verified: true,
+        proof_verified: matches!(
+            acceptance,
+            Acceptance::AnchoredAccepted | Acceptance::HistoricalVerified
+        ),
+        equivocation_detected: acceptance.flagged(),
+        equivocation_proven: proven,
+        auto_blocked,
+        replayed: false,
+        acceptance_status: acceptance.as_str().to_owned(),
+        anchor_size: final_anchor.as_ref().map(|a| a.anchor_size),
+        anchor_root: final_anchor.as_ref().map(|a| a.anchor_root.clone()),
+        anchor_frozen: frozen || proven && tree_size == anchor_pair.map(|(s, _)| s).unwrap_or(-1),
+    })
 }
 
 #[cfg(test)]
@@ -449,6 +823,7 @@ mod tests {
                 key_id_hex: s(&b["key_id"]),
                 signature_hex: s(&b["signature"]),
             },
+            consistency: None,
         }
     }
 
@@ -478,43 +853,212 @@ mod tests {
     }
 
     #[test]
-    fn arrival_classification_separates_proven_from_suspicious() {
+    fn acceptance_classification_separates_proven_from_quarantine() {
         let anchor = Some((10, "aa".repeat(32)));
-        // Contiguous extension of the anchor.
+        let classify = |size, root: &str, prior: &str, conflict, proof, hist, frozen| {
+            classify_acceptance(
+                size,
+                root,
+                prior,
+                anchor.as_ref(),
+                conflict,
+                proof,
+                hist,
+                frozen,
+            )
+        };
+        // Contiguous extension of the anchor: append witness anchors.
         assert_eq!(
-            classify_arrival(11, &"aa".repeat(32), anchor.as_ref(), false, false),
-            Arrival::Accepted
+            classify(
+                11,
+                &"bb".repeat(32),
+                &"aa".repeat(32),
+                false,
+                false,
+                false,
+                false
+            ),
+            Acceptance::AnchoredAccepted
         );
-        // Broken contiguous chain: proven under the pinned key.
+        // Size jump with a verifying proof anchors in one step.
         assert_eq!(
-            classify_arrival(11, &"bb".repeat(32), anchor.as_ref(), false, false),
-            Arrival::ProvenEquivocation
+            classify(
+                100,
+                &"bb".repeat(32),
+                &"cc".repeat(32),
+                false,
+                true,
+                false,
+                false
+            ),
+            Acceptance::AnchoredAccepted
         );
-        // Same-size/timestamp conflict: proven.
+        // Size jump without a proof (fork splice or honest jump alike)
+        // quarantines pending proof — never proven, never auto-block.
         assert_eq!(
-            classify_arrival(10, &"aa".repeat(32), anchor.as_ref(), false, true),
-            Arrival::ProvenEquivocation
+            classify(
+                100,
+                &"bb".repeat(32),
+                &"cc".repeat(32),
+                false,
+                false,
+                false,
+                false
+            ),
+            Acceptance::QuarantinedPendingProof
         );
-        // Below-latest and non-contiguous: flagged, never proven, so a
-        // merely late or jumping honest checkpoint cannot auto-block.
+        // Broken contiguous chain without a signed conflict on record
+        // is a bad proof, not proof of equivocation.
         assert_eq!(
-            classify_arrival(9, &"aa".repeat(32), anchor.as_ref(), false, false),
-            Arrival::Suspicious
+            classify(
+                11,
+                &"bb".repeat(32),
+                &"cc".repeat(32),
+                false,
+                false,
+                false,
+                false
+            ),
+            Acceptance::QuarantinedPendingProof
+        );
+        // Same size, different signed root than the anchor: proven.
+        assert_eq!(
+            classify(
+                10,
+                &"bb".repeat(32),
+                &"cc".repeat(32),
+                false,
+                false,
+                false,
+                false
+            ),
+            Acceptance::ProvenEquivocation
+        );
+        // Same-size/timestamp signed conflict: proven at any size.
+        assert_eq!(
+            classify(
+                12,
+                &"bb".repeat(32),
+                &"cc".repeat(32),
+                true,
+                true,
+                false,
+                false
+            ),
+            Acceptance::ProvenEquivocation
+        );
+        // Anchor restated exactly: anchored.
+        assert_eq!(
+            classify(
+                10,
+                &"aa".repeat(32),
+                &"cc".repeat(32),
+                false,
+                false,
+                false,
+                false
+            ),
+            Acceptance::AnchoredAccepted
+        );
+        // Below anchor: historical only with a match, else suspicious.
+        assert_eq!(
+            classify(
+                9,
+                &"bb".repeat(32),
+                &"cc".repeat(32),
+                false,
+                false,
+                true,
+                false
+            ),
+            Acceptance::HistoricalVerified
         );
         assert_eq!(
-            classify_arrival(12, &"aa".repeat(32), anchor.as_ref(), false, false),
-            Arrival::Suspicious
+            classify(
+                9,
+                &"bb".repeat(32),
+                &"cc".repeat(32),
+                false,
+                false,
+                false,
+                false
+            ),
+            Acceptance::QuarantinedSuspicious
         );
-        // First checkpoint anchors; with only flagged history, nothing
-        // silently selects a fork branch as the new anchor.
+        // Frozen anchor: nothing promotes past it.
         assert_eq!(
-            classify_arrival(10, &"aa".repeat(32), None, false, false),
-            Arrival::Accepted
+            classify(
+                11,
+                &"bb".repeat(32),
+                &"aa".repeat(32),
+                false,
+                true,
+                false,
+                true
+            ),
+            Acceptance::QuarantinedPendingProof
         );
+        // No anchor: TOFU quarantine, however good the proof looks —
+        // a proof from an unpinned prior size anchors nothing.
         assert_eq!(
-            classify_arrival(11, &"aa".repeat(32), None, true, false),
-            Arrival::Suspicious
+            classify_acceptance(
+                11,
+                &"bb".repeat(32),
+                &"aa".repeat(32),
+                None,
+                false,
+                true,
+                false,
+                false
+            ),
+            Acceptance::QuarantinedUnanchored
         );
+        // Flag derivation: pending/unanchored are not wrongdoing.
+        assert!(!Acceptance::QuarantinedPendingProof.flagged());
+        assert!(!Acceptance::QuarantinedUnanchored.flagged());
+        assert!(Acceptance::QuarantinedSuspicious.flagged());
+        assert!(Acceptance::ProvenEquivocation.flagged());
+    }
+
+    #[test]
+    fn carried_proof_verifies_only_from_the_pinned_anchor() {
+        use olympus_crypto::snapshot_tree::{compute_root, consistency_digest, consistency_nodes};
+        let leaves: Vec<Hash32> = (0..13u8).map(|i| [i; 32]).collect();
+        let prior_root = compute_root(&leaves[..5]).unwrap();
+        let root = compute_root(&leaves).unwrap();
+        let nodes = consistency_nodes(&leaves, 5).unwrap();
+        let digest = consistency_digest("files", 5, &prior_root, 13, &root, &nodes);
+        let mut cp = signed_checkpoint();
+        cp.tree_size = 13;
+        cp.snapshot_root_hex = hex::encode(root);
+        cp.consistency = Some(super::super::checkpoint::ConsistencyWire {
+            prior_size: 5,
+            nodes: nodes.iter().map(hex::encode).collect(),
+            digest: hex::encode(digest),
+        });
+        let anchor = CheckpointAnchor {
+            signer_key_id_hex: "11".repeat(32),
+            shard_id: "files".to_owned(),
+            anchor_size: 5,
+            anchor_root: hex::encode(prior_root),
+            checkpoint_statement_hash: None,
+            source: "pin".to_owned(),
+            pinned_at: String::new(),
+            pinned_by: "test".to_owned(),
+            note: None,
+        };
+        assert!(carried_proof_verifies(&cp, &anchor));
+        // A proof from a different prior size than the pin anchors
+        // nothing, and a tampered node fails the fold/digest.
+        let mut wrong_anchor = anchor.clone();
+        wrong_anchor.anchor_size = 6;
+        assert!(!carried_proof_verifies(&cp, &wrong_anchor));
+        let mut tampered = cp.clone();
+        tampered.consistency.as_mut().unwrap().nodes[0] = "ff".repeat(32);
+        assert!(!carried_proof_verifies(&tampered, &anchor));
+        // No carried proof: false, and classification quarantines.
+        cp.consistency = None;
+        assert!(!carried_proof_verifies(&cp, &anchor));
     }
 
     #[test]
@@ -609,7 +1153,7 @@ mod tests {
         version.wire_version = 4;
         assert_eq!(
             verify_checkpoint(&peer, &version).unwrap_err(),
-            "checkpoint wire_version 4 not supported (expected 5)"
+            "checkpoint wire_version 4 not supported (expected 6)"
         );
 
         let mut shard = signed_checkpoint();

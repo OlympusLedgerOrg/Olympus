@@ -64,7 +64,7 @@ fn require_admin(auth: &AuthenticatedKey) -> Result<(), ApiError> {
 /// GET /federation/identity — this node's onion address, BJJ pubkey and
 /// checkpoint SLH-DSA public key with its key ID. A peer pins the SLH-DSA key
 /// (`pq_public_key_hex` in `POST /federation/peers`) to verify this node's
-/// wire-v5 checkpoints; both are `null` until the checkpoint key is loaded.
+/// wire-v6 checkpoints; both are `null` until the checkpoint key is loaded.
 async fn get_identity(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     let config = state
         .federation_config
@@ -155,6 +155,13 @@ async fn receive_checkpoint(
         "equivocation_proven": outcome.equivocation_proven,
         "auto_blocked": outcome.auto_blocked,
         "replayed": outcome.replayed,
+        // Phase 3 PR-3: push announces, pull anchors. The status tells
+        // an honest sender whether it is anchored at this peer yet,
+        // and names the anchor it was judged against.
+        "acceptance_status": outcome.acceptance_status,
+        "anchor_size": outcome.anchor_size,
+        "anchor_root": outcome.anchor_root,
+        "anchor_frozen": outcome.anchor_frozen,
     })))
 }
 
@@ -239,9 +246,11 @@ async fn add_peer_handler(
 /// Phase 3 PR-1 anchor administration. Registering a peer and trusting
 /// a history are different acts: this endpoint is the operator action
 /// that pins (or TOFU-confirms, or genesis-anchors) one
-/// `(signer_key_id, shard)` anchor. It changes no acceptance behaviour
-/// until PR-3; the response echoes the full anchor it set, and every
-/// set/re-pin appends an audit event (see `anchoring::anchor_store`).
+/// `(signer_key_id, shard)` anchor. Setting the anchor runs the
+/// promotion loop so an honest quarantined backlog anchors without
+/// waiting for the next arrival; the response echoes the anchor after
+/// promotion, and every set/re-pin appends an audit event (see
+/// `anchoring::anchor_store`).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetAnchorRequest {
@@ -289,7 +298,7 @@ async fn set_anchor_handler(
     ) {
         return Err(err(StatusCode::BAD_REQUEST, &reason));
     }
-    anchor_store::set_anchor(
+    let anchor = anchor_store::set_anchor(
         pool,
         &req.signer_key_id,
         &req.shard,
@@ -300,8 +309,13 @@ async fn set_anchor_handler(
         req.note.as_deref(),
     )
     .await
-    .map(|anchor| (StatusCode::CREATED, Json(anchor)))
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+    // Promotion after pinning is part of the operator action; a
+    // promotion failure is reported, not hidden behind a 201.
+    let promoted = super::verify::promote_after_anchor_set(pool, &req.signer_key_id, &req.shard)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+    Ok((StatusCode::CREATED, Json(promoted.unwrap_or(anchor))))
 }
 
 async fn remove_peer_handler(
@@ -416,8 +430,7 @@ struct ConsistencyProofRequest {
 
 /// POST /federation/consistency-proof — serve the consistency proof
 /// `prior_size -> size` for one of this node's own checkpoints
-/// (Phase 3 PR-2, serving only; acceptance does not require proofs
-/// until PR-3).
+/// (Phase 3 PR-2 serving; PR-3 acceptance pulls through this door).
 ///
 /// No signer authentication for soundness (plan §1): the nodes fold to
 /// the requester's pinned anchor root and the signed checkpoint root,

@@ -1,7 +1,7 @@
 //! P2P federation over Tor hidden services.
 //!
 //! Each Olympus node exposes a `.onion` endpoint serving checkpoint data.
-//! Peers exchange SLH-DSA-signed format-3 checkpoints (federation wire v5,
+//! Peers exchange SLH-DSA-signed format-3 checkpoints (federation wire v6,
 //! ADR-0048 step 4) and detect equivocation. A peer is identified by its
 //! checkpoint SLH-DSA key ID, pinned at registration.
 //!
@@ -58,10 +58,14 @@ use serde::{Deserialize, Serialize};
 /// Bump when any field is added, removed, or its semantics change. The
 /// verify path rejects non-matching versions instead of silently parsing
 /// a different shape as the current one.
-/// Wire v5 carries one format-3 checkpoint (BLAKE3 snapshot root, one
-/// SLH-DSA-SHA2-256s signature, ADR-0048 step 4); wire v4 and older are
-/// refused by name ([`checkpoint::WIRE_V4_REASON`]).
-pub const PEER_CHECKPOINT_WIRE_VERSION: u8 = 5;
+/// Wire v6 carries one format-3 checkpoint (BLAKE3 snapshot root, one
+/// SLH-DSA-SHA2-256s signature, ADR-0048 step 4) plus an optional
+/// consistency-proof envelope (Phase 3 PR-3); wire v5 and older are
+/// refused by name ([`checkpoint::WIRE_V5_REASON`],
+/// [`checkpoint::WIRE_V4_REASON`]). Hard cutover, no negotiation
+/// (decision D4): a proof-less peer is not quarantined-compatible, it
+/// must upgrade.
+pub const PEER_CHECKPOINT_WIRE_VERSION: u8 = 6;
 
 /// Federation configuration, loaded from environment or defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,12 +79,15 @@ pub struct FederationConfig {
     pub auto_block_equivocators: bool,
 }
 
-/// `OLYMPUS_FEDERATION_AUTO_BLOCK`: only explicit true values opt in.
+/// `OLYMPUS_FEDERATION_AUTO_BLOCK`: proven-equivocation auto-block is
+/// default-on (decision D3, flipped in Phase 3 PR-3); only an explicit
+/// false value opts out. An unrecognised value keeps the safe default
+/// rather than silently disabling the block.
 pub fn parse_auto_block(value: Option<&str>) -> bool {
-    value.is_some_and(|v| {
+    !value.is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
+            "0" | "false" | "no" | "off"
         )
     })
 }
@@ -97,15 +104,16 @@ impl Default for FederationConfig {
                 .and_then(|v| v.parse().ok())
                 .map(|v: u64| v.max(10))
                 .unwrap_or(300),
-            // Auto-block is opt-in, and only for equivocation proven
-            // under the pinned key (verify::Arrival::ProvenEquivocation):
-            // verify_and_store verifies the append witness and SLH-DSA
-            // signature under the pinned key before classification, so a
-            // forged push naming a peer's pubkey is rejected and can never
-            // block that peer (the H-12 weaponisation defence). Below-
-            // latest / non-contiguous arrivals are flagged, never blocked.
-            // Operators may opt in with
-            // `OLYMPUS_FEDERATION_AUTO_BLOCK=1` (or `true`).
+            // Auto-block is default-on (decision D3), and only for
+            // equivocation proven under the pinned key
+            // (verify::Acceptance::ProvenEquivocation): verify_and_store
+            // verifies the append witness and SLH-DSA signature under
+            // the pinned key before classification, so a forged push
+            // naming a peer's pubkey is rejected and can never block
+            // that peer (the H-12 weaponisation defence). A bad or
+            // missing consistency proof quarantines, never blocks.
+            // Operators may opt out with
+            // `OLYMPUS_FEDERATION_AUTO_BLOCK=0` (or `false`).
             auto_block_equivocators: parse_auto_block(
                 std::env::var("OLYMPUS_FEDERATION_AUTO_BLOCK")
                     .ok()
@@ -120,15 +128,17 @@ mod config_tests {
     use super::parse_auto_block;
 
     #[test]
-    fn auto_block_requires_explicit_opt_in() {
-        assert!(!parse_auto_block(None));
-        assert!(!parse_auto_block(Some("")));
-        assert!(!parse_auto_block(Some("typo")));
+    fn auto_block_is_default_on_with_explicit_opt_out() {
+        // D3 flip (Phase 3 PR-3): proven-only auto-block default-on.
+        assert!(parse_auto_block(None));
+        assert!(parse_auto_block(Some("")));
+        assert!(parse_auto_block(Some("typo")));
         assert!(parse_auto_block(Some(" ON ")));
         assert!(parse_auto_block(Some("1")));
         assert!(parse_auto_block(Some("true")));
         assert!(!parse_auto_block(Some("0")));
         assert!(!parse_auto_block(Some("false")));
         assert!(!parse_auto_block(Some(" OFF ")));
+        assert!(!parse_auto_block(Some("no")));
     }
 }

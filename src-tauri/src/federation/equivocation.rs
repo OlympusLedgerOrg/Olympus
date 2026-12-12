@@ -1,6 +1,6 @@
 //! Equivocation detection — flag peers that publish conflicting checkpoints.
 //!
-//! If the same checkpoint signing key (wire v5: the SLH-DSA key ID) publishes
+//! If the same checkpoint signing key (wire v5/v6: the SLH-DSA key ID) publishes
 //! two different signed statements (snapshot, prior or SMT root) for the same
 //! shard timestamp or shard height, that's a
 //! provable equivocation (fork). Peer UUIDs are delivery/configuration
@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::checkpoint::PeerCheckpoint;
 
 /// Check whether the signer of `cp` already has a stored checkpoint that
-/// conflicts with it. A conflict is a prior verified wire-v5 row from the same
+/// conflicts with it. A conflict is a prior verified wire-v5/v6 row from the same
 /// key ID and shard with a **different** signed statement (snapshot root,
 /// prior root or BLAKE3 SMT root) at **either** the same signing time **or**
 /// the same tree size (audit A1-03(b): two different roots at the
@@ -43,7 +43,7 @@ pub async fn check_and_flag(
     // for the in-tx UPDATE below.
     let conflicting: Option<(Uuid,)> = sqlx::query_as(
         "SELECT id FROM peer_checkpoints
-         WHERE wire_version = 5
+         WHERE wire_version IN (5, 6)
            AND signer_key_id_hex = $1
            AND shard_id = $2
            AND verified = true
@@ -78,10 +78,16 @@ pub async fn check_and_flag(
     // `store_peer_checkpoint`. This UPDATE is deliberately not widened to
     // rows matching the incoming statement: that would over-flag an unrelated
     // prior row that carried the same roots at a different timestamp/height.
+    // Both signed statements are proven equivocation (Phase 3 plan
+    // §2): the prior rows move to `proven_equivocation` even if one
+    // was previously anchored-accepted — a conflicting signed
+    // statement at its size/timestamp is exactly the evidence that
+    // demotes it, and the anchor freezes if implicated (verify.rs).
     sqlx::query(
         "UPDATE peer_checkpoints
-         SET equivocation_detected = true
-         WHERE wire_version = 5
+         SET equivocation_detected = true,
+             acceptance_status = 'proven_equivocation'
+         WHERE wire_version IN (5, 6)
            AND signer_key_id_hex = $1
            AND shard_id = $2
            AND verified = true
