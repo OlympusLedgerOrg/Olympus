@@ -350,7 +350,7 @@ async fn reupload_of_a_pre_blake3_record_is_refused_not_adopted() {
         .client
         .post(common::url(h, "/ingest/files"))
         .header("x-api-key", &h.api_key)
-        .multipart(file_form(&shard, &body))
+        .multipart(file_form(&shard, &body).text("record_id", proof_id.clone()))
         .send()
         .await
         .expect("POST /ingest/files");

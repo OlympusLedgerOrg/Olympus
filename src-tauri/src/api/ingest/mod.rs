@@ -125,11 +125,13 @@ pub struct CommitResult {
     ///   * `deduplicated: false` — the document could not be segmented at all
     ///     and committed the chunk root instead, so it is not object-redactable.
     pub redaction_format: Option<String>,
-    /// `true` when the upload was declared JSON and this request canonicalized
-    /// it, so `content_hash` is BLAKE3 of the canonical bytes, not of the file
-    /// as sent. A deduplicated re-upload of the same JSON value reports `true`
-    /// too: its canonical form is the record it matched. The raw file's hash is in the record's
-    /// `canonicalization.source_content_hash`.
+    /// `true` when the **stored record** was committed in canonical JSON
+    /// form, so `content_hash` is BLAKE3 of the canonical bytes, not of the
+    /// file as sent. Derived from the stored row, never the request (audit
+    /// Slice 6 M2): a deduplicated re-upload reports the stored record's
+    /// property, and a re-upload whose identity or canonicalization claim
+    /// diverges from the stored record is refused `409` instead. The raw
+    /// file's hash is in the record's `canonicalization.source_content_hash`.
     pub canonicalized_json: bool,
 }
 

@@ -71,22 +71,28 @@ fn declares_json(content_type: Option<&str>, file_name: Option<&str>) -> bool {
 /// than committed raw: committing it raw would give a JSON-named record a hash
 /// no canonicalization proof can ever match.
 ///
-/// A redaction (an upload carrying `original_hash`) is never canonicalized,
-/// whatever it declares: it is a byte-level derivative of an already-committed
-/// original, zero-filled in place by a `Segmenter`, so it must commit exactly
-/// as produced and is generally no longer valid JSON.
+/// A *verified* redaction is never canonicalized, whatever it declares: it
+/// is a byte-level derivative of an already-committed original, zero-filled
+/// in place by a `Segmenter`, so it must commit exactly as produced and is
+/// generally no longer valid JSON. "Verified" is load-bearing (audit Slice 6
+/// M1): the caller must first resolve `original_hash` to an existing
+/// committed record in the same shard — an unverified 64-hex label must not
+/// suppress canonicalization, the size cap, or invalid-JSON refusal. The
+/// 16 MiB cap applies to declared JSON regardless of the label: it is a
+/// resource bound, not a format choice.
 fn canonicalize_declared_json(
     bytes: Vec<u8>,
     declared_json: bool,
+    verified_redaction: bool,
 ) -> Result<(Vec<u8>, Option<String>), ApiError> {
-    if !declared_json {
-        return Ok((bytes, None));
-    }
-    if bytes.len() > JSON_CANONICALIZE_MAX_BYTES {
+    if declared_json && bytes.len() > JSON_CANONICALIZE_MAX_BYTES {
         return Err(err(
             StatusCode::PAYLOAD_TOO_LARGE,
             "JSON upload exceeds the 16 MiB canonicalization limit.",
         ));
+    }
+    if !declared_json || verified_redaction {
+        return Ok((bytes, None));
     }
     let canonical = olympus_crypto::canonical::canonicalize_bytes(&bytes).map_err(|e| {
         err(
@@ -104,12 +110,90 @@ fn canonicalize_declared_json(
 
 /// Domain tag for the per-record ledger entry hash (audit finding 7).
 ///
-/// V2 binds the record's full location (`shard_id`, `record_id`, `record_type`,
-/// `version`) and identity (`content_hash`, `proof_id`), each length-prefixed so
-/// no field boundary is ambiguous. V1 hashed only `content_hash` and `proof_id`
-/// joined with raw `|` separators — injection-ambiguous and blind to which
-/// shard/record the entry belonged to.
-const LEDGER_ENTRY_DOMAIN: &[u8] = b"OLY:LEDGER_ENTRY:V2";
+/// V3 binds the record's full location (`shard_id`, `record_id`, `record_type`,
+/// `version`), identity (`content_hash`, `proof_id`), and provenance labels
+/// (`original_hash`, canonicalization metadata), each length-prefixed so no
+/// field boundary is ambiguous. V2 omitted the provenance labels, so a
+/// database mutation of `original_hash` left the entry hash unchanged
+/// (audit Slice 6 M1); V1 hashed only `content_hash` and `proof_id` joined
+/// with raw `|` separators. Optional fields are tagged (`0x00` absent,
+/// `0x01` + length-prefixed value present) so absent, empty and present
+/// values can never alias.
+const LEDGER_ENTRY_DOMAIN: &[u8] = b"OLY:LEDGER_ENTRY:V3";
+
+#[allow(clippy::too_many_arguments)]
+fn ledger_entry_hash(
+    shard_id: &str,
+    record_id: &str,
+    record_type: &str,
+    version: i32,
+    content_hash: &str,
+    proof_id: &str,
+    original_hash: Option<&str>,
+    canonicalization: Option<&str>,
+) -> String {
+    use olympus_crypto::length_prefixed as lp;
+    fn update_optional(h: &mut blake3::Hasher, value: Option<&str>) {
+        match value {
+            None => {
+                h.update(&[0u8]);
+            }
+            Some(v) => {
+                h.update(&[1u8]);
+                h.update(&olympus_crypto::length_prefixed(v.as_bytes()));
+            }
+        }
+    }
+    let mut h = blake3::Hasher::new();
+    h.update(LEDGER_ENTRY_DOMAIN);
+    h.update(&lp(shard_id.as_bytes()));
+    h.update(&lp(record_id.as_bytes()));
+    h.update(&lp(record_type.as_bytes()));
+    h.update(&(version as u64).to_be_bytes());
+    h.update(&lp(content_hash.as_bytes()));
+    h.update(&lp(proof_id.as_bytes()));
+    update_optional(&mut h, original_hash);
+    update_optional(&mut h, canonicalization);
+    h.finalize().to_hex().to_string()
+}
+
+/// The identity a deduplicated re-upload must match, field by field.
+///
+/// Audit Slice 6 M2: the conflict key is `(content_hash, shard_id)` alone,
+/// so identical bytes re-uploaded under another `record_id`, `version`,
+/// `record_type`/`original_hash` or canonicalization claim previously
+/// returned deduplicated success for an identity that was never recorded.
+/// Returns the first mismatching field name, or `None` for an exact
+/// re-upload. Canonicalization compares presence (scheme), not the metadata
+/// string: two encodings of one JSON value share the canonical record but
+/// carry different `source_content_hash` values.
+#[allow(clippy::too_many_arguments)]
+fn dedup_identity_mismatch(
+    stored_record_id: &str,
+    stored_version: i32,
+    stored_record_type: &str,
+    stored_original_hash: Option<&str>,
+    stored_canonicalized: bool,
+    requested_record_id: &str,
+    requested_version: i32,
+    requested_record_type: &str,
+    requested_original_hash: Option<&str>,
+    requested_canonicalized: bool,
+) -> Option<&'static str> {
+    if stored_record_id != requested_record_id {
+        Some("record_id")
+    } else if stored_version != requested_version {
+        Some("version")
+    } else if stored_record_type != requested_record_type {
+        Some("record_type")
+    } else if stored_original_hash != requested_original_hash {
+        Some("original_hash")
+    } else if stored_canonicalized != requested_canonicalized {
+        Some("canonicalization")
+    } else {
+        None
+    }
+}
 
 /// Require the independent redaction blinding secret only when this upload can
 /// produce an object-level redaction manifest. Opaque binaries and other
@@ -292,16 +376,12 @@ pub(in crate::api::ingest) async fn ingest_file(
     if !sanitize_shard(&shard_id) {
         return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid shard_id."));
     }
-    // Before every hash, redaction check and database access below: from here
-    // on `bytes` is what the record commits.
-    let (bytes, canonicalization) =
-        canonicalize_declared_json(bytes, file_declared_json && original_hash_opt.is_none())?;
-
-    // A redactable input must never silently fall back to a chunk-only commitment
-    // merely because production key material is missing. Check this before any
-    // database access; opaque inputs remain on their intentional chunk path.
-    let redaction_candidate = requires_redaction_blind_secret(&bytes);
-    if redaction_candidate && state::secret_bytes(&state.redaction_blind_secret).is_none() {
+    // Fail closed on missing redaction key material before any database
+    // access, as before; the post-canonicalization check below re-checks the
+    // committed bytes.
+    if requires_redaction_blind_secret(&bytes)
+        && state::secret_bytes(&state.redaction_blind_secret).is_none()
+    {
         return Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
             "OLYMPUS_REDACTION_BLIND_SECRET unavailable — cannot ingest object-redactable documents.",
@@ -317,6 +397,52 @@ pub(in crate::api::ingest) async fn ingest_file(
     // registered + active, and this key must be authorized to write to it.
     // Checked before any DB write or snapshot work. See api::shards.
     crate::api::shards::authorize_write(&state, &auth, &shard_id).await?;
+
+    // Audit Slice 6 M1: an `original_hash` label earns the redaction
+    // canonicalization exemption only by resolving to an existing committed
+    // record in the same shard. A fake 64-hex value previously suppressed
+    // canonicalization, the 16 MiB cap and invalid-JSON refusal, and minted
+    // a `redaction` record pointing at nothing.
+    let verified_redaction = match &original_hash_opt {
+        None => false,
+        Some(original_hash) => {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ingest_records \
+                 WHERE shard_id = $1 AND content_hash = $2)",
+            )
+            .bind(&shard_id)
+            .bind(original_hash)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| {
+                tracing::error!("ingest_file original_hash existence check failed: {e}");
+                err(StatusCode::INTERNAL_SERVER_ERROR, "Ingest failed.")
+            })?;
+            if !exists {
+                return Err(err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "original_hash does not resolve to a committed record in this shard.",
+                ));
+            }
+            true
+        }
+    };
+
+    // Before every hash and redaction check below: from here on `bytes` is
+    // what the record commits.
+    let (bytes, canonicalization) =
+        canonicalize_declared_json(bytes, file_declared_json, verified_redaction)?;
+
+    // A redactable input must never silently fall back to a chunk-only commitment
+    // merely because production key material is missing. Opaque inputs remain
+    // on their intentional chunk path.
+    let redaction_candidate = requires_redaction_blind_secret(&bytes);
+    if redaction_candidate && state::secret_bytes(&state.redaction_blind_secret).is_none() {
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "OLYMPUS_REDACTION_BLIND_SECRET unavailable — cannot ingest object-redactable documents.",
+        ));
+    }
 
     // Plain BLAKE3 of the committed bytes, no domain prefix. For a non-JSON
     // upload that is the raw file, matching the browser hasher.
@@ -337,24 +463,18 @@ pub(in crate::api::ingest) async fn ingest_file(
         "file"
     };
 
-    // Audit finding 7: bind the entry hash to the record's full location and
-    // identity. Each string field is length-prefixed (`lp`) so field boundaries
-    // are unambiguous — the V1 form joined only content_hash + proof_id with raw
-    // `|` separators, which is both injection-ambiguous and silent about which
-    // shard/record the entry belongs to. `version` is a fixed-width big-endian
-    // u64 (guaranteed ≥ 1 by the parse above).
-    let ledger_entry_hash = {
-        use olympus_crypto::length_prefixed as lp;
-        let mut h = blake3::Hasher::new();
-        h.update(LEDGER_ENTRY_DOMAIN);
-        h.update(&lp(shard_id.as_bytes()));
-        h.update(&lp(record_id.as_bytes()));
-        h.update(&lp(record_type.as_bytes()));
-        h.update(&(version as u64).to_be_bytes());
-        h.update(&lp(content_hash.as_bytes()));
-        h.update(&lp(proof_id.as_bytes()));
-        h.finalize().to_hex().to_string()
-    };
+    // Audit finding 7 + Slice 6 M1: bind the entry hash to the record's full
+    // location, identity and provenance labels (see `ledger_entry_hash`).
+    let ledger_entry_hash = ledger_entry_hash(
+        &shard_id,
+        &record_id,
+        record_type,
+        version,
+        &content_hash,
+        &proof_id,
+        original_hash_opt.as_deref(),
+        canonicalization.as_deref(),
+    );
 
     #[derive(sqlx::FromRow)]
     struct UpsertResult {
@@ -366,6 +486,8 @@ pub(in crate::api::ingest) async fn ingest_file(
         /// by content alone and may name another `record_id`, `version` or type.
         record_type: String,
         version: i32,
+        original_hash: Option<String>,
+        canonicalization: Option<String>,
         smt_committed: bool,
         is_new: bool,
         /// True iff the row already existed AND has a NULL `original_root`.
@@ -497,16 +619,18 @@ pub(in crate::api::ingest) async fn ingest_file(
             VALUES ($1, $2, $8, $3, $4, $5, $6, NULL, NULL, NULL, $10, $9, $7)
             ON CONFLICT (content_hash, shard_id) DO NOTHING
             RETURNING proof_id, record_id, shard_id, content_hash,
-                      record_type, version, smt_committed,
+                      record_type, version, original_hash, canonicalization,
+                      smt_committed,
                       TRUE AS is_new, FALSE AS needs_snapshot_backfill
         )
         SELECT proof_id, record_id, shard_id, content_hash,
-               record_type, version, smt_committed,
-               is_new, needs_snapshot_backfill
+               record_type, version, original_hash, canonicalization,
+               smt_committed, is_new, needs_snapshot_backfill
         FROM ins
         UNION ALL
         SELECT proof_id, record_id, shard_id, content_hash,
-               record_type, version, smt_committed,
+               record_type, version, original_hash, canonicalization,
+               smt_committed,
                FALSE AS is_new,
                (original_root IS NULL) AS needs_snapshot_backfill
         FROM ingest_records
@@ -544,6 +668,33 @@ pub(in crate::api::ingest) async fn ingest_file(
     // Poseidon lineage and must not be adopted into the fresh one, so the
     // re-upload is refused with the same reset conflict as any other
     // pre-BLAKE3 shard content.
+    // Audit Slice 6 M2: deduplicated success must be bound to the requested
+    // identity. Identical bytes under a different record_id / version /
+    // record_type / original_hash / canonicalization claim are a conflict,
+    // not a success for an identity that was never recorded. Checked inside
+    // the transaction, before commit, so refusing writes nothing.
+    if !row.is_new {
+        if let Some(field) = dedup_identity_mismatch(
+            &row.record_id,
+            row.version,
+            &row.record_type,
+            row.original_hash.as_deref(),
+            row.canonicalization.is_some(),
+            &record_id,
+            version,
+            record_type,
+            original_hash_opt.as_deref(),
+            canonicalization.is_some(),
+        ) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                &format!(
+                    "Content already committed in this shard under a different {field}; \
+                     deduplication refused - the requested identity was not recorded."
+                ),
+            ));
+        }
+    }
     if row.needs_snapshot_backfill && !row.is_new {
         return Err(err(
             StatusCode::CONFLICT,
@@ -643,7 +794,7 @@ pub(in crate::api::ingest) async fn ingest_file(
             shard_id: row.shard_id,
             deduplicated: !row.is_new,
             redaction_format: committed_format.map(|f| f.as_tag().to_string()),
-            canonicalized_json: canonicalization.is_some(),
+            canonicalized_json: row.canonicalization.is_some(),
         }),
     ))
 }
@@ -742,8 +893,10 @@ mod tests {
         let spaced = br#"{ "b": 1,  "a": [true, null] }"#.to_vec();
         let reordered = br#"{"a":[true,null],"b":1}"#.to_vec();
 
-        let (committed, meta) = canonicalize_declared_json(spaced.clone(), true).expect("valid");
-        let (committed_again, _) = canonicalize_declared_json(reordered, true).expect("valid");
+        let (committed, meta) =
+            canonicalize_declared_json(spaced.clone(), true, false).expect("valid");
+        let (committed_again, _) =
+            canonicalize_declared_json(reordered, true, false).expect("valid");
         assert_eq!(committed, br#"{"a":[true,null],"b":1}"#);
         // Two encodings of one value are one record.
         assert_eq!(committed, committed_again);
@@ -765,7 +918,7 @@ mod tests {
         // (the journal's content_hash), which this test would otherwise accept.
         let source = br#"{"z": 1.50, "a": "x"}"#;
         let (committed, _) =
-            super::canonicalize_declared_json(source.to_vec(), true).expect("valid");
+            super::canonicalize_declared_json(source.to_vec(), true, false).expect("valid");
         let claim = olympus_crypto::canonical_proof::canonicalization_claim(source).unwrap();
         assert_eq!(*blake3::hash(&committed).as_bytes(), claim.canonical_digest);
         assert_ne!(*blake3::hash(&committed).as_bytes(), claim.content_hash);
@@ -775,7 +928,8 @@ mod tests {
     fn undeclared_bytes_pass_through_untouched() {
         // Valid JSON, but not declared: committed raw with no metadata.
         let raw = b"{ \"b\": 1, \"a\": 2 }".to_vec();
-        let (committed, meta) = super::canonicalize_declared_json(raw.clone(), false).unwrap();
+        let (committed, meta) =
+            super::canonicalize_declared_json(raw.clone(), false, false).unwrap();
         assert_eq!(committed, raw);
         assert!(meta.is_none());
     }
@@ -788,7 +942,7 @@ mod tests {
             (&b"\xff\xfe"[..], "not UTF-8"),
         ] {
             let (status, Json(body)) =
-                super::canonicalize_declared_json(bad.to_vec(), true).expect_err(why);
+                super::canonicalize_declared_json(bad.to_vec(), true, false).expect_err(why);
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
             assert!(
                 body["detail"]
@@ -803,8 +957,112 @@ mod tests {
     #[test]
     fn declared_json_over_the_canonicalization_cap_is_refused() {
         let big = vec![b' '; super::JSON_CANONICALIZE_MAX_BYTES + 1];
-        let (status, _) = super::canonicalize_declared_json(big, true).expect_err("too large");
+        let (status, _) =
+            super::canonicalize_declared_json(big, true, false).expect_err("too large");
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn verified_redaction_commits_raw_but_cap_applies_regardless_of_label() {
+        // Slice 6 M1: only a verified redaction (original resolved by the
+        // caller) may commit declared JSON raw/invalid; the cap is a
+        // resource bound and applies even then.
+        let invalid = b"{\"a\":1".to_vec();
+        let (committed, meta) =
+            super::canonicalize_declared_json(invalid.clone(), true, true).expect("redaction");
+        assert_eq!(committed, invalid);
+        assert!(meta.is_none());
+        let big = vec![b' '; super::JSON_CANONICALIZE_MAX_BYTES + 1];
+        let (status, _) =
+            super::canonicalize_declared_json(big, true, true).expect_err("cap regardless");
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn ledger_entry_hash_binds_original_hash_and_canonicalization() {
+        // Slice 6 M1 PoC: mutating original_hash left the V2 entry hash
+        // unchanged. Every provenance label must move the V3 hash, and
+        // absent must not alias present-but-empty.
+        let base = super::ledger_entry_hash(
+            "files",
+            "alice",
+            "file",
+            1,
+            &"aa".repeat(32),
+            "proof",
+            None,
+            None,
+        );
+        let with_original = super::ledger_entry_hash(
+            "files",
+            "redaction",
+            "redaction",
+            1,
+            &"aa".repeat(32),
+            "proof",
+            Some(&"00".repeat(31)),
+            None,
+        );
+        let mutated_original = super::ledger_entry_hash(
+            "files",
+            "redaction",
+            "redaction",
+            1,
+            &"aa".repeat(32),
+            "proof",
+            Some(&"ff".repeat(32)),
+            None,
+        );
+        let empty_original = super::ledger_entry_hash(
+            "files",
+            "alice",
+            "file",
+            1,
+            &"aa".repeat(32),
+            "proof",
+            Some(""),
+            None,
+        );
+        let with_canonicalization = super::ledger_entry_hash(
+            "files",
+            "alice",
+            "file",
+            1,
+            &"aa".repeat(32),
+            "proof",
+            None,
+            Some("{}"),
+        );
+        assert_ne!(with_original, mutated_original);
+        assert_ne!(base, empty_original);
+        assert_ne!(base, with_canonicalization);
+    }
+
+    #[test]
+    fn dedup_identity_mismatch_names_the_diverging_field() {
+        // Slice 6 M2 PoC shapes: bob/v2/declared-JSON and carol/v3/redaction
+        // re-uploads of alice/v1/text content must not deduplicate.
+        let stored = ("alice", 1, "file", None, false);
+        let check = |r: (&str, i32, &str, Option<&str>, bool)| {
+            super::dedup_identity_mismatch(
+                stored.0, stored.1, stored.2, stored.3, stored.4, r.0, r.1, r.2, r.3, r.4,
+            )
+        };
+        assert_eq!(check(("alice", 1, "file", None, false)), None);
+        assert_eq!(check(("bob", 2, "file", None, true)), Some("record_id"));
+        assert_eq!(check(("alice", 2, "file", None, false)), Some("version"));
+        assert_eq!(
+            check(("alice", 1, "redaction", Some("ab"), false)),
+            Some("record_type")
+        );
+        assert_eq!(
+            check(("alice", 1, "file", Some("ab"), false)),
+            Some("original_hash")
+        );
+        assert_eq!(
+            check(("alice", 1, "file", None, true)),
+            Some("canonicalization")
+        );
     }
 
     #[test]

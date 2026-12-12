@@ -25,8 +25,9 @@
 //!
 //! Step 4 holds for a JSON record because `/ingest/files` commits the
 //! canonical form of an upload declared JSON, so its `value_hash` is
-//! `BLAKE3(canonical bytes)`. Redaction uploads (those carrying
-//! `original_hash`) are exempt: they commit their bytes as produced, so a
+//! `BLAKE3(canonical bytes)`. Verified redaction uploads (those whose
+//! `original_hash` resolves to a committed record in the shard) are exempt:
+//! they commit their bytes as produced, so a
 //! matching canonicalization receipt is not guaranteed for a redacted record.
 
 use axum::{
