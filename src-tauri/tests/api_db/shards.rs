@@ -467,8 +467,8 @@ async fn restore_leaf_inserts(pool: &sqlx::PgPool, name: &str) {
 }
 
 /// A parser-SMT write that fails at ingest is retried when the same bytes are
-/// uploaded again, at the identity stored with the record rather than the one
-/// the re-upload names. Without the retry the shard's checkpoints stay deferred.
+/// uploaded again with the stored identity. A mismatched identity must not
+/// trigger a retry. Without the matching retry the shard's checkpoints stay deferred.
 #[tokio::test]
 async fn reupload_retries_a_failed_parser_smt_commit_at_the_stored_identity() {
     let h = common::boot().await;
@@ -495,8 +495,19 @@ async fn reupload_retries_a_failed_parser_smt_commit_at_the_stored_identity() {
     assert!(!smt_committed(&pool, &shard, &hex).await);
 
     restore_leaf_inserts(&pool, &trigger).await;
-    let retried = ingest_file_with_identity(h, &h.api_key, &shard, "other-id", 7, &body).await;
-    assert_eq!(retried.status(), 200, "the re-upload is still a dedup");
+    let mismatched = ingest_file_with_identity(h, &h.api_key, &shard, "other-id", 7, &body).await;
+    assert_eq!(mismatched.status(), 409);
+    let detail: serde_json::Value = mismatched.json().await.expect("409 JSON");
+    assert!(detail.to_string().contains("record_id"), "{detail}");
+    assert!(stored_leaf(&pool, &shard, "stored-id", 3).await.is_none());
+    assert!(!smt_committed(&pool, &shard, &hex).await);
+
+    let retried = ingest_file_with_identity(h, &h.api_key, &shard, "stored-id", 3, &body).await;
+    assert_eq!(
+        retried.status(),
+        200,
+        "the matching re-upload is still a dedup"
+    );
     let retried: serde_json::Value = retried.json().await.expect("JSON");
     assert_eq!(retried["deduplicated"], true);
 
@@ -506,7 +517,7 @@ async fn reupload_retries_a_failed_parser_smt_commit_at_the_stored_identity() {
     assert_eq!(value, content_hash.as_bytes());
     assert!(
         stored_leaf(&pool, &shard, "other-id", 7).await.is_none(),
-        "the re-upload's identity must not gain a leaf"
+        "the rejected identity must not gain a leaf"
     );
     assert!(smt_committed(&pool, &shard, &hex).await);
 }

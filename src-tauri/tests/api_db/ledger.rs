@@ -92,7 +92,7 @@ async fn commit_proof_unknown_id_is_404() {
 }
 
 #[tokio::test]
-async fn simple_ingest_then_verify_round_trip() {
+async fn simple_ingest_then_verify_reports_unanchored() {
     let h = common::boot().await;
 
     // Make the body unique-per-test so re-runs (and parallel tests
@@ -137,7 +137,9 @@ async fn simple_ingest_then_verify_round_trip() {
         .expect("POST");
     assert_eq!(verify.status(), 200);
     let vbody: serde_json::Value = verify.json().await.expect("JSON");
-    assert_eq!(vbody["verified"], serde_json::Value::Bool(true));
+    assert_eq!(vbody["verdict"], "unanchored");
+    assert_eq!(vbody["verified"], false);
+    assert_eq!(vbody["anchored"], false);
     assert_eq!(vbody["commit_id"].as_str(), Some(commit_id.as_str()));
     assert_eq!(vbody["doc_hash"].as_str(), Some(doc_hash.as_str()));
 
@@ -155,7 +157,9 @@ async fn simple_ingest_then_verify_round_trip() {
         .expect("POST");
     assert_eq!(verify2.status(), 200);
     let v2body: serde_json::Value = verify2.json().await.expect("JSON");
-    assert_eq!(v2body["verified"], serde_json::Value::Bool(true));
+    assert_eq!(v2body["verdict"], "unanchored");
+    assert_eq!(v2body["verified"], false);
+    assert_eq!(v2body["anchored"], false);
     assert_eq!(v2body["commit_id"].as_str(), Some(commit_id.as_str()));
 
     // /ledger/proof/{commit_id} on a fresh row returns 202 ACCEPTED with
