@@ -52,7 +52,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::anchor_store::decode_frontier;
-use super::own_checkpoint::{ShardLeaf, FORMAT_VERSION};
+use super::own_checkpoint::{verified_at_size_for_shard, ShardLeaf};
 use super::CHECKPOINT_SCOPE_SHARD;
 use crate::api::ingest::sanitize_shard;
 use crate::state::RateLimitOrigin;
@@ -247,43 +247,32 @@ fn assemble_proof(
     })
 }
 
-#[derive(sqlx::FromRow)]
 struct CheckpointAtSize {
     id: Uuid,
     ledger_root: String,
 }
 
-/// The own checkpoint at exactly `size` for `shard_id`, if one is
-/// stored. Distinct roots at one size are own-checkpoint equivocation:
-/// fail closed rather than pick one to serve proofs from.
+/// The *verified* own checkpoint at exactly `size` for `shard_id`, if one
+/// is stored (Phase 3 PR-6). Unverifiable rows at that size — planted
+/// duplicates included — are skipped; two verified roots at one size are
+/// own-checkpoint equivocation and fail closed inside
+/// `verified_at_size_for_shard` rather than picking one to serve from.
 async fn own_checkpoint_at_size(
     pool: &PgPool,
     shard_id: &str,
     size: u64,
 ) -> Result<Option<CheckpointAtSize>, ProofServingError> {
-    let rows: Vec<CheckpointAtSize> = sqlx::query_as(
-        "SELECT id, ledger_root FROM own_checkpoints \
-          WHERE format_version = $1 AND checkpoint_scope = $2 \
-            AND shard_id = $3 AND tree_size = $4 \
-          ORDER BY checkpoint_timestamp DESC, id DESC",
-    )
-    .bind(FORMAT_VERSION)
-    .bind(CHECKPOINT_SCOPE_SHARD)
-    .bind(shard_id)
-    .bind(size as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| ProofServingError::Internal(format!("query own checkpoint at size: {e}")))?;
-    let mut roots = rows.iter().map(|r| &r.ledger_root);
-    if let Some(first) = roots.next() {
-        if roots.any(|r| r != first) {
-            return Err(ProofServingError::Internal(format!(
-                "multiple own checkpoint roots at shard {shard_id} size {size}; \
-                 refusing to serve proofs from an equivocated size"
-            )));
-        }
-    }
-    Ok(rows.into_iter().next())
+    let size_i64 = i64::try_from(size)
+        .map_err(|_| ProofServingError::Invalid("size exceeds i64".to_owned()))?;
+    verified_at_size_for_shard(pool, CHECKPOINT_SCOPE_SHARD, shard_id, size_i64)
+        .await
+        .map(|row| {
+            row.map(|r| CheckpointAtSize {
+                id: r.id,
+                ledger_root: r.ledger_root,
+            })
+        })
+        .map_err(ProofServingError::Internal)
 }
 
 async fn stored_frontier(

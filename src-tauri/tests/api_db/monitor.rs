@@ -11,10 +11,10 @@
 //!   proof and absence tests need them: those routes serve evidence only under
 //!   a checkpoint whose signature verifies. Each test checkpoints its own
 //!   unique shard, so it never races another test's ingests.
-//! * **Placeholder format-3 rows** inserted with SQL, for the routes that list
-//!   or compare checkpoints without verifying them (`/monitor/checkpoints*`,
-//!   `/monitor/mmd`). These need exact control of `tree_size` and
-//!   `checkpoint_timestamp`, which a real producer cannot give.
+//! * **Placeholder format-3 rows** inserted with SQL: planted,
+//!   unverifiable rows (Phase 3 PR-6). Monitor serving is verified-only,
+//!   so these must be skipped and logged — a planted huge-`tree_size` row
+//!   never shadows the signed checkpoint on latest, list, MMD or proof.
 //!
 //! Every served witness is re-verified here with the public
 //! `olympus_crypto::checkpoint_v6` API under the fixture's public key, never
@@ -183,9 +183,9 @@ async fn register_shard(h: &common::TestHarness, shard_id: &str) {
 }
 
 /// A schema-valid format-3 `own_checkpoints` row with placeholder roots and
-/// signature. Only for routes that list or compare checkpoints without
-/// verifying them; the root is unique per `(shard, tree_size)` so the dedup
-/// index never collapses two fixtures.
+/// signature: a planted row no verified-only route may serve. The root is
+/// unique per `(shard, tree_size)` so the dedup index never collapses two
+/// fixtures.
 async fn insert_checkpoint(
     pool: &PgPool,
     shard_id: &str,
@@ -229,6 +229,7 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("pool");
     let shard = common::unique_id("monitor-cp");
+    register_shard(h, &shard).await;
 
     // No checkpoint yet for this never-before-seen shard.
     let resp = h
@@ -242,10 +243,14 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
         .expect("GET latest (none yet)");
     assert_eq!(resp.status(), 404);
 
-    insert_checkpoint(&pool, &shard, 10, 1_700_000_000).await;
-    insert_checkpoint(&pool, &shard, 20, 1_700_000_100).await;
-    insert_checkpoint(&pool, &shard, 30, 1_700_000_200).await;
-    // A different shard's row must never leak into this shard's results.
+    // Real signed checkpoints at sizes 1, 2, 3.
+    for i in 0..3 {
+        ingest_file(h, &shard, &common::unique_id(&format!("monitor-cp-{i}"))).await;
+        checkpoint_shard(&pool, &shard).await;
+    }
+    // Planted unverifiable rows: one huge, shadowing by size if served,
+    // and one on another shard that must never leak into this shard.
+    insert_checkpoint(&pool, &shard, 1_000_000, 1_700_000_999).await;
     let other_shard = common::unique_id("monitor-cp-other");
     insert_checkpoint(&pool, &other_shard, 999, 1_700_000_999).await;
 
@@ -260,10 +265,13 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
         .expect("GET latest");
     assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.expect("JSON");
-    assert_eq!(body["size"], "30", "latest must be the newest tree_size");
-    assert_eq!(body["signedAtUnix"], "1700000200");
+    assert_eq!(
+        body["size"], "3",
+        "latest must be the newest verified checkpoint, not the planted row"
+    );
     assert_eq!(body["formatVersion"], "3");
     assert_eq!(body["shardId"], shard);
+    assert_eq!(body["anchoring"], "unanchored");
 
     let resp = h
         .client
@@ -278,11 +286,13 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
     let body: Value = resp.json().await.expect("JSON");
     let checkpoints = body["checkpoints"].as_array().expect("checkpoints array");
     assert_eq!(checkpoints.len(), 2, "limit=2 must cap the result");
-    assert_eq!(checkpoints[0]["size"], "30", "list must be newest-first");
-    assert_eq!(checkpoints[1]["size"], "20");
+    assert_eq!(checkpoints[0]["size"], "3", "list must be newest-first");
+    assert_eq!(checkpoints[1]["size"], "2");
     assert!(
-        checkpoints.iter().all(|c| c["shardId"] == shard),
-        "no other shard's row may appear: {checkpoints:?}"
+        checkpoints
+            .iter()
+            .all(|c| c["shardId"] == shard && c["anchoring"] == "unanchored"),
+        "no other shard's or planted row may appear, and every row is          labelled unanchored: {checkpoints:?}"
     );
 }
 
@@ -390,6 +400,8 @@ async fn proof_serves_an_independently_verifiable_witness() {
     let content_hash = first["content_hash"].as_str().unwrap().to_owned();
     let row = checkpoint_shard(&pool, &shard).await;
     assert_eq!(row.tree_size, 2);
+    // A planted huge row must not shadow the signed checkpoint (PR-6).
+    insert_checkpoint(&pool, &shard, 1_000_000, 1_700_000_999).await;
 
     let resp = h
         .client
@@ -410,6 +422,7 @@ async fn proof_serves_an_independently_verifiable_witness() {
         proof["serverReportsValid"], true,
         "a checkpointed record's evidence must self-verify: {proof:?}"
     );
+    assert_eq!(proof["anchoring"], "unanchored");
     verify_served_record(&proof, &content_hash);
 
     // Binding, not agreement: each mutation is refused for its own reason.
@@ -554,6 +567,8 @@ async fn blake3_proof_serves_an_independently_verifiable_witness() {
         .to_owned();
 
     let shard_root_hex = checkpoint_shard(&pool, &shard).await.blake3_smt_root;
+    // A planted huge row must not shadow the signed checkpoint (PR-6).
+    insert_checkpoint(&pool, &shard, 1_000_000, 1_700_000_999).await;
 
     let resp = h
         .client
@@ -575,6 +590,9 @@ async fn blake3_proof_serves_an_independently_verifiable_witness() {
         body["serverReportsValid"], true,
         "a freshly ingested record's own witness must self-verify: {body:?}"
     );
+    assert_eq!(body["proofKind"], "existence");
+    assert_eq!(body["checkpointTreeSize"], "1");
+    assert_eq!(body["anchoring"], "unanchored");
 
     // Independent re-verification: the offline crypto primitive, not this
     // server's own verdict.
@@ -817,6 +835,9 @@ async fn blake3_absence_serves_a_proof_bound_to_the_signed_root() {
     assert_eq!(body["shardId"], shard);
     assert_eq!(body["blake3SmtRoot"], root_hex);
     assert_eq!(body["checkpoint"]["size"], "1");
+    assert_eq!(body["proofKind"], "non_existence");
+    assert_eq!(body["checkpointTreeSize"], "1");
+    assert_eq!(body["anchoring"], "unanchored");
 
     let proof: olympus_crypto::smt::Proof =
         serde_json::from_value(body["proof"].clone()).expect("proof deserializes");
@@ -840,7 +861,7 @@ async fn blake3_absence_serves_a_proof_bound_to_the_signed_root() {
 // ── GET /monitor/mmd/{content_hash} ─────────────────────────────────────────
 
 #[tokio::test]
-async fn mmd_reports_pending_then_covered_within_policy_then_breach() {
+async fn mmd_reports_pending_then_covered_within_policy() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("pool");
     let shard = common::unique_id("monitor-mmd");
@@ -867,9 +888,28 @@ async fn mmd_reports_pending_then_covered_within_policy_then_breach() {
         .as_i64()
         .expect("ingestedAtUnix");
 
-    // A checkpoint covering this record's snapshot_size, published well
-    // within the default MMD.
+    // A planted unverifiable row covering this record, timestamped inside
+    // policy: verified-only serving must skip it, so MMD stays pending
+    // rather than flipping to covered on a forged row (Phase 3 PR-6).
     insert_checkpoint(&pool, &shard, snapshot_size, ingested_at + 30).await;
+    insert_checkpoint(&pool, &shard, 1_000_000, ingested_at + 30).await;
+    let resp = h
+        .client
+        .get(common::url(h, &format!("/monitor/mmd/{content_hash}")))
+        .send()
+        .await
+        .expect("GET mmd (planted rows only)");
+    assert_eq!(resp.status(), 200);
+    let body_json: Value = resp.json().await.expect("JSON");
+    assert_eq!(
+        body_json["status"], "pending_within_policy",
+        "planted rows must not cover: {body_json:?}"
+    );
+    assert!(body_json["firstCoveringCheckpoint"].is_null());
+
+    // The real signed checkpoint covers it, within policy.
+    let row = checkpoint_shard(&pool, &shard).await;
+    assert_eq!(row.tree_size, snapshot_size);
     let resp = h
         .client
         .get(common::url(h, &format!("/monitor/mmd/{content_hash}")))
@@ -879,42 +919,17 @@ async fn mmd_reports_pending_then_covered_within_policy_then_breach() {
     assert_eq!(resp.status(), 200);
     let body_json: Value = resp.json().await.expect("JSON");
     assert_eq!(body_json["status"], "covered_within_policy");
-    assert_eq!(body_json["elapsedSeconds"], 30);
     assert_eq!(
         body_json["firstCoveringCheckpoint"]["size"],
         snapshot_size.to_string()
     );
-
-    // A second record, covered only long after the default 24h MMD: breach.
-    let late_body = common::unique_id("monitor-mmd-late-body");
-    let late_ingested = ingest_file(h, &shard, &late_body).await;
-    let late_hash = late_ingested["content_hash"].as_str().unwrap().to_owned();
-    let resp = h
-        .client
-        .get(common::url(h, &format!("/monitor/mmd/{late_hash}")))
-        .send()
-        .await
-        .expect("GET mmd (late, pre-checkpoint)");
-    let late_body_json: Value = resp.json().await.expect("JSON");
-    let late_snapshot_size = late_body_json["snapshotSize"].as_i64().unwrap();
-    let late_ingested_at = late_body_json["ingestedAtUnix"].as_i64().unwrap();
-
-    insert_checkpoint(
-        &pool,
-        &shard,
-        late_snapshot_size,
-        late_ingested_at + 200_000, // far beyond DEFAULT_MMD_SECONDS (86_400)
-    )
-    .await;
-    let resp = h
-        .client
-        .get(common::url(h, &format!("/monitor/mmd/{late_hash}")))
-        .send()
-        .await
-        .expect("GET mmd (breach)");
-    let body_json: Value = resp.json().await.expect("JSON");
-    assert_eq!(body_json["status"], "covered_late_breach");
-    assert_eq!(body_json["elapsedSeconds"], 200_000);
+    assert_eq!(
+        body_json["firstCoveringCheckpoint"]["anchoring"],
+        "unanchored"
+    );
+    // Breach classification (covered late / pending past policy) is pinned
+    // by the pure `classify` unit tests in `api::monitor::mmd`: a real
+    // checkpoint's signed timestamp cannot be moved to forge a breach here.
 }
 
 #[tokio::test]

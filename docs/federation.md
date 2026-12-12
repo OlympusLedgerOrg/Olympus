@@ -365,12 +365,22 @@ digest — a served proof proves nothing until it folds to roots you
 already trust. Serving only: checkpoint acceptance does not require
 proofs yet (that is Phase 3 PR-3, with the wire-v6 cutover).
 
-Only checkpoint sizes are served: `size` must be a stored checkpoint
-size for the shard and `prior_size` must be `0` (genesis) or another
-stored checkpoint size; anything else answers `404`. The monitor door
+Only checkpoint sizes are served: `size` must be a stored, verified
+checkpoint size for the shard and `prior_size` must be `0` (genesis) or
+another stored, verified checkpoint size; anything else answers `404`.
+The monitor door
 is `GET /monitor/checkpoints/latest?shard_id=...&anchor_size=N`, which
 carries the same envelope plus an `anchoring` label (`"unanchored"`
-when no `anchor_size` is supplied). Both doors share one budget:
+when no `anchor_size` is supplied, `"consistency-proof"` when one is;
+never `"anchored"`, which only your pin can establish). Monitor
+checkpoint serving is verified-only (Phase 3 PR-6): latest, list, MMD
+and the membership proofs skip and log malformed or unverifiable
+checkpoint rows — a planted huge-`tree_size` row cannot shadow the
+signed checkpoint — and every served row or proof carries its
+`anchoring` label in the body. Membership responses also name
+`proofKind` (`existence` / `non_existence`) and `checkpointTreeSize`;
+a non-existence proof on the membership door is never reported valid.
+Both doors share one budget:
 4 KiB request cap on the federation route, a per-origin rate bucket
 separate from the shared 60/min, two concurrent generations, and a
 bounded proof cache. The proof bucket is layered under the shared
