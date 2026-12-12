@@ -391,7 +391,7 @@ pub async fn bundle_anchor_root(
     anchor_size: u64,
 ) -> Result<Option<String>, ProofServingError> {
     if anchor_size == 0 {
-        return Ok(Some(hex::encode(empty_hashes()[20])));
+        return Ok(Some(hex::encode(empty_hashes()[SNAPSHOT_DEPTH])));
     }
     Ok(own_checkpoint_at_size(pool, shard_id, anchor_size)
         .await?
