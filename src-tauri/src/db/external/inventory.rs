@@ -160,8 +160,16 @@ use sqlx::postgres::PgConnection;
 /// 4, PR 8d). It drops `peer_nodes.cosign_credential_types` and its CHECK —
 /// 757 inventory rows before, 755 after. The control run (0071 applied, 0072
 /// absent) reproduced the 0071 result above.
+///
+/// Regenerated 2026-12-12 for `0073_checkpoint_anchors_frontiers`
+/// (ADR-0049 Phase 3 PR-1). It adds the `checkpoint_anchors`,
+/// `checkpoint_anchor_events` and `checkpoint_frontiers` tables with their keys,
+/// CHECKs and indexes — 755 inventory rows before, 815 after. Computed with
+/// this file's SQL and digest over the sqlx-applied migration set on
+/// PostgreSQL 16; the control run (0072 applied, 0073 absent) reproduced the
+/// 0072 result above exactly (755 rows).
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "7e1bfa5d1b29d0bc7f57b5b1a9451e3e0f0133c00ce0821dd27f6ad709a1d11e";
+    "bec66b8c1e6255b399f9d57c42a289320c51e5efa98dceeef5d14e741c6c2e23";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {
