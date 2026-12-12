@@ -397,7 +397,23 @@ but never anchors), in federation it must exactly match the pin. The bare
 count is named `count_*_unanchored` and is collection bookkeeping only.
 No acceptance path consults quorum yet; it is collected evidence, and
 witness anchoring never substitutes for consistency anchoring. It also refuses when it is not on the roster,
-or when the requester is not a trusted peer on the roster. Pins and
+or when the requester is not a trusted peer on the roster.
+
+The responder signs only parameters it also trusts (checkpoint-quorum
+PR-3): every roster member must be a locally trusted peer's pinned
+checkpoint key or this node — an unknown member is refused by key ID
+(`unknown_roster_member`), so a requester cannot pad the roster with
+Sybil keys — and `M` must not be below this node's configured threshold
+for the shard (`threshold_below_local_minimum`), so a requester cannot
+lower the threshold this node endorses. Duplicate members are refused,
+a frozen anchor stops cosigning until an operator re-pins
+(`anchor_frozen`), and signing runs under a per-requester rate budget
+(20/min) and a shared two-permit signing semaphore with a 10-second
+queue (`503` when full), because signing is the expensive direction.
+Refusals carry a stable `reason` code beside `error` and are logged
+with the roster hash; a refusal never yields a partial signature.
+What co-signing endorses is then well-defined: this checkpoint, under
+this roster the responder also trusts, at at least this threshold. Pins and
 approvals are insert-only (`checkpoint_quorum_pins_v3`,
 `checkpoint_quorum_approvals_v3`). Bundles do not export them yet.
 
@@ -493,7 +509,15 @@ privacy-preserving ZK attestation:
   ```
   The issuing node signs locally, then collects co-signatures from trusted
   peers over Tor (`POST /federation/cosign`) until the threshold is met. If it
-  can't reach `M`, issuance fails closed with `409 Conflict`.
+  can't reach `M`, issuance fails closed with `409 Conflict`. The responder
+  applies the same policy shape as checkpoint cosign: every roster member
+  must be a federation-authority pin in
+  `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` or the responder itself (unknown
+  members refused by key ID, roster capped at 10 before any key is
+  decoded), `M` must not be below the responder's
+  `OLYMPUS_FEDERATION_QUORUM_THRESHOLD`, and signing shares the
+  per-requester rate budget and signing semaphore. Refusals carry a
+  stable `reason` code.
 - The pinned signer set and threshold are stored on the credential row; the
   per-signer signatures live in `credential_quorum_signatures`. `POST
   /credentials/{id}/verify` re-checks the quorum and reports

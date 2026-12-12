@@ -5,9 +5,9 @@
 //! package PR-1, plan §8; budgets T1–T6 adopted 2026-12-12).
 //!
 //! Measures Rust verification slope at K=2/5/16 approvals, early exit at
-//! threshold 2 with 16 approvals presented, and pre-verify rejection of
-//! K=100 approvals for a 3-member roster (T5). Signing the 16 approvals is
-//! outside the timed spans. Wire size is the hex-JSON approval set alone:
+//! threshold 2 with 16 approvals presented, pre-verify rejection of
+//! K=100 approvals for a 3-member roster (T5), and signing throughput at
+//! concurrency 1/4/8 (T4; the cosign responder semaphore admits 2). Wire size is the hex-JSON approval set alone:
 //! each approval is a 64-hex key ID plus a 59,584-hex signature.
 //!
 //! Run: `cargo run --release -p olympus-crypto --features snapshot-tree,slh-dsa --example checkpoint_quorum_cost`
@@ -124,6 +124,38 @@ fn main() {
         assert_eq!(result.unwrap_err().code(), "too_many_approvals");
     }
     println!("reject k=100 roster=3 median={:>9.3?}", median(times));
+
+    // T4 signing concurrency: wall time for 8 approvals signed by
+    // 1/4/8 threads. The responder semaphore admits 2 concurrent
+    // signatures, so its sustained rate sits between the 1- and
+    // 4-thread rows; the point is that signing, not verification, is
+    // the expensive direction the semaphore bounds.
+    for concurrency in [1usize, 4, 8] {
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let t = Instant::now();
+            std::thread::scope(|scope| {
+                for worker in 0..concurrency {
+                    let checkpoint = &checkpoint;
+                    let roster = &roster;
+                    let signer = &keys[worker];
+                    scope.spawn(move || {
+                        for _ in 0..(8 / concurrency) {
+                            sign_checkpoint_quorum_v3(
+                                signer, checkpoint, &origin, 2, roster, &[7; 32],
+                            )
+                            .unwrap();
+                        }
+                    });
+                }
+            });
+            times.push(t.elapsed());
+        }
+        println!(
+            "sign 8 approvals concurrency={concurrency} median={:>9.3?}",
+            median(times)
+        );
+    }
 
     let wire_per_approval = 64 + 59_584 + 32; // key ID, signature, JSON framing
     println!(

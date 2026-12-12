@@ -9,8 +9,13 @@
 //!     from the request fields (it never signs an opaque digest it didn't
 //!     derive), authenticates the requester by the requester's own V3
 //!     approval over the same roster, checks that this node trusts the
-//!     requester's key to request co-signatures for this credential type, and
-//!     only then returns its own approval.
+//!     requester's key to request co-signatures for this credential type,
+//!     and that the presented roster and threshold pass this node's
+//!     responder policy ([`super::cosign_policy`]: every member a
+//!     federation-authority pin or this node, threshold at or above this
+//!     node's configured minimum — no Sybil padding, no lowered `M`).
+//!     Only then, under the shared signing semaphore and the requester's
+//!     rate budget, does it return its own approval.
 //!
 //!   * [`collect_cosignatures`] — the issuing-node client. It sends its own
 //!     approval as the authentication token, then asks each trusted peer to
@@ -31,6 +36,10 @@ use hyper::{Method, Request};
 use olympus_crypto::sbt_pq::SbtPqPublicKey;
 use serde::{Deserialize, Serialize};
 
+use super::cosign_policy::{
+    acquire_cosign_signing_permit, check_cosign_rate, check_cosign_roster_policy, refusal_response,
+    threshold_floor,
+};
 use crate::api::credentials::pq::{self, CredentialPqWire};
 use crate::api::credentials::{compute_commit_id, compute_commit_id_for_commitment};
 use crate::state::AppState;
@@ -160,6 +169,11 @@ pub async fn cosign_credential(
             "commit_id does not match the supplied credential fields",
         ));
     }
+    // Roster cap before any key is decoded: the body cap alone admits
+    // hundreds of roster entries.
+    if req.quorum_pq_roster.len() > olympus_crypto::sbt_pq::SBT_QUORUM_V3_MAX_ROSTER {
+        return Err(err(StatusCode::BAD_REQUEST, "roster too large"));
+    }
     let roster = decode_roster(&req.quorum_pq_roster)
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "malformed SLH-DSA quorum roster"))?;
 
@@ -193,6 +207,45 @@ pub async fn cosign_credential(
             "this node's SLH-DSA key is not on the quorum roster",
         ));
     }
+
+    // 4. Responder policy, same shape as the checkpoint door: sign only
+    //    a roster of federation-authority pins (plus this node) at at
+    //    least this node's configured threshold. The trusted set is
+    //    local configuration at the credential's issuance time, never
+    //    anything the requester supplied.
+    let mut trusted: BTreeSet<SbtPqPublicKey> = pq::federation_roster(req.issued_at_unix)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?
+        .into_iter()
+        .collect();
+    trusted.insert(own_key);
+    check_cosign_roster_policy(
+        &roster,
+        &trusted,
+        req.quorum_threshold,
+        threshold_floor(crate::quorum::configured_threshold()),
+        olympus_crypto::sbt_pq::SBT_QUORUM_V3_MAX_ROSTER,
+        |member| hex::encode(olympus_crypto::sbt_pq::sbt_pq_key_id(member)),
+    )
+    .map_err(|refusal| refusal_response(StatusCode::FORBIDDEN, "credential", &roster, refusal))?;
+
+    // 5. Sign under the requester's rate budget and the shared signing
+    //    semaphore: signing is the expensive direction.
+    check_cosign_rate("credential", &req.requester_approval.key_id_hex).map_err(|refusal| {
+        refusal_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "credential",
+            &roster,
+            refusal,
+        )
+    })?;
+    let _permit = acquire_cosign_signing_permit().await.map_err(|refusal| {
+        refusal_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "credential",
+            &roster,
+            refusal,
+        )
+    })?;
     let approval = pq::sign_quorum_v3(pq_key, commit_id, req.quorum_threshold, roster)
         .await
         .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("SLH-DSA quorum: {e}")))?;
