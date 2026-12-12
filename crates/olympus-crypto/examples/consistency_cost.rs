@@ -19,6 +19,7 @@ use std::time::Instant;
 
 use olympus_crypto::snapshot_tree::{
     compute_root, consistency_digest, empty_hashes, frontier_cover, verify_consistency, Hash32,
+    SNAPSHOT_DEPTH,
 };
 
 fn leaves(n: usize) -> Vec<Hash32> {
@@ -55,7 +56,7 @@ fn measure(shard: &str, all: &[Hash32], prior: usize, label: &str) {
     let size = all.len();
     let root = compute_root(all).unwrap();
     let prior_root = if prior == 0 {
-        empty_hashes()[20]
+        empty_hashes()[SNAPSHOT_DEPTH]
     } else {
         compute_root(&all[..prior]).unwrap()
     };

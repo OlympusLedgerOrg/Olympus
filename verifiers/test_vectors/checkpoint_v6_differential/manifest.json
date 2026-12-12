@@ -11,16 +11,16 @@
       "generator": "generate_corpus_a.js",
       "file": "corpus_a.json",
       "fixtures": 69,
-      "bytes": 4400349,
-      "sha256": "272ea2fe0f5b2a1873aa7dd250c0f3d0067651e8e69ad390543d12eda507613f",
-      "note": "SHA-256 updated for Phase 0 canonical-padding expectation on N17 sibling flips; fixture fields are byte-identical."
+      "bytes": 4551048,
+      "sha256": "22843e670163b8827f705acd4eb734df35b28d3801b0c933916db3dbb490b506",
+      "note": "SHA-256 updated for snapshot tree depth 32 (ADR-0050): every root, path and signature over a root changed."
     },
     "corpus_raw": {
       "generator": "generate_raw_corpus.js",
       "fixtures": 71,
-      "total_bytes": 5366346,
-      "generated_manifest_sha256": "8b6a0bce291ebaeef501a13f933ba407125091bd35eab598cf8fc5f85cfdbac6",
-      "note": "Per-fixture SHA-256 values below are unchanged from the 2026-12-10 run."
+      "total_bytes": 5396154,
+      "generated_manifest_sha256": "2c6b3da2f7968a1c473a28d1698b80296313583c4d74ae83f08853342d888995",
+      "note": "Per-fixture SHA-256 values regenerated for snapshot tree depth 32 (ADR-0050)."
     }
   },
   "pending_decisions": [
@@ -981,7 +981,7 @@
       "note": "append sibling level 0 mutated (canonical-padding check fires first; Phase 0)"
     },
     {
-      "id": "N17-sibling-flip-19",
+      "id": "N17-sibling-flip-31",
       "class": "N17",
       "layer": "A",
       "kind": "checkpoint",
@@ -995,10 +995,10 @@
         "code": "append:non_canonical_padding"
       },
       "status": "locked",
-      "note": "append sibling level 19 mutated (canonical-padding check fires first; Phase 0)"
+      "note": "append sibling level 31 mutated (canonical-padding check fires first; Phase 0)"
     },
     {
-      "id": "N17-siblings-19",
+      "id": "N17-siblings-31",
       "class": "N17",
       "layer": "A",
       "kind": "checkpoint",
@@ -1012,10 +1012,10 @@
         "code": "append:path_length"
       },
       "status": "locked",
-      "note": "19 siblings/bits"
+      "note": "31 siblings/bits"
     },
     {
-      "id": "N17-siblings-21",
+      "id": "N17-siblings-33",
       "class": "N17",
       "layer": "A",
       "kind": "checkpoint",
@@ -1029,10 +1029,10 @@
         "code": "append:path_length"
       },
       "status": "locked",
-      "note": "21 siblings/bits"
+      "note": "33 siblings/bits"
     },
     {
-      "id": "N17-bits-19",
+      "id": "N17-bits-31",
       "class": "N17",
       "layer": "A",
       "kind": "checkpoint",
@@ -1046,7 +1046,7 @@
         "code": "append:path_length"
       },
       "status": "locked",
-      "note": "20 siblings, 19 bits"
+      "note": "32 siblings, 31 bits"
     },
     {
       "id": "N17-bit-2",
@@ -1243,8 +1243,8 @@
         "javascript-cli"
       ],
       "file": "P5__substitute-bundle-from-vectors.json",
-      "sha256": "9752633cd436992e80cbd273b25a03a2f2ed48b95d08380bacb6f7e520b5221d",
-      "bytes": 62569,
+      "sha256": "71cc19f96edf856d66b4821c1ef0465a5f40d3eaa4a84bf3c8a01b04491a7b32",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "UNANCHORED",
@@ -1285,8 +1285,8 @@
         "javascript-cli"
       ],
       "file": "P7a__bundle-uppercase-pin.json",
-      "sha256": "9752633cd436992e80cbd273b25a03a2f2ed48b95d08380bacb6f7e520b5221d",
-      "bytes": 62569,
+      "sha256": "71cc19f96edf856d66b4821c1ef0465a5f40d3eaa4a84bf3c8a01b04491a7b32",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303EC6E421CDBB9E9D0476C74E6CAFFE7D290B55C78F7EB7CD243E1A5D0BEE622E5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1323,8 +1323,8 @@
         "javascript-cli"
       ],
       "file": "N22a__digests-transition-smtroot-swapped.json",
-      "sha256": "50bd214bc1cb18b797c5118dcd1369f4b21e5ded21952553886026659259805e",
-      "bytes": 62569,
+      "sha256": "6f2d5d107967590ee20746eb810ace0609a671560a84638302c29956a3232b53",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
@@ -1342,8 +1342,8 @@
         "javascript-cli"
       ],
       "file": "N22b__anchor-value-is-pq-message.json",
-      "sha256": "4d3586046830681c2ea8c9296e4758234c8232078171aaa845b7a17b5a8423ec",
-      "bytes": 62569,
+      "sha256": "9a87f4f59c5636baa0584d86c7b61302b5070a17d9507120228dcca0664f61e6",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
@@ -1361,8 +1361,8 @@
         "javascript-cli"
       ],
       "file": "N24a__schema-v5.json",
-      "sha256": "ed59096652ce0aedb8dadfcc09a83a0b70568e05166eccecb3c4523cd1cf86ab",
-      "bytes": 62569,
+      "sha256": "eb5f8794130626c9d81141b4c239cb0f975867dccdaf1a3919c0acd146bcb9b2",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1380,8 +1380,8 @@
         "javascript-cli"
       ],
       "file": "N24b__schema-v7.json",
-      "sha256": "7157cb28677c69e1f8f000a0334bf1db336d2b886e57f8ce2f3a102ead9a4fe7",
-      "bytes": 62569,
+      "sha256": "da13d81b4a925dc0b721010e64a7ee77712418ed20ae9f90733756c698eeabaf",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1399,8 +1399,8 @@
         "javascript-cli"
       ],
       "file": "N24c__schema-missing.json",
-      "sha256": "1cebc6135d8e59991e2e1883634a2617c3b9bdb0b9eba4a2fb51f9e5b5bbe91c",
-      "bytes": 62529,
+      "sha256": "9cfe2e8ace0da0d060693a990623b75ecf009ea3126b8ba96e22306511214d5f",
+      "bytes": 63357,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1418,8 +1418,8 @@
         "javascript-cli"
       ],
       "file": "N25a__bundle-extra-top-field.json",
-      "sha256": "6fd9ec143b4344bfa0ae97d31e836f11a655f979d12b89f2a5e86c398570250e",
-      "bytes": 62585,
+      "sha256": "687a5262404004ce8e92d2cdc0ac0e5e293fe20b65299d4be7d7f547c42a4711",
+      "bytes": 63413,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1437,8 +1437,8 @@
         "javascript-cli"
       ],
       "file": "N25b__bundle-missing-pq-signature.json",
-      "sha256": "df08fa3849ca86f11a58be4a1968dda1c9038a9dd21ed103f4edc5b1c03dff5f",
-      "bytes": 2814,
+      "sha256": "1ebdb5cad09869aa407948e0386fae83dba3b658bd3d70cdd60d7ba6a5a82f7c",
+      "bytes": 3642,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1456,8 +1456,8 @@
         "javascript-cli"
       ],
       "file": "N25c__bundle-missing-checkpoint-size.json",
-      "sha256": "07539f9bbe961c412877213d984bfb8bc00b832342eaca72dcb87657d8bbcaf9",
-      "bytes": 62558,
+      "sha256": "247668eb6a672b4d7736078815eb25b8318be65d01b236cfd1e42d3ccb6fc2e1",
+      "bytes": 63386,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1532,8 +1532,8 @@
         "javascript-cli"
       ],
       "file": "N26a__bundle-uppercase-snapshot-root.json",
-      "sha256": "361defab9dba7a41dd840872c6d4d77f521a6ba44686e922e56055dac3e54c0c",
-      "bytes": 62569,
+      "sha256": "33586d3a54d332846e1552bfdeb1e347dbd1f685b81b0c2ca0ddd5a48a425b69",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1551,8 +1551,8 @@
         "javascript-cli"
       ],
       "file": "N26b__bundle-odd-length-root.json",
-      "sha256": "ea37bb26962257854e13298133c0c58fdd4c3c25c0ac1a1817ff7e94ff0c4e7b",
-      "bytes": 62568,
+      "sha256": "66b2a7f3eec9474cb2b40f30889e065a57cf191464d90c0874199156929b39dc",
+      "bytes": 63396,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1570,8 +1570,8 @@
         "javascript-cli"
       ],
       "file": "N26c__bundle-0x-root.json",
-      "sha256": "2e55483f6183eeda3be69e8b7bd2588143f913611eeacd3f0fe4ee66435e4999",
-      "bytes": 62571,
+      "sha256": "0b7af644655919f6b27141d1a28aa48d4be514b4859be49885d8d05847e5c027",
+      "bytes": 63399,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1589,8 +1589,8 @@
         "javascript-cli"
       ],
       "file": "N26d__bundle-nonhex-root.json",
-      "sha256": "e8abf8790f04e5aa5267e824dfa697dece53995420124870a1ab3fb03f71d5a7",
-      "bytes": 62569,
+      "sha256": "3aca3a004ed367f47b86a1a7c5953b352ed328cd66d21398432c2188ea9618ab",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1684,8 +1684,8 @@
         "javascript-cli"
       ],
       "file": "N27a__bundle-size-leading-zero.json",
-      "sha256": "42816d7822cb2bfd858283c21d64124794cc88c39f6a0748c349d229070398ac",
-      "bytes": 62570,
+      "sha256": "de992ceb56f9b273b73439b497723e0ed765616b6686514558f73069145f30ab",
+      "bytes": 63398,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1703,8 +1703,8 @@
         "javascript-cli"
       ],
       "file": "N27b__bundle-size-plus.json",
-      "sha256": "69f6cb850a3f01ad5a37e9d4dd3b75bc2ea7e818b4adc3566a02943a6f93155c",
-      "bytes": 62570,
+      "sha256": "474aa22e398482e1ef642b4328a09f08cfdb4c0e91a6c6253975687d3972b9a9",
+      "bytes": 63398,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1722,8 +1722,8 @@
         "javascript-cli"
       ],
       "file": "N27c__bundle-size-space.json",
-      "sha256": "6d969ad201d59a7b60d25d273cc8e1d958911af7825e62d36b77b6eca283f509",
-      "bytes": 62570,
+      "sha256": "2afe4394fd5482ec40f4c9636e29b927ebb29cc7cde7ff18a27a33d215372d06",
+      "bytes": 63398,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1741,8 +1741,8 @@
         "javascript-cli"
       ],
       "file": "N27d__bundle-size-decimal-point.json",
-      "sha256": "b0188cfca1ed7ba8d28d938529e1ee667d78cb3f503ecad2a8091dfcbebf7361",
-      "bytes": 62571,
+      "sha256": "8c7135559ded650e9e32a1b065915df0a5964bcf131e8bc2eb211f260bf0e472",
+      "bytes": 63399,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1760,8 +1760,8 @@
         "javascript-cli"
       ],
       "file": "N27e__bundle-size-exponent.json",
-      "sha256": "8d2e89f64df372218bfa3e332ed1d31e0c8c3d5904bc656c0e0db6f4a2e5944e",
-      "bytes": 62571,
+      "sha256": "517b06e79ad9590ac8dd992fc0b8396795a6f996eaa956fc7b436b907564d805",
+      "bytes": 63399,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1779,8 +1779,8 @@
         "javascript-cli"
       ],
       "file": "N27f__bundle-size-empty.json",
-      "sha256": "36f692b90806c5f02db8fc68a4e0f2c02361671a882593289a6ddf2436705637",
-      "bytes": 62568,
+      "sha256": "d689d7b52e33c337030921254e6442ce1ebf4f56615d738704494b6366e59286",
+      "bytes": 63396,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1798,8 +1798,8 @@
         "javascript-cli"
       ],
       "file": "N27g__bundle-size-over-u64-max.json",
-      "sha256": "45b6ccb430047b5b643cab285e090ea8fb781a0c7956bc3ae18f314a6d920ed7",
-      "bytes": 62588,
+      "sha256": "045ec247cfc6b08ea6b20eef46745a59507aa44048545984beb4d8e8e65d0c70",
+      "bytes": 63416,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1817,8 +1817,8 @@
         "javascript-cli"
       ],
       "file": "N27h__bundle-signed-at-leading-zero.json",
-      "sha256": "df81e80366e1df03eda230f2cdf01552c9a2eed693a813c16a6708fbb1256ed3",
-      "bytes": 62570,
+      "sha256": "1e18b62c20cbc0db2d8423fff8a1037ed3f1c20a34734100ca15162658dc20a5",
+      "bytes": 63398,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1836,8 +1836,8 @@
         "javascript-cli"
       ],
       "file": "N27i__bundle-signed-at-plus.json",
-      "sha256": "a29b5ac4a2333e018c8a21bc2c6ac586d8f01bd9cfc0a84d11a9572ddc82838b",
-      "bytes": 62570,
+      "sha256": "2cb1fbc0d64452e007cfe41ae5f5d848adbb061dcdc6940373dcff00488b5860",
+      "bytes": 63398,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1988,8 +1988,8 @@
         "javascript-cli"
       ],
       "file": "N28a__bundle-dup-schema-v6-then-v5.json",
-      "sha256": "b8ac01bae249d0aa84721b1608a42f3bbd1947d19173c644891210ff8e133c5e",
-      "bytes": 62609,
+      "sha256": "c08deec484c8194945062e757a07a6a5434995444375567665efa11fae8a09f1",
+      "bytes": 63437,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2007,8 +2007,8 @@
         "javascript-cli"
       ],
       "file": "N28b__bundle-dup-schema-v5-then-v6.json",
-      "sha256": "f88f47737c736640c9ac9f8eb4bee31b4039598b22a4553311044ed2733ce3d1",
-      "bytes": 62609,
+      "sha256": "2788d52ded3a48ed6ba308888dd30c6cc7f7b05b5770202e68092a5111cca016",
+      "bytes": 63437,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2026,8 +2026,8 @@
         "javascript-cli"
       ],
       "file": "N28c__bundle-dup-nested-size-5-then-6.json",
-      "sha256": "6b782ba6d38cb16338e6faf5c77b6beaa0ec700e4ea5b7d8a3a3582fce6e2a46",
-      "bytes": 62580,
+      "sha256": "e18a2f8ef5c6177d01d3111898b97ac2752beb938fba0da17ccecf591ba2a0eb",
+      "bytes": 63408,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2045,8 +2045,8 @@
         "javascript-cli"
       ],
       "file": "N28d__bundle-dup-nested-size-6-then-5.json",
-      "sha256": "61fd88ff2e6de9d267bef2a848bbeea85d142556c7271f6742e9eb1c2d595917",
-      "bytes": 62580,
+      "sha256": "feed2d1d324bd9636c502aa23d361a92dad995af9fec06c64499ca61382196b5",
+      "bytes": 63408,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2064,8 +2064,8 @@
         "javascript-cli"
       ],
       "file": "N28e__bundle-trailing-bytes.json",
-      "sha256": "8513bcd89802acc20e286cee5d0eb4d3fee93b68042db20289d3f362e81a2597",
-      "bytes": 62572,
+      "sha256": "c37eff51cabf474ec7b635d7329074b3980b648c9dd921dd46964f8028b0d44d",
+      "bytes": 63400,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2083,8 +2083,8 @@
         "javascript-cli"
       ],
       "file": "N28f__bundle-trailing-comma.json",
-      "sha256": "d8ae71557caf994ba4eafecc30892bff777a3838bc4f5ced6fbbf3e86fb1f185",
-      "bytes": 62570,
+      "sha256": "9757dc4aa941a79649fd78719711472f01c7c9e8e04faad512e974555c3308c3",
+      "bytes": 63398,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2102,8 +2102,8 @@
         "javascript-cli"
       ],
       "file": "N28g__bundle-bom.json",
-      "sha256": "200e3b5bdd79fdc6bda6facfe0d7c6ab05a2032add614e4991576df168a693a1",
-      "bytes": 62572,
+      "sha256": "1ede23496e5d496108c5c2d64ebc86adc3a078be5c9b12fd6e1641fa072f1482",
+      "bytes": 63400,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2273,8 +2273,8 @@
         "javascript-cli"
       ],
       "file": "N29a__digests-statement-mutated.json",
-      "sha256": "7b1891c784aeb5626f7c3e5b1c71f70bbfbd1ecf09e38984936f1f147e109503",
-      "bytes": 62569,
+      "sha256": "3632eeacc41dc518f786b3cd387f0dfbe21ea99c8af2941f395525d8d6ea5230",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
@@ -2292,8 +2292,8 @@
         "javascript-cli"
       ],
       "file": "N29b__anchor-mutated.json",
-      "sha256": "4b987837575af80fd8fdb4e17dddaeedff283c62cb16e2348dad6fffbedffcb6",
-      "bytes": 62569,
+      "sha256": "49f7b1ce6f7a0ca9162ea8babef27382c178a7008d2e9180474e79aed008ee39",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
@@ -2311,8 +2311,8 @@
         "javascript-cli"
       ],
       "file": "N29c__ed25519-sig-mutated.json",
-      "sha256": "49788a6ec02c343bf97500b957b8b5cb15fe5cc609143ef04029ffcc4e34c4e7",
-      "bytes": 62569,
+      "sha256": "0e591a8e0cf8147a125aa8d4cb5abe7ce234d0fc3836f7036a7cc927e42add82",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
@@ -2330,8 +2330,8 @@
         "javascript-cli"
       ],
       "file": "N29d__ed25519-wrong-pubkey.json",
-      "sha256": "007019d145dc90aa54ce94e2a0fce2c2958f3d144b528d19c9978f65d5b95cc8",
-      "bytes": 62569,
+      "sha256": "62e73c3519a9356d1ab50495a7e3b0a52e13e171ee428171e8b2bc7445a80d0d",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
@@ -2349,8 +2349,8 @@
         "javascript-cli"
       ],
       "file": "N29e__ed25519-sig-truncated.json",
-      "sha256": "9ff92f3c6408d2c715e6906d8965f9ca066673b4b01ae1ea72b76130725a661d",
-      "bytes": 62567,
+      "sha256": "8440293d9dd13b3649ecd647ad92b10b540e2cd520d67bbf24cb449e4e284855",
+      "bytes": 63395,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2368,8 +2368,8 @@
         "javascript-cli"
       ],
       "file": "N29f__ed25519-message-mutated.json",
-      "sha256": "bafa66b3284c63ed7136c5b8386f29d72808f411ba699ee0ff6b0dbf1345647e",
-      "bytes": 62569,
+      "sha256": "0b863274da5805d3ee414c2aa0debccb7d9e75e1d01342e7a6ce892fc557f665",
+      "bytes": 63397,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",

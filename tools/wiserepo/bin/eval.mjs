@@ -62,7 +62,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { missingExpectations, unexpectedMentions } from "../src/eval-match.mjs";
+import { affirmedClaims, missingExpectations, unexpectedMentions } from "../src/eval-match.mjs";
 import { gitDiff } from "../src/repo.mjs";
 import { runTool } from "../src/mcp-server.mjs";
 import { verifyCitations } from "../src/citations.mjs";
@@ -339,7 +339,8 @@ function proseOnly(answer) {
 
 /**
  * A case passes only when the answer says everything it must, asserts no removed
- * text as current, AND every cited path resolves.
+ * text as current, states no claim the case forbids, AND every cited path
+ * resolves.
  *
  * The citation check used to be printed beside the verdict rather than part of
  * it, so a review that invented file paths still scored PASS. That is the one
@@ -350,8 +351,13 @@ function proseOnly(answer) {
  *
  * Exported so the gate can be tested without a model call.
  */
-export function casePassed({ missing, phantom, badCitations }) {
-  return missing.length === 0 && phantom.length === 0 && badCitations.length === 0;
+export function casePassed({ missing, phantom, badCitations, affirmed = [] }) {
+  return (
+    missing.length === 0 &&
+    phantom.length === 0 &&
+    badCitations.length === 0 &&
+    affirmed.length === 0
+  );
 }
 
 /**
@@ -363,10 +369,20 @@ export function casePassed({ missing, phantom, badCitations }) {
  * separately still passes if runSuite forgets to compose them.
  */
 export async function scoreCase(answer, item) {
-  const missing = missingExpectations(proseOnly(answer), item.expect);
+  const prose = proseOnly(answer);
+  const missing = missingExpectations(prose, item.expect);
   const phantom = unexpectedMentions(answer, item.expect_absent);
+  // A forbidden claim is judged on the prose too: an example quoted inside a
+  // fenced block is input, not an assertion by the answer.
+  const affirmed = affirmedClaims(prose, item.must_not_affirm);
   const { missing: badCitations } = await verifyCitations(answer);
-  return { missing, phantom, badCitations, ok: casePassed({ missing, phantom, badCitations }) };
+  return {
+    missing,
+    phantom,
+    badCitations,
+    affirmed,
+    ok: casePassed({ missing, phantom, badCitations, affirmed }),
+  };
 }
 
 /**
@@ -415,8 +431,11 @@ function printBlockedCases(cases) {
   );
 }
 
-function reportProblems({ missing, phantom, badCitations }) {
+function reportProblems({ missing, phantom, badCitations, affirmed = [] }) {
   if (missing.length > 0) console.log(`      answer never mentioned: ${missing.join(", ")}`);
+  if (affirmed.length > 0) {
+    console.log(`      answer stated a claim the case forbids: ${affirmed.join(", ")}`);
+  }
   if (phantom.length > 0) {
     console.log(`      answer repeated removed text as current: ${phantom.join(", ")}`);
   }

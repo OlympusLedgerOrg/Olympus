@@ -17,7 +17,7 @@
 
 const { blake3 } = require("@noble/hashes/blake3.js");
 
-const SNAPSHOT_DEPTH = 20;
+const SNAPSHOT_DEPTH = 32; // ADR-0050; capacity 2^32 is still an exact Number
 const SNAPSHOT_CAPACITY = 2 ** SNAPSHOT_DEPTH;
 const utf8 = (s) => new TextEncoder().encode(s);
 const LEAF_DOMAIN = utf8("OLY:SNAP:LEAF:V1");
@@ -124,10 +124,19 @@ function checkShape(siblings, bits, index) {
 // Canonical empty padding where this path proves it: a sibling subtree
 // whose slot range starts at or after `size` must be empty[level].
 // Straddling sibling ranges cannot be decomposed from one path.
+// Indices reach 2^32 - 1, past JavaScript's 32-bit signed bitwise
+// operators, so the sibling range is computed with exact Number arithmetic
+// (every value here is below 2^33, well inside the safe-integer range).
+function siblingRangeStart(index, level) {
+  const span = 2 ** level;
+  const block = Math.floor(index / span);
+  return (block % 2 === 0 ? block + 1 : block - 1) * span;
+}
+
 function checkCanonicalPadding(siblings, index, size) {
   const empty = emptyHashes();
   siblings.forEach((sibling, level) => {
-    const siblingStart = ((index >> level) ^ 1) << level;
+    const siblingStart = siblingRangeStart(index, level);
     if (siblingStart >= size && !equal(hash32(sibling, "sibling"), empty[level])) {
       throw new SnapshotTreeError(
         "non_canonical_padding",
@@ -208,7 +217,13 @@ function coverPositions(start, end) {
   const out = [];
   let pos = start;
   while (pos < end) {
-    let height = pos === 0 ? SNAPSHOT_DEPTH : Math.log2(pos & -pos);
+    // Trailing zeros of `pos` by division: `pos & -pos` is a 32-bit signed
+    // operation and goes wrong once pos reaches 2^31.
+    let height = SNAPSHOT_DEPTH;
+    if (pos !== 0) {
+      height = 0;
+      while (pos % 2 ** (height + 1) === 0) height++;
+    }
     while (pos + 2 ** height > end) height--;
     out.push([pos, height]);
     pos += 2 ** height;
@@ -296,6 +311,14 @@ function verifyConsistency(shardId, priorSize, priorRoot, size, root, nodes, dig
     );
   }
   if (priorNumber === sizeNumber) {
+    // The empty proof never folds, so a size-0 prior root is checked
+    // against the canonical empty root here, not left to the fold.
+    if (
+      priorNumber === 0 &&
+      !equal(hash32(priorRoot, "priorRoot"), emptyHashes()[SNAPSHOT_DEPTH])
+    ) {
+      throw new SnapshotTreeError("prior_root_mismatch", "size-0 prior root is not the empty root");
+    }
     if (!equal(hash32(priorRoot, "priorRoot"), hash32(root, "root"))) {
       throw new SnapshotTreeError("root_mismatch", "equal sizes, different roots");
     }

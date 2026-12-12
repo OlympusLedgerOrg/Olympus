@@ -417,26 +417,34 @@ digest — a served proof proves nothing until it folds to roots you
 already trust. Serving only: checkpoint acceptance does not require
 proofs yet (that is Phase 3 PR-3, with the wire-v6 cutover).
 
-Only checkpoint sizes are served: `size` must be a stored, verified
-checkpoint size for the shard and `prior_size` must be `0` (genesis) or
-another stored, verified checkpoint size; anything else answers `404`.
-The monitor door
-is `GET /monitor/checkpoints/latest?shard_id=...&anchor_size=N`, which
-carries the same envelope plus an `anchoring` label (`"unanchored"`
-when no `anchor_size` is supplied, `"consistency-proof"` when one is;
-never `"anchored"`, which only your pin can establish). Monitor
-checkpoint serving is verified-only (Phase 3 PR-6): latest, list, MMD
-and the membership proofs skip and log malformed or unverifiable
-checkpoint rows — a planted huge-`tree_size` row cannot shadow the
-signed checkpoint — and every served row or proof carries its
-`anchoring` label in the body. Membership responses also name
-`proofKind` (`existence` / `non_existence`) and `checkpointTreeSize`;
-a non-existence proof on the membership door is never reported valid.
-Both doors share one budget:
-4 KiB request cap on the federation route, a per-origin rate bucket
-separate from the shared 60/min, two concurrent generations, and a
-bounded proof cache. The proof bucket is layered under the shared
-60/min ceiling, like the persistence-challenge budget.
+Only checkpoint sizes are served. A negative size, `size` above `2^32`,
+or `prior_size` greater than `size` answers `422` before any checkpoint
+lookup. Otherwise `size` must be a stored, verified checkpoint size for the shard
+and `prior_size` must be `0` (genesis) or another stored, verified checkpoint size; a size that is not a stored checkpoint answers `404`. The monitor
+door is `GET /monitor/checkpoints/latest?shard_id=...&anchor_size=N`,
+which returns the latest checkpoint with the same envelope nested under
+`consistency` (read `prior_size`, `nodes` and `digest` from there) and
+an `anchoring` label; with no `anchor_size` the label is `"unanchored"`
+and `consistency` is absent. Monitor checkpoint serving is verified-only (Phase 3 PR-6): latest,
+list, MMD and the membership proofs skip and log malformed or
+unverifiable checkpoint rows (a planted huge-`tree_size` row cannot
+shadow the signed checkpoint), and every served row or proof carries
+its `anchoring` label in the body (`"unanchored"`, or
+`"consistency-proof"` when an `anchor_size` is supplied; never
+`"anchored"`, which only your pin can establish). Membership
+responses also name `proofKind` (`existence` / `non_existence`) and
+`checkpointTreeSize`; a non-existence proof on the membership door is
+never reported valid. Both doors share one budget: 4 KiB request
+cap on the federation route, a per-origin rate bucket separate from the
+shared 60/min, two concurrent generations, and a bounded proof cache.
+Every request whose sizes pass the `422` checks is charged to the proof
+bucket before any proof lookup; on the monitor door that is after the
+latest-checkpoint read every call to that route makes, and a request
+without `anchor_size` is never charged. The shared 60/min limiter
+applies to every Tor request but, on the local listener, only to
+requests that carry authentication material. An unauthenticated local
+proof request is therefore bounded by the proof bucket alone, and its
+`422` refusals and the monitor door's checkpoint read are not limited.
 
 ---
 
@@ -498,15 +506,36 @@ for the API.
   Add `--remove` to delete the rules.
 - **`scripts/firewall-peer-windows.ps1`** — the host's Windows firewall. Run it
   as Administrator; it makes SSH (port 22) the only ingress, keeps Postgres
-  closed, and prints the tunnel and key commands for the buddy. Add `-Remove`
-  to delete the rules.
+  closed, and prints the forwarding-only account, restricted-key, sshd
+  `Match` block, host-fingerprint, tunnel and key commands for the buddy.
+  Add `-Remove` to delete the rules.
+
+The buddy authenticates as a dedicated forwarding-only account,
+`olympus-buddy` — never the operator's own account. Its key carries
+`restrict,port-forwarding,permitopen="127.0.0.1:8001",permitopen="localhost:8001",command="exit"`
+authorized_keys options and an sshd `Match User olympus-buddy` block
+(`AllowTcpForwarding local`, `PermitOpen 127.0.0.1:8001 localhost:8001`,
+`PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no`,
+`ForceCommand`), so the credential cannot open a shell, PTY, agent/X11
+forward, scp/sftp session, or a forward to Postgres or any other port.
+Before first connect the buddy compares the presented host key's
+fingerprint (`ssh-keygen -lf` on a temp file) with the fingerprint the
+host shared out of band; blind `ssh-keyscan` appends to `known_hosts` are
+forbidden. `scripts/check-buddy-tunnel.mjs` regression-checks that the
+shipped setup keeps these restrictions.
+
+Migration: remove the old unrestricted buddy key from the operator
+account's `authorized_keys` (or `administrators_authorized_keys`), rotate
+it if it was ever shared, and re-issue access only through
+`olympus-buddy`.
 
 The node binds its API to `127.0.0.1` and rejects a `Host` header that is not a
 loopback name (`localhost`, `127.0.0.1` or `::1`), so give the buddy a tunnel
 to a local port and use that port in the URL:
 
 ```bash
-ssh -N -L 18001:localhost:8001 <you>@<your-tailscale-ip>
+ssh -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ForwardX11=no \
+  -o RequestTTY=no -N -L 18001:localhost:8001 olympus-buddy@<your-tailscale-ip>
 ```
 
 These files are demo tooling, not a production deployment.

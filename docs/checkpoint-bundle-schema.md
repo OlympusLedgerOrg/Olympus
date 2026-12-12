@@ -1,7 +1,7 @@
 # Checkpoint Bundle Schema (`bundle.json`)
 
 > **Status:** v7 (Phase 3 PR-5; checkpoint format 3, ADR-0048 step 4). A
-> checkpoint covers one shard's depth-20 BLAKE3 snapshot tree and carries
+> checkpoint covers one shard's depth-32 BLAKE3 snapshot tree and carries
 > **one** signature, SLH-DSA-SHA2-256s, plus an optional consistency proof
 > from a carried anchor. Legacy v6 bundles verify as **UNANCHORED** (exit
 > 3), never VALID. Bundles of schema v5 and older bound a Poseidon
@@ -74,8 +74,8 @@ below; `verify.js` rejects a missing or extra key.
   },
   "append": {
     "append_leaf": "<64 hex: the leaf at index size - 1>",
-    "append_siblings": ["<64 hex>", "... 20 entries, leaf to root"],
-    "append_bits": [0, "... 20 entries, each 0 or 1, leaf to root"]
+    "append_siblings": ["<64 hex>", "... 32 entries, leaf to root"],
+    "append_bits": [0, "... 32 entries, each 0 or 1, leaf to root"]
   },
   "digests": {
     "statement": "<64 hex>",

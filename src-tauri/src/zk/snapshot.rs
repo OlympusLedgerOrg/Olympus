@@ -1,6 +1,6 @@
 //! Append-only BLAKE3 ledger snapshot (ADR-0048 step 4).
 //!
-//! Each shard's records form a depth-20 BLAKE3 tree
+//! Each shard's records form a depth-32 BLAKE3 tree (ADR-0050)
 //! ([`olympus_crypto::snapshot_tree`]): leaf `i` is
 //! `BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))` for the
 //! record at `snapshot_index = i`. At commit time a record gets the next free
@@ -21,7 +21,7 @@ use olympus_crypto::snapshot_tree::{self, Hash32, SnapshotTreeError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Depth of the snapshot tree (2^20 leaves).
+/// Depth of the snapshot tree (2^32 leaves).
 pub const DEPTH: usize = snapshot_tree::SNAPSHOT_DEPTH;
 
 /// `ingest_records.snapshot_suite` value for this format. Matches the version

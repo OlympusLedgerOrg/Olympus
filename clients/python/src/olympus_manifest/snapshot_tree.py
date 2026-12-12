@@ -24,7 +24,7 @@ from collections.abc import Sequence
 
 from .hashing import b3, length_prefixed
 
-SNAPSHOT_DEPTH = 20
+SNAPSHOT_DEPTH = 32  # ADR-0050
 SNAPSHOT_CAPACITY = 1 << SNAPSHOT_DEPTH
 
 LEAF_DOMAIN = b"OLY:SNAP:LEAF:V1"
@@ -69,7 +69,7 @@ def node_hash(left: bytes, right: bytes) -> bytes:
 
 
 def empty_hashes() -> list[bytes]:
-    """Empty-subtree roots for heights 0 to 20."""
+    """Empty-subtree roots for heights 0 to 32."""
     out = [b3(EMPTY_DOMAIN)]
     for d in range(SNAPSHOT_DEPTH):
         out.append(node_hash(out[d], out[d]))
@@ -269,6 +269,14 @@ def verify_consistency(
             "envelope does not bind this shard, sizes, roots and nodes",
         )
     if prior_size == size:
+        # The empty proof never folds, so a size-0 prior root is checked
+        # against the canonical empty root here, not left to the fold.
+        if prior_size == 0 and _hash32(prior_root, "prior_root") != empty_hashes()[
+            SNAPSHOT_DEPTH
+        ]:
+            raise SnapshotTreeError(
+                "prior_root_mismatch", "size-0 prior root is not the empty root"
+            )
         if _hash32(prior_root, "prior_root") != _hash32(root, "root"):
             raise SnapshotTreeError("root_mismatch", "equal sizes, different roots")
         return

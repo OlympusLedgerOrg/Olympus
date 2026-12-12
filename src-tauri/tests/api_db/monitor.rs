@@ -27,7 +27,7 @@ use std::sync::{Arc, OnceLock};
 use olympus_crypto::checkpoint_pq::CheckpointPqSignature;
 use olympus_crypto::checkpoint_v6::{verify_record, CheckpointV6};
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
-use olympus_crypto::snapshot_tree::{leaf_hash, Hash32};
+use olympus_crypto::snapshot_tree::{leaf_hash, Hash32, SNAPSHOT_DEPTH};
 use olympus_tauri_lib::anchoring::own_checkpoint::{build_and_persist_for_shard, OwnCheckpointRow};
 use reqwest::multipart::{Form, Part};
 use serde_json::Value;
@@ -137,8 +137,8 @@ fn check_served_record(proof: &Value, content_hash: &str) -> Result<(), String> 
 fn verify_served_record(proof: &Value, content_hash: &str) {
     assert_eq!(
         proof["recordSiblings"].as_array().map(Vec::len),
-        Some(20),
-        "SNAPSHOT_DEPTH is 20"
+        Some(SNAPSHOT_DEPTH),
+        "one sibling per level of the snapshot tree"
     );
     check_served_record(proof, content_hash)
         .expect("the served record evidence must verify under the fixture key");
@@ -1024,7 +1024,7 @@ async fn consistency_proof_serving_both_doors() {
         .expect("GET latest anchor_size=0");
     assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.expect("JSON");
-    fold(&body["consistency"], 0, &empty_hashes()[20]);
+    fold(&body["consistency"], 0, &empty_hashes()[SNAPSHOT_DEPTH]);
 
     // No anchor_size: labelled unanchored, no envelope.
     let resp = h
@@ -1066,7 +1066,8 @@ async fn consistency_proof_serving_both_doors() {
 
     // Federation door serves the same envelope for the same sizes. The
     // route is mounted only in `federation` builds, which the api_db
-    // suite does not enable by default.
+    // suite does not enable by default; CI's `federation-check` job runs
+    // this test with the feature on.
     #[cfg(feature = "federation")]
     {
         let resp = h

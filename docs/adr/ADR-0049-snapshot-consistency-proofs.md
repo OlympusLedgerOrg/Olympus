@@ -43,7 +43,8 @@ root; both must match roots the caller has already authenticated
 (checkpoint signatures bind shard/root/size). Special cases: `m = n`
 is the empty proof and requires equal roots (different roots at equal
 size is equivocation, not consistency); `m = 0` requires the prior root
-to be `empty[20]`, enforced by the fold; `n = m + 1` agrees with the
+to be `empty[20]`, enforced by the fold or, for the empty `0 -> 0`
+proof, by a direct comparison; `n = m + 1` agrees with the
 existing append verification. At most 40 hashes (1,280 bytes raw);
 exhaustive small sizes and sampled capacity boundaries measure at most
 39.
@@ -119,8 +120,9 @@ Surfaces: producer generation + verification in
 the independent Rust verifier, the JavaScript verifier and the Python
 port, held to shared vectors in
 `verifiers/test_vectors/snapshot_tree_vectors.json` (`consistency_cases`)
-plus exhaustive `m <= n <= 64` tests against brute-force roots in the
-producer, JavaScript and Python suites.
+plus exhaustive `m <= n <= 64` tests: against brute-force roots in the
+JavaScript and Python suites, and in the producer against the sparse
+`compute_root`, which a unit test checks against a naive full build.
 
 ## Decisions (accepted 2026-12-11)
 

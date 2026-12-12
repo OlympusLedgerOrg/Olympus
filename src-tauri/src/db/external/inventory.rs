@@ -168,8 +168,26 @@ use sqlx::postgres::PgConnection;
 /// this file's SQL and digest over the sqlx-applied migration set on
 /// PostgreSQL 16; the control run (0072 applied, 0073 absent) reproduced the
 /// 0072 result above exactly (755 rows).
+///
+/// Regenerated 2026-12-12 for `0074_snapshot_depth_32` (ADR-0050). It only
+/// widens the `checkpoint_anchors`, `checkpoint_frontiers` and
+/// `peer_checkpoints` size and frontier CHECKs to depth 32, so the row count
+/// stays at 815 and only those CHECK definitions change. Computed with this
+/// file's SQL and digest on PostgreSQL 16 over the migration set applied one
+/// transaction per file after creating sqlx's `_sqlx_migrations` table; the
+/// control run (0073 applied, 0074 absent) reproduced the 0073 result above
+/// exactly (815 rows). The 0074 result was
+/// `3b4c65229ab258f182ba329819cc2271fa2cefd30e6e5909db646408cd52e66b`
+/// (815 rows).
+///
+/// Regenerated 2026-12-12 for `0075_federation_wire_v6` (ADR-0049 Phase 3
+/// PR-3, written as 0074 and renumbered when `0074_snapshot_depth_32`
+/// landed first) — 815 inventory rows before, 818 after. Run with the
+/// documented helper against the verified PostgreSQL 15.16 package; the
+/// control run (0074 applied, 0075 absent) reproduced the 0074 result above
+/// exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "bec66b8c1e6255b399f9d57c42a289320c51e5efa98dceeef5d14e741c6c2e23";
+    "1713169385cffa2ed43f476f9a3b606605605a189a8d35222689eb5d741ff6fe";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

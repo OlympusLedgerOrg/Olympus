@@ -136,7 +136,7 @@ for (const c of v.consistency_cases) {
           : cover(0, m)
               .concat(cover(m, n))
               .map(([start, h]) => subtree(start, h));
-      assert.ok(nodes.length <= 40, `m=${m} n=${n}`);
+      assert.ok(nodes.length <= 2 * tree.SNAPSHOT_DEPTH, `m=${m} n=${n}`);
       const digest = tree.consistencyDigest("files", m, priorRoot, n, root, nodes);
       tree.verifyConsistency("files", m, priorRoot, n, root, nodes, digest);
       checked++;

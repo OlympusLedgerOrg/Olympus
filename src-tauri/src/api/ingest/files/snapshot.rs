@@ -20,7 +20,7 @@ use crate::zk::snapshot::{
 /// regardless of bit values. The objid half is derived from the shard.
 const SNAPSHOT_LOCK_CLASSID: i32 = 0x4F4C_5331; // "OLS1" — Olympus Ledger Snapshot v1
 
-/// Compute the depth-20 BLAKE3 snapshot for a newly-committed file and
+/// Compute the BLAKE3 snapshot for a newly-committed file and
 /// UPDATE the just-INSERTed row with the result. Runs inside the caller's
 /// transaction so the INSERT and the snapshot persistence are atomic — a
 /// row never ends up half-written (record present, snapshot columns NULL).

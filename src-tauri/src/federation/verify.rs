@@ -25,7 +25,7 @@ use super::peer::PeerNode;
 use super::FederationConfig;
 use crate::anchoring::anchor_store::{self, CheckpointAnchor};
 use olympus_crypto::signature_envelope::SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN;
-use olympus_crypto::snapshot_tree::{empty_hashes, verify_consistency, Hash32};
+use olympus_crypto::snapshot_tree::{empty_hashes, verify_consistency, Hash32, SNAPSHOT_DEPTH};
 
 /// Outcome of [`verify_and_store`]. Caller can use these fields for
 /// metrics / response bodies; the function itself is fail-closed and
@@ -957,7 +957,9 @@ pub async fn verify_and_store(
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| format!("historical lookup: {e}"))?;
-        matched || (tree_size == 0 && cp.snapshot_root_hex == hex::encode(empty_hashes()[20]))
+        matched
+            || (tree_size == 0
+                && cp.snapshot_root_hex == hex::encode(empty_hashes()[SNAPSHOT_DEPTH]))
     } else {
         false
     };

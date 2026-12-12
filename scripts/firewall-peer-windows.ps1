@@ -39,7 +39,7 @@ $RULES = @(
         Port        = 22
         Protocol    = "TCP"
         RemoteAddr  = $TAILSCALE_SUBNET
-        Description = "Allow Tailscale peers to SSH in to tunnel the Olympus API (port 8001)."
+        Description = "Allow Tailscale peers to reach sshd; the olympus-buddy account may forward only to the Olympus API (port 8001)."
     },
     # IPv4 block
     @{
@@ -181,25 +181,69 @@ NEXT STEPS
        Settings → Apps → Optional features → Add "OpenSSH Server"
        Set-Service sshd -StartupType Automatic; Start-Service sshd
 
-  2. Share your Tailscale IP with your buddy:
+  2. Create the dedicated forwarding-only buddy account. NEVER give the
+     buddy a key for your own Windows account: an unrestricted key is
+     ordinary host-account SSH (shell, scp/sftp, forwards to any port),
+     whatever command the buddy is told to run.
+       `$BuddyPassword = Read-Host -AsSecureString "Password for olympus-buddy (never shared; key-only login)"
+       New-LocalUser -Name olympus-buddy -Password `$BuddyPassword -PasswordNeverExpires -UserMayNotChangePassword
+       # Do NOT add olympus-buddy to Administrators. It needs no file access:
+       # its only job is holding the restricted key below.
+
+  3. Install the buddy's public key WITH restrictions. Create the profile
+     directory if first logon has not (New-Item -ItemType Directory -Force
+     C:\Users\olympus-buddy\.ssh), then create
+     C:\Users\olympus-buddy\.ssh\authorized_keys containing exactly one
+     line (replace <buddy-public-key> and <buddy-tailscale-ip>):
+       from="<buddy-tailscale-ip>",restrict,port-forwarding,permitopen="127.0.0.1:8001",permitopen="localhost:8001",command="exit" <buddy-public-key> olympus-buddy
+     restrict + command="exit" refuse shell/PTY/agent/X11/user-rc and make
+     scp/sftp exit immediately; port-forwarding + permitopen re-enable
+     forwarding to the API port only. Then lock the ACLs down:
+       icacls C:\Users\olympus-buddy\.ssh /inheritance:r /grant "olympus-buddy:(OI)(CI)F" /grant "SYSTEM:(OI)(CI)F"
+       icacls C:\Users\olympus-buddy\.ssh\authorized_keys /inheritance:r /grant "olympus-buddy:F" /grant "SYSTEM:F"
+
+  4. Add this block at the END of C:\ProgramData\ssh\sshd_config, then
+     restart sshd (Restart-Service sshd). This is the server-side half of
+     the boundary; the key options above are the per-key half:
+       Match User olympus-buddy
+           AllowTcpForwarding local
+           PermitOpen 127.0.0.1:8001 localhost:8001
+           PermitTTY no
+           AllowAgentForwarding no
+           X11Forwarding no
+           ForceCommand C:\Windows\System32\cmd.exe /C exit 1
+     Verify with: sshd -T -C user=olympus-buddy,host=localhost,addr=<buddy-tailscale-ip>
+     (permitopen must list only 127.0.0.1:8001 and localhost:8001.)
+
+  5. Share your Tailscale IP and host-key fingerprint with your buddy OUT
+     OF BAND (not over the tunnel). Print the fingerprint on this host:
        tailscale ip
+       ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub
+     The buddy fetches the presented key to a temp file, compares its
+     ssh-keygen -lf fingerprint with yours, and only then trusts it.
+     NEVER tell the buddy to append ssh-keyscan output to known_hosts
+     unverified — whoever answers first contact becomes the trusted host.
 
-  3. Your buddy tunnels your API port to a free local port (on his Mac):
-       # One-time: add your host key
-       ssh-keyscan <your-tailscale-ip> >> ~/.ssh/known_hosts
-
+  6. Your buddy tunnels your API port to a free local port (on his Mac):
        # Open the tunnel (keep this terminal open). Local 18001 avoids clashing
        # with his own node if he also runs one on 8001:
-       ssh -N -L 18001:localhost:8001 <your-windows-username>@<your-tailscale-ip>
+       ssh -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ForwardX11=no -o RequestTTY=no -N -L 18001:localhost:8001 olympus-buddy@<your-tailscale-ip>
 
        # Your server's API is now at http://localhost:18001 on his machine.
        # He MUST keep the host as "localhost" — the server 403s any other Host.
+       # Sanity-check the boundary from his machine: a shell attempt, scp,
+       # and -L 15433:localhost:5433 must all be refused; only 8001 forwards.
 
-  4. His own node + DB (optional — for his local work):
+  MIGRATION: if a buddy already has an unrestricted key on your own
+  account, remove the old unrestricted key from your authorized_keys (or
+  C:\ProgramData\ssh\administrators_authorized_keys), rotate it if it was
+  ever shared, and re-issue access only through olympus-buddy above.
+
+  7. His own node + DB (optional — for his local work):
        cargo tauri dev      # or his built Olympus binary; gets its own embedded
                             # Postgres automatically — nothing to share or tunnel.
 
-  5. Mint him a scoped key on your machine (needs `$env:OLYMPUS_ADMIN_KEY set),
+  8. Mint him a scoped key on your machine (needs `$env:OLYMPUS_ADMIN_KEY set),
      or use the desktop app's Users tab:
        Invoke-RestMethod -Method Post http://localhost:8001/key/admin/generate -Headers @{ 'x-admin-key' = `$env:OLYMPUS_ADMIN_KEY } -ContentType 'application/json' -Body '{"name":"buddy","scopes":["ingest","read","verify"],"expires_at":"$ExpiryDate"}'
        # Returns raw_key — he sends it as the  X-API-Key  header to http://localhost:18001.

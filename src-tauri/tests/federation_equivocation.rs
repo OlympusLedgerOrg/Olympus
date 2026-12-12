@@ -443,7 +443,7 @@ async fn replacement_peer_uuid_cannot_bypass_identity_equivocation_or_erase_evid
 
 #[tokio::test]
 async fn database_refuses_a_v5_row_whose_signature_names_another_key() {
-    // Migration 0074's wire-v6 branch: the stored signer must be the key the
+    // Migration 0075's wire-v6 branch: the stored signer must be the key the
     // signature names, and every signed field must be present.
     let (pool, _pg) = open_pool().await;
     let peer = insert_peer(&pool).await;
