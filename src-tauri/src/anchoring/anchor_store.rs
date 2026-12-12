@@ -372,7 +372,7 @@ pub fn encode_frontier(frontier: &[Hash32]) -> Vec<u8> {
 }
 
 pub fn decode_frontier(bytes: &[u8]) -> Result<Vec<Hash32>, String> {
-    if bytes.len() % 32 != 0 || bytes.len() > 640 {
+    if !bytes.len().is_multiple_of(32) || bytes.len() > 640 {
         return Err(format!(
             "stored frontier is {} bytes; expected a multiple of 32 up to 640",
             bytes.len()

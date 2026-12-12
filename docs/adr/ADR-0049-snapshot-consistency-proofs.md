@@ -3,10 +3,11 @@
 
 # ADR-0049: Snapshot-tree consistency proofs
 
-**Status:** Proposed (2026-12-11). Phase 2 proof core implemented in the
-PR introducing this ADR; the wire format is **not frozen** until the
-Phase 3 acceptance design is reviewed (decision D1 below), at which
-point this ADR is accepted with the frozen format or amended.
+**Status:** Proposed (2026-12-11; Phase 2 core implemented, wire format not frozen until Phase 3 design D1).
+The Phase 2 proof core is implemented in the PR introducing this ADR; the
+wire format is **not frozen** until the Phase 3 acceptance design is
+reviewed (decision D1 below), at which point this ADR is accepted with the
+frozen format or amended.
 **Date:** 2026-12-11
 
 ## Context
