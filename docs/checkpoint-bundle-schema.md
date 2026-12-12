@@ -1,20 +1,26 @@
 # Checkpoint Bundle Schema (`bundle.json`)
 
-> **Status:** v6 (ADR-0048 step 4). A checkpoint covers one shard's depth-20
-> BLAKE3 snapshot tree and carries **one** signature, SLH-DSA-SHA2-256s.
-> Bundles of schema v5 and older bound a Poseidon snapshot root and Baby
-> Jubjub signatures; the node no longer emits them and `verify.js` refuses
-> them by name.
+> **Status:** v7 (Phase 3 PR-5; checkpoint format 3, ADR-0048 step 4). A
+> checkpoint covers one shard's depth-20 BLAKE3 snapshot tree and carries
+> **one** signature, SLH-DSA-SHA2-256s, plus an optional consistency proof
+> from a carried anchor. Legacy v6 bundles verify as **UNANCHORED** (exit
+> 3), never VALID. Bundles of schema v5 and older bound a Poseidon
+> snapshot root and Baby Jubjub signatures; the node no longer emits them
+> and the verifiers refuse them by name.
 
 `docs/court-evidence.md` §3 documents:
 
 ```bash
-node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex>
+node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex> --anchor <size>:<64-lowercase-hex-root>
 ```
 
 This file specifies the wire format of `<bundle.json>` so the JavaScript
-verifier in `verifiers/javascript/verify.js` and the producer in
-`src-tauri/src/api/checkpoint_bundle.rs` agree on the same bytes. The
+verifier in `verifiers/javascript/verify.js`, the Rust verifier
+(`olympus-verifier verify-checkpoint`), the Python verifier
+(`olympus-py verify-checkpoint --openssl <abs path>`) and the producer in
+`src-tauri/src/api/checkpoint_bundle.rs` agree on the same bytes. Shared
+differential fixtures:
+`verifiers/test_vectors/checkpoint_bundle_v7_vectors.json`. The
 digest recipes are `olympus_crypto::checkpoint_v6`, re-derived
 independently in `verifiers/javascript/checkpoint_v6.js`; both are pinned by
 `verifiers/test_vectors/checkpoint_v6_vectors.json`.
@@ -35,7 +41,15 @@ the key ID matches) and the Ed25519 signature. It answers `409` for a format
 1 or 2 row (pre-BLAKE3), a malformed row, or a row without an Ed25519
 signature.
 
-## Schema (v6)
+With `?anchor_size=<n>` (`0` is genesis) the bundle is
+`anchoring: "anchored"` and carries a consistency proof from that size,
+generated through the shared proof-serving budget; the size must be
+anchor-plausible (genesis or a stored own-checkpoint size) or the export
+is refused `422`. Without it the bundle is `anchoring: "unanchored"` with
+`consistency: null` — producible, and labelled so the label travels with
+the artifact. Neither label is a verdict.
+
+## Schema (v7)
 
 Integers the cryptography commits to are **strings** of canonical decimal
 digits (`0`, or a non-zero digit followed by digits, at most `2^64 - 1`),
@@ -45,7 +59,8 @@ below; `verify.js` rejects a missing or extra key.
 
 ```json
 {
-  "schema": "olympus-checkpoint-bundle/v6",
+  "schema": "olympus-checkpoint-bundle/v7",
+  "anchoring": "anchored" | "unanchored",
   "checkpoint": {
     "id": "<uuid>",
     "format_version": "3",
@@ -86,9 +101,18 @@ below; `verify.js` rejects a missing or extra key.
     "domain": "OLY:CHECKPOINT_ANCHOR:V3",
     "value_hex": "<64 hex>",
     "recompute_doc": "<text>"
-  }
+  },
+  "consistency": {
+    "anchor_size": "<decimal: size the proof extends from>",
+    "anchor_root": "<64 hex: root at anchor_size, carried as evidence>",
+    "nodes": ["<64 hex>", "... at most 40: frontier then suffix cover"],
+    "digest": "<64 hex: OLY:SNAP:CONSISTENCY:V1 envelope digest>"
+  } | null
 }
 ```
+
+`anchoring` must agree with `consistency` being non-null; a disagreement
+is malformed. Legacy v6 bundles have neither field.
 
 ## Digests
 
@@ -136,8 +160,10 @@ and `verifiers/javascript/snapshot_tree.js`.
 
 ## Verification
 
-`verify.js` exits `2` for a malformed bundle, another schema version or bad
-arguments, `1` when a check fails, and `0` when all four pass:
+The verifiers exit `2` for a malformed bundle, another schema version or
+bad arguments, `1` (INVALID) when a check fails, `3` (UNANCHORED) when
+the cryptography verifies but anchoring is absent, and `0` only for
+VALID (anchored):
 
 1. **Digests.** Recompute `statement`, `transition` and `smt_root` from the
    `checkpoint` fields and require the `digests` block to state the same
@@ -156,10 +182,18 @@ arguments, `1` when a check fails, and `0` when all four pass:
    signature must verify under strict RFC 8032 rules. The Ed25519 key is the
    one the bundle names, so this shows which Ed25519 key signed the anchor,
    not that the key is trusted.
+5. **Consistency / anchoring.** VALID requires the caller's pinned anchor
+   (`--anchor <size>:<root>`): the carried `anchor_size`/`anchor_root`
+   must match it exactly (`anchor_mismatch` otherwise — a bundle is never
+   "valid under its own anchor") and the proof must fold from the pinned
+   anchor to the signed root, envelope digest recomputed. No pin
+   (`no_anchor_pin`), no proof (`no_consistency_proof`), or a legacy v6
+   bundle (`legacy_v6_no_consistency_proof`) is UNANCHORED, exit `3`.
 
 The SLH-DSA check uses a static, present-time pin: the verifier has no key
 validity windows, so it does not show that the key was authorised at
-`signed_at_unix`. External timestamps over `anchor_hash.value_hex` (RFC 3161,
+`signed_at_unix`, which is signer-claimed time (Slice 3 H2) and is
+labelled claimed-time in every verdict. External timestamps over `anchor_hash.value_hex` (RFC 3161,
 Rekor, OpenTimestamps; `docs/court-evidence.md` §3) are checked separately.
 
 A record's inclusion under a checkpoint uses the same signature with the
@@ -177,5 +211,7 @@ trimming whitespace invalidates the signature. So:
 - explicit scope and shard, so a shard snapshot cannot pass as a node-wide checkpoint;
 - the `*doc` fields are documentation only and take part in no digest.
 
-An incompatible change bumps the schema version, and producer and verifiers
-refuse mixed versions.
+An incompatible change bumps the schema version. The one deliberate
+mixed-version case is v6: it remains checkable for what it actually
+proves, as UNANCHORED, because court-evidence bundles already exported
+should not become unverifiable — but it can never print VALID.

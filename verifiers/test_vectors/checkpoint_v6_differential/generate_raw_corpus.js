@@ -154,8 +154,8 @@ function mustReplace(s, from, to) {
 }
 
 // ---- Positives / pin encoding (P5, P6, P7) ----
-add("P5", "B", "substitute-bundle-from-vectors", rawBundle, "ACCEPT",
-  "exit 0", "SUBSTITUTE for producer-captured bundle: assembled from checkpoint_v6_vectors.json base + Ed25519 anchor sealing (secret fill(9)) exactly as test_verify_checkpoint.js; NOT captured from a running node.");
+add("P5", "B", "substitute-bundle-from-vectors", rawBundle, "UNANCHORED",
+  "exit 3, legacy v6 bundle verifies as UNANCHORED (Phase 3 PR-5)", "SUBSTITUTE for producer-captured bundle: assembled from checkpoint_v6_vectors.json base + Ed25519 anchor sealing (secret fill(9)) exactly as test_verify_checkpoint.js; NOT captured from a running node.");
 add("P6", "C", "valid-format3-evidence", rawEvidence, "ACCEPT",
   "exit 0 per plan; see note",
   "Valid format-3 evidence from canonicalization_checkpoint_v6_evidence.json. KNOWN CLI BLOCKER: verify-canonicalization is a composite (RISC Zero receipt + evidence); the only committed receipt fixture's canonical_digest != leaf value_hash 0xAA*32, so the CLI cannot ACCEPT this evidence with any available receipt and is expected to REJECT at the value_hash step for receipt reasons, not evidence reasons. Library-level accept is covered by the repo unit test inclusion_under_signed_root_accepts_the_committed_digest.");
