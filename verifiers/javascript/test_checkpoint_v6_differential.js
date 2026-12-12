@@ -129,7 +129,15 @@ try {
 
   // --- Layer B: verify.js CLI verdicts (exit 0/1/2/3) ---
   const verdictOf = (status) =>
-    status === 0 ? "ACCEPT" : status === 1 ? "REJECT" : status === 2 ? "MALFORMED" : status === 3 ? "UNANCHORED" : "ERROR";
+    status === 0
+      ? "ACCEPT"
+      : status === 1
+        ? "REJECT"
+        : status === 2
+          ? "MALFORMED"
+          : status === 3
+            ? "UNANCHORED"
+            : "ERROR";
   for (const exp of manifest.fixtures.filter((f) => f.layer === "B")) {
     const file = path.join(workDir, "corpus_raw", exp.file);
     const bytes = fs.readFileSync(file);
