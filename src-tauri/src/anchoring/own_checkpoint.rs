@@ -781,7 +781,7 @@ fn retain_verified(
     limit: usize,
     verify: impl Fn(&OwnCheckpointRow) -> Result<(), String>,
 ) -> Vec<OwnCheckpointRow> {
-    let mut kept = Vec::with_capacity(limit.min(candidates.len()));
+    let mut kept = Vec::new();
     for candidate in candidates {
         if kept.len() >= limit {
             break;
