@@ -358,15 +358,36 @@ for the API.
   Add `--remove` to delete the rules.
 - **`scripts/firewall-peer-windows.ps1`** — the host's Windows firewall. Run it
   as Administrator; it makes SSH (port 22) the only ingress, keeps Postgres
-  closed, and prints the tunnel and key commands for the buddy. Add `-Remove`
-  to delete the rules.
+  closed, and prints the forwarding-only account, restricted-key, sshd
+  `Match` block, host-fingerprint, tunnel and key commands for the buddy.
+  Add `-Remove` to delete the rules.
+
+The buddy authenticates as a dedicated forwarding-only account,
+`olympus-buddy` — never the operator's own account. Its key carries
+`restrict,port-forwarding,permitopen="127.0.0.1:8001",permitopen="localhost:8001",command="exit"`
+authorized_keys options and an sshd `Match User olympus-buddy` block
+(`AllowTcpForwarding local`, `PermitOpen 127.0.0.1:8001 localhost:8001`,
+`PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no`,
+`ForceCommand`), so the credential cannot open a shell, PTY, agent/X11
+forward, scp/sftp session, or a forward to Postgres or any other port.
+Before first connect the buddy compares the presented host key's
+fingerprint (`ssh-keygen -lf` on a temp file) with the fingerprint the
+host shared out of band; blind `ssh-keyscan` appends to `known_hosts` are
+forbidden. `scripts/check-buddy-tunnel.mjs` regression-checks that the
+shipped setup keeps these restrictions.
+
+Migration: remove the old unrestricted buddy key from the operator
+account's `authorized_keys` (or `administrators_authorized_keys`), rotate
+it if it was ever shared, and re-issue access only through
+`olympus-buddy`.
 
 The node binds its API to `127.0.0.1` and rejects a `Host` header that is not a
 loopback name (`localhost`, `127.0.0.1` or `::1`), so give the buddy a tunnel
 to a local port and use that port in the URL:
 
 ```bash
-ssh -N -L 18001:localhost:8001 <you>@<your-tailscale-ip>
+ssh -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ForwardX11=no \
+  -o RequestTTY=no -N -L 18001:localhost:8001 olympus-buddy@<your-tailscale-ip>
 ```
 
 These files are demo tooling, not a production deployment.
