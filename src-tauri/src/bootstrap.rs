@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::api::middleware::auth::blake3_key_hash;
+use crate::keychain_service::{service_for_identifier, BJJ_KEYCHAIN_ACCOUNT};
 use crate::zk::witness::baby_jubjub::BabyJubJubPubKey;
 
 pub(crate) const SYSTEM_USER_ID: &str = "00000000-0000-0000-0000-000000000001";
@@ -47,7 +48,9 @@ impl FreshlyGenerated {
     }
 }
 
-pub async fn run(pool: &PgPool) -> Option<BootstrapResult> {
+/// `app_identifier` selects the OS-keychain namespace. `None` disables
+/// OS-keychain access for headless and test callers.
+pub async fn run(pool: &PgPool, app_identifier: Option<&str>) -> Option<BootstrapResult> {
     if let Err(e) = ensure_system_user(pool).await {
         tracing::warn!("bootstrap: system user: {e}");
     }
@@ -56,7 +59,7 @@ pub async fn run(pool: &PgPool) -> Option<BootstrapResult> {
     // authority private key (see api/middleware/auth.rs::
     // derive_api_key_from_bjj). So the BJJ key has to be loaded or
     // generated first.
-    let bjj = match ensure_bjj_authority(pool).await {
+    let bjj = match ensure_bjj_authority(pool, app_identifier).await {
         Ok(result) => Some(result),
         Err(e) => {
             tracing::warn!("bootstrap: BJJ authority: {e}");
@@ -210,7 +213,10 @@ async fn ensure_system_api_key(
     Ok(Some(raw_key))
 }
 
-async fn ensure_bjj_authority(pool: &PgPool) -> Result<BootstrapResult, String> {
+async fn ensure_bjj_authority(
+    pool: &PgPool,
+    app_identifier: Option<&str>,
+) -> Result<BootstrapResult, String> {
     // Audit M-7 (BJJ authority key persistence policy — v0.9 decision:
     // env-only): `OLYMPUS_BJJ_AUTHORITY_KEY` is the single persistence
     // surface for the federation/SBT signing identity. The decision
@@ -309,68 +315,17 @@ async fn ensure_bjj_authority(pool: &PgPool) -> Result<BootstrapResult, String> 
     // unreachable there) to keep it dead. A production key must never be
     // readable from — or writable to — the OS keychain by Olympus.
     if !is_production {
-        match bjj_keychain_get().await {
-            Ok(Some(hex_str)) => match hex::decode(hex_str.trim()) {
-                Ok(bytes) if bytes.len() == 32 => {
-                    let mut key = [0u8; 32];
-                    key.copy_from_slice(&bytes);
-                    match BabyJubJubPubKey::from_private(&key) {
-                        Ok(pubkey) => {
-                            // Same trust-anchor guard as the dev-secret path below:
-                            // if a pubkey is already persisted, refuse a keychain
-                            // key that derives to a different one. A stale or
-                            // corrupt keychain entry must not silently switch the
-                            // signing authority out from under existing SBTs.
-                            match stored_authority_pubkey(pool).await {
-                                Ok(Some((stored_x, stored_y)))
-                                    if fr_to_decimal(&pubkey.x) != stored_x
-                                        || fr_to_decimal(&pubkey.y) != stored_y =>
-                                {
-                                    tracing::error!(
-                                    "bootstrap: keychain BJJ key derives to a different pubkey \
-                                     than the one persisted in account_signing_keys — refusing \
-                                     to use it. Clear the keychain entry or the DB row to resolve."
-                                );
-                                    return Err(
-                                        "BJJ keychain-key/pubkey mismatch: derived pubkey \
-                                     does not match the persisted (x, y)."
-                                            .into(),
-                                    );
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        "bootstrap: could not verify keychain BJJ key against DB \
-                                     ({e}) — ignoring keychain entry"
-                                    );
-                                    // Fall through to the DB / generate tiers.
-                                    key.fill(0);
-                                }
-                                Ok(_) => {
-                                    // Matching or absent — the helper is
-                                    // idempotent and only writes when the
-                                    // registry has no row for this key yet.
-                                    ensure_authority_registry_row(pool, &pubkey, None).await?;
-                                    tracing::info!(
-                                        "bootstrap: BJJ authority loaded from OS keychain"
-                                    );
-                                    return Ok(BootstrapResult {
-                                        bjj_authority_key: key,
-                                        bjj_authority_pubkey: pubkey,
-                                        credential_pq_key: None,
-                                        freshly_generated: FreshlyGenerated::default(),
-                                    });
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!("bootstrap: keychain BJJ key derivation failed: {e}")
-                        }
+        if let Some(identifier) = app_identifier {
+            let service = service_for_identifier(identifier);
+            match bjj_keychain_get(&service).await {
+                Ok(Some(hex_str)) => {
+                    if let Some(result) = adopt_keychain_bjj(pool, &hex_str).await? {
+                        return Ok(result);
                     }
                 }
-                _ => tracing::warn!("bootstrap: keychain BJJ key has unexpected format — ignoring"),
-            },
-            Ok(None) => {} // not yet stored
-            Err(e) => tracing::debug!("bootstrap: keychain unavailable: {e}"),
+                Ok(None) => {}
+                Err(e) => tracing::debug!("bootstrap: keychain unavailable: {e}"),
+            }
         }
     }
 
@@ -468,8 +423,11 @@ async fn ensure_bjj_authority(pool: &PgPool) -> Result<BootstrapResult, String> 
     // production's single persistence surface, so production must never write
     // key material to the OS keychain either.
     if !is_production {
-        if let Err(e) = bjj_keychain_set(&key_hex).await {
-            tracing::warn!("bootstrap: could not save BJJ key to OS keychain: {e}");
+        if let Some(identifier) = app_identifier {
+            let service = service_for_identifier(identifier);
+            if let Err(e) = bjj_keychain_set(&service, &key_hex).await {
+                tracing::warn!("bootstrap: could not save BJJ key to OS keychain: {e}");
+            }
         }
     }
 
@@ -1095,17 +1053,78 @@ use crate::zk::proof::fr_to_decimal;
 // the Tokio runtime. Failures are always non-fatal: the caller falls through
 // to the next persistence tier (env var → keychain → DB dev column → generate).
 
-// `pub(crate)` so the keychain IPC commands in `commands/keychain.rs` can
-// fence this reserved account off from the renderer (a single source of
-// truth prevents the name drifting between the writer here and the guard
-// there).
-pub(crate) const BJJ_KEYCHAIN_ACCOUNT: &str = "bjj_authority_key";
-const KEYCHAIN_SERVICE: &str = "olympus-desktop";
+/// Validate a BJJ key read from the OS keychain against the persisted
+/// authority and adopt it. Returns `Ok(None)` when the entry is unusable and
+/// the caller should fall through to the next persistence tier.
+async fn adopt_keychain_bjj(
+    pool: &PgPool,
+    hex_str: &str,
+) -> Result<Option<BootstrapResult>, String> {
+    let bytes = match hex::decode(hex_str.trim()) {
+        Ok(bytes) if bytes.len() == 32 => bytes,
+        _ => {
+            tracing::warn!("bootstrap: keychain BJJ key has unexpected format — ignoring");
+            return Ok(None);
+        }
+    };
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&bytes);
+    let pubkey = match BabyJubJubPubKey::from_private(&key) {
+        Ok(pubkey) => pubkey,
+        Err(e) => {
+            tracing::warn!("bootstrap: keychain BJJ key derivation failed: {e}");
+            return Ok(None);
+        }
+    };
 
-async fn bjj_keychain_get() -> Result<Option<String>, String> {
-    tokio::task::spawn_blocking(|| {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, BJJ_KEYCHAIN_ACCOUNT)
-            .map_err(|e| e.to_string())?;
+    // Same trust-anchor guard as the dev-secret path: if a pubkey is already
+    // persisted, refuse a keychain key that derives to a different one. A
+    // stale or corrupt keychain entry must not silently switch the signing
+    // authority out from under existing SBTs.
+    match stored_authority_pubkey(pool).await {
+        Ok(Some((stored_x, stored_y)))
+            if fr_to_decimal(&pubkey.x) != stored_x || fr_to_decimal(&pubkey.y) != stored_y =>
+        {
+            tracing::error!(
+                "bootstrap: keychain BJJ key derives to a different pubkey than the one \
+                 persisted in account_signing_keys — refusing to use it. Clear the keychain \
+                 entry or the DB row to resolve."
+            );
+            Err(
+                "BJJ keychain-key/pubkey mismatch: derived pubkey does not match the \
+                 persisted (x, y)."
+                    .into(),
+            )
+        }
+        Err(e) => {
+            tracing::warn!(
+                "bootstrap: could not verify keychain BJJ key against DB ({e}) — ignoring \
+                 keychain entry"
+            );
+            // Fall through to the DB / generate tiers.
+            key.fill(0);
+            Ok(None)
+        }
+        Ok(_) => {
+            // Matching or absent — the helper is idempotent and only writes
+            // when the registry has no row for this key yet.
+            ensure_authority_registry_row(pool, &pubkey, None).await?;
+            tracing::info!("bootstrap: BJJ authority loaded from OS keychain");
+            Ok(Some(BootstrapResult {
+                bjj_authority_key: key,
+                bjj_authority_pubkey: pubkey,
+                credential_pq_key: None,
+                freshly_generated: FreshlyGenerated::default(),
+            }))
+        }
+    }
+}
+
+async fn bjj_keychain_get(service: &str) -> Result<Option<String>, String> {
+    let service = service.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let entry =
+            keyring::Entry::new(&service, BJJ_KEYCHAIN_ACCOUNT).map_err(|e| e.to_string())?;
         match entry.get_password() {
             Ok(val) => Ok(Some(val)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -1116,11 +1135,12 @@ async fn bjj_keychain_get() -> Result<Option<String>, String> {
     .unwrap_or_else(|e| Err(format!("spawn_blocking: {e}")))
 }
 
-async fn bjj_keychain_set(hex_key: &str) -> Result<(), String> {
+async fn bjj_keychain_set(service: &str, hex_key: &str) -> Result<(), String> {
+    let service = service.to_owned();
     let hex_key = hex_key.to_owned();
     tokio::task::spawn_blocking(move || {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, BJJ_KEYCHAIN_ACCOUNT)
-            .map_err(|e| e.to_string())?;
+        let entry =
+            keyring::Entry::new(&service, BJJ_KEYCHAIN_ACCOUNT).map_err(|e| e.to_string())?;
         entry.set_password(&hex_key).map_err(|e| e.to_string())
     })
     .await

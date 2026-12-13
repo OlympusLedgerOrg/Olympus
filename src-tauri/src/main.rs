@@ -14,6 +14,7 @@ mod env;
 mod federation;
 mod ingest_provenance;
 mod integrity;
+mod keychain_service;
 mod mmd;
 mod quorum;
 mod routes;
@@ -76,11 +77,13 @@ fn main() {
             // Phase 3: hand DB connect / bootstrap / key resolution / crons /
             // federation bring-up / server::start to a dedicated Tokio
             // runtime thread, so the setup hook itself never blocks on it.
+            // The app identifier scopes the OS-keychain namespace.
+            let app_identifier = app.config().identifier.clone();
             let (tx, rx) = std::sync::mpsc::channel::<startup::StartupBringupResult>();
             std::thread::spawn(move || {
                 tokio::runtime::Runtime::new()
                     .expect("tokio runtime")
-                    .block_on(run_server_bringup(app_data_dir, tx));
+                    .block_on(run_server_bringup(app_data_dir, app_identifier, tx));
             });
 
             // Phase 4: register the managed state the app depends on, up
