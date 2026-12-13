@@ -16,8 +16,8 @@
   is a wire-version hard cutover, not an additive field; the witnessed
   verdict is a distinct label (`VALID_WITNESSED`); the credential
   cosign door shares the responder policy; the Python SBT-quorum wrapper
-  ships with the caps work; required-mode witnesses are operator-listed
-  per shard; cost budgets T1–T6 are acceptance budgets, measured in
+  ships with the caps work; required-mode witnesses are one node-wide
+  operator-listed set (shards override mode and threshold only); cost budgets T1–T6 are acceptance budgets, measured in
   PR-1/PR-3/PR-4.
 
 ## Context
@@ -93,9 +93,12 @@ Rust/JS/Python ports) require:
 
 Offline, every non-origin roster member must be trusted, so a grafted
 roster counts but never anchors (`roster_not_subset_of_trusted`). In
-federation the roster must exactly match the pin
-(`roster_pin_mismatch`). A blocked or removed witness no longer
-anchors. The bare count survives only as
+federation, where the node holds a pin for the checkpoint (the
+producer, for its own checkpoints), the roster must exactly match it
+(`roster_pin_mismatch`); a receiver judging a peer's checkpoint holds
+no pin for it and applies the subset rule against its own trusted set.
+A witness whose active peer record is blocked, or that was removed and
+not re-added, no longer anchors. The bare count survives only as
 `count_checkpoint_quorum_v3_approvals_unanchored`, documented
 non-authoritative and used for collection bookkeeping.
 
@@ -135,8 +138,12 @@ itself anchored.
   never auto-block. Required mode prefers stall over unwitnessed
   advance; witness downtime holds the shard's anchored tip, visibly.
 
-Mode, threshold, and witness configuration are validated together;
-an invalid combination fails startup in every binary. Required-mode
+Mode, threshold, and witness configuration are validated together:
+an invalid environment combination fails startup in every binary, and
+the per-shard admin endpoints refuse an override that would make an
+invalid combination with the environment. A stored override that the
+environment later invalidates fails closed at verification time
+(required mode quarantines pending witness). Required-mode
 witnesses are operator-listed (Q7), plus the local key.
 
 **Bootstrap rule:** a node only cosigns checkpoints it has itself

@@ -92,7 +92,7 @@ Status reflects the v0.10 tree:
 | **H-10** | Federation admin routes need `AuthenticatedKey` + admin scope | **Addressed** | `federation::api` admin handlers (peer add/remove/trust, identity rotate) take the `AuthenticatedKey` extractor and call `require_admin` (admin scope) before any work; the Tor-exposed `tor_router` is a separate router that cannot reach the admin paths. |
 | **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v7 requires the append witness for the newest leaf. The receiver folds the signed prior root and the snapshot root from it and checks the leaf position against the signed tree size before storage. |
 | **H-12 / F-3** | Equivocation auto-block weaponisation | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` is default-on for proven equivocation only (decision D3, flipped in Phase 3 PR-3): signature-verified same-size/same-timestamp conflict, or a signed root conflicting with the pinned anchor at its size. The signature gate runs before classification, so a forged push naming a peer key is rejected and cannot block that peer, and a bad or missing consistency proof quarantines instead of blocking. Set it to `0` to opt out. |
-| **Checkpoint wire v6** | Fork splice / unanchored acceptance | **Addressed** | Wire v6 carries a format-3 checkpoint (ADR-0048 step 4) plus an optional consistency-proof envelope. It must verify under the key pinned for the peer at registration, and it is `anchored_accepted` only if it extends the operator's pinned anchor under a verifying consistency proof (or the contiguous append witness). Everything else quarantines labelled or is proven equivocation; only anchored rows anchor, cosign, or serve as latest. Wire v5 and older are refused by name (hard cutover, decision D4). |
+| **Checkpoint wire v6** | Fork splice / unanchored acceptance | **Addressed** | Wire v6 carries a format-3 checkpoint (ADR-0048 step 4) plus an optional consistency-proof envelope. It must verify under the key pinned for the peer at registration, and it is `anchored_accepted` only if it extends the operator's pinned anchor under a verifying consistency proof (or the contiguous append witness). Everything else quarantines labelled or is proven equivocation; only anchored rows anchor, cosign, or serve as latest. Wire v5 and older are refused by name (hard cutover, decision D4). Wire v7 (ADR-0051) keeps these rules, adds the witness envelope, and is itself a hard cutover: v6 is now refused by name too. |
 | **Cryptographic peer identity** | Duplicate keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | A peer's checkpoint identity is its SLH-DSA key ID, unique among active peer rows (migration 0070; the BJJ identity stays unique too, migration 0051). Checkpoints persist the signer's key ID, equivocation and advisory locks key on key ID+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
 | **Verified replay fast path** | A replay could bypass a mandatory check | **Addressed** | The receiver verifies all v6 evidence before looking up the authenticated statement. An exact statement replay reuses the existing row and reports `replayed=true`. |
 
@@ -409,9 +409,11 @@ approvals from independent operators. Set
 collects nothing), or per shard with
 `PATCH /admin/shards/{shard_id}/checkpoint-quorum-threshold`. Each gossip round, after pushing its newest checkpoint, the node:
 
-1. Pins `(M, roster)` once for that checkpoint. The roster is its own
-   checkpoint key plus trusted peers' pinned keys, capped at 16 distinct
-   members (`2 <= M <= N <= 16`); a larger federation pins a deterministic
+1. Pins `(M, roster)` once for that checkpoint. When
+   `OLYMPUS_CHECKPOINT_QUORUM_WITNESSES` lists witnesses, the roster is
+   that list plus its own checkpoint key; otherwise it is its own key plus
+   trusted peers' pinned keys. Either way it is capped at 16 distinct
+   members (`2 <= M <= N <= 16`), and a larger set pins a deterministic
    witness subset including this node. With fewer than two keys, or `M`
    larger than the roster, nothing is pinned and the next round tries again.
    A legacy pin over the cap is retained as evidence and never truncated,
