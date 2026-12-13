@@ -3,6 +3,12 @@
 **Status:** Draft for review. Extends **ADR-0029** (visual-text-region-redaction;
 Phase A complete). Not yet an ADR amendment — this is the pre-implementation plan.
 
+**Preview surface:** the all-pages viewer and click-a-word selection are planned
+separately in
+[`redaction-preview-all-pages-word-level.md`](redaction-preview-all-pages-word-level.md)
+(draft, 2026-12-12) so this document can stay about the segmenter and
+placements.
+
 **Goal:** Let a user *render a committed PDF and drag a box over the region they
 want to hide*, instead of guessing raw object numbers. Make signature/stamp/image
 redaction feel like Adobe today, and lay the path to true sub-page text redaction.
