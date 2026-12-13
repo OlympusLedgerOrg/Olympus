@@ -120,6 +120,13 @@ export function PdfWordSelect({
   useEffect(() => {
     if (docState.status !== "ready") return;
     let cancelled = false;
+    // pdf.js refuses a second render on a canvas while the first is in flight
+    // ("Cannot use the same canvas during multiple render() operations"). The
+    // one canvas is reused for every page, so a page change — or React's
+    // development double-effect — must cancel the old task, not only ignore its
+    // result: an uncancelled task leaves the canvas unusable and the preview
+    // stuck on the previous page.
+    let task: { cancel(): void } | null = null;
 
     (async () => {
       try {
@@ -141,16 +148,23 @@ export function PdfWordSelect({
           setRenderError("canvas 2d context unavailable");
           return;
         }
-        await pdfPage.render({ canvas, canvasContext: ctx, viewport }).promise;
+        const renderTask = pdfPage.render({ canvas, canvasContext: ctx, viewport });
+        task = renderTask;
+        await renderTask.promise;
         if (cancelled) return;
         setRenderError(null);
       } catch (e) {
-        if (!cancelled) setRenderError(messageOf(e));
+        // A cancelled task rejects; that is the expected way to stop a stale
+        // render, not a failure to report.
+        if (!cancelled && !(e instanceof Error && e.name === "RenderingCancelledException")) {
+          setRenderError(messageOf(e));
+        }
       }
     })();
 
     return () => {
       cancelled = true;
+      task?.cancel();
     };
   }, [docState, page]);
 

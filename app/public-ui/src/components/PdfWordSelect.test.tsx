@@ -12,7 +12,7 @@ vi.mock("../lib/api", async (importOriginal) => {
   return { ...actual, getPageWords: getPageWordsMock };
 });
 
-const renderPage = vi.fn(() => ({ promise: Promise.resolve() }));
+const renderPage = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }));
 const getViewport = vi.fn(({ scale }: { scale: number }) => ({
   width: 612 * scale,
   height: 792 * scale,
