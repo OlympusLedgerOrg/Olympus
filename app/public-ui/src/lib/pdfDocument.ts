@@ -9,15 +9,16 @@
  *
  *  * **Dynamic import.** pdf.js stays out of the main bundle and out of jsdom's
  *    way in tests.
- *  * **Same-origin worker.** The Tauri CSP is `script-src 'self'`; a `blob:`
- *    worker would be refused. The worker URL is bundled (`?url`) and served
- *    same-origin.
+ *  * **Same-origin worker.** The Tauri CSP is `script-src 'self'
+ *    'wasm-unsafe-eval'`, which allows no `blob:`, so a `blob:` worker would be
+ *    refused. The worker URL is bundled (`?url`) and served same-origin.
  *  * **A copy of the bytes.** The worker may transfer/detach the buffer it is
  *    given, and the caller's buffer is also used for hashing and the page-words
  *    request, so it must survive.
  *
- * Display only, never a trust boundary (ADR-0029 §5): pdf.js draws pixels for a
- * human to point at, and Rust decides what a document commits to.
+ * Display only, never a trust boundary (ADR-0029, Security & invariants):
+ * pdf.js draws pixels for a human to point at, and Rust decides what a document
+ * commits to.
  */
 
 /** The slice of the pdf.js page proxy the preview surfaces use. */

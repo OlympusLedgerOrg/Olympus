@@ -13,7 +13,8 @@
  * its own rules, so deriving a committed id from text order in JS would silently
  * hide the wrong word when the orders diverge. `POST /redaction/page-words`
  * returns `{ segmentId, x, y, w, h }` per word, and a click toggles exactly that
- * id (ADR-0029 §5: a renderer can mislead a human, never change the cut).
+ * id (ADR-0029, Security & invariants: a renderer can mislead a human, never
+ * change the cut).
  *
  * **Coordinates** are ADR-0037 normalized page space: origin bottom-left of the
  * displayed page, y up, `/Rotate` already applied. pdf.js draws the page with

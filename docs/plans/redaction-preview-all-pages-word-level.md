@@ -165,8 +165,9 @@ point at them. A wrong box misleads; a missing one only costs a nicety.
 - No crypto in TypeScript; the frontend hashes and signs nothing.
 - Over-redaction is surfaced before commit: the selection list, the selected
   count and the warnings stay visible next to the preview.
-- A shared content object used by two pages cannot be half-hidden; the UI warns
-  when the same `segmentId` appears on more than one page.
+- A shared content object used by two pages cannot be half-hidden; the UI
+  should warn when the same `segmentId` appears on more than one page (not yet
+  implemented, see §5).
 
 ## 7. Limits
 
