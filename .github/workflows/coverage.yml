@@ -153,6 +153,50 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.8.7
 
+      # The workspace tests boot embedded PostgreSQL, so without this step the
+      # job downloads the package from Maven Central in the same minutes as
+      # ci.yml's PostgreSQL jobs. Runners share egress, and Maven answers that
+      # burst with `429 Too Many Requests` on both of pg_embed's hosts: PRs
+      # #2129 and #2142 lost this job to it (every `api_db` harness test fails,
+      # so no coverage.json is written and the upload step fails too).
+      #
+      # Same key as `pg-embed-warm` in ci.yml, which keeps `main`'s entry
+      # resident (rationale there). Restore only: that job owns the entry. A hit
+      # is no more trusted than a download, because pg_embed re-hashes the cached
+      # archive against the SHA-256 pinned in `pg-embed-local/src/pg_fetch.rs`
+      # and rejects a tree that is writable or owned by another user.
+      - name: Restore embedded PostgreSQL binaries
+        id: pg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/pg-embed
+          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
+
+      # On a miss (a PR that changes pg_fetch.rs, or an evicted entry), fetch
+      # once here the way `pg-embed-warm` does, so a 429 is retried with a
+      # backoff measured in minutes instead of failing the whole test run.
+      # Only a 429 is retried; any other failure, a digest mismatch included,
+      # fails at once.
+      - name: Fetch and verify PostgreSQL (cache miss)
+        if: steps.pg-cache.outputs.cache-hit != 'true'
+        run: |
+          set -uo pipefail
+          args=(--locked --manifest-path pg-embed-local/Cargo.toml
+            --lib --no-default-features --features rt_tokio)
+          cargo test "${args[@]}" --no-run || exit 1
+          log="$RUNNER_TEMP/pg-fetch.log"
+          for delay in 30 60 120 0; do
+            if cargo test "${args[@]}" -- --ignored --exact \
+              pg_access::tests::acquire_twice_reuses_the_published_cache 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -q 'HTTP 429' "$log" || [ "$delay" = 0 ]; then
+              exit 1
+            fi
+            echo "Maven Central rate-limited the fetch (HTTP 429); retrying in ${delay} s"
+            sleep "$delay"
+          done
+
       - name: cargo llvm-cov (workspace, default features = prover + zk-test-utils)
         # `zk-test-utils` is needed because tests/zk_prove_existence.rs
         # declares it under `required-features` (audit M-5 gating of the
