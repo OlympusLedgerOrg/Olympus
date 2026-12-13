@@ -25,7 +25,8 @@ use crate::zk::segment::SegmentFormat;
 
 use super::manifest::{load_object_manifest, ManifestSelector};
 use super::types::{
-    err, require_redact_scope, ApiError, RedactionDescribeRequest, RedactionDescribeResponse,
+    err, normalize_content_hash, require_redact_scope, ApiError, RedactionDescribeRequest,
+    RedactionDescribeResponse,
 };
 
 /// The formats this endpoint can describe, for the rejection message. Built from
@@ -58,13 +59,7 @@ pub(crate) async fn describe_redaction(
 ) -> Result<Json<RedactionDescribeResponse>, ApiError> {
     require_redact_scope(&auth)?;
 
-    let content_hash = body.content_hash.trim().to_lowercase();
-    if content_hash.len() != 64 || !content_hash.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "content_hash must be a 64-character hex string.",
-        ));
-    }
+    let content_hash = normalize_content_hash(&body.content_hash)?;
 
     let original = STANDARD.decode(body.original_base64.trim()).map_err(|e| {
         err(

@@ -39,7 +39,7 @@ use super::redact::perform_redaction;
 use super::staging::{
     manifest_version_digest, RedactionError, RedactionStageRequest, RedactionWarning,
 };
-use super::types::{err, require_redact_scope, ApiError};
+use super::types::{err, normalize_content_hash, require_redact_scope, ApiError};
 
 /// Shared upload identity for all three ADR-0037 endpoints: the caller always
 /// ships the committed original bytes (Olympus does not retain uploaded
@@ -124,13 +124,7 @@ pub(crate) async fn get_page_objects(
 ) -> Result<Json<PageObjectsResponse>, ApiError> {
     require_redact_scope(&auth)?;
 
-    let content_hash = body.content_hash.trim().to_lowercase();
-    if content_hash.len() != 64 || !content_hash.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "content_hash must be a 64-character hex string.",
-        ));
-    }
+    let content_hash = normalize_content_hash(&body.content_hash)?;
 
     let original = decode_original(&body.doc.original_base64)?;
     let actual = blake3::hash(&original).to_hex().to_string();
@@ -218,13 +212,7 @@ pub(crate) async fn stage_redaction(
 ) -> Result<Json<StageRedactionResponse>, ApiError> {
     require_redact_scope(&auth)?;
 
-    let content_hash = body.content_hash.trim().to_lowercase();
-    if content_hash.len() != 64 || !content_hash.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "content_hash must be a 64-character hex string.",
-        ));
-    }
+    let content_hash = normalize_content_hash(&body.content_hash)?;
 
     let original = decode_original(&body.doc.original_base64)?;
     let actual = blake3::hash(&original).to_hex().to_string();
@@ -341,13 +329,7 @@ pub(crate) async fn commit_redaction(
 ) -> Result<Json<super::types::RedactionRedactResponse>, ApiError> {
     require_redact_scope(&auth)?;
 
-    let content_hash = body.content_hash.trim().to_lowercase();
-    if content_hash.len() != 64 || !content_hash.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "content_hash must be a 64-character hex string.",
-        ));
-    }
+    let content_hash = normalize_content_hash(&body.content_hash)?;
 
     let original = decode_original(&body.doc.original_base64)?;
     let actual = blake3::hash(&original).to_hex().to_string();

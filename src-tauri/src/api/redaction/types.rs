@@ -20,6 +20,58 @@ pub(crate) fn db_err(e: sqlx::Error) -> ApiError {
     err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
 }
 
+// ── Content-hash guard ───────────────────────────────────────────────────────
+
+/// Exactly 64 ASCII hex digits — the shape of a BLAKE3 digest as this API
+/// spells it. No prefix, no whitespace, either case.
+pub(crate) fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Trim + lowercase a caller-supplied `content_hash`, and refuse it unless it
+/// is 64 hex characters. One definition, so every redaction endpoint answers the
+/// same 422 with the same message for the same bad input.
+pub(crate) fn normalize_content_hash(raw: &str) -> Result<String, ApiError> {
+    let content_hash = raw.trim().to_lowercase();
+    if !is_hex64(&content_hash) {
+        return Err(err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "content_hash must be a 64-character hex string.",
+        ));
+    }
+    Ok(content_hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_hash_guard_normalizes_case_and_keeps_the_422_message() {
+        let hash = "ab".repeat(32);
+        assert_eq!(
+            normalize_content_hash(&format!("  {}  ", hash.to_uppercase())).unwrap(),
+            hash,
+        );
+
+        for bad in [
+            String::new(),
+            "abc".to_string(),
+            hash[..63].to_string(),
+            format!("{hash}z"),
+            "ab".repeat(33),
+        ] {
+            let (status, body) =
+                normalize_content_hash(&bad).expect_err("bad hash must be refused");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                body.0["detail"],
+                "content_hash must be a 64-character hex string."
+            );
+        }
+    }
+}
+
 /// The BN254 scalar field modulus as a `BigUint`, for the V3 bundle's
 /// canonical-range checks (`original_root` / `leaf_hex` / `recipient_id` must be
 /// `< r`).
