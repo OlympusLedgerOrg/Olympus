@@ -1351,7 +1351,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
-    timeout-minutes: 30
+    # A clean run is ~7 min. 45 leaves room for the two 429 re-runs in the
+    # `Integration tests` step (6 min of waiting plus two warm-build runs).
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -1388,11 +1390,40 @@ jobs:
       # Grep for `cache unavailable`, not `rebuilding`: the latter also matches
       # the test *name* `rebuilding_while_this_process_holds_the_cache_is_
       # reported_immediately` in the harness output, which is not a rebuild.
+      #
+      # The cold download can still meet `429 Too Many Requests` on both Maven
+      # hosts, outlasting pg_embed's own ~60 s of retries per host: the runs on
+      # 2026-12-12 for `feat/consistency-gossip-anchoring` and
+      # `fix/claimed-time-split` lost `auth_plain` and `auth_scram` to it while
+      # every other test passed. So the suite is re-run, at most twice and after
+      # a wait of minutes, only when the log shows Maven's own 429 message. Any
+      # other failure fails at once, and the re-run must pass in full.
+      #
+      # Each re-run starts from an empty `~/.cache/pg-embed`, so it exercises
+      # the same cold acquisition path as the first attempt rather than reusing
+      # a tree an earlier attempt managed to publish. The tree is read-only by
+      # design, hence the `chmod` before removing it.
       - name: Integration tests
-        run: >-
-          cargo test --locked --manifest-path pg-embed-local/Cargo.toml
-          --tests --no-default-features --features rt_tokio_migrate
-          -- --test-threads=1 --nocapture
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/pg-embed-integration.log"
+          for delay in 120 240 0; do
+            if cargo test --locked --manifest-path pg-embed-local/Cargo.toml \
+              --tests --no-default-features --features rt_tokio_migrate \
+              -- --test-threads=1 --nocapture 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Fq 'HTTP 429 Too Many Requests fetching PostgreSQL' "$log" \
+              || [ "$delay" = 0 ]; then
+              exit 1
+            fi
+            echo "::warning::Maven Central rate-limited the PostgreSQL download (HTTP 429); re-running the suite from a cold cache in ${delay} s"
+            sleep "$delay"
+            if [ -d ~/.cache/pg-embed ]; then
+              chmod -R u+w ~/.cache/pg-embed
+              rm -rf ~/.cache/pg-embed
+            fi
+          done
 
   # ── Vendored light-poseidon provenance (audit L-20) ──────────────────────────
   # Fails CI if `crates/light-poseidon` has drifted from the upstream pinned
