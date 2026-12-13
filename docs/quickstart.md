@@ -40,7 +40,10 @@ pnpm install --frozen-lockfile
 ### Run in development
 
 Olympus intentionally treats an unset or unrecognized `OLYMPUS_ENV` as
-production, so development mode must be explicit.
+production on stable builds, so development mode must be explicit. Preview
+builds resolve it to a distinct preview mode instead: they start without
+production secrets, but enforce the production security gates and refuse
+development fallbacks — preview is not development.
 
 **Bash / Zsh:**
 

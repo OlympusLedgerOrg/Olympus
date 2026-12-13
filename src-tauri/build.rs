@@ -4,11 +4,13 @@ use std::{env, fs, path::Path};
 /// (docs/archive/preview-release-channel.md §D2).
 ///
 /// `OLYMPUS_RELEASE_CHANNEL` selects which channel this binary reports and,
-/// for `preview`, flips the *default* interpretation of an absent `OLYMPUS_ENV`
-/// from production to development — see `src/env.rs::is_production_on`. That
-/// is the whole reason this stamp exists: a downloaded preview installer is
-/// run by people who will never set an environment variable, and the
-/// fail-closed default would otherwise `exit(2)` before the server binds.
+/// for `preview`, resolves an absent `OLYMPUS_ENV` to the distinct preview
+/// mode — see `src/env.rs::environment_mode_on`. That is the whole reason
+/// this stamp exists: a downloaded preview installer is run by people who
+/// will never set an environment variable, and the stable fail-closed
+/// default would otherwise `exit(2)` at the secret preflight before the
+/// server binds. Preview waives only secret presence; production gates stay
+/// enforced and development fallbacks stay refused.
 ///
 /// Unset — every ordinary developer build, every CI job, and every `v*` tag
 /// build — means `stable`, which keeps the historical fail-closed default
