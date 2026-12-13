@@ -86,7 +86,7 @@ delta = "0.3.32 -> 0.3.33"
 notes = "AI-assisted complete upstream delta review. Security-positive fixes correct an unsound Send implementation, an UnsafeCell compatibility bug, ReadLine exception safety, and a FuturesUnordered iterator allocation leak. No new system capabilities."
 
 [[audits.getrandom]]
-who = "Claude <noreply@anthropic.com>"
+who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
 delta = "0.4.3 -> 0.4.4"
 notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. macOS moves from getentropy to CCRandomGenerateBytes, the CommonCrypto CSPRNG that 0.4.3 already used for iOS, tvOS, watchOS and visionos, with the same call and an error on any non-success status. Adds NuttX and QNX targets, makes Redox use libc getrandom, corrects the esp_idf extern signature, rejects negative WASI error codes, replaces libc::INT_MAX with c_int::MAX, centralizes internal error codes, and removes the unstable extern_impl u32/u64 attribute macros, which Olympus does not use. Linux and Windows paths are unchanged. No new dependencies besides r-efi 7 on UEFI targets."
@@ -116,7 +116,7 @@ delta = "4.1.2 -> 4.1.5"
 notes = "AI-assisted complete upstream delta review through 4.1.5. The new release removes needless borrows in a CLI example and updates the Apple backend to 1.0.1; the backend change correctly preserves two this-device-only access policies. No credential API or system-capability expansion."
 
 [[audits.r-efi]]
-who = "Claude <noreply@anthropic.com>"
+who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
 delta = "6.0.0 -> 7.2.0"
 notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. UEFI type and constant definitions only, compiled only for target_os uefi, which Olympus does not build. Adds GPT, SMBIOS, USB IO, partition-info and component-name protocol definitions, a Display impl for Status, and version 2 of the memory attributes table. The added unsafe tokens are extern efiapi function-pointer type aliases; there are no unsafe blocks, no build script and no dependencies beyond the optional rustc-std-workspace-core."
