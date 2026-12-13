@@ -125,7 +125,9 @@ pub(crate) fn resolve_signing_key(
         )
         .map(Some);
     }
-    if crate::env::is_production() {
+    if !crate::env::allows_development_fallbacks() {
+        // Production and preview: no key file means issuance/revocation
+        // answer 503, never a BJJ-derived development substitute.
         return Ok(None);
     }
     Ok(Some(derive_dev_key(bjj_authority_key)))

@@ -5,11 +5,15 @@ use super::*;
 use std::io::Write;
 
 fn runtime_errors_from(entries: &[(&str, &str)]) -> Vec<String> {
+    runtime_errors_on(crate::env::ReleaseChannel::Stable, entries)
+}
+
+fn runtime_errors_on(channel: crate::env::ReleaseChannel, entries: &[(&str, &str)]) -> Vec<String> {
     let env: std::collections::HashMap<String, String> = entries
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
-    production_runtime_config_errors_with(|name| env.get(name).cloned())
+    production_runtime_config_errors_on(channel, |name| env.get(name).cloned())
 }
 
 fn runtime_warnings_from(entries: &[(&str, &str)]) -> Vec<String> {
@@ -17,7 +21,9 @@ fn runtime_warnings_from(entries: &[(&str, &str)]) -> Vec<String> {
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
-    production_runtime_config_warnings_with(|name| env.get(name).cloned())
+    production_runtime_config_warnings_on(crate::env::ReleaseChannel::Stable, |name| {
+        env.get(name).cloned()
+    })
 }
 
 #[test]
@@ -244,6 +250,68 @@ fn prod_runtime_config_rejects_dev_and_placeholder_values() {
         assert!(
             joined.contains(expected),
             "missing {expected} in errors:\n{joined}"
+        );
+    }
+}
+
+#[test]
+fn preview_unset_env_starts_without_production_secrets() {
+    // Preview double-click: absent/empty/unrecognised OLYMPUS_ENV on the
+    // preview channel waives secret *presence* so the installer starts.
+    for entries in [
+        vec![],
+        vec![("OLYMPUS_ENV", "")],
+        vec![("OLYMPUS_ENV", "staging")],
+    ] {
+        let errors = runtime_errors_on(crate::env::ReleaseChannel::Preview, &entries);
+        assert!(
+            errors.is_empty(),
+            "preview {entries:?} must start without production secrets: {errors:?}"
+        );
+    }
+    // The same absent env on stable remains production and refuses.
+    assert!(!runtime_errors_from(&[]).is_empty());
+    // Explicit production on preview keeps the full secret gate.
+    let errors = runtime_errors_on(
+        crate::env::ReleaseChannel::Preview,
+        &[("OLYMPUS_ENV", "production")],
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("OLYMPUS_ADMIN_KEY")),
+        "explicit production on preview must require secrets: {errors:?}"
+    );
+}
+
+#[test]
+fn preview_still_rejects_dev_only_and_placeholder_config() {
+    // Waiving secret presence must not waive the rest of preflight: dev-only
+    // flags, public-write registration, dev signing key and placeholder
+    // material are refused in preview exactly as in production, and a
+    // present-but-weak secret is validated even though absence is allowed.
+    let errors = runtime_errors_on(
+        crate::env::ReleaseChannel::Preview,
+        &[
+            ("OLYMPUS_ALLOW_PUBLIC_WRITE_REGISTRATION", "1"),
+            ("OLYMPUS_ALLOW_DEV_SIGNING_KEY_BOOTSTRAP", "1"),
+            ("OLYMPUS_DEV_SIGNING_KEY", "true"),
+            ("OLYMPUS_ADMIN_KEY", "short"),
+            (
+                "DATABASE_URL",
+                "postgresql://olympus:example_password@localhost/olympus",
+            ),
+        ],
+    );
+    let joined = errors.join("\n");
+    for expected in [
+        "OLYMPUS_ALLOW_PUBLIC_WRITE_REGISTRATION",
+        "OLYMPUS_ALLOW_DEV_SIGNING_KEY_BOOTSTRAP",
+        "OLYMPUS_DEV_SIGNING_KEY",
+        "OLYMPUS_ADMIN_KEY",
+        "DATABASE_URL",
+    ] {
+        assert!(
+            joined.contains(expected),
+            "preview preflight must reject {expected}:\n{joined}"
         );
     }
 }

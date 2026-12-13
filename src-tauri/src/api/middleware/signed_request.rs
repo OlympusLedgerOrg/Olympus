@@ -295,7 +295,9 @@ fn signed_admin_mutation_enforcement_enabled() -> bool {
         std::env::var("OLYMPUS_REQUIRE_SIGNED_ADMIN_REQUESTS")
             .ok()
             .as_deref(),
-        crate::env::is_production(),
+        // Preview enforces signed-admin exactly as production; only
+        // explicit development/test may run without it.
+        crate::env::enforces_production_gates(),
     )
 }
 

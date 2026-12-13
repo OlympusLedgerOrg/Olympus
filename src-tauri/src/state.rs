@@ -273,15 +273,20 @@ pub fn secret_bytes(secret: &Option<SharedSecret32>) -> Option<&[u8; 32]> {
     secret.as_deref().map(std::ops::Deref::deref)
 }
 
-/// Public wrapper around the crate-private fail-closed `OLYMPUS_ENV`
-/// classifier (`env::is_production`), so callers outside the lib crate — the
-/// `olympus-server` headless binary is a separate crate and cannot reach
-/// `crate::env::is_production` directly — use the same unset/invalid/
-/// unrecognized-treated-as-production semantics as every in-lib call site
-/// (e.g. [`resolve_redaction_blind_secret`], [`resolve_ingest_signing_key`])
-/// instead of a narrower ad hoc literal match.
+/// Public wrapper around the crate-private canonical `OLYMPUS_ENV`
+/// classifier, so callers outside the lib crate — the `olympus-server`
+/// headless binary is a separate crate and cannot reach `crate::env`
+/// directly — use the same mode semantics as every in-lib call site instead
+/// of a narrower ad hoc literal match. True only in full production mode;
+/// preview is not production here.
 pub fn is_production() -> bool {
     crate::env::is_production()
+}
+
+/// True when production security gates are enforced: production and
+/// preview. Only explicit development/test relaxes them.
+pub fn enforces_production_gates() -> bool {
+    crate::env::enforces_production_gates()
 }
 
 /// Resolve the Ed25519 ingest/redaction signing key once at startup.
@@ -306,16 +311,21 @@ pub fn resolve_ingest_signing_key(bjj_authority_key: Option<&[u8; 32]>) -> Optio
         let mut out = [0u8; 32];
         hex::decode_to_slice(s.trim(), &mut out).ok().map(|()| out)
     }
-    for var in ["OLYMPUS_INGEST_SIGNING_KEY", "OLYMPUS_DEV_SIGNING_KEY"] {
-        if let Ok(h) = std::env::var(var) {
-            if let Some(key) = parse_hex32(&h) {
-                return Some(Arc::new(Zeroizing::new(key)));
-            }
+    if let Ok(h) = std::env::var("OLYMPUS_INGEST_SIGNING_KEY") {
+        if let Some(key) = parse_hex32(&h) {
+            return Some(Arc::new(Zeroizing::new(key)));
         }
     }
-    let is_prod = crate::env::is_production();
-    if is_prod {
+    // The dev signing key and the BJJ-derived fallback are explicit
+    // development/test only — preview and production refuse both rather
+    // than sign under a development substitute.
+    if !crate::env::allows_development_fallbacks() {
         return None;
+    }
+    if let Ok(h) = std::env::var("OLYMPUS_DEV_SIGNING_KEY") {
+        if let Some(key) = parse_hex32(&h) {
+            return Some(Arc::new(Zeroizing::new(key)));
+        }
     }
     bjj_authority_key
         .map(derive_dev_ingest_key)
@@ -353,7 +363,7 @@ pub fn resolve_redaction_blind_secret(
             return Some(Arc::new(Zeroizing::new(out)));
         }
     }
-    if crate::env::is_production() {
+    if !crate::env::allows_development_fallbacks() {
         return None;
     }
     bjj_authority_key
@@ -515,6 +525,15 @@ mod secret_resolution_tests {
             .expect("production accepts an explicit blind secret");
         assert_eq!(**resolved, expected);
         assert_ne!(**resolved, derive_redaction_blind_secret(&[7u8; 32]));
+    }
+
+    #[tokio::test]
+    async fn unrecognised_env_refuses_bjj_derived_redaction_blind_secret() {
+        // Only explicit development/test may derive; an unrecognised value
+        // (production on stable, preview on the preview channel) must not.
+        let _env = crate::env::with_olympus_env(Some("staging")).await;
+        let _secret = with_blind_secret(None).await;
+        assert!(resolve_redaction_blind_secret(Some(&[7u8; 32])).is_none());
     }
 
     #[tokio::test]

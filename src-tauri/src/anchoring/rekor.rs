@@ -246,13 +246,13 @@ pub async fn submit_with_signing_key(
                     // pipeline must never surface receipts whose chain of
                     // custody depends solely on trusting an unauthenticated
                     // HTTPS response.
-                    if crate::env::is_production() {
+                    if crate::env::enforces_production_gates() {
                         return Err(resolve_err);
                     }
                     tracing::warn!(
                         error = %resolve_err,
                         "Rekor SET key could not be resolved; storing an unverified receipt \
-                         (dev mode only)"
+                         (explicit development/test only)"
                     );
                     log_set_verification_once(false);
                     false
