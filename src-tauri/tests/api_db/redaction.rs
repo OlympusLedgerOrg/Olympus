@@ -26,6 +26,14 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::multipart::{Form, Part};
 use serde_json::{json, Value};
 
+#[cfg(feature = "textrun-segmenter")]
+use std::collections::HashSet;
+
+#[cfg(feature = "textrun-segmenter")]
+use olympus_tauri_lib::api::redaction::redact::produce_bundle;
+#[cfg(feature = "textrun-segmenter")]
+use olympus_tauri_lib::zk::segment::{segment_document_with, RedactionGranularity, SegmentFormat};
+
 // ── POST /redaction/redact — auth + cheap input guards (no bundle assembly) ────
 
 #[tokio::test]
@@ -697,4 +705,99 @@ async fn page_words_ids_are_the_ids_describe_reports_for_the_same_bytes() {
             "word #{i}: both readers must name the same text"
         );
     }
+}
+
+/// P2-4's automated half: the id a box returns is the id the producer hides,
+/// and the artifact loses that word alone.
+///
+/// The browser gesture and its click→id mapping are covered by
+/// `PdfWordSelect.test.tsx`; the endpoint's own guards are above. This test
+/// joins them to the shipping producer. It calls the producer directly rather
+/// than `/redaction/redact` because the shared test server deliberately does not
+/// resolve a bundle signing key (see `ingest_signing_key_registry.rs`).
+#[cfg(feature = "textrun-segmenter")]
+#[tokio::test]
+async fn redacting_a_page_word_hides_only_that_word() {
+    let h = common::boot().await;
+    // Four words and geometry unlike the other fixtures: the shared database
+    // answers an identical re-upload with 200, not 201, so these bytes are new.
+    let pdf = word_pdf(
+        &[
+            String::from("Hello"),
+            String::from("SECRET"),
+            String::from("World"),
+            String::from("Again"),
+        ],
+        4,
+        10.0,
+        15.0,
+        14.0,
+        "0 0 300 100",
+    );
+    let (content_hash, original_base64) =
+        ingest_word_document(h, pdf.clone(), "page-words-redact-one.pdf").await;
+
+    let page = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/page-words"),
+        &h.api_key,
+        &word_pdf_body(&content_hash, &original_base64, 0),
+    )
+    .await;
+    assert_eq!(page.status(), 200);
+    let page: Value = page.json().await.unwrap();
+    let words = page["words"].as_array().expect("words[]");
+    assert_eq!(words.len(), 4, "{page}");
+    let secret = words
+        .iter()
+        .find(|word| word["text"] == "SECRET")
+        .expect("SECRET has a box");
+    let secret_id = secret["segmentId"].as_u64().expect("segmentId") as u32;
+
+    // The committed bytes at the same granularity produce the same id space;
+    // the producer needs this manifest's format and segment ids, not the
+    // server's blind secret (that only blinds revealed leaves).
+    let manifest = segment_document_with(&pdf, &[7u8; 32], RedactionGranularity::Word)
+        .expect("word segmentation");
+    assert_eq!(manifest.format, SegmentFormat::PdfTextRun);
+    let redacted: HashSet<u32> = [secret_id].into_iter().collect();
+    let (artifact, bundle) =
+        produce_bundle(&pdf, &manifest, &redacted, "1", &[7u8; 32], &[9u8; 32])
+            .expect("shipping producer");
+
+    let text = String::from_utf8_lossy(&artifact);
+    assert!(
+        !text.contains("SECRET"),
+        "the clicked word must be gone from the artifact"
+    );
+    for neighbour in ["Hello", "World", "Again"] {
+        assert!(
+            text.contains(neighbour),
+            "{neighbour} must survive: the cut is one word, not the line"
+        );
+    }
+
+    // The bundle is the other half of the answer: exactly the clicked segment is
+    // marked redacted, its span holds the destruction token, and every other
+    // segment keeps its revealed binding.
+    let clicked = bundle
+        .segments
+        .iter()
+        .find(|segment| segment.segment_id == secret_id)
+        .expect("clicked segment is in the bundle");
+    assert!(clicked.redacted);
+    assert!(clicked.blinding_decimal.is_none());
+    let start = clicked.artifact_offset as usize;
+    let end = start + clicked.artifact_length as usize;
+    assert_eq!(&artifact[start..end], b"REDACTED");
+    assert_eq!(
+        bundle
+            .segments
+            .iter()
+            .filter(|segment| segment.redacted)
+            .count(),
+        1,
+        "only the clicked word may be redacted"
+    );
+    assert_eq!(bundle.segment_count as usize, manifest.segments.len());
 }

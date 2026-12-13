@@ -1,7 +1,8 @@
 # Plan: Redaction Preview — All Pages and Word-Level Selection
 
-**Status:** Draft for review; **P2-1 to P2-3 implemented 2026-12-12**, P1-1/P1-2
-and P2-4 still open. Extends ADR-0029
+**Status:** Draft for review; **P2-1 to P2-3 implemented 2026-12-12**, P2-4's
+automated half on 2026-12-13; P1-1/P1-2 and P2-4's manual fixture check still
+open. Extends ADR-0029
 (A.5-4 render + B-3 word hit-test) and reuses the normalized page-space contract
 of ADR-0037. Companion to [`visual-box-redaction.md`](visual-box-redaction.md),
 which owns the segmenter and placement phases; this document owns only the
@@ -201,7 +202,7 @@ point at them. A wrong box misleads; a missing one only costs a nicety.
 | P2-1 | `zk/pdf_word_boxes.rs`: word rects from the segmenter's own ranges + tests — **done 2026-12-12**; widened the same day to Type0/CID (`/W` + `/DW`, name and embedded CMaps), Type3 (`/FontMatrix`) and the standard-14 metrics when `/Widths` is absent, with 16 unit tests | Rust | L |
 | P2-2 | `POST /redaction/page-words` + caps — **done 2026-12-12** (2,000 words / 256 KiB enforced; page format and page index fail closed; endpoint API tests in `src-tauri/tests/api_db/redaction.rs`). | Rust | M |
 | P2-3 | Word overlay, click-to-toggle, page navigation, omitted/truncated notices — **done 2026-12-12** (frontend tests pass; not yet viewed in the running app) | frontend | M |
-| P2-4 | End-to-end check on a real fixture (`2.pdf`): click one word, redact, confirm only it is gone | manual + test | S |
+| P2-4 | End-to-end check on a real fixture (`2.pdf`): click one word, redact, confirm only it is gone — **automated half done 2026-12-13** (`api_db::redaction::redacting_a_page_word_hides_only_that_word`); the browser pass on `2.pdf` is still open | manual + test | S |
 
 P1 ships alone and helps immediately. P2-1/P2-2 are crypto-adjacent only in the
 sense that they live in `zk/`; they change **no** leaf, id or manifest, and the
@@ -217,6 +218,9 @@ applies if anything reaches those files (it should not).
 - Frontend: viewer renders every page exactly once; clicking a drawn word toggles
   its server id (never an index); an omitted or truncated page shows the message
   and leaves the list usable; selection survives page scroll.
+- **P2-4:** the id a page box returns, fed to the shipping producer, hides
+  exactly that word and leaves its neighbours in the artifact
+  (`api_db::redaction::redacting_a_page_word_hides_only_that_word`).
 - Manual: all pages visible on a 28-page fixture; a redacted word disappears and
   its neighbours stay byte-identical in the artifact.
 
