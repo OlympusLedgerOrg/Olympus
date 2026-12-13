@@ -98,9 +98,10 @@ fn scopes_for_credential_type(credential_type: &str) -> &'static [&'static str] 
 ///       credential_type, issued_at_unix, details)`,
 ///   (b) carry an SLH-DSA-SHA2-256s issuer signature (ADR-0048 step 3)
 ///       whose key ID names a key configured as trusted for
-///       `TrustRole::CredentialAuthority` at `issued_at` (by default this
-///       node's own credential key, which holds every credential role), and
-///       that verifies under it, and
+///       `TrustRole::CredentialAuthority` at `issued_at` *and now* — fresh
+///       acceptance (Slice 3 H2): a credential backdated into a since-closed
+///       window verifies historically and grants no scopes — and that
+///       verifies under it, and
 ///   (c) for a quorum credential, carry an OLY:SBT:QUORUM:V3 quorum that is
 ///       satisfied and anchored by a trusted issuer.
 ///
@@ -195,9 +196,10 @@ pub(crate) async fn resolve_sbt_scopes(
         // (b) The SLH-DSA issuer signature under a trusted key. A row with
         // no signature, an untrusted or out-of-window key, or a bad
         // signature grants nothing.
-        if !crate::api::credentials::pq::verify(
+        if !crate::api::credentials::pq::verify_fresh_issue(
             &r.commit_id,
-            crate::api::credentials::pq::Statement::Issue { issued_at_unix },
+            issued_at_unix,
+            chrono::Utc::now().timestamp(),
             r.issued_pq_signature.as_deref(),
         ) {
             tracing::warn!(
@@ -212,9 +214,10 @@ pub(crate) async fn resolve_sbt_scopes(
         // anchors that exact roster. Row existence and a single issuer
         // signature are insufficient.
         if let Some(threshold) = r.quorum_threshold {
-            let quorum = crate::api::credentials::pq::verify_quorum_v3(
+            let quorum = crate::api::credentials::pq::verify_quorum_v3_fresh(
                 &r.commit_id,
                 issued_at_unix,
+                chrono::Utc::now().timestamp(),
                 threshold,
                 r.quorum_pq_roster.as_ref(),
                 r.quorum_pq_approvals.as_ref(),

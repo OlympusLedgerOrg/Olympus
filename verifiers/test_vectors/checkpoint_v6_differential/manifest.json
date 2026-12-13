@@ -46,7 +46,7 @@
     },
     {
       "class": "N31",
-      "reason": "Trust-list expiry/revocation/role: ADR-0041 amendment (#2077) closed unmerged; static pin has no authorisation check. Not locked."
+      "reason": "Trust-list expiry/revocation/role: ADR-0041 amendment (#2077) closed unmerged. Static-pin claimed-time split (Slice 3 H2) is implemented and unit-tested in the desktop credential verifier: backdated-into-closed-window rejected fresh, historical labelled claimed-time, pin removal rejects entirely, future issued_at rejected. No three-runtime fixture surface for pin windows yet. Not locked."
     },
     {
       "class": "P5-producer",

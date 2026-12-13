@@ -67,6 +67,19 @@ for every role unless it pins it. An issuance verifies only under a key
 holding `credential_authority` at `issued_at`; a revocation needs
 `revocation_authority` at `revoked_at`. `.env.example` shows the format.
 
+Claimed time (audit Slice 3 H2): `issued_at` is signer-claimed, so a
+window checked only there lets a retired or compromised key whose pin is
+retained sign new credentials backdated into its window. Fresh
+acceptance therefore also requires the window to cover *now* and refuses
+future-dated `issued_at` (300 s clock skew): scope grants and quorum
+acceptance use that rule, and co-signing during issuance additionally
+requires `issued_at` within the last hour. Historical verification
+against a retained closed-window pin stays possible and is labelled
+claimed-time (`verdict: "VALID_CLAIMED_TIME"`, `time_anchor:
+"claimed-time"`, `fresh_acceptance: false`) — never plain VALID. On
+compromise, remove the pin: that refuses the key entirely, historical
+verdicts included, and is the operator rule the split does not replace.
+
 The signing key comes from `OLYMPUS_CREDENTIAL_PQ_KEY_FILE`, a persistent
 128-byte raw FIPS 205 private key separate from the checkpoint key. Like
 every signing key it must be persisted: a lost key leaves every
@@ -76,8 +89,9 @@ answers `503` to issue and revoke. A development node
 key instead. `.env.example` documents both variables.
 
 The scope resolver in `auth.rs` grants scopes from a credential only when
-this signature verifies under a trusted key, so a credential with a
-missing, forged or untrusted signature grants nothing.
+this signature verifies under a trusted key whose window covers now, so
+a credential with a missing, forged or untrusted signature — or one
+backdated into a since-closed window — grants nothing.
 
 ### Quorum credentials (`OLY:SBT:QUORUM:V3`)
 

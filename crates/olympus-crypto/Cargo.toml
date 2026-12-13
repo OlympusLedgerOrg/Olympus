@@ -148,6 +148,10 @@ required-features = [ "snapshot-tree" ]
 name = "gen_checkpoint_quorum_v3_vectors"
 required-features = [ "snapshot-tree", "slh-dsa" ]
 
+[[example]]
+name = "checkpoint_quorum_cost"
+required-features = [ "snapshot-tree", "slh-dsa" ]
+
 [dev-dependencies]
 # Cross-implementation Poseidon parity test (R6-M1): light-poseidon is the
 # implementation src-tauri's ZK layer uses; this crate's hand-rolled
