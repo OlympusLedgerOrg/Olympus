@@ -123,6 +123,20 @@ interface XmlWordVectors {
 const xmlData: XmlWordVectors = JSON.parse(xmlWordVectorsRaw);
 const FORMATS = ["pdf-object", "text-line", "pdf-xref-stream", "ooxml-part"] as const;
 
+/**
+ * Per-test budget for the two conformance suites below, raised from the global
+ * 15 s in vitest.config.ts for these suites only.
+ *
+ * Every positive or tamper case here re-verifies a whole bundle, folding every
+ * leaf through Poseidon and Pedersen in plain TypeScript. That is seconds of
+ * CPU, and `pnpm coverage` (v8 instrumentation) multiplies it: on PR #2162 the
+ * coverage job spent 190 s in this file and four pdf-textrun cases each ran
+ * past 15 s, while the same cases pass on the un-instrumented Windows and macOS
+ * runners. A timeout there says nothing about the verifier. 60 s still stops a
+ * hung case within a minute; every other test file keeps the global 15 s.
+ */
+const CRYPTO_SUITE = { timeout: 60_000 };
+
 /** Decode a bundle's own embedded artifact bytes for the fold reconstruction. */
 function artifactOf(b: V3Bundle): Uint8Array {
   if (typeof b.artifact_hex !== "string") {
@@ -131,7 +145,7 @@ function artifactOf(b: V3Bundle): Uint8Array {
   return hexToBytes(b.artifact_hex);
 }
 
-describe("redactionBinding V3: ADR-0030 signed-Merkle conformance", () => {
+describe("redactionBinding V3: ADR-0030 signed-Merkle conformance", CRYPTO_SUITE, () => {
   it("pins the scheme, domain tags, obj_domain, and segment cap against the vectors", () => {
     expect(data.scheme).toBe("redaction-signed-merkle-adr0030-v3");
     expect(data.obj_domain).toBe(DOMAIN_TAGS.obj);
@@ -503,7 +517,7 @@ describe("redactionBinding V3: ADR-0030 signed-Merkle conformance", () => {
  * (`textrun-segmenter` is default-on and wired into ingest dispatch), so while
  * it was refused here the app rejected evidence both offline verifiers certify.
  */
-describe("pdf-textrun conformance", () => {
+describe("pdf-textrun conformance", CRYPTO_SUITE, () => {
   const td = JSON.parse(textrunVectorsRaw) as {
     issuer_ed25519_pubkey_hex: string;
     bundle: V3Bundle;

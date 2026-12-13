@@ -85,6 +85,12 @@ criteria = "safe-to-deploy"
 delta = "0.3.32 -> 0.3.33"
 notes = "AI-assisted complete upstream delta review. Security-positive fixes correct an unsound Send implementation, an UnsafeCell compatibility bug, ReadLine exception safety, and a FuturesUnordered iterator allocation leak. No new system capabilities."
 
+[[audits.getrandom]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.3 -> 0.4.4"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. macOS moves from getentropy to CCRandomGenerateBytes, the CommonCrypto CSPRNG that 0.4.3 already used for iOS, tvOS, watchOS and visionos, with the same call and an error on any non-success status. Adds NuttX and QNX targets, makes Redox use libc getrandom, corrects the esp_idf extern signature, rejects negative WASI error codes, replaces libc::INT_MAX with c_int::MAX, centralizes internal error codes, and removes the unstable extern_impl u32/u64 attribute macros, which Olympus does not use. Linux and Windows paths are unchanged. No new dependencies besides r-efi 7 on UEFI targets."
+
 [[audits.http-body-util]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
@@ -96,6 +102,12 @@ who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
 delta = "1.13.0 -> 1.13.1"
 notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. HTTP/1 server fixes: a 100 Continue is queued behind an already-buffered response instead of being written ahead of it, and a pending upgrade is cancelled when the response is not 101 Switching Protocols (or a successful CONNECT). The header-read timeout timer is reused rather than dropped between requests. The h2 RST_STREAM NO_ERROR special case moves out of hyper because h2 0.4.16 and later deliver such streams as ended; the h2 minimum rises to 0.4.16 and the lockfile already has 0.4.20. Remaining changes are pass-by-reference refactors and RFC link updates. No new unsafe or dependencies."
+
+[[audits.hyper-util]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.21 -> 0.1.22"
+notes = "AI-assisted upstream delta review by Claude, requested by Anthony Smith, focused on unsafe, FFI and network-facing code. Adds HttpConnector::set_linger, Tokio handle and local executors, Wasm and Fuchsia support for client-legacy, and wininet-format proxy parsing on Windows; fixes the auto server header-read timeout, the socks default port, singleton pool cancellation and local-address family filtering. Its private SyncWrapper and its unsafe impl Sync are replaced by the sync_wrapper crate already in the graph, and an unsafe ReadBuf advance is removed, so the count of unsafe sites drops from 18 to 16; the macOS proxy reader keeps the same unsafe reads of SystemConfiguration key constants, now via system-configuration 0.8. No new build script."
 
 [[audits.json-patch]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
@@ -115,11 +127,23 @@ criteria = "safe-to-deploy"
 delta = "4.1.2 -> 4.1.5"
 notes = "AI-assisted complete upstream delta review through 4.1.5. The new release removes needless borrows in a CLI example and updates the Apple backend to 1.0.1; the backend change correctly preserves two this-device-only access policies. No credential API or system-capability expansion."
 
+[[audits.r-efi]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "6.0.0 -> 7.2.0"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. UEFI type and constant definitions only, compiled only for target_os uefi, which Olympus does not build. Adds GPT, SMBIOS, USB IO, partition-info and component-name protocol definitions, a Display impl for Status, and version 2 of the memory attributes table. The added unsafe tokens are extern efiapi function-pointer type aliases; there are no unsafe blocks, no build script and no dependencies beyond the optional rustc-std-workspace-core."
+
 [[audits.serde]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI-assisted complete upstream delta review. Runtime changes are reborrow and compiler-gating maintenance; no serialization semantics or system-capability expansion found."
+
+[[audits.serde]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Raises the declared MSRV from 1.56 to 1.71 and deletes the build-script cfgs for pre-1.71 compilers (no_core_cstr, no_std_atomic, no_std_atomic64, no_target_has_atomic, no_serde_derive); the remaining build.rs only reads the rustc version. Other changes are inline format arguments, a deprecation note with a since version, and version metadata. No new unsafe, dependencies, or filesystem, process or network surface."
 
 [[audits.serde_core]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
@@ -127,17 +151,35 @@ criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI-assisted complete upstream delta review. Core runtime changes are reborrow and compiler-gating maintenance; no serialization semantics or system-capability expansion found."
 
+[[audits.serde_core]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Same MSRV cleanup as serde 1.0.230: the build script stops emitting cfgs for compilers older than 1.71, and the CStr and atomic impls are gated on std, alloc and target_has_atomic alone. Error messages switch to inline format arguments. No new unsafe, dependencies, or filesystem, process or network surface."
+
 [[audits.serde_derive]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI-assisted complete upstream delta review. Derive code generation is refactored and updated for syn 3 while preserving the macro's existing capability boundary; the Rust 1.71 build floor is below Olympus's toolchain."
 
+[[audits.serde_derive]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Removes the #[automatically_derived] attribute from the inherent impls generated for remote derives, plus version metadata. Generated serialization logic is unchanged; no new dependencies or capabilities."
+
 [[audits.serde_json]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
 delta = "1.0.154 -> 1.0.157"
 notes = "AI-assisted complete upstream delta review of the three patch releases, taken to clear RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (both patched in 1.0.157). Both published crates were downloaded and every changed line classified across src/de.rs, src/raw.rs, src/read.rs, src/error.rs, src/number.rs, src/value/mod.rs, build.rs, Cargo.toml and the tests. The security fix makes RawValue::from_borrowed and RawValue::from_owned validate their input, so a RawValue deserialized out of a Map can no longer hold content that is not a single well-formed JSON value (RUSTSEC-2026-0649); validation runs through a new iterative ignore_raw_value() that rejects leading or trailing whitespace (RawValueWhitespace) and nesting of the private $serde_json::private::RawValue token (NestedRawValue), which is the same path that closed the deep-nesting stack exhaustion (RUSTSEC-2026-0650) without adding recursion. Both new error codes classify as Category::Data, so they surface as caller errors rather than panics. The rest is non-security: Value's Display now buffers 128-byte writes before handing them to the Formatter (same from_utf8_unchecked invariant, whole writes only, flush result propagated), the arbitrary_precision test-only helper moves into a doc(hidden) NumberTestingExt trait re-exported from a patch-version-suffixed __private module, an unreachable string fallback is dropped from Number's float deserializer, and build.rs writes those two private module snippets into OUT_DIR with no network or process access. Unsafe is unchanged in kind and confined to the two pre-existing transmute and from_utf8_unchecked conversions, now fed only validated or already-valid input. No new dependencies and no runtime filesystem or network surface. Olympus enables raw_value in crates/olympus-manifest, which only parses RawValue from JSON text (the case the advisory marks unaffected), so the stricter validation is a tightening, not a behavior change for existing ingest."
+
+[[audits.system-configuration]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "0.7.0 -> 0.8.0"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. The published source is byte-identical to 0.7.0; the only change is the core-foundation requirement moving from 0.9 to 0.10 in Cargo.toml (0.10.1 is already exempted). macOS only."
 
 [[audits.tauri]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"

@@ -168,5 +168,7 @@ describe("PdfBoxSelect", () => {
     );
     // The object checklist is the fallback; a render failure must not be fatal.
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("bad pdf"));
+    // A file that never loads must not leave its worker behind either.
+    expect(destroy).toHaveBeenCalled();
   });
 });

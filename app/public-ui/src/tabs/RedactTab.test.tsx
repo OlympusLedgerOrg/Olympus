@@ -60,6 +60,12 @@ vi.mock("../components/PdfBoxSelect", () => ({
   ),
 }));
 
+// The word overlay has its own suite (PdfWordSelect.test.tsx); here the gate
+// and placement in the tab are what matter, so the component is a stub.
+vi.mock("../components/PdfWordSelect", () => ({
+  PdfWordSelect: () => <div data-testid="stub-pdf-word-select" />,
+}));
+
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
@@ -716,6 +722,38 @@ describe("<RedactTab> word commitments (ADR-0029 B-3)", () => {
     expect(screen.queryByText(/OBJECTS — check to hide/)).not.toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(screen.getByText(/word listing could not be loaded/i)).toBeInTheDocument();
+  });
+
+  it("offers clickable word boxes for a pdf-textrun document with bytes", () => {
+    setup({
+      manifest: manifest([0, 1], "pdf-textrun"),
+      segments: wordSegments,
+      contentHash: CONTENT_HASH,
+      documentBytes: new Uint8Array([1, 2, 3]),
+    });
+    expect(screen.getByTestId("stub-pdf-word-select")).toBeInTheDocument();
+  });
+
+  it("hides the word boxes for xml-word, which has no pages", () => {
+    setup({
+      manifest: manifest([0, 1], "xml-word"),
+      segments: wordSegments,
+      contentHash: CONTENT_HASH,
+      documentBytes: new Uint8Array([1, 2, 3]),
+    });
+    expect(screen.queryByTestId("stub-pdf-word-select")).toBeNull();
+    // The searchable list is still the whole affordance.
+    expect(screen.getByTestId("word-select")).toBeInTheDocument();
+  });
+
+  it("hides the word boxes when the bytes are not in hand", () => {
+    setup({
+      manifest: manifest([0, 1], "pdf-textrun"),
+      segments: wordSegments,
+      contentHash: CONTENT_HASH,
+      documentBytes: null,
+    });
+    expect(screen.queryByTestId("stub-pdf-word-select")).toBeNull();
   });
 
   it("still shows the plain checklist for an object format with no describe data", () => {

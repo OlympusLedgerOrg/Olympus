@@ -23,6 +23,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { loadPdfDocument, type LoadedPdf } from "../lib/pdfDocument";
 import {
   objectsUnderBox,
   rectFromDrag,
@@ -68,26 +69,17 @@ export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSel
 
   useEffect(() => {
     let cancelled = false;
-    let cleanup: (() => void) | undefined;
+    let loaded: LoadedPdf | undefined;
 
     (async () => {
       try {
-        const pdfjs = await import("pdfjs-dist");
-        // Same-origin worker URL; see the CSP note in the module docs.
-        const workerUrl = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
-        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl.default;
+        loaded = await loadPdfDocument(bytes);
+        if (cancelled) {
+          loaded.destroy();
+          return;
+        }
 
-        // `bytes` is passed to a worker that may transfer/detach it; hand over a
-        // copy so the caller's buffer (also used for hashing and the describe
-        // call) is never emptied underneath it.
-        const loadingTask = pdfjs.getDocument({ data: new Uint8Array(bytes) });
-        // `destroy()` lives on the loading task, not the document — it is what
-        // tears the worker down.
-        cleanup = () => void loadingTask.destroy();
-        const doc = await loadingTask.promise;
-        if (cancelled) return;
-
-        const pdfPage = await doc.getPage(page);
+        const pdfPage = await loaded.doc.getPage(page);
         if (cancelled) return;
 
         const viewport = pdfPage.getViewport({ scale: RENDER_SCALE });
@@ -113,7 +105,7 @@ export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSel
 
         // `page.view` is the page box in PDF user space — the same space the
         // placements are in, including a non-zero origin.
-        const view = pdfPage.view as number[];
+        const view = pdfPage.view;
         setLoad({
           status: "ready",
           pageBox: [view[0], view[1], view[2], view[3]] as PageBox,
@@ -130,7 +122,7 @@ export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSel
 
     return () => {
       cancelled = true;
-      cleanup?.();
+      loaded?.destroy();
     };
   }, [bytes, page]);
 
