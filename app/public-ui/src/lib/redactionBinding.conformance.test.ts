@@ -182,21 +182,27 @@ describe("redactionBinding V3: ADR-0030 signed-Merkle conformance", () => {
   });
 
   describe("RFC-0002 xml-word", () => {
-    it("verifies every producer-signed bundle end-to-end", () => {
-      let signed = 0;
-      for (const c of xmlData.cases) {
-        if (!c.bundle) continue;
+    // One test per signed bundle, as for pdf-textrun below: verifying them all
+    // in one test put every bundle's Poseidon and Pedersen work in a single
+    // timeout budget, which the Windows runner overran. Split also means a
+    // failure names which bundle broke.
+    const signedCases = xmlData.cases.filter((c) => c.bundle);
+
+    it("carries at least two producer-signed bundles", () => {
+      expect(signedCases.length).toBeGreaterThanOrEqual(2);
+    });
+
+    for (const c of signedCases) {
+      it(`verifies the producer-signed bundle end-to-end: ${c.name}`, () => {
         const r = verifyRedactionBundleV3(
-          c.bundle,
-          artifactOf(c.bundle),
+          c.bundle!,
+          artifactOf(c.bundle!),
           xmlData.issuer_ed25519_pubkey_hex,
           "xml-word",
         );
         expect(r.ok, `${c.name}: ${r.reason}`).toBe(true);
-        signed += 1;
-      }
-      expect(signed).toBeGreaterThanOrEqual(2);
-    });
+      });
+    }
 
     it("rejects an undestroyed redacted word", () => {
       const b = xmlData.cases.find((c) => c.bundle)!.bundle!;
