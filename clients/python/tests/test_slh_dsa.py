@@ -121,8 +121,10 @@ def test_sbt_pq_shared_vector():
         sbt_pq_issue_message,
         sbt_pq_key_id,
         sbt_pq_revoke_message,
+        SbtQuorumApproval,
         sbt_quorum_v3_message,
         verify_sbt_issue_pq,
+        verify_sbt_quorum_v3,
         verify_sbt_revoke_pq,
     )
 
@@ -145,6 +147,41 @@ def test_sbt_pq_shared_vector():
         sbt_quorum_v3_message(commit_id, 1, roster)
     with pytest.raises(ValueError, match="two distinct"):
         sbt_quorum_v3_message(commit_id, 2, [roster[0], roster[0]])
+    roster10 = [bytes([i]) * 64 for i in range(10)]
+    assert sbt_quorum_v3_message(commit_id, 10, roster10)
+    with pytest.raises(ValueError, match="over the maximum of 10"):
+        sbt_quorum_v3_message(commit_id, 2, [*roster10, bytes([10]) * 64])
+    approvals = [
+        SbtQuorumApproval(
+            bytes.fromhex(a["key_id_hex"]), bytes.fromhex(a["signature_hex"])
+        )
+        for a in q["approvals"]
+    ]
+    issuer = next(
+        member
+        for member in roster
+        if any(sbt_pq_key_id(member) == a.key_id for a in approvals)
+    )
+    non_approver = next(
+        member
+        for member in roster
+        if all(sbt_pq_key_id(member) != a.key_id for a in approvals)
+    )
+    # Caps and the empty-trust refusal fire before OpenSSL: openssl="" is not
+    # an absolute path, so reaching the backend would raise a different error.
+    with pytest.raises(ValueError, match="non-empty trusted-issuer"):
+        verify_sbt_quorum_v3(
+            commit_id, q["threshold"], roster, approvals, [], openssl=""
+        )
+    with pytest.raises(ValueError, match="presents 4 approvals for a roster of 3"):
+        verify_sbt_quorum_v3(
+            commit_id,
+            q["threshold"],
+            roster,
+            [*approvals, *approvals],
+            [issuer],
+            openssl="",
+        )
 
     issued = bytes.fromhex(v["issue"]["signature_hex"])
     revoked = bytes.fromhex(v["revoke"]["signature_hex"])
@@ -170,3 +207,14 @@ def test_sbt_pq_shared_vector():
     assert not verify_sbt_revoke_pq(
         key, key_id, revoked, commit_id=commit_id, revoked_at_unix=at + 1, openssl=openssl
     )
+    outcome = verify_sbt_quorum_v3(
+        commit_id, q["threshold"], roster, approvals, [issuer], openssl=openssl
+    )
+    assert outcome.valid_approvals == 2
+    assert outcome.satisfied and outcome.issuer_anchored and outcome.accepted
+    unanchored = verify_sbt_quorum_v3(
+        commit_id, q["threshold"], roster, approvals, [non_approver], openssl=openssl
+    )
+    assert unanchored.satisfied
+    assert not unanchored.issuer_anchored
+    assert not unanchored.accepted
