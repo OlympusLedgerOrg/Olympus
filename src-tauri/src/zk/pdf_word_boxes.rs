@@ -1794,11 +1794,11 @@ mod tests {
         assert!((hello.w - 25.0).abs() < 0.01, "w {}", hello.w);
         assert!((hello.y - 50.0).abs() < 0.01, "y {}", hello.y);
         assert!((hello.h - 10.0).abs() < 0.01, "h {}", hello.h);
-        let secret = &page.words[1];
-        assert_eq!(secret.segment_id, 1);
-        assert_eq!(secret.text.as_deref(), Some("SECRET"));
-        assert!((secret.x - 50.0).abs() < 0.01, "x {}", secret.x);
-        assert!((secret.w - 30.0).abs() < 0.01, "w {}", secret.w);
+        let second = &page.words[1];
+        assert_eq!(second.segment_id, 1);
+        assert_eq!(second.text.as_deref(), Some("SECRET"));
+        assert!((second.x - 50.0).abs() < 0.01, "x {}", second.x);
+        assert!((second.w - 30.0).abs() < 0.01, "w {}", second.w);
     }
 
     #[test]
@@ -1836,10 +1836,10 @@ mod tests {
         let hello = &page.words[0];
         assert!((hello.x - 20.0).abs() < 0.01, "x {}", hello.x);
         assert!((hello.w - 22.78).abs() < 0.01, "w {}", hello.w);
-        let secret = &page.words[1];
+        let second = &page.words[1];
         // 20 + 22.78 + the 278/1000 space.
-        assert!((secret.x - 45.56).abs() < 0.01, "x {}", secret.x);
-        assert!((secret.w - 40.56).abs() < 0.01, "w {}", secret.w);
+        assert!((second.x - 45.56).abs() < 0.01, "x {}", second.x);
+        assert!((second.w - 40.56).abs() < 0.01, "w {}", second.w);
     }
 
     #[test]
@@ -2060,7 +2060,17 @@ mod tests {
 
     #[test]
     fn variable_length_cmap_yields_nothing() {
+        // Control: the same shape with one code length is accepted.
+        let uniform = b"1 begincodespacerange <00> <FF> endcodespacerange";
+        assert_eq!(cmap_code_bytes(uniform), Some(1));
+        assert_eq!(
+            embedded_cmap(uniform).map(|(code_bytes, _)| code_bytes),
+            Some(1)
+        );
+        // Mixed one- and two-byte ranges: refused for the code length,
+        // which is the only reason this CMap yields nothing.
         let cmap = b"2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange";
+        assert_eq!(cmap_code_bytes(cmap), None);
         assert!(embedded_cmap(cmap).is_none());
     }
 
