@@ -680,8 +680,9 @@ async fn page_words_ids_are_the_ids_describe_reports_for_the_same_bytes() {
 
     // `/redaction/describe` is the other reader of the segmenter's word order.
     // If the two disagree, a click would hide a different word than the one the
-    // checklist labels — the exact drift ADR-0029 §5 forbids. The expected texts
-    // keep the comparison from passing vacuously on `null == null`.
+    // checklist labels — the exact drift ADR-0029's Security & invariants
+    // section forbids. The expected texts keep the comparison from passing
+    // vacuously on `null == null`.
     let expected = ["Hello", "SECRET", "World"];
     for (i, word) in words.iter().enumerate() {
         let segment = &segments[i];

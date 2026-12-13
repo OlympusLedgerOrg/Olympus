@@ -159,7 +159,7 @@ point at them. A wrong box misleads; a missing one only costs a nicety.
 
 - Geometry is **presentation only** and recomputed on demand, exactly like
   `pdf_placement` and `page_objects`: never persisted, never part of the
-  commitment (ADR-0029 §A, ADR-0037).
+  commitment (ADR-0029 Phase A and Security & invariants; ADR-0037).
 - The selection is re-validated server-side against the live committed manifest
   on the redact path, unchanged. An unknown id is rejected there, not here.
 - No crypto in TypeScript; the frontend hashes and signs nothing.

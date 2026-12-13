@@ -317,7 +317,7 @@ export function describeRedaction(
  * Mirrors the Rust `zk::pdf_word_boxes::WordBox` (`#[serde(rename_all =
  * "camelCase")]`). Presentation only: the box tells a human where to click, and
  * the id is the committed segment id the server resolved — the frontend never
- * derives an id from a position or an index (ADR-0029 §5).
+ * derives an id from a position or an index (ADR-0029, Security & invariants).
  */
 export interface RedactionWordBox {
   /** Committed `segment_id` — the id the redact call takes. */
