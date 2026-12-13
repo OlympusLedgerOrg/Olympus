@@ -16,6 +16,9 @@
 //!   scope-matrix follow-up) — none of the existing tests proved the gate
 //!   actually discriminates by scope rather than just requiring *some* valid
 //!   key, so a key with only `read`/`verify` was never tried against it.
+//! * `POST /redaction/page-words` (ADR-0029 B-3) — the scope gate, the
+//!   `content_hash` binding, the format refusal, both response caps, and that
+//!   its ids are the ids `POST /redaction/describe` reports for the same bytes.
 
 use crate::common;
 
@@ -193,7 +196,13 @@ async fn manifest_rejects_a_key_without_redact_scope() {
 
 /// Two pages with one independently placed image each, with a real xref table.
 fn staging_pdf() -> Vec<u8> {
-    let paint = "q 40 0 0 60 20 30 cm /Im0 Do Q";
+    staging_pdf_with_paint("q 40 0 0 60 20 30 cm /Im0 Do Q")
+}
+
+/// The same object-granularity document with a different paint, so its content
+/// hash differs — this suite shares one database, and an identical re-upload is
+/// a no-op `200` rather than a fresh `201`.
+fn staging_pdf_with_paint(paint: &str) -> Vec<u8> {
     let stream = format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len());
     let image =
         "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /Length 1 >>\nstream\nx\nendstream";
@@ -295,5 +304,395 @@ async fn stage_redaction_requires_listed_page_and_manifest_version() {
             assert_eq!(response["objectIds"], json!(selected));
             assert!(response["stagingId"].is_string());
         }
+    }
+}
+
+// ── POST /redaction/page-words — ADR-0029 B-3 ────────────────────────────────
+//
+// The endpoint exists so a click in the preview toggles a *committed* word id:
+// pdf.js's text order is not the segmenter's, so a frontend that derived ids
+// positionally would hide the wrong word. These tests pin the guards that keep
+// that contract honest (scope, the uploaded bytes must be the committed ones,
+// the format must commit words), the two response caps (2,000 words per page /
+// 256 KiB of JSON, whichever bites first), and the id agreement with
+// `/redaction/describe` — the other reader of the same word order.
+
+#[cfg(feature = "textrun-segmenter")]
+fn zlib(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+/// A one-page modern (xref-stream) PDF whose page paints `words` in Helvetica at
+/// `font_size`, `per_line` words per line, from `x0`.
+///
+/// The page carries its own `/MediaBox` and `/Resources`, so
+/// `page_word_boxes` has a page frame and a font table to work from, and
+/// Helvetica is standard-14 — every glyph width resolves without `/Widths`.
+/// `line_step` is the baseline distance between lines; the page is tall enough
+/// that no box is clipped away.
+#[cfg(feature = "textrun-segmenter")]
+fn word_pdf(
+    words: &[String],
+    per_line: usize,
+    font_size: f32,
+    x0: f32,
+    line_step: f32,
+    media_box: &str,
+) -> Vec<u8> {
+    let lines = words.len().div_ceil(per_line);
+    let mut content = String::new();
+    for (i, line) in words.chunks(per_line).enumerate() {
+        let y = 10.0 + (lines - 1 - i) as f32 * line_step;
+        content.push_str(&format!(
+            "BT /F1 {font_size} Tf 1 0 0 1 {x0} {y} Tm ({}) Tj ET\n",
+            line.join(" ")
+        ));
+    }
+    let comp = zlib(content.as_bytes());
+
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"%PDF-1.7\n");
+    let off1 = buf.len();
+    buf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    let off2 = buf.len();
+    buf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    let off3 = buf.len();
+    buf.extend_from_slice(
+        format!(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [{media_box}] \
+             /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n"
+        )
+        .as_bytes(),
+    );
+    let off4 = buf.len();
+    buf.extend_from_slice(
+        format!(
+            "4 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n",
+            comp.len()
+        )
+        .as_bytes(),
+    );
+    buf.extend_from_slice(&comp);
+    buf.extend_from_slice(b"\nendstream\nendobj\n");
+    let off5 = buf.len();
+    buf.extend_from_slice(
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+    let off6 = buf.len();
+    let mut rows: Vec<u8> = Vec::new();
+    let push = |rows: &mut Vec<u8>, t: u8, f2: u32, f3: u16| {
+        rows.push(t);
+        rows.extend_from_slice(&f2.to_be_bytes());
+        rows.extend_from_slice(&f3.to_be_bytes());
+    };
+    push(&mut rows, 0, 0, 65535);
+    push(&mut rows, 1, off1 as u32, 0);
+    push(&mut rows, 1, off2 as u32, 0);
+    push(&mut rows, 1, off3 as u32, 0);
+    push(&mut rows, 1, off4 as u32, 0);
+    push(&mut rows, 1, off5 as u32, 0);
+    push(&mut rows, 1, off6 as u32, 0);
+    let xref = zlib(&rows);
+    buf.extend_from_slice(
+        format!(
+            "6 0 obj\n<< /Type /XRef /Size 7 /W [1 4 2] /Root 1 0 R /Length {} /Filter /FlateDecode >>\nstream\n",
+            xref.len()
+        )
+        .as_bytes(),
+    );
+    buf.extend_from_slice(&xref);
+    buf.extend_from_slice(b"\nendstream\nendobj\n");
+    buf.extend_from_slice(format!("startxref\n{off6}\n%%EOF\n").as_bytes());
+    buf
+}
+
+/// Commit `pdf` at word granularity and return `(content_hash, base64)`, the
+/// two identity fields every redaction preview endpoint takes.
+#[cfg(feature = "textrun-segmenter")]
+async fn ingest_word_document(
+    h: &common::TestHarness,
+    pdf: Vec<u8>,
+    file_name: &str,
+) -> (String, String) {
+    let original_base64 = STANDARD.encode(&pdf);
+    let response = h
+        .client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(
+            Form::new()
+                .part("file", Part::bytes(pdf).file_name(file_name.to_owned()))
+                .text("granularity", "word"),
+        )
+        .send()
+        .await
+        .expect("POST /ingest/files");
+    assert_eq!(response.status(), 201, "word-granularity ingest");
+    let ingested: Value = response.json().await.expect("ingest JSON");
+    assert_eq!(
+        ingested["redaction_format"], "pdf-textrun",
+        "the fixture must commit words, not objects: {ingested}"
+    );
+    let content_hash = ingested["content_hash"]
+        .as_str()
+        .expect("content_hash")
+        .to_owned();
+    (content_hash, original_base64)
+}
+
+#[cfg(feature = "textrun-segmenter")]
+fn word_pdf_body(content_hash: &str, original_base64: &str, page_num: u32) -> Value {
+    json!({
+        "content_hash": content_hash,
+        "original_base64": original_base64,
+        "page_num": page_num,
+    })
+}
+
+#[cfg(feature = "textrun-segmenter")]
+#[tokio::test]
+async fn page_words_rejects_a_key_without_redact_scope() {
+    let h = common::boot().await;
+    let (_uid, key) = common::register_user(h, "page-words-scope-readonly").await;
+
+    // The scope gate runs before the body is even looked at, so any
+    // well-formed body reaches it.
+    let response = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/page-words"),
+        &key,
+        &word_pdf_body(&"aa".repeat(32), "AAAA", 0),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        403,
+        "read/verify key must not pass POST /redaction/page-words's scope gate"
+    );
+}
+
+#[cfg(feature = "textrun-segmenter")]
+#[tokio::test]
+async fn page_words_rejects_bytes_that_do_not_hash_to_the_claim() {
+    let h = common::boot().await;
+    let pdf = word_pdf(
+        &[String::from("Hello"), String::from("SECRET")],
+        2,
+        10.0,
+        10.0,
+        14.0,
+        "0 0 300 100",
+    );
+    let (content_hash, _committed_base64) =
+        ingest_word_document(h, pdf.clone(), "page-words-hash.pdf").await;
+
+    // Same claimed hash, different bytes: the endpoint recomputes BLAKE3 and
+    // must refuse rather than draw boxes over a document it did not commit.
+    let mut other = pdf.clone();
+    other.extend_from_slice(b"% not the committed bytes\n");
+    let response = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/page-words"),
+        &h.api_key,
+        &word_pdf_body(&content_hash, &STANDARD.encode(&other), 0),
+    )
+    .await;
+    assert_eq!(response.status(), 422);
+    let body: Value = response.json().await.unwrap();
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("do not hash to content_hash"),
+        "{body}"
+    );
+}
+
+#[cfg(feature = "textrun-segmenter")]
+#[tokio::test]
+async fn page_words_refuses_a_document_committed_at_object_granularity() {
+    let h = common::boot().await;
+    // A distinct paint keeps this an object-format document with its own content
+    // hash, so it cannot collide with the staging test's fixture in the shared
+    // database (an identical re-upload answers 200, not 201).
+    let pdf = staging_pdf_with_paint("q 30 0 0 50 25 35 cm /Im0 Do Q");
+    let original_base64 = STANDARD.encode(&pdf);
+
+    let ingested = h
+        .client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(Form::new().part("file", Part::bytes(pdf).file_name("page-words-object.pdf")))
+        .send()
+        .await
+        .expect("POST /ingest/files");
+    assert_eq!(ingested.status(), 201);
+    let ingested: Value = ingested.json().await.unwrap();
+    assert_eq!(ingested["redaction_format"], "pdf-object");
+
+    // Word ids only exist in a word commitment; handing the UI object ids
+    // would make it send object ids to a word redact call. Fail closed.
+    let response = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/page-words"),
+        &h.api_key,
+        &word_pdf_body(
+            ingested["content_hash"].as_str().unwrap(),
+            &original_base64,
+            0,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), 422);
+    let body: Value = response.json().await.unwrap();
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("pdf-textrun"),
+        "{body}"
+    );
+}
+
+#[cfg(feature = "textrun-segmenter")]
+#[tokio::test]
+async fn page_words_caps_the_list_at_two_thousand_words() {
+    let h = common::boot().await;
+    // 2,001 two-letter words on one page: small entries, so the word cap must
+    // be what bites (the JSON budget is nowhere near full).
+    let words = vec![String::from("ab"); 2_001];
+    let pdf = word_pdf(&words, 100, 1.0, 10.0, 8.0, "0 0 400 300");
+    let (content_hash, original_base64) =
+        ingest_word_document(h, pdf, "page-words-cap-count.pdf").await;
+
+    let response = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/page-words"),
+        &h.api_key,
+        &word_pdf_body(&content_hash, &original_base64, 0),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+
+    let listed = body["words"].as_array().expect("words[]").len();
+    assert_eq!(listed, 2_000, "the per-page word cap is 2,000");
+    assert_eq!(body["truncated"], true);
+    assert_eq!(
+        body["omitted"], 0,
+        "truncation must come from the cap, not from unresolved geometry"
+    );
+}
+
+#[cfg(feature = "textrun-segmenter")]
+#[tokio::test]
+async fn page_words_caps_the_response_bytes_before_two_thousand_words() {
+    let h = common::boot().await;
+    // 64-character words are the longest `text` the listing carries (it is
+    // capped at `WORD_TEXT_CHARS`), so this is the densest page the endpoint
+    // can be handed: 2,000 of them overflow the 256 KiB JSON budget first.
+    let words = vec!["a".repeat(64); 2_000];
+    let pdf = word_pdf(&words, 10, 1.0, 1_000.0, 60.0, "0 0 1500 12500");
+    let (content_hash, original_base64) =
+        ingest_word_document(h, pdf, "page-words-cap-bytes.pdf").await;
+
+    let response = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/page-words"),
+        &h.api_key,
+        &word_pdf_body(&content_hash, &original_base64, 0),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+
+    let listed = body["words"].as_array().expect("words[]").len();
+    assert_eq!(body["truncated"], true);
+    assert_eq!(
+        body["omitted"], 0,
+        "truncation must come from the byte budget, not from unresolved geometry"
+    );
+    assert!(
+        (1_500..2_000).contains(&listed),
+        "the byte budget must bite before the 2,000-word cap, and not before most \
+         of the page; listed {listed}"
+    );
+    // The budget is counted per entry; the array's own brackets and commas add
+    // one byte each, so allow that much slack.
+    let encoded = serde_json::to_vec(&body["words"]).expect("serialize words");
+    assert!(
+        encoded.len() <= 256 * 1024 + 4_096,
+        "words JSON is {} bytes, over the 256 KiB budget",
+        encoded.len()
+    );
+}
+
+#[cfg(feature = "textrun-segmenter")]
+#[tokio::test]
+async fn page_words_ids_are_the_ids_describe_reports_for_the_same_bytes() {
+    let h = common::boot().await;
+    let pdf = word_pdf(
+        &[
+            String::from("Hello"),
+            String::from("SECRET"),
+            String::from("World"),
+        ],
+        3,
+        10.0,
+        10.0,
+        14.0,
+        "0 0 300 100",
+    );
+    let (content_hash, original_base64) =
+        ingest_word_document(h, pdf, "page-words-describe.pdf").await;
+
+    let page = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/page-words"),
+        &h.api_key,
+        &word_pdf_body(&content_hash, &original_base64, 0),
+    )
+    .await;
+    assert_eq!(page.status(), 200);
+    let page: Value = page.json().await.unwrap();
+    let words = page["words"].as_array().expect("words[]");
+    assert_eq!(words.len(), 3, "{page}");
+
+    let describe = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/describe"),
+        &h.api_key,
+        &json!({ "content_hash": content_hash, "original_base64": original_base64 }),
+    )
+    .await;
+    assert_eq!(describe.status(), 200);
+    let describe: Value = describe.json().await.unwrap();
+    assert_eq!(describe["format"], "pdf-textrun");
+    let segments = describe["segments"].as_array().expect("segments[]");
+    assert!(
+        segments.len() > words.len(),
+        "describe also lists the container leaves, so the word ids are a prefix"
+    );
+
+    // `/redaction/describe` is the other reader of the segmenter's word order.
+    // If the two disagree, a click would hide a different word than the one the
+    // checklist labels — the exact drift ADR-0029 §5 forbids. The expected texts
+    // keep the comparison from passing vacuously on `null == null`.
+    let expected = ["Hello", "SECRET", "World"];
+    for (i, word) in words.iter().enumerate() {
+        let segment = &segments[i];
+        assert_eq!(
+            word["segmentId"], segment["segmentId"],
+            "word #{i}: page-words id must equal describe's id"
+        );
+        assert_eq!(segment["kind"], "word");
+        assert_eq!(segment["text"], json!(expected[i]), "word #{i}: text");
+        assert_eq!(
+            word["text"], segment["text"],
+            "word #{i}: both readers must name the same text"
+        );
     }
 }
