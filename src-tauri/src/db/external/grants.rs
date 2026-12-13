@@ -252,12 +252,26 @@ pub(super) const EXTERNAL_PG_COLUMN_GRANTS: &[ExternalPgColumnGrant] = &[
         privilege: "UPDATE",
         // acceptance_status/anchor_* are written by Phase 3 PR-3
         // acceptance; the grant lands with the columns (migration 0073)
-        // so PR-3 is a behaviour change only.
+        // so PR-3 is a behaviour change only. witness_envelope is
+        // updated on replay when a re-presentation carries fresher
+        // approvals (migration 0077, checkpoint-quorum PR-5).
         columns: &[
             "equivocation_detected",
             "acceptance_status",
             "anchor_size",
             "anchor_root",
+            "witness_envelope",
+        ],
+    },
+    ExternalPgColumnGrant {
+        table_name: "shards",
+        privilege: "UPDATE",
+        // Per-shard checkpoint-quorum overrides, written only by the
+        // admin PATCH endpoints (threshold: migration 0062; mode:
+        // migration 0077). No other shards column is runtime-writable.
+        columns: &[
+            "checkpoint_quorum_threshold_override",
+            "checkpoint_quorum_mode_override",
         ],
     },
     ExternalPgColumnGrant {

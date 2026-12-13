@@ -44,9 +44,15 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::api::admin_routes::{ADMIN_SHARDS, ADMIN_SHARD_QUORUM_THRESHOLD};
+use crate::api::admin_routes::{
+    ADMIN_SHARDS, ADMIN_SHARD_QUORUM_MODE, ADMIN_SHARD_QUORUM_THRESHOLD,
+};
 use crate::api::ingest::sanitize_shard;
 use crate::api::middleware::auth::{require_admin_auth, AuthenticatedKey};
+use crate::quorum::checkpoint::{
+    configured_checkpoint_threshold, configured_quorum_mode, operator_witnesses,
+    quorum_mode_config_error, resolve_quorum_mode, CheckpointQuorumMode,
+};
 use crate::state::AppState;
 
 // ── Error helper ──────────────────────────────────────────────────────────────
@@ -98,6 +104,10 @@ pub struct ShardRecord {
     /// "use `OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD`" — see
     /// [`set_quorum_threshold`].
     pub checkpoint_quorum_threshold_override: Option<i32>,
+    /// Checkpoint-quorum mode override (`off`/`evidence`/`required`,
+    /// PR-5). `NULL` means "use `OLYMPUS_CHECKPOINT_QUORUM_MODE`, or
+    /// derive it from the threshold" — see [`set_quorum_mode`].
+    pub checkpoint_quorum_mode_override: Option<String>,
 }
 
 /// `PATCH /admin/shards/{shard_id}/checkpoint-quorum-threshold` request body.
@@ -108,6 +118,18 @@ pub struct ShardRecord {
 pub struct SetCheckpointQuorumThresholdRequest {
     #[serde(default)]
     pub threshold: Option<u32>,
+}
+
+/// `PATCH /admin/shards/{shard_id}/checkpoint-quorum-mode` request body.
+/// `mode: None` (or omitted) clears the override back to the env mode /
+/// threshold derivation; `Some("off"|"evidence"|"required")` pins this
+/// shard's mode. The resulting mode/threshold/witness combination is
+/// validated before anything is written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetCheckpointQuorumModeRequest {
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 // ── Shard-id validation ───────────────────────────────────────────────────────
@@ -178,7 +200,8 @@ async fn register_shard(
         VALUES ($1, $2, $3, 'admin')
         ON CONFLICT (shard_id) DO NOTHING
         RETURNING shard_id, owner_user_id, label, created_by, active,
-                  checkpoint_quorum_threshold_override
+                  checkpoint_quorum_threshold_override,
+                  checkpoint_quorum_mode_override
         "#,
     )
     .bind(shard_id)
@@ -210,7 +233,8 @@ async fn list_shards(
     let rows: Vec<ShardRecord> = sqlx::query_as::<_, ShardRecord>(
         r#"
         SELECT shard_id, owner_user_id, label, created_by, active,
-               checkpoint_quorum_threshold_override
+               checkpoint_quorum_threshold_override,
+               checkpoint_quorum_mode_override
         FROM shards
         ORDER BY created_at ASC
         "#,
@@ -275,16 +299,134 @@ async fn set_quorum_threshold(
         }
     }
 
+    // The resulting (mode, threshold) combination must be runnable:
+    // a required-mode shard may not be lowered to threshold 1, an
+    // off-mode shard may not be raised above it, and so on. Checked
+    // against the shard's mode override (or env/derived mode) before
+    // writing, so a bad combination is a 422 here, not a stalled or
+    // silently weakened shard later.
+    let current: Option<(Option<i32>, Option<String>)> = sqlx::query_as(
+        "SELECT checkpoint_quorum_threshold_override, checkpoint_quorum_mode_override \
+           FROM shards WHERE shard_id = $1",
+    )
+    .bind(&shard_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    let Some((_current_threshold, current_mode)) = current else {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "shard_id is not registered — register it via POST /admin/shards first.",
+        ));
+    };
+    let threshold = req
+        .threshold
+        .unwrap_or_else(configured_checkpoint_threshold);
+    let mode = resolve_quorum_mode(
+        current_mode
+            .as_deref()
+            .and_then(CheckpointQuorumMode::parse),
+        configured_quorum_mode(),
+        threshold,
+    );
+    if let Some(reason) = quorum_mode_config_error(mode, threshold, operator_witnesses().is_empty())
+    {
+        return Err(err(StatusCode::UNPROCESSABLE_ENTITY, &reason));
+    }
+
     let rec: Option<ShardRecord> = sqlx::query_as::<_, ShardRecord>(
         r#"
         UPDATE shards
            SET checkpoint_quorum_threshold_override = $1
          WHERE shard_id = $2
         RETURNING shard_id, owner_user_id, label, created_by, active,
-                  checkpoint_quorum_threshold_override
+                  checkpoint_quorum_threshold_override,
+                  checkpoint_quorum_mode_override
         "#,
     )
     .bind(req.threshold.map(|t| t as i32))
+    .bind(&shard_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    rec.map(Json).ok_or_else(|| {
+        err(
+            StatusCode::NOT_FOUND,
+            "shard_id is not registered — register it via POST /admin/shards first.",
+        )
+    })
+}
+
+/// Set (or clear) this shard's checkpoint-quorum mode override
+/// (checkpoint-quorum PR-5). Admin-gated, like the threshold endpoint.
+///
+/// `mode: Some("required")` makes acceptance of this shard's peer
+/// checkpoints wait for an anchored-satisfied witness quorum
+/// (`quarantined_pending_witness` until promotion); `evidence`
+/// collects and labels without gating; `off` disables quorum for the
+/// shard. `mode: None` clears back to `OLYMPUS_CHECKPOINT_QUORUM_MODE`
+/// or derivation from the threshold. The resulting
+/// mode/threshold/witness combination is validated first: required
+/// needs a resolved threshold of at least 2 and operator-listed
+/// witnesses (`OLYMPUS_CHECKPOINT_QUORUM_WITNESSES`), evidence needs
+/// at least 2, off needs exactly 1 — an invalid combination is a
+/// `422`, never a silently stalled or weakened shard.
+async fn set_quorum_mode(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(shard_id): Path<String>,
+    Json(req): Json<SetCheckpointQuorumModeRequest>,
+) -> Result<Json<ShardRecord>, ApiError> {
+    let pool = state
+        .pool
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
+    require_admin_auth(&headers, pool).await?;
+
+    let mode_override = match &req.mode {
+        Some(raw) => Some(CheckpointQuorumMode::parse(raw).ok_or_else(|| {
+            err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "mode must be \"off\", \"evidence\" or \"required\"; omit mode or pass \
+                 null to clear the override.",
+            )
+        })?),
+        None => None,
+    };
+    let current: Option<(Option<i32>,)> = sqlx::query_as(
+        "SELECT checkpoint_quorum_threshold_override FROM shards WHERE shard_id = $1",
+    )
+    .bind(&shard_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    let Some((threshold_override,)) = current else {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "shard_id is not registered — register it via POST /admin/shards first.",
+        ));
+    };
+    let threshold = threshold_override
+        .map(|t| t.max(1) as u32)
+        .unwrap_or_else(configured_checkpoint_threshold);
+    let mode = resolve_quorum_mode(mode_override, configured_quorum_mode(), threshold);
+    if let Some(reason) = quorum_mode_config_error(mode, threshold, operator_witnesses().is_empty())
+    {
+        return Err(err(StatusCode::UNPROCESSABLE_ENTITY, &reason));
+    }
+
+    let rec: Option<ShardRecord> = sqlx::query_as::<_, ShardRecord>(
+        r#"
+        UPDATE shards
+           SET checkpoint_quorum_mode_override = $1
+         WHERE shard_id = $2
+        RETURNING shard_id, owner_user_id, label, created_by, active,
+                  checkpoint_quorum_threshold_override,
+                  checkpoint_quorum_mode_override
+        "#,
+    )
+    .bind(mode_override.map(|m| m.as_str()))
     .bind(&shard_id)
     .fetch_optional(pool)
     .await
@@ -319,6 +461,49 @@ pub async fn checkpoint_quorum_threshold_override(
     .fetch_optional(pool)
     .await?;
     Ok(row.and_then(|(t,)| t).map(|t| (t.max(1)) as u32))
+}
+
+/// Read a shard's checkpoint-quorum mode override, if any. A stored
+/// value outside `off`/`evidence`/`required` is unreachable through
+/// [`set_quorum_mode`] and the migration CHECK; defensively it is
+/// logged and treated as no override rather than guessed.
+pub async fn checkpoint_quorum_mode_override(
+    pool: &sqlx::PgPool,
+    shard_id: &str,
+) -> Result<Option<CheckpointQuorumMode>, sqlx::Error> {
+    let row: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT checkpoint_quorum_mode_override FROM shards WHERE shard_id = $1")
+            .bind(shard_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.and_then(|(m,)| m).and_then(|m| {
+        let parsed = CheckpointQuorumMode::parse(&m);
+        if parsed.is_none() {
+            tracing::error!(
+                shard = %shard_id,
+                "stored checkpoint quorum mode override {m:?} is not off/evidence/required; ignoring it"
+            );
+        }
+        parsed
+    }))
+}
+
+/// The resolved `(mode, threshold)` for a shard: per-shard overrides
+/// win over the env mode/threshold, and an unset mode derives from
+/// the resolved threshold (evidence at `M >= 2`, off at `M = 1`).
+pub async fn resolved_checkpoint_quorum_config(
+    pool: &sqlx::PgPool,
+    shard_id: &str,
+) -> Result<(CheckpointQuorumMode, u32), sqlx::Error> {
+    let threshold = checkpoint_quorum_threshold_override(pool, shard_id)
+        .await?
+        .unwrap_or_else(configured_checkpoint_threshold);
+    let mode = resolve_quorum_mode(
+        checkpoint_quorum_mode_override(pool, shard_id).await?,
+        configured_quorum_mode(),
+        threshold,
+    );
+    Ok((mode, threshold))
 }
 
 // ── Fail-closed write gate ──────────────────────────────────────────────────────
@@ -385,6 +570,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(ADMIN_SHARDS, post(register_shard).get(list_shards))
         .route(ADMIN_SHARD_QUORUM_THRESHOLD, patch(set_quorum_threshold))
+        .route(ADMIN_SHARD_QUORUM_MODE, patch(set_quorum_mode))
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────────

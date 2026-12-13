@@ -88,7 +88,7 @@ async fn main() {
     // Checkpoint-quorum PR-4: a malformed quorum threshold is fatal here
     // too, not a silent degrade to off (1). Configuring M >= 2 is
     // evidence mode; 1 is off.
-    if let Some(reason) = quorum::checkpoint::checkpoint_quorum_threshold_config_error() {
+    if let Some(reason) = quorum::checkpoint::checkpoint_quorum_config_error() {
         eprintln!("[olympus-server] FATAL: {reason}");
         std::process::exit(2);
     }

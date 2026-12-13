@@ -6,6 +6,28 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **Checkpoint-quorum required mode + federation wire v7
+  (checkpoint-quorum PR-5, migration `0077`).** Explicit
+  `off`/`evidence`/`required` modes
+  (`OLYMPUS_CHECKPOINT_QUORUM_MODE`, per-shard override via
+  `PATCH /admin/shards/{shard_id}/checkpoint-quorum-mode`); unset
+  derives from the threshold, so the default is unchanged (evidence
+  at `M >= 2`, off at 1), and invalid mode/threshold/witness
+  combinations fail startup in both binaries. Required mode needs
+  operator-listed witnesses (`OLYMPUS_CHECKPOINT_QUORUM_WITNESSES`
+  plus the local key) and holds a consistency-anchored checkpoint as
+  `quarantined_pending_witness` — not anchoring, cosigning or serving
+  as latest — until its carried witness envelope is
+  anchored-satisfied, with promotion on re-push, pull and gossip
+  retry under the advisory lock; invalid or withheld approvals never
+  become equivocation. Wire v7 carries the optional witness envelope
+  (`{threshold, roster, approvals}`, roster/approval caps checked
+  pre-verify) on gossip push and pull-latest under 1.25 MiB caps;
+  wire v6 and older are refused by name (hard cutover, decision Q3).
+  The producer attaches its stored pin and approvals, monitor rows
+  label `pending_witness`, and federation status counts pending
+  rows. Bundle v8 and its verifiers are unchanged.
+
 - **Content-addressed dataset commitments (RFC-0000 draft, exact P1 core).**
   `olympus_manifest::content` implements canonicalization profiles, item
   commitments with blinded per-occurrence provenance, the partitioned hoisted

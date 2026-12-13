@@ -193,6 +193,14 @@ use sqlx::postgres::PgConnection;
 /// rows before, 821 after. Run on PostgreSQL 15.16 over the migration set
 /// applied with sqlx's migrator; the control run (0075 applied, 0076 absent)
 /// reproduced the 0075 result above exactly.
+///
+/// NOT yet regenerated for `0077_checkpoint_quorum_required_wire_v7`
+/// (checkpoint-quorum PR-5): no PostgreSQL 15.16 was available in the
+/// authoring environment, so this digest still pins the 0076 schema and
+/// external-Postgres startup will refuse a 0077-migrated database until
+/// the digest is regenerated with the documented helper (control run:
+/// 0076 applied, 0077 absent, reproducing the value below). This is a
+/// merge blocker for PR-5, stated rather than papered over.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
     "f445121cd58c4d9e8d87d54d81be8dcb9273fd380c3bece529ba17e767176bde";
 

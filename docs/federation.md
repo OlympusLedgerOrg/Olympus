@@ -90,7 +90,7 @@ Status reflects the v0.10 tree:
 | **H-7** | SBT scope path must verify signature, not trust DB rows | **Addressed** | `api::middleware::auth` skips unsigned rows, checks the issuer is trusted, recomputes `commit_id`, and BJJ-EdDSA-verifies every credential before granting scopes. |
 | **H-8** | Unsigned authority SBT at bootstrap | **Addressed** | `bootstrap::ensure_system_sbt` mints the bootstrap authority SBT *self-signed* (BJJ-EdDSA over the recomputed `commit_id`), populating the `issued_sig_*` / issuer-pubkey columns — no unsigned row can grant admin. |
 | **H-10** | Federation admin routes need `AuthenticatedKey` + admin scope | **Addressed** | `federation::api` admin handlers (peer add/remove/trust, identity rotate) take the `AuthenticatedKey` extractor and call `require_admin` (admin scope) before any work; the Tor-exposed `tor_router` is a separate router that cannot reach the admin paths. |
-| **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v6 requires the append witness for the newest leaf. The receiver folds the signed prior root and the snapshot root from it and checks the leaf position against the signed tree size before storage. |
+| **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v7 requires the append witness for the newest leaf. The receiver folds the signed prior root and the snapshot root from it and checks the leaf position against the signed tree size before storage. |
 | **H-12 / F-3** | Equivocation auto-block weaponisation | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` is default-on for proven equivocation only (decision D3, flipped in Phase 3 PR-3): signature-verified same-size/same-timestamp conflict, or a signed root conflicting with the pinned anchor at its size. The signature gate runs before classification, so a forged push naming a peer key is rejected and cannot block that peer, and a bad or missing consistency proof quarantines instead of blocking. Set it to `0` to opt out. |
 | **Checkpoint wire v6** | Fork splice / unanchored acceptance | **Addressed** | Wire v6 carries a format-3 checkpoint (ADR-0048 step 4) plus an optional consistency-proof envelope. It must verify under the key pinned for the peer at registration, and it is `anchored_accepted` only if it extends the operator's pinned anchor under a verifying consistency proof (or the contiguous append witness). Everything else quarantines labelled or is proven equivocation; only anchored rows anchor, cosign, or serve as latest. Wire v5 and older are refused by name (hard cutover, decision D4). |
 | **Cryptographic peer identity** | Duplicate keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | A peer's checkpoint identity is its SLH-DSA key ID, unique among active peer rows (migration 0070; the BJJ identity stays unique too, migration 0051). Checkpoints persist the signer's key ID, equivocation and advisory locks key on key ID+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
@@ -254,6 +254,12 @@ source). Registering a peer does not anchor it. Acceptance states:
   `POST /federation/consistency-proof` and re-presents the checkpoint;
   a re-push carrying the proof promotes in place. Withholding a proof
   is delay, not rejection, and never equivocation.
+- `quarantined_pending_witness` — consistency-anchored past the pin,
+  but required mode (below) is holding it for an anchored-satisfied
+  witness quorum. Does not anchor, cosign or serve as latest;
+  promotion on re-push, pull or gossip retry re-checks consistency,
+  conflict, anchor freeze and witness satisfaction under the lock.
+  Invalid or withheld approvals are delay, never equivocation.
 - `quarantined_suspicious` — below the anchor without a historical
   match. Flagged, never anchors, never co-signed.
 - `historical_verified` — below the anchor and matching anchored
@@ -270,7 +276,7 @@ backlog in size order. Gossip is per (signer, shard) throughout
 (Phase 3 PR-4): own checkpoints are announced newest-per-shard,
 pulls fetch each tracked shard's latest (`GET
 /federation/checkpoint/latest?shard_id=...`), and
-`quarantined_pending_proof` rows are retried on the gossip cadence
+`quarantined_pending_proof` and `quarantined_pending_witness` rows are retried on the gossip cadence (proof fetch, and re-pull of the shard's latest witness envelope respectively)
 with exponential backoff per (signer, shard) — signer first, then
 other trusted peers, under per-round and per-peer fetch caps. A
 proof that cannot be fetched, or does not fold from the anchor,
@@ -352,13 +358,18 @@ labelled claimed-time, never plain VALID.
 
 ## 6. Wire format
 
-`PeerCheckpoint` carries an explicit `wire_version` (currently `6`).
-The receiver checks it before parsing the rest, rejects a wire-v5
-envelope with a reason naming consistency-proof acceptance, a wire-v4
-or older envelope with a reason naming the BLAKE3 break, and any other
-value that doesn't match. The v6 envelope adds an optional
-`consistency` object `{prior_size, nodes, digest}` — `prior_root` is
-deliberately absent, because the receiver's pin supplies it. When the wire
+`PeerCheckpoint` carries an explicit `wire_version` (currently `7`).
+The receiver checks it before parsing the rest, rejects a wire-v6
+envelope with a reason naming witness approvals and required mode, a
+wire-v5 envelope with a reason naming consistency-proof acceptance, a
+wire-v4 or older envelope with a reason naming the BLAKE3 break, and
+any other value that doesn't match. The envelope carries optional
+`consistency` (`{prior_size, nodes, digest}` — `prior_root` is
+deliberately absent, because the receiver's pin supplies it) and
+optional `witness` (`{threshold, roster, approvals}`, roster members
+as `{key_id_hex, public_key_hex}`) objects. Push and pull-latest body
+caps are 1.25 MiB, sized for a full 16-approval quorum; other
+federation caps are unchanged. When the wire
 format changes in a future release, bump
 `PEER_CHECKPOINT_WIRE_VERSION` in `federation/mod.rs` and ensure peers
 upgrade in lockstep (a partial-upgrade federation will see all
@@ -395,15 +406,36 @@ counted approval, and a counted non-origin trusted witness — offline the
 roster must be a subset of `trusted ∪ {origin}` (a grafted roster counts
 but never anchors), in federation it must exactly match the pin. The bare
 count is named `count_*_unanchored` and is collection bookkeeping only.
-Configuring `M >= 2` is **evidence mode** (checkpoint-quorum PR-4,
-decision Q2): approvals are collected, stored, exported and labelled,
-but acceptance does not wait for them — an anchored checkpoint without
-quorum is anchored, labelled witness-unsatisfied, and only anchored plus
-witness-satisfied earns `VALID_WITNESSED` in bundle verification. A
-threshold of 1 is `off`, named as disable. Required mode (acceptance
-waiting for quorum) is a later, opt-in package step. Witness anchoring
-never substitutes for consistency anchoring: a satisfied quorum over an
-unanchored checkpoint is still UNANCHORED. It also refuses when it is not on the roster,
+Configuring `M >= 2` is **evidence mode** by default (checkpoint-quorum
+PR-4, decision Q2): approvals are collected, stored, exported and
+labelled, but acceptance does not wait for them — an anchored
+checkpoint without quorum is anchored, labelled witness-unsatisfied,
+and only anchored plus witness-satisfied earns `VALID_WITNESSED` in
+bundle verification. A threshold of 1 is `off`, named as disable. The
+mode is explicit with `OLYMPUS_CHECKPOINT_QUORUM_MODE`
+(`off`/`evidence`/`required`), overridable per shard with
+`PATCH /admin/shards/{shard_id}/checkpoint-quorum-mode`; an invalid
+mode/threshold/witness combination fails startup in every binary and
+is refused by the admin endpoints. **Required mode** (PR-5, opt-in)
+makes acceptance wait: a consistency-anchored checkpoint whose carried
+witness envelope is not anchored-satisfied against the operator-listed
+witnesses (`OLYMPUS_CHECKPOINT_QUORUM_WITNESSES`, comma-separated
+128-hex public keys, plus the local key; blocked or removed witnesses
+do not count) quarantines as `quarantined_pending_witness`. The
+envelope threshold must be at least the configured threshold, the
+origin must be on the roster with a counted approval, at least one
+counted non-origin approval must be trusted, and the roster must be a
+subset of trusted-plus-origin (exactly the pin, where a pin exists).
+Witness anchoring never substitutes for consistency anchoring: a
+satisfied quorum over an unanchored checkpoint is still UNANCHORED.
+Required mode prefers stall over unwitnessed advance: witness downtime
+holds the shard's anchored tip, visible in `GET /federation/status`
+(`pending_witness_checkpoints`), the checkpoint list and monitor
+`pending_witness` labels. Note the liveness interaction: a node only
+cosigns checkpoints it has itself anchored, so an all-required
+federation cannot bootstrap a quorum from nothing — witnesses must be
+able to anchor (evidence/off) or approvals must already exist before
+required receivers can promote. It also refuses when it is not on the roster,
 or when the requester is not a trusted peer on the roster.
 
 The responder signs only parameters it also trusts (checkpoint-quorum
@@ -435,12 +467,13 @@ exit 3 (`WITNESS_UNSATISFIED`) instead of plain VALID. Monitor
 latest/list/MMD rows carry a stored-evidence `witness` label
 (`witnessStatus`, counted stored approvals, threshold, roster pin
 identity) and assert no satisfaction — the caller verifies from the
-bundle. Approvals do not travel on the federation wire in evidence mode:
-wire v6 is a closed shape (`deny_unknown_fields`), so an additive
-`quorum` field would be rejected whole by older v6 receivers, and 16
-approvals (~955 KB) plus the checkpoint exceed the 1 MiB wire caps.
-Per decision Q3 that ambiguity means approvals-on-wire is a wire v7
-hard cutover in the required-mode step, not an additive v6 field.
+bundle. Approvals travel on the federation wire from PR-5: the
+producer attaches its stored pin and approvals as the wire-v7
+`witness` envelope on gossip push and pull-latest (never in off mode,
+never a legacy-oversized pin). Wire v6 was a closed shape
+(`deny_unknown_fields`) whose 1 MiB caps a full quorum exceeds, so per
+decision Q3 approvals-on-wire is the wire-v7 hard cutover, not an
+additive v6 field; mixed fleets partition until upgraded, as with v6.
 
 ### Persistence challenge (ADR-0031 §4)
 
