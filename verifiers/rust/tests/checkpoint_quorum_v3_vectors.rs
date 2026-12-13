@@ -241,13 +241,18 @@ fn an_approval_is_not_a_checkpoint_signature() {
     // As the origin's checkpoint signature (checkpoint message and context):
     // refused.
     let checkpoint_message = pq_message(&origin, &checkpoint(base).digests());
-    assert!(slh_dsa::verify_sha2_256s(
-        &key,
-        &checkpoint_message,
-        b"OLY:CHECKPOINT:PQ:V1",
-        &signature
-    )
-    .is_err());
+    assert!(
+        matches!(
+            slh_dsa::verify_sha2_256s(
+                &key,
+                &checkpoint_message,
+                b"OLY:CHECKPOINT:PQ:V1",
+                &signature
+            ),
+            Err(slh_dsa::SlhDsaError::Verification)
+        ),
+        "an approval must not verify as the origin's checkpoint signature"
+    );
     // As an approval: accepted.
     assert!(slh_dsa::verify_sha2_256s(
         &key,
