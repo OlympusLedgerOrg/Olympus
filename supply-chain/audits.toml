@@ -133,17 +133,35 @@ criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI-assisted complete upstream delta review. Runtime changes are reborrow and compiler-gating maintenance; no serialization semantics or system-capability expansion found."
 
+[[audits.serde]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Raises the declared MSRV from 1.56 to 1.71 and deletes the build-script cfgs for pre-1.71 compilers (no_core_cstr, no_std_atomic, no_std_atomic64, no_target_has_atomic, no_serde_derive); the remaining build.rs only reads the rustc version. Other changes are inline format arguments, a deprecation note with a since version, and version metadata. No new unsafe, dependencies, or filesystem, process or network surface."
+
 [[audits.serde_core]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI-assisted complete upstream delta review. Core runtime changes are reborrow and compiler-gating maintenance; no serialization semantics or system-capability expansion found."
 
+[[audits.serde_core]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Same MSRV cleanup as serde 1.0.230: the build script stops emitting cfgs for compilers older than 1.71, and the CStr and atomic impls are gated on std, alloc and target_has_atomic alone. Error messages switch to inline format arguments. No new unsafe, dependencies, or filesystem, process or network surface."
+
 [[audits.serde_derive]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI-assisted complete upstream delta review. Derive code generation is refactored and updated for syn 3 while preserving the macro's existing capability boundary; the Rust 1.71 build floor is below Olympus's toolchain."
+
+[[audits.serde_derive]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Removes the #[automatically_derived] attribute from the inherent impls generated for remote derives, plus version metadata. Generated serialization logic is unchanged; no new dependencies or capabilities."
 
 [[audits.serde_json]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
