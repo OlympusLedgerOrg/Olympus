@@ -10,6 +10,7 @@ EMBEDDED_POSTGRES_TESTS=(
     checkpoint_v6_producer
     federation_equivocation
     trust_transitions
+    restricted_role_ingest
     db_init_embedded
 )
 readonly EMBEDDED_POSTGRES_TESTS
