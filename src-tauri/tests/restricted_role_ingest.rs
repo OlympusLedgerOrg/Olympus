@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! End-to-end ingest under the restricted external-PostgreSQL runtime role
+//! (issue #2087).
+//!
+//! `api_db::external_pg_roles` proves the grant matrix by driving SQL
+//! sessions directly, but the shared `api_db` server connects as the
+//! embedded cluster's superuser, so a write the grant manifest forgets
+//! would only surface in production. This binary gets its own fresh
+//! pg_embed cluster from `common::boot` (cluster-wide fixture roles
+//! therefore cannot collide with the `api_db` binary's), provisions the
+//! production migration/runtime role split in a dedicated database,
+//! boots a second Axum server whose pool is the manifest-provisioned
+//! runtime role, and sends a real `POST /ingest/files` through it. The
+//! ingest must reach the BLAKE3 snapshot tree and the parser SMT, and a
+//! checkpoint build on the same runtime pool must persist — every one
+//! of those writes is a grant the manifest has to remember.
+
+mod common;
+
+#[path = "common/checkpoint_pq_key.rs"]
+mod checkpoint_pq_key;
+
+use std::ffi::OsString;
+
+use olympus_tauri_lib::anchoring::own_checkpoint::build_and_persist_for_shard;
+use olympus_tauri_lib::api::middleware::auth::derive_api_key_from_bjj;
+use olympus_tauri_lib::api::trusted_issuers::load_trusted_issuers;
+use olympus_tauri_lib::db::connect_external;
+use olympus_tauri_lib::state::{self, AppState};
+use olympus_tauri_lib::{bootstrap, server};
+use reqwest::multipart::{Form, Part};
+use serde_json::Value;
+use sqlx::postgres::PgPoolOptions;
+
+struct EnvRestore {
+    values: Vec<(&'static str, Option<OsString>)>,
+}
+
+impl EnvRestore {
+    fn capture(names: &[&'static str]) -> Self {
+        Self {
+            values: names
+                .iter()
+                .map(|name| (*name, std::env::var_os(name)))
+                .collect(),
+        }
+    }
+}
+
+impl Drop for EnvRestore {
+    fn drop(&mut self) {
+        for (name, value) in self.values.drain(..) {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+}
+
+fn role_url(base: &str, role: &str, password: &str) -> String {
+    let mut url = url::Url::parse(base).expect("embedded PostgreSQL fixture URL");
+    url.set_username(role)
+        .expect("fixture role is URL-compatible");
+    url.set_password(Some(password))
+        .expect("fixture password is URL-compatible");
+    url.set_query(Some("sslmode=disable"));
+    url.to_string()
+}
+
+fn fixture_password() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+async fn create_fixture_login_role(pool: &sqlx::PgPool, role: &str, password: &str) {
+    assert!(
+        role.bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
+        "fixture role must be a simple trusted identifier"
+    );
+    assert!(
+        password.len() == 32 && password.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "fixture password must be UUID-derived lowercase hex"
+    );
+    let statement = format!(
+        "CREATE ROLE {role} WITH LOGIN PASSWORD '{password}' \
+         NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+    );
+    // Both interpolated values are constrained above to character sets that
+    // exclude SQL metacharacters.
+    sqlx::query(sqlx::AssertSqlSafe(statement))
+        .execute(pool)
+        .await
+        .unwrap_or_else(|_| panic!("restricted-ingest login provisioning failed"));
+}
+
+#[tokio::test]
+async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
+    let _restore = EnvRestore::capture(&[
+        "OLYMPUS_DATABASE_MIGRATION_URL",
+        "OLYMPUS_DEV_ALLOW_SINGLE_DATABASE_URL",
+        "PGHOST",
+        "PGHOSTADDR",
+        "PGPORT",
+        "PGDATABASE",
+        "PGUSER",
+        "PGPASSWORD",
+        "PGPASSFILE",
+        "PGSSLMODE",
+        "PGSSLROOTCERT",
+        "PGSSLCERT",
+        "PGSSLKEY",
+        "PGAPPNAME",
+        "PGOPTIONS",
+    ]);
+    std::env::remove_var("OLYMPUS_DEV_ALLOW_SINGLE_DATABASE_URL");
+    for variable in [
+        "PGHOST",
+        "PGHOSTADDR",
+        "PGPORT",
+        "PGDATABASE",
+        "PGUSER",
+        "PGPASSWORD",
+        "PGPASSFILE",
+        "PGSSLMODE",
+        "PGSSLROOTCERT",
+        "PGSSLCERT",
+        "PGSSLKEY",
+        "PGAPPNAME",
+        "PGOPTIONS",
+    ] {
+        std::env::remove_var(variable);
+    }
+
+    // Fresh cluster for this binary; its superuser server is only the
+    // fixture admin. The server under test is booted below on the
+    // restricted runtime pool.
+    let harness = common::boot().await;
+    let cluster_admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&harness.database_url)
+        .await
+        .unwrap_or_else(|_| panic!("restricted-ingest fixture admin connection failed"));
+
+    let migration_password = fixture_password();
+    let runtime_password = fixture_password();
+    sqlx::query(
+        "CREATE ROLE olympus_ingest_owner WITH NOLOGIN NOSUPERUSER \
+         NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS",
+    )
+    .execute(&cluster_admin)
+    .await
+    .unwrap_or_else(|_| panic!("restricted-ingest cluster provisioning failed"));
+    create_fixture_login_role(
+        &cluster_admin,
+        "olympus_ingest_migrator",
+        &migration_password,
+    )
+    .await;
+    create_fixture_login_role(&cluster_admin, "olympus_ingest_runtime", &runtime_password).await;
+    for statement in [
+        "CREATE DATABASE olympus_ingest_roles OWNER olympus_ingest_owner",
+        "REVOKE ALL PRIVILEGES ON DATABASE olympus_ingest_roles FROM PUBLIC",
+        "GRANT CONNECT ON DATABASE olympus_ingest_roles \
+         TO olympus_ingest_migrator WITH GRANT OPTION",
+        "REVOKE CREATE, TEMPORARY ON DATABASE olympus_ingest_roles \
+         FROM olympus_ingest_migrator, olympus_ingest_runtime",
+        "ALTER ROLE olympus_ingest_migrator IN DATABASE olympus_ingest_roles \
+         SET search_path TO olympus_ingest",
+        "ALTER ROLE olympus_ingest_runtime IN DATABASE olympus_ingest_roles \
+         SET search_path TO olympus_ingest",
+    ] {
+        sqlx::query(statement)
+            .execute(&cluster_admin)
+            .await
+            .unwrap_or_else(|_| panic!("restricted-ingest cluster provisioning failed"));
+    }
+
+    let mut app_admin_url =
+        url::Url::parse(&harness.database_url).expect("parse cluster admin URL");
+    app_admin_url.set_path("/olympus_ingest_roles");
+    let admin_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(app_admin_url.as_str())
+        .await
+        .expect("connect dedicated restricted-ingest database");
+    for statement in [
+        "REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC",
+        "CREATE SCHEMA olympus_ingest AUTHORIZATION olympus_ingest_migrator",
+        "REVOKE ALL PRIVILEGES ON SCHEMA olympus_ingest FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner \
+         REVOKE ALL PRIVILEGES ON TABLES FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner \
+         REVOKE ALL PRIVILEGES ON SEQUENCES FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner \
+         REVOKE ALL PRIVILEGES ON FUNCTIONS FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner \
+         REVOKE ALL PRIVILEGES ON TYPES FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner \
+         REVOKE ALL PRIVILEGES ON SCHEMAS FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner IN SCHEMA public \
+         REVOKE ALL PRIVILEGES ON TABLES FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner IN SCHEMA public \
+         REVOKE ALL PRIVILEGES ON SEQUENCES FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner IN SCHEMA public \
+         REVOKE ALL PRIVILEGES ON FUNCTIONS FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner IN SCHEMA public \
+         REVOKE ALL PRIVILEGES ON TYPES FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner IN SCHEMA olympus_ingest \
+         REVOKE ALL PRIVILEGES ON TABLES FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner IN SCHEMA olympus_ingest \
+         REVOKE ALL PRIVILEGES ON SEQUENCES FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner IN SCHEMA olympus_ingest \
+         REVOKE ALL PRIVILEGES ON FUNCTIONS FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE olympus_ingest_owner IN SCHEMA olympus_ingest \
+         REVOKE ALL PRIVILEGES ON TYPES FROM PUBLIC",
+    ] {
+        sqlx::query(statement)
+            .execute(&admin_pool)
+            .await
+            .unwrap_or_else(|_| panic!("restricted-ingest fixture provisioning failed"));
+    }
+
+    let migration_url = role_url(
+        app_admin_url.as_str(),
+        "olympus_ingest_migrator",
+        &migration_password,
+    );
+    let runtime_url = role_url(
+        app_admin_url.as_str(),
+        "olympus_ingest_runtime",
+        &runtime_password,
+    );
+    std::env::set_var("OLYMPUS_DATABASE_MIGRATION_URL", &migration_url);
+
+    // Production lifecycle: migrations and grant provisioning run as the
+    // migration role; the returned pool is the restricted runtime role.
+    let runtime_pool = connect_external(&runtime_url)
+        .await
+        .expect("live external role policy should accept the fixture");
+
+    let identity: (String, bool, bool) = sqlx::query_as(
+        "SELECT session_user::text, \
+                pg_catalog.has_schema_privilege(current_user, 'olympus_ingest', 'CREATE'), \
+                pg_catalog.pg_has_role(current_user::text, \
+                                       'olympus_ingest_migrator'::text, 'MEMBER')",
+    )
+    .fetch_one(&runtime_pool)
+    .await
+    .expect("read runtime identity");
+    assert_eq!(
+        identity,
+        ("olympus_ingest_runtime".to_owned(), false, false),
+        "the pool under test must be the restricted runtime role"
+    );
+
+    // Bootstrap and state assembly mirror `common::init`, except every
+    // write lands through the runtime pool: a forgotten grant fails here
+    // or at ingest, not in production.
+    let bootstrap_result = bootstrap::run(&runtime_pool)
+        .await
+        .expect("bootstrap should succeed under the runtime role");
+    let api_key = bootstrap_result
+        .freshly_generated
+        .system_api_key
+        .clone()
+        .unwrap_or_else(|| derive_api_key_from_bjj(&bootstrap_result.bjj_authority_key));
+
+    let mut app_state = AppState::new(Some(runtime_pool.clone()));
+    app_state.bjj_authority_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new(
+        bootstrap_result.bjj_authority_key,
+    )));
+    app_state.bjj_authority_pubkey = Some(bootstrap_result.bjj_authority_pubkey);
+    app_state.credential_pq_key = bootstrap_result.credential_pq_key.clone();
+    app_state.bjj_trusted_issuers =
+        load_trusted_issuers(Some(&bootstrap_result.bjj_authority_pubkey));
+    app_state.redaction_blind_secret =
+        state::resolve_redaction_blind_secret(state::secret_bytes(&app_state.bjj_authority_key));
+
+    let addr = server::start(app_state)
+        .await
+        .expect("runtime-role server should start");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .pool_max_idle_per_host(0)
+        .build()
+        .expect("reqwest client");
+
+    // Declared JSON, so ingest canonicalizes, commits the snapshot leaf,
+    // and commits the parser-SMT leaf — the full write path.
+    let body = format!(
+        "{{ \"restricted_role_ingest\": \"{}\" }}",
+        uuid::Uuid::new_v4()
+    );
+    let response = client
+        .post(format!("http://{addr}/ingest/files"))
+        .header("x-api-key", &api_key)
+        .multipart(Form::new().part(
+            "file",
+            Part::bytes(body.into_bytes()).file_name("restricted-role.json"),
+        ))
+        .send()
+        .await
+        .expect("POST /ingest/files under runtime role");
+    assert_eq!(
+        response.status(),
+        201,
+        "ingest must succeed under the restricted runtime role"
+    );
+    let ingested: Value = response.json().await.expect("ingest JSON");
+    assert_eq!(ingested["canonicalized_json"], true);
+    assert_eq!(ingested["shard_id"], "files");
+    let proof_id = ingested["proof_id"].as_str().expect("proof_id").to_owned();
+
+    let committed: (bool, bool, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT snapshot_committed, smt_committed, snapshot_index, snapshot_size \
+         FROM ingest_records WHERE proof_id = $1",
+    )
+    .bind(&proof_id)
+    .fetch_one(&runtime_pool)
+    .await
+    .expect("read committed ingest record as runtime role");
+    assert_eq!(
+        committed,
+        (true, true, Some(0), Some(1)),
+        "snapshot tree and parser SMT must both commit under the runtime role"
+    );
+
+    // Checkpoint build on the same pool: rebuilds the shard tree, signs,
+    // and persists the checkpoint + frontier rows.
+    let pq_key = checkpoint_pq_key::checkpoint_signing_key();
+    let checkpoint = build_and_persist_for_shard(&runtime_pool, Some(&pq_key), "files")
+        .await
+        .expect("checkpoint build under runtime role")
+        .expect("parser SMT and snapshot tree agree after ingest");
+    assert_eq!(checkpoint.shard_id, "files");
+    assert_eq!(checkpoint.tree_size, 1);
+
+    let persisted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM own_checkpoints WHERE shard_id = 'files' AND tree_size = 1",
+    )
+    .fetch_one(&runtime_pool)
+    .await
+    .expect("read persisted checkpoint as runtime role");
+    assert_eq!(persisted, 1);
+
+    runtime_pool.close().await;
+    admin_pool.close().await;
+    cluster_admin.close().await;
+}
