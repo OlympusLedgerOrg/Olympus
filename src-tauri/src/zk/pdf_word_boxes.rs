@@ -1817,12 +1817,12 @@ mod tests {
         );
         let page = page_word_boxes(&pdf, 0).expect("parse").expect("page");
         assert_eq!(page.words.len(), 2, "{:?}", page.words);
-        let (hello, secret) = (&page.words[0], &page.words[1]);
+        let (hello, second) = (&page.words[0], &page.words[1]);
         assert_eq!(hello.text.as_deref(), Some("Hello"));
         assert!((hello.x - 20.0).abs() < 0.01, "hello x {}", hello.x);
-        assert_eq!(secret.text.as_deref(), Some("SECRET"));
+        assert_eq!(second.text.as_deref(), Some("SECRET"));
         // 20 + Hello's 25 + the space that opens the second string.
-        assert!((secret.x - 50.0).abs() < 0.01, "secret x {}", secret.x);
+        assert!((second.x - 50.0).abs() < 0.01, "second x {}", second.x);
     }
 
     #[test]
