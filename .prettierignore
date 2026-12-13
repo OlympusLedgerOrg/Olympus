@@ -55,5 +55,7 @@ logs/
 *.err.log
 # Freebuff's per-machine runtime (sandbox home, pnpm store); never ours to format.
 .freebuff/
+# Local git worktrees are separate checkouts, not this tree.
+.worktrees/
 # Raw fuzz inputs: byte-exact seeds, not source. Reformatting would change the input.
 fuzz/corpus/
