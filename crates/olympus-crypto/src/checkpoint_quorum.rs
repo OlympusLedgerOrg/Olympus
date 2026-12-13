@@ -898,8 +898,11 @@ mod tests {
             key_id: checkpoint_pq_key_id(k),
             signature: vec![0; 8],
         }));
-        let outcome = verify_checkpoint_quorum_v3(&cp, &origin, 2, &roster, &approvals).unwrap();
+        let outcome =
+            count_checkpoint_quorum_v3_approvals_unanchored(&cp, &origin, 2, &roster, &approvals)
+                .unwrap();
         assert_eq!(outcome.valid_approvals, 2);
         assert_eq!(outcome.not_checked, 3);
+        assert!(outcome.threshold_met());
     }
 }
