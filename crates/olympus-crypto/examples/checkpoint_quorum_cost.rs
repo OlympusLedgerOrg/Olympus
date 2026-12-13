@@ -135,10 +135,9 @@ fn main() {
         for _ in 0..3 {
             let t = Instant::now();
             std::thread::scope(|scope| {
-                for worker in 0..concurrency {
+                for signer in keys.iter().take(concurrency) {
                     let checkpoint = &checkpoint;
                     let roster = &roster;
-                    let signer = &keys[worker];
                     scope.spawn(move || {
                         for _ in 0..(8 / concurrency) {
                             sign_checkpoint_quorum_v3(
