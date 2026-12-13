@@ -96,19 +96,19 @@ pub struct PageObjects {
 /// The `/MediaBox` + `/Rotate` frame of one page, and the mapping from PDF user
 /// space into it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct PageFrame {
+pub(crate) struct PageFrame {
     /// `/MediaBox` lower-left corner, subtracted before rotating.
-    origin_x: f32,
-    origin_y: f32,
+    pub(crate) origin_x: f32,
+    pub(crate) origin_y: f32,
     /// Unrotated page extent.
-    raw_width: f32,
-    raw_height: f32,
-    rotation: u32,
+    pub(crate) raw_width: f32,
+    pub(crate) raw_height: f32,
+    pub(crate) rotation: u32,
 }
 
 impl PageFrame {
     /// Displayed extent: a quarter turn swaps the axes.
-    fn normalized_size(&self) -> (f32, f32) {
+    pub(crate) fn normalized_size(&self) -> (f32, f32) {
         match self.rotation {
             90 | 270 => (self.raw_height, self.raw_width),
             _ => (self.raw_width, self.raw_height),
@@ -142,7 +142,7 @@ impl PageFrame {
     /// to a line by clipping). Rotation maps an axis-aligned rectangle to an
     /// axis-aligned rectangle, so mapping two opposite corners is exact — no
     /// bounding-box slack is introduced here.
-    fn map_rect(&self, p: &Placement) -> Option<(f32, f32, f32, f32)> {
+    pub(crate) fn map_rect(&self, p: &Placement) -> Option<(f32, f32, f32, f32)> {
         if ![p.x, p.y, p.w, p.h].iter().all(|v| v.is_finite()) {
             return None;
         }
@@ -173,7 +173,7 @@ impl PageFrame {
 /// resolved (absent through the whole `/Parent` chain, or declared degenerate)
 /// gets no frame and therefore no listing — the same fail-soft rule as an
 /// unresolvable placement, one level up.
-fn page_frames(
+pub(crate) fn page_frames(
     dicts: &BTreeMap<u32, &[u8]>,
     page_of: &HashMap<u32, u32>,
 ) -> BTreeMap<u32, PageFrame> {

@@ -44,8 +44,9 @@ const MAX_FORM_DEPTH: usize = 8;
 /// painted thousands of times; the UI only needs enough rects to hit-test, and
 /// an unbounded list would bloat the response.
 const MAX_PLACEMENTS_PER_OBJECT: usize = 64;
-/// Guard against a pathological `/Parent` chain when inheriting `/MediaBox`.
-const MAX_PARENT_DEPTH: usize = 64;
+/// Guard against a pathological `/Parent` chain when inheriting `/MediaBox`
+/// (or, in `pdf_word_boxes`, `/Resources`).
+pub(crate) const MAX_PARENT_DEPTH: usize = 64;
 /// Deepest `q` nesting tracked. Beyond this the stream is not something we can
 /// model faithfully, so the walk stops rather than report drifting geometry.
 const MAX_GRAPHICS_STACK: usize = 64;
