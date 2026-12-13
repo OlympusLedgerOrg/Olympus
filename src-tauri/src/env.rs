@@ -159,6 +159,9 @@ fn environment_mode_on(channel: ReleaseChannel, env: OlympusEnv) -> EnvironmentM
 /// Resolve a mode from a raw `OLYMPUS_ENV` value as read through an injected
 /// getter (the startup preflight's pure config checks), on an explicit
 /// channel. `None` means the variable is absent.
+// Only the desktop binary's `startup` module calls this; the library crate
+// compiles `env` too and would otherwise flag it as dead code.
+#[allow(dead_code)]
 pub(crate) fn environment_mode_from_value(
     channel: ReleaseChannel,
     value: Option<&str>,
