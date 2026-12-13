@@ -86,8 +86,12 @@ that shape this corpus's statuses:
 Recorded machine-readably in `manifest.json` (`not_run`):
 
 - **P8 / N32 quorum** — #2092 unmerged; no per-runtime quorum verifiers.
-- **N31 trust authorisation** — ADR-0041 amendment (#2077) closed unmerged;
-  the static pin has no expiry/revocation/role check.
+- **N31 trust authorisation** — ADR-0041 amendment (#2077) closed unmerged.
+  The static-pin claimed-time split (Slice 3 H2) is implemented and
+  unit-tested in the desktop credential verifier (backdated into a closed
+  window: rejected fresh, historical labelled claimed-time, pin removal
+  rejects entirely, future `issued_at` rejected); no three-runtime
+  fixture surface for pin windows yet.
 - **P5 producer capture** — P5 is a labelled substitute bundle assembled
   from committed vectors, not captured from a running node.
 - **P6 CLI accept** — `verify-canonicalization` is a composite (RISC Zero
