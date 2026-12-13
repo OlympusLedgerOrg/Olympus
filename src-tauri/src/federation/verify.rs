@@ -14,7 +14,12 @@
 //! proven equivocation. Only anchored rows anchor, cosign, or serve as
 //! latest. Acceptance orders by tree size against the anchor;
 //! `signed_at` is a claimed time that labels, never orders (Slice 3 H2
-//! split: the fresh-time gate is a separate package).
+//! split). Fresh arrival additionally refuses a future-dated
+//! `signed_at` beyond clock skew; an old checkpoint gossiping late is
+//! historical and judged by proof against the anchor, not by age. The
+//! peer key is pinned at registration with no validity window, so
+//! window-covers-now has no surface here — pin removal (peer removal)
+//! is the compromise rule.
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -69,6 +74,10 @@ pub struct VerifyOutcome {
     pub anchor_frozen: bool,
 }
 
+/// Clock-skew allowance for a peer checkpoint's claimed `signed_at`
+/// (Slice 3 H2), matching the credential fresh-acceptance skew.
+const MAX_FUTURE_SKEW_SECS: i64 = 300;
+
 /// The checkpoint SLH-DSA public key pinned for `peer` at registration.
 fn pinned_key(peer: &PeerNode) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
     let key_hex = peer.pq_public_key_hex.as_deref().ok_or(
@@ -98,6 +107,17 @@ fn verify_checkpoint(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), String>
         return Err("checkpoint shard_id is invalid".to_owned());
     }
     cp.db_size_and_time()?;
+    // Slice 3 H2 fresh-arrival gate: claimed signing time may be
+    // unanchored, it may not be from the future. Checked before the
+    // signature so the refusal names the reason.
+    let now_unix = chrono::Utc::now().timestamp();
+    if cp.signed_at_unix > (now_unix + MAX_FUTURE_SKEW_SECS).max(0) as u64 {
+        return Err(format!(
+            "checkpoint signed_at_unix {} is in the future (now {now_unix}, \
+             allowed skew {MAX_FUTURE_SKEW_SECS}s); fresh acceptance refused",
+            cp.signed_at_unix
+        ));
+    }
     if let Some(proof) = &cp.consistency {
         if proof.prior_size > cp.tree_size {
             return Err("consistency prior_size exceeds tree_size".to_owned());
@@ -1427,6 +1447,17 @@ mod tests {
     #[test]
     fn accepts_the_signed_vector_under_the_pinned_key() {
         verify_checkpoint(&pinned_peer(), &signed_checkpoint()).expect("valid checkpoint");
+    }
+
+    #[test]
+    fn a_future_dated_checkpoint_is_refused_on_fresh_arrival() {
+        // Slice 3 H2: claimed signed_at beyond clock skew is refused by
+        // name before signature verification, so no valid signature is
+        // needed to prove the gate.
+        let mut cp = signed_checkpoint();
+        cp.signed_at_unix = (chrono::Utc::now().timestamp() + MAX_FUTURE_SKEW_SECS + 3600) as u64;
+        let err = verify_checkpoint(&pinned_peer(), &cp).unwrap_err();
+        assert!(err.contains("in the future"), "{err}");
     }
 
     /// A named mutation of a signed checkpoint and the rejection code it must
