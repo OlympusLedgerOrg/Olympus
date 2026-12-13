@@ -16,6 +16,7 @@ signature work and run unconditionally.
 import copy
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -161,31 +162,78 @@ def test_bundle_v8_witness_ladder():
 def test_witness_parse_caps_and_label_are_malformed():
     pinned = bytes.fromhex(FIXTURES["pq_public_key"])
     approval = {"key_id_hex": "22" * 32, "signature_hex": "33" * 29792}
+    keys = "anchor_hash, anchoring, append, checkpoint, consistency, digests, ed25519, pq_signature, schema"
+    roster_cap = "witness.witness_status legacy_oversized_roster holds exactly when the roster exceeds the cap of 16"
     malformed = [
         # v8 without the witness key, and v7 carrying one.
-        {k: v for k, v in _v8_bundle(None).items() if k != "witness"},
-        {**FIXTURES["cases"][0]["bundle"], "witness": None},
-        _v8_bundle({**_witness(), "extra": 1}),
-        _v8_bundle(_witness(threshold=2)),
-        _v8_bundle(_witness(threshold="1")),
-        _v8_bundle(_witness(threshold="3")),
-        _v8_bundle(_witness(roster=["11" * 64, "00" * 64])),
-        _v8_bundle(_witness(roster=["00" * 64, "00" * 64])),
-        _v8_bundle(_witness(roster=["00" * 64])),
-        _v8_bundle(_witness(approvals=[approval] * 3)),
-        _v8_bundle(_witness(witness_status="off")),
-        _v8_bundle(_witness(witness_status="legacy_oversized_roster")),
-        _v8_bundle(
-            _witness(
-                roster=[f"{i:02x}" * 64 for i in range(17)],
-                witness_status="unsatisfied",
-            )
+        (
+            {k: v for k, v in _v8_bundle(None).items() if k != "witness"},
+            f"bundle must have exactly the keys {keys}, witness; got {keys}",
         ),
-        _v8_bundle(_witness(roster=[], witness_status="satisfied")),
-        _v8_bundle(_witness(roster=[], approvals=[approval])),
+        (
+            {**FIXTURES["cases"][0]["bundle"], "witness": None},
+            f"bundle must have exactly the keys {keys}; got {keys}, witness",
+        ),
+        (
+            _v8_bundle({**_witness(), "extra": 1}),
+            "witness must have exactly the keys approvals, roster, threshold, witness_status",
+        ),
+        (
+            _v8_bundle(_witness(threshold=2)),
+            "witness.threshold must be a canonical decimal string",
+        ),
+        (
+            _v8_bundle(_witness(threshold="1")),
+            "witness.threshold must satisfy 2 <= threshold <= 2^32 - 1",
+        ),
+        (
+            _v8_bundle(_witness(threshold="3")),
+            "witness.threshold must not exceed the roster size",
+        ),
+        (
+            _v8_bundle(_witness(roster=["11" * 64, "00" * 64])),
+            "witness.roster must be sorted and deduplicated",
+        ),
+        (
+            _v8_bundle(_witness(roster=["00" * 64, "00" * 64])),
+            "witness.roster must be sorted and deduplicated",
+        ),
+        (
+            _v8_bundle(_witness(roster=["00" * 64])),
+            "witness.threshold must not exceed the roster size",
+        ),
+        (
+            _v8_bundle(_witness(approvals=[approval] * 3)),
+            "witness.approvals must not outnumber roster members",
+        ),
+        (
+            _v8_bundle(_witness(witness_status="off")),
+            "witness.witness_status must be",
+        ),
+        (
+            _v8_bundle(_witness(witness_status="legacy_oversized_roster")),
+            roster_cap,
+        ),
+        (
+            _v8_bundle(
+                _witness(
+                    roster=[f"{i:02x}" * 64 for i in range(17)],
+                    witness_status="unsatisfied",
+                )
+            ),
+            roster_cap,
+        ),
+        (
+            _v8_bundle(_witness(roster=[], witness_status="satisfied")),
+            "an empty witness roster appears only with unsatisfied and no approvals",
+        ),
+        (
+            _v8_bundle(_witness(roster=[], approvals=[approval])),
+            "witness.approvals must not outnumber roster members",
+        ),
     ]
-    for bundle in malformed:
-        with pytest.raises(MalformedBundle):
+    for bundle, reason in malformed:
+        with pytest.raises(MalformedBundle, match=re.escape(reason)):
             verify_bundle(bundle, pinned, openssl="/nonexistent/openssl")
 
 
@@ -201,19 +249,26 @@ def test_witness_pin_file_fails_closed():
     assert parse_witness_pin_json('{"witnesses": ["' + "ab" * 64 + '"]}') == [
         bytes.fromhex("ab" * 64)
     ]
-    for text in (
-        '{"witnesses": []}',
-        '{"witnesses": ["AB' + "ab" * 63 + '"]}',
-        '{"witnesses": ["ab"]}',
-        '{"witnesses": [], "extra": 1}',
-        '{"witnesses": ["' + "ab" * 64 + '"], "witnesses": []}',
-        "not json",
+    hex_rule = "witnesses[0] must be 128 lowercase hexadecimal characters"
+    for text, reason in (
+        ('{"witnesses": []}', "witness pin witnesses must be a non-empty list"),
+        ('{"witnesses": ["AB' + "ab" * 63 + '"]}', hex_rule),
+        ('{"witnesses": ["ab"]}', hex_rule),
+        (
+            '{"witnesses": [], "extra": 1}',
+            "witness pin must have exactly the keys witnesses",
+        ),
+        (
+            '{"witnesses": ["' + "ab" * 64 + '"], "witnesses": []}',
+            'duplicate JSON object key "witnesses"',
+        ),
+        ("not json", "Expecting value"),
     ):
-        with pytest.raises(MalformedBundle):
+        with pytest.raises(MalformedBundle, match=re.escape(reason)):
             parse_witness_pin_json(text)
 
 
-def test_cli_witness_pin_malformed_exits_2(tmp_path):
+def test_cli_witness_pin_malformed_exits_2(tmp_path, capsys):
     from olympus_manifest.cli import main
 
     pin = tmp_path / "witnesses.json"
@@ -235,3 +290,4 @@ def test_cli_witness_pin_malformed_exits_2(tmp_path):
         )
         == 2
     )
+    assert "witness pin witnesses must be a non-empty list" in capsys.readouterr().err
