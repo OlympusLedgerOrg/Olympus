@@ -39,7 +39,11 @@ trusted — those systems become part of the proof chain rather than a
 substitute for it. Checkpoint history claims are anchored claims: a
 consistency proof shows a later checkpoint extends the anchor a
 verifier pinned, and a verdict without a named anchor is reported
-UNANCHORED, never VALID (ADR-0049).
+UNANCHORED, never VALID (ADR-0049). Independent operators can also
+witness a checkpoint by co-signing it (ADR-0051): quorum attests that
+M pinned operators saw the statement, never substitutes for the
+consistency anchor, and only anchored plus witness-satisfied earns
+`VALID_WITNESSED`.
 
 ---
 
