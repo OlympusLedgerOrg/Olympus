@@ -2,7 +2,8 @@
 //! bundle JSON documented in `docs/checkpoint-bundle-schema.md` and referenced
 //! by `docs/court-evidence.md` §3.
 //!
-//! Schema v7 (Phase 3 PR-5; checkpoint format 3, ADR-0048 step 4). A
+//! Schema v8 (checkpoint-quorum PR-4 evidence mode; checkpoint format 3,
+//! ADR-0048 step 4). A
 //! checkpoint covers one shard's BLAKE3
 //! snapshot tree and carries one signature, SLH-DSA-SHA2-256s over the three
 //! [`olympus_crypto::checkpoint_v6`] digests. The bundle carries the signed
@@ -17,7 +18,13 @@
 //! `anchoring: "unanchored"` with `consistency: null` — producible per
 //! decision D8, and labelled so the label travels with the artifact.
 //! Neither label is a verdict: VALID requires the verifier's own pinned
-//! anchor to match the carried anchor and the proof to fold.
+//! anchor to match the carried anchor and the proof to fold. The `witness`
+//! block carries the stored checkpoint-quorum approvals and the producer's
+//! witness status against its locally trusted witness set (`null` when
+//! quorum is off); VALID_WITNESSED additionally requires the verifier's
+//! own witness pin, and witness satisfaction never substitutes for
+//! consistency anchoring. Legacy v7 bundles carry no witness block and
+//! verify with `witness: "absent"`.
 //!
 //! Numeric fields the cryptography commits to are strings, never JSON numbers,
 //! so JavaScript readers cannot round them. Rows from checkpoint formats 1-2
@@ -51,9 +58,9 @@ fn err(status: StatusCode, detail: &str) -> ApiError {
 }
 
 /// The bundle schema identifier this producer emits.
-pub const BUNDLE_SCHEMA: &str = "olympus-checkpoint-bundle/v7";
+pub const BUNDLE_SCHEMA: &str = "olympus-checkpoint-bundle/v8";
 
-// ── Response schema (v7) ──────────────────────────────────────────────────────
+// ── Response schema (v8) ──────────────────────────────────────────────────────
 //
 // Mirrors `docs/checkpoint-bundle-schema.md`. Field names are stable wire
 // format; renaming any of them is a schema bump. They match
@@ -75,6 +82,31 @@ pub struct CheckpointBundle {
     /// `anchor_root` is evidence for a third party, not trust: verifiers
     /// compare it against their own pin before folding.
     pub consistency: Option<ConsistencyBlock>,
+    /// Checkpoint-quorum witness evidence, or `null` when quorum is off
+    /// (threshold 1). The carried roster/approvals are evidence checked
+    /// against the verifier's witness pin, never trust.
+    pub witness: Option<WitnessBlock>,
+}
+
+#[derive(Serialize)]
+pub struct WitnessBlock {
+    /// Decimal string, like every crypto-committed integer in the bundle:
+    /// the threshold approvals bind.
+    pub threshold: String,
+    /// Roster public keys, 128 lowercase hex each, canonical order.
+    /// Empty only when evidence mode is configured but no pin exists yet.
+    pub roster: Vec<String>,
+    pub approvals: Vec<WitnessApproval>,
+    /// Producer label: `satisfied` (anchored against this node's trusted
+    /// witness set), `unsatisfied`, or `legacy_oversized_roster`
+    /// (evidence only, never satisfiable). Not a verdict.
+    pub witness_status: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct WitnessApproval {
+    pub key_id_hex: String,
+    pub signature_hex: String,
 }
 
 #[derive(Serialize)]
@@ -164,7 +196,13 @@ async fn get_checkpoint_bundle(
         None => None,
         Some(anchor_size) => Some(generate_consistency(pool, &row, anchor_size).await?),
     };
-    Ok(Json(assemble_checkpoint_bundle(row, consistency)?))
+    let witness = crate::quorum::evidence::witness_evidence(pool, &row)
+        .await
+        .map_err(|e| {
+            tracing::error!("checkpoint bundle: witness evidence: {e}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+        })?;
+    Ok(Json(assemble_checkpoint_bundle(row, consistency, witness)?))
 }
 
 /// Generate the consistency proof from `anchor_size` to the bundle
@@ -264,6 +302,7 @@ async fn load_checkpoint_bundle(
 fn assemble_checkpoint_bundle(
     row: OwnCheckpointRow,
     consistency: Option<ConsistencyBlock>,
+    witness: crate::quorum::evidence::WitnessEvidence,
 ) -> Result<CheckpointBundle, ApiError> {
     let conflict = |e: String| err(StatusCode::CONFLICT, &e);
     let (Some(ed_pk), Some(ed_sig)) = (
@@ -347,6 +386,7 @@ fn assemble_checkpoint_bundle(
                             SLH-DSA signature signs. See docs/checkpoint-bundle-schema.md.",
         },
         consistency,
+        witness: witness_block(witness),
     })
 }
 
@@ -393,4 +433,24 @@ pub fn router() -> Router<AppState> {
         "/api/admin/checkpoints/{id}/bundle",
         get(get_checkpoint_bundle),
     )
+}
+
+/// The v8 witness block, or `null` when quorum is off. Approvals are
+/// exported as stored (verified at collection, re-verified for the
+/// status label); the verifier recounts against its own witness pin.
+fn witness_block(witness: crate::quorum::evidence::WitnessEvidence) -> Option<WitnessBlock> {
+    let threshold = witness.threshold?;
+    Some(WitnessBlock {
+        threshold: threshold.to_string(),
+        roster: witness.roster.iter().map(hex::encode).collect(),
+        approvals: witness
+            .approvals
+            .iter()
+            .map(|a| WitnessApproval {
+                key_id_hex: hex::encode(a.key_id),
+                signature_hex: hex::encode(&a.signature),
+            })
+            .collect(),
+        witness_status: witness.status,
+    })
 }

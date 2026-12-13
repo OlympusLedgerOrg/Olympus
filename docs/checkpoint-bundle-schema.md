@@ -1,17 +1,19 @@
 # Checkpoint Bundle Schema (`bundle.json`)
 
-> **Status:** v7 (Phase 3 PR-5; checkpoint format 3, ADR-0048 step 4). A
-> checkpoint covers one shard's depth-32 BLAKE3 snapshot tree and carries
-> **one** signature, SLH-DSA-SHA2-256s, plus an optional consistency proof
-> from a carried anchor. Legacy v6 bundles verify as **UNANCHORED** (exit
-> 3), never VALID. Bundles of schema v5 and older bound a Poseidon
+> **Status:** v8 (checkpoint-quorum PR-4 evidence mode; checkpoint format
+> 3, ADR-0048 step 4). A checkpoint covers one shard's depth-32 BLAKE3
+> snapshot tree and carries **one** signature, SLH-DSA-SHA2-256s, plus an
+> optional consistency proof from a carried anchor and a witness block of
+> stored checkpoint-quorum approvals. Legacy v7 bundles verify with
+> witness absent; legacy v6 bundles verify as **UNANCHORED** (exit 3),
+> never VALID. Bundles of schema v5 and older bound a Poseidon
 > snapshot root and Baby Jubjub signatures; the node no longer emits them
 > and the verifiers refuse them by name.
 
 `docs/court-evidence.md` §3 documents:
 
 ```bash
-node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex> --anchor <size>:<64-lowercase-hex-root>
+node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex> --anchor <size>:<64-lowercase-hex-root> [--witness-pin <witnesses.json>] [--require-witness]
 ```
 
 This file specifies the wire format of `<bundle.json>` so the JavaScript
@@ -20,7 +22,7 @@ verifier in `verifiers/javascript/verify.js`, the Rust verifier
 (`olympus-py verify-checkpoint --openssl <abs path>`) and the producer in
 `src-tauri/src/api/checkpoint_bundle.rs` agree on the same bytes. Shared
 differential fixtures:
-`verifiers/test_vectors/checkpoint_bundle_v7_vectors.json`. The
+`verifiers/test_vectors/checkpoint_bundle_v8_vectors.json`. The
 digest recipes are `olympus_crypto::checkpoint_v6`, re-derived
 independently in `verifiers/javascript/checkpoint_v6.js`; both are pinned by
 `verifiers/test_vectors/checkpoint_v6_vectors.json`.
@@ -47,9 +49,15 @@ generated through the shared proof-serving budget; the size must be
 anchor-plausible (genesis or a stored own-checkpoint size) or the export
 is refused `422`. Without it the bundle is `anchoring: "unanchored"` with
 `consistency: null` — producible, and labelled so the label travels with
-the artifact. Neither label is a verdict.
+the artifact. Neither label is a verdict. The `witness` block carries the
+stored `OLY:CHECKPOINT:QUORUM:V3` approvals for the checkpoint and the
+producer's `witness_status` against its locally trusted witness set
+(`satisfied`, `unsatisfied`, or `legacy_oversized_roster` for a retained
+pin over the roster cap, evidence only); it is `null` when quorum is off
+(threshold 1). Configuring a threshold of at least 2 is evidence mode:
+acceptance never waits for quorum.
 
-## Schema (v7)
+## Schema (v8)
 
 Integers the cryptography commits to are **strings** of canonical decimal
 digits (`0`, or a non-zero digit followed by digits, at most `2^64 - 1`),
@@ -59,7 +67,7 @@ below; `verify.js` rejects a missing or extra key.
 
 ```json
 {
-  "schema": "olympus-checkpoint-bundle/v7",
+  "schema": "olympus-checkpoint-bundle/v8",
   "anchoring": "anchored" | "unanchored",
   "checkpoint": {
     "id": "<uuid>",
@@ -107,12 +115,28 @@ below; `verify.js` rejects a missing or extra key.
     "anchor_root": "<64 hex: root at anchor_size, carried as evidence>",
     "nodes": ["<64 hex>", "... at most 64: frontier then suffix cover"],
     "digest": "<64 hex: OLY:SNAP:CONSISTENCY:V1 envelope digest>"
+  } | null,
+  "witness": {
+    "threshold": "<decimal: M the approvals bind>",
+    "roster": ["<128 hex: roster public keys, canonical order>"],
+    "approvals": [
+      { "key_id_hex": "<64 hex>", "signature_hex": "<59,584 hex>" }
+    ],
+    "witness_status": "satisfied" | "unsatisfied" | "legacy_oversized_roster"
   } | null
 }
 ```
 
 `anchoring` must agree with `consistency` being non-null; a disagreement
-is malformed. Legacy v6 bundles have neither field.
+is malformed. Legacy v7 bundles have no `witness` field (witness absent);
+legacy v6 bundles have neither field. In a witness block the roster is
+sorted and deduplicated, approvals never outnumber roster members, and
+`legacy_oversized_roster` holds exactly when the roster exceeds the cap
+of 16 — such evidence is retained, never satisfiable. An empty roster
+appears only with `unsatisfied` and no approvals (evidence mode
+configured, no pin yet). The roster pin identity a verdict names is
+`BLAKE3("OLY:CHECKPOINT:QUORUM:PIN:V1" || u32be(threshold) ||
+Σ lp(roster_key))`.
 
 ## Digests
 
@@ -161,9 +185,10 @@ and `verifiers/javascript/snapshot_tree.js`.
 ## Verification
 
 The verifiers exit `2` for a malformed bundle, another schema version or
-bad arguments, `1` (INVALID) when a check fails, `3` (UNANCHORED) when
-the cryptography verifies but anchoring is absent, and `0` only for
-VALID (anchored):
+bad arguments, `1` (INVALID) when a check fails, `3` when the
+cryptography verifies but anchoring is absent (UNANCHORED) or a required
+witness is unsatisfied (WITNESS_UNSATISFIED), and `0` only for VALID
+(anchored) or VALID_WITNESSED (anchored and witness-satisfied):
 
 1. **Digests.** Recompute `statement`, `transition` and `smt_root` from the
    `checkpoint` fields and require the `digests` block to state the same
@@ -188,7 +213,25 @@ VALID (anchored):
    "valid under its own anchor") and the proof must fold from the pinned
    anchor to the signed root, envelope digest recomputed. No pin
    (`no_anchor_pin`), no proof (`no_consistency_proof`), or a legacy v6
-   bundle (`legacy_v6_no_consistency_proof`) is UNANCHORED, exit `3`.
+   bundle (`legacy_v6_no_consistency_proof`) is UNANCHORED, exit `3` —
+   however many witnesses signed; quorum never substitutes for
+   consistency anchoring.
+6. **Witness.** The carried roster and approvals are evidence, checked
+   against the caller's witness pin (`--witness-pin witnesses.json`,
+   `{"witnesses": ["<128 hex>", ...]}`, fail-closed on a malformed or
+   empty pin file). Witness-satisfied means the anchored quorum verdict:
+   threshold met, origin approval counted, a counted non-origin approval
+   from the pinned witness set, and the roster a subset of
+   `pinned ∪ {origin}` — a grafted roster counts but never anchors.
+   Anchored plus witness-satisfied is **VALID_WITNESSED**, naming both
+   anchors (consistency size/root and roster pin identity). Without a
+   witness pin the witness status is `unanchored` and an anchored bundle
+   is plain VALID; with `--require-witness`, anything short of satisfied
+   is WITNESS_UNSATISFIED, exit `3`
+   (`witness_required_unsatisfied`, or `witness_required_no_pin` when no
+   pin was supplied). A producer `satisfied` label whose approvals do
+   not even count to the threshold is INVALID
+   (`witness_status_mismatch`).
 
 The SLH-DSA check uses a static, present-time pin: the verifier has no key
 validity windows, so it does not show that the key was authorised at
@@ -211,7 +254,8 @@ trimming whitespace invalidates the signature. So:
 - explicit scope and shard, so a shard snapshot cannot pass as a node-wide checkpoint;
 - the `*doc` fields are documentation only and take part in no digest.
 
-An incompatible change bumps the schema version. The one deliberate
-mixed-version case is v6: it remains checkable for what it actually
-proves, as UNANCHORED, because court-evidence bundles already exported
-should not become unverifiable — but it can never print VALID.
+An incompatible change bumps the schema version. The deliberate
+mixed-version cases are v7 (checkable as before, witness absent — it can
+print VALID but never VALID_WITNESSED) and v6 (checkable for what it
+actually proves, as UNANCHORED, because court-evidence bundles already
+exported should not become unverifiable — but it can never print VALID).

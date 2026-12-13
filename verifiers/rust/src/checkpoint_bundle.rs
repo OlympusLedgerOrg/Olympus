@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Checkpoint bundle verification (schema v7, legacy v6): the Rust leg of
+//! Checkpoint bundle verification (schema v8, legacy v7/v6): the Rust leg of
 //! the bundle verdicts the JS (`verifiers/javascript/verify.js`) and Python
 //! (`olympus_manifest.checkpoint_bundle`) verifiers implement identically
 //! (Phase 3 PR-5, decisions D8 + §10).
@@ -11,16 +11,27 @@
 //! that pin, and a proof folding from the pinned anchor to the signed
 //! root. Cryptography that verifies without anchoring is UNANCHORED —
 //! including every legacy v6 bundle, which carries no proof — never
-//! VALID. The carried anchor is evidence, not trust. `signed_at_unix` is
+//! VALID. Schema v8 additionally carries a witness block (checkpoint-
+//! quorum approvals, or `null` when quorum is off); anchored plus
+//! witness-satisfied against the caller's own witness pin earns
+//! VALID_WITNESSED, and witness satisfaction never substitutes for
+//! consistency anchoring. Legacy v7 bundles carry no witness block
+//! (`witness_status: "absent"`). The carried anchor and roster are
+//! evidence, not trust. `signed_at_unix` is
 //! signer-claimed time (Slice 3 H2); no verdict here shows the key was
 //! authorised at that time.
 
+use std::collections::BTreeSet;
+
 use serde::Deserialize;
 
+use crate::checkpoint_quorum_v3::{self, Approval};
 use crate::checkpoint_v6::{self, CheckpointV6};
 use crate::snapshot_tree::{self, Hash32};
 
-/// The bundle schema this verifier anchors.
+/// The bundle schema this verifier anchors, with a witness block.
+pub const BUNDLE_SCHEMA_V8: &str = "olympus-checkpoint-bundle/v8";
+/// Legacy schema: anchored as v8, but no witness block (`"absent"`).
 pub const BUNDLE_SCHEMA_V7: &str = "olympus-checkpoint-bundle/v7";
 /// Legacy schema: verifies as UNANCHORED, never VALID.
 pub const BUNDLE_SCHEMA_V6: &str = "olympus-checkpoint-bundle/v6";
@@ -32,15 +43,61 @@ pub struct AnchorPin {
     pub root: Hash32,
 }
 
+/// Caller-supplied witness pin and requirement. `pin` is the caller's
+/// own trusted-witness set (SLH-DSA public keys, obtained out of band);
+/// without it no bundle is witness-satisfied — the carried roster is
+/// evidence, never trust. `require` makes an anchored but
+/// witness-unsatisfied bundle WITNESS_UNSATISFIED instead of VALID.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WitnessOptions {
+    pub pin: Option<Vec<[u8; 64]>>,
+    pub require: bool,
+}
+
 /// The verdict for a bundle whose cryptography was checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BundleVerdict {
     /// Anchored: proof folds from the pinned anchor to the signed root.
     Valid { anchor: AnchorPin },
+    /// Anchored and witness-satisfied against the caller's witness pin:
+    /// both anchors are named — the consistency anchor and the roster
+    /// pin identity ([`roster_pin_id`]) at `threshold`, with
+    /// `trusted_counted` counted non-origin trusted witnesses.
+    ValidWitnessed {
+        anchor: AnchorPin,
+        roster_pin: String,
+        threshold: u32,
+        trusted_counted: usize,
+    },
+    /// Anchored, but the caller required a satisfied witness and it is
+    /// not. `reason` is `witness_required_no_pin` (no witness pin
+    /// supplied) or `witness_required_unsatisfied`.
+    WitnessUnsatisfied { reason: &'static str },
     /// Cryptography verifies; anchoring absent. `reason` is one of
     /// `no_anchor_pin`, `no_consistency_proof`,
     /// `legacy_v6_no_consistency_proof`.
     Unanchored { reason: &'static str },
+}
+
+/// Domain of the roster pin identity verdicts name. Not a signature
+/// domain: an identifier for a pinned `(threshold, roster)` pair.
+pub const ROSTER_PIN_DOMAIN: &[u8] = b"OLY:CHECKPOINT:QUORUM:PIN:V1";
+
+/// Identity of a `(threshold, roster)` pair: BLAKE3 over
+/// [`ROSTER_PIN_DOMAIN`], `u32be(threshold)` and each roster key
+/// length-prefixed (`u32be(len) || key`), keys in canonical (sorted,
+/// deduplicated) order — identical to the producer's monitor/bundle
+/// roster pin.
+pub fn roster_pin_id(threshold: u32, roster: &[[u8; 64]]) -> String {
+    let members: BTreeSet<&[u8; 64]> = roster.iter().collect();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(ROSTER_PIN_DOMAIN);
+    hasher.update(&threshold.to_be_bytes());
+    for key in members {
+        hasher.update(&(key.len() as u32).to_be_bytes());
+        hasher.update(key);
+    }
+    hex::encode(hasher.finalize().as_bytes())
 }
 
 /// Why a bundle did not reach a verdict.
@@ -78,6 +135,24 @@ struct RawBundle {
     anchor_hash: RawAnchorHash,
     #[serde(default)]
     consistency: Option<RawConsistency>,
+    #[serde(default)]
+    witness: Option<RawWitness>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWitness {
+    threshold: String,
+    roster: Vec<String>,
+    approvals: Vec<RawWitnessApproval>,
+    witness_status: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWitnessApproval {
+    key_id_hex: String,
+    signature_hex: String,
 }
 
 #[derive(Deserialize)]
@@ -204,14 +279,132 @@ pub fn parse_anchor_pin(value: &str) -> Option<AnchorPin> {
     })
 }
 
-/// Verify bundle JSON under the caller's pinned SLH-DSA public key and
-/// optional pinned anchor. Returns the verdict plus the lines the CLI
-/// prints, identical in substance to the JS/Python legs.
+/// Parsed witness evidence, after shape/cap/label checks. Counting
+/// happens only after the checkpoint cryptography verifies.
+enum WitnessEvidence {
+    /// Legacy v7/v6: no witness block carried.
+    Absent,
+    /// v8 `witness: null`: quorum off at the producer.
+    Off,
+    /// Roster over the cap: evidence only, never satisfiable, never
+    /// truncated into a satisfiable set.
+    Legacy { threshold: u32, roster_size: usize },
+    Block {
+        threshold: u32,
+        roster: Vec<[u8; 64]>,
+        approvals: Vec<Approval>,
+        producer_satisfied: bool,
+    },
+}
+
+fn parse_witness_block(raw: &RawWitness) -> Result<WitnessEvidence, BundleError> {
+    if raw.approvals.len() > checkpoint_quorum_v3::MAX_ROSTER {
+        return Err(malformed(format!(
+            "too_many_approvals: witness.approvals must hold at most {} entries",
+            checkpoint_quorum_v3::MAX_ROSTER
+        )));
+    }
+    let threshold_u64 = u64_string(&raw.threshold, "witness.threshold")?;
+    let threshold = u32::try_from(threshold_u64)
+        .map_err(|_| malformed("witness.threshold must fit an unsigned 32-bit integer"))?;
+    if threshold < 2 {
+        return Err(malformed(
+            "witness.threshold must be at least 2 (a threshold of 1 is quorum off,              carried as witness: null)",
+        ));
+    }
+    let mut roster = Vec::with_capacity(raw.roster.len());
+    for (i, key) in raw.roster.iter().enumerate() {
+        let bytes = lower_hex(key, &format!("witness.roster[{i}]"), 128)?;
+        roster.push(bytes.try_into().expect("128 hex chars decode to 64 bytes"));
+    }
+    // Canonical order, as the producer emits and approvals sign over:
+    // strictly increasing, so sorted and deduplicated.
+    if roster.windows(2).any(|pair| pair[1] <= pair[0]) {
+        return Err(malformed(
+            "witness.roster must be sorted and deduplicated (canonical order)",
+        ));
+    }
+    let roster_size = roster.len();
+    let mut approvals = Vec::with_capacity(raw.approvals.len());
+    for (i, approval) in raw.approvals.iter().enumerate() {
+        approvals.push(Approval {
+            key_id: hash32(
+                &approval.key_id_hex,
+                &format!("witness.approvals[{i}].key_id_hex"),
+            )?,
+            signature: lower_hex(
+                &approval.signature_hex,
+                &format!("witness.approvals[{i}].signature_hex"),
+                2 * crate::slh_dsa::SIGNATURE_LEN,
+            )?,
+        });
+    }
+    // Label rules: the producer label vocabulary inside a block is
+    // satisfied / unsatisfied / legacy_oversized_roster, and the legacy
+    // label holds exactly when the distinct roster is over the cap.
+    let legacy = roster_size > checkpoint_quorum_v3::MAX_ROSTER;
+    match raw.witness_status.as_str() {
+        "legacy_oversized_roster" if legacy => {}
+        "satisfied" | "unsatisfied" if !legacy => {}
+        "legacy_oversized_roster" | "satisfied" | "unsatisfied" => {
+            return Err(malformed(format!(
+                "witness.witness_status {:?} disagrees with a distinct roster of                  {roster_size} (legacy_oversized_roster holds exactly over the                  {}-member cap)",
+                raw.witness_status,
+                checkpoint_quorum_v3::MAX_ROSTER
+            )))
+        }
+        _ => {
+            return Err(malformed(
+                "witness.witness_status must be \"satisfied\", \"unsatisfied\" or                  \"legacy_oversized_roster\"",
+            ))
+        }
+    }
+    // An empty roster is evidence mode with no pin yet: nothing is carried
+    // and nothing can satisfy, so only the unsatisfied label fits.
+    if roster_size == 0 && raw.witness_status != "unsatisfied" {
+        return Err(malformed(
+            "an empty witness roster is only unsatisfied evidence with no approvals",
+        ));
+    }
+    if roster_size > 0 && threshold as usize > roster_size {
+        return Err(malformed(format!(
+            "threshold_out_of_range: witness.threshold {threshold} exceeds the              distinct roster of {roster_size}"
+        )));
+    }
+    if approvals.len() > roster_size {
+        return Err(malformed(format!(
+            "too_many_approvals: {} approvals for a distinct roster of {roster_size}",
+            approvals.len()
+        )));
+    }
+    if legacy {
+        return Ok(WitnessEvidence::Legacy {
+            threshold,
+            roster_size,
+        });
+    }
+    Ok(WitnessEvidence::Block {
+        threshold,
+        roster,
+        approvals,
+        producer_satisfied: raw.witness_status == "satisfied",
+    })
+}
+
+/// Verify bundle JSON under the caller's pinned SLH-DSA public key,
+/// optional pinned anchor and witness options. Returns the verdict, the
+/// lines the CLI prints (identical in substance to the JS/Python legs)
+/// and the witness status: `absent` (legacy v7/v6), `off` (v8
+/// `witness: null`), `legacy_oversized_roster`, `satisfied`,
+/// `unsatisfied`, or `unanchored` (a witness block whose checkpoint is
+/// not consistency-anchored — satisfaction never substitutes for
+/// anchoring).
 pub fn verify_bundle_json(
     text: &str,
     pinned_public_key: &[u8],
     anchor_pin: Option<AnchorPin>,
-) -> Result<(BundleVerdict, Vec<String>), BundleError> {
+    witness_options: WitnessOptions,
+) -> Result<(BundleVerdict, Vec<String>, &'static str), BundleError> {
     // Schema first, so pre-BLAKE3 bundles are refused by name even though
     // their shape would also fail the strict parse below.
     let probe: serde_json::Value =
@@ -228,18 +421,64 @@ pub fn verify_bundle_json(
              Poseidon root and Baby Jubjub signatures, which this verifier no longer checks"
         )));
     }
-    if schema != BUNDLE_SCHEMA_V7 && schema != BUNDLE_SCHEMA_V6 {
+    if schema != BUNDLE_SCHEMA_V8 && schema != BUNDLE_SCHEMA_V7 && schema != BUNDLE_SCHEMA_V6 {
         return Err(malformed(format!("unsupported bundle schema: {schema:?}")));
     }
     let legacy = schema == BUNDLE_SCHEMA_V6;
+    let v8 = schema == BUNDLE_SCHEMA_V8;
+    // Exact top-level keys per schema, as in the JS leg: v8 carries a
+    // witness block or explicit null, v7 carries no witness key at all,
+    // v6 carries neither anchoring/consistency nor witness.
+    let expected_keys: &[&str] = if legacy {
+        &[
+            "schema",
+            "checkpoint",
+            "append",
+            "digests",
+            "pq_signature",
+            "ed25519",
+            "anchor_hash",
+        ]
+    } else if v8 {
+        &[
+            "schema",
+            "anchoring",
+            "checkpoint",
+            "append",
+            "digests",
+            "pq_signature",
+            "ed25519",
+            "anchor_hash",
+            "consistency",
+            "witness",
+        ]
+    } else {
+        &[
+            "schema",
+            "anchoring",
+            "checkpoint",
+            "append",
+            "digests",
+            "pq_signature",
+            "ed25519",
+            "anchor_hash",
+            "consistency",
+        ]
+    };
+    let present_keys: BTreeSet<&str> = probe
+        .as_object()
+        .map(|object| object.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    if present_keys != expected_keys.iter().copied().collect::<BTreeSet<_>>() {
+        return Err(malformed(format!(
+            "bundle must have exactly the keys {}; got {}",
+            expected_keys.join(", "),
+            present_keys.into_iter().collect::<Vec<_>>().join(", ")
+        )));
+    }
     // Strict derive parse: duplicate fields and unknown fields refuse.
     let raw: RawBundle =
         serde_json::from_str(text).map_err(|e| malformed(format!("bundle shape: {e}")))?;
-    if legacy && (raw.anchoring.is_some() || raw.consistency.is_some()) {
-        return Err(malformed(
-            "legacy v6 bundle must not carry anchoring/consistency fields",
-        ));
-    }
     if !legacy {
         match raw.anchoring.as_deref() {
             Some("anchored") if raw.consistency.is_some() => {}
@@ -353,6 +592,17 @@ pub fn verify_bundle_json(
         }
     };
 
+    // Witness shape/caps/labels parse with the rest of the shape; the
+    // approvals are counted only after the checkpoint verifies below.
+    let witness = if !v8 {
+        WitnessEvidence::Absent
+    } else {
+        match &raw.witness {
+            None => WitnessEvidence::Off,
+            Some(block) => parse_witness_block(block)?,
+        }
+    };
+
     let mut lines = Vec::new();
     // 1. Stated digests are a convenience; recompute and compare.
     let digests = checkpoint.digests();
@@ -363,12 +613,12 @@ pub fn verify_bundle_json(
     {
         if *want != got {
             return Err(invalid(format!(
-                "[1/5 digests] digests.{name} is not the digest of the checkpoint fields"
+                "[1/6 digests] digests.{name} is not the digest of the checkpoint fields"
             )));
         }
     }
     lines.push(format!(
-        "OK   [1/5 digests]    statement {}",
+        "OK   [1/6 digests]    statement {}",
         hex::encode(digests.statement)
     ));
     // 2. Append path + SLH-DSA under the caller's pin.
@@ -381,28 +631,28 @@ pub fn verify_bundle_json(
         &key_id,
         &signature,
     )
-    .map_err(|e| invalid(format!("[2/5 checkpoint] {}: {e}", e.code())))?;
+    .map_err(|e| invalid(format!("[2/6 checkpoint] {}: {e}", e.code())))?;
     lines.push(format!(
-        "OK   [2/5 checkpoint] append path and SLH-DSA-SHA2-256s signature under the pinned key {}",
+        "OK   [2/6 checkpoint] append path and SLH-DSA-SHA2-256s signature under the pinned key {}",
         hex::encode(key_id)
     ));
     // 3. External-anchor digest.
     let anchor = checkpoint_v6::anchor_hash(&checkpoint, &key_id, &signature);
     if anchor != stated_anchor {
         return Err(invalid(format!(
-            "[3/5 anchor] recomputed {}, bundle states {}",
+            "[3/6 anchor] recomputed {}, bundle states {}",
             hex::encode(anchor),
             hex::encode(stated_anchor)
         )));
     }
     lines.push(format!(
-        "OK   [3/5 anchor]     BLAKE3 {}",
+        "OK   [3/6 anchor]     BLAKE3 {}",
         hex::encode(anchor)
     ));
     // 4. Ed25519 over the anchor digest, strict; bundle-named key.
     if ed_message != anchor {
         return Err(invalid(
-            "[4/5 Ed25519] ed25519.message_hex is not the anchor digest",
+            "[4/6 Ed25519] ed25519.message_hex is not the anchor digest",
         ));
     }
     let ed_ok = ed25519_dalek::VerifyingKey::from_bytes(&ed_pubkey)
@@ -416,11 +666,11 @@ pub fn verify_bundle_json(
         .is_ok();
     if !ed_ok {
         return Err(invalid(
-            "[4/5 Ed25519] signature does not verify over the anchor digest",
+            "[4/6 Ed25519] signature does not verify over the anchor digest",
         ));
     }
     lines.push(format!(
-        "OK   [4/5 Ed25519]    signer {}",
+        "OK   [4/6 Ed25519]    signer {}",
         hex::encode(ed_pubkey)
     ));
     lines.push(format!(
@@ -432,60 +682,245 @@ pub fn verify_bundle_json(
     ));
 
     // 5. Anchoring against the caller's pin, never the carried anchor.
-    let Some((anchor_size, anchor_root, nodes, digest)) = consistency else {
-        let (reason, line) = if legacy {
-            (
-                "legacy_v6_no_consistency_proof",
-                "UNANCHORED (signature valid; legacy v6 bundle carries no consistency proof)",
-            )
+    // A carried anchor that is not the pin, or a proof that does not
+    // fold, is INVALID; absent proof/pin is UNANCHORED, decided before
+    // the witness ladder below (satisfaction never substitutes).
+    let anchored: Result<AnchorPin, &'static str> = match consistency {
+        None => Err(if legacy {
+            "legacy_v6_no_consistency_proof"
         } else {
-            (
-                "no_consistency_proof",
-                "UNANCHORED (signature valid; bundle carries no consistency proof)",
-            )
-        };
-        lines.push(line.to_owned());
-        return Ok((BundleVerdict::Unanchored { reason }, lines));
+            "no_consistency_proof"
+        }),
+        Some((anchor_size, anchor_root, nodes, digest)) => match anchor_pin {
+            None => Err("no_anchor_pin"),
+            Some(pin) => {
+                if pin.size != anchor_size || pin.root != anchor_root {
+                    return Err(invalid(format!(
+                        "[5/6 consistency] anchor_mismatch: carried anchor size {anchor_size} \
+                         root {} is not the pinned anchor size {} root {}",
+                        hex::encode(anchor_root),
+                        pin.size,
+                        hex::encode(pin.root)
+                    )));
+                }
+                snapshot_tree::verify_consistency(
+                    &checkpoint.shard_id,
+                    pin.size,
+                    &pin.root,
+                    checkpoint.size,
+                    &checkpoint.snapshot_root,
+                    &nodes,
+                    &digest,
+                )
+                .map_err(|e| invalid(format!("[5/6 consistency] {}: {e}", e.code())))?;
+                lines.push(format!(
+                    "OK   [5/6 consistency] proof folds from pinned anchor size {} root {}",
+                    pin.size,
+                    hex::encode(pin.root)
+                ));
+                Ok(pin)
+            }
+        },
     };
-    let Some(pin) = anchor_pin else {
-        lines.push("UNANCHORED (signature valid; no anchor pin supplied)".to_owned());
+
+    // 6. Witness evidence against the caller's pin, never the carried
+    // roster. With a pin, the anchored quorum verifier decides
+    // satisfaction (origin counted, a counted non-origin trusted
+    // witness, roster a subset of trusted + origin, threshold met);
+    // without one, approvals are only counted — enough to catch a
+    // producer "satisfied" label the count contradicts, which is
+    // INVALID however the bundle anchors.
+    let pin_supplied = witness_options
+        .pin
+        .as_ref()
+        .is_some_and(|pin| !pin.is_empty());
+    let mut satisfied: Option<(String, u32, usize)> = None;
+    let (witness_status, witness_line): (&'static str, String) = match &witness {
+        WitnessEvidence::Absent => (
+            "absent",
+            "witness absent (legacy bundle carries no witness block)".to_owned(),
+        ),
+        WitnessEvidence::Off => (
+            "off",
+            "witness off (quorum not configured; witness: null)".to_owned(),
+        ),
+        WitnessEvidence::Legacy {
+            threshold,
+            roster_size,
+        } => (
+            "legacy_oversized_roster",
+            format!(
+                "witness legacy_oversized_roster (roster of {roster_size} over the cap of \
+                 {}, threshold {threshold}, carried as evidence, never satisfiable)",
+                checkpoint_quorum_v3::MAX_ROSTER
+            ),
+        ),
+        WitnessEvidence::Block {
+            threshold,
+            roster,
+            approvals,
+            producer_satisfied,
+        } => {
+            let roster_pin = roster_pin_id(*threshold, roster);
+            if roster.is_empty() {
+                // Evidence mode configured, no pin collected yet: honestly
+                // unsatisfied, nothing to count.
+                (
+                    "unsatisfied",
+                    format!(
+                        "witness unsatisfied (evidence mode configured at threshold \
+                         {threshold}, no roster pinned yet; roster pin {roster_pin})"
+                    ),
+                )
+            } else {
+                // Bare count first: it alone decides whether a producer
+                // "satisfied" label overstates the carried approvals.
+                let counted = checkpoint_quorum_v3::count_quorum_v3_approvals_unanchored(
+                    &checkpoint,
+                    &key_id,
+                    *threshold,
+                    roster,
+                    approvals,
+                )
+                .map_err(|e| invalid(format!("[6/6 witness] {}: {e}", e.code())))?
+                .valid_approvals;
+                if *producer_satisfied && counted < *threshold as usize {
+                    return Err(invalid(format!(
+                        "[6/6 witness] witness_status_mismatch: producer claims satisfied \
+                         but only {counted} of {threshold} approvals count"
+                    )));
+                }
+                match witness_options.pin.as_ref().filter(|pin| !pin.is_empty()) {
+                    None if counted >= *threshold as usize => (
+                        "unanchored",
+                        format!(
+                            "witness unanchored (counted {counted}/{threshold} approvals, \
+                             producer status {}, but no witness pin supplied; roster pin \
+                             {roster_pin})",
+                            if *producer_satisfied {
+                                "satisfied"
+                            } else {
+                                "unsatisfied"
+                            }
+                        ),
+                    ),
+                    None => (
+                        "unsatisfied",
+                        format!(
+                            "witness unsatisfied (counted {counted}/{threshold} approvals; \
+                             roster pin {roster_pin})"
+                        ),
+                    ),
+                    Some(pin) => {
+                        let outcome = checkpoint_quorum_v3::verify_quorum_v3(
+                            &checkpoint,
+                            &key_id,
+                            *threshold,
+                            roster,
+                            approvals,
+                            pin,
+                        )
+                        .map_err(|e| invalid(format!("[6/6 witness] {}: {e}", e.code())))?;
+                        if outcome.accepts() {
+                            satisfied =
+                                Some((roster_pin.clone(), *threshold, outcome.trusted_counted));
+                            (
+                                "satisfied",
+                                format!(
+                                    "OK   [6/6 witness] satisfied against the caller's \
+                                     witness pin: counted {}/{threshold} approvals, {} \
+                                     trusted witness(es) counted; roster pin {roster_pin}",
+                                    outcome.valid_approvals, outcome.trusted_counted
+                                ),
+                            )
+                        } else {
+                            let why = outcome
+                                .rejection
+                                .map(|rejection| rejection.code())
+                                .unwrap_or("threshold_not_met");
+                            (
+                                "unsatisfied",
+                                format!(
+                                    "witness unsatisfied against the caller's witness pin \
+                                     ({why}: counted {}/{threshold} approvals, {} trusted \
+                                     witness(es) counted; roster pin {roster_pin})",
+                                    outcome.valid_approvals, outcome.trusted_counted
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    };
+    lines.push(witness_line);
+
+    // Verdict ladder: unanchored first, then anchored + satisfied,
+    // then anchored + required-but-unsatisfied, else plain VALID.
+    let pin = match anchored {
+        Err(reason) => {
+            let note = match reason {
+                "legacy_v6_no_consistency_proof" => "legacy v6 bundle carries no consistency proof",
+                "no_consistency_proof" => "bundle carries no consistency proof",
+                _ => "no anchor pin supplied",
+            };
+            lines.push(format!(
+                "UNANCHORED (signature valid; {note}; witness {witness_status})"
+            ));
+            return Ok((BundleVerdict::Unanchored { reason }, lines, witness_status));
+        }
+        Ok(pin) => pin,
+    };
+    if let Some((roster_pin, threshold, trusted_counted)) = satisfied {
+        lines.push(format!(
+            "VALID_WITNESSED (anchored: signer {}, shard {}, anchor size {} root {}; \
+             witness: roster pin {}, threshold {}, trusted counted {})",
+            hex::encode(key_id),
+            checkpoint.shard_id,
+            pin.size,
+            hex::encode(pin.root),
+            roster_pin,
+            threshold,
+            trusted_counted
+        ));
         return Ok((
-            BundleVerdict::Unanchored {
-                reason: "no_anchor_pin",
+            BundleVerdict::ValidWitnessed {
+                anchor: pin,
+                roster_pin,
+                threshold,
+                trusted_counted,
             },
             lines,
+            witness_status,
         ));
-    };
-    if pin.size != anchor_size || pin.root != anchor_root {
-        return Err(invalid(format!(
-            "[5/5 consistency] anchor_mismatch: carried anchor size {anchor_size} root {} \
-             is not the pinned anchor size {} root {}",
-            hex::encode(anchor_root),
+    }
+    if witness_options.require {
+        let reason = if pin_supplied {
+            "witness_required_unsatisfied"
+        } else {
+            "witness_required_no_pin"
+        };
+        lines.push(format!(
+            "WITNESS_UNSATISFIED (anchored: signer {}, shard {}, anchor size {} root {}; \
+             witness {witness_status}; {reason})",
+            hex::encode(key_id),
+            checkpoint.shard_id,
             pin.size,
             hex::encode(pin.root)
-        )));
+        ));
+        return Ok((
+            BundleVerdict::WitnessUnsatisfied { reason },
+            lines,
+            witness_status,
+        ));
     }
-    snapshot_tree::verify_consistency(
-        &checkpoint.shard_id,
-        pin.size,
-        &pin.root,
-        checkpoint.size,
-        &checkpoint.snapshot_root,
-        &nodes,
-        &digest,
-    )
-    .map_err(|e| invalid(format!("[5/5 consistency] {}: {e}", e.code())))?;
     lines.push(format!(
-        "OK   [5/5 consistency] proof folds from pinned anchor size {} root {}",
-        pin.size,
-        hex::encode(pin.root)
-    ));
-    lines.push(format!(
-        "VALID (anchored: signer {}, shard {}, anchor size {} root {})",
+        "VALID (anchored: signer {}, shard {}, anchor size {} root {}; witness \
+         {witness_status})",
         hex::encode(key_id),
         checkpoint.shard_id,
         pin.size,
         hex::encode(pin.root)
     ));
-    Ok((BundleVerdict::Valid { anchor: pin }, lines))
+    Ok((BundleVerdict::Valid { anchor: pin }, lines, witness_status))
 }

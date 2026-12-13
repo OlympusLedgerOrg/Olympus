@@ -1,16 +1,22 @@
 # SPDX-FileCopyrightText: 2026 Olympus Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared differential bundle fixtures (Phase 3 PR-5): verdict, exit code
-and reason must agree across the JS, Rust and Python bundle verifiers.
+"""Shared differential bundle fixtures: verdict, exit code, reason and
+witness status must agree across the JS, Rust and Python bundle
+verifiers. v7 fixtures (Phase 3 PR-5) plus v8 witness fixtures
+(checkpoint-quorum PR-4) when ``checkpoint_bundle_v8_vectors.json`` is
+present.
 
-Every case needs the SLH-DSA + Ed25519 signature legs, so the suite runs
-only when ``OLYMPUS_TEST_OPENSSL`` names an OpenSSL 3.5+ executable.
+Every fixture case needs the SLH-DSA + Ed25519 signature legs, so those
+suites run only when ``OLYMPUS_TEST_OPENSSL`` names an OpenSSL 3.5+
+executable. Witness parse/cap/label refusals are malformed before any
+signature work and run unconditionally.
 """
 
 import copy
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -18,32 +24,303 @@ from olympus_manifest.checkpoint_bundle import (
     InvalidBundle,
     MalformedBundle,
     parse_anchor_pin,
+    parse_witness_pin_json,
+    roster_pin_id,
     verify_bundle,
 )
 
+VECTORS = Path(__file__).resolve().parents[3] / "verifiers/test_vectors"
 FIXTURES = json.loads(
-    (
-        Path(__file__).resolve().parents[3]
-        / "verifiers/test_vectors/checkpoint_bundle_v7_vectors.json"
-    ).read_text(encoding="utf-8")
+    (VECTORS / "checkpoint_bundle_v7_vectors.json").read_text(encoding="utf-8")
 )
+V8_PATH = VECTORS / "checkpoint_bundle_v8_vectors.json"
 
 
-def test_bundle_v7_differential_fixtures():
+def _openssl():
     openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
     if not openssl:
         pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
+    return openssl
+
+
+def _check_case(case, pinned, openssl):
+    pin = parse_anchor_pin(case["anchor_pin"]) if case.get("anchor_pin") else None
+    witness_pin = None
+    raw_pin = next(
+        (case[k] for k in ("witness_pin", "witnesses", "witness_keys") if case.get(k)),
+        None,
+    )
+    if raw_pin is not None:
+        witnesses = raw_pin["witnesses"] if isinstance(raw_pin, dict) else raw_pin
+        witness_pin = [bytes.fromhex(w) for w in witnesses]
+    kwargs = {
+        "witness_pin": witness_pin,
+        "require_witness": bool(case.get("require_witness", False)),
+        "openssl": openssl,
+    }
+    if case["expect_verdict"] == "INVALID":
+        with pytest.raises(InvalidBundle) as caught:
+            verify_bundle(case["bundle"], pinned, pin, **kwargs)
+        assert case["expect_reason"] in str(caught.value), case["name"]
+    elif case["expect_verdict"] == "MALFORMED":
+        with pytest.raises(MalformedBundle) as caught:
+            verify_bundle(case["bundle"], pinned, pin, **kwargs)
+        if case.get("expect_reason"):
+            assert case["expect_reason"] in str(caught.value), case["name"]
+    else:
+        result = verify_bundle(case["bundle"], pinned, pin, **kwargs)
+        assert result.verdict == case["expect_verdict"], case["name"]
+        assert result.reason == case["expect_reason"], case["name"]
+        if case.get("expect_witness_status") is not None:
+            assert result.witness_status == case["expect_witness_status"], case["name"]
+        if case.get("expect_roster_pin") is not None:
+            assert case["expect_roster_pin"] in "\n".join(result.lines), case["name"]
+
+
+def test_bundle_v7_differential_fixtures():
+    openssl = _openssl()
     pinned = bytes.fromhex(FIXTURES["pq_public_key"])
     for case in FIXTURES["cases"]:
-        pin = parse_anchor_pin(case["anchor_pin"]) if case["anchor_pin"] else None
-        if case["expect_verdict"] == "INVALID":
-            with pytest.raises(InvalidBundle) as caught:
-                verify_bundle(case["bundle"], pinned, pin, openssl=openssl)
-            assert case["expect_reason"] in str(caught.value), case["name"]
-        else:
+        _check_case(case, pinned, openssl)
+        # Legacy bundles never carry witness evidence.
+        if case["expect_verdict"] not in ("INVALID", "MALFORMED"):
+            pin = parse_anchor_pin(case["anchor_pin"]) if case["anchor_pin"] else None
             result = verify_bundle(case["bundle"], pinned, pin, openssl=openssl)
-            assert result.verdict == case["expect_verdict"], case["name"]
-            assert result.reason == case["expect_reason"], case["name"]
+            assert result.witness_status == "absent", case["name"]
+
+
+def test_bundle_v8_differential_fixtures():
+    if not V8_PATH.exists():
+        pytest.skip("checkpoint_bundle_v8_vectors.json not generated yet")
+    openssl = _openssl()
+    fixtures = json.loads(V8_PATH.read_text(encoding="utf-8"))
+    pinned = bytes.fromhex(fixtures["pq_public_key"])
+    for case in fixtures["cases"]:
+        _check_case(case, pinned, openssl)
+
+
+def _v8_bundle(witness):
+    bundle = copy.deepcopy(FIXTURES["cases"][0]["bundle"])
+    bundle["schema"] = "olympus-checkpoint-bundle/v8"
+    bundle["witness"] = witness
+    return bundle
+
+
+def _witness(**overrides):
+    block = {
+        "threshold": "2",
+        "roster": ["00" * 64, "11" * 64],
+        "approvals": [],
+        "witness_status": "unsatisfied",
+    }
+    block.update(overrides)
+    return block
+
+
+def test_bundle_v8_witness_ladder():
+    openssl = _openssl()
+    pinned = bytes.fromhex(FIXTURES["pq_public_key"])
+    anchor = parse_anchor_pin(FIXTURES["cases"][0]["anchor_pin"])
+    approval = {"key_id_hex": "22" * 32, "signature_hex": "33" * 29792}
+
+    def run(witness, **kwargs):
+        return verify_bundle(
+            _v8_bundle(witness), pinned, anchor, openssl=openssl, **kwargs
+        )
+
+    result = run(None)
+    assert (result.verdict, result.witness_status) == ("VALID", "off")
+    result = run(None, require_witness=True)
+    assert (result.verdict, result.reason) == (
+        "WITNESS_UNSATISFIED",
+        "witness_required_no_pin",
+    )
+    result = run(_witness(roster=[]))
+    assert (result.verdict, result.witness_status) == ("VALID", "unsatisfied")
+    result = run(
+        _witness(
+            roster=[f"{i:02x}" * 64 for i in range(17)],
+            witness_status="legacy_oversized_roster",
+        ),
+        require_witness=True,
+        witness_pin=[pinned],
+    )
+    assert (result.verdict, result.reason, result.witness_status) == (
+        "WITNESS_UNSATISFIED",
+        "witness_required_unsatisfied",
+        "legacy_oversized_roster",
+    )
+    # Approvals that do not count: unsatisfied without a pin, and a
+    # producer satisfied label over them is INVALID.
+    result = run(_witness(approvals=[approval, approval]))
+    assert (result.verdict, result.witness_status) == ("VALID", "unsatisfied")
+    with pytest.raises(InvalidBundle) as caught:
+        run(_witness(approvals=[approval], witness_status="satisfied"))
+    assert "witness_status_mismatch" in str(caught.value)
+
+
+def test_witness_parse_caps_and_label_are_malformed():
+    pinned = bytes.fromhex(FIXTURES["pq_public_key"])
+    approval = {"key_id_hex": "22" * 32, "signature_hex": "33" * 29792}
+    keys = "anchor_hash, anchoring, append, checkpoint, consistency, digests, ed25519, pq_signature, schema"
+    roster_cap = "witness.witness_status legacy_oversized_roster holds exactly when the roster exceeds the cap of 16"
+    malformed = [
+        # v8 without the witness key, and v7 carrying one.
+        (
+            {k: v for k, v in _v8_bundle(None).items() if k != "witness"},
+            f"bundle must have exactly the keys {keys}, witness; got {keys}",
+        ),
+        (
+            {**FIXTURES["cases"][0]["bundle"], "witness": None},
+            f"bundle must have exactly the keys {keys}; got {keys}, witness",
+        ),
+        (
+            _v8_bundle({**_witness(), "extra": 1}),
+            "witness must have exactly the keys approvals, roster, threshold, witness_status",
+        ),
+        (
+            _v8_bundle(_witness(threshold=2)),
+            "witness.threshold must be a canonical decimal string",
+        ),
+        (
+            _v8_bundle(_witness(threshold="1")),
+            "witness.threshold must satisfy 2 <= threshold <= 2^32 - 1",
+        ),
+        (
+            _v8_bundle(_witness(threshold="3")),
+            "witness.threshold must not exceed the roster size",
+        ),
+        (
+            _v8_bundle(_witness(roster=["11" * 64, "00" * 64])),
+            "witness.roster must be sorted and deduplicated",
+        ),
+        (
+            _v8_bundle(_witness(roster=["00" * 64, "00" * 64])),
+            "witness.roster must be sorted and deduplicated",
+        ),
+        (
+            _v8_bundle(_witness(roster=["00" * 64])),
+            "witness.threshold must not exceed the roster size",
+        ),
+        (
+            _v8_bundle(_witness(approvals=[approval] * 3)),
+            "witness.approvals must not outnumber roster members",
+        ),
+        (
+            _v8_bundle(_witness(witness_status="off")),
+            "witness.witness_status must be",
+        ),
+        (
+            _v8_bundle(_witness(witness_status="legacy_oversized_roster")),
+            roster_cap,
+        ),
+        (
+            _v8_bundle(
+                _witness(
+                    roster=[f"{i:02x}" * 64 for i in range(17)],
+                    witness_status="unsatisfied",
+                )
+            ),
+            roster_cap,
+        ),
+        (
+            _v8_bundle(_witness(roster=[], witness_status="satisfied")),
+            "an empty witness roster appears only with unsatisfied and no approvals",
+        ),
+        (
+            _v8_bundle(_witness(roster=[], approvals=[approval])),
+            "witness.approvals must not outnumber roster members",
+        ),
+        (
+            # Past Python's int() digit limit: refused by length, not a
+            # ValueError traceback.
+            _v8_bundle(_witness(threshold="9" * 4301)),
+            "witness.threshold must be a canonical decimal string",
+        ),
+    ]
+    for bundle, reason in malformed:
+        with pytest.raises(MalformedBundle, match=re.escape(reason)):
+            verify_bundle(bundle, pinned, openssl="/nonexistent/openssl")
+
+
+def test_roster_pin_id_binds_threshold_and_roster():
+    a, b = bytes([1]) * 64, bytes([2]) * 64
+    assert roster_pin_id(2, [a, b]) == roster_pin_id(2, [b, a, a])
+    assert roster_pin_id(2, [a, b]) != roster_pin_id(3, [a, b])
+    assert roster_pin_id(2, [a, b]) != roster_pin_id(2, [a])
+    assert len(roster_pin_id(2, [a, b])) == 64
+
+
+def test_witness_pin_file_fails_closed():
+    assert parse_witness_pin_json('{"witnesses": ["' + "ab" * 64 + '"]}') == [
+        bytes.fromhex("ab" * 64)
+    ]
+    hex_rule = "witnesses[0] must be 128 lowercase hexadecimal characters"
+    for text, reason in (
+        ('{"witnesses": []}', "witness pin witnesses must be a non-empty list"),
+        ('{"witnesses": ["AB' + "ab" * 63 + '"]}', hex_rule),
+        ('{"witnesses": ["ab"]}', hex_rule),
+        (
+            '{"witnesses": [], "extra": 1}',
+            "witness pin must have exactly the keys witnesses",
+        ),
+        (
+            '{"witnesses": ["' + "ab" * 64 + '"], "witnesses": []}',
+            'duplicate JSON object key "witnesses"',
+        ),
+        ("not json", "Expecting value"),
+    ):
+        with pytest.raises(MalformedBundle, match=re.escape(reason)):
+            parse_witness_pin_json(text)
+
+
+def test_cli_witness_pin_malformed_exits_2(tmp_path, capsys):
+    from olympus_manifest.cli import main
+
+    pin = tmp_path / "witnesses.json"
+    pin.write_text('{"witnesses": []}', encoding="utf-8")
+    assert (
+        main(
+            [
+                "verify-checkpoint",
+                "--bundle",
+                str(tmp_path / "missing.json"),
+                "--pq-public-key",
+                "ab" * 64,
+                "--witness-pin",
+                str(pin),
+                "--require-witness",
+                "--openssl",
+                "/usr/bin/openssl",
+            ]
+        )
+        == 2
+    )
+    assert "witness pin witnesses must be a non-empty list" in capsys.readouterr().err
+
+
+def test_cli_witness_pin_not_utf8_exits_2(tmp_path, capsys):
+    from olympus_manifest.cli import main
+
+    pin = tmp_path / "witnesses.json"
+    pin.write_bytes(b'{"witnesses": ["\xff"]}')
+    assert (
+        main(
+            [
+                "verify-checkpoint",
+                "--bundle",
+                str(tmp_path / "missing.json"),
+                "--pq-public-key",
+                "ab" * 64,
+                "--witness-pin",
+                str(pin),
+                "--openssl",
+                "/usr/bin/openssl",
+            ]
+        )
+        == 2
+    )
+    assert "cannot read witness pin" in capsys.readouterr().err
 
 
 def test_consistency_nodes_are_capped_at_two_per_level():

@@ -44,6 +44,7 @@ pub mod api;
 pub mod checkpoint;
 pub mod checkpoint_cosign;
 pub mod cosign;
+pub mod cosign_policy;
 pub mod equivocation;
 pub mod gossip;
 pub mod peer;
