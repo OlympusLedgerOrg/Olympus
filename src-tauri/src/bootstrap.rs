@@ -909,21 +909,52 @@ pub async fn ensure_authority_registry_row(
                 .into(),
         ),
         None => {
-            let repaired_rows = sqlx::query(
-                "UPDATE account_signing_keys
-                    SET bjj_pubkey_x = $1, bjj_pubkey_y = $2,
-                        bjj_private_dev = COALESCE($4::bytea, bjj_private_dev)
-                  WHERE user_id = $3 AND purpose = 'authority' AND revoked_at IS NULL
-                    AND bjj_pubkey_x IS NULL",
+            // Probe for a pre-registry legacy row before repairing it.
+            // PostgreSQL checks column UPDATE privileges when it plans the
+            // statement, even when no row matches, and the external-PG runtime
+            // role may UPDATE only the columns `db::external::grants`
+            // whitelists, which never include `bjj_private_dev`. Running the
+            // repair UPDATE unconditionally failed every fresh external-PG
+            // boot under the runtime role (#2087).
+            let legacy_row: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM account_signing_keys
+                  WHERE user_id = $1 AND purpose = 'authority' AND revoked_at IS NULL
+                    AND bjj_pubkey_x IS NULL)",
             )
-            .bind(&x)
-            .bind(&y)
             .bind(SYSTEM_USER_ID)
-            .bind(secret)
-            .execute(pool)
+            .fetch_one(pool)
             .await
-            .map_err(|e| format!("ensure_authority_registry_row: repair legacy row: {e}"))?
-            .rows_affected();
+            .map_err(|e| format!("ensure_authority_registry_row: probe legacy row: {e}"))?;
+            let repaired_rows = if legacy_row {
+                // Name `bjj_private_dev` only when there is a dev secret to
+                // write, so a secret-less repair stays within the runtime
+                // role's column grants.
+                let repair_sql = if secret.is_some() {
+                    "UPDATE account_signing_keys
+                        SET bjj_pubkey_x = $1, bjj_pubkey_y = $2, bjj_private_dev = $4
+                      WHERE user_id = $3 AND purpose = 'authority' AND revoked_at IS NULL
+                        AND bjj_pubkey_x IS NULL"
+                } else {
+                    "UPDATE account_signing_keys
+                        SET bjj_pubkey_x = $1, bjj_pubkey_y = $2
+                      WHERE user_id = $3 AND purpose = 'authority' AND revoked_at IS NULL
+                        AND bjj_pubkey_x IS NULL"
+                };
+                let mut repair = sqlx::query(repair_sql)
+                    .bind(&x)
+                    .bind(&y)
+                    .bind(SYSTEM_USER_ID);
+                if let Some(secret) = secret {
+                    repair = repair.bind(secret);
+                }
+                repair
+                    .execute(pool)
+                    .await
+                    .map_err(|e| format!("ensure_authority_registry_row: repair legacy row: {e}"))?
+                    .rows_affected()
+            } else {
+                0
+            };
             if repaired_rows == 0 {
                 insert_authority_row(pool, pubkey, secret).await?;
             }
