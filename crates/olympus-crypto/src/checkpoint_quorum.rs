@@ -840,4 +840,69 @@ mod tests {
             Err(CheckpointQuorumV3SigningError::NotOnRoster)
         );
     }
+
+    #[test]
+    fn a_roster_at_the_cap_is_accepted_and_one_more_is_refused() {
+        let v = vector();
+        let b = &v["base"];
+        let cp = checkpoint(b);
+        let origin = h32(&b["origin_key_id"]);
+        let roster = |n: usize| -> Vec<CheckpointPqPublicKey> {
+            (0..n).map(|i| [i as u8 + 100; 64]).collect()
+        };
+        assert!(checkpoint_quorum_v3_message(
+            &cp,
+            &origin,
+            2,
+            &roster(CHECKPOINT_QUORUM_V3_MAX_ROSTER)
+        )
+        .is_ok());
+        assert_eq!(
+            checkpoint_quorum_v3_message(
+                &cp,
+                &origin,
+                2,
+                &roster(CHECKPOINT_QUORUM_V3_MAX_ROSTER + 1)
+            ),
+            Err(CheckpointQuorumV3Error::RosterTooLarge(
+                CHECKPOINT_QUORUM_V3_MAX_ROSTER + 1
+            ))
+        );
+    }
+
+    #[test]
+    fn early_exit_counts_every_approval_left_unexamined() {
+        // Threshold 2 met by the first two of five approvals: the other
+        // three are reported as not checked (5 - 2), never verified.
+        let v = vector();
+        let b = &v["base"];
+        let cp = checkpoint(b);
+        let origin = h32(&b["origin_key_id"]);
+        let signers: Vec<SlhDsaSigningKey> = v["approver_seeds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| key(s.as_u64().unwrap() as u8))
+            .collect();
+        let others: Vec<CheckpointPqPublicKey> = (0..3).map(|i| [i as u8 + 100; 64]).collect();
+        let roster: Vec<CheckpointPqPublicKey> = signers
+            .iter()
+            .map(public)
+            .chain(others.iter().copied())
+            .collect();
+        let mut approvals: Vec<CheckpointPqSignature> = signers
+            .iter()
+            .map(|k| sign_checkpoint_quorum_v3(k, &cp, &origin, 2, &roster, &[5; 32]).unwrap())
+            .collect();
+        approvals.extend(others.iter().map(|k| CheckpointPqSignature {
+            key_id: checkpoint_pq_key_id(k),
+            signature: vec![0; 8],
+        }));
+        let outcome =
+            count_checkpoint_quorum_v3_approvals_unanchored(&cp, &origin, 2, &roster, &approvals)
+                .unwrap();
+        assert_eq!(outcome.valid_approvals, 2);
+        assert_eq!(outcome.not_checked, 3);
+        assert!(outcome.threshold_met());
+    }
 }

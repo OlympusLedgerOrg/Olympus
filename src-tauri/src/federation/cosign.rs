@@ -192,6 +192,7 @@ pub async fn cosign_credential(
         &req.requester_approval,
         &req.credential_type,
         req.issued_at_unix,
+        chrono::Utc::now().timestamp(),
     )
     .map_err(|reason| err(StatusCode::FORBIDDEN, &reason))?;
 

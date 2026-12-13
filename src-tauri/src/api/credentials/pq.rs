@@ -17,6 +17,17 @@
 //! configuration error. This is the static pinned key set ADR-0048 allows
 //! until ADR-0041's trust list carries post-quantum keys (amendment 1). This
 //! node's own key is always trusted for every credential role.
+//!
+//! Claimed time (audit Slice 3 H2, split adopted 2026-12-12): a validity
+//! window checked only at signer-claimed `issued_at` lets a retired or
+//! compromised key whose pin is retained for historical verification sign
+//! *new* credentials backdated into its window. So fresh acceptance —
+//! scope grants, co-signing, quorum acceptance at issuance — additionally
+//! requires the window to cover *now* and rejects future `issued_at`;
+//! co-signing, which happens during issuance, also requires `issued_at`
+//! near now. Historical verification against a retained closed-window pin
+//! stays possible but is labelled claimed-time / UNANCHORED-TIME, never
+//! plain VALID. Pin removal on compromise remains the operator rule.
 
 use std::sync::{Arc, OnceLock};
 
@@ -37,6 +48,34 @@ pub(crate) const KEY_FILE_ENV: &str = "OLYMPUS_CREDENTIAL_PQ_KEY_FILE";
 /// Static pins for credential issuers' SLH-DSA public keys.
 pub(crate) const TRUSTED_KEYS_ENV: &str = "OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS";
 const DEV_KEY_DOMAIN: &[u8] = b"OLY:SBT:PQ:DEV:V1";
+
+/// How far ahead of this node's clock a claimed `issued_at` may lie before
+/// fresh acceptance refuses it as future-dated (Slice 3 H2). Five minutes
+/// covers ordinary clock skew between issuer and verifier.
+pub(crate) const MAX_FUTURE_SKEW_SECS: i64 = 300;
+/// How old a claimed `issued_at` may be when a peer is asked to co-sign
+/// during issuance (Slice 3 H2). Co-signing is part of issuance, so the
+/// credential being approved must be freshly issued; one hour covers
+/// approval-collection retries over Tor without letting a backdated
+/// credential collect fresh approvals.
+#[cfg(any(feature = "federation", test))]
+pub(crate) const COSIGN_MAX_ISSUED_AGE_SECS: i64 = 3600;
+
+/// The time anchor every credential verdict carries: signing time is
+/// signer-claimed, with no trusted-time evidence, so a historical verdict
+/// is UNANCHORED-TIME and must never be presented as plain VALID.
+pub(crate) const TIME_ANCHOR_CLAIMED: &str = "claimed-time";
+
+/// Refuse a claimed time that lies in the future beyond clock skew.
+fn reject_future(claimed_unix: i64, now_unix: i64) -> Result<(), String> {
+    if claimed_unix > now_unix.saturating_add(MAX_FUTURE_SKEW_SECS) {
+        return Err(format!(
+            "claimed issued_at {claimed_unix} is in the future (now {now_unix}, \
+             allowed skew {MAX_FUTURE_SKEW_SECS}s)"
+        ));
+    }
+    Ok(())
+}
 
 /// The stored and served form of one SLH-DSA credential signature.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +258,28 @@ impl TrustedKey {
         }
         Ok(())
     }
+
+    /// Fresh acceptance (Slice 3 H2): `role` at the claimed time *and* at
+    /// `now_unix`, with the claimed time not future-dated. A credential
+    /// backdated into a since-closed window passes the claimed-time check
+    /// and fails this one, so retaining the pin for historical
+    /// verification grants nothing live. An old credential issued under a
+    /// key whose window still covers now keeps passing: presentation is
+    /// not issuance, and expiry is the credential's own signed field.
+    fn authorizes_fresh(
+        &self,
+        role: TrustRole,
+        claimed_unix: i64,
+        now_unix: i64,
+    ) -> Result<(), String> {
+        reject_future(claimed_unix, now_unix)?;
+        self.authorizes(role, claimed_unix)?;
+        self.authorizes(role, now_unix).map_err(|_| {
+            "credential key validity window does not cover now; \
+             fresh acceptance refused (historical verification is claimed-time only)"
+                .to_owned()
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -344,9 +405,29 @@ fn trusted_entry(
     Ok(key)
 }
 
+/// [`trusted_entry`] under the fresh-acceptance rule (Slice 3 H2): the
+/// window must cover the claimed time and now, and the claimed time must
+/// not be future-dated.
+fn trusted_entry_fresh(
+    config: Option<&str>,
+    key_id: &[u8; 32],
+    role: TrustRole,
+    claimed_unix: i64,
+    now_unix: i64,
+) -> Result<TrustedKey, String> {
+    let key = trusted_keys(config)?
+        .into_iter()
+        .find(|key| sbt_pq::sbt_pq_key_id(&key.public_key) == *key_id)
+        .ok_or_else(|| "no trusted SLH-DSA key has this credential's key ID".to_owned())?;
+    key.authorizes_fresh(role, claimed_unix, now_unix)?;
+    Ok(key)
+}
+
 /// Whether this node co-signs a `credential_type` quorum requested by the key
 /// that made `requester_approval`: the key must be pinned, hold
-/// `CredentialAuthority` at `issued_at_unix`, and list the type under
+/// `CredentialAuthority` at `issued_at_unix` *and now* (fresh acceptance,
+/// Slice 3 H2), `issued_at_unix` must be near now — co-signing is part of
+/// issuance — and the key must list the type under
 /// `cosign_credential_types`. Fails closed: an unlisted type, a bare pin, or
 /// this node's own unpinned key is refused. The approval's signature is
 /// checked separately ([`approval_verifies`]).
@@ -355,12 +436,14 @@ pub(crate) fn may_request_cosign(
     requester_approval: &CredentialPqWire,
     credential_type: &str,
     issued_at_unix: i64,
+    now_unix: i64,
 ) -> Result<(), String> {
     may_request_cosign_with_config(
         pin_config()?.as_deref(),
         requester_approval,
         credential_type,
         issued_at_unix,
+        now_unix,
     )
 }
 
@@ -370,13 +453,22 @@ fn may_request_cosign_with_config(
     requester_approval: &CredentialPqWire,
     credential_type: &str,
     issued_at_unix: i64,
+    now_unix: i64,
 ) -> Result<(), String> {
+    if issued_at_unix < now_unix.saturating_sub(COSIGN_MAX_ISSUED_AGE_SECS) {
+        return Err(format!(
+            "requester credential issued_at {issued_at_unix} is not fresh \
+             (now {now_unix}, co-signing requires issuance within \
+             {COSIGN_MAX_ISSUED_AGE_SECS}s)"
+        ));
+    }
     let signed = requester_approval.decode()?;
-    let key = trusted_entry(
+    let key = trusted_entry_fresh(
         config,
         &signed.key_id,
         TrustRole::CredentialAuthority,
         issued_at_unix,
+        now_unix,
     )
     .map_err(|e| format!("requester is not trusted: {e}"))?;
     if !key
@@ -433,6 +525,60 @@ pub(crate) fn key_trusted_to_issue(wire: Option<&CredentialPqWire>, issued_at_un
             &signed.key_id,
             TrustRole::CredentialAuthority,
             issued_at_unix,
+        )
+        .is_ok()
+    })
+}
+
+/// Fresh acceptance of an issuer signature (Slice 3 H2): the signature
+/// verifies under a key trusted for `CredentialAuthority` at `issued_at`
+/// *and now*, and `issued_at` is not future-dated. Scope grants use this,
+/// never [`verify`]: a credential backdated into a since-closed window
+/// verifies historically and grants nothing.
+pub(crate) fn verify_fresh_issue(
+    commit_id_hex: &str,
+    issued_at_unix: i64,
+    now_unix: i64,
+    wire: Option<&CredentialPqWire>,
+) -> bool {
+    let result = (|| -> Result<(), String> {
+        let config = pin_config()?;
+        let signed = wire
+            .ok_or("credential has no SLH-DSA signature")?
+            .decode()?;
+        let commit_id = decode_hex::<32>(commit_id_hex, "credential commit_id")?;
+        let key = trusted_entry_fresh(
+            config.as_deref(),
+            &signed.key_id,
+            TrustRole::CredentialAuthority,
+            issued_at_unix,
+            now_unix,
+        )?;
+        sbt_pq::verify_sbt_issue(&key.public_key, &commit_id, &signed).map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(()) => true,
+        Err(reason) => {
+            tracing::debug!("credential fresh acceptance refused: {reason}");
+            false
+        }
+    }
+}
+
+/// Whether the issuer signature's key is trusted for
+/// `CredentialAuthority` with a window covering `now_unix` — the
+/// fresh-acceptance half of the H2 split, reported on historical
+/// verdicts so a closed-window credential is visibly claimed-time only.
+pub(crate) fn key_window_covers_now(wire: Option<&CredentialPqWire>, now_unix: i64) -> bool {
+    let Some(signed) = wire.and_then(|wire| wire.decode().ok()) else {
+        return false;
+    };
+    pin_config().is_ok_and(|config| {
+        trusted_key(
+            config.as_deref(),
+            &signed.key_id,
+            TrustRole::CredentialAuthority,
+            now_unix,
         )
         .is_ok()
     })
@@ -583,6 +729,7 @@ const NO_V3_DATA: &str = "quorum roster or approvals are missing or malformed";
 const V3_OUT_OF_BOUNDS: &str = "quorum roster or threshold is outside the quorum bounds";
 const V3_BELOW_THRESHOLD: &str = "fewer than threshold distinct roster members approved";
 const V3_NOT_ANCHORED: &str = "no approval verifies under a trusted issuer key on the roster";
+const V3_FUTURE_ISSUED: &str = "credential issued_at is in the future; fresh acceptance refused";
 
 impl QuorumV3Status {
     /// Satisfied and anchored.
@@ -593,13 +740,56 @@ impl QuorumV3Status {
 
 /// Verify the stored roster and approvals of a quorum credential. Every
 /// input comes from the pinned credential row. Missing, malformed or
-/// out-of-bound data reports an unsatisfied, unanchored status.
+/// out-of-bound data reports an unsatisfied, unanchored status. This is
+/// the historical check: the issuer anchor is judged at claimed
+/// `issued_at` (Slice 3 H2). Fresh acceptance uses
+/// [`verify_quorum_v3_fresh`].
 pub(crate) fn verify_quorum_v3(
     commit_id_hex: &str,
     issued_at_unix: i64,
     threshold: i32,
     roster: Option<&serde_json::Value>,
     approvals: Option<&serde_json::Value>,
+) -> QuorumV3Status {
+    verify_quorum_v3_at(
+        commit_id_hex,
+        issued_at_unix,
+        threshold,
+        roster,
+        approvals,
+        None,
+    )
+}
+
+/// Fresh acceptance of a quorum credential (Slice 3 H2): as
+/// [`verify_quorum_v3`], but the issuer anchor must hold
+/// `CredentialAuthority` at `issued_at` *and now*, and a future-dated
+/// `issued_at` is refused. Scope grants and issuance acceptance use this.
+pub(crate) fn verify_quorum_v3_fresh(
+    commit_id_hex: &str,
+    issued_at_unix: i64,
+    now_unix: i64,
+    threshold: i32,
+    roster: Option<&serde_json::Value>,
+    approvals: Option<&serde_json::Value>,
+) -> QuorumV3Status {
+    verify_quorum_v3_at(
+        commit_id_hex,
+        issued_at_unix,
+        threshold,
+        roster,
+        approvals,
+        Some(now_unix),
+    )
+}
+
+fn verify_quorum_v3_at(
+    commit_id_hex: &str,
+    issued_at_unix: i64,
+    threshold: i32,
+    roster: Option<&serde_json::Value>,
+    approvals: Option<&serde_json::Value>,
+    fresh_now_unix: Option<i64>,
 ) -> QuorumV3Status {
     let config = pin_config();
     let config = match &config {
@@ -623,6 +813,7 @@ pub(crate) fn verify_quorum_v3(
         threshold,
         roster,
         approvals,
+        fresh_now_unix,
     )
 }
 
@@ -633,6 +824,7 @@ fn verify_quorum_v3_with_config(
     threshold: i32,
     roster: Option<&serde_json::Value>,
     approvals: Option<&serde_json::Value>,
+    fresh_now_unix: Option<i64>,
 ) -> QuorumV3Status {
     let threshold_u32 = u32::try_from(threshold).unwrap_or(0);
     let failed = |roster_size, reason| QuorumV3Status {
@@ -653,15 +845,25 @@ fn verify_quorum_v3_with_config(
     let mut canonical = roster.clone();
     canonical.sort();
     canonical.dedup();
+    if let Some(now_unix) = fresh_now_unix {
+        if reject_future(issued_at_unix, now_unix).is_err() {
+            return failed(canonical.len(), V3_FUTURE_ISSUED);
+        }
+    }
     // The trusted-issuer set: every key holding CredentialAuthority at
-    // issuance, resolved from configuration, never from the row. A pin
+    // issuance — and, for fresh acceptance, now as well (Slice 3 H2) —
+    // resolved from configuration, never from the row. A pin
     // configuration that does not parse trusts nobody.
     let trusted_issuers: Vec<SbtPqPublicKey> = trusted_keys(config)
         .map(|keys| {
             keys.into_iter()
-                .filter(|key| {
-                    key.authorizes(TrustRole::CredentialAuthority, issued_at_unix)
-                        .is_ok()
+                .filter(|key| match fresh_now_unix {
+                    Some(now_unix) => key
+                        .authorizes_fresh(TrustRole::CredentialAuthority, issued_at_unix, now_unix)
+                        .is_ok(),
+                    None => key
+                        .authorizes(TrustRole::CredentialAuthority, issued_at_unix)
+                        .is_ok(),
                 })
                 .map(|key| key.public_key)
                 .collect()
@@ -886,11 +1088,22 @@ mod tests {
             )
         };
         let press = pin(r#""press_credential""#);
-        may_request_cosign_with_config(Some(&press), remote_issued, "press_credential", ISSUED_AT)
-            .unwrap();
-        let err =
-            may_request_cosign_with_config(Some(&press), remote_issued, "authority_sbt", ISSUED_AT)
-                .unwrap_err();
+        may_request_cosign_with_config(
+            Some(&press),
+            remote_issued,
+            "press_credential",
+            ISSUED_AT,
+            ISSUED_AT,
+        )
+        .unwrap();
+        let err = may_request_cosign_with_config(
+            Some(&press),
+            remote_issued,
+            "authority_sbt",
+            ISSUED_AT,
+            ISSUED_AT,
+        )
+        .unwrap_err();
         assert!(
             err.contains("not authorised to co-sign authority_sbt"),
             "{err}"
@@ -902,13 +1115,19 @@ mod tests {
             remote_issued,
             "press_credential",
             ISSUED_AT,
+            ISSUED_AT,
         )
         .unwrap_err();
         assert!(err.contains("not authorised to co-sign"), "{err}");
         // An unpinned key is not trusted at all.
-        let err =
-            may_request_cosign_with_config(None, remote_issued, "press_credential", ISSUED_AT)
-                .unwrap_err();
+        let err = may_request_cosign_with_config(
+            None,
+            remote_issued,
+            "press_credential",
+            ISSUED_AT,
+            ISSUED_AT,
+        )
+        .unwrap_err();
         assert!(err.contains("requester is not trusted"), "{err}");
     }
 
@@ -964,6 +1183,7 @@ mod tests {
             threshold,
             Some(&roster_to_json(roster)),
             Some(&serde_json::to_value(approvals).unwrap()),
+            None,
         )
     }
 
@@ -1000,8 +1220,15 @@ mod tests {
         assert_eq!(lowered.rejection, Some(V3_OUT_OF_BOUNDS));
 
         // Missing columns.
-        let missing =
-            verify_quorum_v3_with_config(None, &hex::encode(COMMIT_ID), ISSUED_AT, 2, None, None);
+        let missing = verify_quorum_v3_with_config(
+            None,
+            &hex::encode(COMMIT_ID),
+            ISSUED_AT,
+            2,
+            None,
+            None,
+            None,
+        );
         assert_eq!(missing.rejection, Some(NO_V3_DATA));
     }
 
@@ -1023,9 +1250,129 @@ mod tests {
             2,
             Some(&roster_to_json(roster)),
             Some(&serde_json::to_value([issuer, peer]).unwrap()),
+            None,
         );
         assert!(status.satisfied && !status.issuer_anchored);
         assert_eq!(status.rejection, Some(V3_NOT_ANCHORED));
+    }
+
+    /// Slice 3 H2 / corpus N31: a credential backdated into a retained
+    /// closed window verifies historically (claimed-time) and is refused
+    /// by every fresh path; removing the pin refuses it entirely.
+    #[test]
+    fn backdated_into_a_closed_window_is_historical_only_never_fresh() {
+        fixture();
+        let (remote, remote_issued) = remote_fixture();
+        // Window [10, 60] covers ISSUED_AT (50); "now" is long after it.
+        let pin = format!(
+            r#"{{"{}":{{"public_key":"{}","roles":["credential_authority"],"cosign_credential_types":["press_credential"],"valid_from":10,"valid_until":60}}}}"#,
+            key_id_hex(remote),
+            hex::encode(remote)
+        );
+        let now = 1_000_000;
+        // Historical: claimed-time check passes against the retained pin.
+        check(Some(&pin), issue(), Some(remote_issued)).unwrap();
+        // Fresh: window does not cover now, so scope-grade acceptance and
+        // co-signing both refuse, each naming why.
+        let signed = remote_issued.decode().unwrap();
+        let err = trusted_entry_fresh(
+            Some(&pin),
+            &signed.key_id,
+            TrustRole::CredentialAuthority,
+            ISSUED_AT,
+            now,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not cover now"), "{err}");
+        let err = may_request_cosign_with_config(
+            Some(&pin),
+            remote_issued,
+            "press_credential",
+            ISSUED_AT,
+            now,
+        )
+        .unwrap_err();
+        assert!(err.contains("not fresh"), "{err}");
+        // Pin removed: historical verification refuses too.
+        let err = check(None, issue(), Some(remote_issued)).unwrap_err();
+        assert!(err.contains("no trusted SLH-DSA key"), "{err}");
+    }
+
+    #[test]
+    fn fresh_acceptance_rejects_future_issued_at_beyond_skew() {
+        fixture();
+        let (remote, remote_issued) = remote_fixture();
+        let pin = format!(r#"{{"{}":"{}"}}"#, key_id_hex(remote), hex::encode(remote));
+        let signed = remote_issued.decode().unwrap();
+        // Within skew: fresh acceptance passes.
+        trusted_entry_fresh(
+            Some(&pin),
+            &signed.key_id,
+            TrustRole::CredentialAuthority,
+            ISSUED_AT,
+            ISSUED_AT - MAX_FUTURE_SKEW_SECS,
+        )
+        .unwrap();
+        // Beyond skew: future-dated, refused by name.
+        let err = trusted_entry_fresh(
+            Some(&pin),
+            &signed.key_id,
+            TrustRole::CredentialAuthority,
+            ISSUED_AT,
+            ISSUED_AT - MAX_FUTURE_SKEW_SECS - 1,
+        )
+        .unwrap_err();
+        assert!(err.contains("in the future"), "{err}");
+        // Quorum fresh acceptance refuses a future issued_at outright.
+        let (roster, issuer, peer) = quorum_fixture();
+        let status = verify_quorum_v3_with_config(
+            None,
+            &hex::encode(COMMIT_ID),
+            ISSUED_AT,
+            2,
+            Some(&roster_to_json(roster)),
+            Some(&serde_json::to_value([issuer, peer]).unwrap()),
+            Some(ISSUED_AT - MAX_FUTURE_SKEW_SECS - 1),
+        );
+        assert!(!status.accepts());
+        assert_eq!(status.rejection, Some(V3_FUTURE_ISSUED));
+    }
+
+    #[test]
+    fn quorum_fresh_acceptance_requires_the_anchor_window_to_cover_now() {
+        let (roster, issuer, peer) = quorum_fixture();
+        let local = fixture().0;
+        // Issuer window covers ISSUED_AT (50) but closed long before now.
+        let pins = format!(
+            r#"{{"{}":{{"public_key":"{}","roles":["credential_authority"],"valid_from":10,"valid_until":60}}}}"#,
+            key_id_hex(&local),
+            hex::encode(local)
+        );
+        let approvals = serde_json::to_value([issuer, peer]).unwrap();
+        let roster_json = roster_to_json(roster);
+        // Historical: anchored at claimed time.
+        let historical = verify_quorum_v3_with_config(
+            Some(&pins),
+            &hex::encode(COMMIT_ID),
+            ISSUED_AT,
+            2,
+            Some(&roster_json),
+            Some(&approvals),
+            None,
+        );
+        assert!(historical.accepts(), "{historical:?}");
+        // Fresh: approvals still count, nothing anchors — refused.
+        let fresh = verify_quorum_v3_with_config(
+            Some(&pins),
+            &hex::encode(COMMIT_ID),
+            ISSUED_AT,
+            2,
+            Some(&roster_json),
+            Some(&approvals),
+            Some(1_000_000),
+        );
+        assert!(fresh.satisfied && !fresh.issuer_anchored);
+        assert_eq!(fresh.rejection, Some(V3_NOT_ANCHORED));
     }
 
     #[test]

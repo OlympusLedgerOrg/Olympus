@@ -99,7 +99,27 @@ pub(super) struct VerifyResponse {
     /// The individual booleans below are diagnostics. Relying parties MUST key
     /// off `valid`, not off `issued_signature_valid`/`quorum.satisfied` alone:
     /// they do not account for revocation or expiry.
+    ///
+    /// `valid` is a *historical, claimed-time* verdict (Slice 3 H2): the
+    /// issuer window is judged at signer-claimed `issued_at`, so it is
+    /// never plain VALID — see `verdict`/`time_anchor`. Whether the
+    /// credential would be accepted *fresh* right now (scope grants) is
+    /// `fresh_acceptance`, which additionally requires the issuer window
+    /// to cover now.
     valid: bool,
+    /// `"VALID_CLAIMED_TIME"` when `valid`, else `"INVALID"`. Never plain
+    /// `"VALID"`: signing time is signer-claimed (UNANCHORED-TIME).
+    verdict: &'static str,
+    /// The verdict's time anchor: always `"claimed-time"` until
+    /// trusted-time evidence exists.
+    time_anchor: &'static str,
+    /// Whether the issuer key's validity window covers now. `false` with
+    /// `valid: true` is the retained-closed-window-pin posture:
+    /// historical verification only, nothing live is granted.
+    issuer_window_covers_now: bool,
+    /// Whether fresh acceptance (scope grants) would pass right now:
+    /// `valid`, not future-dated, and the issuer window covers now.
+    fresh_acceptance: bool,
     /// `true` iff the issuer signature's key ID names a key this node trusts
     /// for `CredentialAuthority` whose validity window covers `issued_at`
     /// (audit H-1). The key always comes from configuration, never the row.
@@ -318,25 +338,53 @@ async fn verify_credential_inner(
     //     database-tier write cannot extend it without breaking the
     //     signature. Committed rows store `{}` → no expiry (`None`);
     //     malformed values fail closed as expired.
-    let expired = super::types::details_expired(&row.details, chrono::Utc::now().timestamp());
+    let now_unix = chrono::Utc::now().timestamp();
+    let expired = super::types::details_expired(&row.details, now_unix);
     let is_expired = expired == Some(true);
 
     // 6. The single authoritative bit (audit H-1/H-2). Couples revocation,
     //    expiry, trust-anchoring and quorum into one verdict so a relying
     //    party can't accept a revoked-, expired- or untrusted-issuer
     //    credential by reading a lower-level boolean in isolation.
-    let valid = overall_valid(
-        commit_id_matches,
-        issued_signature_valid,
-        issuer_trusted,
-        is_revoked,
-        is_expired,
-        commitment_opens,
-        quorum.as_ref(),
-    );
+    // Slice 3 H2: a future-dated issued_at is refused even historically —
+    // claimed time may be unanchored, it may not be from tomorrow.
+    let future_dated = issued_unix > now_unix.saturating_add(super::pq::MAX_FUTURE_SKEW_SECS);
+    let valid = !future_dated
+        && overall_valid(
+            commit_id_matches,
+            issued_signature_valid,
+            issuer_trusted,
+            is_revoked,
+            is_expired,
+            commitment_opens,
+            quorum.as_ref(),
+        );
+    let issuer_window_covers_now = super::pq::key_window_covers_now(issued, now_unix);
+    // Fresh acceptance mirrors scope resolution: issuer window covers
+    // now, and a quorum anchor must too (not just at claimed issuance).
+    let fresh_quorum_accepts = row.quorum_threshold.is_none_or(|threshold| {
+        super::pq::verify_quorum_v3_fresh(
+            &row.commit_id,
+            issued_unix,
+            now_unix,
+            threshold,
+            row.quorum_pq_roster.as_ref(),
+            row.quorum_pq_approvals.as_ref(),
+        )
+        .accepts()
+    });
+    let fresh_acceptance = valid && issuer_window_covers_now && fresh_quorum_accepts;
 
     Ok(Json(VerifyResponse {
         valid,
+        verdict: if valid {
+            "VALID_CLAIMED_TIME"
+        } else {
+            "INVALID"
+        },
+        time_anchor: super::pq::TIME_ANCHOR_CLAIMED,
+        issuer_window_covers_now,
+        fresh_acceptance,
         issuer_trusted,
         commit_id_matches,
         issued_signature_valid,
