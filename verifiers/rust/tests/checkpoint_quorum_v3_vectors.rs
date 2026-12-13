@@ -7,7 +7,8 @@
 //! code) after the case's mutations.
 
 use olympus_verifier::checkpoint_quorum_v3::{
-    quorum_v3_message, verify_quorum_v3, Approval, QuorumOutcome, QUORUM_DOMAIN_V3,
+    count_quorum_v3_approvals_unanchored, quorum_v3_message, verify_quorum_v3,
+    verify_quorum_v3_federation, Approval, QuorumOutcome, QUORUM_DOMAIN_V3,
 };
 use olympus_verifier::checkpoint_v6::{key_id, pq_message, CheckpointV6, PQ_SUITE};
 use olympus_verifier::slh_dsa;
@@ -82,7 +83,7 @@ fn apply(base: &Value, mutations: &Value) -> Value {
     out
 }
 
-fn run(f: &Value) -> Result<QuorumOutcome, &'static str> {
+fn run(f: &Value, mode: &str) -> Result<QuorumOutcome, &'static str> {
     let approvals: Vec<Approval> = f["approvals"]
         .as_array()
         .unwrap()
@@ -92,13 +93,28 @@ fn run(f: &Value) -> Result<QuorumOutcome, &'static str> {
             signature: bytes(&a["signature"]),
         })
         .collect();
-    verify_quorum_v3(
-        &checkpoint(f),
-        &h32(&f["origin_key_id"]),
-        u32::try_from(f["threshold"].as_u64().unwrap()).unwrap(),
-        &roster(&f["roster"]),
-        &approvals,
-    )
+    let trusted = f.get("trusted_witnesses").map(roster).unwrap_or_default();
+    let threshold = u32::try_from(f["threshold"].as_u64().unwrap()).unwrap();
+    if mode == "federation" {
+        verify_quorum_v3_federation(
+            &checkpoint(f),
+            &h32(&f["origin_key_id"]),
+            threshold,
+            &roster(&f["roster"]),
+            &approvals,
+            &trusted,
+            &roster(&f["pinned_roster"]),
+        )
+    } else {
+        verify_quorum_v3(
+            &checkpoint(f),
+            &h32(&f["origin_key_id"]),
+            threshold,
+            &roster(&f["roster"]),
+            &approvals,
+            &trusted,
+        )
+    }
     .map_err(|e| e.code())
 }
 
@@ -140,14 +156,20 @@ fn base_approval_digest_from_framing() {
 fn every_shared_case_reaches_its_verdict() {
     let v = vectors();
     let cases = v["cases"].as_array().unwrap();
-    assert!(cases.len() >= 19);
+    assert!(cases.len() >= 32);
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let f = apply(&v["base"], &case["mutations"]);
         match case.get("expect_error").and_then(Value::as_str) {
-            Some(code) => assert_eq!(run(&f).unwrap_err(), code, "{name}: {}", case["why"]),
+            Some(code) => assert_eq!(
+                run(&f, case["mode"].as_str().unwrap()).unwrap_err(),
+                code,
+                "{name}: {}",
+                case["why"]
+            ),
             None => {
-                let out = run(&f).unwrap_or_else(|e| panic!("{name}: unexpected {e}"));
+                let out = run(&f, case["mode"].as_str().unwrap())
+                    .unwrap_or_else(|e| panic!("{name}: unexpected {e}"));
                 assert_eq!(
                     out.valid_approvals as u64,
                     case["expect_valid_approvals"].as_u64().unwrap(),
@@ -155,8 +177,43 @@ fn every_shared_case_reaches_its_verdict() {
                     case["why"]
                 );
                 assert_eq!(
-                    out.satisfied(),
+                    out.threshold_met(),
                     case["expect_satisfied"].as_bool().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    out.origin_approved,
+                    case["expect_origin_approved"].as_bool().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    out.trusted_counted as u64,
+                    case["expect_trusted_counted"].as_u64().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    out.anchored,
+                    case["expect_anchored"].as_bool().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    out.accepts(),
+                    case["expect_accepts"].as_bool().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    out.rejection.map(|r| r.code()),
+                    case["expect_rejection"].as_str(),
+                    "{name}"
+                );
+                assert_eq!(
+                    out.duplicate_approvals as u64,
+                    case["expect_duplicate_approvals"].as_u64().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    out.not_checked as u64,
+                    case["expect_not_checked"].as_u64().unwrap(),
                     "{name}"
                 );
                 assert_eq!(out.threshold as u64, f["threshold"].as_u64().unwrap());
@@ -184,13 +241,18 @@ fn an_approval_is_not_a_checkpoint_signature() {
     // As the origin's checkpoint signature (checkpoint message and context):
     // refused.
     let checkpoint_message = pq_message(&origin, &checkpoint(base).digests());
-    assert!(slh_dsa::verify_sha2_256s(
-        &key,
-        &checkpoint_message,
-        b"OLY:CHECKPOINT:PQ:V1",
-        &signature
-    )
-    .is_err());
+    assert!(
+        matches!(
+            slh_dsa::verify_sha2_256s(
+                &key,
+                &checkpoint_message,
+                b"OLY:CHECKPOINT:PQ:V1",
+                &signature
+            ),
+            Err(slh_dsa::SlhDsaError::Verification)
+        ),
+        "an approval must not verify as the origin's checkpoint signature"
+    );
     // As an approval: accepted.
     assert!(slh_dsa::verify_sha2_256s(
         &key,
@@ -199,4 +261,28 @@ fn an_approval_is_not_a_checkpoint_signature() {
         &signature
     )
     .is_ok());
+}
+
+#[test]
+fn bare_count_is_unanchored_and_named_so() {
+    let v = vectors();
+    let base = &v["base"];
+    let approvals: Vec<Approval> = base["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| Approval {
+            key_id: h32(&a["key_id"]),
+            signature: bytes(&a["signature"]),
+        })
+        .collect();
+    let count = count_quorum_v3_approvals_unanchored(
+        &checkpoint(base),
+        &h32(&base["origin_key_id"]),
+        2,
+        &roster(&base["roster"]),
+        &approvals,
+    )
+    .unwrap();
+    assert!(count.threshold_met());
 }

@@ -45,7 +45,7 @@ use super::{normalize_signer, CollectedSignature, QuorumSigner, QuorumStatus};
 use crate::zk::proof::fr_to_decimal;
 use crate::zk::witness::baby_jubjub::{self, BabyJubJubError, BabyJubJubPubKey};
 use olympus_crypto::checkpoint_pq::CheckpointPqSignature;
-use olympus_crypto::checkpoint_quorum::CheckpointPqPublicKey;
+use olympus_crypto::checkpoint_quorum::{CheckpointPqPublicKey, CHECKPOINT_QUORUM_V3_MAX_ROSTER};
 
 /// Domain tag for checkpoint-quorum co-signatures.
 ///
@@ -281,8 +281,9 @@ pub struct CheckpointQuorumPinV3 {
 /// Pin `(threshold, roster)` for `checkpoint_id` unless a pin exists, and
 /// return the pin that is in force. The first pin wins: approvals collected
 /// in later rounds must sign the same message, so a roster that drifted since
-/// (a peer added or removed) never replaces it. The database CHECK enforces
-/// `2 <= M <= N`.
+/// (a peer added or removed) never replaces it. The caps core enforces
+/// `2 <= M <= N <= 16` here and in the database (migration 0076); an existing
+/// legacy pin over the cap is returned as stored and never truncated.
 #[cfg_attr(not(feature = "federation"), allow(dead_code))]
 pub async fn pin_checkpoint_quorum_v3(
     pool: &PgPool,
@@ -292,6 +293,17 @@ pub async fn pin_checkpoint_quorum_v3(
 ) -> Result<CheckpointQuorumPinV3, String> {
     let canonical: std::collections::BTreeSet<CheckpointPqPublicKey> =
         roster.iter().copied().collect();
+    if canonical.len() < 2
+        || canonical.len() > CHECKPOINT_QUORUM_V3_MAX_ROSTER
+        || threshold < 2
+        || threshold as usize > canonical.len()
+    {
+        return Err(format!(
+            "checkpoint quorum pin outside 2 <= M <= N <= {CHECKPOINT_QUORUM_V3_MAX_ROSTER}: \
+             threshold {threshold}, roster {}",
+            canonical.len()
+        ));
+    }
     let roster_json = serde_json::Value::Array(
         canonical
             .iter()
@@ -351,13 +363,22 @@ pub async fn load_checkpoint_quorum_pin_v3(
 }
 
 /// Persist approvals for a pinned checkpoint. Idempotent per signer key ID.
-/// Callers store only approvals that verified under the pinned roster.
+/// Callers store only approvals that verified under the pinned roster. More
+/// approvals than the roster cap is refused before any row is written; the
+/// database trigger (migration 0076) enforces the per-pin bound.
 #[cfg_attr(not(feature = "federation"), allow(dead_code))]
 pub async fn store_checkpoint_quorum_approvals_v3(
     pool: &PgPool,
     checkpoint_id: Uuid,
     approvals: &[CheckpointPqSignature],
-) -> Result<(), sqlx::Error> {
+) -> Result<(), String> {
+    if approvals.len() > CHECKPOINT_QUORUM_V3_MAX_ROSTER {
+        return Err(format!(
+            "checkpoint quorum presents {} approvals, over the maximum of {}",
+            approvals.len(),
+            CHECKPOINT_QUORUM_V3_MAX_ROSTER
+        ));
+    }
     for a in approvals {
         sqlx::query(
             "INSERT INTO checkpoint_quorum_approvals_v3
@@ -369,12 +390,14 @@ pub async fn store_checkpoint_quorum_approvals_v3(
         .bind(hex::encode(a.key_id))
         .bind(hex::encode(&a.signature))
         .execute(pool)
-        .await?;
+        .await
+        .map_err(|e| format!("store checkpoint quorum approval: {e}"))?;
     }
     Ok(())
 }
 
-/// Load every stored approval for a checkpoint.
+/// Load the stored approvals for a checkpoint, capped at the roster maximum:
+/// a seventeenth row is an error, never silently loaded or truncated.
 #[cfg_attr(not(feature = "federation"), allow(dead_code))]
 pub async fn load_checkpoint_quorum_approvals_v3(
     pool: &PgPool,
@@ -384,12 +407,20 @@ pub async fn load_checkpoint_quorum_approvals_v3(
         "SELECT signer_key_id_hex, signature_hex
            FROM checkpoint_quorum_approvals_v3
           WHERE checkpoint_id = $1
-          ORDER BY signer_key_id_hex",
+          ORDER BY signer_key_id_hex
+          LIMIT $2",
     )
     .bind(checkpoint_id)
+    .bind((CHECKPOINT_QUORUM_V3_MAX_ROSTER + 1) as i64)
     .fetch_all(pool)
     .await
     .map_err(|e| format!("load checkpoint quorum approvals: {e}"))?;
+    if rows.len() > CHECKPOINT_QUORUM_V3_MAX_ROSTER {
+        return Err(format!(
+            "stored checkpoint quorum approvals exceed the maximum of {}",
+            CHECKPOINT_QUORUM_V3_MAX_ROSTER
+        ));
+    }
     rows.into_iter()
         .map(|(key_id, signature)| {
             Ok(CheckpointPqSignature {

@@ -74,16 +74,30 @@ def apply(base, mutations):
     return out
 
 
-def run(f, openssl):
+def run(f, openssl, mode="offline"):
+    approvals = [
+        q.Approval(bytes.fromhex(a["key_id"]), bytes.fromhex(a["signature"]))
+        for a in f["approvals"]
+    ]
+    trusted = [bytes.fromhex(k) for k in f.get("trusted_witnesses", [])]
+    if mode == "federation":
+        return q.verify_quorum_v3_federation(
+            checkpoint_of(f),
+            bytes.fromhex(f["origin_key_id"]),
+            f["threshold"],
+            [bytes.fromhex(k) for k in f["roster"]],
+            approvals,
+            trusted,
+            [bytes.fromhex(k) for k in f["pinned_roster"]],
+            openssl=openssl,
+        )
     return q.verify_quorum_v3(
         checkpoint_of(f),
         bytes.fromhex(f["origin_key_id"]),
         f["threshold"],
         [bytes.fromhex(k) for k in f["roster"]],
-        [
-            q.Approval(bytes.fromhex(a["key_id"]), bytes.fromhex(a["signature"]))
-            for a in f["approvals"]
-        ],
+        approvals,
+        trusted,
         openssl=openssl,
     )
 
@@ -122,13 +136,20 @@ def test_shared_case(case):
     fields = apply(VECTORS["base"], case["mutations"])
     if "expect_error" in case:
         with pytest.raises(q.CheckpointQuorumV3Error) as excinfo:
-            run(fields, NO_OPENSSL)
+            run(fields, NO_OPENSSL, case["mode"])
         assert excinfo.value.code == case["expect_error"], case["why"]
         return
     openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
     if not openssl:
         pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
-    out = run(fields, openssl)
+    out = run(fields, openssl, case["mode"])
     assert out.valid_approvals == case["expect_valid_approvals"], case["why"]
-    assert out.satisfied == case["expect_satisfied"], case["why"]
+    assert out.threshold_met == case["expect_satisfied"], case["why"]
+    assert out.origin_approved == case["expect_origin_approved"], case["name"]
+    assert out.trusted_counted == case["expect_trusted_counted"], case["name"]
+    assert out.anchored == case["expect_anchored"], case["name"]
+    assert out.accepts == case["expect_accepts"], case["name"]
+    assert out.rejection == case["expect_rejection"], case["name"]
+    assert out.duplicate_approvals == case["expect_duplicate_approvals"], case["why"]
+    assert out.not_checked == case["expect_not_checked"], case["why"]
     assert out.threshold == fields["threshold"]

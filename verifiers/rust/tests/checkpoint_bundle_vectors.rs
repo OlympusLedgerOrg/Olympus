@@ -43,3 +43,37 @@ fn bundle_v7_differential_fixtures() {
         }
     }
 }
+
+#[test]
+fn consistency_nodes_are_capped_at_two_per_level() {
+    // At depth 32 a frontier plus suffix cover is at most 64 hashes: 64 get
+    // past the count check (and fail later, on the proof), 65 are malformed.
+    let raw = include_str!("../../test_vectors/checkpoint_bundle_v7_vectors.json");
+    let fixtures: serde_json::Value = serde_json::from_str(raw).expect("fixtures parse");
+    let pinned = hex::decode(fixtures["pq_public_key"].as_str().unwrap()).unwrap();
+    let case = &fixtures["cases"][0];
+    let pin = case["anchor_pin"]
+        .as_str()
+        .map(|v| parse_anchor_pin(v).expect("fixture pin parses"));
+    let node = case["bundle"]["consistency"]["nodes"][0].clone();
+    assert!(
+        node.is_string(),
+        "first fixture carries a consistency proof"
+    );
+    let with_nodes = |n: usize| {
+        let mut bundle = case["bundle"].clone();
+        bundle["consistency"]["nodes"] = serde_json::Value::Array(vec![node.clone(); n]);
+        serde_json::to_string(&bundle).unwrap()
+    };
+    if let Err(BundleError::Malformed(message)) = verify_bundle_json(&with_nodes(64), &pinned, pin)
+    {
+        assert!(!message.contains("at most"), "64 nodes refused: {message}");
+    }
+    match verify_bundle_json(&with_nodes(65), &pinned, pin) {
+        Err(BundleError::Malformed(message)) => assert_eq!(
+            message, "consistency.nodes must hold at most 64 entries",
+            "65 nodes"
+        ),
+        other => panic!("65 nodes not refused as malformed: {other:?}"),
+    }
+}
