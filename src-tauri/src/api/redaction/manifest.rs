@@ -17,7 +17,8 @@ use crate::zk::segment::{
 };
 
 use super::types::{
-    db_err, err, require_redact_scope, ApiError, ManifestObject, RedactionManifestResponse,
+    db_err, err, is_hex64, normalize_content_hash, require_redact_scope, ApiError, ManifestObject,
+    RedactionManifestResponse,
 };
 
 // ── Manifest loading ────────────────────────────────────────────────────────
@@ -45,10 +46,6 @@ impl ManifestSelector {
     fn is_empty(&self) -> bool {
         self.shard_id.is_none() && self.original_root.is_none()
     }
-}
-
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 fn validate_manifest_selector(selector: &ManifestSelector) -> Result<(), ApiError> {
@@ -474,13 +471,7 @@ pub(crate) async fn get_manifest(
 ) -> Result<Json<RedactionManifestResponse>, ApiError> {
     require_redact_scope(&auth)?;
 
-    let content_hash = content_hash.trim().to_lowercase();
-    if content_hash.len() != 64 || !content_hash.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "content_hash must be a 64-character hex string.",
-        ));
-    }
+    let content_hash = normalize_content_hash(&content_hash)?;
 
     let manifest = load_object_manifest(
         &state,
