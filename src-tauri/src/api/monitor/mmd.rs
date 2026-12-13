@@ -189,7 +189,19 @@ pub(super) async fn get_mmd_evidence(
             // report a negative delay.
             let delay = (cp.checkpoint_timestamp - ingested_at_unix).max(0);
             let status = classify(true, delay, mmd_seconds);
-            (delay, status, Some(MonitorCheckpoint::from(cp)))
+            let witness = crate::quorum::evidence::witness_labels(pool, &row.shard_id, &[cp.id])
+                .await
+                .map_err(|e| {
+                    tracing::error!("monitor: get_mmd_evidence witness label: {e}");
+                    err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+                })?
+                .remove(&cp.id)
+                .expect("label per row");
+            (
+                delay,
+                status,
+                Some(MonitorCheckpoint::from_row(cp, witness)),
+            )
         }
         None => {
             let elapsed = (Utc::now().timestamp() - ingested_at_unix).max(0);

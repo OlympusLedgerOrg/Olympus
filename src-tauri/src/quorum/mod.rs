@@ -23,6 +23,10 @@ pub use db::trusted_signer_set;
 /// ledger `root` under the `OLY:CHECKPOINT:QUORUM:V2` domain (ADR-0033).
 pub mod checkpoint;
 
+/// Witness evidence labels/export for checkpoint quorums (evidence mode):
+/// stored approvals labelled and exported, acceptance never gated.
+pub mod evidence;
+
 /// Trust-list transition approvals (ADR-0041 §5/§7/§8): the same M-of-N
 /// primitive applied to rotation (`OLY:TRUST:ROTATE:V1`), recovery
 /// (`OLY:TRUST:RECOVER:V1`), and genesis (`OLY:TRUST:GENESIS:V1`) messages.

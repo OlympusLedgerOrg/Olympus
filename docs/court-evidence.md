@@ -208,7 +208,10 @@ cargo run --release -- verify-canonicalization \
 #    pinned anchor. VALID (exit 0) requires --anchor to match the bundle's
 #    carried anchor and the consistency proof to fold from it; without a
 #    pin, or for a legacy v6 bundle, the verdict is UNANCHORED (exit 3),
-#    never VALID. signed_at_unix is claimed-time.
+#    never VALID. signed_at_unix is claimed-time. A v8 bundle also carries
+#    witness-quorum evidence: add --witness-pin <witnesses.json> (your own
+#    trusted witness keys) for VALID_WITNESSED, and --require-witness to
+#    make an unsatisfied witness exit 3 instead of plain VALID.
 cd verifiers/javascript
 node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex> --anchor <size>:<64-lowercase-hex-root>
 

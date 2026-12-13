@@ -16,6 +16,7 @@ from .checkpoint_bundle import (
     MalformedBundle,
     parse_anchor_pin,
     parse_bundle_json,
+    parse_witness_pin_json,
     verify_bundle,
 )
 from .client import OlympusClient, hash_file, scan
@@ -60,9 +61,26 @@ def _verify_checkpoint(args: argparse.Namespace) -> int:
     if not Path(args.openssl).is_absolute():
         print("ERROR: --openssl must be an absolute path", file=sys.stderr)
         return 2
+    witness_pin = None
+    if args.witness_pin is not None:
+        # Fail-closed: a malformed or empty pin file is exit 2, never
+        # silently treated as no pin.
+        try:
+            witness_pin = parse_witness_pin_json(
+                Path(args.witness_pin).read_text(encoding="utf-8")
+            )
+        except (OSError, UnicodeDecodeError) as e:
+            print(
+                f"ERROR: cannot read witness pin {args.witness_pin}: {e}",
+                file=sys.stderr,
+            )
+            return 2
+        except MalformedBundle as e:
+            print(f"ERROR: witness pin: {e}", file=sys.stderr)
+            return 2
     try:
         text = Path(args.bundle).read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         print(f"ERROR: cannot read bundle {args.bundle}: {e}", file=sys.stderr)
         return 2
     try:
@@ -70,6 +88,8 @@ def _verify_checkpoint(args: argparse.Namespace) -> int:
             parse_bundle_json(text),
             bytes.fromhex(args.pq_public_key),
             anchor_pin,
+            witness_pin=witness_pin,
+            require_witness=args.require_witness,
             openssl=args.openssl,
         )
     except MalformedBundle as e:
@@ -83,7 +103,9 @@ def _verify_checkpoint(args: argparse.Namespace) -> int:
         return 2
     for line in result.lines:
         print(line)
-    return 0 if result.verdict == "VALID" else 3
+    # 0 only for VALID / VALID_WITNESSED; UNANCHORED and
+    # WITNESS_UNSATISFIED are both exit 3.
+    return 0 if result.verdict in ("VALID", "VALID_WITNESSED") else 3
 
 
 def _hash(args: argparse.Namespace) -> int:
@@ -127,12 +149,22 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser(
         "verify-checkpoint",
-        help="verify a checkpoint bundle (v7 anchored VALID exit 0; "
-        "UNANCHORED exit 3; INVALID exit 1; malformed exit 2)",
+        help="verify a checkpoint bundle (v8/v7 anchored VALID or "
+        "VALID_WITNESSED exit 0; UNANCHORED or WITNESS_UNSATISFIED "
+        "exit 3; INVALID exit 1; malformed exit 2)",
     )
     p.add_argument("--bundle", required=True)
     p.add_argument("--pq-public-key", required=True)
     p.add_argument("--anchor", help="pinned anchor <size>:<64 lowercase hex root>")
+    p.add_argument(
+        "--witness-pin",
+        help='witness pin file: {"witnesses": ["<128 lowercase hex>", ...]}',
+    )
+    p.add_argument(
+        "--require-witness",
+        action="store_true",
+        help="anchored but not witness-satisfied is WITNESS_UNSATISFIED (exit 3)",
+    )
     p.add_argument(
         "--openssl",
         required=True,

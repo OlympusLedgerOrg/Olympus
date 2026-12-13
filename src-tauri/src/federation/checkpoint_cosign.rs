@@ -16,8 +16,13 @@
 //!     from that peer through ordinary gossip (`peer_checkpoints`, wire v6,
 //!     `verified = true`, every signed field equal), and that the checkpoint
 //!     is `anchored_accepted` under this node's pin (Phase 3 PR-3: never
-//!     lend a signature to a checkpoint this node has not itself anchored).
-//!     Only then does it return its own approval.
+//!     lend a signature to a checkpoint this node has not itself anchored),
+//!     the anchor is not frozen, and the presented roster and threshold
+//!     pass this node's responder policy ([`super::cosign_policy`]: every
+//!     member locally trusted, threshold at or above this node's
+//!     configured minimum for the shard — no Sybil padding, no lowered
+//!     `M`). Only then, under the shared signing semaphore and the
+//!     requester's rate budget, does it return its own approval.
 //!     Without this gate a peer would approve any checkpoint a requester cared
 //!     to ask about.
 //!
@@ -49,6 +54,10 @@ use olympus_crypto::checkpoint_v6::CheckpointV6;
 use serde::{Deserialize, Serialize};
 
 use super::checkpoint::PeerCheckpoint;
+use super::cosign_policy::{
+    acquire_cosign_signing_permit, check_cosign_rate, check_cosign_roster_policy, refusal_response,
+    threshold_floor,
+};
 use super::peer::PeerNode;
 use crate::anchoring::checkpoint_pq::{self, decode_hex, CheckpointPqWire};
 use crate::quorum::checkpoint::{
@@ -269,7 +278,34 @@ pub async fn checkpoint_cosign(
         ));
     }
 
-    // 3. Independent verification: approve only a checkpoint this node has
+    // 3. Responder policy: sign only a roster this node also trusts, at
+    //    at least its configured threshold for this shard. The trusted
+    //    set is local state — trusted peers' pinned checkpoint keys plus
+    //    this node — never anything the requester supplied.
+    let peers = super::peer::list_trusted_peers(pool)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
+    let mut trusted: BTreeSet<CheckpointPqPublicKey> =
+        peers.iter().filter_map(pinned_key).collect();
+    trusted.insert(local);
+    let override_threshold =
+        crate::api::shards::checkpoint_quorum_threshold_override(pool, &req.checkpoint.shard_id)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
+    let min_threshold = threshold_floor(resolve_checkpoint_quorum_threshold(override_threshold));
+    check_cosign_roster_policy(
+        &pin.roster,
+        &trusted,
+        pin.threshold,
+        min_threshold,
+        CHECKPOINT_QUORUM_V3_MAX_ROSTER,
+        |member| hex::encode(checkpoint_pq_key_id(member)),
+    )
+    .map_err(|refusal| {
+        refusal_response(StatusCode::FORBIDDEN, "checkpoint", &pin.roster, refusal)
+    })?;
+
+    // 4. Independent verification: approve only a checkpoint this node has
     //    already anchored from this signer through gossip, field for field.
     //    Quarantined or proven rows never collect this node's signature.
     match requester_verified_checkpoint(pool, &req.checkpoint).await? {
@@ -294,7 +330,42 @@ pub async fn checkpoint_cosign(
         Some(_) => {}
     }
 
-    // 4. Approve with this node's checkpoint key.
+    // 5. A frozen anchor stops cosigning until an operator re-pins:
+    //    proven equivocation at the anchor size means this node no
+    //    longer knows which branch its anchor names.
+    if anchor_is_frozen(pool, &req.checkpoint).await? {
+        return Err(refusal_response(
+            StatusCode::CONFLICT,
+            "checkpoint",
+            &pin.roster,
+            super::cosign_policy::CosignRefusal {
+                code: "anchor_frozen",
+                detail: "this checkpoint's anchor is frozen pending operator re-pin".to_owned(),
+            },
+        ));
+    }
+
+    // 6. Approve with this node's checkpoint key, under the
+    //    requester's rate budget and the shared signing semaphore:
+    //    signing is the expensive direction.
+    check_cosign_rate("checkpoint", &req.checkpoint.pq_signature.key_id_hex).map_err(
+        |refusal| {
+            refusal_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "checkpoint",
+                &pin.roster,
+                refusal,
+            )
+        },
+    )?;
+    let _permit = acquire_cosign_signing_permit().await.map_err(|refusal| {
+        refusal_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "checkpoint",
+            &pin.roster,
+            refusal,
+        )
+    })?;
     let approval = sign_approval(signer, checkpoint, origin_key_id, pin)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
@@ -321,6 +392,34 @@ async fn trusted_peer_key(
         .and_then(|(pk,)| pk)
         .and_then(|pk| decode_hex::<64>(&pk, "pq_public_key_hex").ok())
         .filter(|pk| hex::encode(checkpoint_pq_key_id(pk)) == key_id_hex))
+}
+
+/// Whether the anchor for `cp`'s signer and shard is frozen: a proven
+/// equivocation row exists at the pinned anchor size. No anchor pinned
+/// means nothing to freeze (the anchored-acceptance gate above has
+/// already refused anything this node has not anchored).
+async fn anchor_is_frozen(pool: &sqlx::PgPool, cp: &PeerCheckpoint) -> Result<bool, ApiError> {
+    let (frozen,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(
+             SELECT 1
+               FROM checkpoint_anchors a
+               JOIN peer_checkpoints p
+                 ON p.signer_key_id_hex = a.signer_key_id_hex
+                AND p.shard_id = a.shard_id
+                AND p.tree_size = a.anchor_size
+              WHERE a.signer_key_id_hex = $1
+                AND a.shard_id = $2
+                AND p.wire_version IN (5, 6)
+                AND p.verified = TRUE
+                AND p.acceptance_status = 'proven_equivocation'
+         )",
+    )
+    .bind(&cp.pq_signature.key_id_hex)
+    .bind(&cp.shard_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
+    Ok(frozen)
 }
 
 /// Whether this node stored a `verified` wire-v6 checkpoint from `cp`'s

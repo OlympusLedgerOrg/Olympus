@@ -395,11 +395,52 @@ counted approval, and a counted non-origin trusted witness — offline the
 roster must be a subset of `trusted ∪ {origin}` (a grafted roster counts
 but never anchors), in federation it must exactly match the pin. The bare
 count is named `count_*_unanchored` and is collection bookkeeping only.
-No acceptance path consults quorum yet; it is collected evidence, and
-witness anchoring never substitutes for consistency anchoring. It also refuses when it is not on the roster,
-or when the requester is not a trusted peer on the roster. Pins and
+Configuring `M >= 2` is **evidence mode** (checkpoint-quorum PR-4,
+decision Q2): approvals are collected, stored, exported and labelled,
+but acceptance does not wait for them — an anchored checkpoint without
+quorum is anchored, labelled witness-unsatisfied, and only anchored plus
+witness-satisfied earns `VALID_WITNESSED` in bundle verification. A
+threshold of 1 is `off`, named as disable. Required mode (acceptance
+waiting for quorum) is a later, opt-in package step. Witness anchoring
+never substitutes for consistency anchoring: a satisfied quorum over an
+unanchored checkpoint is still UNANCHORED. It also refuses when it is not on the roster,
+or when the requester is not a trusted peer on the roster.
+
+The responder signs only parameters it also trusts (checkpoint-quorum
+PR-3): every roster member must be a locally trusted peer's pinned
+checkpoint key or this node — an unknown member is refused by key ID
+(`unknown_roster_member`), so a requester cannot pad the roster with
+Sybil keys — and `M` must not be below this node's configured threshold
+for the shard (`threshold_below_local_minimum`), so a requester cannot
+lower the threshold this node endorses. Duplicate members are refused,
+a frozen anchor stops cosigning until an operator re-pins
+(`anchor_frozen`), and signing runs under a per-requester rate budget
+(20/min) and a shared two-permit signing semaphore with a 10-second
+queue (`503` when full), because signing is the expensive direction.
+Refusals carry a stable `reason` code beside `error` and are logged
+with the roster hash; a refusal never yields a partial signature.
+What co-signing endorses is then well-defined: this checkpoint, under
+this roster the responder also trusts, at at least this threshold. Pins and
 approvals are insert-only (`checkpoint_quorum_pins_v3`,
-`checkpoint_quorum_approvals_v3`). Bundles do not export them yet.
+`checkpoint_quorum_approvals_v3`).
+
+Evidence surfaces (PR-4): bundle export is schema v8 and carries a
+`witness` block — threshold, roster, stored approvals and the producer's
+`witness_status` against its locally trusted witness set (`null` when
+quorum is off; a legacy oversized pin exports as
+`legacy_oversized_roster`, evidence only, never satisfiable). The
+JS/Rust/Python bundle verifiers check it against the caller's own
+`--witness-pin` file; `--require-witness` makes an unsatisfied witness
+exit 3 (`WITNESS_UNSATISFIED`) instead of plain VALID. Monitor
+latest/list/MMD rows carry a stored-evidence `witness` label
+(`witnessStatus`, counted stored approvals, threshold, roster pin
+identity) and assert no satisfaction — the caller verifies from the
+bundle. Approvals do not travel on the federation wire in evidence mode:
+wire v6 is a closed shape (`deny_unknown_fields`), so an additive
+`quorum` field would be rejected whole by older v6 receivers, and 16
+approvals (~955 KB) plus the checkpoint exceed the 1 MiB wire caps.
+Per decision Q3 that ambiguity means approvals-on-wire is a wire v7
+hard cutover in the required-mode step, not an additive v6 field.
 
 ### Persistence challenge (ADR-0031 §4)
 
@@ -493,7 +534,15 @@ privacy-preserving ZK attestation:
   ```
   The issuing node signs locally, then collects co-signatures from trusted
   peers over Tor (`POST /federation/cosign`) until the threshold is met. If it
-  can't reach `M`, issuance fails closed with `409 Conflict`.
+  can't reach `M`, issuance fails closed with `409 Conflict`. The responder
+  applies the same policy shape as checkpoint cosign: every roster member
+  must be a federation-authority pin in
+  `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` or the responder itself (unknown
+  members refused by key ID, roster capped at 10 before any key is
+  decoded), `M` must not be below the responder's
+  `OLYMPUS_FEDERATION_QUORUM_THRESHOLD`, and signing shares the
+  per-requester rate budget and signing semaphore. Refusals carry a
+  stable `reason` code.
 - The pinned signer set and threshold are stored on the credential row; the
   per-signer signatures live in `credential_quorum_signatures`. `POST
   /credentials/{id}/verify` re-checks the quorum and reports
