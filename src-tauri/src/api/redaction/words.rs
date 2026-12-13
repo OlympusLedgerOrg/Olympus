@@ -14,8 +14,10 @@
 //! call, never persisted, never part of the commitment (ADR-0029 §A).
 //!
 //! Two bounds, both decided in `docs/plans/redaction-preview-all-pages-word-level.md`
-//! (§7): 2,000 words per page and 256 KiB of JSON, whichever comes first. The
-//! page says `truncated: true` when they bite; the word list remains the way in.
+//! (§7): 2,000 words per page and 256 KiB of JSON for the `words` array
+//! (brackets and separators included; the rest of the response is a few fixed
+//! fields), whichever comes first. The page says `truncated: true` when they
+//! bite; the word list remains the way in.
 
 #[cfg(feature = "textrun-segmenter")]
 use std::collections::HashSet;
@@ -39,8 +41,9 @@ use super::types::{err, require_redact_scope, ApiError};
 /// exists for a pathological or generated page, not normal work.
 #[cfg(feature = "textrun-segmenter")]
 const MAX_WORDS_PER_PAGE: usize = 2_000;
-/// JSON budget for one page response. 2,000 entries of roughly 100 bytes fit;
-/// if a page of unusually long words does not, the byte budget wins.
+/// JSON budget for one page's serialised `words` array, brackets and commas
+/// included. 2,000 entries of roughly 100 bytes fit; if a page of unusually
+/// long words does not, the byte budget wins.
 #[cfg(feature = "textrun-segmenter")]
 const MAX_PAGE_JSON_BYTES: usize = 256 * 1024;
 
@@ -172,28 +175,13 @@ pub(crate) async fn get_page_words(
             ));
         }
 
-        // Measure each entry as it will actually be serialised, so the budget is
-        // bytes of response rather than a guess from field count.
-        let mut bytes = 0usize;
-        let mut keep = 0usize;
-        for word in &page.words {
-            if keep >= MAX_WORDS_PER_PAGE {
-                break;
-            }
-            let len = serde_json::to_vec(word)
-                .map_err(|e| {
-                    err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &format!("could not measure a word box: {e}"),
-                    )
-                })?
-                .len();
-            if bytes + len > MAX_PAGE_JSON_BYTES {
-                break;
-            }
-            bytes += len;
-            keep += 1;
-        }
+        let keep = words_within_budget(&page.words, MAX_WORDS_PER_PAGE, MAX_PAGE_JSON_BYTES)
+            .map_err(|e| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("could not measure a word box: {e}"),
+                )
+            })?;
         let truncated = keep < page.words.len();
         page.words.truncate(keep);
 
@@ -208,5 +196,68 @@ pub(crate) async fn get_page_words(
             omitted: page.omitted,
             truncated,
         }))
+    }
+}
+
+/// How many leading `words` fit both bounds. Each entry is measured as it will
+/// actually be serialised, plus the comma before it and the array's two
+/// brackets, so `max_bytes` bounds the `words` array as sent.
+#[cfg(feature = "textrun-segmenter")]
+fn words_within_budget(
+    words: &[WordBox],
+    max_words: usize,
+    max_bytes: usize,
+) -> Result<usize, serde_json::Error> {
+    let mut bytes = 2; // `[` and `]`
+    let mut keep = 0usize;
+    for word in words.iter().take(max_words) {
+        let separator = usize::from(keep > 0);
+        let len = serde_json::to_vec(word)?.len() + separator;
+        if bytes + len > max_bytes {
+            break;
+        }
+        bytes += len;
+        keep += 1;
+    }
+    Ok(keep)
+}
+
+#[cfg(all(test, feature = "textrun-segmenter"))]
+mod tests {
+    use super::{words_within_budget, WordBox};
+
+    fn word(segment_id: u32) -> WordBox {
+        WordBox {
+            segment_id,
+            text: Some("word".to_owned()),
+            x: 1.0,
+            y: 2.0,
+            w: 3.0,
+            h: 4.0,
+        }
+    }
+
+    #[test]
+    fn byte_budget_counts_brackets_and_separators() {
+        let words: Vec<WordBox> = (0..3).map(word).collect();
+        let exact = serde_json::to_vec(&words).expect("serialise").len();
+        // The serialised array of all three is exactly the budget: all fit.
+        assert_eq!(words_within_budget(&words, 10, exact).expect("measure"), 3);
+        // One byte less and the third entry no longer fits.
+        assert_eq!(
+            words_within_budget(&words, 10, exact - 1).expect("measure"),
+            2
+        );
+        let two = serde_json::to_vec(&words[..2]).expect("serialise").len();
+        assert_eq!(words_within_budget(&words, 10, two).expect("measure"), 2);
+    }
+
+    #[test]
+    fn word_count_bound_applies_first() {
+        let words: Vec<WordBox> = (0..3).map(word).collect();
+        assert_eq!(
+            words_within_budget(&words, 2, usize::MAX).expect("measure"),
+            2
+        );
     }
 }
