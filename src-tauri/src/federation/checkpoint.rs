@@ -331,10 +331,30 @@ pub struct StoredCheckpoint {
     pub anchor_size: Option<i64>,
     pub anchor_root: Option<String>,
     /// Carried witness envelope as stored (wire v7), for pending-witness
-    /// promotion. Evidence only; re-verified at promotion.
+    /// promotion. Evidence only; re-verified at promotion. Always `None`
+    /// in [`list_peer_checkpoints`], which reports only
+    /// `witness_approvals`: a full envelope is up to 16 SLH-DSA
+    /// signatures, too large to repeat across a list page.
     pub witness_envelope: Option<serde_json::Value>,
+    /// Number of approvals in the stored envelope, unverified; set only
+    /// by [`list_peer_checkpoints`].
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness_approvals: Option<i32>,
     pub received_at: chrono::NaiveDateTime,
 }
+
+/// The list projection: every stored column except the witness envelope,
+/// which is replaced by its approval count.
+const LIST_CHECKPOINT_COLUMNS: &str = "id, peer_id, wire_version, checkpoint_scope, shard_id, \
+     signer_key_id_hex, signer_pubkey_x, signer_pubkey_y, ledger_root, prior_root, \
+     blake3_smt_root, tree_size, checkpoint_timestamp, authority_pubkey_hash, \
+     bjj_signature_r8x, bjj_signature_r8y, bjj_signature_s, append_transition, pq_signature, \
+     smt_root_attestation, verified, equivocation_detected, acceptance_status, anchor_size, \
+     anchor_root, NULL::jsonb AS witness_envelope, \
+     CASE WHEN jsonb_typeof(witness_envelope -> 'approvals') = 'array' \
+          THEN jsonb_array_length(witness_envelope -> 'approvals') END AS witness_approvals, \
+     received_at";
 
 /// Strict canonical-JSON receive gate.
 ///
@@ -621,18 +641,19 @@ pub async fn list_peer_checkpoints(
     limit: i64,
 ) -> Result<Vec<StoredCheckpoint>, sqlx::Error> {
     if let Some(pid) = peer_id {
-        sqlx::query_as::<_, StoredCheckpoint>(
-            "SELECT * FROM peer_checkpoints WHERE peer_id = $1
-             ORDER BY received_at DESC LIMIT $2",
-        )
+        sqlx::query_as::<_, StoredCheckpoint>(&format!(
+            "SELECT {LIST_CHECKPOINT_COLUMNS} FROM peer_checkpoints WHERE peer_id = $1
+             ORDER BY received_at DESC LIMIT $2"
+        ))
         .bind(pid)
         .bind(limit)
         .fetch_all(pool)
         .await
     } else {
-        sqlx::query_as::<_, StoredCheckpoint>(
-            "SELECT * FROM peer_checkpoints ORDER BY received_at DESC LIMIT $1",
-        )
+        sqlx::query_as::<_, StoredCheckpoint>(&format!(
+            "SELECT {LIST_CHECKPOINT_COLUMNS} FROM peer_checkpoints \
+             ORDER BY received_at DESC LIMIT $1"
+        ))
         .bind(limit)
         .fetch_all(pool)
         .await

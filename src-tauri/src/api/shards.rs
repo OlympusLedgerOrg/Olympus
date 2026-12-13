@@ -125,11 +125,44 @@ pub struct SetCheckpointQuorumThresholdRequest {
 /// threshold derivation; `Some("off"|"evidence"|"required")` pins this
 /// shard's mode. The resulting mode/threshold/witness combination is
 /// validated before anything is written.
+///
+/// `threshold` is optional and sets the threshold override in the same
+/// write, so a change that is invalid one field at a time (`evidence`/2
+/// to `off`/1) can be made at once: omitted keeps the stored threshold
+/// override, `null` clears it, a number sets it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetCheckpointQuorumModeRequest {
     #[serde(default)]
     pub mode: Option<String>,
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub threshold: Option<Option<u32>>,
+}
+
+/// Tell an omitted field (`None`, via `#[serde(default)]`) from an
+/// explicit `null` (`Some(None)`).
+fn present_or_null<'de, D>(deserializer: D) -> Result<Option<Option<u32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u32>::deserialize(deserializer).map(Some)
+}
+
+/// The `threshold` range check both quorum PATCH handlers apply.
+fn checkpoint_threshold_range_error(threshold: Option<u32>) -> Option<ApiError> {
+    match threshold {
+        // Upper-bounded by i32::MAX: the column is a Postgres INTEGER, and an
+        // unchecked `as i32` cast would wrap a larger u32 negative, surfacing
+        // as a DB CHECK-constraint failure (a 500-ish error) instead of a
+        // clean 422.
+        Some(t) if t < 1 || t > i32::MAX as u32 => Some(err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "threshold must be in 1..=2147483647 (a zero checkpoint-quorum threshold can \
+             never be satisfied, and the column is a Postgres INTEGER); omit threshold or \
+             pass null to clear the override.",
+        )),
+        _ => None,
+    }
 }
 
 // ── Shard-id validation ───────────────────────────────────────────────────────
@@ -284,19 +317,8 @@ async fn set_quorum_threshold(
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
     require_admin_auth(&headers, pool).await?;
 
-    if let Some(t) = req.threshold {
-        // Upper-bounded by i32::MAX: the column is a Postgres INTEGER, and an
-        // unchecked `as i32` cast below would wrap a larger u32 negative,
-        // surfacing as a DB CHECK-constraint failure (a 500-ish error) instead
-        // of a clean 422.
-        if t < 1 || t > i32::MAX as u32 {
-            return Err(err(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "threshold must be in 1..=2147483647 (a zero checkpoint-quorum threshold can \
-                 never be satisfied, and the column is a Postgres INTEGER); omit threshold or \
-                 pass null to clear the override.",
-            ));
-        }
+    if let Some(e) = checkpoint_threshold_range_error(req.threshold) {
+        return Err(e);
     }
 
     // The resulting (mode, threshold) combination must be runnable:
@@ -375,7 +397,11 @@ async fn set_quorum_threshold(
 /// needs a resolved threshold of at least 2 and operator-listed
 /// witnesses (`OLYMPUS_CHECKPOINT_QUORUM_WITNESSES`), evidence needs
 /// at least 2, off needs exactly 1 — an invalid combination is a
-/// `422`, never a silently stalled or weakened shard.
+/// `422`, never a silently stalled or weakened shard. The optional
+/// `threshold` field changes the threshold override in the same
+/// update (omitted keeps it, `null` clears it, a number sets it), so
+/// moving between `off` and an `M >= 2` mode needs no invalid
+/// intermediate state.
 async fn set_quorum_mode(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -398,6 +424,9 @@ async fn set_quorum_mode(
         })?),
         None => None,
     };
+    if let Some(e) = req.threshold.and_then(checkpoint_threshold_range_error) {
+        return Err(e);
+    }
     // Validate and write under one row lock, so a concurrent threshold
     // PATCH cannot change the setting this check validated against.
     let mut tx = pool.begin().await.map_err(db_err)?;
@@ -408,11 +437,15 @@ async fn set_quorum_mode(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
-    let Some((threshold_override,)) = current else {
+    let Some((stored_threshold_override,)) = current else {
         return Err(err(
             StatusCode::NOT_FOUND,
             "shard_id is not registered — register it via POST /admin/shards first.",
         ));
+    };
+    let threshold_override: Option<i32> = match req.threshold {
+        Some(requested) => requested.map(|t| t as i32),
+        None => stored_threshold_override,
     };
     let threshold = threshold_override
         .map(|t| t.max(1) as u32)
@@ -426,7 +459,8 @@ async fn set_quorum_mode(
     let rec: Option<ShardRecord> = sqlx::query_as::<_, ShardRecord>(
         r#"
         UPDATE shards
-           SET checkpoint_quorum_mode_override = $1
+           SET checkpoint_quorum_mode_override = $1,
+               checkpoint_quorum_threshold_override = $3
          WHERE shard_id = $2
         RETURNING shard_id, owner_user_id, label, created_by, active,
                   checkpoint_quorum_threshold_override,
@@ -435,6 +469,7 @@ async fn set_quorum_mode(
     )
     .bind(mode_override.map(|m| m.as_str()))
     .bind(&shard_id)
+    .bind(threshold_override)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;

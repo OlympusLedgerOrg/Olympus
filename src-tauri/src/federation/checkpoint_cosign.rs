@@ -558,14 +558,21 @@ pub async fn collect_and_store_checkpoint_quorum(
             let threshold = configured_threshold;
             // Operator-listed witnesses (Q7) define the roster when
             // configured, so a required-mode receiver's trusted set
-            // can actually anchor it; otherwise trusted peers.
+            // can actually anchor it; otherwise trusted peers. The pin
+            // is permanent, so a listed witness is pinned only once it
+            // is a trusted peer with a pinned key: an unregistered or
+            // blocked listing would make every member refuse the roster
+            // for this checkpoint forever. A later checkpoint picks it up
+            // once it is registered.
             let operator = crate::quorum::checkpoint::operator_witnesses();
             let roster = if operator.is_empty() {
                 initial_roster(&local, &peers)
             } else {
+                let reachable: BTreeSet<CheckpointPqPublicKey> =
+                    peers.iter().filter_map(pinned_key).collect();
                 let mut selected: BTreeSet<CheckpointPqPublicKey> = operator
                     .into_iter()
-                    .filter(|key| key != &local)
+                    .filter(|key| key != &local && reachable.contains(key))
                     .take(CHECKPOINT_QUORUM_V3_MAX_ROSTER - 1)
                     .collect();
                 selected.insert(local);

@@ -441,7 +441,11 @@ and only anchored plus witness-satisfied earns `VALID_WITNESSED` in
 bundle verification. A threshold of 1 is `off`, named as disable. The
 mode is explicit with `OLYMPUS_CHECKPOINT_QUORUM_MODE`
 (`off`/`evidence`/`required`), overridable per shard with
-`PATCH /admin/shards/{shard_id}/checkpoint-quorum-mode`; an invalid
+`PATCH /admin/shards/{shard_id}/checkpoint-quorum-mode`, whose
+optional `threshold` field (omitted keeps the stored override, `null`
+clears it, a number sets it) changes mode and threshold together in one
+validated update, so a shard can move between `off` (1) and an `M >= 2`
+mode without passing through an invalid pair; an invalid
 mode/threshold/witness combination fails startup in every binary and
 is refused by the admin endpoints. **Required mode** (PR-5, opt-in)
 makes acceptance wait: a consistency-anchored checkpoint whose carried

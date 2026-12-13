@@ -745,16 +745,18 @@ pub struct PendingWitnessRow {
     pub peer_id: Uuid,
 }
 
-/// Quarantined-pending-witness rows ahead of their pinned anchor,
-/// ordered per (signer, shard) by size like the pending-proof
-/// selection, so one shard's witness stall cannot starve another's
-/// retry. Bounded by `limit`.
+/// Quarantined-pending-witness rows ahead of their pinned anchor: the
+/// smallest per (signer, shard) group, groups ordered by key. Bounded
+/// by `limit` groups, not rows, so one group with many pending rows
+/// cannot fill the window and starve every later group's retry (the
+/// gossip selector only ever uses each group's smallest row).
 pub async fn quarantined_pending_witness(
     pool: &PgPool,
     limit: i64,
 ) -> Result<Vec<PendingWitnessRow>, String> {
     let rows: Vec<(Uuid, String, String, i64, Uuid)> = sqlx::query_as(
-        "SELECT c.id, c.signer_key_id_hex, c.shard_id, c.tree_size, c.peer_id
+        "SELECT DISTINCT ON (c.signer_key_id_hex, c.shard_id)
+                c.id, c.signer_key_id_hex, c.shard_id, c.tree_size, c.peer_id
            FROM peer_checkpoints c
            JOIN checkpoint_anchors a
              ON a.signer_key_id_hex = c.signer_key_id_hex
@@ -948,6 +950,20 @@ pub async fn promote_with_fetched_proof(
         Some(checkpoint_id),
     )
     .await?;
+    // The frontier is stored as soon as consistency verifies, so a
+    // later witness-only promotion (no fresh proof) still anchors a row
+    // that has one (ADR-0049 D2). Fold-verified at store time.
+    let frontier = anchor_store::frontier_from_proof(proof.prior_size, tree_size as u64, &nodes)?;
+    anchor_store::store_frontier_tx(
+        &mut tx,
+        "peer",
+        checkpoint_id,
+        &shard_id,
+        tree_size,
+        &root_hex,
+        &frontier,
+    )
+    .await?;
     if gate.required && !gate.satisfied {
         sqlx::query(
             "UPDATE peer_checkpoints
@@ -965,7 +981,6 @@ pub async fn promote_with_fetched_proof(
         tx.commit().await.map_err(|e| format!("commit tx: {e}"))?;
         return Ok("quarantined_pending_witness".to_owned());
     }
-    let frontier = anchor_store::frontier_from_proof(proof.prior_size, tree_size as u64, &nodes)?;
     sqlx::query(
         "UPDATE peer_checkpoints
             SET acceptance_status = 'anchored_accepted',
@@ -979,16 +994,6 @@ pub async fn promote_with_fetched_proof(
     .execute(&mut *tx)
     .await
     .map_err(|e| format!("fetched-proof promotion: {e}"))?;
-    anchor_store::store_frontier_tx(
-        &mut tx,
-        "peer",
-        checkpoint_id,
-        &shard_id,
-        tree_size,
-        &root_hex,
-        &frontier,
-    )
-    .await?;
     anchor_store::advance_anchor_tx(&mut tx, &anchor, tree_size, &root_hex).await?;
     promote_quarantined(&mut tx, &key_id, &shard_id).await?;
     tx.commit().await.map_err(|e| format!("commit tx: {e}"))?;
@@ -1441,13 +1446,13 @@ pub async fn verify_and_store(
         // the current anchor: consistency already folded against that
         // exact anchor when it quarantined, and the anchor, freeze and
         // witness checks are all re-run here under the lock. The
-        // presented envelope wins; a re-presentation without one is
-        // judged on the stored envelope.
+        // presented envelope is tried first, then the stored one.
         let stamp_matches_anchor = row.acceptance_status == "quarantined_pending_witness"
             && row.anchor_size == anchor_pair.as_ref().map(|(size, _)| *size)
             && row.anchor_root == anchor_pair.as_ref().map(|(_, root)| root.clone());
         let stored_envelope = stored_witness_envelope(row.witness_envelope.as_ref());
         let envelope = cp.witness.as_ref().or(stored_envelope.as_ref());
+        let mut presented_satisfied = false;
         let gate = if (base == Acceptance::AnchoredAccepted
             && anchor_pair
                 .as_ref()
@@ -1456,7 +1461,7 @@ pub async fn verify_and_store(
         {
             let checkpoint = cp.checkpoint()?;
             let origin_key_id: [u8; 32] = decode_hash(key_id, "signer key ID")?;
-            witness_gate_tx(
+            let first = witness_gate_tx(
                 &mut tx,
                 &cp.shard_id,
                 &checkpoint,
@@ -1464,44 +1469,63 @@ pub async fn verify_and_store(
                 envelope,
                 Some(row.id),
             )
-            .await?
+            .await?;
+            presented_satisfied = cp.witness.is_some() && first.required && first.satisfied;
+            if first.required
+                && !first.satisfied
+                && cp.witness.is_some()
+                && stored_envelope.is_some()
+            {
+                // A weaker presented envelope must not mask a stored one
+                // that already satisfies.
+                witness_gate_tx(
+                    &mut tx,
+                    &cp.shard_id,
+                    &checkpoint,
+                    &origin_key_id,
+                    stored_envelope.as_ref(),
+                    Some(row.id),
+                )
+                .await?
+            } else {
+                first
+            }
         } else {
             WitnessGate::NOT_REQUIRED
         };
-        let acceptance = if base == Acceptance::QuarantinedPendingProof
-            && stamp_matches_anchor
-            && !frozen
-            && gate.required
-            && gate.satisfied
-        {
-            Acceptance::AnchoredAccepted
-        } else if base == Acceptance::QuarantinedPendingProof && stamp_matches_anchor && !frozen {
-            // Consistency already proven against this anchor; only
-            // witness is outstanding (or required mode was switched
-            // off, in which case the proof retry promotes it).
-            if gate.required {
-                Acceptance::QuarantinedPendingWitness
+        let acceptance =
+            if base == Acceptance::QuarantinedPendingProof && stamp_matches_anchor && !frozen {
+                // Consistency already proven against this exact anchor when
+                // the row quarantined; only witness was outstanding. Anchor
+                // once it is satisfied, or once required mode no longer
+                // applies to the shard (switched to evidence or off).
+                if !gate.required || gate.satisfied {
+                    Acceptance::AnchoredAccepted
+                } else {
+                    Acceptance::QuarantinedPendingWitness
+                }
             } else {
-                base
-            }
-        } else {
-            apply_witness_gate(
-                base,
-                tree_size,
-                anchor_pair.as_ref().map(|(size, _)| *size),
-                gate.required,
-                gate.satisfied,
-            )
-        };
+                apply_witness_gate(
+                    base,
+                    tree_size,
+                    anchor_pair.as_ref().map(|(size, _)| *size),
+                    gate.required,
+                    gate.satisfied,
+                )
+            };
         let stamp = match acceptance {
             Acceptance::AnchoredAccepted
             | Acceptance::HistoricalVerified
             | Acceptance::QuarantinedPendingWitness => anchor_pair.clone(),
             _ => None,
         };
+        // Keep a stored envelope unless the presented one satisfied the
+        // required gate itself: a delayed or relayed replay carrying
+        // fewer approvals must not replace one that already satisfies.
         let presented_envelope = cp
             .witness
             .as_ref()
+            .filter(|_| stored_envelope.is_none() || presented_satisfied)
             .filter(|w| w.decode().is_ok())
             .and_then(|w| serde_json::to_value(w).ok());
         sqlx::query(
@@ -1521,6 +1545,11 @@ pub async fn verify_and_store(
         .await
         .map_err(|e| format!("replay promotion: {e}"))?;
         let mut final_anchor = anchor.clone();
+        if acceptance == Acceptance::QuarantinedPendingWitness {
+            if let Some(a) = &anchor {
+                persist_peer_frontier_tx(&mut tx, row.id, cp, a, proof_verified).await?;
+            }
+        }
         if acceptance == Acceptance::AnchoredAccepted {
             if let Some(a) = &anchor {
                 persist_peer_frontier_tx(&mut tx, row.id, cp, a, proof_verified).await?;
@@ -1657,6 +1686,13 @@ pub async fn verify_and_store(
     .await?;
 
     let mut final_anchor = anchor.clone();
+    if acceptance == Acceptance::QuarantinedPendingWitness {
+        // Consistency verified now; keep the frontier so a later
+        // witness-only promotion anchors a row that has one.
+        if let Some(a) = &anchor {
+            persist_peer_frontier_tx(&mut tx, checkpoint_id, cp, a, proof_verified).await?;
+        }
+    }
     if acceptance == Acceptance::AnchoredAccepted {
         if let Some(a) = &anchor {
             persist_peer_frontier_tx(&mut tx, checkpoint_id, cp, a, proof_verified).await?;
