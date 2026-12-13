@@ -318,10 +318,14 @@ export function describeRedaction(
  * "camelCase")]`). Presentation only: the box tells a human where to click, and
  * the id is the committed segment id the server resolved — the frontend never
  * derives an id from a position or an index (ADR-0029, Security & invariants).
+ * A TJ word with no space is one committed segment and one list row.
  */
 export interface RedactionWordBox {
-  /** Committed `segment_id` — the id the redact call takes. */
+  /** Committed `segment_id` for this word. */
   segmentId: number;
+  /** Every committed id this box covers. A joined TJ word is one segment, so
+   *  this is normally `[segmentId]`; clicking the box toggles all ids. */
+  segmentIds: number[];
   /** Decoded word text, or null when the bytes do not decode to printable
    *  text; show the id in that case. */
   text: string | null;
