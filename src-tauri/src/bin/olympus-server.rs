@@ -34,9 +34,11 @@
 //!     refusal, the checkpoint-quorum threshold check, and the pinned
 //!     canonicalization guest image check) lives in the bin-only `startup`
 //!     module and is not exported by the lib. Because those gates are missing,
-//!     `main()` refuses to start at all under `OLYMPUS_ENV=production` (before
+//!     `main()` refuses to start whenever the shared classifier requires production
+//!     gates (before
 //!     any database connection is opened) rather than silently running without
-//!     them. Run this binary in dev/test mode (`OLYMPUS_ENV` unset or `dev`).
+//!     them. Run this binary in explicit dev/test mode (`OLYMPUS_ENV=dev` or
+//!     `test`); stable builds with unset or malformed mode are refused.
 //!     Production deployments should keep using the desktop binary (or the
 //!     preflight must be lifted into the lib first).
 
@@ -57,25 +59,16 @@ async fn main() {
         .with_writer(std::io::stderr)
         .try_init();
 
-    // ── Refuse OLYMPUS_ENV=production before touching the database ───────────
-    // This binary deliberately skips the desktop's production preflight
-    // (`startup::run_preflight_checks`; see the module doc above) — running
-    // it in production would silently accept placeholder secrets, dev-only
-    // flags and an unpinned canonicalization guest. Mirror the desktop's
-    // established refusal behavior rather than enforcing the gates here.
-    if let Ok(v) = std::env::var("OLYMPUS_ENV") {
-        if matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "production" | "prod"
-        ) {
-            eprintln!(
-                "[olympus-server] FATAL: OLYMPUS_ENV=production is refused by this headless \
-                 binary — it does not run the production preflight checks the \
-                 olympus-desktop binary does. Use olympus-desktop for \
-                 production deployments."
-            );
-            std::process::exit(2);
-        }
+    // The headless binary does not run the desktop production preflight.
+    // Use the same classifier as the signed-admin gate, including release
+    // channel defaults, rather than accepting stable-unset or malformed env.
+    if olympus_tauri_lib::requires_production_preflight() {
+        eprintln!(
+            "[olympus-server] FATAL: production mode is refused by this headless \
+             binary because desktop production preflight checks are absent. \
+             Use olympus-desktop for production deployments."
+        );
+        std::process::exit(2);
     }
 
     // Phase 3 PR-1 (D5): malformed anchor pins fail closed here too,
