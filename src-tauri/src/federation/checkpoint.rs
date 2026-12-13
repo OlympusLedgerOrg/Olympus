@@ -413,10 +413,14 @@ pub fn canonical_checkpoint_bytes(cp: &PeerCheckpoint) -> Result<Vec<u8>, String
 /// required-mode receiver quarantines pending witness until a later
 /// push or pull carries satisfying approvals.
 async fn attach_witness_envelope(pool: &PgPool, cp: &mut PeerCheckpoint, checkpoint_id: Uuid) {
-    let mode = crate::api::shards::resolved_checkpoint_quorum_config(pool, &cp.shard_id)
-        .await
-        .map(|(mode, _)| mode)
-        .unwrap_or(crate::quorum::checkpoint::CheckpointQuorumMode::Evidence);
+    let mode = match crate::api::shards::resolved_checkpoint_quorum_config(pool, &cp.shard_id).await
+    {
+        Ok((mode, _)) => mode,
+        Err(e) => {
+            tracing::warn!(checkpoint = %checkpoint_id, shard = %cp.shard_id, "federation: quorum mode lookup failed, carrying no envelope: {e}");
+            return;
+        }
+    };
     if mode == crate::quorum::checkpoint::CheckpointQuorumMode::Off {
         return;
     }
@@ -848,7 +852,10 @@ mod wire_tests {
             roster: vec![witness_member(1), witness_member(2)],
             approvals: vec![],
         };
-        assert!(bad_threshold.decode().is_err());
+        assert!(bad_threshold
+            .decode()
+            .unwrap_err()
+            .contains("witness threshold 3 is outside 2..=2"));
         let duplicate = WitnessWire {
             threshold: 2,
             roster: vec![witness_member(1), witness_member(1)],

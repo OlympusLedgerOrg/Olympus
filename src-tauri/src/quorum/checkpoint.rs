@@ -205,6 +205,43 @@ pub fn operator_witnesses() -> Vec<CheckpointPqPublicKey> {
     }
 }
 
+/// Drop operator-listed witness keys whose peer record says they must not
+/// count: the key's active row is blocked, or the key was removed and has
+/// no active row since. A key with no peer row at all stays (operator
+/// witnesses need not be peers), and a historical removed row does not
+/// exclude a key that was re-registered and is active again.
+pub async fn retain_unblocked_witnesses<'e, E>(
+    exec: E,
+    keys: &mut Vec<CheckpointPqPublicKey>,
+) -> Result<(), sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let keys_hex: Vec<String> = keys.iter().map(hex::encode).collect();
+    let excluded: Vec<(String,)> = sqlx::query_as(
+        "SELECT k FROM unnest($1::text[]) AS k
+          WHERE EXISTS (SELECT 1 FROM peer_nodes
+                         WHERE pq_public_key_hex = k AND removed_at IS NULL
+                           AND trust_status = 'blocked')
+             OR (EXISTS (SELECT 1 FROM peer_nodes
+                          WHERE pq_public_key_hex = k AND removed_at IS NOT NULL)
+                 AND NOT EXISTS (SELECT 1 FROM peer_nodes
+                                  WHERE pq_public_key_hex = k AND removed_at IS NULL))",
+    )
+    .bind(&keys_hex)
+    .fetch_all(exec)
+    .await?;
+    if !excluded.is_empty() {
+        let excluded: std::collections::HashSet<String> =
+            excluded.into_iter().map(|(h,)| h).collect();
+        keys.retain(|key| !excluded.contains(&hex::encode(key)));
+    }
+    Ok(())
+}
+
 /// The explicitly configured mode, if any. A malformed value is refused
 /// at startup; defensively it resolves to `None` (derive from
 /// threshold) here rather than guessing a stronger or weaker mode.
@@ -862,21 +899,65 @@ mod tests {
         assert_eq!(err(Some("evidence"), Some("2"), None), None);
         assert_eq!(err(Some("required"), Some("2"), Some(&witness)), None);
         assert_eq!(err(Some(" Required "), Some("2"), Some(&witness)), None);
-        for (mode, threshold, witnesses) in [
-            (Some("off"), Some("2"), None),
-            (Some("evidence"), None, None),
-            (Some("evidence"), Some("1"), None),
-            (Some("required"), Some("1"), Some(witness.as_str())),
-            (Some("required"), Some("2"), None),
-            (Some("required"), Some("2"), Some("")),
-            (Some("required"), Some("2"), Some("not-hex")),
-            (Some("require"), Some("2"), Some(witness.as_str())),
-            (Some(""), Some("2"), None),
-            (None, Some("2"), Some("not-hex")),
+        for (mode, threshold, witnesses, reason) in [
+            (
+                Some("off"),
+                Some("2"),
+                None,
+                "mode off requires threshold 1",
+            ),
+            (
+                Some("evidence"),
+                None,
+                None,
+                "evidence requires a threshold of at least 2",
+            ),
+            (
+                Some("evidence"),
+                Some("1"),
+                None,
+                "evidence requires a threshold of at least 2",
+            ),
+            (
+                Some("required"),
+                Some("1"),
+                Some(witness.as_str()),
+                "required requires a threshold of at least 2",
+            ),
+            (
+                Some("required"),
+                Some("2"),
+                None,
+                "requires operator-listed witnesses",
+            ),
+            (Some("required"), Some("2"), Some(""), "is set but empty"),
+            (
+                Some("required"),
+                Some("2"),
+                Some("not-hex"),
+                "lowercase hexadecimal",
+            ),
+            (
+                Some("require"),
+                Some("2"),
+                Some(witness.as_str()),
+                "must be off, evidence or required",
+            ),
+            (
+                Some(""),
+                Some("2"),
+                None,
+                "is set but empty; unset it to derive the mode",
+            ),
+            (None, Some("2"), Some("not-hex"), "lowercase hexadecimal"),
         ] {
+            let got = err(mode, threshold, witnesses).unwrap_or_else(|| {
+                panic!("mode {mode:?} threshold {threshold:?} witnesses {witnesses:?} must fail")
+            });
             assert!(
-                err(mode, threshold, witnesses).is_some(),
-                "mode {mode:?} threshold {threshold:?} witnesses {witnesses:?} must fail"
+                got.contains(reason),
+                "mode {mode:?} threshold {threshold:?} witnesses {witnesses:?} \
+                 failed for the wrong reason: {got}"
             );
         }
         assert_eq!(resolve_quorum_mode(None, None, 1), Off);
@@ -890,8 +971,12 @@ mod tests {
             vec![[3u8; 64], [9u8; 64]]
         );
         assert!(parse_operator_witnesses(None).unwrap().is_empty());
-        assert!(parse_operator_witnesses(Some("")).is_err());
-        assert!(parse_operator_witnesses(Some(&hex::encode([1u8; 32]))).is_err());
+        assert!(parse_operator_witnesses(Some(""))
+            .unwrap_err()
+            .contains("is set but empty"));
+        assert!(parse_operator_witnesses(Some(&hex::encode([1u8; 32])))
+            .unwrap_err()
+            .contains("must be 128 lowercase hexadecimal characters"));
     }
 
     #[test]

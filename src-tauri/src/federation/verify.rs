@@ -399,23 +399,9 @@ async fn witness_gate_tx(
             trusted.push(local);
         }
     }
-    if !trusted.is_empty() {
-        let trusted_hex: Vec<String> = trusted.iter().map(hex::encode).collect();
-        let blocked: Vec<(String,)> = sqlx::query_as(
-            "SELECT pq_public_key_hex FROM peer_nodes
-              WHERE pq_public_key_hex = ANY($1)
-                AND (trust_status = 'blocked' OR removed_at IS NOT NULL)",
-        )
-        .bind(&trusted_hex)
-        .fetch_all(&mut *conn)
+    crate::quorum::checkpoint::retain_unblocked_witnesses(&mut *conn, &mut trusted)
         .await
         .map_err(|e| format!("blocked witness lookup: {e}"))?;
-        if !blocked.is_empty() {
-            let blocked_hex: std::collections::HashSet<&str> =
-                blocked.iter().map(|(h,)| h.as_str()).collect();
-            trusted.retain(|key| !blocked_hex.contains(hex::encode(key).as_str()));
-        }
-    }
     if trusted.is_empty() {
         return Ok(WitnessGate::UNSATISFIED);
     }
@@ -1570,10 +1556,15 @@ pub async fn verify_and_store(
         return Ok(VerifyOutcome {
             checkpoint_id: row.id,
             signature_verified: true,
+            // A stamp-matched pending-witness row promoted here proved
+            // consistency against this same anchor when it quarantined.
             proof_verified: matches!(
                 base,
                 Acceptance::AnchoredAccepted | Acceptance::HistoricalVerified
-            ) || acceptance == Acceptance::QuarantinedPendingWitness,
+            ) || acceptance == Acceptance::QuarantinedPendingWitness
+                || (acceptance == Acceptance::AnchoredAccepted
+                    && base == Acceptance::QuarantinedPendingProof
+                    && stamp_matches_anchor),
             equivocation_detected: acceptance.flagged(),
             equivocation_proven: proven,
             auto_blocked,

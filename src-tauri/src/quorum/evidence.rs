@@ -124,6 +124,11 @@ async fn trusted_witnesses(pool: &PgPool) -> Result<Vec<CheckpointPqPublicKey>, 
     let operator = operator_witnesses();
     if !operator.is_empty() {
         let mut keys = operator;
+        // Same exclusion as the required-mode gate: a blocked or removed
+        // witness's approval does not count here either.
+        super::checkpoint::retain_unblocked_witnesses(pool, &mut keys)
+            .await
+            .map_err(|e| format!("blocked witness lookup: {e}"))?;
         if let Some(local) = crate::anchoring::checkpoint_pq::local_public_key() {
             keys.push(local);
         }

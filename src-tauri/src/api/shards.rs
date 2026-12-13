@@ -255,7 +255,7 @@ async fn list_shards(
 /// `threshold: Some(n)` (`n >= 1`) pins the shard's next *unpinned* checkpoint
 /// quorum collection round to threshold `n` instead of
 /// `OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD` — see
-/// [`checkpoint_quorum_threshold_override`], read by
+/// [`resolved_checkpoint_quorum_config`], read by
 /// `federation::checkpoint_cosign::collect_and_store_checkpoint_quorum`.
 /// `threshold: None` clears the override back to the env default. Since a
 /// checkpoint's `(threshold, roster)` are pinned once on first collection
@@ -305,12 +305,15 @@ async fn set_quorum_threshold(
     // against the shard's mode override (or env/derived mode) before
     // writing, so a bad combination is a 422 here, not a stalled or
     // silently weakened shard later.
+    // Validate and write under one row lock, so a concurrent mode PATCH
+    // cannot change the setting this check validated against.
+    let mut tx = pool.begin().await.map_err(db_err)?;
     let current: Option<(Option<i32>, Option<String>)> = sqlx::query_as(
         "SELECT checkpoint_quorum_threshold_override, checkpoint_quorum_mode_override \
-           FROM shards WHERE shard_id = $1",
+           FROM shards WHERE shard_id = $1 FOR UPDATE",
     )
     .bind(&shard_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
     let Some((_current_threshold, current_mode)) = current else {
@@ -346,9 +349,10 @@ async fn set_quorum_threshold(
     )
     .bind(req.threshold.map(|t| t as i32))
     .bind(&shard_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
 
     rec.map(Json).ok_or_else(|| {
         err(
@@ -394,11 +398,14 @@ async fn set_quorum_mode(
         })?),
         None => None,
     };
+    // Validate and write under one row lock, so a concurrent threshold
+    // PATCH cannot change the setting this check validated against.
+    let mut tx = pool.begin().await.map_err(db_err)?;
     let current: Option<(Option<i32>,)> = sqlx::query_as(
-        "SELECT checkpoint_quorum_threshold_override FROM shards WHERE shard_id = $1",
+        "SELECT checkpoint_quorum_threshold_override FROM shards WHERE shard_id = $1 FOR UPDATE",
     )
     .bind(&shard_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
     let Some((threshold_override,)) = current else {
@@ -428,9 +435,10 @@ async fn set_quorum_mode(
     )
     .bind(mode_override.map(|m| m.as_str()))
     .bind(&shard_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
 
     rec.map(Json).ok_or_else(|| {
         err(
@@ -440,43 +448,27 @@ async fn set_quorum_mode(
     })
 }
 
-/// Read a shard's pinned checkpoint-quorum threshold override, if any.
-///
-/// `Ok(None)` covers both "no override set" and "shard_id not registered" —
-/// the caller (`collect_and_store_checkpoint_quorum`) already falls back to
-/// [`crate::quorum::checkpoint::configured_checkpoint_threshold`] in either
-/// case, matching its existing no-op-on-missing-data posture. A stored value
-/// `< 1` (unreachable through [`set_quorum_threshold`], which
-/// rejects it, but the column has no `CHECK` beyond the migration's `>= 1`
-/// constraint on write, not on read) is defensively clamped up to `1`, the
-/// same floor `configured_checkpoint_threshold` applies to a bad env value.
-pub async fn checkpoint_quorum_threshold_override(
+/// The resolved `(mode, threshold)` for a shard: per-shard overrides
+/// win over the env mode/threshold, and an unset mode derives from
+/// the resolved threshold (evidence at `M >= 2`, off at `M = 1`).
+pub async fn resolved_checkpoint_quorum_config(
     pool: &sqlx::PgPool,
     shard_id: &str,
-) -> Result<Option<u32>, sqlx::Error> {
-    let row: Option<(Option<i32>,)> = sqlx::query_as(
-        "SELECT checkpoint_quorum_threshold_override FROM shards WHERE shard_id = $1",
+) -> Result<(CheckpointQuorumMode, u32), sqlx::Error> {
+    // Both overrides in one statement, so a concurrent admin write
+    // cannot pair one shard's old threshold with its new mode.
+    let row: Option<(Option<i32>, Option<String>)> = sqlx::query_as(
+        "SELECT checkpoint_quorum_threshold_override, checkpoint_quorum_mode_override \
+           FROM shards WHERE shard_id = $1",
     )
     .bind(shard_id)
     .fetch_optional(pool)
     .await?;
-    Ok(row.and_then(|(t,)| t).map(|t| (t.max(1)) as u32))
-}
-
-/// Read a shard's checkpoint-quorum mode override, if any. A stored
-/// value outside `off`/`evidence`/`required` is unreachable through
-/// [`set_quorum_mode`] and the migration CHECK; defensively it is
-/// logged and treated as no override rather than guessed.
-pub async fn checkpoint_quorum_mode_override(
-    pool: &sqlx::PgPool,
-    shard_id: &str,
-) -> Result<Option<CheckpointQuorumMode>, sqlx::Error> {
-    let row: Option<(Option<String>,)> =
-        sqlx::query_as("SELECT checkpoint_quorum_mode_override FROM shards WHERE shard_id = $1")
-            .bind(shard_id)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row.and_then(|(m,)| m).and_then(|m| {
+    let (threshold_override, mode_override) = row.unwrap_or((None, None));
+    let threshold = threshold_override
+        .map(|t| t.max(1) as u32)
+        .unwrap_or_else(configured_checkpoint_threshold);
+    let mode_override = mode_override.and_then(|m| {
         let parsed = CheckpointQuorumMode::parse(&m);
         if parsed.is_none() {
             tracing::error!(
@@ -485,24 +477,8 @@ pub async fn checkpoint_quorum_mode_override(
             );
         }
         parsed
-    }))
-}
-
-/// The resolved `(mode, threshold)` for a shard: per-shard overrides
-/// win over the env mode/threshold, and an unset mode derives from
-/// the resolved threshold (evidence at `M >= 2`, off at `M = 1`).
-pub async fn resolved_checkpoint_quorum_config(
-    pool: &sqlx::PgPool,
-    shard_id: &str,
-) -> Result<(CheckpointQuorumMode, u32), sqlx::Error> {
-    let threshold = checkpoint_quorum_threshold_override(pool, shard_id)
-        .await?
-        .unwrap_or_else(configured_checkpoint_threshold);
-    let mode = resolve_quorum_mode(
-        checkpoint_quorum_mode_override(pool, shard_id).await?,
-        configured_quorum_mode(),
-        threshold,
-    );
+    });
+    let mode = resolve_quorum_mode(mode_override, configured_quorum_mode(), threshold);
     Ok((mode, threshold))
 }
 
