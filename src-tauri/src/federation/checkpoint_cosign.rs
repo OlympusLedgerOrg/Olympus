@@ -41,7 +41,10 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper::{Method, Request};
 use olympus_crypto::checkpoint_pq::{checkpoint_pq_key_id, CheckpointPqSignature};
-use olympus_crypto::checkpoint_quorum::{verify_checkpoint_quorum_v3, CheckpointPqPublicKey};
+use olympus_crypto::checkpoint_quorum::{
+    count_checkpoint_quorum_v3_approvals_unanchored, CheckpointPqPublicKey,
+    CHECKPOINT_QUORUM_V3_MAX_ROSTER,
+};
 use olympus_crypto::checkpoint_v6::CheckpointV6;
 use serde::{Deserialize, Serialize};
 
@@ -59,13 +62,14 @@ use crate::state::AppState;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Cap on a co-sign request or response body. A request carries the origin's
 /// checkpoint envelope and the requester's approval (two 29,792-byte
-/// signatures, ~60 KB of hex each) plus the roster; a response carries one
-/// approval.
+/// signatures, ~60 KB of hex each) plus a roster of at most 16 keys; a
+/// response carries one approval. This surface carries one approval, not a
+/// full quorum, so it keeps the tighter cap rather than the 1.25 MiB budget
+/// a 16-approval surface needs.
 pub(crate) const MAX_CHECKPOINT_COSIGN_BYTES: usize = 256 * 1024;
 /// Upper bound on a requester-supplied roster, checked before any key is
-/// decoded or any signature verified. A checkpoint quorum is an
-/// operator-curated peer set (in practice single digits).
-const MAX_REQUEST_ROSTER: usize = 64;
+/// decoded or any signature verified: the caps-core roster maximum.
+const MAX_REQUEST_ROSTER: usize = CHECKPOINT_QUORUM_V3_MAX_ROSTER;
 const LOOPBACK_HOST: &str = "127.0.0.1";
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -107,12 +111,20 @@ fn pinned_key(peer: &PeerNode) -> Option<CheckpointPqPublicKey> {
     decode_hex::<64>(peer.pq_public_key_hex.as_deref()?, "pq_public_key_hex").ok()
 }
 
-/// The roster for a fresh pin: this node's key plus every trusted peer's
-/// pinned checkpoint key, deduplicated and sorted.
+/// The roster for a fresh pin: this node's key plus trusted peers' pinned
+/// checkpoint keys, deduplicated and sorted, capped at the roster maximum.
+/// A federation larger than the cap selects a deterministic witness subset
+/// (sorted keys, this node always included) rather than pinning an
+/// oversized roster the caps core would refuse.
 fn initial_roster(local: &CheckpointPqPublicKey, peers: &[PeerNode]) -> Vec<CheckpointPqPublicKey> {
     let mut roster: BTreeSet<CheckpointPqPublicKey> = peers.iter().filter_map(pinned_key).collect();
-    roster.insert(*local);
-    roster.into_iter().collect()
+    roster.remove(local);
+    let mut selected: BTreeSet<CheckpointPqPublicKey> = roster
+        .into_iter()
+        .take(CHECKPOINT_QUORUM_V3_MAX_ROSTER - 1)
+        .collect();
+    selected.insert(*local);
+    selected.into_iter().collect()
 }
 
 /// Count `approval` alone under the pinned parameters: `true` only if it
@@ -123,7 +135,7 @@ fn approval_counts(
     pin: &CheckpointQuorumPinV3,
     approval: &CheckpointPqSignature,
 ) -> bool {
-    verify_checkpoint_quorum_v3(
+    count_checkpoint_quorum_v3_approvals_unanchored(
         checkpoint,
         origin_key_id,
         pin.threshold,
@@ -241,9 +253,13 @@ pub async fn checkpoint_cosign(
 
     // 2. The requester's approval verifies under the key pinned for it. A
     //    roster or threshold outside 2 <= M <= N is refused here.
-    if let Err(e) =
-        verify_checkpoint_quorum_v3(&checkpoint, &origin_key_id, pin.threshold, &pin.roster, &[])
-    {
+    if let Err(e) = count_checkpoint_quorum_v3_approvals_unanchored(
+        &checkpoint,
+        &origin_key_id,
+        pin.threshold,
+        &pin.roster,
+        &[],
+    ) {
         return Err(err(StatusCode::BAD_REQUEST, &e.to_string()));
     }
     if !approval_counts(&checkpoint, &origin_key_id, &pin, &requester_approval) {
@@ -462,6 +478,16 @@ pub async fn collect_and_store_checkpoint_quorum(
             pin_checkpoint_quorum_v3(pool, row.id, threshold, &roster).await?
         }
     };
+    if pin.roster.len() > CHECKPOINT_QUORUM_V3_MAX_ROSTER {
+        // A legacy pin over the cap is evidence only: retained, never
+        // truncated, and never collected under until re-pinned.
+        tracing::warn!(
+            checkpoint = %row.id,
+            roster = pin.roster.len(),
+            "federation: pinned checkpoint quorum roster is over the cap; not collecting"
+        );
+        return Ok(());
+    }
     if !pin.roster.contains(&local) {
         // Peers refuse a request whose origin is off the roster.
         tracing::warn!(
@@ -472,7 +498,7 @@ pub async fn collect_and_store_checkpoint_quorum(
     }
 
     let stored = load_checkpoint_quorum_approvals_v3(pool, row.id).await?;
-    let outcome = verify_checkpoint_quorum_v3(
+    let outcome = count_checkpoint_quorum_v3_approvals_unanchored(
         &checkpoint,
         &origin_key_id,
         pin.threshold,
@@ -480,7 +506,7 @@ pub async fn collect_and_store_checkpoint_quorum(
         &stored,
     )
     .map_err(|e| format!("pinned checkpoint quorum: {e}"))?;
-    if outcome.satisfied() {
+    if outcome.threshold_met() {
         return Ok(());
     }
     let mut counted: BTreeSet<[u8; 32]> = stored
@@ -549,9 +575,7 @@ pub async fn collect_and_store_checkpoint_quorum(
         }
     }
 
-    store_checkpoint_quorum_approvals_v3(pool, row.id, &fresh)
-        .await
-        .map_err(|e| format!("store checkpoint quorum approvals: {e}"))
+    store_checkpoint_quorum_approvals_v3(pool, row.id, &fresh).await
 }
 
 /// Resolve the checkpoint-quorum threshold for a fresh (unpinned) collection
@@ -653,6 +677,12 @@ mod tests {
         );
         // No peer with a key: a one-key roster, which the collector skips.
         assert_eq!(initial_roster(&local, &[peer(None)]), vec![local]);
+        // Over the cap: a deterministic 16-key subset, local always included
+        // even when its key sorts last.
+        let many: Vec<PeerNode> = (0u8..20).map(|i| peer(Some(key_hex(i)))).collect();
+        let capped = initial_roster(&[250u8; 64], &many);
+        assert_eq!(capped.len(), CHECKPOINT_QUORUM_V3_MAX_ROSTER);
+        assert!(capped.contains(&[250u8; 64]));
     }
 
     #[test]
