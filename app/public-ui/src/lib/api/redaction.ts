@@ -323,9 +323,6 @@ export function describeRedaction(
 export interface RedactionWordBox {
   /** Committed `segment_id` for this word. */
   segmentId: number;
-  /** Every committed id this box covers. A joined TJ word is one segment, so
-   *  this is normally `[segmentId]`; clicking the box toggles all ids. */
-  segmentIds: number[];
   /** Decoded word text, or null when the bytes do not decode to printable
    *  text; show the id in that case. */
   text: string | null;

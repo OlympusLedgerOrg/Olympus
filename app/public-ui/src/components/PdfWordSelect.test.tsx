@@ -49,20 +49,14 @@ function pageWords(over: Partial<RedactionPageWords> = {}): RedactionPageWords {
     rotation: 0,
     // Canvas is 612 wide at the fallback width and the page extent is 612, so
     // scale 1: this box is 50×12 at (100, 80) from the top.
-    words: [{ segmentId: 7, segmentIds: [7], text: "SECRET", x: 100, y: 700, w: 50, h: 12 }],
+    words: [{ segmentId: 7, text: "SECRET", x: 100, y: 700, w: 50, h: 12 }],
     omitted: 0,
     truncated: false,
     ...over,
   };
 }
 
-function setup(
-  over: {
-    selectedIds?: number[];
-    onToggle?: (id: number) => void;
-    onToggleMany?: (ids: readonly number[]) => void;
-  } = {},
-) {
+function setup(over: { selectedIds?: number[]; onToggle?: (id: number) => void } = {}) {
   const onToggle = over.onToggle ?? vi.fn();
   render(
     <PdfWordSelect
@@ -70,10 +64,9 @@ function setup(
       contentHash={CONTENT_HASH}
       selectedIds={over.selectedIds ?? []}
       onToggle={onToggle}
-      onToggleMany={over.onToggleMany}
     />,
   );
-  return { onToggle, onToggleMany: over.onToggleMany };
+  return { onToggle };
 }
 
 beforeEach(() => {
@@ -105,9 +98,9 @@ describe("PdfWordSelect", () => {
       pageWidth: 500,
       pageHeight: 700,
       words: [
-        { segmentId: 3, segmentIds: [3], text: "Hello", x: 40, y: 620, w: 60, h: 12 },
-        { segmentId: 9, segmentIds: [9], text: "SECRET", x: 100, y: 620, w: 90, h: 12 },
-        { segmentId: 12, segmentIds: [12], text: "World", x: 212.5, y: 450, w: 45.5, h: 18 },
+        { segmentId: 3, text: "Hello", x: 40, y: 620, w: 60, h: 12 },
+        { segmentId: 9, text: "SECRET", x: 100, y: 620, w: 90, h: 12 },
+        { segmentId: 12, text: "World", x: 212.5, y: 450, w: 45.5, h: 18 },
       ],
     });
     getPageWordsMock.mockResolvedValue(page);
@@ -155,13 +148,12 @@ describe("PdfWordSelect", () => {
   });
 
   it("draws one box for a TJ word and toggles its committed id", async () => {
-    const onToggleMany = vi.fn();
+    const onToggle = vi.fn();
     getPageWordsMock.mockResolvedValue(
       pageWords({
         words: [
           {
             segmentId: 25,
-            segmentIds: [25],
             text: "Meadow",
             x: 100,
             y: 700,
@@ -171,58 +163,11 @@ describe("PdfWordSelect", () => {
         ],
       }),
     );
-    setup({ onToggleMany });
+    setup({ onToggle });
     const box = await screen.findByRole("button", { name: "Hide word Meadow" });
     expect(box).toHaveAttribute("data-segment-id", "25");
-    expect(box).toHaveAttribute("data-segment-ids", "25");
     fireEvent.click(box);
-    expect(onToggleMany).toHaveBeenCalledWith([25]);
-  });
-
-  it("toggles every id when a legacy box covers several committed pieces", async () => {
-    const onToggleMany = vi.fn();
-    getPageWordsMock.mockResolvedValue(
-      pageWords({
-        words: [
-          {
-            segmentId: 25,
-            segmentIds: [25, 26],
-            text: "Meadow",
-            x: 100,
-            y: 700,
-            w: 50,
-            h: 12,
-          },
-        ],
-      }),
-    );
-    setup({ onToggleMany });
-    const box = await screen.findByRole("button", { name: "Hide word Meadow" });
-    expect(box).toHaveAttribute("data-segment-ids", "25,26");
-    fireEvent.click(box);
-    expect(onToggleMany).toHaveBeenCalledWith([25, 26]);
-  });
-
-  it("marks a legacy multi-id box partly selected until every piece is selected", async () => {
-    getPageWordsMock.mockResolvedValue(
-      pageWords({
-        words: [
-          {
-            segmentId: 25,
-            segmentIds: [25, 26],
-            text: "Meadow",
-            x: 100,
-            y: 700,
-            w: 50,
-            h: 12,
-          },
-        ],
-      }),
-    );
-    setup({ selectedIds: [25], onToggleMany: vi.fn() });
-    const box = await screen.findByRole("button", { name: "Hide word Meadow" });
-    expect(box).toHaveAttribute("aria-pressed", "false");
-    expect(box).toHaveAttribute("title", "Meadow (partly selected)");
+    expect(onToggle).toHaveBeenCalledWith(25);
   });
 
   it("labels a selected word as a show action", async () => {
@@ -236,7 +181,7 @@ describe("PdfWordSelect", () => {
   it("falls back to the id when the word has no printable text", async () => {
     getPageWordsMock.mockResolvedValue(
       pageWords({
-        words: [{ segmentId: 12, segmentIds: [12], text: null, x: 10, y: 10, w: 20, h: 10 }],
+        words: [{ segmentId: 12, text: null, x: 10, y: 10, w: 20, h: 10 }],
       }),
     );
     setup();

@@ -158,18 +158,15 @@ pub(crate) async fn get_page_words(
         // *different* committed word. `describe` refuses the same drift with set
         // equality; one page is only a subset, so every returned id is checked.
         let committed: HashSet<u32> = manifest.segments.iter().map(|s| s.segment_id).collect();
-        if let Some((bad_id, box_id)) = page.words.iter().find_map(|w| {
-            w.segment_ids
-                .iter()
-                .copied()
-                .find(|id| !committed.contains(id))
-                .map(|id| (id, w.segment_id))
-        }) {
+        if let Some(bad) = page
+            .words
+            .iter()
+            .find(|w| !committed.contains(&w.segment_id))
+        {
             tracing::error!(
                 content_hash = %content_hash,
                 page = page.page_num,
-                segment_id = bad_id,
-                box_id = box_id,
+                segment_id = bad.segment_id,
                 "redaction/page-words: word id is not a committed segment"
             );
             return Err(err(
@@ -232,7 +229,6 @@ mod tests {
     fn word(segment_id: u32) -> WordBox {
         WordBox {
             segment_id,
-            segment_ids: vec![segment_id],
             text: Some("word".to_owned()),
             x: 1.0,
             y: 2.0,

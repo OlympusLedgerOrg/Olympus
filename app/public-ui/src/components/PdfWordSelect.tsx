@@ -12,11 +12,10 @@
  * **The server supplies the id with the box.** pdf.js splits and joins runs by
  * its own rules, so deriving a committed id from text order in JS would silently
  * hide the wrong word when the orders diverge. `POST /redaction/page-words`
- * returns `{ segmentIds, x, y, w, h }` per visible word. A current producer
- * commits a joined TJ word as one segment, so the box normally carries one id;
- * a click still toggles every id the server returned, for an older commitment
- * that split the word (ADR-0029, Security & invariants: a renderer can mislead a
- * human, never change the cut).
+ * returns `{ segmentId, x, y, w, h }` per visible word. A joined TJ word is one
+ * committed segment, so one box carries one id and a click toggles only that id
+ * (ADR-0029, Security & invariants: a renderer can mislead a human, never change
+ * the cut).
  *
  * **Coordinates** are ADR-0037 normalized page space: origin bottom-left of the
  * displayed page, y up, `/Rotate` already applied. pdf.js draws the page with
@@ -63,8 +62,6 @@ export interface PdfWordSelectProps {
   selectedIds: readonly number[];
   /** Toggle one committed word id. */
   onToggle: (segmentId: number) => void;
-  /** Toggle every committed id under one word box in one update. */
-  onToggleMany?: (segmentIds: readonly number[]) => void;
   /** Disable clicks while a redaction is running. */
   busy?: boolean;
 }
@@ -79,7 +76,6 @@ export function PdfWordSelect({
   originalRoot,
   selectedIds,
   onToggle,
-  onToggleMany,
   busy = false,
 }: PdfWordSelectProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -207,20 +203,6 @@ export function PdfWordSelect({
   const data = words.status === "ready" && words.page === page ? words.data : null;
   const fetchError = words.status === "error" && words.page === page ? words.message : null;
 
-  const toggleMany = useCallback(
-    (segmentIds: readonly number[]) => {
-      if (busy || segmentIds.length === 0) return;
-      if (onToggleMany) {
-        onToggleMany(segmentIds);
-      } else {
-        // Keep the component usable for a caller that only has the single-id
-        // callback (for example an older test harness). React batches these.
-        for (const id of segmentIds) onToggle(id);
-      }
-    },
-    [busy, onToggle, onToggleMany],
-  );
-
   // Boxes are placed as fractions of the page extent, so they ride the canvas
   // at any size without a measurement. Both extents must be usable first.
   const placeable = data !== null && data.pageWidth > 0 && data.pageHeight > 0;
@@ -273,34 +255,24 @@ export function PdfWordSelect({
         {data && placeable && (
           <div className="absolute inset-0">
             {data.words.map((word) => {
-              const ids =
-                word.segmentIds && word.segmentIds.length > 0 ? word.segmentIds : [word.segmentId];
-              const selectedCount = ids.reduce(
-                (count, id) => count + (selectedSet.has(id) ? 1 : 0),
-                0,
-              );
-              const selected = selectedCount === ids.length;
-              const partial = selectedCount > 0 && !selected;
-              const label = word.text ?? `#${ids[0].toString()}`;
+              const selected = selectedSet.has(word.segmentId);
+              const label = word.text ?? `#${word.segmentId.toString()}`;
               return (
                 <button
-                  key={ids.join("-")}
+                  key={word.segmentId}
                   type="button"
-                  data-segment-id={ids[0]}
-                  data-segment-ids={ids.join(",")}
+                  data-segment-id={word.segmentId}
                   aria-pressed={selected}
                   aria-label={`${selected ? "Show" : "Hide"} word ${label}`}
-                  title={partial ? `${label} (partly selected)` : label}
+                  title={label}
                   onClick={() => {
-                    toggleMany(ids);
+                    if (!busy) onToggle(word.segmentId);
                   }}
                   disabled={busy}
                   className={
                     selected
                       ? "absolute rounded-sm border border-red-600 bg-red-500/40"
-                      : partial
-                        ? "absolute rounded-sm border border-red-600 bg-red-500/15"
-                        : "absolute rounded-sm border border-dashed border-blue-400/40 bg-blue-400/10 hover:bg-blue-400/25"
+                      : "absolute rounded-sm border border-dashed border-blue-400/40 bg-blue-400/10 hover:bg-blue-400/25"
                   }
                   style={{
                     left: `${(word.x / data.pageWidth) * 100}%`,
