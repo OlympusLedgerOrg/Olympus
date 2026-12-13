@@ -25,10 +25,6 @@ pub(crate) mod pdf_syntax;
 // Presentation only, and behind the word segmenter because it walks the same
 // content-stream word ranges that segmenter commits.
 #[cfg(feature = "textrun-segmenter")]
-// No caller yet: this commit stages the engine, and the route that consumes it
-// follows. Clippy runs `-D warnings` on each commit alone, so the dead-code
-// allow keeps this one green and is removed by the route commit.
-#[allow(dead_code)]
 pub(crate) mod pdf_word_boxes;
 pub mod poseidon;
 pub mod proof;

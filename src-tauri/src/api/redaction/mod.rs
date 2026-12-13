@@ -45,6 +45,8 @@ pub mod redact;
 mod selection;
 pub(crate) mod staging;
 mod types;
+// ADR-0029 B-3: committed word boxes for the producer preview.
+mod words;
 
 #[cfg(test)]
 mod tests;
@@ -71,6 +73,7 @@ pub fn router() -> Router<AppState> {
         .route("/redaction/redact", post(redact::redact_redaction))
         // ADR-0037 selection flow: get_page_objects / stage_redaction / commit_redaction.
         .route("/redaction/page-objects", post(selection::get_page_objects))
+        .route("/redaction/page-words", post(words::get_page_words))
         .route("/redaction/stage", post(selection::stage_redaction))
         .route("/redaction/commit", post(selection::commit_redaction))
         // Unauthenticated: the bundle-signing public key is public by design.
