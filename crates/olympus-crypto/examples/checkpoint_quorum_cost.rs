@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use olympus_crypto::checkpoint_pq::{checkpoint_pq_key_id, CheckpointPqSignature};
 use olympus_crypto::checkpoint_quorum::{
-    sign_checkpoint_quorum_v3, verify_checkpoint_quorum_v3, CheckpointPqPublicKey,
+    count_checkpoint_quorum_v3_approvals_unanchored, sign_checkpoint_quorum_v3,
+    CheckpointPqPublicKey,
 };
 use olympus_crypto::checkpoint_v6::CheckpointV6;
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
@@ -58,8 +59,14 @@ fn main() {
         let mut times = Vec::new();
         for _ in 0..20 {
             let t = Instant::now();
-            let outcome =
-                verify_checkpoint_quorum_v3(&checkpoint, &origin, 16, &roster, subset).unwrap();
+            let outcome = count_checkpoint_quorum_v3_approvals_unanchored(
+                &checkpoint,
+                &origin,
+                16,
+                &roster,
+                subset,
+            )
+            .unwrap();
             times.push(t.elapsed());
             assert_eq!(outcome.valid_approvals, k);
             assert_eq!(outcome.not_checked, 0);
@@ -82,8 +89,14 @@ fn main() {
     let mut times = Vec::new();
     for _ in 0..20 {
         let t = Instant::now();
-        let outcome =
-            verify_checkpoint_quorum_v3(&checkpoint, &origin, 2, &roster, &early).unwrap();
+        let outcome = count_checkpoint_quorum_v3_approvals_unanchored(
+            &checkpoint,
+            &origin,
+            2,
+            &roster,
+            &early,
+        )
+        .unwrap();
         times.push(t.elapsed());
         assert_eq!(outcome.valid_approvals, 2);
         assert_eq!(outcome.not_checked, 14);
@@ -100,7 +113,13 @@ fn main() {
     let mut times = Vec::new();
     for _ in 0..100 {
         let t = Instant::now();
-        let result = verify_checkpoint_quorum_v3(&checkpoint, &origin, 2, small_roster, &flood);
+        let result = count_checkpoint_quorum_v3_approvals_unanchored(
+            &checkpoint,
+            &origin,
+            2,
+            small_roster,
+            &flood,
+        );
         times.push(t.elapsed());
         assert_eq!(result.unwrap_err().code(), "too_many_approvals");
     }

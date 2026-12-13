@@ -20,9 +20,17 @@
 // enforced: a violation throws CheckpointQuorumV3Error with the producer's
 // code. More approvals than roster members is refused before any signature
 // is checked. Each member gets one attempt, the origin is attempted first,
-// and verification stops at the threshold, reporting duplicates and the
-// unexamined remainder. Malformed or invalid approvals are not counted
-// rather than thrown, as in the producer.
+// then trusted non-origin members, then the rest, and verification stops
+// at the threshold, reporting duplicates and the unexamined remainder.
+// Malformed or invalid approvals are not counted rather than thrown, as in
+// the producer.
+//
+// Counting is not acceptance: verifyQuorumV3 (offline, roster a subset of
+// trusted + origin) and verifyQuorumV3Federation (roster exactly the pin)
+// require an explicit non-empty trusted-witness set, the origin on the
+// roster with a counted approval, and a counted non-origin trusted
+// witness. The bare count is countQuorumV3ApprovalsUnanchored, named
+// non-authoritative.
 "use strict";
 
 const { blake3 } = require("@noble/hashes/blake3.js");
@@ -123,14 +131,10 @@ function approvalVerifies(member, message, signature) {
   }
 }
 
-/**
- * Count distinct roster members whose approval verifies. `approvals` is a
- * list of `{ keyId, signature }` (Uint8Arrays). One attempt per member,
- * origin first, early exit at the threshold. Returns
- * `{ validApprovals, threshold, rosterSize, duplicateApprovals, notChecked,
- * satisfied }`.
- */
-function verifyQuorumV3(cp, originKeyId, threshold, roster, approvals) {
+// Counting core: origin first, then trusted non-origin members, then the
+// rest, so early exit at the threshold never skips an anchor-relevant
+// approval. `trusted` is empty only on the unanchored counting path.
+function countApprovals(cp, originKeyId, threshold, roster, approvals, trusted) {
   const members = canonicalRoster(roster);
   checkBounds(threshold, members.length);
   if (approvals.length > members.length) {
@@ -141,8 +145,18 @@ function verifyQuorumV3(cp, originKeyId, threshold, roster, approvals) {
   }
   const message = quorumV3Message(cp, originKeyId, threshold, members);
   const ids = members.map((key) => v6.keyId(key));
-  const isOrigin = (a) => a.keyId instanceof Uint8Array && equal(a.keyId, originKeyId);
-  const ordered = [...approvals.filter(isOrigin), ...approvals.filter((a) => !isOrigin(a))];
+  const memberAt = (a) =>
+    ids.findIndex((id) => a.keyId instanceof Uint8Array && equal(id, a.keyId));
+  const trustedHex = new Set(trusted.map(toHex));
+  const group = (a) => {
+    if (a.keyId instanceof Uint8Array && equal(a.keyId, originKeyId)) return 0;
+    const at = memberAt(a);
+    return at >= 0 && trustedHex.has(toHex(members[at])) ? 1 : 2;
+  };
+  const ordered = approvals
+    .map((a, i) => [group(a), i, a])
+    .sort((x, y) => x[0] - y[0] || x[1] - y[1])
+    .map(([, , a]) => a);
   const attempted = new Set();
   const counted = new Set();
   let duplicateApprovals = 0;
@@ -152,8 +166,7 @@ function verifyQuorumV3(cp, originKeyId, threshold, roster, approvals) {
       notChecked = ordered.length - index;
       break;
     }
-    const { keyId, signature } = ordered[index];
-    const at = ids.findIndex((id) => keyId instanceof Uint8Array && equal(id, keyId));
+    const at = memberAt(ordered[index]);
     if (at < 0) continue;
     const hex = toHex(members[at]);
     if (attempted.has(hex)) {
@@ -161,16 +174,132 @@ function verifyQuorumV3(cp, originKeyId, threshold, roster, approvals) {
       continue;
     }
     attempted.add(hex);
-    if (approvalVerifies(members[at], message, signature)) counted.add(hex);
+    if (approvalVerifies(members[at], message, ordered[index].signature)) counted.add(hex);
   }
+  return { members, counted, duplicateApprovals, notChecked };
+}
+
+/**
+ * Count distinct roster approvals WITHOUT any witness-anchor check. Not a
+ * verdict; never accept a checkpoint as witnessed on it. Returns
+ * `{ validApprovals, threshold, rosterSize, duplicateApprovals,
+ * notChecked, thresholdMet }`.
+ */
+function countQuorumV3ApprovalsUnanchored(cp, originKeyId, threshold, roster, approvals) {
+  const { members, counted, duplicateApprovals, notChecked } = countApprovals(
+    cp,
+    originKeyId,
+    threshold,
+    roster,
+    approvals,
+    [],
+  );
   return {
     validApprovals: counted.size,
     threshold,
     rosterSize: members.length,
     duplicateApprovals,
     notChecked,
-    satisfied: counted.size >= threshold,
+    thresholdMet: counted.size >= threshold,
   };
+}
+
+function anchoredOutcome(
+  cp,
+  originKeyId,
+  threshold,
+  roster,
+  approvals,
+  trustedWitnesses,
+  rosterRejection,
+) {
+  if (!trustedWitnesses || trustedWitnesses.length === 0) {
+    throw new CheckpointQuorumV3Error(
+      "empty_trusted_witness_set",
+      "checkpoint quorum verification requires a non-empty trusted-witness set",
+    );
+  }
+  const trusted = canonicalRoster(trustedWitnesses);
+  const { members, counted, duplicateApprovals, notChecked } = countApprovals(
+    cp,
+    originKeyId,
+    threshold,
+    roster,
+    approvals,
+    trusted,
+  );
+  const originMember = members.find((key) => equal(v6.keyId(key), originKeyId));
+  const originApproved = originMember !== undefined && counted.has(toHex(originMember));
+  const trustedHex = new Set(trusted.map(toHex));
+  const trustedCounted = [...counted].filter(
+    (hex) => hex !== (originMember && toHex(originMember)) && trustedHex.has(hex),
+  ).length;
+  let rejection = null;
+  if (originMember === undefined) rejection = "origin_not_on_roster";
+  else if (rosterRejection) rejection = rosterRejection;
+  else if (!originApproved) rejection = "origin_approval_missing";
+  else if (trustedCounted === 0) rejection = "no_trusted_witness_counted";
+  const thresholdMet = counted.size >= threshold;
+  const anchored = rejection === null;
+  return {
+    validApprovals: counted.size,
+    threshold,
+    rosterSize: members.length,
+    duplicateApprovals,
+    notChecked,
+    thresholdMet,
+    originApproved,
+    trustedCounted,
+    anchored,
+    accepts: thresholdMet && anchored,
+    rejection,
+  };
+}
+
+/**
+ * Verify offline: explicit non-empty trusted-witness set, origin on the
+ * roster with a counted approval, a counted non-origin trusted witness,
+ * and every non-origin roster member trusted — a grafted roster counts
+ * but does not anchor. `accepts` is the only accepting judgement.
+ */
+function verifyQuorumV3(cp, originKeyId, threshold, roster, approvals, trustedWitnesses) {
+  const trusted = trustedWitnesses ? canonicalRoster(trustedWitnesses) : [];
+  const trustedHex = new Set(trusted.map(toHex));
+  const subset = canonicalRoster(roster).every(
+    (key) => equal(v6.keyId(key), originKeyId) || trustedHex.has(toHex(key)),
+  );
+  return anchoredOutcome(
+    cp,
+    originKeyId,
+    threshold,
+    roster,
+    approvals,
+    trustedWitnesses,
+    subset ? null : "roster_not_subset_of_trusted",
+  );
+}
+
+/** Verify for federation: roster must exactly match `pinnedRoster`. */
+function verifyQuorumV3Federation(
+  cp,
+  originKeyId,
+  threshold,
+  roster,
+  approvals,
+  trustedWitnesses,
+  pinnedRoster,
+) {
+  const exact =
+    canonicalRoster(roster).map(toHex).join() === canonicalRoster(pinnedRoster).map(toHex).join();
+  return anchoredOutcome(
+    cp,
+    originKeyId,
+    threshold,
+    roster,
+    approvals,
+    trustedWitnesses,
+    exact ? null : "roster_pin_mismatch",
+  );
 }
 
 module.exports = {
@@ -178,5 +307,7 @@ module.exports = {
   MAX_ROSTER,
   CheckpointQuorumV3Error,
   quorumV3Message,
+  countQuorumV3ApprovalsUnanchored,
   verifyQuorumV3,
+  verifyQuorumV3Federation,
 };

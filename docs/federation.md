@@ -387,8 +387,16 @@ collects nothing), or per shard with
 A node approves only a checkpoint it has already received through gossip
 and stored as `anchored_accepted` from that signer, equal in every signed
 field, and not flagged as equivocation. Counting gives each roster member
-one attempt, attempts the origin first, stops at `M`, and refuses more
-approvals than roster members before any signature is checked. It also refuses when it is not on the roster,
+one attempt, attempts the origin first, then trusted witnesses, stops at
+`M`, and refuses more approvals than roster members before any signature
+is checked. Counting is not acceptance: the anchored verifiers require an
+explicit non-empty trusted-witness set, the origin on the roster with a
+counted approval, and a counted non-origin trusted witness — offline the
+roster must be a subset of `trusted ∪ {origin}` (a grafted roster counts
+but never anchors), in federation it must exactly match the pin. The bare
+count is named `count_*_unanchored` and is collection bookkeeping only.
+No acceptance path consults quorum yet; it is collected evidence, and
+witness anchoring never substitutes for consistency anchoring. It also refuses when it is not on the roster,
 or when the requester is not a trusted peer on the roster. Pins and
 approvals are insert-only (`checkpoint_quorum_pins_v3`,
 `checkpoint_quorum_approvals_v3`). Bundles do not export them yet.

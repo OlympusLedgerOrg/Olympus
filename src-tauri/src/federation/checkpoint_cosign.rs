@@ -42,7 +42,8 @@ use hyper::body::Bytes;
 use hyper::{Method, Request};
 use olympus_crypto::checkpoint_pq::{checkpoint_pq_key_id, CheckpointPqSignature};
 use olympus_crypto::checkpoint_quorum::{
-    verify_checkpoint_quorum_v3, CheckpointPqPublicKey, CHECKPOINT_QUORUM_V3_MAX_ROSTER,
+    count_checkpoint_quorum_v3_approvals_unanchored, CheckpointPqPublicKey,
+    CHECKPOINT_QUORUM_V3_MAX_ROSTER,
 };
 use olympus_crypto::checkpoint_v6::CheckpointV6;
 use serde::{Deserialize, Serialize};
@@ -134,7 +135,7 @@ fn approval_counts(
     pin: &CheckpointQuorumPinV3,
     approval: &CheckpointPqSignature,
 ) -> bool {
-    verify_checkpoint_quorum_v3(
+    count_checkpoint_quorum_v3_approvals_unanchored(
         checkpoint,
         origin_key_id,
         pin.threshold,
@@ -252,9 +253,13 @@ pub async fn checkpoint_cosign(
 
     // 2. The requester's approval verifies under the key pinned for it. A
     //    roster or threshold outside 2 <= M <= N is refused here.
-    if let Err(e) =
-        verify_checkpoint_quorum_v3(&checkpoint, &origin_key_id, pin.threshold, &pin.roster, &[])
-    {
+    if let Err(e) = count_checkpoint_quorum_v3_approvals_unanchored(
+        &checkpoint,
+        &origin_key_id,
+        pin.threshold,
+        &pin.roster,
+        &[],
+    ) {
         return Err(err(StatusCode::BAD_REQUEST, &e.to_string()));
     }
     if !approval_counts(&checkpoint, &origin_key_id, &pin, &requester_approval) {
@@ -493,7 +498,7 @@ pub async fn collect_and_store_checkpoint_quorum(
     }
 
     let stored = load_checkpoint_quorum_approvals_v3(pool, row.id).await?;
-    let outcome = verify_checkpoint_quorum_v3(
+    let outcome = count_checkpoint_quorum_v3_approvals_unanchored(
         &checkpoint,
         &origin_key_id,
         pin.threshold,
@@ -501,7 +506,7 @@ pub async fn collect_and_store_checkpoint_quorum(
         &stored,
     )
     .map_err(|e| format!("pinned checkpoint quorum: {e}"))?;
-    if outcome.satisfied() {
+    if outcome.threshold_met() {
         return Ok(());
     }
     let mut counted: BTreeSet<[u8; 32]> = stored
