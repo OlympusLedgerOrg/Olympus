@@ -1,8 +1,7 @@
 # Plan: Redaction Preview — All Pages and Word-Level Selection
 
 **Status:** Draft for review; **P2-1 to P2-3 implemented 2026-12-12**, P2-4's
-automated half on 2026-12-13; P1-1/P1-2 and P2-4's manual fixture check still
-open. Extends ADR-0029
+automated and manual halves on 2026-12-13; P1-1/P1-2 still open. Extends ADR-0029
 (A.5-4 render + B-3 word hit-test) and reuses the normalized page-space contract
 of ADR-0037. Companion to [`visual-box-redaction.md`](visual-box-redaction.md),
 which owns the segmenter and placement phases; this document owns only the
@@ -202,7 +201,7 @@ point at them. A wrong box misleads; a missing one only costs a nicety.
 | P2-1 | `zk/pdf_word_boxes.rs`: word rects from the segmenter's own ranges + tests — **done 2026-12-12**; widened the same day to Type0/CID (`/W` + `/DW`, name and embedded CMaps), Type3 (`/FontMatrix`) and the standard-14 metrics when `/Widths` is absent, with 16 unit tests | Rust | L |
 | P2-2 | `POST /redaction/page-words` + caps — **done 2026-12-12** (2,000 words / 256 KiB enforced; page format and page index fail closed; endpoint API tests in `src-tauri/tests/api_db/redaction.rs`). | Rust | M |
 | P2-3 | Word overlay, click-to-toggle, page navigation, omitted/truncated notices — **done 2026-12-12** (frontend tests pass; not yet viewed in the running app) | frontend | M |
-| P2-4 | End-to-end check on a real fixture (`2.pdf`): click one word, redact, confirm only it is gone — **automated half done 2026-12-13** (`api_db::redaction::redacting_a_page_word_hides_only_that_word`); the browser pass on `2.pdf` is still open | manual + test | S |
+| P2-4 | End-to-end check on a real fixture (`2.pdf`): click one word, redact, confirm only it is gone — **done 2026-12-13**, automated (`api_db::redaction::redacting_a_page_word_hides_only_that_word`) and in the browser: on page 2 a real click selected `CHILDHOOD`; the artifact has exactly one redacted segment, its span reads `REDACTED`, and `POSITIVE`, `AL`, `LIANCE,`, `INC.` are unchanged. The boxes kept their normalized positions when the viewport went 1280×720 → 900×900. The pass fixed two defects: the preview never cancelled the previous pdf.js render task, so a page change kept page 1's canvas and reported a render error; and a `TJ` array placed every string after the first at the line origin (`2.pdf` splits its header into `(POSITIVE CHILDHOOD AL)` and `(LIANCE, INC.)`). | manual + test | S |
 
 P1 ships alone and helps immediately. P2-1/P2-2 are crypto-adjacent only in the
 sense that they live in `zk/`; they change **no** leaf, id or manifest, and the
