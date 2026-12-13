@@ -562,7 +562,10 @@ for (const c of fixtures.cases) {
     pinFile,
   ]);
   assert.equal(witnessedCli.status, 0);
-  assert.match(witnessedCli.out, /VALID_WITNESSED \(anchored: .*anchor size 4 root [0-9a-f]{64}; witness: roster pin [0-9a-f]{64}, threshold 2, trusted counted 1\)/);
+  assert.match(
+    witnessedCli.out,
+    /VALID_WITNESSED \(anchored: .*anchor size 4 root [0-9a-f]{64}; witness: roster pin [0-9a-f]{64}, threshold 2, trusted counted 1\)/,
+  );
   console.log("PASS  CLI --witness-pin prints VALID_WITNESSED naming both anchors");
   const requiredNoPin = cli(witnessed.bundle, base.trusted_public_key, [
     "--anchor",

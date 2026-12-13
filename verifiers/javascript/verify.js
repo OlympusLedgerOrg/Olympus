@@ -806,9 +806,7 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions 
   lines.push(witness.line);
 
   if (!anchored) {
-    lines.push(
-      `UNANCHORED (signature valid; ${unanchoredNote}; witness ${witness.status})`,
-    );
+    lines.push(`UNANCHORED (signature valid; ${unanchoredNote}; witness ${witness.status})`);
     return {
       verdict: "UNANCHORED",
       reason: unanchoredReason,
@@ -826,8 +824,7 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions 
     return { verdict: "VALID_WITNESSED", reason: null, witness_status: witness.status, lines };
   }
   if (requireWitness) {
-    const reason =
-      witnessPin === null ? "witness_required_no_pin" : "witness_required_unsatisfied";
+    const reason = witnessPin === null ? "witness_required_no_pin" : "witness_required_unsatisfied";
     lines.push(
       `WITNESS_UNSATISFIED (anchored: signer ${hx(p.pqSignature.keyId)}, shard ` +
         `${p.checkpoint.shardId}, anchor size ${anchorPin.size} root ${hx(anchorPin.root)}; ` +
