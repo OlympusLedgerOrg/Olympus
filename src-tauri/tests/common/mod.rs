@@ -301,7 +301,7 @@ async fn init() -> Booted {
     let database_url = pg.full_db_uri("olympus");
     let pool = open_pool_and_migrate(&pg).await;
 
-    let bootstrap_result = bootstrap::run(&pool)
+    let bootstrap_result = bootstrap::run(&pool, None)
         .await
         .expect("bootstrap should succeed against a fresh DB");
 

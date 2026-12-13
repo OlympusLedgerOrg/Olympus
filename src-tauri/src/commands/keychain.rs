@@ -2,11 +2,14 @@
 
 // ─── OS keychain ──────────────────────────────────────────────────────────────
 // Thin wrappers over the `keyring` crate (Windows Credential Manager, macOS
-// Keychain, Linux libsecret). Both the service and account are fixed in native
-// code: the renderer must never choose an account within the service that also
-// stores non-UI authority material.
+// Keychain, Linux libsecret). The service is fixed for this build's app
+// identifier and the account is fixed in native code: the renderer must never
+// choose either one.
 
-const KEYCHAIN_SERVICE: &str = "olympus-desktop";
+use tauri::Manager;
+
+use crate::keychain_service::service_for_identifier;
+
 const API_KEYCHAIN_ACCOUNT: &str = "api_key";
 const API_KEY_HEX_LEN: usize = 64;
 const KEYCHAIN_UNAVAILABLE: &str = "the OS keychain is unavailable";
@@ -19,17 +22,12 @@ fn validate_keychain_api_key(value: &str) -> Result<(), String> {
     }
 }
 
-fn api_keychain_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, API_KEYCHAIN_ACCOUNT)
-        .map_err(|_| KEYCHAIN_UNAVAILABLE.to_owned())
+fn api_keychain_entry(service: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, API_KEYCHAIN_ACCOUNT).map_err(|_| KEYCHAIN_UNAVAILABLE.to_owned())
 }
 
-/// Read the API key from the one renderer-accessible OS-keychain account.
-/// Returns `None` if no entry exists (not an error — callers use it for
-/// "first launch" detection).
-#[tauri::command]
-pub(crate) fn keychain_get() -> Result<Option<String>, String> {
-    let entry = api_keychain_entry()?;
+fn read_keychain_api_key(service: &str) -> Result<Option<String>, String> {
+    let entry = api_keychain_entry(service)?;
     match entry.get_password() {
         Ok(value) => {
             validate_keychain_api_key(&value)?;
@@ -40,24 +38,37 @@ pub(crate) fn keychain_get() -> Result<Option<String>, String> {
     }
 }
 
-/// Write a validated API key to the fixed OS-keychain account.
-#[tauri::command]
-pub(crate) fn keychain_set(value: String) -> Result<(), String> {
-    validate_keychain_api_key(&value)?;
-    let entry = api_keychain_entry()?;
-    entry
-        .set_password(&value)
+fn write_keychain_api_key(service: &str, value: &str) -> Result<(), String> {
+    validate_keychain_api_key(value)?;
+    api_keychain_entry(service)?
+        .set_password(value)
         .map_err(|_| KEYCHAIN_UNAVAILABLE.to_owned())
 }
 
-/// Delete the fixed API-key account. Idempotent if the entry does not exist.
-#[tauri::command]
-pub(crate) fn keychain_delete() -> Result<(), String> {
-    let entry = api_keychain_entry()?;
-    match entry.delete_credential() {
+fn delete_keychain_api_key(service: &str) -> Result<(), String> {
+    match api_keychain_entry(service)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => Err(KEYCHAIN_UNAVAILABLE.to_owned()),
     }
+}
+
+/// Read the API key for this build's app identifier. Returns `None` if no
+/// entry exists (not an error — callers use it for "first launch" detection).
+#[tauri::command]
+pub(crate) fn keychain_get(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    read_keychain_api_key(&service_for_identifier(&app.config().identifier))
+}
+
+/// Write a validated API key to this build's app-identifier service.
+#[tauri::command]
+pub(crate) fn keychain_set(app: tauri::AppHandle, value: String) -> Result<(), String> {
+    write_keychain_api_key(&service_for_identifier(&app.config().identifier), &value)
+}
+
+/// Delete this build's API-key account. Idempotent if it does not exist.
+#[tauri::command]
+pub(crate) fn keychain_delete(app: tauri::AppHandle) -> Result<(), String> {
+    delete_keychain_api_key(&service_for_identifier(&app.config().identifier))
 }
 
 #[cfg(test)]
@@ -67,7 +78,10 @@ mod tests {
     #[test]
     fn renderer_keychain_account_is_fixed_and_separate_from_authority_material() {
         assert_eq!(API_KEYCHAIN_ACCOUNT, "api_key");
-        assert_ne!(API_KEYCHAIN_ACCOUNT, crate::bootstrap::BJJ_KEYCHAIN_ACCOUNT);
+        assert_ne!(
+            API_KEYCHAIN_ACCOUNT,
+            crate::keychain_service::BJJ_KEYCHAIN_ACCOUNT
+        );
     }
 
     #[test]

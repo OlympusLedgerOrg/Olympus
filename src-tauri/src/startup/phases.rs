@@ -128,6 +128,7 @@ pub(crate) type StartupBringupResult = (
 /// the invariant those comments describe.
 pub(crate) async fn run_server_bringup(
     app_data_dir: std::path::PathBuf,
+    app_identifier: String,
     tx: std::sync::mpsc::Sender<StartupBringupResult>,
 ) {
     let (pool, db_error, embedded) = match std::env::var("DATABASE_URL") {
@@ -169,7 +170,7 @@ pub(crate) async fn run_server_bringup(
 
     // Bootstrap: ensure system user, API key, BJJ authority, and SBT exist.
     let bjj_result = if let Some(ref p) = pool {
-        crate::bootstrap::run(p).await
+        crate::bootstrap::run(p, Some(&app_identifier)).await
     } else {
         None
     };

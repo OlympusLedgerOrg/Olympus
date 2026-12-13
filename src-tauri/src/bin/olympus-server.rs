@@ -135,7 +135,7 @@ async fn main() {
 
     // ── Bootstrap: system user, API key, BJJ authority, SBT ──────────────────
     let bjj_result = match pool.as_ref() {
-        Some(p) => bootstrap::run(p).await,
+        Some(p) => bootstrap::run(p, None).await,
         None => None,
     };
 
