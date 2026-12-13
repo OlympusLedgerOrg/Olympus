@@ -6,11 +6,12 @@
  * Two tripwires for the preview release channel
  * (docs/archive/preview-release-channel.md).
  *
- * 1. CONTAINMENT. `OLYMPUS_RELEASE_CHANNEL=preview` flips the meaning of an
- *    absent `OLYMPUS_ENV` from production to development
- *    (`src-tauri/src/env.rs`). That is safe in exactly one place — the preview
- *    workflow — and nowhere else. Set anywhere a `v*` tag build or a CI test
- *    job could see it, it would silently disable the production secret gates.
+ * 1. CONTAINMENT. `OLYMPUS_RELEASE_CHANNEL=preview` resolves an absent
+ *    `OLYMPUS_ENV` to preview mode (`src-tauri/src/env.rs`), waiving the
+ *    production secret-presence preflight. That is safe in exactly one
+ *    place — the preview workflow — and nowhere else. Set anywhere a `v*`
+ *    tag build or a CI test job could see it, it would silently waive that
+ *    preflight.
  *    So: only `.github/workflows/tauri-preview.yml` may mention it.
  *
  * 2. PIN AGREEMENT. `tauri-preview.yml` deliberately does not re-run the

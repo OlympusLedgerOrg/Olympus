@@ -43,25 +43,32 @@ const DEV_ONLY_FLAGS: &[&str] = &[
 ];
 
 pub(crate) fn production_runtime_config_errors() -> Vec<String> {
-    production_runtime_config_errors_with(|name| std::env::var(name).ok())
+    production_runtime_config_errors_on(crate::env::release_channel(), |name| {
+        std::env::var(name).ok()
+    })
 }
 
 /// Non-fatal production configuration hazards, logged at startup. Unlike the
 /// errors above these do not refuse startup — they surface silent fallbacks an
 /// operator would otherwise only discover in per-request logs.
 pub(crate) fn production_runtime_config_warnings() -> Vec<String> {
-    production_runtime_config_warnings_with(|name| std::env::var(name).ok())
+    production_runtime_config_warnings_on(crate::env::release_channel(), |name| {
+        std::env::var(name).ok()
+    })
 }
 
-pub(crate) fn production_runtime_config_warnings_with<F>(mut get: F) -> Vec<String>
+pub(crate) fn production_runtime_config_warnings_on<F>(
+    channel: crate::env::ReleaseChannel,
+    mut get: F,
+) -> Vec<String>
 where
     F: FnMut(&str) -> Option<String>,
 {
-    let is_prod = !matches!(
-        get("OLYMPUS_ENV").as_deref().map(str::trim),
-        Some(v) if matches_ignore_ascii_case(v, &["development", "dev", "test"])
-    );
-    if !is_prod {
+    // Canonical classifier (env.rs): warnings apply whenever production
+    // gates are enforced — production and preview — and never in explicit
+    // development/test.
+    let mode = crate::env::environment_mode_from_value(channel, get("OLYMPUS_ENV").as_deref());
+    if !mode.enforces_production_gates() {
         return Vec::new();
     }
 
@@ -100,17 +107,29 @@ where
     warnings
 }
 
-pub(crate) fn production_runtime_config_errors_with<F>(mut get: F) -> Vec<String>
+pub(crate) fn production_runtime_config_errors_on<F>(
+    channel: crate::env::ReleaseChannel,
+    mut get: F,
+) -> Vec<String>
 where
     F: FnMut(&str) -> Option<String>,
 {
-    let is_prod = !matches!(
-        get("OLYMPUS_ENV").as_deref().map(str::trim),
-        Some(v) if matches_ignore_ascii_case(v, &["development", "dev", "test"])
-    );
-    if !is_prod {
+    // Canonical classifier (env.rs), shared with every runtime gate. The
+    // historical channel-blind copy here treated preview-unset as
+    // production at preflight while runtime treated it as development:
+    // preview double-click exited at this gate, and supplying the secrets
+    // still ran with development fallbacks armed.
+    //
+    // Preview waives exactly one thing — the *presence* requirement for the
+    // four production secrets, so a downloaded installer starts. Present
+    // secrets are still validated, and every other check below (dev-only
+    // flags, public-write registration, placeholder material, external-DB
+    // pairing) applies in preview exactly as in production.
+    let mode = crate::env::environment_mode_from_value(channel, get("OLYMPUS_ENV").as_deref());
+    if !mode.enforces_production_gates() {
         return Vec::new();
     }
+    let require_secrets = mode == crate::env::EnvironmentMode::Production;
 
     let mut errors = Vec::new();
     for (name, purpose) in PROD_REQUIRED_SECRETS {
@@ -120,7 +139,10 @@ where
                     errors.push(format!("{name} {reason} ({purpose})"));
                 }
             }
-            None => errors.push(format!("{name} is required in production ({purpose})")),
+            None if require_secrets => {
+                errors.push(format!("{name} is required in production ({purpose})"))
+            }
+            None => {}
         }
     }
 
@@ -254,12 +276,6 @@ fn truthy(value: Option<&str>) -> bool {
                 || v.eq_ignore_ascii_case("on")
         })
         .unwrap_or(false)
-}
-
-fn matches_ignore_ascii_case(value: &str, choices: &[&str]) -> bool {
-    choices
-        .iter()
-        .any(|choice| value.eq_ignore_ascii_case(choice))
 }
 
 fn is_hex_32(value: &str) -> bool {

@@ -117,8 +117,10 @@ regardless of its validity window — the pre-rotation behavior those rows were 
 > Nothing verifies ceremony manifests since ADR-0045 step 6 retired Groth16, so rotation
 > needs no such override.
 
-On **dev installs**, also update or clear the OS keychain entry (service `olympus-desktop`,
-account `bjj_authority_key`): a stale keychain entry deriving to the old pubkey will hard-fail
+On **dev installs**, also update or clear the OS keychain entry (service
+`olympus-desktop:<app identifier>`; for the normal desktop app that is
+`olympus-desktop:io.olympus.ledger`, account `bjj_authority_key`): a stale keychain entry
+deriving to the old pubkey will hard-fail
 startup with "keychain-key/pubkey mismatch" the moment the env var is absent. Production never
 reads or writes the keychain — the env var is its sole persistence surface (audit M-7), so no
 keychain step exists there.

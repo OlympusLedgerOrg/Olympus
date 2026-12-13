@@ -20,14 +20,15 @@ const SkylineBackdrop = lazy(() => import("./SkylineBackdrop"));
 const PRE_V1_NOTICE =
   "PRE-V1 / AS-IS: development databases are disposable; records committed before v1 are not permanent public-interest records across the v1 boundary.";
 
-// Shown in addition to PRE_V1_NOTICE on preview builds. A preview build lifts
-// the production startup gates unless OLYMPUS_ENV=production is set
-// (src-tauri/src/env.rs), and its installers are unsigned — a stronger claim
+// Shown in addition to PRE_V1_NOTICE on preview builds. A preview build
+// starts without production secrets but enforces the production security
+// gates and refuses development fallbacks (src-tauri/src/env.rs); its
+// installers are unsigned — a stronger claim
 // than "pre-v1" that needs saying separately. (Previews were also once built
 // from a development Groth16 trusted setup; ADR-0045 retired that.) See
 // docs/archive/preview-release-channel.md.
 const PREVIEW_NOTICE =
-  "PREVIEW BUILD — NOT FOR PRODUCTION USE: this unsigned build runs with the production startup checks off by default, and its records are disposable. Do not use it to record evidence you intend to rely on.";
+  "PREVIEW BUILD — NOT FOR PRODUCTION USE: this unsigned build starts without production secrets, features without provisioned keys stay disabled, and its records are disposable. Do not use it to record evidence you intend to rely on.";
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const location = useLocation();

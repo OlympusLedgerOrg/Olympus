@@ -306,7 +306,7 @@ pub async fn connect_external(database_url: &str) -> Option<PgPool> {
         database_url,
         migration_url.as_deref(),
         env_flag_enabled(DEV_ALLOW_SINGLE_DATABASE_URL_ENV),
-        crate::env::is_production(),
+        crate::env::enforces_production_gates(),
     ) {
         Ok(plan) => plan,
         Err(error) => {

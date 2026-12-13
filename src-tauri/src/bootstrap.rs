@@ -298,7 +298,12 @@ async fn ensure_bjj_authority(
         });
     }
 
-    let is_production = crate::env::is_production();
+    // Canonical mode predicates (env.rs): preview enforces production
+    // gates and refuses development fallbacks; only explicit
+    // development/test may use the plaintext dev-secret column.
+    let mode = crate::env::environment_mode();
+    let is_production = mode == crate::env::EnvironmentMode::Production;
+    let allows_dev_fallbacks = mode.allows_development_fallbacks();
 
     // OS keychain (phase-B addition). The explicit OLYMPUS_BJJ_AUTHORITY_KEY
     // env var above always takes precedence (an operator override must win, and
@@ -308,12 +313,15 @@ async fn ensure_bjj_authority(
     // keychain daemon is unavailable (e.g. headless CI). Precedence:
     // env var → keychain → DB dev column → generate.
     //
-    // Dev-only, like the DB column below: the audit M-7 decision pins the env
-    // var as production's *single* persistence surface, so the keychain tier is
+    // Gated out of production: the audit M-7 decision pins the env var as
+    // production's *single* persistence surface, so the keychain tier is
     // gated out of production structurally rather than relying on the startup
     // preflight (which already requires the env var, making this tier
     // unreachable there) to keep it dead. A production key must never be
-    // readable from — or writable to — the OS keychain by Olympus.
+    // readable from — or writable to — the OS keychain by Olympus. Preview
+    // may use the keychain: it is the persistence surface that lets a
+    // double-clicked preview keep its authority across restarts without the
+    // plaintext dev-secret column, which preview refuses below.
     if !is_production {
         if let Some(identifier) = app_identifier {
             let service = service_for_identifier(identifier);
@@ -344,7 +352,7 @@ async fn ensure_bjj_authority(
     .map_err(|e| format!("DB error checking BJJ key: {e}"))?;
 
     if let Some((stored_pubkey_x, stored_pubkey_y, secret_blob)) = &existing {
-        if !is_production {
+        if allows_dev_fallbacks {
             if let Some(blob) = secret_blob {
                 if blob.len() == 32 {
                     let mut key = [0u8; 32];
@@ -389,8 +397,9 @@ async fn ensure_bjj_authority(
         );
     }
 
-    // Auto-generate a new BJJ keypair. In dev we also persist the secret;
-    // in production we only ever surface it to the GUI once.
+    // Auto-generate a new BJJ keypair. In explicit development/test we also
+    // persist the secret to the dev column; in production and preview we
+    // surface it to the GUI once (preview also persists to the keychain).
     let mut key = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut key);
 
@@ -403,25 +412,30 @@ async fn ensure_bjj_authority(
     // below) is the GUI surface for this value; in production the operator
     // also sees a `tracing::warn!` instructing them to set
     // `OLYMPUS_BJJ_AUTHORITY_KEY` after copying it from the modal.
-    if is_production {
-        tracing::warn!("bootstrap: new BJJ authority key generated — set OLYMPUS_BJJ_AUTHORITY_KEY env var to persist");
-    } else {
+    if allows_dev_fallbacks {
         tracing::info!(
             "bootstrap: new BJJ authority key generated and persisted to dev-mode DB column"
         );
+    } else {
+        tracing::warn!("bootstrap: new BJJ authority key generated — set OLYMPUS_BJJ_AUTHORITY_KEY env var to persist");
     }
 
-    // Anchor the authority row. In dev, store the secret so subsequent runs
-    // self-bootstrap; in production, leave bjj_private_dev NULL. The helper
-    // repairs a legacy NULL-pubkey row instead of colliding with it.
-    let secret_for_insert: Option<&[u8]> = if is_production { None } else { Some(&key) };
+    // Anchor the authority row. Only explicit development/test stores the
+    // secret so subsequent runs self-bootstrap; production and preview leave
+    // bjj_private_dev NULL — a preview database backup must not contain the
+    // authority key in plaintext. The helper repairs a legacy NULL-pubkey
+    // row instead of colliding with it.
+    let secret_for_insert: Option<&[u8]> = if allows_dev_fallbacks {
+        Some(&key)
+    } else {
+        None
+    };
     ensure_authority_registry_row(pool, &pubkey, secret_for_insert).await?;
 
     // Persist to keychain so the next launch doesn't need to auto-generate
     // again. Failure is non-fatal: the key is still surfaced via the GUI.
-    // Dev-only, matching the read tier above: audit M-7 pins the env var as
-    // production's single persistence surface, so production must never write
-    // key material to the OS keychain either.
+    // Never in production, matching the read tier above: audit M-7 pins the
+    // env var as production's single persistence surface.
     if !is_production {
         if let Some(identifier) = app_identifier {
             let service = service_for_identifier(identifier);

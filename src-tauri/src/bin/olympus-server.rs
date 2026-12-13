@@ -179,7 +179,7 @@ async fn main() {
         // under production rules (no BJJ-derived fallback) but, under a
         // literal-only check here, skip the rotation-safety net entirely.
         // Keeping the two checks in sync closes that gap.
-        if state::is_production() {
+        if state::enforces_production_gates() {
             if let (Some(pool), Some(secret)) = (
                 app_state.pool.as_ref(),
                 state::secret_bytes(&app_state.redaction_blind_secret),
@@ -231,7 +231,7 @@ async fn main() {
     // fully cover — e.g. `staging` classifies as production) and a
     // tracing::error! + legacy-path fallback in dev.
     if let Some(ref pool) = app_state.pool {
-        let is_prod = state::is_production();
+        let is_prod = state::enforces_production_gates();
         app_state.trust_resolver =
             match olympus_tauri_lib::trust::reconcile::startup_trust_resolver(pool, is_prod).await {
                 Ok(resolver) => resolver,

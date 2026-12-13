@@ -48,7 +48,7 @@ pub(crate) fn install_embedded_pg_panic_hook(cleanup_dir: std::path::PathBuf) {
 /// as the inline code this was extracted from did — this phase does not
 /// change that control flow, only where it lives.
 pub(crate) fn run_preflight_checks() {
-    let is_prod = crate::env::is_production();
+    let enforces_gates = crate::env::enforces_production_gates();
 
     // Unconditional (deliberately not production-only): an explicitly-set but
     // unparseable checkpoint-quorum threshold is a configuration error in every
@@ -70,8 +70,8 @@ pub(crate) fn run_preflight_checks() {
     let prod_config_errors = production_runtime_config_errors();
     if !prod_config_errors.is_empty() {
         eprintln!(
-            "[olympus-desktop] FATAL: OLYMPUS_ENV=production refuses to start \
-             with unsafe runtime configuration:"
+            "[olympus-desktop] FATAL: refusing to start with unsafe runtime \
+             configuration for this environment mode:"
         );
         for reason in &prod_config_errors {
             eprintln!("[olympus-desktop]   - {reason}");
@@ -90,10 +90,10 @@ pub(crate) fn run_preflight_checks() {
             "[olympus-desktop] WARNING: canonicalization zkVM guest integrity check \
              failed — {error}"
         );
-        if is_prod {
+        if enforces_gates {
             eprintln!(
-                "[olympus-desktop] FATAL: OLYMPUS_ENV=production refuses to start \
-                 without the pinned canonicalization guest ELF and matching image ID."
+                "[olympus-desktop] FATAL: refusing to start without the pinned \
+                 canonicalization guest ELF and matching image ID."
             );
             std::process::exit(2);
         }
@@ -231,7 +231,7 @@ pub(crate) async fn run_server_bringup(
         // whole block is inside `bjj_result`, which only exists
         // when bootstrap ran against a real pool. Production-only:
         // dev has no such guarantee to lean on and lower stakes.
-        if crate::env::is_production() {
+        if crate::env::enforces_production_gates() {
             if let (Some(pool), Some(secret)) = (
                 app_state.pool.as_ref(),
                 crate::state::secret_bytes(&app_state.redaction_blind_secret),
@@ -303,7 +303,7 @@ pub(crate) async fn run_server_bringup(
     // tracing::error! + legacy path in dev.
     if let Some(ref pool) = app_state.pool {
         app_state.trust_resolver =
-            reconcile_trust_chain_or_exit(pool, crate::env::is_production()).await;
+            reconcile_trust_chain_or_exit(pool, crate::env::enforces_production_gates()).await;
     }
 
     // Phase 3 PR-1: apply anchor pins and backfill own-checkpoint
