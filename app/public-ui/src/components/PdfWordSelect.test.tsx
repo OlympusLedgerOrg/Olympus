@@ -76,7 +76,70 @@ beforeEach(() => {
   HTMLCanvasElement.prototype.getContext = vi.fn(() => ({}) as never);
 });
 
+/**
+ * Read one inline placement value. It must be a percentage: a measured pixel
+ * scale (the shape the resize bug had) fails this before any arithmetic runs.
+ */
+function placement(el: HTMLElement, key: "left" | "top" | "width" | "height"): number {
+  const raw = el.style.getPropertyValue(key);
+  expect(raw, `${key} must be a percentage of the page, not a pixel`).toMatch(/%$/);
+  const value = Number.parseFloat(raw);
+  expect(Number.isFinite(value), `${key}: ${raw}`).toBe(true);
+  return value;
+}
+
 describe("PdfWordSelect", () => {
+  it("places every box as a fraction of the page geometry", async () => {
+    // A page extent that is NOT the fixture default (612 x 792), so a component
+    // that placed boxes from hardcoded numbers — or from anything but the
+    // response — cannot pass. Off-origin x, page-space y (counted from the
+    // bottom) and sizes that are not round in either axis.
+    const page = pageWords({
+      pageWidth: 500,
+      pageHeight: 700,
+      words: [
+        { segmentId: 3, text: "Hello", x: 40, y: 620, w: 60, h: 12 },
+        { segmentId: 9, text: "SECRET", x: 100, y: 620, w: 90, h: 12 },
+        { segmentId: 12, text: "World", x: 212.5, y: 450, w: 45.5, h: 18 },
+      ],
+    });
+    getPageWordsMock.mockResolvedValue(page);
+    setup();
+
+    for (const word of page.words) {
+      const box = await screen.findByRole("button", { name: `Hide word ${word.text}` });
+      const left = placement(box, "left");
+      const top = placement(box, "top");
+      const width = placement(box, "width");
+      const height = placement(box, "height");
+
+      // Each edge is the word's share of the extent the server sent. Three
+      // places is 0.001% — under 0.01 px on this page — so a real drift fails
+      // while the browser's rounding of the percentage string does not.
+      expect(left).toBeCloseTo((word.x / page.pageWidth) * 100, 3);
+      expect(width).toBeCloseTo((word.w / page.pageWidth) * 100, 3);
+      // Page space counts y from the bottom; CSS counts it from the top.
+      expect(top).toBeCloseTo(((page.pageHeight - word.y - word.h) / page.pageHeight) * 100, 3);
+      expect(height).toBeCloseTo((word.h / page.pageHeight) * 100, 3);
+
+      // And every box stays inside the page, however it was rounded.
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(left + width).toBeLessThanOrEqual(100 + 1e-6);
+      expect(top + height).toBeLessThanOrEqual(100 + 1e-6);
+    }
+
+    // Fractions only mean the page's own edges while the overlay is the
+    // canvas's box. If it stopped covering the canvas (a width class, a margin),
+    // every box would move while the percentages above stayed "right".
+    const canvas = document.querySelector("canvas");
+    const overlay = canvas?.parentElement?.querySelector(":scope > div");
+    expect(overlay, "the box overlay must sit on the canvas").not.toBeNull();
+    expect(overlay!.className).toContain("absolute");
+    expect(overlay!.className).toContain("inset-0");
+    expect(overlay).toContainElement(screen.getByRole("button", { name: "Hide word Hello" }));
+  });
+
   it("draws a box per word and toggles the server id, not an index", async () => {
     const { onToggle } = setup();
     const box = await screen.findByRole("button", { name: "Hide word SECRET" });
