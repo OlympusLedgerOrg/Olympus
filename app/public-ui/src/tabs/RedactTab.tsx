@@ -183,6 +183,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
             originalRoot={hook.manifest.originalRoot}
             selectedIds={hook.selectedIds}
             onToggle={hook.toggleId}
+            onToggleMany={hook.toggleMany}
             busy={busy}
           />
         </div>

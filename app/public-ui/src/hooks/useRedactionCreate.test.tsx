@@ -344,6 +344,21 @@ describe("useRedactionCreate flow", () => {
     expect(result.current.selectedIds).toEqual([]);
   });
 
+  it("toggles a box's committed pieces as one unit", async () => {
+    const { result } = renderHook(() => useRedactionCreate());
+    await act(async () => {
+      await result.current.onFile(file(320));
+    });
+    act(() => result.current.toggleMany([25, 26]));
+    expect(result.current.selectedIds).toEqual([25, 26]);
+    act(() => result.current.toggleMany([25, 26]));
+    expect(result.current.selectedIds).toEqual([]);
+    // A partly selected group is completed, never toggled off.
+    act(() => result.current.toggleId(25));
+    act(() => result.current.toggleMany([25, 26]));
+    expect(result.current.selectedIds).toEqual([25, 26]);
+  });
+
   it("refuses to submit with no selection / no recipient", async () => {
     const { result } = renderHook(() => useRedactionCreate());
     await act(async () => {

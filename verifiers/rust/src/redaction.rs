@@ -387,12 +387,23 @@ fn tr_scan_literal_string(b: &[u8], open: usize) -> usize {
     i
 }
 
-/// Show-string operand ranges with their syntax. PDF is postfix, so operands are
-/// buffered and resolved when a `Tj` / `TJ` / `'` / `"` operator arrives; any
-/// other operator ends the group without showing.
-fn tr_show_string_ranges(b: &[u8]) -> Vec<(usize, usize, bool)> {
-    let mut shows: Vec<(usize, usize, bool)> = Vec::new();
-    let mut pending: Vec<(usize, usize, bool)> = Vec::new();
+/// One show-string operand: byte range and whether it is a hex string.
+type TrShowRange = (usize, usize, bool);
+
+/// One operand group: its show strings, and whether a `TJ` array terminated it.
+type TrShowGroup = (Vec<TrShowRange>, bool);
+
+/// A buffered operand also records whether it sat inside an array.
+type TrPendingOperand = (usize, usize, bool, bool);
+
+/// Show-string groups. PDF is postfix, so operands are buffered and resolved
+/// when a `Tj` / `TJ` / `'` / `"` operator arrives. A `TJ` array is one group
+/// (so adjacent pieces can join into one word); a string outside the array is
+/// its own group.
+fn tr_show_string_groups(b: &[u8]) -> Vec<TrShowGroup> {
+    let mut groups: Vec<TrShowGroup> = Vec::new();
+    let mut pending: Vec<TrPendingOperand> = Vec::new();
+    let mut array_depth = 0usize;
     let mut i = 0usize;
     while i < b.len() {
         let c = b[i];
@@ -400,7 +411,7 @@ fn tr_show_string_ranges(b: &[u8]) -> Vec<(usize, usize, bool)> {
             i += 1;
         } else if c == b'(' {
             let end = tr_scan_literal_string(b, i);
-            pending.push((i, end, false));
+            pending.push((i, end, false, array_depth > 0));
             i = end;
         } else if c == b'<' {
             if b.get(i + 1) == Some(&b'<') {
@@ -424,8 +435,14 @@ fn tr_show_string_ranges(b: &[u8]) -> Vec<(usize, usize, bool)> {
                     i += 1;
                 }
                 i = (i + 1).min(b.len());
-                pending.push((open, i, true));
+                pending.push((open, i, true, array_depth > 0));
             }
+        } else if c == b'[' {
+            array_depth += 1;
+            i += 1;
+        } else if c == b']' {
+            array_depth = array_depth.saturating_sub(1);
+            i += 1;
         } else if c == b'/' {
             i += 1;
             while i < b.len()
@@ -434,10 +451,12 @@ fn tr_show_string_ranges(b: &[u8]) -> Vec<(usize, usize, bool)> {
             {
                 i += 1;
             }
-        } else if matches!(c, b'[' | b']' | b'{' | b'}' | b')' | b'>') {
+        } else if matches!(c, b'{' | b'}' | b')' | b'>') {
             i += 1;
         } else if c == b'\'' || c == b'"' {
-            shows.append(&mut pending);
+            for r in pending.drain(..) {
+                groups.push((vec![(r.0, r.1, r.2)], false));
+            }
             i += 1;
         } else if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.') {
             i += 1;
@@ -451,8 +470,20 @@ fn tr_show_string_ranges(b: &[u8]) -> Vec<(usize, usize, bool)> {
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'*') {
                 i += 1;
             }
-            if &b[s..i] == b"Tj" || &b[s..i] == b"TJ" {
-                shows.append(&mut pending);
+            let op = &b[s..i];
+            if op == b"Tj" || op == b"TJ" {
+                let is_tj = op == b"TJ";
+                let mut array_group = Vec::new();
+                for r in pending.drain(..) {
+                    if is_tj && r.3 {
+                        array_group.push((r.0, r.1, r.2));
+                    } else {
+                        groups.push((vec![(r.0, r.1, r.2)], false));
+                    }
+                }
+                if !array_group.is_empty() {
+                    groups.push((array_group, true));
+                }
             } else {
                 pending.clear();
             }
@@ -460,33 +491,69 @@ fn tr_show_string_ranges(b: &[u8]) -> Vec<(usize, usize, bool)> {
             i += 1;
         }
     }
-    shows
+    groups
+}
+
+/// True when two TJ pieces are separated only by string delimiters, kerning
+/// numbers and whitespace. Must match the producer.
+fn tr_join_gap_is_safe(content: &[u8], from: usize, to: usize) -> bool {
+    from <= to
+        && content[from..to]
+            .iter()
+            .all(|&b| tr_is_ws(b) || matches!(b, b')' | b'(' | b'0'..=b'9' | b'+' | b'-' | b'.'))
 }
 
 /// Word ranges in stream order as `(start, end, is_hex)`. A literal operand
-/// splits on whitespace; a hex operand is one word whole (RFC-0001 Q1).
+/// splits on whitespace; a hex operand is one word whole (RFC-0001 Q1). Adjacent
+/// TJ pieces with no space join into one range, exactly as the producer commits
+/// them.
 fn tr_word_ranges(content: &[u8]) -> Vec<(usize, usize, bool)> {
-    let mut words = Vec::new();
-    for (s, e, is_hex) in tr_show_string_ranges(content) {
-        let (cs, ce) = (s + 1, e.saturating_sub(1));
-        if cs >= ce {
-            continue;
-        }
-        if is_hex {
-            words.push((cs, ce, true));
-        } else {
-            let mut i = cs;
-            while i < ce {
-                if tr_is_ws(content[i]) {
-                    i += 1;
-                    continue;
+    let mut words: Vec<(usize, usize, bool)> = Vec::new();
+    for (strings, is_tj) in tr_show_string_groups(content) {
+        let mut previous_ended_a_word = false;
+        let mut previous_word_end = 0usize;
+        let mut previous_hex = false;
+        for (s, e, is_hex) in strings {
+            let (cs, ce) = (s + 1, e.saturating_sub(1));
+            let mut pieces: Vec<(usize, usize, bool)> = Vec::new();
+            if cs < ce {
+                if is_hex {
+                    pieces.push((cs, ce, true));
+                } else {
+                    let mut i = cs;
+                    while i < ce {
+                        if tr_is_ws(content[i]) {
+                            i += 1;
+                            continue;
+                        }
+                        let ws = i;
+                        while i < ce && !tr_is_ws(content[i]) {
+                            i += 1;
+                        }
+                        pieces.push((ws, i, false));
+                    }
                 }
-                let ws = i;
-                while i < ce && !tr_is_ws(content[i]) {
-                    i += 1;
-                }
-                words.push((ws, i, false));
             }
+            let starts_at_content_start = pieces.first().is_some_and(|p| p.0 == cs);
+            for (index, &(ws, we, piece_is_hex)) in pieces.iter().enumerate() {
+                let joins = is_tj
+                    && index == 0
+                    && previous_ended_a_word
+                    && starts_at_content_start
+                    && !previous_hex
+                    && !piece_is_hex
+                    && tr_join_gap_is_safe(content, previous_word_end, cs);
+                if joins {
+                    if let Some(last) = words.last_mut() {
+                        last.1 = we;
+                    }
+                } else {
+                    words.push((ws, we, piece_is_hex));
+                }
+            }
+            previous_ended_a_word = pieces.last().is_some_and(|p| p.1 == ce);
+            previous_word_end = pieces.last().map_or(ce, |p| p.1);
+            previous_hex = pieces.last().map_or(is_hex, |p| p.2);
         }
     }
     words
@@ -1862,6 +1929,25 @@ mod tests {
             xml_word_ranges(&doc),
             Err(RejectReason("artifact segment count mismatch"))
         );
+    }
+
+    #[test]
+    fn textrun_joins_tj_pieces_with_no_space() {
+        // The verifier must derive the same one-word span the producer
+        // committed, including the kerning gap, or the skeleton and leaf check
+        // diverge only on this document shape.
+        let c = b"BT [(Al) -15 (pha ) 30 (Meadow)] TJ ET";
+        let words = tr_word_ranges(c);
+        let slices: Vec<&[u8]> = words.iter().map(|&(s, e, _)| &c[s..e]).collect();
+        assert_eq!(slices, vec![&b"Al) -15 (pha"[..], b"Meadow"]);
+    }
+
+    #[test]
+    fn textrun_keeps_a_space_or_unsafe_gap_boundary() {
+        let spaced = b"BT [(Al) -15 ( pha)] TJ ET";
+        assert_eq!(tr_word_ranges(spaced).len(), 2);
+        let unsafe_gap = b"BT [(Al) /X (pha)] TJ ET";
+        assert_eq!(tr_word_ranges(unsafe_gap).len(), 2);
     }
 
     #[test]

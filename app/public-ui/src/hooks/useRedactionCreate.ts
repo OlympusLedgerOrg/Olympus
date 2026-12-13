@@ -284,17 +284,23 @@ export function useRedactionCreate() {
     }
   }, []);
 
-  /** Toggle whether an object id is in the redacted (hidden) set. */
-  const toggleId = useCallback((id: number) => {
+  /** Toggle a group of ids together. If every id is already selected, remove
+   *  the group; otherwise add every missing id. A box that covers several ids
+   *  (an older TJ commitment split the word) must be hidden or shown as one
+   *  unit. */
+  const toggleMany = useCallback((ids: readonly number[]) => {
+    if (ids.length === 0) return;
     setState((prev) => {
-      const has = prev.selectedIds.includes(id);
-      const selectedIds = has
-        ? prev.selectedIds.filter((x) => x !== id)
-        : [...prev.selectedIds, id].sort((a, b) => a - b);
+      const allSelected = ids.every((id) => prev.selectedIds.includes(id));
+      const selected = new Set(prev.selectedIds);
+      for (const id of ids) {
+        if (allSelected) selected.delete(id);
+        else selected.add(id);
+      }
       // Mutating the selection invalidates a previous result.
       return {
         ...prev,
-        selectedIds,
+        selectedIds: [...selected].sort((a, b) => a - b),
         error: null,
         result: null,
         savedRedactedPath: null,
@@ -302,6 +308,9 @@ export function useRedactionCreate() {
       };
     });
   }, []);
+
+  /** Toggle whether one id is in the redacted (hidden) set. */
+  const toggleId = useCallback((id: number) => toggleMany([id]), [toggleMany]);
 
   const clearSelection = useCallback(() => {
     setState((prev) => ({
@@ -481,6 +490,7 @@ export function useRedactionCreate() {
     onFile,
     onFilePath,
     toggleId,
+    toggleMany,
     clearSelection,
     setRecipientId,
     redact,

@@ -648,10 +648,13 @@ const isDigit = (c) => c >= 0x30 && c <= 0x39;
 const isAlpha = (c) => (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a);
 const isAlnum = (c) => isAlpha(c) || isDigit(c);
 
-// [start, end, isHex] for every show-string operand, in stream order.
-function trShowStringRanges(b) {
-  const shows = [];
+// Show-string groups: [operand ranges, isTJArray]. A TJ array is one group so
+// adjacent pieces can join into one word; a string outside the array is its own
+// group. Must match the producer's show_string_groups.
+function trShowStringGroups(b) {
+  const groups = [];
   let pending = [];
+  let arrayDepth = 0;
   let i = 0;
   while (i < b.length) {
     const c = b[i];
@@ -659,7 +662,7 @@ function trShowStringRanges(b) {
       i++;
     } else if (c === 0x28) {
       const end = trScanLiteralString(b, i);
-      pending.push([i, end, false]);
+      pending.push([i, end, false, arrayDepth > 0]);
       i = end;
     } else if (c === 0x3c) {
       if (b[i + 1] === 0x3c) {
@@ -679,8 +682,14 @@ function trShowStringRanges(b) {
         i++;
         while (i < b.length && b[i] !== 0x3e) i++;
         i = Math.min(i + 1, b.length);
-        pending.push([open, i, true]);
+        pending.push([open, i, true, arrayDepth > 0]);
       }
+    } else if (c === 0x5b) {
+      arrayDepth++;
+      i++;
+    } else if (c === 0x5d) {
+      arrayDepth = Math.max(0, arrayDepth - 1);
+      i++;
     } else if (c === 0x2f) {
       i++;
       while (
@@ -689,10 +698,10 @@ function trShowStringRanges(b) {
         ![0x28, 0x3c, 0x5b, 0x5d, 0x2f, 0x7b, 0x7d, 0x25].includes(b[i])
       )
         i++;
-    } else if ([0x5b, 0x5d, 0x7b, 0x7d, 0x29, 0x3e].includes(c)) {
+    } else if ([0x7b, 0x7d, 0x29, 0x3e].includes(c)) {
       i++;
     } else if (c === 0x27 || c === 0x22) {
-      shows.push(...pending);
+      for (const r of pending) groups.push([[[r[0], r[1], r[2]]], false]);
       pending = [];
       i++;
     } else if (isDigit(c) || c === 0x2b || c === 0x2d || c === 0x2e) {
@@ -703,37 +712,91 @@ function trShowStringRanges(b) {
       while (i < b.length && (isAlnum(b[i]) || b[i] === 0x2a)) i++;
       const op = b.slice(st, i).toString("latin1");
       if (op === "Tj" || op === "TJ") {
-        shows.push(...pending);
+        const isTJ = op === "TJ";
+        const arrayGroup = [];
+        for (const r of pending) {
+          if (isTJ && r[3]) arrayGroup.push([r[0], r[1], r[2]]);
+          else groups.push([[[r[0], r[1], r[2]]], false]);
+        }
         pending = [];
+        if (arrayGroup.length > 0) groups.push([arrayGroup, true]);
       } else pending = [];
     } else {
       i++;
     }
   }
-  return shows;
+  return groups;
+}
+
+// True when two TJ pieces are separated only by string delimiters, kerning
+// numbers and whitespace. Must match the producer.
+function trJoinGapIsSafe(content, from, to) {
+  if (from > to) return false;
+  for (let i = from; i < to; i++) {
+    const b = content[i];
+    if (
+      !trIsWs(b) &&
+      b !== 0x29 &&
+      b !== 0x28 &&
+      !(b >= 0x30 && b <= 0x39) &&
+      b !== 0x2b &&
+      b !== 0x2d &&
+      b !== 0x2e
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // [start, end, isHex] per word. A literal splits on whitespace; a hex operand is
-// one word whole (RFC-0001 Q1).
+// one word whole (RFC-0001 Q1). Adjacent TJ pieces with no space join into one
+// range, exactly as the producer commits them.
 function trWordRanges(content) {
   const words = [];
-  for (const [s, e, isHex] of trShowStringRanges(content)) {
-    const cs = s + 1;
-    const ce = Math.max(e - 1, cs);
-    if (cs >= ce) continue;
-    if (isHex) {
-      words.push([cs, ce, true]);
-    } else {
-      let i = cs;
-      while (i < ce) {
-        if (trIsWs(content[i])) {
-          i++;
-          continue;
+  for (const [strings, isTJ] of trShowStringGroups(content)) {
+    let previousEndedAWord = false;
+    let previousWordEnd = 0;
+    let previousHex = false;
+    for (const [s, e, isHex] of strings) {
+      const cs = s + 1;
+      const ce = Math.max(e - 1, cs);
+      const pieces = [];
+      if (cs < ce) {
+        if (isHex) {
+          pieces.push([cs, ce, true]);
+        } else {
+          let i = cs;
+          while (i < ce) {
+            if (trIsWs(content[i])) {
+              i++;
+              continue;
+            }
+            const ws = i;
+            while (i < ce && !trIsWs(content[i])) i++;
+            pieces.push([ws, i, false]);
+          }
         }
-        const ws = i;
-        while (i < ce && !trIsWs(content[i])) i++;
-        words.push([ws, i, false]);
       }
+      const startsAtContentStart = pieces.length > 0 && pieces[0][0] === cs;
+      pieces.forEach(([ws, we, pieceIsHex], index) => {
+        const joins =
+          isTJ &&
+          index === 0 &&
+          previousEndedAWord &&
+          startsAtContentStart &&
+          !previousHex &&
+          !pieceIsHex &&
+          trJoinGapIsSafe(content, previousWordEnd, cs);
+        if (joins) {
+          words[words.length - 1][1] = we;
+        } else {
+          words.push([ws, we, pieceIsHex]);
+        }
+      });
+      previousEndedAWord = pieces.length > 0 && pieces[pieces.length - 1][1] === ce;
+      previousWordEnd = pieces.length > 0 ? pieces[pieces.length - 1][1] : ce;
+      previousHex = pieces.length > 0 ? pieces[pieces.length - 1][2] : isHex;
     }
   }
   return words;

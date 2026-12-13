@@ -129,6 +129,13 @@ pub(crate) enum WordKind {
     Hex,
 }
 
+/// One text-show operand: its byte range and the string syntax it came from.
+type WordRange = (usize, usize, WordKind);
+
+/// One operand group: the show strings in stream order, and whether a `TJ`
+/// array terminated it (so its strings are array pieces).
+type ShowStringGroup = (Vec<WordRange>, bool);
+
 /// Byte ranges of string operands that are **text-show** strings, in stream
 /// order, with the syntax each came from. A string is a show string iff the
 /// operand group it belongs to is terminated by a `Tj` / `TJ` / `'` / `"`
@@ -139,9 +146,10 @@ pub(crate) enum WordKind {
 /// which made them an **uncommitted text channel**: a producer could re-show
 /// "redacted" text through `<48656c6c6f> Tj`, which no leaf covered and no span
 /// inspected.
-fn show_string_ranges(b: &[u8]) -> Vec<(usize, usize, WordKind)> {
-    let mut shows = Vec::new();
-    let mut pending: Vec<(usize, usize, WordKind)> = Vec::new();
+fn show_string_groups(b: &[u8]) -> Vec<ShowStringGroup> {
+    let mut groups = Vec::new();
+    let mut pending: Vec<(usize, usize, WordKind, bool)> = Vec::new();
+    let mut array_depth = 0usize;
     let mut i = 0usize;
     while i < b.len() {
         let c = b[i];
@@ -149,7 +157,7 @@ fn show_string_ranges(b: &[u8]) -> Vec<(usize, usize, WordKind)> {
             i += 1;
         } else if c == b'(' {
             let end = scan_literal_string(b, i);
-            pending.push((i, end, WordKind::Literal));
+            pending.push((i, end, WordKind::Literal, array_depth > 0));
             i = end;
         } else if c == b'<' {
             if b.get(i + 1) == Some(&b'<') {
@@ -177,8 +185,14 @@ fn show_string_ranges(b: &[u8]) -> Vec<(usize, usize, WordKind)> {
                 // An unterminated hex string runs to EOF; `i` is then past the
                 // end, so clamp rather than producing a range outside `b`.
                 i = (i + 1).min(b.len());
-                pending.push((open, i, WordKind::Hex));
+                pending.push((open, i, WordKind::Hex, array_depth > 0));
             }
+        } else if c == b'[' {
+            array_depth += 1;
+            i += 1;
+        } else if c == b']' {
+            array_depth = array_depth.saturating_sub(1);
+            i += 1;
         } else if c == b'/' {
             // name — skip to next ws/delimiter
             i += 1;
@@ -188,12 +202,12 @@ fn show_string_ranges(b: &[u8]) -> Vec<(usize, usize, WordKind)> {
             {
                 i += 1;
             }
-        } else if matches!(c, b'[' | b']' | b'{' | b'}' | b')' | b'>') {
-            i += 1; // stray delimiter / array bracket — operand-group neutral
+        } else if matches!(c, b'{' | b'}' | b')' | b'>') {
+            i += 1; // stray delimiter — operand-group neutral
         } else if c == b'\'' || c == b'"' {
             // single-char show operators
             for r in pending.drain(..) {
-                shows.push(r);
+                groups.push((vec![(r.0, r.1, r.2)], false));
             }
             i += 1;
         } else if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.') {
@@ -212,8 +226,20 @@ fn show_string_ranges(b: &[u8]) -> Vec<(usize, usize, WordKind)> {
             }
             let op = &b[s..i];
             if op == b"Tj" || op == b"TJ" {
+                let is_tj = op == b"TJ";
+                let mut array_group = Vec::new();
                 for r in pending.drain(..) {
-                    shows.push(r);
+                    if is_tj && r.3 {
+                        array_group.push((r.0, r.1, r.2));
+                    } else {
+                        // A string outside the array is not a TJ piece; keep it
+                        // separate so display grouping cannot join across the
+                        // array boundary.
+                        groups.push((vec![(r.0, r.1, r.2)], false));
+                    }
+                }
+                if !array_group.is_empty() {
+                    groups.push((array_group, true));
                 }
             } else {
                 pending.clear(); // any other operator ends the group without showing
@@ -222,44 +248,136 @@ fn show_string_ranges(b: &[u8]) -> Vec<(usize, usize, WordKind)> {
             i += 1; // anything else — advance
         }
     }
-    shows
+    groups
+}
+
+/// Split one show-string operand into word ranges. A literal operand is split
+/// on whitespace; a hex operand is one word (RFC-0001).
+fn string_words(
+    content: &[u8],
+    s: usize,
+    e: usize,
+    kind: WordKind,
+) -> Vec<(usize, usize, WordKind)> {
+    // The operand's content sits between its delimiters, for both syntaxes.
+    let (cs, ce) = (s + 1, e.saturating_sub(1));
+    if cs >= ce {
+        return Vec::new(); // empty operand — nothing to commit or redact
+    }
+    match kind {
+        WordKind::Hex => vec![(cs, ce, WordKind::Hex)],
+        WordKind::Literal => {
+            let mut words = Vec::new();
+            let mut i = cs;
+            while i < ce {
+                if is_ws(content[i]) {
+                    i += 1;
+                    continue;
+                }
+                let ws = i;
+                while i < ce && !is_ws(content[i]) {
+                    i += 1;
+                }
+                words.push((ws, i, WordKind::Literal));
+            }
+            words
+        }
+    }
 }
 
 /// Ordered word byte-ranges across all text-show strings, each with its kind.
 ///
 /// Inside a **literal** operand a word is a maximal run of non-whitespace bytes.
-/// A **hex** operand contributes its whole content as one word. Ranges are the
-/// word's own bytes — the enclosing delimiters are never included, so redaction
-/// can overwrite a word without disturbing the string's framing.
+/// A **hex** operand contributes its whole content as one word. Adjacent TJ
+/// pieces with no space are one word; its range runs from the first piece to the
+/// last and so includes the kerning and delimiters between them. Replacing that
+/// whole range with one token leaves one valid literal string.
 ///
 /// Returned in stream order, non-overlapping — this is the word segment order.
+/// Test helper: production reads the groups directly so it can keep each word's
+/// pieces for text and geometry.
+#[cfg(test)]
 pub(crate) fn word_ranges(content: &[u8]) -> Vec<(usize, usize, WordKind)> {
-    let mut words = Vec::new();
-    for (s, e, kind) in show_string_ranges(content) {
-        // The operand's content sits between its delimiters, for both syntaxes.
-        let (cs, ce) = (s + 1, e.saturating_sub(1));
-        if cs >= ce {
-            continue; // empty operand — nothing to commit or redact
-        }
-        match kind {
-            WordKind::Hex => words.push((cs, ce, WordKind::Hex)),
-            WordKind::Literal => {
-                let mut i = cs;
-                while i < ce {
-                    if is_ws(content[i]) {
-                        i += 1;
-                        continue;
+    grouped_word_ranges(&display_word_groups(content))
+}
+
+/// True when the bytes between two TJ pieces are only string delimiters,
+/// kerning numbers and whitespace. Replacing the whole range with one token then
+/// leaves a valid literal string. A bracket, name, comment or other operator
+/// makes the gap unsafe, so the pieces stay separate.
+fn join_gap_is_safe(content: &[u8], from: usize, to: usize) -> bool {
+    from <= to
+        && content[from..to]
+            .iter()
+            .all(|&b| is_ws(b) || matches!(b, b')' | b'(' | b'0'..=b'9' | b'+' | b'-' | b'.'))
+}
+
+/// Group word ranges into committed words when a TJ array splits one word
+/// across strings with no space between the pieces (`[(Al) -15 (pha)]`).
+///
+/// Two adjacent literal strings join only when the previous word ends exactly at
+/// its string's content end, the next word starts exactly at its string's content
+/// start, the gap is only `)`/kerning/`(`, and both are inside the same TJ array.
+/// A space at either boundary, a hex operand, a different show operator, or an
+/// unsafe gap keeps them separate.
+///
+/// The joined word's committed byte range runs from the first piece to the last,
+/// so it includes the kerning and delimiters between them. That is what makes it
+/// one contiguous segment: its leaf binds those bytes, and redaction replaces the
+/// whole range with one `REDACTED` token inside one literal string.
+pub(crate) fn display_word_groups(content: &[u8]) -> Vec<Vec<(usize, usize, WordKind)>> {
+    let mut out: Vec<Vec<(usize, usize, WordKind)>> = Vec::new();
+    for (strings, is_tj) in show_string_groups(content) {
+        let mut previous_ended_a_word = false;
+        let mut previous_word_end = 0usize;
+        let mut previous_kind = WordKind::Literal;
+        for (s, e, kind) in strings {
+            let (cs, ce) = (s + 1, e.saturating_sub(1));
+            let words = string_words(content, s, e, kind);
+            let starts_at_content_start = words.first().is_some_and(|(s, _, _)| *s == cs);
+            for (index, (ws, we, wkind)) in words.iter().enumerate() {
+                let joins = is_tj
+                    && index == 0
+                    && previous_ended_a_word
+                    && starts_at_content_start
+                    && previous_kind == WordKind::Literal
+                    && *wkind == WordKind::Literal
+                    && join_gap_is_safe(content, previous_word_end, cs);
+                if joins {
+                    if let Some(last) = out.last_mut() {
+                        last.push((*ws, *we, *wkind));
                     }
-                    let ws = i;
-                    while i < ce && !is_ws(content[i]) {
-                        i += 1;
-                    }
-                    words.push((ws, i, WordKind::Literal));
+                } else {
+                    out.push(vec![(*ws, *we, *wkind)]);
                 }
             }
+            previous_ended_a_word = words.last().is_some_and(|(_, we, _)| *we == ce);
+            previous_word_end = words.last().map_or(0, |(_, we, _)| *we);
+            previous_kind = words.last().map_or(WordKind::Literal, |(_, _, k)| *k);
         }
     }
-    words
+    out
+}
+
+/// Collapse each committed word group to one contiguous byte range. A group of
+/// one is unchanged; a joined TJ group spans from its first piece to its last.
+fn grouped_word_ranges(groups: &[Vec<(usize, usize, WordKind)>]) -> Vec<(usize, usize, WordKind)> {
+    groups
+        .iter()
+        .filter_map(|group| {
+            let first = group.first()?;
+            let last = group.last()?;
+            Some((
+                first.0,
+                last.1,
+                if group.len() == 1 {
+                    first.2
+                } else {
+                    WordKind::Literal
+                },
+            ))
+        })
+        .collect()
 }
 
 /// The bytes that replace a redacted word of `kind`, given its original length.
@@ -548,6 +666,9 @@ pub(crate) struct ContentObj {
     pub(crate) obj_id: u32,
     pub(crate) generation: u16,
     pub(crate) content: Vec<u8>,
+    /// One entry per committed word. A joined TJ word has several pieces.
+    pub(crate) pieces: Vec<Vec<(usize, usize, WordKind)>>,
+    /// One contiguous range per committed word, in `pieces` order.
     pub(crate) words: Vec<(usize, usize, WordKind)>,
 }
 
@@ -591,12 +712,14 @@ pub(crate) fn content_objects(
     let mut out = Vec::new();
     for (&obj_id, (generation, body)) in bodies {
         if let Some(content) = decode_content_stream(body, remaining) {
-            let words = word_ranges(&content);
+            let pieces = display_word_groups(&content);
+            let words = grouped_word_ranges(&pieces);
             if !words.is_empty() {
                 out.push(ContentObj {
                     obj_id,
                     generation: *generation,
                     content,
+                    pieces,
                     words,
                 });
             }
@@ -996,6 +1119,25 @@ pub(crate) fn word_text(bytes: &[u8], kind: WordKind) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Decoded text of one committed word (one or more TJ pieces), capped at
+/// [`WORD_TEXT_CHARS`]. Presentation only: the leaf is over the raw range.
+pub(crate) fn word_group_text(
+    content: &[u8],
+    group: &[(usize, usize, WordKind)],
+) -> Option<String> {
+    let mut out = String::new();
+    for &(s, e, kind) in group {
+        let part = word_text(&content[s..e], kind)?;
+        for c in part.chars() {
+            if out.len() >= WORD_TEXT_CHARS {
+                return Some(out);
+            }
+            out.push(c);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// Describe every committed segment of a `pdf-textrun` document for the producer
 /// UI (ADR-0029 Phase B-3, backend half).
 ///
@@ -1029,14 +1171,18 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
 
     // ── Range 1: words, ids `0..W-1` ──────────────────────────────────────────
     for co in &objs {
-        for &(s, e, kind) in &co.words {
+        for (word_index, &(s, e, _kind)) in co.words.iter().enumerate() {
+            let group = co
+                .pieces
+                .get(word_index)
+                .ok_or_else(|| malformed("word group missing from content object"))?;
             out.push(SegmentDescription {
                 segment_id: gidx,
                 kind: "word",
                 redactable: true,
                 obj_id: co.obj_id,
                 page: page_of.get(&co.obj_id).copied(),
-                text: word_text(&co.content[s..e], kind),
+                text: word_group_text(&co.content, group),
                 byte_length: (e - s) as u64,
             });
             gidx += 1;
@@ -1095,9 +1241,41 @@ mod tests {
     fn tokenizes_tj_array_words_with_kerning() {
         // TJ array: string fragments split into words; kerning numbers ignored.
         let c = b"BT (Hel) [(lo Wor) -20 (ld)] TJ ET";
-        // note: the lone (Hel) before '[' is its own pending group ended by TJ too
+        // note: the lone (Hel) before '[' is its own group ended by TJ too,
+        // and `Wor`/`ld` join because the array has no space at their boundary.
         let r = word_ranges(c);
-        assert_eq!(words_of(c, &r), vec![&b"Hel"[..], b"lo", b"Wor", b"ld"]);
+        assert_eq!(words_of(c, &r), vec![&b"Hel"[..], b"lo", b"Wor) -20 (ld"]);
+    }
+
+    #[test]
+    fn display_groups_join_tj_pieces_with_no_space() {
+        let c = b"BT /F1 12 Tf 72 720 Td [(Al) -15 (pha ) 30 (Beta)] TJ ET";
+        let groups = display_word_groups(c);
+        assert_eq!(groups.len(), 2, "{groups:?}");
+        assert_eq!(words_of(c, &groups[0]), vec![&b"Al"[..], b"pha"]);
+        assert_eq!(words_of(c, &groups[1]), vec![&b"Beta"[..]]);
+        // The committed word is the same group, including the kerning gap.
+        let committed = word_ranges(c);
+        assert_eq!(words_of(c, &committed), vec![&b"Al) -15 (pha"[..], b"Beta"]);
+    }
+
+    #[test]
+    fn a_non_kerning_tj_gap_keeps_pieces_separate() {
+        // A name or other operator between the strings is not a kerning gap.
+        // Joining would make redaction delete bytes the skeleton did not
+        // inspect, so the pieces stay separate.
+        let c = b"BT [(Al) /X (pha)] TJ ET";
+        let r = word_ranges(c);
+        assert_eq!(words_of(c, &r), vec![&b"Al"[..], b"pha"]);
+    }
+
+    #[test]
+    fn display_groups_keep_a_boundary_space() {
+        let c = b"BT [(Al) -15 ( pha)] TJ ET";
+        let groups = display_word_groups(c);
+        assert_eq!(groups.len(), 2, "{groups:?}");
+        assert_eq!(words_of(c, &groups[0]), vec![&b"Al"[..]]);
+        assert_eq!(words_of(c, &groups[1]), vec![&b"pha"[..]]);
     }
 
     #[test]
@@ -1574,6 +1752,26 @@ mod tests {
     }
 
     #[test]
+    fn describe_joins_tj_pieces_into_one_word() {
+        // `[(Al) -15 (pha ) 30 (Meadow)]` shows two words, not three pieces.
+        // The joined word's committed length includes the kerning gap, so the
+        // description, leaf and page box all describe the same one word.
+        let pdf = build_text_pdf(b"BT /F1 12 Tf 72 720 Td [(Al) -15 (pha ) 30 (Meadow)] TJ ET");
+        let m = PdfTextRunSegmenter.extract(&pdf, SECRET).unwrap();
+        let d = describe_segments(&pdf).unwrap();
+        let words: Vec<_> = d.iter().filter(|r| r.kind == "word").collect();
+        let committed_words = m.segments.iter().filter(|s| s.label.is_none()).count();
+        assert_eq!(words.len(), committed_words);
+        assert_eq!(words.len(), 2, "{words:?}");
+        assert_eq!(
+            words.iter().map(|r| r.text.as_deref()).collect::<Vec<_>>(),
+            [Some("Alpha"), Some("Meadow")]
+        );
+        assert_eq!(words[0].byte_length, b"Al) -15 (pha".len() as u64);
+        assert_eq!(words[1].byte_length, b"Meadow".len() as u64);
+    }
+
+    #[test]
     fn describe_decodes_hex_words_and_literal_escapes() {
         // The UI shows glyphs, not source bytes: a hex operand is one word whose
         // committed bytes are hex digits, and a literal word can carry `\(`
@@ -1628,7 +1826,7 @@ mod tests {
         // redaction-time detail. Asserted rather than argued: the module header
         // and `docs/plans/visual-box-redaction.md` both said the blocker was font
         // `/Widths`, which understated it.
-        let content: &[u8] = b"BT /F1 12 Tf 72 720 Td [(public) 0 (secret)] TJ ET";
+        let content: &[u8] = b"BT /F1 12 Tf 72 720 Td [(public ) 0 (secret)] TJ ET";
 
         // Exactly what `ContentObj::skeleton` does, over whatever content it is
         // handed — so the control and the variant are measured the same way.

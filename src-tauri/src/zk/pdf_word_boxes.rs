@@ -57,7 +57,7 @@ use crate::zk::pdf_syntax::{
     decoded_stream, dict_region, find, find_top_level, int_after, is_delim, is_ws, name_after,
     reals_after, refs_after,
 };
-use crate::zk::segment::pdf_textrun::{content_objects, word_text, WordKind};
+use crate::zk::segment::pdf_textrun::{content_objects, word_group_text, WordKind};
 use crate::zk::segment::pdf_xref::logical_objects;
 use crate::zk::segment::{SegmentError, MAX_INFLATE};
 
@@ -69,8 +69,12 @@ use crate::zk::segment::{SegmentError, MAX_INFLATE};
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WordBox {
-    /// Committed `segment_id` — the value a click toggles.
+    /// Committed `segment_id` for this word.
     pub(crate) segment_id: u32,
+    /// Every committed id this box covers. A joined TJ word is now one
+    /// segment, so this is normally `[segment_id]`; the plural wire field stays
+    /// so the client shape does not change.
+    pub(crate) segment_ids: Vec<u32>,
     /// Decoded text, `None` when the bytes are not printable text (same rule as
     /// `describe`).
     pub(crate) text: Option<String>,
@@ -143,7 +147,9 @@ pub(crate) fn page_word_boxes(
 
     // Word ids are positional: build them in exactly the order
     // `pdf_textrun::describe_segments` does (content object, then stream order),
-    // and increment across objects that are not on this page too.
+    // and increment across objects that are not on this page too. A joined TJ
+    // word is one id, but every piece start maps to it so the walk can place the
+    // whole word.
     let mut next_id = 0u32;
     for co in &objs {
         let on_page = page_of.get(&co.obj_id) == Some(&(page_num + 1));
@@ -152,13 +158,15 @@ pub(crate) fn page_word_boxes(
             continue;
         }
 
+        let base = next_id;
         let mut word_at: HashMap<usize, (usize, u32)> = HashMap::new();
-        let mut ids: Vec<(usize, usize, WordKind, u32)> = Vec::with_capacity(co.words.len());
-        for &(s, e, kind) in &co.words {
-            word_at.insert(s, (e, next_id));
-            ids.push((s, e, kind, next_id));
-            next_id += 1;
+        for (word_index, group) in co.pieces.iter().enumerate() {
+            let id = base + word_index as u32;
+            for &(s, e, _) in group {
+                word_at.insert(s, (e, id));
+            }
         }
+        next_id += co.words.len() as u32;
 
         let mut boxes: Vec<(u32, (f32, f32, f32, f32))> = Vec::new();
         let mut state = TextState::new(&fonts);
@@ -170,22 +178,47 @@ pub(crate) fn page_word_boxes(
             page_num + 1,
             &mut boxes,
         );
-        let mut placed: HashMap<u32, (f32, f32, f32, f32)> = boxes.into_iter().collect();
+        let mut placed: HashMap<u32, Vec<(f32, f32, f32, f32)>> = HashMap::new();
+        for (id, rect) in boxes {
+            placed.entry(id).or_default().push(rect);
+        }
 
-        for &(s, e, kind, id) in &ids {
-            match placed.remove(&id) {
-                Some((x, y, w, h)) => out.words.push(WordBox {
-                    segment_id: id,
-                    text: word_text(&co.content[s..e], kind),
-                    x,
-                    y,
-                    w,
-                    h,
-                }),
-                None => out.omitted += 1,
+        for (word_index, group) in co.pieces.iter().enumerate() {
+            let id = base + word_index as u32;
+            let Some(rects) = placed.remove(&id) else {
+                out.omitted += 1;
+                continue;
+            };
+            // A joined word needs a box for every piece. One missing width
+            // would otherwise produce a half-word box that misleads the click.
+            if rects.len() != group.len() {
+                out.omitted += 1;
+                continue;
             }
+            let mut left = f32::INFINITY;
+            let mut bottom = f32::INFINITY;
+            let mut right = f32::NEG_INFINITY;
+            let mut top = f32::NEG_INFINITY;
+            for (x, y, w, h) in rects {
+                left = left.min(x);
+                bottom = bottom.min(y);
+                right = right.max(x + w);
+                top = top.max(y + h);
+            }
+            out.words.push(WordBox {
+                segment_id: id,
+                segment_ids: vec![id],
+                text: word_group_text(&co.content, group),
+                x: left,
+                y: bottom,
+                w: right - left,
+                h: top - bottom,
+            });
         }
     }
+
+    // Keep the listing in committed segment-id order.
+    out.words.sort_by_key(|w| w.segment_id);
 
     // `describe_segments` emits words for every content object, including the
     // ones no page resolves; those ids are still counted above so the ids here
@@ -1845,6 +1878,26 @@ mod tests {
         let second = &page.words[1];
         assert_eq!(second.text.as_deref(), Some("SECRET"));
         assert!((second.x - 50.048).abs() < 0.001, "second x {}", second.x);
+    }
+
+    #[test]
+    fn tj_pieces_without_a_space_share_one_box() {
+        // `[(Al) -15 (pha)]` is now one committed word. The preview draws one
+        // box; the union width is `Al` + the +0.15 kerning step + `pha`.
+        let pdf = build_pdf_with_font(
+            b"BT /F1 10 Tf 1 0 0 1 20 50 Tm [(Al) -15 (pha)] TJ ET",
+            "0 0 200 100",
+            "0",
+            &helvetica_widths_font(),
+        );
+        let page = page_word_boxes(&pdf, 0).expect("parse").expect("page");
+        assert_eq!(page.words.len(), 1, "{:?}", page.words);
+        let word = &page.words[0];
+        assert_eq!(word.segment_id, 0);
+        assert_eq!(word.segment_ids, vec![0]);
+        assert_eq!(word.text.as_deref(), Some("Alpha"));
+        assert!((word.x - 20.0).abs() < 0.01, "x {}", word.x);
+        assert!((word.w - 25.15).abs() < 0.01, "w {}", word.w);
     }
 
     #[test]
