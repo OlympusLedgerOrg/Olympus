@@ -21,6 +21,11 @@ pub mod pdf_placement;
 // the object redaction staging flow.
 pub(crate) mod pdf_redaction_warnings;
 pub(crate) mod pdf_syntax;
+// ADR-0029 B-3 (backend half): committed word boxes for the producer preview.
+// Presentation only, and behind the word segmenter because it walks the same
+// content-stream word ranges that segmenter commits.
+#[cfg(feature = "textrun-segmenter")]
+pub(crate) mod pdf_word_boxes;
 pub mod poseidon;
 pub mod proof;
 // Format-agnostic redaction segment abstraction (ADR-0026 §2): the `Segmenter`

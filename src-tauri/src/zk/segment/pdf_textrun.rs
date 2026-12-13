@@ -544,11 +544,11 @@ fn malformed(detail: impl Into<String>) -> SegmentError {
 /// text words are excluded. Emitted in obj-id ascending order (BTreeMap), so the
 /// flattened word sequence — and thus each word's GLOBAL `segment_id` — is
 /// deterministic across `extract` and `apply_redaction`.
-struct ContentObj {
-    obj_id: u32,
-    generation: u16,
-    content: Vec<u8>,
-    words: Vec<(usize, usize, WordKind)>,
+pub(crate) struct ContentObj {
+    pub(crate) obj_id: u32,
+    pub(crate) generation: u16,
+    pub(crate) content: Vec<u8>,
+    pub(crate) words: Vec<(usize, usize, WordKind)>,
 }
 
 impl ContentObj {
@@ -584,7 +584,7 @@ impl ContentObj {
     }
 }
 
-fn content_objects(
+pub(crate) fn content_objects(
     bodies: &BTreeMap<u32, (u16, Vec<u8>)>,
     remaining: &mut usize,
 ) -> Vec<ContentObj> {
@@ -926,7 +926,7 @@ impl Segmenter for PdfTextRunSegmenter {
 ///
 /// `out` only ever receives `is_ascii_graphic()` bytes or a space, so it is pure
 /// ASCII and `out.len()` is its character count.
-fn word_text(bytes: &[u8], kind: WordKind) -> Option<String> {
+pub(crate) fn word_text(bytes: &[u8], kind: WordKind) -> Option<String> {
     let mut out = String::new();
     let push = |out: &mut String, c: u8| {
         if c.is_ascii_graphic() || c == b' ' {

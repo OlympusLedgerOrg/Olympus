@@ -55,7 +55,7 @@ struct UploadedDoc {
     shard_id: Option<String>,
 }
 
-fn decode_original(original_base64: &str) -> Result<Vec<u8>, ApiError> {
+pub(crate) fn decode_original(original_base64: &str) -> Result<Vec<u8>, ApiError> {
     STANDARD.decode(original_base64.trim()).map_err(|e| {
         err(
             StatusCode::UNPROCESSABLE_ENTITY,
