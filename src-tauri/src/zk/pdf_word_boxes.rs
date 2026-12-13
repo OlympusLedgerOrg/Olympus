@@ -1132,7 +1132,9 @@ fn walk(
             b'+' | b'-' | b'.' | b'0'..=b'9' => {
                 let (v, ni) = read_number(content, i);
                 if let Some(v) = v {
-                    ops.push(Operand::Num(v));
+                    // A number inside `[ ... ]` belongs to the array: `TJ`
+                    // kerning is one, and pushing it to `ops` dropped it.
+                    push_operand(&mut ops, &mut arrays, Operand::Num(v));
                 }
                 i = ni;
             }
@@ -1823,6 +1825,26 @@ mod tests {
         assert_eq!(second.text.as_deref(), Some("SECRET"));
         // 20 + Hello's 25 + the space that opens the second string.
         assert!((second.x - 50.0).abs() < 0.01, "second x {}", second.x);
+    }
+
+    #[test]
+    fn tj_applies_kerning_numbers_inside_the_array() {
+        // The lexer used to push every number straight to `ops`, so a number
+        // inside `[ ... ]` never reached the array and every `TJ` kern was
+        // dropped. `2.pdf` has `[(POSITIVE CHILDHOOD AL)-4.8(LIANCE, INC.)]`;
+        // use its real value here. `-4.8` moves the pen right by
+        // 4.8/1000 * 10 = 0.048 points, so SECRET starts at 50.048.
+        let pdf = build_pdf_with_font(
+            b"BT /F1 10 Tf 1 0 0 1 20 50 Tm [(Hello)-4.8( SECRET)] TJ ET",
+            "0 0 200 100",
+            "0",
+            &helvetica_widths_font(),
+        );
+        let page = page_word_boxes(&pdf, 0).expect("parse").expect("page");
+        assert_eq!(page.words.len(), 2, "{:?}", page.words);
+        let second = &page.words[1];
+        assert_eq!(second.text.as_deref(), Some("SECRET"));
+        assert!((second.x - 50.048).abs() < 0.001, "second x {}", second.x);
     }
 
     #[test]
