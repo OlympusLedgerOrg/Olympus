@@ -32,26 +32,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { getPageWords, type RedactionPageWords } from "../lib/api";
 import { bytesToBase64 } from "../lib/bytes";
+import { loadPdfDocument, type LoadedPdf, type PdfDocumentLike } from "../lib/pdfDocument";
 import { getStoredApiKey } from "../lib/storage";
 
 /** Width used before the container is measured (and in jsdom, which has no
  *  layout). 612pt is US Letter at scale 1. */
 const FALLBACK_WIDTH = 612;
-
-/** The slice of the pdf.js document proxy this component uses. */
-interface PdfDocumentLike {
-  numPages: number;
-  getPage(page: number): Promise<PdfPageLike>;
-}
-
-interface PdfPageLike {
-  getViewport(params: { scale: number }): { width: number; height: number };
-  render(params: {
-    canvas: HTMLCanvasElement;
-    canvasContext: CanvasRenderingContext2D;
-    viewport: unknown;
-  }): { promise: Promise<void> };
-}
 
 type DocState =
   | { status: "loading"; forBytes: Uint8Array }
@@ -101,23 +87,16 @@ export function PdfWordSelect({
   // ── Load the document once per file (worker torn down on change/unmount) ──
   useEffect(() => {
     let cancelled = false;
-    let destroy: (() => void) | undefined;
+    let loaded: LoadedPdf | undefined;
 
     (async () => {
       try {
-        const pdfjs = await import("pdfjs-dist");
-        // Same-origin worker URL; the Tauri CSP allows `self`, not `blob:`.
-        const workerUrl = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
-        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl.default;
-
-        // The worker may detach the buffer; hand over a copy so the caller's
-        // bytes (also used for hashing and the page-words request) survive.
-        const loadingTask = pdfjs.getDocument({ data: new Uint8Array(bytes) });
-        // v6: `destroy()` lives on the loading task, not the document proxy.
-        destroy = () => void loadingTask.destroy();
-        const doc = (await loadingTask.promise) as unknown as PdfDocumentLike;
-        if (cancelled) return;
-        setDocState({ status: "ready", forBytes: bytes, doc });
+        loaded = await loadPdfDocument(bytes);
+        if (cancelled) {
+          loaded.destroy();
+          return;
+        }
+        setDocState({ status: "ready", forBytes: bytes, doc: loaded.doc });
       } catch (e) {
         if (!cancelled) {
           setDocState({ status: "error", forBytes: bytes, message: messageOf(e) });
@@ -127,7 +106,7 @@ export function PdfWordSelect({
 
     return () => {
       cancelled = true;
-      destroy?.();
+      loaded?.destroy();
     };
   }, [bytes]);
 
