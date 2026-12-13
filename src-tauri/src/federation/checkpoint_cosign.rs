@@ -246,17 +246,6 @@ pub async fn checkpoint_cosign(
             "requester's pinned key is not on the roster",
         ));
     }
-    if pin.roster.len() > CHECKPOINT_QUORUM_V3_MAX_ROSTER {
-        // A legacy pin over the cap is evidence only: retained, never
-        // truncated, and never collected under until re-pinned in a later
-        // package step.
-        tracing::warn!(
-            checkpoint = %row.id,
-            roster = pin.roster.len(),
-            "federation: pinned checkpoint quorum roster is over the cap; not collecting"
-        );
-        return Ok(());
-    }
     if !pin.roster.contains(&local) {
         return Err(err(StatusCode::CONFLICT, "this node is not on the roster"));
     }
@@ -484,6 +473,16 @@ pub async fn collect_and_store_checkpoint_quorum(
             pin_checkpoint_quorum_v3(pool, row.id, threshold, &roster).await?
         }
     };
+    if pin.roster.len() > CHECKPOINT_QUORUM_V3_MAX_ROSTER {
+        // A legacy pin over the cap is evidence only: retained, never
+        // truncated, and never collected under until re-pinned.
+        tracing::warn!(
+            checkpoint = %row.id,
+            roster = pin.roster.len(),
+            "federation: pinned checkpoint quorum roster is over the cap; not collecting"
+        );
+        return Ok(());
+    }
     if !pin.roster.contains(&local) {
         // Peers refuse a request whose origin is off the roster.
         tracing::warn!(
