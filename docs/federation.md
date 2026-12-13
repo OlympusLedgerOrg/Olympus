@@ -304,7 +304,32 @@ unblocking. Equivocation events are persisted on the
 auto-block setting. Acceptance orders by tree size against the
 anchor; `signed_at` is claimed time and never orders acceptance.
 
-### Upgrading to wire v6 (migration runbook)
+### Upgrading to wire v7 (migration runbook)
+
+Wire v7 (checkpoint-quorum PR-5, ADR-0051) is a hard cutover like v6:
+mixed fleets partition until upgraded, v6 envelopes are refused by name
+with a reason naming witness approvals and required mode, and there is
+no dual-accept window. Approvals-on-wire is the change; acceptance
+semantics are unchanged for off/evidence mode. Sequence:
+
+1. **Deploy** the wire-v7 build to every peer as close together as
+   operations allow. Cross-version pulls fail with a clear
+   `wire_version` error rather than misparsing.
+2. **Stay in evidence mode first.** With `M >= 2` configured, confirm
+   approvals are actually collected and stored, monitor witness labels
+   show counted approvals reaching threshold, and bundle v8 exports
+   verify as `VALID_WITNESSED` against your witness pin.
+3. **Only then consider required mode**, per shard, with
+   operator-listed witnesses. An all-required federation cannot
+   bootstrap a quorum from nothing — a node cosigns only checkpoints
+   it has itself anchored — so witnesses must anchor in evidence/off
+   mode before required receivers can promote. Required mode prefers
+   stall over unwitnessed advance: watch `pending_witness_checkpoints`
+   in `GET /federation/status` after enabling it.
+4. **Bundles need no re-issue.** v8 is emitted; v7 bundles verify
+   witness-absent and v6 as UNANCHORED, never VALID.
+
+### Upgrading to wire v6 (historical runbook)
 
 Wire v6 is a hard cutover (decision D4): mixed fleets partition until
 upgraded, and there is no dual-accept window, because a window is a
@@ -376,7 +401,7 @@ upgrade in lockstep (a partial-upgrade federation will see all
 cross-version pulls fail with a clear "wire_version X not supported"
 error rather than silently misparsing).
 
-### Checkpoint co-signatures (ADR-0033)
+### Checkpoint co-signatures (ADR-0051; ADR-0033 historical)
 
 Peers can co-sign each other's checkpoints, so a checkpoint can carry M-of-N
 approvals from independent operators. Set

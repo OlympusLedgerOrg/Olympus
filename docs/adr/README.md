@@ -43,6 +43,7 @@ are valid history; new ADRs use the `ADR-NNNN-` form.
 | [ADR-0048](ADR-0048-post-quantum-archival-suite.md)                    | Post-quantum archival suite                                                        | Accepted (2026-12-06); implementation gated on readiness items |
 | [ADR-0049](ADR-0049-snapshot-consistency-proofs.md) | Snapshot-tree consistency proofs (frontier+suffix cover, OLY:SNAP:CONSISTENCY:V1) | Accepted (2026-12-12; wire v6 + bundle v7 formats frozen) |
 | [ADR-0050](ADR-0050-snapshot-tree-depth-32.md) | Snapshot tree depth 32 (2^32 records per shard) | Proposed (2026-12-12) |
+| [ADR-0051](ADR-0051-checkpoint-quorum-witness-layer.md) | Checkpoint quorum as a witness layer on anchored acceptance | Accepted (2026-12-13); implemented (PR-1…PR-5) |
 
 When adding an ADR: pick the next unused number, use the `ADR-NNNN-slug.md`
 naming form, include a Status line near the top, and add a row here in the
