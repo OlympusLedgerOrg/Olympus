@@ -1,7 +1,7 @@
 # ADR-0051: Checkpoint quorum as a witness layer on anchored acceptance
 
-- **Status:** Accepted (2026-12-13); implemented across checkpoint-quorum
-  PR-1…PR-5 (caps, trusted-witness anchor API, cosign responder policy,
+- **Status:** Accepted (2026-12-13); implemented (PR-1…PR-5)
+  across the checkpoint-quorum stack (caps, trusted-witness anchor API, cosign responder policy,
   evidence mode + bundle v8, required mode + wire v7). This ADR is the
   normative record for that stack; `docs/federation.md` §6 is the operator
   runbook and `docs/checkpoint-bundle-schema.md` the bundle contract.
