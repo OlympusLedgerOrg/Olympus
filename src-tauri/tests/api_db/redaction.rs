@@ -620,8 +620,9 @@ async fn page_words_caps_the_response_bytes_before_two_thousand_words() {
         "the byte budget must bite before the 2,000-word cap, and not before most \
          of the page; listed {listed}"
     );
-    // The budget is counted per entry; the array's own brackets and commas add
-    // one byte each, so allow that much slack.
+    // The budget counts the array's brackets and commas, so the array as sent
+    // fits 256 KiB. Re-encoding the parsed `Value` can print a coordinate with
+    // more digits than the wire did, so allow a little slack.
     let encoded = serde_json::to_vec(&body["words"]).expect("serialize words");
     assert!(
         encoded.len() <= 256 * 1024 + 4_096,
