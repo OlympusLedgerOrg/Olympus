@@ -426,6 +426,31 @@ for (const c of fixtures.cases) {
   );
   console.log("PASS  anchoring label disagreeing with consistency block is malformed");
 }
+// consistency.nodes is capped at 2 * SNAPSHOT_DEPTH (64): 64 get past the
+// count check (and fail later, on the proof), 65 are malformed.
+{
+  const c = fixtures.cases[0];
+  const key = b(fixtures.pq_public_key);
+  const pin = {
+    size: BigInt(c.anchor_pin.split(":")[0]),
+    root: b(c.anchor_pin.split(":")[1]),
+  };
+  const withNodes = (n) => {
+    const bundle = structuredClone(c.bundle);
+    bundle.consistency.nodes = Array(n).fill(c.bundle.consistency.nodes[0]);
+    return bundle;
+  };
+  try {
+    verifyBundle(withNodes(64), key, pin);
+  } catch (e) {
+    assert.ok(!e.message.includes("at most"), `64 nodes refused: ${e.message}`);
+  }
+  assert.throws(
+    () => verifyBundle(withNodes(65), key, pin),
+    (e) => e instanceof MalformedBundle && e.message.includes("at most 64 entries"),
+  );
+  console.log("PASS  consistency.nodes capped at 64");
+}
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log("PASS  CLI exit codes 0 / 1 / 2 / 3");
