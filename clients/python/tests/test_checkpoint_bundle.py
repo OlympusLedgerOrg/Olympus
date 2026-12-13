@@ -231,6 +231,12 @@ def test_witness_parse_caps_and_label_are_malformed():
             _v8_bundle(_witness(roster=[], approvals=[approval])),
             "witness.approvals must not outnumber roster members",
         ),
+        (
+            # Past Python's int() digit limit: refused by length, not a
+            # ValueError traceback.
+            _v8_bundle(_witness(threshold="9" * 4301)),
+            "witness.threshold must be a canonical decimal string",
+        ),
     ]
     for bundle, reason in malformed:
         with pytest.raises(MalformedBundle, match=re.escape(reason)):
@@ -291,3 +297,27 @@ def test_cli_witness_pin_malformed_exits_2(tmp_path, capsys):
         == 2
     )
     assert "witness pin witnesses must be a non-empty list" in capsys.readouterr().err
+
+
+def test_cli_witness_pin_not_utf8_exits_2(tmp_path, capsys):
+    from olympus_manifest.cli import main
+
+    pin = tmp_path / "witnesses.json"
+    pin.write_bytes(b'{"witnesses": ["\xff"]}')
+    assert (
+        main(
+            [
+                "verify-checkpoint",
+                "--bundle",
+                str(tmp_path / "missing.json"),
+                "--pq-public-key",
+                "ab" * 64,
+                "--witness-pin",
+                str(pin),
+                "--openssl",
+                "/usr/bin/openssl",
+            ]
+        )
+        == 2
+    )
+    assert "cannot read witness pin" in capsys.readouterr().err

@@ -141,3 +141,40 @@ fn bundle_v8_differential_fixtures() {
         .unwrap_or_else(|e| panic!("v8 differential fixture {path}: {e}"));
     run_fixtures(&raw);
 }
+
+#[test]
+fn empty_witness_roster_claiming_satisfied_is_malformed() {
+    // The schema allows an empty roster only as unsatisfied evidence with
+    // no approvals (evidence mode, no pin yet); Python and JavaScript
+    // refuse a satisfied label on it, and so must this verifier.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../test_vectors/checkpoint_bundle_v8_vectors.json"
+    );
+    let fixtures: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("v8 fixture")).unwrap();
+    let pinned = hex::decode(fixtures["pq_public_key"].as_str().unwrap()).unwrap();
+    let case = fixtures["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "v8 empty roster, evidence mode without a pin yet")
+        .expect("empty-roster fixture");
+    let pin = case["anchor_pin"]
+        .as_str()
+        .map(|v| parse_anchor_pin(v).expect("fixture pin parses"));
+    let mut bundle = case["bundle"].clone();
+    assert_eq!(bundle["witness"]["witness_status"], "unsatisfied");
+    bundle["witness"]["witness_status"] = "satisfied".into();
+    match verify_bundle_json(
+        &serde_json::to_string(&bundle).unwrap(),
+        &pinned,
+        pin,
+        WitnessOptions::default(),
+    ) {
+        Err(BundleError::Malformed(message)) => {
+            assert!(message.contains("empty witness roster"), "{message}")
+        }
+        other => panic!("satisfied label on an empty roster not refused: {other:?}"),
+    }
+}

@@ -230,6 +230,13 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
     let pool = PgPool::connect(&h.database_url).await.expect("pool");
     let shard = common::unique_id("monitor-cp");
     register_shard(h, &shard).await;
+    // Pin quorum off for this shard, so the `off` witness labels below hold
+    // whatever OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD the environment sets.
+    sqlx::query("UPDATE shards SET checkpoint_quorum_threshold_override = 1 WHERE shard_id = $1")
+        .bind(&shard)
+        .execute(&pool)
+        .await
+        .expect("pin the shard's quorum threshold to 1");
 
     // No checkpoint yet for this never-before-seen shard.
     let resp = h
@@ -272,7 +279,7 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
     assert_eq!(body["formatVersion"], "3");
     assert_eq!(body["shardId"], shard);
     assert_eq!(body["anchoring"], "unanchored");
-    // Evidence mode label: no quorum configured in this test, so the
+    // Evidence mode label: quorum is off for this shard, so the
     // stored-evidence witness label is off and asserts no satisfaction.
     assert_eq!(body["witness"]["witnessStatus"], "off");
     assert_eq!(body["witness"]["counted"], 0);

@@ -359,6 +359,13 @@ fn parse_witness_block(raw: &RawWitness) -> Result<WitnessEvidence, BundleError>
             ))
         }
     }
+    // An empty roster is evidence mode with no pin yet: nothing is carried
+    // and nothing can satisfy, so only the unsatisfied label fits.
+    if roster_size == 0 && raw.witness_status != "unsatisfied" {
+        return Err(malformed(
+            "an empty witness roster is only unsatisfied evidence with no approvals",
+        ));
+    }
     if roster_size > 0 && threshold as usize > roster_size {
         return Err(malformed(format!(
             "threshold_out_of_range: witness.threshold {threshold} exceeds the              distinct roster of {roster_size}"

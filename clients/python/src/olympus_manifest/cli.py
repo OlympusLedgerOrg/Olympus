@@ -69,7 +69,7 @@ def _verify_checkpoint(args: argparse.Namespace) -> int:
             witness_pin = parse_witness_pin_json(
                 Path(args.witness_pin).read_text(encoding="utf-8")
             )
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             print(
                 f"ERROR: cannot read witness pin {args.witness_pin}: {e}",
                 file=sys.stderr,
@@ -80,7 +80,7 @@ def _verify_checkpoint(args: argparse.Namespace) -> int:
             return 2
     try:
         text = Path(args.bundle).read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         print(f"ERROR: cannot read bundle {args.bundle}: {e}", file=sys.stderr)
         return 2
     try:

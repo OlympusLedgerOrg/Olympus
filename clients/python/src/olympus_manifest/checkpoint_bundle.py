@@ -105,8 +105,11 @@ def _lower_hex(value, name: str, chars: int) -> bytes:
 
 
 def _u64_string(value, name: str) -> int:
+    # 2^64 - 1 has 20 digits: refuse longer strings before int(), which
+    # raises a plain ValueError past Python's digit limit.
     if (
         not isinstance(value, str)
+        or len(value) > 20
         or not re.fullmatch(r"0|[1-9][0-9]*", value)
         or int(value) > _U64_MAX
     ):

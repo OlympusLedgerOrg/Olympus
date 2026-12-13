@@ -229,9 +229,16 @@ fn fail_canonicalization(error: CanonicalizationError) -> ExitCode {
 }
 
 /// Parse a `--witness-pin` file fail-closed: exactly
-/// `{"witnesses": [...]}` with at least one entry, each 128 lowercase
-/// hex characters, no duplicates. `Err` is the exit-2 message.
+/// `{"witnesses": [...]}` with the key appearing once and at least one
+/// entry, each 128 lowercase hex characters. `Err` is the exit-2 message.
 fn load_witness_pin(path: &Path) -> Result<Vec<[u8; 64]>, String> {
+    /// Rejects a repeated `"witnesses"` key, which `serde_json::Value`
+    /// would silently collapse to its last occurrence.
+    #[derive(serde::Deserialize)]
+    struct PinKeysOnce {
+        #[serde(rename = "witnesses")]
+        _witnesses: serde::de::IgnoredAny,
+    }
     let text = read_bounded_utf8(path, MAX_WITNESS_PIN_BYTES)?;
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("witness pin JSON: {e}"))?;
@@ -241,6 +248,7 @@ fn load_witness_pin(path: &Path) -> Result<Vec<[u8; 64]>, String> {
     if object.len() != 1 || !object.contains_key("witnesses") {
         return Err("witness pin must have exactly the key \"witnesses\"".to_owned());
     }
+    serde_json::from_str::<PinKeysOnce>(&text).map_err(|e| format!("witness pin JSON: {e}"))?;
     let entries = object["witnesses"]
         .as_array()
         .ok_or_else(|| "witness pin \"witnesses\" must be an array".to_owned())?;
@@ -354,3 +362,32 @@ fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
 /// paths and the consistency proof, and in v8 up to 16 hex witness
 /// approvals (~59 KiB each).
 const MAX_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::load_witness_pin;
+
+    fn pin_file(name: &str, contents: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "olympus-witness-pin-{}-{name}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, contents).expect("write witness pin");
+        path
+    }
+
+    #[test]
+    fn witness_pin_with_a_repeated_key_is_refused() {
+        let key = "ab".repeat(64);
+        let single = pin_file("single", &format!(r#"{{"witnesses": ["{key}"]}}"#));
+        assert_eq!(load_witness_pin(&single).expect("one key").len(), 1);
+        let repeated = pin_file(
+            "repeated",
+            &format!(r#"{{"witnesses": [], "witnesses": ["{key}"]}}"#),
+        );
+        let error = load_witness_pin(&repeated).expect_err("repeated key");
+        assert!(error.contains("duplicate field"), "{error}");
+        let _ = std::fs::remove_file(single);
+        let _ = std::fs::remove_file(repeated);
+    }
+}
