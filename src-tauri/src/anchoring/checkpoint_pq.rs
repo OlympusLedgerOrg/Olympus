@@ -162,8 +162,8 @@ pub(crate) fn sign_quorum_v3(
 }
 
 /// The local checkpoint public key, once the anchor cron has loaded it.
-/// Federation publishes it so peers can pin this node (wire v5).
-#[cfg(feature = "federation")]
+/// Federation publishes it so peers can pin this node (wire v5), and bundle
+/// export counts it as a trusted witness.
 pub(crate) fn local_public_key() -> Option<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]> {
     LOCAL_PUBLIC_KEY.get().copied()
 }
