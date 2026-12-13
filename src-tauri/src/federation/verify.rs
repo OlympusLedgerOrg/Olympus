@@ -122,8 +122,11 @@ fn verify_checkpoint(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), String>
         if proof.prior_size > cp.tree_size {
             return Err("consistency prior_size exceeds tree_size".to_owned());
         }
-        if proof.nodes.len() > 40 {
-            return Err("consistency proof carries more than 40 nodes".to_owned());
+        if proof.nodes.len() > 2 * SNAPSHOT_DEPTH {
+            return Err(format!(
+                "consistency proof carries more than {} nodes",
+                2 * SNAPSHOT_DEPTH
+            ));
         }
         decode_hash(&proof.digest, "consistency digest")?;
         for node in &proof.nodes {
@@ -1578,6 +1581,27 @@ mod tests {
         assert!(
             err.starts_with("checkpoint PQ signature must be"),
             "got: {err}"
+        );
+    }
+
+    #[test]
+    fn a_consistency_proof_may_carry_two_nodes_per_level() {
+        // Frontier plus suffix cover is at most 2 * SNAPSHOT_DEPTH (64)
+        // hashes at depth 32; one more is refused before any decoding.
+        let peer = pinned_peer();
+        let proof = |n: usize| super::super::checkpoint::ConsistencyWire {
+            prior_size: 0,
+            nodes: vec!["00".repeat(32); n],
+            digest: "00".repeat(32),
+        };
+        let mut full = signed_checkpoint();
+        full.consistency = Some(proof(2 * SNAPSHOT_DEPTH));
+        verify_checkpoint(&peer, &full).expect("64 nodes are within the cap");
+        let mut over = signed_checkpoint();
+        over.consistency = Some(proof(2 * SNAPSHOT_DEPTH + 1));
+        assert_eq!(
+            verify_checkpoint(&peer, &over).unwrap_err(),
+            "consistency proof carries more than 64 nodes"
         );
     }
 }

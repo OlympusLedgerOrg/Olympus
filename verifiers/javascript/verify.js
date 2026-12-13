@@ -395,8 +395,8 @@ function parseBundle(bundle) {
         "nodes",
         "digest",
       ]);
-      if (!Array.isArray(k.nodes) || k.nodes.length > 40) {
-        malformed("consistency.nodes must hold at most 40 entries");
+      if (!Array.isArray(k.nodes) || k.nodes.length > 2 * SNAPSHOT_DEPTH) {
+        malformed(`consistency.nodes must hold at most ${2 * SNAPSHOT_DEPTH} entries`);
       }
       consistency = {
         anchorSize: requireU64String(k.anchor_size, "consistency.anchor_size"),

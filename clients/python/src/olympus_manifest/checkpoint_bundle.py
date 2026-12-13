@@ -397,8 +397,9 @@ def verify_bundle(
                 "consistency",
                 ["anchor_size", "anchor_root", "nodes", "digest"],
             )
-            if not isinstance(k["nodes"], list) or len(k["nodes"]) > 40:
-                raise _malformed("consistency.nodes must hold at most 40 entries")
+            max_nodes = 2 * snapshot_tree.SNAPSHOT_DEPTH
+            if not isinstance(k["nodes"], list) or len(k["nodes"]) > max_nodes:
+                raise _malformed(f"consistency.nodes must hold at most {max_nodes} entries")
             consistency = (
                 _u64_string(k["anchor_size"], "consistency.anchor_size"),
                 _lower_hex(k["anchor_root"], "consistency.anchor_root", 64),

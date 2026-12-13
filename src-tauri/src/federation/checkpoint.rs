@@ -42,7 +42,7 @@ pub const WIRE_V5_REASON: &str = "federation wire v5 predates consistency-proof 
 pub struct ConsistencyWire {
     pub prior_size: u64,
     /// Ordered hex hashes: frontier cover of `[0, prior_size)` then
-    /// suffix cover of `[prior_size, tree_size)`, at most 40.
+    /// suffix cover of `[prior_size, tree_size)`, at most `2 * SNAPSHOT_DEPTH` (64).
     pub nodes: Vec<String>,
     /// `OLY:SNAP:CONSISTENCY:V1` envelope digest, 64 lowercase hex.
     pub digest: String,

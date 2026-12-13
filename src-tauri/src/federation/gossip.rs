@@ -351,8 +351,9 @@ async fn pull_checkpoint(
     Ok(Some(cp))
 }
 
-/// Cap on a peer's consistency-proof response body: at most 40 hex
-/// hashes plus framing, so 16 KiB is generous headroom.
+/// Cap on a peer's consistency-proof response body: at most 64 hex
+/// hashes (`2 * SNAPSHOT_DEPTH`) plus framing, about 4.4 KiB, so 16 KiB is
+/// generous headroom.
 const MAX_CONSISTENCY_PROOF_BYTES: usize = 16 * 1024;
 
 /// Fetch the consistency proof `prior_size -> size` for `shard_id` from

@@ -573,8 +573,11 @@ pub fn verify_bundle_json(
     let consistency = match &raw.consistency {
         None => None,
         Some(k) => {
-            if k.nodes.len() > 40 {
-                return Err(malformed("consistency.nodes must hold at most 40 entries"));
+            if k.nodes.len() > 2 * snapshot_tree::SNAPSHOT_DEPTH {
+                return Err(malformed(format!(
+                    "consistency.nodes must hold at most {} entries",
+                    2 * snapshot_tree::SNAPSHOT_DEPTH
+                )));
             }
             let mut nodes = Vec::with_capacity(k.nodes.len());
             for (i, n) in k.nodes.iter().enumerate() {

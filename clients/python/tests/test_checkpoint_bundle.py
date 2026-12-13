@@ -321,3 +321,25 @@ def test_cli_witness_pin_not_utf8_exits_2(tmp_path, capsys):
         == 2
     )
     assert "cannot read witness pin" in capsys.readouterr().err
+
+
+def test_consistency_nodes_are_capped_at_two_per_level():
+    # 64 nodes (2 * SNAPSHOT_DEPTH) get past the count check; 65 are
+    # malformed before any signature work, so this half needs no OpenSSL.
+    case = FIXTURES["cases"][0]
+    pinned = bytes.fromhex(FIXTURES["pq_public_key"])
+    pin = parse_anchor_pin(case["anchor_pin"])
+
+    def with_nodes(n):
+        bundle = copy.deepcopy(case["bundle"])
+        bundle["consistency"]["nodes"] = [case["bundle"]["consistency"]["nodes"][0]] * n
+        return bundle
+
+    with pytest.raises(MalformedBundle, match="at most 64 entries"):
+        verify_bundle(with_nodes(65), pinned, pin, openssl="unused")
+    openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
+    if openssl:
+        try:
+            verify_bundle(with_nodes(64), pinned, pin, openssl=openssl)
+        except (InvalidBundle, MalformedBundle) as err:
+            assert "at most" not in str(err)

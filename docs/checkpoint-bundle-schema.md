@@ -113,7 +113,7 @@ below; `verify.js` rejects a missing or extra key.
   "consistency": {
     "anchor_size": "<decimal: size the proof extends from>",
     "anchor_root": "<64 hex: root at anchor_size, carried as evidence>",
-    "nodes": ["<64 hex>", "... at most 40: frontier then suffix cover"],
+    "nodes": ["<64 hex>", "... at most 64: frontier then suffix cover"],
     "digest": "<64 hex: OLY:SNAP:CONSISTENCY:V1 envelope digest>"
   } | null,
   "witness": {
