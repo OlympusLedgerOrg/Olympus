@@ -1,19 +1,27 @@
 # SPDX-FileCopyrightText: 2026 Olympus Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Checkpoint bundle verification (schema v7, legacy v6): the Python leg
-of the bundle verdicts the JS (``verifiers/javascript/verify.js``) and
-Rust (``olympus_verifier::checkpoint_bundle``) verifiers implement
-identically (Phase 3 PR-5, decisions D8 + §10).
+"""Checkpoint bundle verification (schema v8, legacy v7/v6): the Python
+leg of the bundle verdicts the JS (``verifiers/javascript/verify.js``)
+and Rust (``olympus_verifier::checkpoint_bundle``) verifiers implement
+identically (Phase 3 PR-5, decisions D8 + §10; checkpoint-quorum PR-4
+evidence mode for the v8 witness block).
 
 VALID requires the caller's pinned SLH-DSA key, the caller's pinned
 anchor (size + root), a carried consistency anchor exactly matching that
 pin, and a proof folding from the pinned anchor to the signed root.
 Cryptography that verifies without anchoring is UNANCHORED — including
-every legacy v6 bundle, which carries no proof — never VALID. The
-carried anchor is evidence, not trust. ``signed_at_unix`` is
-signer-claimed time (Slice 3 H2); no verdict here shows the key was
-authorised at that time.
+every legacy v6 bundle, which carries no proof — never VALID, however
+many witnesses signed: witness satisfaction never substitutes for
+consistency anchoring. VALID_WITNESSED additionally requires the
+caller's witness pin to anchor the carried quorum approvals (threshold
+met, origin counted, a counted non-origin pinned witness, roster a
+subset of ``pinned ∪ {origin}``); with ``require_witness`` anything
+short of that on an anchored bundle is WITNESS_UNSATISFIED. Legacy v7
+bundles carry no witness block (witness ``absent``); a v8 ``witness:
+null`` is quorum ``off``. The carried anchor and roster are evidence,
+not trust. ``signed_at_unix`` is signer-claimed time (Slice 3 H2); no
+verdict here shows the key was authorised at that time.
 
 Signature checks shell out to a trusted OpenSSL 3.5+ (SLH-DSA and
 Ed25519); a backend failure raises
@@ -25,15 +33,20 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import checkpoint_quorum_v3 as quorum
 from . import checkpoint_v6 as v6
 from . import snapshot_tree
+from .hashing import b3, length_prefixed
 from .slh_dsa import verify_ed25519
 
+BUNDLE_SCHEMA_V8 = "olympus-checkpoint-bundle/v8"
 BUNDLE_SCHEMA_V7 = "olympus-checkpoint-bundle/v7"
 BUNDLE_SCHEMA_V6 = "olympus-checkpoint-bundle/v6"
+ROSTER_PIN_DOMAIN = b"OLY:CHECKPOINT:QUORUM:PIN:V1"
 _SHARD_ID = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
 _U64_MAX = (1 << 64) - 1
 
@@ -54,9 +67,16 @@ class AnchorPin:
 
 @dataclass(frozen=True)
 class BundleVerdict:
-    verdict: str  # "VALID" or "UNANCHORED"
+    # "VALID", "VALID_WITNESSED", "UNANCHORED" or "WITNESS_UNSATISFIED"
+    verdict: str
     reason: str | None
     lines: list[str]
+    # Verifier-computed witness status: "absent" (v6/v7), "off" (v8
+    # witness null), "legacy_oversized_roster", "satisfied" (anchored
+    # against the caller's witness pin), "unsatisfied" (pin supplied
+    # and not accepting, or approvals count below the threshold) or
+    # "unanchored" (no pin, approvals count to the threshold).
+    witness_status: str = "absent"
 
 
 def _malformed(msg: str) -> MalformedBundle:
@@ -85,8 +105,11 @@ def _lower_hex(value, name: str, chars: int) -> bytes:
 
 
 def _u64_string(value, name: str) -> int:
+    # 2^64 - 1 has 20 digits: refuse longer strings before int(), which
+    # raises a plain ValueError past Python's digit limit.
     if (
         not isinstance(value, str)
+        or len(value) > 20
         or not re.fullmatch(r"0|[1-9][0-9]*", value)
         or int(value) > _U64_MAX
     ):
@@ -126,14 +149,138 @@ def parse_bundle_json(text: str) -> dict:
     return bundle
 
 
+def roster_pin_id(threshold: int, roster) -> str:
+    """Identity of a pinned ``(threshold, roster)`` pair, as named in
+    verdicts: BLAKE3 over the pin domain, ``u32be(threshold)`` and each
+    roster key length-prefixed, in canonical (sorted, deduplicated)
+    order. Not a signature domain."""
+    members = sorted(set(roster))
+    return b3(
+        ROSTER_PIN_DOMAIN
+        + struct.pack(">I", threshold)
+        + b"".join(length_prefixed(key) for key in members)
+    ).hex()
+
+
+def parse_witness_pin_json(text: str) -> list[bytes]:
+    """Parse a witness pin file: exactly ``{"witnesses": ["<128
+    lowercase hex>", ...]}``, non-empty. Fail-closed: any deviation
+    raises :class:`MalformedBundle` (CLI exit 2)."""
+    pin = parse_bundle_json(text)
+    _object(pin, "witness pin", ["witnesses"])
+    witnesses = pin["witnesses"]
+    if not isinstance(witnesses, list) or not witnesses:
+        raise _malformed("witness pin witnesses must be a non-empty list")
+    return [
+        _lower_hex(w, f"witnesses[{i}]", 2 * v6.PUBLIC_KEY_LEN)
+        for i, w in enumerate(witnesses)
+    ]
+
+
+@dataclass(frozen=True)
+class _Witness:
+    threshold: int
+    roster: list[bytes]
+    approvals: list  # list[quorum.Approval]
+    label: str  # producer witness_status
+
+
+def _parse_witness(value) -> _Witness:
+    """Parse a non-null v8 witness block exactly, caps included.
+
+    The roster is sorted and deduplicated, approvals never outnumber
+    roster members, and ``legacy_oversized_roster`` holds exactly when
+    the roster exceeds the cap — retained evidence, never satisfiable.
+    An empty roster appears only with ``unsatisfied`` and no approvals
+    (evidence mode configured, no pin yet)."""
+    w = _object(
+        value, "witness", ["threshold", "roster", "approvals", "witness_status"]
+    )
+    label = w["witness_status"]
+    if label not in ("satisfied", "unsatisfied", "legacy_oversized_roster"):
+        raise _malformed(
+            'witness.witness_status must be "satisfied", "unsatisfied" '
+            'or "legacy_oversized_roster"'
+        )
+    threshold = _u64_string(w["threshold"], "witness.threshold")
+    if threshold < 2 or threshold > 0xFFFFFFFF:
+        raise _malformed("witness.threshold must satisfy 2 <= threshold <= 2^32 - 1")
+    if not isinstance(w["roster"], list):
+        raise _malformed("witness.roster must be a list")
+    roster = [
+        _lower_hex(k, f"witness.roster[{i}]", 2 * v6.PUBLIC_KEY_LEN)
+        for i, k in enumerate(w["roster"])
+    ]
+    if roster != sorted(set(roster)):
+        raise _malformed("witness.roster must be sorted and deduplicated")
+    if not isinstance(w["approvals"], list):
+        raise _malformed("witness.approvals must be a list")
+    if len(w["approvals"]) > len(roster):
+        raise _malformed("witness.approvals must not outnumber roster members")
+    if len(roster) > quorum.MAX_ROSTER and len(w["approvals"]) > quorum.MAX_ROSTER:
+        # Legacy evidence stays within the cap the store enforces.
+        raise _malformed(
+            f"a legacy witness block carries at most {quorum.MAX_ROSTER} approvals"
+        )
+    approvals = []
+    for i, entry in enumerate(w["approvals"]):
+        a = _object(entry, f"witness.approvals[{i}]", ["key_id_hex", "signature_hex"])
+        approvals.append(
+            quorum.Approval(
+                key_id=_lower_hex(a["key_id_hex"], f"witness.approvals[{i}].key_id_hex", 64),
+                signature=_lower_hex(
+                    a["signature_hex"],
+                    f"witness.approvals[{i}].signature_hex",
+                    2 * v6.SIGNATURE_LEN,
+                ),
+            )
+        )
+    oversized = len(roster) > quorum.MAX_ROSTER
+    if oversized != (label == "legacy_oversized_roster"):
+        raise _malformed(
+            "witness.witness_status legacy_oversized_roster holds exactly "
+            f"when the roster exceeds the cap of {quorum.MAX_ROSTER}"
+        )
+    if not roster:
+        if label != "unsatisfied" or approvals:
+            raise _malformed(
+                "an empty witness roster appears only with unsatisfied "
+                "and no approvals"
+            )
+    elif threshold > len(roster):
+        raise _malformed("witness.threshold must not exceed the roster size")
+    if roster and len(roster) < 2:
+        raise _malformed("witness.roster needs at least two distinct members")
+    return _Witness(threshold=threshold, roster=roster, approvals=approvals, label=label)
+
+
 def verify_bundle(
     bundle: dict,
     pinned_public_key: bytes,
     anchor_pin: AnchorPin | None = None,
     *,
+    witness_pin=None,
+    require_witness: bool = False,
     openssl: str | Path,
 ) -> BundleVerdict:
-    """Verify a parsed bundle; raise MalformedBundle/InvalidBundle."""
+    """Verify a parsed bundle; raise MalformedBundle/InvalidBundle.
+
+    ``witness_pin`` is the caller's trusted witness set (64-byte public
+    keys, non-empty when supplied — an empty pin fails closed with
+    ``ValueError``, never silently unanchored). ``require_witness``
+    makes an anchored bundle short of witness-satisfied
+    WITNESS_UNSATISFIED instead of VALID; it never upgrades an
+    UNANCHORED bundle."""
+    if witness_pin is not None:
+        witness_pin = list(witness_pin)
+        if not witness_pin or any(
+            not isinstance(k, bytes) or len(k) != v6.PUBLIC_KEY_LEN
+            for k in witness_pin
+        ):
+            raise ValueError(
+                "witness_pin must be a non-empty set of "
+                f"{v6.PUBLIC_KEY_LEN}-byte public keys"
+            )
     schema = bundle.get("schema")
     old = (
         re.fullmatch(r"olympus-checkpoint-bundle/v([1-5])", schema)
@@ -145,26 +292,15 @@ def verify_bundle(
             f"{schema} predates the BLAKE3 snapshot tree (ADR-0048 step 4): it binds a "
             "Poseidon root and Baby Jubjub signatures, which this verifier no longer checks"
         )
-    if schema not in (BUNDLE_SCHEMA_V7, BUNDLE_SCHEMA_V6):
+    if schema not in (BUNDLE_SCHEMA_V8, BUNDLE_SCHEMA_V7, BUNDLE_SCHEMA_V6):
         raise _malformed(f"unsupported bundle schema: {schema!r}")
     legacy = schema == BUNDLE_SCHEMA_V6
-    _object(
-        bundle,
-        "bundle",
-        ["schema", "checkpoint", "append", "digests", "pq_signature", "ed25519", "anchor_hash"]
-        if legacy
-        else [
-            "schema",
-            "anchoring",
-            "checkpoint",
-            "append",
-            "digests",
-            "pq_signature",
-            "ed25519",
-            "anchor_hash",
-            "consistency",
-        ],
-    )
+    keys = ["schema", "checkpoint", "append", "digests", "pq_signature", "ed25519", "anchor_hash"]
+    if not legacy:
+        keys += ["anchoring", "consistency"]
+    if schema == BUNDLE_SCHEMA_V8:
+        keys += ["witness"]
+    _object(bundle, "bundle", keys)
 
     c = _object(
         bundle["checkpoint"],
@@ -273,6 +409,13 @@ def verify_bundle(
                 _lower_hex(k["digest"], "consistency.digest", 64),
             )
 
+    # Witness evidence: absent on v6/v7, null (off) or an exact block
+    # on v8. Parsed (caps and label included) before any signature work.
+    witness = None
+    witness_absent = schema != BUNDLE_SCHEMA_V8
+    if not witness_absent and bundle["witness"] is not None:
+        witness = _parse_witness(bundle["witness"])
+
     lines: list[str] = []
     digests = v6.digests(checkpoint)
     for name, got in (
@@ -282,9 +425,9 @@ def verify_bundle(
     ):
         if stated[name] != got:
             raise InvalidBundle(
-                f"[1/5 digests] digests.{name} is not the digest of the checkpoint fields"
+                f"[1/6 digests] digests.{name} is not the digest of the checkpoint fields"
             )
-    lines.append(f"OK   [1/5 digests]    statement {digests.statement.hex()}")
+    lines.append(f"OK   [1/6 digests]    statement {digests.statement.hex()}")
     try:
         v6.verify_checkpoint(
             checkpoint,
@@ -297,66 +440,174 @@ def verify_bundle(
             openssl=openssl,
         )
     except v6.CheckpointV6Error as err:
-        raise InvalidBundle(f"[2/5 checkpoint] {err.code}: {err}") from err
+        raise InvalidBundle(f"[2/6 checkpoint] {err.code}: {err}") from err
     lines.append(
-        "OK   [2/5 checkpoint] append path and SLH-DSA-SHA2-256s signature "
+        "OK   [2/6 checkpoint] append path and SLH-DSA-SHA2-256s signature "
         f"under the pinned key {key_id.hex()}"
     )
     anchor = v6.anchor_hash(checkpoint, key_id, signature)
     if anchor != stated_anchor:
         raise InvalidBundle(
-            f"[3/5 anchor] recomputed {anchor.hex()}, bundle states {stated_anchor.hex()}"
+            f"[3/6 anchor] recomputed {anchor.hex()}, bundle states {stated_anchor.hex()}"
         )
-    lines.append(f"OK   [3/5 anchor]     BLAKE3 {anchor.hex()}")
+    lines.append(f"OK   [3/6 anchor]     BLAKE3 {anchor.hex()}")
     if ed_message != anchor:
-        raise InvalidBundle("[4/5 Ed25519] ed25519.message_hex is not the anchor digest")
+        raise InvalidBundle("[4/6 Ed25519] ed25519.message_hex is not the anchor digest")
     if not verify_ed25519(ed_pubkey, anchor, ed_signature, openssl=openssl):
-        raise InvalidBundle("[4/5 Ed25519] signature does not verify over the anchor digest")
-    lines.append(f"OK   [4/5 Ed25519]    signer {ed_pubkey.hex()}")
+        raise InvalidBundle("[4/6 Ed25519] signature does not verify over the anchor digest")
+    lines.append(f"OK   [4/6 Ed25519]    signer {ed_pubkey.hex()}")
     lines.append(
         f"shard {checkpoint.shard_id}, size {checkpoint.size}, "
         f"root {checkpoint.snapshot_root.hex()}, "
         f"signed_at_unix {checkpoint.signed_at_unix} (claimed-time)"
     )
 
+    # [5/6 consistency] Anchoring is decided before the witness verdict:
+    # UNANCHORED wins however many witnesses signed. A carried proof
+    # that mismatches the pin or does not fold is INVALID outright.
+    anchored = False
+    unanchored_reason = None
     if consistency is None:
-        if legacy:
-            reason = "legacy_v6_no_consistency_proof"
+        unanchored_reason = (
+            "legacy_v6_no_consistency_proof" if legacy else "no_consistency_proof"
+        )
+    elif anchor_pin is None:
+        unanchored_reason = "no_anchor_pin"
+    else:
+        anchor_size, anchor_root, nodes, digest = consistency
+        if anchor_pin.size != anchor_size or anchor_pin.root != anchor_root:
+            raise InvalidBundle(
+                f"[5/6 consistency] anchor_mismatch: carried anchor size {anchor_size} "
+                f"root {anchor_root.hex()} is not the pinned anchor size {anchor_pin.size} "
+                f"root {anchor_pin.root.hex()}"
+            )
+        try:
+            snapshot_tree.verify_consistency(
+                checkpoint.shard_id,
+                anchor_pin.size,
+                anchor_pin.root,
+                checkpoint.size,
+                checkpoint.snapshot_root,
+                nodes,
+                digest,
+            )
+        except snapshot_tree.SnapshotTreeError as err:
+            raise InvalidBundle(f"[5/6 consistency] {err.code}: {err}") from err
+        anchored = True
+        lines.append(
+            "OK   [5/6 consistency] proof folds from pinned anchor "
+            f"size {anchor_pin.size} root {anchor_pin.root.hex()}"
+        )
+
+    # [6/6 witness] The carried roster/approvals are evidence checked
+    # against the caller's witness pin; without a pin the status is
+    # unanchored (the producer label is still held to its count).
+    if witness_absent:
+        witness_status = "absent"
+        lines.append("OK   [6/6 witness]    absent (legacy bundle carries no witness block)")
+    elif witness is None:
+        witness_status = "off"
+        lines.append("OK   [6/6 witness]    off (quorum not configured)")
+    elif witness.label == "legacy_oversized_roster":
+        witness_status = "legacy_oversized_roster"
+        lines.append(
+            f"OK   [6/6 witness]    legacy_oversized_roster (roster "
+            f"{len(witness.roster)} over the cap of {quorum.MAX_ROSTER}; "
+            "evidence only, never satisfiable)"
+        )
+    elif not witness.roster:
+        # Evidence mode configured, no pin yet: nothing carried,
+        # nothing can satisfy.
+        witness_status = "unsatisfied"
+        lines.append(
+            f"OK   [6/6 witness]    unsatisfied (threshold "
+            f"{witness.threshold}, empty roster, no approvals, roster pin "
+            f"{roster_pin_id(witness.threshold, witness.roster)})"
+        )
+    else:
+        pin_id = roster_pin_id(witness.threshold, witness.roster)
+        try:
+            if witness_pin is not None:
+                outcome = quorum.verify_quorum_v3(
+                    checkpoint,
+                    key_id,
+                    witness.threshold,
+                    witness.roster,
+                    witness.approvals,
+                    witness_pin,
+                    openssl=openssl,
+                )
+                counted = outcome.valid_approvals
+                witness_status = "satisfied" if outcome.accepts else "unsatisfied"
+                detail = (
+                    f"counted {counted}/{witness.threshold}, trusted "
+                    f"{outcome.trusted_counted}, roster pin {pin_id}"
+                    + ("" if outcome.accepts else f", {outcome.rejection}")
+                )
+            else:
+                # No pin to anchor against: count (a producer satisfied
+                # label must at least count to the threshold), but
+                # counting is not acceptance — counted to the threshold
+                # is unanchored, below it unsatisfied.
+                count = quorum.count_quorum_v3_approvals_unanchored(
+                    checkpoint,
+                    key_id,
+                    witness.threshold,
+                    witness.roster,
+                    witness.approvals,
+                    openssl=openssl,
+                )
+                counted = count.valid_approvals
+                witness_status = (
+                    "unanchored" if counted >= witness.threshold else "unsatisfied"
+                )
+                detail = f"counted {counted}/{witness.threshold}, roster pin {pin_id}"
+        except quorum.CheckpointQuorumV3Error as err:
+            raise InvalidBundle(f"[6/6 witness] {err.code}: {err}") from err
+        if (
+            witness.label == "satisfied"
+            and counted is not None
+            and counted < witness.threshold
+        ):
+            raise InvalidBundle(
+                "[6/6 witness] witness_status_mismatch: producer labels "
+                f"the witness satisfied but only {counted} of "
+                f"{witness.threshold} approvals count"
+            )
+        lines.append(f"OK   [6/6 witness]    {witness_status} ({detail})")
+
+    # Verdict ladder: unanchored first, then witnessed, then a required
+    # witness short of satisfied, then plain anchored VALID.
+    if not anchored:
+        if unanchored_reason == "legacy_v6_no_consistency_proof":
             lines.append(
                 "UNANCHORED (signature valid; legacy v6 bundle carries no consistency proof)"
             )
-        else:
-            reason = "no_consistency_proof"
+        elif unanchored_reason == "no_consistency_proof":
             lines.append("UNANCHORED (signature valid; bundle carries no consistency proof)")
-        return BundleVerdict("UNANCHORED", reason, lines)
-    anchor_size, anchor_root, nodes, digest = consistency
-    if anchor_pin is None:
-        lines.append("UNANCHORED (signature valid; no anchor pin supplied)")
-        return BundleVerdict("UNANCHORED", "no_anchor_pin", lines)
-    if anchor_pin.size != anchor_size or anchor_pin.root != anchor_root:
-        raise InvalidBundle(
-            f"[5/5 consistency] anchor_mismatch: carried anchor size {anchor_size} "
-            f"root {anchor_root.hex()} is not the pinned anchor size {anchor_pin.size} "
-            f"root {anchor_pin.root.hex()}"
-        )
-    try:
-        snapshot_tree.verify_consistency(
-            checkpoint.shard_id,
-            anchor_pin.size,
-            anchor_pin.root,
-            checkpoint.size,
-            checkpoint.snapshot_root,
-            nodes,
-            digest,
-        )
-    except snapshot_tree.SnapshotTreeError as err:
-        raise InvalidBundle(f"[5/5 consistency] {err.code}: {err}") from err
-    lines.append(
-        "OK   [5/5 consistency] proof folds from pinned anchor "
-        f"size {anchor_pin.size} root {anchor_pin.root.hex()}"
+        else:
+            lines.append("UNANCHORED (signature valid; no anchor pin supplied)")
+        return BundleVerdict("UNANCHORED", unanchored_reason, lines, witness_status)
+    anchor_desc = (
+        f"signer {key_id.hex()}, shard {checkpoint.shard_id}, "
+        f"anchor size {anchor_pin.size} root {anchor_pin.root.hex()}"
     )
-    lines.append(
-        f"VALID (anchored: signer {key_id.hex()}, shard {checkpoint.shard_id}, "
-        f"anchor size {anchor_pin.size} root {anchor_pin.root.hex()})"
-    )
-    return BundleVerdict("VALID", None, lines)
+    if witness_status == "satisfied":
+        lines.append(
+            f"VALID_WITNESSED (anchored: {anchor_desc}, witness roster pin "
+            f"{roster_pin_id(witness.threshold, witness.roster)})"
+        )
+        return BundleVerdict("VALID_WITNESSED", None, lines, witness_status)
+    if require_witness:
+        reason = (
+            "witness_required_no_pin"
+            if witness_pin is None
+            else "witness_required_unsatisfied"
+        )
+        lines.append(
+            f"WITNESS_UNSATISFIED (anchored: {anchor_desc}; witness "
+            f"{witness_status}, required)"
+        )
+        return BundleVerdict("WITNESS_UNSATISFIED", reason, lines, witness_status)
+    lines.append(f"VALID (anchored: {anchor_desc})")
+    return BundleVerdict("VALID", None, lines, witness_status)

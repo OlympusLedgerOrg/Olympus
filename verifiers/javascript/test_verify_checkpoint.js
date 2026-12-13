@@ -6,7 +6,10 @@
  * Build a checkpoint bundle (legacy v6 shape) from the shared checkpoint vectors (the
  * checkpoint, append path and SLH-DSA signature all come from the producer
  * crate) and exercise verify.js: the CLI exit codes, and every check
- * rejecting a tampered bundle for its own reason.
+ * rejecting a tampered bundle for its own reason. The shared v8
+ * differential fixtures cover the witness ladder (VALID_WITNESSED,
+ * WITNESS_UNSATISFIED, grafted and legacy rosters) and the legacy v7/v6
+ * shapes.
  */
 "use strict";
 
@@ -124,6 +127,7 @@ assert.equal(bundle.anchor_hash.value_hex, v.digests.anchor_hash);
 const legacy = verifyBundle(bundle, pinned);
 assert.equal(legacy.verdict, "UNANCHORED");
 assert.equal(legacy.reason, "legacy_v6_no_consistency_proof");
+assert.equal(legacy.witness_status, "absent");
 console.log("PASS  legacy v6 bundle verifies as UNANCHORED, never VALID");
 
 function expectRejection(name, tamper, kind, needle, key = pinned) {
@@ -151,7 +155,7 @@ expectRejection(
 );
 expectRejection(
   "unknown schema",
-  (t) => ({ ...t, schema: "olympus-checkpoint-bundle/v8" }),
+  (t) => ({ ...t, schema: "olympus-checkpoint-bundle/v9" }),
   MalformedBundle,
   "unsupported bundle schema",
 );
@@ -218,13 +222,13 @@ expectRejection(
   "stated digest that the fields do not produce",
   (t) => ((t.digests.statement = "00".repeat(32)), t),
   VerificationFailure,
-  "[1/5 digests] digests.statement",
+  "[1/6 digests] digests.statement",
 );
 expectRejection(
   "relabelled shard with restated digests and a resealed anchor",
   (t) => sealAnchor(restateDigests(((t.checkpoint.shard_id = "other"), t))),
   VerificationFailure,
-  "[2/5 checkpoint] signature:invalid_signature",
+  "[2/6 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "moved signing time",
@@ -233,7 +237,7 @@ expectRejection(
       restateDigests(((t.checkpoint.signed_at_unix = String(base.signed_at_unix + 1)), t)),
     ),
   VerificationFailure,
-  "[2/5 checkpoint] signature:invalid_signature",
+  "[2/6 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "SMT root swapped",
@@ -244,13 +248,13 @@ expectRejection(
       ),
     ),
   VerificationFailure,
-  "[2/5 checkpoint] signature:invalid_signature",
+  "[2/6 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "append path direction flipped",
   (t) => ((t.append.append_bits[0] ^= 1), t),
   VerificationFailure,
-  "[2/5 checkpoint] append:index_mismatch",
+  "[2/6 checkpoint] append:index_mismatch",
 );
 expectRejection(
   "prior root changed",
@@ -259,50 +263,50 @@ expectRejection(
       restateDigests(((t.checkpoint.prior_root = flipHex(t.checkpoint.prior_root, 31)), t)),
     ),
   VerificationFailure,
-  "[2/5 checkpoint] append:prior_root_mismatch",
+  "[2/6 checkpoint] append:prior_root_mismatch",
 );
 expectRejection(
   "size zero",
   (t) => sealAnchor(restateDigests(((t.checkpoint.size = "0"), t))),
   VerificationFailure,
-  "[2/5 checkpoint] empty_checkpoint",
+  "[2/6 checkpoint] empty_checkpoint",
 );
 expectRejection(
   "PQ signature byte flipped",
   (t) =>
     sealAnchor(((t.pq_signature.signature_hex = flipHex(t.pq_signature.signature_hex, 100)), t)),
   VerificationFailure,
-  "[2/5 checkpoint] signature:invalid_signature",
+  "[2/6 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "pinned key is another key",
   (t) => t,
   VerificationFailure,
-  "[2/5 checkpoint] signature:key_id_mismatch",
+  "[2/6 checkpoint] signature:key_id_mismatch",
   new Uint8Array(64).fill(1),
 );
 expectRejection(
   "anchor digest changed",
   (t) => ((t.anchor_hash.value_hex = "00".repeat(32)), t),
   VerificationFailure,
-  "[3/5 anchor]",
+  "[3/6 anchor]",
 );
 expectRejection(
   "Ed25519 signs a different message",
   (t) => ((t.ed25519.message_hex = "00".repeat(32)), t),
   VerificationFailure,
-  "[4/5 Ed25519] ed25519.message_hex",
+  "[4/6 Ed25519] ed25519.message_hex",
 );
 expectRejection(
   "Ed25519 signature byte flipped",
   (t) => ((t.ed25519.signature_hex = flipHex(t.ed25519.signature_hex, 0)), t),
   VerificationFailure,
-  "[4/5 Ed25519] signature does not verify",
+  "[4/6 Ed25519] signature does not verify",
 );
 
 // The CLI maps the verdicts to exit codes.
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "olympus-bundle-v6-"));
-function cli(b_, key = base.trusted_public_key) {
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "olympus-bundle-v8-"));
+function cli(b_, key = base.trusted_public_key, extra = []) {
   const file = path.join(tmp, `b${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify(b_));
   try {
@@ -315,13 +319,14 @@ function cli(b_, key = base.trusted_public_key) {
         file,
         "--pq-public-key",
         key,
+        ...extra,
       ],
       { stdio: "pipe" },
     );
-    return { status: 0, out: out.toString() };
+    return { status: 0, out: out.toString(), err: "" };
   } catch (e) {
     if (typeof e.status !== "number") throw e;
-    return { status: e.status, err: e.stderr.toString() };
+    return { status: e.status, out: e.stdout.toString(), err: e.stderr.toString() };
   }
 }
 assert.equal(cli(bundle).status, 3); // legacy v6: UNANCHORED
@@ -386,11 +391,12 @@ assert.deepStrictEqual(parseBundleJson('{"a":"x\\"y","b":[1,-2.5e3,true,null]}')
 });
 console.log("PASS  strict bundle JSON parser (duplicates at any depth)");
 
-// Shared differential fixtures: verdict, exit code and reason must agree
-// across the JS, Rust and Python bundle verifiers (Phase 3 PR-5).
+// Shared differential fixtures: verdict, exit code, reason and witness
+// status must agree across the JS, Rust and Python bundle verifiers
+// (checkpoint-quorum PR-4).
 const fixtures = JSON.parse(
   fs.readFileSync(
-    path.join(__dirname, "../test_vectors/checkpoint_bundle_v7_vectors.json"),
+    path.join(__dirname, "../test_vectors/checkpoint_bundle_v8_vectors.json"),
     "utf8",
   ),
 );
@@ -402,16 +408,26 @@ for (const c of fixtures.cases) {
           size: BigInt(c.anchor_pin.split(":")[0]),
           root: b(c.anchor_pin.split(":")[1]),
         };
+  const witnessOptions = {
+    pin: c.witness_pin === null ? null : c.witness_pin.map(b),
+    require: c.require_witness,
+  };
   if (c.expect_verdict === "INVALID") {
     assert.throws(
-      () => verifyBundle(c.bundle, b(fixtures.pq_public_key), pin),
+      () => verifyBundle(c.bundle, b(fixtures.pq_public_key), pin, witnessOptions),
       (e) => e instanceof VerificationFailure && e.message.includes(c.expect_reason),
       c.name,
     );
   } else {
-    const r = verifyBundle(c.bundle, b(fixtures.pq_public_key), pin);
+    const r = verifyBundle(c.bundle, b(fixtures.pq_public_key), pin, witnessOptions);
     assert.equal(r.verdict, c.expect_verdict, c.name);
     assert.equal(r.reason, c.expect_reason, c.name);
+    assert.equal(r.witness_status, c.expect_witness_status, c.name);
+    // The witness line travels with every verdict, UNANCHORED included.
+    assert.ok(
+      r.lines.some((line) => line.includes("witness")),
+      `${c.name}: witness line missing`,
+    );
   }
   console.log(`PASS  differential fixture: ${c.name}`);
 }
@@ -425,6 +441,128 @@ for (const c of fixtures.cases) {
     (e) => e instanceof MalformedBundle && e.message.includes("anchoring label disagrees"),
   );
   console.log("PASS  anchoring label disagreeing with consistency block is malformed");
+}
+
+// Witness block shape: the producer label must agree with the roster, and
+// the roster is canonical. Each mutation is malformed before any
+// signature is checked.
+{
+  const witnessed = fixtures.cases.find((c) => c.expect_verdict === "VALID_WITNESSED");
+  const anchorPin = {
+    size: BigInt(witnessed.anchor_pin.split(":")[0]),
+    root: b(witnessed.anchor_pin.split(":")[1]),
+  };
+  const witnessPin = witnessed.witness_pin.map(b);
+  const expectWitnessMalformed = (name, mutate, needle) => {
+    const t = structuredClone(witnessed.bundle);
+    mutate(t.witness);
+    assert.throws(
+      () => verifyBundle(t, pinned, anchorPin, { pin: witnessPin }),
+      (e) => e instanceof MalformedBundle && e.message.includes(needle),
+      name,
+    );
+    console.log(`PASS  ${name}`);
+  };
+  expectWitnessMalformed(
+    "witness roster out of canonical order",
+    (w) => w.roster.reverse(),
+    "sorted and deduplicated",
+  );
+  expectWitnessMalformed(
+    "witness roster of one",
+    (w) => {
+      w.roster = w.roster.slice(0, 1);
+      w.approvals = w.approvals.slice(0, 1);
+    },
+    "at least two members",
+  );
+  expectWitnessMalformed(
+    "witness threshold of one",
+    (w) => (w.threshold = "1"),
+    "witness.threshold",
+  );
+  expectWitnessMalformed(
+    "witness threshold above the roster",
+    (w) => (w.threshold = "4"),
+    "witness.threshold",
+  );
+  expectWitnessMalformed(
+    "legacy label on a roster within the cap",
+    (w) => (w.witness_status = "legacy_oversized_roster"),
+    "requires a roster over the cap",
+  );
+  expectWitnessMalformed(
+    "more approvals than roster members",
+    (w) => w.approvals.push(w.approvals[0], w.approvals[0]),
+    "must not outnumber roster members",
+  );
+  expectWitnessMalformed(
+    "empty roster claiming satisfied",
+    (w) => {
+      w.roster = [];
+      w.approvals = [];
+    },
+    "empty witness roster",
+  );
+  // A v8 bundle without the witness key is malformed, not witness absent.
+  const noWitness = structuredClone(witnessed.bundle);
+  delete noWitness.witness;
+  assert.throws(
+    () => verifyBundle(noWitness, pinned, anchorPin),
+    (e) => e instanceof MalformedBundle && e.message.includes("exactly the keys"),
+  );
+  console.log("PASS  v8 bundle without a witness key is malformed");
+  // Consistency unanchored outranks a required witness: UNANCHORED, with
+  // the satisfied witness line included, never WITNESS_UNSATISFIED.
+  const unanchored = fixtures.cases.find(
+    (c) => c.name === "v8 unanchored consistency, satisfied witness",
+  );
+  const r = verifyBundle(unanchored.bundle, pinned, anchorPin, {
+    pin: witnessPin,
+    require: true,
+  });
+  assert.equal(r.verdict, "UNANCHORED");
+  assert.equal(r.witness_status, "satisfied");
+  console.log("PASS  unanchored consistency outranks a required witness");
+
+  // The CLI witness pin file: VALID_WITNESSED names both anchors, a
+  // required witness without a pin exits 3, and a malformed or empty pin
+  // file fails closed with exit 2.
+  const pinFile = path.join(tmp, "witnesses.json");
+  fs.writeFileSync(pinFile, JSON.stringify({ witnesses: witnessed.witness_pin }));
+  const witnessedCli = cli(witnessed.bundle, base.trusted_public_key, [
+    "--anchor",
+    witnessed.anchor_pin,
+    "--witness-pin",
+    pinFile,
+  ]);
+  assert.equal(witnessedCli.status, 0);
+  assert.match(witnessedCli.out, /VALID_WITNESSED \(anchored: .*anchor size 4 root [0-9a-f]{64}; witness: roster pin [0-9a-f]{64}, threshold 2, trusted counted 1\)/);
+  console.log("PASS  CLI --witness-pin prints VALID_WITNESSED naming both anchors");
+  const requiredNoPin = cli(witnessed.bundle, base.trusted_public_key, [
+    "--anchor",
+    witnessed.anchor_pin,
+    "--require-witness",
+  ]);
+  assert.equal(requiredNoPin.status, 3);
+  assert.match(requiredNoPin.out, /WITNESS_UNSATISFIED .*witness_required_no_pin/);
+  console.log("PASS  CLI --require-witness without a pin exits 3");
+  for (const [name, contents] of [
+    ["empty witness pin file", JSON.stringify({ witnesses: [] })],
+    ["witness pin file with a short key", JSON.stringify({ witnesses: ["ab".repeat(32)] })],
+    ["witness pin file that is not JSON", "not json"],
+  ]) {
+    fs.writeFileSync(pinFile, contents);
+    const bad = cli(witnessed.bundle, base.trusted_public_key, [
+      "--anchor",
+      witnessed.anchor_pin,
+      "--witness-pin",
+      pinFile,
+    ]);
+    assert.equal(bad.status, 2, name);
+    assert.match(bad.err, /--witness-pin|cannot read witness pin/, name);
+    console.log(`PASS  CLI ${name} fails closed with exit 2`);
+  }
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });
