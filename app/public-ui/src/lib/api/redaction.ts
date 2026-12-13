@@ -309,6 +309,91 @@ export function describeRedaction(
   });
 }
 
+// ─── Word boxes for the page preview (preview plan P2) ────────────────────────
+
+/**
+ * One committed word's click target on its page.
+ *
+ * Mirrors the Rust `zk::pdf_word_boxes::WordBox` (`#[serde(rename_all =
+ * "camelCase")]`). Presentation only: the box tells a human where to click, and
+ * the id is the committed segment id the server resolved — the frontend never
+ * derives an id from a position or an index (ADR-0029, Security & invariants).
+ */
+export interface RedactionWordBox {
+  /** Committed `segment_id` — the id the redact call takes. */
+  segmentId: number;
+  /** Decoded word text, or null when the bytes do not decode to printable
+   *  text; show the id in that case. */
+  text: string | null;
+  /** Left edge in normalized page space (ADR-0037). */
+  x: number;
+  /** Distance from the **bottom** of the displayed page. */
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Response from POST /redaction/page-words — one page's word boxes.
+ *
+ * Coordinates are ADR-0037 normalized page space: origin at the bottom-left of
+ * the page as displayed, y upwards, `/Rotate` already applied, every box finite
+ * and clipped to the page. On a canvas of width `W` rendered at
+ * `scale = W / pageWidth`: `left = x * scale`, `top = (pageHeight - y - h) * scale`.
+ */
+export interface RedactionPageWords {
+  contentHash: string;
+  /** Decimal manifest version digest, for parity with `/redaction/page-objects`. */
+  manifestVersion: string;
+  /** Zero-based page index echoed back. */
+  pageNum: number;
+  /** Normalized page width (post-`/Rotate`). */
+  pageWidth: number;
+  /** Normalized page height (post-`/Rotate`). */
+  pageHeight: number;
+  /** Rotation applied to reach this frame: 0, 90, 180 or 270. */
+  rotation: number;
+  words: RedactionWordBox[];
+  /** Words on this page with no box because their font metrics could not be
+   *  resolved. They stay selectable from the word list; the preview cannot
+   *  point at them (a guess could point at the wrong word). */
+  omitted: number;
+  /** The page hit the word/size cap; boxes after the cap are absent. */
+  truncated: boolean;
+}
+
+/**
+ * Fetch one page's word boxes so the operator can click the word on the page.
+ *
+ * POST /redaction/page-words — takes the original bytes (base64), the committed
+ * `content_hash`, and a **zero-based** `page_num`. The server re-derives the
+ * boxes from the committed bytes and returns the committed segment ids with
+ * them; nothing here is persisted or part of the commitment. Requires `redact`,
+ * `write`, `ingest`, or `admin` scope. Only `pdf-textrun` documents have word
+ * boxes; every other format answers 422.
+ */
+export function getPageWords(
+  originalBase64: string,
+  contentHash: string,
+  pageNum: number,
+  apiKey?: string,
+  selector: RedactionManifestSelector = {},
+): Promise<RedactionPageWords> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (apiKey?.trim()) headers["X-API-Key"] = apiKey.trim();
+  return apiFetch<RedactionPageWords>("/redaction/page-words", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      content_hash: contentHash,
+      original_base64: originalBase64,
+      page_num: pageNum,
+      ...(selector.originalRoot?.trim() ? { original_root: selector.originalRoot.trim() } : {}),
+      ...(selector.shardId?.trim() ? { shard_id: selector.shardId.trim() } : {}),
+    }),
+  });
+}
+
 // ─── Olympus-owned redaction (producer side) ──────────────────────────────────
 
 /**

@@ -1270,27 +1270,30 @@ fn apply(
         }
         b"TJ" => {
             if let Some(arr) = last_array(ops) {
-                let mut total = 0.0f32;
-                let mut known = true;
+                // Each element starts where the previous one ended. Advancing
+                // only after the whole array would place every string after the
+                // first at the array's start — real files split one line into
+                // several strings (e.g. `[(POSITIVE CHILDHOOD AL)-4.8(LIANCE,
+                // INC.)]`), so the boxes would overlap the line's first words.
                 for item in arr {
                     match item {
                         Operand::Str(s) => {
-                            match show(state, *s, content, word_at, frame, page, out) {
-                                Some(adv) => total += adv,
-                                None => {
-                                    known = false;
-                                    break;
+                            if let Some(adv) = show(state, *s, content, word_at, frame, page, out) {
+                                if !state.drift {
+                                    state.tm = mul(translate(adv, 0.0), state.tm);
                                 }
+                            } else {
+                                break;
                             }
                         }
                         Operand::Num(n) if state.size != 0.0 => {
-                            total -= (n / 1000.0) * state.size * state.th;
+                            let adj = -(n / 1000.0) * state.size * state.th;
+                            if !state.drift {
+                                state.tm = mul(translate(adj, 0.0), state.tm);
+                            }
                         }
                         _ => {}
                     }
-                }
-                if known && !state.drift {
-                    state.tm = mul(translate(total, 0.0), state.tm);
                 }
             }
         }
@@ -1799,6 +1802,27 @@ mod tests {
         assert_eq!(second.text.as_deref(), Some("SECRET"));
         assert!((second.x - 50.0).abs() < 0.01, "x {}", second.x);
         assert!((second.w - 30.0).abs() < 0.01, "w {}", second.w);
+    }
+
+    #[test]
+    fn tj_advances_between_strings_on_one_line() {
+        // Producers split one line into several show strings: `2.pdf` has
+        // `[(POSITIVE CHILDHOOD AL)-4.8(LIANCE, INC.)] TJ`. Each string must
+        // start where the previous one ended, not at the line's origin.
+        let pdf = build_pdf_with_font(
+            b"BT /F1 10 Tf 1 0 0 1 20 50 Tm [(Hello)( SECRET)] TJ ET",
+            "0 0 200 100",
+            "0",
+            &helvetica_widths_font(),
+        );
+        let page = page_word_boxes(&pdf, 0).expect("parse").expect("page");
+        assert_eq!(page.words.len(), 2, "{:?}", page.words);
+        let (hello, second) = (&page.words[0], &page.words[1]);
+        assert_eq!(hello.text.as_deref(), Some("Hello"));
+        assert!((hello.x - 20.0).abs() < 0.01, "hello x {}", hello.x);
+        assert_eq!(second.text.as_deref(), Some("SECRET"));
+        // 20 + Hello's 25 + the space that opens the second string.
+        assert!((second.x - 50.0).abs() < 0.01, "second x {}", second.x);
     }
 
     #[test]
