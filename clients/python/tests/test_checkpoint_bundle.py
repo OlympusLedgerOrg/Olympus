@@ -8,6 +8,7 @@ Every case needs the SLH-DSA + Ed25519 signature legs, so the suite runs
 only when ``OLYMPUS_TEST_OPENSSL`` names an OpenSSL 3.5+ executable.
 """
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 from olympus_manifest.checkpoint_bundle import (
     InvalidBundle,
+    MalformedBundle,
     parse_anchor_pin,
     verify_bundle,
 )
@@ -42,3 +44,25 @@ def test_bundle_v7_differential_fixtures():
             result = verify_bundle(case["bundle"], pinned, pin, openssl=openssl)
             assert result.verdict == case["expect_verdict"], case["name"]
             assert result.reason == case["expect_reason"], case["name"]
+
+
+def test_consistency_nodes_are_capped_at_two_per_level():
+    # 64 nodes (2 * SNAPSHOT_DEPTH) get past the count check; 65 are
+    # malformed before any signature work, so this half needs no OpenSSL.
+    case = FIXTURES["cases"][0]
+    pinned = bytes.fromhex(FIXTURES["pq_public_key"])
+    pin = parse_anchor_pin(case["anchor_pin"])
+
+    def with_nodes(n):
+        bundle = copy.deepcopy(case["bundle"])
+        bundle["consistency"]["nodes"] = [case["bundle"]["consistency"]["nodes"][0]] * n
+        return bundle
+
+    with pytest.raises(MalformedBundle, match="at most 64 entries"):
+        verify_bundle(with_nodes(65), pinned, pin, openssl="unused")
+    openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
+    if openssl:
+        try:
+            verify_bundle(with_nodes(64), pinned, pin, openssl=openssl)
+        except (InvalidBundle, MalformedBundle) as err:
+            assert "at most" not in str(err)
