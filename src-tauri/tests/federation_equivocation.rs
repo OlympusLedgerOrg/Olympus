@@ -673,13 +673,16 @@ async fn checkpoint_quorum_approvals_need_a_pin_and_store_once_per_signer() {
     let err = store_checkpoint_quorum_approvals_v3(&pool, id, &[approval(1)])
         .await
         .expect_err("approval without a pin");
-    assert_eq!(
-        constraint_of(&err).as_deref(),
-        Some("checkpoint_quorum_approvals_v3_checkpoint_id_fkey"),
+    // The store reports a database refusal as text, so match the
+    // constraint by the name PostgreSQL puts in its message.
+    assert!(
+        err.contains("\"checkpoint_quorum_approvals_v3_checkpoint_id_fkey\""),
         "{err}"
     );
 
-    pin_checkpoint_quorum_v3(&pool, id, 2, &[[1u8; 64], [2u8; 64]])
+    // Three members, so the short-signature insert below stays under the
+    // roster cap trigger (migration 0076) and reaches the signature CHECK.
+    pin_checkpoint_quorum_v3(&pool, id, 2, &[[1u8; 64], [2u8; 64], [3u8; 64]])
         .await
         .expect("pin");
     store_checkpoint_quorum_approvals_v3(&pool, id, &[approval(2), approval(1), approval(2)])

@@ -5,6 +5,8 @@
 leg) using a trusted OpenSSL 3.5+ executable."""
 
 import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Union
@@ -141,6 +143,7 @@ _SBT_KEY_DOMAIN = b"OLY:SBT:PQ:KEY:V1"
 _SBT_ISSUE_CONTEXT = b"OLY:SBT:PQ:ISSUE:V1"
 _SBT_REVOKE_CONTEXT = b"OLY:SBT:PQ:REVOKE:V1"
 _SBT_QUORUM_CONTEXT = b"OLY:SBT:QUORUM:V3"
+SBT_QUORUM_V3_MAX_ROSTER = 10
 _SUITE_LP = len(_CHECKPOINT_SUITE).to_bytes(4, "big") + _CHECKPOINT_SUITE
 
 
@@ -178,8 +181,9 @@ def sbt_pq_revoke_message(key_id: bytes, commit_id: bytes, revoked_at_unix: int)
 def sbt_quorum_v3_message(claim_id: bytes, threshold: int, roster: list) -> bytes:
     """The OLY:SBT:QUORUM:V3 approval (ADR-0048 Quorum approvals).
 
-    The roster is deduplicated and sorted. A threshold outside 2..=N, or fewer
-    than two distinct keys, raises ValueError as the producer refuses it.
+    The roster is deduplicated and sorted. A threshold outside 2..=N, fewer
+    than two distinct keys, or more than ``SBT_QUORUM_V3_MAX_ROSTER`` distinct
+    keys raises ValueError as the producer refuses it.
     """
     _require(claim_id, 32, "claim_id")
     for key in roster:
@@ -187,7 +191,12 @@ def sbt_quorum_v3_message(claim_id: bytes, threshold: int, roster: list) -> byte
     members = sorted(set(roster))
     if len(members) < 2:
         raise ValueError("SBT quorum roster needs two distinct members")
-    if not 2 <= threshold <= len(members):
+    if len(members) > SBT_QUORUM_V3_MAX_ROSTER:
+        raise ValueError(
+            f"SBT quorum roster has {len(members)} distinct members, "
+            f"over the maximum of {SBT_QUORUM_V3_MAX_ROSTER}"
+        )
+    if type(threshold) is not int or not 2 <= threshold <= len(members):
         raise ValueError(f"SBT quorum threshold {threshold} is outside 2..={len(members)}")
     body = b"".join(_SUITE_LP + len(key).to_bytes(4, "big") + key for key in members)
     return blake3(
@@ -234,6 +243,78 @@ def verify_sbt_revoke_pq(
     message = sbt_pq_revoke_message(key_id, commit_id, revoked_at_unix)
     return verify_slh_dsa_sha2_256s(
         public_key, message, signature, _SBT_REVOKE_CONTEXT, openssl=openssl
+    )
+
+
+@dataclass(frozen=True)
+class SbtQuorumApproval:
+    key_id: bytes
+    signature: bytes
+
+
+@dataclass(frozen=True)
+class SbtQuorumOutcome:
+    valid_approvals: int
+    threshold: int
+    roster_size: int
+    issuer_anchored: bool
+
+    @property
+    def satisfied(self) -> bool:
+        return self.valid_approvals >= self.threshold
+
+    @property
+    def accepted(self) -> bool:
+        """Threshold met and issuer-anchored: the only accepting verdict."""
+        return self.satisfied and self.issuer_anchored
+
+
+def verify_sbt_quorum_v3(
+    claim_id: bytes,
+    threshold: int,
+    roster: Sequence[bytes],
+    approvals: Sequence[SbtQuorumApproval],
+    trusted_issuers: Sequence[bytes],
+    *,
+    openssl: Union[str, Path],
+) -> SbtQuorumOutcome:
+    """Verify a quorum credential and require the issuer anchor.
+
+    ``threshold`` and ``roster`` must come from the pinned credential, never
+    from the approvals. ``trusted_issuers`` is the caller's independently
+    pinned, role- and time-filtered set; it must be non-empty. The roster
+    cap and the approvals-over-roster refusal are checked before OpenSSL
+    runs. A malformed or invalid approval is not counted. Accept only when
+    ``outcome.accepted`` is true.
+    """
+    if not trusted_issuers:
+        raise ValueError("SBT quorum verification requires a non-empty trusted-issuer set")
+    for key in trusted_issuers:
+        _require(key, 64, "Trusted issuer key")
+    message = sbt_quorum_v3_message(claim_id, threshold, list(roster))
+    members = sorted(set(roster))
+    if len(approvals) > len(members):
+        raise ValueError(
+            f"SBT quorum presents {len(approvals)} approvals for a roster of {len(members)}"
+        )
+    by_id = {sbt_pq_key_id(key): key for key in members}
+    counted: set[bytes] = set()
+    for approval in approvals:
+        member = by_id.get(approval.key_id)
+        if member is None or member in counted:
+            continue
+        signature = approval.signature
+        if not isinstance(signature, bytes) or len(signature) != 29_792:
+            continue
+        if verify_slh_dsa_sha2_256s(
+            member, message, signature, _SBT_QUORUM_CONTEXT, openssl=openssl
+        ):
+            counted.add(member)
+    return SbtQuorumOutcome(
+        valid_approvals=len(counted),
+        threshold=threshold,
+        roster_size=len(members),
+        issuer_anchored=any(member in trusted_issuers for member in counted),
     )
 
 

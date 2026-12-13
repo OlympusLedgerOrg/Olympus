@@ -374,16 +374,29 @@ collects nothing), or per shard with
 `PATCH /admin/shards/{shard_id}/checkpoint-quorum-threshold`. Each gossip round, after pushing its newest checkpoint, the node:
 
 1. Pins `(M, roster)` once for that checkpoint. The roster is its own
-   checkpoint key plus every trusted peer's pinned key. With fewer than two
-   keys, or `M` larger than the roster, nothing is pinned and the next round
-   tries again.
+   checkpoint key plus trusted peers' pinned keys, capped at 16 distinct
+   members (`2 <= M <= N <= 16`); a larger federation pins a deterministic
+   witness subset including this node. With fewer than two keys, or `M`
+   larger than the roster, nothing is pinned and the next round tries again.
+   A legacy pin over the cap is retained as evidence and never truncated,
+   but nothing collects under it.
 2. Signs its own `OLY:CHECKPOINT:QUORUM:V3` approval, then asks roster peers
    (`POST /federation/checkpoint-cosign`) until `M` approvals count. A peer's
    approval counts only if it names that peer's pinned key ID and verifies.
 
 A node approves only a checkpoint it has already received through gossip
-and stored as verified from that signer, equal in every signed field, and
-not flagged as equivocation. It also refuses when it is not on the roster,
+and stored as `anchored_accepted` from that signer, equal in every signed
+field, and not flagged as equivocation. Counting gives each roster member
+one attempt, attempts the origin first, then trusted witnesses, stops at
+`M`, and refuses more approvals than roster members before any signature
+is checked. Counting is not acceptance: the anchored verifiers require an
+explicit non-empty trusted-witness set, the origin on the roster with a
+counted approval, and a counted non-origin trusted witness — offline the
+roster must be a subset of `trusted ∪ {origin}` (a grafted roster counts
+but never anchors), in federation it must exactly match the pin. The bare
+count is named `count_*_unanchored` and is collection bookkeeping only.
+No acceptance path consults quorum yet; it is collected evidence, and
+witness anchoring never substitutes for consistency anchoring. It also refuses when it is not on the roster,
 or when the requester is not a trusted peer on the roster. Pins and
 approvals are insert-only (`checkpoint_quorum_pins_v3`,
 `checkpoint_quorum_approvals_v3`). Bundles do not export them yet.
