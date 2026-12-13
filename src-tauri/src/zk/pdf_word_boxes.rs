@@ -2060,7 +2060,17 @@ mod tests {
 
     #[test]
     fn variable_length_cmap_yields_nothing() {
+        // Control: the same shape with one code length is accepted.
+        let uniform = b"1 begincodespacerange <00> <FF> endcodespacerange";
+        assert_eq!(cmap_code_bytes(uniform), Some(1));
+        assert_eq!(
+            embedded_cmap(uniform).map(|(code_bytes, _)| code_bytes),
+            Some(1)
+        );
+        // Mixed one- and two-byte ranges: refused for the code length,
+        // which is the only reason this CMap yields nothing.
         let cmap = b"2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange";
+        assert_eq!(cmap_code_bytes(cmap), None);
         assert!(embedded_cmap(cmap).is_none());
     }
 
