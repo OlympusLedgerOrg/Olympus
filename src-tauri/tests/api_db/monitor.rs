@@ -272,6 +272,10 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
     assert_eq!(body["formatVersion"], "3");
     assert_eq!(body["shardId"], shard);
     assert_eq!(body["anchoring"], "unanchored");
+    // Evidence mode label: no quorum configured in this test, so the
+    // stored-evidence witness label is off and asserts no satisfaction.
+    assert_eq!(body["witness"]["witnessStatus"], "off");
+    assert_eq!(body["witness"]["counted"], 0);
 
     let resp = h
         .client
@@ -291,7 +295,9 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
     assert!(
         checkpoints
             .iter()
-            .all(|c| c["shardId"] == shard && c["anchoring"] == "unanchored"),
+            .all(|c| c["shardId"] == shard
+                && c["anchoring"] == "unanchored"
+                && c["witness"]["witnessStatus"] == "off"),
         "no other shard's or planted row may appear, and every row is          labelled unanchored: {checkpoints:?}"
     );
 }

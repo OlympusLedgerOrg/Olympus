@@ -1,16 +1,40 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared differential bundle fixtures (Phase 3 PR-5): verdict, exit code
-//! and reason must agree across the JS, Rust and Python bundle verifiers.
+//! Shared differential bundle fixtures (Phase 3 PR-5; checkpoint-quorum
+//! PR-4 bundle v8): verdict, exit code, reason and witness status must
+//! agree across the JS, Rust and Python bundle verifiers.
 
 use olympus_verifier::checkpoint_bundle::{
-    parse_anchor_pin, verify_bundle_json, BundleError, BundleVerdict,
+    parse_anchor_pin, verify_bundle_json, BundleError, BundleVerdict, WitnessOptions,
 };
 
-#[test]
-fn bundle_v7_differential_fixtures() {
-    let raw = include_str!("../../test_vectors/checkpoint_bundle_v7_vectors.json");
+/// The witness pin a fixture case supplies, if any: an array of 128-hex
+/// trusted keys under `witness_pin` (or `witnesses` / `witness_keys`),
+/// or the pin-file shape `{"witnesses": [...]}`.
+fn case_witness_pin(case: &serde_json::Value) -> Option<Vec<[u8; 64]>> {
+    let value = ["witness_pin", "witnesses", "witness_keys"]
+        .iter()
+        .map(|key| &case[*key])
+        .find(|value| !value.is_null())?;
+    let entries = value
+        .as_array()
+        .or_else(|| value["witnesses"].as_array())
+        .expect("fixture witness pin is an array of hex keys");
+    Some(
+        entries
+            .iter()
+            .map(|entry| {
+                hex::decode(entry.as_str().expect("fixture witness key is hex"))
+                    .expect("fixture witness key decodes")
+                    .try_into()
+                    .expect("fixture witness key is 64 bytes")
+            })
+            .collect(),
+    )
+}
+
+fn run_fixtures(raw: &str) {
     let fixtures: serde_json::Value = serde_json::from_str(raw).expect("fixtures parse");
     let pinned = hex::decode(fixtures["pq_public_key"].as_str().unwrap()).unwrap();
     for case in fixtures["cases"].as_array().unwrap() {
@@ -19,16 +43,66 @@ fn bundle_v7_differential_fixtures() {
         let pin = case["anchor_pin"]
             .as_str()
             .map(|v| parse_anchor_pin(v).expect("fixture pin parses"));
+        let witness_options = WitnessOptions {
+            pin: case_witness_pin(case),
+            require: case["require_witness"].as_bool().unwrap_or(false),
+        };
         let expect_verdict = case["expect_verdict"].as_str().unwrap();
         let expect_reason = case["expect_reason"].as_str();
-        match verify_bundle_json(&bundle, &pinned, pin) {
-            Ok((BundleVerdict::Valid { .. }, _)) => {
+        let expect_witness_status = case["expect_witness_status"].as_str();
+        if let Some(expect_exit) = case["expect_exit"].as_i64() {
+            let exit = match expect_verdict {
+                "VALID" | "VALID_WITNESSED" => 0,
+                "INVALID" => 1,
+                "MALFORMED" => 2,
+                "UNANCHORED" | "WITNESS_UNSATISFIED" => 3,
+                other => panic!("{name}: unknown expect_verdict {other}"),
+            };
+            assert_eq!(exit, expect_exit, "{name}");
+        }
+        let check_status = |witness_status: &str| {
+            if let Some(expected) = expect_witness_status {
+                assert_eq!(witness_status, expected, "{name}");
+            }
+        };
+        match verify_bundle_json(&bundle, &pinned, pin, witness_options) {
+            Ok((BundleVerdict::Valid { .. }, _, witness_status)) => {
                 assert_eq!(expect_verdict, "VALID", "{name}");
                 assert_eq!(expect_reason, None, "{name}");
+                check_status(witness_status);
             }
-            Ok((BundleVerdict::Unanchored { reason }, _)) => {
+            Ok((
+                BundleVerdict::ValidWitnessed {
+                    roster_pin,
+                    threshold,
+                    trusted_counted,
+                    ..
+                },
+                _,
+                witness_status,
+            )) => {
+                assert_eq!(expect_verdict, "VALID_WITNESSED", "{name}");
+                assert_eq!(expect_reason, None, "{name}");
+                check_status(witness_status);
+                if let Some(expected) = case["expect_roster_pin"].as_str() {
+                    assert_eq!(roster_pin, expected, "{name}");
+                }
+                if let Some(expected) = case["expect_threshold"].as_u64() {
+                    assert_eq!(u64::from(threshold), expected, "{name}");
+                }
+                if let Some(expected) = case["expect_trusted_counted"].as_u64() {
+                    assert_eq!(trusted_counted as u64, expected, "{name}");
+                }
+            }
+            Ok((BundleVerdict::WitnessUnsatisfied { reason }, _, witness_status)) => {
+                assert_eq!(expect_verdict, "WITNESS_UNSATISFIED", "{name}");
+                assert_eq!(Some(reason), expect_reason, "{name}");
+                check_status(witness_status);
+            }
+            Ok((BundleVerdict::Unanchored { reason }, _, witness_status)) => {
                 assert_eq!(expect_verdict, "UNANCHORED", "{name}");
                 assert_eq!(Some(reason), expect_reason, "{name}");
+                check_status(witness_status);
             }
             Err(BundleError::Invalid(message)) => {
                 assert_eq!(expect_verdict, "INVALID", "{name}: {message}");
@@ -38,8 +112,32 @@ fn bundle_v7_differential_fixtures() {
                 );
             }
             Err(BundleError::Malformed(message)) => {
-                panic!("{name}: unexpected MALFORMED: {message}")
+                assert_eq!(expect_verdict, "MALFORMED", "{name}: {message}");
+                if let Some(reason) = expect_reason {
+                    assert!(message.contains(reason), "{name}: {message}");
+                }
             }
         }
     }
+}
+
+#[test]
+fn bundle_v7_differential_fixtures() {
+    run_fixtures(include_str!(
+        "../../test_vectors/checkpoint_bundle_v7_vectors.json"
+    ));
+}
+
+#[test]
+fn bundle_v8_differential_fixtures() {
+    // Read at runtime rather than include_str!: the v8 fixture is
+    // generated by the JS leg, and this test must compile (and fail
+    // loudly, naming the missing fixture) before it lands.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../test_vectors/checkpoint_bundle_v8_vectors.json"
+    );
+    let raw = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("v8 differential fixture {path}: {e}"));
+    run_fixtures(&raw);
 }

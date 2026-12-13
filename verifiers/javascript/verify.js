@@ -3,39 +3,61 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Verify an Olympus checkpoint bundle (schema v7, or legacy v6) under an
- * SLH-DSA public key the caller pinned out of band, and — for a VALID
- * verdict — an anchor (size + root) the caller pinned out of band.
+ * Verify an Olympus checkpoint bundle (schema v8, legacy v7 with witness
+ * absent, or legacy v6) under an SLH-DSA public key the caller pinned out
+ * of band, and — for a VALID verdict — an anchor (size + root) the caller
+ * pinned out of band.
  *
  *   node verify.js verify-checkpoint --bundle <bundle.json> \
- *       --pq-public-key <128 hex> [--anchor <size>:<64 hex>]
+ *       --pq-public-key <128 hex> [--anchor <size>:<64 hex>] \
+ *       [--witness-pin <witnesses.json>] [--require-witness]
  *
  * Exit 0: VALID (anchored: the carried consistency proof folds from the
- * caller's pinned anchor to the signed root). Exit 3: UNANCHORED (the
- * cryptography verifies but no anchor pin / no consistency proof anchors
- * it — never read as VALID). Exit 1: INVALID, a check failed. Exit 2: the
- * bundle is malformed, of another schema version, or the arguments are
- * wrong.
+ * caller's pinned anchor to the signed root) or VALID_WITNESSED (anchored
+ * and the carried quorum approvals satisfy the caller's witness pin; both
+ * anchors are named). Exit 3: UNANCHORED (the cryptography verifies but
+ * no anchor pin / no consistency proof anchors it — never read as VALID,
+ * however many witnesses signed) or WITNESS_UNSATISFIED (anchored, but
+ * --require-witness was given and the witness evidence does not satisfy
+ * the caller's pin). Exit 1: INVALID, a check failed. Exit 2: the bundle
+ * is malformed, of another schema version, or the arguments are wrong
+ * (including a malformed or empty witness pin file: fail closed).
  *
  * A checkpoint carries one signature, SLH-DSA-SHA2-256s over the
- * statement, append-transition and SMT-root digests. Schema v7 adds an
+ * statement, append-transition and SMT-root digests. Schema v7 added an
  * optional consistency proof from a carried anchor; the carried anchor is
  * evidence, not trust, and is compared against the caller's pin before
- * folding. Legacy v6 bundles carry no proof and verify as UNANCHORED.
- * Bundles of schema v5 or older bound a Poseidon snapshot root and Baby
- * Jubjub signatures; this verifier refuses them by name instead of
- * guessing. `signed_at_unix` is signer-claimed time (Slice 3 H2): no
- * verdict here shows the key was authorised at that time.
+ * folding. Schema v8 adds a witness block: the stored
+ * OLY:CHECKPOINT:QUORUM:V3 approvals and the producer's witness status
+ * (`null` when quorum is off). The carried roster and approvals are
+ * evidence, not trust: witness-satisfied is judged only against the
+ * caller's own witness pin, and a producer `satisfied` label whose
+ * approvals do not even count to the threshold is INVALID. Legacy v7
+ * bundles carry no witness block (witness absent; they can print VALID,
+ * never VALID_WITNESSED); legacy v6 bundles carry no proof either and
+ * verify as UNANCHORED. Bundles of schema v5 or older bound a Poseidon
+ * snapshot root and Baby Jubjub signatures; this verifier refuses them
+ * by name instead of guessing. `signed_at_unix` is signer-claimed time
+ * (Slice 3 H2): no verdict here shows the key was authorised at that
+ * time.
  */
 "use strict";
 
 const fs = require("fs");
 const { ed25519 } = require("@noble/curves/ed25519.js");
+const { blake3 } = require("@noble/hashes/blake3.js");
 const v6 = require("./checkpoint_v6.js");
+const {
+  MAX_ROSTER,
+  countQuorumV3ApprovalsUnanchored,
+  verifyQuorumV3,
+} = require("./checkpoint_quorum_v3.js");
 const { SNAPSHOT_DEPTH, SnapshotTreeError, verifyConsistency } = require("./snapshot_tree.js");
 
-const SCHEMA = "olympus-checkpoint-bundle/v7";
+const SCHEMA = "olympus-checkpoint-bundle/v8";
+const LEGACY_V7_SCHEMA = "olympus-checkpoint-bundle/v7";
 const LEGACY_SCHEMA = "olympus-checkpoint-bundle/v6";
+const ROSTER_PIN_DOMAIN = new TextEncoder().encode("OLY:CHECKPOINT:QUORUM:PIN:V1");
 const FORMAT_VERSION = "3";
 const U64_MAX = (1n << 64n) - 1n;
 const SHARD_ID = /^[A-Za-z0-9:._-]{1,128}$/;
@@ -228,10 +250,11 @@ function parseBundle(bundle) {
         `root and Baby Jubjub signatures, which this verifier no longer checks`,
     );
   }
-  if (schema !== SCHEMA && schema !== LEGACY_SCHEMA) {
+  if (schema !== SCHEMA && schema !== LEGACY_V7_SCHEMA && schema !== LEGACY_SCHEMA) {
     malformed(`unsupported bundle schema: ${JSON.stringify(schema)}`);
   }
   const legacy = schema === LEGACY_SCHEMA;
+  const current = schema === SCHEMA;
   requireObject(
     bundle,
     "bundle",
@@ -247,6 +270,7 @@ function parseBundle(bundle) {
           "ed25519",
           "anchor_hash",
           "consistency",
+          ...(current ? ["witness"] : []),
         ],
   );
 
@@ -353,7 +377,7 @@ function parseBundle(bundle) {
   }
   const anchorHash = requireLowerHex(h.value_hex, "anchor_hash.value_hex", 64);
 
-  // Schema v7 consistency block. The label travels with the artifact and
+  // Schema v7+ consistency block. The label travels with the artifact and
   // must agree with the block's presence; a disagreement is malformed,
   // not a verdict either way.
   let consistency = null;
@@ -383,20 +407,285 @@ function parseBundle(bundle) {
     }
   }
 
-  return { checkpoint, append, stated, pqSignature, ed, anchorHash, consistency, legacy };
+  // Schema v8 witness block. `undefined` is witness absent (legacy v7/v6
+  // carry no block), `null` is quorum off, and an object is carried
+  // evidence whose producer label must at least agree with its shape:
+  // `legacy_oversized_roster` holds exactly when the roster exceeds the
+  // cap, and an empty roster appears only as unsatisfied evidence with no
+  // approvals (evidence mode configured, no pin yet). Anything else is
+  // malformed, not a verdict either way.
+  let witness;
+  if (current) {
+    witness = bundle.witness === null ? null : parseWitness(bundle.witness);
+  }
+
+  return { checkpoint, append, stated, pqSignature, ed, anchorHash, consistency, witness, legacy };
+}
+
+/** Check the encoding and shape of a v8 witness block. */
+function parseWitness(w) {
+  requireObject(w, "witness", ["threshold", "roster", "approvals", "witness_status"]);
+  if (
+    typeof w.threshold !== "string" ||
+    !/^(0|[1-9][0-9]*)$/.test(w.threshold) ||
+    w.threshold.length > 10 ||
+    Number(w.threshold) > 0xffffffff
+  ) {
+    malformed("witness.threshold must be a canonical decimal string of an unsigned 32-bit integer");
+  }
+  const threshold = Number(w.threshold);
+  if (!Array.isArray(w.roster)) malformed("witness.roster must be an array");
+  const rosterHex = w.roster.map((k, i) => {
+    requireLowerHex(k, `witness.roster[${i}]`, 128);
+    return k;
+  });
+  for (let i = 1; i < rosterHex.length; i++) {
+    if (rosterHex[i] <= rosterHex[i - 1]) {
+      malformed("witness.roster must be sorted and deduplicated (canonical order)");
+    }
+  }
+  const roster = rosterHex.map((k) => Uint8Array.from(Buffer.from(k, "hex")));
+  if (!Array.isArray(w.approvals)) malformed("witness.approvals must be an array");
+  const approvals = w.approvals.map((a, i) => {
+    requireObject(a, `witness.approvals[${i}]`, ["key_id_hex", "signature_hex"]);
+    return {
+      keyId: requireLowerHex(a.key_id_hex, `witness.approvals[${i}].key_id_hex`, 64),
+      signature: requireLowerHex(
+        a.signature_hex,
+        `witness.approvals[${i}].signature_hex`,
+        2 * v6.SIGNATURE_LEN,
+      ),
+    };
+  });
+  const producerStatus = w.witness_status;
+  if (
+    producerStatus !== "satisfied" &&
+    producerStatus !== "unsatisfied" &&
+    producerStatus !== "legacy_oversized_roster"
+  ) {
+    malformed(
+      'witness.witness_status must be "satisfied", "unsatisfied" or "legacy_oversized_roster"',
+    );
+  }
+  if (roster.length === 0) {
+    // Evidence mode configured but no pin exists yet: the configured
+    // threshold is named, nothing is carried, nothing can satisfy.
+    if (producerStatus !== "unsatisfied" || approvals.length !== 0 || threshold < 2) {
+      malformed(
+        "an empty witness roster is only unsatisfied evidence with no approvals and a threshold of at least 2",
+      );
+    }
+  } else if (roster.length > MAX_ROSTER) {
+    // A retained pin over the cap: evidence only, never satisfiable, and
+    // the approvals carried stay within the cap the store enforces.
+    if (producerStatus !== "legacy_oversized_roster") {
+      malformed(
+        `a witness roster over the cap of ${MAX_ROSTER} must be labelled legacy_oversized_roster`,
+      );
+    }
+    if (threshold < 2 || threshold > roster.length) {
+      malformed("witness.threshold must be at least 2 and no more than the roster size");
+    }
+    if (approvals.length > MAX_ROSTER) {
+      malformed(`a legacy witness block carries at most ${MAX_ROSTER} approvals`);
+    }
+  } else {
+    if (producerStatus === "legacy_oversized_roster") {
+      malformed(
+        `witness.witness_status legacy_oversized_roster requires a roster over the cap of ${MAX_ROSTER}`,
+      );
+    }
+    if (roster.length < 2) {
+      malformed("a non-empty witness roster needs at least two members");
+    }
+    if (threshold < 2 || threshold > roster.length) {
+      malformed("witness.threshold must be at least 2 and no more than the roster size");
+    }
+    if (approvals.length > roster.length) {
+      malformed("witness.approvals must not outnumber roster members");
+    }
+  }
+  return { threshold, roster, approvals, producerStatus };
+}
+
+/**
+ * Identity of a pinned (threshold, roster) pair, named in verdicts:
+ * BLAKE3("OLY:CHECKPOINT:QUORUM:PIN:V1" || u32be(threshold) ||
+ * Σ lp(roster_key)) over the canonical (sorted, deduplicated) roster.
+ * Not a signature domain.
+ */
+function rosterPinId(threshold, roster) {
+  const unique = [...new Map(roster.map((k) => [hx(k), k])).keys()].sort();
+  const parts = [ROSTER_PIN_DOMAIN];
+  const u32be = (n) => {
+    const out = new Uint8Array(4);
+    new DataView(out.buffer).setUint32(0, n, false);
+    return out;
+  };
+  parts.push(u32be(threshold));
+  for (const hex of unique) {
+    const key = Uint8Array.from(Buffer.from(hex, "hex"));
+    parts.push(u32be(key.length), key);
+  }
+  const preimage = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) {
+    preimage.set(p, off);
+    off += p.length;
+  }
+  return hx(blake3(preimage));
 }
 
 const hx = (u) => Buffer.from(u).toString("hex");
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /**
- * Verify a parsed bundle object under `pinnedPublicKey` (64 bytes) and an
- * optional pinned anchor `{ size: BigInt, root: Uint8Array }`. Returns
- * `{ verdict, reason, lines }` where verdict is "VALID" (anchored) or
- * "UNANCHORED" (cryptography verifies, anchoring absent); throws
- * MalformedBundle or VerificationFailure (INVALID).
+ * Judge the witness evidence against the caller's pin. The computed
+ * status is "absent" (legacy v7/v6), "off" (witness: null),
+ * "legacy_oversized_roster" (retained evidence over the cap, never
+ * satisfiable), "satisfied" (a pin was supplied and the anchored quorum
+ * verdict accepts: threshold met, origin counted, a counted non-origin
+ * trusted witness, roster a subset of pin ∪ {origin}), "unsatisfied" (a
+ * pin was supplied and does not accept, or the approvals do not even
+ * count to the threshold), or "unanchored" (no pin, and the approvals
+ * count to the threshold — counting is not acceptance). A producer
+ * `satisfied` label whose approvals count below the threshold is
+ * INVALID (witness_status_mismatch): the label travels with the
+ * artifact and must not overstate what the artifact carries, whoever
+ * the producer trusted.
  */
-function verifyBundle(bundle, pinnedPublicKey, anchorPin = null) {
+function evaluateWitness(p, pin) {
+  if (p.witness === undefined) {
+    return {
+      status: "absent",
+      line: "witness absent (legacy bundle carries no witness block)",
+    };
+  }
+  if (p.witness === null) {
+    return { status: "off", line: "witness off (quorum not configured; witness: null)" };
+  }
+  const w = p.witness;
+  const pinId = rosterPinId(w.threshold, w.roster);
+  if (w.roster.length > MAX_ROSTER) {
+    return {
+      status: "legacy_oversized_roster",
+      threshold: w.threshold,
+      pinId,
+      line:
+        `witness legacy_oversized_roster (roster of ${w.roster.length} over the cap of ` +
+        `${MAX_ROSTER}, threshold ${w.threshold}, ${w.approvals.length} approval(s) carried ` +
+        `as evidence, never satisfiable; roster pin ${pinId})`,
+    };
+  }
+  if (w.roster.length === 0) {
+    return {
+      status: "unsatisfied",
+      threshold: w.threshold,
+      pinId,
+      counted: 0,
+      line:
+        `witness unsatisfied (evidence mode configured at threshold ${w.threshold}, ` +
+        `no roster pinned yet; roster pin ${pinId})`,
+    };
+  }
+  // The origin is named by the checkpoint signer's key ID, the one the
+  // pinned public key already proved in step 2.
+  const counted = countQuorumV3ApprovalsUnanchored(
+    p.checkpoint,
+    p.pqSignature.keyId,
+    w.threshold,
+    w.roster,
+    w.approvals,
+  ).validApprovals;
+  if (w.producerStatus === "satisfied" && counted < w.threshold) {
+    throw new VerificationFailure(
+      `[6/6 witness] witness_status_mismatch: producer claims satisfied but only ` +
+        `${counted} of ${w.threshold} approvals count`,
+    );
+  }
+  if (pin === null) {
+    if (counted >= w.threshold) {
+      return {
+        status: "unanchored",
+        threshold: w.threshold,
+        pinId,
+        counted,
+        line:
+          `witness unanchored (counted ${counted}/${w.threshold} approvals, producer ` +
+          `status ${w.producerStatus}, but no witness pin supplied; roster pin ${pinId})`,
+      };
+    }
+    return {
+      status: "unsatisfied",
+      threshold: w.threshold,
+      pinId,
+      counted,
+      line:
+        `witness unsatisfied (counted ${counted}/${w.threshold} approvals; ` +
+        `roster pin ${pinId})`,
+    };
+  }
+  const outcome = verifyQuorumV3(
+    p.checkpoint,
+    p.pqSignature.keyId,
+    w.threshold,
+    w.roster,
+    w.approvals,
+    pin,
+  );
+  if (outcome.accepts) {
+    return {
+      status: "satisfied",
+      threshold: w.threshold,
+      pinId,
+      counted: outcome.validApprovals,
+      trustedCounted: outcome.trustedCounted,
+      line:
+        `OK   [6/6 witness] satisfied against the caller's witness pin: counted ` +
+        `${outcome.validApprovals}/${w.threshold} approvals, ${outcome.trustedCounted} ` +
+        `trusted witness(es) counted; roster pin ${pinId}`,
+    };
+  }
+  const why = outcome.rejection ?? "threshold_not_met";
+  return {
+    status: "unsatisfied",
+    threshold: w.threshold,
+    pinId,
+    counted: outcome.validApprovals,
+    trustedCounted: outcome.trustedCounted,
+    line:
+      `witness unsatisfied against the caller's witness pin (${why}: counted ` +
+      `${outcome.validApprovals}/${w.threshold} approvals, ${outcome.trustedCounted} ` +
+      `trusted witness(es) counted; roster pin ${pinId})`,
+  };
+}
+
+/**
+ * Verify a parsed bundle object under `pinnedPublicKey` (64 bytes), an
+ * optional pinned anchor `{ size: BigInt, root: Uint8Array }`, and
+ * witness options `{ pin, require }`: `pin` is null or a non-empty array
+ * of 64-byte witness public keys the caller trusts, `require` demands
+ * witness-satisfied for an accepting verdict. Returns
+ * `{ verdict, reason, witness_status, lines }` where verdict is "VALID"
+ * (anchored), "VALID_WITNESSED" (anchored and witness-satisfied),
+ * "UNANCHORED" (cryptography verifies, anchoring absent — witness
+ * satisfaction never substitutes), or "WITNESS_UNSATISFIED" (anchored,
+ * witness required but not satisfied); throws MalformedBundle or
+ * VerificationFailure (INVALID).
+ */
+function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions = {}) {
+  const witnessPin = witnessOptions.pin ?? null;
+  const requireWitness = Boolean(witnessOptions.require);
+  if (
+    witnessPin !== null &&
+    (!Array.isArray(witnessPin) ||
+      witnessPin.length === 0 ||
+      witnessPin.some((k) => !(k instanceof Uint8Array) || k.length !== v6.PUBLIC_KEY_LEN))
+  ) {
+    throw new TypeError(
+      `witness pin must be null or a non-empty array of ${v6.PUBLIC_KEY_LEN}-byte public keys`,
+    );
+  }
   const p = parseBundle(bundle);
   const lines = [];
   const fail = (msg) => {
@@ -413,10 +702,10 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null) {
     ["smt_root", "smtRoot"],
   ]) {
     if (!same(d[key], p.stated[key])) {
-      fail(`[1/5 digests] digests.${name} is not the digest of the checkpoint fields`);
+      fail(`[1/6 digests] digests.${name} is not the digest of the checkpoint fields`);
     }
   }
-  lines.push(`OK   [1/5 digests]    statement ${hx(d.statement)}`);
+  lines.push(`OK   [1/6 digests]    statement ${hx(d.statement)}`);
 
   // 2. The append path from prior_root to snapshot_root at index size - 1,
   //    then the one SLH-DSA signature under the caller's pin.
@@ -431,34 +720,34 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null) {
       p.pqSignature.signature,
     );
   } catch (e) {
-    if (e instanceof v6.CheckpointV6Error) fail(`[2/5 checkpoint] ${e.code}: ${e.message}`);
+    if (e instanceof v6.CheckpointV6Error) fail(`[2/6 checkpoint] ${e.code}: ${e.message}`);
     throw e;
   }
   lines.push(
-    `OK   [2/5 checkpoint] append path and SLH-DSA-SHA2-256s signature under the pinned key ${hx(p.pqSignature.keyId)}`,
+    `OK   [2/6 checkpoint] append path and SLH-DSA-SHA2-256s signature under the pinned key ${hx(p.pqSignature.keyId)}`,
   );
 
   // 3. The external-anchor digest commits to the signed message and the
   //    signature itself.
   const anchor = v6.anchorHash(p.checkpoint, p.pqSignature.keyId, p.pqSignature.signature);
   if (!same(anchor, p.anchorHash)) {
-    fail(`[3/5 anchor] recomputed ${hx(anchor)}, bundle states ${hx(p.anchorHash)}`);
+    fail(`[3/6 anchor] recomputed ${hx(anchor)}, bundle states ${hx(p.anchorHash)}`);
   }
-  lines.push(`OK   [3/5 anchor]     BLAKE3 ${hx(anchor)}`);
+  lines.push(`OK   [3/6 anchor]     BLAKE3 ${hx(anchor)}`);
 
   // 4. Ed25519 over the anchor digest (strict RFC 8032, as the producer's
   //    verify_strict). The key is the one the bundle names: this proves which
   //    Ed25519 key signed the anchor, not that the key is trusted.
   if (!same(p.ed.message, anchor))
-    fail("[4/5 Ed25519] ed25519.message_hex is not the anchor digest");
+    fail("[4/6 Ed25519] ed25519.message_hex is not the anchor digest");
   let edOk;
   try {
     edOk = ed25519.verify(p.ed.signature, anchor, p.ed.pubkey, { zip215: false });
   } catch {
     edOk = false;
   }
-  if (!edOk) fail("[4/5 Ed25519] signature does not verify over the anchor digest");
-  lines.push(`OK   [4/5 Ed25519]    signer ${hx(p.ed.pubkey)}`);
+  if (!edOk) fail("[4/6 Ed25519] signature does not verify over the anchor digest");
+  lines.push(`OK   [4/6 Ed25519]    signer ${hx(p.ed.pubkey)}`);
 
   lines.push(
     `shard ${p.checkpoint.shardId}, size ${p.checkpoint.size}, root ${hx(p.checkpoint.snapshotRoot)}, signed_at_unix ${p.checkpoint.signedAtUnix} (claimed-time)`,
@@ -467,58 +756,129 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null) {
   // 5. Anchoring. The carried anchor is evidence, not trust: VALID needs
   //    the caller's own pin, an exact match with the carried anchor, and
   //    a proof that folds from the pinned anchor to the signed root.
+  let anchored = false;
+  let unanchoredReason = null;
+  let unanchoredNote = null;
   if (p.consistency === null) {
-    const reason = p.legacy ? "legacy_v6_no_consistency_proof" : "no_consistency_proof";
+    unanchoredReason = p.legacy ? "legacy_v6_no_consistency_proof" : "no_consistency_proof";
+    unanchoredNote = p.legacy
+      ? "legacy v6 bundle carries no consistency proof"
+      : "bundle carries no consistency proof";
+  } else if (anchorPin === null) {
+    unanchoredReason = "no_anchor_pin";
+    unanchoredNote = "no anchor pin supplied";
+  } else {
+    if (
+      anchorPin.size !== p.consistency.anchorSize ||
+      !same(anchorPin.root, p.consistency.anchorRoot)
+    ) {
+      fail(
+        `[5/6 consistency] anchor_mismatch: carried anchor size ${p.consistency.anchorSize} ` +
+          `root ${hx(p.consistency.anchorRoot)} is not the pinned anchor size ${anchorPin.size} ` +
+          `root ${hx(anchorPin.root)}`,
+      );
+    }
+    try {
+      verifyConsistency(
+        p.checkpoint.shardId,
+        anchorPin.size,
+        anchorPin.root,
+        p.checkpoint.size,
+        p.checkpoint.snapshotRoot,
+        p.consistency.nodes,
+        p.consistency.digest,
+      );
+    } catch (e) {
+      if (e instanceof SnapshotTreeError) fail(`[5/6 consistency] ${e.code}: ${e.message}`);
+      throw e;
+    }
+    anchored = true;
     lines.push(
-      p.legacy
-        ? "UNANCHORED (signature valid; legacy v6 bundle carries no consistency proof)"
-        : "UNANCHORED (signature valid; bundle carries no consistency proof)",
-    );
-    return { verdict: "UNANCHORED", reason, lines };
-  }
-  if (anchorPin === null) {
-    lines.push("UNANCHORED (signature valid; no anchor pin supplied)");
-    return { verdict: "UNANCHORED", reason: "no_anchor_pin", lines };
-  }
-  if (
-    anchorPin.size !== p.consistency.anchorSize ||
-    !same(anchorPin.root, p.consistency.anchorRoot)
-  ) {
-    fail(
-      `[5/5 consistency] anchor_mismatch: carried anchor size ${p.consistency.anchorSize} ` +
-        `root ${hx(p.consistency.anchorRoot)} is not the pinned anchor size ${anchorPin.size} ` +
-        `root ${hx(anchorPin.root)}`,
+      `OK   [5/6 consistency] proof folds from pinned anchor size ${anchorPin.size} root ${hx(anchorPin.root)}`,
     );
   }
-  try {
-    verifyConsistency(
-      p.checkpoint.shardId,
-      anchorPin.size,
-      anchorPin.root,
-      p.checkpoint.size,
-      p.checkpoint.snapshotRoot,
-      p.consistency.nodes,
-      p.consistency.digest,
+
+  // 6. Witness. Evaluated even when unanchored — the witness line travels
+  //    with the UNANCHORED verdict, and a producer label that overstates
+  //    the carried approvals is INVALID either way — but witness
+  //    satisfaction never substitutes for consistency anchoring.
+  const witness = evaluateWitness(p, witnessPin);
+  lines.push(witness.line);
+
+  if (!anchored) {
+    lines.push(
+      `UNANCHORED (signature valid; ${unanchoredNote}; witness ${witness.status})`,
     );
-  } catch (e) {
-    if (e instanceof SnapshotTreeError) fail(`[5/5 consistency] ${e.code}: ${e.message}`);
-    throw e;
+    return {
+      verdict: "UNANCHORED",
+      reason: unanchoredReason,
+      witness_status: witness.status,
+      lines,
+    };
   }
-  lines.push(
-    `OK   [5/5 consistency] proof folds from pinned anchor size ${anchorPin.size} root ${hx(anchorPin.root)}`,
-  );
+  if (witness.status === "satisfied") {
+    lines.push(
+      `VALID_WITNESSED (anchored: signer ${hx(p.pqSignature.keyId)}, shard ` +
+        `${p.checkpoint.shardId}, anchor size ${anchorPin.size} root ${hx(anchorPin.root)}; ` +
+        `witness: roster pin ${witness.pinId}, threshold ${witness.threshold}, ` +
+        `trusted counted ${witness.trustedCounted})`,
+    );
+    return { verdict: "VALID_WITNESSED", reason: null, witness_status: witness.status, lines };
+  }
+  if (requireWitness) {
+    const reason =
+      witnessPin === null ? "witness_required_no_pin" : "witness_required_unsatisfied";
+    lines.push(
+      `WITNESS_UNSATISFIED (anchored: signer ${hx(p.pqSignature.keyId)}, shard ` +
+        `${p.checkpoint.shardId}, anchor size ${anchorPin.size} root ${hx(anchorPin.root)}; ` +
+        `witness ${witness.status}; ${reason})`,
+    );
+    return {
+      verdict: "WITNESS_UNSATISFIED",
+      reason,
+      witness_status: witness.status,
+      lines,
+    };
+  }
   lines.push(
     `VALID (anchored: signer ${hx(p.pqSignature.keyId)}, shard ${p.checkpoint.shardId}, ` +
-      `anchor size ${anchorPin.size} root ${hx(anchorPin.root)})`,
+      `anchor size ${anchorPin.size} root ${hx(anchorPin.root)}; witness ${witness.status})`,
   );
-  return { verdict: "VALID", reason: null, lines };
+  return { verdict: "VALID", reason: null, witness_status: witness.status, lines };
 }
 
 function usage(msg) {
   console.error(
-    `${msg}\nusage: node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128 lowercase hex> [--anchor <size>:<64 lowercase hex>]`,
+    `${msg}\nusage: node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128 lowercase hex> [--anchor <size>:<64 lowercase hex>] [--witness-pin <witnesses.json>] [--require-witness]`,
   );
   process.exit(2);
+}
+
+/**
+ * Read the caller's witness pin file: `{"witnesses": ["<128 hex>", ...]}`.
+ * Fail closed — a malformed or empty pin is a usage error (exit 2), never
+ * a silently unanchored witness judgement.
+ */
+function readWitnessPin(path) {
+  let parsed;
+  try {
+    parsed = parseBundleJson(fs.readFileSync(path, "utf8"));
+  } catch (e) {
+    usage(`cannot read witness pin ${path}: ${e.message}`);
+  }
+  const keys = parsed && typeof parsed === "object" ? Object.keys(parsed) : [];
+  if (
+    keys.length !== 1 ||
+    keys[0] !== "witnesses" ||
+    !Array.isArray(parsed.witnesses) ||
+    parsed.witnesses.length === 0 ||
+    parsed.witnesses.some((k) => typeof k !== "string" || !/^[0-9a-f]{128}$/.test(k))
+  ) {
+    usage(
+      '--witness-pin must name a JSON file {"witnesses": ["<128 lowercase hex>", ...]} with at least one witness',
+    );
+  }
+  return parsed.witnesses.map((k) => Uint8Array.from(Buffer.from(k, "hex")));
 }
 
 function main(argv) {
@@ -526,10 +886,14 @@ function main(argv) {
   let bundlePath = null;
   let key = null;
   let anchor = null;
+  let witnessPinPath = null;
+  let requireWitness = false;
   for (let i = 1; i < argv.length; i++) {
     if (argv[i] === "--bundle") bundlePath = argv[++i];
     else if (argv[i] === "--pq-public-key") key = argv[++i];
     else if (argv[i] === "--anchor") anchor = argv[++i];
+    else if (argv[i] === "--witness-pin") witnessPinPath = argv[++i];
+    else if (argv[i] === "--require-witness") requireWitness = true;
     else usage(`unknown argument: ${argv[i]}`);
   }
   let anchorPin = null;
@@ -555,10 +919,16 @@ function main(argv) {
     console.error(`cannot read bundle ${bundlePath}: ${e.message}`);
     process.exit(2);
   }
+  const witnessPin = witnessPinPath === null ? null : readWitnessPin(witnessPinPath);
   try {
-    const result = verifyBundle(bundle, Uint8Array.from(Buffer.from(key, "hex")), anchorPin);
+    const result = verifyBundle(bundle, Uint8Array.from(Buffer.from(key, "hex")), anchorPin, {
+      pin: witnessPin,
+      require: requireWitness,
+    });
     for (const line of result.lines) console.log(line);
-    if (result.verdict === "UNANCHORED") process.exit(3);
+    if (result.verdict === "UNANCHORED" || result.verdict === "WITNESS_UNSATISFIED") {
+      process.exit(3);
+    }
   } catch (e) {
     if (e instanceof MalformedBundle) {
       console.error(`MALFORMED: ${e.message}`);
@@ -583,10 +953,12 @@ if (require.main === module) {
 
 module.exports = {
   SCHEMA,
+  LEGACY_V7_SCHEMA,
   LEGACY_SCHEMA,
   MalformedBundle,
   VerificationFailure,
   parseBundle,
   parseBundleJson,
+  rosterPinId,
   verifyBundle,
 };

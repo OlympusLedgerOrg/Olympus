@@ -20,6 +20,7 @@ use crate::anchoring::own_checkpoint::{
 use crate::anchoring::CHECKPOINT_SCOPE_SHARD;
 use crate::api::ingest::sanitize_shard;
 use crate::api::middleware::auth::RateLimit;
+use crate::quorum::evidence::{witness_labels, WitnessLabel};
 use crate::state::{AppState, RateLimitOrigin};
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -89,13 +90,20 @@ pub struct MonitorCheckpoint {
     #[serde(flatten)]
     pub checkpoint: CheckpointSummary,
     pub anchoring: &'static str,
+    /// Stored checkpoint-quorum witness evidence for this row
+    /// (checkpoint-quorum PR-4, evidence mode): pin threshold, stored
+    /// approval count and roster pin identity. The monitor asserts no
+    /// witness satisfaction — it has no caller witness pin to check
+    /// against; the caller verifies from the bundle.
+    pub witness: WitnessLabel,
 }
 
-impl From<OwnCheckpointRow> for MonitorCheckpoint {
-    fn from(r: OwnCheckpointRow) -> Self {
+impl MonitorCheckpoint {
+    pub fn from_row(r: OwnCheckpointRow, witness: WitnessLabel) -> Self {
         Self {
             checkpoint: CheckpointSummary::from(r),
             anchoring: "unanchored",
+            witness,
         }
     }
 }
@@ -133,6 +141,9 @@ pub struct LatestCheckpointResponse {
     #[serde(flatten)]
     pub checkpoint: CheckpointSummary,
     pub anchoring: &'static str,
+    /// Stored witness evidence label, as on list rows: counted/threshold
+    /// and roster pin identity, never a satisfaction assertion.
+    pub witness: WitnessLabel,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consistency: Option<ConsistencyEnvelope>,
 }
@@ -178,9 +189,22 @@ pub(super) async fn list_checkpoints(
             err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
         })?;
 
+    let ids: Vec<uuid::Uuid> = rows.iter().map(|r| r.id).collect();
+    let mut labels = witness_labels(pool, &query.shard_id, &ids)
+        .await
+        .map_err(|e| {
+            tracing::error!("monitor: list_checkpoints witness labels: {e}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+        })?;
     Ok(Json(CheckpointsResponse {
         shard_id: query.shard_id,
-        checkpoints: rows.into_iter().map(MonitorCheckpoint::from).collect(),
+        checkpoints: rows
+            .into_iter()
+            .map(|r| {
+                let label = labels.remove(&r.id).expect("label per row");
+                MonitorCheckpoint::from_row(r, label)
+            })
+            .collect(),
     }))
 }
 
@@ -210,6 +234,14 @@ pub(super) async fn latest_checkpoint(
             )
         })?;
 
+    let witness = witness_labels(pool, &query.shard_id, &[row.id])
+        .await
+        .map_err(|e| {
+            tracing::error!("monitor: latest_checkpoint witness label: {e}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
+        })?
+        .remove(&row.id)
+        .expect("label per row");
     let size = u64::try_from(row.tree_size)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Database error."))?;
     let (anchoring, consistency) = match query.anchor_size {
@@ -246,6 +278,7 @@ pub(super) async fn latest_checkpoint(
     Ok(Json(LatestCheckpointResponse {
         checkpoint: CheckpointSummary::from(row),
         anchoring,
+        witness,
         consistency,
     }))
 }

@@ -17,17 +17,21 @@
 //!
 //! Exits 0 on accept, 1 on clean reject, 2 on malformed inputs / parse error.
 //!
-//! Checkpoint bundles (schema v7, legacy v6):
+//! Checkpoint bundles (schema v8, legacy v7/v6):
 //!
 //! ```text
 //! cargo run --release -- verify-checkpoint \
 //!     --bundle <bundle.json> --pq-public-key <128 lowercase hex> \
-//!     [--anchor <size>:<64 lowercase hex>]
+//!     [--anchor <size>:<64 lowercase hex>] \
+//!     [--witness-pin <witnesses.json>] [--require-witness]
 //! ```
 //!
-//! Exits 0 only for VALID (anchored against the caller's pinned anchor),
-//! 3 for UNANCHORED (cryptography verifies, anchoring absent — including
-//! every legacy v6 bundle), 1 for INVALID, 2 for malformed.
+//! Exits 0 only for VALID / VALID_WITNESSED (anchored against the
+//! caller's pinned anchor; witnessed additionally against the caller's
+//! witness pin), 3 for UNANCHORED (cryptography verifies, anchoring
+//! absent — including every legacy v6 bundle) and WITNESS_UNSATISFIED
+//! (`--require-witness` unmet), 1 for INVALID, 2 for malformed —
+//! including a malformed `--witness-pin` file, which fails closed.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -36,7 +40,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use olympus_verifier::canonicalization::{self, CanonicalizationError};
-use olympus_verifier::checkpoint_bundle::{self, BundleError, BundleVerdict};
+use olympus_verifier::checkpoint_bundle::{self, BundleError, BundleVerdict, WitnessOptions};
 
 #[derive(Parser)]
 #[command(
@@ -56,10 +60,13 @@ enum Cmd {
     /// canonicalization receipt plus BLAKE3 SMT membership evidence.
     VerifyCanonicalization(VerifyCanonicalizationArgs),
 
-    /// Verify a checkpoint bundle (schema v7, legacy v6) under a pinned
-    /// SLH-DSA key and, for a VALID verdict, a pinned anchor. Without an
-    /// anchor pin — or with a legacy v6 bundle — the verdict is
-    /// UNANCHORED (exit 3), never VALID.
+    /// Verify a checkpoint bundle (schema v8, legacy v7/v6) under a
+    /// pinned SLH-DSA key and, for a VALID verdict, a pinned anchor.
+    /// Without an anchor pin — or with a legacy v6 bundle — the verdict
+    /// is UNANCHORED (exit 3), never VALID. VALID_WITNESSED additionally
+    /// requires the caller's witness pin to satisfy the v8 witness
+    /// block; `--require-witness` makes an unsatisfied witness exit 3
+    /// (WITNESS_UNSATISFIED) instead of plain VALID.
     VerifyCheckpoint(VerifyCheckpointArgs),
 }
 
@@ -79,6 +86,20 @@ struct VerifyCheckpointArgs {
     /// exactly and the consistency proof to fold from it.
     #[arg(long = "anchor")]
     anchor: Option<String>,
+
+    /// Path to the caller's witness pin: JSON
+    /// `{"witnesses": ["<128 lowercase hex>", ...]}` naming the trusted
+    /// SLH-DSA witness keys obtained out of band. Fail-closed: any
+    /// deviation (unreadable, wrong shape, empty, or
+    /// non-lowercase-hex entries) exits 2 without a verdict.
+    #[arg(long = "witness-pin")]
+    witness_pin: Option<PathBuf>,
+
+    /// Require a satisfied witness for acceptance: an anchored bundle
+    /// whose witness is absent/off/legacy/unsatisfied (or for which no
+    /// `--witness-pin` was supplied) is WITNESS_UNSATISFIED, exit 3.
+    #[arg(long = "require-witness")]
+    require_witness: bool,
 }
 
 #[derive(Parser)]
@@ -207,6 +228,52 @@ fn fail_canonicalization(error: CanonicalizationError) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Parse a `--witness-pin` file fail-closed: exactly
+/// `{"witnesses": [...]}` with at least one entry, each 128 lowercase
+/// hex characters, no duplicates. `Err` is the exit-2 message.
+fn load_witness_pin(path: &Path) -> Result<Vec<[u8; 64]>, String> {
+    let text = read_bounded_utf8(path, MAX_WITNESS_PIN_BYTES)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("witness pin JSON: {e}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "witness pin must be a JSON object".to_owned())?;
+    if object.len() != 1 || !object.contains_key("witnesses") {
+        return Err("witness pin must have exactly the key \"witnesses\"".to_owned());
+    }
+    let entries = object["witnesses"]
+        .as_array()
+        .ok_or_else(|| "witness pin \"witnesses\" must be an array".to_owned())?;
+    if entries.is_empty() {
+        return Err("witness pin \"witnesses\" must not be empty".to_owned());
+    }
+    let mut keys: Vec<[u8; 64]> = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.iter().enumerate() {
+        let hex_key = entry
+            .as_str()
+            .filter(|key| {
+                key.len() == 2 * olympus_verifier::slh_dsa::PUBLIC_KEY_LEN
+                    && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "witness pin witnesses[{i}] must be {} lowercase hexadecimal characters",
+                    2 * olympus_verifier::slh_dsa::PUBLIC_KEY_LEN
+                )
+            })?;
+        let key: [u8; 64] = hex::decode(hex_key)
+            .expect("validated lowercase hex")
+            .try_into()
+            .expect("128 hex chars decode to 64 bytes");
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+/// Bound on a witness pin file: 128 hex chars per key plus JSON framing;
+/// a trusted set beyond a few hundred keys is a configuration error.
+const MAX_WITNESS_PIN_BYTES: usize = 64 * 1024;
+
 fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
     let pinned = &args.pq_public_key;
     if pinned.len() != 2 * olympus_verifier::slh_dsa::PUBLIC_KEY_LEN
@@ -231,6 +298,19 @@ fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
             }
         },
     };
+    let witness_pin = match &args.witness_pin {
+        None => None,
+        Some(path) => match load_witness_pin(path) {
+            Ok(keys) => Some(keys),
+            Err(error) => {
+                eprintln!(
+                    "ERROR: failed to load witness pin from {}: {error}",
+                    path.display()
+                );
+                return ExitCode::from(2);
+            }
+        },
+    };
     let text = match read_bounded_utf8(&args.bundle, MAX_BUNDLE_BYTES) {
         Ok(text) => text,
         Err(error) => {
@@ -241,14 +321,22 @@ fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match checkpoint_bundle::verify_bundle_json(&text, &public_key, anchor_pin) {
-        Ok((verdict, lines)) => {
+    let witness_options = WitnessOptions {
+        pin: witness_pin,
+        require: args.require_witness,
+    };
+    match checkpoint_bundle::verify_bundle_json(&text, &public_key, anchor_pin, witness_options) {
+        Ok((verdict, lines, _witness_status)) => {
             for line in lines {
                 println!("{line}");
             }
             match verdict {
-                BundleVerdict::Valid { .. } => ExitCode::SUCCESS,
-                BundleVerdict::Unanchored { .. } => ExitCode::from(3),
+                BundleVerdict::Valid { .. } | BundleVerdict::ValidWitnessed { .. } => {
+                    ExitCode::SUCCESS
+                }
+                BundleVerdict::Unanchored { .. } | BundleVerdict::WitnessUnsatisfied { .. } => {
+                    ExitCode::from(3)
+                }
             }
         }
         Err(BundleError::Invalid(message)) => {
@@ -263,5 +351,6 @@ fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
 }
 
 /// Bound on a checkpoint bundle: the hex SLH-DSA signature (~58 KiB) plus
-/// paths and the consistency proof.
-const MAX_BUNDLE_BYTES: usize = 1024 * 1024;
+/// paths and the consistency proof, and in v8 up to 16 hex witness
+/// approvals (~59 KiB each).
+const MAX_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
