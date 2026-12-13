@@ -71,10 +71,6 @@ use crate::zk::segment::{SegmentError, MAX_INFLATE};
 pub(crate) struct WordBox {
     /// Committed `segment_id` for this word.
     pub(crate) segment_id: u32,
-    /// Every committed id this box covers. A joined TJ word is now one
-    /// segment, so this is normally `[segment_id]`; the plural wire field stays
-    /// so the client shape does not change.
-    pub(crate) segment_ids: Vec<u32>,
     /// Decoded text, `None` when the bytes are not printable text (same rule as
     /// `describe`).
     pub(crate) text: Option<String>,
@@ -207,7 +203,6 @@ pub(crate) fn page_word_boxes(
             }
             out.words.push(WordBox {
                 segment_id: id,
-                segment_ids: vec![id],
                 text: word_group_text(&co.content, group),
                 x: left,
                 y: bottom,
@@ -1894,7 +1889,6 @@ mod tests {
         assert_eq!(page.words.len(), 1, "{:?}", page.words);
         let word = &page.words[0];
         assert_eq!(word.segment_id, 0);
-        assert_eq!(word.segment_ids, vec![0]);
         assert_eq!(word.text.as_deref(), Some("Alpha"));
         assert!((word.x - 20.0).abs() < 0.01, "x {}", word.x);
         assert!((word.w - 25.15).abs() < 0.01, "w {}", word.w);
