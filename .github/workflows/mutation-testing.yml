@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   mutation-test-crypto:
-    name: cargo-mutants — olympus-crypto (${{ matrix.shard }}/4)
+    name: cargo-mutants — olympus-crypto (${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -37,15 +37,27 @@ jobs:
     # each (the baseline test phase is under 1 s, so the cost is the rebuild).
     # Four shards put roughly 219 mutants on each worker at that size.
     #
+    # Four then outgrew it too. By 2026-12-13 the campaign was 1,140 mutants
+    # (285 per shard) at about 22 s each, the baseline test phase alone now
+    # ~9 s. The nightly run on `main` (49059722969) and PR #2148 each had
+    # shards 1 and 2 finish in 1h43-1h57 while shards 0 and 3 were cancelled at
+    # the 120-minute cap. Eight shards put ~143 mutants on each worker, about
+    # 55 minutes at that rate, so the campaign can roughly double again before
+    # it nears the cap. When it does, raise `shards` and extend `shard` to
+    # match; nothing else in this file names the count.
+    #
     # Only full campaigns are sharded. An `--in-diff` pull-request run stays
-    # whole on shard 0 and shards 1-3 skip: a few diff mutants split four ways
-    # could leave one shard holding only unviable ones, which the all-unviable
-    # guard below rightly fails.
+    # whole on shard 0 and the other shards skip: a few diff mutants split
+    # eight ways could leave one shard holding only unviable ones, which the
+    # all-unviable guard below rightly fails.
     strategy:
       fail-fast: false
       matrix:
         # cargo-mutants requires zero-based k/n shard indices (k < n).
-        shard: [0, 1, 2, 3]
+        # `shards` is the n, kept in the matrix so the name, the
+        # `--shard` argument and the summary all read one value.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shards: [8]
     timeout-minutes: 120
 
     steps:
@@ -148,11 +160,11 @@ jobs:
           # ${MUTANTS_IN_DIFF} is `--in-diff pr.diff` on pull_request runs
           # (set by the "Scope mutation run to the PR diff" step) and empty
           # on scheduled/dispatch runs, which therefore do a full pass.
-          # A full pass runs this shard's quarter; round-robin spreads each
-          # file's mutants (and the unviable ones) across all four workers.
+          # A full pass runs this shard's share; round-robin spreads each
+          # file's mutants (and the unviable ones) across all the workers.
           shard_args=""
           if [ -z "${MUTANTS_IN_DIFF:-}" ]; then
-            shard_args="--shard ${{ matrix.shard }}/4 --sharding round-robin"
+            shard_args="--shard ${{ matrix.shard }}/${{ matrix.shards }} --sharding round-robin"
           fi
           # Some mutants loop forever while appending to a Vec (for example
           # `i = j + 1` -> `i = j * 1` in container/pdf.rs). Uncapped, they can
@@ -266,7 +278,7 @@ jobs:
       - name: Summarise mutation results
         if: always() && env.SKIP_SHARD != 'true'
         run: |
-          echo "## Mutation Testing — olympus-crypto shard ${{ matrix.shard }}/4" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Mutation Testing — olympus-crypto shard ${{ matrix.shard }}/${{ matrix.shards }}" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ -f mutants.out/outcomes.json ]; then
             echo '```' >> "$GITHUB_STEP_SUMMARY"
