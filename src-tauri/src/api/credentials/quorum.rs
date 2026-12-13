@@ -158,11 +158,13 @@ pub(super) async fn build_quorum(
             &format!("serialize approvals: {e}"),
         )
     })?;
-    // Verify exactly what will be stored, by the same check verification
-    // uses, so issuance cannot mint a quorum that would never verify.
-    let status = pq::verify_quorum_v3(
+    // Verify exactly what will be stored, by the fresh-acceptance check
+    // (Slice 3 H2), so issuance cannot mint a quorum that would never
+    // grant anything: the issuer anchor's window must cover now.
+    let status = pq::verify_quorum_v3_fresh(
         &hex::encode(commit_id_bytes),
         issued_at_unix,
+        chrono::Utc::now().timestamp(),
         threshold as i32,
         Some(&pq_roster_json),
         Some(&pq_approvals_json),
