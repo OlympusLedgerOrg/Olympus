@@ -258,7 +258,7 @@ async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
     // Bootstrap and state assembly mirror `common::init`, except every
     // write lands through the runtime pool: a forgotten grant fails here
     // or at ingest, not in production.
-    let bootstrap_result = bootstrap::run(&runtime_pool)
+    let bootstrap_result = bootstrap::run(&runtime_pool, None)
         .await
         .expect("bootstrap should succeed under the runtime role");
     let api_key = bootstrap_result
