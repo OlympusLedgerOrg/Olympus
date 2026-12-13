@@ -23,6 +23,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { describesWords, isTauri, supportsRender } from "../lib/api";
 import { PdfBoxSelect } from "../components/PdfBoxSelect";
+import { PdfWordSelect } from "../components/PdfWordSelect";
 import { WordSelect } from "../components/WordSelect";
 import type { BoxHit } from "../lib/redactionHitTest";
 import { BoxHitsNotice } from "./redact/BoxHitsNotice";
@@ -161,6 +162,31 @@ export default function RedactTab({ hook }: RedactTabProps) {
             )}
           </div>
         )}
+
+      {/* Preview plan P2: rendered page with a click target per committed word.
+          Only `pdf-textrun` gets boxes (the server has geometry for that format
+          alone); `xml-word` has no pages, so its searchable list is the whole
+          affordance. The bytes are already in hand on both paths — the browser
+          path holds them, the desktop path reads them with
+          `read_file_for_render` — so no extra IPC is needed for the render, and
+          the same bytes are base64'd for the page-words call. A failure here is
+          non-fatal: the word list below stays the complete, authoritative
+          selection surface. */}
+      {hook.manifest?.format === "pdf-textrun" && hook.documentBytes && hook.contentHash && (
+        <div style={{ marginTop: "0.85rem" }}>
+          <div style={{ marginBottom: "0.35rem", fontSize: "0.8rem", opacity: 0.75 }}>
+            Click a word on the page to hide it — every page, fit to width.
+          </div>
+          <PdfWordSelect
+            bytes={hook.documentBytes}
+            contentHash={hook.contentHash}
+            originalRoot={hook.manifest.originalRoot}
+            selectedIds={hook.selectedIds}
+            onToggle={hook.toggleId}
+            busy={busy}
+          />
+        </div>
+      )}
 
       {/* Word selector — the PRIMARY selection UI for a `pdf-textrun`
           commitment, not a fallback. */}

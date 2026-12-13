@@ -240,10 +240,15 @@ export function useRedactionCreate() {
       // is the one thing on this path that genuinely needs the bytes in JS.
       // `read_file_for_render` hands them over as raw binary under its own
       // display-only cap. Only worth the copy when there is something to draw a
-      // box *over*, hence the `descriptions` guard — and best-effort like
-      // `describe_by_path`: on failure `documentBytes` stays null and the UI
-      // falls back to the checklist, which works on the same document.
-      if (descriptions && supportsRender(manifest.format)) {
+      // box *over*: the object drag-box needs `descriptions`, and the word
+      // preview needs `segments` (it renders the page and base64s the same
+      // buffer for `/redaction/page-words`). Best-effort like `describe_by_path`:
+      // on failure `documentBytes` stays null and the UI falls back to the
+      // checklist, which works on the same document.
+      const wantsRenderBytes =
+        (descriptions !== null && supportsRender(manifest.format)) ||
+        (segments !== null && manifest.format === "pdf-textrun");
+      if (wantsRenderBytes) {
         try {
           const buf = await tauriInvoke<ArrayBuffer>("read_file_for_render", { path });
           if (fileReqId.current !== myReq) return;
