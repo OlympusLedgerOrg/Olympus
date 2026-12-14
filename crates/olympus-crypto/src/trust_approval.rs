@@ -446,11 +446,23 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_signature_or_key_does_not_verify() {
+    fn the_valid_approval_verifies() {
         let a = &two_rotation_approvals()[0];
-        let m = rotation_message();
         let k = TrustApprovalKind::Rotation;
-        assert!(trust_approval_v2_verifies(&a.signer, k, &m, &a.signature));
+        assert!(trust_approval_v2_verifies(
+            &a.signer,
+            k,
+            &rotation_message(),
+            &a.signature
+        ));
+    }
+
+    /// Rejected by the length guard, before any parsing.
+    #[test]
+    fn a_signature_of_the_wrong_length_does_not_verify() {
+        let a = &two_rotation_approvals()[0];
+        let (m, k) = (rotation_message(), TrustApprovalKind::Rotation);
+        assert_ne!(a.signature.len() - 1, SLH_DSA_SHA2_256S_SIGNATURE_LEN);
         assert!(!trust_approval_v2_verifies(
             &a.signer,
             k,
@@ -458,14 +470,34 @@ mod tests {
             &a.signature[1..]
         ));
         assert!(!trust_approval_v2_verifies(&a.signer, k, &m, &[]));
+    }
+
+    /// Rejected by the A1.1 key check, though the signature is valid.
+    #[test]
+    fn a_key_of_another_suite_does_not_verify() {
+        let a = &two_rotation_approvals()[0];
         let mut other_suite = a.signer.clone();
         other_suite.suite = "slh-dsa-sha2-256f".into();
+        assert_eq!(other_suite.check(), Err(PqKeyError::UnsupportedSuite));
+        let (m, k) = (rotation_message(), TrustApprovalKind::Rotation);
         assert!(!trust_approval_v2_verifies(
             &other_suite,
             k,
             &m,
             &a.signature
         ));
+    }
+
+    /// Passes both guards and is rejected by SLH-DSA verification itself.
+    #[test]
+    fn a_tampered_signature_of_the_right_length_does_not_verify() {
+        let a = &two_rotation_approvals()[0];
+        let mut tampered = a.signature.clone();
+        tampered[100] ^= 0x01;
+        assert_eq!(tampered.len(), SLH_DSA_SHA2_256S_SIGNATURE_LEN);
+        assert_eq!(a.signer.check(), Ok(()));
+        let (m, k) = (rotation_message(), TrustApprovalKind::Rotation);
+        assert!(!trust_approval_v2_verifies(&a.signer, k, &m, &tampered));
     }
 
     #[test]
