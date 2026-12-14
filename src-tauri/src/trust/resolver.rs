@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Snapshot-backed [`TrustResolver`] (ADR-0041 §9) with the continuous
+//! Snapshot-backed trust resolver (ADR-0041 §9) with the continuous
 //! decision-time staleness gate (security invariant 18).
 //!
 //! The resolver wraps one Active snapshot. **Every** trust decision first
@@ -23,9 +23,7 @@
 
 use std::sync::Arc;
 
-use olympus_crypto::trust_list::{
-    TrustListSnapshotV1, TrustPubKey, TrustResolver, TrustRole, TrustedIssuerEntry,
-};
+use olympus_crypto::trust_list::{PqPubKey, TrustListSnapshotV2, TrustRole, TrustedIssuerEntry};
 
 use super::config::{snapshot_freshness_violation, TrustFreshnessConfig};
 
@@ -40,11 +38,14 @@ fn system_clock() -> i64 {
         .as_secs() as i64
 }
 
-/// A [`TrustResolver`] over one Active snapshot. Cheap to clone (the
+/// The trust resolver (ADR-0041 §9) over one Active format-2 snapshot. It
+/// answers in post-quantum keys, so it no longer implements the format-1
+/// `TrustResolver` trait, whose methods take Baby Jubjub keys; the methods
+/// below keep that trait's names and semantics. Cheap to clone (the
 /// snapshot is behind an `Arc`), so it can live in `AppState`.
 #[derive(Clone)]
 pub struct SnapshotTrustResolver {
-    snapshot: Arc<TrustListSnapshotV1>,
+    snapshot: Arc<TrustListSnapshotV2>,
     digest: [u8; 32],
     config: TrustFreshnessConfig,
     clock: Clock,
@@ -67,7 +68,7 @@ impl SnapshotTrustResolver {
     /// by the chain loader — taken as a parameter (rather than recomputed)
     /// so the resolver reports exactly the digest the accepted chain proved.
     pub fn new(
-        snapshot: TrustListSnapshotV1,
+        snapshot: TrustListSnapshotV2,
         digest: [u8; 32],
         config: TrustFreshnessConfig,
     ) -> Self {
@@ -76,7 +77,7 @@ impl SnapshotTrustResolver {
 
     /// Test constructor with an injected clock.
     pub fn with_clock(
-        snapshot: TrustListSnapshotV1,
+        snapshot: TrustListSnapshotV2,
         digest: [u8; 32],
         config: TrustFreshnessConfig,
         clock: Clock,
@@ -95,8 +96,11 @@ impl SnapshotTrustResolver {
     }
 }
 
-impl TrustResolver for SnapshotTrustResolver {
-    fn issuer_is_active_for(&self, pubkey: &TrustPubKey, role: TrustRole, at: i64) -> bool {
+impl SnapshotTrustResolver {
+    /// True iff `pubkey` is granted `role` by the snapshot, its validity
+    /// window covers `at` (`valid_from <= at < valid_until`), `role` is in
+    /// `active_roles`, and the snapshot is fresh at the wall clock now.
+    pub fn issuer_is_active_for(&self, pubkey: &PqPubKey, role: TrustRole, at: i64) -> bool {
         if !self.fresh_now() {
             return false;
         }
@@ -113,7 +117,13 @@ impl TrustResolver for SnapshotTrustResolver {
         })
     }
 
-    fn active_issuers_for(&self, role: TrustRole, at: i64) -> Vec<&TrustedIssuerEntry> {
+    /// Every entry granting `role` whose window covers `at`. Empty when
+    /// `role` is not active or the snapshot is stale (fail closed).
+    pub fn active_issuers_for(
+        &self,
+        role: TrustRole,
+        at: i64,
+    ) -> Vec<&TrustedIssuerEntry<PqPubKey>> {
         if !self.fresh_now() || !self.snapshot.active_roles.contains(&role) {
             return Vec::new();
         }
@@ -126,11 +136,13 @@ impl TrustResolver for SnapshotTrustResolver {
             .collect()
     }
 
-    fn snapshot_sequence(&self) -> u64 {
+    /// The snapshot's protocol sequence.
+    pub fn snapshot_sequence(&self) -> u64 {
         self.snapshot.sequence
     }
 
-    fn snapshot_digest(&self) -> [u8; 32] {
+    /// The snapshot's canonical digest, as the chain loader verified it.
+    pub fn snapshot_digest(&self) -> [u8; 32] {
         self.digest
     }
 }
@@ -140,27 +152,26 @@ mod tests {
     use super::*;
     use crate::trust::config::FreshnessLimit;
     use olympus_crypto::trust_list::{
-        snapshot_digest, RotationPolicy, RotationPolicyProfile, TrustListSnapshotV1,
+        snapshot_digest_v2, RotationPolicy, RotationPolicyProfile, TRUST_PQ_PUBLIC_KEY_LEN,
+        TRUST_SNAPSHOT_FORMAT_VERSION_V2,
     };
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicI64, Ordering};
 
-    fn key(seed: u8) -> TrustPubKey {
-        let mut x = [0u8; 32];
-        let mut y = [0u8; 32];
-        x[31] = seed;
-        y[30] = 1;
-        y[31] = seed;
-        TrustPubKey::new(x, y)
+    fn key(seed: u8) -> PqPubKey {
+        let mut pk = [0u8; TRUST_PQ_PUBLIC_KEY_LEN];
+        pk[0] = 0x5A;
+        pk[63] = seed;
+        PqPubKey::slh_dsa_sha2_256s(pk)
     }
 
     /// Snapshot with CredentialAuthority active (issuer `key(1)`, window
     /// [100_100, 180_000)) and RealmAuthority granted on the entry but NOT
     /// active.
-    fn snapshot() -> TrustListSnapshotV1 {
+    fn snapshot() -> TrustListSnapshotV2 {
         let role = TrustRole::CredentialAuthority;
-        TrustListSnapshotV1 {
-            format_version: 1,
+        TrustListSnapshotV2 {
+            format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
             sequence: 3,
             issued_at: 100_000,
             expires_at: 200_000,
@@ -187,7 +198,7 @@ mod tests {
 
     fn resolver_at(now: &'static AtomicI64, max_age: Option<i64>) -> SnapshotTrustResolver {
         let snap = snapshot();
-        let digest = snapshot_digest(&snap);
+        let digest = snapshot_digest_v2(&snap);
         SnapshotTrustResolver::with_clock(
             snap,
             digest,
@@ -224,12 +235,12 @@ mod tests {
             resolver
                 .active_issuers_for(role, 101_000)
                 .into_iter()
-                .map(|e| e.pubkey)
+                .map(|e| e.pubkey.clone())
                 .collect::<Vec<_>>(),
             vec![key(1)]
         );
         assert_eq!(resolver.snapshot_sequence(), 3);
-        assert_eq!(resolver.snapshot_digest(), snapshot_digest(&snapshot()));
+        assert_eq!(resolver.snapshot_digest(), snapshot_digest_v2(&snapshot()));
     }
 
     #[test]
