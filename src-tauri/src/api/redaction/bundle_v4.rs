@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! ADR-0048 step 7 **V4 redaction bundle** crypto core: the signed segment
 //! table, the signed payload, the nullifier, and Ed25519 sign/verify.
 //!
