@@ -356,6 +356,37 @@ jobs:
           "WINDOWS_SIGNER_THUMBPRINT=$($signer.Thumbprint)" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      # macOS fails closed on a release tag exactly like Windows above: a tag
+      # with any APPLE_* credential missing stops here, instead of tauri-action
+      # quietly producing an unsigned, un-notarized bundle for the release.
+      - name: Require macOS signing and notarization credentials
+        if: startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD; do
+            if [ -z "$(printf '%s' "${!name}" | tr -d '[:space:]')" ]; then
+              echo "::error::${name} is required for a tagged macOS release"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          if ! printf '%s' "$APPLE_TEAM_ID" | grep -Eq '^[A-Z0-9]{10}$'; then
+            echo "::error::APPLE_TEAM_ID must be a 10-character Apple team identifier"
+            exit 1
+          fi
+          if ! printf '%s' "$APPLE_CERTIFICATE" | tr -d '[:space:]' | base64 --decode >/dev/null 2>&1; then
+            echo "::error::APPLE_CERTIFICATE is not valid base64"
+            exit 1
+          fi
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
@@ -365,8 +396,10 @@ jobs:
           # unconfigured placeholder. On workflow_dispatch / branch builds these
           # resolve to "" so tauri-action skips signing and emits an UNSIGNED
           # bundle (fine for testing — recipients use right-click→Open or
-          # `xattr -cr <App>`). On a `v*` tag the real secrets flow through and
-          # the bundle is signed/notarized (once the APPLE_* secrets are set).
+          # `xattr -cr <App>`). On a `v*` tag the steps around this one make
+          # signing mandatory: the credential check above refuses a missing
+          # secret, and the verification below refuses a bundle that is not
+          # Developer ID signed by APPLE_TEAM_ID, notarized and stapled.
           APPLE_ID: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_ID || '' }}
           APPLE_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_TEAM_ID || '' }}
@@ -409,6 +442,14 @@ jobs:
               throw "Authenticode signature is not timestamped: $file"
             }
           }
+
+      - name: Verify macOS signature, notarization and stapled ticket
+        if: startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          BUNDLE_DIR: target/${{ matrix.target }}/release/bundle
+        run: bash scripts/verify-macos-signing.sh "$BUNDLE_DIR" "$APPLE_TEAM_ID"
 
       - name: Remove Windows signing material from runner
         if: ${{ always() && matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/tags/') }}

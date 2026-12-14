@@ -3,14 +3,50 @@ param(
     [string]$Repo = $env:GITHUB_REPOSITORY,
     [ValidateSet("1", "2", "3", "4")]
     [string]$Level = "1",
-    [string]$Checksums = "SHA256SUMS"
+    [string]$Checksums = "SHA256SUMS",
+    [ValidateSet("release", "preview")]
+    [string]$Channel = "release",
+    [string]$Tag = ""
 )
+
+# Attestations are pinned to the workflow that signs the channel's builds and
+# to the ref it ran on, not only to the repository (see verify-release.sh): a
+# preview installer or a workflow_dispatch build of tauri-release.yml does not
+# verify as a release, whatever its file name says.
 
 if ([string]::IsNullOrWhiteSpace($Repo)) {
     $Repo = "OlympusLedgerOrg/Olympus"
 }
 
 $ErrorActionPreference = "Stop"
+
+if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+    throw "-Repo must be OWNER/REPO"
+}
+
+if ($Channel -eq "release") {
+    $SignerWorkflow = ".github/workflows/tauri-release.yml"
+    $RefPattern = 'refs/tags/v[^/@]+'
+    $TagPrefix = "v"
+} else {
+    $SignerWorkflow = ".github/workflows/tauri-preview.yml"
+    $RefPattern = 'refs/(tags/preview-v[^/@]+|heads/[^@]+)'
+    $TagPrefix = "preview-v"
+}
+$CertIdentityRegex = '^https://github\.com/' + $Repo.Replace('.', '\.') + '/' +
+    $SignerWorkflow.Replace('.', '\.') + '@' + $RefPattern + '$'
+
+$SourceRefArgs = @()
+if (-not [string]::IsNullOrEmpty($Tag)) {
+    if (-not $Tag.StartsWith($TagPrefix, [System.StringComparison]::Ordinal) -or
+        ($Channel -eq "release" -and $Tag.StartsWith("preview-", [System.StringComparison]::Ordinal))) {
+        throw "-Tag $Tag is not a $Channel tag (expected $TagPrefix...)"
+    }
+    if ($Tag -notmatch '^[A-Za-z0-9._+-]+$') {
+        throw "-Tag contains characters a release tag never has: $Tag"
+    }
+    $SourceRefArgs = @("--source-ref", "refs/tags/$Tag")
+}
 Set-Location -LiteralPath $Dir
 
 if (-not (Test-Path -LiteralPath $Checksums -PathType Leaf)) {
@@ -60,7 +96,7 @@ function Get-ArtifactFiles {
 
 function Verify-Attestations {
     foreach ($artifact in Get-ArtifactFiles) {
-        gh attestation verify $artifact --repo $Repo
+        gh attestation verify $artifact --repo $Repo --cert-identity-regex $CertIdentityRegex @SourceRefArgs --deny-self-hosted-runners
         if ($LASTEXITCODE -ne 0) {
             throw "GitHub attestation verification failed for $artifact"
         }
@@ -72,7 +108,7 @@ if ([int]$Level -ge 2) {
         throw "Level 2 requires GitHub CLI (gh)"
     }
     Verify-Attestations
-    Write-Host "level 2 ok: GitHub attestations verified"
+    Write-Host "level 2 ok: GitHub attestations verified (signer $SignerWorkflow, $Channel ref)"
 }
 
 if ([int]$Level -ge 3) {
