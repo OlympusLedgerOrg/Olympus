@@ -46,8 +46,12 @@ fn key_json(k: &PqPubKey) -> Value {
     json!({ "suite": k.suite, "public_key_hex": hex::encode(&k.public_key) })
 }
 
+/// Roles listed in the V2 canonical order (A1.2): by `lp(wire_tag)`, so by
+/// tag length first, then by tag.
 fn roles_json(roles: &BTreeSet<TrustRole>) -> Value {
-    json!(roles.iter().map(|r| r.wire_tag()).collect::<Vec<_>>())
+    let mut tags: Vec<&str> = roles.iter().map(|r| r.wire_tag()).collect();
+    tags.sort_by_key(|t| (t.len(), *t));
+    json!(tags)
 }
 
 fn policy_json(profile: RotationPolicyProfile, signers: &[PqPubKey], threshold: u16) -> Value {
