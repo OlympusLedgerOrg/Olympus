@@ -134,6 +134,18 @@ reports
 `43fba4e75c7ac2b3800c52eb959794bfb9d4dcea00a76592e049359b9dbd0d12`.
 Receipts from earlier images require re-proving.
 
+**Current pin.** Every later `olympus-crypto` version bump rebuilt the guest,
+because the guest links that crate by path: 0.5.0 (#2117) pinned
+`da539a8c1f9c16704bbd7911c2bb1f7fff6ce75df4b3d745c69d66fbde32e359`, 0.6.0
+(#2122) returned to `43fba4e7…0d12`, and 0.8.0 (#2134) pins the image ID
+accepted today:
+`c01fb3d39b2bbcb8010ea0ec9547a5987b9e8f0a14f9d7b0a662930a67408812`.
+The authority is the committed
+`proofs/zkvm/canonicalization/olympus_canonicalization_guest.id`, which the
+desktop verifier checks against the image ID it computes from the committed
+ELF. The IDs in this section are history, not the pin. The journal stays the
+128-byte `OLYCAN02` claim. Receipts from earlier images require re-proving.
+
 ## Canonicalization claim journal
 
 The journal is exactly 128 bytes. It uses fixed-width big-endian integers and a

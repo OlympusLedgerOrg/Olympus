@@ -4,6 +4,12 @@
 #   level 2: GitHub artifact provenance attestations
 #   level 3: SBOM presence/JSON checks plus GitHub attestation verification
 #   level 4: caller-provided Olympus commitment check
+#
+# Attestations are pinned to the workflow that signs the channel's builds and
+# to the ref that workflow ran on, not only to the repository: a preview
+# installer (signed by tauri-preview.yml on a preview-v* tag) or a
+# workflow_dispatch build of tauri-release.yml (signed on a branch ref) does not
+# verify as a release, whatever its file name says.
 
 set -euo pipefail
 
@@ -11,16 +17,27 @@ REPO="${GITHUB_REPOSITORY:-OlympusLedgerOrg/Olympus}"
 DIR="."
 LEVEL="1"
 CHECKSUM_FILE=""
+CHANNEL="release"
+TAG=""
 
 usage() {
   cat <<'EOF'
 Usage: scripts/verify-release.sh [--dir DIR] [--repo OWNER/REPO] [--level 1|2|3|4] [--checksums FILE]
+                                 [--channel release|preview] [--tag TAG]
 
 Levels:
   1  Verify SHA256SUMS locally. This is fully offline.
   2  Also verify GitHub artifact provenance attestations with gh.
   3  Also require CycloneDX SBOM JSON files and verify attestations with gh.
   4  Also run OLYMPUS_RELEASE_PROOF_CMD, if configured.
+
+Levels 2 and 3 accept an attestation only when its signing certificate names
+the channel's workflow and a ref that workflow publishes from:
+  release  .github/workflows/tauri-release.yml on a v* tag (the default)
+  preview  .github/workflows/tauri-preview.yml on a preview-v* tag, or on a
+           branch for a preview published from a manual dispatch
+--tag also pins the attestation's source ref to refs/tags/TAG exactly; the tag
+must belong to the channel (v... for release, preview-v... for preview).
 
 For level 4, set OLYMPUS_RELEASE_PROOF_CMD to the exact command that verifies
 the release manifest commitment for your deployment.
@@ -45,6 +62,14 @@ while [ "$#" -gt 0 ]; do
       CHECKSUM_FILE="${2:?missing --checksums value}"
       shift 2
       ;;
+    --channel)
+      CHANNEL="${2:?missing --channel value}"
+      shift 2
+      ;;
+    --tag)
+      TAG="${2:?missing --tag value}"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -64,6 +89,64 @@ case "$LEVEL" in
     exit 2
     ;;
 esac
+
+if ! printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+  echo "--repo must be OWNER/REPO" >&2
+  exit 2
+fi
+
+# Signer identity: the certificate SubjectAlternativeName GitHub's Sigstore
+# issuance writes, https://github.com/OWNER/REPO/<workflow path>@<ref>.
+repo_re="$(printf '%s' "$REPO" | sed 's/\./\\./g')"
+case "$CHANNEL" in
+  release)
+    SIGNER_WORKFLOW=".github/workflows/tauri-release.yml"
+    REF_RE='refs/tags/v[^/@]+'
+    TAG_PREFIX="v"
+    ;;
+  preview)
+    SIGNER_WORKFLOW=".github/workflows/tauri-preview.yml"
+    REF_RE='refs/(tags/preview-v[^/@]+|heads/[^@]+)'
+    TAG_PREFIX="preview-v"
+    ;;
+  *)
+    echo "--channel must be release or preview" >&2
+    exit 2
+    ;;
+esac
+workflow_re="$(printf '%s' "$SIGNER_WORKFLOW" | sed 's/\./\\./g')"
+CERT_IDENTITY_RE="^https://github\\.com/${repo_re}/${workflow_re}@${REF_RE}\$"
+
+SOURCE_REF_ARGS=()
+if [ -n "$TAG" ]; then
+  case "$TAG" in
+    "$TAG_PREFIX"*) ;;
+    *)
+      echo "--tag $TAG is not a $CHANNEL tag (expected ${TAG_PREFIX}...)" >&2
+      exit 2
+      ;;
+  esac
+  if [ "$CHANNEL" = "release" ] && [ "${TAG#preview-}" != "$TAG" ]; then
+    echo "--tag $TAG is not a release tag" >&2
+    exit 2
+  fi
+  if ! printf '%s' "$TAG" | grep -Eq '^[A-Za-z0-9._+-]+$'; then
+    echo "--tag contains characters a release tag never has: $TAG" >&2
+    exit 2
+  fi
+  SOURCE_REF_ARGS=(--source-ref "refs/tags/$TAG")
+fi
+
+verify_attestations() {
+  while IFS= read -r artifact; do
+    [ -n "$artifact" ] || continue
+    gh attestation verify "$artifact" \
+      --repo "$REPO" \
+      --cert-identity-regex "$CERT_IDENTITY_RE" \
+      ${SOURCE_REF_ARGS[@]+"${SOURCE_REF_ARGS[@]}"} \
+      --deny-self-hosted-runners
+  done < <(artifact_files)
+}
 
 cd "$DIR"
 
@@ -114,11 +197,8 @@ if [ "$LEVEL" -ge 2 ]; then
     echo "level 2 requires GitHub CLI (gh)" >&2
     exit 1
   }
-  while IFS= read -r artifact; do
-    [ -n "$artifact" ] || continue
-    gh attestation verify "$artifact" --repo "$REPO"
-  done < <(artifact_files)
-  echo "level 2 ok: GitHub attestations verified"
+  verify_attestations
+  echo "level 2 ok: GitHub attestations verified (signer ${SIGNER_WORKFLOW}, ${CHANNEL} ref)"
 fi
 
 if [ "$LEVEL" -ge 3 ]; then
@@ -131,10 +211,7 @@ if [ "$LEVEL" -ge 3 ]; then
     [ -n "$sbom" ] || continue
     node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$sbom"
   done < <(find . -type f -name '*.cdx.json' | sort)
-  while IFS= read -r artifact; do
-    [ -n "$artifact" ] || continue
-    gh attestation verify "$artifact" --repo "$REPO"
-  done < <(artifact_files)
+  verify_attestations
   echo "level 3 ok: SBOM JSON present and attestations verified"
 fi
 

@@ -1,310 +1,97 @@
 # Known Rust advisory IDs to ignore during cargo-audit.
-# Keep this file sorted and prefer removing IDs as dependencies are upgraded.
+# Prefer removing IDs as dependencies are upgraded. Keep each entry's
+# rationale: why the crate is present, its blast radius, and the upstream
+# release that would unblock removal.
 #
-# Last revalidated: 2026-07-18 — RISC Zero receipt dependency triage.
+# ═══════════════════════════════════════════════════════════════════════════
+# 2026-12-14 — pruning pass (main @ 6671e12)
+# ═══════════════════════════════════════════════════════════════════════════
 #
-# Removal pass: 2026-11-28 — the six zip 2.4.2 ignores (RUSTSEC-2026-0367/
-# -0368/-0369/-0429/-0545/-0548) are gone. The RISC Zero 3.1 bump moved
-# risc0-circuit-recursion to 4.1.0, which no longer depends on zip, and every
-# `zip` left in a tracked lockfile is 9.8.2. Do not re-add them: a failure on
-# any of these IDs now means an old zip has come back.
+# Method: each listed crate's resolved versions in every tracked lockfile were
+# read from the lockfiles and compared with the affected ranges in the RustSec
+# advisory-db entries; paths were confirmed with `cargo tree --locked -i`.
+# cargo-audit itself was not run in that environment; CI's supply-chain job
+# runs it against every tracked lockfile.
 #
-# Bump pass: 2026-12-07 — two serde_json advisories (RUSTSEC-2026-0649,
-# RUSTSEC-2026-0650) entered the RustSec DB on 2026-12-06 against
-# serde_json < 1.0.157. Every tracked lockfile carrying serde_json was moved to
-# 1.0.157 with `cargo update -p serde_json --precise 1.0.157` (three of them
-# were older still, at 1.0.149 / 1.0.150 / 1.0.151), so neither ID is ignored
-# here. A future failure on either one means a lockfile regressed below 1.0.157.
-#
-# Audit run: 2026-11-23 — `cargo audit 0.22.2` WAS executed against every
-# tracked lockfile with the CI recipe. What the upgrades fixed, and the nine
-# entries added as a result, are documented in the dated block at the end of
-# this file.
-#
-# Static revalidation: 2026-11-22 — audit F-P2-1. `cargo audit` was NOT run in
-# this environment, so this is a reading of the entries against `Cargo.lock`,
-# not a fresh scan. Nothing could be removed: the same three upstream families
-# (tauri/gtk-rs, ark-circom/wasmer, RISC Zero) still pin them.
-# RUSTSEC-2023-0071 (rsa) remains reachable only with the optional `federation`
-# feature; default desktop builds do not link Arti, so its blast radius is
-# unchanged from the entry below.
-# Each entry below was confirmed still-active against the current
-# `Cargo.lock` via `cargo tree -i <crate> --target all`; the rationale
-# now names the concrete upstream release that would unblock removal.
-#
-# Realistic state at this revalidation: 0 of the 23 remaining ignored advisory
-# IDs can be cleared today without a non-trivial dependency migration.
-# Every entry is blocked on one of three upstream dependency families publishing a
-# new release:
-#
-#   * tauri    → 17 entries (10 gtk-rs cluster, glib, proc-macro-error,
-#                            5 unic-*)
-#   * ark-*/RISC Zero →  5 entries (derivative via ark-crypto-primitives,
-#                                  paste / proc-macro-error2 / memmap2 via
-#                                  ark-circom → wasmer 6.x, and the legacy
-#                                  tracing subscriber via risc0-groth16)
-#   * Arti/RSA →  1 entry  (rsa via optional federation/Tor stack)
-#
-# Removed entries since last pass:
-#   * RUSTSEC-2026-0194 / RUSTSEC-2026-0195 (quick-xml 0.39.4) —
-#     `cargo update -p plist@1.9.0 --precise 1.10.0` moved the Tauri plist
-#     path to quick-xml 0.41.0.
-#   * RUSTSEC-2024-0384 (instant 0.1.13) — no longer in `Cargo.lock`.
-#     Previously transitive via criterion dev-deps; the chain dissolved
-#     after recent `cargo update`. Verified: `cargo tree -i instant`
-#     returns "did not match any packages".
+# Removed, because no tracked lockfile resolves an affected version any more:
+#   * gtk-rs 0.18 cluster, 10 IDs (RUSTSEC-2024-0411/-0412/-0413/-0414/-0415/
+#     -0416/-0417/-0418/-0419/-0420): atk, gdk*, gtk*, gtk3-macros are gone
+#     since the desktop app moved to the Tauri fork's GTK4 ports (#2116).
+#   * RUSTSEC-2024-0429 (glib < 0.20): the root lockfile resolves glib 0.22.11.
+#   * RUSTSEC-2024-0370 (proc-macro-error) and RUSTSEC-2026-0173
+#     (proc-macro-error2): neither crate is in any lockfile.
+#   * RUSTSEC-2025-0075/-0080/-0081/-0098/-0100 (unic-*): no unic crate remains.
+#   * RUSTSEC-2026-0186 (memmap2 < 0.9.11): resolved versions are 0.9.11/0.9.12.
+#   * RUSTSEC-2026-0620 (curve25519-dalek < 5.1.0): every lockfile resolves 5.1.0.
+# Earlier removals, kept here so they are not re-added: the six zip 2.4.2 IDs
+# (RUSTSEC-2026-0367/-0368/-0369/-0429/-0545/-0548), RUSTSEC-2026-0194/-0195
+# (quick-xml), RUSTSEC-2024-0384 (instant), and the serde_json pair
+# RUSTSEC-2026-0649/-0650 (fixed by moving every lockfile to 1.0.157).
 
 #
-# ── RSA Marvin attack (transitive via optional federation / Arti) ─────
+# ── RSA Marvin attack ───────────────────────────────────────────────────────
 #
-# RUSTSEC-2023-0071 — rsa 0.9.10: Marvin Attack timing sidechannel on
-# PKCS#1 v1.5 RSA decryption.
+# RUSTSEC-2023-0071 — rsa 0.9.10: Marvin Attack timing sidechannel on PKCS#1
+# v1.5 RSA decryption. The fix is the rsa 0.10 line; every parent below
+# requires ^0.9.
 #
-# Why we have it: `arti-client` pulls `tor-llcrypto`, which pulls
-# `rsa 0.9.10`. That graph is only compiled when Olympus enables the
-# optional `federation` feature; default desktop builds do not link the
-# Arti/Tor stack. `cargo tree -i rsa@0.9.10 --all-features` shows the
-# path through `arti-client` / `tor-llcrypto`.
+# Why we have it: two optional desktop features, never the default build
+# (`cargo tree -i rsa@0.9.10 -p olympus-desktop` finds nothing without them):
+#   * `zkvm-prover` -> risc0-zkvm 3.1.0 -> risc0-build / risc0-groth16 -> rzup
+#     0.5.2 (RISC Zero's toolchain installer). host-tools resolves the same
+#     path through its own risc0-zkvm.
+#   * `federation` -> arti-client 0.49.0 -> tor-llcrypto / tor-key-forge /
+#     ssh-key-fork-arti.
+# Blast radius: no first-party Olympus key material or request signing uses
+# RSA; the crate is linked only inside Tor and RISC Zero tooling internals.
 #
-# Blast radius: zero in the default build. Federation builds link rsa through
-# Tor internals, not through first-party Olympus key material or request
-# signing. There is no patched `rsa` release listed by RustSec as of this
-# revalidation.
-#
-# Unblock: either (a) Arti/tor-llcrypto migrates off RustCrypto `rsa`, or
-# (b) a patched `rsa` release lands and Arti accepts it.
+# Unblock: Arti and rzup releases that move to rsa 0.10.
 RUSTSEC-2023-0071
 
 #
-# ── gtk-rs 0.18 cluster — unmaintained (Linux only, transitive Tauri) ─
+# ── arkworks 0.5 under RISC Zero (receipt verification) ─────────────────────
 #
-# All ten advisories below mark the GTK3 binding crates as no longer
-# maintained. They are transitive deps of Tauri 2.x via
-# tao → gtk/gdk/atk. There are no patched releases; the gtk-rs project
-# is migrating to GTK4 in a new crate set (gtk4-rs, etc.) and Tauri 3
-# (in development) will move to the new bindings.
+# All three come from risc0-zkvm 3.1.0 -> risc0-groth16 3.0.6 -> ark-groth16
+# 0.5.0 -> ark-crypto-primitives / ark-relations / ark-ff 0.5, which every
+# lockfile that verifies or builds a canonicalization receipt resolves: the
+# root (desktop), the guest, host-tools and both Rust verifier lockfiles.
 #
-# Blast radius: Linux-only — Windows and macOS Tauri builds use the
-# native WebView2 / WKWebView and never load the gtk-rs stack.
-#
-# Unblock: tauri >= the release that switches to gtk-rs 0.19+ or to
-# gtk4-rs entirely. Latest stable tauri is 2.11.5 (verified
-# 2026-07-11 via crates.io API); no newer release exists.
-#
-# RUSTSEC-2024-0413 — atk 0.18.2
-RUSTSEC-2024-0413
-# RUSTSEC-2024-0416 — atk-sys 0.18.2
-RUSTSEC-2024-0416
-# RUSTSEC-2024-0412 — gdk 0.18.2
-RUSTSEC-2024-0412
-# RUSTSEC-2024-0418 — gdk-sys 0.18.2
-RUSTSEC-2024-0418
-# RUSTSEC-2024-0411 — gdkwayland-sys 0.18.2
-RUSTSEC-2024-0411
-# RUSTSEC-2024-0417 — gdkx11 0.18.2
-RUSTSEC-2024-0417
-# RUSTSEC-2024-0414 — gdkx11-sys 0.18.2
-RUSTSEC-2024-0414
-# RUSTSEC-2024-0415 — gtk 0.18.2
-RUSTSEC-2024-0415
-# RUSTSEC-2024-0420 — gtk-sys 0.18.2
-RUSTSEC-2024-0420
-# RUSTSEC-2024-0419 — gtk3-macros 0.18.2
-RUSTSEC-2024-0419
-
-#
-# ── Soundness UB in glib (Linux only, transitive Tauri) ──────────────
-#
-# RUSTSEC-2024-0429 — glib <0.20.0: unsoundness in `Iterator` /
-# `DoubleEndedIterator` impls for `VariantStrIter::impl_get`.
-# `&p` (immutable) was passed where the C variadic out-argument expected
-# `&mut p`; recent rustc optimisations discard those writes, so the
-# subsequent `CStr::from_ptr(p)` dereferences NULL → crash / UB.
-#
-# Patched in glib >= 0.20.0. Olympus is on glib 0.18.5, transitive via:
-#   tauri 2.11.5 → muda/tao/webkit2gtk/wry → gtk 0.18.2 → glib 0.18.5
-# tauri 2.11.x is pinned to the gtk-rs 0.18 family; we cannot bump glib
-# in isolation without ripping out the whole gtk binding stack.
-#
-# Runtime exposure: reachable only through `GVariant` string-iterator
-# code paths inside the webview chrome (drag-drop payloads, file-chooser
-# dialogs, system menu items). The first-party Axum/sqlx/ZK paths are
-# unaffected. Linux-only — Windows and macOS Tauri builds don't load
-# this glib code.
-#
-# This is the single advisory that is more than "unmaintained" — it is
-# exploitable soundness UB. Listed separately so a future reviewer
-# doesn't lump it back into the gtk-rs cluster.
-#
-# MITIGATION ALREADY APPLIED — DO NOT MISREAD AS "WE SHIP THE BUG".
-# The fix from gtk-rs/gtk-rs-core#1343 (`let mut p` + `&mut p,` in
-# `VariantStrIter::impl_get`) is backported in-tree at
-# `crates/glib-0.18.5-patched/src/variant_iter.rs` and wired via
-# `[patch.crates-io] glib = { path = "..." }` in the workspace
-# `Cargo.toml`. cargo-audit matches advisories by name+version only and
-# cannot see the [patch] override, so it still flags `glib 0.18.5` —
-# hence this ignore entry. Retire BOTH the ignore AND the vendored
-# crate when either (a) webkit2gtk-rs moves to glib ≥ 0.20, or (b)
-# upstream publishes glib 0.18.6 with the fix. See
-# `crates/glib-0.18.5-patched/PROVENANCE.md` for the retire procedure.
-RUSTSEC-2024-0429
-
-#
-# ── Unmaintained proc-macro stack (Linux only, transitive Tauri) ─────
-#
-# RUSTSEC-2024-0370 — proc-macro-error 1.0.4: unmaintained.
-# Transitive via glib-macros 0.18 → glib 0.18 → tauri webview stack
-# (Linux only). Same upstream blocker as the gtk-rs cluster: tauri
-# release that switches to gtk-rs 0.19+ would drop glib-macros 0.18 and
-# its proc-macro-error 1.0 dep.
-RUSTSEC-2024-0370
-
-#
-# ── ark-circom transitive (cross-platform) ───────────────────────────
-#
-# The advisories below come from the in-process ZK prover stack:
-#   olympus-desktop → ark-circom 0.6.0 → ...
-# Latest ark-circom on crates.io is 0.6.0 (verified 2026-05-24). The
-# arkworks 0.6.x crate family is currently the head of the ecosystem.
-#
-# RUSTSEC-2024-0388 — derivative 2.2.0: unmaintained derive macro.
-# Transitive via ark-crypto-primitives 0.6.0 (used by ark-circom and
-# ark-groth16 for the Poseidon CRH wrappers).
-#   Unblock: ark-crypto-primitives release that migrates off
-#   `derivative` (the project has been considering `derive_more` or
-#   a hand-written impl).
+# RUSTSEC-2024-0388 — derivative 2.2.0: unmaintained derive macro, via
+# ark-crypto-primitives. Unblock: an ark-crypto-primitives release off
+# `derivative`, accepted by risc0-groth16.
 RUSTSEC-2024-0388
 #
-# RUSTSEC-2024-0436 — paste 1.0.15: unmaintained macro helper.
-# Transitive via wasmer 6.1.0 (the WASM witness-generator runtime
-# pulled in by ark-circom). wasmer 7.x stable (7.1.0 on crates.io)
-# has migrated off paste; ark-circom currently pins wasmer 6.x.
-#   Unblock: ark-circom release that updates its wasmer dep to 7.x.
+# RUSTSEC-2024-0436 — paste 1.0.15: unmaintained macro helper, via ark-ff 0.5
+# and the RISC Zero circuit crates (risc0-zkp, risc0-circuit-rv32im/-keccak,
+# risc0-zkvm-platform); the root lockfile also reaches it through the optional
+# Arti stack. Unblock: those crates moving to a maintained replacement.
 RUSTSEC-2024-0436
 #
-# RUSTSEC-2026-0173 — proc-macro-error2 2.0.1: unmaintained.
-# Transitive via ark-circom 0.6.0 → wasmer 6.1.0 → wasmer-derive 6.1.0 → proc-macro-error2 2.0.1.
-# proc-macro-error2 has no newer release on crates.io as of 2026-07-10.
-#   Unblock: wasmer release line that drops wasmer-derive's proc-macro-error2
-#   dependency, then ark-circom accepts that wasmer line.
-RUSTSEC-2026-0173
-#
-# RUSTSEC-2026-0186 — memmap2 0.6.2: unsound unchecked pointer offset.
-# Transitive via wasmer-compiler 6.1.0 and shared-buffer 0.1.4 in the
-# ark-circom prover stack. The workspace already also carries memmap2 0.9.11
-# through newer transitive paths, but wasmer 6.x still pins the vulnerable
-# 0.6.x line in this path.
-#   Unblock: ark-circom release that updates wasmer / shared-buffer to a line
-#   using memmap2 >= 0.9.11.
-RUSTSEC-2026-0186
-
-#
-# ── RISC Zero transitive (receipt verification) ──────────────────
-#
 # RUSTSEC-2025-0055 — tracing-subscriber 0.2.25: ANSI escape sequences in
-# logged fields can poison terminal output.
-#
-# Why we have it: risc0-zkvm 3.1.0 → risc0-groth16 3.0.6 →
-# ark-relations 0.5.1, whose `std` feature pins tracing-subscriber 0.2.x.
-# The canonicalization guest lockfile reaches the same ark-relations through
-# its own risc0-zkvm 3.1.0 pin.
-# The fixed-image receipt verifier requires the RISC Zero `std` surface, and
-# this dependency cannot be upgraded independently across the 0.2/0.3 API
-# boundary.
-#
-# Blast radius: Olympus never installs tracing-subscriber 0.2 as a formatting
-# subscriber. It is linked only for ark-relations' R1CS `ConstraintLayer`;
-# canonicalization receipt verification accepts Succinct receipts and does not
-# construct that layer or log request fields through it. The application logger
-# remains on tracing-subscriber 0.3.x.
-#
-# Unblock: a RISC Zero release that moves risc0-groth16 to arkworks 0.6+ (or an
+# logged fields can poison terminal output. ark-relations 0.5.1's `std` feature
+# pins the 0.2 line, and it cannot be upgraded across the 0.2/0.3 API boundary
+# independently. Blast radius: Olympus never installs tracing-subscriber 0.2 as
+# a formatting subscriber; it is linked only for ark-relations' R1CS
+# `ConstraintLayer`, which canonicalization receipt verification (Succinct
+# receipts only) never constructs. The application logger is on
+# tracing-subscriber 0.3.x. Unblock: a RISC Zero release on arkworks 0.6+ (or an
 # ark-relations 0.5 release that accepts tracing-subscriber 0.3).
 RUSTSEC-2025-0055
 
 #
-# ── tauri-utils urlpattern transitive (cross-platform) ───────────────
+# ── ruzstd — decompression bomb (RISC Zero prover only) ─────────────────────
 #
-# All five `unic-*` advisories below are unmaintained markers for crates
-# pulled in by `urlpattern 0.3.0` (Unicode normalization for URL
-# pattern matching), which is itself pulled in by
-# `tauri-utils 2.9.2 → tauri-build 2.6.2 / tauri 2.11.2`.
+# RUSTSEC-2026-0344 — ruzstd 0.7.3: a tiny zstd frame can exhaust memory (OOM).
+# Patched in >= 0.9.1.
 #
-# urlpattern 0.6.0 has migrated off the `unic` family entirely (uses
-# `icu_*` instead). Olympus cannot unilaterally bump urlpattern — it's
-# a transitive of tauri-utils, which pins urlpattern 0.3.x.
+# Why we have it: object 0.36.7 (requires ^0.7) <- addr2line / risc0-zkvm
+# 3.1.0, compiled into the desktop only with `zkvm-prover` and resolved by
+# host-tools for the same reason. The default desktop build does not link it.
+# Blast radius: object consults ruzstd only for compressed sections of object
+# files, and here those are RISC Zero's own ELFs and debug info; no upload,
+# request body or witness input is handed to it.
 #
-# Unblock: tauri release that updates tauri-utils to a urlpattern 0.4+
-# release line.
-#
-# RUSTSEC-2025-0081 — unic-char-property 0.9.0
-RUSTSEC-2025-0081
-# RUSTSEC-2025-0075 — unic-char-range 0.9.0
-RUSTSEC-2025-0075
-# RUSTSEC-2025-0080 — unic-common 0.9.0
-RUSTSEC-2025-0080
-# RUSTSEC-2025-0100 — unic-ucd-ident 0.9.0
-RUSTSEC-2025-0100
-# RUSTSEC-2025-0098 — unic-ucd-version 0.9.0
-RUSTSEC-2025-0098
-#
-# ═══════════════════════════════════════════════════════════════════════════
-# 2026-11-23 — audit executed; 31 advisories fixed by upgrade, 9 listed
-# ═══════════════════════════════════════════════════════════════════════════
-#
-# The 2026-11-22 pass above was static. This pass ran the CI recipe
-# (`cargo audit --file <lock> <ignores>` for all eight tracked lockfiles) with
-# cargo-audit 0.22.2. Since the July revalidation the RustSec DB had added 40
-# failing advisories to the workspace lockfile alone; 31 of them were fixed by
-# upgrading rather than listing, recorded here so a later pass knows they are
-# already handled:
-#
-#   quinn-proto 0.11.15 -> 0.11.19, quinn-udp 0.5.14 -> 0.5.16   (7 advisories)
-#     RUSTSEC-2026-0338/-0339/-0340/-0341/-0342/-0523/-0524, -0538
-#   rustls 0.23.40 -> 0.23.46, rustls-webpki 0.103.13 -> 0.103.17
-#     RUSTSEC-2026-0285/-0346/-0348/-0349, -0382
-#   h2 0.4.14 -> 0.4.20                             RUSTSEC-2026-0258
-#   url 2.5.8 -> 2.5.9                              RUSTSEC-2026-0592
-#   webpki-roots / webpki-root-certs -> 1.0.12      RUSTSEC-2026-0381/-0383
-#   ctutils 0.4.2 -> 0.4.8                          RUSTSEC-2026-0385
-#   zstd 0.13.3 -> 0.13.5, zstd-safe 7.2.4 -> 7.4.1, zstd-sys 2.0.16 -> 2.1.3
-#     RUSTSEC-2026-0391/-0398/-0403/-0410
-#   zip 8.6.0 -> 9.8.1 (our own manifests: olympus-crypto, src-tauri,
-#     pg-embed-local)  RUSTSEC-2026-0367/-0368/-0369/-0429/-0545/-0548
-#   spin 0.9.8 -> 0.9.9 (clears the yanked-release warning)
-#
-# clients/cli and proofs/zkvm/canonicalization/host-tools took the same
-# patch-level bumps (quinn-proto/quinn-udp/rustls/rustls-webpki/webpki-roots/
-# url). pg-embed-local additionally moved to sqlx 0.9.1 + libsqlite3-sys
-# 0.39.0, which clears RUSTSEC-2026-0459 for that lockfile.
-#
-# That pass listed nine entries; the six zip ones were removed on 2026-11-28
-# (see the header). Of the three below, two are real exposures rather than
-# dormant code (RUSTSEC-2026-0387 and RUSTSEC-2026-0459); each says so
-# explicitly.
-
-#
-# ── ruzstd — decompression bomb via object/wasmer and object/risc0 ─────────
-#
-# RUSTSEC-2026-0344 — a tiny zstd frame can exhaust memory (OOM).
-#
-# Two copies, two parents:
-#   * ruzstd 0.5.0 <- object 0.32.2 <- wasmer-compiler 6.1.0 <- wasmer 6.1.0
-#     <- ark-circom 0.6.0, i.e. the default `prover` feature. object 0.32.2
-#     requires `ruzstd = "^0.5.0"`.
-#   * ruzstd 0.7.3 <- object 0.36.7 <- risc0-zkvm, resolved only in host-tools
-#     (the workspace graph does not reach it). object 0.36.7 requires
-#     `ruzstd = "^0.7.0"`.
-#
-# Blast radius: object consults ruzstd only when it reads a compressed
-# object-file section, and both call sites parse artifacts our own build
-# produced (cranelift output for ark-circom's circuit WASM; RISC Zero's own
-# ELFs). No upload, request body or witness input is handed to it, so a
-# decompression bomb is not reachable from untrusted data.
-#
-# Unblock: object >= 0.37 (ruzstd 0.9) accepted by wasmer-compiler and by
-# risc0-zkvm. ark-circom 0.6.0 pins `wasmer = "=6.1.0"`, so this waits in the
-# same upstream queue as RUSTSEC-2024-0436 and RUSTSEC-2026-0173.
+# Unblock: risc0-zkvm moving to object >= 0.37 (ruzstd 0.9).
 RUSTSEC-2026-0344
 
 #
@@ -316,26 +103,18 @@ RUSTSEC-2026-0344
 #
 # WARNING: THIS ONE IS A REAL EXPOSURE, NOT A DORMANT ENTRY.
 # crates/babyjubjub-permissive/src/ct.rs uses crypto-bigint's
-# `modular::constant_mod::Residue` for exactly the secret-scalar Baby Jubjub
-# arithmetic (256 fixed double/add/select rounds) that the crate is built
-# around, and `Residue` multiplication is Montgomery multiplication. The
-# constant-time property ct.rs relies on is what the advisory puts in
-# question, so this needs a deliberate decision rather than a bump:
-#   * the patched line cannot be installed. 0.7.5, 0.7.6 and 0.7.7 are ALL
-#     yanked on crates.io ("selected package was yanked by the author"), and
-#     no 0.6.x or 0.8.x release exists, so there is no non-yanked version to
-#     move to;
-#   * `elliptic-curve 0.13.8` (via ecdsa 0.16.9 <- k256 0.13.4 <-
-#     ethers-core 2.0.14 <- ark-circom 0.6.0) pins `crypto-bigint = "^0.5.5"`
-#     independently, and 0.5.5 is the version keyed here.
-# Second path, lower risk: the k256/ECDSA route verifies public ethers-core
-# data; no long-lived secret scalar goes through it.
+# `modular::constant_mod::Residue` for the secret-scalar Baby Jubjub
+# arithmetic the crate is built around, and `Residue` multiplication is
+# Montgomery multiplication. babyjubjub-permissive is linked by olympus-crypto
+# and the desktop (root lockfile) and by the CLI (clients/cli).
+#   * the patched line cannot be installed: 0.7.5, 0.7.6 and 0.7.7 are all
+#     yanked on crates.io, and no 0.6.x or 0.8.x release exists;
+#   * elliptic-curve 0.13.8 (via p256 / ecdsa) independently pins ^0.5.5.
 #
 # Unblock (either):
-#   (a) a non-yanked crypto-bigint >= 0.7.6 — then move ct.rs onto it and let
-#       elliptic-curve 0.14 / k256 0.14 catch up for the ethers-core edge; or
-#   (b) vendor 0.5.5 with pull/1365's branch removal the way glib and
-#       ppv-lite86 are already vendored, and retire it the same way.
+#   (a) a non-yanked crypto-bigint >= 0.7.6 — then move ct.rs onto it; or
+#   (b) vendor 0.5.5 with the upstream branch removal, as ppv-lite86 is
+#       vendored, and retire it the same way.
 # Track as a security follow-up; do not let this entry sit unchallenged.
 RUSTSEC-2026-0387
 
@@ -344,102 +123,23 @@ RUSTSEC-2026-0387
 #
 # RUSTSEC-2026-0459 / CVE-2026-119375 — SQLite before 3.54.0 can return
 # uninitialized page-cache memory when a database is opened together with a
-# sibling `-wal` whose page size differs. Fixed by libsqlite3-sys 0.39.0
-# (bundled SQLite 3.54.0).
+# sibling `-wal` whose page size differs. Fixed by libsqlite3-sys 0.39.0.
 #
-# What was fixed: pg-embed-local's lockfile now uses sqlx 0.9.1 +
-# libsqlite3-sys 0.39.0 (sqlx-sqlite 0.9.0 capped the requirement at
-# "<0.38.0"; 0.9.1 allows ">=0.30.1, <0.41.0"), so that lockfile passes.
+# pg-embed-local's lockfile already resolves 0.39.0, so it is not listed. The
+# root lockfile still resolves 0.38.2: libsqlite3-sys declares
+# `links = "sqlite3"`, so a graph holds one copy, and rusqlite 0.40.2 (via
+# tor-dirmgr 0.49.0 <- arti-client, optional `federation`) requires ^0.38.1.
+# Cargo resolves optional dependencies into the lockfile, so that pins the copy
+# sqlx-sqlite builds for the default desktop binary too.
 #
-# Why the workspace lockfile still resolves an affected 0.38.2: libsqlite3-sys
-# declares `links = "sqlite3"`, so a graph may contain exactly one copy, and
-# rusqlite 0.40.2 — pulled by tor-dirmgr 0.49.0 <- arti-client 0.49.0 behind
-# the optional `federation` feature — requires `^0.38.1`. Cargo resolves
-# optional dependencies into the lockfile, so that requirement pins the shared
-# package for the whole workspace even though the feature is off:
-#     $ cargo update -p libsqlite3-sys --precise 0.39.0
-#     error: failed to select a version for the requirement
-#            `libsqlite3-sys = "^0.38.1"` ... required by package `rusqlite v0.40.2`
-# The cap behind that 0.40.2 is gone: tor-dirmgr 0.48.0 capped rusqlite at
-# `<0.41.0`, while 0.49.0 declares `>=0.36.0, <0.43.0`. `cargo update -p
-# rusqlite` now locks four packages: rusqlite 0.40.2 -> 0.42.0, libsqlite3-sys
-# 0.38.2 -> 0.40.0, and the two they drag along, rsqlite-vfs 0.1.1 -> 0.2.0 and
-# sqlite-wasm-rs 0.5.5 -> 0.6.3 (verified with
-# `cargo update --dry-run -p rusqlite`), past the 0.39.0 fix line and still
-# inside sqlx-sqlite's `<0.41.0` bound, so the unblock below is live. It is
-# deliberately not taken here: libsqlite3-sys is the bundled SQLite compiled
-# into the shipped desktop binary (via sqlx-sqlite), so it moves in its own
-# reviewed change with the app's SQLite tests, not inside a Tor bump. (The
-# arti 0.31 -> 0.48 upgrade for RUSTSEC-2026-0620 moved this from 0.30.1 to
-# 0.38.2; it did not reach the fixed line.)
-#
-# WARNING: blast radius is NOT zero. The resolved 0.38.2 is the copy
-# sqlx-sqlite builds (bundled SQLite) in the default desktop build, so
-# it is what ships. Exploitation needs a local db + `-wal` pair written by a
-# less trusted party and then opened by the process; Olympus opens its own
+# WARNING: blast radius is NOT zero. The resolved 0.38.2 is the bundled SQLite
+# that ships. Exploitation needs a local db + `-wal` pair written by a less
+# trusted party and then opened by the process; Olympus opens its own
 # application database, but any path that opens a user-supplied SQLite file
 # would expose it. Verify that assumption before shipping such a path.
 #
-# Unblock (either):
-#   (a) drop or narrow the `federation` feature so rusqlite leaves the resolve
-#       graph — then sqlx can take 0.39.x (its trusted-setup ceremony has not
-#       been run, so the feature is not usable in production today); or
-#   (b) `cargo update -p rusqlite` to 0.42 (libsqlite3-sys 0.40.0, plus
-#       rsqlite-vfs 0.2.0 and sqlite-wasm-rs 0.6.3). Available
-#       now that tor-dirmgr 0.49.0 widened its bound to <0.43.0; 0.48.0 capped
-#       it at <0.41.0, which is what blocked this. It changes the bundled
-#       SQLite for the whole app, so it is a separate reviewed change.
+# Unblock: `cargo update -p rusqlite` to 0.42 (libsqlite3-sys 0.40.0), which
+# tor-dirmgr 0.49.0's `<0.43.0` bound now allows. It changes the bundled SQLite
+# for the whole app, so it is its own reviewed change with the app's SQLite
+# tests, not part of a Tor bump or of this file.
 RUSTSEC-2026-0459
-
-#
-# ── curve25519-dalek 4.1.3 — AVX-512 backend scalar-multiplication bug ─────
-#
-# RUSTSEC-2026-0620 — published 2026-11-29; fixed in curve25519-dalek >= 5.1.0.
-# On the AVX-512 backend, a scalar multiplication on an attacker-chosen
-# Edwards/Ristretto point can produce an incorrect result. For ed25519-dalek the
-# advisory's worst case is a valid signature under an attacker-chosen public
-# key appearing invalid, i.e. a false rejection rather than a forged accept.
-#
-# Why this is ignored, not fixed: the only fix is dalek 5.x, which needs
-# ed25519-dalek 3.x (ed25519-dalek 2.x pins curve25519-dalek 4.x). That is a
-# signing-dependency migration of olympus-crypto, olympus-manifest,
-# olympus-desktop and verifiers/rust (new rand_core generation, six lockfiles,
-# cargo-vet exemptions) and, per AGENTS.md, belongs in its own crypto PR.
-# Dependabot's ed25519-dalek v3 bumps are deliberately ignored until then
-# (#1834, #1835, #1851).
-#
-# Reachability (per the advisory, for 4.0.0-4.1.3): the AVX-512 backend is
-# compiled in only on NIGHTLY rustc, and runs only on a CPU with avx512ifma +
-# avx512vl. Shipped builds use stable (rust-toolchain.toml pins 1.95.0) and no
-# `curve25519_dalek_backend` cfg or `target-cpu` flag is set anywhere in the
-# repo, so release binaries use the serial/AVX2 backends, which are unaffected.
-# The nightly exposure is the cargo-fuzz harnesses (nightly-2026-07-20 in
-# ci.yml and fuzz-nightly.yml), which are dev-only and not shipped; on an
-# AVX-512 runner they could at worst misreport a fuzz result.
-#
-# Unblock: ed25519-dalek 3.x migration (pulls curve25519-dalek >= 5.1.0), then
-# delete this entry. Appears in the root, clients/cli, clients/python/native,
-# fuzz, verifiers/rust and verifiers/rust/fuzz lockfiles.
-RUSTSEC-2026-0620
-
-# ═══════════════════════════════════════════════════════════════════════════
-# 2026-12-10 — RUSTSEC-2026-0664 patched everywhere except the pinned guest
-# ═══════════════════════════════════════════════════════════════════════════
-#
-# RUSTSEC-2026-0664 — ark-crypto-primitives 0.5.0: `MultiPath::verify`
-# accepts a Merkle multi-proof in which only the first opening is valid
-# (CVSS 7.5, published 2026-12-09; fixed in 0.5.1 / 0.6.1).
-#
-# The root, verifiers/rust, verifiers/rust/fuzz and canonicalization
-# host-tools lockfiles moved to 0.5.1 with
-# `cargo update -p ark-crypto-primitives@0.5.0 --precise 0.5.1`. The patch
-# changes only `src/merkle_tree/mod.rs`; no `MultiPath` caller exists in
-# Olympus, risc0-zkvm 3.1.0, risc0-groth16 3.0.6 or ark-groth16 0.5.0, so no
-# behaviour change is expected. 0.5.0 is also yanked, so its warning clears.
-#
-# The zkVM guest lockfile deliberately stays at 0.5.0: its ELF is a
-# committed, byte-reproducible artifact built in a digest-pinned Docker image
-# (RISC0_BUILD_LOCKED=1). Moving it requires rebuilding the ELF, image ID,
-# cycle report and receipt fixture in the same change. That lockfile carries a
-# scoped `cargo-audit-ignore.txt` for this ID; retire it with the next guest
-# rebuild.

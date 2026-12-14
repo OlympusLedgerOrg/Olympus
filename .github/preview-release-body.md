@@ -59,11 +59,16 @@ sha256sum -c SHA256SUMS
 ```
 
 ```bash
-gh attestation verify <installer> --repo OlympusLedgerOrg/Olympus
+gh attestation verify <installer> --repo OlympusLedgerOrg/Olympus \
+  --signer-workflow OlympusLedgerOrg/Olympus/.github/workflows/tauri-preview.yml
 ```
 
-`scripts/verify-release.sh --level 3` runs the layered check (checksums →
-provenance attestation → SBOM attestation).
+Pinning the signer workflow is what marks this build as a preview: a release
+installer is signed by `tauri-release.yml` instead, and `--repo` alone accepts
+either.
+
+`scripts/verify-release.sh --channel preview --level 3` runs the layered check
+(checksums → provenance attestation → SBOM attestation) with that pin.
 
 ## Reporting
 
