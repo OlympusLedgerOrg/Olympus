@@ -33,7 +33,7 @@ pub struct BootstrapResult {
 /// Bundle of secrets to surface to the operator on first launch.
 #[derive(Default)]
 pub struct FreshlyGenerated {
-    /// Raw `oly_…` admin API key — created if the `system-bootstrap` row
+    /// Raw `oly_…` non-admin system API key — created if the `system-bootstrap` row
     /// didn't yet exist in `api_keys`.
     pub system_api_key: Option<String>,
     /// 64-char hex BJJ authority private key — created if neither
@@ -186,7 +186,7 @@ async fn ensure_system_api_key(
 
     // Fresh install path — INSERT the new row.
     let key_id = Uuid::new_v4().to_string();
-    let scopes = serde_json::json!(["read", "write", "admin"]).to_string();
+    let scopes = serde_json::json!(["read", "write"]).to_string();
     let pubkey_x = fr_to_decimal(&bjj_pubkey.x);
     let pubkey_y = fr_to_decimal(&bjj_pubkey.y);
 
@@ -973,6 +973,7 @@ async fn resolve_credential_pq_key(
 /// ID names the issuer, which `resolve_sbt_scopes` resolves against the
 /// trusted credential keys (this node's own key by default). The holder is
 /// still named by the BJJ API identity until API keys move off Baby Jubjub.
+/// The reserved system role cannot use that binding for API administration.
 async fn ensure_system_sbt(
     pool: &PgPool,
     bjj_pubkey: &BabyJubJubPubKey,

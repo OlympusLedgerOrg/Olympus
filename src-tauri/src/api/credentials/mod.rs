@@ -91,13 +91,8 @@ fn db_or_503(state: &AppState) -> Result<&sqlx::PgPool, ApiError> {
 /// matching the role-AND-scope bar that `require_admin_auth` enforces on the
 /// rest of the `/admin/*` surface.
 ///
-/// Accepted roles are `admin` and `system`: `system` is the bootstrap
-/// identity surfaced to the desktop operator (it legitimately drives
-/// credential issuance — see `bootstrap::ensure_system_api_key`), and
-/// `admin` is any operator-promoted user. A plain `role = 'user'` key is
-/// refused even if it carries the admin scope. `auth.scopes` already unions
-/// the SBT-derived scopes (the `AuthenticatedKey` extractor resolves them),
-/// so the scope check here is complete without a second SBT lookup.
+/// Only the explicit `admin` role may administer credentials. System keys
+/// cannot use their legacy scope or authority SBT as an admin credential.
 async fn require_admin(pool: &sqlx::PgPool, auth: &AuthenticatedKey) -> Result<(), ApiError> {
     if !auth.has_scope("admin") {
         return Err(err(
@@ -113,10 +108,10 @@ async fn require_admin(pool: &sqlx::PgPool, auth: &AuthenticatedKey) -> Result<(
         .await
         .map_err(db_err)?;
     match role.as_deref() {
-        Some("admin") | Some("system") => Ok(()),
+        Some("admin") => Ok(()),
         _ => Err(err(
             StatusCode::FORBIDDEN,
-            "credential operation requires an authority role (admin or system)",
+            "credential operation requires the admin role",
         )),
     }
 }

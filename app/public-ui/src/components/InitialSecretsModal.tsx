@@ -1,4 +1,4 @@
-/// One-shot modal that surfaces the bootstrap-generated admin API key and
+/// One-shot modal that surfaces the bootstrap-generated system API key and
 /// BJJ authority private key on first launch.  Calls the Tauri command
 /// `take_initial_secrets` exactly once at mount; if it returns a non-null
 /// payload the modal renders.  On dismiss the modal saves the operator's
@@ -8,7 +8,7 @@
 /// Backend wiring: see src-tauri/src/main.rs (take_initial_secrets +
 /// InitialSecretsState) and src-tauri/src/bootstrap.rs (FreshlyGenerated).
 import { useEffect, useState } from "react";
-import { getStoredApiKey, setStoredAdminKey, setStoredApiKey } from "../lib/storage";
+import { getStoredApiKey, setStoredApiKey } from "../lib/storage";
 import { tauriInvoke } from "../lib/api";
 
 type InitialSecrets = {
@@ -47,20 +47,9 @@ const InitialSecretsModal: React.FC = () => {
         if (cancelled) return;
         if (result && (result.system_api_key || result.bjj_authority_key_hex)) {
           setSecrets(result);
-          // Pre-fill the two in-memory slots that AdminPage / IngestPage
-          // read from. These are module-scoped variables in storage.ts,
-          // NOT localStorage — see the SECURITY MODEL comment there. The
-          // operator can change or clear the value any time, and it does
-          // not survive a reload, which is what the note in the modal body
-          // tells them.
-          //
-          // The system bootstrap key plays double duty: it's the operator-
-          // tier admin secret (x-admin-key) AND a regular admin-scope API
-          // key. Populate both slots so the IngestPage's API-key field
-          // auto-fills too, otherwise the operator has to paste it by hand
-          // into a surface the modal says is already wired up.
+          // This key is only for ordinary API requests. Never place it in
+          // the independent operator-admin slot.
           if (result.system_api_key) {
-            setStoredAdminKey(result.system_api_key);
             setStoredApiKey(result.system_api_key);
             // setStoredApiKey silently discards a value that fails
             // apiKeyProblem() — it clears the slot and returns void, so a
@@ -181,7 +170,7 @@ const InitialSecretsModal: React.FC = () => {
                 marginBottom: "0.4rem",
               }}
             >
-              ADMIN API KEY (X-API-Key header)
+              SYSTEM API KEY (NON-ADMIN)
             </div>
             <code
               style={{
