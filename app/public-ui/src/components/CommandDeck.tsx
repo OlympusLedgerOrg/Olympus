@@ -20,9 +20,9 @@ const COMMANDS: Command[] = [
   {
     id: "audit",
     code: "AUDIT",
-    title: "Audit a ZK bundle",
+    title: "Audit path evidence",
     description:
-      "Drop a Groth16 proof bundle. The backend verifies it against the embedded vkey — no file needed.",
+      "Drop a record's path evidence. This browser checks it against the signed snapshot root — no file needed.",
     hotkey: "02",
   },
   {

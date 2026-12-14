@@ -32,7 +32,7 @@ describe("<CommandDeck>", () => {
   it("renders the descriptions for each command", () => {
     renderWithSkin(<CommandDeck activeTab="hash" onSelect={vi.fn()} />);
     expect(screen.getByText(/Paste a BLAKE3 hash/i)).toBeInTheDocument();
-    expect(screen.getByText(/Drop a Groth16 proof bundle/i)).toBeInTheDocument();
+    expect(screen.getByText(/Drop a record's path evidence/i)).toBeInTheDocument();
     expect(screen.getByText(/Drop the redacted file/i)).toBeInTheDocument();
   });
 });

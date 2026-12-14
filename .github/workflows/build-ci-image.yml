@@ -2,11 +2,8 @@ name: Build CI Docker Image
 
 # Rebuilds and pushes ghcr.io/olympusledgerorg/olympus-ci whenever
 # docker/Dockerfile.ci changes on main. Also available via workflow_dispatch
-# for manual rebuilds (e.g. after a Rust toolchain or circom version bump).
-#
-# The image is pulled by the `proofs` and `full` CI jobs to skip the ~4 min
-# toolchain install phase. Bump circom/Rust versions in Dockerfile.ci, trigger
-# this workflow, then update the circuit artifact cache key in ci.yml.
+# for manual rebuilds (e.g. after a Rust toolchain bump). Bump the Rust or
+# Node version in Dockerfile.ci, then trigger this workflow.
 
 on:
   push:
@@ -58,7 +55,7 @@ jobs:
             ghcr.io/olympusledgerorg/olympus-ci:latest
             ghcr.io/olympusledgerorg/olympus-ci:${{ github.sha }}
           # Layer cache stored in GHA cache — subsequent builds only rebuild
-          # changed layers (e.g. a circom version bump only re-runs that RUN).
+          # changed layers (e.g. a Node version bump only re-runs that RUN).
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -66,4 +63,4 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           docker run --rm ghcr.io/olympusledgerorg/olympus-ci:${{ github.sha }} \
-            bash -lc 'rustc --version && cargo --version && node --version && circom --version'
+            bash -lc 'rustc --version && cargo --version && node --version'
