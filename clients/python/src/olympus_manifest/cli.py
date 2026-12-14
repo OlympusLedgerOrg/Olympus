@@ -42,6 +42,14 @@ def _verify(args: argparse.Namespace) -> int:
     return 1
 
 
+def _read_bounded_utf8(path: str, limit: int) -> str:
+    with open(path, "rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise OSError(f"file exceeds the {limit}-byte encoded limit")
+    return data.decode("utf-8")
+
+
 def _verify_checkpoint(args: argparse.Namespace) -> int:
     import re
     from pathlib import Path
@@ -67,7 +75,7 @@ def _verify_checkpoint(args: argparse.Namespace) -> int:
         # silently treated as no pin.
         try:
             witness_pin = parse_witness_pin_json(
-                Path(args.witness_pin).read_text(encoding="utf-8")
+                _read_bounded_utf8(args.witness_pin, 64 * 1024)
             )
         except (OSError, UnicodeDecodeError) as e:
             print(
@@ -79,7 +87,7 @@ def _verify_checkpoint(args: argparse.Namespace) -> int:
             print(f"ERROR: witness pin: {e}", file=sys.stderr)
             return 2
     try:
-        text = Path(args.bundle).read_text(encoding="utf-8")
+        text = _read_bounded_utf8(args.bundle, 2 * 1024 * 1024)
     except (OSError, UnicodeDecodeError) as e:
         print(f"ERROR: cannot read bundle {args.bundle}: {e}", file=sys.stderr)
         return 2

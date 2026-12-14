@@ -125,7 +125,7 @@ function parseBundleJson(text) {
     }
     fail("unterminated string");
   }
-  function parseValue(depth) {
+  function parseValue(depth, appendBits = false) {
     if (depth > 128) fail("JSON nesting too deep");
     skipWhitespace();
     const ch = text[pos];
@@ -147,7 +147,7 @@ function parseBundleJson(text) {
         skipWhitespace();
         if (text[pos] !== ":") fail("expected ':' after object key");
         pos++;
-        const value = parseValue(depth + 1);
+        const value = parseValue(depth + 1, key === "append_bits");
         // defineProperty so a "__proto__" key is data, not a prototype set.
         Object.defineProperty(obj, key, {
           value,
@@ -176,7 +176,7 @@ function parseBundleJson(text) {
         return arr;
       }
       for (;;) {
-        arr.push(parseValue(depth + 1));
+        arr.push(parseValue(depth + 1, appendBits));
         skipWhitespace();
         if (text[pos] === ",") {
           pos++;
@@ -203,6 +203,10 @@ function parseBundleJson(text) {
     const number = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/.exec(text.slice(pos));
     if (number) {
       pos += number[0].length;
+      // Preserve the wire distinction before Number collapses 0.0, -0 or 1e0.
+      if (appendBits && number[0] !== "0" && number[0] !== "1") {
+        malformed("append.append_bits entries must be literal 0 or 1");
+      }
       return Number(number[0]);
     }
     fail(`unexpected token ${JSON.stringify(ch)}`);
@@ -223,6 +227,10 @@ function requireObject(value, name, keys) {
     malformed(`${name} must have exactly the keys ${want.join(", ")}; got ${got.join(", ")}`);
   }
   return value;
+}
+
+function requireText(value, name) {
+  if (typeof value !== "string") malformed(`${name} must be a string`);
 }
 
 function requireLowerHex(value, name, chars) {
@@ -331,6 +339,7 @@ function parseBundle(bundle) {
     "smt_root",
     "doc",
   ]);
+  requireText(d.doc, "digests.doc");
   const stated = {
     statement: requireLowerHex(d.statement, "digests.statement", 64),
     transition: requireLowerHex(d.transition, "digests.transition", 64),
@@ -344,6 +353,7 @@ function parseBundle(bundle) {
     "doc",
   ]);
   if (pq.suite !== v6.PQ_SUITE) malformed(`pq_signature.suite must be "${v6.PQ_SUITE}"`);
+  requireText(pq.doc, "pq_signature.doc");
   const pqSignature = {
     keyId: requireLowerHex(pq.key_id_hex, "pq_signature.key_id_hex", 64),
     signature: requireLowerHex(
@@ -360,6 +370,8 @@ function parseBundle(bundle) {
     "message_hex",
     "message_doc",
   ]);
+  requireText(e.scheme, "ed25519.scheme");
+  requireText(e.message_doc, "ed25519.message_doc");
   const ed = {
     pubkey: requireLowerHex(e.pubkey_hex, "ed25519.pubkey_hex", 64),
     signature: requireLowerHex(e.signature_hex, "ed25519.signature_hex", 128),
@@ -375,6 +387,7 @@ function parseBundle(bundle) {
   if (h.algorithm !== "BLAKE3" || h.domain !== "OLY:CHECKPOINT_ANCHOR:V3") {
     malformed('anchor_hash must be algorithm "BLAKE3", domain "OLY:CHECKPOINT_ANCHOR:V3"');
   }
+  requireText(h.recompute_doc, "anchor_hash.recompute_doc");
   const anchorHash = requireLowerHex(h.value_hex, "anchor_hash.value_hex", 64);
 
   // Schema v7+ consistency block. The label travels with the artifact and
@@ -806,7 +819,9 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions 
   lines.push(witness.line);
 
   if (!anchored) {
-    lines.push(`UNANCHORED (signature valid; ${unanchoredNote}; witness ${witness.status})`);
+    lines.push(
+      `UNANCHORED (signature valid; ${unanchoredNote}; witness ${witness.status}; ${unanchoredReason})`,
+    );
     return {
       verdict: "UNANCHORED",
       reason: unanchoredReason,
@@ -844,6 +859,24 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions 
   return { verdict: "VALID", reason: null, witness_status: witness.status, lines };
 }
 
+// Match the Rust CLI limits even for pipes and files that grow during a read.
+function readBoundedUtf8(path, limit) {
+  const fd = fs.openSync(path, "r");
+  try {
+    const buf = Buffer.alloc(limit + 1);
+    let used = 0;
+    while (used <= limit) {
+      const n = fs.readSync(fd, buf, used, buf.length - used, null);
+      if (n === 0) break;
+      used += n;
+    }
+    if (used > limit) malformed(`file exceeds the ${limit}-byte encoded limit`);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf.subarray(0, used));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function usage(msg) {
   console.error(
     `${msg}\nusage: node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128 lowercase hex> [--anchor <size>:<64 lowercase hex>] [--witness-pin <witnesses.json>] [--require-witness]`,
@@ -859,7 +892,7 @@ function usage(msg) {
 function readWitnessPin(path) {
   let parsed;
   try {
-    parsed = parseBundleJson(fs.readFileSync(path, "utf8"));
+    parsed = parseBundleJson(readBoundedUtf8(path, 64 * 1024));
   } catch (e) {
     usage(`cannot read witness pin ${path}: ${e.message}`);
   }
@@ -907,7 +940,7 @@ function main(argv) {
   }
   let bundle;
   try {
-    bundle = parseBundleJson(fs.readFileSync(bundlePath, "utf8"));
+    bundle = parseBundleJson(readBoundedUtf8(bundlePath, 2 * 1024 * 1024));
   } catch (e) {
     if (e instanceof MalformedBundle) {
       console.error(`MALFORMED: ${e.message}`);

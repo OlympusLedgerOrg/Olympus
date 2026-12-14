@@ -122,7 +122,7 @@ def _u64_string(value, name: str) -> int:
 def parse_anchor_pin(value: str) -> AnchorPin | None:
     """Parse ``<size>:<64 lowercase hex>``; ``None`` on any deviation."""
     m = re.fullmatch(r"(0|[1-9][0-9]*):([0-9a-f]{64})", value or "")
-    if not m or int(m.group(1)) > _U64_MAX:
+    if not m or len(m.group(1)) > 20 or int(m.group(1)) > _U64_MAX:
         return None
     return AnchorPin(size=int(m.group(1)), root=bytes.fromhex(m.group(2)))
 
@@ -138,11 +138,18 @@ def parse_bundle_json(text: str) -> dict:
             obj[key] = value
         return obj
 
+    # Append bits are the only JSON number tokens in the wire schema.
+    # int("-0") would otherwise silently turn a noncanonical token into 0.
+    def parse_integer(token):
+        if token == "-0":
+            raise _malformed("append.append_bits entries must be literal 0 or 1")
+        return int(token)
+
     try:
-        bundle = json.loads(text, object_pairs_hook=no_duplicates)
+        bundle = json.loads(text, object_pairs_hook=no_duplicates, parse_int=parse_integer)
     except MalformedBundle:
         raise
-    except (json.JSONDecodeError, RecursionError) as e:
+    except (ValueError, RecursionError) as e:
         raise _malformed(f"bundle JSON: {e}") from e
     if not isinstance(bundle, dict):
         raise _malformed("bundle must be a JSON object")
@@ -383,6 +390,15 @@ def verify_bundle(
         raise _malformed(
             'anchor_hash must be algorithm "BLAKE3", domain "OLY:CHECKPOINT_ANCHOR:V3"'
         )
+    for field, value in (
+        ("digests.doc", d["doc"]),
+        ("pq_signature.doc", pq["doc"]),
+        ("ed25519.scheme", e["scheme"]),
+        ("ed25519.message_doc", e["message_doc"]),
+        ("anchor_hash.recompute_doc", h["recompute_doc"]),
+    ):
+        if not isinstance(value, str):
+            raise _malformed(f"{field} must be a string")
     stated_anchor = _lower_hex(h["value_hex"], "anchor_hash.value_hex", 64)
 
     consistency = None
@@ -501,8 +517,8 @@ def verify_bundle(
         )
 
     # [6/6 witness] The carried roster/approvals are evidence checked
-    # against the caller's witness pin; without a pin the status is
-    # unanchored (the producer label is still held to its count).
+    # against the caller's witness pin. Without one, the count can
+    # contradict the producer label but cannot establish trust.
     if witness_absent:
         witness_status = "absent"
         lines.append("OK   [6/6 witness]    absent (legacy bundle carries no witness block)")
@@ -514,7 +530,8 @@ def verify_bundle(
         lines.append(
             f"OK   [6/6 witness]    legacy_oversized_roster (roster "
             f"{len(witness.roster)} over the cap of {quorum.MAX_ROSTER}; "
-            "evidence only, never satisfiable)"
+            "evidence only, never satisfiable; roster pin "
+            f"{roster_pin_id(witness.threshold, witness.roster)})"
         )
     elif not witness.roster:
         # Evidence mode configured, no pin yet: nothing carried,
@@ -543,7 +560,7 @@ def verify_bundle(
                 detail = (
                     f"counted {counted}/{witness.threshold}, trusted "
                     f"{outcome.trusted_counted}, roster pin {pin_id}"
-                    + ("" if outcome.accepts else f", {outcome.rejection}")
+                    + ("" if outcome.accepts else f", {outcome.rejection or 'threshold_not_met'}")
                 )
             else:
                 # No pin to anchor against: count (a producer satisfied
@@ -580,14 +597,14 @@ def verify_bundle(
     # Verdict ladder: unanchored first, then witnessed, then a required
     # witness short of satisfied, then plain anchored VALID.
     if not anchored:
-        if unanchored_reason == "legacy_v6_no_consistency_proof":
-            lines.append(
-                "UNANCHORED (signature valid; legacy v6 bundle carries no consistency proof)"
-            )
-        elif unanchored_reason == "no_consistency_proof":
-            lines.append("UNANCHORED (signature valid; bundle carries no consistency proof)")
-        else:
-            lines.append("UNANCHORED (signature valid; no anchor pin supplied)")
+        note = {
+            "legacy_v6_no_consistency_proof": "legacy v6 bundle carries no consistency proof",
+            "no_consistency_proof": "bundle carries no consistency proof",
+            "no_anchor_pin": "no anchor pin supplied",
+        }[unanchored_reason]
+        lines.append(
+            f"UNANCHORED (signature valid; {note}; witness {witness_status}; {unanchored_reason})"
+        )
         return BundleVerdict("UNANCHORED", unanchored_reason, lines, witness_status)
     anchor_desc = (
         f"signer {key_id.hex()}, shard {checkpoint.shard_id}, "
@@ -607,8 +624,8 @@ def verify_bundle(
         )
         lines.append(
             f"WITNESS_UNSATISFIED (anchored: {anchor_desc}; witness "
-            f"{witness_status}, required)"
+            f"{witness_status}; {reason})"
         )
         return BundleVerdict("WITNESS_UNSATISFIED", reason, lines, witness_status)
-    lines.append(f"VALID (anchored: {anchor_desc})")
+    lines.append(f"VALID (anchored: {anchor_desc}; witness {witness_status})")
     return BundleVerdict("VALID", None, lines, witness_status)
