@@ -97,9 +97,8 @@ function generatePassword(): string {
 
 export default function AdminPage() {
   const myKey = getStoredApiKey();
-  const storedAdminKey = getStoredAdminKey() || myKey;
 
-  const [adminKey, setAdminKey] = useState(storedAdminKey);
+  const [adminKey, setAdminKey] = useState(getStoredAdminKey);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState(() => generatePassword());
   const [keyName, setKeyName] = useState("default");
