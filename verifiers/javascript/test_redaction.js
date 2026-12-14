@@ -1299,17 +1299,18 @@ function verifyBundle(bundle, crypto, issuerPubkey, format, opts) {
       if (s.blinding_decimal !== undefined || s.blinding_hex !== undefined)
         throw new Error("redacted seg carries blinding");
     } else if (isV4) {
-      if (s.blinding_decimal !== undefined) throw new Error("V4 seg carries blinding_decimal");
+      // Same check order as the Rust verifier.
       if (typeof s.blinding_hex !== "string") throw new Error("revealed seg missing blinding_hex");
       if (!validHex32(s.blinding_hex))
         throw new Error("non-canonical blinding_hex at seg " + s.segment_id);
+      if (s.blinding_decimal !== undefined) throw new Error("V4 seg carries blinding_decimal");
       if (s.leaf_hex !== undefined) throw new Error("revealed seg carries leaf_hex");
     } else {
-      if (s.blinding_hex !== undefined) throw new Error("V3 seg carries blinding_hex");
       if (typeof s.blinding_decimal !== "string")
         throw new Error("revealed seg missing blinding_decimal");
       if (!validBlinding(s.blinding_decimal))
         throw new Error("non-canonical blinding at seg " + s.segment_id);
+      if (s.blinding_hex !== undefined) throw new Error("V3 seg carries blinding_hex");
       if (s.leaf_hex !== undefined) throw new Error("revealed seg carries leaf_hex");
     }
   }
