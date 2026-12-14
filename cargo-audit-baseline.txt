@@ -1,17 +1,36 @@
-# Known Rust advisory IDs to ignore during cargo-audit.
-# Prefer removing IDs as dependencies are upgraded. Keep each entry's
-# rationale: why the crate is present, its blast radius, and the upstream
-# release that would unblock removal.
+# Known Rust advisory IDs to ignore during cargo-audit, each SCOPED to the
+# tracked lockfiles that actually resolve the affected crate.
+#
+# Format: one entry per line,
+#
+#     RUSTSEC-YYYY-NNNN  <lockfile> [<lockfile> ...]
+#
+# where each <lockfile> is a repo-relative path from `git ls-files '*Cargo.lock'`.
+# An ID is ignored only when auditing the lockfiles named on its line, which is
+# as narrow as cargo-audit allows (its --ignore takes an advisory ID, never a
+# crate or a version). The same ID turning up in any other lockfile fails the
+# supply-chain job, so a vulnerable crate entering a new tree is never pre-ignored.
+# A lockfile may also carry a `cargo-audit-ignore.txt` next to it (only the RISC
+# Zero guest does); its IDs apply to that lockfile alone.
+#
+# Every entry must still be LIVE: `scripts/cargo-audit-scope.mjs check` runs on
+# an unignored `cargo audit --json` per lockfile in the supply-chain job and
+# fails if any scoped ID is no longer reported (as a vulnerability or an
+# informational warning) for a lockfile it names. A fix that clears an
+# advisory therefore has to delete or narrow its line in the same change, so
+# the ID cannot sit here waiting to swallow the crate's return.
+#
+# Keep each entry's rationale: why the crate is present, its blast radius, and
+# the upstream release that would unblock removal.
 #
 # ═══════════════════════════════════════════════════════════════════════════
-# 2026-12-14 — pruning pass (main @ 6671e12)
+# 2026-12-14 — scoping and pruning pass (main @ 6671e12)
 # ═══════════════════════════════════════════════════════════════════════════
 #
 # Method: each listed crate's resolved versions in every tracked lockfile were
 # read from the lockfiles and compared with the affected ranges in the RustSec
 # advisory-db entries; paths were confirmed with `cargo tree --locked -i`.
-# cargo-audit itself was not run in that environment; CI's supply-chain job
-# runs it against every tracked lockfile.
+# cargo-audit itself runs in CI (the check above), not in that environment.
 #
 # Removed, because no tracked lockfile resolves an affected version any more:
 #   * gtk-rs 0.18 cluster, 10 IDs (RUSTSEC-2024-0411/-0412/-0413/-0414/-0415/
@@ -46,7 +65,7 @@
 # RSA; the crate is linked only inside Tor and RISC Zero tooling internals.
 #
 # Unblock: Arti and rzup releases that move to rsa 0.10.
-RUSTSEC-2023-0071
+RUSTSEC-2023-0071  Cargo.lock  proofs/zkvm/canonicalization/host-tools/Cargo.lock
 
 #
 # ── arkworks 0.5 under RISC Zero (receipt verification) ─────────────────────
@@ -59,13 +78,13 @@ RUSTSEC-2023-0071
 # RUSTSEC-2024-0388 — derivative 2.2.0: unmaintained derive macro, via
 # ark-crypto-primitives. Unblock: an ark-crypto-primitives release off
 # `derivative`, accepted by risc0-groth16.
-RUSTSEC-2024-0388
+RUSTSEC-2024-0388  Cargo.lock  proofs/zkvm/canonicalization/guest/Cargo.lock  proofs/zkvm/canonicalization/host-tools/Cargo.lock  verifiers/rust/Cargo.lock  verifiers/rust/fuzz/Cargo.lock
 #
 # RUSTSEC-2024-0436 — paste 1.0.15: unmaintained macro helper, via ark-ff 0.5
 # and the RISC Zero circuit crates (risc0-zkp, risc0-circuit-rv32im/-keccak,
 # risc0-zkvm-platform); the root lockfile also reaches it through the optional
 # Arti stack. Unblock: those crates moving to a maintained replacement.
-RUSTSEC-2024-0436
+RUSTSEC-2024-0436  Cargo.lock  proofs/zkvm/canonicalization/guest/Cargo.lock  proofs/zkvm/canonicalization/host-tools/Cargo.lock  verifiers/rust/Cargo.lock  verifiers/rust/fuzz/Cargo.lock
 #
 # RUSTSEC-2025-0055 — tracing-subscriber 0.2.25: ANSI escape sequences in
 # logged fields can poison terminal output. ark-relations 0.5.1's `std` feature
@@ -76,7 +95,7 @@ RUSTSEC-2024-0436
 # receipts only) never constructs. The application logger is on
 # tracing-subscriber 0.3.x. Unblock: a RISC Zero release on arkworks 0.6+ (or an
 # ark-relations 0.5 release that accepts tracing-subscriber 0.3).
-RUSTSEC-2025-0055
+RUSTSEC-2025-0055  Cargo.lock  proofs/zkvm/canonicalization/guest/Cargo.lock  proofs/zkvm/canonicalization/host-tools/Cargo.lock  verifiers/rust/Cargo.lock  verifiers/rust/fuzz/Cargo.lock
 
 #
 # ── ruzstd — decompression bomb (RISC Zero prover only) ─────────────────────
@@ -92,7 +111,7 @@ RUSTSEC-2025-0055
 # request body or witness input is handed to it.
 #
 # Unblock: risc0-zkvm moving to object >= 0.37 (ruzstd 0.9).
-RUSTSEC-2026-0344
+RUSTSEC-2026-0344  Cargo.lock  proofs/zkvm/canonicalization/host-tools/Cargo.lock
 
 #
 # ── crypto-bigint 0.5.5 — the stated fix is not installable ────────────────
@@ -116,7 +135,7 @@ RUSTSEC-2026-0344
 #   (b) vendor 0.5.5 with the upstream branch removal, as ppv-lite86 is
 #       vendored, and retire it the same way.
 # Track as a security follow-up; do not let this entry sit unchallenged.
-RUSTSEC-2026-0387
+RUSTSEC-2026-0387  Cargo.lock  clients/cli/Cargo.lock
 
 #
 # ── libsqlite3-sys 0.38.2 — bundled SQLite < 3.54.0 page-cache leak ────────
@@ -142,4 +161,4 @@ RUSTSEC-2026-0387
 # tor-dirmgr 0.49.0's `<0.43.0` bound now allows. It changes the bundled SQLite
 # for the whole app, so it is its own reviewed change with the app's SQLite
 # tests, not part of a Tor bump or of this file.
-RUSTSEC-2026-0459
+RUSTSEC-2026-0459  Cargo.lock
