@@ -81,6 +81,11 @@ pub mod request_envelope;
 #[cfg(feature = "trust-list")]
 pub mod trust_list;
 
+/// ADR-0041 amendment 1 trust-list approvals: SLH-DSA-SHA2-256s signatures
+/// over the V2 approval messages, with the shared quorum counting rules.
+#[cfg(all(feature = "trust-list", feature = "slh-dsa"))]
+pub mod trust_approval;
+
 /// ADR-0041 serde JSON **storage** representation for trust-list snapshots
 /// and signed transition files. Storage only: the snapshot digest is always
 /// recomputed from `trust_list::canonical_snapshot_body` over the decoded

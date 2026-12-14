@@ -284,6 +284,18 @@ impl PartialOrd for PqPubKey {
     }
 }
 
+/// One signer's approval of a V2 trust transition (amendment 1, A1.3).
+/// `signer` only says which policy key to try: a verifier counts it only if
+/// that exact key is in the pinned policy. Signing and counting live in
+/// `trust_approval`, behind the `slh-dsa` feature; the type is here so
+/// storage can carry it without a signature stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustApprovalV2 {
+    pub signer: PqPubKey,
+    /// Raw SLH-DSA-SHA2-256s signature, 29,792 bytes.
+    pub signature: Vec<u8>,
+}
+
 /// `enc_pq_key(k) = lp(suite) || lp(public_key)` (amendment 1, A1.1).
 pub fn enc_pq_key(k: &PqPubKey) -> Vec<u8> {
     let mut out = enc_bytes(k.suite.as_bytes());
