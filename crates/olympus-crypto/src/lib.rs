@@ -36,6 +36,11 @@ pub mod checkpoint_v6;
 #[cfg(feature = "redaction")]
 pub mod redaction;
 
+/// ADR-0048 step 7: the BLAKE3 redaction commitment, fold and V4 bundle
+/// encoders that replace the Pedersen/Poseidon leaf in `redaction`.
+#[cfg(feature = "redaction-v4")]
+pub mod redaction_v4;
+
 #[cfg(feature = "signature-envelope")]
 pub mod signature_envelope;
 
