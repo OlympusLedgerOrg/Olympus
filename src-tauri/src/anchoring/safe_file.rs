@@ -528,8 +528,8 @@ mod windows {
         CreateFileW, FileDispositionInfo, FileIdInfo, FlushFileBuffers, GetFileInformationByHandle,
         GetFileInformationByHandleEx, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-        OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, OPEN_EXISTING,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
@@ -548,14 +548,12 @@ mod windows {
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE_ACCESS: u32 = 0x0001_0000;
     const READ_CONTROL: u32 = 0x0002_0000;
-    const OWNER_ACCESS: u32 = 0x0000_0001
-        | 0x0000_0002
-        | 0x0000_0080
-        | 0x0000_0100
-        | DELETE_ACCESS
-        | READ_CONTROL
-        | 0x0004_0000
-        | 0x0010_0000; // data, attrs, delete, read/write DAC, synchronize
+    const WRITE_DAC_ACCESS: u32 = 0x0004_0000;
+    // Match the specific rights mapped by GENERIC_READ/GENERIC_WRITE on
+    // subsequent opens, including extended-attribute access. Only the
+    // current operator receives this ACE.
+    const OWNER_ACCESS: u32 =
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE_ACCESS | WRITE_DAC_ACCESS;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
     /// Data/write/delete/control rights that must never be granted to a
     /// non-trusted principal on a secret file.
@@ -992,7 +990,10 @@ mod windows {
         let mut current = PathBuf::new();
         for component in &components[..components.len() - 1] {
             match component {
-                Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                // A drive/UNC prefix is not itself a directory to inspect.
+                // In particular `\\?\C:` opens a volume; wait for its root.
+                Component::Prefix(_) => current.push(component.as_os_str()),
+                Component::RootDir | Component::Normal(_) => {
                     current.push(component.as_os_str());
                     prefixes.push(current.clone());
                 }
@@ -1208,17 +1209,17 @@ mod windows {
 
         /// Replace a file's DACL with a null DACL (test fixture only).
         pub(crate) fn set_null_dacl(path: &Path) -> Result<(), SafeOperatorFileError> {
+            use std::os::windows::fs::OpenOptionsExt as _;
             use windows_sys::Win32::Security::Authorization::SetSecurityInfo;
             let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
+                .access_mode(WRITE_DAC_ACCESS)
                 .open(path)?;
             // SAFETY: file is live; null DACL with DACL info flag.
             let status = unsafe {
                 SetSecurityInfo(
                     file.as_raw_handle().cast(),
                     SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION,
+                    DACL_SECURITY_INFORMATION | 0x8000_0000, // PROTECTED_DACL_SECURITY_INFORMATION
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
@@ -1226,13 +1227,14 @@ mod windows {
                 )
             };
             if status != 0 {
-                return Err(io_error("set null DACL fixture"));
+                return Err(std::io::Error::from_raw_os_error(status as i32).into());
             }
             Ok(())
         }
 
         /// Grant Everyone read on a file (test fixture only).
         pub(crate) fn grant_everyone_read(path: &Path) -> Result<(), SafeOperatorFileError> {
+            use std::os::windows::fs::OpenOptionsExt as _;
             use windows_sys::Win32::Security::Authorization::SetSecurityInfo;
             use windows_sys::Win32::Security::{CreateWellKnownSid, WinWorldSid};
             let mut everyone = vec![0_usize; 16];
@@ -1258,14 +1260,13 @@ mod windows {
             // SAFETY: acl_storage aligned/sized; sid valid.
             unsafe {
                 if InitializeAcl(acl, acl_len as u32, 2) == 0
-                    || AddAccessAllowedAce(acl, 2, GENERIC_READ, sid) == 0
+                    || AddAccessAllowedAce(acl, 2, FILE_GENERIC_READ, sid) == 0
                 {
                     return Err(io_error("build broad ACL fixture"));
                 }
             }
             let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
+                .access_mode(WRITE_DAC_ACCESS)
                 .open(path)?;
             // SAFETY: file live; acl outlives the call.
             let status = unsafe {
@@ -1280,7 +1281,7 @@ mod windows {
                 )
             };
             if status != 0 {
-                return Err(io_error("set broad ACL fixture"));
+                return Err(std::io::Error::from_raw_os_error(status as i32).into());
             }
             Ok(())
         }
@@ -1604,11 +1605,13 @@ mod tests {
         let directory = tempfile::tempdir().expect("temp dir");
         let path = directory.path().join("key");
         let identity = create_secret_file(&path, &[9_u8; 128]).expect("create");
+        let canonical_path = std::fs::canonicalize(&path).expect("verbatim path");
         assert!(
             create_secret_file(&path, &[9_u8; 128]).is_err(),
             "no clobber"
         );
-        let (bytes, read_identity) = read_secret_file_exact::<128>(&path).expect("reads back");
+        let (bytes, read_identity) =
+            read_secret_file_exact::<128>(&canonical_path).expect("reads back");
         assert_eq!(&bytes[..], &[9_u8; 128]);
         assert_eq!(identity, read_identity);
     }
