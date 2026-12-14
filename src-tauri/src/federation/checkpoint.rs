@@ -344,17 +344,22 @@ pub struct StoredCheckpoint {
     pub received_at: chrono::NaiveDateTime,
 }
 
-/// The list projection: every stored column except the witness envelope,
-/// which is replaced by its approval count.
-const LIST_CHECKPOINT_COLUMNS: &str = "id, peer_id, wire_version, checkpoint_scope, shard_id, \
-     signer_key_id_hex, signer_pubkey_x, signer_pubkey_y, ledger_root, prior_root, \
-     blake3_smt_root, tree_size, checkpoint_timestamp, authority_pubkey_hash, \
-     bjj_signature_r8x, bjj_signature_r8y, bjj_signature_s, append_transition, pq_signature, \
-     smt_root_attestation, verified, equivocation_detected, acceptance_status, anchor_size, \
-     anchor_root, NULL::jsonb AS witness_envelope, \
-     CASE WHEN jsonb_typeof(witness_envelope -> 'approvals') = 'array' \
-          THEN jsonb_array_length(witness_envelope -> 'approvals') END AS witness_approvals, \
-     received_at";
+// The list projection: every stored column except the witness envelope,
+// which is replaced by its approval count. Spliced in with `concat!` so
+// each query stays a `&'static str` (sqlx 0.9 `SqlSafeStr`).
+macro_rules! list_checkpoint_columns {
+    () => {
+        "id, peer_id, wire_version, checkpoint_scope, shard_id, \
+         signer_key_id_hex, signer_pubkey_x, signer_pubkey_y, ledger_root, prior_root, \
+         blake3_smt_root, tree_size, checkpoint_timestamp, authority_pubkey_hash, \
+         bjj_signature_r8x, bjj_signature_r8y, bjj_signature_s, append_transition, pq_signature, \
+         smt_root_attestation, verified, equivocation_detected, acceptance_status, anchor_size, \
+         anchor_root, NULL::jsonb AS witness_envelope, \
+         CASE WHEN jsonb_typeof(witness_envelope -> 'approvals') = 'array' \
+              THEN jsonb_array_length(witness_envelope -> 'approvals') END AS witness_approvals, \
+         received_at"
+    };
+}
 
 /// Strict canonical-JSON receive gate.
 ///
@@ -641,18 +646,21 @@ pub async fn list_peer_checkpoints(
     limit: i64,
 ) -> Result<Vec<StoredCheckpoint>, sqlx::Error> {
     if let Some(pid) = peer_id {
-        sqlx::query_as::<_, StoredCheckpoint>(&format!(
-            "SELECT {LIST_CHECKPOINT_COLUMNS} FROM peer_checkpoints WHERE peer_id = $1
-             ORDER BY received_at DESC LIMIT $2"
+        sqlx::query_as::<_, StoredCheckpoint>(concat!(
+            "SELECT ",
+            list_checkpoint_columns!(),
+            " FROM peer_checkpoints WHERE peer_id = $1 \
+              ORDER BY received_at DESC LIMIT $2"
         ))
         .bind(pid)
         .bind(limit)
         .fetch_all(pool)
         .await
     } else {
-        sqlx::query_as::<_, StoredCheckpoint>(&format!(
-            "SELECT {LIST_CHECKPOINT_COLUMNS} FROM peer_checkpoints \
-             ORDER BY received_at DESC LIMIT $1"
+        sqlx::query_as::<_, StoredCheckpoint>(concat!(
+            "SELECT ",
+            list_checkpoint_columns!(),
+            " FROM peer_checkpoints ORDER BY received_at DESC LIMIT $1"
         ))
         .bind(limit)
         .fetch_all(pool)

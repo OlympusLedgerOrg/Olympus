@@ -380,14 +380,45 @@ async fn witness_gate_tx(
     let Some(envelope) = envelope else {
         return Ok(WitnessGate::UNSATISFIED);
     };
+    let satisfied = envelope_satisfies_tx(
+        conn,
+        shard_id,
+        checkpoint,
+        origin_key_id,
+        envelope,
+        checkpoint_id,
+        configured_threshold,
+    )
+    .await?;
+    Ok(WitnessGate {
+        required: true,
+        satisfied,
+    })
+}
+
+/// Whether `envelope` is anchored-satisfied under this node's local
+/// trust policy for the shard (the rules [`witness_gate_tx`]
+/// documents), whatever the shard's quorum mode. Every failure,
+/// including a malformed envelope, is `false`.
+#[allow(clippy::too_many_arguments)]
+async fn envelope_satisfies_tx(
+    conn: &mut sqlx::PgConnection,
+    shard_id: &str,
+    checkpoint: &olympus_crypto::checkpoint_v6::CheckpointV6,
+    origin_key_id: &[u8; 32],
+    envelope: &WitnessWire,
+    checkpoint_id: Option<Uuid>,
+    configured_threshold: u32,
+) -> Result<bool, String> {
     if envelope.threshold < configured_threshold {
-        return Ok(WitnessGate::UNSATISFIED);
+        return Ok(false);
     }
+    let operator = operator_witnesses();
     let (roster, approvals) = match envelope.decode() {
         Ok(decoded) => decoded,
         Err(reason) => {
             tracing::debug!(shard = %shard_id, "federation: witness envelope unsatisfied: {reason}");
-            return Ok(WitnessGate::UNSATISFIED);
+            return Ok(false);
         }
     };
     // Trusted set: operator-listed witnesses plus the local key,
@@ -403,7 +434,7 @@ async fn witness_gate_tx(
         .await
         .map_err(|e| format!("blocked witness lookup: {e}"))?;
     if trusted.is_empty() {
-        return Ok(WitnessGate::UNSATISFIED);
+        return Ok(false);
     }
     // Exact pin where one exists for this checkpoint (insert-only
     // pin); otherwise the roster must be a subset of trusted+origin.
@@ -420,7 +451,7 @@ async fn witness_gate_tx(
     let outcome = match pin {
         Some((pin_threshold, pin_roster)) => {
             if envelope.threshold != u32::try_from(pin_threshold).unwrap_or(0) {
-                return Ok(WitnessGate::UNSATISFIED);
+                return Ok(false);
             }
             let pinned: Vec<olympus_crypto::checkpoint_quorum::CheckpointPqPublicKey> =
                 match pin_roster.as_array() {
@@ -432,7 +463,7 @@ async fn witness_gate_tx(
                             })
                         })
                         .collect(),
-                    None => return Ok(WitnessGate::UNSATISFIED),
+                    None => return Ok(false),
                 };
             olympus_crypto::checkpoint_quorum::verify_checkpoint_quorum_v3_federation(
                 checkpoint,
@@ -454,13 +485,10 @@ async fn witness_gate_tx(
         ),
     };
     match outcome {
-        Ok(outcome) => Ok(WitnessGate {
-            required: true,
-            satisfied: outcome.accepts(),
-        }),
+        Ok(outcome) => Ok(outcome.accepts()),
         Err(e) => {
             tracing::debug!(shard = %shard_id, "federation: witness envelope unsatisfied: {e}");
-            Ok(WitnessGate::UNSATISFIED)
+            Ok(false)
         }
     }
 }
@@ -746,26 +774,31 @@ pub struct PendingWitnessRow {
 }
 
 /// Quarantined-pending-witness rows ahead of their pinned anchor: the
-/// smallest per (signer, shard) group, groups ordered by key. Bounded
-/// by `limit` groups, not rows, so one group with many pending rows
-/// cannot fill the window and starve every later group's retry (the
-/// gossip selector only ever uses each group's smallest row).
+/// smallest per (signer, shard) group. Bounded by `limit` groups, not
+/// rows, so one group with many pending rows cannot fill the window
+/// (the gossip selector only ever uses each group's smallest row). The
+/// groups returned are a fresh random sample each call, so with more
+/// pending groups than `limit` — or the first groups all in backoff —
+/// no group is starved: every group is picked with probability at
+/// least `limit / groups` per round.
 pub async fn quarantined_pending_witness(
     pool: &PgPool,
     limit: i64,
 ) -> Result<Vec<PendingWitnessRow>, String> {
     let rows: Vec<(Uuid, String, String, i64, Uuid)> = sqlx::query_as(
-        "SELECT DISTINCT ON (c.signer_key_id_hex, c.shard_id)
-                c.id, c.signer_key_id_hex, c.shard_id, c.tree_size, c.peer_id
-           FROM peer_checkpoints c
-           JOIN checkpoint_anchors a
-             ON a.signer_key_id_hex = c.signer_key_id_hex
-            AND a.shard_id = c.shard_id
-          WHERE c.wire_version = 7
-            AND c.verified = TRUE
-            AND c.acceptance_status = 'quarantined_pending_witness'
-            AND c.tree_size > a.anchor_size
-          ORDER BY c.signer_key_id_hex, c.shard_id, c.tree_size, c.received_at
+        "SELECT id, signer_key_id_hex, shard_id, tree_size, peer_id
+           FROM (SELECT DISTINCT ON (c.signer_key_id_hex, c.shard_id)
+                        c.id, c.signer_key_id_hex, c.shard_id, c.tree_size, c.peer_id
+                   FROM peer_checkpoints c
+                   JOIN checkpoint_anchors a
+                     ON a.signer_key_id_hex = c.signer_key_id_hex
+                    AND a.shard_id = c.shard_id
+                  WHERE c.wire_version = 7
+                    AND c.verified = TRUE
+                    AND c.acceptance_status = 'quarantined_pending_witness'
+                    AND c.tree_size > a.anchor_size
+                  ORDER BY c.signer_key_id_hex, c.shard_id, c.tree_size, c.received_at) g
+          ORDER BY random()
           LIMIT $1",
     )
     .bind(limit)
@@ -1452,7 +1485,7 @@ pub async fn verify_and_store(
             && row.anchor_root == anchor_pair.as_ref().map(|(_, root)| root.clone());
         let stored_envelope = stored_witness_envelope(row.witness_envelope.as_ref());
         let envelope = cp.witness.as_ref().or(stored_envelope.as_ref());
-        let mut presented_satisfied = false;
+        let mut presented_satisfied: Option<bool> = None;
         let gate = if (base == Acceptance::AnchoredAccepted
             && anchor_pair
                 .as_ref()
@@ -1470,7 +1503,9 @@ pub async fn verify_and_store(
                 Some(row.id),
             )
             .await?;
-            presented_satisfied = cp.witness.is_some() && first.required && first.satisfied;
+            if first.required && cp.witness.is_some() {
+                presented_satisfied = Some(first.satisfied);
+            }
             if first.required
                 && !first.satisfied
                 && cp.witness.is_some()
@@ -1519,9 +1554,34 @@ pub async fn verify_and_store(
             | Acceptance::QuarantinedPendingWitness => anchor_pair.clone(),
             _ => None,
         };
-        // Keep a stored envelope unless the presented one satisfied the
-        // required gate itself: a delayed or relayed replay carrying
-        // fewer approvals must not replace one that already satisfies.
+        // Keep a stored envelope unless the presented one is itself
+        // anchored-satisfied: a delayed or relayed replay carrying fewer
+        // approvals must not replace one that already satisfies. Where
+        // the gate above did not judge the presented envelope (a row
+        // still pending proof, or a mode other than required), judge it
+        // here, so satisfying approvals that arrive before the proof are
+        // kept for the fetched-proof promotion.
+        if presented_satisfied.is_none() && stored_envelope.is_some() {
+            if let Some(presented) = cp.witness.as_ref() {
+                let checkpoint = cp.checkpoint()?;
+                let origin_key_id: [u8; 32] = decode_hash(key_id, "signer key ID")?;
+                let (_, configured_threshold) =
+                    resolved_quorum_config_tx(&mut tx, &cp.shard_id).await?;
+                presented_satisfied = Some(
+                    envelope_satisfies_tx(
+                        &mut tx,
+                        &cp.shard_id,
+                        &checkpoint,
+                        &origin_key_id,
+                        presented,
+                        Some(row.id),
+                        configured_threshold,
+                    )
+                    .await?,
+                );
+            }
+        }
+        let presented_satisfied = presented_satisfied.unwrap_or(false);
         let presented_envelope = cp
             .witness
             .as_ref()
