@@ -37,9 +37,10 @@
 //! ([`TrustPubKey`]). Format 2 (ADR-0041 amendment 1) carries
 //! SLH-DSA-SHA2-256s keys ([`PqPubKey`]) under the `…:V2` domains, with V1's
 //! framing otherwise unchanged. The key type fixes the format through the
-//! sealed [`TrustKey`] trait, so one set of generic encoders serves both and
-//! V1's bytes stay pinned. Amendment 1 deletes format 1 once its consumers
-//! move to format 2.
+//! sealed [`TrustKey`] trait. One set of private generic encoders serves
+//! both: the format-1 functions keep their names and signatures, and each has
+//! a `_v2` twin, so V1's bytes and public API stay pinned. Amendment 1 deletes
+//! format 1 once its consumers move to format 2.
 //!
 //! ## Encoding rules
 //!
@@ -246,18 +247,29 @@ impl PqPubKey {
         }
     }
 
-    /// The suite and length checks of A1.1.
-    pub fn check(&self) -> Result<(), TrustListError> {
+    /// The suite and length checks of A1.1. Inside a snapshot either failure
+    /// surfaces as [`TrustListError::NonCanonicalPubKey`].
+    pub fn check(&self) -> Result<(), PqKeyError> {
         if self.suite != TRUST_PQ_SUITE {
-            return Err(TrustListError::UnsupportedKeySuite);
+            return Err(PqKeyError::UnsupportedSuite);
         }
         if self.public_key.len() != TRUST_PQ_PUBLIC_KEY_LEN {
-            return Err(TrustListError::WrongPublicKeyLength {
+            return Err(PqKeyError::WrongLength {
                 got: self.public_key.len(),
             });
         }
         Ok(())
     }
+}
+
+/// Why a [`PqPubKey`] fails the A1.1 checks.
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PqKeyError {
+    #[error("unsupported key suite (only {TRUST_PQ_SUITE} is accepted)")]
+    UnsupportedSuite,
+    #[error("public key is {got} bytes (expected {TRUST_PQ_PUBLIC_KEY_LEN})")]
+    WrongLength { got: usize },
 }
 
 impl Ord for PqPubKey {
@@ -327,7 +339,7 @@ impl TrustKey for PqPubKey {
         enc_pq_key(self)
     }
     fn check(&self) -> Result<(), TrustListError> {
-        PqPubKey::check(self)
+        PqPubKey::check(self).map_err(|_| TrustListError::NonCanonicalPubKey)
     }
 }
 
@@ -440,7 +452,7 @@ pub struct TrustedIssuerEntry<K = TrustPubKey> {
 /// A signed, versioned trust-list snapshot (ADR-0041 §1). The key type fixes
 /// the format: see [`TrustListSnapshotV1`] and [`TrustListSnapshotV2`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustListSnapshot<K> {
+pub struct TrustListSnapshot<K = TrustPubKey> {
     pub format_version: u16,
     pub sequence: u64,
     pub issued_at: i64,
@@ -454,8 +466,9 @@ pub struct TrustListSnapshot<K> {
     pub recovery_keys: BTreeMap<TrustRole, K>,
 }
 
-/// A format-1 snapshot over Baby Jubjub keys (ADR-0041 §1).
-pub type TrustListSnapshotV1 = TrustListSnapshot<TrustPubKey>;
+/// A format-1 snapshot over Baby Jubjub keys (ADR-0041 §1): the same struct,
+/// re-exported under its earlier name so existing imports keep working.
+pub use self::TrustListSnapshot as TrustListSnapshotV1;
 /// A format-2 snapshot over post-quantum keys (ADR-0041 amendment 1, A1.2).
 pub type TrustListSnapshotV2 = TrustListSnapshot<PqPubKey>;
 
@@ -482,14 +495,10 @@ pub enum TrustListError {
     #[error("duplicate issuer public key with conflicting non-role metadata is ambiguous")]
     AmbiguousDuplicateIssuer,
     #[error(
-        "public key coordinate is not a canonical BN254 field encoding (>= r); \
-         a non-canonical encoding denotes an existing key but compares unequal"
+        "public key is not in canonical form: a format-1 coordinate >= the BN254 \
+         modulus r, or a format-2 key that is not a 64-byte slh-dsa-sha2-256s key"
     )]
     NonCanonicalPubKey,
-    #[error("unsupported key suite (only {TRUST_PQ_SUITE} is accepted)")]
-    UnsupportedKeySuite,
-    #[error("public key is {got} bytes (expected {TRUST_PQ_PUBLIC_KEY_LEN})")]
-    WrongPublicKeyLength { got: usize },
     #[error("active role {0} has no issuer whose validity window covers activation_at")]
     RoleNotCovered(&'static str),
     #[error("active role {0} has no rotation policy")]
@@ -696,7 +705,7 @@ fn enc_policy_fields<K: TrustKey>(
 
 /// Canonical encoding of a [`GenesisApprovalPolicy`] (ADR-0041 §8's
 /// `canonical_genesis_approval_policy`).
-pub fn canonical_genesis_approval_policy<K: TrustKey>(
+fn canonical_genesis_approval_policy_any<K: TrustKey>(
     policy: &GenesisApprovalPolicy<K>,
 ) -> Vec<u8> {
     enc_policy_fields(policy.profile, &policy.signers, policy.threshold)
@@ -722,7 +731,7 @@ fn enc_entry<K: TrustKey>(entry: &TrustedIssuerEntry<K>) -> Vec<u8> {
 /// only in entry ordering produce the same digest — ordering is not protocol
 /// content, and requiring callers to pre-sort would make the digest depend on
 /// an unsigned property.
-pub fn canonical_snapshot_body<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> Vec<u8> {
+fn canonical_snapshot_body_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&enc_u16(snapshot.format_version));
     out.extend_from_slice(&enc_u64(snapshot.sequence));
@@ -772,10 +781,10 @@ pub fn canonical_snapshot_body<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> 
 /// `BLAKE3("OLY:TRUST:SNAPSHOT:V1" || canonical_snapshot_body)` for format 1
 /// and `BLAKE3("OLY:TRUST:SNAPSHOT:V2" || canonical_snapshot_body_v2)` for
 /// format 2 (amendment 1, A1.2).
-pub fn snapshot_digest<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> [u8; 32] {
+fn snapshot_digest_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(K::SNAPSHOT_PREFIX);
-    hasher.update(&canonical_snapshot_body(snapshot));
+    hasher.update(&canonical_snapshot_body_any(snapshot));
     *hasher.finalize().as_bytes()
 }
 
@@ -784,7 +793,7 @@ pub fn snapshot_digest<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> [u8; 32]
 /// Role-scoped recovery requires `project(previous, u) == project(recovery, u)`
 /// for every unrelated role `u`. Implementations must compare these canonical
 /// projections, **not** serialized whole-entry bytes.
-pub fn project_role<K: TrustKey>(snapshot: &TrustListSnapshot<K>, role: TrustRole) -> Vec<u8> {
+fn project_role_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>, role: TrustRole) -> Vec<u8> {
     let mut out = enc_bytes(&[u8::from(snapshot.active_roles.contains(&role))]);
 
     let issuers = snapshot.projected_issuers(role);
@@ -829,23 +838,85 @@ pub fn project_role<K: TrustKey>(snapshot: &TrustListSnapshot<K>, role: TrustRol
 /// non-replayable onto another payload, signer set, profile, or threshold.
 ///
 /// Format 2 uses the same layout under `OLY:TRUST:GENESIS:V2` (A1.3).
-pub fn genesis_approval_message<K: TrustKey>(
+fn genesis_approval_message_any<K: TrustKey>(
     snapshot: &TrustListSnapshot<K>,
     approval_policy: &GenesisApprovalPolicy<K>,
 ) -> [u8; 32] {
     // Reuse `snapshot_digest` rather than re-deriving it: a future change to
     // the snapshot digest construction must not need editing in two places on
     // a signing surface.
-    let body = canonical_snapshot_body(snapshot);
-    let digest = snapshot_digest(snapshot);
+    let body = canonical_snapshot_body_any(snapshot);
+    let digest = snapshot_digest_any(snapshot);
     let mut hasher = blake3::Hasher::new();
     hasher.update(K::GENESIS_PREFIX);
     hasher.update(&length_prefixed(&digest));
     hasher.update(&length_prefixed(&body));
-    hasher.update(&length_prefixed(&canonical_genesis_approval_policy(
+    hasher.update(&length_prefixed(&canonical_genesis_approval_policy_any(
         approval_policy,
     )));
     *hasher.finalize().as_bytes()
+}
+
+/// Canonical encoding of a format-1 [`GenesisApprovalPolicy`] (ADR-0041 §8's
+/// `canonical_genesis_approval_policy`).
+pub fn canonical_genesis_approval_policy(policy: &GenesisApprovalPolicy) -> Vec<u8> {
+    canonical_genesis_approval_policy_any(policy)
+}
+
+/// [`canonical_genesis_approval_policy`] for a format-2 policy (A1.3).
+pub fn canonical_genesis_approval_policy_v2(policy: &GenesisApprovalPolicy<PqPubKey>) -> Vec<u8> {
+    canonical_genesis_approval_policy_any(policy)
+}
+
+/// The normative format-1 `canonical_snapshot_body` (ADR-0041 §1). Issuer
+/// entries are emitted in canonical (sorted) order, so entry ordering is not
+/// protocol content.
+pub fn canonical_snapshot_body(snapshot: &TrustListSnapshotV1) -> Vec<u8> {
+    canonical_snapshot_body_any(snapshot)
+}
+
+/// `canonical_snapshot_body_v2` (amendment 1, A1.2): the format-1 layout with
+/// every key framed as `enc_pq_key`.
+pub fn canonical_snapshot_body_v2(snapshot: &TrustListSnapshotV2) -> Vec<u8> {
+    canonical_snapshot_body_any(snapshot)
+}
+
+/// `BLAKE3("OLY:TRUST:SNAPSHOT:V1" || canonical_snapshot_body)` (ADR-0041 §1).
+pub fn snapshot_digest(snapshot: &TrustListSnapshotV1) -> [u8; 32] {
+    snapshot_digest_any(snapshot)
+}
+
+/// `BLAKE3("OLY:TRUST:SNAPSHOT:V2" || canonical_snapshot_body_v2)` (A1.2).
+pub fn snapshot_digest_v2(snapshot: &TrustListSnapshotV2) -> [u8; 32] {
+    snapshot_digest_any(snapshot)
+}
+
+/// The canonical per-role projection `project(S, r)` of a format-1 snapshot
+/// (ADR-0041 §7). Compare these projections, not whole-entry bytes.
+pub fn project_role(snapshot: &TrustListSnapshotV1, role: TrustRole) -> Vec<u8> {
+    project_role_any(snapshot, role)
+}
+
+/// [`project_role`] for a format-2 snapshot (A1.2).
+pub fn project_role_v2(snapshot: &TrustListSnapshotV2, role: TrustRole) -> Vec<u8> {
+    project_role_any(snapshot, role)
+}
+
+/// The format-1 genesis approval message (ADR-0041 §8).
+pub fn genesis_approval_message(
+    snapshot: &TrustListSnapshotV1,
+    approval_policy: &GenesisApprovalPolicy,
+) -> [u8; 32] {
+    genesis_approval_message_any(snapshot, approval_policy)
+}
+
+/// The format-2 genesis approval message: the §8 layout under
+/// `OLY:TRUST:GENESIS:V2` (A1.3).
+pub fn genesis_approval_message_v2(
+    snapshot: &TrustListSnapshotV2,
+    approval_policy: &GenesisApprovalPolicy<PqPubKey>,
+) -> [u8; 32] {
+    genesis_approval_message_any(snapshot, approval_policy)
 }
 
 /// The routine rotation approval message (ADR-0041 §5).
@@ -2045,20 +2116,21 @@ mod v2_tests {
             suite: "slh-dsa-sha2-256f".into(),
             public_key: vec![1; TRUST_PQ_PUBLIC_KEY_LEN],
         };
+        assert_eq!(bad.check(), Err(PqKeyError::UnsupportedSuite));
         let mut s = snapshot();
         s.entries[0].pubkey = bad.clone();
-        assert_eq!(s.validate(None), Err(TrustListError::UnsupportedKeySuite));
+        assert_eq!(s.validate(None), Err(TrustListError::NonCanonicalPubKey));
 
         let mut s = snapshot();
         s.rotation_policies
             .get_mut(&TrustRole::CredentialAuthority)
             .unwrap()
             .signers[1] = bad.clone();
-        assert_eq!(s.validate(None), Err(TrustListError::UnsupportedKeySuite));
+        assert_eq!(s.validate(None), Err(TrustListError::NonCanonicalPubKey));
 
         let mut s = snapshot();
         s.recovery_keys.insert(TrustRole::CredentialAuthority, bad);
-        assert_eq!(s.validate(None), Err(TrustListError::UnsupportedKeySuite));
+        assert_eq!(s.validate(None), Err(TrustListError::NonCanonicalPubKey));
     }
 
     #[test]
@@ -2067,8 +2139,13 @@ mod v2_tests {
             let mut s = snapshot();
             s.entries[0].pubkey.public_key = vec![1; len];
             assert_eq!(
+                s.entries[0].pubkey.check(),
+                Err(PqKeyError::WrongLength { got: len }),
+                "len {len}"
+            );
+            assert_eq!(
                 s.validate(None),
-                Err(TrustListError::WrongPublicKeyLength { got: len }),
+                Err(TrustListError::NonCanonicalPubKey),
                 "len {len}"
             );
         }
@@ -2127,7 +2204,7 @@ mod v2_tests {
 
     #[test]
     fn a_v1_snapshot_must_not_say_format_2() {
-        let v1 = TrustListSnapshotV1 {
+        let v1: TrustListSnapshotV1 = TrustListSnapshot {
             format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
             sequence: 1,
             issued_at: 0,
@@ -2188,8 +2265,8 @@ mod v2_tests {
         let s = snapshot();
         let mut h = blake3::Hasher::new();
         h.update(TRUST_SNAPSHOT_V2_PREFIX);
-        h.update(&canonical_snapshot_body(&s));
-        assert_eq!(*h.finalize().as_bytes(), snapshot_digest(&s));
+        h.update(&canonical_snapshot_body_v2(&s));
+        assert_eq!(*h.finalize().as_bytes(), snapshot_digest_v2(&s));
     }
 
     #[test]
@@ -2223,8 +2300,8 @@ mod v2_tests {
             threshold,
         };
         assert_ne!(
-            genesis_approval_message(&s, &p(2)),
-            genesis_approval_message(&s, &p(3))
+            genesis_approval_message_v2(&s, &p(2)),
+            genesis_approval_message_v2(&s, &p(3))
         );
     }
 
@@ -2238,10 +2315,10 @@ mod v2_tests {
             valid_from: 1_700_000_100,
             valid_until: 1_700_080_000,
         });
-        let cred = project_role(&s, TrustRole::CredentialAuthority);
-        let ckpt = project_role(&s, TrustRole::CheckpointAuthority);
+        let cred = project_role_v2(&s, TrustRole::CredentialAuthority);
+        let ckpt = project_role_v2(&s, TrustRole::CheckpointAuthority);
         s.entries[1].pubkey = pq(3);
-        assert_eq!(project_role(&s, TrustRole::CredentialAuthority), cred);
-        assert_ne!(project_role(&s, TrustRole::CheckpointAuthority), ckpt);
+        assert_eq!(project_role_v2(&s, TrustRole::CredentialAuthority), cred);
+        assert_ne!(project_role_v2(&s, TrustRole::CheckpointAuthority), ckpt);
     }
 }
