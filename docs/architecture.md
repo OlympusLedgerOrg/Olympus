@@ -299,6 +299,16 @@ the BLAKE3 SMT membership proof to that root,
 and requires the leaf's `value_hash` to equal the canonical digest. That holds
 because `/ingest/files` commits the canonical form of declared JSON.
 
+A verdict names what it covers instead of answering a bare `valid: true`.
+Whenever the receipt verifies, the response carries `binding`: the `imageId`
+the receipt verified under (computed from the committed guest ELF and checked
+against the committed image ID), the receipt-authenticated `journal` (its
+`OLYCAN02` encoding, the SHA-256 journal `digest` the receipt claim commits to,
+and the decoded lengths, source commitment, canonical digest and content hash),
+and the `shardId` and `blake3SmtRoot` the membership step used. A
+`valid: false` verdict keeps the binding, and `detail` names the step that
+failed.
+
 The `redaction_validity` circuit was removed earlier (ADR-0030): redaction uses
 a signed Merkle fold (Ed25519 signature over a variable-depth Poseidon root of
 the per-segment hiding leaves), not a SNARK.
