@@ -1029,7 +1029,9 @@ use olympus_tauri_lib::federation::checkpoint::{
     ConsistencyWire, WitnessRosterMember, WitnessWire,
 };
 use olympus_tauri_lib::federation::peer::PeerNode;
-use olympus_tauri_lib::federation::verify::{promote_with_fetched_proof, verify_and_store};
+use olympus_tauri_lib::federation::verify::{
+    promote_with_fetched_proof, quarantined_pending_proof, verify_and_store,
+};
 use olympus_tauri_lib::federation::FederationConfig;
 use olympus_tauri_lib::quorum::checkpoint::CHECKPOINT_QUORUM_WITNESSES_ENV;
 
@@ -1466,6 +1468,55 @@ async fn required_mode_fetched_proof_with_only_partial_witness_stays_pending_wit
         pinned_anchor_size(&pool, &origin, &shard).await,
         ANCHOR_SIZE as i64,
         "the anchor must not advance past an unwitnessed checkpoint"
+    );
+}
+
+/// A pending-witness row whose stamp names the current anchor has
+/// already proven consistency, so the gossip proof retry must skip it:
+/// it would sort first in its `(signer, shard)` group and stop a larger
+/// row that still needs a proof from ever being fetched. Once the
+/// anchor moves past its stamp, it needs a fresh proof and comes back.
+#[tokio::test]
+async fn proof_retry_skips_pending_witness_rows_stamped_with_the_current_anchor() {
+    let (pool, _pg) = open_pool().await;
+    let origin = TestSigner::random();
+    let witness = TestSigner::operator_witness();
+    list_operator_witness(&witness);
+    let leaves = test_leaves();
+    let peer = insert_signing_peer(&pool, &origin).await;
+    let shard = required_shard_with_anchor(&pool, &origin, &leaves).await;
+    let (cp, statement) = signed_checkpoint(&origin, &shard, &leaves);
+    let (partial, _) = partial_envelope(&statement, &origin, &witness);
+
+    let row = arrive_pending_proof_with_partial(&pool, &peer, &cp, &partial).await;
+    let in_proof_retry = |rows: &[olympus_tauri_lib::federation::verify::PendingProofRow]| {
+        rows.iter().any(|r| r.checkpoint_id == row)
+    };
+    assert!(
+        in_proof_retry(&quarantined_pending_proof(&pool, 10_000).await.unwrap()),
+        "a pending-proof row is a proof-retry target"
+    );
+
+    let proof = consistency_wire(&shard, &leaves, ANCHOR_SIZE);
+    let status = promote_with_fetched_proof(&pool, row, &proof)
+        .await
+        .expect("fetched-proof promotion");
+    assert_eq!(status, "quarantined_pending_witness");
+    assert!(
+        !in_proof_retry(&quarantined_pending_proof(&pool, 10_000).await.unwrap()),
+        "a row stamped with the current anchor waits on witnesses, not a proof"
+    );
+
+    // Stand in for the anchor moving on: the stamp no longer names it.
+    sqlx::query("UPDATE peer_checkpoints SET anchor_root = $2 WHERE id = $1")
+        .bind(row)
+        .bind("0".repeat(64))
+        .execute(&pool)
+        .await
+        .expect("stale the anchor stamp");
+    assert!(
+        in_proof_retry(&quarantined_pending_proof(&pool, 10_000).await.unwrap()),
+        "a row stamped with an older anchor needs a fresh proof"
     );
 }
 

@@ -721,6 +721,13 @@ pub struct PendingProofRow {
 /// ordered per (signer, shard) by size so the retry loop tracks each
 /// anchor independently — one shard's quarantine cannot starve
 /// another's promotion (Phase 3 PR-4). Bounded by `limit`.
+///
+/// A pending-witness row is included only while its anchor stamp is
+/// stale: one stamped with the current anchor already folded
+/// consistency against it and waits on witnesses alone, which the
+/// witness retry handles. Left in, it would sort first in its group
+/// and the retry would refetch a proof it does not need, never
+/// reaching a larger row that still needs one.
 pub async fn quarantined_pending_proof(
     pool: &PgPool,
     limit: i64,
@@ -734,7 +741,10 @@ pub async fn quarantined_pending_proof(
             AND a.shard_id = c.shard_id
           WHERE c.wire_version IN (6, 7)
             AND c.verified = TRUE
-            AND c.acceptance_status IN ('quarantined_pending_proof', 'quarantined_pending_witness')
+            AND (c.acceptance_status = 'quarantined_pending_proof'
+                 OR (c.acceptance_status = 'quarantined_pending_witness'
+                     AND (c.anchor_size, c.anchor_root)
+                         IS DISTINCT FROM (a.anchor_size, a.anchor_root)))
             AND c.tree_size > a.anchor_size
           ORDER BY c.signer_key_id_hex, c.shard_id, c.tree_size, c.received_at
           LIMIT $1",
