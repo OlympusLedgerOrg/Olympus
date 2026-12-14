@@ -30,6 +30,12 @@
 //! (`checkpoint_cosign::requester_verified_checkpoint`), which reads the rows
 //! this receive path stores. They share the harness and the CI job.
 //!
+//! The required-mode witness tests near the end (issue #2183) are the one
+//! exception to "unsigned": witness satisfaction is a signature check, so
+//! they sign real checkpoint-v6 statements and `OLY:CHECKPOINT:QUORUM:V3`
+//! approvals and drive the full `verify::verify_and_store` and
+//! `verify::promote_with_fetched_proof` paths.
+//!
 //! Gated on the `federation` feature: the code under test
 //! (`olympus_tauri_lib::federation`) is only compiled with it. Run via
 //! `cargo test -p olympus-desktop --features federation --test federation_equivocation`.
@@ -1002,6 +1008,464 @@ async fn pending_witness_retry_reaches_every_group_past_the_window() {
         reached.len(),
         GROUPS,
         "groups beyond the first {LIMIT} must be retried in later rounds"
+    );
+}
+
+// ── Witness evidence that arrives before the consistency proof (#2183) ──
+//
+// The tests above store placeholder signatures. The two below sign for real:
+// the origin's checkpoint-v6 statement over a genuine depth-32 snapshot tree,
+// and `OLY:CHECKPOINT:QUORUM:V3` approvals from the origin and one
+// operator-listed witness. So the receive path's append-witness, signature,
+// envelope and consistency checks all run against real evidence. They go
+// through the two doors a required-mode row passes: `verify_and_store`
+// (arrival and replay) and `promote_with_fetched_proof` (the gossip retry).
+
+use olympus_crypto::checkpoint_quorum::{sign_checkpoint_quorum_v3, CheckpointPqPublicKey};
+use olympus_crypto::checkpoint_v6::{sign_checkpoint, CheckpointV6};
+use olympus_crypto::signature_envelope::SlhDsaSigningKey;
+use olympus_crypto::snapshot_tree::{self, Hash32};
+use olympus_tauri_lib::federation::checkpoint::{
+    ConsistencyWire, WitnessRosterMember, WitnessWire,
+};
+use olympus_tauri_lib::federation::peer::PeerNode;
+use olympus_tauri_lib::federation::verify::{promote_with_fetched_proof, verify_and_store};
+use olympus_tauri_lib::federation::FederationConfig;
+use olympus_tauri_lib::quorum::checkpoint::CHECKPOINT_QUORUM_WITNESSES_ENV;
+
+/// Records in the test shard. The anchor is pinned at [`ANCHOR_SIZE`] and
+/// the checkpoint signs all of them, so acceptance needs a consistency
+/// proof: the size jump is not the contiguous `anchor + 1` case.
+const TREE_SIZE: usize = 4;
+const ANCHOR_SIZE: usize = 2;
+/// Every witness envelope binds this threshold, and the shard pins it.
+const WITNESS_THRESHOLD: u32 = 2;
+
+/// An SLH-DSA-SHA2-256s checkpoint key with its public key and key ID.
+struct TestSigner {
+    key: SlhDsaSigningKey,
+    public_key: CheckpointPqPublicKey,
+    key_id: [u8; 32],
+}
+
+impl TestSigner {
+    fn from_seeds(sk_seed: &[u8; 32], sk_prf: &[u8; 32], pk_seed: &[u8; 32]) -> Self {
+        let key = SlhDsaSigningKey::from_seeds(sk_seed, sk_prf, pk_seed);
+        let public_key: CheckpointPqPublicKey = key
+            .public_key_bytes()
+            .try_into()
+            .expect("SLH-DSA-SHA2-256s public key is 64 bytes");
+        let key_id = olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&public_key);
+        Self {
+            key,
+            public_key,
+            key_id,
+        }
+    }
+
+    /// A fresh origin per test: its key ID names the peer row, and the
+    /// active-identity constraints refuse a second active row with it.
+    fn random() -> Self {
+        Self::from_seeds(&rand::random(), &rand::random(), &rand::random())
+    }
+
+    /// The one operator-listed witness. Fixed, because the witness list is
+    /// process-global environment: two tests sharing a process (plain
+    /// `cargo test` runs them on threads) must set the same value.
+    fn operator_witness() -> Self {
+        Self::from_seeds(&[0xa1; 32], &[0xa2; 32], &[0xa3; 32])
+    }
+
+    fn key_id_hex(&self) -> String {
+        hex::encode(self.key_id)
+    }
+
+    fn roster_member(&self) -> WitnessRosterMember {
+        WitnessRosterMember {
+            key_id_hex: self.key_id_hex(),
+            public_key_hex: hex::encode(self.public_key),
+        }
+    }
+}
+
+/// List `witness` as this node's only operator witness. The local
+/// checkpoint key is unset in this harness, so the trusted set a
+/// required-mode envelope must anchor against is exactly `witness`.
+fn list_operator_witness(witness: &TestSigner) {
+    std::env::set_var(
+        CHECKPOINT_QUORUM_WITNESSES_ENV,
+        hex::encode(witness.public_key),
+    );
+}
+
+/// Distinct, non-empty snapshot leaves.
+fn test_leaves() -> Vec<Hash32> {
+    (1..=TREE_SIZE as u8)
+        .map(|i| *blake3::hash(&[i]).as_bytes())
+        .collect()
+}
+
+/// A checkpoint signed over `leaves` by `origin`, on the wire and as the
+/// signed statement the approvals bind. The append witness is computed
+/// from the same tree, so the receiver's `verify_append` and signature
+/// checks both run for real.
+fn signed_checkpoint(
+    origin: &TestSigner,
+    shard_id: &str,
+    leaves: &[Hash32],
+) -> (PeerCheckpoint, CheckpointV6) {
+    let size = leaves.len() as u64;
+    let prior_root = snapshot_tree::compute_root(&leaves[..leaves.len() - 1]).expect("prior root");
+    let (snapshot_root, siblings, bits) =
+        snapshot_tree::compute_path(leaves, size - 1).expect("append path");
+    let statement = CheckpointV6 {
+        shard_id: shard_id.to_owned(),
+        snapshot_root,
+        size,
+        signed_at_unix: 1_700_000_000,
+        prior_root,
+        blake3_smt_root: *blake3::hash(b"test parser-SMT root").as_bytes(),
+    };
+    let signature =
+        sign_checkpoint(&origin.key, &statement, &rand::random()).expect("sign checkpoint");
+    assert_eq!(signature.key_id, origin.key_id);
+    let wire = PeerCheckpoint {
+        wire_version: PeerCheckpoint::current_version(),
+        shard_id: shard_id.to_owned(),
+        snapshot_root_hex: hex::encode(snapshot_root),
+        tree_size: size,
+        signed_at_unix: statement.signed_at_unix,
+        prior_root_hex: hex::encode(prior_root),
+        blake3_smt_root_hex: hex::encode(statement.blake3_smt_root),
+        appended_leaf_hex: hex::encode(leaves[leaves.len() - 1]),
+        append_path: serde_json::json!({
+            "path_elements": siblings.iter().map(hex::encode).collect::<Vec<_>>(),
+            "path_indices": bits,
+        }),
+        pq_signature: CheckpointPqWire {
+            key_id_hex: origin.key_id_hex(),
+            signature_hex: hex::encode(&signature.signature),
+        },
+        consistency: None,
+        witness: None,
+    };
+    (wire, statement)
+}
+
+/// One roster member's `OLY:CHECKPOINT:QUORUM:V3` approval of `statement`.
+fn approve(
+    signer: &TestSigner,
+    statement: &CheckpointV6,
+    origin: &TestSigner,
+    roster: &[CheckpointPqPublicKey],
+) -> CheckpointPqWire {
+    let approval = sign_checkpoint_quorum_v3(
+        &signer.key,
+        statement,
+        &origin.key_id,
+        WITNESS_THRESHOLD,
+        roster,
+        &rand::random(),
+    )
+    .expect("sign quorum approval");
+    CheckpointPqWire {
+        key_id_hex: hex::encode(approval.key_id),
+        signature_hex: hex::encode(&approval.signature),
+    }
+}
+
+/// A witness envelope over the roster `{origin, witness}` at threshold 2,
+/// carrying `approvals`.
+fn envelope(
+    origin: &TestSigner,
+    witness: &TestSigner,
+    approvals: Vec<CheckpointPqWire>,
+) -> WitnessWire {
+    WitnessWire {
+        threshold: WITNESS_THRESHOLD,
+        roster: vec![origin.roster_member(), witness.roster_member()],
+        approvals,
+    }
+}
+
+/// The roster both envelopes bind.
+fn roster(origin: &TestSigner, witness: &TestSigner) -> [CheckpointPqPublicKey; 2] {
+    [origin.public_key, witness.public_key]
+}
+
+/// The partial envelope: only the origin's approval. One counted approval
+/// against a threshold of two, and no counted non-origin trusted witness,
+/// so it is well-formed (it decodes and is stored) but never satisfies.
+fn partial_envelope(
+    statement: &CheckpointV6,
+    origin: &TestSigner,
+    witness: &TestSigner,
+) -> (WitnessWire, CheckpointPqWire) {
+    let origin_approval = approve(origin, statement, origin, &roster(origin, witness));
+    (
+        envelope(origin, witness, vec![origin_approval.clone()]),
+        origin_approval,
+    )
+}
+
+/// The consistency proof from the size-`prior_size` prefix of `leaves`
+/// to the whole tree, as gossip fetches it.
+fn consistency_wire(shard_id: &str, leaves: &[Hash32], prior_size: usize) -> ConsistencyWire {
+    let prior_root = snapshot_tree::compute_root(&leaves[..prior_size]).expect("prior root");
+    let root = snapshot_tree::compute_root(leaves).expect("root");
+    let nodes = snapshot_tree::consistency_nodes(leaves, prior_size as u64).expect("nodes");
+    let digest = snapshot_tree::consistency_digest(
+        shard_id,
+        prior_size as u64,
+        &prior_root,
+        leaves.len() as u64,
+        &root,
+        &nodes,
+    );
+    ConsistencyWire {
+        prior_size: prior_size as u64,
+        nodes: nodes.iter().map(hex::encode).collect(),
+        digest: hex::encode(digest),
+    }
+}
+
+/// Register `origin` as a peer under its real checkpoint key, so the
+/// receive path verifies its signature under the pinned key.
+async fn insert_signing_peer(pool: &PgPool, origin: &TestSigner) -> PeerNode {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO peer_nodes
+             (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y,
+              pq_public_key_hex, pq_key_id_hex)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(format!("peer-{id}"))
+    .bind(format!("{}.onion", &id.simple().to_string()[..16]))
+    .bind(id.as_u128().to_string())
+    .bind((!id.as_u128()).to_string())
+    .bind(hex::encode(origin.public_key))
+    .bind(origin.key_id_hex())
+    .execute(pool)
+    .await
+    .expect("insert signing peer");
+    sqlx::query_as("SELECT * FROM peer_nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .expect("load signing peer")
+}
+
+/// A required-mode shard (threshold 2) unique to this test, with the
+/// operator's anchor for `origin` pinned at [`ANCHOR_SIZE`] of `leaves`.
+async fn required_shard_with_anchor(
+    pool: &PgPool,
+    origin: &TestSigner,
+    leaves: &[Hash32],
+) -> String {
+    let shard = format!("wbp-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    sqlx::query(
+        "INSERT INTO shards
+             (shard_id, created_by, checkpoint_quorum_threshold_override,
+              checkpoint_quorum_mode_override)
+         VALUES ($1, 'test', $2, 'required')",
+    )
+    .bind(&shard)
+    .bind(WITNESS_THRESHOLD as i32)
+    .execute(pool)
+    .await
+    .expect("insert required shard");
+    let anchor_root = snapshot_tree::compute_root(&leaves[..ANCHOR_SIZE]).expect("anchor root");
+    sqlx::query(
+        "INSERT INTO checkpoint_anchors
+             (signer_key_id_hex, shard_id, anchor_size, anchor_root, source, pinned_by)
+         VALUES ($1, $2, $3, $4, 'pin', 'test')",
+    )
+    .bind(origin.key_id_hex())
+    .bind(&shard)
+    .bind(ANCHOR_SIZE as i64)
+    .bind(hex::encode(anchor_root))
+    .execute(pool)
+    .await
+    .expect("pin anchor");
+    shard
+}
+
+fn federation_config() -> FederationConfig {
+    FederationConfig {
+        enabled: true,
+        onion_address: None,
+        sync_interval_secs: 60,
+        auto_block_equivocators: true,
+    }
+}
+
+async fn row_status(pool: &PgPool, id: Uuid) -> String {
+    let (status,): (String,) =
+        sqlx::query_as("SELECT acceptance_status FROM peer_checkpoints WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("row status");
+    status
+}
+
+/// The witness envelope stored on a row, parsed back to its wire form.
+async fn stored_envelope(pool: &PgPool, id: Uuid) -> Option<WitnessWire> {
+    let (value,): (Option<serde_json::Value>,) =
+        sqlx::query_as("SELECT witness_envelope FROM peer_checkpoints WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("stored envelope");
+    value.map(|v| serde_json::from_value(v).expect("stored envelope parses"))
+}
+
+async fn pinned_anchor_size(pool: &PgPool, origin: &TestSigner, shard: &str) -> i64 {
+    let (size,): (i64,) = sqlx::query_as(
+        "SELECT anchor_size FROM checkpoint_anchors
+          WHERE signer_key_id_hex = $1 AND shard_id = $2",
+    )
+    .bind(origin.key_id_hex())
+    .bind(shard)
+    .fetch_one(pool)
+    .await
+    .expect("anchor size");
+    size
+}
+
+/// Arrive with the partial envelope and no proof: the size jump has no
+/// consistency proof yet, so the signed checkpoint quarantines pending
+/// proof with the partial envelope stored. Returns the row id.
+async fn arrive_pending_proof_with_partial(
+    pool: &PgPool,
+    peer: &PeerNode,
+    cp: &PeerCheckpoint,
+    partial: &WitnessWire,
+) -> Uuid {
+    let mut arrival = cp.clone();
+    arrival.witness = Some(partial.clone());
+    let outcome = verify_and_store(pool, &federation_config(), peer, &arrival)
+        .await
+        .expect("signed checkpoint verifies and stores");
+    assert!(outcome.signature_verified);
+    assert!(!outcome.replayed);
+    assert_eq!(outcome.acceptance_status, "quarantined_pending_proof");
+    assert!(!outcome.equivocation_detected);
+    assert_eq!(
+        stored_envelope(pool, outcome.checkpoint_id).await.as_ref(),
+        Some(partial),
+        "the well-formed partial envelope is stored as evidence"
+    );
+    outcome.checkpoint_id
+}
+
+/// Issue #2183. In required mode, a satisfying witness envelope that
+/// arrives before the consistency proof is kept, a weaker envelope that
+/// arrives after it cannot replace it, and the fetched proof then anchors
+/// the row on the stored envelope alone.
+#[tokio::test]
+async fn required_mode_keeps_satisfying_witness_that_arrives_before_the_proof() {
+    let (pool, _pg) = open_pool().await;
+    let origin = TestSigner::random();
+    let witness = TestSigner::operator_witness();
+    list_operator_witness(&witness);
+    let leaves = test_leaves();
+    let peer = insert_signing_peer(&pool, &origin).await;
+    let shard = required_shard_with_anchor(&pool, &origin, &leaves).await;
+    let (cp, statement) = signed_checkpoint(&origin, &shard, &leaves);
+    let (partial, origin_approval) = partial_envelope(&statement, &origin, &witness);
+    let witness_approval = approve(&witness, &statement, &origin, &roster(&origin, &witness));
+    let satisfying = envelope(&origin, &witness, vec![origin_approval, witness_approval]);
+
+    // 1. First arrival: partial envelope, no proof.
+    let row = arrive_pending_proof_with_partial(&pool, &peer, &cp, &partial).await;
+
+    // 2. Replay with the satisfying envelope, still before any proof. The
+    //    row stays pending proof (no proof has arrived), but the satisfying
+    //    envelope replaces the stored partial one.
+    let mut replay = cp.clone();
+    replay.witness = Some(satisfying.clone());
+    let outcome = verify_and_store(&pool, &federation_config(), &peer, &replay)
+        .await
+        .expect("satisfying replay");
+    assert!(outcome.replayed);
+    assert_eq!(outcome.checkpoint_id, row, "a replay reuses the stored row");
+    assert_eq!(outcome.acceptance_status, "quarantined_pending_proof");
+    assert_eq!(
+        stored_envelope(&pool, row).await,
+        Some(satisfying.clone()),
+        "a satisfying envelope replaces the stored partial one"
+    );
+
+    // 3. A delayed or relayed replay carrying the weaker partial envelope
+    //    must not replace the satisfying one already stored.
+    let mut weaker = cp.clone();
+    weaker.witness = Some(partial.clone());
+    let outcome = verify_and_store(&pool, &federation_config(), &peer, &weaker)
+        .await
+        .expect("weaker replay");
+    assert!(outcome.replayed);
+    assert_eq!(outcome.acceptance_status, "quarantined_pending_proof");
+    assert_eq!(
+        stored_envelope(&pool, row).await,
+        Some(satisfying.clone()),
+        "a weaker envelope must not replace a satisfying one"
+    );
+
+    // 4. Gossip fetches the consistency proof from the anchor. The row
+    //    carries no new envelope here, so it anchors only because the
+    //    stored satisfying envelope survived step 3.
+    let proof = consistency_wire(&shard, &leaves, ANCHOR_SIZE);
+    let status = promote_with_fetched_proof(&pool, row, &proof)
+        .await
+        .expect("fetched-proof promotion");
+    assert_eq!(status, "anchored_accepted");
+    assert_eq!(row_status(&pool, row).await, "anchored_accepted");
+    assert_eq!(
+        pinned_anchor_size(&pool, &origin, &shard).await,
+        TREE_SIZE as i64,
+        "the anchor advances to the promoted checkpoint"
+    );
+    assert_eq!(
+        stored_envelope(&pool, row).await,
+        Some(satisfying),
+        "promotion keeps the envelope it accepted on"
+    );
+}
+
+/// Control for the test above: the same signed checkpoint, but only the
+/// partial envelope ever arrives. The same fetched proof proves
+/// consistency, yet the row stops at `quarantined_pending_witness` and the
+/// anchor does not move, so the partial envelope really is unsatisfying
+/// and the promotion above was earned by the satisfying one.
+#[tokio::test]
+async fn required_mode_fetched_proof_with_only_partial_witness_stays_pending_witness() {
+    let (pool, _pg) = open_pool().await;
+    let origin = TestSigner::random();
+    let witness = TestSigner::operator_witness();
+    list_operator_witness(&witness);
+    let leaves = test_leaves();
+    let peer = insert_signing_peer(&pool, &origin).await;
+    let shard = required_shard_with_anchor(&pool, &origin, &leaves).await;
+    let (cp, statement) = signed_checkpoint(&origin, &shard, &leaves);
+    let (partial, _) = partial_envelope(&statement, &origin, &witness);
+
+    let row = arrive_pending_proof_with_partial(&pool, &peer, &cp, &partial).await;
+
+    let proof = consistency_wire(&shard, &leaves, ANCHOR_SIZE);
+    let status = promote_with_fetched_proof(&pool, row, &proof)
+        .await
+        .expect("fetched-proof promotion");
+    assert_eq!(
+        status, "quarantined_pending_witness",
+        "consistency is proven, but one approval cannot meet a threshold of two"
+    );
+    assert_eq!(row_status(&pool, row).await, "quarantined_pending_witness");
+    assert_eq!(
+        pinned_anchor_size(&pool, &origin, &shard).await,
+        ANCHOR_SIZE as i64,
+        "the anchor must not advance past an unwitnessed checkpoint"
     );
 }
 
