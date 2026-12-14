@@ -672,9 +672,23 @@ fn enc_pubkey(k: &TrustPubKey) -> Vec<u8> {
     out
 }
 
-fn enc_roles(roles: &BTreeSet<TrustRole>) -> Vec<u8> {
+/// Role order inside a canonical body. Format 1 keeps its frozen order, the
+/// discriminant order of [`TrustRole`]. Format 2 sorts roles by their canonical
+/// encoding `lp(wire_tag)` (A1.2), which puts the shorter `realm_authority`
+/// first and orders the rest by tag.
+fn ordered_roles<K: TrustKey>(roles: impl IntoIterator<Item = TrustRole>) -> Vec<TrustRole> {
+    let mut roles: Vec<TrustRole> = roles.into_iter().collect();
+    if K::FORMAT_VERSION == TRUST_SNAPSHOT_FORMAT_VERSION {
+        roles.sort_unstable();
+    } else {
+        roles.sort_by_cached_key(|role| enc_bytes(role.wire_tag().as_bytes()));
+    }
+    roles
+}
+
+fn enc_roles<K: TrustKey>(roles: &BTreeSet<TrustRole>) -> Vec<u8> {
     let mut out = enc_u64(roles.len() as u64);
-    for role in roles {
+    for role in ordered_roles::<K>(roles.iter().copied()) {
         out.extend_from_slice(&enc_bytes(role.wire_tag().as_bytes()));
     }
     out
@@ -717,7 +731,7 @@ fn enc_rotation_policy<K: TrustKey>(policy: &RotationPolicy<K>) -> Vec<u8> {
 
 fn enc_entry<K: TrustKey>(entry: &TrustedIssuerEntry<K>) -> Vec<u8> {
     let mut out = enc_bytes(&entry.pubkey.encode());
-    out.extend_from_slice(&enc_bytes(&enc_roles(&entry.roles)));
+    out.extend_from_slice(&enc_bytes(&enc_roles::<K>(&entry.roles)));
     out.extend_from_slice(&enc_i64(entry.valid_from));
     out.extend_from_slice(&enc_i64(entry.valid_until));
     out
@@ -744,33 +758,44 @@ fn canonical_snapshot_body_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> 
             .as_ref()
             .map_or(&[][..], |d| &d[..]),
     ));
-    out.extend_from_slice(&enc_bytes(&enc_roles(&snapshot.active_roles)));
+    out.extend_from_slice(&enc_bytes(&enc_roles::<K>(&snapshot.active_roles)));
 
-    let mut entries: Vec<&TrustedIssuerEntry<K>> = snapshot.entries.iter().collect();
-    entries.sort_unstable_by(|a, b| {
-        a.pubkey
-            .cmp(&b.pubkey)
-            .then(a.valid_from.cmp(&b.valid_from))
-            .then(a.valid_until.cmp(&b.valid_until))
-            .then_with(|| a.roles.iter().cmp(b.roles.iter()))
-    });
-    let mut entries_buf = enc_u64(entries.len() as u64);
-    for entry in entries {
-        entries_buf.extend_from_slice(&enc_bytes(&enc_entry(entry)));
+    let encoded_entries: Vec<Vec<u8>> = if K::FORMAT_VERSION == TRUST_SNAPSHOT_FORMAT_VERSION {
+        // Format 1's frozen entry order.
+        let mut entries: Vec<&TrustedIssuerEntry<K>> = snapshot.entries.iter().collect();
+        entries.sort_unstable_by(|a, b| {
+            a.pubkey
+                .cmp(&b.pubkey)
+                .then(a.valid_from.cmp(&b.valid_from))
+                .then(a.valid_until.cmp(&b.valid_until))
+                .then_with(|| a.roles.iter().cmp(b.roles.iter()))
+        });
+        entries.into_iter().map(enc_entry).collect()
+    } else {
+        // Format 2 sorts entries by their canonical encodings (A1.2).
+        let mut encoded: Vec<Vec<u8>> = snapshot.entries.iter().map(enc_entry).collect();
+        encoded.sort_unstable();
+        encoded
+    };
+    let mut entries_buf = enc_u64(encoded_entries.len() as u64);
+    for entry in &encoded_entries {
+        entries_buf.extend_from_slice(&enc_bytes(entry));
     }
     out.extend_from_slice(&enc_bytes(&entries_buf));
 
     let mut policies_buf = enc_u64(snapshot.rotation_policies.len() as u64);
-    for (role, policy) in &snapshot.rotation_policies {
+    for role in ordered_roles::<K>(snapshot.rotation_policies.keys().copied()) {
         policies_buf.extend_from_slice(&enc_bytes(role.wire_tag().as_bytes()));
-        policies_buf.extend_from_slice(&enc_bytes(&enc_rotation_policy(policy)));
+        policies_buf.extend_from_slice(&enc_bytes(&enc_rotation_policy(
+            &snapshot.rotation_policies[&role],
+        )));
     }
     out.extend_from_slice(&enc_bytes(&policies_buf));
 
     let mut recovery_buf = enc_u64(snapshot.recovery_keys.len() as u64);
-    for (role, key) in &snapshot.recovery_keys {
+    for role in ordered_roles::<K>(snapshot.recovery_keys.keys().copied()) {
         recovery_buf.extend_from_slice(&enc_bytes(role.wire_tag().as_bytes()));
-        recovery_buf.extend_from_slice(&enc_bytes(&key.encode()));
+        recovery_buf.extend_from_slice(&enc_bytes(&snapshot.recovery_keys[&role].encode()));
     }
     out.extend_from_slice(&enc_bytes(&recovery_buf));
 
@@ -2038,7 +2063,7 @@ mod tests {
 }
 
 /// ADR-0041 amendment 1 (A1.7): V2 keys, encoding and domain separation.
-/// Byte-level agreement is pinned by `tests/trust_list_v2_vectors.rs`.
+/// Shared byte-level vectors for these encoders are added separately.
 #[cfg(test)]
 mod v2_tests {
     use super::*;
@@ -2085,6 +2110,100 @@ mod v2_tests {
     #[test]
     fn valid_snapshot_passes() {
         assert_eq!(snapshot().validate(None), Ok(()));
+    }
+
+    #[test]
+    fn v2_orders_roles_by_encoding_and_v1_keeps_its_order() {
+        use TrustRole::*;
+        assert_eq!(
+            ordered_roles::<PqPubKey>(TrustRole::ALL),
+            vec![
+                RealmAuthority,
+                CeremonyCoordinator,
+                CheckpointAuthority,
+                CredentialAuthority,
+                FederationAuthority,
+                RevocationAuthority,
+            ]
+        );
+        assert_eq!(
+            ordered_roles::<TrustPubKey>(TrustRole::ALL),
+            TrustRole::ALL.to_vec()
+        );
+    }
+
+    /// A multi-role snapshot: every role-bearing part of the V2 body follows
+    /// the encoding order, which differs from the enum order here.
+    #[test]
+    fn multi_role_body_uses_encoding_order_everywhere() {
+        use TrustRole::*;
+        let set = [CredentialAuthority, CheckpointAuthority, RealmAuthority];
+        let want = [RealmAuthority, CheckpointAuthority, CredentialAuthority];
+        let mut s = snapshot();
+        s.active_roles = roles(&set);
+        s.entries[0].roles = roles(&set);
+        s.rotation_policies = set
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| {
+                let base = 20 + 2 * i as u8;
+                let policy = RotationPolicy {
+                    profile: RotationPolicyProfile::Production,
+                    signers: vec![pq(base), pq(base + 1)],
+                    threshold: 2,
+                };
+                (r, policy)
+            })
+            .collect();
+        s.recovery_keys = set
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| (r, pq(200 + i as u8)))
+            .collect();
+        assert_eq!(s.validate(None), Ok(()));
+        let body = canonical_snapshot_body_v2(&s);
+        let contains = |needle: &[u8]| body.windows(needle.len()).any(|w| w == needle);
+
+        let mut want_roles = enc_u64(want.len() as u64);
+        for r in want {
+            want_roles.extend_from_slice(&enc_bytes(r.wire_tag().as_bytes()));
+        }
+        // `active_roles`, then the issuer's role set.
+        assert!(contains(&enc_bytes(&want_roles)));
+        assert_eq!(enc_roles::<PqPubKey>(&s.active_roles), want_roles);
+        assert_ne!(enc_roles::<TrustPubKey>(&s.active_roles), want_roles);
+
+        let mut want_policies = enc_u64(want.len() as u64);
+        let mut want_recovery = enc_u64(want.len() as u64);
+        for r in want {
+            want_policies.extend_from_slice(&enc_bytes(r.wire_tag().as_bytes()));
+            want_policies
+                .extend_from_slice(&enc_bytes(&enc_rotation_policy(&s.rotation_policies[&r])));
+            want_recovery.extend_from_slice(&enc_bytes(r.wire_tag().as_bytes()));
+            want_recovery.extend_from_slice(&enc_bytes(&s.recovery_keys[&r].encode()));
+        }
+        assert!(contains(&enc_bytes(&want_policies)));
+        assert!(contains(&enc_bytes(&want_recovery)));
+    }
+
+    #[test]
+    fn v2_entries_sort_by_their_canonical_encoding() {
+        let mut s = snapshot();
+        let mut second = s.entries[0].clone();
+        second.pubkey = pq(0);
+        s.entries.push(second);
+        let mut encoded: Vec<Vec<u8>> = s.entries.iter().map(enc_entry).collect();
+        encoded.sort_unstable();
+        let mut want = enc_u64(2);
+        for e in &encoded {
+            want.extend_from_slice(&enc_bytes(e));
+        }
+        let body = canonical_snapshot_body_v2(&s);
+        let needle = enc_bytes(&want);
+        assert!(body.windows(needle.len()).any(|w| w == needle));
+        // Declaration order does not change the body.
+        s.entries.reverse();
+        assert_eq!(canonical_snapshot_body_v2(&s), body);
     }
 
     #[test]
