@@ -5,8 +5,9 @@
 SLH-DSA-SHA2-256s on 2026-12-10 (see
 [Amendment](#amendment-2026-12-10-slh-dsa-sha2-256s)). Step 5 formats
 proposed on 2026-12-14 (see
-[Amendment](#amendment-2026-12-14-proposed-step-5-formats)), pending owner
-acceptance.
+[Amendment](#amendment-2026-12-14-proposed-step-5-formats)); the owner
+chose the derived admin MAC key the same day. The amendment is accepted
+when this PR merges.
 **Owner acceptance:** Approved 2026-12-06 in the [PR #1975 acceptance comment](https://github.com/OlympusLedgerOrg/Olympus/pull/1975#issuecomment-7451397664).
 The scope decisions in that approval are recorded in
 [Acceptance scope](#acceptance-scope); this ADR, not the comment, is the
@@ -641,10 +642,12 @@ as [Versions and rollback](#versions-and-rollback) requires.
 Rust and JavaScript verifiers in step: redaction V5, then the checkpoint
 anchor statement, then dataset headers, then the admin MAC.
 
-**Open for the owner.** Whether the admin MAC key should be derived from a
-master secret as above, or generated per key and stored encrypted in the
-database. Derivation needs no new table and no stored secret, but a leaked
-master forges every operator's requests until it is rotated.
+**MAC key decision (owner, 2026-12-14).** The admin MAC key is derived
+from the master secret as above, not generated per key and stored
+encrypted. Derivation needs no new table and no stored secret. The cost is
+that a leaked master forges every operator's requests until it is rotated,
+so the master is held like the other production secrets and rotated on any
+suspicion of exposure.
 
 ## Implementation progress
 
