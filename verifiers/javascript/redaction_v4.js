@@ -163,9 +163,10 @@ module.exports = {
     node: "OLY:REDACT:NODE:V1",
     table: "OLY:REDACTION:TABLE:V4",
     bundle: "OLY:REDACTION_BUNDLE:V4",
-    bundle_v5: "OLY:REDACTION_BUNDLE:V5",
     nullifier: "OLY:REDACTION:NULLIFIER:V1",
   },
+  // ADR-0048 step 5. Kept out of DOMAINS, which mirrors the V4 vectors.
+  BUNDLE_V5_DOMAIN: "OLY:REDACTION_BUNDLE:V5",
   contentDigest,
   deriveBlinding,
   commitment,
