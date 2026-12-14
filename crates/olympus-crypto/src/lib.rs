@@ -27,6 +27,11 @@ pub mod ledger_snapshot;
 #[cfg(feature = "snapshot-tree")]
 pub mod snapshot_tree;
 
+/// ADR-0048 step 4: the BLAKE3 commitment over an opaque file's 16 chunks, for
+/// ingest's `original_root` when a file cannot be segmented.
+#[cfg(feature = "snapshot-tree")]
+pub mod opaque_chunk;
+
 /// ADR-0048 step 4: checkpoint bundle v6 statements over the BLAKE3 snapshot
 /// tree, signed only by the `OLY:CHECKPOINT:PQ:V1` SLH-DSA signature
 /// (verification needs the `slh-dsa` feature too).

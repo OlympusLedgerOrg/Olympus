@@ -28,7 +28,7 @@ fn email(slug: &str) -> String {
 
 /// A raw API key is 32 bytes hex-encoded (64 lowercase hex chars), with an
 /// optional cosmetic `oly_` prefix. `generate_raw_key` (user keys) emits the
-/// bare form; `derive_api_key_from_bjj` (the bootstrap key) adds the prefix.
+/// bare form; `derive_api_key` (bootstrap and admin-minted keys) adds the prefix.
 /// `blake3_key_hash` normalises both before hashing, so both authenticate.
 fn is_raw_key(k: &str) -> bool {
     let body = k.strip_prefix("oly_").unwrap_or(k);
@@ -149,8 +149,8 @@ async fn register_then_login_round_trip() {
     let reg_body: Value = reg.json().await.expect("JSON");
     let api_key = reg_body["api_key"].as_str().expect("api_key").to_owned();
     // User-registration keys are bare 64-char hex from `generate_raw_key`
-    // (only the bootstrap key carries the cosmetic `oly_` prefix via
-    // `derive_api_key_from_bjj`; `blake3_key_hash` accepts both forms).
+    // (bootstrap and admin-minted keys carry the cosmetic `oly_` prefix via
+    // `derive_api_key`; `blake3_key_hash` accepts both forms).
     assert!(is_raw_key(&api_key), "unexpected key shape: {api_key}");
 
     // Login round-trip.

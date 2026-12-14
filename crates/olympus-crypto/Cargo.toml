@@ -150,6 +150,10 @@ name = "gen_snapshot_tree_vectors"
 required-features = [ "snapshot-tree" ]
 
 [[example]]
+name = "gen_opaque_chunk_vectors"
+required-features = [ "snapshot-tree" ]
+
+[[example]]
 name = "gen_checkpoint_v6_vectors"
 required-features = [ "snapshot-tree", "slh-dsa" ]
 

@@ -43,8 +43,7 @@ struct ApiKeyRow {
     user_id: String,
     scopes: String,
     name: String,
-    bjj_pubkey_x: Option<String>,
-    bjj_pubkey_y: Option<String>,
+    sbt_holder: bool,
     user_role: String,
 }
 
@@ -52,9 +51,11 @@ struct ApiKeyRow {
 //
 // An identity's effective scopes are the union of:
 //   * the legacy `api_keys.scopes` column (kept for system-bootstrap and any
-//     row predating PR #945's BJJ binding), and
-//   * scopes derived from active (non-revoked) SBTs the holder owns,
-//     joined via `holder_key = "bjj:{x}:{y}"`.
+//     row predating the SBT-holder binding), and
+//   * for a key minted as an SBT holder (`api_keys.sbt_holder`: the
+//     bootstrap system key and admin-minted keys), scopes derived from
+//     active (non-revoked) SBTs its account owns, joined via
+//     `holder_key = "user:{user_id}"` (ADR-0048 step 6).
 //
 // The mapping is intentionally hardcoded here rather than table-driven —
 // scope grants are part of the federation's security policy, not data the
@@ -105,16 +106,11 @@ fn scopes_for_credential_type(credential_type: &str) -> &'static [&'static str] 
 ///   (c) for a quorum credential, carry an OLY:SBT:QUORUM:V3 quorum that is
 ///       satisfied and anchored by a trusted issuer.
 ///
-/// The holder is still named by its Baby Jubjub API identity
-/// (`bjj:x:y`) until API-key derivation moves off Baby Jubjub; that string
-/// is opaque here and is never used to verify anything. Returns an empty vec
-/// on transient DB error.
-pub(crate) async fn resolve_sbt_scopes(
-    pool: &sqlx::PgPool,
-    bjj_pubkey_x: &str,
-    bjj_pubkey_y: &str,
-) -> Vec<String> {
-    let holder_key = format!("bjj:{}:{}", bjj_pubkey_x, bjj_pubkey_y);
+/// The holder is the key's account, named by [`sbt_holder_key`] (ADR-0048
+/// step 6); that string is opaque here and is never used to verify
+/// anything. Returns an empty vec on transient DB error.
+pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Vec<String> {
+    let holder_key = sbt_holder_key(user_id);
 
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -247,7 +243,7 @@ pub(crate) async fn resolve_sbt_scopes(
 /// and to the optional `oly_` prefix. This MUST mirror the client-side
 /// `normalizeApiKey` in `app/public-ui/src/lib/storage.ts` exactly. Without
 /// the prefix strip here, the bootstrap-printed API key never authenticated:
-/// bootstrap stored `blake3("oly_<hex>")` (the raw value `derive_api_key_from_bjj`
+/// bootstrap stored `blake3("oly_<hex>")` (the raw value the epoch-1 derivation
 /// returned), but the client strips `oly_` before sending so the server only
 /// ever saw `blake3("<hex>")` — guaranteed mismatch. Register-flow keys, which
 /// `generate_raw_key()` emits without the prefix, happened to work because both
@@ -265,29 +261,42 @@ pub fn blake3_key_hash(raw: &str) -> String {
     blake3::hash(normalized.as_bytes()).to_hex().to_string()
 }
 
-/// Deterministically derive the user-visible API key from a 32-byte
-/// Baby Jubjub private key.  This is the core of the v0.9 "one master
-/// key" unification: the BJJ private key is the *only* secret a holder
-/// has to keep safe — the API key is a one-way derivation of it, so
-/// losing the API key while keeping the BJJ private key means trivial
-/// recovery (re-derive client-side); losing the BJJ key while keeping
-/// the API key is recoverable for *this* key's authority but not for
-/// any new signature it might want to issue.
+/// The SBT holder string for an account (ADR-0048 step 6). Credentials are
+/// issued to `user:<user_id>`, so rotating an API key keeps the account's
+/// credentials; only keys with `api_keys.sbt_holder = TRUE` resolve them.
+pub(crate) fn sbt_holder_key(user_id: &str) -> String {
+    format!("user:{user_id}")
+}
+
+/// Key epoch of every API key this build mints (ADR-0048 step 6): the key is
+/// derived from independently generated 32-byte secret material. Epoch 1 —
+/// keys derived from a Baby Jubjub private key — is retired and revoked by
+/// migration `0078`.
+pub const API_KEY_EPOCH: i16 = 2;
+
+/// BLAKE3 `derive_key` context for the epoch-2 API key. Purpose-separated:
+/// no other derivation uses this context, and the root secret it reads is
+/// generated for this key alone.
+const API_KEY_DERIVE_CONTEXT: &str = "OLY:APIKEY:V2";
+
+/// Derive the user-visible API key from a 32-byte root secret:
+/// `"oly_" || hex(BLAKE3-derive_key("OLY:APIKEY:V2", root))`.
 ///
-/// Domain-prefixed BLAKE3 keeps the derivation distinct from any other
-/// hash anyone might already be computing over the BJJ private key
-/// material — neither the iden3 scalar derivation nor the EdDSA-Poseidon
-/// signer uses this prefix, so an attacker who somehow recovers the
-/// API-key digest cannot mount a length-extension or related-key
-/// attack against the BJJ scalar.
-///
-/// The format `oly_<hex>` matches the bootstrap shape so existing
-/// `X-API-Key:` clients see no change.
-pub fn derive_api_key_from_bjj(bjj_priv: &[u8; 32]) -> String {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"OLY:APIKEY:V1");
-    hasher.update(bjj_priv);
-    format!("oly_{}", hex::encode(hasher.finalize().as_bytes()))
+/// The `oly_` format matches earlier keys, so `X-API-Key:` clients see no
+/// change, and [`blake3_key_hash`] strips the prefix before hashing.
+pub fn derive_api_key(root: &[u8; 32]) -> String {
+    let derived = zeroize::Zeroizing::new(blake3::derive_key(API_KEY_DERIVE_CONTEXT, root));
+    format!("oly_{}", hex::encode(*derived))
+}
+
+/// Mint a new epoch-2 API key from fresh OS randomness. The root secret is
+/// wiped on return; only the derived key leaves this function, and only its
+/// [`blake3_key_hash`] is ever stored.
+pub fn generate_api_key() -> Result<String, rand::Error> {
+    use rand::RngCore;
+    let mut root = zeroize::Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.try_fill_bytes(root.as_mut())?;
+    Ok(derive_api_key(&root))
 }
 
 // ── Shared dual-path admin gate ─────────────────────────────────────────────
@@ -369,14 +378,13 @@ pub async fn require_admin_auth(
     #[derive(sqlx::FromRow)]
     struct AdminCheck {
         scopes: String,
+        user_id: String,
         user_role: Option<String>,
-        bjj_pubkey_x: Option<String>,
-        bjj_pubkey_y: Option<String>,
+        sbt_holder: bool,
     }
 
     let row = sqlx::query_as::<_, AdminCheck>(
-        r#"SELECT k.scopes, u.role AS user_role,
-                  k.bjj_pubkey_x, k.bjj_pubkey_y
+        r#"SELECT k.scopes, k.user_id, u.role AS user_role, k.sbt_holder
            FROM api_keys k
            JOIN users u ON u.id = k.user_id
            WHERE k.key_hash = $1
@@ -402,19 +410,16 @@ pub async fn require_admin_auth(
     // before the role+scope check. Without this, an `admin` scope
     // granted via an active `authority_sbt` row is denied on /admin*
     // routes because it never lands in the legacy column. Fail-closed
-    // semantics: missing trusted authority or no BJJ binding → SBT
-    // branch returns empty and we fall back to the legacy column.
-    let effective_scopes: Vec<String> =
-        match (row.bjj_pubkey_x.as_deref(), row.bjj_pubkey_y.as_deref()) {
-            (Some(x), Some(y)) => {
-                let sbt_scopes = resolve_sbt_scopes(pool, x, y).await;
-                let mut merged: std::collections::BTreeSet<String> =
-                    legacy_scopes.into_iter().collect();
-                merged.extend(sbt_scopes);
-                merged.into_iter().collect()
-            }
-            _ => legacy_scopes,
-        };
+    // semantics: missing trusted authority or a key that is not an SBT
+    // holder → SBT branch is skipped and we fall back to the legacy column.
+    let effective_scopes: Vec<String> = if row.sbt_holder {
+        let sbt_scopes = resolve_sbt_scopes(pool, &row.user_id).await;
+        let mut merged: std::collections::BTreeSet<String> = legacy_scopes.into_iter().collect();
+        merged.extend(sbt_scopes);
+        merged.into_iter().collect()
+    } else {
+        legacy_scopes
+    };
     if has_admin_role_and_scope(row.user_role.as_deref(), &effective_scopes) {
         Ok(())
     } else {
@@ -441,7 +446,8 @@ pub struct AuthenticatedKey {
     ///
     /// These are the only scopes a self-service key-minting flow may copy into
     /// a detached child key. Effective SBT-derived scopes stay non-transferable
-    /// and revocation-bound to the BJJ identity that earned them.
+    /// and revocation-bound to the account credential that earned them, read
+    /// only through an `sbt_holder` key.
     pub legacy_scopes: Vec<String>,
     /// Effective scopes (legacy scopes plus any active SBT-derived scopes).
     pub scopes: Vec<String>,
@@ -520,7 +526,7 @@ where
 
         let row = sqlx::query_as::<_, ApiKeyRow>(
             r#"SELECT k.id, k.user_id, k.scopes, k.name,
-                      k.bjj_pubkey_x, k.bjj_pubkey_y, u.role AS user_role
+                      k.sbt_holder, u.role AS user_role
                FROM api_keys k
                JOIN users u ON u.id = k.user_id
                WHERE k.key_hash = $1
@@ -550,20 +556,18 @@ where
         let legacy_scopes: Vec<String> = serde_json::from_str(&row.scopes).unwrap_or_default();
 
         // Union legacy scopes (api_keys.scopes column) with scopes derived
-        // from any active SBTs the holder owns. The legacy column is the
-        // fallback for system-bootstrap and any pre-#945 row that has no
-        // BJJ binding yet.
-        let mut scopes: Vec<String> =
-            match (row.bjj_pubkey_x.as_deref(), row.bjj_pubkey_y.as_deref()) {
-                (Some(x), Some(y)) => {
-                    let sbt_scopes = resolve_sbt_scopes(pool, x, y).await;
-                    let mut merged: std::collections::BTreeSet<String> =
-                        legacy_scopes.iter().cloned().collect();
-                    merged.extend(sbt_scopes);
-                    merged.into_iter().collect()
-                }
-                _ => legacy_scopes.clone(),
-            };
+        // from any active SBTs the key's account owns. Only a key minted as an
+        // SBT holder (the bootstrap system key, admin-minted keys) reads them,
+        // so a self-service key never inherits its account's credentials.
+        let mut scopes: Vec<String> = if row.sbt_holder {
+            let sbt_scopes = resolve_sbt_scopes(pool, &row.user_id).await;
+            let mut merged: std::collections::BTreeSet<String> =
+                legacy_scopes.iter().cloned().collect();
+            merged.extend(sbt_scopes);
+            merged.into_iter().collect()
+        } else {
+            legacy_scopes.clone()
+        };
 
         // A pre-upgrade system key (or its authority SBT) can still carry the
         // legacy marker, but it must not advertise or exercise admin access.
@@ -749,6 +753,58 @@ fn rate_limit_key(parts: &Parts) -> RateLimitKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn derive_api_key_is_purpose_separated_blake3() {
+        let root = [7u8; 32];
+        let key = derive_api_key(&root);
+        assert_eq!(
+            key,
+            format!(
+                "oly_{}",
+                hex::encode(blake3::derive_key("OLY:APIKEY:V2", &root))
+            )
+        );
+        assert_eq!(key.len(), 4 + 64);
+        // Not the retired epoch-1 construction over the same 32 bytes.
+        let mut v1 = blake3::Hasher::new();
+        v1.update(b"OLY:APIKEY:V1");
+        v1.update(&root);
+        assert_ne!(
+            key,
+            format!("oly_{}", hex::encode(v1.finalize().as_bytes()))
+        );
+    }
+
+    #[test]
+    fn derive_api_key_binds_every_root_byte() {
+        let root = [7u8; 32];
+        for i in 0..32 {
+            let mut mutated = root;
+            mutated[i] ^= 1;
+            assert_ne!(derive_api_key(&root), derive_api_key(&mutated), "byte {i}");
+        }
+    }
+
+    #[test]
+    fn generate_api_key_is_fresh_and_hashes_like_any_key() {
+        let a = generate_api_key().expect("OS randomness");
+        let b = generate_api_key().expect("OS randomness");
+        assert_ne!(a, b);
+        assert!(a.starts_with("oly_"));
+        assert_eq!(
+            blake3_key_hash(&a),
+            blake3_key_hash(a.strip_prefix("oly_").unwrap())
+        );
+    }
+
+    #[test]
+    fn sbt_holder_key_names_the_account() {
+        assert_eq!(
+            sbt_holder_key("00000000-0000-0000-0000-000000000001"),
+            "user:00000000-0000-0000-0000-000000000001"
+        );
+    }
 
     #[test]
     fn blake3_key_hash_is_hex_64_chars() {
