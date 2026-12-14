@@ -2458,13 +2458,18 @@ mod tests {
     }
 
     #[test]
-    fn negative_flip_flag_breaks_signature() {
+    fn negative_flip_flag_rejects_undestroyed_bytes() {
         let d = load();
         let c = ctx(&d);
         let b = parse_bundle(&d["negatives"]["flip_flag_signature_fails"]["bundle"]);
-        assert!(
-            verify(&c, &b, true).is_err(),
-            "flip-flag mutation must reject"
+        // Flipping segment 0 to "redacted" leaves its bytes in the artifact,
+        // so the destruction check refuses the bundle before the stale
+        // signature is reached. The JS verifier accepts either reason.
+        must_reject(
+            &c,
+            &b,
+            "flip_flag_signature_fails",
+            "redacted text bytes not destroyed",
         );
     }
 
