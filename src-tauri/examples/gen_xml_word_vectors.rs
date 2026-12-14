@@ -5,8 +5,13 @@
 //!
 //! ```text
 //! cargo run -p olympus-desktop --features xml-segmenter --example gen_xml_word_vectors
-//!   → verifiers/test_vectors/xml_word_vectors.json
+//!   → verifiers/test_vectors/xml_word_v4_vectors.json
 //! ```
+//!
+//! **V4 (ADR-0048 step 7).** `produce_bundle` mints signed V4 bundles (BLAKE3
+//! leaves, hex blindings, `:V4` table and payload), so this generator writes
+//! them to their own file. `xml_word_vectors.json` is the frozen V3 fixture the
+//! V3 verifier paths still check; this generator no longer writes it.
 //!
 //! The point of this file is cross-language agreement, not the crypto: every
 //! case pins the **tokenizer** spans (start, end), the skeleton preimage, and
@@ -92,7 +97,7 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Build one signed V3 bundle with the **shipping producer** (`produce_bundle`,
+/// Build one signed V4 bundle with the **shipping producer** (`produce_bundle`,
 /// the same function `POST /redaction/redact` calls).
 fn build_bundle(
     doc: &[u8],
@@ -104,8 +109,8 @@ fn build_bundle(
     let (artifact, bundle) =
         produce_bundle(doc, manifest, &redacted, recipient, &SECRET, &ED25519_SEED)
             .expect("the shipping producer must assemble the fixture bundle");
-    let mut value = serde_json::to_value(&bundle).expect("serialize V3Bundle");
-    // `V3Bundle` is the wire body the API returns; the artifact is delivered
+    let mut value = serde_json::to_value(&bundle).expect("serialize V4Bundle");
+    // `V4Bundle` is the wire body the API returns; the artifact is delivered
     // beside it. The verifier vectors carry both so a port can slice it.
     value["artifact_hex"] = Value::String(hex::encode(artifact));
     value
@@ -142,7 +147,7 @@ fn skeleton_redacted(manifest: &SegmentManifest, mut bundle: Value) -> Value {
     last["leaf_hex"] = Value::String(skeleton_leaf);
     last.as_object_mut()
         .expect("segment object")
-        .remove("blinding_decimal");
+        .remove("blinding_hex");
     bundle
 }
 
@@ -225,16 +230,16 @@ fn main() {
         "blind_secret_hex": hex::encode(SECRET),
         "issuer_ed25519_pubkey_hex": issuer_pubkey_hex,
         "recipient_id": RECIPIENT,
-        "node_domain": 2,
+        "version": 4,
         "cases": cases,
         "negatives": negatives,
     });
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../verifiers/test_vectors/xml_word_vectors.json"
+        "/../verifiers/test_vectors/xml_word_v4_vectors.json"
     );
     let text = serde_json::to_string_pretty(&out).expect("serialize");
-    std::fs::write(path, text + "\n").expect("write xml_word_vectors.json");
+    std::fs::write(path, text + "\n").expect("write xml_word_v4_vectors.json");
     println!("wrote {path}");
     println!("cases: {}", CASES.len());
 }

@@ -4,8 +4,15 @@
 //!
 //! ```text
 //! cargo run -p olympus-desktop --features textrun-segmenter --example gen_textrun_vectors
-//!   → verifiers/test_vectors/redaction_textrun_vectors.json
+//!   → verifiers/test_vectors/redaction_textrun_v4_vectors.json
 //! ```
+//!
+//! **V4 (ADR-0048 step 7).** The bundles are signed V4 bundles from
+//! `produce_bundle`, the function `POST /redaction/redact` calls, so the leaves,
+//! the hex blindings, the table and the signed payload all come from one scheme.
+//! `redaction_textrun_vectors.json` is the frozen V3 fixture the V3 verifier paths
+//! still check; this generator no longer writes it, because the segmenter now
+//! commits BLAKE3 leaves and could only produce a mixed-scheme V3 file.
 //!
 //! **Why this lives here and not beside the other redaction vectors.**
 //! `crates/olympus-crypto/examples/gen_redaction_vectors.rs` hand-builds every
@@ -21,22 +28,20 @@
 //! just a bare content-stream fragment. That was harmless while the format was
 //! rejected outright, and useless the moment it was not.)
 //!
-//! So this generator drives the **real** [`PdfTextRunSegmenter`], and everything
-//! it emits — artifact bytes, spans, leaves, skeleton preimages — is whatever the
-//! producer actually produces. Both offline verifiers check themselves against it.
+//! So this generator drives the **real** [`PdfTextRunSegmenter`] and the shipping
+//! bundle producer, and everything it emits — artifact bytes, spans, leaves,
+//! skeleton preimages, blindings, signature — is whatever the producer actually
+//! produces. Both offline verifiers check themselves against it.
 //!
 //! Separate file rather than merging into `redaction_vectors.json` so there is no
 //! ordering hazard between the two generators: running one can never clobber the
 //! other's output.
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 
-use ed25519_dalek::{Signer, SigningKey};
-use olympus_crypto::redaction::{
-    derive_blinding, redaction_nullifier, redaction_signing_message, redaction_table_hash,
-    RedactionTableEntry,
-};
+use ed25519_dalek::SigningKey;
 
+use olympus_tauri_lib::api::redaction::redact::produce_bundle;
 use olympus_tauri_lib::zk::segment::pdf_textrun::PdfTextRunSegmenter;
 use olympus_tauri_lib::zk::segment::{SegmentManifest, Segmenter};
 
@@ -126,110 +131,31 @@ fn build_text_pdf(content_a: &[u8], content_b: &[u8]) -> Vec<u8> {
     buf
 }
 
-/// Build one signed V3 bundle by running the real producer end to end.
+/// Build one signed V4 bundle with the **shipping producer** (`produce_bundle`,
+/// the same function `POST /redaction/redact` calls). The blinding is keyed by
+/// the ORIGINAL file's content hash, exactly as ingest does, so a verifier
+/// recomputing a revealed leaf from the published `blinding_hex` lands on the
+/// committed value.
 fn build_bundle(
-    sk: &SigningKey,
     source: &[u8],
     manifest: &SegmentManifest,
     redacted_ids: &[u32],
 ) -> serde_json::Value {
-    let (artifact, spans) = PdfTextRunSegmenter
-        .apply_redaction_with_spans(source, manifest, redacted_ids)
-        .expect("producer builds the artifact");
-    let by_id: BTreeMap<u32, _> = spans.iter().map(|s| (s.segment_id, s)).collect();
-    // Blinding is keyed by the ORIGINAL file's content hash, exactly as ingest
-    // does — so a verifier recomputing a revealed leaf from the published
-    // blinding lands on the committed value.
-    let content_hash = blake3::hash(source);
-
-    struct Row {
-        segment_id: u32,
-        redacted: bool,
-        artifact_offset: u64,
-        artifact_length: u64,
-        value_text: String,
-    }
-    let rows: Vec<Row> = manifest
-        .segments
-        .iter()
-        .map(|seg| {
-            let span = by_id[&seg.segment_id];
-            let redacted = redacted_ids.contains(&seg.segment_id);
-            Row {
-                segment_id: seg.segment_id,
-                redacted,
-                artifact_offset: span.artifact_offset,
-                artifact_length: span.artifact_length,
-                value_text: if redacted {
-                    seg.leaf_hex.clone()
-                } else {
-                    derive_blinding(
-                        &BLIND_SECRET,
-                        content_hash.as_bytes(),
-                        &seg.segment_id.to_be_bytes(),
-                    )
-                    .to_string()
-                },
-            }
-        })
-        .collect();
-
-    let entries: Vec<RedactionTableEntry> = rows
-        .iter()
-        .map(|r| RedactionTableEntry {
-            segment_id: r.segment_id,
-            redacted: r.redacted,
-            artifact_offset: r.artifact_offset,
-            artifact_length: r.artifact_length,
-            // `pdf-textrun` labels are producer-side UI text; the table commits
-            // the empty label, matching every non-ooxml format.
-            label: b"",
-            value_text: &r.value_text,
-        })
-        .collect();
-    let table_hash = redaction_table_hash(&entries);
-    let n = rows.len() as u32;
-    let payload = redaction_signing_message(
-        &manifest.original_root_hex,
-        "pdf-textrun",
-        n,
+    let redacted: HashSet<u32> = redacted_ids.iter().copied().collect();
+    let (artifact, bundle) = produce_bundle(
+        source,
+        manifest,
+        &redacted,
         RECIPIENT_ID,
-        &table_hash,
-    );
-    let signature = sk.sign(&payload);
-    let mut root_raw = [0u8; 32];
-    root_raw.copy_from_slice(&hex::decode(&manifest.original_root_hex).unwrap());
-    let nullifier = redaction_nullifier(&root_raw, &table_hash, RECIPIENT_ID);
-
-    let segments: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|r| {
-            let mut o = serde_json::Map::new();
-            o.insert("segment_id".into(), r.segment_id.into());
-            o.insert("redacted".into(), r.redacted.into());
-            o.insert("artifact_offset".into(), r.artifact_offset.into());
-            o.insert("artifact_length".into(), r.artifact_length.into());
-            let key = if r.redacted {
-                "leaf_hex"
-            } else {
-                "blinding_decimal"
-            };
-            o.insert(key.into(), r.value_text.clone().into());
-            serde_json::Value::Object(o)
-        })
-        .collect();
-
-    serde_json::json!({
-        "format": "pdf-textrun",
-        "original_root": manifest.original_root_hex,
-        "segment_count": n,
-        "recipient_id": RECIPIENT_ID,
-        "segments": segments,
-        "table_hash_hex": hex::encode(table_hash),
-        "nullifier": hex::encode(nullifier),
-        "signature_hex": hex::encode(signature.to_bytes()),
-        "artifact_hex": hex::encode(&artifact),
-    })
+        &BLIND_SECRET,
+        &ED25519_SEED,
+    )
+    .expect("the shipping producer must assemble the fixture bundle");
+    let mut value = serde_json::to_value(&bundle).expect("serialize V4Bundle");
+    // `V4Bundle` is the wire body the API returns; the artifact is delivered
+    // beside it. The verifier vectors carry both so a port can slice it.
+    value["artifact_hex"] = serde_json::Value::String(hex::encode(artifact));
+    value
 }
 
 fn main() {
@@ -284,8 +210,8 @@ fn main() {
 
     // Redact one literal word and the hex word: both destruction tokens exercised
     // in a single accepted bundle.
-    let accepted = build_bundle(&sk, &source, &manifest, &[1, hex_word]);
-    let none_redacted = build_bundle(&sk, &source, &manifest, &[]);
+    let accepted = build_bundle(&source, &manifest, &[1, hex_word]);
+    let none_redacted = build_bundle(&source, &manifest, &[]);
 
     // Prove it, rather than trusting the selection above: the hex word's span in
     // the produced artifact must hold the ASCII-`0` run, and the literal word's
@@ -317,10 +243,12 @@ fn main() {
 
     let out = serde_json::json!({
         "description":
-            "ADR-0029 / RFC-0001 pdf-textrun cross-language vectors. Generated by \
-             src-tauri/examples/gen_textrun_vectors.rs from the REAL PdfTextRunSegmenter — \
+            "ADR-0029 / RFC-0001 pdf-textrun cross-language vectors, signed V4 bundles \
+             (ADR-0048 step 7). Generated by src-tauri/examples/gen_textrun_vectors.rs \
+             from the REAL PdfTextRunSegmenter and produce_bundle — \
              never hand-written, because a hand-written artifact would be a second \
              implementation of the producer in the one place meant to catch divergence.",
+        "version": 4,
         "issuer_ed25519_pubkey_hex": hex::encode(sk.verifying_key().to_bytes()),
         "blind_secret_hex": hex::encode(BLIND_SECRET),
         "content_hash_hex": hex::encode(blake3::hash(&source).as_bytes()),
@@ -333,7 +261,7 @@ fn main() {
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("verifiers/test_vectors/redaction_textrun_vectors.json");
+        .join("verifiers/test_vectors/redaction_textrun_v4_vectors.json");
     std::fs::write(
         &path,
         format!("{}\n", serde_json::to_string_pretty(&out).unwrap()),
