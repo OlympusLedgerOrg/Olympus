@@ -95,6 +95,11 @@ pub mod trust_approval;
 #[cfg(feature = "trust-list-wire")]
 pub mod trust_wire;
 
+/// Storage form of V2 (post-quantum) trust-list snapshots and transition
+/// files (ADR-0041 amendment 1). Replaces `trust_wire` once consumers move.
+#[cfg(feature = "trust-list-wire")]
+pub mod trust_wire_v2;
+
 /// Canonical container writers shared by the redaction producer and the
 /// conformance-vector generator (audit V6 `I-01`).
 pub mod container;

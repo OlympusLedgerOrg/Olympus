@@ -113,6 +113,8 @@ pub const TRUST_SNAPSHOT_FORMAT_VERSION_V2: u16 = 2;
 pub const TRUST_PQ_SUITE: &str = "slh-dsa-sha2-256s";
 /// Public-key length of [`TRUST_PQ_SUITE`], in bytes.
 pub const TRUST_PQ_PUBLIC_KEY_LEN: usize = 64;
+/// Length of one SLH-DSA-SHA2-256s approval signature (A1.6).
+pub const TRUST_PQ_SIGNATURE_LEN: usize = 29_792;
 
 // ── Roles ─────────────────────────────────────────────────────────────────
 

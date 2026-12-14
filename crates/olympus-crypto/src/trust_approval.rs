@@ -40,6 +40,9 @@ use crate::trust_list::{
 use slh_dsa::{Sha2_256s, Signature, VerifyingKey};
 use thiserror::Error;
 
+// Storage checks signature lengths with the dependency-free constant.
+const _: () = assert!(crate::trust_list::TRUST_PQ_SIGNATURE_LEN == SLH_DSA_SHA2_256S_SIGNATURE_LEN);
+
 /// Which trust transition an approval authorizes. Fixes the FIPS 205 context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrustApprovalKind {
