@@ -130,7 +130,11 @@ mod verify;
 // after the split (bootstrap, federation co-sign, auth, ZK manifest,
 // trusted-issuers).
 pub(crate) use crypto::parse_fr_decimal;
-pub use crypto::{compute_commit_id, compute_commit_id_for_commitment};
+#[cfg(feature = "federation")]
+pub(crate) use crypto::parse_hex32_lower;
+pub use crypto::{
+    compute_commit_id, compute_commit_id_for_commitment, compute_commit_id_for_commitment_v2,
+};
 pub(crate) use types::details_expired;
 
 use issue::issue_credential;

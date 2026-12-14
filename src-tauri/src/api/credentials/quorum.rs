@@ -75,7 +75,7 @@ pub(super) async fn build_quorum(
     credential_type: &str,
     issued_at_unix: i64,
     details_for_cosign: Option<&serde_json::Value>,
-    commitment_for_cosign: Option<(&str, &str)>,
+    commitment_for_cosign: Option<&str>,
 ) -> Result<QuorumBuilt, ApiError> {
     // The roster is every key trusted for FederationAuthority now. The
     // issuing node's own key must be on it: its approval is what anchors

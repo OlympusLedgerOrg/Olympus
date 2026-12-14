@@ -179,6 +179,23 @@ pub const SBT_OPEN_PREFIX: &[u8] = b"OLY:SBT:OPEN:V1";
 /// with a committed-row commit_id.
 pub const SBT_COMMIT_BIND_PREFIX: &[u8] = b"OLY:SBT:COMMIT:V1";
 
+/// ADR-0048 step 7: domain of the SBT attribute digest for version 2
+/// commitments, `m = BLAKE3("OLY:SBT:OPEN:V2" || jcs(details))`. No field
+/// reduction: `m` is the raw 32-byte output.
+pub const SBT_OPEN_PREFIX_V2: &[u8] = b"OLY:SBT:OPEN:V2";
+
+/// ADR-0048 step 7: domain of the version 2 SBT commitment,
+/// `C = BLAKE3("OLY:SBT:COMMIT:V2" || lp(m) || lp(r))` with `r` 32 random
+/// bytes. It replaces the Pedersen commitment on Baby Jubjub.
+pub const SBT_COMMIT_PREFIX_V2: &[u8] = b"OLY:SBT:COMMIT:V2";
+
+/// ADR-0048 step 7: domain of the commit_id that binds a version 2 commitment,
+/// `BLAKE3("OLY:SBT:COMMIT-BIND:V2" || lp(holder_key) || lp(credential_type)
+/// || i64be(issued_at) || lp(C))`. Disjoint from [`SBT_COMMIT_PREFIX_V2`] (the
+/// commitment itself), from [`SBT_COMMIT_BIND_PREFIX`] (version 1 rows) and
+/// from the plaintext-row `OLY:SBT:V1` commit_id.
+pub const SBT_COMMIT_BIND_PREFIX_V2: &[u8] = b"OLY:SBT:COMMIT-BIND:V2";
+
 /// Domain prefix for the snapshot-transition (persist) attestation.
 ///
 /// Signs the relation "`original_root` → `snapshot_root` over `snapshot_size`

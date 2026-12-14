@@ -14,7 +14,10 @@ use crate::state::AppState;
 use crate::zk::pedersen::{self, PedersenCommitment};
 use crate::zk::witness::baby_jubjub::{self, BabyJubJubPubKey};
 
-use super::crypto::{compute_commit_id, compute_commit_id_for_commitment, parse_fr_decimal};
+use super::crypto::{
+    compute_commit_id, compute_commit_id_for_commitment, compute_commit_id_for_commitment_v2,
+    parse_fr_decimal, parse_hex32_lower, verify_sbt_commitment_v2, SBT_COMMITMENT_V2,
+};
 use super::issue::OpeningPayload;
 use super::pq::{QuorumV3Status, Statement};
 use super::types::CredentialRow;
@@ -23,8 +26,9 @@ use super::{db_err, db_or_503, err, ApiError};
 /// Route body cap for `POST /credentials/{id}/verify` (audit Slice 10 M1).
 ///
 /// The only legitimate body is an optional commitment opening: two
-/// decimal field elements (`m`, `r`, each <= 77 digits), which
-/// serializes to under 250 bytes; the common case sends no body at all.
+/// 64-char hex values (version 2) or two decimal field elements (version 1,
+/// each <= 77 digits), which serializes to under 250 bytes; the common case
+/// sends no body at all.
 /// 4 KiB leaves >16x headroom while refusing the 128 MiB global
 /// allowance this anonymous Tor route previously inherited.
 pub(super) const CREDENTIAL_VERIFY_BODY_LIMIT: usize = 4 * 1024;
@@ -202,17 +206,36 @@ async fn verify_credential_inner(
         .map_err(db_err)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "credential not found"))?;
 
-    // 1. Recompute commit_id. Pedersen-committed rows bind the commitment
-    //    fields; plaintext rows bind the `details` JSON. Dispatch on
-    //    commitment_version so the two domains never get conflated (the
-    //    domain tags OLY:SBT:V1 vs OLY:SBT:COMMIT:V1 make them
-    //    structurally disjoint, but the recompute call has to match).
+    // 1. Recompute commit_id. Committed rows bind the commitment; plaintext
+    //    rows bind the `details` JSON. Dispatch on commitment_version so the
+    //    domains never get conflated (the tags OLY:SBT:V1,
+    //    OLY:SBT:COMMIT:V1 and OLY:SBT:COMMIT-BIND:V2 make them structurally
+    //    disjoint, but the recompute call has to match). Version 1 (Pedersen)
+    //    rows are verify-only until ADR-0048 step 8 retires them.
     let issued_unix = row.issued_at.and_utc().timestamp();
+    let stored_c_v2 = if row.commitment_version == Some(SBT_COMMITMENT_V2) {
+        row.commitment_hex.as_deref().and_then(parse_hex32_lower)
+    } else {
+        None
+    };
     let recomputed_result = match (
         row.commitment_version,
         row.commitment_x.as_deref(),
         row.commitment_y.as_deref(),
     ) {
+        (Some(SBT_COMMITMENT_V2), _, _) => match stored_c_v2.as_ref() {
+            Some(c) => Ok(compute_commit_id_for_commitment_v2(
+                &row.holder_key,
+                &row.credential_type,
+                issued_unix,
+                c,
+            )),
+            // The CHECK constraint makes this unreachable; a tampered row
+            // fails closed via the canonical flag below.
+            None => Err(olympus_crypto::canonical::CanonError::Parse(
+                "malformed version 2 commitment".to_owned(),
+            )),
+        },
         (Some(1), Some(cx), Some(cy)) => Ok(compute_commit_id_for_commitment(
             &row.holder_key,
             &row.credential_type,
@@ -246,7 +269,18 @@ async fn verify_credential_inner(
     //       - commit(m, r) returns ScalarOutOfRange (m or r >= l)
     //       - recomputed point != stored point
     //     Plaintext rows return None (no commitment to verify).
-    let commitment_opens = if row.commitment_version == Some(1) {
+    let commitment_opens = if row.commitment_version == Some(SBT_COMMITMENT_V2) {
+        // Version 2: C = BLAKE3(lp(m) || lp(r)), m and r as 64-char hex. Any
+        // parse failure or mismatch is Some(false).
+        let opening_pair = req
+            .opening
+            .as_ref()
+            .and_then(|o| Some((parse_hex32_lower(&o.m)?, parse_hex32_lower(&o.r)?)));
+        Some(match (stored_c_v2.as_ref(), opening_pair) {
+            (Some(c), Some((m, r))) => verify_sbt_commitment_v2(c, &m, &r),
+            _ => false,
+        })
+    } else if row.commitment_version == Some(1) {
         let stored_x = row.commitment_x.as_deref().and_then(parse_fr_decimal);
         let stored_y = row.commitment_y.as_deref().and_then(parse_fr_decimal);
         let opening_pair = req
