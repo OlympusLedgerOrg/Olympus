@@ -1740,6 +1740,27 @@ async function main() {
   );
   checks++;
 
+  // The verifier rejects that bundle on the destroyed-bytes check before it
+  // reaches the signature, so check the stale signature directly: it must not
+  // verify over the payload recomputed from the flipped table (ADR-0030).
+  {
+    const ff = neg.flip_flag_signature_fails.bundle;
+    const payload = signingPayload(
+      ff.original_root,
+      ff.format,
+      ff.segment_count,
+      ff.recipient_id,
+      tableHash(ff.segments, 3),
+      3,
+    );
+    assert.strictEqual(
+      ed25519.verify(hexToBuf(ff.signature_hex), payload, issuerPubkey, { zip215: false }),
+      false,
+      "flip-flag: stale signature must not verify over the flipped table",
+    );
+    checks++;
+  }
+
   // Tampered revealed bytes: fold must != original_root.
   assert.throws(
     () => {
@@ -2062,7 +2083,9 @@ async function main() {
     );
     mustReject(
       mutate((b) => {
-        const th = tableHash(b.segments, 3);
+        // V4 table hash (the rows carry blinding_hex), signed under the V3
+        // payload domain: only the domain is wrong.
+        const th = tableHash(b.segments, 4);
         const payload = signingPayload(
           b.original_root,
           b.format,
