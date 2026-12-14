@@ -3,7 +3,10 @@
 **Status:** Accepted (2026-12-06); implementation gated on readiness items
 (see [Acceptance scope](#acceptance-scope)). Parameter set amended to
 SLH-DSA-SHA2-256s on 2026-12-10 (see
-[Amendment](#amendment-2026-12-10-slh-dsa-sha2-256s)).
+[Amendment](#amendment-2026-12-10-slh-dsa-sha2-256s)). Step 5 formats
+proposed on 2026-12-14 (see
+[Amendment](#amendment-2026-12-14-proposed-step-5-formats)), pending owner
+acceptance.
 **Owner acceptance:** Approved 2026-12-06 in the [PR #1975 acceptance comment](https://github.com/OlympusLedgerOrg/Olympus/pull/1975#issuecomment-7451397664).
 The scope decisions in that approval are recorded in
 [Acceptance scope](#acceptance-scope); this ADR, not the comment, is the
@@ -571,6 +574,77 @@ artifact-class table and §2 are amended to match in the same change.
 Storing `pq_signature` as raw bytes rather than hex JSON would halve the
 storage figure; that is an encoding decision for the wire v5 / bundle v6
 format, not for this amendment.
+
+## Amendment (2026-12-14, proposed): step 5 formats
+
+**Status.** Proposed for owner acceptance. Nothing below is implemented.
+Step 5 says to move the archival Ed25519 paths to SLH-DSA and to give live
+admin requests a keyed BLAKE3 MAC, but the steps above do not fix the
+formats. This amendment proposes them, following the precedents of
+`checkpoint_pq` (ADR-0046) and the SBT issuer legs (step 3).
+
+**Shared rules.** Each artifact class gets its own SLH-DSA-SHA2-256s key,
+its own `OLY:<CLASS>:PQ:KEY:V1` key-ID domain
+(`key_id = BLAKE3(domain || public_key)`), and its own digest domain, which
+is also the FIPS 205 context. Signing is hedged, with fresh OS randomness for
+every signature. A verifier resolves the key ID against its own pinned key
+set for that class and never trusts a key carried in the artifact. Existing
+Ed25519 artifacts stay verifiable as legacy and are labelled classical-only,
+as [Versions and rollback](#versions-and-rollback) requires.
+
+1. **Redaction bundles (V5).** The V4 segment table, signed payload and
+   nullifier are unchanged except for the `:V5` payload domain
+   (`OLY:REDACTION_BUNDLE:V5`). The issuer signs
+   `BLAKE3(OLY:REDACTION:PQ:V1 || lp(key_id) || BLAKE3(signed payload))`
+   with a dedicated redaction key loaded from
+   `OLYMPUS_REDACTION_PQ_KEY_FILE`. `GET /redaction/issuer-key` serves the
+   public key, its key ID and the key history. Verifiers pin keys through
+   `OLYMPUS_REDACTION_PQ_TRUSTED_KEYS` (server) or an explicit trust input
+   (offline Rust, JavaScript and the browser). The producer stops minting V4
+   once V5 ships.
+2. **Checkpoint anchor statement.** A format-3 checkpoint's `anchor_hash`
+   already commits to the SLH-DSA checkpoint signature
+   (`checkpoint_v6::anchor_hash`), so the separate Ed25519 signature over
+   `anchor_hash` (red-team C1, migration 0042) adds no authenticity that a
+   post-quantum verifier relies on. Checkpoint bundle schema v9 drops the
+   `ed25519` block; v8 bundles keep verifying with that block checked as
+   before. New checkpoints stop writing the Ed25519 columns, and the columns
+   stay for history.
+3. **Dataset headers and sidecars.** Add an SLH-DSA-only header suite,
+   `slh-dsa-sha2-256s`, beside `ed25519` and
+   `hybrid-ed25519-slh-dsa-sha2-256s`, signed through the existing
+   ADR-0035 envelope v3 with a dedicated dataset key. New headers use it.
+   Readers keep accepting the two older suites as legacy. Sidecars are
+   private witness files with no signature of their own: loading one checks
+   it against the signed header's envelope, so they follow the header's
+   suite and need no format change.
+4. **Live admin requests (ADR-0036).** The request fields and
+   `signed_request_message` stay. The Ed25519 envelope is replaced by a tag:
+
+   ```text
+   mac_key = BLAKE3-keyed(admin_mac_master,
+                          "OLY:ADMIN-MAC:KEY:V1" || lp(operator_id) || lp(key_id))
+   tag     = BLAKE3-keyed(mac_key, "OLY:REQUEST:MAC:V1" || signed_request_message)
+   ```
+
+   `admin_mac_master` is a new 32-byte production secret,
+   `OLYMPUS_ADMIN_MAC_MASTER_KEY`, separate from `OLYMPUS_ADMIN_KEY` and
+   from every signing key. The server stores no per-key MAC secret: it
+   derives `mac_key` on demand, and hands it to the operator once, when the
+   operator's API key is created. The tag is compared in constant time.
+   Freshness, the `signed_request_nonces` replay table, the API-key binding
+   and the per-route scopes stay as they are. Revoking the API key revokes
+   its MAC key. Rotating the master revokes every MAC key at once. Operator
+   Ed25519 keys stop authorizing admin requests once the MAC ships.
+
+**Order.** One PR per artifact class, each with its own vectors and the
+Rust and JavaScript verifiers in step: redaction V5, then the checkpoint
+anchor statement, then dataset headers, then the admin MAC.
+
+**Open for the owner.** Whether the admin MAC key should be derived from a
+master secret as above, or generated per key and stored encrypted in the
+database. Derivation needs no new table and no stored secret, but a leaked
+master forges every operator's requests until it is rotated.
 
 ## Implementation progress
 
