@@ -65,12 +65,12 @@ describe("<AdminPage>", () => {
     expect(adminInput.value).toBe("admin-key-from-storage");
   });
 
-  it("falls back to the stored API key when no admin key is stored", () => {
-    mockedGetStoredApiKey.mockReturnValue("api-as-admin-fallback");
+  it("leaves the admin field empty even with a stored API key", () => {
+    mockedGetStoredApiKey.mockReturnValue("oly_system_key");
     mockedGetStoredAdminKey.mockReturnValue("");
     render(<AdminPage />);
     const adminInput = screen.getByPlaceholderText(/admin key/i) as HTMLInputElement;
-    expect(adminInput.value).toBe("api-as-admin-fallback");
+    expect(adminInput).toHaveValue("");
   });
 
   it("validates that admin key is required before issuing", async () => {

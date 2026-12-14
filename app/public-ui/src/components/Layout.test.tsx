@@ -75,16 +75,16 @@ describe("<Layout>", () => {
     expect(screen.getByText(/not permanent public-interest records/i)).toBeInTheDocument();
   });
 
-  it("renders only VERIFY in the nav when no admin key is stored", () => {
+  it("shows KEYS for operator key entry before an admin key is stored", () => {
     mockedHasStoredAdminKey.mockReturnValue(false);
     renderLayout("/");
     expect(screen.getByRole("link", { name: /VERIFY/i })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /^KEYS$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^KEYS$/i })).toHaveAttribute("href", "/keys");
     expect(screen.queryByRole("link", { name: /^USERS$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^SBTs$/i })).not.toBeInTheDocument();
   });
 
-  it("reveals KEYS / USERS / SBTs links when an admin key is stored", () => {
+  it("reveals USERS and SBTs links when an admin key is stored", () => {
     mockedHasStoredAdminKey.mockReturnValue(true);
     renderLayout("/");
     expect(screen.getByRole("link", { name: /^KEYS$/i })).toBeInTheDocument();
