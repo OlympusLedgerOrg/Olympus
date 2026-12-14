@@ -199,6 +199,72 @@ struct VerifyResponse {
     /// Why `valid` is false. Absent when it is true.
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    /// What the verdict is about. Present whenever the receipt verified, so a
+    /// `valid` answer always names the guest image that authenticated the
+    /// journal, the journal it authenticated and the signed root it was
+    /// checked against, rather than a bare boolean. A `valid: false` verdict
+    /// carries it too: the receipt held, and `detail` says which later step
+    /// did not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding: Option<VerdictBinding>,
+}
+
+/// The statement a verdict covers. Every field is lowercase hex except the
+/// lengths, which are byte counts.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct VerdictBinding {
+    /// RISC Zero image ID the receipt verified under: the one this node
+    /// computes from its committed guest ELF and checks against the committed
+    /// `olympus_canonicalization_guest.id`.
+    image_id: String,
+    journal: JournalBinding,
+    /// The shard and signed BLAKE3 SMT root the membership step used.
+    shard_id: String,
+    blake3_smt_root: String,
+}
+
+/// The receipt-authenticated journal, decoded, and the digest that binds it.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct JournalBinding {
+    /// Journal encoding and version (`CANONICAL_CLAIM_MAGIC`).
+    encoding: &'static str,
+    /// SHA-256 of the exact journal bytes: the journal digest the RISC Zero
+    /// receipt claim commits to. Decoding is canonical, so re-encoding the
+    /// decoded claim reproduces those bytes.
+    digest: String,
+    source_len: u64,
+    canonical_len: u64,
+    source_commitment: String,
+    canonical_digest: String,
+    content_hash: String,
+}
+
+fn verdict_binding(
+    image_id: &str,
+    claim: &CanonicalizationClaim,
+    shard_id: &str,
+    shard_root: &[u8; 32],
+) -> VerdictBinding {
+    use sha2::{Digest as _, Sha256};
+
+    let journal = claim.encode();
+    let digest: [u8; 32] = Sha256::digest(journal).into();
+    VerdictBinding {
+        image_id: image_id.to_owned(),
+        journal: JournalBinding {
+            encoding: "OLYCAN02",
+            digest: hex::encode(digest),
+            source_len: claim.source_len,
+            canonical_len: claim.canonical_len,
+            source_commitment: hex::encode(claim.source_commitment),
+            canonical_digest: hex::encode(claim.canonical_digest),
+            content_hash: hex::encode(claim.content_hash),
+        },
+        shard_id: shard_id.to_owned(),
+        blake3_smt_root: hex::encode(shard_root),
+    }
 }
 
 /// Why a well-formed composite did not verify. Each is a `valid: false`
@@ -398,14 +464,19 @@ async fn verify_request(
     // with it, so dropping the async JoinHandle (for example when the Tor
     // request timeout expires) cannot release either while the receipt
     // verifier is still consuming CPU.
-    let (evidence, membership) = tokio::task::spawn_blocking(move || {
+    let (evidence, membership, binding) = tokio::task::spawn_blocking(move || {
         let _public_permit = public_permit;
         let _canonicalization_permit = canonicalization_permit;
         let verified = crate::zk::canonicalization::verify_receipt_base64(&receipt)
             .map_err(map_canonicalization_receipt_error)?;
+        // The image the receipt just verified under; cached, so not recomputed.
+        let image_id = crate::zk::canonicalization::canonicalization_image_id()
+            .map_err(map_canonicalization_receipt_error)?
+            .to_string();
         verify_source_commitment(&source_commitment, &verified.claim.source_commitment)?;
         let membership = check_membership(&verified.claim, &evidence, &shard_root);
-        Ok::<_, ApiError>((evidence, membership))
+        let binding = verdict_binding(&image_id, &verified.claim, &evidence.shard_id, &shard_root);
+        Ok::<_, ApiError>((evidence, membership, binding))
     })
     .await
     .map_err(|_| {
@@ -424,6 +495,7 @@ async fn verify_request(
         valid: outcome.is_ok(),
         circuit,
         detail: outcome.err().map(|f| f.detail().to_owned()),
+        binding: Some(binding),
     }))
 }
 
@@ -743,6 +815,93 @@ mod tests {
         let claim = claim_for(canonical);
         let (evidence, root) = evidence_for(claim.canonical_digest);
         assert_eq!(check_membership(&claim, &evidence, &root), Ok(()));
+    }
+
+    #[test]
+    fn verdict_binding_names_the_pinned_image_and_the_journal_it_verified() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../proofs/zkvm/canonicalization/receipt-fixture.json"
+        )))
+        .expect("receipt fixture");
+        let pinned = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../proofs/zkvm/canonicalization/olympus_canonicalization_guest.id"
+        ))
+        .trim();
+        let journal_hex = fixture["journal_hex"].as_str().expect("journal_hex");
+
+        let verified = crate::zk::canonicalization::verify_receipt_base64(
+            fixture["receipt"].as_str().expect("receipt"),
+        )
+        .expect("committed fixture verifies");
+        let image_id = crate::zk::canonicalization::canonicalization_image_id()
+            .expect("pinned image")
+            .to_string();
+        let (evidence, root) = evidence_for(verified.claim.canonical_digest);
+        let binding = verdict_binding(&image_id, &verified.claim, &evidence.shard_id, &root);
+
+        assert_eq!(binding.image_id, pinned);
+        assert_eq!(
+            Some(binding.image_id.as_str()),
+            fixture["image_id"].as_str()
+        );
+        assert_eq!(hex::encode(verified.claim.encode()), journal_hex);
+        // SHA-256 of the fixture's 128 journal bytes, computed outside Rust.
+        assert_eq!(
+            binding.journal.digest,
+            "6c50b246301ef15584b22bea500cb0b203fc1d807ba73d080d0edb65103230b3"
+        );
+        assert_eq!(
+            binding.journal.encoding.as_bytes(),
+            olympus_crypto::canonical_proof::CANONICAL_CLAIM_MAGIC
+        );
+        assert_eq!(binding.journal.source_commitment, &journal_hex[48..112]);
+        assert_eq!(binding.journal.canonical_digest, &journal_hex[112..176]);
+        assert_eq!(binding.journal.content_hash, &journal_hex[192..256]);
+        assert_eq!(binding.shard_id, SHARD);
+        assert_eq!(binding.blake3_smt_root, evidence.blake3_smt_root);
+    }
+
+    #[test]
+    fn a_verdict_serializes_its_binding_and_a_refusal_keeps_it() {
+        let claim = claim_for(br#"{"a":1}"#);
+        let (evidence, root) = evidence_for(claim.canonical_digest);
+        let image_id = "c01fb3d39b2bbcb8010ea0ec9547a5987b9e8f0a14f9d7b0a662930a67408812";
+        let response = VerifyResponse {
+            valid: false,
+            circuit: CANONICALIZATION_RECEIPT_INCLUSION_ID.to_owned(),
+            detail: Some(InclusionFailure::RootNotAttested.detail().to_owned()),
+            binding: Some(verdict_binding(image_id, &claim, SHARD, &root)),
+        };
+        let json = serde_json::to_value(&response).expect("serialize");
+        assert_eq!(json["valid"], false);
+        assert_eq!(json["binding"]["imageId"], image_id);
+        assert_eq!(json["binding"]["shardId"], SHARD);
+        assert_eq!(json["binding"]["blake3SmtRoot"], evidence.blake3_smt_root);
+        let journal = &json["binding"]["journal"];
+        assert_eq!(journal["encoding"], "OLYCAN02");
+        assert_eq!(journal["sourceLen"], claim.source_len);
+        assert_eq!(journal["canonicalLen"], claim.canonical_len);
+        assert_eq!(
+            journal["canonicalDigest"],
+            hex::encode(claim.canonical_digest)
+        );
+        assert_eq!(
+            journal["sourceCommitment"],
+            hex::encode(claim.source_commitment)
+        );
+        assert_eq!(journal["contentHash"], hex::encode(claim.content_hash));
+        assert_eq!(journal["digest"].as_str().map(str::len), Some(64));
+
+        let bare = VerifyResponse {
+            valid: false,
+            circuit: CANONICALIZATION_RECEIPT_INCLUSION_ID.to_owned(),
+            detail: None,
+            binding: None,
+        };
+        let json = serde_json::to_value(&bare).expect("serialize");
+        assert!(json.get("binding").is_none());
     }
 
     #[test]
