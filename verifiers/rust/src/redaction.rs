@@ -32,6 +32,14 @@
 //! the other version's blinding field is refused rather than ignored. These
 //! re-derive `olympus_crypto::redaction_v4` independently and are pinned by
 //! `verifiers/test_vectors/redaction_v4_vectors.json`.
+//!
+//! **V5 (ADR-0048 step 5).** V4's commitment, table and nullifier under the
+//! `OLY:REDACTION_BUNDLE:V5` payload domain, signed by an SLH-DSA-SHA2-256s
+//! redaction issuer key instead of Ed25519. [`verify_bundle_v5`] resolves the
+//! bundle's key ID against keys the caller pins and verifies
+//! `BLAKE3(OLY:REDACTION:PQ:V1 || lp(key_id) || BLAKE3(payload))` with
+//! `OLY:REDACTION:PQ:V1` as the FIPS 205 context. Pinned by
+//! `verifiers/test_vectors/redaction_v5_bundle_vectors.json`.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -42,6 +50,7 @@ use light_poseidon::{Poseidon, PoseidonBytesHasher};
 use num_bigint::BigUint;
 
 use crate::pedersen::{parse_dec, Curve};
+use crate::slh_dsa;
 
 const OBJ_DOMAIN: &[u8] = b"OLY:REDACTION:OBJ:V1";
 const BUNDLE_V3_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V3";
@@ -56,6 +65,14 @@ const V4_LEAF_DOMAIN: &[u8] = b"OLY:REDACT:LEAF:V1";
 const V4_NODE_DOMAIN: &[u8] = b"OLY:REDACT:NODE:V1";
 const BUNDLE_V4_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V4";
 const TABLE_V4_PREFIX: &[u8] = b"OLY:REDACTION:TABLE:V4";
+
+// ADR-0048 step 5: the V5 payload domain and the SLH-DSA issuer signature
+// (mirror olympus_crypto::redaction_v5).
+const BUNDLE_V5_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V5";
+const REDACTION_PQ_KEY_DOMAIN_V1: &[u8] = b"OLY:REDACTION:PQ:KEY:V1";
+const REDACTION_PQ_DOMAIN_V1: &[u8] = b"OLY:REDACTION:PQ:V1";
+/// The only suite a V5 bundle may name.
+pub const REDACTION_PQ_SUITE: &str = "slh-dsa-sha2-256s";
 
 const MAX_REDACTION_SEGMENTS: u64 = 1 << 16;
 /// Formats this verifier will certify.
@@ -122,6 +139,24 @@ pub enum BundleVersion {
     V3,
     /// ADR-0048 step 7: the BLAKE3 commitment, leaf and fold, hex blindings.
     V4,
+    /// ADR-0048 step 5: V4's commitment and table, the V5 payload domain and
+    /// an SLH-DSA-SHA2-256s issuer signature.
+    V5,
+}
+
+impl BundleVersion {
+    /// V4 and V5 fold over the BLAKE3 commitment; V3 over Pedersen/Poseidon.
+    fn is_blake3(self) -> bool {
+        matches!(self, BundleVersion::V4 | BundleVersion::V5)
+    }
+}
+
+/// A V5 bundle's `slh_dsa` block.
+#[derive(Debug, Clone)]
+pub struct PqIssuerSignature {
+    pub suite: String,
+    pub key_id_hex: String,
+    pub signature_hex: String,
 }
 
 /// A bundle segment row, as carried in the JSON bundle. A revealed V3 row
@@ -138,8 +173,10 @@ pub struct Segment {
     pub leaf_hex: Option<String>,
 }
 
-/// A V3 or V4 bundle. `artifact_hex` is the redacted artifact bytes (present for the
-/// fold-bearing vectors; absent for the byte-dump layout fixture).
+/// A V3, V4 or V5 bundle. `artifact_hex` is the redacted artifact bytes (present for the
+/// fold-bearing vectors; absent for the byte-dump layout fixture). V3 and V4
+/// carry the Ed25519 `signature_hex`; V5 carries `slh_dsa` and an empty
+/// `signature_hex`.
 #[derive(Debug, Clone)]
 pub struct Bundle {
     pub version: BundleVersion,
@@ -151,6 +188,7 @@ pub struct Bundle {
     pub segments: Vec<Segment>,
     pub nullifier: String,
     pub signature_hex: String,
+    pub slh_dsa: Option<PqIssuerSignature>,
 }
 
 /// Verification failure with a stable reason string (asserted by the tests).
@@ -1657,7 +1695,8 @@ fn table_hash(version: BundleVersion, segments: &[Segment]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(match version {
         BundleVersion::V3 => TABLE_V3_PREFIX,
-        BundleVersion::V4 => TABLE_V4_PREFIX,
+        // V5 keeps V4's table unchanged.
+        BundleVersion::V4 | BundleVersion::V5 => TABLE_V4_PREFIX,
     });
     for s in segments {
         h.update(&s.segment_id.to_be_bytes());
@@ -1667,7 +1706,7 @@ fn table_hash(version: BundleVersion, segments: &[Segment]) -> [u8; 32] {
         h.update(&lp(s.label.as_deref().unwrap_or("").as_bytes()));
         let blinding = match version {
             BundleVersion::V3 => &s.blinding_decimal,
-            BundleVersion::V4 => &s.blinding_hex,
+            BundleVersion::V4 | BundleVersion::V5 => &s.blinding_hex,
         };
         let value_text = if s.redacted {
             s.leaf_hex.as_deref().unwrap_or("")
@@ -1691,6 +1730,7 @@ fn signing_payload(
     out.extend_from_slice(match version {
         BundleVersion::V3 => BUNDLE_V3_PREFIX,
         BundleVersion::V4 => BUNDLE_V4_PREFIX,
+        BundleVersion::V5 => BUNDLE_V5_PREFIX,
     });
     out.extend_from_slice(&lp(root_hex.as_bytes()));
     out.extend_from_slice(&lp(format.as_bytes()));
@@ -1718,17 +1758,129 @@ fn nullifier(root_raw: &[u8; 32], th: &[u8; 32], recipient_dec: &str) -> [u8; 32
 /// recomputed from the artifact slice + the **published** `blinding_decimal`
 /// (the `blind_secret` is a server-only producer input, ADR-0030 §3), so it is
 /// not a verifier parameter.
+///
+/// V3 and V4 only; a V5 bundle goes to [`verify_bundle_v5`].
 pub fn verify_bundle(
     curve: &Curve,
     bundle: &Bundle,
     issuer_pubkey: &VerifyingKey,
     verify_fold: bool,
 ) -> VResult {
+    if bundle.version == BundleVersion::V5 {
+        return reject("V5 bundle needs pinned SLH-DSA keys");
+    }
+    if bundle.slh_dsa.is_some() {
+        return reject("V3/V4 bundle carries slh_dsa");
+    }
+    let payload = verify_table_and_fold(Some(curve), bundle, verify_fold)?;
+
+    let sig_bytes =
+        hex::decode(&bundle.signature_hex).map_err(|_| RejectReason("bad signature hex"))?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| RejectReason("signature not 64 bytes"))?;
+    let sig = Signature::from_bytes(&sig_arr);
+    // `verify_strict` (not `verify`): reject the low-order/non-canonical `A`
+    // torsion components ed25519_dalek's permissive `verify` would accept, for
+    // cross-impl determinism with the JS side (`{ zip215: false }`). L7.
+    if issuer_pubkey.verify_strict(&payload, &sig).is_err() {
+        return reject("Ed25519 signature invalid");
+    }
+    check_nullifier(bundle)
+}
+
+/// `BLAKE3("OLY:REDACTION:PQ:KEY:V1" || public_key)`.
+pub fn redaction_pq_key_id(public_key: &[u8; slh_dsa::PUBLIC_KEY_LEN]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(REDACTION_PQ_KEY_DOMAIN_V1);
+    h.update(public_key);
+    *h.finalize().as_bytes()
+}
+
+/// Verify a V5 bundle (ADR-0048 step 5): the same structure, fold, table and
+/// nullifier checks as V4, then the SLH-DSA-SHA2-256s issuer signature against
+/// `trusted_keys`, the redaction issuer keys the caller pins. The bundle's key
+/// ID must name one of them; a key carried anywhere else is never used.
+pub fn verify_bundle_v5(
+    bundle: &Bundle,
+    trusted_keys: &[[u8; slh_dsa::PUBLIC_KEY_LEN]],
+    verify_fold: bool,
+) -> VResult {
+    if bundle.version != BundleVersion::V5 {
+        return reject("not a V5 bundle");
+    }
+    if !bundle.signature_hex.is_empty() {
+        return reject("V5 bundle carries an Ed25519 signature_hex");
+    }
+    let sig = bundle
+        .slh_dsa
+        .as_ref()
+        .ok_or(RejectReason("V5 bundle missing slh_dsa"))?;
+    let payload = verify_table_and_fold(None, bundle, verify_fold)?;
+
+    if sig.suite != REDACTION_PQ_SUITE {
+        return reject("unsupported slh_dsa suite");
+    }
+    if !valid_hex32(&sig.key_id_hex) {
+        return reject("non-canonical slh_dsa key_id_hex");
+    }
+    let key_id = hex32(&sig.key_id_hex)?;
+    let canonical_sig = sig.signature_hex.len() == 2 * slh_dsa::SIGNATURE_LEN
+        && sig
+            .signature_hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !canonical_sig {
+        return reject("non-canonical slh_dsa signature_hex");
+    }
+    let signature =
+        hex::decode(&sig.signature_hex).map_err(|_| RejectReason("bad slh_dsa signature hex"))?;
+    let public_key = trusted_keys
+        .iter()
+        .find(|pk| redaction_pq_key_id(pk) == key_id)
+        .ok_or(RejectReason("slh_dsa key_id not pinned"))?;
+
+    let mut digest = blake3::Hasher::new();
+    digest.update(REDACTION_PQ_DOMAIN_V1);
+    digest.update(&lp(&key_id));
+    digest.update(blake3::hash(&payload).as_bytes());
+    if slh_dsa::verify_sha2_256s(
+        public_key,
+        digest.finalize().as_bytes(),
+        REDACTION_PQ_DOMAIN_V1,
+        &signature,
+    )
+    .is_err()
+    {
+        return reject("SLH-DSA signature invalid");
+    }
+    check_nullifier(bundle)
+}
+
+/// Recompute the nullifier; run after the signature check, as V4 always has.
+fn check_nullifier(bundle: &Bundle) -> VResult {
+    let th = table_hash(bundle.version, &bundle.segments);
+    let mut root_raw = [0u8; 32];
+    root_raw.copy_from_slice(&hex::decode(&bundle.original_root).unwrap());
+    let nf = hex::encode(nullifier(&root_raw, &th, &bundle.recipient_id));
+    if nf != bundle.nullifier {
+        return reject("nullifier mismatch");
+    }
+    Ok(())
+}
+
+/// Steps 1–3 and the signed payload of step 4, shared by every version.
+/// `curve` is needed only for V3's Pedersen leaves. Returns the signed payload.
+fn verify_table_and_fold(
+    curve: Option<&Curve>,
+    bundle: &Bundle,
+    verify_fold: bool,
+) -> Result<Vec<u8>, RejectReason> {
     let format = bundle.format.as_str();
     let n = bundle.segment_count;
-    let v4 = bundle.version == BundleVersion::V4;
-    // V3 roots and leaves are BN254 field elements (< r); V4 ones are raw
-    // BLAKE3 outputs.
+    let v4 = bundle.version.is_blake3();
+    // V3 roots and leaves are BN254 field elements (< r); V4 and V5 ones are
+    // raw BLAKE3 outputs.
     let valid_root_or_leaf = |h: &str| {
         if v4 {
             valid_hex32(h)
@@ -1739,22 +1891,22 @@ pub fn verify_bundle(
 
     // 1. Structural.
     if let Some((_, reason)) = REJECTED_FORMATS.iter().find(|(tag, _)| *tag == format) {
-        return reject(reason);
+        return Err(RejectReason(reason));
     }
     if !FORMATS.contains(&format) {
-        return reject("unknown format");
+        return Err(RejectReason("unknown format"));
     }
     if !(2..=MAX_REDACTION_SEGMENTS).contains(&n) {
-        return reject("N out of [2, 2^16]");
+        return Err(RejectReason("N out of [2, 2^16]"));
     }
     if bundle.segments.len() as u64 != n {
-        return reject("segment_count != segments.len()");
+        return Err(RejectReason("segment_count != segments.len()"));
     }
     if !valid_root_or_leaf(&bundle.original_root) {
-        return reject("non-canonical original_root");
+        return Err(RejectReason("non-canonical original_root"));
     }
     if !valid_recipient(&bundle.recipient_id) {
-        return reject("non-canonical recipient_id");
+        return Err(RejectReason("non-canonical recipient_id"));
     }
 
     let ooxml = format == "ooxml-part";
@@ -1763,50 +1915,50 @@ pub fn verify_bundle(
     for (i, s) in bundle.segments.iter().enumerate() {
         if let Some(p) = prev {
             if s.segment_id <= p {
-                return reject("ids not strictly ascending");
+                return Err(RejectReason("ids not strictly ascending"));
             }
         }
         prev = Some(s.segment_id);
         if ooxml
             && (s.segment_id as usize != i || s.label.as_deref().map(str::is_empty).unwrap_or(true))
         {
-            return reject("ooxml-part requires dense 0..N-1 ids + label");
+            return Err(RejectReason("ooxml-part requires dense 0..N-1 ids + label"));
         }
         if dense_words && s.segment_id as usize != i {
-            return reject("xml-word requires dense 0..N-1 ids");
+            return Err(RejectReason("xml-word requires dense 0..N-1 ids"));
         }
         if s.redacted {
             match s.leaf_hex.as_deref() {
                 Some(h) if valid_root_or_leaf(h) => {}
-                Some(_) => return reject("non-canonical leaf_hex"),
-                None => return reject("redacted seg missing leaf_hex"),
+                Some(_) => return Err(RejectReason("non-canonical leaf_hex")),
+                None => return Err(RejectReason("redacted seg missing leaf_hex")),
             }
             if s.blinding_decimal.is_some() || s.blinding_hex.is_some() {
-                return reject("redacted seg carries blinding");
+                return Err(RejectReason("redacted seg carries blinding"));
             }
         } else if v4 {
             match s.blinding_hex.as_deref() {
                 Some(b) if valid_hex32(b) => {}
-                Some(_) => return reject("non-canonical blinding_hex"),
-                None => return reject("revealed seg missing blinding_hex"),
+                Some(_) => return Err(RejectReason("non-canonical blinding_hex")),
+                None => return Err(RejectReason("revealed seg missing blinding_hex")),
             }
             if s.blinding_decimal.is_some() {
-                return reject("V4 seg carries blinding_decimal");
+                return Err(RejectReason("V4 seg carries blinding_decimal"));
             }
             if s.leaf_hex.is_some() {
-                return reject("revealed seg carries leaf_hex");
+                return Err(RejectReason("revealed seg carries leaf_hex"));
             }
         } else {
             match s.blinding_decimal.as_deref() {
                 Some(b) if valid_blinding(b) => {}
-                Some(_) => return reject("non-canonical blinding"),
-                None => return reject("revealed seg missing blinding_decimal"),
+                Some(_) => return Err(RejectReason("non-canonical blinding")),
+                None => return Err(RejectReason("revealed seg missing blinding_decimal")),
             }
             if s.blinding_hex.is_some() {
-                return reject("V3 seg carries blinding_hex");
+                return Err(RejectReason("V3 seg carries blinding_hex"));
             }
             if s.leaf_hex.is_some() {
-                return reject("revealed seg carries leaf_hex");
+                return Err(RejectReason("revealed seg carries leaf_hex"));
             }
         }
     }
@@ -1815,7 +1967,7 @@ pub fn verify_bundle(
     if verify_fold {
         let artifact = match bundle.artifact_hex.as_deref() {
             Some(h) => hex::decode(h).map_err(|_| RejectReason("bad artifact_hex"))?,
-            None => return reject("missing artifact_hex"),
+            None => return Err(RejectReason("missing artifact_hex")),
         };
         let derived_spans = artifact_spans(format, &artifact, &bundle.segments)?;
         let by_id: BTreeMap<u32, ArtifactSpan> = derived_spans
@@ -1829,15 +1981,17 @@ pub fn verify_bundle(
                 .get(&s.segment_id)
                 .ok_or(RejectReason("bundle segment absent from artifact"))?;
             if s.artifact_offset != span.offset || s.artifact_length != span.length {
-                return reject("bundle offset/length != artifact-derived span");
+                return Err(RejectReason(
+                    "bundle offset/length != artifact-derived span",
+                ));
             }
             if format == "ooxml-part" && s.label.as_deref() != span.label.as_deref() {
-                return reject("bundle label != artifact-derived label");
+                return Err(RejectReason("bundle label != artifact-derived label"));
             }
             let off = span.offset as usize;
             let len = span.length as usize;
             if off + len > artifact.len() {
-                return reject("byte range outside artifact");
+                return Err(RejectReason("byte range outside artifact"));
             }
             let slice = &artifact[off..off + len];
             if s.redacted {
@@ -1871,8 +2025,9 @@ pub fn verify_bundle(
                 // Range already enforced in the structural pass (valid_blinding);
                 // re-assert as defence-in-depth before the Pedersen commit.
                 if blinding >= bjj_l() {
-                    return reject("blinding out of range");
+                    return Err(RejectReason("blinding out of range"));
                 }
+                let curve = curve.ok_or(RejectReason("V3 bundle needs the Baby Jubjub curve"))?;
                 leaves.push(redaction_leaf(curve, &content, &blinding));
             }
         }
@@ -1882,41 +2037,21 @@ pub fn verify_bundle(
             fr_to_hex(&variable_depth_fold(&leaves)?)
         };
         if root_hex != bundle.original_root {
-            return reject("fold != original_root");
+            return Err(RejectReason("fold != original_root"));
         }
     }
 
-    // 4. table_hash + payload + signature + nullifier.
+    // 4. table_hash + the signed payload. The caller checks the signature,
+    // then the nullifier.
     let th = table_hash(bundle.version, &bundle.segments);
-    let payload = signing_payload(
+    Ok(signing_payload(
         bundle.version,
         &bundle.original_root,
         format,
         n as u32,
         &bundle.recipient_id,
         &th,
-    );
-
-    let sig_bytes =
-        hex::decode(&bundle.signature_hex).map_err(|_| RejectReason("bad signature hex"))?;
-    let sig_arr: [u8; 64] = sig_bytes
-        .try_into()
-        .map_err(|_| RejectReason("signature not 64 bytes"))?;
-    let sig = Signature::from_bytes(&sig_arr);
-    // `verify_strict` (not `verify`): reject the low-order/non-canonical `A`
-    // torsion components ed25519_dalek's permissive `verify` would accept, for
-    // cross-impl determinism with the JS side (`{ zip215: false }`). L7.
-    if issuer_pubkey.verify_strict(&payload, &sig).is_err() {
-        return reject("Ed25519 signature invalid");
-    }
-
-    let mut root_raw = [0u8; 32];
-    root_raw.copy_from_slice(&hex::decode(&bundle.original_root).unwrap());
-    let nf = hex::encode(nullifier(&root_raw, &th, &bundle.recipient_id));
-    if nf != bundle.nullifier {
-        return reject("nullifier mismatch");
-    }
-    Ok(())
+    ))
 }
 
 #[cfg(test)]
@@ -2005,6 +2140,7 @@ mod tests {
         Bundle {
             version: match v.get("version").and_then(Value::as_u64) {
                 Some(4) => BundleVersion::V4,
+                Some(5) => BundleVersion::V5,
                 _ => BundleVersion::V3,
             },
             original_root: v["original_root"].as_str().unwrap().to_string(),
@@ -2028,6 +2164,11 @@ mod tests {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
+            slh_dsa: v.get("slh_dsa").map(|s| PqIssuerSignature {
+                suite: s["suite"].as_str().unwrap().to_string(),
+                key_id_hex: s["key_id_hex"].as_str().unwrap().to_string(),
+                signature_hex: s["signature_hex"].as_str().unwrap().to_string(),
+            }),
         }
     }
 
@@ -3181,6 +3322,154 @@ mod tests {
         assert_eq!(
             verify(&c, &b, true),
             Err(RejectReason("V3 seg carries blinding_hex"))
+        );
+    }
+
+    // ── V5 (ADR-0048 step 5) ─────────────────────────────────────────────────
+
+    fn v5_vectors() -> Value {
+        let raw = include_str!("../../test_vectors/redaction_v5_bundle_vectors.json");
+        serde_json::from_str(raw).expect("parse redaction_v5_bundle_vectors.json")
+    }
+
+    fn v5_pin(d: &Value) -> [u8; slh_dsa::PUBLIC_KEY_LEN] {
+        hex::decode(d["issuer_public_key_hex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    fn v5_cases() -> (Vec<[u8; slh_dsa::PUBLIC_KEY_LEN]>, Vec<Bundle>) {
+        let d = v5_vectors();
+        let pin = v5_pin(&d);
+        assert_eq!(
+            hex::encode(redaction_pq_key_id(&pin)),
+            d["issuer_key_id_hex"].as_str().unwrap()
+        );
+        let bundles = d["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| parse_bundle(&c["bundle"]))
+            .collect();
+        (vec![pin], bundles)
+    }
+
+    #[test]
+    fn v5_vectors_verify_with_the_pinned_key() {
+        let d = v5_vectors();
+        let (pins, bundles) = v5_cases();
+        assert_eq!(bundles.len(), 2);
+        for (case, b) in d["cases"].as_array().unwrap().iter().zip(&bundles) {
+            assert_eq!(b.version, BundleVersion::V5);
+            assert_eq!(verify_bundle_v5(b, &pins, true), Ok(()), "{}", case["name"]);
+            // V5 keeps V4's table hash and changes only the payload domain.
+            let th = table_hash(BundleVersion::V5, &b.segments);
+            assert_eq!(hex::encode(th), case["table_hash_hex"].as_str().unwrap());
+            assert_eq!(th, table_hash(BundleVersion::V4, &b.segments));
+            let payload = signing_payload(
+                BundleVersion::V5,
+                &b.original_root,
+                &b.format,
+                b.segment_count as u32,
+                &b.recipient_id,
+                &th,
+            );
+            assert_eq!(hex::encode(payload), case["payload_hex"].as_str().unwrap());
+        }
+    }
+
+    #[test]
+    fn v5_rejects_unpinned_keys_and_other_entry_points() {
+        let (pins, bundles) = v5_cases();
+        let b = &bundles[0];
+        assert_eq!(
+            verify_bundle_v5(b, &[], true),
+            Err(RejectReason("slh_dsa key_id not pinned"))
+        );
+        let mut other = pins[0];
+        other[63] ^= 1;
+        assert_eq!(
+            verify_bundle_v5(b, &[other], true),
+            Err(RejectReason("slh_dsa key_id not pinned"))
+        );
+        // The Ed25519 entry point refuses V5, and V5 refuses V4.
+        let vk = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key();
+        assert_eq!(
+            verify_bundle(&Curve::baby_jubjub(), b, &vk, true),
+            Err(RejectReason("V5 bundle needs pinned SLH-DSA keys"))
+        );
+        let mut as_v4 = b.clone();
+        as_v4.version = BundleVersion::V4;
+        assert_eq!(
+            verify_bundle_v5(&as_v4, &pins, true),
+            Err(RejectReason("not a V5 bundle"))
+        );
+    }
+
+    #[test]
+    fn v5_signature_binds_the_table_and_the_domain() {
+        let (pins, bundles) = v5_cases();
+        let b = &bundles[1];
+
+        // A flipped partition flag changes the table hash; the artifact fold
+        // catches it first, so check the signature alone with the fold off.
+        let mut flipped = b.clone();
+        let i = flipped.segments.iter().position(|s| !s.redacted).unwrap();
+        flipped.segments[i].redacted = true;
+        flipped.segments[i].leaf_hex = flipped.segments[i].blinding_hex.take();
+        assert_eq!(
+            verify_bundle_v5(&flipped, &pins, false),
+            Err(RejectReason("SLH-DSA signature invalid"))
+        );
+
+        let mut tampered = b.clone();
+        tampered.nullifier = "0".repeat(64);
+        assert_eq!(
+            verify_bundle_v5(&tampered, &pins, true),
+            Err(RejectReason("nullifier mismatch"))
+        );
+    }
+
+    #[test]
+    fn v5_rejects_malformed_signature_blocks() {
+        let (pins, bundles) = v5_cases();
+        let b = &bundles[1];
+
+        let mut missing = b.clone();
+        missing.slh_dsa = None;
+        assert_eq!(
+            verify_bundle_v5(&missing, &pins, true),
+            Err(RejectReason("V5 bundle missing slh_dsa"))
+        );
+
+        let mut both = b.clone();
+        both.signature_hex = "00".repeat(64);
+        assert_eq!(
+            verify_bundle_v5(&both, &pins, true),
+            Err(RejectReason("V5 bundle carries an Ed25519 signature_hex"))
+        );
+
+        let mut suite = b.clone();
+        suite.slh_dsa.as_mut().unwrap().suite = "ed25519".into();
+        assert_eq!(
+            verify_bundle_v5(&suite, &pins, true),
+            Err(RejectReason("unsupported slh_dsa suite"))
+        );
+
+        let mut key_id = b.clone();
+        let k = &mut key_id.slh_dsa.as_mut().unwrap().key_id_hex;
+        *k = k.to_uppercase();
+        assert_eq!(
+            verify_bundle_v5(&key_id, &pins, true),
+            Err(RejectReason("non-canonical slh_dsa key_id_hex"))
+        );
+
+        let mut short = b.clone();
+        short.slh_dsa.as_mut().unwrap().signature_hex.truncate(128);
+        assert_eq!(
+            verify_bundle_v5(&short, &pins, true),
+            Err(RejectReason("non-canonical slh_dsa signature_hex"))
         );
     }
 }

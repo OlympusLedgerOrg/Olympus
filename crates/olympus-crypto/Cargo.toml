@@ -149,6 +149,10 @@ name = "gen_redaction_v5_vectors"
 required-features = [ "redaction-v5" ]
 
 [[example]]
+name = "gen_redaction_v5_bundle_vectors"
+required-features = [ "redaction-v5" ]
+
+[[example]]
 name = "gen_snapshot_vectors"
 required-features = [ "snapshot" ]
 
