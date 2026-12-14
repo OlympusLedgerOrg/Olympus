@@ -287,6 +287,40 @@ async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
         .build()
         .expect("reqwest client");
 
+    // Exercise signup before any non-system account exists, without an operator
+    // key. This binary has only one test; no parallel test uses this environment.
+    {
+        let _restore_admin = EnvRestore::capture(&["OLYMPUS_ADMIN_KEY"]);
+        std::env::remove_var("OLYMPUS_ADMIN_KEY");
+        let non_system_users: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role != 'system'")
+                .fetch_one(&runtime_pool)
+                .await
+                .expect("count accounts in the fresh database");
+        assert_eq!(non_system_users, 0);
+
+        let signup_email = "first-user@example.test";
+        let signup = client
+            .post(format!("http://{addr}/auth/register"))
+            .json(&serde_json::json!({
+                "email": signup_email,
+                "password": "test-only-strong-passphrase",
+                "scopes": ["read", "verify"],
+            }))
+            .send()
+            .await
+            .expect("public signup on fresh database");
+        assert_eq!(signup.status(), 201);
+        let signup: Value = signup.json().await.expect("public signup response");
+        assert_eq!(signup["scopes"], serde_json::json!(["read", "verify"]));
+        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE email = $1")
+            .bind(signup_email)
+            .fetch_one(&runtime_pool)
+            .await
+            .expect("read first user's persisted role");
+        assert_eq!(role, "user");
+    }
+
     // Declared JSON, so ingest canonicalizes, commits the snapshot leaf,
     // and commits the parser-SMT leaf — the full write path.
     let body = format!(

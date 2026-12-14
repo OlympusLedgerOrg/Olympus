@@ -295,16 +295,10 @@ async fn issue_without_admin_scope_is_403() {
         }),
     )
     .await;
-    // Note: depending on whether this user landed as the first-user
-    // (admin auto-promote) the response is either 201 Created (issue
-    // succeeded with auto-granted admin scope) or 403 (read-only key
-    // lacks `admin`). Both are valid; the deliberate case here is the
-    // FORBIDDEN branch. Soft-assert so test ordering within the binary
-    // doesn't matter.
-    let s = resp.status().as_u16();
-    assert!(
-        s == 201 || s == 403,
-        "expected 201 (first-user auto-admin) or 403 (read-only), got {s}"
+    assert_eq!(
+        resp.status(),
+        403,
+        "read-only key must not issue credentials"
     );
 }
 
