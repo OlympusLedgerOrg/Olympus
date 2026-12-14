@@ -27,6 +27,11 @@ and no document may claim unanchored append-only.
 
 ## Decision
 
+**Current scope.** ADR-0050 raises the depth to 32 and the proof bound
+to 64 hashes. ADR-0051 adds the v8 witness verdicts to the consistency
+rules below. A satisfied quorum cannot promote an UNANCHORED bundle.
+See the [bundle schema](../checkpoint-bundle-schema.md) for precedence.
+
 For the depth-20 BLAKE3 snapshot tree (ADR-0048 step 4), the proof that
 the size-`n` tree extends the size-`m` tree (`0 <= m <= n <= 2^20`) is
 the ordered hash list:
@@ -65,8 +70,10 @@ and `root_n` come from the candidate checkpoint, whose SLH-DSA signature
 under the pinned key binds them; `m` and `root_m` come from the
 verifier's own anchor record, never from the wire, the bundle, or the
 serving peer; `nodes` are untrusted and authenticate themselves by
-folding to both roots; the digest is always recomputed, never trusted
-as supplied. Proof *serving* therefore needs no signer authentication
+folding to both roots. Verification recomputes the digest from those
+inputs. Without an anchor pin the offline verifier checks the envelope
+shape only. UNANCHORED makes no claim about its digest or folds.
+Proof *serving* therefore needs no signer authentication
 for soundness — anyone may serve nodes, because the folds decide —
 while the checkpoint itself still needs its signature under the pin.
 
@@ -91,21 +98,29 @@ while the checkpoint itself still needs its signature under the pin.
   and a proof folding from that anchor, and the verdict names its
   anchor. UNANCHORED (exit 3) when cryptography verifies but anchoring
   is absent — no pin, no proof, or a legacy v6 bundle. INVALID
-  (exit 1) with a reason code for any failed check. There is no
-  fourth, unlabelled state, and no VALID without a named anchor.
-- **Acceptance:** a peer checkpoint is `anchored_accepted` only if it
-  extends the operator-pinned anchor under a verifying consistency
-  proof (or the contiguous append witness). Everything else
-  quarantines labelled or is proven equivocation; only anchored rows
+  (exit 1) for failed checks. ADR-0051 refines the anchored verdict
+  with VALID_WITNESSED (exit 0) and WITNESS_UNSATISFIED (exit 3).
+- **Acceptance:** advancement requires a verifying consistency proof
+  or the contiguous append witness. Any required quorum must also pass. The same
+  size and root restate the pin without advancing it. A smaller checkpoint
+  matching verified history can be `historical_verified`. Only anchored rows
   anchor, cosign, or serve as latest. An invalid or withheld proof is
-  never equivocation and never auto-blocks; equivocation evidence is
-  only ever two conflicting signed statements.
+  never sufficient for equivocation or auto-blocking. Two conflicting
+  signed statements provide transferable evidence. Local federation
+  policy also classifies a signed contradiction of the operator's pin
+  at the same size as `proven_equivocation`, even if the pin was entered
+  manually and no earlier signed row exists (see D3 and
+  [federation H-12](../federation.md)). That local freeze alone does
+  not establish a pair of signed statements.
 - **Claimed time:** `signed_at` is signer-claimed time. It never
   orders acceptance (tree size against the anchor does), and verdicts
   label it claimed-time. Fresh acceptance paths require fresh time;
   historical verification against a retained closed-window pin is
   labelled claimed-time, never plain VALID. Pin removal on compromise
-  remains the operator rule.
+  remains the operator rule. The offline bundle interfaces accept static
+  keys and have no validity-window or stored-history lookup. Federation
+  checks a 300-second future bound and stored history under a pinned
+  peer key. Neither surface establishes key authorization at claimed time.
 
 Verification check order, identical in every runtime: size within
 capacity, `m <= n`, exact node count derived from `(m, n)`, envelope

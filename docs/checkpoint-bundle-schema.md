@@ -54,8 +54,9 @@ stored `OLY:CHECKPOINT:QUORUM:V3` approvals for the checkpoint and the
 producer's `witness_status` against its locally trusted witness set
 (`satisfied`, `unsatisfied`, or `legacy_oversized_roster` for a retained
 pin over the roster cap, evidence only); it is `null` when quorum is off
-(threshold 1). Configuring a threshold of at least 2 is evidence mode:
-acceptance never waits for quorum.
+(threshold 1). At threshold 2 or higher, evidence mode reports quorum
+without gating acceptance. Required mode gates federation advancement
+on quorum as well as consistency (ADR-0051).
 
 ## Schema (v8)
 
@@ -63,7 +64,17 @@ Integers the cryptography commits to are **strings** of canonical decimal
 digits (`0`, or a non-zero digit followed by digits, at most `2^64 - 1`),
 never JSON numbers, so a JavaScript reader cannot round them. Hex fields are
 lowercase, without `0x` or whitespace. Every object has exactly the keys
-below; `verify.js` rejects a missing or extra key.
+below. The descriptive fields `digests.doc`, `pq_signature.doc`,
+`ed25519.scheme`, `ed25519.message_doc` and `anchor_hash.recompute_doc`
+must be strings even though their text is outside the signed statement.
+Each `append_bits` element is a literal JSON number token `0` or `1`.
+Verify the original JSON text to check token spelling before a generic
+decoder can turn `-0`, `0.0` or `1e0` into an integer.
+
+The CLIs read strict UTF-8 with byte limits of 2 MiB per bundle and
+64 KiB per witness pin file. Omit the witness pin to supply no trust
+set. An explicitly empty set is malformed in both the CLI and library,
+whether witnessing is optional or required.
 
 ```json
 {
@@ -215,7 +226,12 @@ witness is unsatisfied (WITNESS_UNSATISFIED), and `0` only for VALID
    (`no_anchor_pin`), no proof (`no_consistency_proof`), or a legacy v6
    bundle (`legacy_v6_no_consistency_proof`) is UNANCHORED, exit `3` —
    however many witnesses signed; quorum never substitutes for
-   consistency anchoring.
+   consistency anchoring. A missing proof takes precedence over a missing
+   pin. With a well-formed proof but no pin, the verifier skips the
+   consistency digest and fold. With a matching pin of size `m`, a
+   candidate of size `n < m` fails with `consistency_size_order`. At
+   `n = m`, require equal roots and a digest-bound proof with zero nodes.
+   An empty node list is distinct from a missing proof.
 6. **Witness.** The carried roster and approvals are evidence, checked
    against the caller's witness pin (`--witness-pin witnesses.json`,
    `{"witnesses": ["<128 hex>", ...]}`, fail-closed on a malformed or
@@ -225,13 +241,37 @@ witness is unsatisfied (WITNESS_UNSATISFIED), and `0` only for VALID
    `pinned ∪ {origin}` — a grafted roster counts but never anchors.
    Anchored plus witness-satisfied is **VALID_WITNESSED**, naming both
    anchors (consistency size/root and roster pin identity). Without a
-   witness pin the witness status is `unanchored` and an anchored bundle
-   is plain VALID; with `--require-witness`, anything short of satisfied
+   witness pin, a quorum reaching the count threshold is `unanchored`,
+   a short count is `unsatisfied`, and absent, off and oversized evidence
+   retain their own statuses. With verified consistency, optional
+   witnessing returns VALID for any of these statuses.
+   With verified consistency and `--require-witness`, anything short of satisfied
    is WITNESS_UNSATISFIED, exit `3`
    (`witness_required_unsatisfied`, or `witness_required_no_pin` when no
    pin was supplied). A producer `satisfied` label whose approvals do
    not even count to the threshold is INVALID
-   (`witness_status_mismatch`).
+   (`witness_status_mismatch`), even without a consistency pin.
+
+## Producer round trip
+
+Run from the repository root with the JavaScript verifier dependencies
+installed, Python with `blake3`, and OpenSSL 3.5+. Use embedded Postgres
+or point `OLYMPUS_TEST_PG_URL` at a disposable test database. Adjust the
+binary path for a custom Cargo target directory. Run this test alone so
+its synthetic signer configuration stays local to the test process.
+
+```bash
+cargo build --locked --manifest-path verifiers/rust/Cargo.toml --bin olympus-verifier
+OLYMPUS_TEST_OPENSSL="$(command -v openssl)" \
+OLYMPUS_TEST_RUST_VERIFIER="$PWD/verifiers/rust/target/debug/olympus-verifier" \
+cargo test --locked -p olympus-desktop --no-default-features \
+  --test checkpoint_v6_producer witnessed_export_matches_offline_clis -- --ignored --exact
+```
+
+The test checks the original HTTP response bytes with all three CLIs,
+including a separate export with satisfied witnesses and no proof.
+
+## Time and inclusion
 
 The SLH-DSA check uses a static, present-time pin: the verifier has no key
 validity windows, so it does not show that the key was authorised at

@@ -24,6 +24,7 @@ from olympus_manifest.checkpoint_bundle import (
     InvalidBundle,
     MalformedBundle,
     parse_anchor_pin,
+    parse_bundle_json,
     parse_witness_pin_json,
     roster_pin_id,
     verify_bundle,
@@ -47,7 +48,7 @@ def _check_case(case, pinned, openssl):
     pin = parse_anchor_pin(case["anchor_pin"]) if case.get("anchor_pin") else None
     witness_pin = None
     raw_pin = next(
-        (case[k] for k in ("witness_pin", "witnesses", "witness_keys") if case.get(k)),
+        (case[k] for k in ("witness_pin", "witnesses", "witness_keys") if case.get(k) is not None),
         None,
     )
     if raw_pin is not None:
@@ -343,3 +344,53 @@ def test_consistency_nodes_are_capped_at_two_per_level():
             verify_bundle(with_nodes(64), pinned, pin, openssl=openssl)
         except (InvalidBundle, MalformedBundle) as err:
             assert "at most" not in str(err)
+
+
+def test_witness_pin_omission_is_distinct_from_empty():
+    fixtures = json.loads(V8_PATH.read_text(encoding="utf-8"))
+    case = next(c for c in fixtures["cases"] if c["expect_verdict"] == "VALID_WITNESSED")
+    key = bytes.fromhex(fixtures["pq_public_key"])
+    anchor = parse_anchor_pin(case["anchor_pin"])
+    for required in (False, True):
+        kwargs = {"require_witness": required, "openssl": _openssl()}
+        with pytest.raises(ValueError, match="non-empty"):
+            verify_bundle(case["bundle"], key, anchor, witness_pin=[], **kwargs)
+        result = verify_bundle(case["bundle"], key, anchor, **kwargs)
+        assert result.verdict == ("WITNESS_UNSATISFIED" if required else "VALID")
+        assert result.reason == ("witness_required_no_pin" if required else None)
+        if required:
+            assert result.reason in result.lines[-1]
+
+
+@pytest.mark.parametrize("pin_file", [False, True])
+def test_cli_input_byte_limits(tmp_path, capsys, pin_file):
+    from olympus_manifest.cli import main
+
+    path = tmp_path / "input.json"
+    limit = 64 * 1024 if pin_file else 2 * 1024 * 1024
+    path.write_bytes('{"doc":"é"}'.encode().ljust(limit + 1))
+    args = [
+        "verify-checkpoint", "--bundle", str(path), "--pq-public-key", "ab" * 64,
+        "--openssl", str(tmp_path / "unused"),
+    ]
+    if pin_file:
+        args.extend(["--witness-pin", str(path)])
+    assert main(args) == 2
+    assert f"{limit}-byte" in capsys.readouterr().err
+
+
+def test_wire_text_and_bit_types():
+    for block, field in (
+        ("digests", "doc"), ("pq_signature", "doc"), ("ed25519", "scheme"),
+        ("ed25519", "message_doc"), ("anchor_hash", "recompute_doc"),
+    ):
+        bundle = _v8_bundle(None)
+        bundle[block][field] = None
+        with pytest.raises(MalformedBundle, match=re.escape(f"{block}.{field}")):
+            verify_bundle(bundle, bytes(64), openssl="/unused")
+    for token in ("0.0", "1e0", "-0"):
+        raw = json.dumps(_v8_bundle(None))
+        changed = re.sub(r'"append_bits": \[[01]', f'"append_bits": [{token}', raw)
+        assert changed != raw
+        with pytest.raises(MalformedBundle, match="append_bits"):
+            verify_bundle(parse_bundle_json(changed), bytes(64), openssl="/unused")
