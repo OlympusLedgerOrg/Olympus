@@ -34,9 +34,12 @@ rotation (per-row pinned keys) and what escrow still buys you.
 | API keys                         | HTTP caller authentication                                              | `api_keys` table (BLAKE3 hash)                                                                             | Supported: issue new + revoke old                                                 |
 | Account Ed25519 signing keys     | User/operator payload signing                                           | `account_signing_keys` (public keys only)                                                                  | Supported: register + revoke with `replaced_by_key_id`                            |
 | Federation onion identity        | Tor hidden-service address                                              | Arti key files                                                                                             | Supported: `POST /federation/identity/rotate` ([federation.md §3](federation.md)) |
+| Checkpoint PQ key (`OLYMPUS_CHECKPOINT_PQ_KEY_FILE`) | SLH-DSA-SHA2-256s checkpoint/quorum/persistence signing | 128-byte raw key file, owner-only (below) | Generate successor + re-pin (below) |
+| Credential PQ key (`OLYMPUS_CREDENTIAL_PQ_KEY_FILE`) | SLH-DSA-SHA2-256s credential issue/revoke/quorum signing | 128-byte raw key file, owner-only (below) | Generate successor + re-pin (below) |
 
-The last three rows already have complete in-band flows and are only summarised here. The rest of
-this document covers the keys that do **not**.
+API keys, account signing keys and the federation onion identity already have complete in-band
+flows and are only summarised here. The PQ rows are covered in their own section below; the
+rest of this document covers the remaining keys.
 
 ## Rotating the BJJ authority key
 
@@ -244,9 +247,67 @@ format, and an entry restricted to it still grants no credential or checkpoint t
 See [external-postgresql-roles.md](external-postgresql-roles.md#credential-rotation) for
 rotating the `olympus_runtime` / `olympus_migrator` role passwords.
 
+## Post-quantum signing keys (checkpoint and credential)
+
+The checkpoint and credential roles each hold a persistent
+SLH-DSA-SHA2-256s key in a 128-byte raw key file named by
+`OLYMPUS_CHECKPOINT_PQ_KEY_FILE` / `OLYMPUS_CREDENTIAL_PQ_KEY_FILE`.
+Generate each role's key separately — never copy one role's file to the
+other, and never reuse fixture or random bytes:
+
+Build the operator tool from the repository root (it is not bundled in the desktop
+installer), then generate each key:
+
+```bash
+cargo build --locked --release --bin olympus-pq-keygen
+./target/release/olympus-pq-keygen --purpose checkpoint --out /path/to/checkpoint-pq.key
+./target/release/olympus-pq-keygen --purpose credential --out /path/to/credential-pq.key
+# Windows: .\target\release\olympus-pq-keygen.exe (same arguments)
+```
+
+The command draws FIPS 205 seeds from the OS CSPRNG, creates the file
+owner-only (Unix `0600`, Windows owner-only DACL), refuses to overwrite,
+proves the encoded private/public halves are consistent with a sign/verify
+self-test before writing and on readback, and prints only the public key and key
+ID for pinning in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` /
+`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`. If provisioning fails after creating a Unix
+file, the tool leaves the path untouched rather than risk deleting a replacement.
+Inspect the reported output before retrying or choose a new path.
+
+At load, Olympus refuses a PQ key file that is a symlink/reparse point,
+has multiple hard links, is not exactly 128 bytes, is group/world
+accessible or owned by another user (Unix), or whose Windows DACL grants
+access beyond owner/SYSTEM/Administrators. It also refuses the same
+path, file, bytes, or public key serving both PQ roles, and key material
+embedding a BJJ, ingest, blind, or anchor secret **when that secret is configured
+through its environment variable**. Secrets resolved only from the OS keychain,
+database, or a derivation path are not visible to this check; that residual is
+closed by the Phase 1 custody store, not by Phase 0 file hardening. Refusals name the
+remediation; Olympus never auto-chmods a secret file. Existing files
+that fail these checks must be fixed (`chmod 600`, correct owner/ACL) or
+regenerated and re-pinned — there is no silent acceptance.
+
+**Rotation:** generate a successor file, pin its public key alongside the
+old one with a validity window, switch the env path, restart, then bound
+the old pin's window where consumers enforce it. **Compromise:** stop using
+the compromised signer, switch its configured file to the successor, and
+restart. Publish an out-of-band notice and remove the compromised pin from
+every trust store that must reject its signatures. The persistence-challenge
+path checks `valid_until` against the checkpoint time, but snapshot-evidence
+verification resolves the pin by key ID without checking that cutoff.
+Setting a cutoff alone does not revoke the pin for those readers; removing
+it can also make legitimate older evidence under that key unverifiable.
+**Escrow:** both key
+files (and retired predecessors) are part of key custody below — losing
+one means that role cannot sign new material until a successor is pinned,
+and nothing can re-sign history under the lost key.
+
+
 ## Key custody and backups
 
 A database backup without key custody is an unverifiable restore. Whatever backs up PostgreSQL
 must be paired with escrow of: the current BJJ authority key, any escrowed prior authority keys,
-the ingest signing key (or the knowledge that it is env-derived in dev). (A ceremony
+the ingest signing key (or the knowledge that it is env-derived in dev), the redaction blind
+secret, the anchor signing key when dedicated, and both PQ key files (checkpoint and
+credential) plus any retired PQ predecessors still pinned for historical verification. (A ceremony
 coordinator key no longer needs escrow: nothing verifies what it signed since ADR-0045.) Store them under separate access control from the database backups.
