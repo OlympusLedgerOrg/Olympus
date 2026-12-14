@@ -367,10 +367,11 @@ mod unix_path {
         fn open_final(
             &self,
             flags: i32,
-            mode: libc::mode_t,
+            mode: libc::c_uint,
         ) -> Result<std::fs::File, SafeOperatorFileError> {
             // SAFETY: parent is a live directory fd; final_name is
-            // NUL-terminated; mode is consumed only with O_CREAT.
+            // NUL-terminated; mode is consumed only with O_CREAT. Use a C
+            // unsigned int for the variadic ABI (mode_t is u16 on macOS).
             let fd = unsafe {
                 libc::openat(
                     self.parent.as_raw_fd(),
@@ -1054,7 +1055,7 @@ mod windows {
         /// descriptor applied atomically by `CreateFileW` — the file
         /// never exists with inherited permissions. The descriptor
         /// names the current user as owner and carries a protected
-        /// DACL with a single FILE_ALL_ACCESS allow ACE for that user.
+        /// DACL with a single read/write/delete allow ACE for that user.
         pub(super) fn create(&self) -> Result<std::fs::File, SafeOperatorFileError> {
             let (_buffer, sid) = current_user_sid()?;
             // SAFETY: sid is a validated SID in the live token buffer.
@@ -1062,12 +1063,7 @@ mod windows {
             let acl_len = std::mem::size_of::<ACL>() + 8 + sid_len;
             let mut acl_storage = vec![0_usize; acl_len.div_ceil(std::mem::size_of::<usize>())];
             let acl = acl_storage.as_mut_ptr().cast::<ACL>();
-            // SECURITY_DESCRIPTOR is opaque; 64 bytes exceeds
-            // SECURITY_DESCRIPTOR_MIN_LENGTH (40) on every Windows ABI.
-            let mut descriptor_storage = vec![0_usize; 64 / std::mem::size_of::<usize>()];
-            let descriptor = descriptor_storage.as_mut_ptr().cast::<core::ffi::c_void>();
-            // SAFETY: storages are aligned, sized, and outlive the
-            // CreateFileW call; sid is valid for the same span.
+            // SAFETY: storage is aligned and sized for this ACL; sid is live.
             unsafe {
                 if InitializeAcl(acl, acl_len as u32, 2) == 0 {
                     return Err(io_error("initialise secret file ACL"));
@@ -1075,6 +1071,22 @@ mod windows {
                 if AddAccessAllowedAce(acl, 2, OWNER_ACCESS, sid) == 0 {
                     return Err(io_error("add owner ACE to secret file ACL"));
                 }
+                self.create_with_dacl(sid, acl)
+            }
+        }
+
+        /// The SID and non-null ACL, if supplied, must be valid for the call.
+        unsafe fn create_with_dacl(
+            &self,
+            sid: *mut core::ffi::c_void,
+            acl: *mut ACL,
+        ) -> Result<std::fs::File, SafeOperatorFileError> {
+            // Aligned storage for the fixed SECURITY_DESCRIPTOR header.
+            let mut descriptor_storage = vec![0_usize; 64 / std::mem::size_of::<usize>()];
+            let descriptor = descriptor_storage.as_mut_ptr().cast::<core::ffi::c_void>();
+            // SAFETY: descriptor storage is aligned and large enough, and the
+            // caller guarantees that the SID and ACL are live.
+            unsafe {
                 if InitializeSecurityDescriptor(descriptor, SECURITY_DESCRIPTOR_REVISION) == 0 {
                     return Err(io_error("initialise secret file security descriptor"));
                 }
@@ -1207,82 +1219,53 @@ mod windows {
                 && ace_verdict(2, 0, true).is_err()
         }
 
-        /// Replace a file's DACL with a null DACL (test fixture only).
-        pub(crate) fn set_null_dacl(path: &Path) -> Result<(), SafeOperatorFileError> {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            use windows_sys::Win32::Security::Authorization::SetSecurityInfo;
-            let file = std::fs::OpenOptions::new()
-                .access_mode(WRITE_DAC_ACCESS)
-                .open(path)?;
-            // SAFETY: file is live; null DACL with DACL info flag.
-            let status = unsafe {
-                SetSecurityInfo(
-                    file.as_raw_handle().cast(),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | 0x8000_0000, // PROTECTED_DACL_SECURITY_INFORMATION
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            };
-            if status != 0 {
-                return Err(std::io::Error::from_raw_os_error(status as i32).into());
+        /// Create a disposable file with its test DACL installed at birth,
+        /// without relying on permission to edit an existing file's ACL.
+        pub(crate) fn create_test_key_file(
+            path: &Path,
+            broad: bool,
+        ) -> Result<(), SafeOperatorFileError> {
+            use std::io::Write as _;
+            let guard = parent_guard(path, false)?;
+            let (_owner_buffer, owner) = current_user_sid()?;
+            if !broad {
+                // SAFETY: owner is live, and null explicitly requests a null DACL.
+                let mut file = unsafe { guard.create_with_dacl(owner, std::ptr::null_mut()) }?;
+                file.write_all(&[7_u8; 128])?;
+                return Ok(());
             }
-            Ok(())
-        }
 
-        /// Grant Everyone read on a file (test fixture only).
-        pub(crate) fn grant_everyone_read(path: &Path) -> Result<(), SafeOperatorFileError> {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            use windows_sys::Win32::Security::Authorization::SetSecurityInfo;
-            use windows_sys::Win32::Security::{CreateWellKnownSid, WinWorldSid};
-            let mut everyone = vec![0_usize; 16];
-            let mut len = (everyone.len() * std::mem::size_of::<usize>()) as u32;
-            // SAFETY: everyone is writable and sized for a SID.
+            let mut everyone_storage = [0_usize; 16];
+            let mut sid_len = std::mem::size_of_val(&everyone_storage) as u32;
+            let everyone = everyone_storage.as_mut_ptr().cast();
+            // SAFETY: everyone points at aligned, writable storage sized for a SID.
             if unsafe {
-                CreateWellKnownSid(
-                    WinWorldSid,
+                windows_sys::Win32::Security::CreateWellKnownSid(
+                    windows_sys::Win32::Security::WinWorldSid,
                     std::ptr::null_mut(),
-                    everyone.as_mut_ptr().cast(),
-                    &mut len,
+                    everyone,
+                    &mut sid_len,
                 )
             } == 0
             {
                 return Err(io_error("create Everyone SID fixture"));
             }
-            let sid = everyone.as_mut_ptr().cast::<core::ffi::c_void>();
-            // SAFETY: sid is a validated SID in the live buffer.
-            let sid_len = unsafe { GetLengthSid(sid) } as usize;
-            let acl_len = std::mem::size_of::<ACL>() + 8 + sid_len;
-            let mut acl_storage = vec![0_usize; acl_len.div_ceil(std::mem::size_of::<usize>())];
-            let acl = acl_storage.as_mut_ptr().cast::<ACL>();
-            // SAFETY: acl_storage aligned/sized; sid valid.
-            unsafe {
+            // SAFETY: owner is a valid, live token SID.
+            let owner_len = unsafe { GetLengthSid(owner) } as usize;
+            let acl_len = std::mem::size_of::<ACL>() + 16 + owner_len + sid_len as usize;
+            let mut storage = vec![0_usize; acl_len.div_ceil(std::mem::size_of::<usize>())];
+            let acl = storage.as_mut_ptr().cast::<ACL>();
+            // SAFETY: ACL storage is aligned and sized for both allow ACEs.
+            let mut file = unsafe {
                 if InitializeAcl(acl, acl_len as u32, 2) == 0
-                    || AddAccessAllowedAce(acl, 2, FILE_GENERIC_READ, sid) == 0
+                    || AddAccessAllowedAce(acl, 2, OWNER_ACCESS, owner) == 0
+                    || AddAccessAllowedAce(acl, 2, FILE_GENERIC_READ, everyone) == 0
                 {
                     return Err(io_error("build broad ACL fixture"));
                 }
-            }
-            let file = std::fs::OpenOptions::new()
-                .access_mode(WRITE_DAC_ACCESS)
-                .open(path)?;
-            // SAFETY: file live; acl outlives the call.
-            let status = unsafe {
-                SetSecurityInfo(
-                    file.as_raw_handle().cast(),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | 0x8000_0000, // PROTECTED_DACL_SECURITY_INFORMATION
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    acl,
-                    std::ptr::null_mut(),
-                )
-            };
-            if status != 0 {
-                return Err(std::io::Error::from_raw_os_error(status as i32).into());
-            }
+                guard.create_with_dacl(owner, acl)
+            }?;
+            file.write_all(&[7_u8; 128])?;
             Ok(())
         }
     }
@@ -1574,19 +1557,19 @@ mod tests {
     fn windows_secret_file_rejects_null_and_broad_dacl_and_hard_link() {
         let directory = tempfile::tempdir().expect("temp dir");
         let path = directory.path().join("key");
-        std::fs::write(&path, [7_u8; 128]).expect("write key");
-        super::windows::test_support::set_null_dacl(&path).expect("null dacl fixture");
+        super::windows::test_support::create_test_key_file(&path, false)
+            .expect("null DACL fixture");
         assert!(matches!(
             read_secret_file_exact::<128>(&path),
-            Err(SafeOperatorFileError::PermissionsTooBroad(_))
+            Err(SafeOperatorFileError::PermissionsTooBroad(message)) if message.contains("null DACL")
         ));
 
         let broad = directory.path().join("broad.key");
-        std::fs::write(&broad, [7_u8; 128]).expect("write broad key");
-        super::windows::test_support::grant_everyone_read(&broad).expect("broad acl fixture");
+        super::windows::test_support::create_test_key_file(&broad, true)
+            .expect("broad DACL fixture");
         assert!(matches!(
             read_secret_file_exact::<128>(&broad),
-            Err(SafeOperatorFileError::PermissionsTooBroad(_))
+            Err(SafeOperatorFileError::PermissionsTooBroad(message)) if message.contains("grants access beyond")
         ));
 
         let created = directory.path().join("created.key");
