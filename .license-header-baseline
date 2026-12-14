@@ -270,7 +270,6 @@ src-tauri/src/api/middleware/mod.rs
 src-tauri/src/api/middleware/signed_request.rs
 src-tauri/src/api/mod.rs
 src-tauri/src/api/pagination.rs
-src-tauri/src/api/redaction/bundle_v3.rs
 src-tauri/src/api/redaction/describe.rs
 src-tauri/src/api/redaction/issuer_key.rs
 src-tauri/src/api/redaction/manifest.rs

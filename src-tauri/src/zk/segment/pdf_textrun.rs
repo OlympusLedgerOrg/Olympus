@@ -73,9 +73,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use olympus_crypto::redaction::redaction_leaf_for_segment;
+use olympus_crypto::redaction_v4::leaf_for_segment;
 
-use crate::zk::chunk::fr_to_hex;
 use crate::zk::pdf_describe::{resolve_pages, SegmentDescription, WORD_TEXT_CHARS};
 use crate::zk::pdf_syntax::dict_region;
 use crate::zk::segment::pdf_xref::{
@@ -790,9 +789,9 @@ impl Segmenter for PdfTextRunSegmenter {
         // per-row kind lookup a future call site could forget to perform.
         for co in &objs {
             for &(s, e, _kind) in &co.words {
-                let id_be = gidx.to_be_bytes();
-                let leaf = redaction_leaf_for_segment(
-                    &id_be,
+                let seg_id: u32 = gidx;
+                let leaf = leaf_for_segment(
+                    seg_id,
                     &co.content[s..e],
                     blind_secret,
                     content_hash.as_bytes(),
@@ -804,7 +803,7 @@ impl Segmenter for PdfTextRunSegmenter {
                     generation: 0,
                     byte_offset: 0, // re-emit format: real span from apply_with_spans
                     byte_length: (e - s) as u64,
-                    leaf_hex: fr_to_hex(leaf),
+                    leaf_hex: hex::encode(leaf),
                 });
                 gidx += 1;
             }
@@ -826,13 +825,8 @@ impl Segmenter for PdfTextRunSegmenter {
                 // can reuse its span recovery too.
                 None => body.clone(),
             };
-            let id_be = gidx.to_be_bytes();
-            let leaf = redaction_leaf_for_segment(
-                &id_be,
-                &preimage,
-                blind_secret,
-                content_hash.as_bytes(),
-            );
+            let seg_id: u32 = gidx;
+            let leaf = leaf_for_segment(seg_id, &preimage, blind_secret, content_hash.as_bytes());
             leaves.push(leaf);
             segments.push(Segment {
                 segment_id: gidx,
@@ -844,7 +838,7 @@ impl Segmenter for PdfTextRunSegmenter {
                 generation: *generation,
                 byte_offset: 0,
                 byte_length: preimage.len() as u64,
-                leaf_hex: fr_to_hex(leaf),
+                leaf_hex: hex::encode(leaf),
             });
             gidx += 1;
         }
@@ -854,7 +848,7 @@ impl Segmenter for PdfTextRunSegmenter {
         Ok(SegmentManifest {
             format: SegmentFormat::PdfTextRun,
             segments,
-            original_root_hex: fr_to_hex(root),
+            original_root_hex: hex::encode(root),
             tree_depth,
             max_leaves,
         })
@@ -1222,7 +1216,9 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use olympus_crypto::redaction::{content_scalar, derive_blinding, redaction_leaf};
+    use olympus_crypto::redaction_v4::{
+        commitment, content_digest, derive_blinding, leaf as v4_leaf,
+    };
 
     const SECRET: &[u8] = &[0x5au8; 32];
 
@@ -1301,10 +1297,10 @@ mod tests {
         let words = word_ranges(c);
         let content_hash = blake3::hash(c);
         let leaf = |i: usize, bytes: &[u8]| {
-            let id = (i as u32).to_be_bytes();
-            let content = content_scalar(&id, bytes);
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id);
-            redaction_leaf(&content, &blinding).unwrap()
+            let id = i as u32;
+            let content = content_digest(id, bytes);
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), id);
+            v4_leaf(&commitment(&content, &blinding))
         };
         // INGEST: commit each word's real leaf.
         let committed: Vec<_> = words
@@ -1385,10 +1381,10 @@ mod tests {
         // ROUND-TRIP at object-body level with the real leaf
         let content_hash = blake3::hash(text);
         let leaf = |i: usize, b: &[u8]| {
-            let id = (i as u32).to_be_bytes();
-            let c = content_scalar(&id, b);
-            let bl = derive_blinding(SECRET, content_hash.as_bytes(), &id);
-            redaction_leaf(&c, &bl).unwrap()
+            let id = i as u32;
+            let c = content_digest(id, b);
+            let bl = *derive_blinding(SECRET, content_hash.as_bytes(), id);
+            v4_leaf(&commitment(&c, &bl))
         };
         for (i, &(s, e, _)) in words.iter().enumerate() {
             if redacted.contains(&i) {
@@ -1540,10 +1536,10 @@ mod tests {
             let s = span.artifact_offset as usize;
             let e = s + span.artifact_length as usize;
             let word = &artifact[s..e];
-            let id_be = seg.segment_id.to_be_bytes();
-            let content = content_scalar(&id_be, word);
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = fr_to_hex(redaction_leaf(&content, &blinding).unwrap());
+            let seg_id: u32 = seg.segment_id;
+            let content = content_digest(seg_id, word);
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
                 "revealed word {} recomputes its leaf from the artifact span",
@@ -1603,10 +1599,10 @@ mod tests {
                 _ => body.to_vec(),
             };
 
-            let id_be = seg.segment_id.to_be_bytes();
-            let content = content_scalar(&id_be, &preimage);
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = fr_to_hex(redaction_leaf(&content, &blinding).unwrap());
+            let seg_id: u32 = seg.segment_id;
+            let content = content_digest(seg_id, &preimage);
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
                 "container leaf {} reproduces from the redacted artifact",
@@ -1680,10 +1676,10 @@ mod tests {
             }
             elided.sort_unstable();
             let preimage = skeleton_preimage(body, &elided).unwrap();
-            let id_be = skeleton_seg.segment_id.to_be_bytes();
-            let c = content_scalar(&id_be, &preimage);
-            let bl = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
-            fr_to_hex(redaction_leaf(&c, &bl).unwrap())
+            let seg_id: u32 = skeleton_seg.segment_id;
+            let c = content_digest(seg_id, &preimage);
+            let bl = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            hex::encode(v4_leaf(&commitment(&c, &bl)))
         };
 
         // The untampered artifact still reproduces...

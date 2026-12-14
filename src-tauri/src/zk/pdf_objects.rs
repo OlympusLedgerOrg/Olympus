@@ -1,10 +1,10 @@
 //! PDF object-level redaction commitment (ADR-0025 / ADR-0026).
 //!
 //! Parses a traditional-xref PDF's cross-reference table, extracts every
-//! indirect object's raw bytes, computes one **hiding** Poseidon leaf per object
-//! (`olympus_crypto::redaction::redaction_leaf` — a blinded Pedersen commitment,
-//! ADR-0026), and folds the leaves into the ADR-0030 variable-depth domain-2
-//! Poseidon Merkle commitment the V3 signed-Merkle bundle proves over. The root
+//! indirect object's raw bytes, computes one **hiding** BLAKE3 leaf per object
+//! (`olympus_crypto::redaction_v4::leaf_for_segment`, a blinded commitment,
+//! ADR-0048 step 7), and folds the leaves into the ADR-0030 variable-depth
+//! BLAKE3 Merkle commitment the V4 signed-Merkle bundle proves over. The root
 //! replaces the 16-chunk root as the ledger leaf. Per-object blinding is derived
 //! deterministically from a server `blind_secret` + the original file's content
 //! hash + obj-id, so a redacted object's content cannot be brute-forced from the
@@ -29,16 +29,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use ark_bn254::Fr;
 use olympus_crypto::container::pdf as container_pdf;
 use olympus_crypto::container::pdf::EmittedObject;
-use olympus_crypto::redaction::redaction_leaf_for_segment;
+use olympus_crypto::redaction_v4::leaf_for_segment;
 #[cfg(test)]
-use olympus_crypto::redaction::{content_scalar, derive_blinding, redaction_leaf};
+use olympus_crypto::redaction_v4::{commitment, content_digest, derive_blinding, leaf as v4_leaf};
 use thiserror::Error;
 
-use crate::zk::chunk::fr_to_hex;
-use crate::zk::field_validation::validate_be_bytes_to_fr;
 use crate::zk::segment::{variable_depth_fold_root, variable_geometry, MAX_REDACTION_SEGMENTS};
 
 /// Maximum indirect objects committed — the ADR-0030 variable-depth fold cap. A
@@ -126,8 +123,8 @@ pub struct PdfObjectManifest {
 
 impl PdfObjectManifest {
     /// Recompute the object-tree root from `self.objects`' `leaf_hex` values and
-    /// return it as lower-hex — the ADR-0030 §1 variable-depth domain-2 fold the
-    /// V3 signed-Merkle bundle proves over.
+    /// return it as lower-hex: the ADR-0030 §1 variable-depth fold the V4
+    /// signed-Merkle bundle proves over.
     ///
     /// Audit follow-up (redteam F-RD-2): the manifest persists `original_root`
     /// and the per-object leaves side by side in one DB row, and that row is the
@@ -138,34 +135,28 @@ impl PdfObjectManifest {
     /// explicitly here rather than surfacing as an opaque downstream failure.
     pub fn recompute_root(&self) -> Result<String, PdfObjectError> {
         let leaves = self.leaves()?;
-        Ok(fr_to_hex(
+        Ok(hex::encode(
             variable_depth_fold_root(&leaves).map_err(PdfObjectError::from_segment)?,
         ))
     }
 
     /// Decode every object's persisted `leaf_hex` into the `N` **real** leaves
     /// (ADR-0030 §1 — no fixed padding), in obj-id order. Fails closed on a
-    /// non-canonical (`≥ modulus`) or over-long leaf (F-RD-2 tamper hardening).
-    fn leaves(&self) -> Result<Vec<Fr>, PdfObjectError> {
-        let mut leaves: Vec<Fr> = Vec::with_capacity(self.objects.len());
-        for o in &self.objects {
-            let bytes = hex::decode(&o.leaf_hex)
-                .map_err(|e| PdfObjectError::LeafComputationFailed(e.to_string()))?;
-            if bytes.len() > 32 {
-                return Err(PdfObjectError::LeafComputationFailed(format!(
-                    "leaf_hex decodes to {} bytes (> 32)",
-                    bytes.len()
-                )));
-            }
-            let mut padded = [0u8; 32];
-            let off = 32usize.saturating_sub(bytes.len());
-            padded[off..].copy_from_slice(&bytes);
-            leaves.push(
-                validate_be_bytes_to_fr(&padded)
-                    .map_err(|e| PdfObjectError::LeafComputationFailed(e.to_string()))?,
-            );
-        }
-        Ok(leaves)
+    /// leaf that is not exactly 32 bytes (F-RD-2 tamper hardening).
+    fn leaves(&self) -> Result<Vec<[u8; 32]>, PdfObjectError> {
+        self.objects
+            .iter()
+            .map(|o| {
+                let bytes = hex::decode(&o.leaf_hex)
+                    .map_err(|e| PdfObjectError::LeafComputationFailed(e.to_string()))?;
+                <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
+                    PdfObjectError::LeafComputationFailed(format!(
+                        "leaf_hex decodes to {} bytes (want 32)",
+                        bytes.len()
+                    ))
+                })
+            })
+            .collect()
     }
 }
 
@@ -845,18 +836,17 @@ pub fn extract_objects(
 
     // 2. Re-key by obj_id for the leaf loop; the obj-id-ascending order is
     //    preserved because `extract_object_spans` iterates a `BTreeMap`.
-    let mut objects: Vec<(PdfObject, Fr)> = Vec::with_capacity(spans.len());
+    let mut objects: Vec<(PdfObject, [u8; 32])> = Vec::with_capacity(spans.len());
     for s in &spans {
         let obj_id = s.obj_id;
         let generation = s.generation;
         let offset = s.byte_start as u64;
         let (start, end) = (s.byte_start, s.byte_end);
-        // Hiding leaf (ADR-0026): Poseidon(C.x, C.y), C = content·G + b·H, with a
+        // Hiding leaf (ADR-0048 step 7): a BLAKE3 commitment with a
         // deterministic per-object blinding so a redacted object's content can't
-        // be brute-forced from the pinned root. `segment_id` = obj_id big-endian.
-        let id_be = obj_id.to_be_bytes();
-        let leaf_fr = redaction_leaf_for_segment(
-            &id_be,
+        // be brute-forced from the pinned root. `segment_id` = obj_id.
+        let leaf = leaf_for_segment(
+            obj_id,
             &pdf_bytes[start..end],
             blind_secret,
             content_hash.as_bytes(),
@@ -867,9 +857,9 @@ pub fn extract_objects(
                 generation,
                 byte_offset: offset,
                 byte_length: (end - start) as u64,
-                leaf_hex: fr_to_hex(leaf_fr),
+                leaf_hex: hex::encode(leaf),
             },
-            leaf_fr,
+            leaf,
         ));
     }
 
@@ -889,13 +879,13 @@ pub fn extract_objects(
     // ADR-0030 §1: fold the real leaves at variable depth. N<2 surfaces as a
     // fold error so the ingest caller routes to the (non-redactable) chunk
     // fallback, exactly as the text segmenter does for a single-line file.
-    let leaves: Vec<Fr> = objects.iter().map(|(_, f)| *f).collect();
+    let leaves: Vec<[u8; 32]> = objects.iter().map(|(_, f)| *f).collect();
     let root = variable_depth_fold_root(&leaves).map_err(PdfObjectError::from_segment)?;
     let (tree_depth, max_leaves) = variable_geometry(objects.len());
 
     Ok(PdfObjectManifest {
         objects: objects.into_iter().map(|(o, _)| o).collect(),
-        original_root_hex: fr_to_hex(root),
+        original_root_hex: hex::encode(root),
         tree_depth,
         max_leaves,
     })
@@ -1685,10 +1675,10 @@ mod tests {
         let (redacted, spans) = rebuild_redacted(&pdf, &m, &[4]).unwrap();
 
         let recompute = |id: u32, bytes: &[u8]| {
-            let id_be = id.to_be_bytes();
-            let content = content_scalar(&id_be, bytes);
-            let blinding = derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), &id_be);
-            fr_to_hex(redaction_leaf(&content, &blinding).unwrap())
+            let seg_id: u32 = id;
+            let content = content_digest(seg_id, bytes);
+            let blinding = *derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), seg_id);
+            hex::encode(v4_leaf(&commitment(&content, &blinding)))
         };
 
         // Revealed objects: bytes survive verbatim, so the leaf recomputes from the
@@ -1754,11 +1744,11 @@ mod tests {
             assert_eq!(span.artifact_length, s.byte_length);
             let orig = &pdf[s.byte_offset as usize..(s.byte_offset + s.byte_length) as usize];
             assert_eq!(&artifact[st..en], orig, "revealed object emitted verbatim");
-            let id_be = s.segment_id.to_be_bytes();
+            let seg_id: u32 = s.segment_id;
             // pdf-object content_bytes = the full untrimmed object span.
-            let content = content_scalar(&id_be, &artifact[st..en]);
-            let blinding = derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = fr_to_hex(redaction_leaf(&content, &blinding).unwrap());
+            let content = content_digest(seg_id, &artifact[st..en]);
+            let blinding = *derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, s.leaf_hex,
                 "revealed object leaf recomputes from span"
@@ -1790,8 +1780,8 @@ mod tests {
 
         let mut leaves = Vec::with_capacity(seg.segments.len());
         for s in &seg.segments {
-            let id_be = s.segment_id.to_be_bytes();
-            let blinding = derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), &id_be);
+            let seg_id: u32 = s.segment_id;
+            let blinding = *derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), seg_id);
             let bytes: Vec<u8> = if s.segment_id == 4 {
                 // Redacted: the committed leaf (bundle `leaf_hex`) recomputes from
                 // the ORIGINAL object bytes — gone from the artifact by design.
@@ -1804,12 +1794,12 @@ mod tests {
                 let st = span.artifact_offset as usize;
                 artifact[st..st + span.artifact_length as usize].to_vec()
             };
-            let content = content_scalar(&id_be, &bytes);
-            leaves.push(redaction_leaf(&content, &blinding).unwrap());
+            let content = content_digest(seg_id, &bytes);
+            leaves.push(v4_leaf(&commitment(&content, &blinding)));
         }
         let root = variable_depth_fold_root(&leaves).unwrap();
         assert_eq!(
-            fr_to_hex(root),
+            hex::encode(root),
             seg.original_root_hex,
             "artifact + committed redacted leaf fold back to the on-ledger root"
         );
@@ -1875,11 +1865,11 @@ mod tests {
                 o.byte_offset as usize,
                 (o.byte_offset + o.byte_length) as usize,
             );
-            let id_be = o.obj_id.to_be_bytes();
-            let content = content_scalar(&id_be, &pdf[s..e]);
-            let blinding = derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = redaction_leaf(&content, &blinding).unwrap();
-            assert_eq!(fr_to_hex(leaf), o.leaf_hex, "object {} leaf", o.obj_id);
+            let seg_id: u32 = o.obj_id;
+            let content = content_digest(seg_id, &pdf[s..e]);
+            let blinding = *derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = v4_leaf(&commitment(&content, &blinding));
+            assert_eq!(hex::encode(leaf), o.leaf_hex, "object {} leaf", o.obj_id);
         }
 
         // The real leaves fold (variable-depth) to the manifest's committed root.

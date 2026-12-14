@@ -35,7 +35,7 @@ use std::collections::HashSet;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 
-use olympus_tauri_lib::api::redaction::bundle_v3::V3Bundle;
+use olympus_tauri_lib::api::redaction::bundle_v4::V4Bundle;
 use olympus_tauri_lib::api::redaction::redact::produce_bundle;
 use olympus_tauri_lib::zk::segment::{segment_document, SegmentManifest};
 
@@ -54,21 +54,22 @@ fn issuer_vk() -> VerifyingKey {
     SigningKey::from_bytes(SIGNING_SEED).verifying_key()
 }
 
-/// Translate the producer's `V3Bundle` into the offline verifier's own `Bundle`.
+/// Translate the producer's `V4Bundle` into the offline verifier's own `Bundle`.
 ///
 /// The two crates deliberately own separate structs — same wire shape, no
 /// shared type — so this really is the relying party's parse step. `artifact_hex`
 /// carries the redacted artifact the recipient holds, which is what lets the
 /// verifier re-derive spans and refold the tree rather than trust the bundle.
-fn to_verifier_bundle(v3: &V3Bundle, artifact: &[u8]) -> Bundle {
+fn to_verifier_bundle(v4: &V4Bundle, artifact: &[u8]) -> Bundle {
+    assert_eq!(v4.version, 4, "the producer mints V4 bundles");
     Bundle {
-        version: BundleVersion::V3,
-        original_root: v3.original_root.clone(),
-        format: v3.format.clone(),
-        segment_count: u64::from(v3.segment_count),
-        recipient_id: v3.recipient_id.clone(),
+        version: BundleVersion::V4,
+        original_root: v4.original_root.clone(),
+        format: v4.format.clone(),
+        segment_count: u64::from(v4.segment_count),
+        recipient_id: v4.recipient_id.clone(),
         artifact_hex: Some(hex::encode(artifact)),
-        segments: v3
+        segments: v4
             .segments
             .iter()
             .map(|s| Segment {
@@ -77,18 +78,18 @@ fn to_verifier_bundle(v3: &V3Bundle, artifact: &[u8]) -> Bundle {
                 artifact_offset: s.artifact_offset,
                 artifact_length: s.artifact_length,
                 label: s.label.clone(),
-                blinding_decimal: s.blinding_decimal.clone(),
-                blinding_hex: None,
+                blinding_decimal: None,
+                blinding_hex: s.blinding_hex.clone(),
                 leaf_hex: s.leaf_hex.clone(),
             })
             .collect(),
-        nullifier: v3.nullifier.clone(),
-        signature_hex: v3.signature_hex.clone(),
+        nullifier: v4.nullifier.clone(),
+        signature_hex: v4.signature_hex.clone(),
     }
 }
 
 /// Run the whole shipping producer path over `original`, hiding `redacted_ids`.
-fn produce(original: &[u8], redacted_ids: &[u32]) -> (SegmentManifest, Vec<u8>, V3Bundle) {
+fn produce(original: &[u8], redacted_ids: &[u32]) -> (SegmentManifest, Vec<u8>, V4Bundle) {
     let manifest = segment_document(original, BLIND_SECRET).expect("segmentation");
     let redacted: HashSet<u32> = redacted_ids.iter().copied().collect();
     let (artifact, bundle) = produce_bundle(
@@ -151,20 +152,20 @@ const SAMPLE_TEXT: &[u8] = b"public header line\nsecret middle line\npublic foot
 
 #[test]
 fn text_line_bundle_from_real_producer_is_accepted_by_offline_verifier() {
-    let (manifest, artifact, v3) = produce(SAMPLE_TEXT, &[1]);
+    let (manifest, artifact, v4) = produce(SAMPLE_TEXT, &[1]);
     assert_eq!(manifest.format.as_tag(), "text-line");
 
-    let bundle = to_verifier_bundle(&v3, &artifact);
+    let bundle = to_verifier_bundle(&v4, &artifact);
     assert_eq!(verify(&bundle), Ok(()));
 }
 
 #[test]
 fn pdf_object_bundle_from_real_producer_is_accepted_by_offline_verifier() {
     let pdf = sample_pdf();
-    let (manifest, artifact, v3) = produce(&pdf, &[4]);
+    let (manifest, artifact, v4) = produce(&pdf, &[4]);
     assert_eq!(manifest.format.as_tag(), "pdf-object");
 
-    let bundle = to_verifier_bundle(&v3, &artifact);
+    let bundle = to_verifier_bundle(&v4, &artifact);
     assert_eq!(verify(&bundle), Ok(()));
 }
 
@@ -179,21 +180,21 @@ const SAMPLE_XML: &[u8] =
 #[cfg(feature = "xml-segmenter")]
 #[test]
 fn xml_word_bundle_from_real_producer_is_accepted_by_offline_verifier() {
-    let (manifest, artifact, v3) = produce(SAMPLE_XML, &[0]);
+    let (manifest, artifact, v4) = produce(SAMPLE_XML, &[0]);
     assert_eq!(manifest.format.as_tag(), "xml-word");
     assert!(
         !String::from_utf8_lossy(&artifact).contains("Alice"),
         "the redacted word must not survive into the artifact"
     );
 
-    let bundle = to_verifier_bundle(&v3, &artifact);
+    let bundle = to_verifier_bundle(&v4, &artifact);
     assert_eq!(verify(&bundle), Ok(()));
 }
 
 #[cfg(feature = "xml-segmenter")]
 #[test]
 fn xml_word_tampered_tag_breaks_the_skeleton_leaf() {
-    let (_, mut artifact, v3) = produce(SAMPLE_XML, &[0]);
+    let (_, mut artifact, v4) = produce(SAMPLE_XML, &[0]);
     let at = artifact
         .windows(b"<report".len())
         .position(|w| w == b"<report")
@@ -201,15 +202,15 @@ fn xml_word_tampered_tag_breaks_the_skeleton_leaf() {
         + 2;
     artifact[at] ^= 0x01;
 
-    let bundle = to_verifier_bundle(&v3, &artifact);
+    let bundle = to_verifier_bundle(&v4, &artifact);
     assert_eq!(verify(&bundle), Err(RejectReason("fold != original_root")));
 }
 
 #[cfg(feature = "xml-segmenter")]
 #[test]
 fn xml_word_skeleton_cannot_be_redacted() {
-    let (manifest, artifact, v3) = produce(SAMPLE_XML, &[0]);
-    let mut bundle = to_verifier_bundle(&v3, &artifact);
+    let (manifest, artifact, v4) = produce(SAMPLE_XML, &[0]);
+    let mut bundle = to_verifier_bundle(&v4, &artifact);
     let skeleton = bundle.segments.last_mut().expect("skeleton row");
     skeleton.redacted = true;
     skeleton.leaf_hex = Some(
@@ -220,7 +221,7 @@ fn xml_word_skeleton_cannot_be_redacted() {
             .leaf_hex
             .clone(),
     );
-    skeleton.blinding_decimal = None;
+    skeleton.blinding_hex = None;
 
     assert_eq!(
         verify(&bundle),
@@ -256,8 +257,8 @@ fn pdf_object_redacted_body_is_the_structural_null_token() {
 
 #[test]
 fn tampering_a_revealed_segment_in_the_artifact_breaks_the_fold() {
-    let (_, artifact, v3) = produce(SAMPLE_TEXT, &[1]);
-    let bundle = to_verifier_bundle(&v3, &artifact);
+    let (_, artifact, v4) = produce(SAMPLE_TEXT, &[1]);
+    let bundle = to_verifier_bundle(&v4, &artifact);
     assert_eq!(
         verify(&bundle),
         Ok(()),
@@ -267,7 +268,7 @@ fn tampering_a_revealed_segment_in_the_artifact_breaks_the_fold() {
     // Flip a byte inside a revealed segment's span. The revealed leaf is
     // recomputed from these exact bytes, so the fold must stop matching the
     // signed root.
-    let revealed = v3
+    let revealed = v4
         .segments
         .iter()
         .find(|s| !s.redacted)
@@ -275,7 +276,7 @@ fn tampering_a_revealed_segment_in_the_artifact_breaks_the_fold() {
     let mut mutated = artifact.clone();
     mutated[revealed.artifact_offset as usize] ^= 0x20;
 
-    let tampered = to_verifier_bundle(&v3, &mutated);
+    let tampered = to_verifier_bundle(&v4, &mutated);
     assert_eq!(
         verify(&tampered),
         Err(RejectReason("fold != original_root"))
@@ -284,18 +285,18 @@ fn tampering_a_revealed_segment_in_the_artifact_breaks_the_fold() {
 
 #[test]
 fn tampering_a_redacted_leaf_breaks_the_fold() {
-    let (_, artifact, mut v3) = produce(SAMPLE_TEXT, &[1]);
+    let (_, artifact, mut v4) = produce(SAMPLE_TEXT, &[1]);
 
-    let seg = v3
+    let seg = v4
         .segments
         .iter_mut()
         .find(|s| s.redacted)
         .expect("a redacted segment");
-    // Keep it a canonical field element so this fails at the fold, not at the
+    // Keep it canonical 64-hex so this fails at the fold, not at the
     // structural hex check — otherwise the test would pass for the wrong reason.
     seg.leaf_hex = Some(format!("{:064x}", 1u8));
 
-    let tampered = to_verifier_bundle(&v3, &artifact);
+    let tampered = to_verifier_bundle(&v4, &artifact);
     assert_eq!(
         verify(&tampered),
         Err(RejectReason("fold != original_root"))
@@ -304,17 +305,17 @@ fn tampering_a_redacted_leaf_breaks_the_fold() {
 
 #[test]
 fn tampering_the_nullifier_is_detected() {
-    let (_, artifact, mut v3) = produce(SAMPLE_TEXT, &[1]);
-    v3.nullifier = format!("{:064x}", 2u8);
+    let (_, artifact, mut v4) = produce(SAMPLE_TEXT, &[1]);
+    v4.nullifier = format!("{:064x}", 2u8);
 
-    let tampered = to_verifier_bundle(&v3, &artifact);
+    let tampered = to_verifier_bundle(&v4, &artifact);
     assert_eq!(verify(&tampered), Err(RejectReason("nullifier mismatch")));
 }
 
 #[test]
 fn a_bundle_signed_by_another_key_is_rejected() {
-    let (_, artifact, v3) = produce(SAMPLE_TEXT, &[1]);
-    let bundle = to_verifier_bundle(&v3, &artifact);
+    let (_, artifact, v4) = produce(SAMPLE_TEXT, &[1]);
+    let bundle = to_verifier_bundle(&v4, &artifact);
 
     let other = SigningKey::from_bytes(&[7u8; 32]).verifying_key();
     assert_eq!(
@@ -363,10 +364,10 @@ fn sample_docx() -> Vec<u8> {
 #[test]
 fn ooxml_part_bundle_from_real_producer_is_accepted_by_offline_verifier() {
     let docx = sample_docx();
-    let (manifest, artifact, v3) = produce(&docx, &[3]);
+    let (manifest, artifact, v4) = produce(&docx, &[3]);
     assert_eq!(manifest.format.as_tag(), "ooxml-part");
 
-    let bundle = to_verifier_bundle(&v3, &artifact);
+    let bundle = to_verifier_bundle(&v4, &artifact);
     assert_eq!(verify(&bundle), Ok(()));
 }
 
@@ -466,11 +467,11 @@ fn tamper_ooxml_payload_keeping_crcs_valid(artifact: &mut [u8], name: &str) {
 #[test]
 fn tampering_a_revealed_ooxml_part_breaks_the_fold() {
     let docx = sample_docx();
-    let (_, mut artifact, v3) = produce(&docx, &[3]);
+    let (_, mut artifact, v4) = produce(&docx, &[3]);
 
     tamper_ooxml_payload_keeping_crcs_valid(&mut artifact, "word/document.xml");
 
-    let bundle = to_verifier_bundle(&v3, &artifact);
+    let bundle = to_verifier_bundle(&v4, &artifact);
     assert_eq!(verify(&bundle), Err(RejectReason("fold != original_root")));
 }
 
@@ -481,13 +482,13 @@ fn tampering_a_revealed_ooxml_part_breaks_the_fold() {
 #[test]
 fn a_raw_byte_flip_is_caught_as_a_non_canonical_entry() {
     let docx = sample_docx();
-    let (_, mut artifact, v3) = produce(&docx, &[3]);
+    let (_, mut artifact, v4) = produce(&docx, &[3]);
 
     let spans = olympus_crypto::container::ooxml::stored_data_spans(&artifact).expect("spans");
     let &(offset, _) = spans.get("word/document.xml").expect("revealed part");
     artifact[offset as usize] ^= 0xff;
 
-    let bundle = to_verifier_bundle(&v3, &artifact);
+    let bundle = to_verifier_bundle(&v4, &artifact);
     assert_eq!(
         verify(&bundle),
         Err(RejectReason("non-canonical ooxml zip entry"))

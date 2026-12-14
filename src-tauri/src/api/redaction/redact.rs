@@ -1,9 +1,10 @@
-//! `POST /redaction/redact` — Olympus-owned segment redaction (ADR-0030 V3).
+//! `POST /redaction/redact` — Olympus-owned segment redaction (ADR-0030 shape,
+//! ADR-0048 step 7 V4 bundle).
 //!
 //! Given the (already-committed) original document and the segment ids to hide,
 //! apply the committed format's redaction transform
 //! ([`crate::zk::segment::apply_redaction_with_spans`]) and return the redacted
-//! artifact plus the **V3 signed-Merkle bundle** bound to it. The transform is
+//! artifact plus the **V4 signed-Merkle bundle** bound to it. The transform is
 //! in-place NUL-fill for traditional PDF / text, and a canonical re-emit for
 //! OOXML (Stored ZIP) and modern (xref-stream) PDFs. The uploaded bytes must
 //! match the on-ledger document — their BLAKE3 hash resolves the manifest, and
@@ -15,13 +16,13 @@ use std::collections::HashSet;
 use axum::{extract::State, http::StatusCode, Json};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-use olympus_crypto::redaction::derive_blinding_decimal;
+use olympus_crypto::redaction_v4::derive_blinding;
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::{self, AppState};
 use crate::zk::segment::apply_redaction_with_spans;
 
-use super::bundle_v3::{self, V3Bundle, V3Error, V3Segment};
+use super::bundle_v4::{self, V4Bundle, V4Error, V4Segment};
 use super::manifest::{load_object_manifest, validate_redaction_selection, ManifestSelector};
 use super::types::{
     err, require_redact_scope, ApiError, RedactionRedactRequest, RedactionRedactResponse,
@@ -43,7 +44,7 @@ pub(crate) async fn redact_redaction(
     })?;
 
     // content_hash = BLAKE3 of the raw bytes. It resolves the manifest and keys
-    // the per-segment blinding derivation, but is NOT shipped in the V3 bundle
+    // the per-segment blinding derivation, but is NOT shipped in the bundle
     // (SR-DEC-1 — it was a whole-document confirmation oracle).
     let content_hash = blake3::hash(&original).to_hex().to_string();
 
@@ -72,7 +73,7 @@ pub(crate) async fn redact_redaction(
 
 /// The shared core of `POST /redaction/redact` and the ADR-0037
 /// `commit_redaction` step: apply the committed format's redaction transform
-/// and assemble + sign the V3 bundle bound to it.
+/// and assemble + sign the V4 bundle bound to it.
 ///
 /// Callers own selection validation (`validate_redaction_selection` and, for
 /// the staged flow, the staging table's warning/version checks) — this
@@ -119,7 +120,7 @@ pub(crate) async fn perform_redaction(
         format = %manifest.format.as_tag(),
         segment_count = bundle.segment_count,
         redacted = redacted_set.len(),
-        "redaction_redact_v3",
+        "redaction_redact_v4",
     );
 
     Ok(Json(RedactionRedactResponse {
@@ -139,12 +140,12 @@ pub enum ProduceError {
     /// internal inconsistency, not a caller error.
     #[error("segment {0} missing from the produced artifact spans")]
     MissingSpan(u32),
-    /// Structural / signing failure while assembling the V3 bundle.
+    /// Structural / signing failure while assembling the V4 bundle.
     #[error("bundle: {0}")]
-    Bundle(#[from] V3Error),
+    Bundle(#[from] V4Error),
 }
 
-/// Apply the committed format's redaction transform and assemble + sign the V3
+/// Apply the committed format's redaction transform and assemble + sign the V4
 /// bundle bound to it — the **entire producer path**, with both secrets passed
 /// in explicitly and no `AppState`, database, or HTTP dependency.
 ///
@@ -165,7 +166,7 @@ pub fn produce_bundle(
     recipient_id: &str,
     blind_secret: &[u8],
     signing_key: &[u8; 32],
-) -> Result<(Vec<u8>, V3Bundle), ProduceError> {
+) -> Result<(Vec<u8>, V4Bundle), ProduceError> {
     let content_digest = blake3::hash(original);
     let content_hash_raw = content_digest.as_bytes();
 
@@ -183,32 +184,31 @@ pub fn produce_bundle(
     // format keys solely on the segment id, so its label is None in the bundle.
     let is_ooxml = manifest.format == crate::zk::segment::SegmentFormat::OoxmlPart;
 
-    let mut segments: Vec<V3Segment> = Vec::with_capacity(manifest.segments.len());
+    let mut segments: Vec<V4Segment> = Vec::with_capacity(manifest.segments.len());
     for seg in &manifest.segments {
         let id = seg.segment_id;
         let &(artifact_offset, artifact_length) =
             span_by_id.get(&id).ok_or(ProduceError::MissingSpan(id))?;
         let redacted = redacted_set.contains(&id);
         let label = if is_ooxml { seg.label.clone() } else { None };
-        let (blinding_decimal, leaf_hex) = if redacted {
+        let (blinding_hex, leaf_hex) = if redacted {
             (None, Some(seg.leaf_hex.clone()))
         } else {
-            let blinding =
-                derive_blinding_decimal(blind_secret, content_hash_raw, &id.to_be_bytes());
-            (Some(blinding), None)
+            let blinding = derive_blinding(blind_secret, content_hash_raw, id);
+            (Some(hex::encode(*blinding)), None)
         };
-        segments.push(V3Segment {
+        segments.push(V4Segment {
             segment_id: id,
             redacted,
             artifact_offset,
             artifact_length,
             label,
-            blinding_decimal,
+            blinding_hex,
             leaf_hex,
         });
     }
 
-    let bundle = bundle_v3::assemble_and_sign(
+    let bundle = bundle_v4::assemble_and_sign(
         &manifest.original_root_hex,
         manifest.format.as_tag(),
         recipient_id.trim(),
@@ -222,26 +222,26 @@ pub fn produce_bundle(
 /// Map a producer-core error to an HTTP status, preserving the split the
 /// handler had before [`produce_bundle`] was extracted: a refused transform is
 /// the caller's `422`, a missing span is our `500`, and bundle assembly keeps
-/// [`v3_err`]'s finer-grained mapping.
+/// [`v4_err`]'s finer-grained mapping.
 fn produce_err(e: ProduceError) -> ApiError {
     match e {
         ProduceError::Segment(_) => err(StatusCode::UNPROCESSABLE_ENTITY, &format!("{e}")),
         ProduceError::MissingSpan(_) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}")),
-        ProduceError::Bundle(inner) => v3_err(inner),
+        ProduceError::Bundle(inner) => v4_err(inner),
     }
 }
 
-/// Map a V3 assembly error to an HTTP status: caller-shape problems (bad
+/// Map a V4 assembly error to an HTTP status: caller-shape problems (bad
 /// recipient id, structural rules) are `422`; everything else is `500`.
-fn v3_err(e: V3Error) -> ApiError {
+fn v4_err(e: V4Error) -> ApiError {
     let status = match e {
-        V3Error::NonCanonicalDecimal { .. }
-        | V3Error::NonCanonicalHex { .. }
-        | V3Error::CountMismatch { .. }
-        | V3Error::TooManySegments { .. }
-        | V3Error::NonAscendingIds(_)
-        | V3Error::BadOoxmlStructure(_)
-        | V3Error::BadFormat => StatusCode::UNPROCESSABLE_ENTITY,
+        V4Error::NonCanonicalDecimal { .. }
+        | V4Error::NonCanonicalHex { .. }
+        | V4Error::CountMismatch { .. }
+        | V4Error::TooManySegments { .. }
+        | V4Error::NonAscendingIds(_)
+        | V4Error::BadOoxmlStructure(_)
+        | V4Error::BadFormat => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     err(status, &format!("bundle: {e}"))
