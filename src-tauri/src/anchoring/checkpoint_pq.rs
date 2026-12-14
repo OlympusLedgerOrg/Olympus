@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use olympus_crypto::checkpoint_pq::CheckpointPqSignature;
@@ -55,16 +55,68 @@ pub fn load_signing_key(path: &Path) -> Result<SlhDsaSigningKey, String> {
 }
 
 /// One loaded PQ role's identity, for cross-role distinctness. Holds no
-/// secret material: the canonical path, the file-object identity, a
-/// domain-separated fingerprint of the file bytes, and the public key.
+/// secret material: the file-object identity, a domain-separated
+/// fingerprint of the file bytes, and the public key. The path is
+/// deliberately not retained: a path string is not an identity, and
+/// canonicalising it after the read would reintroduce the path race the
+/// validated handle exists to close.
+#[derive(Clone)]
 struct LoadedPqRole {
-    canonical_path: Option<PathBuf>,
     file_identity: super::safe_file::SecretFileIdentity,
     file_fingerprint: [u8; 32],
     public_key: Vec<u8>,
 }
 
-static LOADED_PQ_ROLES: Mutex<Option<HashMap<&'static str, LoadedPqRole>>> = Mutex::new(None);
+/// Process-global role registry. Semantics, all fail-closed:
+///
+/// * Registration is atomic under the mutex; file reading/validation
+///   happens before the lock, so concurrent loaders race only at
+///   registration and exactly one identity per role is ever recorded.
+/// * The first identity registered for a role wins for the process
+///   lifetime. Reloading the identical key succeeds; a different key
+///   for the same role refuses (rotation is restart + re-pin), whichever
+///   load order the roles arrive in.
+/// * A key whose file object, bytes, or public key matches the other
+///   role refuses, in either load order.
+/// * A poisoned lock refuses every subsequent load rather than guessing.
+///
+/// Tests use isolated `PqRoleRegistry` instances; only production loads
+/// touch the global.
+#[derive(Default)]
+struct PqRoleRegistry {
+    roles: HashMap<&'static str, LoadedPqRole>,
+}
+
+impl PqRoleRegistry {
+    fn register(&mut self, purpose: &'static str, loaded: LoadedPqRole) -> Result<(), String> {
+        for (other_purpose, other) in &self.roles {
+            if *other_purpose == purpose {
+                if loaded.file_fingerprint != other.file_fingerprint
+                    || loaded.public_key != other.public_key
+                {
+                    return Err(format!(
+                        "{purpose} PQ key already loaded with a different identity in this \
+                         process; restart to rotate"
+                    ));
+                }
+                continue;
+            }
+            if loaded.file_identity == other.file_identity
+                || loaded.file_fingerprint == other.file_fingerprint
+                || loaded.public_key == other.public_key
+            {
+                return Err(format!(
+                    "{purpose} and {other_purpose} PQ roles must not share a key file or key: \
+                     generate a distinct key per role with olympus-pq-keygen"
+                ));
+            }
+        }
+        self.roles.entry(purpose).or_insert(loaded);
+        Ok(())
+    }
+}
+
+static LOADED_PQ_ROLES: Mutex<Option<PqRoleRegistry>> = Mutex::new(None);
 
 /// Load a persistent 128-byte raw FIPS 205 SHA2-256s private key. `purpose`
 /// names the role ("checkpoint", "credential").
@@ -81,6 +133,19 @@ pub(crate) fn load_signing_key_file(
     path: &Path,
     purpose: &'static str,
 ) -> Result<SlhDsaSigningKey, String> {
+    load_signing_key_file_registered(path, purpose, None)
+}
+
+fn load_signing_key_file_registered(
+    path: &Path,
+    purpose: &'static str,
+    registry: Option<&Mutex<PqRoleRegistry>>,
+) -> Result<SlhDsaSigningKey, String> {
+    if purpose != "checkpoint" && purpose != "credential" {
+        return Err(format!(
+            "purpose must be \"checkpoint\" or \"credential\", got {purpose:?}"
+        ));
+    }
     let (bytes, file_identity) =
         super::safe_file::read_secret_file_exact::<SLH_DSA_SHA2_256S_SIGNING_KEY_LEN>(path)
             .map_err(|e| {
@@ -95,87 +160,111 @@ pub(crate) fn load_signing_key_file(
     let key = SlhDsaSigningKey::from_bytes(bytes.as_ref()).map_err(|e| e.to_string())?;
 
     let loaded = LoadedPqRole {
-        canonical_path: std::fs::canonicalize(path).ok(),
         file_identity,
         file_fingerprint: pq_file_fingerprint(bytes.as_ref()),
         public_key: key.public_key_bytes(),
     };
-    let mut roles = LOADED_PQ_ROLES
-        .lock()
-        .map_err(|_| "PQ role registry lock poisoned".to_owned())?;
-    let roles = roles.get_or_insert_with(HashMap::new);
-    for (other_purpose, other) in roles.iter() {
-        if *other_purpose == purpose {
-            // A role's identity is immutable within a process: reloading
-            // the same key is fine, silently swapping it is not (rotation
-            // is a restart with a re-pin).
-            if loaded.file_fingerprint != other.file_fingerprint
-                || loaded.public_key != other.public_key
-            {
-                return Err(format!(
-                    "{purpose} PQ key already loaded with a different identity in this                      process; restart to rotate"
-                ));
-            }
-            continue;
-        }
-        let same = (loaded.canonical_path.is_some()
-            && loaded.canonical_path == other.canonical_path)
-            || loaded.file_identity == other.file_identity
-            || loaded.file_fingerprint == other.file_fingerprint
-            || loaded.public_key == other.public_key;
-        if same {
-            return Err(format!(
-                "{purpose} and {other_purpose} PQ roles must not share a key file or key: \
-                 generate a distinct key per role with olympus-pq-keygen"
-            ));
-        }
+    match registry {
+        Some(registry) => registry
+            .lock()
+            .map_err(|_| "PQ role registry lock poisoned".to_owned())?
+            .register(purpose, loaded)?,
+        None => LOADED_PQ_ROLES
+            .lock()
+            .map_err(|_| "PQ role registry lock poisoned".to_owned())?
+            .get_or_insert_with(PqRoleRegistry::default)
+            .register(purpose, loaded)?,
     }
-    roles.insert(purpose, loaded);
     Ok(key)
 }
 
+/// In-process distinctness fingerprint only — never persisted, signed, or
+/// compared across implementations, so it is not a registered protocol
+/// domain. The tag follows the `OLY:` namespace and the existing
+/// `OLY:REDACTION:BLIND-SECRET:FINGERPRINT:V1` precedent, and cannot
+/// collide with a signing domain because the output is never accepted as
+/// a signature or key ID anywhere.
 fn pq_file_fingerprint(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"OLY:PQ:KEY-FILE:FINGERPRINT:V1");
+    hasher.update(&(bytes.len() as u64).to_be_bytes());
     hasher.update(bytes);
-    *hasher.finalize().as_bytes()
+    let fingerprint = *hasher.finalize().as_bytes();
+    hasher.reset();
+    fingerprint
 }
 
 /// Refuse PQ key material that embeds another role's 32-byte secret as
-/// one of its four 32-byte quarters (seed/prf/pk-seed/root). Configured
-/// secrets are read from the environment hex surfaces; an unset or
-/// malformed variable simply contributes nothing to compare against.
+/// one of its four 32-byte quarters (seed/prf/pk-seed/root).
+///
+/// Coverage limit, stated plainly: only secrets configured through these
+/// environment variables are visible here. A BJJ key resolved from the
+/// OS keychain or database column, or ingest/blind secrets reached by
+/// derivation, are not compared — Phase 1 custody closes that. A
+/// variable that is present but malformed or non-UTF-8 fails closed
+/// instead of silently contributing nothing. Environment strings and
+/// decoded secrets are held in zeroizing containers and dropped before
+/// return; the environment itself remains readable via `/proc` to the
+/// same user, which zeroization here does not change.
 fn reject_cross_role_secret(purpose: &str, bytes: &[u8]) -> Result<(), String> {
-    let mut others: Vec<(&'static str, [u8; 32])> = Vec::new();
+    let mut others: Vec<(&'static str, Zeroizing<[u8; 32]>)> = Vec::new();
     for (name, var) in [
         ("BJJ authority", "OLYMPUS_BJJ_AUTHORITY_KEY"),
         ("ingest signing", "OLYMPUS_INGEST_SIGNING_KEY"),
         ("redaction blind", "OLYMPUS_REDACTION_BLIND_SECRET"),
         ("anchor signing", "OLYMPUS_ANCHOR_SIGN_KEY"),
     ] {
-        if let Ok(hex_str) = std::env::var(var) {
-            if let Ok(secret) = decode_hex::<32>(hex_str.trim(), var) {
+        match std::env::var(var) {
+            Ok(value) if value.trim().is_empty() => {}
+            Ok(value) => {
+                let value = Zeroizing::new(value);
+                let secret = decode_hex_zeroizing::<32>(value.trim(), var).map_err(|_| {
+                    format!(
+                        "{var} is set but is not 32-byte hex; refusing to load the \
+                         {purpose} PQ key without the cross-role check"
+                    )
+                })?;
                 others.push((name, secret));
+            }
+            Err(std::env::VarError::NotPresent) => {}
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(format!(
+                    "{var} is set but is not valid UTF-8; refusing to load the \
+                     {purpose} PQ key without the cross-role check"
+                ));
             }
         }
     }
     reject_cross_role_secret_against(purpose, bytes, &others)
 }
 
+fn decode_hex_zeroizing<const N: usize>(
+    s: &str,
+    field: &str,
+) -> Result<Zeroizing<[u8; N]>, String> {
+    let mut bytes = Zeroizing::new([0u8; N]);
+    if s.len() != 2 * N
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || (b'A'..=b'F').contains(&b))
+    {
+        return Err(format!("{field} must be {} hexadecimal characters", 2 * N));
+    }
+    hex::decode_to_slice(s, bytes.as_mut()).map_err(|_| format!("invalid {field}"))?;
+    Ok(bytes)
+}
+
 fn reject_cross_role_secret_against(
     purpose: &str,
     bytes: &[u8],
-    others: &[(&str, [u8; 32])],
+    others: &[(&str, Zeroizing<[u8; 32]>)],
 ) -> Result<(), String> {
     for quarter in bytes.chunks_exact(32) {
         for (name, secret) in others {
-            // Constant-time-ish equality over fixed 32-byte values; the
-            // comparison result is the only thing revealed either way.
-            let mut diff = 0_u8;
-            for (a, b) in quarter.iter().zip(secret.iter()) {
-                diff |= a ^ b;
-            }
-            if diff == 0 {
+            // Plain equality: no constant-time claim is made. Both values
+            // are already in this process's memory and the only output is
+            // the accept/refuse decision the caller asked for.
+            if quarter == secret.as_ref() {
                 return Err(format!(
                     "{purpose} PQ key material embeds the {name} secret: \
                      generate an independent PQ key with olympus-pq-keygen"
@@ -199,6 +288,14 @@ fn reject_cross_role_secret_against(
 pub fn generate_signing_key_file(
     path: &Path,
     purpose: &'static str,
+) -> Result<(String, String), String> {
+    generate_signing_key_file_registered(path, purpose, None)
+}
+
+fn generate_signing_key_file_registered(
+    path: &Path,
+    purpose: &'static str,
+    registry: Option<&Mutex<PqRoleRegistry>>,
 ) -> Result<(String, String), String> {
     if purpose != "checkpoint" && purpose != "credential" {
         return Err(format!(
@@ -224,13 +321,42 @@ pub fn generate_signing_key_file(
     let mut encoded = Zeroizing::new([0u8; SLH_DSA_SHA2_256S_SIGNING_KEY_LEN]);
     encoded[..96].copy_from_slice(seeds.as_ref());
     encoded[96..].copy_from_slice(&public_key[32..]);
-    super::safe_file::create_secret_file(path, encoded.as_ref())
+    // Private/public consistency before anything touches disk:
+    // `from_bytes` recomputes nothing itself but runs a deterministic
+    // sign/verify probe, so an encoded PK.root inconsistent with the
+    // seeds is refused here rather than at first use.
+    let encoded_key = SlhDsaSigningKey::from_bytes(encoded.as_ref())
+        .map_err(|_| "generated PQ key failed its sign/verify self-test".to_owned())?;
+    if encoded_key.public_key_bytes() != public_key {
+        return Err("generated PQ key encoding is inconsistent with its public key".to_owned());
+    }
+    drop(encoded_key);
+    let identity = super::safe_file::create_secret_file(path, encoded.as_ref())
         .map_err(|e| format!("create {purpose} signing key file {}: {e}", path.display()))?;
     // Prove the written file loads through the hardened path (this also
-    // registers the role for distinctness in this process).
-    let reloaded = load_signing_key_file(path, purpose)?;
-    if reloaded.public_key_bytes() != public_key {
-        return Err("generated PQ key file did not reload to the same public key".to_owned());
+    // registers the role for distinctness and re-runs the sign/verify
+    // probe on the bytes actually persisted). On any failure the file
+    // just created is removed identity-safely so a retry is not blocked
+    // by no-clobber against a key nobody can use; a cleanup failure is
+    // reported alongside, never instead of, the original error.
+    let reload = load_signing_key_file_registered(path, purpose, registry).and_then(|reloaded| {
+        if reloaded.public_key_bytes() == public_key {
+            Ok(())
+        } else {
+            Err("generated PQ key file did not reload to the same public key".to_owned())
+        }
+    });
+    if let Err(error) = reload {
+        return Err(
+            match super::safe_file::remove_secret_file_if_identity(path, identity) {
+                Ok(()) => error,
+                Err(cleanup) => format!(
+                    "{error}; additionally failed to remove the unusable generated \
+                     file {}: {cleanup}",
+                    path.display()
+                ),
+            },
+        );
     }
     let public_key_array: [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN] = public_key
         .as_slice()
@@ -765,34 +891,121 @@ mod tests {
     }
     #[test]
     fn generated_key_file_loads_and_refuses_other_role_and_clobber() {
+        // Isolated registry: this test must not poison (or depend on) the
+        // process-global role identities other tests observe.
+        let registry = Mutex::new(PqRoleRegistry::default());
         let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join("checkpoint.key");
+        // Canonicalise: macOS tempdirs sit under the /var symlink, and
+        // secret paths refuse intermediate links by design.
+        let base = std::fs::canonicalize(directory.path()).expect("canonical temp dir");
+        let path = base.join("checkpoint.key");
         let (public_key_hex, key_id_hex) =
-            generate_signing_key_file(&path, "checkpoint").expect("keygen");
+            generate_signing_key_file_registered(&path, "checkpoint", Some(&registry))
+                .expect("keygen");
         assert_eq!(public_key_hex.len(), 128);
         assert_eq!(key_id_hex.len(), 64);
         // No clobber.
-        assert!(generate_signing_key_file(&path, "checkpoint").is_err());
+        assert!(
+            generate_signing_key_file_registered(&path, "checkpoint", Some(&registry)).is_err()
+        );
         // Same file under the other role refuses (path/identity/bytes).
-        let error = load_signing_key_file(&path, "credential")
-            .err()
-            .expect("same file both roles must refuse");
+        let error = match load_signing_key_file_registered(&path, "credential", Some(&registry)) {
+            Ok(_) => panic!("same file both roles must refuse"),
+            Err(error) => error,
+        };
         assert!(error.contains("must not share"), "{error}");
         // A distinct credential key loads fine.
-        let other = directory.path().join("credential.key");
-        generate_signing_key_file(&other, "credential").expect("credential keygen");
+        let other = base.join("credential.key");
+        generate_signing_key_file_registered(&other, "credential", Some(&registry))
+            .expect("credential keygen");
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
                 .expect("chmod 644");
-            let error = load_signing_key_file(&path, "checkpoint")
-                .err()
-                .expect("world-readable must refuse");
+            let error = match load_signing_key_file_registered(&path, "checkpoint", Some(&registry))
+            {
+                Ok(_) => panic!("world-readable must refuse"),
+                Err(error) => error,
+            };
             assert!(error.contains("chmod 600"), "{error}");
             assert!(error.contains("never auto-chmods"), "{error}");
         }
+    }
+
+    fn loaded_role(file: u64, fingerprint: u8, public: u8) -> LoadedPqRole {
+        LoadedPqRole {
+            file_identity: super::super::safe_file::SecretFileIdentity {
+                volume: 1,
+                file: [file as u8; 16],
+            },
+            file_fingerprint: [fingerprint; 32],
+            public_key: vec![public; 64],
+        }
+    }
+
+    /// Registry semantics in both load orders: identical reload succeeds,
+    /// a different key for the same role refuses, and any identity
+    /// overlap across roles refuses whichever role registered first.
+    #[test]
+    fn role_registry_is_order_independent_and_fail_closed() {
+        for first in ["checkpoint", "credential"] {
+            let second = if first == "checkpoint" {
+                "credential"
+            } else {
+                "checkpoint"
+            };
+            let mut registry = PqRoleRegistry::default();
+            registry
+                .register(first, loaded_role(1, 1, 1))
+                .expect("first role");
+            registry
+                .register(first, loaded_role(1, 1, 1))
+                .expect("identical reload");
+            assert!(
+                registry.register(first, loaded_role(2, 2, 2)).is_err(),
+                "same-role identity swap must refuse ({first} first)"
+            );
+            for overlap in [
+                loaded_role(1, 9, 9), // same file object
+                loaded_role(9, 1, 9), // same bytes
+                loaded_role(9, 9, 1), // same public key
+            ] {
+                assert!(
+                    registry.register(second, overlap).is_err(),
+                    "cross-role overlap must refuse ({first} first)"
+                );
+            }
+            registry
+                .register(second, loaded_role(2, 2, 2))
+                .expect("distinct second role");
+        }
+    }
+
+    /// Concurrent registration of conflicting identities for one role:
+    /// exactly one wins, every loser refuses, and the recorded identity
+    /// is the winner's.
+    #[test]
+    fn role_registry_concurrent_conflict_has_exactly_one_winner() {
+        let registry = std::sync::Arc::new(Mutex::new(PqRoleRegistry::default()));
+        let mut handles = Vec::new();
+        for i in 0..8_u8 {
+            let registry = std::sync::Arc::clone(&registry);
+            handles.push(std::thread::spawn(move || {
+                registry
+                    .lock()
+                    .expect("registry lock")
+                    .register("checkpoint", loaded_role(u64::from(i), i, i))
+                    .is_ok()
+            }));
+        }
+        let winners = handles
+            .into_iter()
+            .map(|h| h.join().expect("thread"))
+            .filter(|ok| *ok)
+            .count();
+        assert_eq!(winners, 1, "exactly one concurrent identity may register");
     }
 
     #[test]
@@ -802,11 +1015,15 @@ mod tests {
         let error = reject_cross_role_secret_against(
             "checkpoint",
             &bytes,
-            &[("ingest signing", [9_u8; 32])],
+            &[("ingest signing", Zeroizing::new([9_u8; 32]))],
         )
         .expect_err("embedded ingest secret must refuse");
         assert!(error.contains("ingest signing"), "{error}");
-        reject_cross_role_secret_against("checkpoint", &bytes, &[("ingest signing", [8_u8; 32])])
-            .expect("unrelated secret passes");
+        reject_cross_role_secret_against(
+            "checkpoint",
+            &bytes,
+            &[("ingest signing", Zeroizing::new([8_u8; 32]))],
+        )
+        .expect("unrelated secret passes");
     }
 }

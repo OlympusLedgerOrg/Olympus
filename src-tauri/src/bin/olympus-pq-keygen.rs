@@ -15,28 +15,28 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let mut purpose: Option<&'static str> = None;
     let mut out: Option<PathBuf> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--purpose" => match iter.next().map(String::as_str) {
-                Some("checkpoint") => purpose = Some("checkpoint"),
-                Some("credential") => purpose = Some("credential"),
+        match arg.to_str() {
+            Some("--purpose") => match iter.next().and_then(|value| value.to_str()) {
+                Some("checkpoint") if purpose.is_none() => purpose = Some("checkpoint"),
+                Some("credential") if purpose.is_none() => purpose = Some("credential"),
                 other => {
                     eprintln!("error: --purpose must be checkpoint or credential, got {other:?}");
                     return ExitCode::FAILURE;
                 }
             },
-            "--out" => match iter.next() {
-                Some(path) => out = Some(PathBuf::from(path)),
+            Some("--out") => match iter.next() {
+                Some(path) if out.is_none() => out = Some(PathBuf::from(path)),
                 None => {
                     eprintln!("error: --out requires a path");
                     return ExitCode::FAILURE;
                 }
             },
-            "-h" | "--help" => {
+            Some("-h" | "--help") => {
                 println!("usage: olympus-pq-keygen --purpose checkpoint|credential --out <path>");
                 return ExitCode::SUCCESS;
             }

@@ -37,8 +37,9 @@ rotation (per-row pinned keys) and what escrow still buys you.
 | Checkpoint PQ key (`OLYMPUS_CHECKPOINT_PQ_KEY_FILE`) | SLH-DSA-SHA2-256s checkpoint/quorum/persistence signing | 128-byte raw key file, owner-only (below) | Generate successor + re-pin (below) |
 | Credential PQ key (`OLYMPUS_CREDENTIAL_PQ_KEY_FILE`) | SLH-DSA-SHA2-256s credential issue/revoke/quorum signing | 128-byte raw key file, owner-only (below) | Generate successor + re-pin (below) |
 
-The last three rows already have complete in-band flows and are only summarised here. The rest of
-this document covers the keys that do **not**.
+API keys, account signing keys and the federation onion identity already have complete in-band
+flows and are only summarised here. The PQ rows are covered in their own section below; the
+rest of this document covers the remaining keys.
 
 ## Rotating the BJJ authority key
 
@@ -254,14 +255,20 @@ SLH-DSA-SHA2-256s key in a 128-byte raw key file named by
 Generate each role's key separately — never copy one role's file to the
 other, and never reuse fixture or random bytes:
 
+Build the operator tool from the repository root (it is not bundled in the desktop
+installer), then generate each key:
+
 ```bash
-olympus-pq-keygen --purpose checkpoint --out /path/to/checkpoint-pq.key
-olympus-pq-keygen --purpose credential --out /path/to/credential-pq.key
+cargo build --locked --release --bin olympus-pq-keygen
+./target/release/olympus-pq-keygen --purpose checkpoint --out /path/to/checkpoint-pq.key
+./target/release/olympus-pq-keygen --purpose credential --out /path/to/credential-pq.key
+# Windows: .\target\release\olympus-pq-keygen.exe (same arguments)
 ```
 
 The command draws FIPS 205 seeds from the OS CSPRNG, creates the file
 owner-only (Unix `0600`, Windows owner-only DACL), refuses to overwrite,
-verifies the written file loads, and prints only the public key and key
+proves the encoded private/public halves are consistent with a sign/verify
+self-test before writing and again on reload, and prints only the public key and key
 ID for pinning in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` /
 `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`.
 
@@ -270,7 +277,10 @@ has multiple hard links, is not exactly 128 bytes, is group/world
 accessible or owned by another user (Unix), or whose Windows DACL grants
 access beyond owner/SYSTEM/Administrators. It also refuses the same
 path, file, bytes, or public key serving both PQ roles, and key material
-embedding the BJJ, ingest, blind, or anchor secret. Refusals name the
+embedding a BJJ, ingest, blind, or anchor secret **when that secret is configured
+through its environment variable**. Secrets resolved only from the OS keychain,
+database, or a derivation path are not visible to this check; that residual is
+closed by the Phase 1 custody store, not by Phase 0 file hardening. Refusals name the
 remediation; Olympus never auto-chmods a secret file. Existing files
 that fail these checks must be fixed (`chmod 600`, correct owner/ACL) or
 regenerated and re-pinned — there is no silent acceptance.

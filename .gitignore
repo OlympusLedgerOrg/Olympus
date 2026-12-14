@@ -177,3 +177,4 @@ credential-pq.key
 sidecar.json
 .env.*
 !.env.example
+!.env.peer.example
