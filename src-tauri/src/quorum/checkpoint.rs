@@ -285,6 +285,12 @@ pub fn quorum_mode_config_error(
         CheckpointQuorumMode::Required if threshold < 2 => Some(format!(
             "checkpoint quorum mode required requires a threshold of at least 2, got {threshold}"
         )),
+        CheckpointQuorumMode::Required if threshold as usize > CHECKPOINT_QUORUM_V3_MAX_ROSTER => {
+            Some(format!(
+                "checkpoint quorum mode required allows a threshold of at most \
+                 {CHECKPOINT_QUORUM_V3_MAX_ROSTER} (the largest roster), got {threshold}"
+            ))
+        }
         CheckpointQuorumMode::Required if witnesses_empty => Some(format!(
             "checkpoint quorum mode required requires operator-listed witnesses in \
              {CHECKPOINT_QUORUM_WITNESSES_ENV}"
@@ -899,6 +905,7 @@ mod tests {
         assert_eq!(err(Some("evidence"), Some("2"), None), None);
         assert_eq!(err(Some("required"), Some("2"), Some(&witness)), None);
         assert_eq!(err(Some(" Required "), Some("2"), Some(&witness)), None);
+        assert_eq!(err(Some("required"), Some("16"), Some(&witness)), None);
         for (mode, threshold, witnesses, reason) in [
             (
                 Some("off"),
@@ -923,6 +930,12 @@ mod tests {
                 Some("1"),
                 Some(witness.as_str()),
                 "required requires a threshold of at least 2",
+            ),
+            (
+                Some("required"),
+                Some("17"),
+                Some(witness.as_str()),
+                "allows a threshold of at most 16",
             ),
             (
                 Some("required"),
