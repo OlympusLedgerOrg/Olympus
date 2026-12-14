@@ -168,3 +168,12 @@ tools/wiserepo/eval/runs/
 
 # Local scout digests (docs/_digest-<slug>.md) are generated locally, never source.
 docs/_digest-*.md
+
+# PQ signing key files and local secret material (ADR-0043 Phase 0)
+*.key
+*-pq.key
+checkpoint-pq.key
+credential-pq.key
+sidecar.json
+.env.*
+!.env.example
