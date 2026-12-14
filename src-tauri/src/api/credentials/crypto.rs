@@ -86,60 +86,83 @@ pub fn compute_commit_id_for_commitment(
     *h.finalize().as_bytes()
 }
 
-/// Derive the Pedersen message scalar `m` for a credential's `details`.
-///
-/// `m = (BLAKE3-XOF 64 bytes of SBT_OPEN_PREFIX | len | details) mod l` where
-/// `l` is the Baby Jubjub prime-subgroup order. The 64-byte XOF output is
-/// interpreted as one big-endian integer and reduced with fixed-schedule,
-/// fixed-width arithmetic into a wipe-on-drop
-/// [`babyjubjub_permissive::SubgroupScalar`]. The typed
-/// result is already in `[0, l)` and can flow directly into
-/// [`pedersen::commit_scalars`] without entering copyable arkworks storage. With ≥ 64
-/// bytes of XOF entropy reduced mod l (≈ 2²⁵²), the residual bias is < 2⁻²⁵⁶ —
-/// indistinguishable from uniform — so no re-hash loop is needed.
-///
-/// `details` is encoded with Olympus canonicalisation (via
-/// `canonical_details_bytes`): JCS/RFC 8785 structure plus two divergences —
-/// NFC normalization and exact-decimal numbers — so a stock JCS library is not
-/// guaranteed to match. Field ordering still never changes the result.
-///
-/// To reconstruct `m`, a holder must follow this producer path: the offline
-/// verifiers do not derive `m` from `details`. Parse `details` into a
-/// `serde_json::Value` (without `arbitrary_precision`), re-serialise it, then
-/// canonicalise with `olympus_crypto::canonical::canonicalize_bytes`. The
-/// parse comes first, so integers outside the `i64`/`u64` range and
-/// non-integer numbers pass through `f64` and may be rounded; encode values
-/// that must stay exact as strings. Nesting beyond the canonicaliser's depth
-/// limit is rejected. The JavaScript verifier's canonicaliser is not a
-/// substitute: it parses numbers as doubles, so it can produce different bytes
-/// (e.g. for integers beyond 2^53).
-///
-/// Only the scalar reduction and downstream Pedersen arithmetic are
-/// fixed-schedule; this function's JCS, hashing, allocation, and error paths
-/// are not claimed to be constant-time.
-pub(super) fn digest_jcs_to_subgroup_scalar(
-    details: &serde_json::Value,
-) -> Result<babyjubjub_permissive::SubgroupScalar, olympus_crypto::canonical::CanonError> {
-    let body = zeroize::Zeroizing::new(canonical_details_bytes(details)?);
-    // 64-byte XOF output. Reducing 64 bytes (≈ 2⁵¹²) mod the ≈ 2²⁵² subgroup
-    // order leaves bias < 2⁻²⁵⁶ — indistinguishable from uniform. A 32-byte
-    // output would have bias ~2⁻⁴ because 2²⁵⁶ ≈ 34 · l; that's acceptable
-    // for a *deterministic message digest* (no entropy concern) but we use
-    // 64 bytes anyway to keep one consistent reduction recipe across the
-    // codebase (matches `random_blinding`).
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(olympus_crypto::SBT_OPEN_PREFIX);
-    hasher.update(b"|");
-    hasher.update(&(body.len() as u32).to_be_bytes());
-    hasher.update(&body);
-    let mut xof = hasher.finalize_xof();
-    let mut wide = zeroize::Zeroizing::new([0u8; 64]);
-    xof.fill(&mut *wide);
+// ── ADR-0048 step 7: version 2 (BLAKE3) SBT commitment ─────────────────────
 
-    Ok(babyjubjub_permissive::SubgroupScalar::reduce_wide_be(&wide))
+/// Commitment version stored in `key_credentials.commitment_version` for a
+/// BLAKE3 commitment (ADR-0048). Version 1 is the Pedersen commitment on Baby
+/// Jubjub, which is no longer issued and is removed in step 8.
+pub(super) const SBT_COMMITMENT_V2: i16 = 2;
+
+/// Attribute digest for a version 2 commitment:
+/// `m = BLAKE3("OLY:SBT:OPEN:V2" || jcs(details))`.
+///
+/// `details` goes through the same Olympus canonicalisation as
+/// [`compute_commit_id`]; see [`canonical_details_bytes`] for what a holder
+/// must reproduce. Unlike version 1 there is no field reduction: `m` is the
+/// raw 32-byte digest, so the opening is plain hex.
+pub(super) fn sbt_attribute_digest_v2(
+    details: &serde_json::Value,
+) -> Result<[u8; 32], olympus_crypto::canonical::CanonError> {
+    let body = zeroize::Zeroizing::new(canonical_details_bytes(details)?);
+    let mut h = blake3::Hasher::new();
+    h.update(olympus_crypto::SBT_OPEN_PREFIX_V2);
+    h.update(&body);
+    Ok(*h.finalize().as_bytes())
 }
 
-pub(super) use crate::zk::proof::fr_to_decimal;
+/// Version 2 commitment: `C = BLAKE3("OLY:SBT:COMMIT:V2" || lp(m) || lp(r))`.
+///
+/// Hiding rests on `r` being 32 uniformly random bytes that only the holder
+/// keeps; binding rests on BLAKE3 collision resistance (ADR-0048's ~85-bit
+/// quantum bound).
+pub(super) fn sbt_commitment_v2(m: &[u8; 32], r: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(olympus_crypto::SBT_COMMIT_PREFIX_V2);
+    h.update(&olympus_crypto::length_prefixed(m));
+    h.update(&olympus_crypto::length_prefixed(r));
+    *h.finalize().as_bytes()
+}
+
+/// Compare a claimed opening `(m, r)` with a stored version 2 commitment in
+/// constant time.
+pub(super) fn verify_sbt_commitment_v2(c: &[u8; 32], m: &[u8; 32], r: &[u8; 32]) -> bool {
+    use subtle::ConstantTimeEq;
+    sbt_commitment_v2(m, r).ct_eq(c).into()
+}
+
+/// `commit_id` for a row that carries a version 2 commitment:
+///
+/// `BLAKE3("OLY:SBT:COMMIT-BIND:V2" || lp(holder_key) || lp(credential_type)
+///  || i64be(issued_at_unix) || lp(C))`
+///
+/// The domain is disjoint from the plaintext-row `OLY:SBT:V1`, from version 1
+/// committed rows (`OLY:SBT:COMMIT:V1`) and from the commitment itself
+/// (`OLY:SBT:COMMIT:V2`).
+pub fn compute_commit_id_for_commitment_v2(
+    holder_key: &str,
+    credential_type: &str,
+    issued_at_unix: i64,
+    commitment: &[u8; 32],
+) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(olympus_crypto::SBT_COMMIT_BIND_PREFIX_V2);
+    h.update(&olympus_crypto::length_prefixed(holder_key.as_bytes()));
+    h.update(&olympus_crypto::length_prefixed(credential_type.as_bytes()));
+    h.update(&issued_at_unix.to_be_bytes());
+    h.update(&olympus_crypto::length_prefixed(commitment));
+    *h.finalize().as_bytes()
+}
+
+/// Decode a lowercase 64-character hex string into 32 bytes. Rejects upper
+/// case, so every stored or presented value has exactly one spelling.
+pub(crate) fn parse_hex32_lower(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    hex::decode_to_slice(s, &mut out).ok()?;
+    Some(out)
+}
 
 /// Parse a decimal string as a BN254 scalar `Fr`, **rejecting** any value
 /// that is greater than or equal to the field modulus.
@@ -180,7 +203,7 @@ pub(crate) fn parse_fr_decimal(s: &str) -> Option<ark_bn254::Fr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zk::pedersen;
+    use crate::zk::proof::fr_to_decimal;
     use serde_json::json;
 
     #[test]
@@ -219,59 +242,6 @@ mod tests {
         );
     }
 
-    // ── Pedersen commitment helpers (PD-3) ─────────────────────────────────
-
-    #[test]
-    fn digest_jcs_to_subgroup_scalar_is_deterministic() {
-        // Same `details` → same `m`. Property the commitment scheme relies
-        // on for holder-side verification.
-        let d = json!({"role": "journalist", "tier": 2});
-        let a = digest_jcs_to_subgroup_scalar(&d).expect("JCS");
-        let b = digest_jcs_to_subgroup_scalar(&d).expect("JCS");
-        assert_eq!(*a.expose_field(), *b.expose_field());
-    }
-
-    #[test]
-    fn digest_jcs_to_subgroup_scalar_matches_biguint_be_oracle() {
-        use ark_ff::PrimeField;
-
-        // Pin the pre-migration mapping independently: XOF bytes are one
-        // big-endian 512-bit integer reduced modulo the BJJ subgroup order.
-        // BigUint is intentionally confined to this public-vector test.
-        let details = json!({"role": "journalist", "tier": 2});
-        let body = canonical_details_bytes(&details).expect("JCS");
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(olympus_crypto::SBT_OPEN_PREFIX);
-        hasher.update(b"|");
-        hasher.update(&(body.len() as u32).to_be_bytes());
-        hasher.update(&body);
-        let mut xof = hasher.finalize_xof();
-        let mut wide = [0u8; 64];
-        xof.fill(&mut wide);
-
-        let modulus: num_bigint::BigUint =
-            "2736030358979909402780800718157159386076813972158567259200215660948447373041"
-                .parse()
-                .expect("static subgroup order");
-        let expected_integer = num_bigint::BigUint::from_bytes_be(&wide) % modulus;
-        let expected = ark_bn254::Fr::from_be_bytes_mod_order(&expected_integer.to_bytes_be());
-
-        let actual = digest_jcs_to_subgroup_scalar(&details).expect("JCS");
-        assert_eq!(*actual.expose_field(), expected);
-    }
-
-    #[test]
-    fn digest_jcs_to_subgroup_scalar_lands_in_subgroup() {
-        // The digest MUST be in [0, l) so pedersen::commit accepts it
-        // without the subgroup-scalar guard rejecting (which it would for
-        // ~1-in-8 raw Fr values). Verify by trying to commit with r=0.
-        let d = json!({"x": 1});
-        let m = digest_jcs_to_subgroup_scalar(&d).expect("JCS");
-        let zero = babyjubjub_permissive::SubgroupScalar::from_canonical_le_bytes(&[0u8; 32])
-            .expect("zero is canonical");
-        pedersen::commit_scalars(&m, &zero);
-    }
-
     #[test]
     fn non_jcs_details_are_rejected() {
         let mut too_deep = json!(null);
@@ -284,7 +254,7 @@ mod tests {
             Err(olympus_crypto::canonical::CanonError::DepthExceeded)
         ));
         assert!(matches!(
-            digest_jcs_to_subgroup_scalar(&too_deep),
+            sbt_attribute_digest_v2(&too_deep),
             Err(olympus_crypto::canonical::CanonError::DepthExceeded)
         ));
     }
@@ -332,6 +302,93 @@ mod tests {
             compute_commit_id_for_commitment("alice", "press", 17, "1", "22")
         );
     }
+    // ── Version 2 commitment (ADR-0048 step 7) ─────────────────────────────
+
+    #[test]
+    fn v2_attribute_digest_matches_spec_and_ignores_key_order() {
+        let a = sbt_attribute_digest_v2(&json!({"role": "journalist", "tier": 2})).expect("JCS");
+        let b = sbt_attribute_digest_v2(&json!({"tier": 2, "role": "journalist"})).expect("JCS");
+        assert_eq!(a, b);
+        let mut h = blake3::Hasher::new();
+        h.update(b"OLY:SBT:OPEN:V2");
+        h.update(br#"{"role":"journalist","tier":2}"#);
+        assert_eq!(a, *h.finalize().as_bytes());
+    }
+
+    #[test]
+    fn v2_commitment_matches_spec_and_verifies() {
+        let m = [7u8; 32];
+        let r = [9u8; 32];
+        let c = sbt_commitment_v2(&m, &r);
+        let mut h = blake3::Hasher::new();
+        h.update(b"OLY:SBT:COMMIT:V2");
+        h.update(&32u32.to_be_bytes());
+        h.update(&m);
+        h.update(&32u32.to_be_bytes());
+        h.update(&r);
+        assert_eq!(c, *h.finalize().as_bytes());
+        assert!(verify_sbt_commitment_v2(&c, &m, &r));
+        let mut wrong_r = r;
+        wrong_r[0] ^= 1;
+        assert!(!verify_sbt_commitment_v2(&c, &m, &wrong_r));
+        assert!(
+            !verify_sbt_commitment_v2(&c, &r, &m),
+            "m and r are not interchangeable"
+        );
+    }
+
+    #[test]
+    fn v2_commit_id_matches_spec_and_changes_with_every_field() {
+        let c = [3u8; 32];
+        let base = compute_commit_id_for_commitment_v2("alice", "press", 17, &c);
+        let mut h = blake3::Hasher::new();
+        h.update(b"OLY:SBT:COMMIT-BIND:V2");
+        h.update(&5u32.to_be_bytes());
+        h.update(b"alice");
+        h.update(&5u32.to_be_bytes());
+        h.update(b"press");
+        h.update(&17i64.to_be_bytes());
+        h.update(&32u32.to_be_bytes());
+        h.update(&c);
+        assert_eq!(base, *h.finalize().as_bytes());
+        assert_ne!(
+            base,
+            compute_commit_id_for_commitment_v2("alic", "epress", 17, &c)
+        );
+        assert_ne!(
+            base,
+            compute_commit_id_for_commitment_v2("alice", "presS", 17, &c)
+        );
+        assert_ne!(
+            base,
+            compute_commit_id_for_commitment_v2("alice", "press", 18, &c)
+        );
+        assert_ne!(
+            base,
+            compute_commit_id_for_commitment_v2("alice", "press", 17, &[4u8; 32])
+        );
+    }
+
+    #[test]
+    fn v2_commit_id_is_disjoint_from_commitment_domain() {
+        // The commit_id and the commitment use different domains, so a
+        // commit_id can never be presented as a commitment or the reverse.
+        let m = [1u8; 32];
+        let r = [2u8; 32];
+        let c = sbt_commitment_v2(&m, &r);
+        assert_ne!(c, compute_commit_id_for_commitment_v2("", "", 0, &c));
+    }
+
+    #[test]
+    fn parse_hex32_lower_is_strict() {
+        let ok = "ab".repeat(32);
+        assert_eq!(parse_hex32_lower(&ok), Some([0xab; 32]));
+        assert!(parse_hex32_lower(&"AB".repeat(32)).is_none());
+        assert!(parse_hex32_lower(&"ab".repeat(31)).is_none());
+        assert!(parse_hex32_lower(&format!("{}g", "a".repeat(63))).is_none());
+        assert!(parse_hex32_lower("").is_none());
+    }
+
     // ── parse_fr_decimal strict-decoding (audit M-3) ───────────────────────
 
     /// BN254 scalar field modulus as a decimal string.
@@ -372,25 +429,5 @@ mod tests {
     #[test]
     fn parse_fr_decimal_rejects_non_numeric() {
         assert!(parse_fr_decimal("not a number").is_none());
-    }
-
-    #[test]
-    fn opening_round_trips_through_commit_verify() {
-        // End-to-end without touching DB / HTTP: m comes from details,
-        // r is a fresh random, commit(m, r) == C, verify with the same
-        // opening recovers C, verify with a wrong opening does not.
-        let details = json!({"role": "journalist", "verified": true});
-        let m = digest_jcs_to_subgroup_scalar(&details).expect("JCS");
-        let r = pedersen::random_blinding_scalar(&mut rand::thread_rng());
-        let c = pedersen::commit_scalars(&m, &r);
-        let exposed_m = m.expose_field();
-        let exposed_r = r.expose_field();
-        // Correct opening verifies.
-        assert!(pedersen::verify(&c, *exposed_m, *exposed_r).expect("verify"));
-        // Modifying r breaks verify.
-        assert!(
-            !pedersen::verify(&c, *exposed_m, *exposed_r + ark_bn254::Fr::from(1u64))
-                .expect("verify")
-        );
     }
 }

@@ -29,10 +29,15 @@ const COMMON_TYPES = [
 // One SLH-DSA-SHA2-256s signature; the key ID names the issuer.
 type Signature = { key_id_hex: string; signature_hex: string };
 
-// Pedersen commitment over `details`. Present iff the row was issued with
+// Commitment over `details`. Present iff the row was issued with
 // `commit: true`; in that case `details` is `{}` and only the commitment is
-// stored server-side.
-type Commitment = { x: string; y: string; version: number };
+// stored server-side. Version 2 (BLAKE3, ADR-0048) carries `hex`; version 1
+// rows, issued before it, carry the Pedersen point `x`/`y`.
+type Commitment = { version: number; hex?: string; x?: string; y?: string };
+
+function commitmentScheme(c: Commitment): string {
+  return c.version === 1 ? `Pedersen v1` : `BLAKE3 v${c.version}`;
+}
 
 type Credential = {
   id: string;
@@ -194,7 +199,7 @@ const CredentialsPage: React.FC = () => {
     let opening: Opening | undefined;
     if (c.commitment) {
       const raw = window.prompt(
-        `This credential is privately committed (Pedersen v${c.commitment.version}).\n\n` +
+        `This credential is privately committed (${commitmentScheme(c.commitment)}).\n\n` +
           `Paste the opening JSON {"m":"…","r":"…"} to prove the cleartext opens\n` +
           `the commitment, or leave blank to check only the signature + commit_id.`,
         "",
@@ -304,7 +309,7 @@ const CredentialsPage: React.FC = () => {
                 {" "}
                 ·{" "}
                 <span style={{ color: "#ffcc66" }}>
-                  🔒 private (Pedersen v{justIssued.commitment.version})
+                  🔒 private ({commitmentScheme(justIssued.commitment)})
                 </span>
               </>
             )}
@@ -442,7 +447,7 @@ const CredentialsPage: React.FC = () => {
             onChange={(e) => setCommitPrivate(e.target.checked)}
           />
           <label htmlFor="commit-private" style={{ ...lbl, marginBottom: 0, cursor: "pointer" }}>
-            COMMIT PRIVATELY (PEDERSEN) — STORE ONLY THE COMMITMENT; CLEARTEXT DISCARDED, OPENING
+            COMMIT PRIVATELY (BLAKE3) — STORE ONLY THE COMMITMENT; CLEARTEXT DISCARDED, OPENING
             RETURNED ONCE
           </label>
         </div>
@@ -553,9 +558,15 @@ const CredentialsPage: React.FC = () => {
               <>
                 <br />
                 <span style={{ color: "#ffcc66" }}>
-                  🔒 private commitment (Pedersen v{c.commitment.version}) · x:
-                  <code>{c.commitment.x.slice(0, 16)}…</code> y:
-                  <code>{c.commitment.y.slice(0, 16)}…</code>
+                  🔒 private commitment ({commitmentScheme(c.commitment)}) ·{" "}
+                  {c.commitment.hex !== undefined ? (
+                    <code>{c.commitment.hex.slice(0, 16)}…</code>
+                  ) : (
+                    <>
+                      x: <code>{(c.commitment.x ?? "").slice(0, 16)}…</code> y:
+                      <code>{(c.commitment.y ?? "").slice(0, 16)}…</code>
+                    </>
+                  )}
                 </span>
               </>
             )}

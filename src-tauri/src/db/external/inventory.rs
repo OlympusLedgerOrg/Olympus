@@ -209,9 +209,17 @@ use sqlx::postgres::PgConnection;
 /// inventory rows before, 831 after. Run with the documented helper on
 /// PostgreSQL 16 over the migration set applied with sqlx's migrator; the
 /// control run (0077 applied, 0078 absent) reproduced the 0077 result above
-/// exactly.
+/// exactly. The 0078 result was
+/// `9de54cc7c64e016eb9bbd08fa910954fd93b66cd4be19f5091578797ad8b6817`
+/// (831 rows).
+///
+/// Regenerated 2026-12-14 for `0079_sbt_commitment_v2` (ADR-0048 step 7). It
+/// adds `key_credentials.commitment_hex` and replaces
+/// `key_credentials_commitment_consistency_chk` to admit version 2 rows — 831
+/// inventory rows before, 832 after. Same helper and PostgreSQL 16; the
+/// control run (0078 applied, 0079 absent) reproduced the 0078 result exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "9de54cc7c64e016eb9bbd08fa910954fd93b66cd4be19f5091578797ad8b6817";
+    "11590ce98f9290107cb8c45623ec06dbd8cf928b1da0717c6ca0886dee663fa7";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {
