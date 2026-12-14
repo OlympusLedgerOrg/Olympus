@@ -14,7 +14,7 @@
  * Groth16 identifier, and `/zk/verify` answers them `410 Gone`.
  *
  * Redaction is no longer a Groth16 circuit (ADR-0030 V3 is signed-Merkle); the
- * Redaction tab verifies V3 bundles in-app via `verifyRedactionBundleV3`.
+ * Redaction tab verifies V3 and V4 bundles in-app via `verifyRedactionBundle`.
  */
 import { useCallback, useRef, useState } from "react";
 import {

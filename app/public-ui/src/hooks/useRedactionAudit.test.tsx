@@ -5,19 +5,19 @@ vi.mock("../lib/blake3", () => ({
   hashFile: vi.fn(),
 }));
 vi.mock("../lib/redactionBinding", () => ({
-  verifyRedactionBundleV3: vi.fn(),
+  verifyRedactionBundle: vi.fn(),
 }));
 vi.mock("../lib/api", () => ({
   getRedactionIssuerKey: vi.fn(),
 }));
 
 import { hashFile } from "../lib/blake3";
-import { verifyRedactionBundleV3 } from "../lib/redactionBinding";
+import { verifyRedactionBundle } from "../lib/redactionBinding";
 import { getRedactionIssuerKey } from "../lib/api";
 import { useRedactionAudit } from "./useRedactionAudit";
 
 const mockedHashFile = vi.mocked(hashFile);
-const mockedVerify = vi.mocked(verifyRedactionBundleV3);
+const mockedVerify = vi.mocked(verifyRedactionBundle);
 const mockedIssuerKey = vi.mocked(getRedactionIssuerKey);
 
 const ISSUER = "aa".repeat(32);
@@ -226,6 +226,37 @@ describe("useRedactionAudit", () => {
       ISSUER,
       "text-line",
     );
+  });
+
+  it("passes a V4 bundle's version through to the verifier", async () => {
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(async () => {
+      await result.current.onFile(makeFile());
+    });
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile({ version: 4 }));
+    });
+    act(() => result.current.setIssuerPubkey(ISSUER));
+    await act(async () => {
+      await result.current.audit();
+    });
+    await waitFor(() => expect(result.current.stage).toBe("done"));
+    expect(mockedVerify).toHaveBeenCalledWith(
+      expect.objectContaining({ version: 4, format: "text-line" }),
+      expect.any(Uint8Array),
+      ISSUER,
+      "text-line",
+    );
+  });
+
+  it("rejects a bundle stating an unknown version", async () => {
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile({ version: 5 }));
+    });
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/version/);
+    expect(result.current.parsed).toBeNull();
   });
 
   it("audit: verified=false → done with the reason surfaced", async () => {

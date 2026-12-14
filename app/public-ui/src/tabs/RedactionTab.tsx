@@ -1,17 +1,17 @@
 /**
- * RedactionTab — in-app offline verifier for the ADR-0030 V3 signed-Merkle
- * redaction bundle.
+ * RedactionTab — in-app offline verifier for the ADR-0030 V3 and ADR-0048 V4
+ * signed-Merkle redaction bundles.
  *
  * Three inputs:
  *   1. Redacted artifact file — BLAKE3-hashed in-browser so the operator can
  *      confirm they loaded the right file; its bytes drive revealed-segment
  *      reconstruction in the fold check.
- *   2. V3 bundle JSON — `{original_root, format, segment_count, recipient_id,
+ *   2. Bundle JSON — `{version?, original_root, format, segment_count, recipient_id,
  *      segments, nullifier, signature_hex, ...}`.
  *   3. Issuer Ed25519 public key (hex) — the trust anchor the signature is
  *      checked against.
  *
- * AUDIT runs `verifyRedactionBundleV3` entirely client-side (no server, no
+ * AUDIT runs `verifyRedactionBundle` entirely client-side (no server, no
  * Tauri IPC): structural rules + canonical-form rejects + variable-depth fold
  * == original_root + Ed25519 signature + nullifier.
  */

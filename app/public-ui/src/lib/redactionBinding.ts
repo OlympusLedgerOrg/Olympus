@@ -23,6 +23,17 @@
  * pubkey — it does NOT need the server blind_secret or content_hash (revealed
  * segments carry their own `blinding_decimal`; blind derivation is producer-only).
  *
+ * **V4 (ADR-0048 step 7).** The producer now mints V4 bundles: the same bundle
+ * shape, segmenters and checks, with the Pedersen/Poseidon leaf and fold
+ * replaced by BLAKE3. A revealed row carries a 64-hex `blinding_hex`, the leaf is
+ * `BLAKE3(OLY:REDACT:LEAF:V1 || C)` over `C = BLAKE3(OLY:REDACT:COMMIT:V1 ||
+ * lp(content) || lp(blinding))`, the fold pads with 32 zero bytes under
+ * `OLY:REDACT:NODE:V1`, and the table and payload use the `:V4` domains. A
+ * bundle states `"version": 4`; one without a version is V3. A row carrying
+ * the other version's blinding field is refused. `verifyRedactionBundle`
+ * picks the verifier by version; this is a port of
+ * `verifiers/javascript/redaction_v4.js` and the V4 path of `test_redaction.js`.
+ *
  * If you change ANY constant or step here, you MUST also update the canonical
  * Rust encoders, the JS reference `verifiers/javascript/test_redaction.js`, and
  * the Vitest `redactionBinding.conformance.test.ts` in the same commit. Drift
@@ -44,6 +55,26 @@ const BLIND_PREFIX = "OLY:REDACTION:BLIND:V1";
 const BUNDLE_V3_PREFIX = "OLY:REDACTION_BUNDLE:V3";
 const TABLE_V3_PREFIX = "OLY:REDACTION:TABLE:V3";
 const NULLIFIER_V1_PREFIX = "OLY:REDACTION:NULLIFIER:V1";
+
+// ADR-0048 step 7: the BLAKE3 commitment V4 bundles fold over (mirror
+// olympus_crypto::redaction_v4).
+const V4_CONTENT_DOMAIN = "OLY:REDACT:CONTENT:V1";
+const V4_COMMIT_DOMAIN = "OLY:REDACT:COMMIT:V1";
+const V4_LEAF_DOMAIN = "OLY:REDACT:LEAF:V1";
+const V4_NODE_DOMAIN = "OLY:REDACT:NODE:V1";
+const BUNDLE_V4_PREFIX = "OLY:REDACTION_BUNDLE:V4";
+const TABLE_V4_PREFIX = "OLY:REDACTION:TABLE:V4";
+
+/** V4 domain tags, pinned by the conformance test against the shared vectors. */
+export const DOMAIN_TAGS_V4 = {
+  content: V4_CONTENT_DOMAIN,
+  commit: V4_COMMIT_DOMAIN,
+  leaf: V4_LEAF_DOMAIN,
+  node: V4_NODE_DOMAIN,
+  bundle: BUNDLE_V4_PREFIX,
+  table: TABLE_V4_PREFIX,
+  nullifier: NULLIFIER_V1_PREFIX,
+} as const;
 
 /** Re-export so the conformance test can pin the tags against the vectors. */
 export const DOMAIN_TAGS = {
@@ -218,6 +249,46 @@ export function validRootHex(s: unknown): boolean {
   return validLeafHex(s);
 }
 
+/** V4 root, leaf and blinding: exactly 64 lowercase-hex chars, any value. */
+export function validHex32(s: unknown): boolean {
+  return typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
+}
+
+// ── V4 crypto core (mirrors olympus_crypto::redaction_v4) ────────────────────
+
+/**
+ * The V4 leaf a verifier recomputes for a revealed segment:
+ * `BLAKE3(LEAF || BLAKE3(COMMIT || lp(content) || lp(blinding)))`, where
+ * `content = BLAKE3(CONTENT || lp(u32_be(segId)) || lp(bytes))`.
+ */
+export function v4RevealedLeaf(
+  segId: number,
+  contentBytes: Uint8Array,
+  blinding: Uint8Array,
+): Uint8Array {
+  const content = blake3(concatBytes(ascii(V4_CONTENT_DOMAIN), lp(u32be(segId)), lp(contentBytes)));
+  const commitment = blake3(concatBytes(ascii(V4_COMMIT_DOMAIN), lp(content), lp(blinding)));
+  return blake3(concatBytes(ascii(V4_LEAF_DOMAIN), commitment));
+}
+
+/** V4 fold: pad to 2^ceil(log2 N) with 32 zero bytes, `BLAKE3(NODE || l || r)`. */
+export function v4FoldRoot(leaves: Uint8Array[]): Uint8Array {
+  const n = leaves.length;
+  if (n < 2 || BigInt(n) > MAX_REDACTION_SEGMENTS) throw new Error("N out of [2, 2^16]: " + n);
+  let width = 1;
+  while (width < n) width *= 2;
+  let level = leaves.slice();
+  while (level.length < width) level.push(new Uint8Array(32));
+  while (level.length > 1) {
+    const next: Uint8Array[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      next.push(blake3(concatBytes(ascii(V4_NODE_DOMAIN), level[i], level[i + 1])));
+    }
+    level = next;
+  }
+  return level[0];
+}
+
 // ── crypto core (mirrors olympus_crypto::redaction) ──────────────────────────
 
 /**
@@ -348,7 +419,7 @@ function lastIndexOfBytes(haystack: Uint8Array, needle: Uint8Array): number {
  */
 type TextRunKind = "word-literal" | "word-hex" | "container";
 
-interface ArtifactSpan {
+export interface ArtifactSpan {
   segment_id: number;
   artifact_offset: number;
   artifact_length: number;
@@ -1220,7 +1291,7 @@ function xmlWordSpans(artifact: Uint8Array): ArtifactSpan[] {
   return spans;
 }
 
-function artifactSpans(
+export function artifactSpans(
   format: string,
   artifact: Uint8Array,
   segments: V3Segment[],
@@ -1304,16 +1375,18 @@ function validateRedactedBytes(
 /**
  * table_hash = BLAKE3(TABLE_V3 || for each seg: u32(id) || u8(redacted) ||
  *   u64(offset) || u64(length) || lp(label) || lp(redacted?leaf_hex:blinding_decimal)).
+ * V4 uses TABLE_V4 and the revealed row's blinding_hex.
  */
-export function tableHash(segments: V3Segment[]): Uint8Array {
-  const parts: Uint8Array[] = [ascii(TABLE_V3_PREFIX)];
+export function tableHash(segments: V3Segment[], version: BundleVersion = 3): Uint8Array {
+  const parts: Uint8Array[] = [ascii(version === 4 ? TABLE_V4_PREFIX : TABLE_V3_PREFIX)];
   for (const s of segments) {
     parts.push(u32be(s.segment_id));
     parts.push(new Uint8Array([s.redacted ? 0x01 : 0x00]));
     parts.push(u64be(s.artifact_offset));
     parts.push(u64be(s.artifact_length));
     parts.push(lp(ascii(s.label ?? "")));
-    const valueText = s.redacted ? (s.leaf_hex ?? "") : (s.blinding_decimal ?? "");
+    const blinding = version === 4 ? s.blinding_hex : s.blinding_decimal;
+    const valueText = s.redacted ? (s.leaf_hex ?? "") : (blinding ?? "");
     parts.push(lp(ascii(valueText)));
   }
   return blake3(concatBytes(...parts));
@@ -1325,9 +1398,10 @@ export function signingPayload(
   n: number,
   recipientDec: string,
   th: Uint8Array,
+  version: BundleVersion = 3,
 ): Uint8Array {
   return concatBytes(
-    ascii(BUNDLE_V3_PREFIX),
+    ascii(version === 4 ? BUNDLE_V4_PREFIX : BUNDLE_V3_PREFIX),
     lp(ascii(rootHex)),
     lp(ascii(format)),
     u32be(n),
@@ -1342,7 +1416,10 @@ export function nullifier(rootRaw32: Uint8Array, th: Uint8Array, recipientDec: s
 
 // ── bundle types (ADR-0030 §2; mirror the Rust serde shape) ──────────────────
 
-/** One segment row of a V3 bundle. */
+/** Bundle version: 3 (ADR-0030) or 4 (ADR-0048 step 7). */
+export type BundleVersion = 3 | 4;
+
+/** One segment row of a V3 or V4 bundle. */
 export interface V3Segment {
   segment_id: number;
   redacted: boolean;
@@ -1351,14 +1428,18 @@ export interface V3Segment {
   artifact_length: number;
   /** Present (and bound into the leaf) for `ooxml-part`. */
   label?: string;
-  /** Revealed segments only: decimal blinding so the recipient recomputes the leaf. */
+  /** Revealed V3 segments only: decimal blinding so the recipient recomputes the leaf. */
   blinding_decimal?: string;
+  /** Revealed V4 segments only: 64-char lowercase-hex blinding. */
+  blinding_hex?: string;
   /** Redacted segments only: the committed blinded leaf (64-char lowercase hex). */
   leaf_hex?: string;
 }
 
-/** A complete V3 redaction bundle. */
+/** A complete V3 or V4 redaction bundle. */
 export interface V3Bundle {
+  /** `4` for an ADR-0048 V4 bundle; absent (or `3`) for a V3 bundle. */
+  version?: number;
   /** 64-char lowercase hex of the committed variable-depth fold root. */
   original_root: string;
   /** Frozen segment-format tag. */
@@ -1397,6 +1478,36 @@ export function verifyV3(
   format: string,
   opts: VerifyV3Options = {},
 ): void {
+  verifyBundleAs(3, bundle, issuerPubkey, format, opts);
+}
+
+/**
+ * Full V4 verification (ADR-0048 step 7): the V3 checks with the BLAKE3 leaf,
+ * fold, table and payload. Throws on the FIRST failed check.
+ */
+export function verifyV4(
+  bundle: V3Bundle,
+  issuerPubkey: Uint8Array,
+  format: string,
+  opts: VerifyV3Options = {},
+): void {
+  verifyBundleAs(4, bundle, issuerPubkey, format, opts);
+}
+
+function verifyBundleAs(
+  version: BundleVersion,
+  bundle: V3Bundle,
+  issuerPubkey: Uint8Array,
+  format: string,
+  opts: VerifyV3Options,
+): void {
+  const isV4 = version === 4;
+  // V3 roots and leaves are BN254 field elements (< r); V4 ones are raw BLAKE3
+  // outputs.
+  const validRootOrLeaf = isV4 ? validHex32 : validLeafHex;
+  if (isV4 ? bundle.version !== 4 : bundle.version !== undefined && bundle.version !== 3) {
+    throw new Error(`bundle version mismatch: ${String(bundle.version)} != ${version}`);
+  }
   const verifyFold = opts.verifyFold !== false;
   const segs = bundle.segments;
   const n = bundle.segment_count;
@@ -1417,7 +1528,7 @@ export function verifyV3(
   if (!Array.isArray(segs) || segs.length !== n) {
     throw new Error("segment_count != segments.len()");
   }
-  if (!validRootHex(bundle.original_root)) {
+  if (!validRootOrLeaf(bundle.original_root)) {
     throw new Error("non-canonical original_root");
   }
   if (!validRecipient(bundle.recipient_id)) {
@@ -1457,13 +1568,29 @@ export function verifyV3(
       if (typeof s.leaf_hex !== "string") {
         throw new Error("redacted seg missing leaf_hex");
       }
-      if (!validLeafHex(s.leaf_hex)) {
+      if (!validRootOrLeaf(s.leaf_hex)) {
         throw new Error("non-canonical leaf_hex at seg " + s.segment_id);
       }
-      if (s.blinding_decimal !== undefined) {
+      if (s.blinding_decimal !== undefined || s.blinding_hex !== undefined) {
         throw new Error("redacted seg carries blinding");
       }
+    } else if (isV4) {
+      if (typeof s.blinding_hex !== "string") {
+        throw new Error("revealed seg missing blinding_hex");
+      }
+      if (!validHex32(s.blinding_hex)) {
+        throw new Error("non-canonical blinding_hex at seg " + s.segment_id);
+      }
+      if (s.blinding_decimal !== undefined) {
+        throw new Error("V4 seg carries blinding_decimal");
+      }
+      if (s.leaf_hex !== undefined) {
+        throw new Error("revealed seg carries leaf_hex");
+      }
     } else {
+      if (s.blinding_hex !== undefined) {
+        throw new Error("V3 seg carries blinding_hex");
+      }
       if (typeof s.blinding_decimal !== "string") {
         throw new Error("revealed seg missing blinding_decimal");
       }
@@ -1490,6 +1617,7 @@ export function verifyV3(
       artifactSpans(format, artifact, segs).map((span) => [span.segment_id, span]),
     );
     const leaves: bigint[] = [];
+    const leavesV4: Uint8Array[] = [];
     for (const s of segs) {
       const span = derived.get(s.segment_id);
       if (!span) throw new Error("bundle segment absent from artifact");
@@ -1507,20 +1635,25 @@ export function verifyV3(
       const slice = artifact.slice(off, off + len);
       if (s.redacted) {
         validateRedactedBytes(format, slice, s.label ?? "", span.kind);
-        leaves.push(bytesBEToBigInt(hexToBytes(s.leaf_hex as string)));
+        if (isV4) leavesV4.push(hexToBytes(s.leaf_hex as string));
+        else leaves.push(bytesBEToBigInt(hexToBytes(s.leaf_hex as string)));
       } else {
         const end = off + len;
         if (!Number.isSafeInteger(end) || end > artifact.length) {
           throw new Error("byte range outside artifact at seg " + s.segment_id);
         }
         const cb = revealedContentBytes(format, slice, s.label ?? "", span.kind, span.preimage);
-        const content = contentScalar(s.segment_id, cb);
-        const blinding = BigInt(s.blinding_decimal as string);
-        leaves.push(leafFrom(content, blinding));
+        if (isV4) {
+          leavesV4.push(v4RevealedLeaf(s.segment_id, cb, hexToBytes(s.blinding_hex as string)));
+        } else {
+          const content = contentScalar(s.segment_id, cb);
+          const blinding = BigInt(s.blinding_decimal as string);
+          leaves.push(leafFrom(content, blinding));
+        }
       }
     }
-    const root = variableDepthFold(leaves);
-    if (toHex32(root) !== bundle.original_root) {
+    const rootHex = isV4 ? bytesToHex(v4FoldRoot(leavesV4)) : toHex32(variableDepthFold(leaves));
+    if (rootHex !== bundle.original_root) {
       throw new Error("fold != original_root");
     }
   }
@@ -1529,8 +1662,8 @@ export function verifyV3(
   //    SOLELY from `segments`; the `table_hash_hex` field is a convenience hint,
   //    NOT authoritative — the signature over the recomputed payload is. So
   //    flipping a flag changes the recomputed table_hash and breaks the signature.
-  const th = tableHash(segs);
-  const payload = signingPayload(bundle.original_root, format, n, bundle.recipient_id, th);
+  const th = tableHash(segs, version);
+  const payload = signingPayload(bundle.original_root, format, n, bundle.recipient_id, th, version);
   const sig = hexToBytes(bundle.signature_hex);
   if (!ed25519.verify(sig, payload, issuerPubkey)) {
     throw new Error("Ed25519 signature invalid");
@@ -1560,6 +1693,33 @@ export function verifyRedactionBundleV3(
   try {
     const issuerPubkey = hexToBytes(issuerPubkeyHex.trim());
     verifyV3(bundle, issuerPubkey, format, { artifactBytes });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * Version-aware in-app verifier: runs the full V4 verification for a bundle
+ * stating `"version": 4` and the full V3 verification for one stating no
+ * version (or `3`). Any other version is refused. Errors are returned as
+ * `{ ok: false, reason }`.
+ */
+export function verifyRedactionBundle(
+  bundle: V3Bundle,
+  artifactBytes: Uint8Array,
+  issuerPubkeyHex: string,
+  format: string,
+): { ok: boolean; reason?: string } {
+  try {
+    const issuerPubkey = hexToBytes(issuerPubkeyHex.trim());
+    if (bundle.version === 4) {
+      verifyV4(bundle, issuerPubkey, format, { artifactBytes });
+    } else if (bundle.version === undefined || bundle.version === 3) {
+      verifyV3(bundle, issuerPubkey, format, { artifactBytes });
+    } else {
+      throw new Error("unsupported bundle version " + String(bundle.version));
+    }
     return { ok: true };
   } catch (e) {
     return { ok: false, reason: e instanceof Error ? e.message : String(e) };
