@@ -100,6 +100,34 @@ fn select_retry_groups(
     out
 }
 
+/// Update a group's backoff after one retry pass over it: a promotion
+/// clears it, and a pass that sent at least one request without
+/// promoting backs off further. A pass that sent nothing, because the
+/// round or per-peer fetch caps were spent, leaves the state as it was,
+/// so the group stays due for the next round instead of being
+/// penalised for requests it never made.
+fn record_retry_outcome(
+    retry: &mut RetryMap,
+    key: (String, String),
+    promoted: bool,
+    attempted: bool,
+    base_interval: Duration,
+    now: Instant,
+) {
+    if promoted {
+        retry.remove(&key);
+    } else if attempted {
+        let attempts = retry.get(&key).map(|state| state.attempts + 1).unwrap_or(1);
+        retry.insert(
+            key,
+            RetryState {
+                attempts,
+                next_due: now + backoff_delay(base_interval, attempts),
+            },
+        );
+    }
+}
+
 /// Drop backoff state for groups that are no longer pending. `live`
 /// must be the full set of pending groups, never a sample.
 fn prune_retry_state(retry: &mut RetryMap, live: &HashSet<(String, String)>) {
@@ -577,6 +605,7 @@ async fn retry_pending_proofs(
                 && p.pq_key_id_hex.as_deref() != Some(row.signer_key_id_hex.as_str())
         }));
         let mut promoted = false;
+        let mut attempted = false;
         for source in sources {
             if fetches >= MAX_PROOF_FETCHES_PER_ROUND
                 || fetches_per_peer.get(&source.id).copied().unwrap_or(0)
@@ -584,6 +613,7 @@ async fn retry_pending_proofs(
             {
                 continue;
             }
+            attempted = true;
             fetches += 1;
             *fetches_per_peer.entry(source.id).or_insert(0) += 1;
             let proof = match fetch_consistency_proof(
@@ -632,18 +662,14 @@ async fn retry_pending_proofs(
             }
         }
         let key = (row.signer_key_id_hex.clone(), row.shard_id.clone());
-        if promoted {
-            retry.remove(&key);
-        } else {
-            let attempts = retry.get(&key).map(|state| state.attempts + 1).unwrap_or(1);
-            retry.insert(
-                key,
-                RetryState {
-                    attempts,
-                    next_due: Instant::now() + backoff_delay(base_interval, attempts),
-                },
-            );
-        }
+        record_retry_outcome(
+            retry,
+            key,
+            promoted,
+            attempted,
+            base_interval,
+            Instant::now(),
+        );
     }
     Ok(())
 }
@@ -688,6 +714,7 @@ async fn retry_pending_witness(
                 && p.pq_key_id_hex.as_deref() != Some(row.signer_key_id_hex.as_str())
         }));
         let mut promoted = false;
+        let mut attempted = false;
         for source in sources {
             if fetches >= MAX_PROOF_FETCHES_PER_ROUND
                 || fetches_per_peer.get(&source.id).copied().unwrap_or(0)
@@ -695,6 +722,7 @@ async fn retry_pending_witness(
             {
                 continue;
             }
+            attempted = true;
             fetches += 1;
             *fetches_per_peer.entry(source.id).or_insert(0) += 1;
             let pulled =
@@ -741,18 +769,14 @@ async fn retry_pending_witness(
             }
         }
         let key = (row.signer_key_id_hex.clone(), row.shard_id.clone());
-        if promoted {
-            retry.remove(&key);
-        } else {
-            let attempts = retry.get(&key).map(|state| state.attempts + 1).unwrap_or(1);
-            retry.insert(
-                key,
-                RetryState {
-                    attempts,
-                    next_due: Instant::now() + backoff_delay(base_interval, attempts),
-                },
-            );
-        }
+        record_retry_outcome(
+            retry,
+            key,
+            promoted,
+            attempted,
+            base_interval,
+            Instant::now(),
+        );
     }
     Ok(())
 }
@@ -849,6 +873,38 @@ mod tests {
         let live: HashSet<_> = [key("a")].into_iter().collect();
         prune_retry_state(&mut retry, &live);
         assert!(!retry.contains_key(&key("b")), "gone groups are pruned");
+    }
+
+    #[test]
+    fn retry_backs_off_only_after_a_request_was_sent() {
+        let base = Duration::from_secs(10);
+        let now = Instant::now();
+        let key = ("signer".to_owned(), "shard".to_owned());
+        let mut retry = RetryMap::new();
+
+        // Every source was over a fetch cap: nothing was sent, so the
+        // group gets no backoff and stays due next round.
+        record_retry_outcome(&mut retry, key.clone(), false, false, base, now);
+        assert!(!retry.contains_key(&key));
+
+        record_retry_outcome(&mut retry, key.clone(), false, true, base, now);
+        let state = retry[&key];
+        assert_eq!(state.attempts, 1);
+        assert_eq!(state.next_due, now + base);
+
+        // A later capped-out pass leaves the existing backoff untouched.
+        let later = now + Duration::from_secs(60);
+        record_retry_outcome(&mut retry, key.clone(), false, false, base, later);
+        let state = retry[&key];
+        assert_eq!(state.attempts, 1);
+        assert_eq!(state.next_due, now + base);
+
+        record_retry_outcome(&mut retry, key.clone(), false, true, base, later);
+        assert_eq!(retry[&key].attempts, 2);
+        assert_eq!(retry[&key].next_due, later + base * 2);
+
+        record_retry_outcome(&mut retry, key.clone(), true, true, base, later);
+        assert!(!retry.contains_key(&key));
     }
 
     #[test]
