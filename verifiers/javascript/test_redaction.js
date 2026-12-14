@@ -22,6 +22,12 @@
  * Poseidon comes from the local circom-compatible shim; Pedersen from
  * verifier.js (the existing cross-checked Baby Jubjub code). BLAKE3 from
  * @noble/hashes. Ed25519 from @noble/curves.
+ *
+ * V4 (ADR-0048 step 7) keeps the same bundle shape, segmenters and checks and
+ * swaps the commitment for BLAKE3 (`redaction_v4.js`): a revealed row carries a
+ * 64-hex `blinding_hex`, the fold pads with 32 zero bytes, and the table and
+ * signed payload use the `:V4` domains. A row carrying the other version's
+ * blinding field is refused.
  */
 "use strict";
 
@@ -32,12 +38,15 @@ const { blake3 } = require("@noble/hashes/blake3.js");
 const { ed25519 } = require("@noble/curves/ed25519.js");
 const { buildPoseidon } = require("./circom_compat.js");
 const { pedersenCommit } = require("./verifier.js");
+const v4 = require("./redaction_v4.js");
 
 const OBJ_DOMAIN = "OLY:REDACTION:OBJ:V1";
 const BLIND_PREFIX = "OLY:REDACTION:BLIND:V1";
 const BUNDLE_V3_PREFIX = "OLY:REDACTION_BUNDLE:V3";
 const TABLE_V3_PREFIX = "OLY:REDACTION:TABLE:V3";
 const NULLIFIER_V1_PREFIX = "OLY:REDACTION:NULLIFIER:V1";
+const BUNDLE_V4_PREFIX = v4.DOMAINS.bundle;
+const TABLE_V4_PREFIX = v4.DOMAINS.table;
 
 // Baby Jubjub prime-order subgroup order `l` (blinding scalars live in [0, l)).
 const BJJ_L = 2736030358979909402780800718157159386076813972158567259200215660948447373041n;
@@ -149,6 +158,10 @@ function validLeafHex(s) {
 /** original_root: exactly 64 lowercase-hex chars and < r. */
 function validRootHex(s) {
   return validLeafHex(s);
+}
+/** V4 root, leaf and blinding: exactly 64 lowercase-hex chars, any value. */
+function validHex32(s) {
+  return typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 }
 
 // ── crypto core (mirrors olympus_crypto::redaction) ──────────────────────────
@@ -1174,23 +1187,25 @@ function validateRedactedBytes(format, slice, label = "", kind) {
 
 // table_hash = BLAKE3(TABLE_V3 || for each seg: u32(id) || u8(redacted) ||
 //   u64(offset) || u64(length) || lp(label) || lp(redacted?leaf_hex:blinding_decimal))
-function tableHash(segments) {
-  const parts = [Buffer.from(TABLE_V3_PREFIX, "ascii")];
+// V4 uses TABLE_V4 and the revealed row's blinding_hex.
+function tableHash(segments, version = 3) {
+  const parts = [Buffer.from(version === 4 ? TABLE_V4_PREFIX : TABLE_V3_PREFIX, "ascii")];
   for (const s of segments) {
     parts.push(u32be(s.segment_id));
     parts.push(Buffer.from([s.redacted ? 0x01 : 0x00]));
     parts.push(u64be(s.artifact_offset));
     parts.push(u64be(s.artifact_length));
     parts.push(lp(Buffer.from(s.label || "", "utf8")));
-    const valueText = s.redacted ? s.leaf_hex : s.blinding_decimal;
+    const blinding = version === 4 ? s.blinding_hex : s.blinding_decimal;
+    const valueText = s.redacted ? s.leaf_hex : blinding;
     parts.push(lp(Buffer.from(valueText, "ascii")));
   }
   return Buffer.from(blake3(Buffer.concat(parts)));
 }
 
-function signingPayload(rootHex, format, n, recipientDec, th) {
+function signingPayload(rootHex, format, n, recipientDec, th, version = 3) {
   return Buffer.concat([
-    Buffer.from(BUNDLE_V3_PREFIX, "ascii"),
+    Buffer.from(version === 4 ? BUNDLE_V4_PREFIX : BUNDLE_V3_PREFIX, "ascii"),
     lp(Buffer.from(rootHex, "ascii")),
     lp(Buffer.from(format, "ascii")),
     u32be(n),
@@ -1218,6 +1233,19 @@ function nullifier(rootRaw32, th, recipientDec) {
  * false (its original_root is a fixed layout anchor, not a fold of the segments).
  */
 function verifyV3(bundle, crypto, issuerPubkey, format, opts = {}) {
+  verifyBundle(bundle, crypto, issuerPubkey, format, { ...opts, version: 3 });
+}
+
+/** Full V4 verification (ADR-0048 step 7). It needs no Poseidon/Pedersen state. */
+function verifyV4(bundle, issuerPubkey, format, opts = {}) {
+  verifyBundle(bundle, null, issuerPubkey, format, { ...opts, version: 4 });
+}
+
+function verifyBundle(bundle, crypto, issuerPubkey, format, opts) {
+  const version = opts.version;
+  if (version !== 3 && version !== 4) throw new Error("unknown bundle version");
+  const isV4 = version === 4;
+  const validRootOrLeaf = isV4 ? validHex32 : validLeafHex;
   const verifyFold = opts.verifyFold !== false;
   const artifactHex = bundle.artifact_hex;
   const segs = bundle.segments;
@@ -1236,7 +1264,7 @@ function verifyV3(bundle, crypto, issuerPubkey, format, opts = {}) {
   if (!Array.isArray(segs) || segs.length !== n) {
     throw new Error("segment_count != segments.len()");
   }
-  if (!validRootHex(bundle.original_root)) throw new Error("non-canonical original_root");
+  if (!validRootOrLeaf(bundle.original_root)) throw new Error("non-canonical original_root");
   if (!validRecipient(bundle.recipient_id)) throw new Error("non-canonical recipient_id");
 
   const ooxml = format === "ooxml-part";
@@ -1266,10 +1294,18 @@ function verifyV3(bundle, crypto, issuerPubkey, format, opts = {}) {
     // optional-field correctness + canonical-form rejects
     if (s.redacted) {
       if (typeof s.leaf_hex !== "string") throw new Error("redacted seg missing leaf_hex");
-      if (!validLeafHex(s.leaf_hex))
+      if (!validRootOrLeaf(s.leaf_hex))
         throw new Error("non-canonical leaf_hex at seg " + s.segment_id);
-      if (s.blinding_decimal !== undefined) throw new Error("redacted seg carries blinding");
+      if (s.blinding_decimal !== undefined || s.blinding_hex !== undefined)
+        throw new Error("redacted seg carries blinding");
+    } else if (isV4) {
+      if (s.blinding_decimal !== undefined) throw new Error("V4 seg carries blinding_decimal");
+      if (typeof s.blinding_hex !== "string") throw new Error("revealed seg missing blinding_hex");
+      if (!validHex32(s.blinding_hex))
+        throw new Error("non-canonical blinding_hex at seg " + s.segment_id);
+      if (s.leaf_hex !== undefined) throw new Error("revealed seg carries leaf_hex");
     } else {
+      if (s.blinding_hex !== undefined) throw new Error("V3 seg carries blinding_hex");
       if (typeof s.blinding_decimal !== "string")
         throw new Error("revealed seg missing blinding_decimal");
       if (!validBlinding(s.blinding_decimal))
@@ -1304,7 +1340,10 @@ function verifyV3(bundle, crypto, issuerPubkey, format, opts = {}) {
       const slice = artifact.slice(off, off + len);
       if (s.redacted) {
         validateRedactedBytes(format, slice, s.label || "", span.kind);
-        leaves.push(bytesBEToBigInt(hexToBuf(s.leaf_hex)));
+        leaves.push(isV4 ? hexToBuf(s.leaf_hex) : bytesBEToBigInt(hexToBuf(s.leaf_hex)));
+      } else if (isV4) {
+        const cb = revealedContentBytes(format, slice, s.label || "", span.kind, span.preimage);
+        leaves.push(v4.revealedLeaf(s.segment_id, cb, hexToBuf(s.blinding_hex)));
       } else {
         const cb = revealedContentBytes(format, slice, s.label || "", span.kind, span.preimage);
         const content = crypto.contentScalar(s.segment_id, cb);
@@ -1312,8 +1351,10 @@ function verifyV3(bundle, crypto, issuerPubkey, format, opts = {}) {
         leaves.push(crypto.leafFrom(content, blinding));
       }
     }
-    const root = crypto.variableDepthFold(leaves);
-    if (toHex32(root) !== bundle.original_root) {
+    const rootHex = isV4
+      ? Buffer.from(v4.foldRoot(leaves)).toString("hex")
+      : toHex32(crypto.variableDepthFold(leaves));
+    if (rootHex !== bundle.original_root) {
       throw new Error("fold != original_root");
     }
   }
@@ -1324,8 +1365,8 @@ function verifyV3(bundle, crypto, issuerPubkey, format, opts = {}) {
   //    convenience hint, NOT authoritative — the signature over the recomputed
   //    payload is. (So flipping a flag changes the recomputed table_hash and
   //    breaks the signature, per RT-1.)
-  const th = tableHash(segs);
-  const payload = signingPayload(bundle.original_root, format, n, bundle.recipient_id, th);
+  const th = tableHash(segs, version);
+  const payload = signingPayload(bundle.original_root, format, n, bundle.recipient_id, th, version);
   const sig = hexToBuf(bundle.signature_hex);
   // Strict RFC 8032 acceptance (`zip215: false`) to match the Rust side's
   // `verify_strict` — the @noble/curves default is cofactored/ZIP-215.
@@ -1870,7 +1911,180 @@ async function main() {
     checks++;
   }
 
-  console.log(`PASS test_redaction.js — ${checks} checks (ADR-0030 V3 signed-Merkle redaction)`);
+  // V4 (ADR-0048 step 7): the BLAKE3 commitment through the same checks.
+  {
+    // 1. The shared V4 bundles: this file's table and payload encoders, with
+    //    the V4 domains, reproduce the producer's bytes.
+    const v4d = JSON.parse(
+      fs.readFileSync(
+        path.join(__dirname, "..", "test_vectors", "redaction_v4_vectors.json"),
+        "utf8",
+      ),
+    );
+    assert.strictEqual(v4d.domains.table, TABLE_V4_PREFIX, "V4 table tag mismatch");
+    assert.strictEqual(v4d.domains.bundle, BUNDLE_V4_PREFIX, "V4 bundle tag mismatch");
+    for (const vb of v4d.bundles) {
+      const segs = vb.segments.map((r) => ({
+        segment_id: r.segment_id,
+        redacted: r.redacted,
+        artifact_offset: r.artifact_offset,
+        artifact_length: r.artifact_length,
+        label: r.label,
+        ...(r.redacted ? { leaf_hex: r.leaf } : { blinding_hex: r.blinding }),
+      }));
+      const th = tableHash(segs, 4);
+      assert.strictEqual(th.toString("hex"), vb.table_hash, `${vb.note}: V4 table_hash`);
+      const payload = signingPayload(
+        vb.original_root,
+        vb.format,
+        segs.length,
+        vb.recipient_id,
+        th,
+        4,
+      );
+      assert.strictEqual(payload.toString("hex"), vb.signing_message_hex, `${vb.note}: payload`);
+      assert.strictEqual(
+        nullifier(hexToBuf(vb.original_root), th, vb.recipient_id).toString("hex"),
+        vb.nullifier,
+        `${vb.note}: nullifier`,
+      );
+      checks++;
+    }
+
+    // 2. Re-commit a real artifact of every format under V4, sign it with a
+    //    test key, and verify end to end. The byte-span formats come from the
+    //    shared V3 vectors; the word formats from their producer-generated files.
+    const sk = new Uint8Array(32).fill(0x24);
+    const vk = ed25519.getPublicKey(sk);
+    const td = JSON.parse(
+      fs.readFileSync(
+        path.join(__dirname, "../test_vectors/redaction_textrun_vectors.json"),
+        "utf8",
+      ),
+    );
+    const xd = JSON.parse(fs.readFileSync(XML_VECTORS_PATH, "utf8"));
+    const toV4 = (v3) => {
+      const b = JSON.parse(JSON.stringify(v3));
+      const artifact = hexToBuf(b.artifact_hex);
+      const spans = new Map(
+        artifactSpans(b.format, artifact, b.segments).map((sp) => [sp.segment_id, sp]),
+      );
+      const leaves = [];
+      for (const seg of b.segments) {
+        const sp = spans.get(seg.segment_id);
+        if (seg.redacted) {
+          const leafBytes = Buffer.from(blake3(u32be(seg.segment_id)));
+          seg.leaf_hex = leafBytes.toString("hex");
+          leaves.push(leafBytes);
+        } else {
+          const off = Number(sp.artifact_offset);
+          const slice = artifact.slice(off, off + Number(sp.artifact_length));
+          const cb = revealedContentBytes(b.format, slice, seg.label || "", sp.kind, sp.preimage);
+          const blinding = Buffer.from(
+            blake3(Buffer.concat([u32be(seg.segment_id), Buffer.from([7, 7, 7, 7])])),
+          );
+          delete seg.blinding_decimal;
+          seg.blinding_hex = blinding.toString("hex");
+          leaves.push(v4.revealedLeaf(seg.segment_id, cb, blinding));
+        }
+      }
+      b.original_root = Buffer.from(v4.foldRoot(leaves)).toString("hex");
+      const th = tableHash(b.segments, 4);
+      const payload = signingPayload(
+        b.original_root,
+        b.format,
+        b.segment_count,
+        b.recipient_id,
+        th,
+        4,
+      );
+      b.signature_hex = Buffer.from(ed25519.sign(payload, sk)).toString("hex");
+      b.nullifier = nullifier(hexToBuf(b.original_root), th, b.recipient_id).toString("hex");
+      delete b.table_hash_hex;
+      return b;
+    };
+    const v4Bundles = ["pdf-object", "pdf-xref-stream", "ooxml-part", "text-line"]
+      .map((f) => data.format_bundles[f])
+      .concat([td.bundle, xd.cases[0].bundle])
+      .map(toV4);
+    for (const b of v4Bundles) {
+      verifyV4(b, vk, b.format);
+      checks++;
+    }
+
+    // 3. Tampering and mixed versions are refused.
+    const base = v4Bundles.find((b) => b.format === "text-line");
+    const revealed = base.segments.findIndex((seg) => !seg.redacted);
+    const hidden = base.segments.findIndex((seg) => seg.redacted);
+    assert.ok(revealed >= 0 && hidden >= 0, "text-line V4 bundle has both kinds of row");
+    const mutate = (fn) => {
+      const b = JSON.parse(JSON.stringify(base));
+      fn(b);
+      return b;
+    };
+    const mustReject = (b, pattern, why, verify = (x) => verifyV4(x, vk, x.format)) => {
+      assert.throws(() => verify(b), pattern, why);
+      checks++;
+    };
+    mustReject(
+      mutate((b) => (b.segments[revealed].blinding_hex = "00".repeat(32))),
+      /fold != original_root/,
+      "wrong blinding",
+    );
+    mustReject(
+      mutate((b) => (b.segments[hidden].leaf_hex = "01".repeat(32))),
+      /fold != original_root/,
+      "wrong hidden leaf",
+    );
+    mustReject(
+      mutate((b) => (b.segments[revealed].blinding_decimal = "1")),
+      /V4 seg carries blinding_decimal/,
+      "decimal blinding on a V4 row",
+    );
+    mustReject(
+      mutate((b) => (b.segments[revealed].blinding_hex = "A".repeat(64))),
+      /non-canonical blinding_hex/,
+      "uppercase blinding",
+    );
+    mustReject(
+      mutate((b) => delete b.segments[revealed].blinding_hex),
+      /revealed seg missing blinding_hex/,
+      "missing blinding",
+    );
+    mustReject(
+      mutate((b) => (b.segments[hidden].blinding_hex = "00".repeat(32))),
+      /redacted seg carries blinding/,
+      "blinding on a hidden row",
+    );
+    mustReject(base, /revealed seg missing blinding_decimal/, "V4 bundle read as V3", (x) =>
+      verifyV3(x, crypto, vk, x.format),
+    );
+    mustReject(
+      mutate((b) => {
+        const th = tableHash(b.segments, 3);
+        const payload = signingPayload(
+          b.original_root,
+          b.format,
+          b.segment_count,
+          b.recipient_id,
+          th,
+          3,
+        );
+        b.signature_hex = Buffer.from(ed25519.sign(payload, sk)).toString("hex");
+      }),
+      /Ed25519 signature invalid/,
+      "V3-domain signature",
+    );
+    const v3 = JSON.parse(JSON.stringify(data.format_bundles["text-line"]));
+    v3.segments.find((seg) => !seg.redacted).blinding_hex = "00".repeat(32);
+    mustReject(v3, /V3 seg carries blinding_hex/, "hex blinding on a V3 row", (x) =>
+      verifyV3(x, crypto, issuerPubkey, x.format),
+    );
+  }
+
+  console.log(
+    `PASS test_redaction.js — ${checks} checks (ADR-0030 V3 and ADR-0048 V4 signed-Merkle redaction)`,
+  );
 }
 
 main().catch((e) => {
