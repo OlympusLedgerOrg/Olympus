@@ -49,6 +49,25 @@ operators using a hardware-backed EV or modern OV service must configure
 Tauri's custom `signCommand` for that provider and retain the same post-build
 signature and timestamp checks.
 
+Tagged macOS builds fail closed the same way. Both macOS legs refuse to build
+unless every Apple credential is set, and the workflow verifies what it
+uploads before the artifacts leave the runner:
+
+- `APPLE_CERTIFICATE` secret: base64-encoded Developer ID Application
+  certificate (`.p12`), with `APPLE_CERTIFICATE_PASSWORD`.
+- `APPLE_ID` and `APPLE_PASSWORD` secrets: the Apple ID and app-specific
+  password used for notarization.
+- `APPLE_TEAM_ID` secret: the 10-character team identifier the signature must
+  carry.
+
+`scripts/verify-macos-signing.sh` extracts the app from the updater
+`.app.tar.gz` and mounts the `.dmg`, then requires each app to pass
+`codesign --verify --deep --strict`, to be signed by a Developer ID
+Application certificate whose `TeamIdentifier` is `APPLE_TEAM_ID`, to use the
+hardened runtime, to be assessed by Gatekeeper as `Notarized Developer ID`,
+and to pass `xcrun stapler validate`. Builds that are not on a release tag stay
+unsigned, as before.
+
 Verify downloaded release assets locally:
 
 ```bash
