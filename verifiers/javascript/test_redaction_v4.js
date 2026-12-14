@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// The JavaScript redaction V4 port must reproduce every opening, fold and
+// bundle in the shared ADR-0048 step 7 vectors, and reject the tampered ones.
+"use strict";
+
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const r = require("./redaction_v4.js");
+
+const v = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "../test_vectors/redaction_v4_vectors.json"), "utf8"),
+);
+const hx = (u) => Buffer.from(u).toString("hex");
+const bytes = (h) => Uint8Array.from(Buffer.from(h, "hex"));
+
+assert.deepStrictEqual(v.domains, r.DOMAINS);
+assert.strictEqual(v.min_segments, r.MIN_SEGMENTS);
+assert.strictEqual(v.max_segments, r.MAX_SEGMENTS);
+
+const secret = bytes(v.blind_secret);
+const doc = bytes(v.content_hash);
+for (const o of v.openings) {
+  const content = r.contentDigest(o.segment_id, bytes(o.bytes_hex));
+  assert.strictEqual(hx(content), o.content, `content ${o.segment_id}`);
+  const blinding = r.deriveBlinding(secret, doc, o.segment_id);
+  assert.strictEqual(hx(blinding), o.blinding, `blinding ${o.segment_id}`);
+  const c = r.commitment(content, blinding);
+  assert.strictEqual(hx(c), o.commitment, `commitment ${o.segment_id}`);
+  assert.strictEqual(hx(r.leaf(c)), o.leaf, `leaf ${o.segment_id}`);
+}
+
+for (const f of v.folds) {
+  assert.strictEqual(r.treeDepth(f.n), f.depth, `depth ${f.n}`);
+  assert.strictEqual(hx(r.foldRoot(f.leaves.map(bytes))), f.root, `root ${f.n}`);
+}
+assert.throws(() => r.foldRoot([]), RangeError);
+assert.throws(() => r.foldRoot([new Uint8Array(32)]), RangeError);
+
+function replay(b) {
+  const leaves = [];
+  const rows = [];
+  for (const s of b.segments) {
+    const value = s.redacted ? s.leaf : s.blinding;
+    leaves.push(
+      s.redacted
+        ? bytes(s.leaf)
+        : r.revealedLeaf(s.segment_id, bytes(s.bytes_hex), bytes(s.blinding)),
+    );
+    rows.push({
+      segmentId: s.segment_id,
+      redacted: s.redacted,
+      artifactOffset: s.artifact_offset,
+      artifactLength: s.artifact_length,
+      label: new TextEncoder().encode(s.label),
+      valueHex: value,
+    });
+  }
+  return { root: r.foldRoot(leaves), table: r.tableHashV4(rows) };
+}
+
+for (const b of v.bundles) {
+  const { root, table } = replay(b);
+  assert.strictEqual(hx(root), b.original_root, b.note);
+  assert.strictEqual(hx(table), b.table_hash, b.note);
+  const msg = r.signingMessageV4(
+    b.original_root,
+    b.format,
+    b.segments.length,
+    b.recipient_id,
+    table,
+  );
+  assert.strictEqual(hx(msg), b.signing_message_hex, b.note);
+  assert.strictEqual(hx(r.redactionNullifier(root, table, b.recipient_id)), b.nullifier, b.note);
+}
+
+for (const b of v.negative_bundles) {
+  assert.strictEqual(b.expect, "root_mismatch");
+  assert.notStrictEqual(hx(replay(b).root), b.original_root, b.note);
+}
+
+console.log(
+  `redaction v4 vectors: ${v.openings.length} openings, ${v.folds.length} folds, ` +
+    `${v.bundles.length} bundles, ${v.negative_bundles.length} negatives ok`,
+);

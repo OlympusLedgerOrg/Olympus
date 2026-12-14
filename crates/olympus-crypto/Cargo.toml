@@ -133,6 +133,10 @@ name = "gen_redaction_vectors"
 required-features = [ "redaction", "container" ]
 
 [[example]]
+name = "gen_redaction_v4_vectors"
+required-features = [ "redaction-v4" ]
+
+[[example]]
 name = "gen_snapshot_vectors"
 required-features = [ "snapshot" ]
 
