@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const { verifyCheckpointPq, verifySlhDsaSha2_256s } = require("@olympus/verifier/slh-dsa");
 const checkpoint = require("../test_vectors/checkpoint_pq_v1.json");
-const { hybrid, nist } = require("../test_vectors/slh_dsa_sha2_256s_vectors.json");
+const { hybrid, nist, pq_only } = require("../test_vectors/slh_dsa_sha2_256s_vectors.json");
 
 function flipFirstByte(bytes) {
   const mutated = Buffer.from(bytes);
@@ -15,10 +15,16 @@ function flipFirstByte(bytes) {
 const hybridLeg = hybrid.envelope.signatures.find((leg) => leg.algorithm === "slh-dsa-sha2-256s");
 assert.ok(hybridLeg);
 assert.equal(Buffer.from(hybrid.context, "hex").toString(), "OLY:SIGNATURE-ENVELOPE:V3");
+assert.equal(pq_only.envelope.suite, "slh-dsa-sha2-256s");
+assert.equal(pq_only.envelope.signatures.length, 1);
+const pqOnlyLeg = pq_only.envelope.signatures[0];
+assert.equal(pqOnlyLeg.algorithm, "slh-dsa-sha2-256s");
+assert.equal(pq_only.context, hybrid.context);
 
 for (const [name, vector, leg] of [
   ["NIST ACVP tg23/tc309", nist, nist],
   ["Olympus hybrid envelope", hybrid, hybridLeg],
+  ["Olympus SLH-DSA-only envelope", pq_only, pqOnlyLeg],
 ]) {
   const key = Buffer.from(leg.public_key, "hex");
   const message = Buffer.from(vector.message, "hex");

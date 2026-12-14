@@ -61,6 +61,17 @@ audits an ML-DSA implementation. Production consumers should use
 `ClassicalRequired` unless an experimental PQC build explicitly requires the
 hybrid leg.
 
+### SLH-DSA-only suite (`slh-dsa` feature, 2026-12-14)
+
+ADR-0048 step 5 adds a third suite, `slh-dsa-sha2-256s`, with one
+SLH-DSA-SHA2-256s leg and no Ed25519 leg. The leg signs the same v3 envelope
+message under the same FIPS 205 context as the hybrid leg, but with the hedged
+variant: `sign_slh_dsa_sha2_256s` takes a fresh 32-byte randomizer from the
+caller. `verify_slh_dsa_with_key` checks it against a pinned public key and
+refuses every other suite; `verify_classical` and `verify_hybrid_with_keys`
+report its Ed25519 leg missing. The descriptor is not experimental. Nothing
+emits the suite yet: dataset headers adopt it in a later change.
+
 ### ML-DSA-65 leg (`ml-dsa` feature, 2026-11-30)
 
 > **Replaced by ADR-0046.** The ML-DSA-65 leg described in this section was

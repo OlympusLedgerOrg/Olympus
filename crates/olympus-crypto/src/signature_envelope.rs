@@ -67,6 +67,10 @@ pub enum SignatureSuite {
     Ed25519,
     #[serde(rename = "hybrid-ed25519-slh-dsa-sha2-256s")]
     HybridEd25519SlhDsaSha2_256s,
+    /// SLH-DSA only (ADR-0048 step 5): no classical leg. Verify it with
+    /// [`SignatureEnvelopeV3::verify_slh_dsa_with_key`].
+    #[serde(rename = "slh-dsa-sha2-256s")]
+    SlhDsaSha2_256s,
 }
 
 impl SignatureSuite {
@@ -78,6 +82,7 @@ impl SignatureSuite {
         match self {
             Self::Ed25519 => "ed25519",
             Self::HybridEd25519SlhDsaSha2_256s => "hybrid-ed25519-slh-dsa-sha2-256s",
+            Self::SlhDsaSha2_256s => "slh-dsa-sha2-256s",
         }
     }
 
@@ -96,8 +101,22 @@ impl SignatureSuite {
                 ],
                 experimental: true,
             },
+            Self::SlhDsaSha2_256s => SuiteDescriptor {
+                suite: self,
+                algorithms: vec![SignatureAlgorithm::SlhDsaSha2_256s],
+                experimental: false,
+            },
         }
     }
+}
+
+/// What [`SignatureEnvelopeV3::verify_slh_dsa_with_key`] returns: an
+/// SLH-DSA-only envelope has no Ed25519 key to report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedSlhDsaEnvelope {
+    pub suite: SignatureSuite,
+    pub domain_separator: DomainSeparator,
+    pub payload_digest: [u8; 32],
 }
 
 /// Human/auditor-readable suite metadata.
@@ -342,6 +361,93 @@ impl SignatureEnvelopeV3 {
                 },
             ],
         })
+    }
+
+    /// Build an SLH-DSA-only (`slh-dsa-sha2-256s`) envelope. The single leg
+    /// signs the v3 envelope message under [`SLH_DSA_SHA2_256S_CONTEXT`] with
+    /// the hedged FIPS 205 variant: pass fresh OS randomness as `randomizer`
+    /// for every signature (ADR-0048 step 5).
+    #[cfg(feature = "slh-dsa")]
+    pub fn sign_slh_dsa_sha2_256s(
+        domain_separator: DomainSeparator,
+        payload_digest: [u8; 32],
+        slh_dsa_key: &SlhDsaSigningKey,
+        randomizer: &[u8; 32],
+    ) -> Result<Self, SlhDsaSigningError> {
+        let descriptor = SignatureSuite::SlhDsaSha2_256s.descriptor();
+        let message = signature_envelope_message(
+            &domain_separator,
+            &payload_digest,
+            descriptor.suite,
+            &descriptor.algorithms,
+        );
+        let signature = slh_dsa_key.sign_hedged(&message, SLH_DSA_SHA2_256S_CONTEXT, randomizer)?;
+        Ok(Self {
+            schema: SIGNATURE_ENVELOPE_V3_SCHEMA.to_owned(),
+            suite: SignatureSuite::SlhDsaSha2_256s,
+            domain_separator,
+            payload_digest,
+            signatures: vec![SignatureComponent {
+                algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                public_key: slh_dsa_key.public_key_bytes(),
+                signature,
+            }],
+        })
+    }
+
+    /// Verify an SLH-DSA-only envelope against a public key the caller
+    /// resolved from an authenticated key directory. The carried key is
+    /// compared with the trusted one before its signature is checked, as for
+    /// the hybrid post-quantum leg. Any other suite is rejected with
+    /// `UnexpectedSignature`, so a hybrid or classical envelope is never
+    /// accepted here. Without the `slh-dsa` feature this fails closed with
+    /// `UnsupportedAlgorithm`.
+    pub fn verify_slh_dsa_with_key(
+        &self,
+        trusted_slh_dsa_public_key: &[u8],
+    ) -> Result<VerifiedSlhDsaEnvelope, SignatureEnvelopeError> {
+        self.validate_shape()?;
+        if self.suite != SignatureSuite::SlhDsaSha2_256s {
+            let algorithm = self
+                .signatures
+                .first()
+                .map_or(SignatureAlgorithm::Ed25519, |c| c.algorithm);
+            return Err(SignatureEnvelopeError::UnexpectedSignature {
+                suite: self.suite,
+                algorithm,
+            });
+        }
+        let pq = self.component(SignatureAlgorithm::SlhDsaSha2_256s).ok_or(
+            SignatureEnvelopeError::MissingSignature(SignatureAlgorithm::SlhDsaSha2_256s),
+        )?;
+        #[cfg(feature = "slh-dsa")]
+        {
+            if pq.public_key.as_slice() != trusted_slh_dsa_public_key {
+                return Err(SignatureEnvelopeError::VerificationFailed(
+                    SignatureAlgorithm::SlhDsaSha2_256s,
+                ));
+            }
+            let descriptor = self.suite.descriptor();
+            let message = signature_envelope_message(
+                &self.domain_separator,
+                &self.payload_digest,
+                descriptor.suite,
+                &descriptor.algorithms,
+            );
+            verify_slh_dsa_component(pq, &message)?;
+            Ok(VerifiedSlhDsaEnvelope {
+                suite: self.suite,
+                domain_separator: self.domain_separator.clone(),
+                payload_digest: self.payload_digest,
+            })
+        }
+        #[cfg(not(feature = "slh-dsa"))]
+        {
+            let _ = (pq, trusted_slh_dsa_public_key);
+            Err(SignatureEnvelopeError::UnsupportedAlgorithm(
+                SignatureAlgorithm::SlhDsaSha2_256s,
+            ))
+        }
     }
 
     /// Verify both legs of a hybrid envelope against public keys the caller
@@ -796,6 +902,86 @@ mod tests {
             ]
         );
         assert!(hybrid.experimental);
+
+        assert_eq!(
+            SignatureSuite::SlhDsaSha2_256s.wire_name(),
+            "slh-dsa-sha2-256s"
+        );
+        let pq_only = SignatureSuite::SlhDsaSha2_256s.descriptor();
+        assert_eq!(pq_only.suite, SignatureSuite::SlhDsaSha2_256s);
+        assert_eq!(
+            pq_only.algorithms,
+            vec![SignatureAlgorithm::SlhDsaSha2_256s]
+        );
+        assert!(!pq_only.experimental);
+        assert_eq!(
+            serde_json::to_value(SignatureSuite::SlhDsaSha2_256s).unwrap(),
+            serde_json::json!("slh-dsa-sha2-256s")
+        );
+    }
+
+    /// An SLH-DSA-only envelope has no Ed25519 leg, so the classical entry
+    /// point reports it missing rather than accepting the envelope.
+    #[test]
+    fn a_pq_only_envelope_is_never_classically_verified() {
+        let envelope = SignatureEnvelopeV3 {
+            schema: SIGNATURE_ENVELOPE_V3_SCHEMA.to_owned(),
+            suite: SignatureSuite::SlhDsaSha2_256s,
+            domain_separator: domain(),
+            payload_digest: [0x11; 32],
+            signatures: vec![SignatureComponent {
+                algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                public_key: vec![0; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN],
+                signature: vec![0; SLH_DSA_SHA2_256S_SIGNATURE_LEN],
+            }],
+        };
+        assert_eq!(
+            envelope.verify_classical(),
+            Err(SignatureEnvelopeError::MissingSignature(
+                SignatureAlgorithm::Ed25519
+            ))
+        );
+        assert_eq!(
+            envelope.verify_hybrid_with_keys(&[0; 32], &[0; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]),
+            Err(SignatureEnvelopeError::MissingSignature(
+                SignatureAlgorithm::Ed25519
+            ))
+        );
+        let mut with_ed = envelope.clone();
+        with_ed.signatures.push(SignatureComponent {
+            algorithm: SignatureAlgorithm::Ed25519,
+            public_key: vec![0; 32],
+            signature: vec![0; 64],
+        });
+        assert_eq!(
+            with_ed.verify_slh_dsa_with_key(&[0; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]),
+            Err(SignatureEnvelopeError::UnexpectedSignature {
+                suite: SignatureSuite::SlhDsaSha2_256s,
+                algorithm: SignatureAlgorithm::Ed25519,
+            })
+        );
+    }
+
+    #[cfg(not(feature = "slh-dsa"))]
+    #[test]
+    fn pq_only_suite_fails_closed_without_the_slh_dsa_feature() {
+        let envelope = SignatureEnvelopeV3 {
+            schema: SIGNATURE_ENVELOPE_V3_SCHEMA.to_owned(),
+            suite: SignatureSuite::SlhDsaSha2_256s,
+            domain_separator: domain(),
+            payload_digest: [0x11; 32],
+            signatures: vec![SignatureComponent {
+                algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                public_key: vec![0; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN],
+                signature: vec![0; SLH_DSA_SHA2_256S_SIGNATURE_LEN],
+            }],
+        };
+        assert_eq!(
+            envelope.verify_slh_dsa_with_key(&[0; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]),
+            Err(SignatureEnvelopeError::UnsupportedAlgorithm(
+                SignatureAlgorithm::SlhDsaSha2_256s
+            ))
+        );
     }
 
     #[test]
@@ -1217,6 +1403,132 @@ mod tests {
             assert_eq!(
                 blake3::hash(&pq.signature).to_hex().as_str(),
                 "0d4609189e3a34c103d7a5043eb4632cb2b07ca6b8e22d7df05ea4ce75daeaf7"
+            );
+        }
+
+        fn pq_only(digest: [u8; 32], randomizer: [u8; 32]) -> SignatureEnvelopeV3 {
+            SignatureEnvelopeV3::sign_slh_dsa_sha2_256s(
+                domain(),
+                digest,
+                &pq_key(0x24),
+                &randomizer,
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn pq_only_envelope_verifies_against_the_pinned_key() {
+            let envelope = pq_only([0x11; 32], [0x5a; 32]);
+            assert_eq!(envelope.suite, SignatureSuite::SlhDsaSha2_256s);
+            assert_eq!(envelope.signatures.len(), 1);
+            let (_, pq) = trusted();
+            assert_eq!(
+                envelope.verify_slh_dsa_with_key(&pq).unwrap(),
+                VerifiedSlhDsaEnvelope {
+                    suite: SignatureSuite::SlhDsaSha2_256s,
+                    domain_separator: domain(),
+                    payload_digest: [0x11; 32],
+                }
+            );
+            // The signed bytes are the v3 message for this suite, under the
+            // envelope context.
+            let d = SignatureSuite::SlhDsaSha2_256s.descriptor();
+            let message =
+                signature_envelope_message(&domain(), &[0x11; 32], d.suite, &d.algorithms);
+            verify_slh_dsa_component(&envelope.signatures[0], &message).unwrap();
+            assert_ne!(message, hybrid_message([0x11; 32]));
+        }
+
+        #[test]
+        fn pq_only_signing_is_hedged() {
+            let a = pq_only([0x11; 32], [0x5a; 32]);
+            let b = pq_only([0x11; 32], [0x5b; 32]);
+            assert_ne!(a.signatures[0].signature, b.signatures[0].signature);
+            assert_eq!(a, pq_only([0x11; 32], [0x5a; 32]));
+            let (_, pq) = trusted();
+            b.verify_slh_dsa_with_key(&pq).unwrap();
+        }
+
+        #[test]
+        fn pq_only_envelope_rejects_each_tampered_field() {
+            let (_, pq) = trusted();
+            let failed =
+                SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::SlhDsaSha2_256s);
+            let envelope = pq_only([0x11; 32], [0x5a; 32]);
+
+            let other_key = pq_key(0x30).public_key_bytes();
+            assert_eq!(
+                envelope.verify_slh_dsa_with_key(&other_key),
+                Err(failed.clone()),
+                "a key that is not the pin"
+            );
+            let mut swapped = envelope.clone();
+            swapped.signatures[0].public_key = other_key.clone();
+            assert_eq!(
+                swapped.verify_slh_dsa_with_key(&pq),
+                Err(failed.clone()),
+                "a carried key that is not the pin"
+            );
+            let mut digest = envelope.clone();
+            digest.payload_digest[0] ^= 1;
+            assert_eq!(digest.verify_slh_dsa_with_key(&pq), Err(failed.clone()));
+            let mut dom = envelope.clone();
+            dom.domain_separator = DomainSeparator::new("OLY:OTHER").unwrap();
+            assert_eq!(dom.verify_slh_dsa_with_key(&pq), Err(failed.clone()));
+            let mut sig = envelope.clone();
+            sig.signatures[0].signature[100] ^= 1;
+            assert_eq!(sig.verify_slh_dsa_with_key(&pq), Err(failed));
+            let mut short = envelope.clone();
+            short.signatures[0].signature.pop();
+            assert_eq!(
+                short.verify_slh_dsa_with_key(&pq),
+                Err(SignatureEnvelopeError::MalformedSignature {
+                    algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                    expected: SLH_DSA_SHA2_256S_SIGNATURE_LEN,
+                    actual: SLH_DSA_SHA2_256S_SIGNATURE_LEN - 1,
+                })
+            );
+            let mut stripped = envelope.clone();
+            stripped.signatures.clear();
+            assert_eq!(
+                stripped.verify_slh_dsa_with_key(&pq),
+                Err(SignatureEnvelopeError::MissingSignature(
+                    SignatureAlgorithm::SlhDsaSha2_256s
+                ))
+            );
+        }
+
+        /// Relabelling either way breaks the signature: the suite and its
+        /// algorithm list are inside the signed message.
+        #[test]
+        fn suites_cannot_be_relabelled_into_or_out_of_pq_only() {
+            let (ed, pq) = trusted();
+            let mut relabelled = pq_only([0x11; 32], [0x5a; 32]);
+            relabelled.suite = SignatureSuite::HybridEd25519SlhDsaSha2_256s;
+            assert_eq!(
+                relabelled.verify_hybrid_with_keys(&ed, &pq),
+                Err(SignatureEnvelopeError::MissingSignature(
+                    SignatureAlgorithm::Ed25519
+                ))
+            );
+
+            let mut hybrid_as_pq = hybrid([0x11; 32]);
+            assert_eq!(
+                hybrid_as_pq.verify_slh_dsa_with_key(&pq),
+                Err(SignatureEnvelopeError::UnexpectedSignature {
+                    suite: SignatureSuite::HybridEd25519SlhDsaSha2_256s,
+                    algorithm: SignatureAlgorithm::Ed25519,
+                })
+            );
+            hybrid_as_pq.suite = SignatureSuite::SlhDsaSha2_256s;
+            hybrid_as_pq
+                .signatures
+                .retain(|c| c.algorithm == SignatureAlgorithm::SlhDsaSha2_256s);
+            assert_eq!(
+                hybrid_as_pq.verify_slh_dsa_with_key(&pq),
+                Err(SignatureEnvelopeError::VerificationFailed(
+                    SignatureAlgorithm::SlhDsaSha2_256s
+                ))
             );
         }
     }

@@ -375,6 +375,8 @@ impl DatasetHeader {
             SignatureSuite::HybridEd25519SlhDsaSha2_256s => {
                 return Err(HeaderError::PinnedKeyRequired);
             }
+            // Headers do not carry this suite yet; `encode` refuses it.
+            SignatureSuite::SlhDsaSha2_256s => return Err(HeaderError::InvalidSuite),
         };
         if &verified.ed25519_public_key != trusted_key {
             return Err(HeaderError::EnvelopeMismatch);

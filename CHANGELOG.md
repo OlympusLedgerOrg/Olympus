@@ -6,6 +6,15 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **SLH-DSA-only signature envelope suite (ADR-0048 step 5).** The
+  ADR-0035 envelope v3 gains `slh-dsa-sha2-256s`: one hedged
+  SLH-DSA-SHA2-256s leg over the v3 message, signed with
+  `sign_slh_dsa_sha2_256s` and checked against a pinned key with
+  `verify_slh_dsa_with_key`. The classical and hybrid entry points
+  refuse it. New `pq_only` entry in
+  `verifiers/test_vectors/slh_dsa_sha2_256s_vectors.json`, checked by
+  the Rust, JavaScript and Python tests, plus a fuzz seed. Nothing
+  emits the suite yet.
 - **Checkpoint-quorum required mode + federation wire v7
   (checkpoint-quorum PR-5, migration `0077`).** Explicit
   `off`/`evidence`/`required` modes
