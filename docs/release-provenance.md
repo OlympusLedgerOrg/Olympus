@@ -69,6 +69,32 @@ Levels are cumulative:
 - Level 4 also runs the deployment-specific Olympus commitment check named by
   `OLYMPUS_RELEASE_PROOF_CMD`.
 
+Levels 2 and 3 pin each attestation to its signer, not only to the
+repository. `gh attestation verify --repo` alone accepts any workflow in the
+repository on any ref, so a preview installer (signed by `tauri-preview.yml`)
+or a `workflow_dispatch` build of `tauri-release.yml` (signed on a branch)
+would verify as a release once renamed. The scripts instead require the
+signing certificate's identity to be
+`https://github.com/<repo>/.github/workflows/tauri-release.yml@refs/tags/v…`,
+refuse attestations from self-hosted runners, and, with `--tag <tag>`
+(`-Tag` on Windows), also require the attestation's source ref to be exactly
+`refs/tags/<tag>`:
+
+```bash
+scripts/verify-release.sh --dir <downloaded-assets> --level 3 --tag v0.10.0
+```
+
+Preview downloads use `--channel preview` (`-Channel preview`), which pins
+`tauri-preview.yml` on a `preview-v*` tag or, for a preview published from a
+manual dispatch, the branch it was dispatched from. The equivalent single
+command for a release installer is:
+
+```bash
+gh attestation verify <installer> --repo OlympusLedgerOrg/Olympus \
+  --cert-identity-regex '^https://github\.com/OlympusLedgerOrg/Olympus/\.github/workflows/tauri-release\.yml@refs/tags/v[^/@]+$' \
+  --deny-self-hosted-runners
+```
+
 Level 4 is intentionally deployment-specific because Olympus nodes may use
 different public API URLs, authentication policies, and release-manifest
 publication conventions.

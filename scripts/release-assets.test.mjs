@@ -82,32 +82,121 @@ test("stages and verifies a complete deterministic release asset set", () => {
   }
 });
 
+// Runs verify-release.sh against a staged release with a stub `gh` that logs
+// one argv entry per line, then returns the logged calls (one per artifact).
+const runVerifyWithFakeGh = (dirs, extraArgs) => {
+  const bin = path.join(dirs.root, "bin");
+  const log = path.join(dirs.root, "gh.log");
+  mkdirSync(bin, { recursive: true });
+  const fakeGh = path.join(bin, "gh");
+  writeFileSync(
+    fakeGh,
+    '#!/usr/bin/env bash\nprintf "%s\\0" "$@" >> "$GH_LOG"\nprintf "\\n" >> "$GH_LOG"\n',
+  );
+  chmodSync(fakeGh, 0o755);
+  rmSync(log, { force: true });
+
+  execFileSync("bash", [VERIFY_RELEASE, "--dir", dirs.output, ...extraArgs], {
+    env: {
+      ...process.env,
+      GH_LOG: log,
+      // `path.delimiter`, not a literal ":" — the separator is ";" on Windows,
+      // where a ":"-joined value makes the whole PATH unresolvable and the
+      // stub `gh` below is never found.
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    },
+    stdio: "pipe",
+  });
+
+  return readFileSync(log, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split("\0").filter((arg) => arg !== ""));
+};
+
+const flagValue = (argv, flag) => {
+  const index = argv.indexOf(flag);
+  assert.notEqual(index, -1, `missing ${flag} in: gh ${argv.join(" ")}`);
+  return argv[index + 1];
+};
+
+// Real SubjectAlternativeName values: the preview one is copied from the
+// certificate on preview-v0.10.0-rc.4's dmg attestation.
+const RELEASE_SAN =
+  "https://github.com/OlympusLedgerOrg/Olympus/.github/workflows/tauri-release.yml@refs/tags/v1.2.3";
+const PREVIEW_SAN =
+  "https://github.com/OlympusLedgerOrg/Olympus/.github/workflows/tauri-preview.yml@refs/tags/preview-v0.10.0-rc.4";
+const DISPATCH_SAN =
+  "https://github.com/OlympusLedgerOrg/Olympus/.github/workflows/tauri-release.yml@refs/heads/main";
+
 test("level 2 verifies provenance for the release manifest", () => {
   const dirs = fixture();
   try {
     stageFixture(dirs);
-    const bin = path.join(dirs.root, "bin");
-    const log = path.join(dirs.root, "gh.log");
-    mkdirSync(bin);
-    const fakeGh = path.join(bin, "gh");
-    writeFileSync(fakeGh, '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$GH_LOG"\n');
-    chmodSync(fakeGh, 0o755);
+    const calls = runVerifyWithFakeGh(dirs, ["--level", "2"]);
+    const verified = calls.map((argv) => argv[2]);
+    assert.ok(verified.includes("RELEASE_ASSETS.json"));
+    assert.ok(verified.every((name) => !/SHA256SUMS|\.cdx\.json/.test(name)));
+  } finally {
+    rmSync(dirs.root, { recursive: true, force: true });
+  }
+});
 
-    execFileSync("bash", [VERIFY_RELEASE, "--dir", dirs.output, "--level", "2"], {
-      env: {
-        ...process.env,
-        GH_LOG: log,
-        // `path.delimiter`, not a literal ":" — the separator is ";" on Windows,
-        // where a ":"-joined value makes the whole PATH unresolvable and the
-        // stub `gh` below is never found.
-        PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-      },
-      stdio: "pipe",
-    });
+test("release attestations are pinned to tauri-release.yml on a v* tag", () => {
+  const dirs = fixture();
+  try {
+    stageFixture(dirs);
+    const calls = runVerifyWithFakeGh(dirs, ["--level", "2"]);
+    assert.ok(calls.length > 0);
+    for (const argv of calls) {
+      assert.deepEqual(argv.slice(0, 2), ["attestation", "verify"]);
+      assert.equal(flagValue(argv, "--repo"), "OlympusLedgerOrg/Olympus");
+      assert.ok(argv.includes("--deny-self-hosted-runners"));
+      assert.equal(argv.includes("--source-ref"), false);
+      const identity = new RegExp(flagValue(argv, "--cert-identity-regex"));
+      assert.match(RELEASE_SAN, identity);
+      // A preview installer renamed to look like a release, and a
+      // workflow_dispatch build of the release workflow, must not verify.
+      assert.doesNotMatch(PREVIEW_SAN, identity);
+      assert.doesNotMatch(DISPATCH_SAN, identity);
+      assert.doesNotMatch(RELEASE_SAN.replace("/Olympus/", "/Olympus-fork/"), identity);
+    }
+  } finally {
+    rmSync(dirs.root, { recursive: true, force: true });
+  }
+});
 
-    const calls = readFileSync(log, "utf8");
-    assert.match(calls, /attestation verify RELEASE_ASSETS\.json /);
-    assert.doesNotMatch(calls, /SHA256SUMS|\.cdx\.json/);
+test("--tag pins the exact source ref, and --channel preview pins the preview signer", () => {
+  const dirs = fixture();
+  try {
+    stageFixture(dirs);
+    for (const argv of runVerifyWithFakeGh(dirs, ["--level", "2", "--tag", TAG])) {
+      assert.equal(flagValue(argv, "--source-ref"), `refs/tags/${TAG}`);
+    }
+    for (const argv of runVerifyWithFakeGh(dirs, ["--level", "2", "--channel", "preview"])) {
+      const identity = new RegExp(flagValue(argv, "--cert-identity-regex"));
+      assert.match(PREVIEW_SAN, identity);
+      assert.doesNotMatch(RELEASE_SAN, identity);
+    }
+  } finally {
+    rmSync(dirs.root, { recursive: true, force: true });
+  }
+});
+
+test("--tag must belong to the channel being verified", () => {
+  const dirs = fixture();
+  try {
+    stageFixture(dirs);
+    for (const args of [
+      ["--tag", "preview-v1.2.3"],
+      ["--channel", "preview", "--tag", TAG],
+      ["--channel", "nightly"],
+    ]) {
+      assert.throws(
+        () => runVerifyWithFakeGh(dirs, ["--level", "2", ...args]),
+        (error) => error.status === 2,
+      );
+    }
   } finally {
     rmSync(dirs.root, { recursive: true, force: true });
   }
