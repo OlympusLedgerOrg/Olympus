@@ -17,6 +17,7 @@ import { describe, it, expect } from "vitest";
 import vectorsRaw from "../../../../verifiers/test_vectors/redaction_vectors.json?raw";
 import textrunVectorsRaw from "../../../../verifiers/test_vectors/redaction_textrun_vectors.json?raw";
 import xmlWordVectorsRaw from "../../../../verifiers/test_vectors/xml_word_vectors.json?raw";
+import v4VectorsRaw from "../../../../verifiers/test_vectors/redaction_v4_vectors.json?raw";
 
 import {
   BJJ_L,
@@ -24,7 +25,13 @@ import {
   MAX_REDACTION_SEGMENTS,
   DOMAIN_TAGS,
   verifyRedactionBundleV3,
+  verifyRedactionBundle,
   verifyV3,
+  verifyV4,
+  DOMAIN_TAGS_V4,
+  artifactSpans,
+  v4RevealedLeaf,
+  v4FoldRoot,
   variableDepthFold,
   contentScalar,
   leafFrom,
@@ -47,6 +54,7 @@ import {
   type V3Segment,
 } from "./redactionBinding";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { blake3 } from "@noble/hashes/blake3.js";
 
 interface FoldVector {
   n: number;
@@ -624,5 +632,238 @@ describe("pdf-textrun conformance", CRYPTO_SUITE, () => {
     (seg as V3Segment).leaf_hex = "00".repeat(32);
     delete (seg as V3Segment).blinding_decimal;
     expect(() => verifyV3(b, vk(), "pdf-textrun")).toThrow(/container leaf marked redacted/);
+  });
+});
+
+// ── V4 (ADR-0048 step 7): the BLAKE3 commitment through the same checks ──────
+
+interface V4SharedBundle {
+  note: string;
+  format: string;
+  original_root: string;
+  recipient_id: string;
+  segments: Array<{
+    segment_id: number;
+    redacted: boolean;
+    artifact_offset: number;
+    artifact_length: number;
+    label?: string;
+    leaf?: string;
+    blinding?: string;
+  }>;
+  table_hash: string;
+  signing_message_hex: string;
+  nullifier: string;
+}
+interface V4Vectors {
+  domains: Record<string, string>;
+  bundles: V4SharedBundle[];
+  folds: Array<{ n: number; leaves: string[]; root: string }>;
+  openings: Array<{ segment_id: number; bytes_hex: string; blinding: string; leaf: string }>;
+}
+
+describe("redactionBinding V4: ADR-0048 BLAKE3 conformance", CRYPTO_SUITE, () => {
+  const v4d: V4Vectors = JSON.parse(v4VectorsRaw);
+  const sk = new Uint8Array(32).fill(0x24);
+  const vk = ed25519.getPublicKey(sk);
+  const vkHex = bytesToHex(vk);
+
+  /**
+   * Re-commit a real V3 artifact of `format` under V4 and sign it with a test
+   * key, so every format's span and content-bytes rule runs through V4.
+   */
+  function toV4(v3: V3Bundle): V3Bundle {
+    const b = JSON.parse(JSON.stringify(v3)) as V3Bundle;
+    const artifact = artifactOf(b);
+    const spans = new Map(
+      artifactSpans(b.format, artifact, b.segments).map((sp) => [sp.segment_id, sp]),
+    );
+    const leaves: Uint8Array[] = [];
+    for (const seg of b.segments) {
+      const sp = spans.get(seg.segment_id);
+      if (!sp) throw new Error("span missing");
+      if (seg.redacted) {
+        const leaf = blake3(u32be(seg.segment_id));
+        seg.leaf_hex = bytesToHex(leaf);
+        leaves.push(leaf);
+      } else {
+        const slice = artifact.slice(sp.artifact_offset, sp.artifact_offset + sp.artifact_length);
+        const cb = revealedContentBytes(b.format, slice, seg.label ?? "", sp.kind, sp.preimage);
+        const blinding = blake3(new Uint8Array([...u32be(seg.segment_id), 7, 7, 7, 7]));
+        delete seg.blinding_decimal;
+        seg.blinding_hex = bytesToHex(blinding);
+        leaves.push(v4RevealedLeaf(seg.segment_id, cb, blinding));
+      }
+    }
+    b.version = 4;
+    b.original_root = bytesToHex(v4FoldRoot(leaves));
+    const th = tableHash(b.segments, 4);
+    const payload = signingPayload(
+      b.original_root,
+      b.format,
+      b.segment_count,
+      b.recipient_id,
+      th,
+      4,
+    );
+    b.signature_hex = bytesToHex(ed25519.sign(payload, sk));
+    b.nullifier = bytesToHex(nullifier(hexToBytes(b.original_root), th, b.recipient_id));
+    delete b.table_hash_hex;
+    return b;
+  }
+
+  it("pins the V4 domain tags against the shared vectors", () => {
+    for (const k of [
+      "content",
+      "commit",
+      "leaf",
+      "node",
+      "bundle",
+      "table",
+      "nullifier",
+    ] as const) {
+      expect(v4d.domains[k], k).toBe(DOMAIN_TAGS_V4[k]);
+    }
+  });
+
+  it("reproduces the shared V4 openings and folds", () => {
+    for (const o of v4d.openings) {
+      const leaf = v4RevealedLeaf(o.segment_id, hexToBytes(o.bytes_hex), hexToBytes(o.blinding));
+      expect(bytesToHex(leaf)).toBe(o.leaf);
+    }
+    for (const f of v4d.folds) {
+      expect(bytesToHex(v4FoldRoot(f.leaves.map(hexToBytes)))).toBe(f.root);
+    }
+  });
+
+  it("reproduces the shared V4 table hash, payload and nullifier", () => {
+    for (const vb of v4d.bundles) {
+      const segs: V3Segment[] = vb.segments.map((r) => ({
+        segment_id: r.segment_id,
+        redacted: r.redacted,
+        artifact_offset: r.artifact_offset,
+        artifact_length: r.artifact_length,
+        label: r.label,
+        ...(r.redacted ? { leaf_hex: r.leaf } : { blinding_hex: r.blinding }),
+      }));
+      const th = tableHash(segs, 4);
+      expect(bytesToHex(th), vb.note).toBe(vb.table_hash);
+      const payload = signingPayload(
+        vb.original_root,
+        vb.format,
+        segs.length,
+        vb.recipient_id,
+        th,
+        4,
+      );
+      expect(bytesToHex(payload), vb.note).toBe(vb.signing_message_hex);
+      expect(
+        bytesToHex(nullifier(hexToBytes(vb.original_root), th, vb.recipient_id)),
+        vb.note,
+      ).toBe(vb.nullifier);
+    }
+  });
+
+  describe("every format verifies under V4 through the version-aware entry point", () => {
+    for (const fmt of FORMATS) {
+      it(fmt, () => {
+        const b = toV4(data.format_bundles[fmt]);
+        const r = verifyRedactionBundle(b, artifactOf(b), vkHex, fmt);
+        expect(r.ok, r.reason).toBe(true);
+      });
+    }
+    it("xml-word", () => {
+      const v3 = xmlData.cases.find((c) => c.bundle)?.bundle;
+      if (!v3) throw new Error("xml-word vectors carry no bundle");
+      const b = toV4(v3);
+      const r = verifyRedactionBundle(b, artifactOf(b), vkHex, "xml-word");
+      expect(r.ok, r.reason).toBe(true);
+    });
+  });
+
+  it("still verifies a V3 bundle through the version-aware entry point", () => {
+    const b = data.format_bundles["text-line"];
+    const r = verifyRedactionBundle(b, artifactOf(b), ISSUER, "text-line");
+    expect(r.ok, r.reason).toBe(true);
+  });
+
+  describe("refuses tampering and mixed versions", () => {
+    const base = () => toV4(data.format_bundles["text-line"]);
+    const revealedIdx = (b: V3Bundle) => b.segments.findIndex((s) => !s.redacted);
+    const hiddenIdx = (b: V3Bundle) => b.segments.findIndex((s) => s.redacted);
+    const reject = (b: V3Bundle, pattern: RegExp) => {
+      const r = verifyRedactionBundle(b, artifactOf(b), vkHex, b.format);
+      expect(r.ok).toBe(false);
+      expect(r.reason).toMatch(pattern);
+    };
+
+    it("a wrong blinding breaks the fold", () => {
+      const b = base();
+      b.segments[revealedIdx(b)].blinding_hex = "00".repeat(32);
+      reject(b, /fold != original_root/);
+    });
+    it("a wrong hidden leaf breaks the fold", () => {
+      const b = base();
+      b.segments[hiddenIdx(b)].leaf_hex = "01".repeat(32);
+      reject(b, /fold != original_root/);
+    });
+    it("a decimal blinding on a V4 row", () => {
+      const b = base();
+      b.segments[revealedIdx(b)].blinding_decimal = "1";
+      reject(b, /V4 seg carries blinding_decimal/);
+    });
+    it("an uppercase blinding", () => {
+      const b = base();
+      b.segments[revealedIdx(b)].blinding_hex = "A".repeat(64);
+      reject(b, /non-canonical blinding_hex/);
+    });
+    it("a missing blinding", () => {
+      const b = base();
+      delete b.segments[revealedIdx(b)].blinding_hex;
+      reject(b, /revealed seg missing blinding_hex/);
+    });
+    it("a blinding on a hidden row", () => {
+      const b = base();
+      b.segments[hiddenIdx(b)].blinding_hex = "00".repeat(32);
+      reject(b, /redacted seg carries blinding/);
+    });
+    it("a V4 bundle read as V3", () => {
+      // The V3 range checks may refuse the BLAKE3 root or a hidden leaf first
+      // (a V3 value must be below the BN254 modulus); either way it is refused.
+      const b = base();
+      delete b.version;
+      reject(b, /non-canonical (original_root|leaf_hex)|V3 seg carries blinding_hex/);
+    });
+    it("a V4 bundle passed to the V3 verifier", () => {
+      const b = base();
+      expect(() => verifyV3(b, vk, b.format, { artifactBytes: artifactOf(b) })).toThrow(
+        /bundle version mismatch/,
+      );
+    });
+    it("a V3 bundle passed to the V4 verifier", () => {
+      const b = data.format_bundles["text-line"];
+      expect(() =>
+        verifyV4(b, hexToBytes(ISSUER), b.format, { artifactBytes: artifactOf(b) }),
+      ).toThrow(/bundle version mismatch/);
+    });
+    it("a signature over the V3 domain", () => {
+      const b = base();
+      const th = tableHash(b.segments, 4);
+      const payload = signingPayload(
+        b.original_root,
+        b.format,
+        b.segment_count,
+        b.recipient_id,
+        th,
+        3,
+      );
+      b.signature_hex = bytesToHex(ed25519.sign(payload, sk));
+      reject(b, /Ed25519 signature invalid/);
+    });
+    it("an unknown version", () => {
+      const b = base();
+      b.version = 5;
+      reject(b, /unsupported bundle version 5/);
+    });
   });
 });

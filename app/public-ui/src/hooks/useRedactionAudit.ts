@@ -1,18 +1,20 @@
 /**
- * useRedactionAudit — in-app offline verifier for the ADR-0030 V3 signed-Merkle
- * redaction bundle (Phase 3).
+ * useRedactionAudit — in-app offline verifier for the ADR-0030 V3 and ADR-0048
+ * V4 signed-Merkle redaction bundles (Phase 3).
  *
  * The recipient holds three things, all delivered out-of-band by the issuer:
  *   1. The redacted artifact file — its raw bytes drive revealed-segment
  *      reconstruction. (Also BLAKE3-hashed in-browser so the operator can see
  *      they loaded the file they think they did.)
- *   2. A V3 bundle JSON — `{original_root, format, segment_count, recipient_id,
+ *   2. A bundle JSON — `{version?, original_root, format, segment_count, recipient_id,
  *      segments, nullifier, signature_hex, ...}`.
  *   3. The issuer's Ed25519 public key (hex) — the trust anchor the signature
  *      is checked against.
  *
- * The audit is a SINGLE local cryptographic check — `verifyRedactionBundleV3`
- * (`lib/redactionBinding.ts`, a byte-for-byte port of the canonical Rust
+ * The audit is a SINGLE local cryptographic check — `verifyRedactionBundle`
+ * (`lib/redactionBinding.ts`), which runs the V4 verifier for a bundle stating
+ * `"version": 4` (what the producer mints since ADR-0048 step 7) and the V3
+ * verifier for one stating no version. Both are byte-for-byte ports of the canonical Rust
  * encoders / the JS reference verifier): structural rules + per-segment
  * canonical-form rejects + variable-depth fold == original_root + Ed25519
  * signature + nullifier. No server round-trip and no Tauri IPC — the same code
@@ -21,7 +23,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { hashFile } from "../lib/blake3";
 import { getRedactionIssuerKey } from "../lib/api";
-import { verifyRedactionBundleV3, type V3Bundle, type V3Segment } from "../lib/redactionBinding";
+import { verifyRedactionBundle, type V3Bundle, type V3Segment } from "../lib/redactionBinding";
 
 export type RedactionAuditStage = "idle" | "hashing" | "ready" | "verifying" | "done" | "error";
 
@@ -43,7 +45,7 @@ const FORMAT_TAGS = new Set([
 /**
  * Parse + minimally shape-check a dropped JSON object into a `V3Bundle`. The
  * heavy cryptographic + canonical-form validation lives in
- * `verifyRedactionBundleV3`; this only rejects obviously-malformed JSON early so
+ * `verifyRedactionBundle`; this only rejects obviously-malformed JSON early so
  * the operator gets a clear message before the audit runs.
  */
 function parseV3Bundle(raw: unknown): V3Bundle {
@@ -58,6 +60,11 @@ function parseV3Bundle(raw: unknown): V3Bundle {
       "This looks like a legacy redaction_validity (V2) proof bundle. The " +
         "redaction scheme is now ADR-0030 V3 signed-Merkle — re-issue the bundle.",
     );
+  }
+
+  // ADR-0048 step 7: a V4 bundle states its version; a V3 one states none.
+  if (obj.version !== undefined && obj.version !== 3 && obj.version !== 4) {
+    throw new Error("Bundle 'version' must be 3 or 4 when present.");
   }
 
   const format = obj.format;
@@ -87,6 +94,7 @@ function parseV3Bundle(raw: unknown): V3Bundle {
   }
 
   return {
+    ...(obj.version === undefined ? {} : { version: obj.version as number }),
     original_root: obj.original_root,
     format,
     segment_count: obj.segment_count,
@@ -111,7 +119,7 @@ export interface RedactionAuditState {
   /** `true` iff the key was auto-filled from this instance's `/redaction/issuer-key`
    *  (a convenience anchor) rather than typed/pasted by the auditor. */
   issuerKeyAutofilled: boolean;
-  /** `true` iff `verifyRedactionBundleV3` accepted the (artifact, bundle, key). */
+  /** `true` iff `verifyRedactionBundle` accepted the (artifact, bundle, key). */
   verified: boolean | null;
   /** Failure reason from the verifier (when `verified === false`). */
   verifyReason: string | null;
@@ -318,7 +326,7 @@ export function useRedactionAudit() {
       const bytes = new Uint8Array(await file.arrayBuffer());
       // Bail if the inputs changed while we were reading the file bytes.
       if (auditReqId.current !== myReq) return;
-      const { ok, reason } = verifyRedactionBundleV3(parsed, bytes, issuerHex, parsed.format);
+      const { ok, reason } = verifyRedactionBundle(parsed, bytes, issuerHex, parsed.format);
       if (auditReqId.current !== myReq) return;
       setState((prev) => ({
         ...prev,
