@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Binary dataset headers and authenticated Ed25519 envelopes (RFC §6–7).
+//! Binary dataset headers and their authenticated envelopes (RFC §6–7).
+//! ADR-0048 step 5 moves new headers to the SLH-DSA-only suite; Ed25519 and
+//! hybrid headers stay readable.
 
 use ed25519_dalek::SigningKey;
 use olympus_crypto::signature_envelope::{
     DomainSeparator, SignatureEnvelopeError, SignatureEnvelopeV3, SignatureSuite,
 };
+#[cfg(feature = "slh-dsa")]
+use olympus_crypto::signature_envelope::{SlhDsaSigningError, SlhDsaSigningKey};
 
 use super::domains::{h, lp_into, Domain};
 use super::error::ContentError;
@@ -69,7 +73,8 @@ pub struct DatasetHeader {
     pub unfingerprinted_count: u64,
     /// Signature suite.
     pub suite: SignatureSuite,
-    /// Authenticated key-directory identifier for the Ed25519 key.
+    /// Authenticated key-directory identifier for the Ed25519 key, empty for
+    /// the SLH-DSA-only suite.
     pub ed25519_key_id: String,
     /// Key-directory identifier for SLH-DSA-SHA2-256s, empty for Ed25519.
     pub pq_key_id: String,
@@ -87,8 +92,9 @@ pub enum HeaderError {
     /// Suite and key identifiers have an invalid combination.
     #[error("invalid signature suite or key identifiers")]
     InvalidSuite,
-    /// A hybrid header was verified without a pinned post-quantum key.
-    #[error("a hybrid header must be verified with a pinned post-quantum key")]
+    /// A hybrid or SLH-DSA-only header was verified without a pinned
+    /// post-quantum key.
+    #[error("this header must be verified with a pinned post-quantum key")]
     PinnedKeyRequired,
     /// A listed profile has no published conformance vectors (RFC §0a).
     #[error("profile {0} has no published conformance vectors")]
@@ -102,6 +108,10 @@ pub enum HeaderError {
     /// Envelope cryptographic verification failed.
     #[error(transparent)]
     Signature(#[from] SignatureEnvelopeError),
+    /// SLH-DSA signing failed.
+    #[cfg(feature = "slh-dsa")]
+    #[error(transparent)]
+    Signing(#[from] SlhDsaSigningError),
 }
 
 impl DatasetHeader {
@@ -174,6 +184,7 @@ impl DatasetHeader {
         let suite = match r.string()?.as_str() {
             "ed25519" => SignatureSuite::Ed25519,
             "hybrid-ed25519-slh-dsa-sha2-256s" => SignatureSuite::HybridEd25519SlhDsaSha2_256s,
+            "slh-dsa-sha2-256s" => SignatureSuite::SlhDsaSha2_256s,
             _ => return Err(HeaderError::InvalidEncoding),
         };
         let ed25519_key_id = r.string()?;
@@ -226,7 +237,6 @@ impl DatasetHeader {
                 self.canonical_parser_version.as_str(),
             ),
             ("model_hash", self.model_hash.as_str()),
-            ("ed25519_key_id", self.ed25519_key_id.as_str()),
         ] {
             if value.is_empty() {
                 return Err(ContentError::EmptyField(name).into());
@@ -235,12 +245,25 @@ impl DatasetHeader {
                 return Err(ContentError::FieldTooLong(name).into());
             }
         }
-        if u32::try_from(self.pq_key_id.len()).is_err() {
-            return Err(ContentError::FieldTooLong("pq_key_id").into());
+        for (name, value) in [
+            ("ed25519_key_id", self.ed25519_key_id.as_str()),
+            ("pq_key_id", self.pq_key_id.as_str()),
+        ] {
+            if u32::try_from(value.len()).is_err() {
+                return Err(ContentError::FieldTooLong(name).into());
+            }
         }
-        match self.suite {
-            SignatureSuite::Ed25519 if self.pq_key_id.is_empty() => (),
-            SignatureSuite::HybridEd25519SlhDsaSha2_256s if !self.pq_key_id.is_empty() => (),
+        // Each suite names exactly the keys it signs with: an Ed25519 key id
+        // unless the header is SLH-DSA-only, a post-quantum key id unless it
+        // is Ed25519-only.
+        let (ed25519, pq) = (!self.ed25519_key_id.is_empty(), !self.pq_key_id.is_empty());
+        if self.suite != SignatureSuite::SlhDsaSha2_256s && !ed25519 {
+            return Err(ContentError::EmptyField("ed25519_key_id").into());
+        }
+        match (self.suite, ed25519, pq) {
+            (SignatureSuite::Ed25519, true, false)
+            | (SignatureSuite::HybridEd25519SlhDsaSha2_256s, true, true)
+            | (SignatureSuite::SlhDsaSha2_256s, false, true) => (),
             _ => return Err(HeaderError::InvalidSuite),
         }
         require_published(
@@ -343,16 +366,38 @@ impl DatasetHeader {
         ))
     }
 
+    /// Sign an SLH-DSA-only header with the dedicated dataset key. Pass fresh
+    /// OS randomness as `randomizer` for every signature (hedged FIPS 205).
+    #[cfg(feature = "slh-dsa")]
+    pub fn sign_slh_dsa(
+        &self,
+        key: &SlhDsaSigningKey,
+        randomizer: &[u8; 32],
+    ) -> Result<SignatureEnvelopeV3, HeaderError> {
+        if self.suite != SignatureSuite::SlhDsaSha2_256s {
+            return Err(HeaderError::InvalidSuite);
+        }
+        Ok(SignatureEnvelopeV3::sign_slh_dsa_sha2_256s(
+            DomainSeparator::new(DOMAIN)?,
+            self.digest()?,
+            key,
+            randomizer,
+        )?)
+    }
+
+    /// Check that the envelope signs this header, and that `key_id` (the
+    /// identifier the caller looked the key up by) is the one it names.
     fn check_envelope_binding(
         &self,
         envelope: &SignatureEnvelopeV3,
         key_id: &str,
+        signed_key_id: &str,
     ) -> Result<(), HeaderError> {
         let digest = self.digest()?;
         if envelope.suite != self.suite
             || envelope.domain_separator.as_str() != DOMAIN
             || envelope.payload_digest != digest
-            || self.ed25519_key_id != key_id
+            || signed_key_id != key_id
         {
             return Err(HeaderError::EnvelopeMismatch);
         }
@@ -361,22 +406,21 @@ impl DatasetHeader {
 
     /// Verify an Ed25519-suite header against a key resolved by the caller
     /// from an authenticated key directory. `key_id` is the identifier used
-    /// for that lookup. A hybrid header is refused here: its post-quantum key
-    /// must be pinned, so use [`Self::verify_hybrid`].
+    /// for that lookup. Hybrid and SLH-DSA-only headers are refused here: their
+    /// post-quantum key must be pinned, so use [`Self::verify_hybrid`] or
+    /// [`Self::verify_slh_dsa`].
     pub fn verify(
         &self,
         envelope: &SignatureEnvelopeV3,
         key_id: &str,
         trusted_key: &[u8; 32],
     ) -> Result<(), HeaderError> {
-        self.check_envelope_binding(envelope, key_id)?;
+        self.check_envelope_binding(envelope, key_id, &self.ed25519_key_id)?;
         let verified = match self.suite {
             SignatureSuite::Ed25519 => envelope.verify_classical()?,
-            SignatureSuite::HybridEd25519SlhDsaSha2_256s => {
+            SignatureSuite::HybridEd25519SlhDsaSha2_256s | SignatureSuite::SlhDsaSha2_256s => {
                 return Err(HeaderError::PinnedKeyRequired);
             }
-            // Headers do not carry this suite yet; `encode` refuses it.
-            SignatureSuite::SlhDsaSha2_256s => return Err(HeaderError::InvalidSuite),
         };
         if &verified.ed25519_public_key != trusted_key {
             return Err(HeaderError::EnvelopeMismatch);
@@ -396,7 +440,7 @@ impl DatasetHeader {
         pq_key_id: &str,
         trusted_pq_key: &[u8],
     ) -> Result<(), HeaderError> {
-        self.check_envelope_binding(envelope, key_id)?;
+        self.check_envelope_binding(envelope, key_id, &self.ed25519_key_id)?;
         if self.suite != SignatureSuite::HybridEd25519SlhDsaSha2_256s {
             return Err(HeaderError::InvalidSuite);
         }
@@ -404,6 +448,23 @@ impl DatasetHeader {
             return Err(HeaderError::EnvelopeMismatch);
         }
         envelope.verify_hybrid_with_keys(trusted_key, trusted_pq_key)?;
+        Ok(())
+    }
+
+    /// Verify an SLH-DSA-only header against the dataset key the caller pinned
+    /// for `pq_key_id` (ADR-0046). The envelope's carried key must equal the
+    /// pin. Without the `slh-dsa` feature this fails closed.
+    pub fn verify_slh_dsa(
+        &self,
+        envelope: &SignatureEnvelopeV3,
+        pq_key_id: &str,
+        trusted_pq_key: &[u8],
+    ) -> Result<(), HeaderError> {
+        self.check_envelope_binding(envelope, pq_key_id, &self.pq_key_id)?;
+        if self.suite != SignatureSuite::SlhDsaSha2_256s {
+            return Err(HeaderError::InvalidSuite);
+        }
+        envelope.verify_slh_dsa_with_key(trusted_pq_key)?;
         Ok(())
     }
 }
@@ -813,5 +874,210 @@ mod tests {
             hybrid.verify_hybrid(&envelope, "key-1", &[7; 32], "pq", &[0; 64]),
             Err(HeaderError::EnvelopeMismatch)
         ));
+    }
+
+    fn pq_header() -> DatasetHeader {
+        let mut header = header();
+        header.suite = SignatureSuite::SlhDsaSha2_256s;
+        header.ed25519_key_id = String::new();
+        header.pq_key_id = "dataset-pq-1".into();
+        header
+    }
+
+    #[test]
+    fn each_suite_names_exactly_the_keys_it_signs_with() {
+        let pq = pq_header();
+        let decoded = DatasetHeader::decode(&pq.encode().unwrap()).unwrap();
+        assert_eq!(decoded.suite, SignatureSuite::SlhDsaSha2_256s);
+        assert_eq!(decoded.ed25519_key_id, "");
+        assert_eq!(decoded.pq_key_id, "dataset-pq-1");
+        assert_eq!(decoded.digest().unwrap(), pq.digest().unwrap());
+        // Why: each case changes one key id away from a header that encodes,
+        // so the refusal is that id and not another field.
+        let mut with_ed25519 = pq.clone();
+        with_ed25519.ed25519_key_id = "key-1".into();
+        assert!(matches!(
+            with_ed25519.encode(),
+            Err(HeaderError::InvalidSuite)
+        ));
+        let mut without_pq = pq;
+        without_pq.pq_key_id = String::new();
+        assert!(matches!(
+            without_pq.encode(),
+            Err(HeaderError::InvalidSuite)
+        ));
+        let mut classical = header();
+        classical.ed25519_key_id = String::new();
+        assert!(matches!(
+            classical.encode(),
+            Err(HeaderError::Content(ContentError::EmptyField(
+                "ed25519_key_id"
+            )))
+        ));
+        let mut hybrid = header();
+        hybrid.suite = SignatureSuite::HybridEd25519SlhDsaSha2_256s;
+        hybrid.pq_key_id = "pq".into();
+        hybrid.encode().unwrap();
+        hybrid.ed25519_key_id = String::new();
+        assert!(matches!(
+            hybrid.encode(),
+            Err(HeaderError::Content(ContentError::EmptyField(
+                "ed25519_key_id"
+            )))
+        ));
+    }
+
+    #[test]
+    fn a_pq_only_header_is_refused_by_the_classical_entry_points() {
+        let pq = pq_header();
+        assert!(matches!(
+            pq.sign_ed25519(&SigningKey::from_bytes(&[7; 32])),
+            Err(HeaderError::InvalidSuite)
+        ));
+        let envelope = SignatureEnvelopeV3 {
+            schema: olympus_crypto::signature_envelope::SIGNATURE_ENVELOPE_V3_SCHEMA.to_owned(),
+            suite: pq.suite,
+            domain_separator: DomainSeparator::new(DOMAIN).unwrap(),
+            payload_digest: pq.digest().unwrap(),
+            signatures: vec![],
+        };
+        // Why: the binding checks pass (the signed Ed25519 id is empty), so
+        // the refusal is the missing pin.
+        assert!(matches!(
+            pq.verify(&envelope, "", &[7; 32]),
+            Err(HeaderError::PinnedKeyRequired)
+        ));
+        assert!(matches!(
+            pq.verify_hybrid(&envelope, "", &[7; 32], "dataset-pq-1", &[0; 64]),
+            Err(HeaderError::InvalidSuite)
+        ));
+        // A classical header is not accepted through the PQ-only entry point.
+        let classical = header();
+        let classical_envelope = classical
+            .sign_ed25519(&SigningKey::from_bytes(&[7; 32]))
+            .unwrap();
+        assert!(matches!(
+            classical.verify_slh_dsa(&classical_envelope, "", &[0; 64]),
+            Err(HeaderError::InvalidSuite)
+        ));
+    }
+
+    #[cfg(not(feature = "slh-dsa"))]
+    #[test]
+    fn a_pq_only_header_fails_closed_without_the_slh_dsa_feature() {
+        use olympus_crypto::signature_envelope::{
+            SignatureAlgorithm, SignatureComponent, SIGNATURE_ENVELOPE_V3_SCHEMA,
+            SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN, SLH_DSA_SHA2_256S_SIGNATURE_LEN,
+        };
+        let pq = pq_header();
+        let envelope = SignatureEnvelopeV3 {
+            schema: SIGNATURE_ENVELOPE_V3_SCHEMA.to_owned(),
+            suite: pq.suite,
+            domain_separator: DomainSeparator::new(DOMAIN).unwrap(),
+            payload_digest: pq.digest().unwrap(),
+            signatures: vec![SignatureComponent {
+                algorithm: SignatureAlgorithm::SlhDsaSha2_256s,
+                public_key: vec![0; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN],
+                signature: vec![0; SLH_DSA_SHA2_256S_SIGNATURE_LEN],
+            }],
+        };
+        assert!(matches!(
+            pq.verify_slh_dsa(
+                &envelope,
+                "dataset-pq-1",
+                &[0; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]
+            ),
+            Err(HeaderError::Signature(
+                SignatureEnvelopeError::UnsupportedAlgorithm(SignatureAlgorithm::SlhDsaSha2_256s)
+            ))
+        ));
+    }
+
+    #[cfg(feature = "slh-dsa")]
+    mod slh_dsa {
+        use super::*;
+        use olympus_crypto::signature_envelope::{SignatureAlgorithm, SlhDsaSigningKey};
+
+        fn dataset_key(seed: u8) -> SlhDsaSigningKey {
+            SlhDsaSigningKey::from_seeds(&[seed; 32], &[seed ^ 1; 32], &[seed ^ 2; 32])
+        }
+
+        #[test]
+        fn pq_only_header_verifies_under_its_pinned_dataset_key() {
+            let header = pq_header();
+            let key = dataset_key(0x31);
+            let pin = key.public_key_bytes();
+            let envelope = header.sign_slh_dsa(&key, &[0x5a; 32]).unwrap();
+            assert_eq!(envelope.suite, SignatureSuite::SlhDsaSha2_256s);
+            header
+                .verify_slh_dsa(&envelope, "dataset-pq-1", &pin)
+                .unwrap();
+            assert!(matches!(
+                header.verify_slh_dsa(&envelope, "other", &pin),
+                Err(HeaderError::EnvelopeMismatch)
+            ));
+            assert!(matches!(
+                header.verify_slh_dsa(
+                    &envelope,
+                    "dataset-pq-1",
+                    &dataset_key(0x41).public_key_bytes()
+                ),
+                Err(HeaderError::Signature(
+                    SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::SlhDsaSha2_256s)
+                ))
+            ));
+            let mut changed = header.clone();
+            changed.rejected_count += 1;
+            assert!(matches!(
+                changed.verify_slh_dsa(&envelope, "dataset-pq-1", &pin),
+                Err(HeaderError::EnvelopeMismatch)
+            ));
+            let mut tampered = envelope.clone();
+            tampered.signatures[0].signature[0] ^= 1;
+            assert!(matches!(
+                header.verify_slh_dsa(&tampered, "dataset-pq-1", &pin),
+                Err(HeaderError::Signature(
+                    SignatureEnvelopeError::VerificationFailed(SignatureAlgorithm::SlhDsaSha2_256s)
+                ))
+            ));
+        }
+
+        #[test]
+        fn only_a_pq_only_header_is_signed_with_the_dataset_key() {
+            assert!(matches!(
+                header().sign_slh_dsa(&dataset_key(0x31), &[0x5a; 32]),
+                Err(HeaderError::InvalidSuite)
+            ));
+            // Why: the same header and key sign twice with different
+            // randomness, so equal output would mean the randomizer is unused.
+            let header = pq_header();
+            let key = dataset_key(0x31);
+            let first = header.sign_slh_dsa(&key, &[0x5a; 32]).unwrap();
+            let second = header.sign_slh_dsa(&key, &[0xa5; 32]).unwrap();
+            assert_ne!(
+                first.signatures[0].signature,
+                second.signatures[0].signature
+            );
+        }
+
+        #[test]
+        fn a_pq_only_envelope_cannot_be_relabelled_as_another_suite() {
+            let header = pq_header();
+            let key = dataset_key(0x31);
+            let envelope = header.sign_slh_dsa(&key, &[0x5a; 32]).unwrap();
+            let mut hybrid = header.clone();
+            hybrid.suite = SignatureSuite::HybridEd25519SlhDsaSha2_256s;
+            hybrid.ed25519_key_id = "key-1".into();
+            assert!(matches!(
+                hybrid.verify_hybrid(
+                    &envelope,
+                    "key-1",
+                    &[7; 32],
+                    "dataset-pq-1",
+                    &key.public_key_bytes()
+                ),
+                Err(HeaderError::EnvelopeMismatch)
+            ));
+        }
     }
 }
