@@ -1,4 +1,4 @@
-//! `POST /credentials` — issue a credential (plaintext, Pedersen-committed,
+//! `POST /credentials` — issue a credential (plaintext, BLAKE3-committed,
 //! and/or M-of-N quorum). Pure code-motion from `credentials/mod.rs`.
 
 use axum::{extract::State, http::StatusCode, Json};
@@ -7,11 +7,10 @@ use uuid::Uuid;
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::AppState;
-use crate::zk::pedersen;
 
 use super::crypto::{
-    compute_commit_id, compute_commit_id_for_commitment, digest_jcs_to_subgroup_scalar,
-    fr_to_decimal,
+    compute_commit_id, compute_commit_id_for_commitment_v2, sbt_attribute_digest_v2,
+    sbt_commitment_v2, SBT_COMMITMENT_V2,
 };
 use super::pq::QuorumV3Status;
 use super::quorum::build_quorum;
@@ -34,10 +33,11 @@ pub(super) struct IssueRequest {
     /// Optional override; defaults to "olympus:federation".
     #[serde(default)]
     issuer: Option<String>,
-    /// If true, the server computes a Pedersen commitment over `details`,
-    /// stores the commitment instead of the cleartext, and returns the
-    /// opening `(m, r)` to the caller exactly once.  Holders must persist
-    /// `(m, r)` to verify the credential later — server discards them.
+    /// If true, the server computes a version 2 (BLAKE3, ADR-0048)
+    /// commitment over `details`, stores the commitment instead of the
+    /// cleartext, and returns the opening `(m, r)` to the caller exactly
+    /// once. Holders must persist `(m, r)` to verify the credential later —
+    /// server discards them.
     #[serde(default)]
     commit: bool,
     /// If true, issue as an M-of-N federation quorum credential: the issuing
@@ -65,6 +65,10 @@ pub(super) struct IssueRequest {
 /// way to verify the credential later.  Also accepted (via
 /// `VerifyRequest`) on `POST /credentials/{id}/verify` to prove knowledge
 /// of the cleartext attributes.
+///
+/// For a version 2 commitment (the only kind issued) `m` and `r` are 64-char
+/// lowercase hex. Version 1 rows, issued before ADR-0048 step 7, open with
+/// decimal BN254 scalars.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpeningPayload {
     pub(super) m: String,
@@ -150,7 +154,7 @@ pub(super) async fn issue_credential(
     }
     if details.get(super::types::DETAILS_EXPIRES_AT_KEY).is_some() {
         if body.commit {
-            // Committed rows store `{}` and bind a Pedersen commitment; the
+            // Committed rows store `{}` and bind a commitment; the
             // server could never read the expiry back to enforce it, and the
             // opening-based verify path checks only (m, r). Fail closed at
             // issuance instead of minting an unenforceable expiry.
@@ -177,35 +181,33 @@ pub(super) async fn issue_credential(
         }
     }
 
-    // Pedersen-commit path: derive m from details, draw r, compute C, store
-    // (C, version) and replace `details` with `{}` so the cleartext never
-    // hits the DB.  commit_id is over the commitment, not the (gone) details.
-    let (commit_id_bytes, stored_details, commitment_fields, opening) = if body.commit {
-        let m = digest_jcs_to_subgroup_scalar(&details).map_err(invalid_details_err)?;
-        let r = pedersen::random_blinding_scalar(&mut rand::thread_rng());
-        let c = pedersen::commit_scalars(&m, &r);
-        let cx_dec = fr_to_decimal(&c.x);
-        let cy_dec = fr_to_decimal(&c.y);
-        let cid = compute_commit_id_for_commitment(
+    // Commit path (ADR-0048 step 7, version 2): m = BLAKE3 digest of the
+    // canonical details, r = 32 random bytes, C = BLAKE3(lp(m) || lp(r)).
+    // Store (C, version 2) and replace `details` with `{}` so the cleartext
+    // never hits the DB. commit_id binds the commitment, not the details.
+    let (commit_id_bytes, stored_details, commitment_hex, opening) = if body.commit {
+        let m = zeroize::Zeroizing::new(
+            sbt_attribute_digest_v2(&details).map_err(invalid_details_err)?,
+        );
+        let mut r = zeroize::Zeroizing::new([0u8; 32]);
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *r);
+        let c = sbt_commitment_v2(&m, &r);
+        let cid = compute_commit_id_for_commitment_v2(
             &body.holder_key,
             &body.credential_type,
             issued_at_unix,
-            &cx_dec,
-            &cy_dec,
+            &c,
         );
         // This response is the explicit declassification boundary: the holder
-        // requested the opening, so expose each typed scalar only long enough
-        // to render its public decimal value. The temporary fields wipe on drop.
-        let exposed_m = m.expose_field();
-        let exposed_r = r.expose_field();
+        // requested the opening, so it leaves the server exactly once.
         let opening = OpeningPayload {
-            m: fr_to_decimal(&exposed_m),
-            r: fr_to_decimal(&exposed_r),
+            m: hex::encode(*m),
+            r: hex::encode(*r),
         };
         (
             cid,
             serde_json::json!({}),
-            Some((cx_dec, cy_dec, 1i16)),
+            Some(hex::encode(c)),
             Some(opening),
         )
     } else {
@@ -237,17 +239,13 @@ pub(super) async fn issue_credential(
         .map(|t| t.naive_utc())
         .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "bad timestamp"))?;
 
-    let (cx_param, cy_param, cv_param): (Option<String>, Option<String>, Option<i16>) =
-        match commitment_fields {
-            Some((x, y, v)) => (Some(x), Some(y), Some(v)),
-            None => (None, None, None),
-        };
+    let cv_param: Option<i16> = commitment_hex.as_ref().map(|_| SBT_COMMITMENT_V2);
 
     // Federation quorum (opt-in). Assemble the V3 roster, collect the local +
     // peer approvals and verify the threshold is met. Co-signers recompute
-    // commit_id from the commitment coords (committed rows) or the cleartext
+    // commit_id from the commitment (committed rows) or the cleartext
     // details (plaintext rows).
-    let commitment_ref = cx_param.as_deref().zip(cy_param.as_deref());
+    let commitment_ref = commitment_hex.as_deref();
     let details_ref = if commitment_ref.is_some() {
         None
     } else {
@@ -293,13 +291,13 @@ pub(super) async fn issue_credential(
         "INSERT INTO key_credentials
              (id, holder_key, credential_type, issued_at, issuer,
               sbt_nontransferable, commit_id, details,
-              commitment_x, commitment_y, commitment_version,
+              commitment_hex, commitment_version,
               quorum_threshold, issued_pq_signature,
               quorum_pq_roster, quorum_pq_approvals)
          VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7,
-                 $8, $9, $10,
-                 $11, $12,
-                 $13, $14)
+                 $8, $9,
+                 $10, $11,
+                 $12, $13)
          ON CONFLICT (commit_id) DO NOTHING
          RETURNING id",
     )
@@ -310,8 +308,7 @@ pub(super) async fn issue_credential(
     .bind(&issuer)
     .bind(&commit_id_hex)
     .bind(&stored_details)
-    .bind(&cx_param)
-    .bind(&cy_param)
+    .bind(&commitment_hex)
     .bind(cv_param)
     .bind(q_threshold)
     .bind(sqlx::types::Json(&pq_sig))
