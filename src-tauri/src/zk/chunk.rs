@@ -72,7 +72,10 @@ mod tests {
 
     #[test]
     fn rejects_empty_input() {
-        assert!(chunk_tree_from_bytes(b"").is_err());
+        assert!(matches!(
+            chunk_tree_from_bytes(b""),
+            Err(OpaqueChunkError::EmptyInput)
+        ));
     }
 
     #[test]
