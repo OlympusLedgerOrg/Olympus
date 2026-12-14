@@ -249,11 +249,5 @@ async fn simple_ingest_without_write_scope_is_403() {
         .send()
         .await
         .expect("POST");
-    // The first registered user becomes admin (auto-promote), in which
-    // case this returns 200. Otherwise the FORBIDDEN branch fires.
-    let s = resp.status().as_u16();
-    assert!(
-        s == 200 || s == 201 || s == 403,
-        "expected 2xx (first-user auto-admin) or 403, got {s}"
-    );
+    assert_eq!(resp.status(), 403, "read-only key must not ingest");
 }

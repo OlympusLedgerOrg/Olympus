@@ -6,8 +6,7 @@ use std::collections::HashSet;
 use axum::http::StatusCode;
 
 use super::helpers::{
-    normalize_email, should_bootstrap_public_admin, validate_scopes, DEFAULT_EXPIRY_DAYS,
-    VALID_SCOPES,
+    normalize_email, public_registration_scopes, validate_scopes, DEFAULT_EXPIRY_DAYS, VALID_SCOPES,
 };
 use super::types::{default_expiry, parse_expires};
 
@@ -79,10 +78,22 @@ fn validate_scopes_deduplicates() {
 }
 
 #[test]
-fn configured_operator_key_disables_first_public_admin_bootstrap() {
-    assert!(!should_bootstrap_public_admin(true, true));
-    assert!(should_bootstrap_public_admin(true, false));
-    assert!(!should_bootstrap_public_admin(false, false));
+fn public_registration_never_grants_admin_even_with_dev_write_enabled() {
+    for allow_dev_write in [false, true] {
+        let err = public_registration_scopes(&["admin".to_owned()], allow_dev_write).unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        let scopes = vec!["read".to_owned(), "verify".to_owned()];
+        assert_eq!(
+            public_registration_scopes(&scopes, allow_dev_write).unwrap(),
+            scopes
+        );
+    }
+    let write = vec!["ingest".to_owned(), "commit".to_owned(), "write".to_owned()];
+    assert_eq!(
+        public_registration_scopes(&write, false).unwrap_err().0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(public_registration_scopes(&write, true).unwrap(), write);
 }
 
 #[test]

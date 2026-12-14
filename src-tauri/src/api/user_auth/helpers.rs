@@ -38,23 +38,11 @@ pub(super) const KEY_DEFAULT_SCOPES: &[&str] = &["ingest", "verify"];
 /// ISO-8601 datetime in the future.
 pub(super) const DEFAULT_EXPIRY_DAYS: i64 = 90;
 
-// Aliases the crate-wide list (which includes `prove`); the policy subsets
-// below are unchanged, so `prove` is now a *known* scope on `/auth/*` routes
-// (previously a 400/422 "unknown scope") but is grantable only where the
-// allowed-set for the route contains it: bootstrap-admin registration and
-// detached keys minted from a caller whose own scopes include it.
+// A known scope is not necessarily grantable through public registration.
 pub(super) const VALID_SCOPES: &[&str] = crate::api::middleware::auth::VALID_API_SCOPES;
-pub(super) const SELF_SERVICE_SCOPES: &[&str] = &["read", "verify"];
-pub(super) const PRIVILEGED_SCOPES: &[&str] = &["ingest", "commit", "write", "admin"];
-
-/// Stable advisory-lock key that serializes the first-user / bootstrap-admin
-/// decision in `register`. Holding it across the user-count read and the row
-/// insert prevents the TOCTOU where two concurrent first registrations both
-/// observe an empty `users` table and both receive the admin role + privileged
-/// scopes (audit).
-pub(super) const REGISTER_BOOTSTRAP_LOCK: i64 = 0x4F4C_5950_5245_4701;
-
-pub(super) const ALLOW_PUBLIC_WRITE_REG_ENV: &str = "OLYMPUS_ALLOW_PUBLIC_WRITE_REGISTRATION";
+const SELF_SERVICE_SCOPES: &[&str] = REGISTER_DEFAULT_SCOPES;
+const DEV_SELF_SERVICE_SCOPES: &[&str] = &["read", "verify", "ingest", "commit", "write", "prove"];
+const ALLOW_PUBLIC_WRITE_REG_ENV: &str = "OLYMPUS_ALLOW_PUBLIC_WRITE_REGISTRATION";
 
 // ── Error helper ──────────────────────────────────────────────────────────────
 
@@ -194,25 +182,28 @@ pub(super) fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
-pub(super) fn should_bootstrap_public_admin(
-    is_first_user: bool,
-    operator_admin_key_configured: bool,
-) -> bool {
-    is_first_user && !operator_admin_key_configured
+pub(super) fn public_registration_scopes(
+    requested: &[String],
+    allow_dev_write: bool,
+) -> Result<Vec<String>, ApiError> {
+    let allowed = if allow_dev_write {
+        DEV_SELF_SERVICE_SCOPES
+    } else {
+        SELF_SERVICE_SCOPES
+    };
+    validate_scopes(requested, &allowed.iter().copied().collect(), "register")
 }
 
 pub(super) fn public_write_registration_enabled() -> bool {
-    std::env::var(ALLOW_PUBLIC_WRITE_REG_ENV)
-        .map(|v| v.trim() == "1")
-        .unwrap_or(false)
+    crate::env::allows_development_fallbacks()
+        && std::env::var(ALLOW_PUBLIC_WRITE_REG_ENV).is_ok_and(|v| v.trim() == "1")
 }
 
 // ── DB write helpers ──────────────────────────────────────────────────────────
 
 /// Create a user row + first API key. Operates on a caller-supplied
 /// connection so the duplicate-email check and the inserts run inside the
-/// caller's transaction (see `register`, which additionally holds an advisory
-/// lock to make the bootstrap-admin decision atomic).
+/// caller's transaction.
 /// Returns `(user_id, key_id, raw_key)`.
 pub(super) async fn create_user_with_key(
     conn: &mut sqlx::PgConnection,
@@ -253,7 +244,17 @@ pub(super) async fn create_user_with_key(
     .bind(now)
     .execute(&mut *conn)
     .await
-    .map_err(db_err)?;
+    .map_err(|error| {
+        // The first-admin lock is gone; concurrent signups for the same email
+        // still resolve to a conflict through the database's unique index.
+        if error.as_database_error().is_some_and(|db| {
+            db.is_unique_violation() && db.constraint() == Some("ix_users_email_lower")
+        }) {
+            err(StatusCode::CONFLICT, "Email already registered.")
+        } else {
+            db_err(error)
+        }
+    })?;
 
     let (raw_key, key_id) = insert_api_key(&mut *conn, user_id, name, scopes, expires_at).await?;
     Ok((user_id, key_id, raw_key))

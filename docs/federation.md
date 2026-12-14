@@ -411,8 +411,13 @@ collects nothing), or per shard with
 
 1. Pins `(M, roster)` once for that checkpoint. When
    `OLYMPUS_CHECKPOINT_QUORUM_WITNESSES` lists witnesses, the roster is
-   that list plus its own checkpoint key; otherwise it is its own key plus
-   trusted peers' pinned keys. Either way it is capped at 16 distinct
+   the listed keys that belong to trusted peers with a pinned checkpoint
+   key, plus its own checkpoint key. A listed witness that is not yet a
+   trusted peer with that key pinned is left out, and because the pin is
+   permanent it stays out for that checkpoint; a later checkpoint includes
+   it once it is registered. So register and trust every listed witness
+   before enabling collection. Without a witness list, the roster is its
+   own key plus trusted peers' pinned keys. Either way it is capped at 16 distinct
    members (`2 <= M <= N <= 16`), and a larger set pins a deterministic
    witness subset including this node. With fewer than two keys, or `M`
    larger than the roster, nothing is pinned and the next round tries again.

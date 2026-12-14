@@ -3,8 +3,8 @@
 //! Replaces the deleted Python suites `test_auth.py`,
 //! `test_user_auth_router.py`, and `test_auth_registration_scopes.py`.
 //! Boots `pg_embed`, drives the full router (so password hashing,
-//! UNIQUE-email enforcement, the conditional first-user advisory-lock
-//! path, and the scope-subset rule on `create_key` are all exercised
+//! UNIQUE-email enforcement, public registration scope policy, and the
+//! scope-subset rule on `create_key` are all exercised
 //! end-to-end against real Postgres).
 //!
 //! Tests use unique emails (`common::unique_id`) so they're safe to run
@@ -87,7 +87,7 @@ async fn replayed_legacy_registration_approval_grants_nothing() {
 }
 
 #[tokio::test]
-async fn public_registration_stays_non_admin_when_operator_key_is_configured() {
+async fn public_registration_creates_a_regular_user() {
     let h = common::boot().await;
     let e = email("public-non-admin");
     let reg = register(h, &e, json!(["read"])).await;
@@ -108,7 +108,7 @@ async fn public_registration_stays_non_admin_when_operator_key_is_configured() {
         .expect("registered user row");
     assert_eq!(
         row["role"], "user",
-        "OLYMPUS_ADMIN_KEY must disable public first-user admin bootstrap"
+        "public signup must always use the regular user role"
     );
 }
 
@@ -134,6 +134,9 @@ async fn operator_admin_route_still_creates_privileged_users() {
     let body: Value = resp.json().await.expect("JSON");
     assert_eq!(body["role"], "admin");
     assert_eq!(body["scopes"], json!(["read", "admin"]));
+    let issued_key = body["api_key"].as_str().expect("admin API key");
+    let access = common::get_with_key(&h.client, &common::url(h, "/admin/users"), issued_key).await;
+    assert_eq!(access.status(), 200, "explicit admin retains access");
 }
 
 #[tokio::test]
@@ -168,23 +171,17 @@ async fn register_then_login_round_trip() {
 }
 
 #[tokio::test]
-async fn register_duplicate_email_is_4xx() {
+async fn concurrent_duplicate_email_has_one_success_and_one_conflict() {
     let h = common::boot().await;
     let e = email("dup-email");
 
-    let first = register(h, &e, json!(["read"])).await;
-    assert_eq!(first.status(), 201);
-
-    let second = register(h, &e, json!(["read"])).await;
-    // The UNIQUE constraint on `users.email` rejects the duplicate.
-    // The handler maps it to a client error — exact code is 4xx,
-    // we don't pin to one because the exact mapping is subject to
-    // change (409 vs 422 vs 400).
-    let status = second.status().as_u16();
-    assert!(
-        (400..500).contains(&status),
-        "duplicate email should be 4xx, got {status}"
+    let (first, second) = tokio::join!(
+        register(h, &e, json!(["read"])),
+        register(h, &e, json!(["read"]))
     );
+    let mut statuses = [first.status().as_u16(), second.status().as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [201, 409]);
 }
 
 #[tokio::test]
