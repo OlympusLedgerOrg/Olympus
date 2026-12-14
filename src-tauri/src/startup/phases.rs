@@ -54,7 +54,7 @@ pub(crate) fn run_preflight_checks() {
     // unparseable checkpoint-quorum threshold is a configuration error in every
     // environment. It used to silently degrade an intended M-of-N policy to
     // 1-of-N (audit D-P2-1).
-    if let Some(reason) = crate::quorum::checkpoint::checkpoint_quorum_threshold_config_error() {
+    if let Some(reason) = crate::quorum::checkpoint::checkpoint_quorum_config_error() {
         eprintln!("[olympus-desktop] FATAL: {reason}");
         std::process::exit(2);
     }

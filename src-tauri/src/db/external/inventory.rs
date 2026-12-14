@@ -193,8 +193,15 @@ use sqlx::postgres::PgConnection;
 /// rows before, 821 after. Run on PostgreSQL 15.16 over the migration set
 /// applied with sqlx's migrator; the control run (0075 applied, 0076 absent)
 /// reproduced the 0075 result above exactly.
+///
+/// Regenerated 2026-12-13 for `0077_checkpoint_quorum_required_wire_v7`
+/// (checkpoint-quorum PR-5) — 821 inventory rows before, 829 after. Run on
+/// PostgreSQL 15.16 over the migration set applied with sqlx's migrator; the
+/// control run (0076 applied, 0077 absent) reproduced the 0076 result
+/// `f445121cd58c4d9e8d87d54d81be8dcb9273fd380c3bece529ba17e767176bde`
+/// (821 rows) exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "f445121cd58c4d9e8d87d54d81be8dcb9273fd380c3bece529ba17e767176bde";
+    "e20bcd39005c20269bd52891c6fce4bc71a670126f05310fd698c50fe969e1ce";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

@@ -64,7 +64,7 @@ fn require_admin(auth: &AuthenticatedKey) -> Result<(), ApiError> {
 /// GET /federation/identity — this node's onion address, BJJ pubkey and
 /// checkpoint SLH-DSA public key with its key ID. A peer pins the SLH-DSA key
 /// (`pq_public_key_hex` in `POST /federation/peers`) to verify this node's
-/// wire-v6 checkpoints; both are `null` until the checkpoint key is loaded.
+/// wire-v7 checkpoints; both are `null` until the checkpoint key is loaded.
 async fn get_identity(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     let config = state
         .federation_config
@@ -428,12 +428,24 @@ async fn federation_status(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
 
+    // Pending-witness rows are visible, never silently stalled: the
+    // count names how many anchored checkpoints required mode is
+    // holding for a satisfying witness envelope.
+    let pending_witness_count: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM peer_checkpoints
+          WHERE acceptance_status = 'quarantined_pending_witness'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
+
     Ok(Json(serde_json::json!({
         "enabled": enabled,
         "onion_address": onion,
         "trusted_peers": peer_count.0,
         "total_checkpoints": checkpoint_count.0,
         "equivocation_events": equiv_count,
+        "pending_witness_checkpoints": pending_witness_count.0,
     })))
 }
 

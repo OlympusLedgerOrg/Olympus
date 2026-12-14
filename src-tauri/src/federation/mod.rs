@@ -1,7 +1,7 @@
 //! P2P federation over Tor hidden services.
 //!
 //! Each Olympus node exposes a `.onion` endpoint serving checkpoint data.
-//! Peers exchange SLH-DSA-signed format-3 checkpoints (federation wire v6,
+//! Peers exchange SLH-DSA-signed format-3 checkpoints (federation wire v7,
 //! ADR-0048 step 4) and detect equivocation. A peer is identified by its
 //! checkpoint SLH-DSA key ID, pinned at registration.
 //!
@@ -59,14 +59,15 @@ use serde::{Deserialize, Serialize};
 /// Bump when any field is added, removed, or its semantics change. The
 /// verify path rejects non-matching versions instead of silently parsing
 /// a different shape as the current one.
-/// Wire v6 carries one format-3 checkpoint (BLAKE3 snapshot root, one
-/// SLH-DSA-SHA2-256s signature, ADR-0048 step 4) plus an optional
-/// consistency-proof envelope (Phase 3 PR-3); wire v5 and older are
-/// refused by name ([`checkpoint::WIRE_V5_REASON`],
-/// [`checkpoint::WIRE_V4_REASON`]). Hard cutover, no negotiation
-/// (decision D4): a proof-less peer is not quarantined-compatible, it
-/// must upgrade.
-pub const PEER_CHECKPOINT_WIRE_VERSION: u8 = 6;
+/// Wire v7 carries one format-3 checkpoint (BLAKE3 snapshot root, one
+/// SLH-DSA-SHA2-256s signature, ADR-0048 step 4) plus optional
+/// consistency-proof (Phase 3 PR-3) and witness-approval
+/// (checkpoint-quorum PR-5) envelopes; wire v6 and older are refused
+/// by name ([`checkpoint::WIRE_V6_REASON`],
+/// [`checkpoint::WIRE_V5_REASON`], [`checkpoint::WIRE_V4_REASON`]).
+/// Hard cutover, no negotiation (decisions D4/Q3): a proof-less or
+/// approval-less peer is not quarantined-compatible, it must upgrade.
+pub const PEER_CHECKPOINT_WIRE_VERSION: u8 = 7;
 
 /// Federation configuration, loaded from environment or defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]

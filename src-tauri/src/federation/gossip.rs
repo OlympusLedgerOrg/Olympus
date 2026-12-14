@@ -23,11 +23,14 @@ use super::FederationConfig;
 /// several round-trips of latency, so this is deliberately generous.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Upper bound on a peer's checkpoint response body. A wire-v6
-/// `PeerCheckpoint` is about 62 KB of JSON, almost all of it the 29,792-byte
-/// SLH-DSA signature in hex; cap the read so a hostile peer can't stream an
-/// unbounded body into our heap.
-pub(crate) const MAX_CHECKPOINT_BYTES: usize = 1024 * 1024;
+/// Upper bound on a peer's checkpoint body, inbound push and outbound
+/// pull alike. A wire-v7 `PeerCheckpoint` without a witness envelope is
+/// about 62 KB of JSON; a full 16-approval quorum adds ~955 KB, so the
+/// cap is 1.25 MiB on exactly the routes that carry a full quorum
+/// (push and pull-latest). Other federation caps are unchanged. Cap
+/// the read so a hostile peer can't stream an unbounded body into
+/// our heap.
+pub(crate) const MAX_CHECKPOINT_BYTES: usize = 5 * 1024 * 1024 / 4;
 
 /// `Host` header sent on every outbound gossip request.
 ///
@@ -97,6 +100,39 @@ fn select_retry_groups(
     out
 }
 
+/// Drop backoff state for groups that are no longer pending. `live`
+/// must be the full set of pending groups, never a sample.
+fn prune_retry_state(retry: &mut RetryMap, live: &HashSet<(String, String)>) {
+    retry.retain(|key, _| live.contains(key));
+}
+
+/// Pick this round's pending-witness retry targets: smallest
+/// quarantined size per `(signer, shard)` group, skipping groups in
+/// backoff, capped per round — the pending-proof selection shape.
+fn select_witness_retry_groups(
+    rows: &[super::verify::PendingWitnessRow],
+    retry: &RetryMap,
+    now: Instant,
+    cap: usize,
+) -> Vec<super::verify::PendingWitnessRow> {
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let key = (row.signer_key_id_hex.clone(), row.shard_id.clone());
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if retry.get(&key).is_some_and(|state| state.next_due > now) {
+            continue;
+        }
+        out.push(row.clone());
+        if out.len() >= cap {
+            break;
+        }
+    }
+    out
+}
+
 /// Spawn the background gossip task. Returns a `JoinHandle` for shutdown.
 ///
 /// `tor` is held for the task's lifetime so the hidden service stays up and
@@ -115,10 +151,13 @@ pub fn spawn(
         );
 
         let mut retry: RetryMap = HashMap::new();
+        let mut witness_retry: RetryMap = HashMap::new();
         loop {
             tokio::time::sleep(interval).await;
 
-            if let Err(e) = sync_round(&pool, &config, &client, &mut retry).await {
+            if let Err(e) =
+                sync_round(&pool, &config, &client, &mut retry, &mut witness_retry).await
+            {
                 tracing::warn!("federation: gossip round failed: {}", e);
             }
         }
@@ -131,6 +170,7 @@ async fn sync_round(
     config: &FederationConfig,
     client: &TorHttpClient,
     retry: &mut RetryMap,
+    witness_retry: &mut RetryMap,
 ) -> Result<(), String> {
     let peers = peer::list_trusted_peers(pool)
         .await
@@ -140,7 +180,7 @@ async fn sync_round(
         return Ok(());
     }
 
-    // Build our own wire-v6 checkpoints, newest per shard (PR-4: a
+    // Build our own wire-v7 checkpoints, newest per shard (PR-4: a
     // single latest-by-timestamp selection starves every other shard's
     // announcement). A failure must NOT abort the whole round — that
     // would turn a local producer-side problem into full federation
@@ -224,6 +264,24 @@ async fn sync_round(
     .await
     {
         tracing::warn!("federation: quarantined proof retry failed: {e}");
+    }
+
+    // Checkpoint-quorum PR-5: retry quarantined-pending-witness
+    // rows by re-pulling the shard's latest envelope, which may now
+    // carry satisfying approvals; re-presenting it promotes in place
+    // under the same acceptance checks. Withheld or invalid approvals
+    // leave the row quarantined with backoff, never equivocation.
+    if let Err(e) = retry_pending_witness(
+        pool,
+        config,
+        client,
+        &peers,
+        witness_retry,
+        Duration::from_secs(config.sync_interval_secs),
+    )
+    .await
+    {
+        tracing::warn!("federation: quarantined witness retry failed: {e}");
     }
 
     // ADR-0033 "Remaining producer work": now that the push loop above has
@@ -590,6 +648,115 @@ async fn retry_pending_proofs(
     Ok(())
 }
 
+/// One retry pass over quarantined-pending-witness rows (PR-5).
+/// Sources are tried signer-first, then other trusted peers; each
+/// source's latest envelope for the shard is re-presented through
+/// the shared acceptance pipeline, so a satisfying witness envelope
+/// promotes the stored row in place and anything else — withheld,
+/// invalid, or a newer checkpoint that does not witness this row —
+/// leaves it quarantined. Fetch caps and per-`(signer, shard)`
+/// backoff mirror the pending-proof retry.
+async fn retry_pending_witness(
+    pool: &PgPool,
+    config: &FederationConfig,
+    client: &TorHttpClient,
+    peers: &[PeerNode],
+    retry: &mut RetryMap,
+    base_interval: Duration,
+) -> Result<(), String> {
+    let rows = super::verify::quarantined_pending_witness(pool, MAX_PENDING_ROWS_PER_ROUND).await?;
+    // The rows are a random sample of groups, so prune backoff state
+    // against every still-pending group, not just this round's sample:
+    // a group the sample omitted keeps its backoff for a later round.
+    let live = super::verify::pending_witness_groups(pool).await?;
+    prune_retry_state(retry, &live);
+
+    let now = Instant::now();
+    let targets = select_witness_retry_groups(&rows, retry, now, MAX_PROOF_FETCHES_PER_ROUND);
+    let mut fetches_per_peer: HashMap<uuid::Uuid, usize> = HashMap::new();
+    let mut fetches = 0usize;
+    for row in targets {
+        let mut sources: Vec<&PeerNode> = peers
+            .iter()
+            .filter(|p| {
+                p.id == row.peer_id
+                    || p.pq_key_id_hex.as_deref() == Some(row.signer_key_id_hex.as_str())
+            })
+            .collect();
+        sources.extend(peers.iter().filter(|p| {
+            p.id != row.peer_id
+                && p.pq_key_id_hex.as_deref() != Some(row.signer_key_id_hex.as_str())
+        }));
+        let mut promoted = false;
+        for source in sources {
+            if fetches >= MAX_PROOF_FETCHES_PER_ROUND
+                || fetches_per_peer.get(&source.id).copied().unwrap_or(0)
+                    >= MAX_PROOF_FETCHES_PER_PEER
+            {
+                continue;
+            }
+            fetches += 1;
+            *fetches_per_peer.entry(source.id).or_insert(0) += 1;
+            let pulled =
+                match pull_checkpoint(client, &source.onion_address, Some(&row.shard_id)).await {
+                    Ok(Some(cp)) => cp,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        tracing::debug!(
+                            peer = %source.onion_address,
+                            shard = %row.shard_id,
+                            "federation: witness retry pull failed, row stays quarantined: {e}"
+                        );
+                        continue;
+                    }
+                };
+            // Only the signer's own envelope can witness this row; a
+            // different signer's latest is ordinary gossip, already
+            // handled by the pull loop.
+            if pulled.pq_signature.key_id_hex != row.signer_key_id_hex {
+                continue;
+            }
+            if let Err(e) = process_received_checkpoint(pool, config, client, source, &pulled).await
+            {
+                tracing::warn!(
+                    shard = %row.shard_id,
+                    "federation: witness retry re-presentation failed, row stays quarantined: {e}"
+                );
+                continue;
+            }
+            let status: Option<(String,)> =
+                sqlx::query_as("SELECT acceptance_status FROM peer_checkpoints WHERE id = $1")
+                    .bind(row.checkpoint_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| format!("pending-witness status lookup: {e}"))?;
+            if status.as_ref().map(|(s,)| s.as_str()) == Some("anchored_accepted") {
+                tracing::info!(
+                    shard = %row.shard_id,
+                    size = row.tree_size,
+                    "federation: quarantined checkpoint anchored by witness envelope"
+                );
+                promoted = true;
+                break;
+            }
+        }
+        let key = (row.signer_key_id_hex.clone(), row.shard_id.clone());
+        if promoted {
+            retry.remove(&key);
+        } else {
+            let attempts = retry.get(&key).map(|state| state.attempts + 1).unwrap_or(1);
+            retry.insert(
+                key,
+                RetryState {
+                    attempts,
+                    next_due: Instant::now() + backoff_delay(base_interval, attempts),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::verify::PendingProofRow;
@@ -604,6 +771,84 @@ mod tests {
             anchor_size: 1,
             peer_id: uuid::Uuid::new_v4(),
         }
+    }
+
+    #[test]
+    fn witness_retry_selection_is_per_signer_shard_and_respects_backoff() {
+        let witness_row =
+            |signer: &str, shard: &str, size: i64| super::super::verify::PendingWitnessRow {
+                checkpoint_id: uuid::Uuid::new_v4(),
+                signer_key_id_hex: signer.to_owned(),
+                shard_id: shard.to_owned(),
+                tree_size: size,
+                peer_id: uuid::Uuid::new_v4(),
+            };
+        let rows = vec![
+            witness_row("aa", "files", 10),
+            witness_row("aa", "files", 12),
+            witness_row("aa", "other", 7),
+        ];
+        let selected = select_witness_retry_groups(&rows, &HashMap::new(), Instant::now(), 16);
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].tree_size, 10);
+        let mut retry = HashMap::new();
+        retry.insert(
+            ("aa".to_owned(), "files".to_owned()),
+            RetryState {
+                attempts: 1,
+                next_due: Instant::now() + Duration::from_secs(60),
+            },
+        );
+        let selected = select_witness_retry_groups(&rows, &retry, Instant::now(), 16);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].shard_id, "other");
+        assert_eq!(MAX_CHECKPOINT_BYTES, 1_310_720, "1.25 MiB quorum cap");
+    }
+
+    #[test]
+    fn witness_backoff_survives_a_round_whose_sample_omits_the_group() {
+        let witness_row = |shard: &str| super::super::verify::PendingWitnessRow {
+            checkpoint_id: uuid::Uuid::new_v4(),
+            signer_key_id_hex: "aa".to_owned(),
+            shard_id: shard.to_owned(),
+            tree_size: 10,
+            peer_id: uuid::Uuid::new_v4(),
+        };
+        let key = |shard: &str| ("aa".to_owned(), shard.to_owned());
+        let now = Instant::now();
+        let mut retry = HashMap::new();
+        retry.insert(
+            key("b"),
+            RetryState {
+                attempts: 3,
+                next_due: now + Duration::from_secs(600),
+            },
+        );
+        let live: HashSet<_> = [key("a"), key("b")].into_iter().collect();
+
+        // Round 1: the sample holds only "a"; "b" is still pending, so
+        // its backoff is kept, not reset.
+        prune_retry_state(&mut retry, &live);
+        let selected = select_witness_retry_groups(&[witness_row("a")], &retry, now, 16);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(
+            retry.get(&key("b")).map(|s| s.attempts),
+            Some(3),
+            "an omitted but still-pending group keeps its backoff"
+        );
+
+        // Round 2: "b" is sampled again before its backoff expires and
+        // is skipped rather than retried early.
+        prune_retry_state(&mut retry, &live);
+        let selected =
+            select_witness_retry_groups(&[witness_row("a"), witness_row("b")], &retry, now, 16);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].shard_id, "a", "b is still backing off");
+
+        // Once "b" leaves the pending set its state is dropped.
+        let live: HashSet<_> = [key("a")].into_iter().collect();
+        prune_retry_state(&mut retry, &live);
+        assert!(!retry.contains_key(&key("b")), "gone groups are pruned");
     }
 
     #[test]

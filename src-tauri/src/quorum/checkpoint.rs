@@ -94,6 +94,263 @@ fn checkpoint_quorum_threshold_config_error_for(raw: Option<&str>) -> Option<Str
     }
 }
 
+/// Environment variable holding the explicit checkpoint-quorum mode:
+/// `off`, `evidence` or `required` (checkpoint-quorum PR-5). Unset derives
+/// the mode from the threshold, preserving the pre-PR-5 default exactly:
+/// `M >= 2` is evidence, `M = 1` is off.
+pub const CHECKPOINT_QUORUM_MODE_ENV: &str = "OLYMPUS_CHECKPOINT_QUORUM_MODE";
+
+/// Environment variable holding the operator-listed witness public keys
+/// for required mode (decision Q7): comma-separated 128-character
+/// lowercase hex SLH-DSA checkpoint public keys. The trusted witness set
+/// at acceptance is this list plus this node's local checkpoint key —
+/// never the wire, never the roster a sender presents. Required mode
+/// refuses to start without a non-empty list.
+pub const CHECKPOINT_QUORUM_WITNESSES_ENV: &str = "OLYMPUS_CHECKPOINT_QUORUM_WITNESSES";
+
+/// Upper bound on operator-listed witnesses. The roster cap is 16; a
+/// longer list only widens which rosters can anchor, so this bounds
+/// config size, not trust.
+pub const MAX_OPERATOR_WITNESSES: usize = 64;
+
+/// Checkpoint-quorum acceptance mode (plan §4). Three explicit modes,
+/// configured, never inferred from wire data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointQuorumMode {
+    /// No collection, no witness labels beyond `off`. The `M = 1`
+    /// semantics, named as disable.
+    Off,
+    /// Collect, store, export and label approvals; acceptance never
+    /// waits for quorum. The default when `M >= 2` is configured (Q2).
+    Evidence,
+    /// Opt-in: a consistency-anchored checkpoint whose quorum is not
+    /// anchored-satisfied quarantines as `quarantined_pending_witness`
+    /// and does not anchor, cosign or serve as latest until promotion.
+    Required,
+}
+
+impl CheckpointQuorumMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Evidence => "evidence",
+            Self::Required => "required",
+        }
+    }
+
+    /// Parse a configured mode value (env or per-shard override).
+    /// Case-insensitive, surrounding whitespace ignored; anything else
+    /// is `None` so callers fail closed rather than guessing.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "evidence" => Some(Self::Evidence),
+            "required" => Some(Self::Required),
+            _ => None,
+        }
+    }
+}
+
+/// Parse the operator-listed witness keys. `Ok(vec![])` only when the
+/// variable is unset; a set-but-empty or malformed value is an error,
+/// never a silent empty trust set.
+pub fn parse_operator_witnesses(raw: Option<&str>) -> Result<Vec<CheckpointPqPublicKey>, String> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    if raw.trim().is_empty() {
+        return Err(format!(
+            "{CHECKPOINT_QUORUM_WITNESSES_ENV} is set but empty; unset it or list \
+             comma-separated 128-character lowercase hex witness public keys"
+        ));
+    }
+    let entries: Vec<&str> = raw.split(',').map(str::trim).collect();
+    if entries.len() > MAX_OPERATOR_WITNESSES {
+        return Err(format!(
+            "{CHECKPOINT_QUORUM_WITNESSES_ENV} lists {} witnesses, over the maximum of {}",
+            entries.len(),
+            MAX_OPERATOR_WITNESSES
+        ));
+    }
+    let mut keys: Vec<CheckpointPqPublicKey> = Vec::new();
+    for entry in entries {
+        let key = crate::anchoring::checkpoint_pq::decode_hex::<64>(entry, "witness public key")
+            .map_err(|e| format!("{CHECKPOINT_QUORUM_WITNESSES_ENV}: {e}"))?;
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys.sort();
+    Ok(keys)
+}
+
+/// The operator-listed witness keys from the environment. Startup
+/// validation ([`checkpoint_quorum_config_error`]) refuses a malformed
+/// list in every binary, so the error arm here is defensive: it logs
+/// and yields an empty set, which required mode treats as unsatisfied
+/// (fail closed), never as satisfied.
+pub fn operator_witnesses() -> Vec<CheckpointPqPublicKey> {
+    match parse_operator_witnesses(
+        std::env::var(CHECKPOINT_QUORUM_WITNESSES_ENV)
+            .ok()
+            .as_deref(),
+    ) {
+        Ok(keys) => keys,
+        Err(e) => {
+            tracing::error!(
+                "{e}; treating the witness list as empty (startup should have rejected this)"
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// Drop operator-listed witness keys whose peer record says they must not
+/// count: the key's active row is blocked, or the key was removed and has
+/// no active row since. A key with no peer row at all stays (operator
+/// witnesses need not be peers), and a historical removed row does not
+/// exclude a key that was re-registered and is active again.
+pub async fn retain_unblocked_witnesses<'e, E>(
+    exec: E,
+    keys: &mut Vec<CheckpointPqPublicKey>,
+) -> Result<(), sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let keys_hex: Vec<String> = keys.iter().map(hex::encode).collect();
+    let excluded: Vec<(String,)> = sqlx::query_as(
+        "SELECT k FROM unnest($1::text[]) AS k
+          WHERE EXISTS (SELECT 1 FROM peer_nodes
+                         WHERE pq_public_key_hex = k AND removed_at IS NULL
+                           AND trust_status = 'blocked')
+             OR (EXISTS (SELECT 1 FROM peer_nodes
+                          WHERE pq_public_key_hex = k AND removed_at IS NOT NULL)
+                 AND NOT EXISTS (SELECT 1 FROM peer_nodes
+                                  WHERE pq_public_key_hex = k AND removed_at IS NULL))",
+    )
+    .bind(&keys_hex)
+    .fetch_all(exec)
+    .await?;
+    if !excluded.is_empty() {
+        let excluded: std::collections::HashSet<String> =
+            excluded.into_iter().map(|(h,)| h).collect();
+        keys.retain(|key| !excluded.contains(&hex::encode(key)));
+    }
+    Ok(())
+}
+
+/// The explicitly configured mode, if any. A malformed value is refused
+/// at startup; defensively it resolves to `None` (derive from
+/// threshold) here rather than guessing a stronger or weaker mode.
+pub fn configured_quorum_mode() -> Option<CheckpointQuorumMode> {
+    std::env::var(CHECKPOINT_QUORUM_MODE_ENV)
+        .ok()
+        .and_then(|raw| CheckpointQuorumMode::parse(&raw))
+}
+
+/// Resolve the mode for one shard: per-shard override wins, then the
+/// explicit env mode, then derivation from the resolved threshold
+/// (`M >= 2` evidence, `M = 1` off) — the pre-PR-5 default, unchanged.
+pub fn resolve_quorum_mode(
+    shard_override: Option<CheckpointQuorumMode>,
+    env_mode: Option<CheckpointQuorumMode>,
+    threshold: u32,
+) -> CheckpointQuorumMode {
+    shard_override.or(env_mode).unwrap_or(if threshold >= 2 {
+        CheckpointQuorumMode::Evidence
+    } else {
+        CheckpointQuorumMode::Off
+    })
+}
+
+/// Why a resolved `(mode, threshold, witnesses)` combination cannot
+/// run, if it cannot. Shared by startup validation, the per-shard
+/// admin endpoints and acceptance (where an invalid required
+/// combination quarantines pending witness instead of anchoring).
+pub fn quorum_mode_config_error(
+    mode: CheckpointQuorumMode,
+    threshold: u32,
+    witnesses_empty: bool,
+) -> Option<String> {
+    match mode {
+        CheckpointQuorumMode::Off if threshold != 1 => Some(format!(
+            "checkpoint quorum mode off requires threshold 1, got {threshold}"
+        )),
+        CheckpointQuorumMode::Evidence if threshold < 2 => Some(format!(
+            "checkpoint quorum mode evidence requires a threshold of at least 2, got {threshold}"
+        )),
+        CheckpointQuorumMode::Required if threshold < 2 => Some(format!(
+            "checkpoint quorum mode required requires a threshold of at least 2, got {threshold}"
+        )),
+        CheckpointQuorumMode::Required if witnesses_empty => Some(format!(
+            "checkpoint quorum mode required requires operator-listed witnesses in \
+             {CHECKPOINT_QUORUM_WITNESSES_ENV}"
+        )),
+        _ => None,
+    }
+}
+
+/// Validate the whole checkpoint-quorum environment configuration:
+/// threshold, explicit mode and witness list, including their
+/// combination. `Some(reason)` is fatal at startup in every binary
+/// (desktop and headless), exactly like a malformed threshold: a
+/// config typo must never silently weaken or stall acceptance.
+pub fn checkpoint_quorum_config_error() -> Option<String> {
+    checkpoint_quorum_config_error_for(
+        std::env::var(CHECKPOINT_QUORUM_MODE_ENV).ok().as_deref(),
+        std::env::var(CHECKPOINT_QUORUM_THRESHOLD_ENV)
+            .ok()
+            .as_deref(),
+        std::env::var(CHECKPOINT_QUORUM_WITNESSES_ENV)
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn checkpoint_quorum_config_error_for(
+    mode_raw: Option<&str>,
+    threshold_raw: Option<&str>,
+    witnesses_raw: Option<&str>,
+) -> Option<String> {
+    if let Some(reason) = checkpoint_quorum_threshold_config_error_for(threshold_raw) {
+        return Some(reason);
+    }
+    let witnesses = match parse_operator_witnesses(witnesses_raw) {
+        Ok(keys) => keys,
+        Err(reason) => return Some(reason),
+    };
+    let Some(mode_raw) = mode_raw else {
+        // Unset mode derives from the threshold (evidence at M >= 2,
+        // off at M = 1): always a valid combination, and the default
+        // behaviour is unchanged.
+        return None;
+    };
+    if mode_raw.trim().is_empty() {
+        return Some(format!(
+            "{CHECKPOINT_QUORUM_MODE_ENV} is set but empty; unset it to derive the mode \
+             from the threshold, or set off, evidence or required"
+        ));
+    }
+    let Some(mode) = CheckpointQuorumMode::parse(mode_raw) else {
+        return Some(format!(
+            "{CHECKPOINT_QUORUM_MODE_ENV}={mode_raw:?} must be off, evidence or required"
+        ));
+    };
+    let threshold = threshold_raw
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .unwrap_or(1);
+    quorum_mode_config_error(mode, threshold, witnesses.is_empty()).map(|reason| {
+        format!(
+            "{reason} (set {CHECKPOINT_QUORUM_THRESHOLD_ENV} and \
+             {CHECKPOINT_QUORUM_WITNESSES_ENV} to match, or change \
+             {CHECKPOINT_QUORUM_MODE_ENV})"
+        )
+    })
+}
+
 /// The configured default checkpoint-quorum threshold `M`, read from
 /// [`CHECKPOINT_QUORUM_THRESHOLD_ENV`].
 ///
@@ -625,6 +882,101 @@ mod tests {
                 "{bad:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn quorum_mode_config_validation() {
+        use CheckpointQuorumMode::{Evidence, Off, Required};
+        let witness = hex::encode([7u8; 64]);
+        let err = |mode, threshold, witnesses| {
+            checkpoint_quorum_config_error_for(mode, threshold, witnesses)
+        };
+        assert_eq!(err(None, None, None), None);
+        assert_eq!(err(None, Some("1"), None), None);
+        assert_eq!(err(None, Some("3"), None), None);
+        assert_eq!(err(Some("off"), None, None), None);
+        assert_eq!(err(Some("off"), Some("1"), None), None);
+        assert_eq!(err(Some("evidence"), Some("2"), None), None);
+        assert_eq!(err(Some("required"), Some("2"), Some(&witness)), None);
+        assert_eq!(err(Some(" Required "), Some("2"), Some(&witness)), None);
+        for (mode, threshold, witnesses, reason) in [
+            (
+                Some("off"),
+                Some("2"),
+                None,
+                "mode off requires threshold 1",
+            ),
+            (
+                Some("evidence"),
+                None,
+                None,
+                "evidence requires a threshold of at least 2",
+            ),
+            (
+                Some("evidence"),
+                Some("1"),
+                None,
+                "evidence requires a threshold of at least 2",
+            ),
+            (
+                Some("required"),
+                Some("1"),
+                Some(witness.as_str()),
+                "required requires a threshold of at least 2",
+            ),
+            (
+                Some("required"),
+                Some("2"),
+                None,
+                "requires operator-listed witnesses",
+            ),
+            (Some("required"), Some("2"), Some(""), "is set but empty"),
+            (
+                Some("required"),
+                Some("2"),
+                Some("not-hex"),
+                "lowercase hexadecimal",
+            ),
+            (
+                Some("require"),
+                Some("2"),
+                Some(witness.as_str()),
+                "must be off, evidence or required",
+            ),
+            (
+                Some(""),
+                Some("2"),
+                None,
+                "is set but empty; unset it to derive the mode",
+            ),
+            (None, Some("2"), Some("not-hex"), "lowercase hexadecimal"),
+        ] {
+            let got = err(mode, threshold, witnesses).unwrap_or_else(|| {
+                panic!("mode {mode:?} threshold {threshold:?} witnesses {witnesses:?} must fail")
+            });
+            assert!(
+                got.contains(reason),
+                "mode {mode:?} threshold {threshold:?} witnesses {witnesses:?} \
+                 failed for the wrong reason: {got}"
+            );
+        }
+        assert_eq!(resolve_quorum_mode(None, None, 1), Off);
+        assert_eq!(resolve_quorum_mode(None, None, 2), Evidence);
+        assert_eq!(resolve_quorum_mode(None, Some(Required), 2), Required);
+        assert_eq!(resolve_quorum_mode(Some(Off), Some(Required), 2), Off);
+        let a = hex::encode([9u8; 64]);
+        let b = hex::encode([3u8; 64]);
+        assert_eq!(
+            parse_operator_witnesses(Some(&format!("{a}, {b},{a}"))).unwrap(),
+            vec![[3u8; 64], [9u8; 64]]
+        );
+        assert!(parse_operator_witnesses(None).unwrap().is_empty());
+        assert!(parse_operator_witnesses(Some(""))
+            .unwrap_err()
+            .contains("is set but empty"));
+        assert!(parse_operator_witnesses(Some(&hex::encode([1u8; 32])))
+            .unwrap_err()
+            .contains("must be 128 lowercase hexadecimal characters"));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //!
 //! Federation peers co-sign a node's format-3 checkpoint with
 //! `olympus_crypto::checkpoint_quorum` (`OLY:CHECKPOINT:QUORUM:V3`), each under
-//! its own checkpoint SLH-DSA key: the identity wire v6 pins for it in
+//! its own checkpoint SLH-DSA key: the identity wire v7 pins for it in
 //! `peer_nodes.pq_public_key_hex`. There is no separate co-sign key. Two sides:
 //!
 //!   * [`checkpoint_cosign`] — the Tor-exposed `POST /federation/checkpoint-cosign`
@@ -13,7 +13,7 @@
 //!     one of *its own* trusted peers, by the requester's own approval under
 //!     the key pinned for it. It also requires that it has **already
 //!     independently received and verified** that exact signed checkpoint
-//!     from that peer through ordinary gossip (`peer_checkpoints`, wire v6,
+//!     from that peer through ordinary gossip (`peer_checkpoints`, wire v7,
 //!     `verified = true`, every signed field equal), and that the checkpoint
 //!     is `anchored_accepted` under this node's pin (Phase 3 PR-3: never
 //!     lend a signature to a checkpoint this node has not itself anchored),
@@ -87,7 +87,7 @@ fn err(status: StatusCode, detail: &str) -> ApiError {
     (status, Json(serde_json::json!({ "error": detail })))
 }
 
-/// Co-sign request: the origin's wire-v6 checkpoint, the quorum parameters
+/// Co-sign request: the origin's wire-v7 checkpoint, the quorum parameters
 /// the approval binds, and the origin's own approval (its authentication).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -288,11 +288,11 @@ pub async fn checkpoint_cosign(
     let mut trusted: BTreeSet<CheckpointPqPublicKey> =
         peers.iter().filter_map(pinned_key).collect();
     trusted.insert(local);
-    let override_threshold =
-        crate::api::shards::checkpoint_quorum_threshold_override(pool, &req.checkpoint.shard_id)
+    let (_mode, configured_threshold) =
+        crate::api::shards::resolved_checkpoint_quorum_config(pool, &req.checkpoint.shard_id)
             .await
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
-    let min_threshold = threshold_floor(resolve_checkpoint_quorum_threshold(override_threshold));
+    let min_threshold = threshold_floor(configured_threshold);
     check_cosign_roster_policy(
         &pin.roster,
         &trusted,
@@ -409,7 +409,7 @@ async fn anchor_is_frozen(pool: &sqlx::PgPool, cp: &PeerCheckpoint) -> Result<bo
                 AND p.tree_size = a.anchor_size
               WHERE a.signer_key_id_hex = $1
                 AND a.shard_id = $2
-                AND p.wire_version IN (5, 6)
+                AND p.wire_version IN (5, 6, 7)
                 AND p.verified = TRUE
                 AND p.acceptance_status = 'proven_equivocation'
          )",
@@ -422,12 +422,12 @@ async fn anchor_is_frozen(pool: &sqlx::PgPool, cp: &PeerCheckpoint) -> Result<bo
     Ok(frozen)
 }
 
-/// Whether this node stored a `verified` wire-v6 checkpoint from `cp`'s
+/// Whether this node stored a `verified` wire-v7 checkpoint from `cp`'s
 /// signer whose every signed field equals `cp`'s: `None` if not, otherwise
 /// its Phase 3 acceptance status. It never trusts the request's own
 /// claim, only what the receive path already checked and stored. At most
-/// one row can match: `peer_checkpoints_v6_statement_unique` covers
-/// exactly these columns for wire v6.
+/// one row can match: `peer_checkpoints_v7_statement_unique` covers
+/// exactly these columns for wire v7.
 pub async fn requester_verified_checkpoint(
     pool: &sqlx::PgPool,
     cp: &PeerCheckpoint,
@@ -438,7 +438,7 @@ pub async fn requester_verified_checkpoint(
     let row: Option<(String,)> = sqlx::query_as(
         "SELECT acceptance_status
            FROM peer_checkpoints
-          WHERE wire_version = 6
+          WHERE wire_version = 7
             AND verified = TRUE
             AND signer_key_id_hex = $1
             AND shard_id = $2
@@ -544,15 +544,40 @@ pub async fn collect_and_store_checkpoint_quorum(
     let peers = super::peer::list_trusted_peers(pool)
         .await
         .map_err(|e| format!("list peers: {e}"))?;
+    let (mode, configured_threshold) =
+        crate::api::shards::resolved_checkpoint_quorum_config(pool, &row.shard_id)
+            .await
+            .map_err(|e| format!("load shard quorum config: {e}"))?;
+    if mode == crate::quorum::checkpoint::CheckpointQuorumMode::Off {
+        // Off is named disable: no pin, no collection, no labels.
+        return Ok(());
+    }
     let pin = match load_checkpoint_quorum_pin_v3(pool, row.id).await? {
         Some(pin) => pin,
         None => {
-            let override_threshold =
-                crate::api::shards::checkpoint_quorum_threshold_override(pool, &row.shard_id)
-                    .await
-                    .map_err(|e| format!("load shard quorum override: {e}"))?;
-            let threshold = resolve_checkpoint_quorum_threshold(override_threshold);
-            let roster = initial_roster(&local, &peers);
+            let threshold = configured_threshold;
+            // Operator-listed witnesses (Q7) define the roster when
+            // configured, so a required-mode receiver's trusted set
+            // can actually anchor it; otherwise trusted peers. The pin
+            // is permanent, so a listed witness is pinned only once it
+            // is a trusted peer with a pinned key: an unregistered or
+            // blocked listing would make every member refuse the roster
+            // for this checkpoint forever. A later checkpoint picks it up
+            // once it is registered.
+            let operator = crate::quorum::checkpoint::operator_witnesses();
+            let roster = if operator.is_empty() {
+                initial_roster(&local, &peers)
+            } else {
+                let reachable: BTreeSet<CheckpointPqPublicKey> =
+                    peers.iter().filter_map(pinned_key).collect();
+                let mut selected: BTreeSet<CheckpointPqPublicKey> = operator
+                    .into_iter()
+                    .filter(|key| key != &local && reachable.contains(key))
+                    .take(CHECKPOINT_QUORUM_V3_MAX_ROSTER - 1)
+                    .collect();
+                selected.insert(local);
+                selected.into_iter().collect()
+            };
             if roster.len() < 2 {
                 return Ok(());
             }
@@ -677,13 +702,6 @@ pub async fn collect_and_store_checkpoint_quorum(
     store_checkpoint_quorum_approvals_v3(pool, row.id, &fresh).await
 }
 
-/// Resolve the checkpoint-quorum threshold for a fresh (unpinned) collection
-/// attempt: the shard's ADR-0033 override if one is set, else the env
-/// default (`configured_checkpoint_threshold`).
-fn resolve_checkpoint_quorum_threshold(shard_override: Option<u32>) -> u32 {
-    shard_override.unwrap_or_else(crate::quorum::checkpoint::configured_checkpoint_threshold)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,6 +742,7 @@ mod tests {
                 signature_hex: String::new(),
             },
             consistency: None,
+            witness: None,
         };
         let mut doc = serde_json::to_value(CheckpointCosignRequest {
             checkpoint,
@@ -782,19 +801,5 @@ mod tests {
         let capped = initial_roster(&[250u8; 64], &many);
         assert_eq!(capped.len(), CHECKPOINT_QUORUM_V3_MAX_ROSTER);
         assert!(capped.contains(&[250u8; 64]));
-    }
-
-    #[test]
-    fn resolve_checkpoint_quorum_threshold_prefers_override_over_env_default() {
-        assert_eq!(resolve_checkpoint_quorum_threshold(Some(5)), 5);
-        assert_eq!(resolve_checkpoint_quorum_threshold(Some(1)), 1);
-    }
-
-    #[test]
-    fn resolve_checkpoint_quorum_threshold_falls_back_to_env_default_when_unset() {
-        assert_eq!(
-            resolve_checkpoint_quorum_threshold(None),
-            crate::quorum::checkpoint::configured_checkpoint_threshold()
-        );
     }
 }

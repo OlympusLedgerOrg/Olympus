@@ -6,10 +6,15 @@
 //! approvals stored for one of its own checkpoints.
 //!
 //! Configuring a threshold `M >= 2` (env or per-shard override) is evidence
-//! mode: approvals are collected, stored, exported in bundle v8 and
-//! labelled, but acceptance never waits for them. A threshold of 1 is
-//! `off`, named as disable. Required mode is a later package step; nothing
-//! here gates acceptance, cosigning or serving as latest.
+//! mode by default: approvals are collected, stored, exported in bundle v8
+//! and labelled, but acceptance never waits for them. A threshold of 1 is
+//! `off`, named as disable. Required mode (PR-5, explicit opt-in) gates
+//! peer-checkpoint acceptance in `federation::verify`; this module only
+//! labels own-checkpoint evidence — monitor rows in required mode report
+//! `pending_witness` until stored approvals reach the threshold, and the
+//! bundle producer label stays in the verifier's closed status set
+//! (`satisfied`/`unsatisfied`/`legacy_oversized_roster`), so a bundle
+//! never claims `VALID_WITNESSED` from counters.
 //!
 //! Two surfaces, two strengths of claim:
 //!
@@ -42,8 +47,8 @@ use olympus_crypto::checkpoint_quorum::{
 };
 
 use super::checkpoint::{
-    configured_checkpoint_threshold, load_checkpoint_quorum_approvals_v3,
-    load_checkpoint_quorum_pin_v3,
+    load_checkpoint_quorum_approvals_v3, load_checkpoint_quorum_pin_v3, operator_witnesses,
+    CheckpointQuorumMode,
 };
 use crate::anchoring::own_checkpoint::OwnCheckpointRow;
 
@@ -100,19 +105,37 @@ impl WitnessEvidence {
     }
 }
 
-/// The configured threshold for a shard: override else env. `1` is off;
-/// `>= 2` is evidence mode (decision Q2).
-async fn configured_threshold(pool: &PgPool, shard_id: &str) -> Result<u32, String> {
-    let override_threshold =
-        crate::api::shards::checkpoint_quorum_threshold_override(pool, shard_id)
-            .await
-            .map_err(|e| format!("load shard quorum override: {e}"))?;
-    Ok(override_threshold.unwrap_or_else(configured_checkpoint_threshold))
+/// The resolved `(mode, threshold)` for a shard: per-shard overrides
+/// win over env, unset mode derives from the threshold (Q2 default).
+async fn configured_config(
+    pool: &PgPool,
+    shard_id: &str,
+) -> Result<(CheckpointQuorumMode, u32), String> {
+    crate::api::shards::resolved_checkpoint_quorum_config(pool, shard_id)
+        .await
+        .map_err(|e| format!("load shard quorum config: {e}"))
 }
 
-/// This node's trusted witness set: trusted peers' pinned checkpoint keys
-/// plus the local checkpoint key. Never the wire, never the bundle.
+/// This node's trusted witness set for the producer label: the
+/// operator-listed witnesses plus the local key when a list is
+/// configured (required mode's trust set), else trusted peers' pinned
+/// checkpoint keys plus the local key. Never the wire, never the bundle.
 async fn trusted_witnesses(pool: &PgPool) -> Result<Vec<CheckpointPqPublicKey>, String> {
+    let operator = operator_witnesses();
+    if !operator.is_empty() {
+        let mut keys = operator;
+        // Same exclusion as the required-mode gate: a blocked or removed
+        // witness's approval does not count here either.
+        super::checkpoint::retain_unblocked_witnesses(pool, &mut keys)
+            .await
+            .map_err(|e| format!("blocked witness lookup: {e}"))?;
+        if let Some(local) = crate::anchoring::checkpoint_pq::local_public_key() {
+            keys.push(local);
+        }
+        keys.sort();
+        keys.dedup();
+        return Ok(keys);
+    }
     let rows: Vec<(Option<String>,)> = sqlx::query_as(
         "SELECT pq_public_key_hex FROM peer_nodes
           WHERE trust_status = 'trusted' AND removed_at IS NULL
@@ -144,12 +167,16 @@ pub async fn witness_evidence(
     pool: &PgPool,
     row: &OwnCheckpointRow,
 ) -> Result<WitnessEvidence, String> {
+    let (mode, configured) = configured_config(pool, &row.shard_id).await?;
+    if mode == CheckpointQuorumMode::Off {
+        return Ok(WitnessEvidence::off());
+    }
     let Some(pin) = load_checkpoint_quorum_pin_v3(pool, row.id).await? else {
-        let threshold = configured_threshold(pool, &row.shard_id).await?;
+        let threshold = configured;
         if threshold < 2 {
             return Ok(WitnessEvidence::off());
         }
-        // Evidence mode configured but collection has not pinned yet:
+        // Quorum configured but collection has not pinned yet:
         // honestly unsatisfied, with the configured threshold named.
         return Ok(WitnessEvidence {
             status: "unsatisfied",
@@ -234,7 +261,8 @@ pub async fn witness_evidence(
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WitnessLabel {
-    /// `off`, `unsatisfied`, `stored_threshold_met`, or
+    /// `off`, `unsatisfied`, `pending_witness` (required mode, stored
+    /// approvals below threshold), `stored_threshold_met`, or
     /// `legacy_oversized_roster`.
     pub witness_status: &'static str,
     /// Stored approvals for the pin (not re-verified on this surface).
@@ -263,7 +291,7 @@ pub async fn witness_labels(
     shard_id: &str,
     checkpoint_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, WitnessLabel>, String> {
-    let configured = configured_threshold(pool, shard_id).await?;
+    let (mode, configured) = configured_config(pool, shard_id).await?;
     let mut labels: HashMap<Uuid, WitnessLabel> = HashMap::new();
     if checkpoint_ids.is_empty() {
         return Ok(labels);
@@ -305,10 +333,14 @@ pub async fn witness_labels(
                         threshold: Some(threshold),
                         roster_pin: None,
                     }
+                } else if mode == CheckpointQuorumMode::Off {
+                    WitnessLabel::off()
                 } else {
                     WitnessLabel {
                         witness_status: if stored >= i64::from(threshold) && threshold >= 2 {
                             "stored_threshold_met"
+                        } else if mode == CheckpointQuorumMode::Required {
+                            "pending_witness"
                         } else {
                             "unsatisfied"
                         },
@@ -318,9 +350,13 @@ pub async fn witness_labels(
                     }
                 }
             }
-            _ if configured < 2 => WitnessLabel::off(),
+            _ if configured < 2 || mode == CheckpointQuorumMode::Off => WitnessLabel::off(),
             _ => WitnessLabel {
-                witness_status: "unsatisfied",
+                witness_status: if mode == CheckpointQuorumMode::Required {
+                    "pending_witness"
+                } else {
+                    "unsatisfied"
+                },
                 counted: 0,
                 threshold: Some(configured),
                 roster_pin: None,

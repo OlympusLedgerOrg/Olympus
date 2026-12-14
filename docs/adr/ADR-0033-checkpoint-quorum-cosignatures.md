@@ -1,6 +1,11 @@
 # ADR-0033: Checkpoint-quorum co-signatures (`OLY:CHECKPOINT:QUORUM:V2`)
 
-- **Status:** Accepted; implemented — 2026-08-13. The live
+- **Status:** Accepted; implemented — 2026-08-13. **Superseded in part by
+  [ADR-0051](ADR-0051-checkpoint-quorum-witness-layer.md)** (2026-12-13):
+  the V3 SLH-DSA witness layer, caps, trusted-witness anchoring, cosign
+  responder policy, evidence/required modes, wire v7 and bundle v8 are
+  recorded there and govern where they conflict with the V2 scheme below.
+  This ADR remains the historical record of the V2 design. The live
   helper/verifier/signing primitive and persistence format are implemented in
   `src-tauri/src/quorum/checkpoint.rs` as V2. V2 binds `chain_id` + epoch in
   addition to the checkpoint root. The earlier V1 root-only format had no

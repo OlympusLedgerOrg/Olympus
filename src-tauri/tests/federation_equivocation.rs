@@ -41,7 +41,10 @@ use uuid::Uuid;
 use olympus_tauri_lib::anchoring::checkpoint_pq::CheckpointPqWire;
 use olympus_tauri_lib::federation::checkpoint::{store_peer_checkpoint, PeerCheckpoint};
 use olympus_tauri_lib::federation::equivocation::check_and_flag;
-use olympus_tauri_lib::federation::verify::latest_accepted_anchor;
+use olympus_tauri_lib::federation::verify::{
+    latest_accepted_anchor, pending_witness_groups, promote_after_anchor_set,
+    quarantined_pending_witness,
+};
 
 #[derive(Debug)]
 struct TestPeer {
@@ -112,7 +115,7 @@ fn root(n: u64) -> String {
     format!("{n:064x}")
 }
 
-/// A minimal wire-v6 checkpoint signed (in name only) by `peer`. Only the
+/// A minimal wire-v7 checkpoint signed (in name only) by `peer`. Only the
 /// fields the DB layer reads are meaningful here.
 fn checkpoint(peer: &TestPeer, root_n: u64, tree_size: u64, ts: u64) -> PeerCheckpoint {
     PeerCheckpoint {
@@ -133,6 +136,7 @@ fn checkpoint(peer: &TestPeer, root_n: u64, tree_size: u64, ts: u64) -> PeerChec
             signature_hex: "02".repeat(29_792),
         },
         consistency: None,
+        witness: None,
     }
 }
 
@@ -829,6 +833,177 @@ async fn cosign_gate_requires_the_exact_anchored_checkpoint() {
 }
 
 // ── Embedded-Postgres harness (mirrors checkpoint_v6_producer.rs) ──
+
+/// Checkpoint-quorum PR-5 promotion predicate: in required mode a
+/// contiguous quarantined candidate without a satisfying witness
+/// envelope stops as `quarantined_pending_witness` and the anchor
+/// does not advance; switching the shard to evidence mode promotes
+/// the same row. No envelope travels here, so the result does not
+/// depend on the witness env configuration.
+#[tokio::test]
+async fn required_mode_holds_contiguous_promotion_pending_witness() {
+    let (pool, _pg) = open_pool().await;
+    let peer = insert_peer(&pool).await;
+    let shard = format!("req-{}", &peer.id.simple().to_string()[..12]);
+    sqlx::query(
+        "INSERT INTO shards
+             (shard_id, created_by, checkpoint_quorum_threshold_override,
+              checkpoint_quorum_mode_override)
+         VALUES ($1, 'test', 2, 'required')",
+    )
+    .bind(&shard)
+    .execute(&pool)
+    .await
+    .expect("insert shard");
+    sqlx::query(
+        "INSERT INTO checkpoint_anchors
+             (signer_key_id_hex, shard_id, anchor_size, anchor_root, source, pinned_by)
+         VALUES ($1, $2, 5, $3, 'pin', 'test')",
+    )
+    .bind(&peer.key_id_hex)
+    .bind(&shard)
+    .bind(root(11))
+    .execute(&pool)
+    .await
+    .expect("insert anchor");
+
+    let mut cp = checkpoint(&peer, 22, 6, 1_700_000_100);
+    cp.shard_id = shard.clone();
+    cp.prior_root_hex = root(11);
+    let mut tx = pool.begin().await.expect("begin tx");
+    let row_id = store_peer_checkpoint(
+        &mut tx,
+        peer.id,
+        &cp,
+        true,
+        false,
+        "quarantined_pending_proof",
+        None,
+        None,
+    )
+    .await
+    .expect("store candidate");
+    tx.commit().await.expect("commit");
+
+    let anchor = promote_after_anchor_set(&pool, &peer.key_id_hex, &shard)
+        .await
+        .expect("promote required")
+        .expect("anchor exists");
+    assert_eq!(anchor.anchor_size, 5, "required mode must not advance");
+    let (status,): (String,) =
+        sqlx::query_as("SELECT acceptance_status FROM peer_checkpoints WHERE id = $1")
+            .bind(row_id)
+            .fetch_one(&pool)
+            .await
+            .expect("status");
+    assert_eq!(status, "quarantined_pending_witness");
+
+    sqlx::query(
+        "UPDATE shards SET checkpoint_quorum_mode_override = 'evidence' WHERE shard_id = $1",
+    )
+    .bind(&shard)
+    .execute(&pool)
+    .await
+    .expect("switch to evidence");
+    let anchor = promote_after_anchor_set(&pool, &peer.key_id_hex, &shard)
+        .await
+        .expect("promote evidence")
+        .expect("anchor exists");
+    assert_eq!(anchor.anchor_size, 6, "evidence mode promotes");
+    let (status,): (String,) =
+        sqlx::query_as("SELECT acceptance_status FROM peer_checkpoints WHERE id = $1")
+            .bind(row_id)
+            .fetch_one(&pool)
+            .await
+            .expect("status");
+    assert_eq!(status, "anchored_accepted");
+}
+
+/// More pending-witness groups than one retry window: every call
+/// returns at most `limit` distinct groups, and repeated calls reach
+/// every group, so groups past the first window are not starved.
+#[tokio::test]
+async fn pending_witness_retry_reaches_every_group_past_the_window() {
+    const GROUPS: usize = 80;
+    const LIMIT: i64 = 64;
+    let (pool, _pg) = open_pool().await;
+    let peer = insert_peer(&pool).await;
+    let prefix = format!("pw-{}", &peer.id.simple().to_string()[..12]);
+    for g in 0..GROUPS {
+        let shard = format!("{prefix}-{g:03}");
+        sqlx::query(
+            "INSERT INTO checkpoint_anchors
+                 (signer_key_id_hex, shard_id, anchor_size, anchor_root, source, pinned_by)
+             VALUES ($1, $2, 5, $3, 'pin', 'test')",
+        )
+        .bind(&peer.key_id_hex)
+        .bind(&shard)
+        .bind(root(11))
+        .execute(&pool)
+        .await
+        .expect("insert anchor");
+        // Two pending rows per group: the retry must still count groups.
+        for size in [6_u64, 7] {
+            let mut cp = checkpoint(&peer, 100 + size, size, 1_700_000_000 + size);
+            cp.shard_id = shard.clone();
+            cp.prior_root_hex = root(11);
+            let mut tx = pool.begin().await.expect("begin tx");
+            store_peer_checkpoint(
+                &mut tx,
+                peer.id,
+                &cp,
+                true,
+                false,
+                "quarantined_pending_witness",
+                Some(5),
+                Some(&root(11)),
+            )
+            .await
+            .expect("store pending-witness row");
+            tx.commit().await.expect("commit");
+        }
+    }
+
+    // The full group set (used to keep backoff state for groups a
+    // round's sample omits) lists every group, past any window.
+    let all = pending_witness_groups(&pool).await.expect("group set");
+    let mine_all = all
+        .iter()
+        .filter(|(signer, _)| *signer == peer.key_id_hex)
+        .count();
+    assert_eq!(mine_all, GROUPS, "the group set is not windowed");
+
+    let mut reached = std::collections::HashSet::new();
+    for _ in 0..40 {
+        let rows = quarantined_pending_witness(&pool, LIMIT)
+            .await
+            .expect("pending-witness lookup");
+        assert!(rows.len() <= LIMIT as usize, "window is bounded by groups");
+        let mine: Vec<_> = rows
+            .iter()
+            .filter(|r| r.signer_key_id_hex == peer.key_id_hex)
+            .collect();
+        let groups: std::collections::HashSet<_> = mine.iter().map(|r| &r.shard_id).collect();
+        assert_eq!(
+            groups.len(),
+            mine.len(),
+            "one row per (signer, shard) group"
+        );
+        assert!(
+            mine.iter().all(|r| r.tree_size == 6),
+            "each group is represented by its smallest pending row"
+        );
+        reached.extend(mine.into_iter().map(|r| r.shard_id.clone()));
+        if reached.len() == GROUPS {
+            break;
+        }
+    }
+    assert_eq!(
+        reached.len(),
+        GROUPS,
+        "groups beyond the first {LIMIT} must be retried in later rounds"
+    );
+}
 
 async fn open_pool() -> (PgPool, Option<pg_embed::postgres::PgEmbed>) {
     if let Ok(url) = std::env::var("OLYMPUS_TEST_PG_URL") {
