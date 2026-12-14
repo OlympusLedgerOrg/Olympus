@@ -257,8 +257,9 @@ witness is unsatisfied (WITNESS_UNSATISFIED), and `0` only for VALID
 Run from the repository root with the JavaScript verifier dependencies
 installed, Python with `blake3`, and OpenSSL 3.5+. Use embedded Postgres
 or point `OLYMPUS_TEST_PG_URL` at a disposable test database. Adjust the
-binary path for a custom Cargo target directory. Run this test alone so
-its synthetic signer configuration stays local to the test process.
+binary path for a custom Cargo target directory. The test runs the producer
+in a child process so its synthetic signing, admin and quorum settings
+stay out of the other tests and offline verifier processes.
 
 ```bash
 cargo build --locked --manifest-path verifiers/rust/Cargo.toml --bin olympus-verifier

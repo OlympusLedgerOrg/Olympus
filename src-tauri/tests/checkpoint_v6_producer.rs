@@ -19,6 +19,7 @@ mod checkpoint_pq_key;
 
 use olympus_crypto::checkpoint_pq::{checkpoint_pq_key_id, CheckpointPqSignature};
 use olympus_crypto::checkpoint_v6::{anchor_hash, verify_checkpoint, verify_record, CheckpointV6};
+use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 use olympus_crypto::snapshot_tree::{compute_path, compute_root, Hash32};
 use sqlx::PgPool;
 
@@ -556,46 +557,24 @@ async fn try_boot_embedded() -> anyhow::Result<(PgPool, Option<pg_embed::postgre
     Ok((pool, Some(pg)))
 }
 
-/// Opt-in because this needs all three CLI runtimes. Run alone with
-/// --ignored --exact as documented in docs/checkpoint-bundle-schema.md.
-#[tokio::test]
-#[ignore = "requires Node, Python, OpenSSL 3.5+ and the standalone Rust verifier"]
-async fn witnessed_export_matches_offline_clis() {
+async fn write_witnessed_exports(
+    dir: &std::path::Path,
+    origin: std::sync::Arc<SlhDsaSigningKey>,
+    witness: SlhDsaSigningKey,
+    roster: [[u8; 64]; 2],
+) {
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
     use olympus_crypto::checkpoint_quorum::sign_checkpoint_quorum_v3;
-    use olympus_crypto::signature_envelope::SlhDsaSigningKey;
     use olympus_tauri_lib::api::checkpoint_bundle;
     use olympus_tauri_lib::quorum::checkpoint::{
         pin_checkpoint_quorum_v3, store_checkpoint_quorum_approvals_v3,
     };
-    use olympus_tauri_lib::quorum::evidence::roster_pin_id;
     use olympus_tauri_lib::state::AppState;
-    use std::{env, fs, path::Path, process::Command};
+    use std::fs;
     use tower::ServiceExt;
 
-    let rust = env::var_os("OLYMPUS_TEST_RUST_VERIFIER").expect("standalone Rust CLI path");
-    let openssl = env::var_os("OLYMPUS_TEST_OPENSSL").expect("absolute OpenSSL 3.5+ path");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let pin_file = dir.path().join("pin.json");
-    let empty = dir.path().join("empty.json");
-    fs::write(&empty, r#"{"witnesses":[]}"#).unwrap();
-    let bundle = dir.path().join("bundle.json");
-    let origin = checkpoint_pq_key::checkpoint_signing_key();
-    let witness = SlhDsaSigningKey::from_seeds(&[21; 32], &[22; 32], &[23; 32]);
-    let signer: [u8; 64] = origin.public_key_bytes().try_into().unwrap();
-    let member: [u8; 64] = witness.public_key_bytes().try_into().unwrap();
-    let roster = [signer, member];
-    let pin = serde_json::json!({"witnesses": [hex::encode(member)]});
-    fs::write(&pin_file, pin.to_string()).unwrap();
-
-    // Configure this isolated test process before the producer signs either row.
-    env::set_var("OLYMPUS_ANCHOR_SIGN_KEY", hex::encode([42; 32]));
-    env::set_var("OLYMPUS_ADMIN_KEY", "checkpoint-test-admin");
-    env::set_var("OLYMPUS_CHECKPOINT_QUORUM_WITNESSES", hex::encode(member));
-    env::set_var("OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD", "2");
-    env::set_var("OLYMPUS_CHECKPOINT_QUORUM_MODE", "evidence");
+    fs::create_dir(dir).unwrap();
     let (pool, _pg) = open_pool().await;
     let shard = format!("export-{}", uuid::Uuid::new_v4().simple());
     let prefix = insert_records(&pool, &shard, 2).await;
@@ -607,7 +586,7 @@ async fn witnessed_export_matches_offline_clis() {
         .unwrap();
     let anchor_root = hex::encode(compute_root(&prefix).unwrap());
     assert_eq!(first.ledger_root, anchor_root);
-    let anchor = format!("2:{anchor_root}");
+    fs::write(dir.join("anchor-root"), anchor_root).unwrap();
 
     extend_records(&pool, &shard, prefix, 4).await;
     write_smt(&pool, &shard, &entries[2..]).await;
@@ -620,7 +599,7 @@ async fn witnessed_export_matches_offline_clis() {
     pin_checkpoint_quorum_v3(&pool, row.id, 2, &roster)
         .await
         .unwrap();
-    let origin_id = checkpoint_pq_key_id(&signer);
+    let origin_id = checkpoint_pq_key_id(&roster[0]);
     let approvals = [origin.as_ref(), &witness].map(|key| {
         sign_checkpoint_quorum_v3(key, &statement, &origin_id, 2, &roster, &rand::random()).unwrap()
     });
@@ -628,8 +607,7 @@ async fn witnessed_export_matches_offline_clis() {
         .await
         .unwrap();
     let app = checkpoint_bundle::router().with_state(AppState::new(Some(pool)));
-    for proof in [true, false] {
-        let suffix = if proof { "?anchor_size=2" } else { "" };
+    for (name, suffix) in [("anchored.json", "?anchor_size=2"), ("proofless.json", "")] {
         let request = Request::builder()
             .uri(format!("/api/admin/checkpoints/{}/bundle{suffix}", row.id))
             .header("x-admin-key", "checkpoint-test-admin")
@@ -646,12 +624,68 @@ async fn witnessed_export_matches_offline_clis() {
             "{}",
             String::from_utf8_lossy(&bytes)
         );
+        fs::write(dir.join(name), &bytes).unwrap(); // exact HTTP body, no reserialization
+    }
+}
+
+/// Opt-in because this needs all three CLI runtimes. See docs/checkpoint-bundle-schema.md.
+#[tokio::test]
+#[ignore = "requires Node, Python, OpenSSL 3.5+ and the standalone Rust verifier"]
+async fn witnessed_export_matches_offline_clis() {
+    use olympus_tauri_lib::quorum::evidence::roster_pin_id;
+    use std::{env, fs, path::Path, process::Command};
+
+    const EXPORT_DIR: &str = "OLYMPUS_TEST_WITNESSED_EXPORT_DIR";
+    let origin = checkpoint_pq_key::checkpoint_signing_key();
+    let witness = SlhDsaSigningKey::from_seeds(&[21; 32], &[22; 32], &[23; 32]);
+    let signer: [u8; 64] = origin.public_key_bytes().try_into().unwrap();
+    let member: [u8; 64] = witness.public_key_bytes().try_into().unwrap();
+    let roster = [signer, member];
+    if let Some(dir) = env::var_os(EXPORT_DIR) {
+        return write_witnessed_exports(Path::new(&dir), origin, witness, roster).await;
+    }
+
+    let rust = env::var_os("OLYMPUS_TEST_RUST_VERIFIER").expect("standalone Rust CLI path");
+    let openssl = env::var_os("OLYMPUS_TEST_OPENSSL").expect("absolute OpenSSL 3.5+ path");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let pin_file = dir.path().join("pin.json");
+    let empty = dir.path().join("empty.json");
+    fs::write(&empty, r#"{"witnesses":[]}"#).unwrap();
+    let pin = serde_json::json!({"witnesses": [hex::encode(member)]});
+    fs::write(&pin_file, pin.to_string()).unwrap();
+
+    // Only the producer sees these overrides. The test harness and the
+    // verifier processes keep their original environment even on failure.
+    let exports = dir.path().join("exports");
+    let status = Command::new(env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "witnessed_export_matches_offline_clis",
+            "--nocapture",
+        ])
+        .env(EXPORT_DIR, &exports)
+        .env("OLYMPUS_ANCHOR_SIGN_KEY", hex::encode([42; 32]))
+        .env("OLYMPUS_ADMIN_KEY", "checkpoint-test-admin")
+        .env("OLYMPUS_CHECKPOINT_QUORUM_WITNESSES", hex::encode(member))
+        .env("OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD", "2")
+        .env("OLYMPUS_CHECKPOINT_QUORUM_MODE", "evidence")
+        .status()
+        .expect("start the isolated checkpoint producer");
+    assert!(status.success(), "checkpoint producer failed: {status}");
+
+    let origin_id = checkpoint_pq_key_id(&signer);
+    let anchor_root = fs::read_to_string(exports.join("anchor-root")).unwrap();
+    let anchor = format!("2:{anchor_root}");
+    for (name, proof) in [("anchored.json", true), ("proofless.json", false)] {
+        let bundle = exports.join(name);
+        let bytes = fs::read(&bundle).unwrap();
         let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(wire["schema"], "olympus-checkpoint-bundle/v8");
         assert_eq!(wire["witness"]["witness_status"], "satisfied");
         assert_eq!(wire["witness"]["approvals"].as_array().unwrap().len(), 2);
         assert_eq!(wire["consistency"].is_object(), proof);
-        fs::write(&bundle, &bytes).unwrap(); // exact HTTP body, no reserialization
 
         // Hold the bytes and independent signer fixed across policy changes.
         let pinned = Some(&anchor);
