@@ -27,9 +27,19 @@
 //! invariant 15) — so it belongs in `olympus-crypto` alongside the other
 //! domain-separated message constructors, not in a consumer crate. This
 //! module deliberately pulls **no new dependencies**: encoding is BLAKE3 over
-//! length-prefixed bytes, and public keys are carried as canonical
-//! big-endian coordinate pairs rather than a curve type, so offline verifiers
-//! can reproduce a digest without an arkworks/BJJ stack.
+//! length-prefixed bytes, and public keys are carried as bytes rather than a
+//! curve or signature type, so offline verifiers can reproduce a digest
+//! without an arkworks/BJJ or SLH-DSA stack.
+//!
+//! ## Formats
+//!
+//! Format 1 carries Baby Jubjub keys as canonical big-endian coordinate pairs
+//! ([`TrustPubKey`]). Format 2 (ADR-0041 amendment 1) carries
+//! SLH-DSA-SHA2-256s keys ([`PqPubKey`]) under the `…:V2` domains, with V1's
+//! framing otherwise unchanged. The key type fixes the format through the
+//! sealed [`TrustKey`] trait, so one set of generic encoders serves both and
+//! V1's bytes stay pinned. Amendment 1 deletes format 1 once its consumers
+//! move to format 2.
 //!
 //! ## Encoding rules
 //!
@@ -80,8 +90,28 @@ pub const TRUST_RECOVER_V1_PREFIX: &[u8] = b"OLY:TRUST:RECOVER:V1";
 /// Domain prefix for a genesis approval (ADR-0041 §8).
 pub const TRUST_GENESIS_V1_PREFIX: &[u8] = b"OLY:TRUST:GENESIS:V1";
 
-/// The only snapshot format version this module encodes or validates.
+/// Domain prefix for the V2 (post-quantum key) snapshot digest (ADR-0041
+/// amendment 1, A1.2).
+pub const TRUST_SNAPSHOT_V2_PREFIX: &[u8] = b"OLY:TRUST:SNAPSHOT:V2";
+/// Domain prefix for a V2 routine rotation approval (amendment 1, A1.3). It is
+/// also the FIPS 205 signing context of the approval.
+pub const TRUST_ROTATE_V2_PREFIX: &[u8] = b"OLY:TRUST:ROTATE:V2";
+/// Domain prefix for a V2 recovery approval (amendment 1, A1.3); also its
+/// FIPS 205 signing context.
+pub const TRUST_RECOVER_V2_PREFIX: &[u8] = b"OLY:TRUST:RECOVER:V2";
+/// Domain prefix for a V2 genesis approval (amendment 1, A1.3); also its
+/// FIPS 205 signing context.
+pub const TRUST_GENESIS_V2_PREFIX: &[u8] = b"OLY:TRUST:GENESIS:V2";
+
+/// The V1 (Baby Jubjub key) snapshot format version.
 pub const TRUST_SNAPSHOT_FORMAT_VERSION: u16 = 1;
+/// The V2 (post-quantum key) snapshot format version (amendment 1, A1.2).
+pub const TRUST_SNAPSHOT_FORMAT_VERSION_V2: u16 = 2;
+
+/// Wire name of the only key suite a V2 trust list accepts (amendment 1).
+pub const TRUST_PQ_SUITE: &str = "slh-dsa-sha2-256s";
+/// Public-key length of [`TRUST_PQ_SUITE`], in bytes.
+pub const TRUST_PQ_PUBLIC_KEY_LEN: usize = 64;
 
 // ── Roles ─────────────────────────────────────────────────────────────────
 
@@ -189,6 +219,118 @@ impl TrustPubKey {
     }
 }
 
+/// A post-quantum trust-list key (ADR-0041 amendment 1, A1.1).
+///
+/// The key is the identity: inside the trust list an issuer, policy signer
+/// or recovery key is its [`enc_pq_key`] bytes. Fields are public so a parser
+/// can build one from storage, which is why [`TrustListSnapshotV2::validate`]
+/// re-checks the suite and length of every key rather than trusting a
+/// constructor. An unknown suite is rejected, never mapped to a known one.
+///
+/// `Ord` is the byte order of [`enc_pq_key`], so entries and signers sort by
+/// their canonical encodings as A1.2 requires, even before validation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PqPubKey {
+    /// Suite wire name; exactly [`TRUST_PQ_SUITE`].
+    pub suite: String,
+    /// Raw public key; exactly [`TRUST_PQ_PUBLIC_KEY_LEN`] bytes.
+    pub public_key: Vec<u8>,
+}
+
+impl PqPubKey {
+    /// A key under the only accepted suite, [`TRUST_PQ_SUITE`].
+    pub fn slh_dsa_sha2_256s(public_key: [u8; TRUST_PQ_PUBLIC_KEY_LEN]) -> Self {
+        Self {
+            suite: TRUST_PQ_SUITE.to_owned(),
+            public_key: public_key.to_vec(),
+        }
+    }
+
+    /// The suite and length checks of A1.1.
+    pub fn check(&self) -> Result<(), TrustListError> {
+        if self.suite != TRUST_PQ_SUITE {
+            return Err(TrustListError::UnsupportedKeySuite);
+        }
+        if self.public_key.len() != TRUST_PQ_PUBLIC_KEY_LEN {
+            return Err(TrustListError::WrongPublicKeyLength {
+                got: self.public_key.len(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Ord for PqPubKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        enc_pq_key(self).cmp(&enc_pq_key(other))
+    }
+}
+
+impl PartialOrd for PqPubKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// `enc_pq_key(k) = lp(suite) || lp(public_key)` (amendment 1, A1.1).
+pub fn enc_pq_key(k: &PqPubKey) -> Vec<u8> {
+    let mut out = enc_bytes(k.suite.as_bytes());
+    out.extend_from_slice(&enc_bytes(&k.public_key));
+    out
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::TrustPubKey {}
+    impl Sealed for super::PqPubKey {}
+}
+
+/// A trust-list key type, which fixes the snapshot format it belongs to.
+///
+/// Sealed: [`TrustPubKey`] is format 1 and [`PqPubKey`] is format 2. Each
+/// format has its own domains, so a V1 approval can never verify over a V2
+/// transition, and the two encodings never share a digest.
+pub trait TrustKey: sealed::Sealed + Clone + Ord + Eq + std::hash::Hash + std::fmt::Debug {
+    /// The `format_version` a snapshot over this key type must carry.
+    const FORMAT_VERSION: u16;
+    /// Snapshot digest domain.
+    const SNAPSHOT_PREFIX: &'static [u8];
+    /// Genesis approval domain.
+    const GENESIS_PREFIX: &'static [u8];
+    /// The key's canonical encoding, as framed inside the snapshot body.
+    fn encode(&self) -> Vec<u8>;
+    /// Reject a key whose encoding could break byte-wise identity.
+    fn check(&self) -> Result<(), TrustListError>;
+}
+
+impl TrustKey for TrustPubKey {
+    const FORMAT_VERSION: u16 = TRUST_SNAPSHOT_FORMAT_VERSION;
+    const SNAPSHOT_PREFIX: &'static [u8] = TRUST_SNAPSHOT_V1_PREFIX;
+    const GENESIS_PREFIX: &'static [u8] = TRUST_GENESIS_V1_PREFIX;
+    fn encode(&self) -> Vec<u8> {
+        enc_pubkey(self)
+    }
+    fn check(&self) -> Result<(), TrustListError> {
+        if self.is_canonical() {
+            Ok(())
+        } else {
+            Err(TrustListError::NonCanonicalPubKey)
+        }
+    }
+}
+
+impl TrustKey for PqPubKey {
+    const FORMAT_VERSION: u16 = TRUST_SNAPSHOT_FORMAT_VERSION_V2;
+    const SNAPSHOT_PREFIX: &'static [u8] = TRUST_SNAPSHOT_V2_PREFIX;
+    const GENESIS_PREFIX: &'static [u8] = TRUST_GENESIS_V2_PREFIX;
+    fn encode(&self) -> Vec<u8> {
+        enc_pq_key(self)
+    }
+    fn check(&self) -> Result<(), TrustListError> {
+        PqPubKey::check(self)
+    }
+}
+
 // ── Policies ──────────────────────────────────────────────────────────────
 
 /// Intended enforcement mode for a role's rotation policy (ADR-0041 §2).
@@ -228,9 +370,9 @@ impl RotationPolicyProfile {
 
 /// An M-of-N approval policy for one role's routine rotations (ADR-0041 §2).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RotationPolicy {
+pub struct RotationPolicy<K = TrustPubKey> {
     pub profile: RotationPolicyProfile,
-    pub signers: Vec<TrustPubKey>,
+    pub signers: Vec<K>,
     pub threshold: u16,
 }
 
@@ -239,15 +381,15 @@ pub struct RotationPolicy {
 /// `init-genesis` and covered by a different domain-separated message, and
 /// conflating the two would let a genesis approval be read as a rotation policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GenesisApprovalPolicy {
+pub struct GenesisApprovalPolicy<K = TrustPubKey> {
     pub profile: RotationPolicyProfile,
-    pub signers: Vec<TrustPubKey>,
+    pub signers: Vec<K>,
     pub threshold: u16,
 }
 
-fn validate_threshold_policy(
+fn validate_threshold_policy<K: TrustKey>(
     profile: RotationPolicyProfile,
-    signers: &[TrustPubKey],
+    signers: &[K],
     threshold: u16,
 ) -> Result<(), TrustListError> {
     if signers.is_empty() {
@@ -269,14 +411,14 @@ fn validate_threshold_policy(
     Ok(())
 }
 
-impl RotationPolicy {
+impl<K: TrustKey> RotationPolicy<K> {
     /// Machine-checkable policy validation (ADR-0041 §2).
     pub fn validate(&self) -> Result<(), TrustListError> {
         validate_threshold_policy(self.profile, &self.signers, self.threshold)
     }
 }
 
-impl GenesisApprovalPolicy {
+impl<K: TrustKey> GenesisApprovalPolicy<K> {
     /// Same machine-checkable rules as a rotation policy (ADR-0041 §8).
     pub fn validate(&self) -> Result<(), TrustListError> {
         validate_threshold_policy(self.profile, &self.signers, self.threshold)
@@ -288,16 +430,17 @@ impl GenesisApprovalPolicy {
 /// One trusted issuer with its explicit role grants and mandatory validity
 /// window (ADR-0041 §1).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustedIssuerEntry {
-    pub pubkey: TrustPubKey,
+pub struct TrustedIssuerEntry<K = TrustPubKey> {
+    pub pubkey: K,
     pub roles: BTreeSet<TrustRole>,
     pub valid_from: i64,
     pub valid_until: i64,
 }
 
-/// A signed, versioned trust-list snapshot (ADR-0041 §1).
+/// A signed, versioned trust-list snapshot (ADR-0041 §1). The key type fixes
+/// the format: see [`TrustListSnapshotV1`] and [`TrustListSnapshotV2`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustListSnapshotV1 {
+pub struct TrustListSnapshot<K> {
     pub format_version: u16,
     pub sequence: u64,
     pub issued_at: i64,
@@ -306,14 +449,19 @@ pub struct TrustListSnapshotV1 {
     /// `None` only for genesis (`sequence == 1`).
     pub previous_snapshot_digest: Option<[u8; 32]>,
     pub active_roles: BTreeSet<TrustRole>,
-    pub entries: Vec<TrustedIssuerEntry>,
-    pub rotation_policies: BTreeMap<TrustRole, RotationPolicy>,
-    pub recovery_keys: BTreeMap<TrustRole, TrustPubKey>,
+    pub entries: Vec<TrustedIssuerEntry<K>>,
+    pub rotation_policies: BTreeMap<TrustRole, RotationPolicy<K>>,
+    pub recovery_keys: BTreeMap<TrustRole, K>,
 }
+
+/// A format-1 snapshot over Baby Jubjub keys (ADR-0041 §1).
+pub type TrustListSnapshotV1 = TrustListSnapshot<TrustPubKey>;
+/// A format-2 snapshot over post-quantum keys (ADR-0041 amendment 1, A1.2).
+pub type TrustListSnapshotV2 = TrustListSnapshot<PqPubKey>;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TrustListError {
-    #[error("unsupported snapshot format_version {0} (expected {TRUST_SNAPSHOT_FORMAT_VERSION})")]
+    #[error("unsupported snapshot format_version {0} for this key type")]
     UnsupportedFormatVersion(u16),
     #[error("snapshot sequence must be >= 1")]
     ZeroSequence,
@@ -338,6 +486,10 @@ pub enum TrustListError {
          a non-canonical encoding denotes an existing key but compares unequal"
     )]
     NonCanonicalPubKey,
+    #[error("unsupported key suite (only {TRUST_PQ_SUITE} is accepted)")]
+    UnsupportedKeySuite,
+    #[error("public key is {got} bytes (expected {TRUST_PQ_PUBLIC_KEY_LEN})")]
+    WrongPublicKeyLength { got: usize },
     #[error("active role {0} has no issuer whose validity window covers activation_at")]
     RoleNotCovered(&'static str),
     #[error("active role {0} has no rotation policy")]
@@ -356,7 +508,7 @@ pub enum TrustListError {
     ProductionThresholdTooLow { threshold: u16 },
 }
 
-impl TrustListSnapshotV1 {
+impl<K: TrustKey> TrustListSnapshot<K> {
     /// Validate every machine-checkable snapshot invariant from ADR-0041 §1–2.
     ///
     /// `max_lifetime_secs` is the operator's
@@ -365,7 +517,7 @@ impl TrustListSnapshotV1 {
     /// **not** checked here — it is a continuous decision-time check
     /// (ADR-0041 §4, security invariant 18), not a property of the snapshot.
     pub fn validate(&self, max_lifetime_secs: Option<i64>) -> Result<(), TrustListError> {
-        if self.format_version != TRUST_SNAPSHOT_FORMAT_VERSION {
+        if self.format_version != K::FORMAT_VERSION {
             return Err(TrustListError::UnsupportedFormatVersion(
                 self.format_version,
             ));
@@ -388,21 +540,20 @@ impl TrustListSnapshotV1 {
             }
         }
 
-        // Canonical-encoding gate first: every later check in this function
-        // compares keys BYTEWISE (duplicate merging, recovery-key membership),
-        // so a non-canonical coordinate would silently evade them.
+        // Key gate first: every later check in this function compares keys
+        // BYTEWISE (duplicate merging, recovery-key membership), so a
+        // non-canonical V1 coordinate, or a V2 key of the wrong suite or
+        // length, would silently evade them.
         for entry in &self.entries {
-            if !entry.pubkey.is_canonical() {
-                return Err(TrustListError::NonCanonicalPubKey);
-            }
+            entry.pubkey.check()?;
         }
         for policy in self.rotation_policies.values() {
-            if !policy.signers.iter().all(TrustPubKey::is_canonical) {
-                return Err(TrustListError::NonCanonicalPubKey);
+            for signer in &policy.signers {
+                signer.check()?;
             }
         }
-        if !self.recovery_keys.values().all(TrustPubKey::is_canonical) {
-            return Err(TrustListError::NonCanonicalPubKey);
+        for key in self.recovery_keys.values() {
+            key.check()?;
         }
 
         for entry in &self.entries {
@@ -419,7 +570,7 @@ impl TrustListSnapshotV1 {
 
         // Duplicate public keys merge only when all non-role metadata is
         // identical; otherwise parsing fails as ambiguous (ADR-0041 §1).
-        let mut by_key: BTreeMap<TrustPubKey, (i64, i64)> = BTreeMap::new();
+        let mut by_key: BTreeMap<&K, (i64, i64)> = BTreeMap::new();
         for entry in &self.entries {
             let window = (entry.valid_from, entry.valid_until);
             match by_key.get(&entry.pubkey) {
@@ -427,7 +578,7 @@ impl TrustListSnapshotV1 {
                     return Err(TrustListError::AmbiguousDuplicateIssuer)
                 }
                 _ => {
-                    by_key.insert(entry.pubkey, window);
+                    by_key.insert(&entry.pubkey, window);
                 }
             }
         }
@@ -477,12 +628,12 @@ impl TrustListSnapshotV1 {
     /// ADR-0041 §7 defines: `(pubkey, valid_from, valid_until)` — deliberately
     /// **excluding** the issuer's full role set, so changing an unrelated
     /// role's grant on a shared entry does not perturb this role's projection.
-    fn projected_issuers(&self, role: TrustRole) -> Vec<(TrustPubKey, i64, i64)> {
-        let mut out: Vec<(TrustPubKey, i64, i64)> = self
+    fn projected_issuers(&self, role: TrustRole) -> Vec<(K, i64, i64)> {
+        let mut out: Vec<(K, i64, i64)> = self
             .entries
             .iter()
             .filter(|e| e.roles.contains(&role))
-            .map(|e| (e.pubkey, e.valid_from, e.valid_until))
+            .map(|e| (e.pubkey.clone(), e.valid_from, e.valid_until))
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -520,9 +671,9 @@ fn enc_roles(roles: &BTreeSet<TrustRole>) -> Vec<u8> {
     out
 }
 
-fn enc_policy_fields(
+fn enc_policy_fields<K: TrustKey>(
     profile: RotationPolicyProfile,
-    signers: &[TrustPubKey],
+    signers: &[K],
     threshold: u16,
 ) -> Vec<u8> {
     let mut out = enc_bytes(profile.wire_tag().as_bytes());
@@ -534,10 +685,10 @@ fn enc_policy_fields(
     // property in every path — including a caller that digests before (or
     // without) validating. The count is emitted before dedup/sort so a
     // duplicate signer still changes the encoding rather than vanishing.
-    let mut sorted: Vec<&TrustPubKey> = signers.iter().collect();
+    let mut sorted: Vec<&K> = signers.iter().collect();
     sorted.sort_unstable();
     for signer in sorted {
-        out.extend_from_slice(&enc_bytes(&enc_pubkey(signer)));
+        out.extend_from_slice(&enc_bytes(&signer.encode()));
     }
     out.extend_from_slice(&enc_u16(threshold));
     out
@@ -545,16 +696,18 @@ fn enc_policy_fields(
 
 /// Canonical encoding of a [`GenesisApprovalPolicy`] (ADR-0041 §8's
 /// `canonical_genesis_approval_policy`).
-pub fn canonical_genesis_approval_policy(policy: &GenesisApprovalPolicy) -> Vec<u8> {
+pub fn canonical_genesis_approval_policy<K: TrustKey>(
+    policy: &GenesisApprovalPolicy<K>,
+) -> Vec<u8> {
     enc_policy_fields(policy.profile, &policy.signers, policy.threshold)
 }
 
-fn enc_rotation_policy(policy: &RotationPolicy) -> Vec<u8> {
+fn enc_rotation_policy<K: TrustKey>(policy: &RotationPolicy<K>) -> Vec<u8> {
     enc_policy_fields(policy.profile, &policy.signers, policy.threshold)
 }
 
-fn enc_entry(entry: &TrustedIssuerEntry) -> Vec<u8> {
-    let mut out = enc_bytes(&enc_pubkey(&entry.pubkey));
+fn enc_entry<K: TrustKey>(entry: &TrustedIssuerEntry<K>) -> Vec<u8> {
+    let mut out = enc_bytes(&entry.pubkey.encode());
     out.extend_from_slice(&enc_bytes(&enc_roles(&entry.roles)));
     out.extend_from_slice(&enc_i64(entry.valid_from));
     out.extend_from_slice(&enc_i64(entry.valid_until));
@@ -569,7 +722,7 @@ fn enc_entry(entry: &TrustedIssuerEntry) -> Vec<u8> {
 /// only in entry ordering produce the same digest — ordering is not protocol
 /// content, and requiring callers to pre-sort would make the digest depend on
 /// an unsigned property.
-pub fn canonical_snapshot_body(snapshot: &TrustListSnapshotV1) -> Vec<u8> {
+pub fn canonical_snapshot_body<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&enc_u16(snapshot.format_version));
     out.extend_from_slice(&enc_u64(snapshot.sequence));
@@ -584,7 +737,7 @@ pub fn canonical_snapshot_body(snapshot: &TrustListSnapshotV1) -> Vec<u8> {
     ));
     out.extend_from_slice(&enc_bytes(&enc_roles(&snapshot.active_roles)));
 
-    let mut entries: Vec<&TrustedIssuerEntry> = snapshot.entries.iter().collect();
+    let mut entries: Vec<&TrustedIssuerEntry<K>> = snapshot.entries.iter().collect();
     entries.sort_unstable_by(|a, b| {
         a.pubkey
             .cmp(&b.pubkey)
@@ -608,7 +761,7 @@ pub fn canonical_snapshot_body(snapshot: &TrustListSnapshotV1) -> Vec<u8> {
     let mut recovery_buf = enc_u64(snapshot.recovery_keys.len() as u64);
     for (role, key) in &snapshot.recovery_keys {
         recovery_buf.extend_from_slice(&enc_bytes(role.wire_tag().as_bytes()));
-        recovery_buf.extend_from_slice(&enc_bytes(&enc_pubkey(key)));
+        recovery_buf.extend_from_slice(&enc_bytes(&key.encode()));
     }
     out.extend_from_slice(&enc_bytes(&recovery_buf));
 
@@ -616,10 +769,12 @@ pub fn canonical_snapshot_body(snapshot: &TrustListSnapshotV1) -> Vec<u8> {
 }
 
 /// The canonical snapshot digest (ADR-0041 §1):
-/// `BLAKE3("OLY:TRUST:SNAPSHOT:V1" || canonical_snapshot_body)`.
-pub fn snapshot_digest(snapshot: &TrustListSnapshotV1) -> [u8; 32] {
+/// `BLAKE3("OLY:TRUST:SNAPSHOT:V1" || canonical_snapshot_body)` for format 1
+/// and `BLAKE3("OLY:TRUST:SNAPSHOT:V2" || canonical_snapshot_body_v2)` for
+/// format 2 (amendment 1, A1.2).
+pub fn snapshot_digest<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(TRUST_SNAPSHOT_V1_PREFIX);
+    hasher.update(K::SNAPSHOT_PREFIX);
     hasher.update(&canonical_snapshot_body(snapshot));
     *hasher.finalize().as_bytes()
 }
@@ -629,13 +784,13 @@ pub fn snapshot_digest(snapshot: &TrustListSnapshotV1) -> [u8; 32] {
 /// Role-scoped recovery requires `project(previous, u) == project(recovery, u)`
 /// for every unrelated role `u`. Implementations must compare these canonical
 /// projections, **not** serialized whole-entry bytes.
-pub fn project_role(snapshot: &TrustListSnapshotV1, role: TrustRole) -> Vec<u8> {
+pub fn project_role<K: TrustKey>(snapshot: &TrustListSnapshot<K>, role: TrustRole) -> Vec<u8> {
     let mut out = enc_bytes(&[u8::from(snapshot.active_roles.contains(&role))]);
 
     let issuers = snapshot.projected_issuers(role);
     let mut issuers_buf = enc_u64(issuers.len() as u64);
     for (pubkey, valid_from, valid_until) in &issuers {
-        let mut tuple = enc_bytes(&enc_pubkey(pubkey));
+        let mut tuple = enc_bytes(&pubkey.encode());
         tuple.extend_from_slice(&enc_i64(*valid_from));
         tuple.extend_from_slice(&enc_i64(*valid_until));
         issuers_buf.extend_from_slice(&enc_bytes(&tuple));
@@ -653,7 +808,7 @@ pub fn project_role(snapshot: &TrustListSnapshotV1, role: TrustRole) -> Vec<u8> 
         &snapshot
             .recovery_keys
             .get(&role)
-            .map(enc_pubkey)
+            .map(TrustKey::encode)
             .unwrap_or_default(),
     ));
     out
@@ -672,9 +827,11 @@ pub fn project_role(snapshot: &TrustListSnapshotV1, role: TrustRole) -> Vec<u8> 
 ///
 /// Binding the full body *and* the approval policy is what makes an approval
 /// non-replayable onto another payload, signer set, profile, or threshold.
-pub fn genesis_approval_message(
-    snapshot: &TrustListSnapshotV1,
-    approval_policy: &GenesisApprovalPolicy,
+///
+/// Format 2 uses the same layout under `OLY:TRUST:GENESIS:V2` (A1.3).
+pub fn genesis_approval_message<K: TrustKey>(
+    snapshot: &TrustListSnapshot<K>,
+    approval_policy: &GenesisApprovalPolicy<K>,
 ) -> [u8; 32] {
     // Reuse `snapshot_digest` rather than re-deriving it: a future change to
     // the snapshot digest construction must not need editing in two places on
@@ -682,7 +839,7 @@ pub fn genesis_approval_message(
     let body = canonical_snapshot_body(snapshot);
     let digest = snapshot_digest(snapshot);
     let mut hasher = blake3::Hasher::new();
-    hasher.update(TRUST_GENESIS_V1_PREFIX);
+    hasher.update(K::GENESIS_PREFIX);
     hasher.update(&length_prefixed(&digest));
     hasher.update(&length_prefixed(&body));
     hasher.update(&length_prefixed(&canonical_genesis_approval_policy(
@@ -712,8 +869,45 @@ pub fn trust_rotation_message(
     next_sequence: u64,
     activation_at: i64,
 ) -> [u8; 32] {
+    rotation_message(
+        TRUST_ROTATE_V1_PREFIX,
+        previous_snapshot_digest,
+        next_snapshot_digest,
+        previous_sequence,
+        next_sequence,
+        activation_at,
+    )
+}
+
+/// The V2 rotation approval message: [`trust_rotation_message`]'s layout
+/// under `OLY:TRUST:ROTATE:V2`, over V2 snapshot digests (amendment 1, A1.3).
+pub fn trust_rotation_message_v2(
+    previous_snapshot_digest: &[u8; 32],
+    next_snapshot_digest: &[u8; 32],
+    previous_sequence: u64,
+    next_sequence: u64,
+    activation_at: i64,
+) -> [u8; 32] {
+    rotation_message(
+        TRUST_ROTATE_V2_PREFIX,
+        previous_snapshot_digest,
+        next_snapshot_digest,
+        previous_sequence,
+        next_sequence,
+        activation_at,
+    )
+}
+
+fn rotation_message(
+    domain: &[u8],
+    previous_snapshot_digest: &[u8; 32],
+    next_snapshot_digest: &[u8; 32],
+    previous_sequence: u64,
+    next_sequence: u64,
+    activation_at: i64,
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(TRUST_ROTATE_V1_PREFIX);
+    hasher.update(domain);
     hasher.update(&length_prefixed(previous_snapshot_digest));
     hasher.update(&length_prefixed(next_snapshot_digest));
     hasher.update(&enc_u64(previous_sequence));
@@ -776,8 +970,54 @@ pub fn trust_recovery_message(
     reason: RecoveryReason,
     activation_at: i64,
 ) -> [u8; 32] {
+    recovery_message(
+        TRUST_RECOVER_V1_PREFIX,
+        role,
+        previous_snapshot_digest,
+        recovery_snapshot_digest,
+        previous_sequence,
+        next_sequence,
+        reason,
+        activation_at,
+    )
+}
+
+/// The V2 recovery approval message: [`trust_recovery_message`]'s layout
+/// under `OLY:TRUST:RECOVER:V2`, over V2 snapshot digests (amendment 1, A1.3).
+pub fn trust_recovery_message_v2(
+    role: TrustRole,
+    previous_snapshot_digest: &[u8; 32],
+    recovery_snapshot_digest: &[u8; 32],
+    previous_sequence: u64,
+    next_sequence: u64,
+    reason: RecoveryReason,
+    activation_at: i64,
+) -> [u8; 32] {
+    recovery_message(
+        TRUST_RECOVER_V2_PREFIX,
+        role,
+        previous_snapshot_digest,
+        recovery_snapshot_digest,
+        previous_sequence,
+        next_sequence,
+        reason,
+        activation_at,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recovery_message(
+    domain: &[u8],
+    role: TrustRole,
+    previous_snapshot_digest: &[u8; 32],
+    recovery_snapshot_digest: &[u8; 32],
+    previous_sequence: u64,
+    next_sequence: u64,
+    reason: RecoveryReason,
+    activation_at: i64,
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(TRUST_RECOVER_V1_PREFIX);
+    hasher.update(domain);
     hasher.update(&length_prefixed(role.wire_tag().as_bytes()));
     hasher.update(&length_prefixed(previous_snapshot_digest));
     hasher.update(&length_prefixed(recovery_snapshot_digest));
@@ -1723,5 +1963,285 @@ mod tests {
     fn local_only_profile_is_flagged_as_deployment_restricted() {
         assert!(RotationPolicyProfile::LocalOnly.requires_local_only_deployment());
         assert!(!RotationPolicyProfile::Production.requires_local_only_deployment());
+    }
+}
+
+/// ADR-0041 amendment 1 (A1.7): V2 keys, encoding and domain separation.
+/// Byte-level agreement is pinned by `tests/trust_list_v2_vectors.rs`.
+#[cfg(test)]
+mod v2_tests {
+    use super::*;
+
+    fn pq(seed: u8) -> PqPubKey {
+        let mut pk = [0u8; TRUST_PQ_PUBLIC_KEY_LEN];
+        pk[0] = 0x5A;
+        pk[63] = seed;
+        PqPubKey::slh_dsa_sha2_256s(pk)
+    }
+
+    fn roles(list: &[TrustRole]) -> BTreeSet<TrustRole> {
+        list.iter().copied().collect()
+    }
+
+    fn snapshot() -> TrustListSnapshotV2 {
+        let role = TrustRole::CredentialAuthority;
+        TrustListSnapshotV2 {
+            format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+            sequence: 1,
+            issued_at: 1_700_000_000,
+            expires_at: 1_700_090_000,
+            activation_at: 1_700_000_500,
+            previous_snapshot_digest: None,
+            active_roles: roles(&[role]),
+            entries: vec![TrustedIssuerEntry {
+                pubkey: pq(1),
+                roles: roles(&[role]),
+                valid_from: 1_700_000_100,
+                valid_until: 1_700_080_000,
+            }],
+            rotation_policies: BTreeMap::from([(
+                role,
+                RotationPolicy {
+                    profile: RotationPolicyProfile::Production,
+                    signers: vec![pq(10), pq(11)],
+                    threshold: 2,
+                },
+            )]),
+            recovery_keys: BTreeMap::from([(role, pq(200))]),
+        }
+    }
+
+    #[test]
+    fn valid_snapshot_passes() {
+        assert_eq!(snapshot().validate(None), Ok(()));
+    }
+
+    #[test]
+    fn enc_pq_key_is_lp_suite_then_lp_key() {
+        let k = pq(7);
+        let mut want = length_prefixed(TRUST_PQ_SUITE.as_bytes());
+        want.extend_from_slice(&length_prefixed(&k.public_key));
+        assert_eq!(enc_pq_key(&k), want);
+        assert_eq!(TrustKey::encode(&k), want);
+    }
+
+    #[test]
+    fn keys_sort_by_canonical_encoding() {
+        // A longer suite name sorts after a shorter one by its length prefix,
+        // not by its first byte: the order is the encoding's, as A1.2 says.
+        let short = PqPubKey {
+            suite: "z".into(),
+            public_key: vec![0; TRUST_PQ_PUBLIC_KEY_LEN],
+        };
+        let long = pq(0);
+        assert!(short < long);
+        assert_eq!(enc_pq_key(&short) < enc_pq_key(&long), short < long);
+        assert!(pq(1) < pq(2));
+    }
+
+    #[test]
+    fn rejects_an_unknown_suite_anywhere() {
+        let bad = PqPubKey {
+            suite: "slh-dsa-sha2-256f".into(),
+            public_key: vec![1; TRUST_PQ_PUBLIC_KEY_LEN],
+        };
+        let mut s = snapshot();
+        s.entries[0].pubkey = bad.clone();
+        assert_eq!(s.validate(None), Err(TrustListError::UnsupportedKeySuite));
+
+        let mut s = snapshot();
+        s.rotation_policies
+            .get_mut(&TrustRole::CredentialAuthority)
+            .unwrap()
+            .signers[1] = bad.clone();
+        assert_eq!(s.validate(None), Err(TrustListError::UnsupportedKeySuite));
+
+        let mut s = snapshot();
+        s.recovery_keys.insert(TrustRole::CredentialAuthority, bad);
+        assert_eq!(s.validate(None), Err(TrustListError::UnsupportedKeySuite));
+    }
+
+    #[test]
+    fn rejects_a_wrong_length_key() {
+        for len in [0, 32, 63, 65, 128] {
+            let mut s = snapshot();
+            s.entries[0].pubkey.public_key = vec![1; len];
+            assert_eq!(
+                s.validate(None),
+                Err(TrustListError::WrongPublicKeyLength { got: len }),
+                "len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_duplicate_entry_with_different_metadata() {
+        let mut s = snapshot();
+        let mut dup = s.entries[0].clone();
+        dup.roles = roles(&[TrustRole::RevocationAuthority]);
+        s.entries.push(dup.clone());
+        // Same key and window, other roles: merges.
+        assert_eq!(s.validate(None), Ok(()));
+        s.entries.last_mut().unwrap().valid_until -= 1;
+        assert_eq!(
+            s.validate(None),
+            Err(TrustListError::AmbiguousDuplicateIssuer)
+        );
+    }
+
+    #[test]
+    fn rejects_a_repeated_policy_signer() {
+        let mut s = snapshot();
+        s.rotation_policies
+            .get_mut(&TrustRole::CredentialAuthority)
+            .unwrap()
+            .signers = vec![pq(10), pq(10)];
+        assert_eq!(
+            s.validate(None),
+            Err(TrustListError::SignersNotCanonicallyOrdered)
+        );
+    }
+
+    #[test]
+    fn rejects_a_recovery_key_that_is_a_routine_signer() {
+        let mut s = snapshot();
+        s.recovery_keys
+            .insert(TrustRole::CredentialAuthority, pq(11));
+        assert_eq!(
+            s.validate(None),
+            Err(TrustListError::RecoveryKeyInRoutineQuorum(
+                "credential_authority"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_v2_snapshot_must_say_format_2() {
+        let mut s = snapshot();
+        s.format_version = TRUST_SNAPSHOT_FORMAT_VERSION;
+        assert_eq!(
+            s.validate(None),
+            Err(TrustListError::UnsupportedFormatVersion(1))
+        );
+    }
+
+    #[test]
+    fn a_v1_snapshot_must_not_say_format_2() {
+        let v1 = TrustListSnapshotV1 {
+            format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+            sequence: 1,
+            issued_at: 0,
+            expires_at: 10,
+            activation_at: 0,
+            previous_snapshot_digest: None,
+            active_roles: BTreeSet::new(),
+            entries: vec![],
+            rotation_policies: BTreeMap::new(),
+            recovery_keys: BTreeMap::new(),
+        };
+        assert_eq!(
+            v1.validate(None),
+            Err(TrustListError::UnsupportedFormatVersion(2))
+        );
+    }
+
+    #[test]
+    fn v2_domains_differ_from_v1() {
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        assert_ne!(
+            trust_rotation_message(&a, &b, 1, 2, 5),
+            trust_rotation_message_v2(&a, &b, 1, 2, 5)
+        );
+        assert_ne!(
+            trust_recovery_message(
+                TrustRole::CheckpointAuthority,
+                &a,
+                &b,
+                1,
+                2,
+                RecoveryReason::KeyLoss,
+                5
+            ),
+            trust_recovery_message_v2(
+                TrustRole::CheckpointAuthority,
+                &a,
+                &b,
+                1,
+                2,
+                RecoveryReason::KeyLoss,
+                5
+            )
+        );
+        // The V2 messages hash their own domain over V1's layout.
+        let mut h = blake3::Hasher::new();
+        h.update(TRUST_ROTATE_V2_PREFIX);
+        h.update(&length_prefixed(&a));
+        h.update(&length_prefixed(&b));
+        h.update(&length_prefixed(&1u64.to_be_bytes()));
+        h.update(&length_prefixed(&2u64.to_be_bytes()));
+        h.update(&length_prefixed(&5i64.to_be_bytes()));
+        assert_eq!(
+            *h.finalize().as_bytes(),
+            trust_rotation_message_v2(&a, &b, 1, 2, 5)
+        );
+
+        let s = snapshot();
+        let mut h = blake3::Hasher::new();
+        h.update(TRUST_SNAPSHOT_V2_PREFIX);
+        h.update(&canonical_snapshot_body(&s));
+        assert_eq!(*h.finalize().as_bytes(), snapshot_digest(&s));
+    }
+
+    #[test]
+    fn rotation_and_recovery_bind_every_field() {
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        let base = trust_rotation_message_v2(&a, &b, 1, 2, 5);
+        assert_ne!(base, trust_rotation_message_v2(&b, &a, 1, 2, 5));
+        assert_ne!(base, trust_rotation_message_v2(&a, &b, 2, 2, 5));
+        assert_ne!(base, trust_rotation_message_v2(&a, &b, 1, 3, 5));
+        assert_ne!(base, trust_rotation_message_v2(&a, &b, 1, 2, 6));
+        let r = TrustRole::CredentialAuthority;
+        let k = RecoveryReason::KeyLoss;
+        let base = trust_recovery_message_v2(r, &a, &b, 1, 2, k, 5);
+        assert_ne!(
+            base,
+            trust_recovery_message_v2(TrustRole::CheckpointAuthority, &a, &b, 1, 2, k, 5)
+        );
+        assert_ne!(
+            base,
+            trust_recovery_message_v2(r, &a, &b, 1, 2, RecoveryReason::QuorumCompromise, 5)
+        );
+        assert_ne!(base, trust_recovery_message_v2(r, &a, &b, 1, 2, k, 6));
+    }
+
+    #[test]
+    fn genesis_binds_the_approval_policy() {
+        let s = snapshot();
+        let p = |threshold| GenesisApprovalPolicy {
+            profile: RotationPolicyProfile::Production,
+            signers: vec![pq(30), pq(31), pq(32)],
+            threshold,
+        };
+        assert_ne!(
+            genesis_approval_message(&s, &p(2)),
+            genesis_approval_message(&s, &p(3))
+        );
+    }
+
+    #[test]
+    fn changing_another_roles_key_leaves_this_projection_alone() {
+        let mut s = snapshot();
+        s.active_roles.insert(TrustRole::CheckpointAuthority);
+        s.entries.push(TrustedIssuerEntry {
+            pubkey: pq(2),
+            roles: roles(&[TrustRole::CheckpointAuthority]),
+            valid_from: 1_700_000_100,
+            valid_until: 1_700_080_000,
+        });
+        let cred = project_role(&s, TrustRole::CredentialAuthority);
+        let ckpt = project_role(&s, TrustRole::CheckpointAuthority);
+        s.entries[1].pubkey = pq(3);
+        assert_eq!(project_role(&s, TrustRole::CredentialAuthority), cred);
+        assert_ne!(project_role(&s, TrustRole::CheckpointAuthority), ckpt);
     }
 }
