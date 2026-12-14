@@ -1,10 +1,13 @@
 //! `GET /redaction/issuer-key` — publish this instance's Ed25519 **verifying
 //! key** (ADR-0030).
 //!
-//! V3 redaction bundles are signed with `state.ingest_signing_key`
-//! (`OLYMPUS_INGEST_SIGNING_KEY`); the matching public key is what a recipient /
-//! auditor feeds into `bundle_v4::verify` (or the in-app `verifyRedactionBundleV3`)
-//! to check the signature. The public key is, by definition, public — so this
+//! Redaction bundles are signed with `state.ingest_signing_key`
+//! (`OLYMPUS_INGEST_SIGNING_KEY`): the V4 bundles the producer mints now, and
+//! the V3 bundles it minted before ADR-0048 step 7. The matching public key is
+//! what a recipient / auditor supplies to check the signature: to
+//! `bundle_v4::verify` for a V4 bundle, or to the in-app
+//! `verifyRedactionBundleV3` for a legacy V3 bundle. The public key is, by
+//! definition, public — so this
 //! endpoint is **unauthenticated**, mirroring `/public/stats`, and lets the
 //! Redaction-audit UI pre-fill the trust anchor instead of requiring manual hex
 //! entry.

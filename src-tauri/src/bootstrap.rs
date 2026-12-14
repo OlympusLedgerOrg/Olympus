@@ -559,8 +559,8 @@ pub async fn rotate_authority(
 /// a supersession only ever *adds* a resolvable history entry for
 /// `GET /redaction/issuer-key`, it never revokes trust in already-issued
 /// bundles (those remain valid regardless of what this registry says; see
-/// `api/redaction/bundle_v4.rs`, which verifies against the bundle's own
-/// embedded `signer_pubkey`, not this table).
+/// `api/redaction/bundle_v4.rs`, whose `verify` takes the issuer verifying
+/// key from the caller, never from this table).
 ///
 /// Called once per successful key resolution at startup
 /// (`state::resolve_ingest_signing_key`'s result), from both the desktop
