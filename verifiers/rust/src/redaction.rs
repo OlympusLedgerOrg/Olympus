@@ -1945,6 +1945,30 @@ mod tests {
         serde_json::from_str(raw).expect("parse xml_word_vectors.json")
     }
 
+    /// ADR-0048 step 7: the same pdf-textrun fixture, as the signed V4 bundles
+    /// the shipping producer now mints.
+    fn textrun_v4() -> Value {
+        let raw = include_str!("../../test_vectors/redaction_textrun_v4_vectors.json");
+        serde_json::from_str(raw).expect("parse redaction_textrun_v4_vectors.json")
+    }
+
+    fn xml_word_v4_vectors() -> Value {
+        let raw = include_str!("../../test_vectors/xml_word_v4_vectors.json");
+        serde_json::from_str(raw).expect("parse xml_word_v4_vectors.json")
+    }
+
+    /// The frozen V3 pdf-textrun fixture and the producer's V4 one. Every
+    /// pdf-textrun check below runs over both, so a V4 regression in a
+    /// format-specific rule cannot hide behind the V3 fixture.
+    fn textrun_sets() -> [Value; 2] {
+        [textrun(), textrun_v4()]
+    }
+
+    /// The frozen V3 xml-word fixture and the producer's V4 one.
+    fn xml_word_sets() -> [Value; 2] {
+        [xml_word_vectors(), xml_word_v4_vectors()]
+    }
+
     fn textrun_ctx(d: &Value) -> Ctx {
         Ctx {
             curve: Curve::baby_jubjub(),
@@ -1975,9 +1999,14 @@ mod tests {
         }
     }
 
+    /// A bundle states its version; one without a `version` field is a V3
+    /// fixture from before ADR-0048 step 7.
     fn parse_bundle(v: &Value) -> Bundle {
         Bundle {
-            version: BundleVersion::V3,
+            version: match v.get("version").and_then(Value::as_u64) {
+                Some(4) => BundleVersion::V4,
+                _ => BundleVersion::V3,
+            },
             original_root: v["original_root"].as_str().unwrap().to_string(),
             format: v["format"].as_str().unwrap().to_string(),
             segment_count: v["segment_count"].as_u64().unwrap(),
@@ -2159,14 +2188,15 @@ mod tests {
         // The vectors come from the REAL producer (see
         // src-tauri/examples/gen_textrun_vectors.rs), so this is a genuine
         // cross-implementation check rather than this file agreeing with itself.
-        let d = textrun();
-        let c = textrun_ctx(&d);
-        let b = parse_bundle(&d["bundle"]);
-        verify(&c, &b, true).expect("a producer-generated pdf-textrun bundle verifies");
-        // ...including the degenerate case where nothing was hidden, which is
-        // where a container-leaf mistake shows up unmasked by redaction.
-        let none = parse_bundle(&d["none_redacted_bundle"]);
-        verify(&c, &none, true).expect("the none-redacted bundle verifies");
+        for d in textrun_sets() {
+            let c = textrun_ctx(&d);
+            let b = parse_bundle(&d["bundle"]);
+            verify(&c, &b, true).expect("a producer-generated pdf-textrun bundle verifies");
+            // ...including the degenerate case where nothing was hidden, which is
+            // where a container-leaf mistake shows up unmasked by redaction.
+            let none = parse_bundle(&d["none_redacted_bundle"]);
+            verify(&c, &none, true).expect("the none-redacted bundle verifies");
+        }
     }
 
     /// Flip one byte inside the artifact and assert the bundle stops verifying.
@@ -2178,15 +2208,16 @@ mod tests {
     /// over first". Leaf coverage is the exact property RFC-0001 added, so the
     /// tests have to name it.
     fn textrun_tamper(at: impl Fn(&[u8]) -> usize, expect: &str, why: &str) {
-        let d = textrun();
-        let c = textrun_ctx(&d);
-        let mut b = parse_bundle(&d["bundle"]);
-        let mut art = hex::decode(b.artifact_hex.as_ref().unwrap()).unwrap();
-        let i = at(&art);
-        art[i] ^= 0x01;
-        b.artifact_hex = Some(hex::encode(&art));
-        let got = verify(&c, &b, true).expect_err(why);
-        assert_eq!(got.0, expect, "{why} (wrong rejection reason)");
+        for d in textrun_sets() {
+            let c = textrun_ctx(&d);
+            let mut b = parse_bundle(&d["bundle"]);
+            let mut art = hex::decode(b.artifact_hex.as_ref().unwrap()).unwrap();
+            let i = at(&art);
+            art[i] ^= 0x01;
+            b.artifact_hex = Some(hex::encode(&art));
+            let got = verify(&c, &b, true).expect_err(why);
+            assert_eq!(got.0, expect, "{why} (wrong rejection reason)");
+        }
     }
 
     #[test]
@@ -2224,17 +2255,18 @@ mod tests {
     fn pdf_textrun_rejects_undestroyed_redacted_bytes() {
         // The redacted span must actually hold the destruction token. This is the
         // check that was vacuous before redacted segments had real spans.
-        let d = textrun();
-        let c = textrun_ctx(&d);
-        let mut b = parse_bundle(&d["bundle"]);
-        let mut art = hex::decode(b.artifact_hex.as_ref().unwrap()).unwrap();
-        let at = find_sub(&art, REDACTED_WORD_TOKEN).expect("the token is in the artifact");
-        // Same length, so every span still lines up — only the contents differ.
-        art[at..at + REDACTED_WORD_TOKEN.len()].copy_from_slice(b"SECRETS!");
-        b.artifact_hex = Some(hex::encode(&art));
-        let got =
-            verify(&c, &b, true).expect_err("leftover plaintext in a redacted span must reject");
-        assert_eq!(got.0, "redacted word bytes not destroyed");
+        for d in textrun_sets() {
+            let c = textrun_ctx(&d);
+            let mut b = parse_bundle(&d["bundle"]);
+            let mut art = hex::decode(b.artifact_hex.as_ref().unwrap()).unwrap();
+            let at = find_sub(&art, REDACTED_WORD_TOKEN).expect("the token is in the artifact");
+            // Same length, so every span still lines up — only the contents differ.
+            art[at..at + REDACTED_WORD_TOKEN.len()].copy_from_slice(b"SECRETS!");
+            b.artifact_hex = Some(hex::encode(&art));
+            let got = verify(&c, &b, true)
+                .expect_err("leftover plaintext in a redacted span must reject");
+            assert_eq!(got.0, "redacted word bytes not destroyed");
+        }
     }
 
     #[test]
@@ -2245,21 +2277,22 @@ mod tests {
         // object length, xref offset, and the fold valid — so the artifact would
         // verify while declaring a stream length that disagrees with what was
         // committed. Same digit count, so nothing else shifts.
-        let d = textrun();
-        let c = textrun_ctx(&d);
-        let mut b = parse_bundle(&d["bundle"]);
-        let mut art = hex::decode(b.artifact_hex.as_ref().unwrap()).unwrap();
-        let key = find_sub(&art, b"/Length ").expect("a canonical /Length in the artifact");
-        let digit = key + b"/Length ".len();
-        // Bump the leading digit without changing how many there are.
-        art[digit] = if art[digit] == b'9' {
-            b'1'
-        } else {
-            art[digit] + 1
-        };
-        b.artifact_hex = Some(hex::encode(&art));
-        let got = verify(&c, &b, true).expect_err("a mismatched /Length must reject");
-        assert_eq!(got.0, "pdf-textrun /Length disagrees with payload");
+        for d in textrun_sets() {
+            let c = textrun_ctx(&d);
+            let mut b = parse_bundle(&d["bundle"]);
+            let mut art = hex::decode(b.artifact_hex.as_ref().unwrap()).unwrap();
+            let key = find_sub(&art, b"/Length ").expect("a canonical /Length in the artifact");
+            let digit = key + b"/Length ".len();
+            // Bump the leading digit without changing how many there are.
+            art[digit] = if art[digit] == b'9' {
+                b'1'
+            } else {
+                art[digit] + 1
+            };
+            b.artifact_hex = Some(hex::encode(&art));
+            let got = verify(&c, &b, true).expect_err("a mismatched /Length must reject");
+            assert_eq!(got.0, "pdf-textrun /Length disagrees with payload");
+        }
     }
 
     #[test]
@@ -2267,20 +2300,22 @@ mod tests {
         // A container leaf binds the document; hiding one would blank an object
         // and, for a skeleton, destroy the proof the container is intact. The
         // producer refuses to build this — do not take that on trust.
-        let d = textrun();
-        let c = textrun_ctx(&d);
-        let mut b = parse_bundle(&d["bundle"]);
-        let w = d["word_count"].as_u64().unwrap() as u32;
-        let seg = b
-            .segments
-            .iter_mut()
-            .find(|s| s.segment_id == w)
-            .expect("first container segment");
-        seg.redacted = true;
-        seg.leaf_hex = Some("00".repeat(32));
-        seg.blinding_decimal = None;
-        let got = verify(&c, &b, true).expect_err("a redacted container leaf must be refused");
-        assert_eq!(got.0, "pdf-textrun container leaf marked redacted");
+        for d in textrun_sets() {
+            let c = textrun_ctx(&d);
+            let mut b = parse_bundle(&d["bundle"]);
+            let w = d["word_count"].as_u64().unwrap() as u32;
+            let seg = b
+                .segments
+                .iter_mut()
+                .find(|s| s.segment_id == w)
+                .expect("first container segment");
+            seg.redacted = true;
+            seg.leaf_hex = Some("00".repeat(32));
+            seg.blinding_decimal = None;
+            seg.blinding_hex = None;
+            let got = verify(&c, &b, true).expect_err("a redacted container leaf must be refused");
+            assert_eq!(got.0, "pdf-textrun container leaf marked redacted");
+        }
     }
 
     #[test]
@@ -2756,34 +2791,36 @@ mod tests {
     /// (BOM, NBSP is not a separator, `<` in quotes, DOCTYPE subsets).
     #[test]
     fn xml_word_tokenizer_parity_with_producer_vectors() {
-        let d = xml_word_vectors();
-        let cases = d["cases"].as_array().expect("cases[]");
-        assert!(!cases.is_empty());
-        for case in cases {
-            let name = case["name"].as_str().unwrap();
-            let doc = case["doc"].as_str().unwrap().as_bytes();
-            let words = xml_word_ranges(doc)
-                .unwrap_or_else(|err| panic!("{name}: tokenizer must parse the fixture: {err:?}"));
-            let golden = case["words"].as_array().unwrap();
-            assert_eq!(words.len(), golden.len(), "{name}: word count");
-            for (i, (w, g)) in words.iter().zip(golden).enumerate() {
-                assert_eq!(
-                    w.0,
-                    g["start"].as_u64().unwrap() as usize,
-                    "{name}: word {i} start"
-                );
-                assert_eq!(
-                    w.1,
-                    g["end"].as_u64().unwrap() as usize,
-                    "{name}: word {i} end"
-                );
-            }
-            if let Some(hex_pre) = case["skeleton_preimage_hex"].as_str() {
-                assert_eq!(
-                    hex::encode(xml_skeleton_preimage(doc, &words)),
-                    hex_pre,
-                    "{name}: skeleton preimage"
-                );
+        for d in xml_word_sets() {
+            let cases = d["cases"].as_array().expect("cases[]");
+            assert!(!cases.is_empty());
+            for case in cases {
+                let name = case["name"].as_str().unwrap();
+                let doc = case["doc"].as_str().unwrap().as_bytes();
+                let words = xml_word_ranges(doc).unwrap_or_else(|err| {
+                    panic!("{name}: tokenizer must parse the fixture: {err:?}")
+                });
+                let golden = case["words"].as_array().unwrap();
+                assert_eq!(words.len(), golden.len(), "{name}: word count");
+                for (i, (w, g)) in words.iter().zip(golden).enumerate() {
+                    assert_eq!(
+                        w.0,
+                        g["start"].as_u64().unwrap() as usize,
+                        "{name}: word {i} start"
+                    );
+                    assert_eq!(
+                        w.1,
+                        g["end"].as_u64().unwrap() as usize,
+                        "{name}: word {i} end"
+                    );
+                }
+                if let Some(hex_pre) = case["skeleton_preimage_hex"].as_str() {
+                    assert_eq!(
+                        hex::encode(xml_skeleton_preimage(doc, &words)),
+                        hex_pre,
+                        "{name}: skeleton preimage"
+                    );
+                }
             }
         }
     }
@@ -2794,72 +2831,76 @@ mod tests {
     /// across implementations rather than this file agreeing with itself.
     #[test]
     fn xml_word_bundles_verify_end_to_end() {
-        let d = xml_word_vectors();
-        let c = xml_word_ctx(&d);
-        let mut verified = 0usize;
-        for case in d["cases"].as_array().unwrap() {
-            let Some(bundle) = case.get("bundle").filter(|v| v.is_object()) else {
-                continue;
-            };
-            let b = parse_bundle(bundle);
-            verify(&c, &b, true)
-                .unwrap_or_else(|e| panic!("case {}: {e:?}", case["name"].as_str().unwrap()));
-            verified += 1;
+        for d in xml_word_sets() {
+            let c = xml_word_ctx(&d);
+            let mut verified = 0usize;
+            for case in d["cases"].as_array().unwrap() {
+                let Some(bundle) = case.get("bundle").filter(|v| v.is_object()) else {
+                    continue;
+                };
+                let b = parse_bundle(bundle);
+                verify(&c, &b, true)
+                    .unwrap_or_else(|e| panic!("case {}: {e:?}", case["name"].as_str().unwrap()));
+                verified += 1;
+            }
+            assert!(verified >= 2, "vectors must carry signed bundles");
         }
-        assert!(verified >= 2, "vectors must carry signed bundles");
     }
 
     #[test]
     fn xml_word_rejects_tampered_artifacts_for_the_right_reason() {
-        let d = xml_word_vectors();
-        let c = xml_word_ctx(&d);
-        let neg = &d["negatives"];
-        must_reject(
-            &c,
-            &parse_bundle(&neg["tampered_markup_bundle"]),
-            "tampered markup",
-            "fold != original_root",
-        );
-        must_reject(
-            &c,
-            &parse_bundle(&neg["skeleton_redacted_bundle"]),
-            "skeleton redacted",
-            "xml-word skeleton leaf marked redacted",
-        );
+        for d in xml_word_sets() {
+            let c = xml_word_ctx(&d);
+            let neg = &d["negatives"];
+            must_reject(
+                &c,
+                &parse_bundle(&neg["tampered_markup_bundle"]),
+                "tampered markup",
+                "fold != original_root",
+            );
+            must_reject(
+                &c,
+                &parse_bundle(&neg["skeleton_redacted_bundle"]),
+                "skeleton redacted",
+                "xml-word skeleton leaf marked redacted",
+            );
+        }
     }
 
     #[test]
     fn xml_word_rejects_an_undestroyed_redacted_word() {
-        let d = xml_word_vectors();
-        let c = xml_word_ctx(&d);
-        let mut b = parse_bundle(&d["cases"][0]["bundle"]);
-        let mut artifact = hex::decode(b.artifact_hex.as_deref().unwrap()).unwrap();
-        let redacted = b
-            .segments
-            .iter()
-            .find(|s| s.redacted)
-            .expect("the fixture redacts a word");
-        let off = redacted.artifact_offset as usize;
-        let len = redacted.artifact_length as usize;
-        assert_eq!(len, REDACTED_XML_WORD_TOKEN.len());
-        artifact[off..off + len].copy_from_slice(b"SECRET!!");
-        b.artifact_hex = Some(hex::encode(&artifact));
-        let got = verify(&c, &b, true).expect_err("plaintext over the token must reject");
-        assert_eq!(got.0, "redacted xml word bytes not destroyed");
+        for d in xml_word_sets() {
+            let c = xml_word_ctx(&d);
+            let mut b = parse_bundle(&d["cases"][0]["bundle"]);
+            let mut artifact = hex::decode(b.artifact_hex.as_deref().unwrap()).unwrap();
+            let redacted = b
+                .segments
+                .iter()
+                .find(|s| s.redacted)
+                .expect("the fixture redacts a word");
+            let off = redacted.artifact_offset as usize;
+            let len = redacted.artifact_length as usize;
+            assert_eq!(len, REDACTED_XML_WORD_TOKEN.len());
+            artifact[off..off + len].copy_from_slice(b"SECRET!!");
+            b.artifact_hex = Some(hex::encode(&artifact));
+            let got = verify(&c, &b, true).expect_err("plaintext over the token must reject");
+            assert_eq!(got.0, "redacted xml word bytes not destroyed");
+        }
     }
 
     #[test]
     fn xml_word_rejects_a_bundle_span_that_disagrees_with_the_artifact() {
-        let d = xml_word_vectors();
-        let c = xml_word_ctx(&d);
-        let mut b = parse_bundle(&d["cases"][0]["bundle"]);
-        b.segments[0].artifact_offset += 1;
-        must_reject(
-            &c,
-            &b,
-            "shifted word span",
-            "bundle offset/length != artifact-derived span",
-        );
+        for d in xml_word_sets() {
+            let c = xml_word_ctx(&d);
+            let mut b = parse_bundle(&d["cases"][0]["bundle"]);
+            b.segments[0].artifact_offset += 1;
+            must_reject(
+                &c,
+                &b,
+                "shifted word span",
+                "bundle offset/length != artifact-derived span",
+            );
+        }
     }
 
     proptest! {

@@ -1,0 +1,1004 @@
+{
+  "blind_secret_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "cases": [
+    {
+      "bundle": {
+        "artifact_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e0a3c52656c4d6f6e5265706f72742054696d6547656e6572617465643d22323032362d31322d3035223e0a20203c4772617068446174613e0a202020203c5265636f7264206c6162656c3d2261223e524544414354454420626574613c2f5265636f72643e0a20203c2f4772617068446174613e0a3c2f52656c4d6f6e5265706f72743e0a",
+        "format": "xml-word",
+        "nullifier": "a9db5eb5e1a222f637c30def1447051d09a7c26293ac11b710af4e3d727254db",
+        "original_root": "63b03e950a6f2dd61d338c063b8a485fd80fbfa50f2cd41a495db93bb1e08744",
+        "recipient_id": "424242",
+        "segment_count": 3,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 117,
+            "leaf_hex": "998fc5a4d127c17dabad6e9a2cf8ef26262522894d6781a53d607e883a638f3d",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 4,
+            "artifact_offset": 126,
+            "blinding_hex": "f2798dc2bf57b96cd95f2f4e2a74b98d293ce2f4003503e0b132ece46f567b36",
+            "redacted": false,
+            "segment_id": 1
+          },
+          {
+            "artifact_length": 171,
+            "artifact_offset": 0,
+            "blinding_hex": "4312e7b8a599b75f612901ce37f23d5b2ad64b79a4434eb0e5de6bb3ec76c5e5",
+            "redacted": false,
+            "segment_id": 2
+          }
+        ],
+        "signature_hex": "58fc0773e695f54c7aaf7a90c9408212d4db04d516d4806b3f55e1f4997e36bd8e86c2cf5137e6443fb999ac06f30358ec0893fe1c5af5a6a7017744c7fbe70f",
+        "version": 4
+      },
+      "doc": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<RelMonReport TimeGenerated=\"2026-12-05\">\n  <GraphData>\n    <Record label=\"a\">alpha beta</Record>\n  </GraphData>\n</RelMonReport>\n",
+      "manifest": {
+        "max_leaves": 3,
+        "original_root": "63b03e950a6f2dd61d338c063b8a485fd80fbfa50f2cd41a495db93bb1e08744",
+        "segments": [
+          {
+            "byte_length": 5,
+            "byte_offset": 117,
+            "label": "L4 word #0",
+            "leaf_hex": "998fc5a4d127c17dabad6e9a2cf8ef26262522894d6781a53d607e883a638f3d",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 4,
+            "byte_offset": 123,
+            "label": "L4 word #1",
+            "leaf_hex": "d5c8e9ae2de74ee0a9adb98b18995a7055560417407ce143a8a87099a73b61e5",
+            "segment_id": 1
+          },
+          {
+            "byte_length": 168,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "dcca9d20436f6e1235017d6436af33089cd9b98e02d8b57d622d543eabd65322",
+            "segment_id": 2
+          }
+        ],
+        "tree_depth": 2
+      },
+      "name": "simple_elements",
+      "skeleton_preimage_hex": "000000753c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e0a3c52656c4d6f6e5265706f72742054696d6547656e6572617465643d22323032362d31322d3035223e0a20203c4772617068446174613e0a202020203c5265636f7264206c6162656c3d2261223e0000000120000000293c2f5265636f72643e0a20203c2f4772617068446174613e0a3c2f52656c4d6f6e5265706f72743e0a",
+      "words": [
+        {
+          "end": 122,
+          "start": 117,
+          "text": "alpha"
+        },
+        {
+          "end": 127,
+          "start": 123,
+          "text": "beta"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c723e5245444143544544203c623e626f6c643c2f623e207461696c3c2f723e",
+        "format": "xml-word",
+        "nullifier": "f78aff3d3ed5edd6e051a475cecadc986524831c0c2e7ce3030f503b42ab6f49",
+        "original_root": "6bd11dfa6cbc26bed88dbaa7fa573bc5f319f643294fb6cda307b17b80217bd3",
+        "recipient_id": "424242",
+        "segment_count": 4,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 3,
+            "leaf_hex": "fb3b27adc1a2b2fed2b3765f993e0d80dd39333b0b0abeef06e0bf4cf8fd5225",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 4,
+            "artifact_offset": 15,
+            "blinding_hex": "7ea8f1e34f25bc0c3273e04131d8b9ad887c9882560146f968eefa801784841b",
+            "redacted": false,
+            "segment_id": 1
+          },
+          {
+            "artifact_length": 4,
+            "artifact_offset": 24,
+            "blinding_hex": "c6ac9becb1179a8a8a1edb66835177ae68372401f4ad485fdbdac938cb906a1e",
+            "redacted": false,
+            "segment_id": 2
+          },
+          {
+            "artifact_length": 32,
+            "artifact_offset": 0,
+            "blinding_hex": "e2019177fb31432cfdca27e99bbf78a50f1b2f92ca3348199ce623444c6f1c3d",
+            "redacted": false,
+            "segment_id": 3
+          }
+        ],
+        "signature_hex": "b3842bcab11f379f2bdb5c69451c1ac1eebe43392b124b7288d6d46c138d22fb40c9293190aa0d83729dbbed24ceb1a39d2808aaa94fe446cbe9813a22a20109",
+        "version": 4
+      },
+      "doc": "<r>lead <b>bold</b> tail</r>",
+      "manifest": {
+        "max_leaves": 4,
+        "original_root": "6bd11dfa6cbc26bed88dbaa7fa573bc5f319f643294fb6cda307b17b80217bd3",
+        "segments": [
+          {
+            "byte_length": 4,
+            "byte_offset": 3,
+            "label": "L1 word #0",
+            "leaf_hex": "fb3b27adc1a2b2fed2b3765f993e0d80dd39333b0b0abeef06e0bf4cf8fd5225",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 4,
+            "byte_offset": 11,
+            "label": "L1 word #1",
+            "leaf_hex": "7e70bbde8378c8858c886f845b8648f713ab41672e8b1487afca1bcb08934b04",
+            "segment_id": 1
+          },
+          {
+            "byte_length": 4,
+            "byte_offset": 20,
+            "label": "L1 word #2",
+            "leaf_hex": "c47ef631c11104de5db163e4647522aed4783741dab8003358f203a980ad386c",
+            "segment_id": 2
+          },
+          {
+            "byte_length": 28,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "0f450aef98dde6c6e3f3d40e578b601f8ffea5bcd7506c0314d770c81942d66c",
+            "segment_id": 3
+          }
+        ],
+        "tree_depth": 2
+      },
+      "name": "mixed_content",
+      "skeleton_preimage_hex": "000000033c723e00000004203c623e000000053c2f623e20000000043c2f723e",
+      "words": [
+        {
+          "end": 7,
+          "start": 3,
+          "text": "lead"
+        },
+        {
+          "end": 15,
+          "start": 11,
+          "text": "bold"
+        },
+        {
+          "end": 24,
+          "start": 20,
+          "text": "tail"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c7220613d22616c70686120626574612220623d2767616d6d612064656c7461273e52454441435445443c2f723e",
+        "format": "xml-word",
+        "nullifier": "8c427a8eb22476ed4173cd4ad75db0b28261a6770c87ba7ac16a18a44676e873",
+        "original_root": "8a1da80f2b015650ce9e67880280f82d83c6bc20777c4c46325708f35c86dac1",
+        "recipient_id": "424242",
+        "segment_count": 2,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 34,
+            "leaf_hex": "1c2445db024f3687f66a78d1fd167c8cec5e77d444701c99c1acfbbb5a4e48cc",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 46,
+            "artifact_offset": 0,
+            "blinding_hex": "bf1f089f70f9f65b4a0c1f85caefd8eff695b420825cd832b8c01fa27eff371b",
+            "redacted": false,
+            "segment_id": 1
+          }
+        ],
+        "signature_hex": "1d1bbd75716f6b7e26531bad80c84d62d0fd817516c14e23ad19d28c2625df0e2cb111d409bffce2fa1438326414725e2ecef4b32f02ca2e83ecda3721ec730b",
+        "version": 4
+      },
+      "doc": "<r a=\"alpha beta\" b='gamma delta'>only</r>",
+      "manifest": {
+        "max_leaves": 2,
+        "original_root": "8a1da80f2b015650ce9e67880280f82d83c6bc20777c4c46325708f35c86dac1",
+        "segments": [
+          {
+            "byte_length": 4,
+            "byte_offset": 34,
+            "label": "L1 word #0",
+            "leaf_hex": "1c2445db024f3687f66a78d1fd167c8cec5e77d444701c99c1acfbbb5a4e48cc",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 42,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "72fa4883d62a02c4ed3335aaf26ca4b7973ccf110e50904060b44239261e37e9",
+            "segment_id": 1
+          }
+        ],
+        "tree_depth": 1
+      },
+      "name": "attributes_are_not_words",
+      "skeleton_preimage_hex": "000000223c7220613d22616c70686120626574612220623d2767616d6d612064656c7461273e000000043c2f723e",
+      "words": [
+        {
+          "end": 38,
+          "start": 34,
+          "text": "only"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c723e3c212d2d2068696464656e20636f6d6d656e74202d2d3e3c215b43444154415b636461746120626f64795d5d3e3c3f74617267657420706920626f64793f3e3c763e52454441435445443c2f763e3c2f723e",
+        "format": "xml-word",
+        "nullifier": "8df516f674fab390191c29c6605844820bca09078930cabed61fcd1c24b32f13",
+        "original_root": "51b385f45babc839e36e4e0e360a53f39b95c1903e2e4729871ba72826eec265",
+        "recipient_id": "424242",
+        "segment_count": 2,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 90,
+            "leaf_hex": "292ef09b78721911637b70327ae0bc308af0d3248db4e2ae51e9153b05e75e9b",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 106,
+            "artifact_offset": 0,
+            "blinding_hex": "29e11d3c0629d5e8774102d6de71a8a7cb11aea5f09a15dab4144f8aacb2d438",
+            "redacted": false,
+            "segment_id": 1
+          }
+        ],
+        "signature_hex": "359f38f14fddae4902569a00dfa989e6f8e2e1c7fb3762e0d334041f4d873e4e508ea5a3dd4d1d4fcdf41ca79e2bc0624aa840703f05b29d32c736199c9e3906",
+        "version": 4
+      },
+      "doc": "<?xml version=\"1.0\"?><r><!-- hidden comment --><![CDATA[cdata body]]><?target pi body?><v>value</v></r>",
+      "manifest": {
+        "max_leaves": 2,
+        "original_root": "51b385f45babc839e36e4e0e360a53f39b95c1903e2e4729871ba72826eec265",
+        "segments": [
+          {
+            "byte_length": 5,
+            "byte_offset": 90,
+            "label": "L1 word #0",
+            "leaf_hex": "292ef09b78721911637b70327ae0bc308af0d3248db4e2ae51e9153b05e75e9b",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 103,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "bff2f50a71e041dcfeb4e3ac445061046e91b049aeba3eedc7b1d3a82a2734b2",
+            "segment_id": 1
+          }
+        ],
+        "tree_depth": 1
+      },
+      "name": "comments_cdata_pi",
+      "skeleton_preimage_hex": "0000005a3c3f786d6c2076657273696f6e3d22312e30223f3e3c723e3c212d2d2068696464656e20636f6d6d656e74202d2d3e3c215b43444154415b636461746120626f64795d5d3e3c3f74617267657420706920626f64793f3e3c763e000000083c2f763e3c2f723e",
+      "words": [
+        {
+          "end": 95,
+          "start": 90,
+          "text": "value"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c21444f43545950452072205b203c21454c454d454e542072202823504344415441293e205d3e3c723e52454441435445443c2f723e",
+        "format": "xml-word",
+        "nullifier": "5376dbf74e39543b4a53e870d0519b091099806b3b9d866e367ac36cbef4f68b",
+        "original_root": "142437a90231cfa9471f7bf8ee090989277e7eb4d869f97ef3c3922fbc4a0e27",
+        "recipient_id": "424242",
+        "segment_count": 2,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 63,
+            "leaf_hex": "fd99375f27e1bfda1c4af1aff91500fd09a0c6ca232f7270a1cc07c2cb8c3f0e",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 75,
+            "artifact_offset": 0,
+            "blinding_hex": "f1fd7eb9446ae1de578222abcb9930c31e2fdf35a87bd6e71fe06522fee67d62",
+            "redacted": false,
+            "segment_id": 1
+          }
+        ],
+        "signature_hex": "b74749551b103fb541d377978cd7ca1fcf485aa80e9fef6925d089ffa7491490879f1c870045044eb281c0454b9c6fb5ad97be5ddbe195fab96beadeed804e07",
+        "version": 4
+      },
+      "doc": "<?xml version=\"1.0\"?><!DOCTYPE r [ <!ELEMENT r (#PCDATA)> ]><r>text</r>",
+      "manifest": {
+        "max_leaves": 2,
+        "original_root": "142437a90231cfa9471f7bf8ee090989277e7eb4d869f97ef3c3922fbc4a0e27",
+        "segments": [
+          {
+            "byte_length": 4,
+            "byte_offset": 63,
+            "label": "L1 word #0",
+            "leaf_hex": "fd99375f27e1bfda1c4af1aff91500fd09a0c6ca232f7270a1cc07c2cb8c3f0e",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 71,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "3a7154909bd79da3b8b20c0fd5e374ff54b28e406624abd285dbd538277f6c44",
+            "segment_id": 1
+          }
+        ],
+        "tree_depth": 1
+      },
+      "name": "doctype_internal_subset",
+      "skeleton_preimage_hex": "0000003f3c3f786d6c2076657273696f6e3d22312e30223f3e3c21444f43545950452072205b203c21454c454d454e542072202823504344415441293e205d3e3c723e000000043c2f723e",
+      "words": [
+        {
+          "end": 67,
+          "start": 63,
+          "text": "text"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c723e52454441435445442026233136393b20633c2f723e",
+        "format": "xml-word",
+        "nullifier": "cd92c0ed04d509dbd1055445108bf4842b4e9170f57cc3db4e650127edddc8c7",
+        "original_root": "9bd435c18be1a956ac7d6fff07131113bf7d528f4445c5b7bb6d674afcaf80cc",
+        "recipient_id": "424242",
+        "segment_count": 4,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 3,
+            "leaf_hex": "c246b280c1cb7135e4c83b17b5a841ce563d15c671cbfe09691b6af567fdb8b5",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 6,
+            "artifact_offset": 12,
+            "blinding_hex": "e1186db56cff921e32c7e480a6c9d2ff2d21964c75abb1c29929fd727e11a345",
+            "redacted": false,
+            "segment_id": 1
+          },
+          {
+            "artifact_length": 1,
+            "artifact_offset": 19,
+            "blinding_hex": "a0973f24986e0edcd7a0949eb21c198419c8537d5011ea14ca1c19d7a7fc838f",
+            "redacted": false,
+            "segment_id": 2
+          },
+          {
+            "artifact_length": 24,
+            "artifact_offset": 0,
+            "blinding_hex": "d8f0cf815c40fb70f47424beef2a46f018154ee873fb504e46408bdd4e2f1bd9",
+            "redacted": false,
+            "segment_id": 3
+          }
+        ],
+        "signature_hex": "2188b888abb461a4117917ded83a2b64b05634cfe59b2f17a899506ac7dfe2807e75b83fb5005b2526b4c3259853463f168390264a589adab95b78f219093801",
+        "version": 4
+      },
+      "doc": "<r>a&amp;b &#169; c</r>",
+      "manifest": {
+        "max_leaves": 4,
+        "original_root": "9bd435c18be1a956ac7d6fff07131113bf7d528f4445c5b7bb6d674afcaf80cc",
+        "segments": [
+          {
+            "byte_length": 7,
+            "byte_offset": 3,
+            "label": "L1 word #0",
+            "leaf_hex": "c246b280c1cb7135e4c83b17b5a841ce563d15c671cbfe09691b6af567fdb8b5",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 6,
+            "byte_offset": 11,
+            "label": "L1 word #1",
+            "leaf_hex": "2ea9e67f147fe91cbb712f97f03af7886e15cedf8c69c80017ec425872d0c7db",
+            "segment_id": 1
+          },
+          {
+            "byte_length": 1,
+            "byte_offset": 18,
+            "label": "L1 word #2",
+            "leaf_hex": "eb864cefab6caa8df748b467df61e988ed37358347948f6703d47dc8ece8faa2",
+            "segment_id": 2
+          },
+          {
+            "byte_length": 23,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "672f8c6ed6c1084b7596f347be58b45332004cc4b582a444f33c0780beeb9202",
+            "segment_id": 3
+          }
+        ],
+        "tree_depth": 2
+      },
+      "name": "entities_are_bytes",
+      "skeleton_preimage_hex": "000000033c723e00000001200000000120000000043c2f723e",
+      "words": [
+        {
+          "end": 10,
+          "start": 3,
+          "text": "a&amp;b"
+        },
+        {
+          "end": 17,
+          "start": 11,
+          "text": "&#169;"
+        },
+        {
+          "end": 19,
+          "start": 18,
+          "text": "c"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c7220613d223e206e6f74206120746167203c223e52454441435445442074776f3c2f723e",
+        "format": "xml-word",
+        "nullifier": "c60e4276e4e6c52ec15467a53a6ddf29662f3c865ed355b6e4d104a46741a35d",
+        "original_root": "f518c44a10737bd362ab654422ca3082929576d2d8bcee5fcc318db0874d27f3",
+        "recipient_id": "424242",
+        "segment_count": 3,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 21,
+            "leaf_hex": "a422cf31088211598e80bec3e000126a33bdef2662e4a9daf048e23701057abd",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 3,
+            "artifact_offset": 30,
+            "blinding_hex": "eaa2e82c18ff7ac98308b503c0de6d52276c275e6393a994f32a017b6c6399f8",
+            "redacted": false,
+            "segment_id": 1
+          },
+          {
+            "artifact_length": 37,
+            "artifact_offset": 0,
+            "blinding_hex": "723506cad3bbf742d89c81c23f226ed338f7edd0b5ccddbcc5a12a0d7bb12a6d",
+            "redacted": false,
+            "segment_id": 2
+          }
+        ],
+        "signature_hex": "6d6cf36dc1688730ed4d3f5ddebc00c332da594103eceb47a7af70ca78187987c33333f29f8d96fd7b7eb12af7d1572c8c54afa65ba8ab709c9cfd8b323b5e04",
+        "version": 4
+      },
+      "doc": "<r a=\"> not a tag <\">one two</r>",
+      "manifest": {
+        "max_leaves": 3,
+        "original_root": "f518c44a10737bd362ab654422ca3082929576d2d8bcee5fcc318db0874d27f3",
+        "segments": [
+          {
+            "byte_length": 3,
+            "byte_offset": 21,
+            "label": "L1 word #0",
+            "leaf_hex": "a422cf31088211598e80bec3e000126a33bdef2662e4a9daf048e23701057abd",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 3,
+            "byte_offset": 25,
+            "label": "L1 word #1",
+            "leaf_hex": "6f4360376377fb4b9f8d6ad15cd59da7703ac34bd4e5a55d3ce8d4d85568cbba",
+            "segment_id": 1
+          },
+          {
+            "byte_length": 32,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "b3c8bdc0b80e6740545abd7f1a2c925661b15111f2194af9c1aac1f0e41eb4c4",
+            "segment_id": 2
+          }
+        ],
+        "tree_depth": 2
+      },
+      "name": "quoted_angle_bracket",
+      "skeleton_preimage_hex": "000000153c7220613d223e206e6f74206120746167203c223e0000000120000000043c2f723e",
+      "words": [
+        {
+          "end": 24,
+          "start": 21,
+          "text": "one"
+        },
+        {
+          "end": 28,
+          "start": 25,
+          "text": "two"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c723e52454441435445443c613e783c2f613e61667465723c2f723e",
+        "format": "xml-word",
+        "nullifier": "ec8bbd7bb187a2d14138db926b2ce0c9fb8746b98cfca9c8ca43cfbea2f12af1",
+        "original_root": "884b605e9bb35224fafe051acad7b42d62e4b24dfae29aa6db991c84415ed52a",
+        "recipient_id": "424242",
+        "segment_count": 4,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 3,
+            "leaf_hex": "4530a6d117ebfb86efb2add4c5fb04f734c5255f7a342edb74d4e2d5db7dd089",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 1,
+            "artifact_offset": 14,
+            "blinding_hex": "059579e1813d3aa760f0efe195706b516d19c9a56c524874c91dd43aa1f7ff92",
+            "redacted": false,
+            "segment_id": 1
+          },
+          {
+            "artifact_length": 5,
+            "artifact_offset": 19,
+            "blinding_hex": "f40e66287287dfa77730b44956a2218e26f97e60122b05102d6c2d627ece38da",
+            "redacted": false,
+            "segment_id": 2
+          },
+          {
+            "artifact_length": 28,
+            "artifact_offset": 0,
+            "blinding_hex": "a593e3381166a02523709effe491425fcd6d11105e169732435742303a5d2a82",
+            "redacted": false,
+            "segment_id": 3
+          }
+        ],
+        "signature_hex": "e34c745080e8795596caddd1061df9c378faa1260ad75183be4f2240c9aabeaecbe79c41dfa843dce90d24189e2af5bb3044c5b0698b54afaadc8afc47266708",
+        "version": 4
+      },
+      "doc": "<r>before<a>x</a>after</r>",
+      "manifest": {
+        "max_leaves": 4,
+        "original_root": "884b605e9bb35224fafe051acad7b42d62e4b24dfae29aa6db991c84415ed52a",
+        "segments": [
+          {
+            "byte_length": 6,
+            "byte_offset": 3,
+            "label": "L1 word #0",
+            "leaf_hex": "4530a6d117ebfb86efb2add4c5fb04f734c5255f7a342edb74d4e2d5db7dd089",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 1,
+            "byte_offset": 12,
+            "label": "L1 word #1",
+            "leaf_hex": "6cd27f5525ce82037e488cddb52a54628b7a5cffd6f919c35ed79b2f77778760",
+            "segment_id": 1
+          },
+          {
+            "byte_length": 5,
+            "byte_offset": 17,
+            "label": "L1 word #2",
+            "leaf_hex": "584964e7c504bff201ac4792cc6460d88ca8c4e413a4b41af9e071104b55711d",
+            "segment_id": 2
+          },
+          {
+            "byte_length": 26,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "181080eb587316a819154d75b4b8c97d07016ea02ba55cc4429bd3196fdecd97",
+            "segment_id": 3
+          }
+        ],
+        "tree_depth": 2
+      },
+      "name": "text_before_and_after_children",
+      "skeleton_preimage_hex": "000000033c723e000000033c613e000000043c2f613e000000043c2f723e",
+      "words": [
+        {
+          "end": 9,
+          "start": 3,
+          "text": "before"
+        },
+        {
+          "end": 13,
+          "start": 12,
+          "text": "x"
+        },
+        {
+          "end": 22,
+          "start": 17,
+          "text": "after"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "efbbbf3c3f786d6c2076657273696f6e3d22312e30223f3e3c723e52454441435445443c2f723e",
+        "format": "xml-word",
+        "nullifier": "c519f0ae10fa334d6f3368f3b20782cbb8de484c2f771f8824b2af22e98c6426",
+        "original_root": "31b9700063f9cd9ade6e65ed4e2f4a2df8bd9d19f18bd9e492daefe95c2b80af",
+        "recipient_id": "424242",
+        "segment_count": 2,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 27,
+            "leaf_hex": "e9314f86debce577b60d218179e820579e134f82d3bedec5bbe274d076b9a86e",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 39,
+            "artifact_offset": 0,
+            "blinding_hex": "4369137c7af1500aa27cf9efb2771131f1e50b992424440023c40b79a015ceb9",
+            "redacted": false,
+            "segment_id": 1
+          }
+        ],
+        "signature_hex": "d619c3d39233b64726e8feb3859ee82cefda226c4c5ed10b42bd44c25d82c5935c92437dbcb68bca1594a2194d3c7f0cb5153ebd851434fe29c60969384d480b",
+        "version": 4
+      },
+      "doc": "﻿<?xml version=\"1.0\"?><r>one</r>",
+      "manifest": {
+        "max_leaves": 2,
+        "original_root": "31b9700063f9cd9ade6e65ed4e2f4a2df8bd9d19f18bd9e492daefe95c2b80af",
+        "segments": [
+          {
+            "byte_length": 3,
+            "byte_offset": 27,
+            "label": "L1 word #0",
+            "leaf_hex": "e9314f86debce577b60d218179e820579e134f82d3bedec5bbe274d076b9a86e",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 34,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "808467d1b930f2e0de05b34ee3fd786786d0b5e9b221329c7e42f4112c004736",
+            "segment_id": 1
+          }
+        ],
+        "tree_depth": 1
+      },
+      "name": "bom_before_declaration",
+      "skeleton_preimage_hex": "0000001befbbbf3c3f786d6c2076657273696f6e3d22312e30223f3e3c723e000000043c2f723e",
+      "words": [
+        {
+          "end": 30,
+          "start": 27,
+          "text": "one"
+        }
+      ]
+    },
+    {
+      "bundle": null,
+      "doc": "<?xml version=\"1.0\"?><r><e/></r>",
+      "manifest": null,
+      "name": "no_words_declaration_only",
+      "skeleton_preimage_hex": "000000203c3f786d6c2076657273696f6e3d22312e30223f3e3c723e3c652f3e3c2f723e",
+      "words": []
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c783a7220786d6c6e733a783d2275726e3a78223e3c783a763e52454441435445443c2f783a763e3c783a763e74776f3c2f783a763e3c2f783a723e",
+        "format": "xml-word",
+        "nullifier": "087f2528cb50804289a59ea153e48ced5707b14e6291247caa3cb43e8008dc5b",
+        "original_root": "864185da4407c9403abe711f4f16ac0ef0710078e10cb6e510c6d9c1ee1df351",
+        "recipient_id": "424242",
+        "segment_count": 3,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 26,
+            "leaf_hex": "95a7ae8488de519f830abb1aedab47fb0e8c2ceda682e1b40d3963825eb92e78",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 3,
+            "artifact_offset": 45,
+            "blinding_hex": "c744a71af34c0c028eca7f7ba753dd7eabcf8fdc7caa1e27343a19420ca01b97",
+            "redacted": false,
+            "segment_id": 1
+          },
+          {
+            "artifact_length": 60,
+            "artifact_offset": 0,
+            "blinding_hex": "8f68d507b603b9925c63c334bfca6e04c09cc01cf3fb944246498ca8e409ad5d",
+            "redacted": false,
+            "segment_id": 2
+          }
+        ],
+        "signature_hex": "672573b680fa901f405097f2a2e355067668dc98ef67e1552b0194d1a9109700a366accc839cfc40ff1901e8d682bbca787303210152b7912cfb7aa5442d660a",
+        "version": 4
+      },
+      "doc": "<x:r xmlns:x=\"urn:x\"><x:v>one</x:v><x:v>two</x:v></x:r>",
+      "manifest": {
+        "max_leaves": 3,
+        "original_root": "864185da4407c9403abe711f4f16ac0ef0710078e10cb6e510c6d9c1ee1df351",
+        "segments": [
+          {
+            "byte_length": 3,
+            "byte_offset": 26,
+            "label": "L1 word #0",
+            "leaf_hex": "95a7ae8488de519f830abb1aedab47fb0e8c2ceda682e1b40d3963825eb92e78",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 3,
+            "byte_offset": 40,
+            "label": "L1 word #1",
+            "leaf_hex": "eea9ac554c7cbaa1a0849ce67fef35063b5179a4da3bccf39d61a1302971d24d",
+            "segment_id": 1
+          },
+          {
+            "byte_length": 55,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "7b3505b7670cf07b3137df18998cbf6a5019ce4d6392c2faa040656979a693c8",
+            "segment_id": 2
+          }
+        ],
+        "tree_depth": 2
+      },
+      "name": "namespace_prefixes",
+      "skeleton_preimage_hex": "0000001a3c783a7220786d6c6e733a783d2275726e3a78223e3c783a763e0000000b3c2f783a763e3c783a763e0000000c3c2f783a763e3c2f783a723e",
+      "words": [
+        {
+          "end": 29,
+          "start": 26,
+          "text": "one"
+        },
+        {
+          "end": 43,
+          "start": 40,
+          "text": "two"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c21444f43545950452072205b203c21454e54495459207820225d3e223e205d3e3c723e5245444143544544206d653c2f723e",
+        "format": "xml-word",
+        "nullifier": "69773645eaf3e0d20d2264006df4cbf0cee4ff94d2878c9a666037bee28d15ac",
+        "original_root": "ca47a7290cf397946eea81fc657df93f616774530f81430312c52610f003c784",
+        "recipient_id": "424242",
+        "segment_count": 3,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 57,
+            "leaf_hex": "381566e9dc45f9ab2ff78b8663af4f1af78eabbd3ba81c9c9a6876aa5d18d98f",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 2,
+            "artifact_offset": 66,
+            "blinding_hex": "ab5f82a00e87f71cda980fabc72f2f67553ce6eb4061158be0cd5998c5c5b208",
+            "redacted": false,
+            "segment_id": 1
+          },
+          {
+            "artifact_length": 72,
+            "artifact_offset": 0,
+            "blinding_hex": "b69693bb2103b5c7e38fff932f823bf0a2321ce04ce0a109c534c9c257837894",
+            "redacted": false,
+            "segment_id": 2
+          }
+        ],
+        "signature_hex": "215de5c9c8c0fe8151ae2e0c57bdecf17c9975e8baa0eb01622a1e606e47c13c60a7c9ac624a3b60071fe01cf7b24440e3eb273bfd7b1a2f3183a3aa94e6c309",
+        "version": 4
+      },
+      "doc": "<?xml version=\"1.0\"?><!DOCTYPE r [ <!ENTITY x \"]>\"> ]><r>hide me</r>",
+      "manifest": {
+        "max_leaves": 3,
+        "original_root": "ca47a7290cf397946eea81fc657df93f616774530f81430312c52610f003c784",
+        "segments": [
+          {
+            "byte_length": 4,
+            "byte_offset": 57,
+            "label": "L1 word #0",
+            "leaf_hex": "381566e9dc45f9ab2ff78b8663af4f1af78eabbd3ba81c9c9a6876aa5d18d98f",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 2,
+            "byte_offset": 62,
+            "label": "L1 word #1",
+            "leaf_hex": "d7d8fb15cf2c47c1d89ab58e1e0b193e11af42fc4fdf42dd79ce9f6e008a04f5",
+            "segment_id": 1
+          },
+          {
+            "byte_length": 68,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "84a4959b75f664d9fbf1058766ace7b30afe059b8552b5ac2cf85343bb838faa",
+            "segment_id": 2
+          }
+        ],
+        "tree_depth": 2
+      },
+      "name": "doctype_quoted_subset_delimiter",
+      "skeleton_preimage_hex": "000000393c3f786d6c2076657273696f6e3d22312e30223f3e3c21444f43545950452072205b203c21454e54495459207820225d3e223e205d3e3c723e0000000120000000043c2f723e",
+      "words": [
+        {
+          "end": 61,
+          "start": 57,
+          "text": "hide"
+        },
+        {
+          "end": 64,
+          "start": 62,
+          "text": "me"
+        }
+      ]
+    },
+    {
+      "bundle": {
+        "artifact_hex": "3c723e524544414354454420633c2f723e",
+        "format": "xml-word",
+        "nullifier": "599663b66bc5dd914bc20576f42a08c199c84b9964ebbce7917d0c9b371df8c8",
+        "original_root": "3c551676eaeb4d0dcbd8b781f840f3b0ee522eebca9c02f3251ca0f2a8a86dec",
+        "recipient_id": "424242",
+        "segment_count": 3,
+        "segments": [
+          {
+            "artifact_length": 8,
+            "artifact_offset": 3,
+            "leaf_hex": "6e9604bfe57f35495ad32c584a16e12b5a18a750fded6848f3933ecdb5fadecd",
+            "redacted": true,
+            "segment_id": 0
+          },
+          {
+            "artifact_length": 1,
+            "artifact_offset": 12,
+            "blinding_hex": "a14f56b6bfdd9f3414c5597df33a219f8c83491da4c71d791db5daa52ea5eca2",
+            "redacted": false,
+            "segment_id": 1
+          },
+          {
+            "artifact_length": 17,
+            "artifact_offset": 0,
+            "blinding_hex": "8c2fc7a347916235106740c0e46c09632f612c510bdc7ee2366fb0584627034e",
+            "redacted": false,
+            "segment_id": 2
+          }
+        ],
+        "signature_hex": "8f492d6d787f7cae78f33ca9c5d1807c7202554c21028923a5824e9b8d700d3cf37c36021a7de9738dd0228d23bbdd306f1789960be60a24a7bf3d14244a200d",
+        "version": 4
+      },
+      "doc": "<r>a b c</r>",
+      "manifest": {
+        "max_leaves": 3,
+        "original_root": "3c551676eaeb4d0dcbd8b781f840f3b0ee522eebca9c02f3251ca0f2a8a86dec",
+        "segments": [
+          {
+            "byte_length": 4,
+            "byte_offset": 3,
+            "label": "L1 word #0",
+            "leaf_hex": "6e9604bfe57f35495ad32c584a16e12b5a18a750fded6848f3933ecdb5fadecd",
+            "segment_id": 0
+          },
+          {
+            "byte_length": 1,
+            "byte_offset": 8,
+            "label": "L1 word #1",
+            "leaf_hex": "ae339ec714c1d4ba0ec0e64162bab9f04835505d2a90326d24f470fbd97e5756",
+            "segment_id": 1
+          },
+          {
+            "byte_length": 13,
+            "byte_offset": 0,
+            "label": "markup + spacing skeleton",
+            "leaf_hex": "d55ebaf144be57395f4e896e6887b2950c5895b4e98e56488c1406c1fe9b25da",
+            "segment_id": 2
+          }
+        ],
+        "tree_depth": 2
+      },
+      "name": "nbsp_is_not_a_separator",
+      "skeleton_preimage_hex": "000000033c723e0000000120000000043c2f723e",
+      "words": [
+        {
+          "end": 7,
+          "start": 3,
+          "text": "a b"
+        },
+        {
+          "end": 9,
+          "start": 8,
+          "text": "c"
+        }
+      ]
+    }
+  ],
+  "format": "xml-word",
+  "issuer_ed25519_pubkey_hex": "2c848ad8664ee651e4896c13a84a89a2964aca5eb77a8b881e60ded5c81b4e9d",
+  "negatives": {
+    "skeleton_redacted_bundle": {
+      "artifact_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e0a3c52656c4d6f6e5265706f72742054696d6547656e6572617465643d22323032362d31322d3035223e0a20203c4772617068446174613e0a202020203c5265636f7264206c6162656c3d2261223e524544414354454420626574613c2f5265636f72643e0a20203c2f4772617068446174613e0a3c2f52656c4d6f6e5265706f72743e0a",
+      "format": "xml-word",
+      "nullifier": "a9db5eb5e1a222f637c30def1447051d09a7c26293ac11b710af4e3d727254db",
+      "original_root": "63b03e950a6f2dd61d338c063b8a485fd80fbfa50f2cd41a495db93bb1e08744",
+      "recipient_id": "424242",
+      "segment_count": 3,
+      "segments": [
+        {
+          "artifact_length": 8,
+          "artifact_offset": 117,
+          "leaf_hex": "998fc5a4d127c17dabad6e9a2cf8ef26262522894d6781a53d607e883a638f3d",
+          "redacted": true,
+          "segment_id": 0
+        },
+        {
+          "artifact_length": 4,
+          "artifact_offset": 126,
+          "blinding_hex": "f2798dc2bf57b96cd95f2f4e2a74b98d293ce2f4003503e0b132ece46f567b36",
+          "redacted": false,
+          "segment_id": 1
+        },
+        {
+          "artifact_length": 171,
+          "artifact_offset": 0,
+          "leaf_hex": "dcca9d20436f6e1235017d6436af33089cd9b98e02d8b57d622d543eabd65322",
+          "redacted": true,
+          "segment_id": 2
+        }
+      ],
+      "signature_hex": "58fc0773e695f54c7aaf7a90c9408212d4db04d516d4806b3f55e1f4997e36bd8e86c2cf5137e6443fb999ac06f30358ec0893fe1c5af5a6a7017744c7fbe70f",
+      "version": 4
+    },
+    "tampered_markup_bundle": {
+      "artifact_hex": "3c3f786d6c2076647273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e0a3c52656c4d6f6e5265706f72742054696d6547656e6572617465643d22323032362d31322d3035223e0a20203c4772617068446174613e0a202020203c5265636f7264206c6162656c3d2261223e524544414354454420626574613c2f5265636f72643e0a20203c2f4772617068446174613e0a3c2f52656c4d6f6e5265706f72743e0a",
+      "format": "xml-word",
+      "nullifier": "a9db5eb5e1a222f637c30def1447051d09a7c26293ac11b710af4e3d727254db",
+      "original_root": "63b03e950a6f2dd61d338c063b8a485fd80fbfa50f2cd41a495db93bb1e08744",
+      "recipient_id": "424242",
+      "segment_count": 3,
+      "segments": [
+        {
+          "artifact_length": 8,
+          "artifact_offset": 117,
+          "leaf_hex": "998fc5a4d127c17dabad6e9a2cf8ef26262522894d6781a53d607e883a638f3d",
+          "redacted": true,
+          "segment_id": 0
+        },
+        {
+          "artifact_length": 4,
+          "artifact_offset": 126,
+          "blinding_hex": "f2798dc2bf57b96cd95f2f4e2a74b98d293ce2f4003503e0b132ece46f567b36",
+          "redacted": false,
+          "segment_id": 1
+        },
+        {
+          "artifact_length": 171,
+          "artifact_offset": 0,
+          "blinding_hex": "4312e7b8a599b75f612901ce37f23d5b2ad64b79a4434eb0e5de6bb3ec76c5e5",
+          "redacted": false,
+          "segment_id": 2
+        }
+      ],
+      "signature_hex": "58fc0773e695f54c7aaf7a90c9408212d4db04d516d4806b3f55e1f4997e36bd8e86c2cf5137e6443fb999ac06f30358ec0893fe1c5af5a6a7017744c7fbe70f",
+      "version": 4
+    }
+  },
+  "protocol": "RFC-0002",
+  "recipient_id": "424242",
+  "redacted_token_hex": "5245444143544544",
+  "version": 4
+}
