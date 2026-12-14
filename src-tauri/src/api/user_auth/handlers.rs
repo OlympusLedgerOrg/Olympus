@@ -19,9 +19,8 @@ use super::crypto::{dummy_hash_ref, verify_password};
 use super::helpers::naive_utc;
 use super::helpers::{
     active_scopes_for_user, create_user_with_key, db_err, err, insert_api_key, key_info,
-    normalize_email, public_write_registration_enabled, should_bootstrap_public_admin,
-    validate_scopes, ApiError, ALLOW_PUBLIC_WRITE_REG_ENV, PRIVILEGED_SCOPES,
-    REGISTER_BOOTSTRAP_LOCK, SELF_SERVICE_SCOPES, VALID_SCOPES,
+    normalize_email, public_registration_scopes, public_write_registration_enabled,
+    validate_scopes, ApiError, VALID_SCOPES,
 };
 use super::types::{
     default_expiry, parse_expires, AdminRegisterRequest, AdminRegisterResponse, ApiKeyRow,
@@ -38,88 +37,16 @@ pub(super) async fn register(
     _rl: RegistrationRateLimit,
     Json(body): Json<RegisterRequest>,
 ) -> Result<(StatusCode, Json<RegisterResponse>), ApiError> {
-    let valid_set: HashSet<&str> = VALID_SCOPES.iter().copied().collect();
-    let unknown: Vec<&str> = body
-        .scopes
-        .iter()
-        .map(String::as_str)
-        .filter(|s| !valid_set.contains(*s))
-        .collect();
-    if !unknown.is_empty() {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            &format!("Unknown scope(s) in register: {}", unknown.join(", ")),
-        ));
-    }
-
-    let privileged_set: HashSet<&str> = PRIVILEGED_SCOPES.iter().copied().collect();
-    let requesting_privileged = body
-        .scopes
-        .iter()
-        .any(|s| privileged_set.contains(s.as_str()));
-
-    // Desktop-mode auto-grant: only when no operator admin key is configured,
-    // the first registered user gets the `admin` role + requested scopes so a
-    // single-operator development desktop is usable immediately.
-    //
-    // Configuring `OLYMPUS_ADMIN_KEY` closes the local first-registration race:
-    // public registration remains self-service only and privileged accounts
-    // must be created through the admin-gated `POST /auth/admin/users`.
+    let scopes = public_registration_scopes(&body.scopes, public_write_registration_enabled())?;
+    let expires = parse_expires(&body.expires_at)?;
     let pool = state
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    // Hold a transaction-scoped advisory lock across the user-count read and
-    // the row insert so the first-user / bootstrap-admin decision is atomic.
-    // Without it, two concurrent first registrations could both see an empty
-    // table and both be granted the admin role + privileged scopes (audit).
+    // Public signup never establishes administrative authority, even on an empty
+    // database. The authenticated operator route owns admin account provisioning.
     let mut tx = pool.begin().await.map_err(db_err)?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(REGISTER_BOOTSTRAP_LOCK)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-
-    let user_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users WHERE role != 'system'")
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    let is_first_user = user_count.0 == 0;
-    let operator_admin_key_configured = std::env::var("OLYMPUS_ADMIN_KEY")
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false);
-    let bootstrap_admin =
-        should_bootstrap_public_admin(is_first_user, operator_admin_key_configured);
-    let public_privileged_registration = public_write_registration_enabled();
-
-    if requesting_privileged && !bootstrap_admin && !public_privileged_registration {
-        let priv_requested: Vec<&str> = body
-            .scopes
-            .iter()
-            .map(String::as_str)
-            .filter(|s| privileged_set.contains(*s))
-            .collect();
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            &format!(
-                "Privileged registration scopes must be created through \
-                 POST /auth/admin/users. Requested: {}. Development builds may \
-                 explicitly set {ALLOW_PUBLIC_WRITE_REG_ENV}=1.",
-                priv_requested.join(", ")
-            ),
-        ));
-    }
-
-    let allowed: HashSet<&str> = if bootstrap_admin || public_privileged_registration {
-        VALID_SCOPES.iter().copied().collect()
-    } else {
-        SELF_SERVICE_SCOPES.iter().copied().collect()
-    };
-    let scopes = validate_scopes(&body.scopes, &allowed, "register")?;
-    let expires = parse_expires(&body.expires_at)?;
-
-    let role = if bootstrap_admin { "admin" } else { "user" };
     let (user_id, key_id, raw_key) = create_user_with_key(
         &mut tx,
         &body.email,
@@ -127,23 +54,10 @@ pub(super) async fn register(
         &body.name,
         &scopes,
         expires,
-        role,
+        "user",
     )
     .await?;
     tx.commit().await.map_err(db_err)?;
-    if bootstrap_admin {
-        // Loud by design: this is a one-shot trust-bootstrap decision made
-        // implicitly (first registered user + no OLYMPUS_ADMIN_KEY configured),
-        // and the operator should be able to find it in the logs afterwards.
-        // Logged only after the commit succeeds so a failed insert can never
-        // leave a security-relevant log entry describing a grant that was
-        // never persisted.
-        tracing::warn!(
-            "auth: first registered user granted the admin role because \
-             OLYMPUS_ADMIN_KEY is not configured — set OLYMPUS_ADMIN_KEY before \
-             exposing registration to disable public admin bootstrap"
-        );
-    }
 
     Ok((
         StatusCode::CREATED,

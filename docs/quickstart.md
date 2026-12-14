@@ -128,6 +128,16 @@ Once the development app is running:
 
 If any of these fail, see [`development.md`](development.md#troubleshooting).
 
+### Provision a human administrator
+
+Public signup creates a regular user, even on an empty database. For an
+administrator account, configure an independently generated
+`OLYMPUS_ADMIN_KEY` on the node, then use the operator-only
+`POST /auth/admin/users` endpoint locally with the `x-admin-key` header, role
+`admin`, and the `admin` scope. Existing administrators and their keys are
+unchanged. The optional public-write registration setting in explicit
+development or test mode does not permit the `admin` scope.
+
 ### Where `<bootstrap_key>` comes from
 
 On the very first launch against an empty database, bootstrap mints a system
