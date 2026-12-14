@@ -110,10 +110,17 @@ pub(crate) fn read_secret_file_exact<const N: usize>(
     path: &Path,
 ) -> Result<(Zeroizing<[u8; N]>, SecretFileIdentity), SafeOperatorFileError> {
     let (mut file, metadata) = open_secret_file(path)?;
+    read_secret_handle_exact(&mut file, &metadata)
+}
+
+fn read_secret_handle_exact<const N: usize>(
+    file: &mut std::fs::File,
+    metadata: &std::fs::Metadata,
+) -> Result<(Zeroizing<[u8; N]>, SecretFileIdentity), SafeOperatorFileError> {
     if metadata.len() != N as u64 {
         return Err(SafeOperatorFileError::WrongLength { expected: N });
     }
-    let identity = validate_secret_handle(&file, &metadata)?;
+    let identity = validate_secret_handle(file, metadata)?;
     let mut bytes = Zeroizing::new([0u8; N]);
     file.read_exact(bytes.as_mut())?;
     let mut extra = Zeroizing::new([0u8; 1]);
@@ -173,93 +180,59 @@ fn validate_secret_handle(
     ))
 }
 
-/// Create a new secret file owner-only and write `bytes` durably.
-///
-/// Refuses to overwrite (`create_new` semantics on every platform).
-/// Every ancestor component is opened and held as a validated,
-/// non-link directory handle before the final component is touched, so
-/// an intermediate symlink/reparse point refuses and a path swap cannot
-/// redirect the create. Unix creates mode `0600` regardless of umask
-/// via `openat` on the parent handle. Windows applies a protected
-/// owner-only DACL atomically in the `CreateFileW` security descriptor
-/// — there is no inherited-permissions window. The handle is validated
-/// through the loader audit before and after writing, the file is
-/// fsynced, and the parent directory is synced where the platform
-/// supports it; a parent-sync failure is an error, never silently
-/// discarded. On any failure the partial file is removed only if its
-/// file-object identity still matches the handle just created.
-/// Returns the created file's identity for caller-side cleanup.
-pub(crate) fn create_secret_file(
+/// Exclusively create an owner-only secret file, sync both the file and its
+/// parent, and validate the bytes read back through the same open handle.
+/// A failed validation never removes a file by name.
+pub(crate) fn create_secret_file<const N: usize, T>(
     path: &Path,
-    bytes: &[u8],
-) -> Result<SecretFileIdentity, SafeOperatorFileError> {
-    use std::io::Write as _;
+    bytes: &[u8; N],
+    validate: impl FnOnce(&[u8; N], SecretFileIdentity) -> Result<T, String>,
+) -> Result<T, String> {
+    use std::io::{Seek as _, Write as _};
 
-    let (mut file, guard) = create_secret_file_handle(path)?;
-    let identity = match file_identity(&file) {
-        Ok(identity) => identity,
-        Err(error) => {
-            // Identity unknown: the file was just created by us under
-            // no-clobber, so remove by path through the held guard and
-            // report both errors if cleanup also fails.
-            drop(file);
-            return Err(match guard.remove_created() {
-                Ok(()) => error,
-                Err(cleanup) => SafeOperatorFileError::Io(std::io::Error::new(
-                    error_kind(&error),
-                    format!(
-                        "{error}; additionally failed to remove the partial secret file: {cleanup}"
-                    ),
-                )),
-            });
-        }
-    };
-    let result = (|| -> Result<(), SafeOperatorFileError> {
-        let metadata = file.metadata()?;
-        validate_secret_handle(&file, &metadata)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        let metadata = file.metadata()?;
-        validate_secret_handle(&file, &metadata)?;
-        guard.sync_parent()?;
-        Ok(())
+    let (mut file, guard) = create_secret_file_handle(path).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut write_and_read = || {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                // openat's mode is filtered by umask; set the exact mode on the new
+                // handle before writing any secret. Never chmod an existing path.
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            validate_secret_handle(&file, &file.metadata()?)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            file.rewind()?;
+            let metadata = file.metadata()?;
+            let read_back = read_secret_handle_exact::<N>(&mut file, &metadata)?;
+            guard.sync_parent()?;
+            Ok::<_, SafeOperatorFileError>(read_back)
+        };
+        let (read_back, identity) = write_and_read().map_err(|e| e.to_string())?;
+        validate(&read_back, identity)
     })();
-    drop(file);
-    match result {
-        Ok(()) => Ok(identity),
-        Err(error) => match guard.remove_if_identity(identity) {
-            Ok(()) => Err(error),
-            Err(cleanup) => Err(SafeOperatorFileError::Io(std::io::Error::new(
-                error_kind(&error),
-                format!(
-                    "{error}; additionally failed to remove the partial secret file: {cleanup}"
-                ),
-            ))),
-        },
+
+    #[cfg(windows)]
+    if let Err(error) = result {
+        let cleanup = windows::remove_open_secret_file(&file);
+        drop(file);
+        return Err(match cleanup.and_then(|()| guard.sync_parent()) {
+            Ok(()) => error,
+            Err(cleanup) => {
+                format!("{error}; could not durably remove the partial secret file: {cleanup}")
+            }
+        });
     }
-}
 
-fn error_kind(error: &SafeOperatorFileError) -> std::io::ErrorKind {
-    match error {
-        SafeOperatorFileError::Io(io) => io.kind(),
-        _ => std::io::ErrorKind::InvalidData,
-    }
-}
-
-/// Remove `path` only if it is still the exact file object `identity`
-/// names. Used to clean up a just-generated key file that failed its
-/// reload proof without ever deleting a substituted file.
-pub(crate) fn remove_secret_file_if_identity(
-    path: &Path,
-    identity: SecretFileIdentity,
-) -> Result<(), SafeOperatorFileError> {
-    let guard = secret_parent_guard(path, true)?;
-    guard.remove_if_identity(identity)
-}
-
-fn file_identity(file: &std::fs::File) -> Result<SecretFileIdentity, SafeOperatorFileError> {
-    let metadata = file.metadata()?;
-    validate_secret_handle(file, &metadata)
+    // Unix has no unlink-by-handle operation. Even a stat check followed
+    // by unlinkat could remove a replacement. Leave the file untouched
+    // on failure and tell the operator to check it before retrying.
+    #[cfg(unix)]
+    let result = result.map_err(|e| {
+        format!("{e}; no path was removed, inspect the failed output before retrying")
+    });
+    result
 }
 
 #[cfg(unix)]
@@ -269,7 +242,7 @@ mod unix_path {
     use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::path::{Component, Path};
 
-    use super::{SafeOperatorFileError, SecretFileIdentity};
+    use super::SafeOperatorFileError;
 
     pub(super) struct ParentGuard {
         parent: std::fs::File,
@@ -423,61 +396,11 @@ mod unix_path {
         }
 
         pub(super) fn create(&self) -> Result<std::fs::File, SafeOperatorFileError> {
-            self.open_final(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600)
+            self.open_final(libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600)
         }
 
         pub(super) fn sync_parent(&self) -> Result<(), SafeOperatorFileError> {
             self.parent.sync_all().map_err(SafeOperatorFileError::Io)
-        }
-
-        pub(super) fn remove_created(&self) -> Result<(), SafeOperatorFileError> {
-            // SAFETY: parent fd live; final_name NUL-terminated.
-            let rc =
-                unsafe { libc::unlinkat(self.parent.as_raw_fd(), self.final_name.as_ptr(), 0) };
-            if rc != 0 {
-                return Err(SafeOperatorFileError::Io(std::io::Error::last_os_error()));
-            }
-            self.sync_parent()
-        }
-
-        pub(super) fn remove_if_identity(
-            &self,
-            identity: SecretFileIdentity,
-        ) -> Result<(), SafeOperatorFileError> {
-            // Identity check through the held parent handle, then unlink
-            // through the same handle. A same-directory writer could in
-            // principle swap the name between the check and the unlink;
-            // that residual is documented — the check still refuses
-            // every non-racing substitution, which is the failure mode
-            // cleanup exists for.
-            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: parent fd live; final_name NUL-terminated; stat writable.
-            let rc = unsafe {
-                libc::fstatat(
-                    self.parent.as_raw_fd(),
-                    self.final_name.as_ptr(),
-                    &mut stat,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            };
-            if rc != 0 {
-                return Err(SafeOperatorFileError::Io(std::io::Error::last_os_error()));
-            }
-            let mut current_file = [0_u8; 16];
-            current_file[8..].copy_from_slice(&(stat.st_ino as u64).to_be_bytes());
-            if stat.st_dev as u64 != identity.volume || current_file != identity.file {
-                return Err(SafeOperatorFileError::PermissionsTooBroad(
-                    "secret file identity changed; refusing to remove a substituted file"
-                        .to_owned(),
-                ));
-            }
-            // SAFETY: parent fd live; final_name NUL-terminated.
-            let rc =
-                unsafe { libc::unlinkat(self.parent.as_raw_fd(), self.final_name.as_ptr(), 0) };
-            if rc != 0 {
-                return Err(SafeOperatorFileError::Io(std::io::Error::last_os_error()));
-            }
-            self.sync_parent()
         }
     }
 }
@@ -564,19 +487,6 @@ impl UnsupportedGuard {
             "unsupported platform".to_owned(),
         ))
     }
-    fn remove_created(&self) -> Result<(), SafeOperatorFileError> {
-        Err(SafeOperatorFileError::PermissionsTooBroad(
-            "unsupported platform".to_owned(),
-        ))
-    }
-    fn remove_if_identity(
-        &self,
-        _identity: SecretFileIdentity,
-    ) -> Result<(), SafeOperatorFileError> {
-        Err(SafeOperatorFileError::PermissionsTooBroad(
-            "unsupported platform".to_owned(),
-        ))
-    }
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -629,6 +539,9 @@ mod windows {
 
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
     const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+    const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 5;
+    const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 9;
+    const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 11;
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     const GENERIC_READ: u32 = 0x8000_0000;
@@ -745,14 +658,10 @@ mod windows {
         }
     }
 
-    /// Classify one DACL entry. Only ordinary allow/deny ACEs are
-    /// supported; every other ACE type (object, callback/conditional,
-    /// audit, …) fails closed rather than being skipped, because an
-    /// unparsed entry could grant access this audit cannot see. A deny
-    /// ACE grants nothing, so it is accepted without trusting its
-    /// principal; an allow ACE granting sensitive access to an
-    /// untrusted principal refuses even if a deny ACE also exists —
-    /// the audit does not attempt effective-access evaluation.
+    /// Ordinary allow/deny ACEs are audited by principal. For the other
+    /// allow variants only the mask is read: none may grant sensitive
+    /// access, and they never count as the operator's required allow.
+    /// Unknown ACE types fail closed.
     fn ace_verdict(ace_type: u8, mask: u32, principal_trusted: bool) -> Result<(), &'static str> {
         match ace_type {
             ACCESS_ALLOWED_ACE_TYPE => {
@@ -766,6 +675,15 @@ mod windows {
                 }
             }
             ACCESS_DENIED_ACE_TYPE => Ok(()),
+            ACCESS_ALLOWED_OBJECT_ACE_TYPE
+            | ACCESS_ALLOWED_CALLBACK_ACE_TYPE
+            | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
+                if mask & SENSITIVE_ACCESS == 0 {
+                    Ok(())
+                } else {
+                    Err("DACL contains an unsupported allow ACE granting sensitive access")
+                }
+            }
             _ => Err("DACL contains an unsupported ACE type; replace it with an \
                       ordinary owner-only allow ACE"),
         }
@@ -899,16 +817,19 @@ mod windows {
                             .to_owned(),
                     ));
                 }
-                // ACCESS_ALLOWED/DENIED_ACE layout: ACE_HEADER, Mask u32,
-                // SidStart. Unsupported types are refused by ace_verdict
-                // before their (different) layout is interpreted; the
-                // mask/SID reads below are only used for allow/deny.
+                // Allow ACE variants share ACE_HEADER and Mask; only ordinary
+                // allow/deny ACEs are interpreted as having SidStart next.
                 // SAFETY: AceSize >= 8 covers header + mask.
                 let mask = unsafe { *(ace.cast::<u8>().add(4).cast::<u32>()) };
                 let trusted = if matches!(
                     header.AceType,
                     ACCESS_ALLOWED_ACE_TYPE | ACCESS_DENIED_ACE_TYPE
                 ) {
+                    if header.AceSize < 16 {
+                        return Err(SafeOperatorFileError::PermissionsTooBroad(
+                            "DACL entry is missing a complete SID header".to_owned(),
+                        ));
+                    }
                     // SAFETY: SidStart follows header+mask in allow/deny ACEs.
                     let sid = unsafe { ace.cast::<u8>().add(8).cast::<core::ffi::c_void>() };
                     // SAFETY: sid points into the live descriptor; its
@@ -1184,7 +1105,11 @@ mod windows {
             let handle = unsafe {
                 CreateFileW(
                     name.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+                    GENERIC_READ
+                        | GENERIC_WRITE
+                        | FILE_READ_ATTRIBUTES
+                        | READ_CONTROL
+                        | DELETE_ACCESS,
                     0,
                     &attributes,
                     CREATE_NEW,
@@ -1214,74 +1139,28 @@ mod windows {
             }
             Ok(())
         }
+    }
 
-        pub(super) fn remove_created(&self) -> Result<(), SafeOperatorFileError> {
-            // Just created by us under CREATE_NEW with share mode 0
-            // until the handle dropped; delete by path under the held
-            // ancestors.
-            let name = wide(&self.path);
-            // SAFETY: name is NUL-terminated.
-            if unsafe { windows_sys::Win32::Storage::FileSystem::DeleteFileW(name.as_ptr()) } == 0 {
-                return Err(io_error("remove partial secret file"));
-            }
-            self.sync_parent()
+    /// Marks only the still-open CREATE_NEW handle for deletion. The new
+    /// handle holds DELETE access and denies all sharing until it closes.
+    pub(super) fn remove_open_secret_file(
+        file: &std::fs::File,
+    ) -> Result<(), SafeOperatorFileError> {
+        let delete_flag = [1_u8; 1];
+        // SAFETY: file is live with DELETE access; delete_flag is the
+        // one-byte FILE_DISPOSITION_INFO payload.
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle().cast(),
+                FileDispositionInfo,
+                delete_flag.as_ptr().cast(),
+                1,
+            )
+        } == 0
+        {
+            return Err(io_error("mark secret file for deletion"));
         }
-
-        /// Delete only the exact file object `identity` names: open by
-        /// path under the held ancestors, compare the handle's file
-        /// identity, then mark that handle for deletion. The deletion
-        /// binds to the opened object, not to the path string.
-        pub(super) fn remove_if_identity(
-            &self,
-            identity: SecretFileIdentity,
-        ) -> Result<(), SafeOperatorFileError> {
-            let name = wide(&self.path);
-            // DELETE access is required for the disposition call;
-            // READ_CONTROL/FILE_READ_ATTRIBUTES for the identity read.
-            // SAFETY: name is NUL-terminated; no template handle.
-            let handle = unsafe {
-                CreateFileW(
-                    name.as_ptr(),
-                    DELETE_ACCESS | FILE_READ_ATTRIBUTES | READ_CONTROL,
-                    FILE_SHARE_READ,
-                    std::ptr::null(),
-                    OPEN_EXISTING,
-                    FILE_FLAG_OPEN_REPARSE_POINT,
-                    std::ptr::null_mut(),
-                )
-            };
-            if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-                return Err(io_error("open secret file for identity-checked removal"));
-            }
-            // SAFETY: CreateFileW returned a new owned handle.
-            let file = unsafe { std::fs::File::from_raw_handle(handle.cast()) };
-            let info = handle_info(&file)?;
-            if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(SafeOperatorFileError::LinkedPath);
-            }
-            if identity_of(&file)? != identity {
-                return Err(SafeOperatorFileError::PermissionsTooBroad(
-                    "secret file identity changed; refusing to remove a substituted file"
-                        .to_owned(),
-                ));
-            }
-            let delete_flag = [1_u8; 1];
-            // SAFETY: file is live with DELETE access; delete_flag is
-            // the one-byte FILE_DISPOSITION_INFO payload.
-            if unsafe {
-                SetFileInformationByHandle(
-                    file.as_raw_handle().cast(),
-                    FileDispositionInfo,
-                    delete_flag.as_ptr().cast(),
-                    1,
-                )
-            } == 0
-            {
-                return Err(io_error("mark secret file for deletion"));
-            }
-            drop(file);
-            self.sync_parent()
-        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -1314,8 +1193,16 @@ mod windows {
             ace_verdict(ACCESS_ALLOWED_ACE_TYPE, GENERIC_READ, false).is_err()
                 && ace_verdict(ACCESS_ALLOWED_ACE_TYPE, GENERIC_READ, true).is_ok()
                 && ace_verdict(ACCESS_DENIED_ACE_TYPE, GENERIC_READ, false).is_ok()
-                && ace_verdict(5, GENERIC_READ, true).is_err()
-                && ace_verdict(9, GENERIC_READ, true).is_err()
+                && [
+                    ACCESS_ALLOWED_OBJECT_ACE_TYPE,
+                    ACCESS_ALLOWED_CALLBACK_ACE_TYPE,
+                    ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE,
+                ]
+                .into_iter()
+                .all(|kind| {
+                    ace_verdict(kind, GENERIC_READ, true).is_err()
+                        && ace_verdict(kind, 0, true).is_ok()
+                })
                 && ace_verdict(2, 0, true).is_err()
         }
 
@@ -1480,6 +1367,13 @@ fn is_link_open_error(_error: &std::io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn create_secret_file<const N: usize>(
+        path: &Path,
+        bytes: &[u8; N],
+    ) -> Result<SecretFileIdentity, String> {
+        super::create_secret_file(path, bytes, |_, identity| Ok(identity))
+    }
     use std::io::Write as _;
 
     #[test]
@@ -1651,27 +1545,20 @@ mod tests {
         assert_eq!(&bytes[..], &[7_u8; 128]);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
-    fn remove_secret_file_if_identity_refuses_substituted_file() {
+    fn failed_readback_validation_never_unlinks_by_name() {
         let directory = tempfile::tempdir().expect("temp dir");
         let base = std::fs::canonicalize(directory.path()).expect("canonical temp dir");
         let path = base.join("key");
-        let identity = create_secret_file(&path, &[9_u8; 128]).expect("create");
-        std::fs::remove_file(&path).expect("remove original");
-        std::fs::write(&path, [1_u8; 128]).expect("substitute");
-        assert!(
-            remove_secret_file_if_identity(&path, identity).is_err(),
-            "identity mismatch must refuse removal"
-        );
-        assert!(path.exists(), "substituted file must survive cleanup");
-        let (_bytes, current) = {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
-            read_secret_file_exact::<128>(&path).expect("read substitute")
-        };
-        remove_secret_file_if_identity(&path, current).expect("matching identity removes");
-        assert!(!path.exists());
+        let error = super::create_secret_file(&path, &[9_u8; 128], |read_back, _| {
+            assert_eq!(read_back, &[9_u8; 128]);
+            Err::<(), _>("reject provisioning".to_owned())
+        })
+        .expect_err("validator refuses");
+        assert!(error.contains("reject provisioning"), "{error}");
+        // Unix refuses a racy pathname unlink; Windows deletes by handle.
+        assert_eq!(path.exists(), cfg!(unix));
     }
 
     #[cfg(windows)]
@@ -1713,7 +1600,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_create_secret_file_owner_only_no_clobber_and_identity_removal() {
+    fn windows_create_secret_file_owner_only_and_no_clobber() {
         let directory = tempfile::tempdir().expect("temp dir");
         let path = directory.path().join("key");
         let identity = create_secret_file(&path, &[9_u8; 128]).expect("create");
@@ -1724,8 +1611,6 @@ mod tests {
         let (bytes, read_identity) = read_secret_file_exact::<128>(&path).expect("reads back");
         assert_eq!(&bytes[..], &[9_u8; 128]);
         assert_eq!(identity, read_identity);
-        remove_secret_file_if_identity(&path, identity).expect("identity removal");
-        assert!(!path.exists());
     }
 
     #[cfg(windows)]

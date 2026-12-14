@@ -268,9 +268,11 @@ cargo build --locked --release --bin olympus-pq-keygen
 The command draws FIPS 205 seeds from the OS CSPRNG, creates the file
 owner-only (Unix `0600`, Windows owner-only DACL), refuses to overwrite,
 proves the encoded private/public halves are consistent with a sign/verify
-self-test before writing and again on reload, and prints only the public key and key
+self-test before writing and on readback, and prints only the public key and key
 ID for pinning in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` /
-`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`.
+`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`. If provisioning fails after creating a Unix
+file, the tool leaves the path untouched rather than risk deleting a replacement.
+Inspect the reported output before retrying or choose a new path.
 
 At load, Olympus refuses a PQ key file that is a symlink/reparse point,
 has multiple hard links, is not exactly 128 bytes, is group/world
@@ -287,10 +289,15 @@ regenerated and re-pinned — there is no silent acceptance.
 
 **Rotation:** generate a successor file, pin its public key alongside the
 old one with a validity window, switch the env path, restart, then bound
-the old pin's window. Historical checkpoints/credentials keep verifying
-under the retained old pin. **Compromise:** bound or remove the old pin
-immediately and publish out-of-band notice; signatures already made
-within the window are not retroactively distrusted. **Escrow:** both key
+the old pin's window where consumers enforce it. **Compromise:** stop using
+the compromised signer, switch its configured file to the successor, and
+restart. Publish an out-of-band notice and remove the compromised pin from
+every trust store that must reject its signatures. The persistence-challenge
+path checks `valid_until` against the checkpoint time, but snapshot-evidence
+verification resolves the pin by key ID without checking that cutoff.
+Setting a cutoff alone does not revoke the pin for those readers; removing
+it can also make legitimate older evidence under that key unverifiable.
+**Escrow:** both key
 files (and retired predecessors) are part of key custody below — losing
 one means that role cannot sign new material until a successor is pinned,
 and nothing can re-sign history under the lost key.

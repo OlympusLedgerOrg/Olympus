@@ -31,6 +31,10 @@ fn main() -> ExitCode {
             },
             Some("--out") => match iter.next() {
                 Some(path) if out.is_none() => out = Some(PathBuf::from(path)),
+                Some(_) => {
+                    eprintln!("error: --out may only be supplied once");
+                    return ExitCode::FAILURE;
+                }
                 None => {
                     eprintln!("error: --out requires a path");
                     return ExitCode::FAILURE;

@@ -88,29 +88,41 @@ struct PqRoleRegistry {
 }
 
 impl PqRoleRegistry {
-    fn register(&mut self, purpose: &'static str, loaded: LoadedPqRole) -> Result<(), String> {
+    fn check(
+        &self,
+        purpose: &'static str,
+        file_identity: Option<super::safe_file::SecretFileIdentity>,
+        file_fingerprint: &[u8; 32],
+        public_key: &[u8],
+    ) -> Result<(), String> {
         for (other_purpose, other) in &self.roles {
             if *other_purpose == purpose {
-                if loaded.file_fingerprint != other.file_fingerprint
-                    || loaded.public_key != other.public_key
-                {
+                if file_fingerprint != &other.file_fingerprint || public_key != other.public_key {
                     return Err(format!(
-                        "{purpose} PQ key already loaded with a different identity in this \
-                         process; restart to rotate"
+                        "{purpose} PQ key already loaded with a different identity in this                          process; restart to rotate"
                     ));
                 }
                 continue;
             }
-            if loaded.file_identity == other.file_identity
-                || loaded.file_fingerprint == other.file_fingerprint
-                || loaded.public_key == other.public_key
+            if file_identity == Some(other.file_identity)
+                || file_fingerprint == &other.file_fingerprint
+                || public_key == other.public_key
             {
                 return Err(format!(
-                    "{purpose} and {other_purpose} PQ roles must not share a key file or key: \
-                     generate a distinct key per role with olympus-pq-keygen"
+                    "{purpose} and {other_purpose} PQ roles must not share a key file or key:                      generate a distinct key per role with olympus-pq-keygen"
                 ));
             }
         }
+        Ok(())
+    }
+
+    fn register(&mut self, purpose: &'static str, loaded: LoadedPqRole) -> Result<(), String> {
+        self.check(
+            purpose,
+            Some(loaded.file_identity),
+            &loaded.file_fingerprint,
+            &loaded.public_key,
+        )?;
         self.roles.entry(purpose).or_insert(loaded);
         Ok(())
     }
@@ -156,26 +168,52 @@ fn load_signing_key_file_registered(
                     path.display()
                 )
             })?;
-    reject_cross_role_secret(purpose, bytes.as_ref())?;
-    let key = SlhDsaSigningKey::from_bytes(bytes.as_ref()).map_err(|e| e.to_string())?;
+    let (key, identity) = validate_signing_key(purpose, bytes.as_ref(), file_identity)?;
+    register_signing_role(purpose, identity, registry)?;
+    Ok(key)
+}
 
+fn validate_signing_key(
+    purpose: &'static str,
+    bytes: &[u8],
+    file_identity: super::safe_file::SecretFileIdentity,
+) -> Result<(SlhDsaSigningKey, LoadedPqRole), String> {
+    reject_cross_role_secret(purpose, bytes)?;
+    let key = SlhDsaSigningKey::from_bytes(bytes).map_err(|e| e.to_string())?;
     let loaded = LoadedPqRole {
         file_identity,
-        file_fingerprint: pq_file_fingerprint(bytes.as_ref()),
+        file_fingerprint: pq_file_fingerprint(bytes),
         public_key: key.public_key_bytes(),
     };
+    Ok((key, loaded))
+}
+
+fn register_signing_role(
+    purpose: &'static str,
+    loaded: LoadedPqRole,
+    registry: Option<&Mutex<PqRoleRegistry>>,
+) -> Result<(), String> {
+    with_pq_role_registry(registry, |state| state.register(purpose, loaded))
+}
+
+fn with_pq_role_registry<T>(
+    registry: Option<&Mutex<PqRoleRegistry>>,
+    action: impl FnOnce(&mut PqRoleRegistry) -> Result<T, String>,
+) -> Result<T, String> {
     match registry {
-        Some(registry) => registry
-            .lock()
-            .map_err(|_| "PQ role registry lock poisoned".to_owned())?
-            .register(purpose, loaded)?,
-        None => LOADED_PQ_ROLES
-            .lock()
-            .map_err(|_| "PQ role registry lock poisoned".to_owned())?
-            .get_or_insert_with(PqRoleRegistry::default)
-            .register(purpose, loaded)?,
+        Some(registry) => {
+            let mut state = registry
+                .lock()
+                .map_err(|_| "PQ role registry lock poisoned".to_owned())?;
+            action(&mut state)
+        }
+        None => {
+            let mut state = LOADED_PQ_ROLES
+                .lock()
+                .map_err(|_| "PQ role registry lock poisoned".to_owned())?;
+            action(state.get_or_insert_with(PqRoleRegistry::default))
+        }
     }
-    Ok(key)
 }
 
 /// In-process distinctness fingerprint only — never persisted, signed, or
@@ -282,7 +320,7 @@ fn reject_cross_role_secret_against(
 /// FIPS 205 `slh_keygen_internal` (`SlhDsaSigningKey::from_seeds`); the
 /// file is the 128-byte encoding `SK.seed || SK.prf || PK.seed || PK.root`
 /// written owner-only via `safe_file::create_secret_file`, then re-read
-/// through the hardened loader path to prove it loads. Returns
+/// through the same audited file handle before registering its role. Returns
 /// `(public_key_hex, key_id_hex)` for pinning; the private bytes are
 /// never printed or returned.
 pub fn generate_signing_key_file(
@@ -331,33 +369,6 @@ fn generate_signing_key_file_registered(
         return Err("generated PQ key encoding is inconsistent with its public key".to_owned());
     }
     drop(encoded_key);
-    let identity = super::safe_file::create_secret_file(path, encoded.as_ref())
-        .map_err(|e| format!("create {purpose} signing key file {}: {e}", path.display()))?;
-    // Prove the written file loads through the hardened path (this also
-    // registers the role for distinctness and re-runs the sign/verify
-    // probe on the bytes actually persisted). On any failure the file
-    // just created is removed identity-safely so a retry is not blocked
-    // by no-clobber against a key nobody can use; a cleanup failure is
-    // reported alongside, never instead of, the original error.
-    let reload = load_signing_key_file_registered(path, purpose, registry).and_then(|reloaded| {
-        if reloaded.public_key_bytes() == public_key {
-            Ok(())
-        } else {
-            Err("generated PQ key file did not reload to the same public key".to_owned())
-        }
-    });
-    if let Err(error) = reload {
-        return Err(
-            match super::safe_file::remove_secret_file_if_identity(path, identity) {
-                Ok(()) => error,
-                Err(cleanup) => format!(
-                    "{error}; additionally failed to remove the unusable generated \
-                     file {}: {cleanup}",
-                    path.display()
-                ),
-            },
-        );
-    }
     let public_key_array: [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN] = public_key
         .as_slice()
         .try_into()
@@ -367,6 +378,28 @@ fn generate_signing_key_file_registered(
     } else {
         olympus_crypto::sbt_pq::sbt_pq_key_id(&public_key_array)
     };
+    let encoded_bytes: &[u8; SLH_DSA_SHA2_256S_SIGNING_KEY_LEN] = &encoded;
+    reject_cross_role_secret(purpose, encoded_bytes)?;
+    let fingerprint = pq_file_fingerprint(encoded_bytes);
+    with_pq_role_registry(registry, |state| {
+        // Reject a known role conflict before creating any output. Keep the
+        // registry lock until the verified file identity has been registered.
+        state.check(purpose, None, &fingerprint, &public_key)?;
+        super::safe_file::create_secret_file(path, encoded_bytes, |persisted, identity| {
+            let (_, loaded) = validate_signing_key(purpose, persisted, identity)?;
+            if persisted != encoded_bytes || loaded.public_key != public_key {
+                return Err("generated PQ key changed during write/readback".to_owned());
+            }
+            // Publish only after permissions, durability, and exact readback all passed.
+            state.register(purpose, loaded)
+        })
+        .map_err(|e| {
+            format!(
+                "provision {purpose} signing key file {}: {e}",
+                path.display()
+            )
+        })
+    })?;
     Ok((hex::encode(public_key), hex::encode(key_id)))
 }
 
@@ -478,6 +511,7 @@ fn pin_config_from(result: Result<String, std::env::VarError>) -> Result<Option<
 /// Result of resolving an operator pin.
 // The window is read only by the federation-gated persistence challenge.
 #[cfg_attr(not(feature = "federation"), allow(dead_code))]
+#[derive(Debug)]
 enum PinLookup {
     /// A valid pin and its validity window.
     Pinned([u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], PinWindow),
@@ -780,8 +814,7 @@ mod tests {
             hex::encode(good)
         );
         let err = lookup_pin_by_key_id(Some(&config), &key_id(&good))
-            .err()
-            .expect("the malformed entry is an error");
+            .expect_err("the malformed entry is an error");
         assert_eq!(
             err,
             format!(
@@ -806,8 +839,7 @@ mod tests {
             let config = format!(r#"{{"{wrong}":"{}"}}"#, hex::encode(a));
             for lookup in [key_id(&a), key_id(&b)] {
                 let err = lookup_pin_by_key_id(Some(&config), &lookup)
-                    .err()
-                    .expect("a mislabelled pin is an error");
+                    .expect_err("a mislabelled pin is an error");
                 assert_eq!(
                     err,
                     format!(
@@ -907,6 +939,15 @@ mod tests {
         // No clobber.
         assert!(
             generate_signing_key_file_registered(&path, "checkpoint", Some(&registry)).is_err()
+        );
+        let unused_path = base.join("another-checkpoint.key");
+        let error =
+            generate_signing_key_file_registered(&unused_path, "checkpoint", Some(&registry))
+                .expect_err("already registered checkpoint role refuses");
+        assert!(error.contains("already loaded"), "{error}");
+        assert!(
+            !unused_path.exists(),
+            "known conflict must not create output"
         );
         // Same file under the other role refuses (path/identity/bytes).
         let error = match load_signing_key_file_registered(&path, "credential", Some(&registry)) {
