@@ -930,18 +930,17 @@ pub async fn promote_with_fetched_proof(
     let (conflict,): (bool,) = sqlx::query_as(
         "SELECT EXISTS(
              SELECT 1 FROM peer_checkpoints o
+               JOIN peer_checkpoints c ON c.id = $3
               WHERE o.wire_version IN (5, 6, 7)
                 AND o.signer_key_id_hex = $1
                 AND o.shard_id = $2
-                AND o.id <> $3
+                AND o.id <> c.id
                 AND o.verified = TRUE
                 AND (o.tree_size = $4
-                     OR o.checkpoint_timestamp =
-                        (SELECT checkpoint_timestamp FROM peer_checkpoints WHERE id = $3))
+                     OR o.checkpoint_timestamp = c.checkpoint_timestamp)
                 AND (o.tree_size, o.ledger_root, o.prior_root, o.blake3_smt_root)
                     IS DISTINCT FROM
-                    (SELECT tree_size, ledger_root, prior_root, blake3_smt_root
-                       FROM peer_checkpoints WHERE id = $3)
+                    (c.tree_size, c.ledger_root, c.prior_root, c.blake3_smt_root)
          )",
     )
     .bind(&key_id)
