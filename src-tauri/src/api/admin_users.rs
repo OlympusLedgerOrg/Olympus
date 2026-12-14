@@ -29,17 +29,14 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, Utc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::api::admin_routes::{
     ADMIN_KEY, ADMIN_KEY_SCOPES, ADMIN_USERS, ADMIN_USER_KEYS, ADMIN_USER_ROLE,
 };
-use crate::api::middleware::auth::{blake3_key_hash, RateLimit};
+use crate::api::middleware::auth::{blake3_key_hash, generate_api_key, RateLimit, API_KEY_EPOCH};
 use crate::state::AppState;
-
-use crate::zk::proof::fr_to_decimal;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 
@@ -169,16 +166,10 @@ struct MintKeyResponse {
     name: String,
     scopes: Vec<String>,
     key_hash: String,
-    /// The Baby Jubjub private key the api_key is derived from.
-    /// Holders should treat THIS as the master secret — if they lose
-    /// `raw_key` but keep `bjj_private_key_hex`, they can re-derive
-    /// the API key client-side. Losing both is unrecoverable.
-    bjj_private_key_hex: String,
-    /// The matching pubkey (also stored in `api_keys.bjj_pubkey_*` so
-    /// the server can identify the BJJ identity behind any request
-    /// authenticated by this api_key).
-    bjj_pubkey_x: String,
-    bjj_pubkey_y: String,
+    /// Always [`API_KEY_EPOCH`]: the key is derived from fresh, independent
+    /// secret material (ADR-0048 step 6). A lost key is replaced by minting
+    /// another, never re-derived.
+    key_epoch: i16,
 }
 
 async fn mint_key_for_user(
@@ -210,52 +201,37 @@ async fn mint_key_for_user(
         return Err(err(StatusCode::NOT_FOUND, "user not found"));
     }
 
-    // v0.9 "one master key" unification: every minted API key is now
-    // tied to a fresh Baby Jubjub keypair. The api_key is *derived*
-    // from the BJJ private key (see derive_api_key_from_bjj), so the
-    // recipient has a single secret to keep. We persist the BJJ
-    // pubkey on the row so the server can identify the BJJ identity
-    // behind any request authed with this api_key — that's the hook
-    // for SBT-based capability resolution downstream.
-    // `Zeroizing` wipes the private-key bytes on every exit path (success,
-    // early-return error, or panic) — the only intentional copy that
-    // survives is the hex string returned to the caller below.
-    let mut bjj_priv = zeroize::Zeroizing::new([0u8; 32]);
-    rand::thread_rng().fill_bytes(&mut *bjj_priv);
-    let bjj_pubkey = crate::zk::witness::baby_jubjub::BabyJubJubPubKey::from_private(&bjj_priv)
-        .map_err(|e| {
-            tracing::error!("BJJ pubkey derive failed: {e}");
-            err(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error.")
-        })?;
-    let raw_key = crate::api::middleware::auth::derive_api_key_from_bjj(&bjj_priv);
+    // ADR-0048 step 6: the key is derived from a fresh 32-byte root secret
+    // that is wiped once the key exists, so nothing a quantum adversary can
+    // read (no Baby Jubjub public key) determines it. An admin-minted key is
+    // an SBT holder: it reads the credentials issued to `user:<user_id>`.
+    let raw_key = generate_api_key().map_err(|e| {
+        tracing::error!("API key randomness failed: {e}");
+        err(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error.")
+    })?;
     let key_hash = blake3_key_hash(&raw_key);
     let key_id = uuid::Uuid::new_v4().to_string();
     let scopes_json = serde_json::to_string(&body.scopes).expect("Vec<String> always serialises");
-    let pubkey_x = fr_to_decimal(&bjj_pubkey.x);
-    let pubkey_y = fr_to_decimal(&bjj_pubkey.y);
 
     sqlx::query(
         "INSERT INTO api_keys
              (id, user_id, key_hash, name, scopes, created_at,
-              bjj_pubkey_x, bjj_pubkey_y)
-         VALUES ($1, $2, $3, $4, $5, NOW(), $6, $7)",
+              key_epoch, sbt_holder)
+         VALUES ($1, $2, $3, $4, $5, NOW(), $6, TRUE)",
     )
     .bind(&key_id)
     .bind(&user_id)
     .bind(&key_hash)
     .bind(&body.name)
     .bind(&scopes_json)
-    .bind(&pubkey_x)
-    .bind(&pubkey_y)
+    .bind(API_KEY_EPOCH)
     .execute(pool)
     .await
     .map_err(db_err)?;
 
     Ok(Json(MintKeyResponse {
         raw_key,
-        bjj_private_key_hex: hex::encode(*bjj_priv),
-        bjj_pubkey_x: pubkey_x,
-        bjj_pubkey_y: pubkey_y,
+        key_epoch: API_KEY_EPOCH,
         key_id,
         user_id,
         name: body.name,
