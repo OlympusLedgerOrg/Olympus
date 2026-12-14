@@ -46,6 +46,8 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::poseidon::poseidon_hash;
+/// The nullifier is shared with the V4 bundle and lives in [`crate::redaction_v4`].
+pub use crate::redaction_v4::{redaction_nullifier, REDACTION_NULLIFIER_V1_PREFIX};
 use crate::{length_prefixed as lp, PEDERSEN_H_PREFIX, POSEIDON_DOMAIN_OBJ_LEAF};
 
 /// Baby Jubjub twisted-Edwards coefficient `a` (circomlib): `a·x² + y² = 1 + d·x²·y²`.
@@ -64,8 +66,6 @@ pub const REDACTION_BLIND_PREFIX: &[u8] = b"OLY:REDACTION:BLIND:V1";
 pub const REDACTION_BUNDLE_V3_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V3";
 /// Domain tag for the ADR-0030 V3 per-segment **table hash** (BLAKE3 preimage).
 pub const REDACTION_TABLE_V3_PREFIX: &[u8] = b"OLY:REDACTION:TABLE:V3";
-/// Domain tag for the ADR-0030 V3 bundle **nullifier** (BLAKE3 preimage).
-pub const REDACTION_NULLIFIER_V1_PREFIX: &[u8] = b"OLY:REDACTION:NULLIFIER:V1";
 
 /// The Baby Jubjub prime-subgroup order `l` as a `BigInt`. Re-exported so callers
 /// can range-check blinding scalars without a direct `babyjubjub-permissive` dep.
@@ -391,24 +391,6 @@ pub fn redaction_signing_message(
     out.extend_from_slice(&lp(recipient_id_dec.as_bytes()));
     out.extend_from_slice(table_hash);
     out
-}
-
-/// The V3 bundle nullifier (ADR-0030 §2): `BLAKE3( REDACTION_NULLIFIER_V1_PREFIX
-/// || original_root_raw32 || table_hash_raw32 || lp(recipient_id_dec) )`. The two
-/// 32-byte values are the **raw** root/digest bytes (not hex). It is a derived,
-/// recompute-and-check field (not in the signed payload, not replay protection on
-/// its own) — a stable per-`(original_root, table_hash, recipient_id)` id.
-pub fn redaction_nullifier(
-    original_root: &[u8; 32],
-    table_hash: &[u8; 32],
-    recipient_id_dec: &str,
-) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(REDACTION_NULLIFIER_V1_PREFIX);
-    h.update(original_root);
-    h.update(table_hash);
-    h.update(&lp(recipient_id_dec.as_bytes()));
-    *h.finalize().as_bytes()
 }
 
 #[cfg(test)]
