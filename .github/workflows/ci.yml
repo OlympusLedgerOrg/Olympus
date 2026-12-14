@@ -1670,29 +1670,38 @@ jobs:
 
       - name: Rust dependency vulnerability audit
         run: |
-          IGNORE_ARGS=$(grep -v '^[[:space:]]*#' cargo-audit-baseline.txt | awk 'NF {printf "--ignore %s ", $1}')
+          set -euo pipefail
           # Audit M-SC-2: audit EVERY tracked lockfile, not just the workspace
           # + verifier roots. The fuzz-harness lockfiles (fuzz/,
           # verifiers/rust/fuzz/) are dev-only and not shipped, but the `deps`
           # change-filter already triggers this job on any `**/Cargo.lock`
           # edit — so audit what we trigger on.
           #
-          # A lockfile may additionally carry a `cargo-audit-ignore.txt`
-          # alongside it, whose entries apply to that lockfile ONLY. Needed
-          # because build targets do not share a toolchain floor: the RISC Zero
-          # canonicalization guest builds on `rustc 1.88.0-dev` and so cannot
-          # take a fix that requires 1.90, while the shipped desktop graph can
-          # and did. Without scoping, clearing such an advisory anywhere would
-          # mean silencing it everywhere — the opposite of what the fix earned.
+          # Ignores are SCOPED: each cargo-audit-baseline.txt line names the
+          # lockfiles it applies to, and a lockfile may carry a
+          # `cargo-audit-ignore.txt` beside it whose entries apply to that
+          # lockfile only (the RISC Zero guest builds on `rustc 1.88.0-dev` and
+          # cannot take every fix the desktop graph can). An ID is never
+          # ignored for a lockfile its line does not name, so the same
+          # vulnerable crate entering another tree fails here.
+          # scripts/cargo-audit-scope.mjs is the one parser for both files.
+          #
+          # Each lockfile is audited twice: once with its ignores (cargo-audit's
+          # own gate, unchanged), then unignored as JSON so the scope check can
+          # fail on a STALE ignore — one cargo-audit no longer reports for that
+          # lockfile. A stale ignore would otherwise sit in the baseline and
+          # silently pre-ignore the crate if it came back.
+          report="${RUNNER_TEMP}/cargo-audit-report.json"
           while IFS= read -r lock; do
-            SCOPED_ARGS=""
-            scoped_file="$(dirname "${lock}")/cargo-audit-ignore.txt"
-            if [ -f "${scoped_file}" ]; then
-              SCOPED_ARGS=$(grep -v '^[[:space:]]*#' "${scoped_file}" | awk 'NF {printf "--ignore %s ", $1}')
-              echo "note: ${lock} carries scoped ignores: ${SCOPED_ARGS}"
-            fi
+            IGNORE_ARGS=$(node scripts/cargo-audit-scope.mjs ignore-args "${lock}")
             echo "::group::cargo audit ${lock}"
-            cargo audit --file "${lock}" ${IGNORE_ARGS} ${SCOPED_ARGS}
+            echo "ignores for ${lock}: ${IGNORE_ARGS:-none}"
+            cargo audit --file "${lock}" ${IGNORE_ARGS}
+            # Exit status is ignored on purpose: an unignored run fails whenever
+            # a scoped advisory is present. The check below parses the report
+            # and fails closed if it is missing or not a cargo-audit report.
+            cargo audit --no-fetch --json --file "${lock}" > "${report}" || true
+            node scripts/cargo-audit-scope.mjs check "${lock}" "${report}"
             echo "::endgroup::"
           done < <(git ls-files '*Cargo.lock')
 
