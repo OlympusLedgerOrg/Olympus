@@ -252,24 +252,35 @@ function redactionPqDigest(keyId, payload) {
 }
 
 /**
- * Verify a V5 redaction bundle's SLH-DSA issuer signature over its signed
- * payload (`signingMessageV5`) under an independently pinned key.
+ * Why a V5 redaction issuer signature fails under an independently pinned
+ * key, or `null` when it verifies. The reasons mirror the Rust
+ * `RedactionPqVerificationError` variants; malformed lengths throw.
  */
-function verifyRedactionV5(trustedKey, payload, keyId, signature) {
+function redactionV5Rejection(trustedKey, payload, keyId, signature) {
   requireBytes(keyId, 32, "Key ID");
   requireBytes(signature, 29_792, "SLH-DSA-SHA2-256s signature");
-  if (!bytesEqual(redactionPqKeyId(trustedKey), keyId)) return false;
-  return verifySlhDsaSha2_256s(
+  if (!bytesEqual(redactionPqKeyId(trustedKey), keyId)) return "KeyIdMismatch";
+  const ok = verifySlhDsaSha2_256s(
     trustedKey,
     redactionPqDigest(keyId, payload),
     signature,
     redactionContext,
   );
+  return ok ? null : "InvalidSignature";
+}
+
+/**
+ * Verify a V5 redaction bundle's SLH-DSA issuer signature over its signed
+ * payload (`signingMessageV5`) under an independently pinned key.
+ */
+function verifyRedactionV5(trustedKey, payload, keyId, signature) {
+  return redactionV5Rejection(trustedKey, payload, keyId, signature) === null;
 }
 
 module.exports = {
   redactionPqKeyId,
   redactionPqDigest,
+  redactionV5Rejection,
   verifyRedactionV5,
   verifySlhDsaSha2_256s,
   verifyCheckpointPq,

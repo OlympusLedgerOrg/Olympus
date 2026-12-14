@@ -86,6 +86,14 @@ export function redactionPqKeyId(publicKey: Uint8Array): Uint8Array;
 /** BLAKE3("OLY:REDACTION:PQ:V1" || lp(key_id) || BLAKE3(payload)): what a V5 issuer signs. */
 export function redactionPqDigest(keyId: Uint8Array, payload: Uint8Array): Uint8Array;
 
+/** Why a V5 redaction issuer signature fails under a pinned key, or null when it verifies. */
+export function redactionV5Rejection(
+  trustedKey: Uint8Array,
+  payload: Uint8Array,
+  keyId: Uint8Array,
+  signature: Uint8Array,
+): "KeyIdMismatch" | "InvalidSignature" | null;
+
 /** Verify a V5 redaction issuer signature over its signed payload under a pinned key. */
 export function verifyRedactionV5(
   trustedKey: Uint8Array,

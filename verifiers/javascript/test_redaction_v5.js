@@ -9,10 +9,11 @@
 
 const assert = require("node:assert/strict");
 const { blake3 } = require("@noble/hashes/blake3.js");
-const { signingMessageV5, signingMessageV4 } = require("./redaction_v4.js");
+const { BUNDLE_V5_DOMAIN, signingMessageV5, signingMessageV4 } = require("./redaction_v4.js");
 const {
   redactionPqKeyId,
   redactionPqDigest,
+  redactionV5Rejection,
   verifyRedactionV5,
 } = require("@olympus/verifier/slh-dsa");
 const v = require("../test_vectors/redaction_v5_pq_vectors.json");
@@ -47,29 +48,32 @@ const v4 = signingMessageV4(
   tableHash,
 );
 assert.notDeepEqual(v4, payload, "V4 and V5 payloads differ by domain");
+assert.deepEqual(payload.subarray(0, BUNDLE_V5_DOMAIN.length), Buffer.from(BUNDLE_V5_DOMAIN));
 
 assert.deepEqual(blake3(hex(v.digest_preimage_hex)), hex(v.digest_hex));
 assert.deepEqual(redactionPqDigest(keyId, payload), hex(v.digest_hex));
 
 const signature = hex(v.signature_hex);
 assert.equal(verifyRedactionV5(key, payload, keyId, signature), true);
-assert.equal(
-  verifyRedactionV5(flip(key), payload, keyId, signature),
-  false,
-  "binds the pinned key",
-);
-assert.equal(
-  verifyRedactionV5(key, flip(payload, payload.length - 1), keyId, signature),
-  false,
-  "binds the payload",
-);
-assert.equal(verifyRedactionV5(key, v4, keyId, signature), false, "a V4 payload is not V5");
-assert.equal(verifyRedactionV5(key, payload, flip(keyId), signature), false, "binds the key ID");
-assert.equal(
-  verifyRedactionV5(key, payload, keyId, flip(signature, 100)),
-  false,
-  "binds the signature",
-);
+assert.equal(redactionV5Rejection(key, payload, keyId, signature), null);
+const rejects = [
+  ["binds the pinned key", flip(key), payload, keyId, signature, "KeyIdMismatch"],
+  ["binds the key ID", key, payload, flip(keyId), signature, "KeyIdMismatch"],
+  [
+    "binds the payload",
+    key,
+    flip(payload, payload.length - 1),
+    keyId,
+    signature,
+    "InvalidSignature",
+  ],
+  ["a V4 payload is not V5", key, v4, keyId, signature, "InvalidSignature"],
+  ["binds the signature", key, payload, keyId, flip(signature, 100), "InvalidSignature"],
+];
+for (const [label, k, p, id, sig, reason] of rejects) {
+  assert.equal(redactionV5Rejection(k, p, id, sig), reason, label);
+  assert.equal(verifyRedactionV5(k, p, id, sig), false, label);
+}
 assert.throws(() => verifyRedactionV5(key, payload, keyId, signature.subarray(1)), {
   name: "TypeError",
   message: /signature must be 29792 bytes/,
