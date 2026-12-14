@@ -218,8 +218,12 @@ use sqlx::postgres::PgConnection;
 /// `key_credentials_commitment_consistency_chk` to admit version 2 rows — 831
 /// inventory rows before, 832 after. Same helper and PostgreSQL 16; the
 /// control run (0078 applied, 0079 absent) reproduced the 0078 result exactly.
+/// Regenerated again the same day after the CHECK's version tests became
+/// NULL-safe (`IS NOT DISTINCT FROM`); the row count stays 832 and only that
+/// CHECK's definition changes. The earlier 0079 result was
+/// `11590ce98f9290107cb8c45623ec06dbd8cf928b1da0717c6ca0886dee663fa7`.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "11590ce98f9290107cb8c45623ec06dbd8cf928b1da0717c6ca0886dee663fa7";
+    "02f37f10ff793f140040fc19eaa6b859b749071df333bc5c720b29ff05f353fd";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

@@ -17,6 +17,9 @@ ALTER TABLE key_credentials
 ALTER TABLE key_credentials
     DROP CONSTRAINT key_credentials_commitment_consistency_chk;
 
+-- The version tests are NULL-safe: with `= 1` / `= 2`, a row with a NULL
+-- version and a commitment_hex makes the whole CHECK UNKNOWN, which PostgreSQL
+-- accepts.
 ALTER TABLE key_credentials
     ADD CONSTRAINT key_credentials_commitment_consistency_chk
     CHECK (
@@ -25,12 +28,12 @@ ALTER TABLE key_credentials
          AND commitment_y IS NULL
          AND commitment_hex IS NULL)
         OR
-        (commitment_version = 1
+        (commitment_version IS NOT DISTINCT FROM 1
          AND commitment_x IS NOT NULL
          AND commitment_y IS NOT NULL
          AND commitment_hex IS NULL)
         OR
-        (commitment_version = 2
+        (commitment_version IS NOT DISTINCT FROM 2
          AND commitment_x IS NULL
          AND commitment_y IS NULL
          AND commitment_hex IS NOT NULL
