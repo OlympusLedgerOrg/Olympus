@@ -2063,7 +2063,7 @@ mod tests {
 }
 
 /// ADR-0041 amendment 1 (A1.7): V2 keys, encoding and domain separation.
-/// Shared byte-level vectors for these encoders are added separately.
+/// Byte-level agreement is pinned by `tests/trust_list_v2_vectors.rs`.
 #[cfg(test)]
 mod v2_tests {
     use super::*;
