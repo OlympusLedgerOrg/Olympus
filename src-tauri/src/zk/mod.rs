@@ -32,8 +32,5 @@ pub mod proof;
 // trait + `SegmentManifest` that generalise the PDF object scheme to text and
 // OOXML over the ADR-0030 variable-depth Poseidon redaction commitment.
 pub mod segment;
-// Olympus-owned in-place byte-blank redactor (legacy chunk scheme). Always
-// compiled (pure byte ops + chunk math; no prover/ark-circom).
-pub mod redact;
 pub mod snapshot;
 pub mod witness;

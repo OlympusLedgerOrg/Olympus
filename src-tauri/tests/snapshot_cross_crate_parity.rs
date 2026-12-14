@@ -8,7 +8,7 @@
 //! controls make sure an always-true verifier would fail here too.
 
 use olympus_crypto::snapshot_tree::{self, leaf_hash, Hash32};
-use olympus_tauri_lib::zk::chunk::{chunk_tree_from_bytes, fr_to_hex};
+use olympus_tauri_lib::zk::chunk::chunk_tree_from_bytes;
 use olympus_tauri_lib::zk::snapshot::{parse_hash, record_leaf, snapshot_new_record};
 
 fn h(label: &str) -> Hash32 {
@@ -22,7 +22,7 @@ fn desktop_snapshot_verifies_in_olympus_crypto() {
         .collect();
     let tree = chunk_tree_from_bytes(b"cross-crate parity doc").expect("chunk tree");
     let content_hash = "5a".repeat(32);
-    let original_root_hex = fr_to_hex(tree.original_root);
+    let original_root_hex = tree.original_root_hex;
 
     // The desktop leaf is the crypto leaf over the decoded fields.
     let leaf = record_leaf(&content_hash, &original_root_hex).unwrap();

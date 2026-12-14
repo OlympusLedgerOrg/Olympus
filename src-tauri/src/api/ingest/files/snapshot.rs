@@ -5,7 +5,7 @@
 use axum::http::StatusCode;
 
 use crate::api::ingest::*;
-use crate::zk::chunk::{chunk_tree_from_bytes, fr_to_hex};
+use crate::zk::chunk::chunk_tree_from_bytes;
 use crate::zk::segment::SegmentManifest;
 use crate::zk::snapshot::{
     record_leaf, snapshot_new_record, LedgerSnapshot, SNAPSHOT_SUITE_BLAKE3,
@@ -50,7 +50,6 @@ pub(super) async fn build_snapshot_in_tx(
             &format!("snapshot: chunk tree for {content_hash}: {e}"),
         )
     })?;
-    let chunk_root_hex = fr_to_hex(chunk_tree.original_root);
     let chunk_hashes_json = serde_json::Value::Array(
         chunk_tree
             .chunk_hashes_hex
@@ -88,7 +87,7 @@ pub(super) async fn build_snapshot_in_tx(
     let committed_format = segment_manifest.as_ref().map(|m| m.format);
     let original_root_hex = match segment_manifest.as_ref() {
         Some(m) => m.original_root_hex.clone(),
-        None => chunk_root_hex,
+        None => chunk_tree.original_root_hex,
     };
     let new_leaf = record_leaf(content_hash, &original_root_hex).map_err(|e| {
         err(
