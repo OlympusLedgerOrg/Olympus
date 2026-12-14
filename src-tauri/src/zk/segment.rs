@@ -3,34 +3,31 @@
 //! A **segment** is a format-defined, independently-redactable unit of a
 //! document: a PDF indirect object, a plain-text line-block, or an OOXML
 //! package part. Each segment yields exactly one **hiding** leaf
-//! (`olympus_crypto::redaction::redaction_leaf` — a blinded Pedersen commitment),
-//! and the leaves fold into the ADR-0030 **variable-depth** domain-2 Poseidon
-//! commitment the V3 signed-Merkle bundle proves over.
+//! (`olympus_crypto::redaction_v4::leaf_for_segment`, a blinded BLAKE3
+//! commitment), and the leaves fold into the ADR-0030 **variable-depth**
+//! BLAKE3 commitment the V4 signed-Merkle bundle proves over (ADR-0048 step 7).
 //!
 //! The whole crypto stack downstream of a segment is format-agnostic: the
 //! variable-depth fold, the bundle signature, and both offline verifiers consume
-//! opaque leaf field-elements + published blindings — they never see document
+//! opaque 32-byte leaves + published blindings — they never see document
 //! structure. So **only two operations are format-specific**: parsing bytes into
 //! segments ([`Segmenter::extract`]) and producing the redacted artifact
 //! ([`Segmenter::apply_redaction`]). Everything else — the Merkle fold, root
 //! recompute — lives here once and is shared by every format.
 //!
-//! The per-segment leaf (identical construction for every format, ADR-0026 §1):
+//! The per-segment leaf (identical construction for every format, ADR-0048
+//! step 7):
 //! ```text
-//! content_i = reduce_l(BLAKE3_XOF("OLY:REDACTION:OBJ:V1" || lp(segment_key_i) || segment_bytes_i))
-//! b_i       = reduce_l(BLAKE3_XOF("OLY:REDACTION:BLIND:V1" || lp(secret) || lp(content_hash) || lp(segment_key_i)))
-//! leaf_i    = Poseidon((content_i·G + b_i·H).x, .y)
+//! content_i = BLAKE3("OLY:REDACT:CONTENT:V1" || lp(u32be(id_i)) || lp(segment_bytes_i))
+//! b_i       = BLAKE3_keyed(derive_key("OLY:REDACT:BLIND:V1", secret), lp(content_hash) || lp(u32be(id_i)))
+//! C_i       = BLAKE3("OLY:REDACT:COMMIT:V1" || lp(content_i) || lp(b_i))
+//! leaf_i    = BLAKE3("OLY:REDACT:LEAF:V1" || C_i)
 //! ```
-//! `segment_key_i` is the segment's `segment_id` as 4 big-endian bytes — for PDF
-//! that is the indirect-object number, for text the block index. The
-//! length-prefix framing (ADR-0005) means part-name / line-index / obj-id keys
-//! cannot collide by boundary shifting.
+//! `id_i` is the segment's `segment_id`: for PDF the indirect-object number,
+//! for text the block index. The length-prefix framing (ADR-0005) means
+//! part-name / line-index / obj-id keys cannot collide by boundary shifting.
 
-use ark_bn254::Fr;
 use thiserror::Error;
-
-use crate::zk::field_validation::validate_be_bytes_to_fr;
-use crate::zk::poseidon::{domain_node, NODE_DOMAIN};
 
 #[path = "segment/ooxml.rs"]
 pub mod ooxml;
@@ -52,12 +49,12 @@ pub mod xml_word;
 /// Upper bound on committed segments for the **ADR-0030 V3** variable-depth fold.
 /// Pinned (migration-class): a change must land in this module, both offline
 /// verifiers, and the cross-language vectors together. Bounds the fold at about
-/// 131k Poseidon hashes / depth 16 so a pathological document cannot force
+/// 131k node hashes / depth 16 so a pathological document cannot force
 /// unbounded work or allocation in the producer or offline verifiers.
 /// Operational cap for a single signed-redaction bundle.
 ///
 /// The old 2^20 limit allowed an unauthenticated bundle to force roughly two
-/// million Poseidon evaluations in every offline verifier.  2^16 still leaves
+/// million node hashes in every offline verifier.  2^16 still leaves
 /// ample room for real documents while bounding CPU and allocation costs across
 /// the Rust, JavaScript, and in-app verifiers.
 pub const MAX_REDACTION_SEGMENTS: usize = 1 << 16; // 65_536
@@ -145,7 +142,7 @@ pub struct Segment {
     pub byte_offset: u64,
     /// Byte length of the segment in the *original* artifact.
     pub byte_length: u64,
-    /// Lower-hex 32-byte field element of the segment's hiding Poseidon leaf.
+    /// Lower-hex 32-byte BLAKE3 hiding leaf of the segment.
     pub leaf_hex: String,
 }
 
@@ -1103,89 +1100,61 @@ pub fn apply_redaction_with_spans(
 
 impl SegmentManifest {
     /// Decode the `leaf_hex` of every segment into the `N` **real** leaves (no
-    /// padding) in commitment order. Fails closed on a non-canonical
-    /// (`≥ modulus`) or over-long persisted leaf — the same F-RD-2 guard
-    /// `pdf_objects` applies, so a tampered manifest can't smuggle a reduced
-    /// field element into the fold. Rejects `> MAX_REDACTION_SEGMENTS` segments.
-    pub(crate) fn leaves(&self) -> Result<Vec<Fr>, SegmentError> {
+    /// padding) in commitment order. Each leaf is a raw 32-byte BLAKE3 output
+    /// (ADR-0048 step 7), so a persisted `leaf_hex` that does not decode to
+    /// exactly 32 bytes fails closed rather than being padded or truncated.
+    /// Rejects `> MAX_REDACTION_SEGMENTS` segments.
+    pub(crate) fn leaves(&self) -> Result<Vec<[u8; 32]>, SegmentError> {
         if self.segments.len() > MAX_REDACTION_SEGMENTS {
             return Err(SegmentError::TooManySegments {
                 found: self.segments.len(),
                 max: MAX_REDACTION_SEGMENTS,
             });
         }
-        let mut leaves: Vec<Fr> = Vec::with_capacity(self.segments.len());
-        for s in &self.segments {
-            let bytes = hex::decode(&s.leaf_hex)
-                .map_err(|e| SegmentError::LeafComputationFailed(e.to_string()))?;
-            // A leaf_hex longer than 32 bytes would panic the fixed-buffer copy
-            // (`off` saturates to 0, src longer than dst). Reject it.
-            if bytes.len() > 32 {
-                return Err(SegmentError::LeafComputationFailed(format!(
-                    "leaf_hex decodes to {} bytes (> 32)",
-                    bytes.len()
-                )));
-            }
-            let mut padded = [0u8; 32];
-            let off = 32 - bytes.len();
-            padded[off..].copy_from_slice(&bytes);
-            leaves.push(
-                validate_be_bytes_to_fr(&padded)
-                    .map_err(|e| SegmentError::LeafComputationFailed(e.to_string()))?,
-            );
-        }
-        Ok(leaves)
+        self.segments
+            .iter()
+            .map(|s| {
+                let bytes = hex::decode(&s.leaf_hex)
+                    .map_err(|e| SegmentError::LeafComputationFailed(e.to_string()))?;
+                <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
+                    SegmentError::LeafComputationFailed(format!(
+                        "leaf_hex decodes to {} bytes (want 32)",
+                        bytes.len()
+                    ))
+                })
+            })
+            .collect()
     }
 
     /// Recompute the commitment root from the segment leaves and return it as
-    /// lower-hex — the ADR-0030 §1 variable-depth domain-2 fold. Callers that
-    /// load a persisted manifest MUST assert this equals `original_root_hex`
-    /// before issuing a bundle (F-RD-2).
+    /// lower-hex: the variable-depth BLAKE3 fold. Callers that load a persisted
+    /// manifest MUST assert this equals `original_root_hex` before issuing a
+    /// bundle (F-RD-2).
     pub fn recompute_root(&self) -> Result<String, SegmentError> {
-        Ok(crate::zk::chunk::fr_to_hex(variable_depth_fold_root(
-            &self.leaves()?,
-        )?))
+        Ok(hex::encode(variable_depth_fold_root(&self.leaves()?)?))
     }
 }
 
-/// ADR-0030 §1 **variable-depth** commitment fold for the V3 signed-Merkle bundle.
+/// The variable-depth commitment fold the V4 redaction bundle proves over
+/// (ADR-0030 §1 shape, ADR-0048 step 7 hashes).
 ///
 /// Pads the `N` real leaves (already in ascending `segment_id` order) up to
-/// `2^depth`, `depth = ⌈log2 N⌉`, with the **BN254 scalar-field zero `Fr(0)`** —
-/// **not** the `OLY:EMPTY-LEAF:V1` SMT sentinel (they are disjoint trees, ADR-0030
-/// §1) — and folds with `domain_node(NODE_DOMAIN,…)`.
+/// `2^⌈log2 N⌉` with 32 zero bytes and folds pairs with
+/// `BLAKE3("OLY:REDACT:NODE:V1" || left || right)`; see
+/// [`olympus_crypto::redaction_v4::fold_root`].
 ///
 /// Rejects `N < 2` ([`SegmentError::TooFewSegments`] → chunk fallback) and
-/// `N > MAX_REDACTION_SEGMENTS` ([`SegmentError::TooManySegments`], the DoS guard
-/// that replaces the deleted 1024 cap).
-pub(crate) fn variable_depth_fold_root(leaves: &[Fr]) -> Result<Fr, SegmentError> {
-    let n = leaves.len();
-    if n < 2 {
-        return Err(SegmentError::TooFewSegments { found: n, min: 2 });
-    }
-    if n > MAX_REDACTION_SEGMENTS {
-        return Err(SegmentError::TooManySegments {
-            found: n,
-            max: MAX_REDACTION_SEGMENTS,
-        });
-    }
-    // width = 2^⌈log2 N⌉ — the smallest power of two ≥ N (next_power_of_two is the
-    // identity on an exact power of two, so N=1024 → 1024 → depth 10, not 11).
-    let width = n.next_power_of_two();
-    let mut level: Vec<Fr> = Vec::with_capacity(width);
-    level.extend_from_slice(leaves);
-    level.resize(width, Fr::from(0u64));
-    while level.len() > 1 {
-        let mut next = Vec::with_capacity(level.len() / 2);
-        for pair in level.chunks(2) {
-            next.push(
-                domain_node(NODE_DOMAIN, pair[0], pair[1])
-                    .map_err(|e| SegmentError::Poseidon(e.to_string()))?,
-            );
+/// `N > MAX_REDACTION_SEGMENTS` ([`SegmentError::TooManySegments`]).
+pub(crate) fn variable_depth_fold_root(leaves: &[[u8; 32]]) -> Result<[u8; 32], SegmentError> {
+    use olympus_crypto::redaction_v4::{fold_root, RedactionFoldError};
+    fold_root(leaves).map_err(|e| match e {
+        RedactionFoldError::TooFewSegments { found, min } => {
+            SegmentError::TooFewSegments { found, min }
         }
-        level = next;
-    }
-    Ok(level[0])
+        RedactionFoldError::TooManySegments { found, max } => {
+            SegmentError::TooManySegments { found, max }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1430,7 +1399,7 @@ mod tests {
 
     #[test]
     fn leaves_reject_oversized_leaf_hex_without_panic() {
-        // A leaf_hex decoding to > 32 bytes must error, not panic the fixed buffer.
+        // A leaf_hex decoding to anything but 32 bytes must error, not be padded.
         // (Two segments so the variable-depth fold's N>=2 guard isn't what fires.)
         let (depth, max_leaves) = variable_geometry(2);
         let m = SegmentManifest {
@@ -1459,7 +1428,7 @@ mod tests {
             Err(SegmentError::TooFewSegments { found: 0, min: 2 })
         ));
         assert!(matches!(
-            variable_depth_fold_root(&[Fr::from(1u64)]),
+            variable_depth_fold_root(&[[1u8; 32]]),
             Err(SegmentError::TooFewSegments { found: 1, min: 2 })
         ));
     }
@@ -1467,7 +1436,7 @@ mod tests {
     #[test]
     fn variable_depth_fold_rejects_over_cap() {
         // len() is checked before any folding, so this errors immediately.
-        let leaves = vec![Fr::from(0u64); MAX_REDACTION_SEGMENTS + 1];
+        let leaves = vec![[0u8; 32]; MAX_REDACTION_SEGMENTS + 1];
         assert!(matches!(
             variable_depth_fold_root(&leaves),
             Err(SegmentError::TooManySegments { found, max })
@@ -1526,35 +1495,42 @@ mod tests {
     }
 
     #[test]
-    fn variable_depth_fold_n2_is_single_domain_node() {
-        let leaves = [Fr::from(5u64), Fr::from(6u64)];
-        let expected = domain_node(NODE_DOMAIN, Fr::from(5u64), Fr::from(6u64)).unwrap();
-        assert_eq!(variable_depth_fold_root(&leaves).unwrap(), expected);
+    fn variable_depth_fold_n2_is_single_node() {
+        use olympus_crypto::redaction_v4::node;
+        let leaves = [[5u8; 32], [6u8; 32]];
+        assert_eq!(
+            variable_depth_fold_root(&leaves).unwrap(),
+            node(&[5u8; 32], &[6u8; 32])
+        );
     }
 
     #[test]
-    fn variable_depth_fold_pads_non_power_of_two_with_fr_zero() {
-        // N=3 → width 4, padded with one Fr(0); two node levels. Pins the pad value
-        // to the BN254 field zero (NOT the OLY:EMPTY-LEAF sentinel) and the fold shape.
-        let leaves = [Fr::from(7u64), Fr::from(8u64), Fr::from(9u64)];
-        let l0 = domain_node(NODE_DOMAIN, Fr::from(7u64), Fr::from(8u64)).unwrap();
-        let l1 = domain_node(NODE_DOMAIN, Fr::from(9u64), Fr::from(0u64)).unwrap();
-        let expected = domain_node(NODE_DOMAIN, l0, l1).unwrap();
-        assert_eq!(variable_depth_fold_root(&leaves).unwrap(), expected);
+    fn variable_depth_fold_pads_non_power_of_two_with_zero_bytes() {
+        // N=3 → width 4, padded with one all-zero leaf; two node levels. Pins the
+        // pad value (NOT the OLY:EMPTY-LEAF sentinel) and the fold shape.
+        use olympus_crypto::redaction_v4::node;
+        let leaves = [[7u8; 32], [8u8; 32], [9u8; 32]];
+        let l0 = node(&[7u8; 32], &[8u8; 32]);
+        let l1 = node(&[9u8; 32], &[0u8; 32]);
+        assert_eq!(variable_depth_fold_root(&leaves).unwrap(), node(&l0, &l1));
     }
 
     #[test]
     fn variable_depth_fold_at_exact_power_of_two_needs_no_padding() {
-        // N == 1024 is an exact power of two → depth 10, no Fr(0) padding. Pin the
+        // N == 1024 is an exact power of two → depth 10, no padding. Pin the
         // result against an independent level-by-level recomputation of the same
-        // domain-2 fold over exactly the 1024 leaves.
-        let leaves: Vec<Fr> = (0..1024u64).map(Fr::from).collect();
+        // fold over exactly the 1024 leaves.
+        use olympus_crypto::redaction_v4::node;
+        let leaves: Vec<[u8; 32]> = (0..1024u32)
+            .map(|i| {
+                let mut l = [0u8; 32];
+                l[28..].copy_from_slice(&i.to_be_bytes());
+                l
+            })
+            .collect();
         let mut level = leaves.clone();
         while level.len() > 1 {
-            level = level
-                .chunks(2)
-                .map(|p| domain_node(NODE_DOMAIN, p[0], p[1]).unwrap())
-                .collect();
+            level = level.chunks(2).map(|p| node(&p[0], &p[1])).collect();
         }
         assert_eq!(variable_depth_fold_root(&leaves).unwrap(), level[0]);
         assert_eq!(variable_geometry(1024), (10, 1024));

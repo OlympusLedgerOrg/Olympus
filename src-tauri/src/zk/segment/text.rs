@@ -21,11 +21,10 @@
 //! `segment_id` as 4 big-endian bytes, so the producer's generic revealed-
 //! blinding re-derivation works without a format branch.
 
-use olympus_crypto::redaction::redaction_leaf_for_segment;
+use olympus_crypto::redaction_v4::leaf_for_segment;
 #[cfg(test)]
-use olympus_crypto::redaction::{content_scalar, derive_blinding, redaction_leaf};
+use olympus_crypto::redaction_v4::{commitment, content_digest, derive_blinding, leaf as v4_leaf};
 
-use crate::zk::chunk::fr_to_hex;
 use crate::zk::segment::{
     variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_REDACTION_SEGMENTS,
@@ -156,10 +155,10 @@ impl Segmenter for TextSegmenter {
         let mut leaves = Vec::new();
         for (block_idx, &(start, end, block_line_count)) in blocks.iter().enumerate() {
             let segment_id = block_idx as u32;
-            let id_be = segment_id.to_be_bytes();
+            let seg_id: u32 = segment_id;
 
-            let leaf_fr = redaction_leaf_for_segment(
-                &id_be,
+            let leaf_fr = leaf_for_segment(
+                seg_id,
                 &bytes[start..end],
                 blind_secret,
                 content_hash.as_bytes(),
@@ -181,7 +180,7 @@ impl Segmenter for TextSegmenter {
                 generation: 0,
                 byte_offset: start as u64,
                 byte_length: (end - start) as u64,
-                leaf_hex: fr_to_hex(leaf_fr),
+                leaf_hex: hex::encode(leaf_fr),
             });
         }
 
@@ -202,7 +201,7 @@ impl Segmenter for TextSegmenter {
         Ok(SegmentManifest {
             format: SegmentFormat::TextLine,
             segments,
-            original_root_hex: fr_to_hex(root),
+            original_root_hex: hex::encode(root),
             tree_depth,
             max_leaves,
         })
@@ -380,12 +379,12 @@ mod tests {
             if seg.segment_id == 1 {
                 continue; // redacted — its bytes are gone by design
             }
-            let id_be = seg.segment_id.to_be_bytes();
+            let seg_id: u32 = seg.segment_id;
             let s = span.artifact_offset as usize;
             let e = s + span.artifact_length as usize;
-            let content = content_scalar(&id_be, &redacted[s..e]);
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = fr_to_hex(redaction_leaf(&content, &blinding).unwrap());
+            let content = content_digest(seg_id, &redacted[s..e]);
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(leaf, seg.leaf_hex, "revealed leaf recomputes from artifact");
         }
     }
@@ -428,11 +427,11 @@ mod tests {
                 assert_eq!(&artifact[s..e], REDACTION_TEXT_TOKEN);
                 continue; // leaf_hex is authoritative, original bytes are gone
             }
-            let id_be = seg.segment_id.to_be_bytes();
+            let seg_id: u32 = seg.segment_id;
             // text-line content_bytes = the raw slice.
-            let content = content_scalar(&id_be, &artifact[s..e]);
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = fr_to_hex(redaction_leaf(&content, &blinding).unwrap());
+            let content = content_digest(seg_id, &artifact[s..e]);
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
                 "revealed leaf recomputes from artifact span"
@@ -465,27 +464,27 @@ mod tests {
 
         let mut leaves = Vec::with_capacity(m.segments.len());
         for (seg, span) in m.segments.iter().zip(&spans) {
-            let id_be = seg.segment_id.to_be_bytes();
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
+            let seg_id: u32 = seg.segment_id;
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
             let content = if seg.segment_id == 1 {
                 // Redacted: the artifact no longer holds its bytes, so recompute
                 // the committed leaf from the ORIGINAL block (the value the bundle
                 // carries as `leaf_hex`).
                 let s = seg.byte_offset as usize;
                 let e = s + seg.byte_length as usize;
-                content_scalar(&id_be, &doc[s..e])
+                content_digest(seg_id, &doc[s..e])
             } else {
                 // Revealed: recompute from the ARTIFACT span — this is what a
                 // recipient does, and it must match the committed leaf.
                 let s = span.artifact_offset as usize;
                 let e = s + span.artifact_length as usize;
-                content_scalar(&id_be, &artifact[s..e])
+                content_digest(seg_id, &artifact[s..e])
             };
-            leaves.push(redaction_leaf(&content, &blinding).unwrap());
+            leaves.push(v4_leaf(&commitment(&content, &blinding)));
         }
         let root = variable_depth_fold_root(&leaves).unwrap();
         assert_eq!(
-            fr_to_hex(root),
+            hex::encode(root),
             m.original_root_hex,
             "artifact + committed redacted leaf fold back to the on-ledger root"
         );

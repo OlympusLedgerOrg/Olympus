@@ -72,9 +72,8 @@ mod tests {
     }
 }
 
-/// The BN254 scalar field modulus as a `BigUint`, for the V3 bundle's
-/// canonical-range checks (`original_root` / `leaf_hex` / `recipient_id` must be
-/// `< r`).
+/// The BN254 scalar field modulus as a `BigUint`, for the bundle's
+/// `recipient_id` range check (`< r`).
 pub(crate) fn bn254_fr_modulus() -> num_bigint::BigUint {
     use ark_ff::{BigInteger, PrimeField};
     num_bigint::BigUint::from_bytes_be(&ark_bn254::Fr::MODULUS.to_bytes_be())
@@ -108,8 +107,8 @@ pub struct RedactionRedactResponse {
     /// and length differ from the upload while every revealed segment's leaf
     /// still recomputes from it.
     pub redacted_base64: String,
-    /// The ADR-0030 V3 signed-Merkle bundle bound to the artifact above.
-    pub bundle: crate::api::redaction::bundle_v3::V3Bundle,
+    /// The V4 signed-Merkle bundle (ADR-0030 shape, ADR-0048 step 7) bound to the artifact above.
+    pub bundle: crate::api::redaction::bundle_v4::V4Bundle,
 }
 
 #[derive(Serialize)]

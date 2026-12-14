@@ -21,11 +21,10 @@ use std::io::Read;
 use olympus_crypto::container::pdf as container_pdf;
 use olympus_crypto::container::pdf::EmittedObject;
 
-use olympus_crypto::redaction::redaction_leaf_for_segment;
+use olympus_crypto::redaction_v4::leaf_for_segment;
 #[cfg(test)]
-use olympus_crypto::redaction::{content_scalar, derive_blinding, redaction_leaf};
+use olympus_crypto::redaction_v4::{commitment, content_digest, derive_blinding, leaf as v4_leaf};
 
-use crate::zk::chunk::fr_to_hex;
 use crate::zk::segment::{
     variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_INFLATE, MAX_REDACTION_SEGMENTS,
@@ -1140,9 +1139,8 @@ impl Segmenter for ModernPdfSegmenter {
         let mut segments = Vec::with_capacity(bodies.len());
         let mut leaves = Vec::with_capacity(bodies.len());
         for (&obj_id, (generation, body)) in &bodies {
-            let id_be = obj_id.to_be_bytes();
-            let leaf_fr =
-                redaction_leaf_for_segment(&id_be, body, blind_secret, content_hash.as_bytes());
+            let seg_id: u32 = obj_id;
+            let leaf_fr = leaf_for_segment(seg_id, body, blind_secret, content_hash.as_bytes());
             leaves.push(leaf_fr);
             segments.push(Segment {
                 segment_id: obj_id,
@@ -1150,7 +1148,7 @@ impl Segmenter for ModernPdfSegmenter {
                 generation: *generation,
                 byte_offset: 0,
                 byte_length: body.len() as u64,
-                leaf_hex: fr_to_hex(leaf_fr),
+                leaf_hex: hex::encode(leaf_fr),
             });
         }
         // ADR-0030 §1 variable-depth fold over the real logical-object leaves.
@@ -1161,7 +1159,7 @@ impl Segmenter for ModernPdfSegmenter {
         Ok(SegmentManifest {
             format: SegmentFormat::PdfXrefStream,
             segments,
-            original_root_hex: fr_to_hex(root),
+            original_root_hex: hex::encode(root),
             tree_depth,
             max_leaves,
         })
@@ -1577,7 +1575,7 @@ mod tests {
             rebuilt.insert(s.obj_id, inner);
         }
         for seg in &m.segments {
-            let id_be = seg.segment_id.to_be_bytes();
+            let seg_id: u32 = seg.segment_id;
             let body = rebuilt
                 .get(&seg.segment_id)
                 .expect("object survives rebuild");
@@ -1585,9 +1583,9 @@ mod tests {
                 assert_eq!(body.as_slice(), b"null", "redacted object body destroyed");
                 continue;
             }
-            let content = content_scalar(&id_be, body);
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = fr_to_hex(redaction_leaf(&content, &blinding).unwrap());
+            let content = content_digest(seg_id, body);
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
                 "revealed object {} leaf recomputes",
@@ -1621,10 +1619,10 @@ mod tests {
                 assert_eq!(inner, b"null", "redacted object body is the null token");
                 continue;
             }
-            let id_be = seg.segment_id.to_be_bytes();
-            let content = content_scalar(&id_be, inner);
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = fr_to_hex(redaction_leaf(&content, &blinding).unwrap());
+            let seg_id: u32 = seg.segment_id;
+            let content = content_digest(seg_id, inner);
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
                 "revealed object {} leaf recomputes from artifact span",

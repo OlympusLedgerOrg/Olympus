@@ -3,7 +3,7 @@
 //!
 //! V3 redaction bundles are signed with `state.ingest_signing_key`
 //! (`OLYMPUS_INGEST_SIGNING_KEY`); the matching public key is what a recipient /
-//! auditor feeds into `bundle_v3::verify` (or the in-app `verifyRedactionBundleV3`)
+//! auditor feeds into `bundle_v4::verify` (or the in-app `verifyRedactionBundleV3`)
 //! to check the signature. The public key is, by definition, public — so this
 //! endpoint is **unauthenticated**, mirroring `/public/stats`, and lets the
 //! Redaction-audit UI pre-fill the trust anchor instead of requiring manual hex

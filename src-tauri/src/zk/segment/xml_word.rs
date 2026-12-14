@@ -42,11 +42,9 @@
 
 use std::collections::HashSet;
 
-use ark_bn254::Fr;
 use olympus_crypto::length_prefixed as lp;
-use olympus_crypto::redaction::redaction_leaf_for_segment;
+use olympus_crypto::redaction_v4::leaf_for_segment;
 
-use crate::zk::chunk::fr_to_hex;
 use crate::zk::pdf_describe::{SegmentDescription, WORD_TEXT_CHARS};
 use crate::zk::segment::{
     variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
@@ -394,11 +392,11 @@ impl Segmenter for XmlWordSegmenter {
         let n = words.len() + 1;
 
         let mut segments: Vec<Segment> = Vec::with_capacity(n);
-        let mut leaves: Vec<Fr> = Vec::with_capacity(n);
+        let mut leaves: Vec<[u8; 32]> = Vec::with_capacity(n);
         for (idx, &(start, end, line)) in words.iter().enumerate() {
             let segment_id = idx as u32;
-            let leaf = redaction_leaf_for_segment(
-                &segment_id.to_be_bytes(),
+            let leaf = leaf_for_segment(
+                segment_id,
                 &bytes[start..end],
                 blind_secret,
                 content_hash.as_bytes(),
@@ -410,7 +408,7 @@ impl Segmenter for XmlWordSegmenter {
                 generation: 0,
                 byte_offset: start as u64,
                 byte_length: (end - start) as u64,
-                leaf_hex: fr_to_hex(leaf),
+                leaf_hex: hex::encode(leaf),
             });
         }
 
@@ -420,8 +418,8 @@ impl Segmenter for XmlWordSegmenter {
         // inside the same elided span.
         let skeleton_id = words.len() as u32;
         let preimage = skeleton_preimage(bytes, &words);
-        let skeleton_leaf = redaction_leaf_for_segment(
-            &skeleton_id.to_be_bytes(),
+        let skeleton_leaf = leaf_for_segment(
+            skeleton_id,
             &preimage,
             blind_secret,
             content_hash.as_bytes(),
@@ -433,7 +431,7 @@ impl Segmenter for XmlWordSegmenter {
             generation: 0,
             byte_offset: 0,
             byte_length: bytes.len() as u64,
-            leaf_hex: fr_to_hex(skeleton_leaf),
+            leaf_hex: hex::encode(skeleton_leaf),
         });
 
         let root = variable_depth_fold_root(&leaves)?;
@@ -441,7 +439,7 @@ impl Segmenter for XmlWordSegmenter {
         Ok(SegmentManifest {
             format: SegmentFormat::XmlWord,
             segments,
-            original_root_hex: fr_to_hex(root),
+            original_root_hex: hex::encode(root),
             tree_depth,
             max_leaves,
         })
@@ -710,14 +708,14 @@ mod tests {
         let artifact_words = scan_word_spans(&artifact).expect("artifact still parses");
         assert_eq!(artifact_words.len(), n - 1, "the token is a word too");
         let preimage = skeleton_preimage(&artifact, &artifact_words);
-        let recomputed = redaction_leaf_for_segment(
-            &((n - 1) as u32).to_be_bytes(),
+        let recomputed = leaf_for_segment(
+            (n - 1) as u32,
             &preimage,
             SECRET,
             blake3::hash(doc).as_bytes(),
         );
         assert_eq!(
-            fr_to_hex(recomputed),
+            hex::encode(recomputed),
             m.segments[n - 1].leaf_hex,
             "skeleton leaf committed at ingest must reproduce from the redacted artifact"
         );
@@ -730,13 +728,13 @@ mod tests {
         // (that would make the redaction reveal the token as if it were content).
         let doc = b"<r>alpha beta</r>";
         let m = XmlWordSegmenter.extract(doc, SECRET).unwrap();
-        let token_leaf = redaction_leaf_for_segment(
-            &0u32.to_be_bytes(),
+        let token_leaf = leaf_for_segment(
+            0u32,
             REDACTED_XML_WORD,
             SECRET,
             blake3::hash(doc).as_bytes(),
         );
-        assert_ne!(m.segments[0].leaf_hex, fr_to_hex(token_leaf));
+        assert_ne!(m.segments[0].leaf_hex, hex::encode(token_leaf));
     }
 
     #[test]

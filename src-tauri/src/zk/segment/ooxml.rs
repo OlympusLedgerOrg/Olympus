@@ -35,12 +35,11 @@ use std::io::{Cursor, Read};
 
 use olympus_crypto::container::ooxml as container_ooxml;
 use olympus_crypto::length_prefixed as lp;
-use olympus_crypto::redaction::redaction_leaf_for_segment;
+use olympus_crypto::redaction_v4::leaf_for_segment;
 #[cfg(test)]
-use olympus_crypto::redaction::{content_scalar, derive_blinding, redaction_leaf};
+use olympus_crypto::redaction_v4::{commitment, content_digest, derive_blinding, leaf as v4_leaf};
 use zeroize::Zeroizing;
 
-use crate::zk::chunk::fr_to_hex;
 use crate::zk::segment::{
     variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_INFLATE,
@@ -372,10 +371,10 @@ impl Segmenter for OoxmlSegmenter {
         let mut leaves = Vec::with_capacity(parts.len());
         for (idx, (name, payload)) in parts.iter().enumerate() {
             let segment_id = idx as u32;
-            let id_be = segment_id.to_be_bytes();
+            let seg_id: u32 = segment_id;
             let content_bytes = Zeroizing::new(part_content_bytes(name, payload));
-            let leaf_fr = redaction_leaf_for_segment(
-                &id_be,
+            let leaf_fr = leaf_for_segment(
+                seg_id,
                 &content_bytes,
                 blind_secret,
                 content_hash.as_bytes(),
@@ -390,7 +389,7 @@ impl Segmenter for OoxmlSegmenter {
                 // payload size for the producer UI.
                 byte_offset: 0,
                 byte_length: payload.len() as u64,
-                leaf_hex: fr_to_hex(leaf_fr),
+                leaf_hex: hex::encode(leaf_fr),
             });
         }
 
@@ -402,7 +401,7 @@ impl Segmenter for OoxmlSegmenter {
         Ok(SegmentManifest {
             format: SegmentFormat::OoxmlPart,
             segments,
-            original_root_hex: fr_to_hex(root),
+            original_root_hex: hex::encode(root),
             tree_depth,
             max_leaves,
         })
@@ -604,10 +603,10 @@ mod tests {
                 continue;
             }
             // Revealed parts recompute their committed leaf from the artifact.
-            let id_be = seg.segment_id.to_be_bytes();
-            let content = content_scalar(&id_be, &part_content_bytes(name, payload));
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = fr_to_hex(redaction_leaf(&content, &blinding).unwrap());
+            let seg_id: u32 = seg.segment_id;
+            let content = content_digest(seg_id, &part_content_bytes(name, payload));
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(leaf, seg.leaf_hex, "revealed part leaf recomputes");
         }
     }
@@ -681,11 +680,11 @@ mod tests {
                 );
                 continue;
             }
-            let id_be = seg.segment_id.to_be_bytes();
+            let seg_id: u32 = seg.segment_id;
             // ooxml-part content_bytes = lp(label) || payload.
-            let content = content_scalar(&id_be, &part_content_bytes(name, payload));
-            let blinding = derive_blinding(SECRET, content_hash.as_bytes(), &id_be);
-            let leaf = fr_to_hex(redaction_leaf(&content, &blinding).unwrap());
+            let content = content_digest(seg_id, &part_content_bytes(name, payload));
+            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
                 "revealed part leaf recomputes from data span"

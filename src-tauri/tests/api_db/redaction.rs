@@ -4,7 +4,7 @@
 //! * `POST /redaction/redact` (auth) — auth/scope gating + the cheap input
 //!   guards (invalid base64, unknown document). The full bundle-assembly path
 //!   is NOT exercised here (it needs a committed object manifest + the blind /
-//!   signing keys, covered by the `zk::segment` + `bundle_v3` unit suites);
+//!   signing keys, covered by the `zk::segment` + `bundle_v4` unit suites);
 //!   these pin the cheap guards. The Groth16 `/redaction/issue` endpoint was
 //!   retired in ADR-0030 (no recipient-verifiable artifact); the chunk-era
 //!   `/redaction/link` endpoint was removed earlier in ADR-0026.
@@ -786,7 +786,7 @@ async fn redacting_a_page_word_hides_only_that_word() {
         .find(|segment| segment.segment_id == secret_id)
         .expect("clicked segment is in the bundle");
     assert!(clicked.redacted);
-    assert!(clicked.blinding_decimal.is_none());
+    assert!(clicked.blinding_hex.is_none());
     let start = clicked.artifact_offset as usize;
     let end = start + clicked.artifact_length as usize;
     assert_eq!(&artifact[start..end], b"REDACTED");
