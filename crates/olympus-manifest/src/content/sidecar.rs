@@ -245,6 +245,22 @@ impl Sidecar {
         sidecar.matches_header(header)?;
         Ok(sidecar)
     }
+
+    /// Load a sidecar and bind it to an SLH-DSA-only header and the dataset
+    /// key pinned for `pq_key_id`. The sidecar has no signature of its own, so
+    /// it follows the header's suite.
+    pub fn load_authenticated_slh_dsa(
+        path: &Path,
+        header: &DatasetHeader,
+        envelope: &SignatureEnvelopeV3,
+        pq_key_id: &str,
+        trusted_pq_key: &[u8],
+    ) -> Result<Self, SidecarError> {
+        header.verify_slh_dsa(envelope, pq_key_id, trusted_pq_key)?;
+        let sidecar = Self::load(path)?;
+        sidecar.matches_header(header)?;
+        Ok(sidecar)
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +399,46 @@ mod tests {
                 &other_envelope,
                 "key",
                 &key.verifying_key().to_bytes()
+            ),
+            Err(SidecarError::Integrity)
+        ));
+    }
+
+    #[cfg(feature = "slh-dsa")]
+    #[test]
+    fn authenticated_load_follows_a_pq_only_header() {
+        use olympus_crypto::signature_envelope::SlhDsaSigningKey;
+        let sidecar = fixture();
+        let mut header = header_for(&sidecar);
+        header.suite = SignatureSuite::SlhDsaSha2_256s;
+        header.ed25519_key_id = String::new();
+        header.pq_key_id = "dataset-pq".into();
+        let key = SlhDsaSigningKey::from_seeds(&[0x31; 32], &[0x30; 32], &[0x33; 32]);
+        let envelope = header.sign_slh_dsa(&key, &[0x5a; 32]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("version.json");
+        sidecar.save_new(&path).unwrap();
+        let pin = key.public_key_bytes();
+        assert!(
+            Sidecar::load_authenticated_slh_dsa(&path, &header, &envelope, "dataset-pq", &pin)
+                .is_ok()
+        );
+        assert!(matches!(
+            Sidecar::load_authenticated_slh_dsa(&path, &header, &envelope, "other", &pin),
+            Err(SidecarError::Header(HeaderError::EnvelopeMismatch))
+        ));
+        // Why: a correctly signed header that does not describe this sidecar
+        // is refused by the content check, after the signature passes.
+        let mut changed = header.clone();
+        changed.rejected_count += 1;
+        let other_envelope = changed.sign_slh_dsa(&key, &[0x5a; 32]).unwrap();
+        assert!(matches!(
+            Sidecar::load_authenticated_slh_dsa(
+                &path,
+                &changed,
+                &other_envelope,
+                "dataset-pq",
+                &pin
             ),
             Err(SidecarError::Integrity)
         ));

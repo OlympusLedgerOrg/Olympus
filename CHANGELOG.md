@@ -15,6 +15,13 @@ All notable changes to the Olympus protocol are documented in this file.
   `verifiers/test_vectors/slh_dsa_sha2_256s_vectors.json`, checked by
   the Rust, JavaScript and Python tests, plus a fuzz seed. Nothing
   emits the suite yet.
+- **SLH-DSA-only dataset headers (ADR-0048 step 5).** With the new
+  `slh-dsa` feature, `olympus-manifest` signs a dataset header whose suite
+  is `slh-dsa-sha2-256s` with a dedicated dataset key
+  (`DatasetHeader::sign_slh_dsa`) and verifies it against the pinned key
+  (`verify_slh_dsa`, `Sidecar::load_authenticated_slh_dsa`). Such a header
+  carries an empty Ed25519 key id. Ed25519 and hybrid headers still verify
+  as before; the CLI does not emit the new suite yet.
 - **Checkpoint-quorum required mode + federation wire v7
   (checkpoint-quorum PR-5, migration `0077`).** Explicit
   `off`/`evidence`/`required` modes
