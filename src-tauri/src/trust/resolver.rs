@@ -38,10 +38,9 @@ fn system_clock() -> i64 {
         .as_secs() as i64
 }
 
-/// The trust resolver (ADR-0041 §9) over one Active format-2 snapshot. It
-/// answers in post-quantum keys, so it no longer implements the format-1
-/// `TrustResolver` trait, whose methods take Baby Jubjub keys; the methods
-/// below keep that trait's names and semantics. Cheap to clone (the
+/// The trust resolver (ADR-0041 §9) over one Active format-2 snapshot,
+/// answering in post-quantum keys. Its methods keep the names and semantics
+/// of the removed format-1 `TrustResolver` trait. Cheap to clone (the
 /// snapshot is behind an `Arc`), so it can live in `AppState`.
 #[derive(Clone)]
 pub struct SnapshotTrustResolver {

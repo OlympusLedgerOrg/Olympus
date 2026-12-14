@@ -86,17 +86,8 @@ pub mod trust_list;
 #[cfg(all(feature = "trust-list", feature = "slh-dsa"))]
 pub mod trust_approval;
 
-/// ADR-0041 serde JSON **storage** representation for trust-list snapshots
-/// and signed transition files. Storage only: the snapshot digest is always
-/// recomputed from `trust_list::canonical_snapshot_body` over the decoded
-/// value, never taken from JSON bytes — see the module docs. Gated on its
-/// own feature so the base `trust-list` feature keeps pulling no
-/// dependencies.
-#[cfg(feature = "trust-list-wire")]
-pub mod trust_wire;
-
 /// Storage form of V2 (post-quantum) trust-list snapshots and transition
-/// files (ADR-0041 amendment 1). Replaces `trust_wire` once consumers move.
+/// files (ADR-0041 amendment 1).
 #[cfg(feature = "trust-list-wire")]
 pub mod trust_wire_v2;
 
