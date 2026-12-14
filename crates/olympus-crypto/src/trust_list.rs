@@ -3,20 +3,14 @@
 
 //! ADR-0041 role-separated trust-list types + canonical encoders.
 //!
-//! Scope: steps 1–5 of the ADR's implementation plan (partially) — the
-//! protocol data model, its machine-checkable invariants, the normative
-//! deterministic encoders, the [`TrustResolver`] trait (step 5's API surface;
-//! the snapshot-backed implementation lives in `src-tauri`'s `trust` module),
-//! and — via the sibling `trust_wire` module (feature `trust-list-wire`) —
-//! the serde JSON *storage* shape for snapshots and signed transition files.
-//! The desktop runtime consumes [`TrustRole`] for role-scoped trusted-issuer
-//! resolution (`src-tauri`'s `api::trusted_issuers`) and persists/reconciles
-//! accepted transition chains (`src-tauri`'s `trust` module, ADR §3/§4/§6);
-//! trust-domain quorum verification lives in `src-tauri`'s `quorum::trust`.
-//! Snapshot state is **not** yet consulted by runtime trust decisions — the
-//! genesis/recovery CLI, mid-run activation scheduling, `ActiveSigners`, and
-//! consumer switchover (steps 6–7, 9–10, 12–14) are later steps, so until the
-//! genesis CLI lands the legacy env-list path remains the live trust source.
+//! Scope: the protocol data model, its machine-checkable invariants and the
+//! normative deterministic encoders. The serde JSON *storage* shape for
+//! snapshots and signed transition files is the sibling `trust_wire_v2`
+//! module (feature `trust-list-wire`), and SLH-DSA approval signatures are
+//! `trust_approval`. The desktop runtime consumes [`TrustRole`] for
+//! role-scoped trusted-issuer resolution (`src-tauri`'s
+//! `api::trusted_issuers`) and persists, reconciles and resolves accepted
+//! transition chains (`src-tauri`'s `trust` module, ADR §3/§4/§6/§9).
 //!
 //! ## Why the encoders live here
 //!
@@ -28,19 +22,17 @@
 //! domain-separated message constructors, not in a consumer crate. This
 //! module deliberately pulls **no new dependencies**: encoding is BLAKE3 over
 //! length-prefixed bytes, and public keys are carried as bytes rather than a
-//! curve or signature type, so offline verifiers can reproduce a digest
-//! without an arkworks/BJJ or SLH-DSA stack.
+//! signature type, so offline verifiers can reproduce a digest without an
+//! SLH-DSA stack.
 //!
-//! ## Formats
+//! ## Format
 //!
-//! Format 1 carries Baby Jubjub keys as canonical big-endian coordinate pairs
-//! ([`TrustPubKey`]). Format 2 (ADR-0041 amendment 1) carries
-//! SLH-DSA-SHA2-256s keys ([`PqPubKey`]) under the `…:V2` domains, with V1's
-//! framing otherwise unchanged. The key type fixes the format through the
-//! sealed [`TrustKey`] trait. One set of private generic encoders serves
-//! both: the format-1 functions keep their names and signatures, and each has
-//! a `_v2` twin, so V1's bytes and public API stay pinned. Amendment 1 deletes
-//! format 1 once its consumers move to format 2.
+//! Snapshots are format 2 (ADR-0041 amendment 1): SLH-DSA-SHA2-256s keys
+//! ([`PqPubKey`]) under the `OLY:TRUST:*:V2` domains. Format 1, which carried
+//! Baby Jubjub keys under the `…:V1` domains, has been removed (A1.7); the
+//! desktop refuses a stored format-1 snapshot by its `format_version`. The
+//! public functions keep their `_v2` names so that a reader never mistakes
+//! one for the removed format-1 function of the same stem.
 //!
 //! ## Encoding rules
 //!
@@ -82,15 +74,6 @@ macro_rules! wire_tagged {
     };
 }
 
-/// Domain prefix for the canonical trust-list snapshot digest (ADR-0041 §1).
-pub const TRUST_SNAPSHOT_V1_PREFIX: &[u8] = b"OLY:TRUST:SNAPSHOT:V1";
-/// Domain prefix for a routine trust-rotation approval (ADR-0041 §5).
-pub const TRUST_ROTATE_V1_PREFIX: &[u8] = b"OLY:TRUST:ROTATE:V1";
-/// Domain prefix for an offline role-scoped recovery approval (ADR-0041 §5/§7).
-pub const TRUST_RECOVER_V1_PREFIX: &[u8] = b"OLY:TRUST:RECOVER:V1";
-/// Domain prefix for a genesis approval (ADR-0041 §8).
-pub const TRUST_GENESIS_V1_PREFIX: &[u8] = b"OLY:TRUST:GENESIS:V1";
-
 /// Domain prefix for the V2 (post-quantum key) snapshot digest (ADR-0041
 /// amendment 1, A1.2).
 pub const TRUST_SNAPSHOT_V2_PREFIX: &[u8] = b"OLY:TRUST:SNAPSHOT:V2";
@@ -104,8 +87,6 @@ pub const TRUST_RECOVER_V2_PREFIX: &[u8] = b"OLY:TRUST:RECOVER:V2";
 /// FIPS 205 signing context.
 pub const TRUST_GENESIS_V2_PREFIX: &[u8] = b"OLY:TRUST:GENESIS:V2";
 
-/// The V1 (Baby Jubjub key) snapshot format version.
-pub const TRUST_SNAPSHOT_FORMAT_VERSION: u16 = 1;
 /// The V2 (post-quantum key) snapshot format version (amendment 1, A1.2).
 pub const TRUST_SNAPSHOT_FORMAT_VERSION_V2: u16 = 2;
 
@@ -168,59 +149,6 @@ impl TrustRole {
 }
 
 // ── Public keys ───────────────────────────────────────────────────────────
-
-/// The BN254 scalar-field modulus `r`, big-endian. Baby Jubjub point
-/// coordinates are elements of this field, so a canonical coordinate encoding
-/// is strictly less than it.
-const BN254_FR_MODULUS_BE: [u8; 32] = [
-    0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29, 0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
-    0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91, 0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
-];
-
-/// A Baby Jubjub public key as canonical 32-byte big-endian coordinates.
-///
-/// Carrying bytes rather than a curve point keeps this module dependency-free
-/// and lets an offline verifier recompute a digest without a field
-/// implementation.
-///
-/// **Canonicality matters for identity, not just tidiness.** Every key
-/// comparison in this module is a byte comparison — duplicate-issuer merging,
-/// the recovery-key-not-in-quorum check, and the digest itself. A coordinate
-/// encoded as `v + r` instead of `v` denotes the same field element but
-/// compares unequal, so a non-canonical encoding could smuggle a second
-/// "distinct" entry for a key that is really already present.
-/// [`TrustListSnapshotV1::validate`] therefore rejects any coordinate `>= r`.
-///
-/// Full **curve membership** (is this point actually on Baby Jubjub, and in
-/// the prime-order subgroup?) is deliberately NOT checked here — it needs
-/// field arithmetic this module intentionally avoids. That check remains the
-/// consumer's job, where the curve stack already lives (`src-tauri`'s existing
-/// BJJ validation). Range-canonicality is the part that is cheap and
-/// dependency-free to enforce at this boundary, and it is the part that
-/// affects digest agreement between conforming implementations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TrustPubKey {
-    pub x: [u8; 32],
-    pub y: [u8; 32],
-}
-
-impl TrustPubKey {
-    pub fn new(x: [u8; 32], y: [u8; 32]) -> Self {
-        Self { x, y }
-    }
-
-    /// True when both coordinates are canonical field encodings (`< r`).
-    ///
-    /// Does **not** assert curve membership — see the type's docs.
-    pub fn is_canonical(&self) -> bool {
-        fn lt_modulus(v: &[u8; 32]) -> bool {
-            // Big-endian lexicographic comparison IS numeric comparison for
-            // equal-width big-endian integers.
-            *v < BN254_FR_MODULUS_BE
-        }
-        lt_modulus(&self.x) && lt_modulus(&self.y)
-    }
-}
 
 /// A post-quantum trust-list key (ADR-0041 amendment 1, A1.1).
 ///
@@ -307,15 +235,14 @@ pub fn enc_pq_key(k: &PqPubKey) -> Vec<u8> {
 
 mod sealed {
     pub trait Sealed {}
-    impl Sealed for super::TrustPubKey {}
     impl Sealed for super::PqPubKey {}
 }
 
 /// A trust-list key type, which fixes the snapshot format it belongs to.
 ///
-/// Sealed: [`TrustPubKey`] is format 1 and [`PqPubKey`] is format 2. Each
-/// format has its own domains, so a V1 approval can never verify over a V2
-/// transition, and the two encodings never share a digest.
+/// Sealed, and [`PqPubKey`] (format 2) is the only implementation since
+/// format 1 was removed. The trait keeps a format's version, domains and key
+/// framing together, so a later format gets its own domains by construction.
 pub trait TrustKey: sealed::Sealed + Clone + Ord + Eq + std::hash::Hash + std::fmt::Debug {
     /// The `format_version` a snapshot over this key type must carry.
     const FORMAT_VERSION: u16;
@@ -327,22 +254,6 @@ pub trait TrustKey: sealed::Sealed + Clone + Ord + Eq + std::hash::Hash + std::f
     fn encode(&self) -> Vec<u8>;
     /// Reject a key whose encoding could break byte-wise identity.
     fn check(&self) -> Result<(), TrustListError>;
-}
-
-impl TrustKey for TrustPubKey {
-    const FORMAT_VERSION: u16 = TRUST_SNAPSHOT_FORMAT_VERSION;
-    const SNAPSHOT_PREFIX: &'static [u8] = TRUST_SNAPSHOT_V1_PREFIX;
-    const GENESIS_PREFIX: &'static [u8] = TRUST_GENESIS_V1_PREFIX;
-    fn encode(&self) -> Vec<u8> {
-        enc_pubkey(self)
-    }
-    fn check(&self) -> Result<(), TrustListError> {
-        if self.is_canonical() {
-            Ok(())
-        } else {
-            Err(TrustListError::NonCanonicalPubKey)
-        }
-    }
 }
 
 impl TrustKey for PqPubKey {
@@ -396,7 +307,7 @@ impl RotationPolicyProfile {
 
 /// An M-of-N approval policy for one role's routine rotations (ADR-0041 §2).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RotationPolicy<K = TrustPubKey> {
+pub struct RotationPolicy<K = PqPubKey> {
     pub profile: RotationPolicyProfile,
     pub signers: Vec<K>,
     pub threshold: u16,
@@ -407,7 +318,7 @@ pub struct RotationPolicy<K = TrustPubKey> {
 /// `init-genesis` and covered by a different domain-separated message, and
 /// conflating the two would let a genesis approval be read as a rotation policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GenesisApprovalPolicy<K = TrustPubKey> {
+pub struct GenesisApprovalPolicy<K = PqPubKey> {
     pub profile: RotationPolicyProfile,
     pub signers: Vec<K>,
     pub threshold: u16,
@@ -456,7 +367,7 @@ impl<K: TrustKey> GenesisApprovalPolicy<K> {
 /// One trusted issuer with its explicit role grants and mandatory validity
 /// window (ADR-0041 §1).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustedIssuerEntry<K = TrustPubKey> {
+pub struct TrustedIssuerEntry<K = PqPubKey> {
     pub pubkey: K,
     pub roles: BTreeSet<TrustRole>,
     pub valid_from: i64,
@@ -464,9 +375,9 @@ pub struct TrustedIssuerEntry<K = TrustPubKey> {
 }
 
 /// A signed, versioned trust-list snapshot (ADR-0041 §1). The key type fixes
-/// the format: see [`TrustListSnapshotV1`] and [`TrustListSnapshotV2`].
+/// the format; [`TrustListSnapshotV2`] is the only one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustListSnapshot<K = TrustPubKey> {
+pub struct TrustListSnapshot<K = PqPubKey> {
     pub format_version: u16,
     pub sequence: u64,
     pub issued_at: i64,
@@ -480,9 +391,6 @@ pub struct TrustListSnapshot<K = TrustPubKey> {
     pub recovery_keys: BTreeMap<TrustRole, K>,
 }
 
-/// A format-1 snapshot over Baby Jubjub keys (ADR-0041 §1): the same struct,
-/// re-exported under its earlier name so existing imports keep working.
-pub use self::TrustListSnapshot as TrustListSnapshotV1;
 /// A format-2 snapshot over post-quantum keys (ADR-0041 amendment 1, A1.2).
 pub type TrustListSnapshotV2 = TrustListSnapshot<PqPubKey>;
 
@@ -508,10 +416,7 @@ pub enum TrustListError {
     IssuerWindowOutOfBounds,
     #[error("duplicate issuer public key with conflicting non-role metadata is ambiguous")]
     AmbiguousDuplicateIssuer,
-    #[error(
-        "public key is not in canonical form: a format-1 coordinate >= the BN254 \
-         modulus r, or a format-2 key that is not a 64-byte slh-dsa-sha2-256s key"
-    )]
+    #[error("public key is not in canonical form: not a 64-byte slh-dsa-sha2-256s key")]
     NonCanonicalPubKey,
     #[error("active role {0} has no issuer whose validity window covers activation_at")]
     RoleNotCovered(&'static str),
@@ -564,9 +469,8 @@ impl<K: TrustKey> TrustListSnapshot<K> {
         }
 
         // Key gate first: every later check in this function compares keys
-        // BYTEWISE (duplicate merging, recovery-key membership), so a
-        // non-canonical V1 coordinate, or a V2 key of the wrong suite or
-        // length, would silently evade them.
+        // BYTEWISE (duplicate merging, recovery-key membership), so a key of
+        // the wrong suite or length would silently evade them.
         for entry in &self.entries {
             entry.pubkey.check()?;
         }
@@ -679,30 +583,19 @@ fn enc_bytes(v: &[u8]) -> Vec<u8> {
     length_prefixed(v)
 }
 
-fn enc_pubkey(k: &TrustPubKey) -> Vec<u8> {
-    let mut out = Vec::with_capacity(72);
-    out.extend_from_slice(&enc_bytes(&k.x));
-    out.extend_from_slice(&enc_bytes(&k.y));
-    out
-}
-
-/// Role order inside a canonical body. Format 1 keeps its frozen order, the
-/// discriminant order of [`TrustRole`]. Format 2 sorts roles by their canonical
+/// Role order inside a canonical body: roles sort by their canonical
 /// encoding `lp(wire_tag)` (A1.2), which puts the shorter `realm_authority`
-/// first and orders the rest by tag.
-fn ordered_roles<K: TrustKey>(roles: impl IntoIterator<Item = TrustRole>) -> Vec<TrustRole> {
+/// first and orders the rest by tag. It is not the discriminant order of
+/// [`TrustRole`].
+fn ordered_roles(roles: impl IntoIterator<Item = TrustRole>) -> Vec<TrustRole> {
     let mut roles: Vec<TrustRole> = roles.into_iter().collect();
-    if K::FORMAT_VERSION == TRUST_SNAPSHOT_FORMAT_VERSION {
-        roles.sort_unstable();
-    } else {
-        roles.sort_by_cached_key(|role| enc_bytes(role.wire_tag().as_bytes()));
-    }
+    roles.sort_by_cached_key(|role| enc_bytes(role.wire_tag().as_bytes()));
     roles
 }
 
-fn enc_roles<K: TrustKey>(roles: &BTreeSet<TrustRole>) -> Vec<u8> {
+fn enc_roles(roles: &BTreeSet<TrustRole>) -> Vec<u8> {
     let mut out = enc_u64(roles.len() as u64);
-    for role in ordered_roles::<K>(roles.iter().copied()) {
+    for role in ordered_roles(roles.iter().copied()) {
         out.extend_from_slice(&enc_bytes(role.wire_tag().as_bytes()));
     }
     out
@@ -745,7 +638,7 @@ fn enc_rotation_policy<K: TrustKey>(policy: &RotationPolicy<K>) -> Vec<u8> {
 
 fn enc_entry<K: TrustKey>(entry: &TrustedIssuerEntry<K>) -> Vec<u8> {
     let mut out = enc_bytes(&entry.pubkey.encode());
-    out.extend_from_slice(&enc_bytes(&enc_roles::<K>(&entry.roles)));
+    out.extend_from_slice(&enc_bytes(&enc_roles(&entry.roles)));
     out.extend_from_slice(&enc_i64(entry.valid_from));
     out.extend_from_slice(&enc_i64(entry.valid_until));
     out
@@ -772,25 +665,11 @@ fn canonical_snapshot_body_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> 
             .as_ref()
             .map_or(&[][..], |d| &d[..]),
     ));
-    out.extend_from_slice(&enc_bytes(&enc_roles::<K>(&snapshot.active_roles)));
+    out.extend_from_slice(&enc_bytes(&enc_roles(&snapshot.active_roles)));
 
-    let encoded_entries: Vec<Vec<u8>> = if K::FORMAT_VERSION == TRUST_SNAPSHOT_FORMAT_VERSION {
-        // Format 1's frozen entry order.
-        let mut entries: Vec<&TrustedIssuerEntry<K>> = snapshot.entries.iter().collect();
-        entries.sort_unstable_by(|a, b| {
-            a.pubkey
-                .cmp(&b.pubkey)
-                .then(a.valid_from.cmp(&b.valid_from))
-                .then(a.valid_until.cmp(&b.valid_until))
-                .then_with(|| a.roles.iter().cmp(b.roles.iter()))
-        });
-        entries.into_iter().map(enc_entry).collect()
-    } else {
-        // Format 2 sorts entries by their canonical encodings (A1.2).
-        let mut encoded: Vec<Vec<u8>> = snapshot.entries.iter().map(enc_entry).collect();
-        encoded.sort_unstable();
-        encoded
-    };
+    // Entries sort by their canonical encodings (A1.2).
+    let mut encoded_entries: Vec<Vec<u8>> = snapshot.entries.iter().map(enc_entry).collect();
+    encoded_entries.sort_unstable();
     let mut entries_buf = enc_u64(encoded_entries.len() as u64);
     for entry in &encoded_entries {
         entries_buf.extend_from_slice(&enc_bytes(entry));
@@ -798,7 +677,7 @@ fn canonical_snapshot_body_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> 
     out.extend_from_slice(&enc_bytes(&entries_buf));
 
     let mut policies_buf = enc_u64(snapshot.rotation_policies.len() as u64);
-    for role in ordered_roles::<K>(snapshot.rotation_policies.keys().copied()) {
+    for role in ordered_roles(snapshot.rotation_policies.keys().copied()) {
         policies_buf.extend_from_slice(&enc_bytes(role.wire_tag().as_bytes()));
         policies_buf.extend_from_slice(&enc_bytes(&enc_rotation_policy(
             &snapshot.rotation_policies[&role],
@@ -807,7 +686,7 @@ fn canonical_snapshot_body_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> 
     out.extend_from_slice(&enc_bytes(&policies_buf));
 
     let mut recovery_buf = enc_u64(snapshot.recovery_keys.len() as u64);
-    for role in ordered_roles::<K>(snapshot.recovery_keys.keys().copied()) {
+    for role in ordered_roles(snapshot.recovery_keys.keys().copied()) {
         recovery_buf.extend_from_slice(&enc_bytes(role.wire_tag().as_bytes()));
         recovery_buf.extend_from_slice(&enc_bytes(&snapshot.recovery_keys[&role].encode()));
     }
@@ -816,10 +695,8 @@ fn canonical_snapshot_body_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> 
     out
 }
 
-/// The canonical snapshot digest (ADR-0041 §1):
-/// `BLAKE3("OLY:TRUST:SNAPSHOT:V1" || canonical_snapshot_body)` for format 1
-/// and `BLAKE3("OLY:TRUST:SNAPSHOT:V2" || canonical_snapshot_body_v2)` for
-/// format 2 (amendment 1, A1.2).
+/// The canonical snapshot digest (ADR-0041 §1, amendment 1 A1.2):
+/// `BLAKE3("OLY:TRUST:SNAPSHOT:V2" || canonical_snapshot_body_v2)`.
 fn snapshot_digest_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(K::SNAPSHOT_PREFIX);
@@ -866,7 +743,7 @@ fn project_role_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>, role: TrustRol
 ///
 /// ```text
 /// BLAKE3(
-///   OLY:TRUST:GENESIS:V1 ||
+///   OLY:TRUST:GENESIS:V2 ||
 ///   lp(snapshot_digest) ||
 ///   lp(canonical_snapshot_body) ||
 ///   lp(canonical_genesis_approval_policy)
@@ -875,8 +752,6 @@ fn project_role_any<K: TrustKey>(snapshot: &TrustListSnapshot<K>, role: TrustRol
 ///
 /// Binding the full body *and* the approval policy is what makes an approval
 /// non-replayable onto another payload, signer set, profile, or threshold.
-///
-/// Format 2 uses the same layout under `OLY:TRUST:GENESIS:V2` (A1.3).
 fn genesis_approval_message_any<K: TrustKey>(
     snapshot: &TrustListSnapshot<K>,
     approval_policy: &GenesisApprovalPolicy<K>,
@@ -896,33 +771,18 @@ fn genesis_approval_message_any<K: TrustKey>(
     *hasher.finalize().as_bytes()
 }
 
-/// Canonical encoding of a format-1 [`GenesisApprovalPolicy`] (ADR-0041 §8's
-/// `canonical_genesis_approval_policy`).
-pub fn canonical_genesis_approval_policy(policy: &GenesisApprovalPolicy) -> Vec<u8> {
-    canonical_genesis_approval_policy_any(policy)
-}
-
-/// [`canonical_genesis_approval_policy`] for a format-2 policy (A1.3).
+/// Canonical encoding of a [`GenesisApprovalPolicy`] (ADR-0041 §8's
+/// `canonical_genesis_approval_policy`, amendment 1 A1.3).
 pub fn canonical_genesis_approval_policy_v2(policy: &GenesisApprovalPolicy<PqPubKey>) -> Vec<u8> {
     canonical_genesis_approval_policy_any(policy)
 }
 
-/// The normative format-1 `canonical_snapshot_body` (ADR-0041 §1). Issuer
-/// entries are emitted in canonical (sorted) order, so entry ordering is not
-/// protocol content.
-pub fn canonical_snapshot_body(snapshot: &TrustListSnapshotV1) -> Vec<u8> {
-    canonical_snapshot_body_any(snapshot)
-}
-
-/// `canonical_snapshot_body_v2` (amendment 1, A1.2): the format-1 layout with
-/// every key framed as `enc_pq_key`.
+/// The normative `canonical_snapshot_body_v2` (ADR-0041 §1, amendment 1
+/// A1.2), with every key framed as [`enc_pq_key`]. Issuer entries are
+/// emitted in canonical (sorted) order, so entry ordering is not protocol
+/// content.
 pub fn canonical_snapshot_body_v2(snapshot: &TrustListSnapshotV2) -> Vec<u8> {
     canonical_snapshot_body_any(snapshot)
-}
-
-/// `BLAKE3("OLY:TRUST:SNAPSHOT:V1" || canonical_snapshot_body)` (ADR-0041 §1).
-pub fn snapshot_digest(snapshot: &TrustListSnapshotV1) -> [u8; 32] {
-    snapshot_digest_any(snapshot)
 }
 
 /// `BLAKE3("OLY:TRUST:SNAPSHOT:V2" || canonical_snapshot_body_v2)` (A1.2).
@@ -930,23 +790,10 @@ pub fn snapshot_digest_v2(snapshot: &TrustListSnapshotV2) -> [u8; 32] {
     snapshot_digest_any(snapshot)
 }
 
-/// The canonical per-role projection `project(S, r)` of a format-1 snapshot
-/// (ADR-0041 §7). Compare these projections, not whole-entry bytes.
-pub fn project_role(snapshot: &TrustListSnapshotV1, role: TrustRole) -> Vec<u8> {
-    project_role_any(snapshot, role)
-}
-
-/// [`project_role`] for a format-2 snapshot (A1.2).
+/// The canonical per-role projection `project(S, r)` (ADR-0041 §7,
+/// amendment 1 A1.2). Compare these projections, not whole-entry bytes.
 pub fn project_role_v2(snapshot: &TrustListSnapshotV2, role: TrustRole) -> Vec<u8> {
     project_role_any(snapshot, role)
-}
-
-/// The format-1 genesis approval message (ADR-0041 §8).
-pub fn genesis_approval_message(
-    snapshot: &TrustListSnapshotV1,
-    approval_policy: &GenesisApprovalPolicy,
-) -> [u8; 32] {
-    genesis_approval_message_any(snapshot, approval_policy)
 }
 
 /// The format-2 genesis approval message: the §8 layout under
@@ -958,11 +805,11 @@ pub fn genesis_approval_message_v2(
     genesis_approval_message_any(snapshot, approval_policy)
 }
 
-/// The routine rotation approval message (ADR-0041 §5).
+/// The routine rotation approval message (ADR-0041 §5, amendment 1 A1.3).
 ///
 /// ```text
 /// BLAKE3(
-///   OLY:TRUST:ROTATE:V1 ||
+///   OLY:TRUST:ROTATE:V2 ||
 ///   lp(previous_snapshot_digest) || lp(next_snapshot_digest) ||
 ///   lp(previous_sequence_be64) || lp(next_sequence_be64) ||
 ///   lp(activation_at_be64)
@@ -972,25 +819,6 @@ pub fn genesis_approval_message_v2(
 /// Signatures bind the complete predecessor→successor transition (security
 /// invariant 5), so an approval cannot be replayed onto a different successor
 /// or a different activation time.
-pub fn trust_rotation_message(
-    previous_snapshot_digest: &[u8; 32],
-    next_snapshot_digest: &[u8; 32],
-    previous_sequence: u64,
-    next_sequence: u64,
-    activation_at: i64,
-) -> [u8; 32] {
-    rotation_message(
-        TRUST_ROTATE_V1_PREFIX,
-        previous_snapshot_digest,
-        next_snapshot_digest,
-        previous_sequence,
-        next_sequence,
-        activation_at,
-    )
-}
-
-/// The V2 rotation approval message: [`trust_rotation_message`]'s layout
-/// under `OLY:TRUST:ROTATE:V2`, over V2 snapshot digests (amendment 1, A1.3).
 pub fn trust_rotation_message_v2(
     previous_snapshot_digest: &[u8; 32],
     next_snapshot_digest: &[u8; 32],
@@ -1057,43 +885,21 @@ wire_tagged!(RecoveryReason,
     RecoveryReason::OperatorDirectedTest => "operator_directed_test",
 );
 
-/// The offline role-scoped recovery approval message (ADR-0041 §5/§7).
+/// The offline role-scoped recovery approval message (ADR-0041 §5/§7,
+/// amendment 1 A1.3).
 ///
 /// ```text
 /// BLAKE3(
-///   OLY:TRUST:RECOVER:V1 ||
+///   OLY:TRUST:RECOVER:V2 ||
 ///   lp(role) || lp(previous_snapshot_digest) || lp(recovery_snapshot_digest) ||
 ///   lp(previous_sequence_be64) || lp(next_sequence_be64) ||
 ///   lp(reason_code) || lp(activation_at_be64)
 /// )
 /// ```
 ///
-/// A separate domain from [`trust_rotation_message`], so a routine-rotation
+/// A separate domain from [`trust_rotation_message_v2`], so a routine-rotation
 /// approval can never be replayed as a recovery (or vice versa) even over the
 /// same transition.
-pub fn trust_recovery_message(
-    role: TrustRole,
-    previous_snapshot_digest: &[u8; 32],
-    recovery_snapshot_digest: &[u8; 32],
-    previous_sequence: u64,
-    next_sequence: u64,
-    reason: RecoveryReason,
-    activation_at: i64,
-) -> [u8; 32] {
-    recovery_message(
-        TRUST_RECOVER_V1_PREFIX,
-        role,
-        previous_snapshot_digest,
-        recovery_snapshot_digest,
-        previous_sequence,
-        next_sequence,
-        reason,
-        activation_at,
-    )
-}
-
-/// The V2 recovery approval message: [`trust_recovery_message`]'s layout
-/// under `OLY:TRUST:RECOVER:V2`, over V2 snapshot digests (amendment 1, A1.3).
 pub fn trust_recovery_message_v2(
     role: TrustRole,
     previous_snapshot_digest: &[u8; 32],
@@ -1228,72 +1034,24 @@ impl SigningPurpose {
 pub struct SignerActivationRecord {
     pub sequence: u64,
     pub purpose: SigningPurpose,
-    pub previous_pubkey: Option<TrustPubKey>,
-    pub next_pubkey: TrustPubKey,
+    pub previous_pubkey: Option<PqPubKey>,
+    pub next_pubkey: PqPubKey,
     pub trust_snapshot_sequence: u64,
     pub trust_snapshot_digest: [u8; 32],
     pub activated_at: i64,
-}
-
-// ── Runtime trust API (ADR-0041 §9) ───────────────────────────────────────
-
-/// Role-aware runtime trust queries over the current Active snapshot
-/// (ADR-0041 §9). Callers stop scanning a raw issuer `Vec` and instead ask
-/// the resolver a per-role question, so a key trusted for one role can never
-/// implicitly serve another (security invariant 1).
-///
-/// `at` is the **decision-time clock** unless a consumer's artifact format
-/// cryptographically binds its own timestamp; unsigned artifact timestamps
-/// must not be supplied as trust-decision time (ADR-0041 §9).
-///
-/// Implementations MUST fail closed on staleness (security invariant 18):
-/// once the backing Active snapshot exceeds the operator's configured maximum
-/// age — evaluated against the wall clock on **every** call, not once at load
-/// — `issuer_is_active_for` must return `false` and `active_issuers_for` must
-/// return no issuers, even while `expires_at` is still in the future. The
-/// trait lives here, next to the types it quantifies over, so an offline
-/// tool can implement it against a parsed snapshot without the desktop
-/// crate; the snapshot-backed runtime implementation lives in `src-tauri`'s
-/// `trust` module.
-pub trait TrustResolver {
-    /// True iff `pubkey` is granted `role` by the current snapshot and its
-    /// declared validity window covers `at` (`valid_from <= at < valid_until`),
-    /// `role` is in the snapshot's `active_roles`, and the snapshot itself is
-    /// fresh at the decision-time wall clock.
-    fn issuer_is_active_for(&self, pubkey: &TrustPubKey, role: TrustRole, at: i64) -> bool;
-
-    /// Every issuer entry granting `role` whose validity window covers `at`,
-    /// in canonical (entry) order. Empty when `role` is not active or the
-    /// snapshot is stale (fail closed — never a partial answer).
-    fn active_issuers_for(&self, role: TrustRole, at: i64) -> Vec<&TrustedIssuerEntry>;
-
-    /// The current snapshot's protocol sequence.
-    fn snapshot_sequence(&self) -> u64;
-
-    /// The current snapshot's canonical digest ([`snapshot_digest`]).
-    fn snapshot_digest(&self) -> [u8; 32];
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Deterministic CANONICAL test key: coordinates must be `< r`, so the
-    /// seed goes in the low bytes rather than filling all 32 (`[0xC8; 32]`
-    /// would exceed the BN254 modulus and be rejected by `validate`).
-    fn key(seed: u8) -> TrustPubKey {
-        let mut x = [0u8; 32];
-        let mut y = [0u8; 32];
-        x[30] = 0xA1;
-        x[31] = seed;
-        y[30] = 0xB2;
-        y[31] = seed;
-        TrustPubKey::new(x, y)
-    }
-
-    /// A syntactically well-formed but NON-canonical coordinate (`>= r`).
-    fn non_canonical_key() -> TrustPubKey {
-        TrustPubKey::new([0xFF; 32], [0xFF; 32])
+    /// Deterministic well-formed test key: the seed is the last byte, so
+    /// keys sort by seed.
+    fn key(seed: u8) -> PqPubKey {
+        let mut pk = [0u8; TRUST_PQ_PUBLIC_KEY_LEN];
+        pk[0] = 0xA1;
+        pk[TRUST_PQ_PUBLIC_KEY_LEN - 1] = seed;
+        PqPubKey::slh_dsa_sha2_256s(pk)
     }
 
     fn roles(list: &[TrustRole]) -> BTreeSet<TrustRole> {
@@ -1302,10 +1060,10 @@ mod tests {
 
     /// A minimal valid single-role snapshot: production policy (2-of-2), a
     /// distinct recovery key, one covering issuer.
-    fn snapshot() -> TrustListSnapshotV1 {
+    fn snapshot() -> TrustListSnapshotV2 {
         let role = TrustRole::CredentialAuthority;
-        TrustListSnapshotV1 {
-            format_version: 1,
+        TrustListSnapshotV2 {
+            format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
             sequence: 1,
             issued_at: 1_700_000_000,
             expires_at: 1_700_090_000,
@@ -1334,26 +1092,10 @@ mod tests {
         }
     }
 
-    // ── pinned vectors ────────────────────────────────────────────────────
-    //
-    // These pin the wire format. A change here is a protocol change: it must
-    // move every conforming implementation together (security invariant 15).
-
-    #[test]
-    fn snapshot_digest_is_pinned() {
-        assert_eq!(
-            hex::encode(snapshot_digest(&snapshot())),
-            "2f6d00eef00b0277fc444b06f29db45d9ec978523295c554a1fc10eb11c181d7"
-        );
-    }
-
-    #[test]
-    fn domain_prefixes_are_pinned() {
-        assert_eq!(TRUST_SNAPSHOT_V1_PREFIX, b"OLY:TRUST:SNAPSHOT:V1");
-        assert_eq!(TRUST_ROTATE_V1_PREFIX, b"OLY:TRUST:ROTATE:V1");
-        assert_eq!(TRUST_RECOVER_V1_PREFIX, b"OLY:TRUST:RECOVER:V1");
-        assert_eq!(TRUST_GENESIS_V1_PREFIX, b"OLY:TRUST:GENESIS:V1");
-    }
+    // The wire format itself is pinned by `tests/trust_list_v2_vectors.rs`
+    // against the shared vectors file. A change there is a protocol change:
+    // it must move every conforming implementation together (security
+    // invariant 15).
 
     #[test]
     fn role_and_reason_wire_tags_roundtrip() {
@@ -1451,11 +1193,11 @@ mod tests {
 
     #[test]
     fn snapshot_digest_binds_every_envelope_field() {
-        let base = snapshot_digest(&snapshot());
-        let mutate = |f: &dyn Fn(&mut TrustListSnapshotV1)| {
+        let base = snapshot_digest_v2(&snapshot());
+        let mutate = |f: &dyn Fn(&mut TrustListSnapshotV2)| {
             let mut s = snapshot();
             f(&mut s);
-            snapshot_digest(&s)
+            snapshot_digest_v2(&s)
         };
         assert_ne!(base, mutate(&|s| s.sequence = 2));
         assert_ne!(base, mutate(&|s| s.issued_at += 1));
@@ -1519,11 +1261,11 @@ mod tests {
             .unwrap()
             .signers
             .reverse();
-        assert_eq!(snapshot_digest(&a), snapshot_digest(&b));
+        assert_eq!(snapshot_digest_v2(&a), snapshot_digest_v2(&b));
 
         // Genesis approval policy is signed directly, so it needs the same
         // property.
-        let policy = |signers: Vec<TrustPubKey>| GenesisApprovalPolicy {
+        let policy = |signers: Vec<PqPubKey>| GenesisApprovalPolicy {
             profile: RotationPolicyProfile::Production,
             signers,
             threshold: 2,
@@ -1533,56 +1275,9 @@ mod tests {
         let mut reversed = ordered.clone();
         reversed.reverse();
         assert_eq!(
-            canonical_genesis_approval_policy(&policy(ordered)),
-            canonical_genesis_approval_policy(&policy(reversed))
+            canonical_genesis_approval_policy_v2(&policy(ordered)),
+            canonical_genesis_approval_policy_v2(&policy(reversed))
         );
-    }
-
-    #[test]
-    fn rejects_non_canonical_public_key_coordinates() {
-        // A coordinate >= r denotes a field element that is already
-        // representable canonically, so it would compare unequal to the very
-        // key it denotes — evading duplicate-merge and recovery-key checks.
-        assert!(key(1).is_canonical());
-        assert!(!non_canonical_key().is_canonical());
-        // BOTH coordinates must be canonical — pin each side independently, or
-        // an `&&` -> `||` slip would accept a key with one bad coordinate.
-        assert!(!TrustPubKey::new(non_canonical_key().x, key(1).y).is_canonical());
-        assert!(!TrustPubKey::new(key(1).x, non_canonical_key().y).is_canonical());
-
-        let mut issuer = snapshot();
-        issuer.entries[0].pubkey = non_canonical_key();
-        assert_eq!(
-            issuer.validate(None),
-            Err(TrustListError::NonCanonicalPubKey)
-        );
-
-        let mut signer = snapshot();
-        signer
-            .rotation_policies
-            .get_mut(&TrustRole::CredentialAuthority)
-            .unwrap()
-            .signers[0] = non_canonical_key();
-        assert_eq!(
-            signer.validate(None),
-            Err(TrustListError::NonCanonicalPubKey)
-        );
-
-        let mut recovery = snapshot();
-        recovery
-            .recovery_keys
-            .insert(TrustRole::CredentialAuthority, non_canonical_key());
-        assert_eq!(
-            recovery.validate(None),
-            Err(TrustListError::NonCanonicalPubKey)
-        );
-
-        // Exactly the modulus is out of range; modulus-1 is the largest legal
-        // coordinate.
-        let mut m = BN254_FR_MODULUS_BE;
-        assert!(!TrustPubKey::new(m, m).is_canonical());
-        m[31] -= 1;
-        assert!(TrustPubKey::new(m, m).is_canonical());
     }
 
     #[test]
@@ -1598,7 +1293,7 @@ mod tests {
         });
         let mut b = a.clone();
         b.entries.reverse();
-        assert_eq!(snapshot_digest(&a), snapshot_digest(&b));
+        assert_eq!(snapshot_digest_v2(&a), snapshot_digest_v2(&b));
     }
 
     #[test]
@@ -1606,7 +1301,10 @@ mod tests {
         // `None` must not collide with any present digest.
         let mut with_pred = snapshot();
         with_pred.previous_snapshot_digest = Some([0u8; 32]);
-        assert_ne!(snapshot_digest(&snapshot()), snapshot_digest(&with_pred));
+        assert_ne!(
+            snapshot_digest_v2(&snapshot()),
+            snapshot_digest_v2(&with_pred)
+        );
     }
 
     // ── per-role projection (ADR-0041 §7) ─────────────────────────────────
@@ -1624,126 +1322,59 @@ mod tests {
             .insert(TrustRole::CheckpointAuthority);
 
         assert_eq!(
-            project_role(&before, credential),
-            project_role(&after, credential),
+            project_role_v2(&before, credential),
+            project_role_v2(&after, credential),
             "unrelated role grant must not change the credential projection"
         );
         // ...while the snapshot digest DOES change (it covers full role sets).
-        assert_ne!(snapshot_digest(&before), snapshot_digest(&after));
+        assert_ne!(snapshot_digest_v2(&before), snapshot_digest_v2(&after));
     }
 
     #[test]
     fn projection_changes_when_the_role_itself_changes() {
         let role = TrustRole::CredentialAuthority;
-        let base = project_role(&snapshot(), role);
+        let base = project_role_v2(&snapshot(), role);
 
         let mut window = snapshot();
         window.entries[0].valid_until -= 1;
-        assert_ne!(base, project_role(&window, role));
+        assert_ne!(base, project_role_v2(&window, role));
 
         let mut policy = snapshot();
         policy.rotation_policies.get_mut(&role).unwrap().threshold = 1;
-        assert_ne!(base, project_role(&policy, role));
+        assert_ne!(base, project_role_v2(&policy, role));
 
         let mut recovery = snapshot();
         recovery.recovery_keys.insert(role, key(201));
-        assert_ne!(base, project_role(&recovery, role));
+        assert_ne!(base, project_role_v2(&recovery, role));
 
         let mut deactivated = snapshot();
         deactivated.active_roles.remove(&role);
-        assert_ne!(base, project_role(&deactivated, role));
+        assert_ne!(base, project_role_v2(&deactivated, role));
 
         let mut dropped = snapshot();
         dropped.entries[0].roles.remove(&role);
-        assert_ne!(base, project_role(&dropped, role));
+        assert_ne!(base, project_role_v2(&dropped, role));
     }
 
     #[test]
     fn projection_of_an_absent_role_is_stable_and_distinct() {
-        let a = project_role(&snapshot(), TrustRole::RealmAuthority);
-        let b = project_role(&snapshot(), TrustRole::FederationAuthority);
+        let a = project_role_v2(&snapshot(), TrustRole::RealmAuthority);
+        let b = project_role_v2(&snapshot(), TrustRole::FederationAuthority);
         assert_eq!(a, b, "two absent roles project identically (both empty)");
-        assert_ne!(a, project_role(&snapshot(), TrustRole::CredentialAuthority));
+        assert_ne!(
+            a,
+            project_role_v2(&snapshot(), TrustRole::CredentialAuthority)
+        );
     }
 
     // ── transition + genesis messages ─────────────────────────────────────
 
     #[test]
-    fn rotation_message_is_pinned_and_binds_the_whole_transition() {
-        let prev = [0x11u8; 32];
-        let next = [0x22u8; 32];
-        let base = trust_rotation_message(&prev, &next, 4, 5, 1_700_000_000);
-        assert_eq!(
-            hex::encode(base),
-            "28c24a9f51411e98c62561d5a0c694231fa475972ec84ec43f86302ecc3428b4"
-        );
-        assert_ne!(
-            base,
-            trust_rotation_message(&[0x99; 32], &next, 4, 5, 1_700_000_000)
-        );
-        assert_ne!(
-            base,
-            trust_rotation_message(&prev, &[0x99; 32], 4, 5, 1_700_000_000)
-        );
-        assert_ne!(
-            base,
-            trust_rotation_message(&prev, &next, 3, 5, 1_700_000_000)
-        );
-        assert_ne!(
-            base,
-            trust_rotation_message(&prev, &next, 4, 6, 1_700_000_000)
-        );
-        assert_ne!(
-            base,
-            trust_rotation_message(&prev, &next, 4, 5, 1_700_000_001)
-        );
-    }
-
-    /// Fixed inputs for the two message vectors below.
-    fn pinned_transition() -> ([u8; 32], [u8; 32]) {
-        ([0x11u8; 32], [0x22u8; 32])
-    }
-
-    #[test]
-    fn recovery_message_is_pinned() {
-        let (prev, next) = pinned_transition();
-        assert_eq!(
-            hex::encode(trust_recovery_message(
-                TrustRole::CredentialAuthority,
-                &prev,
-                &next,
-                4,
-                5,
-                RecoveryReason::QuorumCompromise,
-                1_700_000_000,
-            )),
-            "a0eae9becf2edc3e63950fdae651cc854bf70bc0ec371081d93177f3baaf4d82"
-        );
-    }
-
-    #[test]
-    fn genesis_approval_message_is_pinned() {
-        let policy = GenesisApprovalPolicy {
-            profile: RotationPolicyProfile::Production,
-            signers: {
-                let mut s = vec![key(20), key(21)];
-                s.sort_unstable();
-                s
-            },
-            threshold: 2,
-        };
-        assert_eq!(
-            hex::encode(genesis_approval_message(&snapshot(), &policy)),
-            "24e98b63689abbbc8def97a853474794bb18e759101a84792c2c67953f7d96c7"
-        );
-    }
-
-    #[test]
     fn recovery_message_is_domain_separated_from_rotation() {
         let prev = [0x11u8; 32];
         let next = [0x22u8; 32];
-        let rotate = trust_rotation_message(&prev, &next, 4, 5, 1_700_000_000);
-        let recover = trust_recovery_message(
+        let rotate = trust_rotation_message_v2(&prev, &next, 4, 5, 1_700_000_000);
+        let recover = trust_recovery_message_v2(
             TrustRole::CredentialAuthority,
             &prev,
             &next,
@@ -1762,8 +1393,9 @@ mod tests {
     fn recovery_message_binds_role_and_reason() {
         let prev = [0x11u8; 32];
         let next = [0x22u8; 32];
-        let msg =
-            |role, reason| trust_recovery_message(role, &prev, &next, 4, 5, reason, 1_700_000_000);
+        let msg = |role, reason| {
+            trust_recovery_message_v2(role, &prev, &next, 4, 5, reason, 1_700_000_000)
+        };
         let base = msg(
             TrustRole::CredentialAuthority,
             RecoveryReason::QuorumCompromise,
@@ -1793,21 +1425,21 @@ mod tests {
             },
             threshold: 2,
         };
-        let base = genesis_approval_message(&snapshot(), &policy);
+        let base = genesis_approval_message_v2(&snapshot(), &policy);
 
         // A changed snapshot body invalidates the approval.
         let mut other_snapshot = snapshot();
         other_snapshot.activation_at += 1;
-        assert_ne!(base, genesis_approval_message(&other_snapshot, &policy));
+        assert_ne!(base, genesis_approval_message_v2(&other_snapshot, &policy));
 
         // ...as does a changed threshold, profile, or signer set.
         let mut lower = policy.clone();
         lower.threshold = 1;
-        assert_ne!(base, genesis_approval_message(&snapshot(), &lower));
+        assert_ne!(base, genesis_approval_message_v2(&snapshot(), &lower));
 
         let mut profile = policy.clone();
         profile.profile = RotationPolicyProfile::LocalOnly;
-        assert_ne!(base, genesis_approval_message(&snapshot(), &profile));
+        assert_ne!(base, genesis_approval_message_v2(&snapshot(), &profile));
 
         let mut signers = policy.clone();
         signers.signers = {
@@ -1815,7 +1447,7 @@ mod tests {
             s.sort_unstable();
             s
         };
-        assert_ne!(base, genesis_approval_message(&snapshot(), &signers));
+        assert_ne!(base, genesis_approval_message_v2(&snapshot(), &signers));
     }
 
     // ── snapshot validation (ADR-0041 §1–2) ───────────────────────────────
@@ -1829,10 +1461,10 @@ mod tests {
     #[test]
     fn rejects_wrong_format_version() {
         let mut s = snapshot();
-        s.format_version = 2;
+        s.format_version = 3;
         assert_eq!(
             s.validate(None),
-            Err(TrustListError::UnsupportedFormatVersion(2))
+            Err(TrustListError::UnsupportedFormatVersion(3))
         );
     }
 
@@ -1995,7 +1627,7 @@ mod tests {
         // able to invoke recovery.
         let role = TrustRole::CredentialAuthority;
         let mut s = snapshot();
-        let quorum_member = s.rotation_policies[&role].signers[0];
+        let quorum_member = s.rotation_policies[&role].signers[0].clone();
         s.recovery_keys.insert(role, quorum_member);
         assert_eq!(
             s.validate(None),
@@ -2014,7 +1646,7 @@ mod tests {
             s.sort_unstable();
             s
         };
-        let policy = |profile, signers: Vec<TrustPubKey>, threshold| RotationPolicy {
+        let policy = |profile, signers: Vec<PqPubKey>, threshold| RotationPolicy {
             profile,
             signers,
             threshold,
@@ -2127,10 +1759,10 @@ mod v2_tests {
     }
 
     #[test]
-    fn v2_orders_roles_by_encoding_and_v1_keeps_its_order() {
+    fn roles_order_by_encoding_not_by_enum() {
         use TrustRole::*;
         assert_eq!(
-            ordered_roles::<PqPubKey>(TrustRole::ALL),
+            ordered_roles(TrustRole::ALL),
             vec![
                 RealmAuthority,
                 CeremonyCoordinator,
@@ -2140,10 +1772,7 @@ mod v2_tests {
                 RevocationAuthority,
             ]
         );
-        assert_eq!(
-            ordered_roles::<TrustPubKey>(TrustRole::ALL),
-            TrustRole::ALL.to_vec()
-        );
+        assert_ne!(ordered_roles(TrustRole::ALL), TrustRole::ALL.to_vec());
     }
 
     /// A multi-role snapshot: every role-bearing part of the V2 body follows
@@ -2184,8 +1813,9 @@ mod v2_tests {
         }
         // `active_roles`, then the issuer's role set.
         assert!(contains(&enc_bytes(&want_roles)));
-        assert_eq!(enc_roles::<PqPubKey>(&s.active_roles), want_roles);
-        assert_ne!(enc_roles::<TrustPubKey>(&s.active_roles), want_roles);
+        assert_eq!(enc_roles(&s.active_roles), want_roles);
+        // The test only means something if enum order would differ.
+        assert_ne!(s.active_roles.iter().copied().collect::<Vec<_>>(), want);
 
         let mut want_policies = enc_u64(want.len() as u64);
         let mut want_recovery = enc_u64(want.len() as u64);
@@ -2328,7 +1958,7 @@ mod v2_tests {
     #[test]
     fn a_v2_snapshot_must_say_format_2() {
         let mut s = snapshot();
-        s.format_version = TRUST_SNAPSHOT_FORMAT_VERSION;
+        s.format_version = 1;
         assert_eq!(
             s.validate(None),
             Err(TrustListError::UnsupportedFormatVersion(1))
@@ -2336,53 +1966,15 @@ mod v2_tests {
     }
 
     #[test]
-    fn a_v1_snapshot_must_not_say_format_2() {
-        let v1: TrustListSnapshotV1 = TrustListSnapshot {
-            format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
-            sequence: 1,
-            issued_at: 0,
-            expires_at: 10,
-            activation_at: 0,
-            previous_snapshot_digest: None,
-            active_roles: BTreeSet::new(),
-            entries: vec![],
-            rotation_policies: BTreeMap::new(),
-            recovery_keys: BTreeMap::new(),
-        };
-        assert_eq!(
-            v1.validate(None),
-            Err(TrustListError::UnsupportedFormatVersion(2))
-        );
-    }
-
-    #[test]
-    fn v2_domains_differ_from_v1() {
+    fn messages_and_digest_follow_the_documented_layout() {
         let (a, b) = ([1u8; 32], [2u8; 32]);
-        assert_ne!(
-            trust_rotation_message(&a, &b, 1, 2, 5),
-            trust_rotation_message_v2(&a, &b, 1, 2, 5)
-        );
-        assert_ne!(
-            trust_recovery_message(
-                TrustRole::CheckpointAuthority,
-                &a,
-                &b,
-                1,
-                2,
-                RecoveryReason::KeyLoss,
-                5
-            ),
-            trust_recovery_message_v2(
-                TrustRole::CheckpointAuthority,
-                &a,
-                &b,
-                1,
-                2,
-                RecoveryReason::KeyLoss,
-                5
-            )
-        );
-        // The V2 messages hash their own domain over V1's layout.
+        // The V2 domains are distinct from the removed V1 ones, so no
+        // archived format-1 approval can verify over a format-2 transition.
+        assert_ne!(TRUST_SNAPSHOT_V2_PREFIX, b"OLY:TRUST:SNAPSHOT:V1");
+        assert_ne!(TRUST_ROTATE_V2_PREFIX, b"OLY:TRUST:ROTATE:V1");
+        assert_ne!(TRUST_RECOVER_V2_PREFIX, b"OLY:TRUST:RECOVER:V1");
+        assert_ne!(TRUST_GENESIS_V2_PREFIX, b"OLY:TRUST:GENESIS:V1");
+        // The rotation message hashes its domain over the §5 layout.
         let mut h = blake3::Hasher::new();
         h.update(TRUST_ROTATE_V2_PREFIX);
         h.update(&length_prefixed(&a));

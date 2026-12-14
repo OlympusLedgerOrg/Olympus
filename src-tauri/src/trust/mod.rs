@@ -15,7 +15,7 @@
 //!   constraints, and append-only transition tables (migration `0063`;
 //!   [`store`]);
 //! * **step 5** — the snapshot-backed [`resolver::SnapshotTrustResolver`]
-//!   (the `TrustResolver` contract over format-2 keys), including the continuous
+//!   (ADR-0041 §9's resolver contract over format-2 keys), including the continuous
 //!   decision-time max-age check (security invariant 18);
 //! * **step 11 (subset)** — startup freshness, rollback, coverage,
 //!   policy-profile, and equivocation checks ([`store`]'s validation +

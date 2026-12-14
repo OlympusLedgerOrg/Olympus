@@ -231,6 +231,15 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Removed
 
+- **Format-1 (Baby Jubjub) trust lists (ADR-0041 amendment 1, A1.7).**
+  `olympus-crypto` 0.9.0 drops `trust_list::TrustPubKey`,
+  `TrustListSnapshotV1`, the `OLY:TRUST:*:V1` domains and their message and
+  digest functions, the `TrustResolver` trait and the `trust_wire` module;
+  the `_v2` functions and `trust_wire_v2` remain. The desktop drops the
+  Baby Jubjub trust quorum (`quorum::trust`). A stored format-1 snapshot is
+  already refused at startup. `GET /monitor/checkpoint-authorities` keeps
+  its `{x, y}` key shape.
+
 - **Groth16 database columns (ADR-0045, step 7).** Migration
   `0065_drop_groth16_columns.sql` drops `own_checkpoints` and
   `peer_checkpoints` `groth16_proof` / `public_signals`, `key_credentials`
