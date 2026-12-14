@@ -12,8 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use olympus_crypto::trust_list::{
-    canonical_genesis_approval_policy, canonical_snapshot_body, genesis_approval_message,
-    project_role, snapshot_digest, trust_recovery_message_v2, trust_rotation_message_v2,
+    canonical_genesis_approval_policy_v2, canonical_snapshot_body_v2, genesis_approval_message_v2,
+    project_role_v2, snapshot_digest_v2, trust_recovery_message_v2, trust_rotation_message_v2,
     GenesisApprovalPolicy, PqPubKey, RecoveryReason, RotationPolicy, RotationPolicyProfile,
     TrustListSnapshotV2, TrustRole, TrustedIssuerEntry, TRUST_GENESIS_V2_PREFIX,
     TRUST_PQ_PUBLIC_KEY_LEN, TRUST_PQ_SUITE, TRUST_RECOVER_V2_PREFIX, TRUST_ROTATE_V2_PREFIX,
@@ -140,12 +140,12 @@ fn snapshots_reproduce() {
         s.validate(None).unwrap_or_else(|e| panic!("{note}: {e}"));
         let want = &c["expected"];
         assert_eq!(
-            hex::encode(canonical_snapshot_body(&s)),
+            hex::encode(canonical_snapshot_body_v2(&s)),
             want["canonical_body_hex"].as_str().unwrap(),
             "{note} body"
         );
         assert_eq!(
-            hex::encode(snapshot_digest(&s)),
+            hex::encode(snapshot_digest_v2(&s)),
             want["digest_hex"].as_str().unwrap(),
             "{note} digest"
         );
@@ -153,7 +153,7 @@ fn snapshots_reproduce() {
         assert_eq!(projections.len(), TrustRole::ALL.len(), "{note}");
         for r in TrustRole::ALL {
             assert_eq!(
-                hex::encode(project_role(&s, r)),
+                hex::encode(project_role_v2(&s, r)),
                 projections[r.wire_tag()].as_str().unwrap(),
                 "{note} projection {}",
                 r.wire_tag()
@@ -165,7 +165,7 @@ fn snapshots_reproduce() {
     let next = snapshot(&cases[1]["snapshot"]);
     assert_eq!(
         next.previous_snapshot_digest,
-        Some(snapshot_digest(&genesis))
+        Some(snapshot_digest_v2(&genesis))
     );
 }
 
@@ -183,11 +183,11 @@ fn approval_messages_reproduce() {
         threshold,
     };
     assert_eq!(
-        hex::encode(canonical_genesis_approval_policy(&policy)),
+        hex::encode(canonical_genesis_approval_policy_v2(&policy)),
         g["canonical_policy_hex"].as_str().unwrap()
     );
     assert_eq!(
-        hex::encode(genesis_approval_message(&s, &policy)),
+        hex::encode(genesis_approval_message_v2(&s, &policy)),
         g["message_hex"].as_str().unwrap()
     );
 

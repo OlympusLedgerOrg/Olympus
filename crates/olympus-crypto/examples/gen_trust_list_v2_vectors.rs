@@ -18,8 +18,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use olympus_crypto::trust_list::{
-    canonical_genesis_approval_policy, canonical_snapshot_body, genesis_approval_message,
-    project_role, snapshot_digest, trust_recovery_message_v2, trust_rotation_message_v2,
+    canonical_genesis_approval_policy_v2, canonical_snapshot_body_v2, genesis_approval_message_v2,
+    project_role_v2, snapshot_digest_v2, trust_recovery_message_v2, trust_rotation_message_v2,
     GenesisApprovalPolicy, PqPubKey, RecoveryReason, RotationPolicy, RotationPolicyProfile,
     TrustListSnapshotV2, TrustRole, TrustedIssuerEntry, TRUST_GENESIS_V2_PREFIX,
     TRUST_PQ_PUBLIC_KEY_LEN, TRUST_PQ_SUITE, TRUST_RECOVER_V2_PREFIX, TRUST_ROTATE_V2_PREFIX,
@@ -85,10 +85,10 @@ fn snapshot_json(s: &TrustListSnapshotV2) -> Value {
 fn snapshot_outputs(s: &TrustListSnapshotV2) -> Value {
     s.validate(None).expect("vector snapshot must validate");
     json!({
-        "canonical_body_hex": hex::encode(canonical_snapshot_body(s)),
-        "digest_hex": hex::encode(snapshot_digest(s)),
+        "canonical_body_hex": hex::encode(canonical_snapshot_body_v2(s)),
+        "digest_hex": hex::encode(snapshot_digest_v2(s)),
         "projections_hex": TrustRole::ALL.iter().map(|r| {
-            (r.wire_tag().to_owned(), hex::encode(project_role(s, *r)))
+            (r.wire_tag().to_owned(), hex::encode(project_role_v2(s, *r)))
         }).collect::<BTreeMap<_, _>>(),
     })
 }
@@ -150,7 +150,7 @@ fn successor(prev: &TrustListSnapshotV2) -> TrustListSnapshotV2 {
     next.issued_at = 1_765_100_000;
     next.activation_at = 1_765_100_600;
     next.expires_at = 1_765_704_800;
-    next.previous_snapshot_digest = Some(snapshot_digest(prev));
+    next.previous_snapshot_digest = Some(snapshot_digest_v2(prev));
     next.entries = vec![
         TrustedIssuerEntry {
             pubkey: key("issuer-a"),
@@ -174,8 +174,8 @@ fn successor(prev: &TrustListSnapshotV2) -> TrustListSnapshotV2 {
 fn main() {
     let g = genesis();
     let n = successor(&g);
-    let g_digest = snapshot_digest(&g);
-    let n_digest = snapshot_digest(&n);
+    let g_digest = snapshot_digest_v2(&g);
+    let n_digest = snapshot_digest_v2(&n);
 
     let genesis_policy = GenesisApprovalPolicy {
         profile: RotationPolicyProfile::Production,
@@ -203,8 +203,8 @@ fn main() {
         "genesis_approval": {
             "snapshot_index": 0,
             "policy": policy_json(genesis_policy.profile, &genesis_policy.signers, genesis_policy.threshold),
-            "canonical_policy_hex": hex::encode(canonical_genesis_approval_policy(&genesis_policy)),
-            "message_hex": hex::encode(genesis_approval_message(&g, &genesis_policy)),
+            "canonical_policy_hex": hex::encode(canonical_genesis_approval_policy_v2(&genesis_policy)),
+            "message_hex": hex::encode(genesis_approval_message_v2(&g, &genesis_policy)),
         },
         "rotation_approval": {
             "previous_snapshot_digest_hex": hex::encode(g_digest),
