@@ -199,9 +199,19 @@ use sqlx::postgres::PgConnection;
 /// PostgreSQL 15.16 over the migration set applied with sqlx's migrator; the
 /// control run (0076 applied, 0077 absent) reproduced the 0076 result
 /// `f445121cd58c4d9e8d87d54d81be8dcb9273fd380c3bece529ba17e767176bde`
-/// (821 rows) exactly.
+/// (821 rows) exactly. The 0077 result was
+/// `e20bcd39005c20269bd52891c6fce4bc71a670126f05310fd698c50fe969e1ce`
+/// (829 rows).
+///
+/// Regenerated 2026-12-14 for `0078_api_key_epoch_2` (ADR-0048 step 6). It
+/// adds `api_keys.key_epoch` and `api_keys.sbt_holder` with three CHECKs and
+/// drops `bjj_pubkey_x`, `bjj_pubkey_y` and `ix_api_keys_bjj_pubkey` — 829
+/// inventory rows before, 831 after. Run with the documented helper on
+/// PostgreSQL 16 over the migration set applied with sqlx's migrator; the
+/// control run (0077 applied, 0078 absent) reproduced the 0077 result above
+/// exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "e20bcd39005c20269bd52891c6fce4bc71a670126f05310fd698c50fe969e1ce";
+    "9de54cc7c64e016eb9bbd08fa910954fd93b66cd4be19f5091578797ad8b6817";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

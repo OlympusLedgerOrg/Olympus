@@ -207,13 +207,15 @@ async fn main() {
 
         // One-shot bootstrap secrets: the desktop forwards these to the UI via
         // an IPC command. Headless has no UI, so log a one-line pointer (never
-        // the secret itself) — the operator already supplied or can re-derive
-        // the system key from the persisted BJJ authority.
+        // the secret itself). The system API key cannot be re-derived
+        // (ADR-0048 step 6); a headless operator mints keys through the
+        // `x-admin-key`-gated admin routes instead.
         if !br.freshly_generated.is_empty() {
             eprintln!(
                 "[olympus-server] bootstrap minted fresh secrets on this DB \
-                 (system API key + BJJ authority). Derive the API key from the \
-                 persisted BJJ key via derive_api_key_from_bjj if you need it."
+                 (system API key and/or BJJ authority). The system API key is not \
+                 printed and cannot be re-derived; mint an API key with \
+                 POST /admin/users/{{user_id}}/keys and the x-admin-key header."
             );
         }
     } else {
