@@ -88,7 +88,9 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir "$work/tarball"
-tar -xzf "$tarball" -C "$work/tarball"
+# Read the archive from stdin: GNU tar takes a "C:" in a file argument for a
+# remote host, which breaks the stub-tool test on Windows runners.
+tar -xzf - -C "$work/tarball" <"$tarball"
 tarball_app="$(only_one ".app in $(basename "$tarball")" "$work/tarball"/*.app)"
 verify_app "$tarball_app" "$(basename "$tarball")"
 
