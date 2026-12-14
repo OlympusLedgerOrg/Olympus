@@ -29,6 +29,13 @@
 //! failure, so `history` is not a guaranteed-complete record — even the
 //! live key returned above can be absent from it; see the doc comment on
 //! `IssuerKeyResponse::history` for the exact caller-facing contract.
+//!
+//! ADR-0048 step 5: the response also carries the SLH-DSA-SHA2-256s
+//! redaction issuer key that will sign V5 bundles (`slhDsa`, `null` when none
+//! is loaded) and every redaction key this node pins in
+//! `OLYMPUS_REDACTION_PQ_TRUSTED_KEYS`, current and retired
+//! (`slhDsaTrustedKeys`). The same trust note applies: these are
+//! self-reported convenience anchors.
 
 use axum::{extract::State, http::StatusCode, Json};
 use ed25519_dalek::SigningKey;
@@ -73,6 +80,34 @@ pub struct IssuerKeyResponse {
     /// have failed", never as "no prior keys existed" or "this cannot be
     /// the active key".
     pub history: Vec<IssuerKeyHistoryEntry>,
+    /// This node's SLH-DSA redaction issuer key, or `null` when none is
+    /// loaded (production without `OLYMPUS_REDACTION_PQ_KEY_FILE`).
+    pub slh_dsa: Option<IssuerPqKey>,
+    /// Every redaction issuer key this node pins, current and retired,
+    /// sorted by key ID. Includes [`Self::slh_dsa`] when it is present.
+    pub slh_dsa_trusted_keys: Vec<IssuerPqKey>,
+}
+
+/// One SLH-DSA-SHA2-256s redaction issuer key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuerPqKey {
+    /// Always `slh-dsa-sha2-256s`.
+    pub suite: &'static str,
+    /// `BLAKE3("OLY:REDACTION:PQ:KEY:V1" || public_key)`, lowercase hex.
+    pub key_id_hex: String,
+    /// The 64-byte FIPS 205 public key, lowercase hex.
+    pub public_key_hex: String,
+}
+
+impl IssuerPqKey {
+    fn new(key_id: &[u8; 32], public_key: &[u8]) -> Self {
+        Self {
+            suite: olympus_crypto::redaction_v5::REDACTION_PQ_SUITE,
+            key_id_hex: hex::encode(key_id),
+            public_key_hex: hex::encode(public_key),
+        }
+    }
 }
 
 /// Return the Ed25519 public key matching the bundle signing key, plus its
@@ -101,9 +136,28 @@ pub async fn get_issuer_key(
         None => Vec::new(),
     };
 
+    let local = state
+        .redaction_pq_key
+        .as_deref()
+        .and_then(super::pq::public_key_of);
+    let slh_dsa_trusted_keys = super::pq::trusted_keys(local.as_ref().map(|(pk, _)| pk))
+        .map_err(|e| {
+            tracing::error!("get_issuer_key: {e}");
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "OLYMPUS_REDACTION_PQ_TRUSTED_KEYS is invalid; see the server log.",
+            )
+        })?
+        .iter()
+        .map(|(key_id, public_key)| IssuerPqKey::new(key_id, public_key))
+        .collect();
+    let slh_dsa = local.map(|(public_key, key_id)| IssuerPqKey::new(&key_id, &public_key));
+
     Ok(Json(IssuerKeyResponse {
         ed25519_pubkey_hex,
         history,
+        slh_dsa,
+        slh_dsa_trusted_keys,
     }))
 }
 
@@ -155,6 +209,33 @@ mod tests {
         let expected = hex::encode(SigningKey::from_bytes(&seed).verifying_key().to_bytes());
         assert_eq!(body.ed25519_pubkey_hex, expected);
         assert_eq!(body.ed25519_pubkey_hex.len(), 64);
+    }
+
+    #[tokio::test]
+    async fn serves_the_slh_dsa_key_and_its_pin() {
+        use olympus_crypto::redaction_v5::redaction_pq_key_id;
+        use olympus_crypto::signature_envelope::SlhDsaSigningKey;
+
+        let mut state = AppState::new(None);
+        state.ingest_signing_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new([5u8; 32])));
+        let Json(body) = get_issuer_key(State(state.clone()))
+            .await
+            .expect("an Ed25519 key alone still answers");
+        assert_eq!(body.slh_dsa, None);
+
+        let key = SlhDsaSigningKey::from_seeds(&[4; 32], &[5; 32], &[6; 32]);
+        let public_key: [u8; 64] = key.public_key_bytes().try_into().unwrap();
+        state.redaction_pq_key = Some(std::sync::Arc::new(key));
+        let Json(body) = get_issuer_key(State(state))
+            .await
+            .expect("must return both keys");
+        let expected = IssuerPqKey {
+            suite: "slh-dsa-sha2-256s",
+            key_id_hex: hex::encode(redaction_pq_key_id(&public_key)),
+            public_key_hex: hex::encode(public_key),
+        };
+        assert_eq!(body.slh_dsa.as_ref(), Some(&expected));
+        assert!(body.slh_dsa_trusted_keys.contains(&expected));
     }
 
     #[tokio::test]

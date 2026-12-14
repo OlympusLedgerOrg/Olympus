@@ -38,6 +38,8 @@ mod describe;
 /// unit tests already use.
 pub mod issuer_key;
 mod manifest;
+/// ADR-0048 step 5: the SLH-DSA redaction issuer key and its pins.
+pub(crate) mod pq;
 /// `pub` so the producer→verifier round-trip gate can call `produce_bundle` —
 /// the shipping producer path with the secrets passed in — instead of standing
 /// up an `AppState` or re-implementing the assembly loop it is checking.
