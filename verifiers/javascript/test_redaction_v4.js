@@ -36,8 +36,15 @@ for (const f of v.folds) {
   assert.strictEqual(r.treeDepth(f.n), f.depth, `depth ${f.n}`);
   assert.strictEqual(hx(r.foldRoot(f.leaves.map(bytes))), f.root, `root ${f.n}`);
 }
-assert.throws(() => r.foldRoot([]), RangeError);
-assert.throws(() => r.foldRoot([new Uint8Array(32)]), RangeError);
+assert.throws(() => r.foldRoot([]), { name: "RangeError", message: /need at least 2/ });
+assert.throws(() => r.foldRoot([new Uint8Array(32)]), {
+  name: "RangeError",
+  message: /1 segment\(s\); need at least 2/,
+});
+assert.throws(() => r.foldRoot(new Array(r.MAX_SEGMENTS + 1).fill(new Uint8Array(32))), {
+  name: "RangeError",
+  message: /65537 segments exceed 65536/,
+});
 
 function replay(b) {
   const leaves = [];

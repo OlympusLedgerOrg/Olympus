@@ -55,10 +55,8 @@ pub async fn run(pool: &PgPool, app_identifier: Option<&str>) -> Option<Bootstra
         tracing::warn!("bootstrap: system user: {e}");
     }
 
-    // Order matters: the system API key is now DERIVED from the BJJ
-    // authority private key (see api/middleware/auth.rs::
-    // derive_api_key_from_bjj). So the BJJ key has to be loaded or
-    // generated first.
+    // The BJJ authority still has to load first: the bootstrap result that
+    // carries the one-time system API key to the UI is built around it.
     let bjj = match ensure_bjj_authority(pool, app_identifier).await {
         Ok(result) => Some(result),
         Err(e) => {
@@ -67,8 +65,8 @@ pub async fn run(pool: &PgPool, app_identifier: Option<&str>) -> Option<Bootstra
         }
     };
 
-    let freshly_minted_api = if let Some(ref b) = bjj {
-        match ensure_system_api_key(pool, &b.bjj_authority_key, &b.bjj_authority_pubkey).await {
+    let freshly_minted_api = if bjj.is_some() {
+        match ensure_system_api_key(pool).await {
             Ok(maybe_key) => maybe_key,
             Err(e) => {
                 tracing::warn!("bootstrap: system API key: {e}");
@@ -76,10 +74,9 @@ pub async fn run(pool: &PgPool, app_identifier: Option<&str>) -> Option<Bootstra
             }
         }
     } else {
-        // No BJJ key available — we can't derive the API key.
-        // Existing rows still authenticate via stored hash, but no
-        // new key can be created here. Operators must set
-        // OLYMPUS_BJJ_AUTHORITY_KEY to recover.
+        // No bootstrap result to carry a fresh key to the UI, so mint none:
+        // a key nobody can read would only block the next run from minting.
+        // Existing rows still authenticate via stored hash.
         None
     };
 
@@ -88,7 +85,7 @@ pub async fn run(pool: &PgPool, app_identifier: Option<&str>) -> Option<Bootstra
         b.credential_pq_key = resolve_credential_pq_key(b).await;
         match b.credential_pq_key.as_deref() {
             Some(pq_key) => {
-                if let Err(e) = ensure_system_sbt(pool, &b.bjj_authority_pubkey, pq_key).await {
+                if let Err(e) = ensure_system_sbt(pool, pq_key).await {
                     tracing::warn!("bootstrap: SBT mint: {e}");
                 }
             }
@@ -131,85 +128,49 @@ async fn ensure_system_user(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-async fn ensure_system_api_key(
-    pool: &PgPool,
-    bjj_priv: &[u8; 32],
-    bjj_pubkey: &BabyJubJubPubKey,
-) -> Result<Option<String>, sqlx::Error> {
-    // v0.9 "one master key" unification: the system API key is now a
-    // deterministic derivation of the BJJ authority private key —
-    // operators only need to keep the BJJ key safe, the API key can
-    // always be re-derived client-side.
-    let raw_key = crate::api::middleware::auth::derive_api_key_from_bjj(bjj_priv);
-    let expected_hash = blake3_key_hash(&raw_key);
-
-    let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT id, key_hash FROM api_keys
+/// Ensure the system account has an active epoch-2 API key (ADR-0048 step 6).
+///
+/// The key is derived from a fresh 32-byte root secret that is wiped once the
+/// key exists; only its hash is stored, so it cannot be re-derived later. A
+/// node whose only system key is an epoch-1 key (derived from the Baby Jubjub
+/// authority, revoked by migration `0078`) gets a new one here, surfaced once
+/// through `FreshlyGenerated.system_api_key`. A lost system key is replaced
+/// by revoking it and restarting, or through the `OLYMPUS_ADMIN_KEY` path.
+async fn ensure_system_api_key(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM api_keys
          WHERE user_id = $1 AND name = 'system-bootstrap'
-         LIMIT 1",
+           AND key_epoch = $2 AND revoked_at IS NULL)",
     )
     .bind(SYSTEM_USER_ID)
-    .fetch_optional(pool)
+    .bind(crate::api::middleware::auth::API_KEY_EPOCH)
+    .fetch_one(pool)
     .await?;
-
-    if let Some((row_id, stored_hash)) = existing {
-        if stored_hash == expected_hash {
-            // Healthy — row matches the current derivation. Nothing to do.
-            return Ok(None);
-        }
-        // Self-heal: the stored hash was written under a previous (buggy)
-        // `blake3_key_hash` that did NOT strip the `oly_` prefix before
-        // hashing, while the frontend's `normalizeApiKey` always strips it
-        // before sending. The two hashes could never match and the
-        // bootstrap-printed key never authenticated. Update the row in
-        // place to the prefix-stripped form so the key the user already
-        // copied from the original InitialSecretsModal starts working,
-        // and re-surface the value so the modal pops again for anyone
-        // who lost the original copy.
-        sqlx::query("UPDATE api_keys SET key_hash = $1 WHERE id = $2")
-            .bind(&expected_hash)
-            .bind(&row_id)
-            .execute(pool)
-            .await?;
-        tracing::warn!(
-            "bootstrap: repaired system-bootstrap key_hash (stored hash was under pre-normalization scheme — see api/middleware/auth.rs::blake3_key_hash); InitialSecretsModal will resurface the BJJ-derived API key"
-        );
-        // Red-team C-1: removed `eprintln!` of `raw_key`. The previous
-        // "(will NOT appear in logs)" caveat was wrong on every real
-        // operating environment — stderr is captured by systemd-journald
-        // (Linux deb/rpm/AppImage), launchd's `StandardErrorPath`, Tauri's
-        // own logging plugin, any shell `2>&1`, and CI runners. The
-        // InitialSecretsModal (fed via `FreshlyGenerated.system_api_key` in
-        // `run()`) is the sanctioned channel.
-        return Ok(Some(raw_key));
+    if active {
+        return Ok(None);
     }
 
-    // Fresh install path — INSERT the new row.
+    let raw_key = crate::api::middleware::auth::generate_api_key()
+        .map_err(|e| sqlx::Error::Protocol(format!("API key randomness: {e}")))?;
     let key_id = Uuid::new_v4().to_string();
     let scopes = serde_json::json!(["read", "write"]).to_string();
-    let pubkey_x = fr_to_decimal(&bjj_pubkey.x);
-    let pubkey_y = fr_to_decimal(&bjj_pubkey.y);
 
     sqlx::query(
         "INSERT INTO api_keys
-             (id, user_id, key_hash, name, scopes, created_at,
-              bjj_pubkey_x, bjj_pubkey_y)
-         VALUES ($1, $2, $3, 'system-bootstrap', $4, NOW(), $5, $6)",
+             (id, user_id, key_hash, name, scopes, created_at, key_epoch, sbt_holder)
+         VALUES ($1, $2, $3, 'system-bootstrap', $4, NOW(), $5, TRUE)",
     )
     .bind(&key_id)
     .bind(SYSTEM_USER_ID)
-    .bind(&expected_hash)
+    .bind(blake3_key_hash(&raw_key))
     .bind(&scopes)
-    .bind(&pubkey_x)
-    .bind(&pubkey_y)
+    .bind(crate::api::middleware::auth::API_KEY_EPOCH)
     .execute(pool)
     .await?;
-    tracing::info!("bootstrap: system API key created (derived from BJJ key)");
-    // Red-team C-1: removed the stderr breadcrumb of `raw_key`. Olympus
-    // ships only as a Tauri GUI binary, so the "headless / non-Tauri
-    // operator" caveat the prior comment cited never applies. The Tauri
-    // path (`main.rs` -> `FreshlyGenerated.system_api_key` ->
-    // `take_initial_secrets` -> InitialSecretsModal) is the sole channel.
+    tracing::info!("bootstrap: system API key created (epoch 2)");
+    // Red-team C-1: the raw key never goes to stderr or a log. The
+    // InitialSecretsModal (fed via `FreshlyGenerated.system_api_key` in
+    // `run()`) is the sole sanctioned channel.
     Ok(Some(raw_key))
 }
 
@@ -972,22 +933,25 @@ async fn resolve_credential_pq_key(
 /// (`api::credentials::compute_commit_id`) recomputes; the signature's key
 /// ID names the issuer, which `resolve_sbt_scopes` resolves against the
 /// trusted credential keys (this node's own key by default). The holder is
-/// still named by the BJJ API identity until API keys move off Baby Jubjub.
-/// The reserved system role cannot use that binding for API administration.
+/// the system account, `user:<SYSTEM_USER_ID>` (ADR-0048 step 6). The
+/// reserved system role cannot use that binding for API administration.
 async fn ensure_system_sbt(
     pool: &PgPool,
-    bjj_pubkey: &BabyJubJubPubKey,
     pq_key: &olympus_crypto::signature_envelope::SlhDsaSigningKey,
 ) -> Result<(), sqlx::Error> {
+    let holder_key = crate::api::middleware::auth::sbt_holder_key(SYSTEM_USER_ID);
     // ADR-0048 step 3: a row without an SLH-DSA signature (minted before
     // migration 0066) no longer verifies, so it does not count; a fresh one
-    // is minted.
+    // is minted. Step 6: neither does one issued to the retired `bjj:x:y`
+    // holder, which no key resolves any more.
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM key_credentials
          WHERE issuer = 'olympus:system' AND credential_type = 'authority_sbt'
+           AND holder_key = $1
            AND sbt_nontransferable = true AND revoked_at IS NULL
            AND issued_pq_signature IS NOT NULL)",
     )
+    .bind(&holder_key)
     .fetch_one(pool)
     .await?;
 
@@ -997,15 +961,10 @@ async fn ensure_system_sbt(
     }
 
     let cred_id = Uuid::new_v4().to_string();
-    let holder_key = format!(
-        "bjj:{}:{}",
-        fr_to_decimal(&bjj_pubkey.x),
-        fr_to_decimal(&bjj_pubkey.y),
-    );
 
     // Match the credentials.rs runtime contract exactly. We mint with
     // `details = {}` — an empty canonical object — because the authority
-    // SBT carries no claims beyond "holder is this BJJ pubkey, type is
+    // SBT carries no claims beyond "holder is the system account, type is
     // authority_sbt, issued at this moment." `details = {}` JCS-encodes
     // to `"{}"` deterministically, so the runtime verifier will
     // recompute the same commit_id.

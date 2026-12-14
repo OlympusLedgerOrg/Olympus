@@ -107,13 +107,18 @@ async fn issue_commit_returns_opening_and_verify_round_trips() {
     let opening = &body["opening"];
     let m = opening["m"].as_str().expect("opening.m").to_owned();
     let r = opening["r"].as_str().expect("opening.r").to_owned();
-    assert!(!m.is_empty() && !r.is_empty());
+    // Version 2 (ADR-0048 step 7): both halves are 32 bytes as lowercase hex.
+    for half in [&m, &r] {
+        assert_eq!(half.len(), 64, "opening half is 32-byte hex: {half}");
+        assert!(half.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    }
     // Stored row's `details` must be an empty object — the cleartext
     // never hits the DB on the commit path.
     assert_eq!(body["details"], json!({}));
-    // Commitment coords are surfaced for verifiers.
-    assert!(body["commitment"]["x"].is_string());
-    assert!(body["commitment"]["y"].is_string());
+    // The BLAKE3 commitment is surfaced for verifiers; no Pedersen point.
+    assert_eq!(body["commitment"]["version"], json!(2));
+    assert_eq!(body["commitment"]["hex"].as_str().map(str::len), Some(64));
+    assert!(body["commitment"].get("x").is_none());
 
     // Verify with the correct opening → commitment_opens true.
     let verify_ok = common::post_json_with_key(
@@ -132,20 +137,25 @@ async fn issue_commit_returns_opening_and_verify_round_trips() {
     assert_eq!(v_ok["commitment_opens"], Value::Bool(true));
     assert_eq!(v_ok["is_revoked"], Value::Bool(false));
 
-    // Verify with a WRONG opening → commitment_opens false (but
-    // signature still valid against the stored commit_id).
+    // Verify with a WRONG opening (a different, well-formed r) →
+    // commitment_opens false (but signature still valid against the stored
+    // commit_id).
+    let wrong_r = match r.strip_prefix('0') {
+        Some(rest) => format!("1{rest}"),
+        None => format!("0{}", &r[1..]),
+    };
     let verify_bad = common::post_json_with_key(
         &h.client,
         &common::url(h, &format!("/credentials/{id}/verify")),
         &h.api_key,
-        &json!({ "opening": { "m": "1", "r": "1" } }),
+        &json!({ "opening": { "m": m, "r": wrong_r } }),
     )
     .await;
     assert_eq!(verify_bad.status(), 200);
     let v_bad: Value = verify_bad.json().await.expect("JSON");
     assert_eq!(v_bad["commitment_opens"], Value::Bool(false));
     // A wrong opening must NOT invalidate the issuer signature or the
-    // commit_id binding — only the Pedersen opening fails.
+    // commit_id binding — only the opening fails.
     assert_eq!(v_bad["issued_signature_valid"], Value::Bool(true));
     assert_eq!(v_bad["commit_id_matches"], Value::Bool(true));
 }

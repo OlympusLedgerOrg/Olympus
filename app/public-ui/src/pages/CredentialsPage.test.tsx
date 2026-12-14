@@ -267,10 +267,17 @@ describe("<CredentialsPage>", () => {
     confirmSpy.mockRestore();
   });
 
-  it("a private-commitment row renders the Pedersen commitment line", async () => {
+  it("a version 1 private-commitment row renders the Pedersen commitment line", async () => {
     routeApi([CRED_COMMIT]);
     render(<CredentialsPage />);
     expect(await screen.findByText(/private commitment \(Pedersen v1\)/i)).toBeInTheDocument();
+  });
+
+  it("a version 2 private-commitment row renders the BLAKE3 commitment line", async () => {
+    routeApi([{ ...SAMPLE_CRED, id: "cred-3", commitment: { version: 2, hex: "ab".repeat(32) } }]);
+    render(<CredentialsPage />);
+    expect(await screen.findByText(/private commitment \(BLAKE3 v2\)/i)).toBeInTheDocument();
+    expect(screen.getByText("abababababababab…")).toBeInTheDocument();
   });
 
   it("typing a holder filter issues a scoped /credentials query", async () => {

@@ -55,10 +55,12 @@ pub(super) struct CredentialRow {
     pub(super) issuer: String,
     pub(super) commit_id: String,
     pub(super) details: serde_json::Value,
-    // Pedersen commitment columns (PD-3). NULL on plaintext rows.
+    // Commitment columns. NULL on plaintext rows. Version 1 (Pedersen, PD-3)
+    // uses x/y; version 2 (BLAKE3, ADR-0048 step 7, migration 0079) uses hex.
     pub(super) commitment_x: Option<String>,
     pub(super) commitment_y: Option<String>,
     pub(super) commitment_version: Option<i16>,
+    pub(super) commitment_hex: Option<String>,
     // Federation quorum columns (migration 0032). NULL on single-sig rows.
     pub(super) quorum_threshold: Option<i32>,
     // ADR-0048 step 3 SLH-DSA signatures (migration 0066), the only
@@ -70,11 +72,17 @@ pub(super) struct CredentialRow {
     pub(super) quorum_pq_approvals: Option<serde_json::Value>,
 }
 
+/// A row's commitment. Version 2 carries `hex` (the 32-byte BLAKE3
+/// commitment); version 1 carries the Pedersen point `x`/`y`.
 #[derive(Debug, Serialize)]
 struct CommitmentPayload {
-    x: String,
-    y: String,
     version: i16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y: Option<String>,
 }
 
 /// Quorum summary attached to a credential view. Read-side metadata only:
@@ -104,7 +112,7 @@ pub(super) struct CredentialView {
     issued_pq_signature: Option<CredentialPqWire>,
     /// SLH-DSA-SHA2-256s revocation signature.
     revoked_pq_signature: Option<CredentialPqWire>,
-    /// Pedersen commitment over `details`. Present iff the row was issued
+    /// Commitment over `details`. Present iff the row was issued
     /// with `commit: true`; `details` in that case is an empty object and
     /// the cleartext is held only by the original opener.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,8 +125,24 @@ pub(super) struct CredentialView {
 
 impl From<CredentialRow> for CredentialView {
     fn from(r: CredentialRow) -> Self {
-        let commitment = match (r.commitment_x, r.commitment_y, r.commitment_version) {
-            (Some(x), Some(y), Some(version)) => Some(CommitmentPayload { x, y, version }),
+        let commitment = match (
+            r.commitment_version,
+            r.commitment_hex,
+            r.commitment_x,
+            r.commitment_y,
+        ) {
+            (Some(version), Some(hex), None, None) => Some(CommitmentPayload {
+                version,
+                hex: Some(hex),
+                x: None,
+                y: None,
+            }),
+            (Some(version), None, Some(x), Some(y)) => Some(CommitmentPayload {
+                version,
+                hex: None,
+                x: Some(x),
+                y: Some(y),
+            }),
             _ => None,
         };
         let quorum = r.quorum_threshold.map(|threshold| QuorumView {
@@ -169,6 +193,7 @@ mod tests {
             commitment_x: None,
             commitment_y: None,
             commitment_version: None,
+            commitment_hex: None,
             quorum_threshold: None,
             issued_pq_signature: None,
             revoked_pq_signature: None,
@@ -198,18 +223,33 @@ mod tests {
             signature_hex: "cd".into(),
         };
         row.issued_pq_signature = Some(sqlx::types::Json(wire.clone()));
-        row.commitment_x = Some("66".into());
-        row.commitment_y = Some("77".into());
-        row.commitment_version = Some(1);
+        row.commitment_hex = Some("ab".repeat(32));
+        row.commitment_version = Some(2);
         row.quorum_threshold = Some(2);
         row.quorum_pq_roster = Some(json!(["00", "11", "22"]));
         let view: CredentialView = row.into();
 
         assert_eq!(view.issued_pq_signature, Some(wire));
         let c = view.commitment.expect("commitment assembled");
-        assert_eq!((c.x.as_str(), c.y.as_str(), c.version), ("66", "77", 1));
+        assert_eq!(c.version, 2);
+        assert_eq!(c.hex.as_deref(), Some("ab".repeat(32).as_str()));
+        assert!(c.x.is_none() && c.y.is_none());
         let quorum = view.quorum.expect("quorum assembled");
         assert_eq!((quorum.threshold, quorum.total_signers), (2, 3));
+    }
+
+    #[test]
+    fn view_renders_a_version_1_commitment_as_its_point() {
+        let mut row = bare_row();
+        row.commitment_x = Some("66".into());
+        row.commitment_y = Some("77".into());
+        row.commitment_version = Some(1);
+        let c = CredentialView::from(row).commitment.expect("commitment");
+        assert_eq!(
+            (c.version, c.x.as_deref(), c.y.as_deref()),
+            (1, Some("66"), Some("77"))
+        );
+        assert!(c.hex.is_none());
     }
 
     #[test]

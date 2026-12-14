@@ -34,7 +34,12 @@ snapshot-tree = [  ]
 # Object-level redaction hiding-leaf commitment (ADR-0025/0026): Pedersen on
 # Baby Jubjub + Poseidon leaf. Shared by the in-process prover and both offline
 # verifiers so the leaf computation has one source of truth.
-redaction = [ "poseidon", "dep:babyjubjub-permissive", "dep:zeroize", "redaction-v4" ]
+redaction = [
+  "poseidon",
+  "dep:babyjubjub-permissive",
+  "dep:zeroize",
+  "redaction-v4",
+]
 # ADR-0048 step 7: the BLAKE3 redaction commitment and V4 bundle encoders
 # (`redaction_v4`). Off by default to keep it out of the RISC Zero
 # canonicalization guest's pinned ELF/ImageID (see `trust-list` below).
@@ -142,6 +147,10 @@ required-features = [ "snapshot" ]
 
 [[example]]
 name = "gen_snapshot_tree_vectors"
+required-features = [ "snapshot-tree" ]
+
+[[example]]
+name = "gen_opaque_chunk_vectors"
 required-features = [ "snapshot-tree" ]
 
 [[example]]

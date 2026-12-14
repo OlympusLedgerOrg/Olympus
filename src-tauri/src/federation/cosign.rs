@@ -41,7 +41,7 @@ use super::cosign_policy::{
     threshold_floor,
 };
 use crate::api::credentials::pq::{self, CredentialPqWire};
-use crate::api::credentials::{compute_commit_id, compute_commit_id_for_commitment};
+use crate::api::credentials::{compute_commit_id, compute_commit_id_for_commitment_v2};
 use crate::state::AppState;
 
 /// Per-request budget for an outbound co-sign call. Tor adds round-trips, so
@@ -67,16 +67,17 @@ pub struct CosignRequest {
     pub holder_key: String,
     pub credential_type: String,
     pub issued_at_unix: i64,
-    /// Plaintext details (plaintext credential). Mutually exclusive with the
-    /// commitment fields.
+    /// Plaintext details (plaintext credential). Mutually exclusive with
+    /// `commitment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
-    /// Pedersen commitment coordinates (committed credential). When present,
-    /// `commit_id` is recomputed over the commitment, not the (absent) details.
+    /// Version 2 (BLAKE3, ADR-0048) commitment as 64-char lowercase hex
+    /// (committed credential). When present, `commit_id` is recomputed over
+    /// the commitment, not the (absent) details. The retired Pedersen
+    /// `commitment_x`/`commitment_y` fields are refused as unknown: this node
+    /// no longer approves new version 1 commitments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commitment_x: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commitment_y: Option<String>,
+    pub commitment: Option<String>,
     /// Hex `commit_id` the requester claims — bound by independent recompute.
     pub commit_id: String,
     /// The threshold `M` and the roster (lowercase hex SLH-DSA public keys)
@@ -105,19 +106,21 @@ fn decode_roster(roster: &[String]) -> Option<Vec<SbtPqPublicKey>> {
 }
 
 /// Recompute the `commit_id` a co-sign request binds, dispatching on whether it
-/// carries a Pedersen commitment or plaintext details. Returns the 32-byte
+/// carries a version 2 commitment or plaintext details. Returns the 32-byte
 /// digest, or `None` if the request is internally inconsistent.
 fn recompute_commit_id(req: &CosignRequest) -> Option<[u8; 32]> {
-    match (req.commitment_x.as_deref(), req.commitment_y.as_deref()) {
-        (Some(cx), Some(cy)) => Some(compute_commit_id_for_commitment(
-            &req.holder_key,
-            &req.credential_type,
-            req.issued_at_unix,
-            cx,
-            cy,
-        )),
-        (None, None) => {
-            let details = req.details.clone().unwrap_or_else(|| serde_json::json!({}));
+    match (req.commitment.as_deref(), req.details.as_ref()) {
+        (Some(c_hex), None) => {
+            let c = crate::api::credentials::parse_hex32_lower(c_hex)?;
+            Some(compute_commit_id_for_commitment_v2(
+                &req.holder_key,
+                &req.credential_type,
+                req.issued_at_unix,
+                &c,
+            ))
+        }
+        (None, details) => {
+            let details = details.cloned().unwrap_or_else(|| serde_json::json!({}));
             compute_commit_id(
                 &req.holder_key,
                 &req.credential_type,
@@ -126,8 +129,8 @@ fn recompute_commit_id(req: &CosignRequest) -> Option<[u8; 32]> {
             )
             .ok()
         }
-        // Exactly one commitment coordinate present — malformed.
-        _ => None,
+        // A commitment and cleartext details together — malformed.
+        (Some(_), Some(_)) => None,
     }
 }
 
@@ -268,7 +271,7 @@ pub async fn collect_cosignatures(
     credential_type: &str,
     issued_at_unix: i64,
     details: Option<&serde_json::Value>,
-    commitment: Option<(&str, &str)>,
+    commitment: Option<&str>,
     threshold: u32,
     roster: &[SbtPqPublicKey],
     requester_approval: &CredentialPqWire,
@@ -292,8 +295,7 @@ pub async fn collect_cosignatures(
         credential_type: credential_type.to_owned(),
         issued_at_unix,
         details: details.cloned(),
-        commitment_x: commitment.map(|(x, _)| x.to_owned()),
-        commitment_y: commitment.map(|(_, y)| y.to_owned()),
+        commitment: commitment.map(str::to_owned),
         commit_id: hex::encode(commit_id),
         quorum_threshold: threshold,
         quorum_pq_roster: roster.iter().map(hex::encode).collect(),
@@ -374,17 +376,13 @@ async fn request_cosign(
 mod tests {
     use super::*;
 
-    fn request(
-        details: Option<serde_json::Value>,
-        commitment: (Option<&str>, Option<&str>),
-    ) -> CosignRequest {
+    fn request(details: Option<serde_json::Value>, commitment: Option<&str>) -> CosignRequest {
         CosignRequest {
             holder_key: "a".into(),
             credential_type: "t".into(),
             issued_at_unix: 17,
             details,
-            commitment_x: commitment.0.map(Into::into),
-            commitment_y: commitment.1.map(Into::into),
+            commitment: commitment.map(Into::into),
             commit_id: String::new(),
             quorum_threshold: 2,
             quorum_pq_roster: vec![],
@@ -397,10 +395,7 @@ mod tests {
 
     #[test]
     fn recompute_commit_id_plaintext_matches_credentials_helper() {
-        let req = request(
-            Some(serde_json::json!({"role": "journalist"})),
-            (None, None),
-        );
+        let req = request(Some(serde_json::json!({"role": "journalist"})), None);
         let got = recompute_commit_id(&req).expect("recompute");
         let expected = compute_commit_id("a", "t", 17, &serde_json::json!({"role": "journalist"}))
             .expect("JCS");
@@ -408,8 +403,16 @@ mod tests {
     }
 
     #[test]
-    fn recompute_commit_id_rejects_half_commitment() {
-        assert!(recompute_commit_id(&request(None, (Some("1"), None))).is_none());
+    fn recompute_commit_id_rejects_commitment_with_details() {
+        let c = "ab".repeat(32);
+        let req = request(Some(serde_json::json!({"x": 1})), Some(&c));
+        assert!(recompute_commit_id(&req).is_none());
+    }
+
+    #[test]
+    fn recompute_commit_id_rejects_non_canonical_commitment_hex() {
+        assert!(recompute_commit_id(&request(None, Some(&"AB".repeat(32)))).is_none());
+        assert!(recompute_commit_id(&request(None, Some("123"))).is_none());
     }
 
     #[test]
@@ -418,21 +421,32 @@ mod tests {
         for _ in 0..65 {
             too_deep = serde_json::json!([too_deep]);
         }
-        assert!(recompute_commit_id(&request(Some(too_deep), (None, None))).is_none());
+        assert!(recompute_commit_id(&request(Some(too_deep), None)).is_none());
     }
 
     #[test]
     fn recompute_commit_id_commitment_matches_helper() {
-        let req = request(None, (Some("123"), Some("456")));
+        let c = "ab".repeat(32);
+        let req = request(None, Some(&c));
         let got = recompute_commit_id(&req).expect("recompute");
-        let expected = compute_commit_id_for_commitment("a", "t", 17, "123", "456");
+        let expected = compute_commit_id_for_commitment_v2("a", "t", 17, &[0xab; 32]);
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn the_wire_refuses_the_retired_pedersen_fields() {
+        // A version 1 (Pedersen) co-sign request is refused, not approved.
+        let mut value = serde_json::to_value(request(None, None)).unwrap();
+        value["commitment_x"] = serde_json::json!("1");
+        value["commitment_y"] = serde_json::json!("2");
+        let err = serde_json::from_value::<CosignRequest>(value).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
     }
 
     #[test]
     fn the_wire_refuses_the_retired_baby_jubjub_fields() {
         // A V2 requester's BJJ authentication is not silently ignored.
-        let mut value = serde_json::to_value(request(None, (None, None))).unwrap();
+        let mut value = serde_json::to_value(request(None, None)).unwrap();
         value["requester_pubkey_x"] = serde_json::json!("1");
         let err = serde_json::from_value::<CosignRequest>(value).unwrap_err();
         assert!(err.to_string().contains("unknown field"), "{err}");
