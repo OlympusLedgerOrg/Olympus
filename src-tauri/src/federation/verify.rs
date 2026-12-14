@@ -819,6 +819,31 @@ pub async fn quarantined_pending_witness(
         .collect())
 }
 
+/// Every `(signer, shard)` group that still has a
+/// quarantined-pending-witness row ahead of its pinned anchor — the
+/// whole set, not a sample. The gossip retry keeps a group's backoff
+/// state until its group leaves this set, so a group that a round's
+/// random sample happened to omit keeps its backoff for later rounds.
+pub async fn pending_witness_groups(
+    pool: &PgPool,
+) -> Result<std::collections::HashSet<(String, String)>, String> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT c.signer_key_id_hex, c.shard_id
+           FROM peer_checkpoints c
+           JOIN checkpoint_anchors a
+             ON a.signer_key_id_hex = c.signer_key_id_hex
+            AND a.shard_id = c.shard_id
+          WHERE c.wire_version = 7
+            AND c.verified = TRUE
+            AND c.acceptance_status = 'quarantined_pending_witness'
+            AND c.tree_size > a.anchor_size",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("pending-witness group lookup: {e}"))?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Promote one quarantined-pending-proof (or pending-witness) row
 /// with a proof fetched by gossip (Phase 3 PR-4 retry). The row's
 /// signature was verified when it was stored; this re-checks

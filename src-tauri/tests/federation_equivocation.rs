@@ -42,7 +42,8 @@ use olympus_tauri_lib::anchoring::checkpoint_pq::CheckpointPqWire;
 use olympus_tauri_lib::federation::checkpoint::{store_peer_checkpoint, PeerCheckpoint};
 use olympus_tauri_lib::federation::equivocation::check_and_flag;
 use olympus_tauri_lib::federation::verify::{
-    latest_accepted_anchor, promote_after_anchor_set, quarantined_pending_witness,
+    latest_accepted_anchor, pending_witness_groups, promote_after_anchor_set,
+    quarantined_pending_witness,
 };
 
 #[derive(Debug)]
@@ -962,6 +963,15 @@ async fn pending_witness_retry_reaches_every_group_past_the_window() {
             tx.commit().await.expect("commit");
         }
     }
+
+    // The full group set (used to keep backoff state for groups a
+    // round's sample omits) lists every group, past any window.
+    let all = pending_witness_groups(&pool).await.expect("group set");
+    let mine_all = all
+        .iter()
+        .filter(|(signer, _)| *signer == peer.key_id_hex)
+        .count();
+    assert_eq!(mine_all, GROUPS, "the group set is not windowed");
 
     let mut reached = std::collections::HashSet::new();
     for _ in 0..40 {

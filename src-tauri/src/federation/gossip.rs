@@ -100,6 +100,12 @@ fn select_retry_groups(
     out
 }
 
+/// Drop backoff state for groups that are no longer pending. `live`
+/// must be the full set of pending groups, never a sample.
+fn prune_retry_state(retry: &mut RetryMap, live: &HashSet<(String, String)>) {
+    retry.retain(|key, _| live.contains(key));
+}
+
 /// Pick this round's pending-witness retry targets: smallest
 /// quarantined size per `(signer, shard)` group, skipping groups in
 /// backoff, capped per round — the pending-proof selection shape.
@@ -659,11 +665,11 @@ async fn retry_pending_witness(
     base_interval: Duration,
 ) -> Result<(), String> {
     let rows = super::verify::quarantined_pending_witness(pool, MAX_PENDING_ROWS_PER_ROUND).await?;
-    let live: HashSet<(String, String)> = rows
-        .iter()
-        .map(|r| (r.signer_key_id_hex.clone(), r.shard_id.clone()))
-        .collect();
-    retry.retain(|key, _| live.contains(key));
+    // The rows are a random sample of groups, so prune backoff state
+    // against every still-pending group, not just this round's sample:
+    // a group the sample omitted keeps its backoff for a later round.
+    let live = super::verify::pending_witness_groups(pool).await?;
+    prune_retry_state(retry, &live);
 
     let now = Instant::now();
     let targets = select_witness_retry_groups(&rows, retry, now, MAX_PROOF_FETCHES_PER_ROUND);
@@ -797,6 +803,52 @@ mod tests {
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].shard_id, "other");
         assert_eq!(MAX_CHECKPOINT_BYTES, 1_310_720, "1.25 MiB quorum cap");
+    }
+
+    #[test]
+    fn witness_backoff_survives_a_round_whose_sample_omits_the_group() {
+        let witness_row = |shard: &str| super::super::verify::PendingWitnessRow {
+            checkpoint_id: uuid::Uuid::new_v4(),
+            signer_key_id_hex: "aa".to_owned(),
+            shard_id: shard.to_owned(),
+            tree_size: 10,
+            peer_id: uuid::Uuid::new_v4(),
+        };
+        let key = |shard: &str| ("aa".to_owned(), shard.to_owned());
+        let now = Instant::now();
+        let mut retry = HashMap::new();
+        retry.insert(
+            key("b"),
+            RetryState {
+                attempts: 3,
+                next_due: now + Duration::from_secs(600),
+            },
+        );
+        let live: HashSet<_> = [key("a"), key("b")].into_iter().collect();
+
+        // Round 1: the sample holds only "a"; "b" is still pending, so
+        // its backoff is kept, not reset.
+        prune_retry_state(&mut retry, &live);
+        let selected = select_witness_retry_groups(&[witness_row("a")], &retry, now, 16);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(
+            retry.get(&key("b")).map(|s| s.attempts),
+            Some(3),
+            "an omitted but still-pending group keeps its backoff"
+        );
+
+        // Round 2: "b" is sampled again before its backoff expires and
+        // is skipped rather than retried early.
+        prune_retry_state(&mut retry, &live);
+        let selected =
+            select_witness_retry_groups(&[witness_row("a"), witness_row("b")], &retry, now, 16);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].shard_id, "a", "b is still backing off");
+
+        // Once "b" leaves the pending set its state is dropped.
+        let live: HashSet<_> = [key("a")].into_iter().collect();
+        prune_retry_state(&mut retry, &live);
+        assert!(!retry.contains_key(&key("b")), "gone groups are pruned");
     }
 
     #[test]
