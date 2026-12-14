@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/storage", () => ({
+  getStoredApiKey: vi.fn(() => VALID_KEY),
   setStoredAdminKey: vi.fn(),
   setStoredApiKey: vi.fn(),
 }));
@@ -80,8 +81,8 @@ describe("<InitialSecretsModal>", () => {
     expect(await screen.findByText(/FIRST LAUNCH/i)).toBeInTheDocument();
     expect(screen.getByText(VALID_KEY)).toBeInTheDocument();
     expect(screen.getByText(VALID_BJJ)).toBeInTheDocument();
-    // Pre-fills both storage slots (the dual API/admin role of the system key)
-    expect(mockedSetStoredAdminKey).toHaveBeenCalledWith(VALID_KEY);
+    expect(screen.getByText("SYSTEM API KEY (NON-ADMIN)")).toBeInTheDocument();
+    expect(mockedSetStoredAdminKey).not.toHaveBeenCalled();
     expect(mockedSetStoredApiKey).toHaveBeenCalledWith(VALID_KEY);
   });
 
@@ -92,7 +93,7 @@ describe("<InitialSecretsModal>", () => {
     });
     render(<InitialSecretsModal />);
     expect(await screen.findByText(VALID_BJJ)).toBeInTheDocument();
-    expect(screen.queryByText(/ADMIN API KEY/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/SYSTEM API KEY/i)).not.toBeInTheDocument();
   });
 
   it("dismiss button is disabled until both keys are copied or manualAck is checked", async () => {

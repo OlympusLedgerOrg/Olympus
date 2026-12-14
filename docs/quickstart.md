@@ -119,9 +119,9 @@ Once the development app is running:
 2. **API health**: `curl http://127.0.0.1:3737/health` returns 200 when you use
    the pinned development port above.
 3. **Authentication**:
-   `curl -H "X-API-Key: <bootstrap_key>" http://127.0.0.1:3737/admin/users`
-   returns the bootstrap user as JSON. See
-   [Where `<bootstrap_key>` comes from](#where-bootstrap_key-comes-from) below.
+   `curl -H "X-Admin-Key: $OLYMPUS_ADMIN_KEY" http://127.0.0.1:3737/admin/users`
+   returns the users list if you configured the operator key. A separately
+   provisioned admin also works via its `X-API-Key` header.
 4. **ZK verify**: after generating real artifacts, a small `POST /zk/verify`
    with one of the test vectors in `verifiers/test_vectors/vectors.json` should
    return 200 with `{"valid": true}`.
@@ -138,19 +138,23 @@ administrator account, configure an independently generated
 unchanged. The optional public-write registration setting in explicit
 development or test mode does not permit the `admin` scope.
 
+**Before upgrading:** If you used the automatically derived system key for
+admin operations, configure a distinct operator key or verify that your
+existing human administrator can sign in independently. The old system key
+continues to work for routine API operations but cannot administer the node,
+even if an older record still lists the `admin` scope. No database reset is needed.
+
 ### Where `<bootstrap_key>` comes from
 
-On the very first launch against an empty database, bootstrap mints a system
-admin API key (an `oly_…` string) and shows it — together with the Baby Jubjub
+On the very first launch against an empty database, bootstrap mints a non-admin
+system API key (an `oly_…` string) and shows it — together with the Baby Jubjub
 authority private key — in a one-shot "save these now" modal
 (`InitialSecretsModal`). That modal is the only place the raw key is ever
 displayed: the database stores just its BLAKE3 hash, and the key is
-deliberately never written to logs, stdout, or stderr, because process logs get
-scraped by journald, CI runners, and shell redirects. Copy it out of the modal
-and paste it into the `curl` above in place of `<bootstrap_key>`.
+deliberately never written to logs, stdout, or stderr.
 
-The modal hands the key to the frontend's in-memory key store, so the Admin and
-Ingest pages are pre-filled for the rest of that session. It is **not**
+The modal hands the key to the frontend's in-memory API key store for ingest.
+It never prefills the separate operator-admin key. It is **not**
 persisted: `app/public-ui/src/lib/storage.ts` keeps API keys and the admin key
 in module-level variables only, never in `localStorage`, `sessionStorage`,
 `IndexedDB`, or cookies (audit F-4). A page reload, a webview restart, or a Vite
@@ -183,7 +187,6 @@ dropping it destroys committed records and every proof that referenced them.
 Deleting the data directory and letting bootstrap run again is only appropriate
 for a throwaway development database you are willing to lose entirely.
 
-Note that `<bootstrap_key>` authenticates via the `X-API-Key` header as an
-`admin`-scoped API key. It is not automatically the `x-admin-key` operator
-secret — that header is compared against `OLYMPUS_ADMIN_KEY` and is unset by
-default.
+Use `<bootstrap_key>` only in the `X-API-Key` header for non-admin functions.
+The independent `x-admin-key` operator secret is compared against
+`OLYMPUS_ADMIN_KEY`, which is unset by default in development.

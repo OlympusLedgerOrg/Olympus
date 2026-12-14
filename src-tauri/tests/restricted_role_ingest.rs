@@ -299,6 +299,35 @@ async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
                 .expect("count accounts in the fresh database");
         assert_eq!(non_system_users, 0);
 
+        let scopes: String = sqlx::query_scalar(
+            "SELECT k.scopes FROM api_keys k JOIN users u ON u.id = k.user_id
+             WHERE u.role = 'system' AND k.name = 'system-bootstrap'",
+        )
+        .fetch_one(&runtime_pool)
+        .await
+        .expect("fresh system key scopes");
+        assert_eq!(
+            serde_json::from_str::<Value>(&scopes).unwrap(),
+            serde_json::json!(["read", "write"])
+        );
+
+        // Simulate the prior schema's system key without real deployment data.
+        sqlx::query(
+            "UPDATE api_keys SET scopes = $1 WHERE name = 'system-bootstrap'
+             AND user_id IN (SELECT id FROM users WHERE role = 'system')",
+        )
+        .bind(r#"["read","write","admin"]"#)
+        .execute(&runtime_pool)
+        .await
+        .expect("persist legacy scope fixture");
+        let admin = client
+            .get(format!("http://{addr}/admin/users"))
+            .header("x-api-key", &api_key)
+            .send()
+            .await
+            .expect("legacy system key admin probe");
+        assert_eq!(admin.status(), 403, "legacy scope must not grant admin");
+
         let signup_email = "first-user@example.test";
         let signup = client
             .post(format!("http://{addr}/auth/register"))
@@ -320,6 +349,14 @@ async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
             .expect("read first user's persisted role");
         assert_eq!(role, "user");
     }
+
+    let operator = client
+        .get(format!("http://{addr}/admin/users"))
+        .header("x-admin-key", &harness.admin_key)
+        .send()
+        .await
+        .expect("explicit operator access after legacy fixture");
+    assert_eq!(operator.status(), 200);
 
     // Declared JSON, so ingest canonicalizes, commits the snapshot leaf,
     // and commits the parser-SMT leaf — the full write path.

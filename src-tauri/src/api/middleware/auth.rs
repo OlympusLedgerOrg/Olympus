@@ -296,7 +296,7 @@ pub fn derive_api_key_from_bjj(bjj_priv: &[u8; 32]) -> String {
 /// `api::admin_users`. Accepts EITHER the env-gated operator key
 /// (`OLYMPUS_ADMIN_KEY` via the `x-admin-key` header, constant-time
 /// compared) OR a regular API key whose owning user has a current
-/// administrative role (`admin` or the bootstrap `system` role) AND carries
+/// administrative role (`admin`) AND carries
 /// the `admin` scope.
 ///
 /// Audit L-API-3: the role/scope test is AND, not OR — a key issued to a
@@ -423,7 +423,7 @@ pub async fn require_admin_auth(
 }
 
 fn has_admin_role_and_scope(user_role: Option<&str>, scopes: &[String]) -> bool {
-    matches!(user_role, Some("admin" | "system")) && scopes.iter().any(|scope| scope == "admin")
+    user_role == Some("admin") && scopes.iter().any(|scope| scope == "admin")
 }
 
 // ── AuthenticatedKey extractor ────────────────────────────────────────────────
@@ -461,14 +461,16 @@ impl AuthenticatedKey {
     /// demoted. Keeping this rule here closes every admin-as-fallback call
     /// site, including proving, shard ownership, federation, and read APIs.
     pub fn has_scope(&self, scope: &str) -> bool {
+        if scope == "admin" {
+            return has_admin_role_and_scope(Some(&self.user_role), &self.scopes);
+        }
         self.scopes.iter().any(|s| s == scope)
-            && (scope != "admin" || matches!(self.user_role.as_str(), "admin" | "system"))
     }
 
     /// Authority operations require both an admin-capable key and the owner's
     /// current authority role. A stale scoped key cannot survive demotion.
     pub fn has_admin_authority(&self) -> bool {
-        self.has_scope("admin") && matches!(self.user_role.as_str(), "admin" | "system")
+        self.has_scope("admin")
     }
 
     /// Return the legacy-only scope set that may be copied to detached keys.
@@ -551,16 +553,23 @@ where
         // from any active SBTs the holder owns. The legacy column is the
         // fallback for system-bootstrap and any pre-#945 row that has no
         // BJJ binding yet.
-        let scopes: Vec<String> = match (row.bjj_pubkey_x.as_deref(), row.bjj_pubkey_y.as_deref()) {
-            (Some(x), Some(y)) => {
-                let sbt_scopes = resolve_sbt_scopes(pool, x, y).await;
-                let mut merged: std::collections::BTreeSet<String> =
-                    legacy_scopes.iter().cloned().collect();
-                merged.extend(sbt_scopes);
-                merged.into_iter().collect()
-            }
-            _ => legacy_scopes.clone(),
-        };
+        let mut scopes: Vec<String> =
+            match (row.bjj_pubkey_x.as_deref(), row.bjj_pubkey_y.as_deref()) {
+                (Some(x), Some(y)) => {
+                    let sbt_scopes = resolve_sbt_scopes(pool, x, y).await;
+                    let mut merged: std::collections::BTreeSet<String> =
+                        legacy_scopes.iter().cloned().collect();
+                    merged.extend(sbt_scopes);
+                    merged.into_iter().collect()
+                }
+                _ => legacy_scopes.clone(),
+            };
+
+        // A pre-upgrade system key (or its authority SBT) can still carry the
+        // legacy marker, but it must not advertise or exercise admin access.
+        if row.user_role == "system" {
+            scopes.retain(|scope| scope != "admin");
+        }
 
         let db_id = row.id.parse::<Uuid>().map_err(|_| {
             (
@@ -863,16 +872,16 @@ mod tests {
         );
 
         key.user_role = "system".to_string();
-        assert!(key.has_scope("admin"));
-        assert!(key.has_admin_authority());
+        assert!(!key.has_scope("admin"));
+        assert!(!key.has_admin_authority());
     }
 
     #[test]
-    fn admin_gate_accepts_current_admin_and_system_roles_with_admin_scope() {
+    fn admin_gate_accepts_admin_role_but_not_system_with_admin_scope() {
         let scopes = vec!["read".to_string(), "admin".to_string()];
 
         assert!(has_admin_role_and_scope(Some("admin"), &scopes));
-        assert!(has_admin_role_and_scope(Some("system"), &scopes));
+        assert!(!has_admin_role_and_scope(Some("system"), &scopes));
     }
 
     #[test]

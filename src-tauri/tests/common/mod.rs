@@ -60,7 +60,6 @@ use pg_embed::pg_fetch::{PgFetchSettings, PG_V15};
 use pg_embed::postgres::{PgEmbed, PgSettings};
 use sqlx::PgPool;
 
-use olympus_tauri_lib::api::middleware::auth::derive_api_key_from_bjj;
 use olympus_tauri_lib::api::trusted_issuers::load_trusted_issuers;
 use olympus_tauri_lib::bootstrap;
 use olympus_tauri_lib::server;
@@ -74,14 +73,9 @@ pub struct TestHarness {
     /// Test-only superuser URL for opening a fresh connection from a per-test
     /// runtime. The long-lived shared pool remains on the dedicated runtime.
     pub database_url: String,
-    /// System API key minted by [`bootstrap::run`] — has `read`, `write`,
-    /// `admin` scopes plus whatever the authority SBT grants.
+    /// Test administrator's API key, provisioned through the operator route.
     pub api_key: String,
-    /// Operator-only admin key, sent via `x-admin-key`. The
-    /// `require_admin_auth` gate accepts this path independent of any
-    /// `users.role` check, which is the cleanest way to drive the
-    /// `/admin/*` routes from tests (the bootstrap system user has
-    /// `role = 'system'`, not `'admin'`).
+    /// Operator-only key, sent in the `x-admin-key` header.
     pub admin_key: String,
     /// The bootstrapped BJJ authority private key — needed by tests that
     /// must produce a checkpoint synchronously (`anchoring::own_checkpoint::
@@ -305,15 +299,6 @@ async fn init() -> Booted {
         .await
         .expect("bootstrap should succeed against a fresh DB");
 
-    // The freshly-generated key is only returned the first time a row is
-    // inserted into `api_keys`. On a brand-new DB this run that's true, but
-    // it costs nothing to derive the same key client-side as a fallback.
-    let api_key = bootstrap_result
-        .freshly_generated
-        .system_api_key
-        .clone()
-        .unwrap_or_else(|| derive_api_key_from_bjj(&bootstrap_result.bjj_authority_key));
-
     let trusted = load_trusted_issuers(Some(&bootstrap_result.bjj_authority_pubkey));
 
     let mut state = AppState::new(Some(pool));
@@ -344,6 +329,30 @@ async fn init() -> Booted {
         .build()
         .expect("probe client");
     wait_for_ready(&probe, addr).await;
+
+    // The bootstrap system key has no administrative authority. Use the
+    // configured operator credential to provision an independent test admin.
+    let response = post_admin_json(
+        &probe,
+        &format!("http://{addr}/auth/admin/users"),
+        admin_key,
+        &serde_json::json!({
+            "email": "harness-operator@example.test",
+            "password": "test-only-strong-passphrase",
+            "name": "integration test operator",
+            "role": "admin",
+            "scopes": ["admin", "read", "write", "verify", "prove", "ingest", "commit"],
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), 201, "provision integration test admin");
+    let api_key = response
+        .json::<serde_json::Value>()
+        .await
+        .expect("admin response")["api_key"]
+        .as_str()
+        .expect("test admin API key")
+        .to_owned();
 
     Booted {
         _pg: pg,
@@ -598,7 +607,7 @@ pub fn url(h: &TestHarness, path: &str) -> String {
     format!("http://{}{}", h.addr, path)
 }
 
-/// GET with the system API key.
+/// GET with an API key.
 pub async fn get_with_key(client: &reqwest::Client, url: &str, api_key: &str) -> reqwest::Response {
     client
         .get(url)
@@ -608,7 +617,7 @@ pub async fn get_with_key(client: &reqwest::Client, url: &str, api_key: &str) ->
         .expect("GET")
 }
 
-/// POST JSON with the system API key.
+/// POST JSON with an API key.
 pub async fn post_json_with_key(
     client: &reqwest::Client,
     url: &str,
@@ -633,7 +642,7 @@ pub async fn post_json_no_auth(
     client.post(url).json(body).send().await.expect("POST")
 }
 
-/// DELETE with the system API key.
+/// DELETE with an API key.
 pub async fn delete_with_key(
     client: &reqwest::Client,
     url: &str,
@@ -647,7 +656,7 @@ pub async fn delete_with_key(
         .expect("DELETE")
 }
 
-/// PATCH JSON with the system API key.
+/// PATCH JSON with an API key.
 pub async fn patch_json_with_key(
     client: &reqwest::Client,
     url: &str,
