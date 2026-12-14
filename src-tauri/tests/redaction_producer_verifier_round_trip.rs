@@ -40,7 +40,7 @@ use olympus_tauri_lib::api::redaction::redact::produce_bundle;
 use olympus_tauri_lib::zk::segment::{segment_document, SegmentManifest};
 
 use olympus_verifier::pedersen::Curve;
-use olympus_verifier::redaction::{verify_bundle, Bundle, RejectReason, Segment};
+use olympus_verifier::redaction::{verify_bundle, Bundle, BundleVersion, RejectReason, Segment};
 
 /// Arbitrary but fixed — the blind secret only has to be the *same* value at
 /// segmentation and at bundle assembly, which is the production contract
@@ -62,6 +62,7 @@ fn issuer_vk() -> VerifyingKey {
 /// verifier re-derive spans and refold the tree rather than trust the bundle.
 fn to_verifier_bundle(v3: &V3Bundle, artifact: &[u8]) -> Bundle {
     Bundle {
+        version: BundleVersion::V3,
         original_root: v3.original_root.clone(),
         format: v3.format.clone(),
         segment_count: u64::from(v3.segment_count),
@@ -77,6 +78,7 @@ fn to_verifier_bundle(v3: &V3Bundle, artifact: &[u8]) -> Bundle {
                 artifact_length: s.artifact_length,
                 label: s.label.clone(),
                 blinding_decimal: s.blinding_decimal.clone(),
+                blinding_hex: None,
                 leaf_hex: s.leaf_hex.clone(),
             })
             .collect(),

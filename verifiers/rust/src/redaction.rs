@@ -21,6 +21,17 @@
 //! independently re-folds + re-verifies the *same* vectors against a second
 //! Poseidon/Baby Jubjub stack. Ed25519 remains the separate outer bundle
 //! signature described in step 4 above.
+//!
+//! **V4 (ADR-0048 step 7).** The same bundle shape, segmenters and checks,
+//! with the Poseidon/Pedersen leaf and fold replaced by BLAKE3: a revealed row
+//! carries a 64-hex `blinding_hex` (never `blinding_decimal`), its leaf is
+//! `BLAKE3(OLY:REDACT:LEAF:V1 || C)` over the commitment
+//! `C = BLAKE3(OLY:REDACT:COMMIT:V1 || lp(content) || lp(blinding))`, the fold
+//! pads with 32 zero bytes under `OLY:REDACT:NODE:V1`, and the table and signed
+//! payload use the `:V4` domains. A bundle states its version; a row carrying
+//! the other version's blinding field is refused rather than ignored. These
+//! re-derive `olympus_crypto::redaction_v4` independently and are pinned by
+//! `verifiers/test_vectors/redaction_v4_vectors.json`.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -36,6 +47,15 @@ const OBJ_DOMAIN: &[u8] = b"OLY:REDACTION:OBJ:V1";
 const BUNDLE_V3_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V3";
 const TABLE_V3_PREFIX: &[u8] = b"OLY:REDACTION:TABLE:V3";
 const NULLIFIER_V1_PREFIX: &[u8] = b"OLY:REDACTION:NULLIFIER:V1";
+
+// ADR-0048 step 7: the BLAKE3 commitment V4 bundles fold over (mirror
+// olympus_crypto::redaction_v4).
+const V4_CONTENT_DOMAIN: &[u8] = b"OLY:REDACT:CONTENT:V1";
+const V4_COMMIT_DOMAIN: &[u8] = b"OLY:REDACT:COMMIT:V1";
+const V4_LEAF_DOMAIN: &[u8] = b"OLY:REDACT:LEAF:V1";
+const V4_NODE_DOMAIN: &[u8] = b"OLY:REDACT:NODE:V1";
+const BUNDLE_V4_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V4";
+const TABLE_V4_PREFIX: &[u8] = b"OLY:REDACTION:TABLE:V4";
 
 const MAX_REDACTION_SEGMENTS: u64 = 1 << 16;
 /// Formats this verifier will certify.
@@ -94,7 +114,18 @@ const ZIP_LOCAL: &[u8; 4] = b"PK\x03\x04";
 const ZIP_CENTRAL: &[u8; 4] = b"PK\x01\x02";
 const ZIP_EOCD: &[u8; 4] = b"PK\x05\x06";
 
-/// A V3 segment row, as carried in the JSON bundle.
+/// Which commitment a bundle folds over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleVersion {
+    /// ADR-0030: Pedersen on Baby Jubjub, Poseidon leaf and fold, decimal
+    /// blindings.
+    V3,
+    /// ADR-0048 step 7: the BLAKE3 commitment, leaf and fold, hex blindings.
+    V4,
+}
+
+/// A bundle segment row, as carried in the JSON bundle. A revealed V3 row
+/// carries `blinding_decimal`; a revealed V4 row carries `blinding_hex`.
 #[derive(Debug, Clone)]
 pub struct Segment {
     pub segment_id: u32,
@@ -103,13 +134,15 @@ pub struct Segment {
     pub artifact_length: u64,
     pub label: Option<String>,
     pub blinding_decimal: Option<String>,
+    pub blinding_hex: Option<String>,
     pub leaf_hex: Option<String>,
 }
 
-/// A V3 bundle. `artifact_hex` is the redacted artifact bytes (present for the
+/// A V3 or V4 bundle. `artifact_hex` is the redacted artifact bytes (present for the
 /// fold-bearing vectors; absent for the byte-dump layout fixture).
 #[derive(Debug, Clone)]
 pub struct Bundle {
+    pub version: BundleVersion,
     pub original_root: String,
     pub format: String,
     pub segment_count: u64,
@@ -230,6 +263,65 @@ fn valid_field_hex(s: &str) -> bool {
         Ok(raw) => BigUint::from_bytes_be(&raw) < bn254_r(),
         Err(_) => false,
     }
+}
+
+/// Any 32-byte value as 64 lowercase hex: a V4 root, leaf or blinding. BLAKE3
+/// outputs span the full 256 bits, so there is no range check.
+fn valid_hex32(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn hex32(s: &str) -> Result<[u8; 32], RejectReason> {
+    let raw = hex::decode(s).map_err(|_| RejectReason("bad hex"))?;
+    raw.try_into().map_err(|_| RejectReason("hex not 32 bytes"))
+}
+
+// ── BLAKE3 commitment + fold (V4, mirror olympus_crypto::redaction_v4) ─────────
+
+/// `leaf = BLAKE3(LEAF || BLAKE3(COMMIT || lp(content) || lp(blinding)))`,
+/// `content = BLAKE3(CONTENT || lp(u32_be(id)) || lp(content_bytes))`.
+fn v4_revealed_leaf(segment_id: u32, content_bytes: &[u8], blinding: &[u8; 32]) -> [u8; 32] {
+    let content = blake3::Hasher::new()
+        .update(V4_CONTENT_DOMAIN)
+        .update(&lp(&segment_id.to_be_bytes()))
+        .update(&lp(content_bytes))
+        .finalize();
+    let commitment = blake3::Hasher::new()
+        .update(V4_COMMIT_DOMAIN)
+        .update(&lp(content.as_bytes()))
+        .update(&lp(blinding))
+        .finalize();
+    *blake3::Hasher::new()
+        .update(V4_LEAF_DOMAIN)
+        .update(commitment.as_bytes())
+        .finalize()
+        .as_bytes()
+}
+
+/// V4 variable-depth fold: pad 32 zero bytes to `2^⌈log2 N⌉`, fold with
+/// `BLAKE3(NODE || left || right)`.
+fn v4_fold(leaves: &[[u8; 32]]) -> Result<[u8; 32], RejectReason> {
+    if leaves.len() < 2 {
+        return Err(RejectReason("fold requires >= 2 leaves"));
+    }
+    let mut level = leaves.to_vec();
+    level.resize(leaves.len().next_power_of_two(), [0u8; 32]);
+    while level.len() > 1 {
+        level = level
+            .chunks(2)
+            .map(|p| {
+                *blake3::Hasher::new()
+                    .update(V4_NODE_DOMAIN)
+                    .update(&p[0])
+                    .update(&p[1])
+                    .finalize()
+                    .as_bytes()
+            })
+            .collect();
+    }
+    Ok(level[0])
 }
 
 // ── Poseidon + Pedersen + fold (mirror olympus_crypto::redaction) ─────────────
@@ -1561,19 +1653,26 @@ fn validate_redacted_bytes(
 
 // ── table_hash / payload / nullifier (mirror olympus_crypto::redaction) ───────
 
-fn table_hash(segments: &[Segment]) -> [u8; 32] {
+fn table_hash(version: BundleVersion, segments: &[Segment]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
-    h.update(TABLE_V3_PREFIX);
+    h.update(match version {
+        BundleVersion::V3 => TABLE_V3_PREFIX,
+        BundleVersion::V4 => TABLE_V4_PREFIX,
+    });
     for s in segments {
         h.update(&s.segment_id.to_be_bytes());
         h.update(&[u8::from(s.redacted)]);
         h.update(&s.artifact_offset.to_be_bytes());
         h.update(&s.artifact_length.to_be_bytes());
         h.update(&lp(s.label.as_deref().unwrap_or("").as_bytes()));
+        let blinding = match version {
+            BundleVersion::V3 => &s.blinding_decimal,
+            BundleVersion::V4 => &s.blinding_hex,
+        };
         let value_text = if s.redacted {
             s.leaf_hex.as_deref().unwrap_or("")
         } else {
-            s.blinding_decimal.as_deref().unwrap_or("")
+            blinding.as_deref().unwrap_or("")
         };
         h.update(&lp(value_text.as_bytes()));
     }
@@ -1581,6 +1680,7 @@ fn table_hash(segments: &[Segment]) -> [u8; 32] {
 }
 
 fn signing_payload(
+    version: BundleVersion,
     root_hex: &str,
     format: &str,
     n: u32,
@@ -1588,7 +1688,10 @@ fn signing_payload(
     th: &[u8; 32],
 ) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(BUNDLE_V3_PREFIX);
+    out.extend_from_slice(match version {
+        BundleVersion::V3 => BUNDLE_V3_PREFIX,
+        BundleVersion::V4 => BUNDLE_V4_PREFIX,
+    });
     out.extend_from_slice(&lp(root_hex.as_bytes()));
     out.extend_from_slice(&lp(format.as_bytes()));
     out.extend_from_slice(&n.to_be_bytes());
@@ -1623,6 +1726,16 @@ pub fn verify_bundle(
 ) -> VResult {
     let format = bundle.format.as_str();
     let n = bundle.segment_count;
+    let v4 = bundle.version == BundleVersion::V4;
+    // V3 roots and leaves are BN254 field elements (< r); V4 ones are raw
+    // BLAKE3 outputs.
+    let valid_root_or_leaf = |h: &str| {
+        if v4 {
+            valid_hex32(h)
+        } else {
+            valid_field_hex(h)
+        }
+    };
 
     // 1. Structural.
     if let Some((_, reason)) = REJECTED_FORMATS.iter().find(|(tag, _)| *tag == format) {
@@ -1637,7 +1750,7 @@ pub fn verify_bundle(
     if bundle.segments.len() as u64 != n {
         return reject("segment_count != segments.len()");
     }
-    if !valid_field_hex(&bundle.original_root) {
+    if !valid_root_or_leaf(&bundle.original_root) {
         return reject("non-canonical original_root");
     }
     if !valid_recipient(&bundle.recipient_id) {
@@ -1664,18 +1777,33 @@ pub fn verify_bundle(
         }
         if s.redacted {
             match s.leaf_hex.as_deref() {
-                Some(h) if valid_field_hex(h) => {}
+                Some(h) if valid_root_or_leaf(h) => {}
                 Some(_) => return reject("non-canonical leaf_hex"),
                 None => return reject("redacted seg missing leaf_hex"),
             }
-            if s.blinding_decimal.is_some() {
+            if s.blinding_decimal.is_some() || s.blinding_hex.is_some() {
                 return reject("redacted seg carries blinding");
+            }
+        } else if v4 {
+            match s.blinding_hex.as_deref() {
+                Some(b) if valid_hex32(b) => {}
+                Some(_) => return reject("non-canonical blinding_hex"),
+                None => return reject("revealed seg missing blinding_hex"),
+            }
+            if s.blinding_decimal.is_some() {
+                return reject("V4 seg carries blinding_decimal");
+            }
+            if s.leaf_hex.is_some() {
+                return reject("revealed seg carries leaf_hex");
             }
         } else {
             match s.blinding_decimal.as_deref() {
                 Some(b) if valid_blinding(b) => {}
                 Some(_) => return reject("non-canonical blinding"),
                 None => return reject("revealed seg missing blinding_decimal"),
+            }
+            if s.blinding_hex.is_some() {
+                return reject("V3 seg carries blinding_hex");
             }
             if s.leaf_hex.is_some() {
                 return reject("revealed seg carries leaf_hex");
@@ -1695,6 +1823,7 @@ pub fn verify_bundle(
             .map(|span| (span.segment_id, span))
             .collect();
         let mut leaves: Vec<Fr> = Vec::with_capacity(bundle.segments.len());
+        let mut v4_leaves: Vec<[u8; 32]> = Vec::with_capacity(bundle.segments.len());
         for s in &bundle.segments {
             let span = by_id
                 .get(&s.segment_id)
@@ -1718,8 +1847,12 @@ pub fn verify_bundle(
                     s.label.as_deref().unwrap_or(""),
                     span.kind.as_ref(),
                 )?;
-                let raw = hex::decode(s.leaf_hex.as_deref().unwrap()).unwrap();
-                leaves.push(Fr::from_be_bytes_mod_order(&raw));
+                let raw = hex32(s.leaf_hex.as_deref().unwrap())?;
+                if v4 {
+                    v4_leaves.push(raw);
+                } else {
+                    leaves.push(Fr::from_be_bytes_mod_order(&raw));
+                }
             } else {
                 let cb = revealed_content_bytes(
                     format,
@@ -1727,6 +1860,11 @@ pub fn verify_bundle(
                     s.label.as_deref().unwrap_or(""),
                     span.kind.as_ref(),
                 )?;
+                if v4 {
+                    let blinding = hex32(s.blinding_hex.as_deref().unwrap())?;
+                    v4_leaves.push(v4_revealed_leaf(s.segment_id, &cb, &blinding));
+                    continue;
+                }
                 let content = content_scalar(s.segment_id, &cb);
                 let blinding = parse_dec(s.blinding_decimal.as_deref().unwrap())
                     .ok_or(RejectReason("bad blinding"))?;
@@ -1738,15 +1876,20 @@ pub fn verify_bundle(
                 leaves.push(redaction_leaf(curve, &content, &blinding));
             }
         }
-        let root = variable_depth_fold(&leaves)?;
-        if fr_to_hex(&root) != bundle.original_root {
+        let root_hex = if v4 {
+            hex::encode(v4_fold(&v4_leaves)?)
+        } else {
+            fr_to_hex(&variable_depth_fold(&leaves)?)
+        };
+        if root_hex != bundle.original_root {
             return reject("fold != original_root");
         }
     }
 
     // 4. table_hash + payload + signature + nullifier.
-    let th = table_hash(&bundle.segments);
+    let th = table_hash(bundle.version, &bundle.segments);
     let payload = signing_payload(
+        bundle.version,
         &bundle.original_root,
         format,
         n as u32,
@@ -1827,12 +1970,14 @@ mod tests {
                 .unwrap_or(0),
             label: opt_str(v, "label"),
             blinding_decimal: opt_str(v, "blinding_decimal"),
+            blinding_hex: opt_str(v, "blinding_hex"),
             leaf_hex: opt_str(v, "leaf_hex"),
         }
     }
 
     fn parse_bundle(v: &Value) -> Bundle {
         Bundle {
+            version: BundleVersion::V3,
             original_root: v["original_root"].as_str().unwrap().to_string(),
             format: v["format"].as_str().unwrap().to_string(),
             segment_count: v["segment_count"].as_u64().unwrap(),
@@ -1989,7 +2134,7 @@ mod tests {
             let b = parse_bundle(&d["format_bundles"][fmt]);
             assert_eq!(verify(&c, &b, true), Ok(()), "format {fmt} must verify");
             // table_hash parity with the convenience field.
-            let th = hex::encode(table_hash(&b.segments));
+            let th = hex::encode(table_hash(BundleVersion::V3, &b.segments));
             assert_eq!(
                 th,
                 d["format_bundles"][fmt]["table_hash_hex"].as_str().unwrap()
@@ -2153,6 +2298,7 @@ mod tests {
                 artifact_length: 4,
                 label: None,
                 blinding_decimal: Some("1".into()),
+                blinding_hex: None,
                 leaf_hex: None,
             },
             Segment {
@@ -2162,6 +2308,7 @@ mod tests {
                 artifact_length: REDACTION_TEXT_TOKEN.len() as u64,
                 label: None,
                 blinding_decimal: None,
+                blinding_hex: None,
                 leaf_hex: Some("00".repeat(32)),
             },
             Segment {
@@ -2171,6 +2318,7 @@ mod tests {
                 artifact_length: 4,
                 label: None,
                 blinding_decimal: Some("1".into()),
+                blinding_hex: None,
                 leaf_hex: None,
             },
         ];
@@ -2250,13 +2398,14 @@ mod tests {
         let c = ctx(&d);
         let bd = &d["byte_dump"];
         let b = parse_bundle(bd);
-        let th = table_hash(&b.segments);
+        let th = table_hash(BundleVersion::V3, &b.segments);
         assert_eq!(
             hex::encode(th),
             bd["table_hash_hex"].as_str().unwrap(),
             "table_hash"
         );
         let payload = signing_payload(
+            BundleVersion::V3,
             &b.original_root,
             &b.format,
             b.segment_count as u32,
@@ -2309,13 +2458,18 @@ mod tests {
     }
 
     #[test]
-    fn negative_flip_flag_breaks_signature() {
+    fn negative_flip_flag_rejects_undestroyed_bytes() {
         let d = load();
         let c = ctx(&d);
         let b = parse_bundle(&d["negatives"]["flip_flag_signature_fails"]["bundle"]);
-        assert!(
-            verify(&c, &b, true).is_err(),
-            "flip-flag mutation must reject"
+        // Flipping segment 0 to "redacted" leaves its bytes in the artifact,
+        // so the destruction check refuses the bundle before the stale
+        // signature is reached. The JS verifier accepts either reason.
+        must_reject(
+            &c,
+            &b,
+            "flip_flag_signature_fails",
+            "redacted text bytes not destroyed",
         );
     }
 
@@ -2752,5 +2906,240 @@ mod tests {
                 ),
             }
         }
+    }
+
+    // ── V4 (ADR-0048 step 7) ────────────────────────────────────────────────
+
+    fn v4_vectors() -> Value {
+        let raw = include_str!("../../test_vectors/redaction_v4_vectors.json");
+        serde_json::from_str(raw).expect("parse redaction_v4_vectors.json")
+    }
+
+    fn h32(v: &Value) -> [u8; 32] {
+        hex32(v.as_str().unwrap()).unwrap()
+    }
+
+    /// The shared V4 vectors (`olympus_crypto::redaction_v4`): every opening
+    /// leaf, fold root, table digest and signed payload reproduces here.
+    #[test]
+    fn v4_shared_vectors_reproduce() {
+        let v = v4_vectors();
+        for o in v["openings"].as_array().unwrap() {
+            let id = o["segment_id"].as_u64().unwrap() as u32;
+            let body = hex::decode(o["bytes_hex"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                v4_revealed_leaf(id, &body, &h32(&o["blinding"])),
+                h32(&o["leaf"]),
+                "opening {id}"
+            );
+        }
+        for f in v["folds"].as_array().unwrap() {
+            let leaves: Vec<[u8; 32]> = f["leaves"].as_array().unwrap().iter().map(h32).collect();
+            assert_eq!(
+                v4_fold(&leaves).unwrap(),
+                h32(&f["root"]),
+                "fold {}",
+                f["n"]
+            );
+        }
+        for b in v["bundles"].as_array().unwrap() {
+            let segments: Vec<Segment> = b["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| Segment {
+                    segment_id: s["segment_id"].as_u64().unwrap() as u32,
+                    redacted: s["redacted"].as_bool().unwrap(),
+                    artifact_offset: s["artifact_offset"].as_u64().unwrap(),
+                    artifact_length: s["artifact_length"].as_u64().unwrap(),
+                    label: None,
+                    blinding_decimal: None,
+                    blinding_hex: opt_str(s, "blinding"),
+                    leaf_hex: opt_str(s, "leaf"),
+                })
+                .collect();
+            let th = table_hash(BundleVersion::V4, &segments);
+            assert_eq!(th, h32(&b["table_hash"]), "{}", b["note"]);
+            let payload = signing_payload(
+                BundleVersion::V4,
+                b["original_root"].as_str().unwrap(),
+                b["format"].as_str().unwrap(),
+                segments.len() as u32,
+                b["recipient_id"].as_str().unwrap(),
+                &th,
+            );
+            assert_eq!(
+                hex::encode(payload),
+                b["signing_message_hex"].as_str().unwrap(),
+                "{}",
+                b["note"]
+            );
+            let root = h32(&b["original_root"]);
+            assert_eq!(
+                hex::encode(nullifier(&root, &th, b["recipient_id"].as_str().unwrap())),
+                b["nullifier"].as_str().unwrap(),
+                "{}",
+                b["note"]
+            );
+        }
+    }
+
+    /// Re-commit a V3 format bundle's artifact under V4 and sign it with a
+    /// test key, so every format's span and `content_bytes` rule runs through
+    /// the V4 path against a real artifact.
+    fn v4_from_v3(v3: &Bundle, sk: &ed25519_dalek::SigningKey) -> Bundle {
+        use ed25519_dalek::Signer;
+        let artifact = hex::decode(v3.artifact_hex.as_deref().unwrap()).unwrap();
+        let spans = artifact_spans(&v3.format, &artifact, &v3.segments).unwrap();
+        let mut b = v3.clone();
+        b.version = BundleVersion::V4;
+        let mut leaves = Vec::new();
+        for (s, span) in b.segments.iter_mut().zip(&spans) {
+            assert_eq!(s.segment_id, span.segment_id);
+            if s.redacted {
+                let leaf = *blake3::hash(&s.segment_id.to_be_bytes()).as_bytes();
+                s.leaf_hex = Some(hex::encode(leaf));
+                leaves.push(leaf);
+            } else {
+                let slice = &artifact[span.offset as usize..(span.offset + span.length) as usize];
+                let cb = revealed_content_bytes(
+                    &b.format,
+                    slice,
+                    s.label.as_deref().unwrap_or(""),
+                    span.kind.as_ref(),
+                )
+                .unwrap();
+                let blinding =
+                    *blake3::hash(&[s.segment_id.to_le_bytes(), [7; 4]].concat()).as_bytes();
+                s.blinding_decimal = None;
+                s.blinding_hex = Some(hex::encode(blinding));
+                leaves.push(v4_revealed_leaf(s.segment_id, &cb, &blinding));
+            }
+        }
+        let root = v4_fold(&leaves).unwrap();
+        b.original_root = hex::encode(root);
+        let th = table_hash(BundleVersion::V4, &b.segments);
+        let payload = signing_payload(
+            BundleVersion::V4,
+            &b.original_root,
+            &b.format,
+            b.segment_count as u32,
+            &b.recipient_id,
+            &th,
+        );
+        b.signature_hex = hex::encode(sk.sign(&payload).to_bytes());
+        b.nullifier = hex::encode(nullifier(&root, &th, &b.recipient_id));
+        b
+    }
+
+    fn v4_format_bundles() -> (Ctx, Vec<Bundle>) {
+        let d = load();
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x24; 32]);
+        let c = Ctx {
+            curve: Curve::baby_jubjub(),
+            vk: sk.verifying_key(),
+        };
+        // The four byte-span formats come from the shared V3 vectors; the two
+        // word formats come from their producer-generated files.
+        let tr = textrun();
+        let xw = xml_word_vectors();
+        let sources = ["pdf-object", "pdf-xref-stream", "ooxml-part", "text-line"]
+            .iter()
+            .map(|f| &d["format_bundles"][*f])
+            .chain([&tr["bundle"], &xw["cases"][0]["bundle"]]);
+        let bundles = sources.map(|v| v4_from_v3(&parse_bundle(v), &sk)).collect();
+        (c, bundles)
+    }
+
+    #[test]
+    fn v4_every_format_verifies() {
+        let (c, bundles) = v4_format_bundles();
+        assert_eq!(bundles.len(), 6);
+        for b in &bundles {
+            assert_eq!(verify(&c, b, true), Ok(()), "{}", b.format);
+        }
+    }
+
+    #[test]
+    fn v4_rejects_tampering_and_mixed_versions() {
+        let (c, bundles) = v4_format_bundles();
+        let b = bundles.iter().find(|b| b.format == "text-line").unwrap();
+        let revealed = b.segments.iter().position(|s| !s.redacted).unwrap();
+        let hidden = b.segments.iter().position(|s| s.redacted).unwrap();
+
+        let mut wrong_blinding = b.clone();
+        wrong_blinding.segments[revealed].blinding_hex = Some(hex::encode([0u8; 32]));
+        assert_eq!(
+            verify(&c, &wrong_blinding, true),
+            Err(RejectReason("fold != original_root"))
+        );
+
+        let mut wrong_leaf = b.clone();
+        wrong_leaf.segments[hidden].leaf_hex = Some(hex::encode([1u8; 32]));
+        assert_eq!(
+            verify(&c, &wrong_leaf, true),
+            Err(RejectReason("fold != original_root"))
+        );
+
+        let mut decimal = b.clone();
+        decimal.segments[revealed].blinding_decimal = Some("1".into());
+        assert_eq!(
+            verify(&c, &decimal, true),
+            Err(RejectReason("V4 seg carries blinding_decimal"))
+        );
+
+        let mut upper = b.clone();
+        upper.segments[revealed].blinding_hex = Some("A".repeat(64));
+        assert_eq!(
+            verify(&c, &upper, true),
+            Err(RejectReason("non-canonical blinding_hex"))
+        );
+
+        let mut missing = b.clone();
+        missing.segments[revealed].blinding_hex = None;
+        assert_eq!(
+            verify(&c, &missing, true),
+            Err(RejectReason("revealed seg missing blinding_hex"))
+        );
+
+        // A V4 bundle presented as V3 fails before any signature check: its
+        // revealed rows carry no decimal blinding.
+        let mut as_v3 = b.clone();
+        as_v3.version = BundleVersion::V3;
+        assert_eq!(
+            verify(&c, &as_v3, true),
+            Err(RejectReason("revealed seg missing blinding_decimal"))
+        );
+
+        // The signature binds the V4 domain: a V3 payload signature fails.
+        let mut v3_sig = b.clone();
+        let th = table_hash(BundleVersion::V3, &b.segments);
+        let payload = signing_payload(
+            BundleVersion::V3,
+            &b.original_root,
+            &b.format,
+            b.segment_count as u32,
+            &b.recipient_id,
+            &th,
+        );
+        use ed25519_dalek::Signer;
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x24; 32]);
+        v3_sig.signature_hex = hex::encode(sk.sign(&payload).to_bytes());
+        assert_eq!(
+            verify(&c, &v3_sig, true),
+            Err(RejectReason("Ed25519 signature invalid"))
+        );
+    }
+
+    /// A V3 row that carries a hex blinding is refused.
+    #[test]
+    fn v3_rejects_blinding_hex() {
+        let (c, mut b) = text_bundle();
+        let revealed = b.segments.iter().position(|s| !s.redacted).unwrap();
+        b.segments[revealed].blinding_hex = Some(hex::encode([0u8; 32]));
+        assert_eq!(
+            verify(&c, &b, true),
+            Err(RejectReason("V3 seg carries blinding_hex"))
+        );
     }
 }

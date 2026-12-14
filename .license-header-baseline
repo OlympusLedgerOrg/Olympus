@@ -323,7 +323,6 @@ src-tauri/src/zk/pdf_objects.rs
 src-tauri/src/zk/pedersen.rs
 src-tauri/src/zk/poseidon.rs
 src-tauri/src/zk/proof.rs
-src-tauri/src/zk/redact.rs
 src-tauri/src/zk/segment.rs
 src-tauri/src/zk/segment/ooxml.rs
 src-tauri/src/zk/segment/pdf_textrun.rs
