@@ -105,14 +105,26 @@ fn decode_roster(roster: &[String]) -> Option<Vec<SbtPqPublicKey>> {
         .collect()
 }
 
+/// Why a co-sign request's `commit_id` could not be recomputed.
+#[derive(Debug, PartialEq, Eq)]
+enum CommitIdError {
+    /// The request carries both a commitment and cleartext details.
+    CommitmentWithDetails,
+    /// The commitment is not 64 lowercase hex characters.
+    NonCanonicalCommitment,
+    /// The details cannot be JCS-canonicalized (for example, nested too deep).
+    NonJcsDetails,
+}
+
 /// Recompute the `commit_id` a co-sign request binds, dispatching on whether it
 /// carries a version 2 commitment or plaintext details. Returns the 32-byte
-/// digest, or `None` if the request is internally inconsistent.
-fn recompute_commit_id(req: &CosignRequest) -> Option<[u8; 32]> {
+/// digest, or why the request is internally inconsistent.
+fn recompute_commit_id(req: &CosignRequest) -> Result<[u8; 32], CommitIdError> {
     match (req.commitment.as_deref(), req.details.as_ref()) {
         (Some(c_hex), None) => {
-            let c = crate::api::credentials::parse_hex32_lower(c_hex)?;
-            Some(compute_commit_id_for_commitment_v2(
+            let c = crate::api::credentials::parse_hex32_lower(c_hex)
+                .ok_or(CommitIdError::NonCanonicalCommitment)?;
+            Ok(compute_commit_id_for_commitment_v2(
                 &req.holder_key,
                 &req.credential_type,
                 req.issued_at_unix,
@@ -127,10 +139,10 @@ fn recompute_commit_id(req: &CosignRequest) -> Option<[u8; 32]> {
                 req.issued_at_unix,
                 &details,
             )
-            .ok()
+            .map_err(|_| CommitIdError::NonJcsDetails)
         }
         // A commitment and cleartext details together — malformed.
-        (Some(_), Some(_)) => None,
+        (Some(_), Some(_)) => Err(CommitIdError::CommitmentWithDetails),
     }
 }
 
@@ -160,7 +172,7 @@ pub async fn cosign_credential(
     // 1. Recompute commit_id from the request fields and require it to match
     //    the claimed value. The co-signer signs what IT derived, never an
     //    opaque blob handed to it.
-    let commit_id = recompute_commit_id(&req).ok_or_else(|| {
+    let commit_id = recompute_commit_id(&req).map_err(|_| {
         err(
             StatusCode::BAD_REQUEST,
             "malformed request (commitment fields)",
@@ -406,13 +418,26 @@ mod tests {
     fn recompute_commit_id_rejects_commitment_with_details() {
         let c = "ab".repeat(32);
         let req = request(Some(serde_json::json!({"x": 1})), Some(&c));
-        assert!(recompute_commit_id(&req).is_none());
+        assert_eq!(
+            recompute_commit_id(&req),
+            Err(CommitIdError::CommitmentWithDetails)
+        );
     }
 
     #[test]
     fn recompute_commit_id_rejects_non_canonical_commitment_hex() {
-        assert!(recompute_commit_id(&request(None, Some(&"AB".repeat(32)))).is_none());
-        assert!(recompute_commit_id(&request(None, Some("123"))).is_none());
+        // Right length, wrong case; right length, non-hex character; short.
+        for bad in [
+            "AB".repeat(32),
+            format!("{}g", "a".repeat(63)),
+            "ab".repeat(31),
+        ] {
+            assert_eq!(
+                recompute_commit_id(&request(None, Some(&bad))),
+                Err(CommitIdError::NonCanonicalCommitment),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -421,7 +446,10 @@ mod tests {
         for _ in 0..65 {
             too_deep = serde_json::json!([too_deep]);
         }
-        assert!(recompute_commit_id(&request(Some(too_deep), None)).is_none());
+        assert_eq!(
+            recompute_commit_id(&request(Some(too_deep), None)),
+            Err(CommitIdError::NonJcsDetails)
+        );
     }
 
     #[test]
@@ -431,6 +459,10 @@ mod tests {
         let got = recompute_commit_id(&req).expect("recompute");
         let expected = compute_commit_id_for_commitment_v2("a", "t", 17, &[0xab; 32]);
         assert_eq!(got, expected);
+        // The commitment is bound: changing one byte of it changes the id.
+        let other = recompute_commit_id(&request(None, Some(&format!("ac{}", "ab".repeat(31)))))
+            .expect("recompute");
+        assert_ne!(got, other);
     }
 
     #[test]

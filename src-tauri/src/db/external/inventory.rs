@@ -218,8 +218,18 @@ use sqlx::postgres::PgConnection;
 /// `key_credentials_commitment_consistency_chk` to admit version 2 rows — 831
 /// inventory rows before, 832 after. Same helper and PostgreSQL 16; the
 /// control run (0078 applied, 0079 absent) reproduced the 0078 result exactly.
+/// The 0079 result was
+/// `11590ce98f9290107cb8c45623ec06dbd8cf928b1da0717c6ca0886dee663fa7`
+/// (832 rows).
+///
+/// Regenerated 2026-12-14 for `0080_sbt_commitment_check_null_safe`. It
+/// recreates `key_credentials_commitment_consistency_chk` with NULL-safe
+/// version tests (`IS NOT DISTINCT FROM`), so only that CHECK's definition
+/// changes — 832 inventory rows before and after. Same helper and PostgreSQL
+/// 16; the control run (0079 applied, 0080 absent) reproduced the 0079 result
+/// above exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "11590ce98f9290107cb8c45623ec06dbd8cf928b1da0717c6ca0886dee663fa7";
+    "02f37f10ff793f140040fc19eaa6b859b749071df333bc5c720b29ff05f353fd";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {
