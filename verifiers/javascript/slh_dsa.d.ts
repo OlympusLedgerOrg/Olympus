@@ -79,3 +79,17 @@ export function verifySbtQuorumV3(
   issuerAnchored: boolean;
   accepted: boolean;
 };
+
+/** BLAKE3("OLY:REDACTION:PQ:KEY:V1" || public key): a redaction issuer's key ID. */
+export function redactionPqKeyId(publicKey: Uint8Array): Uint8Array;
+
+/** BLAKE3("OLY:REDACTION:PQ:V1" || lp(key_id) || BLAKE3(payload)): what a V5 issuer signs. */
+export function redactionPqDigest(keyId: Uint8Array, payload: Uint8Array): Uint8Array;
+
+/** Verify a V5 redaction issuer signature over its signed payload under a pinned key. */
+export function verifyRedactionV5(
+  trustedKey: Uint8Array,
+  payload: Uint8Array,
+  keyId: Uint8Array,
+  signature: Uint8Array,
+): boolean;
