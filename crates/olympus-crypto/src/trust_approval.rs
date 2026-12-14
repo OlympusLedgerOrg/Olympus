@@ -33,9 +33,9 @@ use crate::signature_envelope::{
 };
 use crate::trust_list::{
     genesis_approval_message_v2, trust_recovery_message_v2, trust_rotation_message_v2,
-    GenesisApprovalPolicy, PqKeyError, PqPubKey, RecoveryReason, RotationPolicy, TrustListError,
-    TrustListSnapshotV2, TrustRole, TRUST_GENESIS_V2_PREFIX, TRUST_RECOVER_V2_PREFIX,
-    TRUST_ROTATE_V2_PREFIX,
+    GenesisApprovalPolicy, PqKeyError, PqPubKey, RecoveryReason, RotationPolicy, TrustApprovalV2,
+    TrustListError, TrustListSnapshotV2, TrustRole, TRUST_GENESIS_V2_PREFIX,
+    TRUST_RECOVER_V2_PREFIX, TRUST_ROTATE_V2_PREFIX,
 };
 use slh_dsa::{Sha2_256s, Signature, VerifyingKey};
 use thiserror::Error;
@@ -57,15 +57,6 @@ impl TrustApprovalKind {
             Self::Recovery => TRUST_RECOVER_V2_PREFIX,
         }
     }
-}
-
-/// One signer's approval. `signer` only says which policy key to try: a
-/// verifier counts it only if that exact key is in the pinned policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustApprovalV2 {
-    pub signer: PqPubKey,
-    /// Raw SLH-DSA-SHA2-256s signature, 29,792 bytes.
-    pub signature: Vec<u8>,
 }
 
 /// Why an approval could not be produced.
