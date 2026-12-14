@@ -25,6 +25,8 @@
 /// `V4Segment` when translating a freshly produced bundle into the offline
 /// verifier's own structs. Same reason as `issuer_key` below.
 pub mod bundle_v4;
+/// ADR-0048 step 5: the SLH-DSA-signed V5 bundle. Not produced yet.
+pub(crate) mod bundle_v5;
 mod describe;
 // ADR-0037: object-based redaction selection, staging, and commit flow
 // (`get_page_objects` / `stage_redaction` / `commit_redaction`).
