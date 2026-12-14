@@ -24,7 +24,6 @@ mod checkpoint_pq_key;
 use std::ffi::OsString;
 
 use olympus_tauri_lib::anchoring::own_checkpoint::build_and_persist_for_shard;
-use olympus_tauri_lib::api::middleware::auth::derive_api_key_from_bjj;
 use olympus_tauri_lib::api::trusted_issuers::load_trusted_issuers;
 use olympus_tauri_lib::db::connect_external;
 use olympus_tauri_lib::state::{self, AppState};
@@ -265,7 +264,7 @@ async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
         .freshly_generated
         .system_api_key
         .clone()
-        .unwrap_or_else(|| derive_api_key_from_bjj(&bootstrap_result.bjj_authority_key));
+        .expect("a fresh database mints the system API key once (ADR-0048 step 6)");
 
     let mut app_state = AppState::new(Some(runtime_pool.clone()));
     app_state.bjj_authority_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new(
