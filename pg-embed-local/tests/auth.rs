@@ -3,7 +3,6 @@ use tempfile::TempDir;
 
 use pg_embed::pg_enums::{PgAuthMethod, PgServerStatus};
 use pg_embed::pg_errors::{Error, Result};
-use pg_embed::pg_fetch::{PG_V15, PgFetchSettings};
 use pg_embed::postgres::{PgEmbed, PgSettings};
 
 #[path = "common.rs"]
@@ -25,10 +24,7 @@ async fn auth_plain() -> Result<()> {
         timeout: Some(std::time::Duration::from_secs(30)),
         migration_dir: None,
     };
-    let fetch_settings = PgFetchSettings {
-        version: PG_V15,
-        ..Default::default()
-    };
+    let fetch_settings = common::fetch_settings();
     let mut pg = PgEmbed::new(pg_settings, fetch_settings).await?;
     pg.setup().await?;
     common::start_db(&mut pg, port).await?;
@@ -57,10 +53,7 @@ async fn auth_scram() -> Result<()> {
         timeout: Some(std::time::Duration::from_secs(30)),
         migration_dir: None,
     };
-    let fetch_settings = PgFetchSettings {
-        version: PG_V15,
-        ..Default::default()
-    };
+    let fetch_settings = common::fetch_settings();
     let mut pg = PgEmbed::new(pg_settings, fetch_settings).await?;
     pg.setup().await?;
     common::start_db(&mut pg, port).await?;

@@ -1342,10 +1342,10 @@ jobs:
   # unfixed code. The suite's own wall-clock is the honest signal: if binary
   # acquisition regresses, this job's runtime jumps by ~35 s per test.
   #
-  # Deliberately NOT caching `~/.cache/pg-embed`. Restoring the binary cache
-  # between runs would skip the acquisition path entirely — the exact path whose
-  # silent breakage (#1517) this suite is meant to catch. One download per run
-  # is the cost of keeping the cold path honest.
+  # Do not restore an extracted pg-embed cache. The integration gate downloads
+  # the pinned JAR through the real HTTP/checksum/extraction path in an empty
+  # cache. A trusted main-only workflow refreshes the raw JAR weekly, so PRs
+  # normally read from Olympus Actions storage rather than Maven Central.
   pg-embed-integration:
     name: vendored pg_embed integration tests (Linux)
     runs-on: ubuntu-latest
@@ -1355,6 +1355,7 @@ jobs:
     # `Integration tests` step (6 min of waiting plus two warm-build runs).
     timeout-minutes: 45
     permissions:
+      actions: read
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1377,52 +1378,64 @@ jobs:
           # As in `pg-embed-lib`: registry only, no target/.
           cache-targets: false
 
-      # `--nocapture` so the acquisition log is visible. Without it the harness
-      # swallows output for passing tests, and the one property this job exists
-      # to protect becomes unobservable: whether the binary cache is reused or
-      # silently rebuilt per test. That breakage (#1517) shipped precisely
-      # because nothing showed it. A warm run should emit exactly one
-      # `verified pg executable cache unavailable ... rebuilding` line, from
-      # `lifecycle::setup_download_failure_does_not_create_verified_cache`,
-      # which points at an isolated empty cache on purpose — and its path is
-      # under /tmp, not ~/.cache/pg-embed.
-      #
-      # Grep for `cache unavailable`, not `rebuilding`: the latter also matches
-      # the test *name* `rebuilding_while_this_process_holds_the_cache_is_
-      # reported_immediately` in the harness output, which is not a rebuild.
-      #
-      # The cold download can still meet `429 Too Many Requests` on both Maven
-      # hosts, outlasting pg_embed's own ~60 s of retries per host: the runs on
-      # 2026-12-12 for `feat/consistency-gossip-anchoring` and
-      # `fix/claimed-time-split` lost `auth_plain` and `auth_scram` to it while
-      # every other test passed. So the suite is re-run, at most twice and after
-      # a wait of minutes, only when the log shows Maven's own 429 message. Any
-      # other failure fails at once, and the re-run must pass in full.
-      #
-      # Each re-run starts from an empty `~/.cache/pg-embed`, so it exercises
-      # the same cold acquisition path as the first attempt rather than reusing
-      # a tree an earlier attempt managed to publish. The tree is read-only by
-      # design, hence the `chmod` before removing it.
+      - name: Resolve the pinned PostgreSQL archive name
+        id: pg-archive
+        run: |
+          name=$(bash scripts/pg-embed-ci-archive.sh name)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Read the PostgreSQL archive from a trusted main run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_NAME: ${{ steps.pg-archive.outputs.name }}
+        run: |
+          set -euo pipefail
+          repo=OlympusLedgerOrg/Olympus
+          # No PR-generated artifacts are candidates. Only the main-only
+          # seed workflow, already completed successfully, may supply the JAR.
+          if ! runs=$(gh api "repos/$repo/actions/workflows/pg-embed-archive.yml/runs?branch=main&status=success&per_page=25" \
+            --jq '.workflow_runs[] | select(.head_repository.full_name == "OlympusLedgerOrg/Olympus" and .conclusion == "success") | .id' \
+            2>"$RUNNER_TEMP/pg-archive-lookup.err"); then
+            if grep -q 'HTTP 404' "$RUNNER_TEMP/pg-archive-lookup.err"; then
+              echo "::warning::PostgreSQL archive workflow is not on main yet; running the live cold test"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/pg-archive-lookup.err" >&2
+            exit 1
+          fi
+          for run in $runs; do
+            count=$(gh api "repos/$repo/actions/runs/$run/artifacts?name=$ARCHIVE_NAME" \
+              --jq '[.artifacts[] | select(.expired == false)] | length')
+            if [[ "$count" == 1 ]]; then
+              gh run download "$run" --repo "$repo" --name "$ARCHIVE_NAME" \
+                --dir "$RUNNER_TEMP/pg-embed-archive"
+              test -f "$RUNNER_TEMP/pg-embed-archive/postgres.jar"
+              exit 0
+            fi
+            test "$count" == 0
+          done
+          echo "::warning::No verified archive for this pin has been published yet; running the live cold test"
+
       - name: Integration tests
         run: |
           set -uo pipefail
+          archive="$RUNNER_TEMP/pg-embed-archive/postgres.jar"
+          if [[ -f "$archive" ]]; then
+            exec bash scripts/pg-embed-ci-archive.sh test "$archive"
+          fi
+          # Bootstrap/new pins have no main artifact yet. Retry only live
+          # Maven throttling, and give every attempt its own empty cache.
           log="$RUNNER_TEMP/pg-embed-integration.log"
           for delay in 120 240 0; do
-            if cargo test --locked --manifest-path pg-embed-local/Cargo.toml \
-              --tests --no-default-features --features rt_tokio_migrate \
-              -- --test-threads=1 --nocapture 2>&1 | tee "$log"; then
+            if bash scripts/pg-embed-ci-archive.sh test 2>&1 | tee "$log"; then
               exit 0
             fi
             if ! grep -Fq 'HTTP 429 Too Many Requests fetching PostgreSQL' "$log" \
               || [ "$delay" = 0 ]; then
               exit 1
             fi
-            echo "::warning::Maven Central rate-limited the PostgreSQL download (HTTP 429); re-running the suite from a cold cache in ${delay} s"
+            echo "::warning::Maven Central rate-limited the live bootstrap fetch; retrying in ${delay} s"
             sleep "$delay"
-            if [ -d ~/.cache/pg-embed ]; then
-              chmod -R u+w ~/.cache/pg-embed
-              rm -rf ~/.cache/pg-embed
-            fi
           done
 
   # ── Vendored light-poseidon provenance (audit L-20) ──────────────────────────
