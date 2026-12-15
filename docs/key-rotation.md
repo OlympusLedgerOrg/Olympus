@@ -247,13 +247,15 @@ format, and an entry restricted to it still grants no credential or checkpoint t
 See [external-postgresql-roles.md](external-postgresql-roles.md#credential-rotation) for
 rotating the `olympus_runtime` / `olympus_migrator` role passwords.
 
-## Post-quantum signing keys (checkpoint and credential)
+## Post-quantum signing keys (checkpoint, credential and redaction)
 
-The checkpoint and credential roles each hold a persistent
+The checkpoint, credential and redaction roles each hold a persistent
 SLH-DSA-SHA2-256s key in a 128-byte raw key file named by
-`OLYMPUS_CHECKPOINT_PQ_KEY_FILE` / `OLYMPUS_CREDENTIAL_PQ_KEY_FILE`.
-Generate each role's key separately — never copy one role's file to the
-other, and never reuse fixture or random bytes:
+`OLYMPUS_CHECKPOINT_PQ_KEY_FILE` / `OLYMPUS_CREDENTIAL_PQ_KEY_FILE` /
+`OLYMPUS_REDACTION_PQ_KEY_FILE`. The redaction key will sign V5 redaction
+bundles (ADR-0048 step 5); for now `GET /redaction/issuer-key` only publishes it.
+Generate each role's key separately — never copy one role's file to
+another, and never reuse fixture or random bytes:
 
 Build the operator tool from the repository root (it is not bundled in the desktop
 installer), then generate each key:
@@ -262,6 +264,7 @@ installer), then generate each key:
 cargo build --locked --release --bin olympus-pq-keygen
 ./target/release/olympus-pq-keygen --purpose checkpoint --out /path/to/checkpoint-pq.key
 ./target/release/olympus-pq-keygen --purpose credential --out /path/to/credential-pq.key
+./target/release/olympus-pq-keygen --purpose redaction --out /path/to/redaction-pq.key
 # Windows: .\target\release\olympus-pq-keygen.exe (same arguments)
 ```
 
@@ -270,7 +273,7 @@ owner-only (Unix `0600`, Windows owner-only DACL), refuses to overwrite,
 proves the encoded private/public halves are consistent with a sign/verify
 self-test before writing and on readback, and prints only the public key and key
 ID for pinning in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` /
-`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`. If provisioning fails after creating a Unix
+`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` / `OLYMPUS_REDACTION_PQ_TRUSTED_KEYS`. If provisioning fails after creating a Unix
 file, the tool leaves the path untouched rather than risk deleting a replacement.
 Inspect the reported output before retrying or choose a new path.
 
@@ -278,7 +281,7 @@ At load, Olympus refuses a PQ key file that is a symlink/reparse point,
 has multiple hard links, is not exactly 128 bytes, is group/world
 accessible or owned by another user (Unix), or whose Windows DACL grants
 access beyond owner/SYSTEM/Administrators. It also refuses the same
-path, file, bytes, or public key serving both PQ roles, and key material
+path, file, bytes, or public key serving two PQ roles, and key material
 embedding a BJJ, ingest, blind, or anchor secret **when that secret is configured
 through its environment variable**. Secrets resolved only from the OS keychain,
 database, or a derivation path are not visible to this check; that residual is

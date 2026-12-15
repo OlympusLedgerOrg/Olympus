@@ -146,6 +146,9 @@ async fn main() {
         )));
         app_state.bjj_authority_pubkey = Some(br.bjj_authority_pubkey);
         app_state.credential_pq_key = br.credential_pq_key.clone();
+        app_state.redaction_pq_key =
+            bootstrap::resolve_redaction_pq_key(state::secret_bytes(&app_state.bjj_authority_key))
+                .await;
         app_state.ingest_signing_key =
             state::resolve_ingest_signing_key(state::secret_bytes(&app_state.bjj_authority_key));
         // Historical redaction/ingest issuer keys (docs/key-rotation.md):
