@@ -71,24 +71,38 @@ struct IngestRow {
     shard_id: String,
     record_type: String,
     content_hash: String,
-    merkle_root: Option<String>,
     ledger_entry_hash: String,
     ts: NaiveDateTime,
     batch_id: Option<String>,
-    poseidon_root: Option<String>,
-    // Canonical signed Poseidon ledger-snapshot root. The atomic-snapshot
-    // writer (`files::build_snapshot_in_tx`) populates this; the legacy
-    // `merkle_root`/`poseidon_root` columns are left NULL on current commits.
+    // The shard's BLAKE3 snapshot root right after this record was appended
+    // (`files::snapshot`). No signature covers it on its own: a format-3
+    // checkpoint signs a root, and the record's evidence is its path under
+    // the newest checkpoint covering it (`snapshot_evidence`).
     snapshot_root: Option<String>,
     canonicalization: Option<String>,
-    merkle_proof_json: Option<String>,
     original_hash: Option<String>,
     original_root: Option<String>,
-    snapshot_path: Option<serde_json::Value>,
-    snapshot_sig: Option<String>,
     snapshot_index: Option<i64>,
     snapshot_size: Option<i64>,
+    // `3` for the BLAKE3 snapshot tree; `NULL` for a Poseidon-era row, whose
+    // snapshot columns hold values no current verifier accepts.
+    snapshot_suite: Option<i16>,
 }
+
+/// `SELECT <the columns IngestRow reads> FROM ingest_records ` followed by
+/// the caller's clause, as one string literal (sqlx takes only static SQL).
+macro_rules! select_ingest_row {
+    ($clause:literal) => {
+        concat!(
+            "SELECT proof_id, record_id, shard_id, record_type, content_hash, \
+             ledger_entry_hash, ts, batch_id, snapshot_root, canonicalization, \
+             original_hash, original_root, snapshot_index, snapshot_size, snapshot_suite \
+             FROM ingest_records ",
+            $clause
+        )
+    };
+}
+pub(super) use select_ingest_row;
 
 // ── Request / Response schemas ─────────────────────────────────────────────────
 //
@@ -136,7 +150,14 @@ pub struct CommitResult {
     pub canonicalized_json: bool,
 }
 
-/// Response for GET /ingest/records/hash/{hash}/verify and GET /ingest/records/{proof_id}
+/// Response for GET /ingest/records/hash/{hash}/verify and GET /ingest/records/{proof_id}:
+/// the record's ingest receipt.
+///
+/// A receipt is not evidence. Nothing in it is signed: records carry no
+/// signature of their own (ADR-0048 step 4), and the snapshot fields are the
+/// tree position the record got at ingest. The offline-verifiable evidence is
+/// the record's path under the newest format-3 checkpoint covering it, served
+/// at `evidence` (`GET /ingest/records/hash/{hash}/inclusion`).
 #[derive(Serialize)]
 pub struct RecordProofResponse {
     pub proof_id: String,
@@ -145,19 +166,20 @@ pub struct RecordProofResponse {
     pub record_type: String,
     pub content_hash: String,
     pub original_root: Option<String>,
-    pub merkle_root: String,
     pub ledger_entry_hash: String,
     pub timestamp: String,
     pub batch_id: Option<String>,
-    pub poseidon_root: Option<String>,
     pub canonicalization: Option<serde_json::Value>,
-    pub merkle_proof: serde_json::Value,
-    pub signature: Option<serde_json::Value>,
     pub issuer: String,
-    pub leaf_index: Option<u64>,
+    /// The BLAKE3 snapshot root right after this record was appended, its
+    /// index and the tree size then. Unsigned; `null` for a Poseidon-era row.
+    pub snapshot_root: Option<String>,
+    pub snapshot_index: Option<u64>,
     pub snapshot_size: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub merkle_proof_valid: Option<bool>,
+    /// Where this record's checkpoint-signed evidence is served. Present
+    /// whatever the record's state: the route answers `503` while no
+    /// checkpoint covers it and refuses a Poseidon-era row by name.
+    pub evidence: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_hash: Option<String>,
     pub is_redacted: bool,
@@ -165,19 +187,14 @@ pub struct RecordProofResponse {
 
 /// POST /ingest/proofs/verify
 ///
-/// The legacy binary Merkle proof bundle (removed with the binary tree itself)
-/// is no longer required in the request — clients only need to supply the
-/// `content_hash` they want a snapshot decision for. `proof_id`,
-/// `merkle_root`, and `merkle_proof` are accepted for backwards compatibility
-/// and ignored.
+/// The server decides from its own stored rows, so the request names only the
+/// `content_hash` to decide for (and optionally echoes a `proof_id`). Other
+/// fields, such as the retired `merkle_root`/`merkle_proof` bundle, are
+/// ignored; the route's body cap still bounds them.
 #[derive(Deserialize)]
 pub struct ProofVerifyRequest {
     pub proof_id: Option<String>,
     pub content_hash: String,
-    #[serde(default)]
-    pub merkle_root: Option<String>,
-    #[serde(default)]
-    pub merkle_proof: Option<serde_json::Value>,
 }
 
 /// Snapshot-verification outcome. Explicit enum so a client never has to
@@ -187,18 +204,17 @@ pub struct ProofVerifyRequest {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotVerifyStatus {
-    /// Record has a snapshot, the path reconstructs `snapshot_root`, and the
-    /// authority's Ed25519 signature over the canonical payload is valid.
+    /// The record's path folds to the snapshot root its newest covering
+    /// format-3 checkpoint signs, and that checkpoint's SLH-DSA signature
+    /// verifies under this node's pinned (or own) checkpoint key.
     Verified,
-    /// Record exists but has no Poseidon snapshot yet (JSON-record commits
-    /// today have no chunkable bytes, and file commits where the snapshot
-    /// build failed leave the columns NULL). The hash IS in the ledger; the
-    /// inclusion witness just isn't anchored yet. NOT a rejection.
+    /// The record is in the ledger but has no evidence yet: no checkpoint
+    /// covers it, or it is a Poseidon-era row that no current checkpoint can
+    /// cover. NOT a rejection.
     Pending,
-    /// Snapshot columns are present but `verify_snapshot` rejected: the
-    /// reconstructed root didn't match, the signature didn't verify under
-    /// the authority pubkey, or a field was malformed. This is the only
-    /// state a client should treat as "the server is contradicting itself".
+    /// The stored evidence contradicts the covering checkpoint, or the
+    /// checkpoint's signature does not verify. This is the only state a
+    /// client should treat as "the server is contradicting itself".
     Invalid,
     /// `content_hash` is not in the ledger at all.
     Unknown,
@@ -214,21 +230,12 @@ pub struct ProofVerifyResponse {
     pub detail: String,
     /// True iff a record with this `content_hash` exists in the ledger.
     pub known_to_server: bool,
-    /// Snapshot fields, when present. All `None` for `pending`/`unknown`.
+    /// The covering checkpoint's snapshot root, the record's index under it
+    /// and the checkpoint's tree size. All `None` unless the record's
+    /// evidence was built (`verified` or a signature-level `invalid`).
     pub snapshot_root: Option<String>,
     pub snapshot_index: Option<u64>,
     pub snapshot_size: Option<u64>,
-    /// Legacy compatibility:
-    /// - `Some(true)`  → verified
-    /// - `Some(false)` → invalid (server-stored snapshot fails verification)
-    /// - `None`        → pending / unknown (NOT a rejection)
-    ///
-    /// New clients should read `status` instead.
-    pub merkle_proof_valid: Option<bool>,
-    /// Legacy mirror of `snapshot_root` (binary Merkle root is retired).
-    pub merkle_root: String,
-    /// Legacy alias for `snapshot_root`.
-    pub poseidon_root: Option<String>,
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -240,51 +247,15 @@ pub fn sanitize_shard(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '_' | '-'))
 }
 
-fn zero_root() -> String {
-    "0000000000000000000000000000000000000000000000000000000000000000".to_owned()
-}
-
-fn row_to_proof_response(row: &IngestRow, _for_verify: bool) -> RecordProofResponse {
-    let canon: Option<serde_json::Value> = row
+fn row_to_proof_response(row: &IngestRow) -> RecordProofResponse {
+    let canonicalization: Option<serde_json::Value> = row
         .canonicalization
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());
 
-    let legacy_proof: serde_json::Value = row
-        .merkle_proof_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or(serde_json::json!({}));
-    // The authoritative proof is the stored Poseidon snapshot path. Export it
-    // as an array so third parties can walk it without contacting Olympus.
-    let proof_val = row.snapshot_path.clone().and_then(|path| {
-        let elements = path.get("path_elements")?.as_array()?;
-        let indices = path.get("path_indices")?.as_array()?;
-        if elements.len() != indices.len() { return None; }
-        Some(serde_json::Value::Array(elements.iter().zip(indices).map(|(hash, direction)| {
-            serde_json::json!({ "hash": hash, "position": if direction.as_u64() == Some(0) { "left" } else { "right" } })
-        }).collect()))
-    }).unwrap_or(legacy_proof);
-    let signature = row
-        .snapshot_sig
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok());
-
-    // Prefer the canonical signed Poseidon snapshot root. Current commits
-    // populate `snapshot_root` only; fall back to the legacy `merkle_root` /
-    // `poseidon_root` columns for pre-snapshot rows, then to the zero
-    // sentinel. Mirrors `proof_verify::verify_proof_bundle`, which already
-    // sources both roots from the snapshot root.
-    let root = row
-        .snapshot_root
-        .clone()
-        .or_else(|| row.merkle_root.clone())
-        .unwrap_or_else(zero_root);
-    let poseidon_root = row
-        .snapshot_root
-        .clone()
-        .or_else(|| row.poseidon_root.clone());
-
+    // Only a BLAKE3 row's snapshot fields mean anything to a current reader;
+    // a Poseidon-era row's columns hold a retired tree's values.
+    let blake3 = row.snapshot_suite == Some(crate::zk::snapshot::SNAPSHOT_SUITE_BLAKE3);
     let is_redacted = row.record_type == "redaction" || row.original_hash.is_some();
 
     RecordProofResponse {
@@ -294,45 +265,36 @@ fn row_to_proof_response(row: &IngestRow, _for_verify: bool) -> RecordProofRespo
         record_type: row.record_type.clone(),
         content_hash: row.content_hash.clone(),
         original_root: row.original_root.clone(),
-        merkle_root: root,
         ledger_entry_hash: row.ledger_entry_hash.clone(),
         timestamp: row.ts.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         batch_id: row.batch_id.clone(),
-        poseidon_root,
-        canonicalization: canon,
-        merkle_proof: proof_val,
-        signature,
+        canonicalization,
         issuer: "Olympus".to_owned(),
-        leaf_index: row.snapshot_index.map(|v| v as u64),
-        snapshot_size: row.snapshot_size.map(|v| v as u64),
-        // Binary Merkle proofs were removed; authoritative inclusion is now the
-        // signed Poseidon ledger snapshot (zk::snapshot).
-        merkle_proof_valid: None,
+        snapshot_root: row.snapshot_root.clone().filter(|_| blake3),
+        snapshot_index: row
+            .snapshot_index
+            .filter(|_| blake3)
+            .and_then(|v| u64::try_from(v).ok()),
+        snapshot_size: row
+            .snapshot_size
+            .filter(|_| blake3)
+            .and_then(|v| u64::try_from(v).ok()),
+        evidence: format!("/ingest/records/hash/{}/inclusion", row.content_hash),
         original_hash: row.original_hash.clone(),
         is_redacted,
     }
 }
 
-/// The `GET /ingest/records/{proof_id}` receipt, shared with the
-/// persistence-challenge answer (ADR-0031 §4) so the route embeds the same
-/// object the ingest receipt endpoint serves, not a re-shaped copy.
+/// The `GET /ingest/records/{proof_id}` receipt.
 pub(crate) async fn proof_response_for_id(
     pool: &sqlx::PgPool,
     proof_id: &str,
 ) -> Result<Option<RecordProofResponse>, sqlx::Error> {
-    let row = sqlx::query_as::<_, IngestRow>(
-        "SELECT proof_id, record_id, shard_id, record_type, content_hash, merkle_root,
-                ledger_entry_hash, ts, batch_id, poseidon_root, snapshot_root, canonicalization,
-                merkle_proof_json, original_hash, snapshot_path, snapshot_sig, snapshot_index,
-                snapshot_size, original_root
-         FROM ingest_records
-         WHERE proof_id = $1
-         LIMIT 1",
-    )
-    .bind(proof_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.as_ref().map(|row| row_to_proof_response(row, false)))
+    let row = sqlx::query_as::<_, IngestRow>(select_ingest_row!("WHERE proof_id = $1 LIMIT 1"))
+        .bind(proof_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.as_ref().map(row_to_proof_response))
 }
 
 // ── Route: POST /ingest/records (REMOVED — audit H-5) ───────────────────
@@ -461,16 +423,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn zero_root_is_64_hex_zeros() {
-        let r = zero_root();
-        assert_eq!(r.len(), 64);
-        assert!(r.chars().all(|c| c == '0'));
-    }
-
     // ── row_to_proof_response ───────────────────────────────────────────────
 
-    /// A minimal non-redacted "file" row with all optional columns NULL.
+    /// A minimal non-redacted BLAKE3 "file" row.
     fn sample_row() -> IngestRow {
         IngestRow {
             proof_id: "proof-1".into(),
@@ -478,42 +433,86 @@ mod tests {
             shard_id: "files".into(),
             record_type: "file".into(),
             content_hash: "ab".repeat(32),
-            merkle_root: None,
             ledger_entry_hash: "leh".into(),
             ts: naive_utc(),
             batch_id: None,
-            poseidon_root: None,
-            snapshot_root: None,
+            snapshot_root: Some("0c".repeat(32)),
             canonicalization: None,
-            merkle_proof_json: None,
             original_hash: None,
-            original_root: None,
-            snapshot_path: None,
-            snapshot_sig: None,
-            snapshot_index: None,
-            snapshot_size: None,
+            original_root: Some("0d".repeat(32)),
+            snapshot_index: Some(4),
+            snapshot_size: Some(5),
+            snapshot_suite: Some(crate::zk::snapshot::SNAPSHOT_SUITE_BLAKE3),
         }
     }
 
     #[test]
-    fn row_to_proof_response_defaults_and_non_redacted() {
-        let resp = row_to_proof_response(&sample_row(), false);
-        // NULL merkle_root falls back to the all-zero root sentinel.
-        assert_eq!(resp.merkle_root, zero_root());
-        // Plain "file" with no original_hash is not a redaction.
+    fn receipt_carries_blake3_position_and_points_at_the_evidence() {
+        let resp = row_to_proof_response(&sample_row());
         assert!(!resp.is_redacted);
-        // Binary Merkle proofs are retired -> validity is always None.
-        assert_eq!(resp.merkle_proof_valid, None);
-        // NULL canonicalization -> None; NULL proof JSON -> empty object.
         assert!(resp.canonicalization.is_none());
-        assert_eq!(resp.merkle_proof, serde_json::json!({}));
+        assert_eq!(resp.snapshot_root, Some("0c".repeat(32)));
+        assert_eq!(resp.snapshot_index, Some(4));
+        assert_eq!(resp.snapshot_size, Some(5));
+        assert_eq!(
+            resp.evidence,
+            format!("/ingest/records/hash/{}/inclusion", "ab".repeat(32))
+        );
+    }
+
+    /// The receipt's wire field set is pinned: no Poseidon root, no
+    /// per-record signature, no unsigned path posing as a proof.
+    #[test]
+    fn receipt_field_set_is_pinned() {
+        let value = serde_json::to_value(row_to_proof_response(&sample_row())).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "batch_id",
+                "canonicalization",
+                "content_hash",
+                "evidence",
+                "is_redacted",
+                "issuer",
+                "ledger_entry_hash",
+                "original_root",
+                "proof_id",
+                "record_id",
+                "record_type",
+                "shard_id",
+                "snapshot_index",
+                "snapshot_root",
+                "snapshot_size",
+                "timestamp",
+            ]
+        );
+    }
+
+    #[test]
+    fn poseidon_era_row_reports_no_snapshot_position() {
+        let mut row = sample_row();
+        row.snapshot_suite = None; // a Poseidon-era row: its columns are a retired tree's
+        row.snapshot_root = Some("1234567890".into());
+        let resp = row_to_proof_response(&row);
+        assert_eq!(resp.snapshot_root, None, "retired root must not be served");
+        assert_eq!(resp.snapshot_index, None);
+        assert_eq!(resp.snapshot_size, None);
+        // The evidence route is still named: it refuses the row by name.
+        assert!(resp.evidence.ends_with("/inclusion"));
     }
 
     #[test]
     fn row_to_proof_response_redaction_by_type() {
         let mut row = sample_row();
         row.record_type = "redaction".into();
-        assert!(row_to_proof_response(&row, false).is_redacted);
+        assert!(row_to_proof_response(&row).is_redacted);
     }
 
     #[test]
@@ -521,48 +520,26 @@ mod tests {
         // A "file" row carrying an original_hash is still a redaction.
         let mut row = sample_row();
         row.original_hash = Some("cd".repeat(32));
-        let resp = row_to_proof_response(&row, false);
+        let resp = row_to_proof_response(&row);
         assert!(resp.is_redacted);
         assert_eq!(resp.original_hash, Some("cd".repeat(32)));
     }
 
     #[test]
-    fn row_to_proof_response_parses_canonicalization_and_proof() {
+    fn row_to_proof_response_parses_canonicalization() {
         let mut row = sample_row();
-        row.merkle_root = Some("ff".repeat(32));
         row.canonicalization = Some(r#"{"scheme":"jcs"}"#.into());
-        row.merkle_proof_json = Some(r#"{"path":[]}"#.into());
-        let resp = row_to_proof_response(&row, true);
-        assert_eq!(resp.merkle_root, "ff".repeat(32));
         assert_eq!(
-            resp.canonicalization,
+            row_to_proof_response(&row).canonicalization,
             Some(serde_json::json!({"scheme": "jcs"}))
         );
-        assert_eq!(resp.merkle_proof, serde_json::json!({"path": []}));
-    }
-
-    #[test]
-    fn row_to_proof_response_prefers_snapshot_root() {
-        // Current commits populate snapshot_root only; both surfaced roots must
-        // reflect it, even when the legacy columns are also set (stale).
-        let mut row = sample_row();
-        row.snapshot_root = Some("0c".repeat(32));
-        row.merkle_root = Some("ff".repeat(32)); // legacy/stale — must be ignored
-        row.poseidon_root = Some("ee".repeat(32)); // legacy/stale — must be ignored
-        let resp = row_to_proof_response(&row, true);
-        assert_eq!(resp.merkle_root, "0c".repeat(32));
-        assert_eq!(resp.poseidon_root, Some("0c".repeat(32)));
     }
 
     #[test]
     fn row_to_proof_response_malformed_json_falls_back() {
-        // Malformed stored JSON must not panic: canonicalization -> None,
-        // merkle_proof -> empty object.
+        // Malformed stored JSON must not panic: canonicalization -> None.
         let mut row = sample_row();
         row.canonicalization = Some("not json".into());
-        row.merkle_proof_json = Some("also not json".into());
-        let resp = row_to_proof_response(&row, false);
-        assert!(resp.canonicalization.is_none());
-        assert_eq!(resp.merkle_proof, serde_json::json!({}));
+        assert!(row_to_proof_response(&row).canonicalization.is_none());
     }
 }
