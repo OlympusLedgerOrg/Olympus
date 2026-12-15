@@ -48,7 +48,8 @@ const v4 = signingMessageV4(
   tableHash,
 );
 assert.notDeepEqual(v4, payload, "V4 and V5 payloads differ by domain");
-assert.deepEqual(payload.subarray(0, BUNDLE_V5_DOMAIN.length), Buffer.from(BUNDLE_V5_DOMAIN));
+const v5Domain = Uint8Array.from(Buffer.from(BUNDLE_V5_DOMAIN));
+assert.deepEqual(payload.subarray(0, v5Domain.length), v5Domain);
 
 assert.deepEqual(blake3(hex(v.digest_preimage_hex)), hex(v.digest_hex));
 assert.deepEqual(redactionPqDigest(keyId, payload), hex(v.digest_hex));
