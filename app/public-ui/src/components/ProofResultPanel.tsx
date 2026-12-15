@@ -181,9 +181,9 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
   const [evidenceStage, setEvidenceStage] = useState<"idle" | "loading" | "error">("idle");
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
 
-  // ADR-0045 step 4: the downloadable proof is the raw existence witness
+  // ADR-0045 step 4 / ADR-0048 step 4: the downloadable proof is the raw existence witness
   // `GET /monitor/proof/{contentHash}` serves, saved verbatim. The Audit Proof
-  // tab verifies it offline (path fold + snapshot signature under an anchor),
+  // tab verifies it offline (BLAKE3 path fold + SLH-DSA checkpoint signature),
   // so no Groth16 proof and no server verdict is involved.
   async function onDownloadPathEvidence() {
     if (!result.content_hash) {
@@ -195,11 +195,12 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
     setEvidenceError(null);
     try {
       const witness = await getMonitorProof(result.content_hash);
-      // The snapshot index makes each export's name distinct per snapshot, so
-      // a re-download after a re-snapshot is never silently saved as
-      // "...(1).json" beside a stale file under the expected name.
+      // The covering checkpoint's size makes each export's name distinct per
+      // checkpoint, so a re-download under a newer checkpoint is never
+      // silently saved as "...(1).json" beside a stale file under the
+      // expected name.
       downloadJson(
-        `olympus-path-evidence-${result.record_id ?? witness.contentHash}-${witness.snapshotIndex}.json`,
+        `olympus-path-evidence-${result.record_id ?? witness.contentHash}-${witness.checkpoint.size}.json`,
         JSON.stringify(witness, null, 2),
       );
       setEvidenceStage("idle");
