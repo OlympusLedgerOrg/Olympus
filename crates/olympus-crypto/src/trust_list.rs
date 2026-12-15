@@ -2046,4 +2046,64 @@ mod v2_tests {
         assert_eq!(project_role_v2(&s, TrustRole::CredentialAuthority), cred);
         assert_ne!(project_role_v2(&s, TrustRole::CheckpointAuthority), ckpt);
     }
+
+    #[test]
+    fn public_v2_wrappers_return_the_exact_pinned_layout() {
+        // The integration vectors pin these bytes too. Asserting the exact
+        // layout here kills a mutant that replaces a public wrapper with a
+        // placeholder (`vec![]`, `vec![0]`, `vec![1]`, `[0; 32]`, `[1; 32]`)
+        // in the crate's own unit tests as well.
+        let s = snapshot();
+        let mut want_body = Vec::new();
+        want_body.extend_from_slice(&enc_u16(s.format_version));
+        want_body.extend_from_slice(&enc_u64(s.sequence));
+        want_body.extend_from_slice(&enc_i64(s.issued_at));
+        want_body.extend_from_slice(&enc_i64(s.expires_at));
+        want_body.extend_from_slice(&enc_i64(s.activation_at));
+        want_body.extend_from_slice(&enc_bytes(&[]));
+        want_body.extend_from_slice(&enc_bytes(&enc_roles(&s.active_roles)));
+        let mut entries = vec![enc_entry(&s.entries[0])];
+        entries.sort_unstable();
+        let mut entries_buf = enc_u64(entries.len() as u64);
+        for entry in &entries {
+            entries_buf.extend_from_slice(&enc_bytes(entry));
+        }
+        want_body.extend_from_slice(&enc_bytes(&entries_buf));
+        let mut policies_buf = enc_u64(s.rotation_policies.len() as u64);
+        for role in ordered_roles(s.rotation_policies.keys().copied()) {
+            policies_buf.extend_from_slice(&enc_bytes(role.wire_tag().as_bytes()));
+            policies_buf.extend_from_slice(&enc_bytes(&enc_rotation_policy(
+                &s.rotation_policies[&role],
+            )));
+        }
+        want_body.extend_from_slice(&enc_bytes(&policies_buf));
+        let mut recovery_buf = enc_u64(s.recovery_keys.len() as u64);
+        for role in ordered_roles(s.recovery_keys.keys().copied()) {
+            recovery_buf.extend_from_slice(&enc_bytes(role.wire_tag().as_bytes()));
+            recovery_buf.extend_from_slice(&enc_bytes(&s.recovery_keys[&role].encode()));
+        }
+        want_body.extend_from_slice(&enc_bytes(&recovery_buf));
+        assert!(!want_body.is_empty());
+        assert_eq!(canonical_snapshot_body_v2(&s), want_body);
+
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(TRUST_SNAPSHOT_V2_PREFIX);
+        hasher.update(&want_body);
+        assert_eq!(snapshot_digest_v2(&s), *hasher.finalize().as_bytes());
+
+        let policy = GenesisApprovalPolicy {
+            profile: RotationPolicyProfile::Production,
+            signers: vec![pq(11), pq(10)],
+            threshold: 2,
+        };
+        let mut want_policy = enc_bytes(policy.profile.wire_tag().as_bytes());
+        want_policy.extend_from_slice(&enc_u64(policy.signers.len() as u64));
+        let mut signers = policy.signers.clone();
+        signers.sort_unstable();
+        for signer in &signers {
+            want_policy.extend_from_slice(&enc_bytes(&enc_pq_key(signer)));
+        }
+        want_policy.extend_from_slice(&enc_u16(policy.threshold));
+        assert_eq!(canonical_genesis_approval_policy_v2(&policy), want_policy);
+    }
 }
