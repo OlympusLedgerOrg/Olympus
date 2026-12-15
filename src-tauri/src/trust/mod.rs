@@ -28,8 +28,7 @@
 //!   mid-flight. That scheduler is a later PR.
 //!
 //! **Not implemented here** (later PRs): the genesis / recovery / inspection
-//! CLIs (steps 7, 9, 14), consumer switchover onto the resolver (step 6 —
-//! every consumer still reads the legacy `api::trusted_issuers` set),
+//! CLIs (steps 7, 9, 14), consumer switchover onto the resolver (step 6),
 //! bootstrap-key removal after genesis (step 10), purpose-typed
 //! `ActiveSigners` + signer-activation records (step 13), and operational
 //! docs/exercises (steps 15–17).
@@ -38,10 +37,9 @@
 //!
 //! Because the genesis CLI has not landed, **no production database can
 //! contain an accepted genesis yet**, and startup reconciliation is a
-//! deliberate no-op in that state: it logs at `info` and leaves the legacy
-//! `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` / bootstrap-key path completely
-//! unchanged. Only once an accepted genesis exists does the snapshot chain
-//! become authoritative — from then on a reconciliation failure is fatal in
+//! deliberate no-op in that state: it logs at `info` and changes nothing.
+//! Only once an accepted genesis exists does the snapshot chain become
+//! authoritative — from then on a reconciliation failure is fatal in
 //! production (`exit(2)`), like the other production startup gates.
 
 pub mod config;

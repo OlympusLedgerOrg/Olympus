@@ -17,9 +17,8 @@
 //! pass a cryptographically signed artifact timestamp there, but never an
 //! unsigned one.
 //!
-//! No consumer resolves trust through this type yet — switchover from the
-//! legacy `api::trusted_issuers` set is a later PR (see the module docs on
-//! [`super`]).
+//! No consumer resolves trust through this type yet; switchover is a later
+//! PR (see the module docs on [`super`]).
 
 use std::sync::Arc;
 

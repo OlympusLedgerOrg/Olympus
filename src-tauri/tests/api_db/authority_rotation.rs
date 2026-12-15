@@ -14,7 +14,6 @@
 
 use crate::common;
 
-use olympus_tauri_lib::api::trusted_issuers::load_trusted_issuers_with_registry;
 use olympus_tauri_lib::bootstrap::rotate_authority;
 use olympus_tauri_lib::zk::proof::fr_to_decimal;
 use olympus_tauri_lib::zk::witness::baby_jubjub::BabyJubJubPubKey;
@@ -37,8 +36,8 @@ async fn rotate_authority_supersedes_append_only_and_windows_history() {
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("pool");
 
-    // A credential issued under the CURRENT authority, pre-rotation. Its
-    // issued_at must stay inside the retired key's registry window later.
+    // A credential issued before the rotation: rotating the BJJ authority
+    // must not disturb it (credentials are SLH-DSA signed).
     let issue = common::post_json_with_key(
         &h.client,
         &common::url(h, "/credentials"),
@@ -52,11 +51,8 @@ async fn rotate_authority_supersedes_append_only_and_windows_history() {
     assert_eq!(issue.status(), 201);
     let issued: Value = issue.json().await.expect("JSON");
     let cred_id = issued["id"].as_str().expect("id").to_owned();
-    let issued_unix = chrono::DateTime::parse_from_rfc3339(issued["issued_at"].as_str().unwrap())
-        .expect("issued_at")
-        .timestamp();
 
-    let (old_id, old_x, old_y) = active_authority(&pool).await;
+    let (old_id, old_x, _old_y) = active_authority(&pool).await;
 
     // Rotate to key B, then to key C — the chain must stay append-only.
     let pk_b = BabyJubJubPubKey::from_private(&[0x5A; 32]).expect("key B");
@@ -116,67 +112,9 @@ async fn rotate_authority_supersedes_append_only_and_windows_history() {
         "rejection must come from the single-active-authority index: {err}"
     );
 
-    // Registry-driven trusted issuers: the retired original key must cover
-    // the pre-rotation credential's issued_at but not the post-rotation
-    // future; the active key C must cover now but not the distant past.
-    let issuers = load_trusted_issuers_with_registry(None, Some(&pool)).await;
-    let now = chrono::Utc::now().timestamp();
-    let original = issuers
-        .iter()
-        .find(|t| t.x_dec == old_x && t.y_dec == old_y)
-        .expect("retired original key must be in the registry-driven set");
-    assert!(
-        original.covers(issued_unix),
-        "retired key window must cover its pre-rotation credential"
-    );
-    assert!(
-        !original.covers(now + 86_400),
-        "retired key must not cover the post-rotation future"
-    );
-    let active = issuers
-        .iter()
-        .find(|t| t.covers(now) && !t.covers(0))
-        .expect("active key must be windowed from its rotation moment");
-    assert!(
-        active.x_dec != old_x || active.y_dec != old_y,
-        "the now-covering bounded entry must be a successor, not the original"
-    );
-
-    // Key reuse (A→B→C→B shape): rotate back to B — the registry then holds
-    // two disjoint intervals for B's coordinates. Every consumer scans the
-    // whole set with `covers`, so both must surface, and the loader called
-    // the way startup calls it (with the active primary) must tighten the
-    // primary entry to the active registry window instead of leaving it
-    // unbounded.
-    rotate_authority(&pool, &pk_b)
-        .await
-        .expect("rotate back to B");
-    let issuers = load_trusted_issuers_with_registry(Some(&pk_b), Some(&pool)).await;
-    let now = chrono::Utc::now().timestamp();
-    assert!(
-        !issuers[0].covers(0),
-        "active primary must not cover pre-adoption history (tightened window)"
-    );
-    assert!(issuers[0].covers(now), "active primary must cover now");
-    let (bx, by) = (issuers[0].x_dec.clone(), issuers[0].y_dec.clone());
-    let b_entries: Vec<_> = issuers
-        .iter()
-        .filter(|t| t.x_dec == bx && t.y_dec == by)
-        .collect();
-    assert_eq!(
-        b_entries.len(),
-        2,
-        "re-adopted key must keep both registry intervals"
-    );
-    assert_eq!(
-        b_entries.iter().filter(|t| t.covers(now + 86_400)).count(),
-        1,
-        "exactly one B interval may extend into the future"
-    );
-
-    // The pre-rotation credential row is untouched by rotation: the running
-    // server (whose in-memory issuer set still anchors the original key)
-    // must keep verifying it.
+    // The pre-rotation credential row is untouched by rotation: it is signed
+    // with the credential SLH-DSA key, so the running server keeps verifying
+    // it.
     let verify = common::post_json_with_key(
         &h.client,
         &common::url(h, &format!("/credentials/{cred_id}/verify")),

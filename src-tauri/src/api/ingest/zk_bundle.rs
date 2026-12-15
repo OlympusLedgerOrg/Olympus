@@ -25,8 +25,8 @@ pub(super) const RETIRED_ZK_BUNDLE_DETAIL: &str =
     "zk_bundle is retired (ADR-0045): the Groth16 document_existence bundle is \
      replaced by the signed snapshot path it wrapped. Fetch \
      GET /ingest/records/hash/{hash}/inclusion and verify it offline (path fold + \
-     snapshot signature under a checkpoint_authority anchor from \
-     GET /monitor/checkpoint-authorities).";
+     the covering checkpoint's SLH-DSA signature under the node's pinned \
+     checkpoint key).";
 
 fn retired_zk_bundle_error() -> ApiError {
     err(StatusCode::GONE, RETIRED_ZK_BUNDLE_DETAIL)

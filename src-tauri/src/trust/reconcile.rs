@@ -18,13 +18,14 @@
 //! 3. Judge the resulting Active snapshot against the continuous §4
 //!    freshness conditions. No fresh Active snapshot ⇒ a typed error the
 //!    caller escalates (production: `exit(2)`; dev: `tracing::error!` +
-//!    legacy trust path).
+//!    env-pinned trust, `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`).
 //!
 //! There is deliberately **no mid-run scheduler** in this increment: an
 //! `activation_at` that arrives while the process is up takes effect on the
 //! next restart. The empty-chain case returns
 //! [`TrustReconcileOutcome::NoAcceptedGenesis`] and changes nothing — the
-//! legacy env-list trust path stays authoritative until the genesis CLI
+//! env-pinned SLH-DSA trust list (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`)
+//! stays authoritative until the genesis CLI
 //! (later PR) can create accepted state at all.
 
 use sqlx::PgPool;
@@ -39,7 +40,7 @@ use super::store::{
 #[derive(Debug)]
 pub enum TrustReconcileOutcome {
     /// No accepted genesis exists. The snapshot machinery is inert; the
-    /// caller keeps the legacy env-list path completely unchanged.
+    /// caller keeps the env-pinned trust list completely unchanged.
     NoAcceptedGenesis,
     /// An accepted chain exists and reconciled to a fresh Active snapshot.
     ChainActive {
@@ -60,7 +61,7 @@ pub enum TrustReconcileOutcome {
 /// headless `olympus-server` escalate an `Err` themselves, keeping the two
 /// binaries' semantics identical by construction).
 ///
-/// * `Ok(None)` — no accepted genesis; legacy env-list trust path continues
+/// * `Ok(None)` — no accepted genesis; the env-pinned trust list continues
 ///   unchanged (logged at `info`).
 /// * `Ok(Some(resolver))` — accepted chain reconciled to a fresh Active
 ///   snapshot (logged at `info` with sequence/digest).
@@ -78,9 +79,8 @@ pub async fn startup_trust_resolver(
     match reconcile_at_startup(pool, &config, now, is_prod).await? {
         TrustReconcileOutcome::NoAcceptedGenesis => {
             tracing::info!(
-                "trust: no accepted trust-list genesis exists; the legacy \
-                 OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON / bootstrap-key trust path remains \
-                 authoritative (ADR-0041 genesis tooling has not been run)"
+                "trust: no accepted trust-list genesis exists; no trust-list \
+                 snapshot is active (ADR-0041 genesis tooling has not been run)"
             );
             Ok(None)
         }

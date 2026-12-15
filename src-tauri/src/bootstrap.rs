@@ -213,8 +213,7 @@ async fn ensure_bjj_authority(
         // Reconcile the env-supplied key against the authority registry
         // (migration 0056). Three cases:
         //   * no active registry row → first boot with an env key: insert the
-        //     row so the registry (and the registry-driven trusted-issuer
-        //     set) knows the authority from day one;
+        //     row so the registry knows the authority from day one;
         //   * active row matches → normal restart, nothing to do;
         //   * active row differs → a key CHANGE. Refused unless the operator
         //     explicitly opted in with OLYMPUS_AUTHORITY_ROTATION=confirm, in
@@ -481,10 +480,7 @@ async fn insert_authority_row(
 /// and insert the successor with `valid_from` = NOW(). Identity columns are
 /// never rewritten — the same lifecycle pattern user signing-key revocation
 /// uses, and exactly the columns the external-PG DML contract whitelists for
-/// UPDATE — so the registry keeps the full audit chain, and the
-/// registry-driven trusted-issuer loader
-/// (`trusted_issuers::load_trusted_issuers_with_registry`) automatically
-/// windows the retired key for historical credential verification.
+/// UPDATE — so the registry keeps the full audit chain.
 ///
 /// `pub` because it is the sanctioned rotation entry point: reached from the
 /// env tier under `OLYMPUS_AUTHORITY_ROTATION=confirm`, and exercised

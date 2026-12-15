@@ -24,7 +24,6 @@ mod checkpoint_pq_key;
 use std::ffi::OsString;
 
 use olympus_tauri_lib::anchoring::own_checkpoint::build_and_persist_for_shard;
-use olympus_tauri_lib::api::trusted_issuers::load_trusted_issuers;
 use olympus_tauri_lib::db::connect_external;
 use olympus_tauri_lib::state::{self, AppState};
 use olympus_tauri_lib::{bootstrap, server};
@@ -272,8 +271,6 @@ async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
     )));
     app_state.bjj_authority_pubkey = Some(bootstrap_result.bjj_authority_pubkey);
     app_state.credential_pq_key = bootstrap_result.credential_pq_key.clone();
-    app_state.bjj_trusted_issuers =
-        load_trusted_issuers(Some(&bootstrap_result.bjj_authority_pubkey));
     app_state.redaction_blind_secret =
         state::resolve_redaction_blind_secret(state::secret_bytes(&app_state.bjj_authority_key));
 

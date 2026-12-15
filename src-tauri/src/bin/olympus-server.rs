@@ -205,8 +205,6 @@ async fn main() {
                 }
             }
         }
-        app_state.bjj_trusted_issuers =
-            api::trusted_issuers::load_trusted_issuers(app_state.bjj_authority_pubkey.as_ref());
 
         // One-shot bootstrap secrets: the desktop forwards these to the UI via
         // an IPC command. Headless has no UI, so log a one-line pointer (never
@@ -229,12 +227,12 @@ async fn main() {
     // `reconcile_trust_chain_or_exit` (that helper lives in the bin-only
     // `startup` module, so the match is inlined here over the same lib
     // function). No accepted genesis (every deployment until the genesis CLI
-    // lands) logs at info and leaves the legacy env-list trust path
-    // untouched. With accepted state present, a reconciliation failure is
+    // lands) logs at info and leaves the env-pinned trust list
+    // (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`) untouched. With accepted state present, a reconciliation failure is
     // fatal under the production classifier (`state::is_production`, which
     // this binary's literal `OLYMPUS_ENV=production` refusal above does not
     // fully cover — e.g. `staging` classifies as production) and a
-    // tracing::error! + legacy-path fallback in dev.
+    // tracing::error! + env-pin fallback in dev.
     if let Some(ref pool) = app_state.pool {
         let is_prod = state::enforces_production_gates();
         app_state.trust_resolver =
@@ -249,8 +247,8 @@ async fn main() {
                         std::process::exit(2);
                     }
                     tracing::error!(
-                        "trust: reconciliation failed ({reason}); continuing on the legacy \
-                         env-list trust path (dev mode only)"
+                        "trust: reconciliation failed ({reason}); continuing on the env-pinned \
+                         trust list (dev mode only)"
                     );
                     None
                 }

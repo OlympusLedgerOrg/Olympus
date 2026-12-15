@@ -154,7 +154,6 @@ pub struct RecordProofResponse {
     pub merkle_proof: serde_json::Value,
     pub signature: Option<serde_json::Value>,
     pub issuer: String,
-    pub signature_public_key: Option<serde_json::Value>,
     pub leaf_index: Option<u64>,
     pub snapshot_size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -304,7 +303,6 @@ fn row_to_proof_response(row: &IngestRow, _for_verify: bool) -> RecordProofRespo
         merkle_proof: proof_val,
         signature,
         issuer: "Olympus".to_owned(),
-        signature_public_key: None,
         leaf_index: row.snapshot_index.map(|v| v as u64),
         snapshot_size: row.snapshot_size.map(|v| v as u64),
         // Binary Merkle proofs were removed; authoritative inclusion is now the
@@ -335,17 +333,6 @@ pub(crate) async fn proof_response_for_id(
     .fetch_optional(pool)
     .await?;
     Ok(row.as_ref().map(|row| row_to_proof_response(row, false)))
-}
-
-pub(crate) fn authority_public_key_json(
-    state: &crate::state::AppState,
-) -> Option<serde_json::Value> {
-    state.bjj_authority_pubkey.as_ref().map(|key| {
-        serde_json::json!({
-            "x": key.x.to_string(),
-            "y": key.y.to_string(),
-        })
-    })
 }
 
 // ── Route: POST /ingest/records (REMOVED — audit H-5) ───────────────────
