@@ -8,11 +8,11 @@
 
 mod args;
 mod dataset;
+mod ledger_evidence;
 mod scan;
 #[cfg(feature = "server")]
 mod server;
 
-use ark_bn254::Fr;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -39,7 +39,7 @@ COMMANDS:
     dataset-build   Commit a JSONL file or directory (RFC-0000), sign the header
     dataset-verify  Verify a dataset header's signature (and its private sidecar)
     commit   POST a manifest to an Olympus node            [requires: --features server]
-    fetch    Pull a record's ledger proof from a node      [requires: --features server]
+    fetch    Pull a record's ledger evidence from a node   [requires: --features server]
     help     Show this help
 
 Run `olympus <command>` with no options to see that command's flags.
@@ -365,24 +365,31 @@ fn cmd_prove(a: &Args) -> Result<bool, String> {
 
 const VERIFY_USAGE: &str = "\
 olympus verify --proof <path> --manifest <path>
-olympus verify <bundle.json> --authority-key <x>,<y> [--manifest <path>]
+olympus verify <evidence.json> --pq-public-key <hex> [--manifest <path>]
 
     --proof <path>      Record proof bundle to verify (record-proof mode)
     --manifest <path>   Manifest providing the trusted manifest_root; with a
-                        positional olympus-proof-v1 bundle, binds that blob to
-                        the proof's content_hash
-    --authority-key <x>,<y>
-                        Pinned Baby Jubjub authority public key (decimal
-                        coordinates) for a positional olympus-proof-v1 bundle,
-                        obtained out of band from the ledger operator.
-                        Required: the bundle-embedded signature_public_key is
-                        never trusted on its own, and must equal this pin.
+                        positional ledger evidence file, binds that blob to
+                        the evidence's contentHash
+    --pq-public-key <hex>
+                        Pinned SLH-DSA-SHA2-256s checkpoint public key (64
+                        bytes, lowercase hex) for positional ledger evidence
+                        (`olympus fetch` output), obtained out of band from
+                        the ledger operator. Required: the evidence names its
+                        signer only by key ID, which must be this key's.
 ";
 
 fn cmd_verify(a: &Args) -> Result<bool, String> {
     // Fail closed on unknown flags: a misspelled trust flag must not be
     // silently ignored while the verdict prints VALID (audit Slice 3, C1).
-    let unknown = a.unknown_keys(&["proof", "manifest", "authority-key"]);
+    if a.opt("authority-key").is_some() {
+        return Err(
+            "--authority-key (a Baby Jubjub key) is retired: ledger evidence is \
+                    signed by an SLH-DSA checkpoint key, so pin it with --pq-public-key <hex>"
+                .into(),
+        );
+    }
+    let unknown = a.unknown_keys(&["proof", "manifest", "pq-public-key"]);
     if !unknown.is_empty() {
         return Err(format!(
             "unknown flag(s) for verify: {}\n\n{VERIFY_USAGE}",
@@ -399,14 +406,14 @@ fn cmd_verify(a: &Args) -> Result<bool, String> {
         ));
     }
     if a.positional().len() == 1 && a.opt("proof").is_none() {
-        return cmd_verify_protocol(
+        return cmd_verify_ledger_evidence(
             &a.positional()[0],
             a.opt("manifest"),
-            a.opt("authority-key"),
+            a.opt("pq-public-key"),
         );
     }
-    if a.opt("authority-key").is_some() {
-        return Err("--authority-key applies only to a positional olympus-proof-v1 bundle".into());
+    if a.opt("pq-public-key").is_some() {
+        return Err("--pq-public-key applies only to a positional ledger evidence file".into());
     }
     require(a, &["proof", "manifest"], VERIFY_USAGE)?;
     let bundle: RecordProofBundle = read_json(a.req("proof")?)?;
@@ -441,227 +448,89 @@ fn cmd_verify(a: &Args) -> Result<bool, String> {
     }
 }
 
-/// Check that the bytes at `path` are the blob the ledger proof commits, and
+/// Check that the bytes at `path` are the blob the ledger evidence commits, and
 /// return the manifest they contain.
 ///
-/// The proof's `content_hash` is folded into the signed snapshot digest, so this
-/// equality is what makes the manifest's `manifest_root` trustworthy.
+/// The evidence's `contentHash` is an input to the record's snapshot leaf, which
+/// the signed checkpoint root covers, so this equality is what makes the
+/// manifest's `manifest_root` trustworthy.
 fn bind_manifest(path: &str, content_hash: &str) -> Result<DatasetManifest, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
     let actual = blake3::hash(&bytes).to_hex().to_string();
     if !actual.eq_ignore_ascii_case(content_hash) {
         return Err(format!(
             "manifest {path} is not the committed blob: blake3 {actual}, \
-             proof content_hash {content_hash}"
+             evidence contentHash {content_hash}"
         ));
     }
     serde_json::from_slice(&bytes)
         .map_err(|e| format!("{path} is not an Olympus dataset manifest: {e}"))
 }
 
-/// Parse a pinned authority key `<x>,<y>` (decimal Baby Jubjub coordinates,
-/// the same encoding as the bundle's `signature_public_key`).
-fn parse_authority_key(pin: &str) -> Result<(Fr, Fr), String> {
-    let (x, y) = pin
-        .split_once(',')
-        .ok_or("--authority-key must be <x>,<y> decimal coordinates")?;
-    let parse = |s: &str, what: &str| {
-        s.trim()
-            .parse::<Fr>()
-            .map_err(|_| format!("invalid --authority-key {what} coordinate"))
-    };
-    Ok((parse(x, "x")?, parse(y, "y")?))
-}
-
-/// Verify the portable `olympus-proof-v1` artifact without contacting a node.
+/// Verify ledger evidence (`olympus fetch` output) without contacting a node.
 ///
-/// `authority_key` is the pinned ledger authority public key, obtained out of
-/// band. It is required: the bundle-embedded `signature_public_key` proves
-/// only internal consistency, so trusting it would let anyone mint VALID
-/// evidence under a fresh key (audit Slice 3, C1). The embedded key must
-/// equal the pin before the signature leg is evaluated.
+/// `pq_public_key` is the ledger operator's checkpoint key, obtained out of
+/// band. It is required: the evidence names its signer only by key ID, so a
+/// key taken from anywhere the evidence points would prove only internal
+/// consistency. The retired `olympus-proof-v1` bundle (Baby Jubjub over the
+/// Poseidon snapshot tree) is refused by name.
 ///
-/// With `manifest`, the artifact is also bound to that blob: the file's BLAKE3
-/// must equal the proof's `content_hash` before the manifest root is reported.
-fn cmd_verify_protocol(
+/// With `manifest`, the evidence is also bound to that blob: the file's BLAKE3
+/// must equal the evidence's `contentHash` before the manifest root is
+/// reported.
+fn cmd_verify_ledger_evidence(
     path: &str,
     manifest: Option<&str>,
-    authority_key: Option<&str>,
+    pq_public_key: Option<&str>,
 ) -> Result<bool, String> {
-    let (pin_x, pin_y) = match authority_key {
-        Some(pin) => parse_authority_key(pin)?,
+    let pinned = match pq_public_key {
+        Some(key) => ledger_evidence::parse_pinned_key(key)?,
         None => {
             return Err(
-                "refusing to verify an olympus-proof-v1 bundle without a pinned \
-                 authority key: pass --authority-key <x>,<y> with the ledger \
-                 operator's Baby Jubjub public key obtained out of band; the \
-                 bundle-embedded signature_public_key is not trusted"
+                "refusing to verify ledger evidence without a pinned checkpoint key: \
+                 pass --pq-public-key <hex> with the ledger operator's SLH-DSA \
+                 checkpoint public key obtained out of band"
                     .into(),
             )
         }
     };
     let raw: serde_json::Value = read_json(path)?;
-    let obj = raw
-        .as_object()
-        .ok_or("proof bundle must be a JSON object")?;
-    if raw.pointer("/protocol/schema").and_then(|v| v.as_str()) != Some("olympus-proof-v1") {
-        return Err("unsupported or missing proof bundle schema".into());
+    if raw.pointer("/protocol/schema").and_then(|v| v.as_str()) == Some("olympus-proof-v1") {
+        return Err(
+            "olympus-proof-v1 bundles are retired (a Baby Jubjub signature over the \
+             Poseidon snapshot tree, ADR-0048 step 4); fetch the record's format-3 \
+             evidence with `olympus fetch` and verify that"
+                .into(),
+        );
     }
-    let supplied = obj
-        .get("bundle_hash")
+    let content_hash = raw
+        .get("contentHash")
         .and_then(|v| v.as_str())
-        .ok_or("bundle_hash is missing")?;
-    let mut unhashed = obj.clone();
-    unhashed.remove("bundle_hash");
-    let computed = blake3::hash(canonical_json(&serde_json::Value::Object(unhashed)).as_bytes())
-        .to_hex()
-        .to_string();
-    if supplied != computed {
-        return Err(format!(
-            "bundle hash mismatch: expected {computed}, got {supplied}"
-        ));
-    }
-
-    let content_hash = obj
-        .get("content_hash")
-        .and_then(|v| v.as_str())
-        .ok_or("content_hash is missing")?;
-
+        .ok_or("evidence field contentHash is missing")?;
     // Refuse before the signature check: a blob that is not the committed one
-    // cannot supply a trustworthy manifest_root whatever the snapshot says.
+    // cannot supply a trustworthy manifest_root whatever the evidence says.
     let bound = match manifest {
         Some(path) => Some(bind_manifest(path, content_hash)?),
         None => None,
     };
-    let original_root = obj
-        .get("original_root")
-        .and_then(|v| v.as_str())
-        .ok_or("original_root is missing")?;
-    let root = raw
-        .pointer("/commitment/value")
-        .and_then(|v| v.as_str())
-        .or_else(|| obj.get("merkle_root").and_then(|v| v.as_str()))
-        .ok_or("commitment.value is missing")?;
-    let index = raw
-        .pointer("/tree/leaf_index")
-        .and_then(|v| v.as_u64())
-        .ok_or("tree.leaf_index is missing")?;
-    let signature = obj
-        .get("signature")
-        .and_then(|v| v.as_object())
-        .ok_or("signature is missing")?;
-    let key = obj
-        .get("signature_public_key")
-        .and_then(|v| v.as_object())
-        .ok_or("signature_public_key is missing")?;
-    let path_nodes = obj
-        .get("merkle_proof")
-        .and_then(|v| v.as_array())
-        .ok_or("merkle_proof must be an array")?;
-    let mut elements = Vec::with_capacity(path_nodes.len());
-    let mut indices = Vec::with_capacity(path_nodes.len());
-    for node in path_nodes {
-        let n = node.as_object().ok_or("malformed merkle proof node")?;
-        let h = n
-            .get("hash")
-            .and_then(|v| v.as_str())
-            .ok_or("proof node hash missing")?;
-        elements.push(h.to_owned());
-        indices.push(match n.get("position").and_then(|v| v.as_str()) {
-            Some("left") => 0,
-            Some("right") => 1,
-            _ => return Err("proof node position must be left or right".into()),
-        });
-    }
-    let snapshot = olympus_crypto::ledger_snapshot::LedgerSnapshot {
-        snapshot_root: root.to_owned(),
-        snapshot_index: index,
-        snapshot_size: raw
-            .pointer("/tree/tree_size")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0),
-        path_elements_hex: elements,
-        path_indices: indices,
-        signature_r8x: signature
-            .get("r8x")
-            .and_then(|v| v.as_str())
-            .ok_or("signature.r8x missing")?
-            .to_owned(),
-        signature_r8y: signature
-            .get("r8y")
-            .and_then(|v| v.as_str())
-            .ok_or("signature.r8y missing")?
-            .to_owned(),
-        signature_s: signature
-            .get("s")
-            .and_then(|v| v.as_str())
-            .ok_or("signature.s missing")?
-            .to_owned(),
-        signed_at_unix: signature.get("signed_at").and_then(|v| v.as_i64()),
-    };
-    let px = key
-        .get("x")
-        .and_then(|v| v.as_str())
-        .ok_or("public key x missing")?
-        .parse::<Fr>()
-        .map_err(|_| "invalid public key x")?;
-    let py = key
-        .get("y")
-        .and_then(|v| v.as_str())
-        .ok_or("public key y missing")?
-        .parse::<Fr>()
-        .map_err(|_| "invalid public key y")?;
-    if px != pin_x || py != pin_y {
-        return Err("bundle signature_public_key does not match the pinned --authority-key".into());
-    }
-    let valid = olympus_crypto::ledger_snapshot::verify_snapshot(
-        &snapshot,
-        content_hash,
-        original_root,
-        px,
-        py,
+    let record = ledger_evidence::verify_evidence(&raw, &pinned)?;
+    println!(
+        "Result: VALID\nContent Hash: {}\nShard: {}\nRecord: index {} of {}\n\
+         Checkpoint: signed at {} (unix) by key {}",
+        record.content_hash,
+        record.shard_id,
+        record.index,
+        record.size,
+        record.signed_at_unix,
+        record.key_id_hex,
     );
-    println!("Protocol: Olympus\nNetwork: {}\n\nContent Hash: PRESENT\nMerkle Proof: {}\nCommitment: {}\nSignature: {}\nBundle Hash: VALID\n\nResult: {}", raw.pointer("/protocol/network").and_then(|v| v.as_str()).unwrap_or("unknown"), valid, valid, valid, if valid { "VALID" } else { "INVALID" });
-    if valid {
-        if let Some(m) = &bound {
-            println!(
-                "Manifest: BOUND to content_hash {content_hash} (manifest_root {})",
-                m.manifest_root
-            );
-        }
-        Ok(true)
-    } else {
-        Err("snapshot proof or signature verification failed".into())
+    if let Some(m) = &bound {
+        println!(
+            "Manifest: BOUND to content_hash {} (manifest_root {})",
+            record.content_hash, m.manifest_root
+        );
     }
-}
-
-fn canonical_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut keys: Vec<_> = map.keys().collect();
-            keys.sort();
-            format!(
-                "{{{}}}",
-                keys.iter()
-                    .map(|k| format!(
-                        "{}:{}",
-                        serde_json::to_string(k).unwrap(),
-                        canonical_json(&map[*k])
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )
-        }
-        serde_json::Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(canonical_json)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        _ => serde_json::to_string(value).unwrap(),
-    }
+    Ok(true)
 }
 
 // ── diff (incremental version) ────────────────────────────────────────────────

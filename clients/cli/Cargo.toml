@@ -25,9 +25,12 @@ server = [ "dep:reqwest" ]
 
 [dependencies]
 olympus-manifest = { path = "../../crates/olympus-manifest" }
+# `snapshot-tree` + `slh-dsa`: `olympus verify` checks format-3 ledger evidence
+# (the BLAKE3 snapshot path and the checkpoint's SLH-DSA signature).
 olympus-crypto = { path = "../../crates/olympus-crypto", features = [
-  "snapshot",
   "signature-envelope",
+  "slh-dsa",
+  "snapshot-tree",
 ] }
 # Signs RFC-0000 dataset headers. Same major version olympus-manifest already
 # links, so it adds no new crate to the lockfile.
@@ -36,8 +39,6 @@ blake3 = "1"
 hex = "0.4"
 serde = { version = "1", features = [ "derive" ] }
 serde_json = "1"
-ark-bn254 = "0.6"
-ark-ff = "0.6"
 
 # Optional: HTTP client for `commit` / `fetch`. Blocking + rustls (no OpenSSL,
 # no GPL). Only compiled with `--features server`.
@@ -54,12 +55,9 @@ path = "src/main.rs"
 
 [dev-dependencies]
 tempfile = "3"
-# Test-only: sign a real BJJ snapshot so the verify binding's success path is
-# exercised end to end, not just its refusals.
-babyjubjub-permissive = { path = "../../crates/babyjubjub-permissive" }
 
-# Match the main workspace's dev profile. At opt-level 0 the unoptimized
-# BN254/Poseidon stack frames in snapshot signature verification exceed the
-# Windows 1 MiB main-thread stack, so `verify` aborts on a valid proof.
+# Match the main workspace's dev profile, so the SLH-DSA checkpoint signature
+# check in `verify` (and the fixture signer in tests/e2e.rs) is not run fully
+# unoptimized in debug builds.
 [profile.dev]
 opt-level = 1
