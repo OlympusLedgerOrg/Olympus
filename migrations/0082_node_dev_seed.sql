@@ -24,9 +24,11 @@
 --     superseded) is copied into retired_bjj_authority_keys first: key ID,
 --     public key coordinates, validity window, revocation time and successor
 --     link, exactly as 0056's registry kept them, and never a private byte.
---     Format 1/2 own_checkpoints rows, kept as history, record only a hash of
---     the authority key that signed them; this archive is what still names
---     the key. Nothing reads it at runtime and nothing writes it after this
+--     Format 1/2 own_checkpoints rows, kept as history, always carry a hash
+--     of the authority key that signed them but carry its coordinates
+--     (authority_pubkey_x/y, 0053) only when written after 0053, and never
+--     its validity window or successor; this archive keeps that lifecycle.
+--     Nothing reads it at runtime and nothing writes it after this
 --     migration (the runtime role may only SELECT).
 --   * Then the authority rows, the single-active-authority index (0056) and
 --     the bjj_pubkey_x, bjj_pubkey_y (0023) and bjj_private_dev (0033)
