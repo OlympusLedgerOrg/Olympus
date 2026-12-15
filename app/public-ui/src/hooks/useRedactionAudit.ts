@@ -1,29 +1,35 @@
 /**
  * useRedactionAudit — in-app offline verifier for the ADR-0030 V3 and ADR-0048
- * V4 signed-Merkle redaction bundles (Phase 3).
+ * V4 and V5 signed-Merkle redaction bundles (Phase 3).
  *
  * The recipient holds three things, all delivered out-of-band by the issuer:
  *   1. The redacted artifact file — its raw bytes drive revealed-segment
  *      reconstruction. (Also BLAKE3-hashed in-browser so the operator can see
  *      they loaded the file they think they did.)
  *   2. A bundle JSON — `{version?, original_root, format, segment_count, recipient_id,
- *      segments, nullifier, signature_hex, ...}`.
- *   3. The issuer's Ed25519 public key (hex) — the trust anchor the signature
- *      is checked against.
+ *      segments, nullifier, signature_hex | slh_dsa, ...}`.
+ *   3. The issuer's public key (hex) — the trust anchor the signature is
+ *      checked against: Ed25519 for V3/V4, SLH-DSA-SHA2-256s for V5.
  *
  * The audit is a SINGLE local cryptographic check — `verifyRedactionBundle`
- * (`lib/redactionBinding.ts`), which runs the V4 verifier for a bundle stating
- * `"version": 4` (what the producer mints since ADR-0048 step 7) and the V3
- * verifier for one stating no version. Both are byte-for-byte ports of the canonical Rust
- * encoders / the JS reference verifier): structural rules + per-segment
- * canonical-form rejects + variable-depth fold == original_root + Ed25519
- * signature + nullifier. No server round-trip and no Tauri IPC — the same code
+ * (`lib/redactionBinding.ts`), which runs the V5 verifier for a bundle stating
+ * `"version": 5`, the V4 verifier for one stating `4` (what the producer mints
+ * since ADR-0048 step 7) and the V3 verifier for one stating no version. All
+ * are byte-for-byte ports of the canonical Rust encoders / the JS reference
+ * verifier): structural rules + per-segment canonical-form rejects +
+ * variable-depth fold == original_root + issuer signature (Ed25519, or
+ * SLH-DSA for V5) + nullifier. No server round-trip and no Tauri IPC — the same code
  * runs in the desktop webview and the read-only Tor public_router web auditor.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { hashFile } from "../lib/blake3";
-import { getRedactionIssuerKey } from "../lib/api";
-import { verifyRedactionBundle, type V3Bundle, type V3Segment } from "../lib/redactionBinding";
+import { getRedactionIssuerKey, type RedactionIssuerKeyResponse } from "../lib/api";
+import {
+  verifyRedactionBundle,
+  type SlhDsaBlock,
+  type V3Bundle,
+  type V3Segment,
+} from "../lib/redactionBinding";
 
 export type RedactionAuditStage = "idle" | "hashing" | "ready" | "verifying" | "done" | "error";
 
@@ -62,10 +68,11 @@ function parseV3Bundle(raw: unknown): V3Bundle {
     );
   }
 
-  // ADR-0048 step 7: a V4 bundle states its version; a V3 one states none.
-  if (obj.version !== undefined && obj.version !== 3 && obj.version !== 4) {
-    throw new Error("Bundle 'version' must be 3 or 4 when present.");
+  // ADR-0048: a V4 or V5 bundle states its version; a V3 one states none.
+  if (obj.version !== undefined && obj.version !== 3 && obj.version !== 4 && obj.version !== 5) {
+    throw new Error("Bundle 'version' must be 3, 4 or 5 when present.");
   }
+  const isV5 = obj.version === 5;
 
   const format = obj.format;
   if (typeof format !== "string" || !FORMAT_TAGS.has(format)) {
@@ -86,7 +93,22 @@ function parseV3Bundle(raw: unknown): V3Bundle {
   if (!Array.isArray(obj.segments)) {
     throw new Error("Bundle is missing a 'segments' array.");
   }
-  if (typeof obj.signature_hex !== "string") {
+  // V5 replaces the Ed25519 signature with an `slh_dsa` block; the verifier
+  // checks the block's fields and refuses a bundle carrying both.
+  const slh = obj.slh_dsa as Record<string, unknown> | undefined;
+  if (isV5) {
+    if (
+      !slh ||
+      typeof slh !== "object" ||
+      typeof slh.suite !== "string" ||
+      typeof slh.key_id_hex !== "string" ||
+      typeof slh.signature_hex !== "string"
+    ) {
+      throw new Error(
+        "V5 bundle is missing an 'slh_dsa' object with suite, key_id_hex and signature_hex.",
+      );
+    }
+  } else if (typeof obj.signature_hex !== "string") {
     throw new Error("Bundle is missing a 'signature_hex' string.");
   }
   if (typeof obj.nullifier !== "string") {
@@ -101,7 +123,8 @@ function parseV3Bundle(raw: unknown): V3Bundle {
     recipient_id: obj.recipient_id,
     segments: obj.segments as V3Segment[],
     nullifier: obj.nullifier,
-    signature_hex: obj.signature_hex,
+    ...(typeof obj.signature_hex === "string" ? { signature_hex: obj.signature_hex } : {}),
+    ...(slh === undefined ? {} : { slh_dsa: slh as unknown as SlhDsaBlock }),
     table_hash_hex: typeof obj.table_hash_hex === "string" ? obj.table_hash_hex : undefined,
     artifact_hex: typeof obj.artifact_hex === "string" ? obj.artifact_hex : undefined,
   };
@@ -114,7 +137,8 @@ export interface RedactionAuditState {
   fileProgress: number;
   bundleName: string | null;
   parsed: V3Bundle | null;
-  /** Issuer Ed25519 verifying key (hex) the signature is checked against. */
+  /** Issuer verifying key (hex) the signature is checked against: Ed25519 for
+   *  a V3/V4 bundle, the 64-byte SLH-DSA public key for a V5 one. */
   issuerPubkeyHex: string;
   /** `true` iff the key was auto-filled from this instance's `/redaction/issuer-key`
    *  (a convenience anchor) rather than typed/pasted by the auditor. */
@@ -140,6 +164,19 @@ const INITIAL: RedactionAuditState = {
   error: null,
 };
 
+/**
+ * The key to pre-fill for a bundle from this instance's `/redaction/issuer-key`:
+ * for a V5 bundle the pinned SLH-DSA key whose ID the bundle names (else the
+ * current SLH-DSA key, which the verifier will then refuse as not pinned), and
+ * otherwise the Ed25519 key.
+ */
+function autofillKey(r: RedactionIssuerKeyResponse, parsed: V3Bundle | null): string {
+  if (parsed?.version !== 5) return r.ed25519PubkeyHex;
+  const keyId = parsed.slh_dsa?.key_id_hex;
+  const pinned = (r.slhDsaTrustedKeys ?? []).find((k) => k.keyIdHex === keyId);
+  return pinned?.publicKeyHex ?? r.slhDsa?.publicKeyHex ?? "";
+}
+
 function resolveStage(
   fileHash: string | null,
   parsed: V3Bundle | null,
@@ -159,6 +196,10 @@ export function useRedactionAudit() {
   // holding ~MB of ArrayBuffer in component state.
   const fileRef = useRef<File | null>(null);
   const issuerKeyRef = useRef<string>("");
+  // The `/redaction/issuer-key` response, and whether the field still holds a
+  // value auto-filled from it (so loading a V5 bundle can swap in its key).
+  const issuerResponseRef = useRef<RedactionIssuerKeyResponse | null>(null);
+  const issuerAutofilledRef = useRef(false);
   // Per-slot request tokens — each new selection increments the counter, and
   // async completions check the token they started with before writing state.
   const fileReqId = useRef(0);
@@ -177,15 +218,20 @@ export function useRedactionAudit() {
     let cancelled = false;
     getRedactionIssuerKey()
       .then((r) => {
-        if (cancelled || issuerKeyRef.current.trim().length > 0) return;
-        issuerKeyRef.current = r.ed25519PubkeyHex;
+        if (cancelled) return;
+        issuerResponseRef.current = r;
+        if (issuerKeyRef.current.trim().length > 0) return;
+        const key = autofillKey(r, parsedRef.current);
+        if (!key) return;
+        issuerKeyRef.current = key;
+        issuerAutofilledRef.current = true;
         auditReqId.current += 1;
         setState((prev) =>
           prev.issuerPubkeyHex.trim().length > 0
             ? prev
             : {
                 ...prev,
-                issuerPubkeyHex: r.ed25519PubkeyHex,
+                issuerPubkeyHex: key,
                 issuerKeyAutofilled: true,
               },
         );
@@ -202,6 +248,7 @@ export function useRedactionAudit() {
     parsedRef.current = null;
     fileRef.current = null;
     issuerKeyRef.current = "";
+    issuerAutofilledRef.current = false;
     fileReqId.current += 1;
     bundleReqId.current += 1;
     auditReqId.current += 1;
@@ -263,9 +310,25 @@ export function useRedactionAudit() {
       if (bundleReqId.current !== myReq) return;
       const parsed = parseV3Bundle(JSON.parse(text));
       parsedRef.current = parsed;
+      // Re-pick the auto-filled key for this bundle's version (and, for V5,
+      // its key ID). A key the auditor typed is never replaced.
+      const r = issuerResponseRef.current;
+      const refill =
+        r && (issuerAutofilledRef.current || issuerKeyRef.current.trim().length === 0)
+          ? autofillKey(r, parsed)
+          : null;
+      // An empty refill (a V5 bundle, but this instance has no SLH-DSA key)
+      // clears the field rather than leave an Ed25519 key in it.
+      if (refill !== null) {
+        issuerKeyRef.current = refill;
+        issuerAutofilledRef.current = refill.length > 0;
+      }
       setState((prev) => ({
         ...prev,
         parsed,
+        ...(refill !== null
+          ? { issuerPubkeyHex: refill, issuerKeyAutofilled: refill.length > 0 }
+          : {}),
         stage: resolveStage(prev.fileHash, parsed, "idle"),
       }));
     } catch (e) {
@@ -280,6 +343,7 @@ export function useRedactionAudit() {
 
   const setIssuerPubkey = useCallback((hex: string) => {
     issuerKeyRef.current = hex;
+    issuerAutofilledRef.current = false;
     auditReqId.current += 1;
     setState((prev) => ({
       ...prev,
@@ -311,7 +375,10 @@ export function useRedactionAudit() {
       setState((prev) => ({
         ...prev,
         stage: "error",
-        error: "Provide the issuer's Ed25519 public key (hex) to verify the signature.",
+        error:
+          parsed.version === 5
+            ? "Provide the issuer's SLH-DSA public key (hex) to verify the signature."
+            : "Provide the issuer's Ed25519 public key (hex) to verify the signature.",
       }));
       return;
     }
@@ -326,7 +393,15 @@ export function useRedactionAudit() {
       const bytes = new Uint8Array(await file.arrayBuffer());
       // Bail if the inputs changed while we were reading the file bytes.
       if (auditReqId.current !== myReq) return;
-      const { ok, reason } = verifyRedactionBundle(parsed, bytes, issuerHex, parsed.format);
+      // A V5 bundle verifies only under the SLH-DSA key in the field: the
+      // auditor's pin, or the instance's pinned key auto-filled above.
+      const { ok, reason } = verifyRedactionBundle(
+        parsed,
+        bytes,
+        issuerHex,
+        parsed.format,
+        parsed.version === 5 ? [issuerHex] : [],
+      );
       if (auditReqId.current !== myReq) return;
       setState((prev) => ({
         ...prev,
