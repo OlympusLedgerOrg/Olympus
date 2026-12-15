@@ -2,6 +2,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockRejectedValue("desktop IPC unavailable"),
+}));
 vi.mock("../lib/api", () => ({
   getApiBase: vi.fn().mockResolvedValue("http://127.0.0.1:3737"),
 }));
@@ -21,6 +24,7 @@ vi.mock("./LoadingSplash", () => ({
   default: () => <div data-testid="loading-splash" />,
 }));
 
+import { invoke } from "@tauri-apps/api/core";
 import { safeJsonFetch } from "../lib/safeJson";
 import {
   clearStoredAdminKey,
@@ -181,6 +185,34 @@ describe("<StartupGate>", () => {
     await screen.findByText("FIRST BOOT");
     await fillSetupAndSubmit("user@example.com", "longenoughpw1234", "differentpw1234");
     expect(await screen.findByText(/Passwords do not match/i)).toBeInTheDocument();
+  });
+
+  it("cancelled first-operator setup can be retried after relaunch", async () => {
+    vi.mocked(invoke)
+      .mockRejectedValueOnce("first-operator setup cancelled")
+      .mockResolvedValueOnce({ api_key: "oly_first", scopes: ["admin"], role: "admin" });
+    const gate = (
+      <StartupGate>
+        <div>app body</div>
+      </StartupGate>
+    );
+
+    const { unmount } = render(gate);
+    await screen.findByText("FIRST BOOT");
+    await fillSetupAndSubmit("user@example.com", "longenoughpw1234");
+    expect(await screen.findByText(/No account was created/i)).toBeInTheDocument();
+    expect(localStorage.getItem(PROFILE_KEY)).toBeNull();
+    expect(mockedSafeJsonFetch).not.toHaveBeenCalled();
+    expect(mockedSetStoredApiKey).not.toHaveBeenCalled();
+
+    unmount();
+    render(gate);
+    await screen.findByText("FIRST BOOT");
+    await fillSetupAndSubmit("user@example.com", "longenoughpw1234");
+    expect(await screen.findByText("oly_first")).toBeInTheDocument();
+    expect(mockedSetStoredAdminKey).toHaveBeenCalledWith("oly_first");
+    expect(localStorage.getItem(PROFILE_KEY)).not.toBeNull();
+    expect(mockedSafeJsonFetch).not.toHaveBeenCalled();
   });
 
   it("setup happy path: server returns api_key + admin scope → stores both keys", async () => {

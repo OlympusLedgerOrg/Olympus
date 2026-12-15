@@ -209,7 +209,9 @@ export function useStartupGate() {
         verifier,
         createdAt: new Date().toISOString(),
       };
-      localStorage.setItem(PROFILE_KEY, JSON.stringify(nextProfile));
+      const previousProfile = localStorage.getItem(PROFILE_KEY);
+      const pendingProfile = JSON.stringify(nextProfile);
+      localStorage.setItem(PROFILE_KEY, pendingProfile);
       setProfile(nextProfile);
 
       // ── Step 2a: Desktop first-operator setup ─────────────────────────────
@@ -240,7 +242,17 @@ export function useStartupGate() {
         }
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        if (message.toLowerCase().includes("cancelled")) {
+        if (message === "first-operator setup cancelled") {
+          // Undo only this attempt's write; do not reset existing keys or
+          // overwrite a profile that changed while the dialog was open.
+          if (localStorage.getItem(PROFILE_KEY) === pendingProfile) {
+            if (previousProfile === null) {
+              localStorage.removeItem(PROFILE_KEY);
+            } else {
+              localStorage.setItem(PROFILE_KEY, previousProfile);
+            }
+          }
+          setProfile(readProfile());
           setError(
             "First-operator setup cancelled. No account was created — " +
               "confirm the native dialog to create the operator account.",
