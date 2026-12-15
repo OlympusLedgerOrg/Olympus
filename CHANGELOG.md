@@ -14,7 +14,8 @@ All notable changes to the Olympus protocol are documented in this file.
   refuse it. New `pq_only` entry in
   `verifiers/test_vectors/slh_dsa_sha2_256s_vectors.json`, checked by
   the Rust, JavaScript and Python tests, plus a fuzz seed. The new variant
-  is a breaking change for exhaustive Rust matches on `SignatureSuite`.
+  is a breaking change for exhaustive Rust matches on `SignatureSuite`;
+  `olympus-crypto` moves to 0.10.0.
 - **SLH-DSA-only dataset headers (ADR-0048 step 5).** With the new
   `slh-dsa` feature, `olympus-manifest` signs a dataset header whose suite
   is `slh-dsa-sha2-256s` with a dedicated dataset key
