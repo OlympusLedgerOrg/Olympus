@@ -91,6 +91,12 @@ pub(super) const EXTERNAL_PG_TABLE_GRANTS: &[ExternalPgTableGrant] = &[
         name: "node_dev_seed",
         privileges: &["SELECT", "INSERT"],
     },
+    // Migration 0082: the retired Baby Jubjub authority keys' public history
+    // (no private bytes). Read-only history; nothing at runtime writes it.
+    ExternalPgTableGrant {
+        name: "retired_bjj_authority_keys",
+        privileges: &["SELECT"],
+    },
     ExternalPgTableGrant {
         name: "account_wallet_bindings",
         privileges: &[],

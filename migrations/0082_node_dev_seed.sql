@@ -20,9 +20,17 @@
 --   * An existing development database keeps its derived keys: the active
 --     authority row's bjj_private_dev (written only in development) becomes
 --     the seed, byte for byte, so every dev key derived from it is unchanged.
---   * The authority rows, the single-active-authority index (0056) and the
---     bjj_pubkey_x, bjj_pubkey_y (0023) and bjj_private_dev (0033) columns
---     are dropped. OLYMPUS_BJJ_AUTHORITY_KEY and
+--   * The public history of every authority key (active, revoked or
+--     superseded) is copied into retired_bjj_authority_keys first: key ID,
+--     public key coordinates, validity window, revocation time and successor
+--     link, exactly as 0056's registry kept them, and never a private byte.
+--     Format 1/2 own_checkpoints rows, kept as history, record only a hash of
+--     the authority key that signed them; this archive is what still names
+--     the key. Nothing reads it at runtime and nothing writes it after this
+--     migration (the runtime role may only SELECT).
+--   * Then the authority rows, the single-active-authority index (0056) and
+--     the bjj_pubkey_x, bjj_pubkey_y (0023) and bjj_private_dev (0033)
+--     columns are dropped. OLYMPUS_BJJ_AUTHORITY_KEY and
 --     OLYMPUS_AUTHORITY_ROTATION are no longer read.
 
 CREATE TABLE node_dev_seed (
@@ -39,6 +47,26 @@ SELECT bjj_private_dev
    AND octet_length(bjj_private_dev) = 32
  ORDER BY created_at, key_id
  LIMIT 1;
+
+CREATE TABLE retired_bjj_authority_keys (
+    key_id             VARCHAR(36) PRIMARY KEY,
+    bjj_pubkey_x       VARCHAR(78),
+    bjj_pubkey_y       VARCHAR(78),
+    created_at         TIMESTAMPTZ NOT NULL,
+    valid_from         TIMESTAMPTZ,
+    valid_until        TIMESTAMPTZ,
+    revoked_at         TIMESTAMPTZ,
+    replaced_by_key_id VARCHAR(36),
+    archived_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO retired_bjj_authority_keys
+    (key_id, bjj_pubkey_x, bjj_pubkey_y, created_at, valid_from, valid_until,
+     revoked_at, replaced_by_key_id)
+SELECT key_id, bjj_pubkey_x, bjj_pubkey_y, created_at, valid_from, valid_until,
+       revoked_at, replaced_by_key_id
+  FROM account_signing_keys
+ WHERE purpose = 'authority';
 
 DELETE FROM account_signing_keys WHERE purpose = 'authority';
 
