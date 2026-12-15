@@ -46,6 +46,11 @@ pub mod redaction;
 #[cfg(feature = "redaction-v4")]
 pub mod redaction_v4;
 
+/// ADR-0048 step 5: the V5 redaction bundle payload and its
+/// `OLY:REDACTION:PQ:V1` SLH-DSA-SHA2-256s issuer signature.
+#[cfg(feature = "redaction-v5")]
+pub mod redaction_v5;
+
 #[cfg(feature = "signature-envelope")]
 pub mod signature_envelope;
 

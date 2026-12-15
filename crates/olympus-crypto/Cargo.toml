@@ -44,6 +44,9 @@ redaction = [
 # (`redaction_v4`). Off by default to keep it out of the RISC Zero
 # canonicalization guest's pinned ELF/ImageID (see `trust-list` below).
 redaction-v4 = [ "dep:zeroize" ]
+# ADR-0048 step 5: the V5 redaction payload and its SLH-DSA issuer signature
+# (`redaction_v5`).
+redaction-v5 = [ "redaction-v4", "slh-dsa" ]
 # Experimental crypto-agility envelope for sidecar signatures. This is not a
 # consensus or ledger-hash feature; callers opt in when they want typed
 # Ed25519/hybrid signature metadata around an already-domain-separated digest.
@@ -140,6 +143,14 @@ required-features = [ "redaction", "container" ]
 [[example]]
 name = "gen_redaction_v4_vectors"
 required-features = [ "redaction-v4" ]
+
+[[example]]
+name = "gen_redaction_v5_vectors"
+required-features = [ "redaction-v5" ]
+
+[[example]]
+name = "gen_redaction_v5_bundle_vectors"
+required-features = [ "redaction-v5" ]
 
 [[example]]
 name = "gen_snapshot_vectors"

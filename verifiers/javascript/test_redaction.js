@@ -28,6 +28,12 @@
  * 64-hex `blinding_hex`, the fold pads with 32 zero bytes, and the table and
  * signed payload use the `:V4` domains. A row carrying the other version's
  * blinding field is refused.
+ *
+ * V5 (ADR-0048 step 5) keeps V4's commitment, table and nullifier, moves the
+ * payload to the `:V5` domain and replaces the Ed25519 signature with an
+ * `slh_dsa` block (suite, key ID, SLH-DSA-SHA2-256s signature). `verifyV5`
+ * resolves the key ID against keys the caller pins; it mirrors the Rust
+ * `verify_bundle_v5`, reject reasons included.
  */
 "use strict";
 
@@ -39,6 +45,7 @@ const { ed25519 } = require("@noble/curves/ed25519.js");
 const { buildPoseidon } = require("./circom_compat.js");
 const { pedersenCommit } = require("./verifier.js");
 const v4 = require("./redaction_v4.js");
+const { redactionPqKeyId, verifyRedactionV5 } = require("./slh_dsa.js");
 
 const OBJ_DOMAIN = "OLY:REDACTION:OBJ:V1";
 const BLIND_PREFIX = "OLY:REDACTION:BLIND:V1";
@@ -47,6 +54,14 @@ const TABLE_V3_PREFIX = "OLY:REDACTION:TABLE:V3";
 const NULLIFIER_V1_PREFIX = "OLY:REDACTION:NULLIFIER:V1";
 const BUNDLE_V4_PREFIX = v4.DOMAINS.bundle;
 const TABLE_V4_PREFIX = v4.DOMAINS.table;
+const BUNDLE_V5_PREFIX = v4.BUNDLE_V5_DOMAIN;
+const REDACTION_PQ_SUITE = "slh-dsa-sha2-256s";
+const V5_VECTORS_PATH = path.join(
+  __dirname,
+  "..",
+  "test_vectors",
+  "redaction_v5_bundle_vectors.json",
+);
 
 // Baby Jubjub prime-order subgroup order `l` (blinding scalars live in [0, l)).
 const BJJ_L = 2736030358979909402780800718157159386076813972158567259200215660948447373041n;
@@ -1188,16 +1203,17 @@ function validateRedactedBytes(format, slice, label = "", kind) {
 
 // table_hash = BLAKE3(TABLE_V3 || for each seg: u32(id) || u8(redacted) ||
 //   u64(offset) || u64(length) || lp(label) || lp(redacted?leaf_hex:blinding_decimal))
-// V4 uses TABLE_V4 and the revealed row's blinding_hex.
+// V4 uses TABLE_V4 and the revealed row's blinding_hex; V5 keeps V4's table.
 function tableHash(segments, version = 3) {
-  const parts = [Buffer.from(version === 4 ? TABLE_V4_PREFIX : TABLE_V3_PREFIX, "ascii")];
+  const blake3Table = version === 4 || version === 5;
+  const parts = [Buffer.from(blake3Table ? TABLE_V4_PREFIX : TABLE_V3_PREFIX, "ascii")];
   for (const s of segments) {
     parts.push(u32be(s.segment_id));
     parts.push(Buffer.from([s.redacted ? 0x01 : 0x00]));
     parts.push(u64be(s.artifact_offset));
     parts.push(u64be(s.artifact_length));
     parts.push(lp(Buffer.from(s.label || "", "utf8")));
-    const blinding = version === 4 ? s.blinding_hex : s.blinding_decimal;
+    const blinding = blake3Table ? s.blinding_hex : s.blinding_decimal;
     const valueText = s.redacted ? s.leaf_hex : blinding;
     parts.push(lp(Buffer.from(valueText, "ascii")));
   }
@@ -1206,7 +1222,10 @@ function tableHash(segments, version = 3) {
 
 function signingPayload(rootHex, format, n, recipientDec, th, version = 3) {
   return Buffer.concat([
-    Buffer.from(version === 4 ? BUNDLE_V4_PREFIX : BUNDLE_V3_PREFIX, "ascii"),
+    Buffer.from(
+      version === 5 ? BUNDLE_V5_PREFIX : version === 4 ? BUNDLE_V4_PREFIX : BUNDLE_V3_PREFIX,
+      "ascii",
+    ),
     lp(Buffer.from(rootHex, "ascii")),
     lp(Buffer.from(format, "ascii")),
     u32be(n),
@@ -1242,10 +1261,46 @@ function verifyV4(bundle, issuerPubkey, format, opts = {}) {
   verifyBundle(bundle, null, issuerPubkey, format, { ...opts, version: 4 });
 }
 
+/**
+ * Full V5 verification (ADR-0048 step 5): V4's checks, then the SLH-DSA issuer
+ * signature against `trustedKeys` (64-byte public keys the caller pins), then
+ * the nullifier. A key carried in the bundle is never used.
+ */
+function verifyV5(bundle, trustedKeys, format, opts = {}) {
+  verifyBundle(bundle, null, null, format, { ...opts, version: 5, trustedKeys });
+}
+
+const isLowerHex = (s, len) => typeof s === "string" && s.length === len && /^[0-9a-f]*$/.test(s);
+
+/** Check a V5 bundle's `slh_dsa` block and return the pinned key it names. */
+function v5IssuerKey(sig, trustedKeys) {
+  if (sig.suite !== REDACTION_PQ_SUITE) throw new Error("unsupported slh_dsa suite");
+  if (!isLowerHex(sig.key_id_hex, 64)) throw new Error("non-canonical slh_dsa key_id_hex");
+  if (!isLowerHex(sig.signature_hex, 2 * 29_792)) {
+    throw new Error("non-canonical slh_dsa signature_hex");
+  }
+  const keyId = sig.key_id_hex;
+  const key = trustedKeys.find((pk) => Buffer.from(redactionPqKeyId(pk)).toString("hex") === keyId);
+  if (!key) throw new Error("slh_dsa key_id not pinned");
+  return key;
+}
+
 function verifyBundle(bundle, crypto, issuerPubkey, format, opts) {
   const version = opts.version;
-  if (version !== 3 && version !== 4) throw new Error("unknown bundle version");
-  const isV4 = version === 4;
+  if (version !== 3 && version !== 4 && version !== 5) throw new Error("unknown bundle version");
+  // Same order as the Rust verifier: the signature fields that do not need
+  // the table are checked first.
+  if (version === 5) {
+    if (bundle.version !== 5) throw new Error("not a V5 bundle");
+    if (bundle.signature_hex !== undefined && bundle.signature_hex !== "") {
+      throw new Error("V5 bundle carries an Ed25519 signature_hex");
+    }
+    if (bundle.slh_dsa === undefined) throw new Error("V5 bundle missing slh_dsa");
+  } else {
+    if (bundle.version === 5) throw new Error("V5 bundle needs pinned SLH-DSA keys");
+    if (bundle.slh_dsa !== undefined) throw new Error("V3/V4 bundle carries slh_dsa");
+  }
+  const isV4 = version === 4 || version === 5;
   const validRootOrLeaf = isV4 ? validHex32 : validLeafHex;
   const verifyFold = opts.verifyFold !== false;
   const artifactHex = bundle.artifact_hex;
@@ -1369,11 +1424,22 @@ function verifyBundle(bundle, crypto, issuerPubkey, format, opts) {
   //    breaks the signature, per RT-1.)
   const th = tableHash(segs, version);
   const payload = signingPayload(bundle.original_root, format, n, bundle.recipient_id, th, version);
-  const sig = hexToBuf(bundle.signature_hex);
-  // Strict RFC 8032 acceptance (`zip215: false`) to match the Rust side's
-  // `verify_strict` — the @noble/curves default is cofactored/ZIP-215.
-  if (!ed25519.verify(sig, payload, issuerPubkey, { zip215: false }))
-    throw new Error("Ed25519 signature invalid");
+  if (version === 5) {
+    const key = v5IssuerKey(bundle.slh_dsa, opts.trustedKeys);
+    const ok = verifyRedactionV5(
+      key,
+      payload,
+      hexToBuf(bundle.slh_dsa.key_id_hex),
+      hexToBuf(bundle.slh_dsa.signature_hex),
+    );
+    if (!ok) throw new Error("SLH-DSA signature invalid");
+  } else {
+    const sig = hexToBuf(bundle.signature_hex);
+    // Strict RFC 8032 acceptance (`zip215: false`) to match the Rust side's
+    // `verify_strict` — the @noble/curves default is cofactored/ZIP-215.
+    if (!ed25519.verify(sig, payload, issuerPubkey, { zip215: false }))
+      throw new Error("Ed25519 signature invalid");
+  }
 
   const rootRaw = hexToBuf(bundle.original_root);
   const nf = nullifier(rootRaw, th, bundle.recipient_id);
@@ -2109,8 +2175,107 @@ async function main() {
     );
   }
 
+  // V5 (ADR-0048 step 5): the producer's V4 bundles re-signed under the V5
+  // payload domain with an SLH-DSA issuer key.
+  {
+    const v5d = JSON.parse(fs.readFileSync(V5_VECTORS_PATH, "utf8"));
+    assert.strictEqual(v5d.suite, REDACTION_PQ_SUITE, "V5 suite mismatch");
+    const pin = new Uint8Array(hexToBuf(v5d.issuer_public_key_hex));
+    assert.strictEqual(
+      Buffer.from(redactionPqKeyId(pin)).toString("hex"),
+      v5d.issuer_key_id_hex,
+      "V5 key ID mismatch",
+    );
+    assert.strictEqual(v5d.cases.length, 2, "V5 case count");
+    for (const c of v5d.cases) {
+      const b = c.bundle;
+      verifyV5(b, [pin], b.format);
+      const th = tableHash(b.segments, 5);
+      assert.strictEqual(th.toString("hex"), c.table_hash_hex, `${c.name}: V5 table_hash`);
+      assert.ok(th.equals(tableHash(b.segments, 4)), `${c.name}: V5 keeps V4's table`);
+      const payload = signingPayload(
+        b.original_root,
+        b.format,
+        b.segment_count,
+        b.recipient_id,
+        th,
+        5,
+      );
+      assert.strictEqual(payload.toString("hex"), c.payload_hex, `${c.name}: V5 payload`);
+      checks += 3;
+    }
+
+    const base = v5d.cases[1].bundle;
+    const mutate = (fn) => {
+      const b = JSON.parse(JSON.stringify(base));
+      fn(b);
+      return b;
+    };
+    const mustReject = (b, pattern, why, verify = (x) => verifyV5(x, [pin], x.format)) => {
+      assert.throws(() => verify(b), pattern, why);
+      checks++;
+    };
+    mustReject(base, /slh_dsa key_id not pinned/, "no pins", (x) => verifyV5(x, [], x.format));
+    const other = new Uint8Array(pin);
+    other[63] ^= 1;
+    mustReject(base, /slh_dsa key_id not pinned/, "another key", (x) =>
+      verifyV5(x, [other], x.format),
+    );
+    mustReject(base, /V5 bundle needs pinned SLH-DSA keys/, "V5 through the V4 entry", (x) =>
+      verifyV4(x, pin, x.format),
+    );
+    mustReject(
+      mutate((b) => (b.version = 4)),
+      /not a V5 bundle/,
+      "V4 through the V5 entry",
+    );
+    mustReject(
+      mutate((b) => delete b.slh_dsa),
+      /V5 bundle missing slh_dsa/,
+      "no signature block",
+    );
+    mustReject(
+      mutate((b) => (b.signature_hex = "00".repeat(64))),
+      /V5 bundle carries an Ed25519 signature_hex/,
+      "Ed25519 signature on a V5 bundle",
+    );
+    mustReject(
+      mutate((b) => (b.slh_dsa.suite = "ed25519")),
+      /unsupported slh_dsa suite/,
+      "other suite",
+    );
+    mustReject(
+      mutate((b) => (b.slh_dsa.key_id_hex = b.slh_dsa.key_id_hex.toUpperCase())),
+      /non-canonical slh_dsa key_id_hex/,
+      "uppercase key ID",
+    );
+    mustReject(
+      mutate((b) => (b.slh_dsa.signature_hex = b.slh_dsa.signature_hex.slice(0, 128))),
+      /non-canonical slh_dsa signature_hex/,
+      "short signature",
+    );
+    mustReject(
+      mutate((b) => (b.nullifier = "0".repeat(64))),
+      /nullifier mismatch/,
+      "tampered nullifier",
+    );
+    // A flipped partition flag changes the table hash; the fold catches it
+    // first, so check the signature alone with the fold off.
+    mustReject(
+      mutate((b) => {
+        const s = b.segments.find((seg) => !seg.redacted);
+        s.redacted = true;
+        s.leaf_hex = s.blinding_hex;
+        delete s.blinding_hex;
+      }),
+      /SLH-DSA signature invalid/,
+      "flipped partition flag",
+      (x) => verifyV5(x, [pin], x.format, { verifyFold: false }),
+    );
+  }
+
   console.log(
-    `PASS test_redaction.js — ${checks} checks (ADR-0030 V3 and ADR-0048 V4 signed-Merkle redaction)`,
+    `PASS test_redaction.js — ${checks} checks (ADR-0030 V3 and ADR-0048 V4/V5 signed-Merkle redaction)`,
   );
 }
 
