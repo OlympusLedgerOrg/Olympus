@@ -93,7 +93,7 @@ Status reflects the v0.10 tree:
 | **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v7 requires the append witness for the newest leaf. The receiver folds the signed prior root and the snapshot root from it and checks the leaf position against the signed tree size before storage. |
 | **H-12 / F-3** | Equivocation auto-block weaponisation | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` is default-on for proven equivocation only (decision D3, flipped in Phase 3 PR-3): signature-verified same-size/same-timestamp conflict, or a signed root conflicting with the pinned anchor at its size. The signature gate runs before classification, so a forged push naming a peer key is rejected and cannot block that peer, and a bad or missing consistency proof quarantines instead of blocking. Set it to `0` to opt out. |
 | **Checkpoint wire v6** | Fork splice / unanchored acceptance | **Addressed** | Wire v6 carries a format-3 checkpoint (ADR-0048 step 4) plus an optional consistency-proof envelope. It must verify under the key pinned for the peer at registration, and it is `anchored_accepted` only if it extends the operator's pinned anchor under a verifying consistency proof (or the contiguous append witness). Everything else quarantines labelled or is proven equivocation; only anchored rows anchor, cosign, or serve as latest. Wire v5 and older are refused by name (hard cutover, decision D4). Wire v7 (ADR-0051) keeps these rules, adds the witness envelope, and is itself a hard cutover: v6 is now refused by name too. |
-| **Cryptographic peer identity** | Duplicate keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | A peer's checkpoint identity is its SLH-DSA key ID, unique among active peer rows (migration 0070; the BJJ identity stays unique too, migration 0051). Checkpoints persist the signer's key ID, equivocation and advisory locks key on key ID+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
+| **Cryptographic peer identity** | Duplicate keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | A peer's checkpoint identity is its SLH-DSA key ID, unique among active peer rows (migration 0070), and an active peer must carry one (migration 0081, which also dropped the retired Baby Jubjub peer identity). Checkpoints persist the signer's key ID, equivocation and advisory locks key on key ID+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
 | **Verified replay fast path** | A replay could bypass a mandatory check | **Addressed** | The receiver verifies all v6 evidence before looking up the authenticated statement. An exact statement replay reuses the existing row and reports `replayed=true`. |
 
 If you see a finding in the audit document that is **not** listed here, treat
@@ -141,8 +141,7 @@ is a different header (`x-admin-key`) and does not authenticate these routes.
 ```bash
 curl -X POST -H "X-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
      http://127.0.0.1:$PORT/federation/peers \
-     -d '{"onion_address": "<56 chars>.onion", "bjj_pubkey_x": "<decimal>",
-          "bjj_pubkey_y": "<decimal>", "pq_public_key_hex": "<128 hex>"}'
+     -d '{"onion_address": "<56 chars>.onion", "pq_public_key_hex": "<128 hex>"}'
 ```
 
 The response carries the new peer's `id`. A registered peer is not trusted
@@ -156,8 +155,10 @@ curl -X PUT -H "X-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
 
 The node stores the key and its key ID. Every wire-v6 checkpoint the peer
 sends must carry that key ID and verify under that key. A peer registered
-before the SLH-DSA key pin existed has no key and its checkpoints are refused; there is no update
-path, because ADR-0048 step 4 is a clean break and dev databases are reset.
+before the SLH-DSA key pin existed has no key: migration 0081 retired every
+such peer, and there is no update path, because ADR-0048 is a clean break and
+dev databases are reset. Register it again with its key. The request refuses
+the retired `bjj_pubkey_x`/`bjj_pubkey_y` fields by name.
 The identity endpoint reports `null` for both fields until the node has
 loaded `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`.
 
@@ -574,14 +575,16 @@ proof request is therefore bounded by the proof bucket alone, and its
 ## 7. M-of-N quorum credentials
 
 A credential can require an **M-of-N federation quorum** instead of a single
-authority signature. Each of the `N` pinned signers (this node's BJJ authority
-key + its trusted peers, from `peer_nodes`) signs the same domain-separated
-message derived from the credential's `commit_id`; the credential is valid only
-when `M` distinct signatures verify. Verification is fully offline against the
-pinned signer set — no node contact, no chain.
+issuer signature. The roster is every SLH-DSA credential key holding
+`federation_authority` (this node's key plus its pins in
+`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`). Each member signs the same
+`OLY:SBT:QUORUM:V3` message, which binds the credential's `commit_id`, `M`
+and the sorted roster; the credential is valid only when `M` distinct members'
+approvals verify and one of them is a key trusted to issue. Verification is
+fully offline against the pinned roster and the caller's trusted issuer keys,
+with no node contact and no chain.
 
-See the dedicated doc for the design, threat model, and the optional
-privacy-preserving ZK attestation:
+See the dedicated doc for the design and threat model:
 [`docs/federation-quorum-credentials.md`](federation-quorum-credentials.md).
 
 **Operator quick reference:**
@@ -598,10 +601,10 @@ privacy-preserving ZK attestation:
 - Issue a quorum credential:
   ```bash
   curl -XPOST localhost:$PORT/credentials -H "x-api-key: $ADMIN" \
-    -d '{"holder_key":"bjj:...","credential_type":"press_credential",
+    -d '{"holder_key":"user:...","credential_type":"press_credential",
          "quorum":true,"quorum_threshold":2}'
   ```
-  The issuing node signs locally, then collects co-signatures from trusted
+  The issuing node signs locally, then collects approvals from trusted
   peers over Tor (`POST /federation/cosign`) until the threshold is met. If it
   can't reach `M`, issuance fails closed with `409 Conflict`. The responder
   applies the same policy shape as checkpoint cosign: every roster member
@@ -612,15 +615,16 @@ privacy-preserving ZK attestation:
   `OLYMPUS_FEDERATION_QUORUM_THRESHOLD`, and signing shares the
   per-requester rate budget and signing semaphore. Refusals carry a
   stable `reason` code.
-- The pinned signer set and threshold are stored on the credential row; the
-  per-signer signatures live in `credential_quorum_signatures`. `POST
+- The roster, threshold and approvals are stored on the credential row
+  (`quorum_pq_roster`, `quorum_threshold`, `quorum_pq_approvals`). `POST
   /credentials/{id}/verify` re-checks the quorum and reports
-  `{threshold, total_signers, valid_signatures, satisfied}`.
+  `{threshold, roster_size, valid_approvals, satisfied, issuer_anchored,
+  rejection}`.
 - There is no ZK quorum proof. The `federation_quorum` circuit, which would
   have proved "≥ M of N signed" without revealing *which* peers signed, never
-  had a trusted setup and was removed by ADR-0045: the node already stores every
-  co-signature in `credential_quorum_signatures`, so the hiding protected
-  nothing. The explicit signature set is the only quorum mechanism.
+  had a trusted setup and was removed by ADR-0045: the node stores every
+  approval in clear on the row, so the hiding protected nothing. The explicit
+  approval set is the only quorum mechanism.
 
 ## 8. Peer demo on two machines
 

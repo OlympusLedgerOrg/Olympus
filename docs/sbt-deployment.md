@@ -16,8 +16,8 @@ EVM/sequencer stack in #927 and dropped from the schema in migration 0027.
 ## Trust model
 
 A credential is bound to a `holder_key` — an opaque string that can be
-a UUID, an email, a `bjj:<x>:<y>` pubkey, an ENS name, or anything
-else the issuer chooses. Olympus treats it as opaque bytes for the
+a UUID, an email, a `user:<user_id>` account name, an ENS name, or
+anything else the issuer chooses. Olympus treats it as opaque bytes for the
 hash; the issuer is responsible for whatever real-world binding they
 attach to it (notarised ID, key-signing party, etc.).
 
@@ -85,8 +85,8 @@ The signing key comes from `OLYMPUS_CREDENTIAL_PQ_KEY_FILE`, a persistent
 every signing key it must be persisted: a lost key leaves every
 credential it signed unverifiable. In production a node without it
 answers `503` to issue and revoke. A development node
-(`OLYMPUS_ENV=development`) derives a stable key from its BJJ authority
-key instead. `.env.example` documents both variables.
+(`OLYMPUS_ENV=development`) derives a stable key from a persisted
+development secret instead. `.env.example` documents both variables.
 
 The scope resolver in `auth.rs` grants scopes from a credential only when
 this signature verifies under a trusted key whose window covers now, so
@@ -227,8 +227,10 @@ re-verify credentials at `/credentials` in the desktop app. See
 
 On first boot the federation also issues itself a single
 `authority_sbt` credential (see `src-tauri/src/bootstrap.rs`
-`ensure_system_sbt`), held by the node's BJJ API identity and signed
-with its SLH-DSA credential key. A node without a credential SLH-DSA key
+`ensure_system_sbt`), held by the system account (`user:<user_id>`,
+which survives API-key rotation) and signed with its SLH-DSA credential
+key. An authority credential issued to the retired `bjj:<x>:<y>` holder
+no longer counts. A node without a credential SLH-DSA key
 logs a warning and mints none, and an existing authority credential
 without an SLH-DSA signature no longer counts: the next boot that has the
 key mints a fresh one beside it.
