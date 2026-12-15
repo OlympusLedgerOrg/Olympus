@@ -715,8 +715,6 @@ mod tests {
             "id": uuid::Uuid::new_v4(),
             "name": null,
             "onion_address": "x.onion",
-            "bjj_pubkey_x": "1",
-            "bjj_pubkey_y": "2",
             "trust_status": "trusted",
             "added_at": "2026-12-11T00:00:00",
             "last_seen_at": null,

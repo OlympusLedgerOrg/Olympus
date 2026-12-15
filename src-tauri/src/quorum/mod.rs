@@ -19,9 +19,6 @@ use serde::{Deserialize, Serialize};
 use crate::zk::proof::parse_fr;
 use crate::zk::witness::baby_jubjub::{self, BabyJubJubPubKey, BabyJubJubSignature};
 
-#[cfg(feature = "federation")]
-pub use db::trusted_signer_set;
-
 /// Checkpoint-quorum co-signatures: the same M-of-N primitive applied to a
 /// ledger `root` under the `OLY:CHECKPOINT:QUORUM:V2` domain (ADR-0033).
 pub mod checkpoint;
@@ -174,57 +171,6 @@ fn normalize_signer(s: &QuorumSigner) -> Option<(String, String)> {
     let x = parse_fr(&s.x).ok()?;
     let y = parse_fr(&s.y).ok()?;
     Some((fr_to_decimal(&x), fr_to_decimal(&y)))
-}
-
-#[cfg(feature = "federation")]
-mod db {
-    use super::QuorumSigner;
-    use sqlx::PgPool;
-
-    /// Assemble the canonical signer set `N` for a new checkpoint quorum: the
-    /// local BJJ authority key first, then every `trusted` peer's pinned
-    /// authority pubkey (from `peer_nodes`), in `added_at` order. Deduped so a
-    /// peer that happens to share the authority's key (or a duplicate
-    /// registration) is not counted twice.
-    ///
-    /// Only compiled with the `federation` feature — assembling a multi-signer
-    /// set is meaningless without peers to co-sign.
-    pub async fn trusted_signer_set(
-        pool: &PgPool,
-        authority: &crate::zk::witness::baby_jubjub::BabyJubJubPubKey,
-    ) -> Result<Vec<QuorumSigner>, sqlx::Error> {
-        use std::collections::BTreeSet;
-
-        let mut out: Vec<QuorumSigner> = Vec::new();
-        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-
-        let authority_signer = QuorumSigner {
-            x: super::fr_to_decimal(&authority.x),
-            y: super::fr_to_decimal(&authority.y),
-        };
-        if let Some(id) = super::normalize_signer(&authority_signer) {
-            seen.insert(id);
-            out.push(authority_signer);
-        }
-
-        let peers: Vec<(String, String)> = sqlx::query_as(
-            "SELECT bjj_pubkey_x, bjj_pubkey_y FROM peer_nodes
-              WHERE trust_status = 'trusted'
-              ORDER BY added_at",
-        )
-        .fetch_all(pool)
-        .await?;
-
-        for (x, y) in peers {
-            let signer = QuorumSigner { x, y };
-            if let Some(id) = super::normalize_signer(&signer) {
-                if seen.insert(id) {
-                    out.push(signer);
-                }
-            }
-        }
-        Ok(out)
-    }
 }
 
 #[cfg(test)]
