@@ -151,8 +151,7 @@ export interface RedactionIssuerKeyHistoryEntry {
 
 /** Response from GET /redaction/issuer-key (ADR-0030). */
 export interface RedactionIssuerKeyResponse {
-  /** Ed25519 verifying key (32-byte lowercase hex) that signs this instance's
-   *  V3 redaction bundles. */
+  /** Legacy Ed25519 verifying key (32-byte lowercase hex), or empty if unset. */
   ed25519PubkeyHex: string;
   /** Every ingest signing pubkey this instance has successfully
    *  *registered*, oldest first — not a guaranteed-complete record.
@@ -181,7 +180,7 @@ export interface RedactionIssuerPqKey {
 }
 
 /**
- * Fetch this instance's Ed25519 bundle-signing public key so the audit UI can
+ * Fetch this instance's redaction issuer public keys so the audit UI can
  * pre-fill the trust anchor.
  *
  * GET /redaction/issuer-key (unauthenticated — the key is public by design).
@@ -414,9 +413,9 @@ export function getPageWords(
 // ─── Olympus-owned redaction (producer side) ──────────────────────────────────
 
 /**
- * Response from POST /redaction/redact (ADR-0030 V3). The server
+ * Response from POST /redaction/redact (ADR-0048 V5). The server
  * `#[serde(rename_all = "camelCase")]`s the wrapper (`redactedBase64`,
- * `bundle`); `bundle` is the V3 signed-Merkle bundle, whose own fields are
+ * `bundle`); `bundle` is the V5 signed-Merkle bundle, whose own fields are
  * snake_case (the `V3Bundle` type has no `rename_all`).
  */
 export interface RedactDocumentResponse {
@@ -425,13 +424,13 @@ export interface RedactDocumentResponse {
    *  canonically re-emitted container (different bytes/length) for OOXML and
    *  modern (xref-stream) PDFs. Revealed segments still recompute from it. */
   redactedBase64: string;
-  /** The ADR-0030 V3 signed-Merkle bundle bound to the redacted artifact. */
+  /** The ADR-0048 V5 signed-Merkle bundle bound to the redacted artifact. */
   bundle: V3Bundle;
 }
 
 /**
  * Produce a binding-compatible redacted artifact from an already-committed
- * ORIGINAL document plus the segment ids to hide, and the matching ADR-0030 V3
+ * ORIGINAL document plus the segment ids to hide, and the matching V5
  * signed-Merkle bundle.
  *
  * POST /redaction/redact

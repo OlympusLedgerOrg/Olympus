@@ -21,12 +21,7 @@
 //! own pinned key set and never trusts a key carried in the bundle; the
 //! bundle carries none.
 //!
-//! Nothing produces V5 yet: `POST /redaction/redact` keeps minting V4 until
-//! the offline and browser verifiers accept V5.
-
-// The producer switch is a later step-5 PR; until then the unit tests below
-// are the only callers.
-#![allow(dead_code)]
+//! The direct and staged redaction endpoints both issue this format.
 
 use olympus_crypto::redaction_v4::redaction_nullifier;
 use olympus_crypto::redaction_v5::{

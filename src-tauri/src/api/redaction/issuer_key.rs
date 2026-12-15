@@ -1,41 +1,8 @@
-//! `GET /redaction/issuer-key` — publish this instance's Ed25519 **verifying
-//! key** (ADR-0030).
+//! `GET /redaction/issuer-key` publishes the V5 SLH-DSA issuer and the node's
+//! configured redaction pins. The Ed25519 fields describe historical issuers.
 //!
-//! Redaction bundles are signed with `state.ingest_signing_key`
-//! (`OLYMPUS_INGEST_SIGNING_KEY`): the V4 bundles the producer mints now, and
-//! the V3 bundles it minted before ADR-0048 step 7. The matching public key is
-//! what a recipient / auditor supplies to check the signature: to
-//! `bundle_v4::verify` for a V4 bundle, or to the in-app
-//! `verifyRedactionBundleV3` for a legacy V3 bundle. The public key is, by
-//! definition, public — so this
-//! endpoint is **unauthenticated**, mirroring `/public/stats`, and lets the
-//! Redaction-audit UI pre-fill the trust anchor instead of requiring manual hex
-//! entry.
-//!
-//! Trust note: this key is self-reported by the producing instance, so it is a
-//! *convenience* anchor for auditing an instance's own output. An independent
-//! auditor verifying a bundle from an untrusted source must still obtain the
-//! issuer key out-of-band; the UI keeps the field editable for exactly that.
-//!
-//! Historical keys (docs/key-rotation.md): every ingest signing pubkey this
-//! instance successfully *registers* is recorded in `account_signing_keys`
-//! (`purpose = 'ingest_signing'`, migration 0057) by
-//! `bootstrap::ensure_ingest_signing_key`. `history` below surfaces that
-//! registry so a verifier who only has this live endpoint — not an
-//! out-of-band archive of retired keys — can still resolve which key signed
-//! an older bundle, closing the gap `docs/key-rotation.md` previously
-//! documented as unresolved ("Redaction bundles: `GET /redaction/issuer-key`
-//! serves only the current key"). Registration is logged-and-non-fatal on
-//! failure, so `history` is not a guaranteed-complete record — even the
-//! live key returned above can be absent from it; see the doc comment on
-//! `IssuerKeyResponse::history` for the exact caller-facing contract.
-//!
-//! ADR-0048 step 5: the response also carries the SLH-DSA-SHA2-256s
-//! redaction issuer key that will sign V5 bundles (`slhDsa`, `null` when none
-//! is loaded) and every redaction key this node pins in
-//! `OLYMPUS_REDACTION_PQ_TRUSTED_KEYS`, current and retired
-//! (`slhDsaTrustedKeys`). The same trust note applies: these are
-//! self-reported convenience anchors.
+//! This unauthenticated endpoint is a discovery aid. Independent auditors must
+//! obtain the issuer key out-of-band; a node's response is not a trust proof.
 
 use axum::{extract::State, http::StatusCode, Json};
 use ed25519_dalek::SigningKey;
@@ -63,10 +30,8 @@ pub struct IssuerKeyHistoryEntry {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuerKeyResponse {
-    /// The Ed25519 verifying key (32 bytes, lowercase hex) that signs V3
-    /// redaction bundles produced by this instance. Unchanged field —
-    /// existing consumers (the Redaction-audit UI's auto-fill) need no
-    /// changes.
+    /// Current ingest Ed25519 key for historical bundles, or an empty string
+    /// if no ingest key is configured. Not used for V5.
     pub ed25519_pubkey_hex: String,
     /// Every distinct ingest signing pubkey this instance has successfully
     /// *registered*, oldest first. The entry for the currently active key
@@ -110,23 +75,23 @@ impl IssuerPqKey {
     }
 }
 
-/// Return the Ed25519 public key matching the bundle signing key, plus its
-/// registry history if a DB pool is available.
-///
-/// `503` if no ingest signing key is configured (same condition under which
-/// `/redaction/redact` cannot sign a bundle).
+/// Return the V5 issuer without requiring a legacy ingest key.
 pub async fn get_issuer_key(
     State(state): State<AppState>,
 ) -> Result<Json<IssuerKeyResponse>, ApiError> {
-    let signing_key = state::secret_bytes(&state.ingest_signing_key).ok_or_else(|| {
-        err(
+    let local = state
+        .redaction_pq_key
+        .as_deref()
+        .and_then(super::pq::public_key_of);
+    let ed25519_pubkey_hex = state::secret_bytes(&state.ingest_signing_key)
+        .map(|key| hex::encode(SigningKey::from_bytes(key).verifying_key().to_bytes()))
+        .unwrap_or_default();
+    if local.is_none() && ed25519_pubkey_hex.is_empty() {
+        return Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Redaction signing key unavailable: set OLYMPUS_INGEST_SIGNING_KEY \
-             (or OLYMPUS_DEV_SIGNING_KEY=true in dev).",
-        )
-    })?;
-    let vk = SigningKey::from_bytes(signing_key).verifying_key();
-    let ed25519_pubkey_hex = hex::encode(vk.to_bytes());
+            "Redaction issuer key unavailable: provision OLYMPUS_REDACTION_PQ_KEY_FILE.",
+        ));
+    }
 
     let history = match state.pool.as_ref() {
         Some(pool) => fetch_history(pool).await.unwrap_or_else(|e| {
@@ -136,10 +101,6 @@ pub async fn get_issuer_key(
         None => Vec::new(),
     };
 
-    let local = state
-        .redaction_pq_key
-        .as_deref()
-        .and_then(super::pq::public_key_of);
     let slh_dsa_trusted_keys = super::pq::trusted_keys(local.as_ref().map(|(pk, _)| pk))
         .map_err(|e| {
             tracing::error!("get_issuer_key: {e}");
@@ -225,10 +186,12 @@ mod tests {
 
         let key = SlhDsaSigningKey::from_seeds(&[4; 32], &[5; 32], &[6; 32]);
         let public_key: [u8; 64] = key.public_key_bytes().try_into().unwrap();
+        state.ingest_signing_key = None;
         state.redaction_pq_key = Some(std::sync::Arc::new(key));
         let Json(body) = get_issuer_key(State(state))
             .await
-            .expect("must return both keys");
+            .expect("V5 discovery must not require the ingest key");
+        assert!(body.ed25519_pubkey_hex.is_empty());
         let expected = IssuerPqKey {
             suite: "slh-dsa-sha2-256s",
             key_id_hex: hex::encode(redaction_pq_key_id(&public_key)),

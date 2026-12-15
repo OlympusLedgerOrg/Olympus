@@ -7,9 +7,8 @@
 //!   → verifiers/test_vectors/redaction_textrun_v4_vectors.json
 //! ```
 //!
-//! **V4 (ADR-0048 step 7).** The bundles are signed V4 bundles from
-//! `produce_bundle`, the function `POST /redaction/redact` calls, so the leaves,
-//! the hex blindings, the table and the signed payload all come from one scheme.
+//! **V4 (ADR-0048 step 7).** These fixtures retain V4 signatures. The
+//! leaves, blindings and table use the shipping producer's artifact transform.
 //! `redaction_textrun_vectors.json` is the frozen V3 fixture the V3 verifier paths
 //! still check; this generator no longer writes it, because the segmenter now
 //! commits BLAKE3 leaves and could only produce a mixed-scheme V3 file.
@@ -28,8 +27,8 @@
 //! just a bare content-stream fragment. That was harmless while the format was
 //! rejected outright, and useless the moment it was not.)
 //!
-//! So this generator drives the **real** [`PdfTextRunSegmenter`] and the shipping
-//! bundle producer, and everything it emits — artifact bytes, spans, leaves,
+//! So this generator drives the **real** [`PdfTextRunSegmenter`] and the shared
+//! artifact transform, and everything it emits — artifact bytes, spans, leaves,
 //! skeleton preimages, blindings, signature — is whatever the producer actually
 //! produces. Both offline verifiers check themselves against it.
 //!
@@ -41,7 +40,7 @@ use std::collections::HashSet;
 
 use ed25519_dalek::SigningKey;
 
-use olympus_tauri_lib::api::redaction::redact::produce_bundle;
+use olympus_tauri_lib::api::redaction::{bundle_v4, redact::build_redaction_artifact};
 use olympus_tauri_lib::zk::segment::pdf_textrun::PdfTextRunSegmenter;
 use olympus_tauri_lib::zk::segment::{SegmentManifest, Segmenter};
 
@@ -131,8 +130,7 @@ fn build_text_pdf(content_a: &[u8], content_b: &[u8]) -> Vec<u8> {
     buf
 }
 
-/// Build one signed V4 bundle with the **shipping producer** (`produce_bundle`,
-/// the same function `POST /redaction/redact` calls). The blinding is keyed by
+/// Build a historical V4 fixture using the shared artifact transform. The blinding is keyed by
 /// the ORIGINAL file's content hash, exactly as ingest does, so a verifier
 /// recomputing a revealed leaf from the published `blinding_hex` lands on the
 /// committed value.
@@ -142,18 +140,18 @@ fn build_bundle(
     redacted_ids: &[u32],
 ) -> serde_json::Value {
     let redacted: HashSet<u32> = redacted_ids.iter().copied().collect();
-    let (artifact, bundle) = produce_bundle(
-        source,
-        manifest,
-        &redacted,
+    let (artifact, segments) = build_redaction_artifact(source, manifest, &redacted, &BLIND_SECRET)
+        .expect("build artifact and segment table");
+    let bundle = bundle_v4::assemble_and_sign(
+        &manifest.original_root_hex,
+        manifest.format.as_tag(),
         RECIPIENT_ID,
-        &BLIND_SECRET,
+        segments,
         &ED25519_SEED,
     )
-    .expect("the shipping producer must assemble the fixture bundle");
+    .expect("sign the historical V4 fixture");
     let mut value = serde_json::to_value(&bundle).expect("serialize V4Bundle");
-    // `V4Bundle` is the wire body the API returns; the artifact is delivered
-    // beside it. The verifier vectors carry both so a port can slice it.
+    // The vectors carry both the historical bundle and its artifact.
     value["artifact_hex"] = serde_json::Value::String(hex::encode(artifact));
     value
 }

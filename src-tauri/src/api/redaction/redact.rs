@@ -1,10 +1,10 @@
 //! `POST /redaction/redact` — Olympus-owned segment redaction (ADR-0030 shape,
-//! ADR-0048 step 7 V4 bundle).
+//! ADR-0048 step 5 V5 bundle).
 //!
 //! Given the (already-committed) original document and the segment ids to hide,
 //! apply the committed format's redaction transform
 //! ([`crate::zk::segment::apply_redaction_with_spans`]) and return the redacted
-//! artifact plus the **V4 signed-Merkle bundle** bound to it. The transform is
+//! artifact plus the **V5 signed-Merkle bundle** bound to it. The transform is
 //! in-place NUL-fill for traditional PDF / text, and a canonical re-emit for
 //! OOXML (Stored ZIP) and modern (xref-stream) PDFs. The uploaded bytes must
 //! match the on-ledger document — their BLAKE3 hash resolves the manifest, and
@@ -17,12 +17,14 @@ use axum::{extract::State, http::StatusCode, Json};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
 use olympus_crypto::redaction_v4::derive_blinding;
+use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::{self, AppState};
 use crate::zk::segment::apply_redaction_with_spans;
 
-use super::bundle_v4::{self, V4Bundle, V4Error, V4Segment};
+use super::bundle_v4::{V4Error, V4Segment};
+use super::bundle_v5::{self, V5Bundle, V5Error};
 use super::manifest::{load_object_manifest, validate_redaction_selection, ManifestSelector};
 use super::types::{
     err, require_redact_scope, ApiError, RedactionRedactRequest, RedactionRedactResponse,
@@ -73,7 +75,7 @@ pub(crate) async fn redact_redaction(
 
 /// The shared core of `POST /redaction/redact` and the ADR-0037
 /// `commit_redaction` step: apply the committed format's redaction transform
-/// and assemble + sign the V4 bundle bound to it.
+/// and assemble + sign the V5 bundle bound to it.
 ///
 /// Callers own selection validation (`validate_redaction_selection` and, for
 /// the staged flow, the staging table's warning/version checks) — this
@@ -94,13 +96,10 @@ pub(crate) async fn perform_redaction(
             "OLYMPUS_REDACTION_BLIND_SECRET unavailable — cannot issue object redactions.",
         )
     })?;
-    // The Ed25519 bundle signing key (persistent — see OLYMPUS_INGEST_SIGNING_KEY).
-    let signing_key = *state::secret_bytes(&state.ingest_signing_key).ok_or_else(|| {
+    let signing_key = state.redaction_pq_key.as_deref().ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Redaction signing key unavailable: set OLYMPUS_INGEST_SIGNING_KEY \
-             (32-byte hex), or run in dev mode where it is derived from the \
-             persisted development seed.",
+            "Redaction SLH-DSA signing key unavailable: provision OLYMPUS_REDACTION_PQ_KEY_FILE.",
         )
     })?;
 
@@ -110,7 +109,7 @@ pub(crate) async fn perform_redaction(
         redacted_set,
         recipient_id,
         blind_secret,
-        &signing_key,
+        signing_key,
     )
     .map_err(produce_err)?;
 
@@ -120,7 +119,7 @@ pub(crate) async fn perform_redaction(
         format = %manifest.format.as_tag(),
         segment_count = bundle.segment_count,
         redacted = redacted_set.len(),
-        "redaction_redact_v4",
+        "redaction_redact_v5",
     );
 
     Ok(Json(RedactionRedactResponse {
@@ -140,12 +139,12 @@ pub enum ProduceError {
     /// internal inconsistency, not a caller error.
     #[error("segment {0} missing from the produced artifact spans")]
     MissingSpan(u32),
-    /// Structural / signing failure while assembling the V4 bundle.
+    /// Structural / signing failure while assembling the V5 bundle.
     #[error("bundle: {0}")]
-    Bundle(#[from] V4Error),
+    Bundle(#[from] V5Error),
 }
 
-/// Apply the committed format's redaction transform and assemble + sign the V4
+/// Apply the committed format's redaction transform and assemble + sign the V5
 /// bundle bound to it — the **entire producer path**, with both secrets passed
 /// in explicitly and no `AppState`, database, or HTTP dependency.
 ///
@@ -165,8 +164,29 @@ pub fn produce_bundle(
     redacted_set: &HashSet<u32>,
     recipient_id: &str,
     blind_secret: &[u8],
-    signing_key: &[u8; 32],
-) -> Result<(Vec<u8>, V4Bundle), ProduceError> {
+    signing_key: &SlhDsaSigningKey,
+) -> Result<(Vec<u8>, V5Bundle), ProduceError> {
+    let (artifact, segments) =
+        build_redaction_artifact(original, manifest, redacted_set, blind_secret)?;
+    let bundle = bundle_v5::assemble_and_sign(
+        &manifest.original_root_hex,
+        manifest.format.as_tag(),
+        recipient_id.trim(),
+        segments,
+        signing_key,
+    )?;
+    Ok((artifact, bundle))
+}
+
+/// Build the artifact and the version-independent BLAKE3 segment table.
+/// The historical V4 fixture generators also use this transform.
+#[doc(hidden)]
+pub fn build_redaction_artifact(
+    original: &[u8],
+    manifest: &crate::zk::segment::SegmentManifest,
+    redacted_set: &HashSet<u32>,
+    blind_secret: &[u8],
+) -> Result<(Vec<u8>, Vec<V4Segment>), ProduceError> {
     let content_digest = blake3::hash(original);
     let content_hash_raw = content_digest.as_bytes();
 
@@ -208,15 +228,7 @@ pub fn produce_bundle(
         });
     }
 
-    let bundle = bundle_v4::assemble_and_sign(
-        &manifest.original_root_hex,
-        manifest.format.as_tag(),
-        recipient_id.trim(),
-        segments,
-        signing_key,
-    )?;
-
-    Ok((artifact, bundle))
+    Ok((artifact, segments))
 }
 
 /// Map a producer-core error to an HTTP status, preserving the split the
@@ -227,11 +239,12 @@ fn produce_err(e: ProduceError) -> ApiError {
     match e {
         ProduceError::Segment(_) => err(StatusCode::UNPROCESSABLE_ENTITY, &format!("{e}")),
         ProduceError::MissingSpan(_) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}")),
-        ProduceError::Bundle(inner) => v4_err(inner),
+        ProduceError::Bundle(V5Error::Table(inner)) => v4_err(inner),
+        ProduceError::Bundle(_) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}")),
     }
 }
 
-/// Map a V4 assembly error to an HTTP status: caller-shape problems (bad
+/// Map a shared segment-table assembly error to an HTTP status: caller-shape problems (bad
 /// recipient id, structural rules) are `422`; everything else is `500`.
 fn v4_err(e: V4Error) -> ApiError {
     let status = match e {
@@ -245,4 +258,28 @@ fn v4_err(e: V4Error) -> ApiError {
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     err(status, &format!("bundle: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn does_not_fall_back_to_the_ingest_signing_key() {
+        let mut state = AppState::new(None);
+        state.ingest_signing_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new([1; 32])));
+        state.redaction_blind_secret = Some(std::sync::Arc::new(zeroize::Zeroizing::new([2; 32])));
+        let original = b"hide this\nkeep this\n";
+        let manifest = crate::zk::segment::segment_document(original, &[2; 32]).unwrap();
+        let refusal =
+            perform_redaction(&state, original, &manifest, &HashSet::from([0]), "1").await;
+        let Err((status, body)) = refusal else {
+            panic!("redaction must refuse without the dedicated V5 issuer");
+        };
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.0["detail"]
+            .as_str()
+            .unwrap()
+            .contains("OLYMPUS_REDACTION_PQ_KEY_FILE"));
+    }
 }

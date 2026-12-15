@@ -279,6 +279,8 @@ async fn init() -> Booted {
     state.redaction_blind_secret =
         state::resolve_redaction_blind_secret(state::secret_bytes(&state.dev_seed));
 
+    state.redaction_pq_key = Some(std::sync::Arc::clone(redaction_test_key()));
+
     let addr = server::start(state)
         .await
         .expect("axum server should start");
@@ -724,4 +726,17 @@ pub fn unique_id(prefix: &str) -> String {
         .unwrap_or_default()
         .as_nanos();
     format!("{prefix}-{nanos}")
+}
+
+/// Stable synthetic redaction signer for the HTTP harness and its relying-party pins.
+pub fn redaction_test_key(
+) -> &'static std::sync::Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey> {
+    use olympus_crypto::signature_envelope::SlhDsaSigningKey;
+    static KEY: std::sync::LazyLock<std::sync::Arc<SlhDsaSigningKey>> =
+        std::sync::LazyLock::new(|| {
+            std::sync::Arc::new(SlhDsaSigningKey::from_seeds(
+                &[41; 32], &[42; 32], &[43; 32],
+            ))
+        });
+    &KEY
 }

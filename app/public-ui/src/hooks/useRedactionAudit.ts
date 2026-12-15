@@ -13,8 +13,8 @@
  *
  * The audit is a SINGLE local cryptographic check — `verifyRedactionBundle`
  * (`lib/redactionBinding.ts`), which runs the V5 verifier for a bundle stating
- * `"version": 5`, the V4 verifier for one stating `4` (what the producer mints
- * since ADR-0048 step 7) and the V3 verifier for one stating no version. All
+ * `"version": 5` (what the producer mints), the V4 verifier for one stating
+ * `4` and the V3 verifier for one stating no version. All
  * are byte-for-byte ports of the canonical Rust encoders / the JS reference
  * verifier): structural rules + per-segment canonical-form rejects +
  * variable-depth fold == original_root + issuer signature (Ed25519, or

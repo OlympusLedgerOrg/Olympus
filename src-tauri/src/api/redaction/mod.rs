@@ -5,9 +5,9 @@
 //! * `POST /redaction/describe` — classify an already-committed PDF's objects
 //!   into human labels + previews for the producer UI (ADR-0029 Phase A1).
 //!   Presentation only: never persisted, never part of the commitment.
-//! * `POST /redaction/redact` — Olympus-owned redaction (ADR-0030 shape, V4 bundle): upload the
+//! * `POST /redaction/redact` — Olympus-owned redaction (ADR-0030 shape, V5 bundle): upload the
 //!   committed document + segment ids to hide, get back the redacted artifact
-//!   **and** the V4 signed-Merkle bundle bound to it.
+//!   **and** the V5 signed-Merkle bundle bound to it.
 //! * `GET /redaction/manifest/{content_hash}` — operator-facing listing of a
 //!   committed document's redactable segments.
 //!
@@ -20,13 +20,10 @@
 //! bundle's binding rests on the Ed25519-signed segment table + the fold to the
 //! on-ledger root.
 
-/// `pub` (not just crate-visible) so the producer→verifier round-trip gate
-/// (`tests/redaction_producer_verifier_round_trip.rs`) can name `V4Bundle` /
-/// `V4Segment` when translating a freshly produced bundle into the offline
-/// verifier's own structs. Same reason as `issuer_key` below.
+/// Historical V4 wire type and the shared V4/V5 segment table.
 pub mod bundle_v4;
-/// ADR-0048 step 5: the SLH-DSA-signed V5 bundle. Not produced yet.
-pub(crate) mod bundle_v5;
+/// ADR-0048 step 5: the SLH-DSA-signed V5 bundle.
+pub mod bundle_v5;
 mod describe;
 // ADR-0037: object-based redaction selection, staging, and commit flow
 // (`get_page_objects` / `stage_redaction` / `commit_redaction`).
