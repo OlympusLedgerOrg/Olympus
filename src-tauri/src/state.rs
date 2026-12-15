@@ -6,8 +6,6 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-use crate::zk::witness::baby_jubjub::BabyJubJubPubKey;
-
 /// Which loopback listener accepted a request. The local desktop and the Tor
 /// hidden-service proxy are separate trust domains even though both connect
 /// from 127.0.0.1, so they must never consume the same rate-limit bucket.
@@ -87,14 +85,11 @@ pub struct AppState {
     /// gossip and cosigning.
     #[cfg(feature = "federation")]
     pub challenge_origin_limiter: Arc<DefaultKeyedRateLimiter<ChallengeOriginKey>>,
-    /// Server-side Baby JubJub authority key for ZK unified circuit signing.
-    /// Loaded from `OLYMPUS_BJJ_AUTHORITY_KEY` (32-byte hex) at startup.
-    /// `None` when the env var is absent — unified proves will return 503.
-    pub bjj_authority_key: Option<SharedSecret32>,
-    /// Cached BJJ public key derived from `bjj_authority_key`. It verifies
-    /// nothing: credentials are SLH-DSA only (ADR-0048 step 3) and checkpoints
-    /// are format 3 (step 4). It goes with the authority key itself.
-    pub bjj_authority_pubkey: Option<BabyJubJubPubKey>,
+    /// The 32 random bytes the development-only keys derive from
+    /// (`node_dev_seed`, migration 0082), loaded by `bootstrap::run`. `Some`
+    /// only in development and test: production and preview derive nothing
+    /// from it, so it is `None` there. It is not a key and signs nothing.
+    pub dev_seed: Option<SharedSecret32>,
     /// SLH-DSA-SHA2-256s credential signing key (ADR-0048 step 3), resolved by
     /// `api::credentials::pq::resolve_signing_key`. `None` makes credential
     /// issuance and revocation answer 503.
@@ -115,7 +110,7 @@ pub struct AppState {
     /// /redaction/issue`). Resolved once at startup by
     /// [`resolve_ingest_signing_key`]: explicit `OLYMPUS_INGEST_SIGNING_KEY`
     /// (or `OLYMPUS_DEV_SIGNING_KEY`) hex32 takes precedence; otherwise, in
-    /// dev, a stable key is derived from the persisted BJJ authority so a
+    /// dev, a stable key is derived from the persisted development seed so a
     /// fresh checkout can sign redaction bundles without extra env setup.
     /// `None` only in production with no explicit key — signing callers then
     /// fail closed with 503, preserving the "persist your signing key"
@@ -129,10 +124,10 @@ pub struct AppState {
     /// [`resolve_redaction_blind_secret`]: an explicit,
     /// operator-provided `OLYMPUS_REDACTION_BLIND_SECRET` (32-byte hex) is
     /// required in production. Dev derives a stable fallback from the persisted
-    /// BJJ authority key for zero-setup local work. `None` makes
-    /// object-redaction ingest/issue fail closed with 503. Keeping the production
-    /// secret independent limits a BJJ-key compromise: it must not retroactively
-    /// reveal the blindings of historical redactions.
+    /// development seed for zero-setup local work. `None` makes
+    /// object-redaction ingest/issue fail closed with 503. The production
+    /// secret is independent of every other key, so no other key's compromise
+    /// retroactively reveals the blindings of historical redactions.
     pub redaction_blind_secret: Option<SharedSecret32>,
     /// Ephemeral ADR-0037 object-redaction staging table. This is UI-session
     /// state only: selections are validated against the live manifest again at
@@ -233,8 +228,7 @@ impl AppState {
             challenge_hash_limiter,
             #[cfg(feature = "federation")]
             challenge_origin_limiter,
-            bjj_authority_key: None,
-            bjj_authority_pubkey: None,
+            dev_seed: None,
             credential_pq_key: None,
             redaction_pq_key: None,
             trust_resolver: None,
@@ -286,18 +280,18 @@ pub fn enforces_production_gates() -> bool {
 ///  1. `OLYMPUS_INGEST_SIGNING_KEY` (32-byte hex) — the persistent,
 ///     operator-provided key. Required in production.
 ///  2. `OLYMPUS_DEV_SIGNING_KEY` when it holds 32-byte hex (explicit dev key).
-///  3. **Dev only** — a stable key derived from the persisted BJJ authority
-///     via domain-separated BLAKE3, so a fresh checkout can sign redaction
+///  3. **Dev only** — a stable key derived from the persisted development
+///     seed via domain-separated BLAKE3, so a fresh checkout can sign redaction
 ///     bundles without any extra setup. It persists exactly as long as the
-///     BJJ authority does (which is persisted across restarts), satisfying the
+///     seed does (which is persisted across restarts), satisfying the
 ///     "signing keys must be persisted" invariant for local development.
 ///
 /// Returns `None` in production when no explicit key is configured — callers
 /// (e.g. `POST /redaction/issue`) then fail closed with 503 rather than
 /// silently minting signatures under an ephemeral key. The dev derivation is
 /// deliberately skipped in production so the redaction signing key stays an
-/// independent, operator-controlled secret there (not coupled to the BJJ key).
-pub fn resolve_ingest_signing_key(bjj_authority_key: Option<&[u8; 32]>) -> Option<SharedSecret32> {
+/// independent, operator-controlled secret there.
+pub fn resolve_ingest_signing_key(dev_seed: Option<&[u8; 32]>) -> Option<SharedSecret32> {
     fn parse_hex32(s: &str) -> Option<[u8; 32]> {
         let mut out = [0u8; 32];
         hex::decode_to_slice(s.trim(), &mut out).ok().map(|()| out)
@@ -307,7 +301,7 @@ pub fn resolve_ingest_signing_key(bjj_authority_key: Option<&[u8; 32]>) -> Optio
             return Some(Arc::new(Zeroizing::new(key)));
         }
     }
-    // The dev signing key and the BJJ-derived fallback are explicit
+    // The dev signing key and the seed-derived fallback are explicit
     // development/test only — preview and production refuse both rather
     // than sign under a development substitute.
     if !crate::env::allows_development_fallbacks() {
@@ -318,18 +312,18 @@ pub fn resolve_ingest_signing_key(bjj_authority_key: Option<&[u8; 32]>) -> Optio
             return Some(Arc::new(Zeroizing::new(key)));
         }
     }
-    bjj_authority_key
+    dev_seed
         .map(derive_dev_ingest_key)
         .map(|key| Arc::new(Zeroizing::new(key)))
 }
 
 /// Domain-separated derivation of the dev-only Ed25519 ingest signing key from
-/// the persisted BJJ authority. Pure (no env / IO) so it is unit-testable
+/// the persisted development seed. Pure (no env / IO) so it is unit-testable
 /// without mutating the shared process environment.
-fn derive_dev_ingest_key(bjj_authority_key: &[u8; 32]) -> [u8; 32] {
+fn derive_dev_ingest_key(dev_seed: &[u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"OLY:INGEST:ED25519:DEV:V1");
-    hasher.update(bjj_authority_key);
+    hasher.update(dev_seed);
     *hasher.finalize().as_bytes()
 }
 
@@ -337,17 +331,14 @@ fn derive_dev_ingest_key(bjj_authority_key: &[u8; 32]) -> [u8; 32] {
 ///
 /// Precedence:
 ///  1. `OLYMPUS_REDACTION_BLIND_SECRET` (32-byte hex) — explicit operator secret.
-///  2. **Dev only** — a stable secret derived from the persisted BJJ authority
-///     key via domain-separated BLAKE3.
+///  2. **Dev only** — a stable secret derived from the persisted development
+///     seed via domain-separated BLAKE3.
 ///
 /// Production requires the explicit secret and returns `None` if it is absent
-/// or invalid. This prevents a compromise of the BJJ authority key from also
-/// recovering the blinding secret and retroactively de-hiding historical
-/// redactions. The development fallback remains stable across restarts so
+/// or invalid, so the blinding secret is independent of every other key and
+/// no other key's compromise retroactively de-hides historical redactions. The development fallback remains stable across restarts so
 /// re-ingesting a local file reproduces the same per-object blindings and root.
-pub fn resolve_redaction_blind_secret(
-    bjj_authority_key: Option<&[u8; 32]>,
-) -> Option<SharedSecret32> {
+pub fn resolve_redaction_blind_secret(dev_seed: Option<&[u8; 32]>) -> Option<SharedSecret32> {
     if let Ok(h) = std::env::var("OLYMPUS_REDACTION_BLIND_SECRET") {
         let mut out = [0u8; 32];
         if hex::decode_to_slice(h.trim(), &mut out).is_ok() {
@@ -357,17 +348,17 @@ pub fn resolve_redaction_blind_secret(
     if !crate::env::allows_development_fallbacks() {
         return None;
     }
-    bjj_authority_key
+    dev_seed
         .map(derive_redaction_blind_secret)
         .map(|key| Arc::new(Zeroizing::new(key)))
 }
 
 /// Domain-separated BLAKE3 derivation of the redaction blinding secret from the
-/// BJJ authority key. Stable as long as the (persisted) authority key is.
-fn derive_redaction_blind_secret(bjj_authority_key: &[u8; 32]) -> [u8; 32] {
+/// development seed. Stable as long as the (persisted) seed is.
+fn derive_redaction_blind_secret(dev_seed: &[u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"OLY:REDACTION:BLIND-SECRET:V1");
-    hasher.update(bjj_authority_key);
+    hasher.update(dev_seed);
     *hasher.finalize().as_bytes()
 }
 
@@ -381,7 +372,7 @@ fn derive_redaction_blind_secret(bjj_authority_key: &[u8; 32]) -> [u8; 32] {
 /// full public verifying key, because it is not a secret).
 ///
 /// Domain-separated from every other BLAKE3 use in this codebase (leaf
-/// hashing, node hashing, the secret's own derivation from the BJJ key above)
+/// hashing, node hashing, the secret's own derivation from the development seed above)
 /// so this fingerprint cannot collide with or be confused for any of them.
 pub fn fingerprint_redaction_blind_secret(secret: &[u8; 32]) -> String {
     let mut hasher = blake3::Hasher::new();
@@ -471,23 +462,23 @@ mod secret_resolution_tests {
     }
 
     #[test]
-    fn dev_derivation_is_stable_nonzero_and_binds_to_bjj() {
+    fn dev_derivation_is_stable_nonzero_and_binds_to_the_seed() {
         let a = derive_dev_ingest_key(&[7u8; 32]);
-        // Deterministic — same BJJ key always yields the same signing key, so
+        // Deterministic — the same seed always yields the same signing key, so
         // historical redaction signatures stay verifiable across restarts.
         assert_eq!(a, derive_dev_ingest_key(&[7u8; 32]));
         assert_ne!(a, [0u8; 32]);
-        // Distinct BJJ authority → distinct derived key (no cross-instance reuse).
+        // Distinct seed → distinct derived key (no cross-instance reuse).
         assert_ne!(a, derive_dev_ingest_key(&[8u8; 32]));
     }
 
     #[test]
-    fn redaction_blind_secret_derivation_is_stable_nonzero_and_binds_to_bjj() {
+    fn redaction_blind_secret_derivation_is_stable_nonzero_and_binds_to_the_seed() {
         let a = derive_redaction_blind_secret(&[7u8; 32]);
         // Stable across restarts (so re-ingest reproduces the same object root)...
         assert_eq!(a, derive_redaction_blind_secret(&[7u8; 32]));
         assert_ne!(a, [0u8; 32]);
-        // ...distinct per BJJ authority...
+        // ...distinct per seed...
         assert_ne!(a, derive_redaction_blind_secret(&[8u8; 32]));
         // ...and domain-separated from the ingest signing key derivation.
         assert_ne!(a, derive_dev_ingest_key(&[7u8; 32]));
@@ -508,7 +499,7 @@ mod secret_resolution_tests {
     }
 
     #[tokio::test]
-    async fn production_uses_explicit_redaction_blind_secret_independent_of_bjj() {
+    async fn production_uses_explicit_redaction_blind_secret_independent_of_the_seed() {
         let _env = crate::env::with_olympus_env(Some("production")).await;
         let expected = [0xabu8; 32];
         let _secret = with_blind_secret(Some(&hex::encode(expected))).await;
@@ -519,7 +510,7 @@ mod secret_resolution_tests {
     }
 
     #[tokio::test]
-    async fn unrecognised_env_refuses_bjj_derived_redaction_blind_secret() {
+    async fn unrecognised_env_refuses_seed_derived_redaction_blind_secret() {
         // Only explicit development/test may derive; an unrecognised value
         // (production on stable, preview on the preview channel) must not.
         let _env = crate::env::with_olympus_env(Some("staging")).await;
@@ -528,12 +519,12 @@ mod secret_resolution_tests {
     }
 
     #[tokio::test]
-    async fn development_falls_back_to_bjj_derived_redaction_blind_secret() {
+    async fn development_falls_back_to_seed_derived_redaction_blind_secret() {
         let _env = crate::env::with_olympus_env(Some("development")).await;
         let _secret = with_blind_secret(None).await;
-        let bjj = [7u8; 32];
-        let resolved = resolve_redaction_blind_secret(Some(&bjj))
+        let seed = [7u8; 32];
+        let resolved = resolve_redaction_blind_secret(Some(&seed))
             .expect("development derives a redaction blind secret");
-        assert_eq!(**resolved, derive_redaction_blind_secret(&bjj));
+        assert_eq!(**resolved, derive_redaction_blind_secret(&seed));
     }
 }

@@ -108,15 +108,15 @@ impl CredentialPqWire {
 /// Resolve the credential signing key once at startup.
 ///
 /// 1. `OLYMPUS_CREDENTIAL_PQ_KEY_FILE`: an operator-provisioned key file.
-/// 2. **Development only**: a key derived from the persisted BJJ authority key
-///    under its own BLAKE3 domain, so it is as persistent as that key and a
-///    fresh checkout can issue credentials without setup.
+/// 2. **Development only**: a key derived from the persisted development seed
+///    (`node_dev_seed`) under its own BLAKE3 domain, so it is as persistent as
+///    the seed and a fresh checkout can issue credentials without setup.
 ///
 /// Production without a key file returns `Ok(None)`: issuance and revocation
 /// then answer 503 rather than sign with a key nobody provisioned. Key
 /// derivation and import are slow, so call this off the async runtime.
 pub(crate) fn resolve_signing_key(
-    bjj_authority_key: &[u8; 32],
+    dev_seed: Option<&[u8; 32]>,
 ) -> Result<Option<SlhDsaSigningKey>, String> {
     if let Some(path) = std::env::var_os(KEY_FILE_ENV) {
         return crate::anchoring::checkpoint_pq::load_signing_key_file(
@@ -127,19 +127,19 @@ pub(crate) fn resolve_signing_key(
     }
     if !crate::env::allows_development_fallbacks() {
         // Production and preview: no key file means issuance/revocation
-        // answer 503, never a BJJ-derived development substitute.
+        // answer 503, never a seed-derived development substitute.
         return Ok(None);
     }
-    Ok(Some(derive_dev_key(bjj_authority_key)))
+    Ok(dev_seed.map(derive_dev_key))
 }
 
 /// The development credential key: FIPS 205 seeds from a domain-separated
-/// BLAKE3 XOF over the BJJ authority key. Never used in production, where a
+/// BLAKE3 XOF over the development seed. Never used in production, where a
 /// compromise of one key must not yield the other.
-fn derive_dev_key(bjj_authority_key: &[u8; 32]) -> SlhDsaSigningKey {
+fn derive_dev_key(dev_seed: &[u8; 32]) -> SlhDsaSigningKey {
     let mut hasher = blake3::Hasher::new();
     hasher.update(DEV_KEY_DOMAIN);
-    hasher.update(bjj_authority_key);
+    hasher.update(dev_seed);
     let mut seeds = Zeroizing::new([0u8; 96]);
     hasher.finalize_xof().fill(seeds.as_mut());
     let seed = |i: usize| -> Zeroizing<[u8; 32]> {
@@ -976,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn dev_key_is_stable_and_bound_to_the_authority_key() {
+    fn dev_key_is_stable_and_bound_to_the_seed() {
         let a = derive_dev_key(&[3; 32]).public_key_bytes();
         assert_eq!(a, derive_dev_key(&[3; 32]).public_key_bytes());
         assert_ne!(a, derive_dev_key(&[4; 32]).public_key_bytes());

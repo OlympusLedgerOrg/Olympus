@@ -100,7 +100,7 @@ pub(crate) async fn perform_redaction(
             StatusCode::SERVICE_UNAVAILABLE,
             "Redaction signing key unavailable: set OLYMPUS_INGEST_SIGNING_KEY \
              (32-byte hex), or run in dev mode where it is derived from the \
-             persisted BJJ authority.",
+             persisted development seed.",
         )
     })?;
 

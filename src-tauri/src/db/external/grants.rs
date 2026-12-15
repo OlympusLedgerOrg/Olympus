@@ -85,6 +85,12 @@ pub(super) const EXTERNAL_PG_TABLE_GRANTS: &[ExternalPgTableGrant] = &[
         name: "account_signing_keys",
         privileges: &["SELECT", "INSERT"],
     },
+    // Development seed (migration 0082): insert-only, written once by
+    // bootstrap in development/test.
+    ExternalPgTableGrant {
+        name: "node_dev_seed",
+        privileges: &["SELECT", "INSERT"],
+    },
     ExternalPgTableGrant {
         name: "account_wallet_bindings",
         privileges: &[],
@@ -224,13 +230,12 @@ pub(super) const EXTERNAL_PG_COLUMN_GRANTS: &[ExternalPgColumnGrant] = &[
         table_name: "account_signing_keys",
         privilege: "UPDATE",
         columns: &[
-            "bjj_pubkey_x",
-            "bjj_pubkey_y",
             "revoked_at",
             "replaced_by_key_id",
             "revoked_by_key_id",
-            // Authority-registry lifecycle stamp (migration 0056):
-            // rotate_authority windows the retired key at revocation time.
+            // Registry lifecycle stamp (migrations 0056/0057/0059): a
+            // superseded ingest key or blind-secret fingerprint is windowed
+            // at revocation time.
             "valid_until",
         ],
     },

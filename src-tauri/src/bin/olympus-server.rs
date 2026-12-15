@@ -133,24 +133,22 @@ async fn main() {
         std::process::exit(2);
     }
 
-    // ── Bootstrap: system user, API key, BJJ authority, SBT ──────────────────
-    let bjj_result = match pool.as_ref() {
-        Some(p) => bootstrap::run(p, None).await,
+    // ── Bootstrap: system user, API key, development seed, SBT ───────────────
+    let bootstrap_result = match pool.as_ref() {
+        Some(p) => bootstrap::run(p).await,
         None => None,
     };
 
     let mut app_state = state::AppState::new_with_error(pool, db_error);
-    if let Some(br) = bjj_result {
-        app_state.bjj_authority_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new(
-            br.bjj_authority_key,
-        )));
-        app_state.bjj_authority_pubkey = Some(br.bjj_authority_pubkey);
+    if let Some(br) = bootstrap_result {
+        app_state.dev_seed = br
+            .dev_seed
+            .map(|seed| std::sync::Arc::new(zeroize::Zeroizing::new(seed)));
         app_state.credential_pq_key = br.credential_pq_key.clone();
         app_state.redaction_pq_key =
-            bootstrap::resolve_redaction_pq_key(state::secret_bytes(&app_state.bjj_authority_key))
-                .await;
+            bootstrap::resolve_redaction_pq_key(state::secret_bytes(&app_state.dev_seed)).await;
         app_state.ingest_signing_key =
-            state::resolve_ingest_signing_key(state::secret_bytes(&app_state.bjj_authority_key));
+            state::resolve_ingest_signing_key(state::secret_bytes(&app_state.dev_seed));
         // Historical redaction/ingest issuer keys (docs/key-rotation.md):
         // mirrors main.rs — record the current Ed25519 verifying key so
         // GET /redaction/issuer-key can serve prior keys too. Non-fatal.
@@ -167,9 +165,8 @@ async fn main() {
                 tracing::warn!("bootstrap: ingest signing key registry: {e}");
             }
         }
-        app_state.redaction_blind_secret = state::resolve_redaction_blind_secret(
-            state::secret_bytes(&app_state.bjj_authority_key),
-        );
+        app_state.redaction_blind_secret =
+            state::resolve_redaction_blind_secret(state::secret_bytes(&app_state.dev_seed));
         // Blind-secret rotation registry (migration 0059, docs/key-rotation.md):
         // mirrors main.rs. Uses the same fail-closed classifier
         // `resolve_redaction_blind_secret` itself gates on
@@ -179,7 +176,7 @@ async fn main() {
         // only refuses that exact value — an operator running this binary
         // with e.g. `OLYMPUS_ENV=staging` and an explicit
         // `OLYMPUS_REDACTION_BLIND_SECRET` would have the secret resolved
-        // under production rules (no BJJ-derived fallback) but, under a
+        // under production rules (no seed-derived fallback) but, under a
         // literal-only check here, skip the rotation-safety net entirely.
         // Keeping the two checks in sync closes that gap.
         if state::enforces_production_gates() {
@@ -213,9 +210,8 @@ async fn main() {
         // `x-admin-key`-gated admin routes instead.
         if !br.freshly_generated.is_empty() {
             eprintln!(
-                "[olympus-server] bootstrap minted fresh secrets on this DB \
-                 (system API key and/or BJJ authority). The system API key is not \
-                 printed and cannot be re-derived; mint an API key with \
+                "[olympus-server] bootstrap minted a fresh system API key on this DB. \
+                 It is not printed and cannot be re-derived; mint an API key with \
                  POST /admin/users/{{user_id}}/keys and the x-admin-key header."
             );
         }
@@ -303,19 +299,15 @@ async fn main() {
             app_state.federation_config = Some(fed_cfg.clone());
             app_state.federation_state_dir = Some(state_dir.clone());
             let tor_handle_cell = app_state.tor_handle.clone();
-            match (
-                app_state.pool.clone(),
-                state::secret_bytes(&app_state.bjj_authority_key).copied(),
-                app_state.bjj_authority_pubkey,
-            ) {
-                (Some(pool), Some(_), Some(_)) => {
+            match app_state.pool.clone() {
+                Some(pool) => {
                     let tor_state = app_state.clone();
                     Some((pool, fed_cfg, state_dir, tor_handle_cell, tor_state))
                 }
-                _ => {
+                None => {
                     tracing::warn!(
-                        "federation: OLYMPUS_FEDERATION_ENABLED set but BJJ key or DB unavailable; \
-                         hidden service + gossip not started"
+                        "federation: OLYMPUS_FEDERATION_ENABLED set but the database is \
+                         unavailable; hidden service + gossip not started"
                     );
                     None
                 }

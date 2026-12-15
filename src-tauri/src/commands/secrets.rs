@@ -27,8 +27,6 @@ pub(crate) struct InitialSecretsState {
 pub(crate) struct InitialSecretsSerde {
     /// `oly_…` raw admin API key (only present when freshly created).
     pub(crate) system_api_key: Option<zeroize::Zeroizing<String>>,
-    /// 64-char hex BJJ authority private key (only when freshly created).
-    pub(crate) bjj_authority_key_hex: Option<zeroize::Zeroizing<String>>,
 }
 
 // Manual `Serialize` so the Zeroizing<String> wrapper is transparent to
@@ -38,14 +36,10 @@ pub(crate) struct InitialSecretsSerde {
 impl serde::Serialize for InitialSecretsSerde {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("InitialSecretsSerde", 2)?;
+        let mut s = serializer.serialize_struct("InitialSecretsSerde", 1)?;
         s.serialize_field(
             "system_api_key",
             &self.system_api_key.as_ref().map(|z| z.as_str()),
-        )?;
-        s.serialize_field(
-            "bjj_authority_key_hex",
-            &self.bjj_authority_key_hex.as_ref().map(|z| z.as_str()),
         )?;
         s.end()
     }
@@ -62,7 +56,7 @@ pub(crate) fn take_initial_secrets(
 }
 
 /// In-app startup error surface. Replaces stderr-only failures
-/// (the server never binding, BJJ key required but absent, …) with a GUI screen so
+/// (the server never binding, a required production secret absent, …) with a GUI screen so
 /// the user knows why the app refuses to function.
 #[derive(Clone, Default, serde::Serialize)]
 pub(crate) struct StartupError {

@@ -29,14 +29,14 @@ const DEV_KEY_DOMAIN: &[u8] = b"OLY:REDACTION:PQ:DEV:V1";
 ///
 /// 1. `OLYMPUS_REDACTION_PQ_KEY_FILE`: an operator-provisioned key file,
 ///    created with `olympus-pq-keygen --purpose redaction`.
-/// 2. **Development only**: a key derived from the persisted BJJ authority
-///    key under its own BLAKE3 domain, so a fresh checkout can sign without
-///    setup.
+/// 2. **Development only**: a key derived from the persisted development
+///    seed (`node_dev_seed`) under its own BLAKE3 domain, so a fresh checkout
+///    can sign without setup.
 ///
 /// Production without a key file returns `Ok(None)`. Key import is slow, so
 /// call this off the async runtime.
 pub(crate) fn resolve_signing_key(
-    bjj_authority_key: Option<&[u8; 32]>,
+    dev_seed: Option<&[u8; 32]>,
 ) -> Result<Option<SlhDsaSigningKey>, String> {
     if let Some(path) = std::env::var_os(KEY_FILE_ENV) {
         return crate::anchoring::checkpoint_pq::load_signing_key_file(
@@ -48,15 +48,15 @@ pub(crate) fn resolve_signing_key(
     if !crate::env::allows_development_fallbacks() {
         return Ok(None);
     }
-    Ok(bjj_authority_key.map(derive_dev_key))
+    Ok(dev_seed.map(derive_dev_key))
 }
 
 /// The development redaction key: FIPS 205 seeds from a domain-separated
-/// BLAKE3 XOF over the BJJ authority key. Never used in production.
-fn derive_dev_key(bjj_authority_key: &[u8; 32]) -> SlhDsaSigningKey {
+/// BLAKE3 XOF over the development seed. Never used in production.
+fn derive_dev_key(dev_seed: &[u8; 32]) -> SlhDsaSigningKey {
     let mut hasher = blake3::Hasher::new();
     hasher.update(DEV_KEY_DOMAIN);
-    hasher.update(bjj_authority_key);
+    hasher.update(dev_seed);
     let mut seeds = Zeroizing::new([0u8; 96]);
     hasher.finalize_xof().fill(seeds.as_mut());
     let seed = |i: usize| -> Zeroizing<[u8; 32]> {

@@ -153,7 +153,7 @@ fn check_purpose(purpose: &str) -> Result<(), String> {
 /// refusal with remediation; nothing is auto-chmodded or silently
 /// accepted. The same path, file object, bytes, or public key under the
 /// other PQ role refuses, as does key material embedding another role's
-/// configured 32-byte secret (BJJ/ingest/blind/anchor).
+/// configured 32-byte secret (ingest/blind/anchor).
 pub(crate) fn load_signing_key_file(
     path: &Path,
     purpose: &'static str,
@@ -245,9 +245,9 @@ fn pq_file_fingerprint(bytes: &[u8]) -> [u8; 32] {
 /// one of its four 32-byte quarters (seed/prf/pk-seed/root).
 ///
 /// Coverage limit, stated plainly: only secrets configured through these
-/// environment variables are visible here. A BJJ key resolved from the
-/// OS keychain or database column, or ingest/blind secrets reached by
-/// derivation, are not compared — Phase 1 custody closes that. A
+/// environment variables are visible here. The development seed (database
+/// only), or ingest/blind secrets reached by derivation from it, are not
+/// compared — Phase 1 custody closes that. A
 /// variable that is present but malformed or non-UTF-8 fails closed
 /// instead of silently contributing nothing. Environment strings and
 /// decoded secrets are held in zeroizing containers and dropped before
@@ -256,7 +256,6 @@ fn pq_file_fingerprint(bytes: &[u8]) -> [u8; 32] {
 fn reject_cross_role_secret(purpose: &str, bytes: &[u8]) -> Result<(), String> {
     let mut others: Vec<(&'static str, Zeroizing<[u8; 32]>)> = Vec::new();
     for (name, var) in [
-        ("BJJ authority", "OLYMPUS_BJJ_AUTHORITY_KEY"),
         ("ingest signing", "OLYMPUS_INGEST_SIGNING_KEY"),
         ("redaction blind", "OLYMPUS_REDACTION_BLIND_SECRET"),
         ("anchor signing", "OLYMPUS_ANCHOR_SIGN_KEY"),

@@ -15,10 +15,6 @@ const PROD_REQUIRED_SECRETS: &[(&str, &str)] = &[
         "operator secret for admin-gated routes",
     ),
     (
-        "OLYMPUS_BJJ_AUTHORITY_KEY",
-        "persistent Baby Jubjub authority private key",
-    ),
-    (
         "OLYMPUS_INGEST_SIGNING_KEY",
         "persistent Ed25519 ingest/redaction bundle signing key",
     ),
@@ -121,7 +117,7 @@ where
     // still ran with development fallbacks armed.
     //
     // Preview waives exactly one thing — the *presence* requirement for the
-    // four production secrets, so a downloaded installer starts. Present
+    // three production secrets, so a downloaded installer starts. Present
     // secrets are still validated, and every other check below (dev-only
     // flags, public-write registration, placeholder material, external-DB
     // pairing) applies in preview exactly as in production.
@@ -213,9 +209,7 @@ fn production_secret_issue(name: &str, value: &str) -> Option<&'static str> {
         return Some("is missing or placeholder-like");
     }
     match name {
-        "OLYMPUS_BJJ_AUTHORITY_KEY"
-        | "OLYMPUS_INGEST_SIGNING_KEY"
-        | "OLYMPUS_REDACTION_BLIND_SECRET" => {
+        "OLYMPUS_INGEST_SIGNING_KEY" | "OLYMPUS_REDACTION_BLIND_SECRET" => {
             if !is_hex_32(trimmed) {
                 Some("must be a 32-byte hex value")
             } else {

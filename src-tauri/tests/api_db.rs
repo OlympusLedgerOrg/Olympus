@@ -30,12 +30,12 @@ mod common;
 mod admin_users;
 #[path = "api_db/anchors.rs"]
 mod anchors;
-#[path = "api_db/authority_rotation.rs"]
-mod authority_rotation;
 #[path = "api_db/checkpoint_bundle.rs"]
 mod checkpoint_bundle;
 #[path = "api_db/credentials.rs"]
 mod credentials;
+#[path = "api_db/dev_seed.rs"]
+mod dev_seed;
 #[path = "api_db/external_pg_roles.rs"]
 mod external_pg_roles;
 #[path = "api_db/ingest_json.rs"]

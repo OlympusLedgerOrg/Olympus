@@ -236,8 +236,19 @@ use sqlx::postgres::PgConnection;
 /// `peer_nodes_active_pq_identity_required` — 832 inventory rows before, 829
 /// after. Run against the verified PostgreSQL 15.16 package; the control run
 /// (0080 applied, 0081 absent) reproduced the 0080 result above exactly.
+/// The 0081 result was
+/// `e81bf85ec0d203a4d89af27791d24ccd9da243a618b22503540af3acced9cfbf`
+/// (829 rows).
+///
+/// Regenerated 2026-12-15 for `0082_node_dev_seed` (Baby Jubjub removal). It
+/// adds the insert-only `node_dev_seed` table (singleton key, 32-byte CHECK)
+/// and drops `ix_account_signing_keys_single_active_authority` with the
+/// `account_signing_keys.bjj_pubkey_x`, `bjj_pubkey_y` and `bjj_private_dev`
+/// columns — 829 inventory rows before, 833 after. Same helper and PostgreSQL
+/// 15.16 package; the 0081 result above, produced the same day, is the
+/// control for this migration set.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "e81bf85ec0d203a4d89af27791d24ccd9da243a618b22503540af3acced9cfbf";
+    "9884fbba34205dc628a5ecc732b339ac1a66b129d8cd63d7c6627d7612823c75";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {
