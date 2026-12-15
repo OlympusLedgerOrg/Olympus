@@ -6,6 +6,15 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **V5 redaction issuer signature (ADR-0048 step 5, part 1).**
+  `olympus_crypto::redaction_v5` (feature `redaction-v5`) defines the V5
+  payload, which is V4's layout under `OLY:REDACTION_BUNDLE:V5`, and its
+  SLH-DSA-SHA2-256s issuer signature over
+  `BLAKE3("OLY:REDACTION:PQ:V1" || lp(key_id) || BLAKE3(payload))`, with
+  key IDs under `OLY:REDACTION:PQ:KEY:V1`. The JavaScript verifier gains
+  `signingMessageV5` and `verifyRedactionV5`, and both read the new
+  `verifiers/test_vectors/redaction_v5_pq_vectors.json`. Nothing produces
+  or accepts V5 bundles yet.
 - **Checkpoint-quorum required mode + federation wire v7
   (checkpoint-quorum PR-5, migration `0077`).** Explicit
   `off`/`evidence`/`required` modes
@@ -230,6 +239,15 @@ All notable changes to the Olympus protocol are documented in this file.
     timestamp breaks its signature rather than downgrading it.
 
 ### Removed
+
+- **Format-1 (Baby Jubjub) trust lists (ADR-0041 amendment 1, A1.7).**
+  `olympus-crypto` 0.9.0 drops `trust_list::TrustPubKey`,
+  `TrustListSnapshotV1`, the `OLY:TRUST:*:V1` domains and their message and
+  digest functions, the `TrustResolver` trait and the `trust_wire` module;
+  the `_v2` functions and `trust_wire_v2` remain. The desktop drops the
+  Baby Jubjub trust quorum (`quorum::trust`). A stored format-1 snapshot is
+  already refused at startup. `GET /monitor/checkpoint-authorities` keeps
+  its `{x, y}` key shape.
 
 - **Groth16 database columns (ADR-0045, step 7).** Migration
   `0065_drop_groth16_columns.sql` drops `own_checkpoints` and

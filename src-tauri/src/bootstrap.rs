@@ -923,6 +923,38 @@ async fn resolve_credential_pq_key(
     }
 }
 
+/// Resolve the SLH-DSA redaction issuer key (ADR-0048 step 5) off the
+/// runtime. `None`, with the reason logged, when production has no key file
+/// or the file is refused.
+pub async fn resolve_redaction_pq_key(
+    bjj_authority_key: Option<&[u8; 32]>,
+) -> Option<std::sync::Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>> {
+    let bjj_key = bjj_authority_key.map(|k| zeroize::Zeroizing::new(*k));
+    let resolved = tokio::task::spawn_blocking(move || {
+        crate::api::redaction::pq::resolve_signing_key(bjj_key.as_deref())
+    })
+    .await;
+    match resolved {
+        Ok(Ok(Some(key))) => Some(std::sync::Arc::new(key)),
+        Ok(Ok(None)) => {
+            tracing::warn!(
+                "bootstrap: no SLH-DSA redaction key ({}); GET /redaction/issuer-key \
+                 publishes no post-quantum key",
+                crate::api::redaction::pq::KEY_FILE_ENV
+            );
+            None
+        }
+        Ok(Err(e)) => {
+            tracing::error!("bootstrap: redaction SLH-DSA key: {e}");
+            None
+        }
+        Err(e) => {
+            tracing::error!("bootstrap: redaction SLH-DSA key task: {e}");
+            None
+        }
+    }
+}
+
 /// Mint the system authority SBT on first launch (idempotent).
 ///
 /// Audit H-8: previously inserted with NULL signature columns — a

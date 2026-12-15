@@ -28,7 +28,7 @@
 //! degrading to "unbounded" would disable rollback/staleness protection with
 //! no signal, so production refuses it.
 
-use olympus_crypto::trust_list::TrustListSnapshotV1;
+use olympus_crypto::trust_list::TrustListSnapshotV2;
 
 /// Env var: continuous maximum age (seconds) of an Accepted/Active snapshot.
 pub const TRUST_LIST_MAX_AGE_ENV: &str = "OLYMPUS_TRUST_LIST_MAX_AGE_SECS";
@@ -156,7 +156,7 @@ pub enum FreshnessViolation {
 /// resolver's per-decision staleness gate, so "fresh" cannot drift between
 /// the write path and the read path.
 pub fn snapshot_freshness_violation(
-    snapshot: &TrustListSnapshotV1,
+    snapshot: &TrustListSnapshotV2,
     now: i64,
     config: &TrustFreshnessConfig,
 ) -> Option<FreshnessViolation> {
@@ -193,7 +193,7 @@ pub fn snapshot_freshness_violation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use olympus_crypto::trust_list::{TrustListSnapshotV1, TrustRole};
+    use olympus_crypto::trust_list::{TrustListSnapshotV2, TrustRole};
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
@@ -238,9 +238,9 @@ mod tests {
 
     /// Minimal snapshot for freshness-window tests; only the timestamps
     /// matter to `snapshot_freshness_violation`.
-    fn snapshot(issued_at: i64, expires_at: i64) -> TrustListSnapshotV1 {
-        TrustListSnapshotV1 {
-            format_version: 1,
+    fn snapshot(issued_at: i64, expires_at: i64) -> TrustListSnapshotV2 {
+        TrustListSnapshotV2 {
+            format_version: 2,
             sequence: 1,
             issued_at,
             expires_at,

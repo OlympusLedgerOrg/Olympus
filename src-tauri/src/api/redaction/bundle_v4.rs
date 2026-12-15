@@ -145,7 +145,7 @@ pub enum V4Error {
 /// Validate a canonical lowercase 64-hex string and return the 32 raw bytes.
 /// Rejects uppercase, wrong length and non-hex. Every 32-byte value is a valid
 /// BLAKE3 output, so there is no range check.
-fn validate_hex32(field: &'static str, s: &str) -> Result<[u8; 32], V4Error> {
+pub(super) fn validate_hex32(field: &'static str, s: &str) -> Result<[u8; 32], V4Error> {
     let ok_chars = s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
@@ -192,6 +192,19 @@ fn validate_structure(
     if version != BUNDLE_VERSION {
         return Err(V4Error::UnsupportedVersion(version));
     }
+    validate_table(original_root, format, segment_count, recipient_id, segments)
+}
+
+/// The version-independent part of [`validate_structure`]. V5 keeps V4's
+/// segment table unchanged (ADR-0048 step 5), so `bundle_v5` applies the same
+/// rules after its own version check.
+pub(super) fn validate_table(
+    original_root: &str,
+    format: &str,
+    segment_count: u32,
+    recipient_id: &str,
+    segments: &[V4Segment],
+) -> Result<[u8; 32], V4Error> {
     if segment_count == 0 || segment_count as usize != segments.len() {
         return Err(V4Error::CountMismatch {
             declared: segment_count,
@@ -257,7 +270,7 @@ fn validate_structure(
 /// [`validate_structure`], so the required `leaf_hex`/`blinding_hex` are present.
 /// `value_hex` is `leaf_hex` when redacted, else `blinding_hex`; an absent
 /// `label` frames as empty.
-fn table_hash(segments: &[V4Segment]) -> [u8; 32] {
+pub(super) fn table_hash(segments: &[V4Segment]) -> [u8; 32] {
     let entries: Vec<RedactionTableEntryV4> = segments
         .iter()
         .map(|s| RedactionTableEntryV4 {

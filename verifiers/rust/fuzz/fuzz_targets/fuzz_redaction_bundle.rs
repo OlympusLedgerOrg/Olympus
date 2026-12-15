@@ -73,6 +73,7 @@ fuzz_target!(|input: FuzzBundle| {
         segments,
         nullifier: input.nullifier,
         signature_hex: input.signature_hex,
+        slh_dsa: None,
     };
 
     let _ = verify_bundle(&curve, &bundle, &issuer_pubkey, true);

@@ -11,8 +11,8 @@
 //! meant to fold the depth-20 Poseidon path from
 //! `GET /monitor/proof/{content_hash}`, derive the index from the path bits,
 //! and check the Baby Jubjub `snapshot_sig` **itself** — rather than ask this
-//! server for a verdict. That witness endpoint returns every field needed to
-//! do so plus a `serverReportsValid` boolean, but it does **not** return the
+//! server for a verdict. That witness endpoint returned every field needed to
+//! do so plus a `serverReportsValid` boolean, but it did **not** return the
 //! key it verified under, so a browser had no way to obtain the trust anchor
 //! and necessarily fell back to `POST /ingest/proofs/verify`, where the anchor
 //! is server-side and implicit. This endpoint closes exactly that gap, once
@@ -36,14 +36,16 @@
 //!
 //! # Why role-scoped entries with windows, and not a bare hex key pair
 //!
-//! `api::monitor::proof` filters the shared trusted-issuer set to
-//! [`TrustRole::CheckpointAuthority`] and window-checks each candidate with
-//! [`TrustedIssuer::covers`] against the witness's own authenticated
-//! `signed_at_unix`. Serving bare coordinates would silently drop both halves
-//! of that policy: an offline verifier would lose the window check, and key
-//! rotation (`docs/key-rotation.md`) would quietly break offline verification
-//! as soon as a retired key's window mattered. So the entries carry their role
-//! and their windows, and a consumer is expected to apply the same two filters.
+//! A Baby Jubjub snapshot key is trusted for one role and only inside its
+//! window: [`TrustedIssuer::covers`] is the window check, applied to the
+//! snapshot's own `signed_at_unix`. Serving bare coordinates would silently
+//! drop both halves of that policy: an offline verifier would lose the window
+//! check, and key rotation (`docs/key-rotation.md`) would quietly break
+//! offline verification as soon as a retired key's window mattered. So the
+//! entries carry their role and their windows, and a consumer is expected to
+//! apply both filters. (Since ADR-0048 step 4, `api::monitor::proof` serves
+//! SLH-DSA checkpoint evidence instead and applies neither; these entries
+//! remain for auditing older Baby Jubjub snapshots.)
 //!
 //! Retired and expired entries are therefore **served, carrying their
 //! windows** rather than dropped: dropping them is what would break
@@ -52,22 +54,21 @@
 //!
 //! # Window semantics: INCLUSIVE, deliberately not ADR-0041's
 //!
-//! This endpoint reuses [`TrustPubKeyWire`] for the coordinates — 64-char
-//! lowercase hex of the canonical 32-byte big-endian coordinate, the same
-//! encoding `zk::chunk::fr_to_hex` and the snapshot witness's own root fields
-//! use — but deliberately does **not** reuse ADR-0041's
-//! `TrustedIssuerEntryWire` or `TrustSnapshotWireV1`, because neither can
-//! faithfully carry what `api::monitor::proof` actually enforces:
+//! This endpoint serves the coordinates as [`CheckpointAuthorityPubKey`] —
+//! 64-char lowercase hex of the canonical 32-byte big-endian coordinate, the
+//! same encoding `zk::chunk::fr_to_hex` and the snapshot witness's own root
+//! fields use — and deliberately does **not** reuse ADR-0041's trust-list
+//! wire types, because they cannot faithfully carry these windows:
 //!
 //! 1. **Bound inclusivity differs.** ADR-0041 windows are half-open
-//!    (`valid_from <= at < valid_until`, see `trust_list::TrustResolver`);
-//!    [`TrustedIssuer::covers`] — the function the proof endpoint calls — is
+//!    (`valid_from <= at < valid_until`, see `trust::resolver`);
+//!    [`TrustedIssuer::covers`] — the window check these entries describe — is
 //!    **closed** (`valid_from <= at <= valid_until`). Dressing a `covers`
 //!    window in ADR-0041 clothing would hand an offline verifier an
 //!    off-by-one at the boundary: a snapshot signed at exactly `valid_until`
-//!    is accepted here and would be rejected there, i.e. the offline verifier
-//!    would disagree with the server in precisely the case the window is
-//!    there to adjudicate. The response states the convention inline
+//!    is inside a `covers` window and outside the ADR-0041 one, so two
+//!    verifiers would disagree in precisely the case the window is there to
+//!    adjudicate. The response states the convention inline
 //!    ([`CheckpointAuthoritiesResponse::window_bounds`]) so no consumer has
 //!    to guess it.
 //! 2. **Unbounded windows have no ADR-0041 representation.** Both bounds are
@@ -77,14 +78,13 @@
 //!    that means "unbounded" without inventing one, so these fields stay
 //!    nullable.
 //!
-//! `TrustSnapshotWireV1` is a further mismatch: it is a *signed* ADR-0041
-//! snapshot with a sequence, digest, activation time, rotation policies and
-//! recovery keys. `state.bjj_trusted_issuers` is none of those things, and
-//! serving it in that shape would assert a signed trust-list snapshot this
-//! node does not have. When `state.trust_resolver` becomes the resolution
-//! path (it is populated but consulted by no verification site yet, see
-//! `state::AppState::trust_resolver`), this endpoint should serve the
-//! ADR-0041 wire types directly and the inclusivity note above goes away.
+//! The key type is a further mismatch: since ADR-0041 amendment 1 a
+//! trust-list entry carries an SLH-DSA public key, not Baby Jubjub
+//! coordinates, and a trust-list snapshot is *signed*, with a sequence,
+//! digest, activation time, rotation policies and recovery keys.
+//! `state.bjj_trusted_issuers` is none of those things, and serving it in
+//! that shape would assert a signed trust-list snapshot this node does not
+//! have.
 //!
 //! # Auth and router placement: public, by the same reasoning as the rest of
 //! # the Monitor API
@@ -106,8 +106,7 @@
 use axum::{extract::State, http::StatusCode, Json};
 use serde::Serialize;
 
-use olympus_crypto::trust_list::{TrustPubKey, TrustRole};
-use olympus_crypto::trust_wire::TrustPubKeyWire;
+use olympus_crypto::trust_list::TrustRole;
 
 use crate::api::trusted_issuers::{issuers_for_role, TrustedIssuer};
 use crate::state::AppState;
@@ -135,9 +134,9 @@ pub const WINDOW_BOUNDS_INCLUSIVE: &str = "inclusive";
 pub struct CheckpointAuthorityEntry {
     /// Baby Jubjub public key: `x`/`y` as 64-char lowercase hex of the
     /// canonical 32-byte big-endian coordinate — the encoding
-    /// `zk::chunk::fr_to_hex` produces and the `/monitor/proof/{hash}`
-    /// witness already uses for its root and signature fields.
-    pub pubkey: TrustPubKeyWire,
+    /// `zk::chunk::fr_to_hex` produces and Baby Jubjub snapshot witnesses
+    /// use for their root and signature fields.
+    pub pubkey: CheckpointAuthorityPubKey,
     /// The ADR-0041 wire tag of the role these entries are scoped to. Always
     /// [`TrustRole::CheckpointAuthority`]'s tag; carried per entry so a
     /// consumer that stores entries individually keeps the scope attached to
@@ -175,8 +174,18 @@ pub struct CheckpointAuthoritiesResponse {
     pub entries: Vec<CheckpointAuthorityEntry>,
 }
 
+/// A Baby Jubjub public key as served here: each coordinate as 64-char
+/// lowercase hex of its canonical 32-byte big-endian encoding.
+#[derive(Debug, Serialize)]
+pub struct CheckpointAuthorityPubKey {
+    /// The `x` coordinate.
+    pub x: String,
+    /// The `y` coordinate.
+    pub y: String,
+}
+
 /// Canonical 32-byte big-endian encoding of a BN254 field element, i.e. the
-/// byte form [`TrustPubKey`] is defined over and `fr_to_hex` hex-encodes.
+/// byte form `fr_to_hex` hex-encodes.
 fn fr_to_be_bytes(f: &ark_bn254::Fr) -> [u8; 32] {
     use ark_ff::{BigInteger, PrimeField};
     let bytes = f.into_bigint().to_bytes_be();
@@ -192,12 +201,11 @@ fn fr_to_be_bytes(f: &ark_bn254::Fr) -> [u8; 32] {
 }
 
 fn entry_of(issuer: &TrustedIssuer) -> CheckpointAuthorityEntry {
-    let key = TrustPubKey::new(
-        fr_to_be_bytes(&issuer.pubkey.x),
-        fr_to_be_bytes(&issuer.pubkey.y),
-    );
     CheckpointAuthorityEntry {
-        pubkey: TrustPubKeyWire::from_key(&key),
+        pubkey: CheckpointAuthorityPubKey {
+            x: hex::encode(fr_to_be_bytes(&issuer.pubkey.x)),
+            y: hex::encode(fr_to_be_bytes(&issuer.pubkey.y)),
+        },
         role: TrustRole::CheckpointAuthority.wire_tag(),
         valid_from: issuer.valid_from,
         valid_until: issuer.valid_until,
@@ -205,15 +213,11 @@ fn entry_of(issuer: &TrustedIssuer) -> CheckpointAuthorityEntry {
 }
 
 /// Serve the `CheckpointAuthority`-role entries of this node's trusted-issuer
-/// set — the exact anchor `api::monitor::proof` computes `serverReportsValid`
-/// against, so an offline verifier that applies the same role filter and
-/// window check reaches the same verdict without trusting this server's
-/// computation.
+/// set, with their windows, so an offline verifier can apply the role filter
+/// and the [`TrustedIssuer::covers`] window check itself.
 ///
-/// `503` when the node has no `CheckpointAuthority` issuer at all: it can
-/// verify no snapshot in that state (`serverReportsValid` is unconditionally
-/// `false`), and it emits no checkpoints and `503`s on ingest for the same
-/// reason. A `200` carrying an empty array invites a consumer to read "no
+/// `503` when the node has no `CheckpointAuthority` issuer at all: it then
+/// has no snapshot anchor to offer. A `200` carrying an empty array invites a consumer to read "no
 /// anchor needed" instead of "this node cannot verify", so the empty set
 /// fails closed — mirroring `/redaction/issuer-key`'s `503` when it has no
 /// signing key.
