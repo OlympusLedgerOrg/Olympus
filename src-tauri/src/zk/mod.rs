@@ -5,7 +5,6 @@
 pub mod canonicalization;
 pub mod chunk;
 pub mod field_validation;
-pub mod pedersen;
 // PDF object-level redaction commitment (ADR-0025): traditional-xref object
 // extraction + in-place zero-fill redaction. Replaces the chunk scheme's
 // commitment construction. Under ADR-0030 the Groth16 `redaction_validity`

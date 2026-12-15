@@ -1,7 +1,8 @@
-//! Deterministic credential digests and Fr-scalar helpers.
+//! Deterministic credential digests and strict hex decoding.
 //!
 //! Pure functions only — no HTTP/`AppError` surface. Split out of the
-//! credentials module so the commit-id domain separation and the strict `parse_fr_decimal` decoder can be unit-tested in isolation and
+//! credentials module so the commit-id domain separation and the strict
+//! `parse_hex32_lower` decoder can be unit-tested in isolation and
 //! reused across the crate (bootstrap, federation co-sign, auth, ZK manifest).
 
 // ── Commit-hash helper ──────────────────────────────────────────────────────
@@ -51,46 +52,11 @@ pub fn compute_commit_id(
     Ok(*h.finalize().as_bytes())
 }
 
-/// Compute the deterministic `commit_id` for a Pedersen-committed
-/// credential.  For committed rows the server has no cleartext `details`
-/// to hash, so the commit_id binds the COMMITMENT instead — domain-tagged
-/// with `OLY:SBT:COMMIT:V1` so it can never collide with a plaintext-row
-/// `commit_id` (which is tagged `OLY:SBT:V1`).
-///
-/// `commit_id = BLAKE3(
-///     "OLY:SBT:COMMIT:V1"
-///     | len(holder_key) || holder_key
-///     | len(credential_type) || credential_type
-///     | issued_at_unix (BE i64)
-///     | len(commitment_x_dec) || commitment_x_dec
-///     | len(commitment_y_dec) || commitment_y_dec
-/// )`
-pub fn compute_commit_id_for_commitment(
-    holder_key: &str,
-    credential_type: &str,
-    issued_at_unix: i64,
-    commitment_x_dec: &str,
-    commitment_y_dec: &str,
-) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(olympus_crypto::SBT_COMMIT_BIND_PREFIX);
-    h.update(&(holder_key.len() as u32).to_be_bytes());
-    h.update(holder_key.as_bytes());
-    h.update(&(credential_type.len() as u32).to_be_bytes());
-    h.update(credential_type.as_bytes());
-    h.update(&issued_at_unix.to_be_bytes());
-    h.update(&(commitment_x_dec.len() as u32).to_be_bytes());
-    h.update(commitment_x_dec.as_bytes());
-    h.update(&(commitment_y_dec.len() as u32).to_be_bytes());
-    h.update(commitment_y_dec.as_bytes());
-    *h.finalize().as_bytes()
-}
-
 // ── ADR-0048 step 7: version 2 (BLAKE3) SBT commitment ─────────────────────
 
 /// Commitment version stored in `key_credentials.commitment_version` for a
-/// BLAKE3 commitment (ADR-0048). Version 1 is the Pedersen commitment on Baby
-/// Jubjub, which is no longer issued and is removed in step 8.
+/// BLAKE3 commitment (ADR-0048). Version 1 was the Pedersen commitment on
+/// Baby Jubjub: retired in step 8, its rows are history and never verify.
 pub(super) const SBT_COMMITMENT_V2: i16 = 2;
 
 /// Attribute digest for a version 2 commitment:
@@ -164,46 +130,9 @@ pub(crate) fn parse_hex32_lower(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Parse a decimal string as a BN254 scalar `Fr`, **rejecting** any value
-/// that is greater than or equal to the field modulus.
-///
-/// Audit: the previous implementation used `from_be_bytes_mod_order` which
-/// silently reduces — a caller submitting `m + r` (where `r` is the field
-/// modulus) would get back `m`, breaking the invariant that a parsed `Fr`
-/// is byte-equal to the decimal a holder claims to be presenting.
-///
-/// This is the choke point for every Fr-shaped field on the credentials
-/// surface: stored Pedersen-commitment coordinates and user-supplied
-/// openings `(m, r)`. All of them must round-trip through their original
-/// decimal form, so all of them must reject the non-canonical encoding.
-pub(crate) fn parse_fr_decimal(s: &str) -> Option<ark_bn254::Fr> {
-    use ark_ff::{BigInteger, PrimeField};
-    // Reject non-canonical decimals: empty, leading '+'/'-', or leading zeros
-    // (other than the literal "0"). Round-trip via `fr_to_decimal` would
-    // otherwise quietly lose the leading zero and break the invariant the
-    // caller relies on. Audit L-API-2.
-    if s.is_empty() {
-        return None;
-    }
-    if !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if s.len() > 1 && s.starts_with('0') {
-        return None;
-    }
-    let bu: num_bigint::BigUint = s.parse().ok()?;
-    let modulus = num_bigint::BigUint::from_bytes_le(&ark_bn254::Fr::MODULUS.to_bytes_le());
-    if bu >= modulus {
-        return None;
-    }
-    let bytes = bu.to_bytes_be();
-    Some(ark_bn254::Fr::from_be_bytes_mod_order(&bytes))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zk::proof::fr_to_decimal;
     use serde_json::json;
 
     #[test]
@@ -262,46 +191,20 @@ mod tests {
     #[test]
     fn commit_ids_have_disjoint_domains() {
         // The plaintext-row commit_id (OLY:SBT:V1 tag) and the
-        // committed-row commit_id (OLY:SBT:COMMIT:V1 tag) must NEVER
-        // collide, even for inputs designed to confuse them. A plaintext
-        // row whose `details` happens to contain the same bytes as a
-        // commitment's `(x_dec, y_dec)` pair must produce a different
-        // commit_id.
+        // committed-row commit_id (OLY:SBT:COMMIT-BIND:V2 tag) must NEVER
+        // collide, even for inputs designed to confuse them: a plaintext
+        // row whose `details` carry the commitment's hex must produce a
+        // different commit_id.
+        let c = [0x11u8; 32];
         let plain =
-            compute_commit_id("alice", "press", 17, &json!({"x": "1", "y": "2"})).expect("JCS");
-        let committed = compute_commit_id_for_commitment("alice", "press", 17, "1", "2");
+            compute_commit_id("alice", "press", 17, &json!({"c": hex::encode(c)})).expect("JCS");
+        let committed = compute_commit_id_for_commitment_v2("alice", "press", 17, &c);
         assert_ne!(
             plain, committed,
             "domain tags must keep plaintext and committed commit_ids structurally disjoint"
         );
     }
 
-    #[test]
-    fn commit_id_for_commitment_changes_with_every_field() {
-        // Each input field is hashed in — flipping any one must change the
-        // output. Catches accidental input shadowing or length-prefix bugs.
-        let base = compute_commit_id_for_commitment("alice", "press", 17, "1", "2");
-        assert_ne!(
-            base,
-            compute_commit_id_for_commitment("alic", "epress", 17, "1", "2")
-        );
-        assert_ne!(
-            base,
-            compute_commit_id_for_commitment("alice", "presS", 17, "1", "2")
-        );
-        assert_ne!(
-            base,
-            compute_commit_id_for_commitment("alice", "press", 18, "1", "2")
-        );
-        assert_ne!(
-            base,
-            compute_commit_id_for_commitment("alice", "press", 17, "11", "2")
-        );
-        assert_ne!(
-            base,
-            compute_commit_id_for_commitment("alice", "press", 17, "1", "22")
-        );
-    }
     // ── Version 2 commitment (ADR-0048 step 7) ─────────────────────────────
 
     #[test]
@@ -387,47 +290,5 @@ mod tests {
         assert!(parse_hex32_lower(&"ab".repeat(31)).is_none());
         assert!(parse_hex32_lower(&format!("{}g", "a".repeat(63))).is_none());
         assert!(parse_hex32_lower("").is_none());
-    }
-
-    // ── parse_fr_decimal strict-decoding (audit M-3) ───────────────────────
-
-    /// BN254 scalar field modulus as a decimal string.
-    const FR_MODULUS_DEC: &str =
-        "21888242871839275222246405745257275088548364400416034343698204186575808495617";
-
-    #[test]
-    fn parse_fr_decimal_rejects_modulus() {
-        // r itself must NOT silently reduce to 0. The fail-closed contract
-        // is what stops a malicious holder from claiming m or r is e.g.
-        // 0 while presenting `Fr::MODULUS` as the decimal form.
-        assert!(parse_fr_decimal(FR_MODULUS_DEC).is_none());
-    }
-
-    #[test]
-    fn parse_fr_decimal_rejects_modulus_plus_one() {
-        let mut plus_one: num_bigint::BigUint = FR_MODULUS_DEC.parse().unwrap();
-        plus_one += 1u32;
-        assert!(parse_fr_decimal(&plus_one.to_str_radix(10)).is_none());
-    }
-
-    #[test]
-    fn parse_fr_decimal_accepts_modulus_minus_one() {
-        // Largest in-field value must parse and round-trip.
-        let mut minus_one: num_bigint::BigUint = FR_MODULUS_DEC.parse().unwrap();
-        minus_one -= 1u32;
-        let s = minus_one.to_str_radix(10);
-        let fr = parse_fr_decimal(&s).expect("r-1 is in-field");
-        assert_eq!(fr_to_decimal(&fr), s);
-    }
-
-    #[test]
-    fn parse_fr_decimal_rejects_huge_decimal() {
-        let huge: num_bigint::BigUint = num_bigint::BigUint::from(1u8) << 300usize;
-        assert!(parse_fr_decimal(&huge.to_str_radix(10)).is_none());
-    }
-
-    #[test]
-    fn parse_fr_decimal_rejects_non_numeric() {
-        assert!(parse_fr_decimal("not a number").is_none());
     }
 }

@@ -55,7 +55,8 @@ pub(super) struct CredentialRow {
     pub(super) issuer: String,
     pub(super) commit_id: String,
     pub(super) details: serde_json::Value,
-    // Commitment columns. NULL on plaintext rows. Version 1 (Pedersen, PD-3)
+    // Commitment columns. NULL on plaintext rows. Version 1 (Pedersen, PD-3,
+    // retired in ADR-0048 step 8: history only, never verifies)
     // uses x/y; version 2 (BLAKE3, ADR-0048 step 7, migration 0079) uses hex.
     pub(super) commitment_x: Option<String>,
     pub(super) commitment_y: Option<String>,
@@ -73,7 +74,8 @@ pub(super) struct CredentialRow {
 }
 
 /// A row's commitment. Version 2 carries `hex` (the 32-byte BLAKE3
-/// commitment); version 1 carries the Pedersen point `x`/`y`.
+/// commitment); a retired version 1 row (history only) carries the Pedersen
+/// point `x`/`y`.
 #[derive(Debug, Serialize)]
 struct CommitmentPayload {
     version: i16,

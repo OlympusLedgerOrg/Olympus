@@ -391,10 +391,6 @@ tokio = { version = "1", features = [ "time", "macros", "rt-multi-thread" ] }
 tower = { version = "0.5", features = [ "util" ] }
 # HTTP mocking for anchoring/* submit() tests.
 wiremock = "0.6"
-# Property-based (randomised) testing (`zk::pedersen` unit tests). Dev-only — never in the runtime graph —
-# and permissively licensed (MIT/Apache-2.0), with only permissive transitive
-# deps, so it stays deny.toml-clean.
-proptest = "1"
 tempfile = "3"
 
 # The offline recipient verifier, pulled in BY PATH for the producer→verifier
