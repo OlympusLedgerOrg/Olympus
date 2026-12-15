@@ -464,6 +464,15 @@ impl DatasetHeader {
         if self.suite != SignatureSuite::SlhDsaSha2_256s {
             return Err(HeaderError::InvalidSuite);
         }
+        // Other workspace members may enable the dependency's SLH-DSA
+        // feature through Cargo feature unification. This API still requires
+        // the manifest crate's own opt-in.
+        if !cfg!(feature = "slh-dsa") {
+            return Err(SignatureEnvelopeError::UnsupportedAlgorithm(
+                olympus_crypto::signature_envelope::SignatureAlgorithm::SlhDsaSha2_256s,
+            )
+            .into());
+        }
         envelope.verify_slh_dsa_with_key(trusted_pq_key)?;
         Ok(())
     }
