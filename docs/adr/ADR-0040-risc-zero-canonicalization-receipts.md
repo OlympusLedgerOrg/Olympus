@@ -137,9 +137,9 @@ Receipts from earlier images require re-proving.
 **Current pin.** Every later `olympus-crypto` version bump rebuilt the guest,
 because the guest links that crate by path: 0.5.0 (#2117) pinned
 `da539a8c1f9c16704bbd7911c2bb1f7fff6ce75df4b3d745c69d66fbde32e359`, 0.6.0
-(#2122) returned to `43fba4e7…0d12`, and 0.8.0 (#2134) pins the image ID
-accepted today:
-`c01fb3d39b2bbcb8010ea0ec9547a5987b9e8f0a14f9d7b0a662930a67408812`.
+(#2122) returned to `43fba4e7…0d12`, 0.8.0 (#2134) pinned `c01fb3d3…8812`,
+and 0.9.0 returns to the image ID accepted today:
+`da539a8c1f9c16704bbd7911c2bb1f7fff6ce75df4b3d745c69d66fbde32e359`.
 The authority is the committed
 `proofs/zkvm/canonicalization/olympus_canonicalization_guest.id`, which the
 desktop verifier checks against the image ID it computes from the committed
