@@ -109,8 +109,7 @@ pub struct AnchoringConfig {
     /// so the upgrade cron refuses to run rather than mark receipts verified.
     pub ots_bitcoin_headers_path: Option<std::path::PathBuf>,
     /// Cron interval in seconds for the periodic anchor task (audit H-A1),
-    /// which is also the own-checkpoint producer cadence: a committed record
-    /// waits at most one interval for a covering checkpoint. Loaded from
+    /// which also controls the delay between own-checkpoint attempts. Loaded from
     /// `OLYMPUS_ANCHOR_INTERVAL_SECS`; default 3600 in production/preview,
     /// 300 in development/test so a first user's commit becomes verifiable
     /// in minutes, not an hour (matching `.env.example`). Floored at 60s in
@@ -136,10 +135,9 @@ pub(crate) fn default_interval_secs() -> u64 {
     }
 }
 
-/// Effective checkpoint cadence for display/ETA purposes: the configured
-/// interval, floored the same way `cron::spawn` floors it. This is an upper
-/// bound on the wait for a covering checkpoint, not a phase-accurate ETA —
-/// the cron's phase is not published.
+/// Configured delay between checkpoint attempts, floored as in `cron::spawn`.
+/// This does not indicate whether checkpoint production is running or when a
+/// covering checkpoint will be published.
 pub(crate) fn checkpoint_interval_secs() -> u64 {
     std::env::var("OLYMPUS_ANCHOR_INTERVAL_SECS")
         .ok()

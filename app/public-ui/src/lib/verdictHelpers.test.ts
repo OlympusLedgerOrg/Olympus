@@ -87,6 +87,18 @@ describe("proofVerificationToVerdict", () => {
     expect(r.details.find((d) => d.key === "Snapshot Status")?.status).toBe("warn");
   });
 
+  it("shows the configured attempt cadence without promising publication", () => {
+    const r = proofVerificationToVerdict(make("pending", { checkpoint_interval_secs: 300 }));
+    expect(r.details.find((d) => d.key === "Checkpoint Cadence")?.value).toBe(
+      "~5 min between attempts when enabled; publication can take longer",
+    );
+    expect(
+      proofVerificationToVerdict(make("pending")).details.find(
+        (d) => d.key === "Checkpoint Cadence",
+      ),
+    ).toBeUndefined();
+  });
+
   it("status=unknown → unknown verdict + err snapshot status", () => {
     const r = proofVerificationToVerdict(make("unknown"));
     expect(r.verdict).toBe("unknown");
