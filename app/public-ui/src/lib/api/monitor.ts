@@ -2,133 +2,147 @@
 
 /**
  * Monitor endpoints for **fully offline record-existence verification**
- * (ADR-0045 step 4).
+ * (ADR-0048 step 4, format-3 checkpoints).
  *
- * The auditor's old path asked the server for its own verdict about its own
- * ledger: `POST /ingest/proofs/verify` returned `status: "verified"` and the
- * UI believed it. ADR-0045 replaces that with evidence the caller checks
- * itself — fold the depth-20 Poseidon path, derive the index from the path
- * bits, and verify the Baby Jubjub signature under a pinned authority key.
+ * The server's verdict about its own ledger is never what this module
+ * reports. It fetches the evidence and checks it in the browser
+ * (`lib/checkpointV6.ts`): the record's leaf is recomputed from its content
+ * hash, its BLAKE3 path is folded to the checkpoint's signed snapshot root,
+ * and the checkpoint's SLH-DSA-SHA2-256s signature is verified under a key
+ * the caller trusts.
  *
  * Two endpoints supply the halves:
  *
- * - `GET /monitor/proof/{contentHash}` — the witness (leaf, 20 siblings,
- *   direction bits, signature, signing time).
- * - `GET /monitor/checkpoint-authorities` — the `checkpoint_authority`-role
- *   trust anchors with their validity windows.
+ * - `GET /monitor/proof/{contentHash}` — the record's leaf, its 32-level path,
+ *   and the newest checkpoint covering it (signed fields, key ID, signature).
+ * - `GET /monitor/checkpoint-authorities` — the checkpoint keys the node
+ *   accepts, by key ID, with any pin window.
  *
- * **The anchors are self-reported.** They come from the node being audited,
- * so on their own they prove only internal consistency: a node that forged a
- * snapshot would serve the key it forged under. The response says so
- * (`selfReported: true`), but that flag is the node's own claim and is never
- * what this module reports: `anchorWasSelfReported` is derived from where the
- * key actually came from — `true` whenever it was fetched from the node, even
- * if the node answered `selfReported: false` — so a node cannot dress its own
- * key up as an out-of-band one. `verifyRecordExistence` returns it so a caller
- * can surface it, and accepts an out-of-band `authority` to pin instead. That
- * mirrors `getRedactionIssuerKey`'s caveat and how `useRedactionAudit`
- * already treats an autofilled issuer key.
+ * **The keys are self-reported.** They come from the node being audited, so
+ * on their own they prove only internal consistency: a node that forged a
+ * checkpoint would serve the key it forged under. `anchorWasSelfReported` is
+ * derived from where the key came from (`true` whenever it was fetched from
+ * the node), never from the node's own `selfReported` flag, and
+ * `verifyRecordExistence` accepts an out-of-band `publicKeyHex` to pin
+ * instead.
  *
  * `serverReportsValid` on the witness is deliberately **not** consulted here.
- * It is the server's own opinion; the point of this module is to recompute it.
  */
 
 import { apiFetch } from "./core";
-import { verifySnapshot, type LedgerSnapshot, type SnapshotFailureReason } from "../ledgerSnapshot";
+import {
+  CheckpointV6Error,
+  PQ_SUITE,
+  bytesToHex,
+  hexToBytes,
+  keyId,
+  leafHash,
+  verifyRecord,
+  type CheckpointV6,
+} from "../checkpointV6";
+
+/** The checkpoint format these evidence fields describe. */
+export const CHECKPOINT_FORMAT_VERSION = "3";
 
 /**
- * The ADR-0041 wire tag of the role that signs ledger snapshots.
- *
- * Mirrors `TrustRole::CheckpointAuthority.wire_tag()`
- * (`crates/olympus-crypto/src/trust_list.rs`), which is frozen because it is
- * covered by the trust-snapshot digest. Entries carrying any other role are
- * dropped: the filter is fail-closed, because accepting a snapshot signature
- * from a credential- or revocation-authority key would cross a role boundary
- * the trust list exists to keep.
- */
-export const CHECKPOINT_AUTHORITY_ROLE = "checkpoint_authority";
-
-/**
- * The only `windowBounds` convention this client understands.
- *
- * The server states the convention on the wire instead of leaving it implicit
- * precisely because ADR-0041's own windows are half-open while these are
- * inclusive, and the difference is an off-by-one at the exact boundary the
- * window adjudicates. So an unrecognised value is refused rather than
- * guessed — see `coversSigningTime`.
+ * The only `windowBounds` convention this client understands: both ends of a
+ * pin window inclusive, as the server's `PinWindow::covers`. An unrecognised
+ * value is refused rather than guessed.
  */
 export const WINDOW_BOUNDS_INCLUSIVE = "inclusive";
 
-/** Baby Jubjub public coordinates, 64-char lowercase hex each. */
-export interface TrustPubKeyWire {
-  x: string;
-  y: string;
-}
-
-/** One `checkpoint_authority`-role anchor from `GET /monitor/checkpoint-authorities`. */
+/** One checkpoint key from `GET /monitor/checkpoint-authorities`. */
 export interface CheckpointAuthorityEntry {
-  pubkey: TrustPubKeyWire;
-  /** Always `CHECKPOINT_AUTHORITY_ROLE`; carried per entry so the scope stays
-   *  attached to the key rather than to the envelope it arrived in. */
-  role: string;
-  /** Earliest signing time accepted, Unix seconds, **inclusive**. `null` = unbounded. */
+  /** `BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || publicKey)`, lowercase hex. */
+  keyIdHex: string;
+  /** SLH-DSA-SHA2-256s public key, 64 bytes as lowercase hex. */
+  publicKeyHex: string;
+  /** `"pinned"` by the operator, or `"local"`: the node's own unpinned key. */
+  source: string;
+  /** Earliest checkpoint time accepted, Unix seconds, inclusive. `null` = unbounded. */
   validFrom: number | null;
-  /** Latest signing time accepted, Unix seconds, **inclusive**. `null` = unbounded.
-   *  A past value marks a retired key, still served so snapshots signed inside
-   *  its window keep verifying. */
+  /** Latest checkpoint time accepted, Unix seconds, inclusive. `null` = unbounded. */
   validUntil: number | null;
 }
 
 /** Response of `GET /monitor/checkpoint-authorities`. */
 export interface CheckpointAuthoritiesResponse {
-  role: string;
-  /** Bound convention for `validFrom` / `validUntil`. See `WINDOW_BOUNDS_INCLUSIVE`. */
+  suite: string;
   windowBounds: string;
   /** Always `true` — these keys are reported by the node being audited. */
   selfReported: boolean;
   entries: CheckpointAuthorityEntry[];
 }
 
-/**
- * Response of `GET /monitor/proof/{contentHash}` — the raw existence witness.
- *
- * Extends `LedgerSnapshot` (the subset `verifySnapshot` consumes) with the
- * record identity and the server's own verdict.
- */
-export interface MonitorProofResponse extends LedgerSnapshot {
+/** The checkpoint fields a record's evidence carries. Integers are decimal strings. */
+export interface CheckpointEvidence {
+  checkpointId: string;
+  formatVersion: string;
+  shardId: string;
+  snapshotRoot: string;
+  size: string;
+  signedAtUnix: string;
+  priorRoot: string;
+  blake3SmtRoot: string;
+  pqSuite: string;
+  keyIdHex: string;
+  signatureHex: string;
+}
+
+/** Response of `GET /monitor/proof/{contentHash}` — the record's evidence. */
+export interface MonitorProofResponse {
   contentHash: string;
   proofId: string;
   shardId: string;
-  /** The snapshot leaf: this record's own chunk-tree root. */
+  /** The record's own root: with `contentHash`, the input to its leaf. */
   originalRoot: string;
-  /** The server's opinion of its own witness. Never consulted by
-   *  `verifyRecordExistence`; present so a caller can compare verdicts. */
+  recordLeaf: string;
+  /** Decimal string. */
+  recordIndex: string;
+  /** 32 sibling hashes, leaf to root. */
+  recordSiblings: string[];
+  /** 32 direction bits (1 = this branch is the right child at that level). */
+  recordBits: number[];
+  checkpoint: CheckpointEvidence;
+  /** The server's opinion of its own evidence. Never consulted here. */
   serverReportsValid: boolean;
+  anchoring?: string;
 }
 
 /** Why `verifyRecordExistence` refused, or `null` when it verified. */
 export type ExistenceFailureReason =
   | "no-authorities"
   | "unknown-window-bounds"
-  | "no-authority-in-window"
-  | "witness-hash-mismatch"
-  | SnapshotFailureReason;
+  | "unsupported-checkpoint"
+  | "malformed-field"
+  | "shard-mismatch"
+  | "leaf-mismatch"
+  | "no-key-for-signer"
+  | "key-out-of-window"
+  /** A producer reason code: `record:<tree code>` or `signature:<code>`. */
+  | `record:${string}`
+  | `signature:${string}`;
+
+/** The key a record verified under. */
+export interface VerifiedKey {
+  keyIdHex: string;
+  publicKeyHex: string;
+}
 
 export interface RecordExistenceResult {
   valid: boolean;
   reason: ExistenceFailureReason | null;
   /** Human-readable detail. Never the sole basis for a decision; read `valid`. */
   detail: string;
-  /** The anchor the witness verified under, or `null` if none did. */
-  verifiedUnder: TrustPubKeyWire | null;
-  /** `true` when the anchor came from the audited node rather than out-of-band.
+  verifiedUnder: VerifiedKey | null;
+  /** `true` when the key came from the audited node rather than out-of-band.
    *  A caller MUST surface this: see the module docs' trust note. */
   anchorWasSelfReported: boolean;
   /** The server's own verdict, for comparison only. */
   serverReportsValid: boolean;
 }
 
-/** Fetch the existence witness for a record. */
+/** Fetch the existence evidence for a record. */
 export function getMonitorProof(contentHash: string): Promise<MonitorProofResponse> {
   const hash = contentHash.trim().toLowerCase();
   return apiFetch<MonitorProofResponse>(`/monitor/proof/${encodeURIComponent(hash)}`, {
@@ -136,59 +150,116 @@ export function getMonitorProof(contentHash: string): Promise<MonitorProofRespon
   });
 }
 
-/** Fetch this node's self-reported `checkpoint_authority` trust anchors. */
+/** Fetch this node's self-reported checkpoint keys. */
 export function getCheckpointAuthorities(): Promise<CheckpointAuthoritiesResponse> {
   return apiFetch<CheckpointAuthoritiesResponse>("/monitor/checkpoint-authorities", {
     cache: "no-store",
   });
 }
 
-/**
- * Whether `entry` is accepted for a snapshot signed at `signedAtUnix`.
- *
- * Bounds are **inclusive at both ends**, matching the server's stated
- * convention and `issuer.covers(signed_at)` in `api::monitor::proof`. A V1
- * snapshot carries no signing time (`signedAtUnix` is `null`); it predates
- * timestamped signing, so there is no time to adjudicate and only an
- * unbounded-start entry can cover it — a windowed key would otherwise be
- * silently applied outside the window it was issued for.
- */
-export function coversSigningTime(
-  entry: CheckpointAuthorityEntry,
-  signedAtUnix: number | null,
-): boolean {
-  if (entry.role !== CHECKPOINT_AUTHORITY_ROLE) return false;
-  if (signedAtUnix === null) return entry.validFrom === null && entry.validUntil === null;
-  if (entry.validFrom !== null && signedAtUnix < entry.validFrom) return false;
-  if (entry.validUntil !== null && signedAtUnix > entry.validUntil) return false;
+/** Whether `entry`'s window (inclusive at both ends) covers `signedAtUnix`. */
+export function coversSigningTime(entry: CheckpointAuthorityEntry, signedAtUnix: bigint): boolean {
+  if (entry.validFrom !== null && signedAtUnix < BigInt(entry.validFrom)) return false;
+  if (entry.validUntil !== null && signedAtUnix > BigInt(entry.validUntil)) return false;
   return true;
 }
 
+/** A non-negative decimal integer string, exactly; `null` otherwise. */
+function decimal(s: unknown): bigint | null {
+  return typeof s === "string" && /^(0|[1-9][0-9]*)$/.test(s) ? BigInt(s) : null;
+}
+
+interface DecodedEvidence {
+  checkpoint: CheckpointV6;
+  contentHash: Uint8Array;
+  originalRoot: Uint8Array;
+  recordLeaf: Uint8Array;
+  index: bigint;
+  siblings: Uint8Array[];
+  bits: number[];
+  signerKeyId: Uint8Array;
+  signature: Uint8Array;
+}
+
+/** Decode every field strictly; the first bad one is named. */
+function decode(w: MonitorProofResponse): DecodedEvidence | string {
+  const cp = w.checkpoint;
+  const h32 = (v: unknown, name: string): Uint8Array | string =>
+    (typeof v === "string" && hexToBytes(v, 32)) || `${name} is not 64 lowercase hex characters`;
+  const fields = {
+    contentHash: h32(w.contentHash, "contentHash"),
+    originalRoot: h32(w.originalRoot, "originalRoot"),
+    recordLeaf: h32(w.recordLeaf, "recordLeaf"),
+    snapshotRoot: h32(cp.snapshotRoot, "checkpoint.snapshotRoot"),
+    priorRoot: h32(cp.priorRoot, "checkpoint.priorRoot"),
+    blake3SmtRoot: h32(cp.blake3SmtRoot, "checkpoint.blake3SmtRoot"),
+    signerKeyId: h32(cp.keyIdHex, "checkpoint.keyIdHex"),
+  };
+  for (const v of Object.values(fields)) if (typeof v === "string") return v;
+  const index = decimal(w.recordIndex);
+  const size = decimal(cp.size);
+  const signedAt = decimal(cp.signedAtUnix);
+  if (index === null) return "recordIndex is not a decimal integer string";
+  if (size === null) return "checkpoint.size is not a decimal integer string";
+  if (signedAt === null) return "checkpoint.signedAtUnix is not a decimal integer string";
+  if (!Array.isArray(w.recordSiblings) || !Array.isArray(w.recordBits)) {
+    return "recordSiblings and recordBits must be arrays";
+  }
+  const siblings: Uint8Array[] = [];
+  for (const s of w.recordSiblings) {
+    const bytes = typeof s === "string" ? hexToBytes(s, 32) : null;
+    if (!bytes) return "a recordSiblings entry is not 64 lowercase hex characters";
+    siblings.push(bytes);
+  }
+  const signature = typeof cp.signatureHex === "string" ? hexToBytes(cp.signatureHex) : null;
+  if (!signature) return "checkpoint.signatureHex is not lowercase hex";
+  const f = fields as Record<keyof typeof fields, Uint8Array>;
+  return {
+    checkpoint: {
+      shardId: cp.shardId,
+      snapshotRoot: f.snapshotRoot,
+      size,
+      signedAtUnix: signedAt,
+      priorRoot: f.priorRoot,
+      blake3SmtRoot: f.blake3SmtRoot,
+    },
+    contentHash: f.contentHash,
+    originalRoot: f.originalRoot,
+    recordLeaf: f.recordLeaf,
+    index,
+    siblings,
+    bits: w.recordBits,
+    signerKeyId: f.signerKeyId,
+    signature,
+  };
+}
+
 /**
- * Verify a record's existence offline, against anchors rather than a verdict.
+ * Verify a record's existence offline, against a key rather than a verdict.
  *
- * Pass `authority` to pin an out-of-band key, which skips the self-reported
- * set entirely — the only mode in which the result is evidence about an
- * untrusted node rather than about its internal consistency.
+ * Checks, in order: the evidence is a format-3 SLH-DSA checkpoint for the
+ * record's own shard; every field decodes strictly; the leaf recomputed from
+ * `contentHash` and `originalRoot` is the evidence's leaf; a trusted key
+ * carries the checkpoint's key ID (and, when it has a window, covers the
+ * checkpoint's signing time); then the path and the signature
+ * (`verifyRecord`, producer reason codes).
  *
- * An anchor is tried only if its role and window admit the witness's signing
- * time; the witness must then verify under it by the full `verifySnapshot`
- * check. Where several anchors are in window (a rotation overlap) any one
- * verifying is enough, and the first failure's reason is reported if none do.
+ * Pass `publicKeyHex` to pin an out-of-band key, which skips the node's
+ * self-reported set entirely — the only mode in which the result is evidence
+ * about an untrusted node rather than about its internal consistency.
  */
 export async function verifyRecordExistence(
   witness: MonitorProofResponse,
-  options: { authority?: TrustPubKeyWire } = {},
+  options: { publicKeyHex?: string } = {},
 ): Promise<RecordExistenceResult> {
-  const serverReportsValid = witness.serverReportsValid;
+  const serverReportsValid = witness.serverReportsValid === true;
+  const selfReported = options.publicKeyHex === undefined;
   const outcome = (
-    valid: boolean,
     reason: ExistenceFailureReason | null,
     detail: string,
-    verifiedUnder: TrustPubKeyWire | null,
-    selfReported: boolean,
+    verifiedUnder: VerifiedKey | null = null,
   ): RecordExistenceResult => ({
-    valid,
+    valid: reason === null,
     reason,
     detail,
     verifiedUnder,
@@ -196,98 +267,98 @@ export async function verifyRecordExistence(
     serverReportsValid,
   });
 
-  let candidates: CheckpointAuthorityEntry[];
-  let selfReported: boolean;
+  const cp = witness.checkpoint;
+  if (!cp || cp.formatVersion !== CHECKPOINT_FORMAT_VERSION || cp.pqSuite !== PQ_SUITE) {
+    return outcome(
+      "unsupported-checkpoint",
+      `this client verifies format ${CHECKPOINT_FORMAT_VERSION} ${PQ_SUITE} checkpoints; ` +
+        "Poseidon-era evidence predates the BLAKE3 snapshot tree and cannot be verified",
+    );
+  }
+  if (cp.shardId !== witness.shardId) {
+    return outcome(
+      "shard-mismatch",
+      `the record is in shard "${witness.shardId}" but the checkpoint signs shard "${cp.shardId}"`,
+    );
+  }
+  const ev = decode(witness);
+  if (typeof ev === "string") return outcome("malformed-field", ev);
+  const leaf = leafHash(ev.contentHash, ev.originalRoot);
+  if (bytesToHex(leaf) !== witness.recordLeaf) {
+    return outcome(
+      "leaf-mismatch",
+      "the evidence's leaf is not BLAKE3(OLY:SNAP:LEAF:V1, contentHash, originalRoot)",
+    );
+  }
 
-  if (options.authority) {
+  let candidates: CheckpointAuthorityEntry[];
+  if (options.publicKeyHex !== undefined) {
+    const pk = hexToBytes(options.publicKeyHex.trim().toLowerCase());
+    if (!pk) return outcome("malformed-field", "the pinned public key is not hex");
     // An out-of-band key carries no window: the auditor pinned it deliberately.
     candidates = [
       {
-        pubkey: options.authority,
-        role: CHECKPOINT_AUTHORITY_ROLE,
+        keyIdHex: bytesToHex(keyId(pk)),
+        publicKeyHex: bytesToHex(pk),
+        source: "pinned",
         validFrom: null,
         validUntil: null,
       },
     ];
-    selfReported = false;
   } else {
     const anchors = await getCheckpointAuthorities();
-    // Derived from provenance, not from `anchors.selfReported`: a key fetched
-    // from the audited node is self-reported by construction, and forwarding
-    // the node's flag would let it claim otherwise and have the UI print
-    // "anchor pinned out-of-band" over a key the node chose.
-    selfReported = true;
     if (anchors.windowBounds !== WINDOW_BOUNDS_INCLUSIVE) {
       return outcome(
-        false,
         "unknown-window-bounds",
         `server declares windowBounds "${anchors.windowBounds}"; this client only ` +
           `understands "${WINDOW_BOUNDS_INCLUSIVE}" and will not guess the convention`,
-        null,
-        selfReported,
       );
     }
-    if (anchors.entries.length === 0) {
-      return outcome(
-        false,
-        "no-authorities",
-        "the node served no trust anchors",
-        null,
-        selfReported,
-      );
+    if (anchors.suite !== PQ_SUITE || anchors.entries.length === 0) {
+      return outcome("no-authorities", `the node served no ${PQ_SUITE} checkpoint key`);
     }
     candidates = anchors.entries;
   }
 
-  // Normalise exactly as `verifySnapshot` does (`snapshot.signedAtUnix ?? null`).
-  // `signedAtUnix` is optional on the wire, and if the window check treated a
-  // missing field differently from an explicit `null` it could admit an anchor
-  // under one signing domain while the signature was checked under the other.
-  const signedAt = witness.signedAtUnix ?? null;
-
-  const inWindow = candidates.filter((e) => coversSigningTime(e, signedAt));
-  if (inWindow.length === 0) {
+  // The key ID is recomputed from the key, never taken from the entry's label.
+  const byId = candidates.find((e) => {
+    const pk = hexToBytes(e.publicKeyHex, 64);
+    return pk !== null && bytesToHex(keyId(pk)) === cp.keyIdHex;
+  });
+  if (!byId) {
     return outcome(
-      false,
-      "no-authority-in-window",
-      signedAt === null
-        ? "the snapshot is a legacy V1 row with no signing time, and no unbounded anchor covers it"
-        : `no ${CHECKPOINT_AUTHORITY_ROLE} anchor is valid at signing time ${signedAt}`,
-      null,
-      selfReported,
+      "no-key-for-signer",
+      `no trusted key has key ID ${cp.keyIdHex}, the key that signed this checkpoint`,
     );
   }
-
-  let firstReason: SnapshotFailureReason | null = null;
-  let firstDetail: string | null = null;
-  for (const entry of inWindow) {
-    const result = verifySnapshot(
-      witness,
-      witness.contentHash,
-      witness.originalRoot,
-      entry.pubkey.x,
-      entry.pubkey.y,
+  if (!coversSigningTime(byId, ev.checkpoint.signedAtUnix)) {
+    return outcome(
+      "key-out-of-window",
+      `the key's window does not cover the checkpoint's signing time ${cp.signedAtUnix}`,
     );
-    if (result.valid) {
-      return outcome(
-        true,
-        null,
-        "the signed path folds to the attested root under an in-window anchor",
-        entry.pubkey,
-        selfReported,
-      );
-    }
-    if (firstReason === null) {
-      firstReason = result.reason;
-      firstDetail = result.detail;
-    }
   }
+  const publicKey = hexToBytes(byId.publicKeyHex, 64) as Uint8Array;
 
+  try {
+    verifyRecord(
+      ev.checkpoint,
+      ev.recordLeaf,
+      ev.siblings,
+      ev.bits,
+      ev.index,
+      publicKey,
+      ev.signerKeyId,
+      ev.signature,
+    );
+  } catch (e) {
+    if (e instanceof CheckpointV6Error) {
+      return outcome(e.code as ExistenceFailureReason, e.message);
+    }
+    return outcome("malformed-field", e instanceof Error ? e.message : String(e));
+  }
   return outcome(
-    false,
-    firstReason,
-    firstDetail ?? "the witness did not verify under any in-window anchor",
     null,
-    selfReported,
+    "the record's path folds to the checkpoint's signed root, and the SLH-DSA signature verifies",
+    { keyIdHex: cp.keyIdHex, publicKeyHex: byId.publicKeyHex },
   );
 }

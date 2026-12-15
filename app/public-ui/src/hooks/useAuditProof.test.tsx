@@ -2,10 +2,11 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // `verifyRecordExistence` is real throughout: path-evidence audits run the
-// actual offline verifier over a Rust-generated vector, with only `fetch`
+// actual offline verifier over Rust-generated vectors, with only `fetch`
 // stubbed.
 import { useAuditProof } from "./useAuditProof";
-import snapshotVectorsRaw from "../../../../verifiers/test_vectors/snapshot_vectors.json?raw";
+import treeVectorsRaw from "../../../../verifiers/test_vectors/snapshot_tree_vectors.json?raw";
+import v6VectorsRaw from "../../../../verifiers/test_vectors/checkpoint_v6_vectors.json?raw";
 
 /** The shape the retired `zk_bundle` route produced. */
 const LEGACY_BUNDLE = {
@@ -69,7 +70,7 @@ describe("useAuditProof", () => {
     const { result } = renderHook(() => useAuditProof());
     act(() => result.current.onBundleText(JSON.stringify({ hello: "world" })));
     expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/pathElementsHex/);
+    expect(result.current.error).toMatch(/recordSiblings/);
   });
 
   it("onBundleText empty input resets state to INITIAL", () => {
@@ -83,7 +84,9 @@ describe("useAuditProof", () => {
     const { result } = renderHook(() => useAuditProof());
     act(() => result.current.onBundleText("not-json"));
     expect(result.current.stage).toBe("error");
-    expect(result.current.error).toBeTruthy();
+    // The parser's own message, not one of the evidence-shape refusals.
+    expect(result.current.error).toMatch(/not valid JSON/);
+    expect(result.current.witness).toBeNull();
   });
 
   it("audit short-circuits when no evidence is loaded", async () => {
@@ -99,44 +102,59 @@ describe("useAuditProof", () => {
   });
 });
 
-describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
-  interface SnapshotVector {
-    name: string;
-    content_hash: string;
-    original_root: string;
+describe("useAuditProof with path evidence (ADR-0048 step 4)", () => {
+  const B = JSON.parse(v6VectorsRaw).base as {
+    shard_id: string;
     snapshot_root: string;
-    snapshot_index: number;
-    snapshot_size: number;
-    path_elements_hex: string[];
-    path_indices: number[];
-    signature_r8x: string;
-    signature_r8y: string;
-    signature_s: string;
-    signed_at_unix: number | null;
-  }
-  const fixture = JSON.parse(snapshotVectorsRaw) as {
-    authority_pubkey_x: string;
-    authority_pubkey_y: string;
-    vectors: SnapshotVector[];
+    size: number;
+    signed_at_unix: number;
+    prior_root: string;
+    blake3_smt_root: string;
+    key_id: string;
+    signature: string;
+    trusted_public_key: string;
+    record_leaf: string;
+    record_index: number;
+    record_siblings: string[];
+    record_bits: number[];
   };
-  const V = fixture.vectors.find((c) => c.name === "v2_timestamped")!;
+  // Record index 1 of the same size-5 tree, with its content hash and root.
+  const R = (
+    JSON.parse(treeVectorsRaw) as {
+      trees: {
+        root: string;
+        paths: { index: number; content_hash: string; original_root: string }[];
+      }[];
+    }
+  ).trees
+    .find((t) => t.root === B.snapshot_root)!
+    .paths.find((p) => p.index === B.record_index)!;
 
   /** The witness exactly as DOWNLOAD_PATH_EVIDENCE saves it. */
   const witness = () => ({
-    contentHash: V.content_hash,
+    contentHash: R.content_hash,
     proofId: "p1",
-    shardId: "files",
-    originalRoot: V.original_root,
-    snapshotRoot: V.snapshot_root,
-    snapshotIndex: V.snapshot_index,
-    snapshotSize: V.snapshot_size,
-    pathElementsHex: [...V.path_elements_hex],
-    pathIndices: [...V.path_indices],
-    signatureR8x: V.signature_r8x,
-    signatureR8y: V.signature_r8y,
-    signatureS: V.signature_s,
-    signedAtUnix: V.signed_at_unix,
+    shardId: B.shard_id,
+    originalRoot: R.original_root,
+    recordLeaf: B.record_leaf,
+    recordIndex: String(B.record_index),
+    recordSiblings: [...B.record_siblings],
+    recordBits: [...B.record_bits],
+    checkpoint: {
+      checkpointId: "1",
+      formatVersion: "3",
+      shardId: B.shard_id,
+      snapshotRoot: B.snapshot_root,
+      size: String(B.size),
+      signedAtUnix: String(B.signed_at_unix),
+      priorRoot: B.prior_root,
+      blake3SmtRoot: B.blake3_smt_root,
+      pqSuite: "slh-dsa-sha2-256s",
+      keyIdHex: B.key_id,
+      signatureHex: B.signature,
+    },
     serverReportsValid: true,
+    anchoring: "unanchored",
   });
 
   function stubAnchors() {
@@ -145,13 +163,14 @@ describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
       vi.fn().mockResolvedValue(
         new Response(
           JSON.stringify({
-            role: "checkpoint_authority",
+            suite: "slh-dsa-sha2-256s",
             windowBounds: "inclusive",
             selfReported: true,
             entries: [
               {
-                pubkey: { x: fixture.authority_pubkey_x, y: fixture.authority_pubkey_y },
-                role: "checkpoint_authority",
+                keyIdHex: B.key_id,
+                publicKeyHex: B.trusted_public_key,
+                source: "pinned",
                 validFrom: null,
                 validUntil: null,
               },
@@ -173,7 +192,7 @@ describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
       await result.current.onBundleFile(asFile(witness(), "evidence.json"));
     });
     expect(result.current.stage).toBe("ready");
-    expect(result.current.witness?.contentHash).toBe(V.content_hash);
+    expect(result.current.witness?.contentHash).toBe(R.content_hash);
   });
 
   it("verifies the witness offline and never calls /zk/verify", async () => {
@@ -196,8 +215,8 @@ describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
     const tampered = witness();
     // Flip the first sibling's last hex digit: still well-formed hex, but the
     // path no longer folds to the signed root.
-    const first = tampered.pathElementsHex[0]!;
-    tampered.pathElementsHex[0] = first.slice(0, -1) + (first.endsWith("0") ? "1" : "0");
+    const first = tampered.recordSiblings[0]!;
+    tampered.recordSiblings[0] = first.slice(0, -1) + (first.endsWith("0") ? "1" : "0");
     const { result } = renderHook(() => useAuditProof());
     act(() => result.current.onBundleText(JSON.stringify(tampered)));
     await act(async () => {
@@ -206,7 +225,7 @@ describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
     await waitFor(() => expect(result.current.stage).toBe("done"));
     expect(result.current.witness?.serverReportsValid).toBe(true);
     expect(result.current.existence?.valid).toBe(false);
-    expect(result.current.existence?.reason).toBe("root-mismatch");
+    expect(result.current.existence?.reason).toBe("record:root_mismatch");
   });
 
   it("reset returns to the initial state", () => {
@@ -219,13 +238,26 @@ describe("useAuditProof with path evidence (ADR-0045 step 4)", () => {
   });
 
   it("rejects path evidence missing a signature field with a clear error", () => {
-    const partial: Partial<ReturnType<typeof witness>> = witness();
-    delete partial.signatureS;
+    const partial = witness();
+    const { signatureHex: _dropped, ...checkpoint } = partial.checkpoint;
+    void _dropped;
+    const evidence = { ...partial, checkpoint };
     const { result } = renderHook(() => useAuditProof());
-    act(() => result.current.onBundleText(JSON.stringify(partial)));
+    act(() => result.current.onBundleText(JSON.stringify(evidence)));
     expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/signatureS/);
+    expect(result.current.error).toMatch(/checkpoint\.signatureHex/);
     expect(result.current.witness).toBeNull();
+  });
+
+  it("refuses Poseidon-era path evidence by name", () => {
+    const { result } = renderHook(() => useAuditProof());
+    act(() =>
+      result.current.onBundleText(
+        JSON.stringify({ contentHash: "ab".repeat(32), pathElementsHex: [], pathIndices: [] }),
+      ),
+    );
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/predates the BLAKE3 snapshot tree/);
   });
 
   it("a rejected replacement paste clears the previous evidence's verdict", async () => {

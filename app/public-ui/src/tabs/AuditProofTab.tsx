@@ -146,7 +146,7 @@ export default function AuditProofTab({
               textAlign: "center",
             }}
           >
-            PATH_EVIDENCE · SNAPSHOT_INDEX {witness.snapshotIndex} OF {witness.snapshotSize}
+            PATH_EVIDENCE · RECORD_INDEX {witness.recordIndex} OF {witness.checkpoint.size}
           </div>
         )}
       </div>
@@ -164,7 +164,7 @@ export default function AuditProofTab({
           PASTE_RAW_JSON
         </summary>
         <textarea
-          placeholder='{"contentHash":"…","pathElementsHex":["…"],"pathIndices":[0],"signatureS":"…"}'
+          placeholder='{"contentHash":"…","recordSiblings":["…"],"recordBits":[0],"checkpoint":{…}}'
           onChange={(e) => onBundleText(e.target.value)}
           rows={6}
           style={{
@@ -208,7 +208,7 @@ export default function AuditProofTab({
             }}
             title={
               existence.valid
-                ? "This browser folded the depth-20 path to the snapshot root and checked the Baby Jubjub snapshot signature under a checkpoint-authority anchor. No Groth16 proof and no server verdict was used. A self-reported anchor is only as trustworthy as the node that served it: pin the key out-of-band for evidence about an untrusted node."
+                ? "This browser recomputed the record's leaf, folded its BLAKE3 path to the checkpoint's signed root and checked the checkpoint's SLH-DSA signature under a trusted checkpoint key. No Groth16 proof and no server verdict was used. A self-reported anchor is only as trustworthy as the node that served it: pin the key out-of-band for evidence about an untrusted node."
                 : `Path verification failed: ${existence.detail}`
             }
           >

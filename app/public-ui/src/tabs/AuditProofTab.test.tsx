@@ -40,7 +40,7 @@ describe("<AuditProofTab>", () => {
     const { props } = setup();
     // userEvent.type treats `{` as a keyboard descriptor opener — use
     // fireEvent.change for the textarea-paste path instead.
-    fireEvent.change(screen.getByPlaceholderText(/pathElementsHex/), {
+    fireEvent.change(screen.getByPlaceholderText(/recordSiblings/), {
       target: { value: '{"circuit":"document_existence"}' },
     });
     expect(props.onBundleText).toHaveBeenCalledWith('{"circuit":"document_existence"}');
@@ -74,21 +74,29 @@ describe("<AuditProofTab>", () => {
     proofId: "p1",
     shardId: "files",
     originalRoot: "or",
-    snapshotRoot: "sr",
-    snapshotIndex: 3,
-    snapshotSize: 8,
-    pathElementsHex: [],
-    pathIndices: [],
-    signatureR8x: "x",
-    signatureR8y: "y",
-    signatureS: "s",
-    signedAtUnix: 1,
+    recordLeaf: "rl",
+    recordIndex: "3",
+    recordSiblings: [],
+    recordBits: [],
+    checkpoint: {
+      checkpointId: "1",
+      formatVersion: "3",
+      shardId: "files",
+      snapshotRoot: "sr",
+      size: "8",
+      signedAtUnix: "1",
+      priorRoot: "pr",
+      blake3SmtRoot: "smt",
+      pqSuite: "slh-dsa-sha2-256s",
+      keyIdHex: "kid",
+      signatureHex: "sig",
+    },
     serverReportsValid: true,
   };
 
   it("labels loaded path evidence and offers AUDIT_PATH", () => {
     setup({ stage: "ready", witness: WITNESS });
-    expect(screen.getByText(/PATH_EVIDENCE · SNAPSHOT_INDEX 3 OF 8/)).toBeInTheDocument();
+    expect(screen.getByText(/PATH_EVIDENCE · RECORD_INDEX 3 OF 8/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "AUDIT_PATH" })).toBeEnabled();
     // Path evidence is not a Groth16 proof: no circuit or proof-math UI is shown.
     expect(screen.queryByText(/PROOF_MATH|CIRCUIT_/)).not.toBeInTheDocument();
@@ -102,7 +110,7 @@ describe("<AuditProofTab>", () => {
         valid: true,
         reason: null,
         detail: "ok",
-        verifiedUnder: { x: "1", y: "2" },
+        verifiedUnder: { keyIdHex: "kid", publicKeyHex: "pk" },
         anchorWasSelfReported: true,
         serverReportsValid: true,
       },
@@ -118,14 +126,14 @@ describe("<AuditProofTab>", () => {
       witness: WITNESS,
       existence: {
         valid: false,
-        reason: "root-mismatch",
+        reason: "record:root_mismatch",
         detail: "path does not fold to the signed root",
         verifiedUnder: null,
         anchorWasSelfReported: true,
         serverReportsValid: true,
       },
     });
-    expect(screen.getByText(/PATH_UNVERIFIED — root-mismatch/)).toBeInTheDocument();
+    expect(screen.getByText(/PATH_UNVERIFIED — record:root_mismatch/)).toBeInTheDocument();
     expect(screen.queryByText(/PATH_VERIFIED_OFFLINE/)).not.toBeInTheDocument();
   });
 });
