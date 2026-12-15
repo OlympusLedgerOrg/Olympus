@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! OS-keychain service naming shared by the IPC commands and bootstrap.
+//! OS-keychain service naming for the IPC commands.
 //!
 //! The service name includes the Tauri app identifier, so a test build with an
 //! overridden identifier (for example `io.olympus.ledger.tjcheck`) gets its own
 //! keychain namespace and cannot read, overwrite or delete the real app's
 //! entries.
-
-pub(crate) const BJJ_KEYCHAIN_ACCOUNT: &str = "bjj_authority_key";
 
 /// Keychain service for one app identifier.
 pub(crate) fn service_for_identifier(identifier: &str) -> String {

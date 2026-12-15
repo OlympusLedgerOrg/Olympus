@@ -7,10 +7,10 @@
 //! The one exception is the build-time [`ReleaseChannel`]: a `preview` build
 //! resolves an *absent or unparseable* `OLYMPUS_ENV` to the distinct
 //! [`EnvironmentMode::Preview`] mode instead of production. Preview may start
-//! without the four production secrets so a downloaded installer can be
+//! without the three production secrets so a downloaded installer can be
 //! double-clicked, but it is **not** development: every security gate that
-//! development relaxes (dev key derivation, the plaintext `bjj_private_dev`
-//! column, signed-admin enforcement, unverified Rekor receipts, trust
+//! development relaxes (dev key derivation from the `node_dev_seed`
+//! development seed, signed-admin enforcement, unverified Rekor receipts, trust
 //! fallback) stays enforced. Only an explicit `development`/`dev`/`test`
 //! value relaxes those gates, on every channel. An **explicit**
 //! `OLYMPUS_ENV=production` is production on every channel.
@@ -44,10 +44,10 @@ impl ReleaseChannel {
     /// `Preview` resolves to the distinct preview mode. A preview installer
     /// is downloaded and double-clicked by people who will never set an
     /// environment variable, and under the stable default that process
-    /// `exit(2)`s at the four-secret preflight before Axum binds — no window,
+    /// `exit(2)`s at the three-secret preflight before Axum binds — no window,
     /// no error surface. Preview therefore waives only the *presence*
     /// requirement for those secrets at preflight; it does not become
-    /// development. Dev key derivation, the plaintext dev-secret column,
+    /// development. Dev key derivation from the development seed,
     /// signed-admin relaxation, unverified Rekor receipts and trust fallback
     /// all remain production-enforced (see
     /// [`EnvironmentMode::enforces_production_gates`]), and features whose
@@ -112,9 +112,9 @@ impl EnvironmentMode {
         matches!(self, EnvironmentMode::Production | EnvironmentMode::Preview)
     }
 
-    /// True when development fallbacks (BJJ-derived credential/ingest/blind
-    /// keys, the plaintext `bjj_private_dev` column, unverified Rekor
-    /// receipts, trust fallback) may be used. Explicit development/test
+    /// True when development fallbacks (credential/redaction/ingest/blind
+    /// keys derived from the `node_dev_seed` development seed, unverified
+    /// Rekor receipts, trust fallback) may be used. Explicit development/test
     /// only — never preview, never an absent or unrecognised value.
     pub(crate) const fn allows_development_fallbacks(self) -> bool {
         matches!(self, EnvironmentMode::Development | EnvironmentMode::Test)
@@ -342,7 +342,7 @@ mod tests {
     }
 
     /// The whole point of the channel: with no environment at all, a preview
-    /// build starts instead of exiting 2 at the four-secret gate — but it
+    /// build starts instead of exiting 2 at the three-secret gate — but it
     /// resolves to the distinct preview mode, never development. Production
     /// gates stay enforced and development fallbacks stay refused; only the
     /// secret-presence preflight is waived (asserted in startup tests).

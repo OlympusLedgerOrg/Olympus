@@ -76,14 +76,6 @@ pub struct TestHarness {
     pub api_key: String,
     /// Operator-only key, sent in the `x-admin-key` header.
     pub admin_key: String,
-    /// The bootstrapped BJJ authority private key — needed by tests that
-    /// must produce a checkpoint synchronously (`anchoring::own_checkpoint::
-    /// build_and_persist`) rather than wait on the anchor cron's real
-    /// interval (e.g. `tests/api_db/monitor.rs`).
-    pub bjj_authority_key: [u8; 32],
-    /// The bootstrapped BJJ authority public key, paired with
-    /// [`Self::bjj_authority_key`].
-    pub bjj_authority_pubkey: olympus_tauri_lib::zk::witness::baby_jubjub::BabyJubJubPubKey,
     /// Async client. Built without a runtime (reqwest only needs one when
     /// a request is actually awaited), so each test's own runtime drives
     /// its outbound calls.
@@ -162,14 +154,7 @@ pub async fn boot() -> &'static TestHarness {
 }
 
 fn boot_blocking() -> TestHarness {
-    let (ready_tx, ready_rx) = mpsc::channel::<(
-        SocketAddr,
-        String,
-        String,
-        String,
-        [u8; 32],
-        olympus_tauri_lib::zk::witness::baby_jubjub::BabyJubJubPubKey,
-    )>();
+    let (ready_tx, ready_rx) = mpsc::channel::<(SocketAddr, String, String, String)>();
 
     std::thread::Builder::new()
         .name("olympus-test-server".into())
@@ -190,18 +175,9 @@ fn boot_blocking() -> TestHarness {
                     database_url,
                     api_key,
                     admin_key,
-                    bjj_authority_key,
-                    bjj_authority_pubkey,
                 } = init().await;
                 ready_tx
-                    .send((
-                        addr,
-                        database_url,
-                        api_key,
-                        admin_key,
-                        bjj_authority_key,
-                        bjj_authority_pubkey,
-                    ))
+                    .send((addr, database_url, api_key, admin_key))
                     .expect("send server-ready signal");
                 // Park this runtime forever. The per-test `#[tokio::test]`
                 // runtimes come and go; this one — and everything it owns —
@@ -211,18 +187,15 @@ fn boot_blocking() -> TestHarness {
         })
         .expect("spawn dedicated test-server thread");
 
-    let (addr, database_url, api_key, admin_key, bjj_authority_key, bjj_authority_pubkey) =
-        ready_rx
-            .recv()
-            .expect("dedicated server thread failed during init");
+    let (addr, database_url, api_key, admin_key) = ready_rx
+        .recv()
+        .expect("dedicated server thread failed during init");
 
     TestHarness {
         addr,
         database_url,
         api_key,
         admin_key,
-        bjj_authority_key,
-        bjj_authority_pubkey,
         // `pool_max_idle_per_host(0)` is load-bearing: this one client is
         // shared across every `#[tokio::test]`, and each test runs on its
         // OWN current-thread runtime that is dropped when the test returns.
@@ -250,8 +223,6 @@ struct Booted {
     database_url: String,
     api_key: String,
     admin_key: String,
-    bjj_authority_key: [u8; 32],
-    bjj_authority_pubkey: olympus_tauri_lib::zk::witness::baby_jubjub::BabyJubJubPubKey,
 }
 
 async fn init() -> Booted {
@@ -263,10 +234,6 @@ async fn init() -> Booted {
     // (required secrets, placeholder-credential refusal). Force
     // dev mode regardless of what the operator may have set in their shell.
     std::env::set_var("OLYMPUS_ENV", "test");
-    // Keep bootstrap on the "generate a fresh BJJ authority key" path —
-    // ignoring any operator-supplied key lets tests stay deterministic
-    // about what's in `account_signing_keys` at boot.
-    std::env::remove_var("OLYMPUS_BJJ_AUTHORITY_KEY");
     // Force an ephemeral Axum port. CLAUDE.md notes tests historically
     // pinned `OLYMPUS_API_PORT=3737`; if that's set in the shell, every
     // parallel test binary would fight over the one port. Unsetting it
@@ -294,24 +261,23 @@ async fn init() -> Booted {
     let database_url = pg.full_db_uri("olympus");
     let pool = open_pool_and_migrate(&pg).await;
 
-    let bootstrap_result = bootstrap::run(&pool, None)
+    let bootstrap_result = bootstrap::run(&pool)
         .await
         .expect("bootstrap should succeed against a fresh DB");
 
     let mut state = AppState::new(Some(pool));
-    state.bjj_authority_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new(
-        bootstrap_result.bjj_authority_key,
-    )));
-    state.bjj_authority_pubkey = Some(bootstrap_result.bjj_authority_pubkey);
+    state.dev_seed = bootstrap_result
+        .dev_seed
+        .map(|seed| std::sync::Arc::new(zeroize::Zeroizing::new(seed)));
     state.credential_pq_key = bootstrap_result.credential_pq_key.clone();
     // Mirrors `startup/` / bin/olympus-server.rs: without this, every
     // redactable upload (any valid-UTF-8 text, PDF, or OOXML body —
     // `zk::segment::detect_format`) 503s under `requires_redaction_blind_secret`
     // because `AppState::new` defaults `redaction_blind_secret` to `None`, and
     // `OLYMPUS_ENV=test` above never gets a chance to fall back to the
-    // BJJ-derived dev secret unless this is wired up explicitly.
+    // seed-derived dev secret unless this is wired up explicitly.
     state.redaction_blind_secret =
-        state::resolve_redaction_blind_secret(state::secret_bytes(&state.bjj_authority_key));
+        state::resolve_redaction_blind_secret(state::secret_bytes(&state.dev_seed));
 
     let addr = server::start(state)
         .await
@@ -356,8 +322,6 @@ async fn init() -> Booted {
         database_url,
         api_key,
         admin_key: admin_key.to_owned(),
-        bjj_authority_key: bootstrap_result.bjj_authority_key,
-        bjj_authority_pubkey: bootstrap_result.bjj_authority_pubkey,
     }
 }
 

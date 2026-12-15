@@ -82,7 +82,6 @@
   "key_env_vars": {
     "OLYMPUS_API_PORT": "HTTP port for embedded Axum server",
     "OLYMPUS_INGEST_SIGNING_KEY": "persistent Ed25519 key (or OLYMPUS_DEV_SIGNING_KEY=true for dev auto-gen)",
-    "OLYMPUS_BJJ_AUTHORITY_KEY": "persistent Baby Jubjub authority key (32-byte hex)",
     "OLYMPUS_ENV": "set to 'production' to enforce strict runtime-configuration checks (exit 2 on failure)",
     "DATABASE_URL": "external PostgreSQL URL (skips pg_embed when set)",
     "OLYMPUS_DEV_ALLOW_SINGLE_DATABASE_URL": "true = reuse DATABASE_URL for migrations (dev/CI only)",

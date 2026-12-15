@@ -76,12 +76,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renderer_keychain_account_is_fixed_and_separate_from_authority_material() {
+    fn renderer_keychain_account_is_fixed() {
         assert_eq!(API_KEYCHAIN_ACCOUNT, "api_key");
-        assert_ne!(
-            API_KEYCHAIN_ACCOUNT,
-            crate::keychain_service::BJJ_KEYCHAIN_ACCOUNT
-        );
     }
 
     #[test]
