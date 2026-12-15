@@ -81,14 +81,15 @@ pub mod request_envelope;
 #[cfg(feature = "trust-list")]
 pub mod trust_list;
 
-/// ADR-0041 serde JSON **storage** representation for trust-list snapshots
-/// and signed transition files. Storage only: the snapshot digest is always
-/// recomputed from `trust_list::canonical_snapshot_body` over the decoded
-/// value, never taken from JSON bytes — see the module docs. Gated on its
-/// own feature so the base `trust-list` feature keeps pulling no
-/// dependencies.
+/// ADR-0041 amendment 1 trust-list approvals: SLH-DSA-SHA2-256s signatures
+/// over the V2 approval messages, with the shared quorum counting rules.
+#[cfg(all(feature = "trust-list", feature = "slh-dsa"))]
+pub mod trust_approval;
+
+/// Storage form of V2 (post-quantum) trust-list snapshots and transition
+/// files (ADR-0041 amendment 1).
 #[cfg(feature = "trust-list-wire")]
-pub mod trust_wire;
+pub mod trust_wire_v2;
 
 /// Canonical container writers shared by the redaction producer and the
 /// conformance-vector generator (audit V6 `I-01`).
