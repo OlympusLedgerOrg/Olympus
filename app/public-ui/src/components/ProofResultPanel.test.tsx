@@ -9,7 +9,7 @@ vi.mock("../lib/api", async () => {
     getMonitorProof: vi.fn(),
   };
 });
-// Spy on the real download so the DOWNLOAD_BUNDLE test still exercises it.
+// Spy on the real download so the DOWNLOAD_PATH_EVIDENCE tests still exercise it.
 vi.mock("../lib/download", async () => {
   const actual = await vi.importActual<typeof import("../lib/download")>("../lib/download");
   return { downloadBlob: vi.fn(actual.downloadBlob) };
@@ -33,10 +33,15 @@ const BASE_RAW: Record<string, unknown> = {
   proof_id: "pid-1",
   record_id: "rec-1",
   shard_id: "shard-7",
-  merkle_root: "root-bb",
-  merkle_proof_valid: true,
+  record_type: "file",
   ledger_entry_hash: "leh-cc",
   timestamp: "2026-05-28T00:00:00Z",
+  issuer: "Olympus",
+  snapshot_root: "root-bb",
+  snapshot_index: 4,
+  snapshot_size: 5,
+  evidence: `/ingest/records/hash/${VALID_HASH}/inclusion`,
+  is_redacted: false,
 };
 
 function makeVerdict(overrides: Partial<VerdictState> = {}): VerdictState {
@@ -63,12 +68,12 @@ afterEach(() => {
 });
 
 describe("<ProofResultPanel>", () => {
-  it("renders the verified verdict title + AWAITING / VALID badges", () => {
+  it("renders the verified verdict with the server's VERIFIED status", () => {
     render(<ProofResultPanel verdict={makeVerdict()} />);
     // The "BOOT_ART // GODMODE_BUILD" kicker tags the panel.
     expect(screen.getByText(/BOOT_ART/)).toBeInTheDocument();
-    // valid=true → MERKLE_PROOF badge = "VALID"
-    expect(screen.getByText("VALID")).toBeInTheDocument();
+    expect(screen.getByText("SERVER_STATUS")).toBeInTheDocument();
+    expect(screen.getByText("VERIFIED")).toBeInTheDocument();
   });
 
   it("renders the unknown verdict path with the PROOF_PENDING title", () => {
@@ -87,7 +92,9 @@ describe("<ProofResultPanel>", () => {
     expect(screen.getByText("rec-1")).toBeInTheDocument();
     expect(screen.getByText("shard-7")).toBeInTheDocument();
     expect(screen.getByText("root-bb")).toBeInTheDocument();
+    expect(screen.getByText("4 of 5")).toBeInTheDocument();
     expect(screen.getByText("leh-cc")).toBeInTheDocument();
+    expect(screen.queryByText(/POSEIDON|MERKLE_ROOT/)).not.toBeInTheDocument();
     expect(screen.getByText(VALID_HASH)).toBeInTheDocument();
   });
 
@@ -107,51 +114,34 @@ describe("<ProofResultPanel>", () => {
     expect(screen.getByText("ORIGINAL_HASH")).toBeInTheDocument();
   });
 
-  it("renders an INVALID merkle-proof badge when merkle_proof_valid=false", () => {
-    render(
-      <ProofResultPanel
-        verdict={makeVerdict({
-          raw: { ...BASE_RAW, merkle_proof_valid: false },
-        })}
-      />,
-    );
+  it("shows INVALID for a failed verdict and UNKNOWN otherwise", () => {
+    const { unmount } = render(<ProofResultPanel verdict={makeVerdict({ verdict: "failed" })} />);
     expect(screen.getByText("INVALID")).toBeInTheDocument();
-  });
-
-  it("renders an UNKNOWN merkle-proof badge when verdict is 'unknown' and merkle_proof_valid is missing", () => {
-    // normalizeResult derives merkle_proof_valid from the verdict when raw
-    // doesn't carry it: verified→true, failed→false, unknown→undefined.
-    // So the UNKNOWN badge needs verdict='unknown' to actually fire.
-    render(
-      <ProofResultPanel
-        verdict={makeVerdict({
-          verdict: "unknown",
-          raw: { ...BASE_RAW, merkle_proof_valid: undefined },
-        })}
-      />,
-    );
+    unmount();
+    render(<ProofResultPanel verdict={makeVerdict({ verdict: "unknown" })} />);
     expect(screen.getByText("UNKNOWN")).toBeInTheDocument();
   });
 
-  it("COPY_PROOF_JSON writes the bundle JSON to clipboard", async () => {
-    render(<ProofResultPanel verdict={makeVerdict()} />);
-    await userEvent.click(screen.getByRole("button", { name: /COPY_PROOF_JSON/i }));
-    expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
-    const written = vi.mocked(navigator.clipboard.writeText).mock.calls[0][0];
-    expect(JSON.parse(written).proof_id).toBe("pid-1");
+  it("omits the snapshot position for a Poseidon-era receipt", () => {
+    render(
+      <ProofResultPanel
+        verdict={makeVerdict({
+          raw: { ...BASE_RAW, snapshot_root: null, snapshot_index: null, snapshot_size: null },
+        })}
+      />,
+    );
+    expect(screen.queryByText("SNAPSHOT_POSITION")).not.toBeInTheDocument();
   });
 
-  it("DOWNLOAD_BUNDLE creates and revokes a blob URL", async () => {
-    const createObjectURL = vi.fn(() => "blob:fake");
-    const revokeObjectURL = vi.fn();
-    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectURL });
-    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
-
+  it("COPY_RECEIPT_JSON copies the server's receipt verbatim, with no self-made bundle", async () => {
     render(<ProofResultPanel verdict={makeVerdict()} />);
-    await userEvent.click(screen.getByRole("button", { name: /DOWNLOAD_BUNDLE/i }));
-    expect(createObjectURL).toHaveBeenCalled();
-    // revoke is queued via setTimeout(0) — wait for the next tick.
-    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake"));
+    await userEvent.click(screen.getByRole("button", { name: /COPY_RECEIPT_JSON/i }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
+    const written = vi.mocked(navigator.clipboard.writeText).mock.calls[0][0];
+    expect(JSON.parse(written)).toEqual(BASE_RAW);
+    // The retired olympus-proof-v1 bundle and its buttons are gone.
+    expect(screen.queryByRole("button", { name: /DOWNLOAD_BUNDLE/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /VIEW_MERKLE_PATH/i })).not.toBeInTheDocument();
   });
 
   it("DOWNLOAD_PATH_EVIDENCE is disabled when content_hash is absent", () => {

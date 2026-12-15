@@ -34,12 +34,16 @@ const HASH_RESP = {
   proof_id: "pid",
   record_id: "rid",
   shard_id: "shard-0",
+  record_type: "file",
   content_hash: VALID_HASH,
-  merkle_root: "root",
-  merkle_proof: { siblings: ["s1"] },
-  merkle_proof_valid: true,
   ledger_entry_hash: "leh",
   timestamp: "2026-05-28T00:00:00Z",
+  issuer: "Olympus",
+  snapshot_root: "sr",
+  snapshot_index: 0,
+  snapshot_size: 1,
+  evidence: `/ingest/records/hash/${VALID_HASH}/inclusion`,
+  is_redacted: false,
 };
 
 const PROOF_RESP_VERIFIED = {
@@ -50,8 +54,6 @@ const PROOF_RESP_VERIFIED = {
   snapshot_root: "sr",
   snapshot_index: 0,
   snapshot_size: 1,
-  merkle_proof_valid: true,
-  merkle_root: "root",
 };
 
 beforeEach(() => {
@@ -107,6 +109,11 @@ describe("useHashVerification", () => {
 
     await waitFor(() => expect(mockedVerifyHash).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(1));
+    // Only the hash and proof ID go to the server: it decides from its own rows.
+    expect(mockedVerifyProofBundle).toHaveBeenCalledWith({
+      proof_id: "pid",
+      content_hash: VALID_HASH,
+    });
     await waitFor(() =>
       expect(setVerdict).toHaveBeenCalledWith(
         expect.objectContaining({ verdict: "verified", displayHash: VALID_HASH }),
@@ -149,9 +156,12 @@ describe("useHashVerification", () => {
     act(() => result.current.submitHash(VALID_HASH));
 
     // Verdict from the GET path still posts; a recent-entry is logged using
-    // the GET-only verdict.
+    // the GET-only verdict, which a receipt alone never makes "verified".
     await waitFor(() => expect(mockedAddRecent).toHaveBeenCalled());
-    expect(mockedAddRecent.mock.calls.at(-1)![0]).toMatchObject({ hash: VALID_HASH });
+    expect(mockedAddRecent.mock.calls.at(-1)![0]).toMatchObject({
+      hash: VALID_HASH,
+      verdict: "unknown",
+    });
   });
 
   it("pasteHash reads from navigator.clipboard and trims the value into the hash input", async () => {

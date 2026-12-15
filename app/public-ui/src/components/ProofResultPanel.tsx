@@ -3,7 +3,6 @@ import type { Verdict, VerdictState } from "../lib/types";
 import CopyButton from "./CopyButton";
 import { ApiError, getMonitorProof } from "../lib/api";
 import { downloadBlob } from "../lib/download";
-import { blake3 } from "@noble/hashes/blake3.js";
 
 type VerificationResult = {
   content_hash?: string;
@@ -11,23 +10,15 @@ type VerificationResult = {
   proof_id?: string;
   record_id?: string;
   shard_id?: string;
-  merkle_root?: string;
-  merkle_proof_valid?: boolean;
   ledger_entry_hash?: string;
   committed_at?: string;
   timestamp?: string;
-  proof_json?: unknown;
-  merkle_proof?: unknown;
-  poseidon_root?: string;
-  merkle_path?: unknown[];
+  snapshot_root?: string;
+  snapshot_index?: number | null;
+  snapshot_size?: number | null;
   is_redacted?: boolean;
   original_hash?: string;
   record_type?: string;
-  signature?: string | Record<string, unknown> | null;
-  issuer?: string | null;
-  signature_public_key?: { x: string; y: string } | null;
-  leaf_index?: number | null;
-  snapshot_size?: number | null;
 };
 
 type ResultRow = {
@@ -40,8 +31,7 @@ const COPYABLE_FIELDS = new Set([
   "CONTENT_HASH_BLAKE3",
   "PROOF_ID",
   "RECORD_ID",
-  "MERKLE_ROOT",
-  "POSEIDON_ROOT",
+  "SNAPSHOT_ROOT_AT_INGEST",
   "LEDGER_ENTRY_HASH",
   "ORIGINAL_HASH",
 ]);
@@ -58,28 +48,12 @@ function asString(value: unknown): string | undefined {
   return undefined;
 }
 
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.keys(value as Record<string, unknown>)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${stableJson((value as Record<string, unknown>)[k])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 function detailValue(verdict: VerdictState, keyPattern: RegExp): string | undefined {
   return verdict.details.find((detail) => keyPattern.test(detail.key))?.value;
 }
 
 function normalizeResult(verdict: VerdictState): VerificationResult {
   const raw = asObject(verdict.raw);
-  const fallbackProofJson = raw.proof_json ?? (Object.keys(raw).length ? raw : undefined);
 
   return {
     content_hash:
@@ -93,18 +67,6 @@ function normalizeResult(verdict: VerdictState): VerificationResult {
     record_id:
       asString(raw.record_id) ?? asString(raw.recordId) ?? detailValue(verdict, /record\s*id/i),
     shard_id: asString(raw.shard_id) ?? asString(raw.shardId) ?? detailValue(verdict, /shard/i),
-    merkle_root:
-      asString(raw.merkle_root) ??
-      asString(raw.merkleRoot) ??
-      detailValue(verdict, /merkle\s*root|root/i),
-    merkle_proof_valid:
-      typeof raw.merkle_proof_valid === "boolean"
-        ? raw.merkle_proof_valid
-        : verdict.verdict === "verified"
-          ? true
-          : verdict.verdict === "failed"
-            ? false
-            : undefined,
     ledger_entry_hash:
       asString(raw.ledger_entry_hash) ??
       asString(raw.ledgerEntryHash) ??
@@ -115,24 +77,12 @@ function normalizeResult(verdict: VerdictState): VerificationResult {
       asString(raw.committedAt) ??
       detailValue(verdict, /committed|timestamp/i),
     timestamp: asString(raw.timestamp),
-    proof_json: fallbackProofJson ?? verdict,
-    merkle_proof: raw.merkle_proof ?? undefined,
-    poseidon_root: asString(raw.poseidon_root),
-    merkle_path: Array.isArray(raw.merkle_path) ? raw.merkle_path : undefined,
+    snapshot_root: asString(raw.snapshot_root),
+    snapshot_index: typeof raw.snapshot_index === "number" ? raw.snapshot_index : null,
+    snapshot_size: typeof raw.snapshot_size === "number" ? raw.snapshot_size : null,
     is_redacted: raw.is_redacted === true,
     original_hash: asString(raw.original_hash),
     record_type: asString(raw.record_type),
-    signature:
-      typeof raw.signature === "string" || (raw.signature && typeof raw.signature === "object")
-        ? (raw.signature as string | Record<string, unknown>)
-        : null,
-    issuer: asString(raw.issuer),
-    signature_public_key:
-      raw.signature_public_key && typeof raw.signature_public_key === "object"
-        ? (raw.signature_public_key as { x: string; y: string })
-        : null,
-    leaf_index: typeof raw.leaf_index === "number" ? raw.leaf_index : null,
-    snapshot_size: typeof raw.snapshot_size === "number" ? raw.snapshot_size : null,
   };
 }
 
@@ -142,7 +92,8 @@ function statusConfig(verdict: Verdict) {
       mode: "granted",
       icon: "✓",
       title: ">>> ACCESS_GRANTED",
-      subtitle: "Record exists on the ledger and the Merkle proof is cryptographically valid.",
+      subtitle:
+        "The server verified this record's path under its covering checkpoint and that checkpoint's SLH-DSA signature. Download the path evidence to check it yourself.",
       badge: "CRYPTOGRAPHICALLY_VALID",
     } as const;
   }
@@ -151,7 +102,8 @@ function statusConfig(verdict: Verdict) {
       mode: "denied",
       icon: "✗",
       title: ">>> ACCESS_DENIED",
-      subtitle: "Record was found, but the hash, proof, or Merkle path failed verification.",
+      subtitle:
+        "Record was found, but its stored evidence contradicts its checkpoint or the checkpoint signature failed.",
       badge: "PROOF_FAILED",
     } as const;
   }
@@ -213,72 +165,20 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
     }
   }
 
-  // Build a structured verification bundle for copy/download
-  const proofLabel =
-    result.merkle_proof_valid === true
-      ? "VALID"
-      : result.merkle_proof_valid === false
+  // The server's verdict, not a client check: DOWNLOAD_PATH_EVIDENCE plus the
+  // Audit Proof tab is the independent check.
+  const serverStatus =
+    verdict.verdict === "verified"
+      ? "VERIFIED"
+      : verdict.verdict === "failed"
         ? "INVALID"
         : "UNKNOWN";
-
-  const bundleWithoutHash = {
-    protocol: { name: "Olympus", network: "olympus-mainnet", schema: "olympus-proof-v1" },
-    authority: { id: "olympus-mainnet-authority-v1" },
-    version: "1.0",
-    algorithm: "blake3",
-    proof_id: result.proof_id,
-    record_id: result.record_id,
-    shard_id: result.shard_id,
-    content_hash: result.content_hash,
-    original_root: result.original_root ?? null,
-    merkle_root: result.merkle_root,
-    poseidon_root: result.poseidon_root ?? null,
-    ledger_entry_hash: result.ledger_entry_hash,
-    committed_at: committedAt,
-    merkle_proof: result.merkle_proof ?? {},
-    signature: result.signature ?? null,
-    // Exactly the inputs `olympus verify` re-folds in the ledger-snapshot
-    // digest (`ledger_snapshot::signing_digest_v2`). `signature.signed_at` is
-    // the V2 timestamp element; the legacy V1 digest omits it. Nothing else
-    // here — notably `ledger_entry_hash` — is authenticated, so keep this list
-    // to the digest's inputs.
-    signed_fields: [
-      "content_hash",
-      "merkle_root",
-      "original_root",
-      "tree.leaf_index",
-      "tree.tree_size",
-      "signature.signed_at",
-    ],
-    signature_public_key: result.signature_public_key ?? null,
-    issuer: result.issuer ?? "Olympus",
-    merkle_proof_valid: result.merkle_proof_valid ?? null,
-    record_type: result.record_type ?? "file",
-    is_redacted: result.is_redacted ?? false,
-    original_hash: result.original_hash ?? null,
-    canonicalization: { algorithm: "olympus-canonical-v1" },
-    tree: {
-      depth: 20,
-      leaf_index: result.leaf_index ?? null,
-      tree_size: result.snapshot_size ?? null,
-      hash_algorithm: "poseidon",
-    },
-    commitment: { type: "merkle_root", value: result.merkle_root ?? null },
-    verified_at: new Date().toISOString(),
-    summary: {
-      status: proofLabel,
-      message: "Content hash is included in the committed root and has a valid Olympus signature.",
-    },
-  };
-  const bundle = {
-    ...bundleWithoutHash,
-    bundle_hash: hex(blake3(new TextEncoder().encode(stableJson(bundleWithoutHash)))),
-  };
-  let proofJson: string;
+  // What COPY_RECEIPT_JSON copies: the server's response, verbatim.
+  let receiptJson: string;
   try {
-    proofJson = JSON.stringify(bundle, null, 2);
+    receiptJson = JSON.stringify(verdict.raw ?? {}, null, 2);
   } catch {
-    proofJson = JSON.stringify({ error: "proof_json not serializable" }, null, 2);
+    receiptJson = JSON.stringify({ error: "receipt not serializable" }, null, 2);
   }
 
   const rows: ResultRow[] = [
@@ -287,8 +187,15 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
     { label: "RECORD_ID", value: result.record_id, copyable: true },
     { label: "RECORD_TYPE", value: result.record_type ?? "file" },
     { label: "SHARD_ID", value: result.shard_id ?? "files" },
-    { label: "MERKLE_ROOT", value: result.merkle_root, copyable: true },
-    { label: "POSEIDON_ROOT", value: result.poseidon_root, copyable: true },
+    { label: "SNAPSHOT_ROOT_AT_INGEST", value: result.snapshot_root, copyable: true },
+    ...(result.snapshot_index != null && result.snapshot_size != null
+      ? [
+          {
+            label: "SNAPSHOT_POSITION",
+            value: `${result.snapshot_index} of ${result.snapshot_size}`,
+          },
+        ]
+      : []),
     { label: "LEDGER_ENTRY_HASH", value: result.ledger_entry_hash, copyable: true },
     { label: "COMMITTED", value: committedAt },
     ...(result.original_hash
@@ -341,35 +248,14 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
             ))}
 
             <div className="proof-field proof-field-inline">
-              <div className="proof-field-label">MERKLE_PROOF</div>
-              <span className="proof-merkle-badge">{proofLabel}</span>
+              <div className="proof-field-label">SERVER_STATUS</div>
+              <span className="proof-merkle-badge">{serverStatus}</span>
             </div>
           </div>
 
           <div className="proof-result-actions">
-            <button type="button" onClick={() => copyText(proofJson)}>
-              COPY_PROOF_JSON
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                downloadJson(
-                  `olympus-verification-${result.record_id ?? result.content_hash ?? "record"}.json`,
-                  proofJson,
-                )
-              }
-            >
-              DOWNLOAD_BUNDLE
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                document
-                  .querySelector(".proof-path")
-                  ?.scrollIntoView({ behavior: "smooth", block: "center" })
-              }
-            >
-              VIEW_MERKLE_PATH
+            <button type="button" onClick={() => copyText(receiptJson)}>
+              COPY_RECEIPT_JSON
             </button>
             <button
               type="button"
