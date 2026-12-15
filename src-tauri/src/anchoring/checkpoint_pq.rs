@@ -954,7 +954,14 @@ mod tests {
             }]
         );
         let mislabelled = format!(r#"{{"{}":"{}"}}"#, label(&b), hex::encode(a));
-        assert!(accepted_keys_with_config(Some(&mislabelled), Some(&local)).is_err());
+        assert_eq!(
+            accepted_keys_with_config(Some(&mislabelled), Some(&local))
+                .expect_err("a mislabelled pin fails the whole set"),
+            format!(
+                "pinned checkpoint PQ key {}: the label is not the key ID of its public key",
+                label(&b)
+            )
+        );
     }
 
     /// A pin may carry a validity window; a bare key is unbounded. Only a
