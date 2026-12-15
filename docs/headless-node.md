@@ -2,7 +2,7 @@
 
 How to boot an Olympus node on a plain Linux machine, with no Tauri window, so
 the `olympus` CLI can anchor a dataset manifest (`olympus commit`) and pull a
-ledger proof (`olympus fetch`). Read [`dataset-provenance.md`](dataset-provenance.md)
+record's ledger evidence (`olympus fetch`). Read [`dataset-provenance.md`](dataset-provenance.md)
 first for what those proofs mean.
 
 > **Status: preview, not a production daemon.** The headless binary is
@@ -162,17 +162,15 @@ committed dataset 'demo-seaborn' v1 to http://127.0.0.1:3737
 ```
 
 `content_hash` equals the `blake3:` digest of `manifest.json` that
-`olympus build` printed. Then pull the ledger proof (no API key was needed):
+`olympus build` printed. Then pull the record's ledger evidence (no API key
+was needed):
 
 ```bash
 olympus fetch --hash 1eb6d866407a5033ea10b498d4ae697cb25fabf736059506645b858294beea78 \
-  --server http://127.0.0.1:3737 --out ledger_proof.json
+  --server http://127.0.0.1:3737 --out ledger.json
 ```
 
-The result was a 3 KB JSON object with `content_hash`, `original_root`,
-`merkle_root`, `ledger_entry_hash`, `merkle_proof`, a
-`bjj-eddsa-poseidon` `signature`, `signature_public_key`, `leaf_index` and
-`snapshot_size`. Other behaviour seen:
+Other behaviour seen:
 
 - No `--api-key`: `401 {"code":"AUTH_MISSING"}`.
 - Committing the same manifest again: `"deduplicated": true`, same `proof_id`.
@@ -180,10 +178,43 @@ The result was a 3 KB JSON object with `content_hash`, `original_root`,
   (`POST /admin/shards`, gated by `OLYMPUS_ADMIN_KEY`). The seeded `files`
   shard is the default.
 - `fetch` still worked after a restart with the same key.
-- `olympus verify <file>` **rejected** the `fetch` output
-  (`unsupported or missing proof bundle schema`): it expects an
-  `olympus-proof-v1` bundle, a different artifact. This guide does not show
-  offline verification of the `fetch` output.
+
+### Ledger evidence and offline verification (not re-run)
+
+The 2026-11-29 run fetched a Poseidon-era proof with a Baby Jubjub
+signature. That format is gone (ADR-0048 step 4), and the steps below
+describe the current code; they were not re-run on a headless node.
+
+`fetch` now saves the body of `GET /ingest/records/hash/{hash}/inclusion`:
+the record's BLAKE3 snapshot-tree path (`recordLeaf`, `recordIndex`,
+`recordSiblings`, `recordBits`) under the newest checkpoint that covers it,
+plus that checkpoint's signed fields and its SLH-DSA-SHA2-256s signature.
+Two consequences for a headless node:
+
+- **The node needs a checkpoint key.** Without
+  `OLYMPUS_CHECKPOINT_PQ_KEY_FILE` it still ingests but signs no checkpoints,
+  so `fetch` gets `503` (the record is pending). Generate the key with
+  `olympus-pq-keygen --purpose checkpoint`
+  ([`key-rotation.md`](key-rotation.md)).
+- **A new record is pending until the next anchor tick**
+  (`OLYMPUS_ANCHOR_INTERVAL_SECS`), which signs a checkpoint covering it.
+  Until then `fetch` gets `503`.
+
+Verify the evidence offline under the checkpoint public key, obtained out
+of band (the keygen prints it; `GET /monitor/checkpoint-authorities` lists
+the keys a node accepts, but a key read from the node you are checking
+proves nothing about that node):
+
+```bash
+olympus verify ledger.json --manifest manifest.json --pq-public-key <hex>
+```
+
+It recomputes the leaf from `contentHash` and `originalRoot`, folds the path
+to the signed snapshot root, checks the signer's key ID against the pin and
+verifies the signature, then binds `manifest.json` to `contentHash`
+([`clients/cli/README.md`](../clients/cli/README.md#offline-ledger-evidence-verification)).
+The retired `olympus-proof-v1` bundle and `--authority-key` flag are refused
+by name.
 
 ## Stop the node
 
@@ -233,7 +264,8 @@ are copied from the run (ids shortened where marked).
 - Federation/Tor, anchoring backends (RFC 3161, Rekor, OpenTimestamps).
 - External PostgreSQL; production mode; hard-kill recovery; concurrent clients.
 - Whether the unset-`OLYMPUS_ENV` generated key survives a restart.
-- Offline verification of the `fetch` output.
+- Fetching and verifying BLAKE3 ledger evidence on a headless node (the
+  section above describes the code, not a run).
 - Anything on macOS or Windows.
 
 ## Obstacles met on the way
