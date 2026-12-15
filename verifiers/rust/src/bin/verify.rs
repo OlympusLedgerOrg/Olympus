@@ -241,7 +241,7 @@ fn verify_monitor_checkpoint(json: &str, pin: &str) -> Result<[u8; 32], String> 
         .map(|s| monitor_hex(s, "appendPath element"))
         .collect::<Result<Vec<_>, _>>()?;
     let digest = checkpoint_v6::anchor_hash(&cp, &key_id, &sig);
-    if digest != monitor_hex(&wire.anchor_hash, "anchorHash")? {
+    if digest != monitor_hex::<32>(&wire.anchor_hash, "anchorHash")? {
         return Err("anchorHash does not match signed checkpoint".into());
     }
     checkpoint_v6::verify_checkpoint(
