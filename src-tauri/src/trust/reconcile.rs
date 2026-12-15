@@ -78,9 +78,8 @@ pub async fn startup_trust_resolver(
     match reconcile_at_startup(pool, &config, now, is_prod).await? {
         TrustReconcileOutcome::NoAcceptedGenesis => {
             tracing::info!(
-                "trust: no accepted trust-list genesis exists; the legacy \
-                 OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON / bootstrap-key trust path remains \
-                 authoritative (ADR-0041 genesis tooling has not been run)"
+                "trust: no accepted trust-list genesis exists; no trust-list \
+                 snapshot is active (ADR-0041 genesis tooling has not been run)"
             );
             Ok(None)
         }

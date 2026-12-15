@@ -205,8 +205,6 @@ async fn main() {
                 }
             }
         }
-        app_state.bjj_trusted_issuers =
-            api::trusted_issuers::load_trusted_issuers(app_state.bjj_authority_pubkey.as_ref());
 
         // One-shot bootstrap secrets: the desktop forwards these to the UI via
         // an IPC command. Headless has no UI, so log a one-line pointer (never

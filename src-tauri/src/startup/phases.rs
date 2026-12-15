@@ -116,7 +116,7 @@ pub(crate) type StartupBringupResult = (
 
 /// Phase 3: the async server bring-up body run on the dedicated Tokio runtime
 /// thread spawned from `main()`'s setup hook — DB connect (embedded or
-/// external), bootstrap, BJJ/ingest-key/blind-secret/trusted-issuer
+/// external), bootstrap, BJJ/ingest-key/blind-secret
 /// resolution, the three background crons,
 /// federation bootstrap prep + Tor/gossip spawn, `server::start`, reporting
 /// the bound port back to `main()` via `tx`, then parking forever.
@@ -268,19 +268,6 @@ pub(crate) async fn run_server_bringup(
                 }
             }
         }
-        // Audit M-3: resolve the full trusted-issuer set
-        // (primary bootstrap pubkey + any rotation entries
-        // in OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON + the
-        // authority-registry supersession chain from
-        // account_signing_keys, migration 0056) once at
-        // startup so the scope resolver doesn't re-parse
-        // per request.
-        app_state.bjj_trusted_issuers =
-            crate::api::trusted_issuers::load_trusted_issuers_with_registry(
-                app_state.bjj_authority_pubkey.as_ref(),
-                app_state.pool.as_ref(),
-            )
-            .await;
         if !br.freshly_generated.is_empty() {
             // F-4: wrap each secret String in Zeroizing<String> at the
             // earliest point we own the value, so the heap region is

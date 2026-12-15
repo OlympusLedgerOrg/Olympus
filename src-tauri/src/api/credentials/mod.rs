@@ -127,9 +127,7 @@ mod verify;
 
 // Re-export the digest helpers consumed elsewhere in the crate so existing
 // `crate::api::credentials::{compute_commit_id, ...}` paths keep resolving
-// after the split (bootstrap, federation co-sign, auth, ZK manifest,
-// trusted-issuers).
-pub(crate) use crypto::parse_fr_decimal;
+// after the split (bootstrap, federation co-sign, auth, ZK manifest).
 #[cfg(feature = "federation")]
 pub(crate) use crypto::parse_hex32_lower;
 pub use crypto::{

@@ -279,7 +279,6 @@ src-tauri/src/api/redaction/tests.rs
 src-tauri/src/api/redaction/types.rs
 src-tauri/src/api/shards.rs
 src-tauri/src/api/smt_stats.rs
-src-tauri/src/api/trusted_issuers.rs
 src-tauri/src/api/user_auth/crypto.rs
 src-tauri/src/api/user_auth/handlers.rs
 src-tauri/src/api/user_auth/helpers.rs

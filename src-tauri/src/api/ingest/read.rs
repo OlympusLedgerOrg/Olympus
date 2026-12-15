@@ -50,9 +50,7 @@ pub(super) async fn verify_by_hash(
     .map_err(db_err)?
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Hash not found in ledger."))?;
 
-    let mut response = row_to_proof_response(&row, true);
-    response.signature_public_key = authority_public_key_json(&state);
-    Ok(Json(response))
+    Ok(Json(row_to_proof_response(&row, true)))
 }
 
 // ── Route: GET /ingest/records/{proof_id} ────────────────────────────────────
@@ -67,10 +65,9 @@ pub(super) async fn get_record(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let mut response = proof_response_for_id(pool, &proof_id)
+    let response = proof_response_for_id(pool, &proof_id)
         .await
         .map_err(db_err)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Record not found."))?;
-    response.signature_public_key = authority_public_key_json(&state);
     Ok(Json(response))
 }

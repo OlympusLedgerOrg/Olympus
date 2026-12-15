@@ -91,13 +91,9 @@ pub struct AppState {
     /// Loaded from `OLYMPUS_BJJ_AUTHORITY_KEY` (32-byte hex) at startup.
     /// `None` when the env var is absent — unified proves will return 503.
     pub bjj_authority_key: Option<SharedSecret32>,
-    /// Cached BJJ public key derived from `bjj_authority_key`.
-    ///
-    /// This is the *primary* trusted issuer (used to sign newly-issued
-    /// SBTs and to verify the most recent ones). The full SBT-acceptance
-    /// set is [`Self::bjj_trusted_issuers`], which always begins with this
-    /// pubkey and may include additional, older issuer pubkeys loaded from
-    /// `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` (audit M-3).
+    /// Cached BJJ public key derived from `bjj_authority_key`. It verifies
+    /// nothing: credentials are SLH-DSA only (ADR-0048 step 3) and checkpoints
+    /// are format 3 (step 4). It goes with the authority key itself.
     pub bjj_authority_pubkey: Option<BabyJubJubPubKey>,
     /// SLH-DSA-SHA2-256s credential signing key (ADR-0048 step 3), resolved by
     /// `api::credentials::pq::resolve_signing_key`. `None` makes credential
@@ -107,19 +103,10 @@ pub struct AppState {
     /// `api::redaction::pq::resolve_signing_key`. It will sign V5 bundles;
     /// for now `GET /redaction/issuer-key` only publishes its public half.
     pub redaction_pq_key: Option<Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
-    /// Full set of issuer pubkeys whose SBTs are accepted by the scope
-    /// resolver, in priority order (primary first). Loaded once at startup
-    /// from `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` (a JSON array of
-    /// `{"x":"...","y":"...","valid_from":<unix?>,"valid_until":<unix?>}`
-    /// entries) and unioned with the bootstrap-minted primary pubkey.
-    /// Audit M-3: without this, a lost or rotated BJJ authority key would
-    /// invalidate every existing SBT in one shot.
-    pub bjj_trusted_issuers: Vec<crate::api::trusted_issuers::TrustedIssuer>,
     /// ADR-0041 role-separated trust resolver over the current Active
     /// trust-list snapshot. `Some` only when startup reconciliation found an
     /// accepted snapshot chain and promoted it to a fresh Active snapshot.
-    /// **No verification site consults this yet** — consumers still resolve
-    /// issuers through [`Self::bjj_trusted_issuers`]; switchover onto the
+    /// **No verification site consults this yet**: switchover onto the
     /// resolver is a later PR (and no accepted chain can exist before the
     /// genesis CLI lands). Populated here so the reconciled state is carried
     /// once, not re-derived per future consumer.
@@ -250,7 +237,6 @@ impl AppState {
             bjj_authority_pubkey: None,
             credential_pq_key: None,
             redaction_pq_key: None,
-            bjj_trusted_issuers: Vec::new(),
             trust_resolver: None,
             ingest_signing_key: None,
             redaction_blind_secret: None,

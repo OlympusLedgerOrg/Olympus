@@ -12,6 +12,5 @@ pub mod pagination;
 pub mod redaction;
 pub mod shards;
 pub mod smt_stats;
-pub mod trusted_issuers;
 pub mod user_auth;
 pub mod zk;

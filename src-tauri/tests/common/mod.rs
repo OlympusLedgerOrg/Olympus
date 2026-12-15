@@ -60,7 +60,6 @@ use pg_embed::pg_fetch::{PgFetchSettings, PG_V15};
 use pg_embed::postgres::{PgEmbed, PgSettings};
 use sqlx::PgPool;
 
-use olympus_tauri_lib::api::trusted_issuers::load_trusted_issuers;
 use olympus_tauri_lib::bootstrap;
 use olympus_tauri_lib::server;
 use olympus_tauri_lib::state::{self, AppState};
@@ -299,15 +298,12 @@ async fn init() -> Booted {
         .await
         .expect("bootstrap should succeed against a fresh DB");
 
-    let trusted = load_trusted_issuers(Some(&bootstrap_result.bjj_authority_pubkey));
-
     let mut state = AppState::new(Some(pool));
     state.bjj_authority_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new(
         bootstrap_result.bjj_authority_key,
     )));
     state.bjj_authority_pubkey = Some(bootstrap_result.bjj_authority_pubkey);
     state.credential_pq_key = bootstrap_result.credential_pq_key.clone();
-    state.bjj_trusted_issuers = trusted;
     // Mirrors `startup/` / bin/olympus-server.rs: without this, every
     // redactable upload (any valid-UTF-8 text, PDF, or OOXML body —
     // `zk::segment::detect_format`) 503s under `requires_redaction_blind_secret`
