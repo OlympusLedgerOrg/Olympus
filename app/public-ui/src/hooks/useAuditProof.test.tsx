@@ -84,7 +84,9 @@ describe("useAuditProof", () => {
     const { result } = renderHook(() => useAuditProof());
     act(() => result.current.onBundleText("not-json"));
     expect(result.current.stage).toBe("error");
-    expect(result.current.error).toBeTruthy();
+    // The parser's own message, not one of the evidence-shape refusals.
+    expect(result.current.error).toMatch(/not valid JSON/);
+    expect(result.current.witness).toBeNull();
   });
 
   it("audit short-circuits when no evidence is loaded", async () => {
