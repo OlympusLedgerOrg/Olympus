@@ -11,13 +11,12 @@ use crate::state::AppState;
 /// Route body cap for `POST /ingest/proofs/verify` (audit Slice 10 M1).
 ///
 /// The handler reads only `content_hash` (64 hex chars) and echoes
-/// `proof_id`; `merkle_root`/`merkle_proof` are accepted for backwards
-/// compatibility and ignored. The largest legitimate body is a client
-/// echoing the record's snapshot path back in `merkle_proof`: depth 20,
-/// each element a decimal field element (<= 77 digits) plus a position
-/// tag, which serializes to roughly 2 KiB. 16 KiB leaves ~8x headroom
-/// over that while refusing the 128 MiB global allowance this anonymous
-/// Tor route previously inherited.
+/// `proof_id`; other fields are ignored. The largest body an older client
+/// still sends echoes a retired proof bundle's path back in `merkle_proof`:
+/// depth 20, each element a decimal field element (<= 77 digits) plus a
+/// position tag, which serializes to roughly 2 KiB. 16 KiB leaves ~8x
+/// headroom over that while refusing the 128 MiB global allowance this
+/// anonymous Tor route previously inherited.
 pub(super) const PROOF_VERIFY_BODY_LIMIT: usize = 16 * 1024;
 
 /// Concurrent proof verifications (local and Tor share the handler, so
@@ -51,8 +50,7 @@ async fn acquire_verify_permit(
 
 // ── Route: POST /ingest/proofs/verify ────────────────────────────────────────
 
-// Helper to assemble a response — keeps the legacy fields populated from
-// the new authoritative ones so existing clients don't 500.
+// Helper to assemble a response.
 #[allow(clippy::too_many_arguments)] // wide ProofVerifyResponse shape; refactoring out of scope here
 fn build(
     body_proof_id: Option<String>,
@@ -64,25 +62,16 @@ fn build(
     snapshot_index: Option<u64>,
     snapshot_size: Option<u64>,
 ) -> ProofVerifyResponse {
-    let merkle_proof_valid = match status {
-        SnapshotVerifyStatus::Verified => Some(true),
-        SnapshotVerifyStatus::Invalid => Some(false),
-        SnapshotVerifyStatus::Pending | SnapshotVerifyStatus::Unknown => None,
-    };
     let known_to_server = row_proof_id.is_some();
-    let merkle_root = snapshot_root.clone().unwrap_or_else(zero_root);
     ProofVerifyResponse {
         proof_id: row_proof_id.or(body_proof_id),
         content_hash,
         status,
         detail: detail.to_owned(),
         known_to_server,
-        snapshot_root: snapshot_root.clone(),
+        snapshot_root,
         snapshot_index,
         snapshot_size,
-        merkle_proof_valid,
-        merkle_root,
-        poseidon_root: snapshot_root,
     }
 }
 
@@ -204,7 +193,7 @@ mod tests {
 
         assert_eq!(resp.proof_id.as_deref(), Some("row-proof"));
         assert!(resp.known_to_server);
-        assert_eq!(resp.merkle_proof_valid, Some(true));
+        assert_eq!(resp.status, SnapshotVerifyStatus::Verified);
     }
 
     #[test]
@@ -222,12 +211,12 @@ mod tests {
 
         assert_eq!(resp.proof_id.as_deref(), Some("caller-supplied"));
         assert!(!resp.known_to_server);
-        assert_eq!(resp.merkle_proof_valid, None);
+        assert_eq!(resp.status, SnapshotVerifyStatus::Unknown);
     }
 
     #[test]
     fn largest_legitimate_body_fits_well_under_the_cap() {
-        // Worst legitimate echo: a depth-20 snapshot path of maximal
+        // Worst body an older client still sends: a depth-20 Poseidon path of maximal
         // decimal field elements (77 digits) with position tags, plus
         // UUID proof_id and 64-hex hashes.
         let path: Vec<serde_json::Value> = (0..20)
