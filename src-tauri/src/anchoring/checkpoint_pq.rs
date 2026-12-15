@@ -626,6 +626,46 @@ fn parse_pins(config: Option<&str>) -> Result<Option<Vec<Pin>>, String> {
         .map(Some)
 }
 
+/// One checkpoint key this node accepts, as `GET /monitor/checkpoint-authorities`
+/// publishes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AcceptedCheckpointKey {
+    pub public_key: [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN],
+    /// `None` for the locally loaded key, which carries no window.
+    pub window: Option<PinWindow>,
+}
+
+/// Every checkpoint key [`trusted_key_for_own`] can resolve: each operator
+/// pin (in key ID order, with its window), then the locally loaded key when
+/// no pin already names it. Malformed pin configuration is an error, exactly
+/// as it is for verification.
+pub(crate) fn accepted_keys() -> Result<Vec<AcceptedCheckpointKey>, String> {
+    accepted_keys_with_config(pin_config()?.as_deref(), LOCAL_PUBLIC_KEY.get())
+}
+
+fn accepted_keys_with_config(
+    config: Option<&str>,
+    local: Option<&[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]>,
+) -> Result<Vec<AcceptedCheckpointKey>, String> {
+    let mut keys: Vec<AcceptedCheckpointKey> = parse_pins(config)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, public_key, window)| AcceptedCheckpointKey {
+            public_key,
+            window: Some(window),
+        })
+        .collect();
+    if let Some(local) = local {
+        if !keys.iter().any(|k| k.public_key == *local) {
+            keys.push(AcceptedCheckpointKey {
+                public_key: *local,
+                window: None,
+            });
+        }
+    }
+    Ok(keys)
+}
+
 const UNCONFIGURED: &str = "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS is not configured";
 
 /// Resolve the pinned key whose key ID is `key_id` (v6 checkpoints, which
@@ -860,6 +900,61 @@ mod tests {
             lookup_pin_by_key_id(Some(&config), &key_id(&a)).unwrap(),
             PinLookup::Pinned(key, _) if key == a
         ));
+    }
+
+    /// The published key set is every pin with its window, then the local key
+    /// unless a pin already names it; a malformed pin list is an error, never
+    /// a shorter list.
+    #[test]
+    fn accepted_keys_are_the_pins_then_an_unpinned_local_key() {
+        let a = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let b = [0x0b; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let local = [0x0c; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let config = format!(
+            r#"{{"{}":"{}","{}":{{"public_key":"{}","valid_from":5,"valid_until":9}}}}"#,
+            label(&a),
+            hex::encode(a),
+            label(&b),
+            hex::encode(b)
+        );
+        let mut pins = vec![
+            AcceptedCheckpointKey {
+                public_key: a,
+                window: Some(PinWindow::default()),
+            },
+            AcceptedCheckpointKey {
+                public_key: b,
+                window: Some(PinWindow {
+                    valid_from: Some(5),
+                    valid_until: Some(9),
+                }),
+            },
+        ];
+        pins.sort_by_key(|k| label(&k.public_key));
+
+        let with_local = accepted_keys_with_config(Some(&config), Some(&local)).unwrap();
+        let mut expected = pins.clone();
+        expected.push(AcceptedCheckpointKey {
+            public_key: local,
+            window: None,
+        });
+        assert_eq!(with_local, expected);
+
+        // A local key that is also pinned is listed once, as the pin.
+        assert_eq!(
+            accepted_keys_with_config(Some(&config), Some(&a)).unwrap(),
+            pins
+        );
+        assert_eq!(accepted_keys_with_config(None, None).unwrap(), Vec::new());
+        assert_eq!(
+            accepted_keys_with_config(None, Some(&local)).unwrap(),
+            vec![AcceptedCheckpointKey {
+                public_key: local,
+                window: None,
+            }]
+        );
+        let mislabelled = format!(r#"{{"{}":"{}"}}"#, label(&b), hex::encode(a));
+        assert!(accepted_keys_with_config(Some(&mislabelled), Some(&local)).is_err());
     }
 
     /// A pin may carry a validity window; a bare key is unbounded. Only a

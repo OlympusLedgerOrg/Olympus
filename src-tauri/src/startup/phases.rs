@@ -283,10 +283,10 @@ pub(crate) async fn run_server_bringup(
     }
     // ADR-0041 startup reconciliation (fatal in production, logged in dev). No accepted trust genesis exists on any deployment
     // until the genesis CLI lands (a later PR), so the expected path today
-    // is the NoAcceptedGenesis info log with the legacy env-list trust set
-    // untouched. Once accepted state exists, the snapshot chain is
+    // is the NoAcceptedGenesis info log with the env-pinned trust list
+    // (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`) untouched. Once accepted state exists, the snapshot chain is
     // authoritative: a reconciliation failure is exit(2) in production and
-    // tracing::error! + legacy path in dev.
+    // tracing::error! + env-pin fallback in dev.
     if let Some(ref pool) = app_state.pool {
         app_state.trust_resolver =
             reconcile_trust_chain_or_exit(pool, crate::env::enforces_production_gates()).await;

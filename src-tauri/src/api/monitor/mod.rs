@@ -24,20 +24,27 @@
 //!   `POST /federation/consistency-proof`; without it the response is
 //!   labelled `"anchoring": "unanchored"`.
 //! * `GET /monitor/proof/{content_hash}` — the raw, offline-verifiable
-//!   Poseidon ledger-snapshot inclusion witness for a committed record (a
-//!   "get-proof-by-hash" equivalent). Serves exactly the evidence
+//!   BLAKE3 snapshot-tree evidence for a committed record (a
+//!   "get-proof-by-hash" equivalent): its path under the newest format-3
+//!   checkpoint covering it, plus that checkpoint's SLH-DSA signature. Serves exactly the evidence
 //!   `POST /ingest/proofs/verify` already parses and verifies server-side —
 //!   see `api::ingest::snapshot_evidence` — but returns the raw witness
 //!   itself instead of only a verdict, so a monitor can check it without
 //!   trusting this server's computation.
 //! * `GET /monitor/proof/blake3/{content_hash}` — (ADR-0044) the analogous
 //!   BLAKE3 CD-HS-ST parser-bound SMT membership proof, verified against the
-//!   shard's signed `SmtRootAttestation` — see `proof_blake3`'s module doc.
+//!   shard SMT root a format-3 checkpoint signs (`OLY:SMT:ROOT:V2`) — see `proof_blake3`'s module doc.
 //! * `GET /monitor/proof/blake3/absence` — (OLY-H2) an anchored absence proof
 //!   for one `(shard_id, record_type, record_id, version)` key, served only
-//!   against the shard's signed `SmtRootAttestation` root and `tree_size`.
+//!   against the SMT root and `tree_size` the shard's latest checkpoint signs.
 //!   Never accepts a caller-supplied root — see `proof_blake3`'s absence
 //!   section.
+//! * `GET /monitor/checkpoint-authorities` — (ADR-0048 step 4) the SLH-DSA
+//!   checkpoint keys this node verifies format-3 checkpoints under (its pins
+//!   with their windows, then its own unpinned key), keyed by key ID, so an
+//!   auditor can check a `/monitor/proof/{content_hash}` signature itself
+//!   instead of taking this server's verdict. Public keys only, and
+//!   self-reported by the audited node — see the handler's module docs.
 //! * `GET /monitor/mmd/{content_hash}` — Maximum Merge Delay evidence: how
 //!   long after ingest the record's first covering signed checkpoint
 //!   appeared, and whether that met the configured MMD policy
@@ -47,17 +54,14 @@
 //! `quorum::checkpoint`) and gossip/equivocation detection
 //! (`federation::gossip`, `federation::equivocation`) already exist and are
 //! documented in ADR-0021's update — this module does not duplicate them.
-//! This module serves both trees Olympus signs: the **Poseidon
-//! ledger-snapshot tree** (`crates/olympus-crypto::ledger_snapshot`, depth 20)
-//! via `/monitor/proof/{content_hash}`, and the **BLAKE3 CD-HS-ST
+//! This module serves both trees one format-3 checkpoint signs: the **BLAKE3
+//! snapshot tree** (`olympus_crypto::snapshot_tree`, depth 32) via
+//! `/monitor/proof/{content_hash}`, and the **BLAKE3 CD-HS-ST
 //! parser-bound SMT** (`crate::smt::tree::PersistentSmt`, depth 256, the tree
 //! ADR-0003/0004/0005 describe as the canonical per-leaf commitment) via
-//! `/monitor/proof/blake3/{content_hash}` — ADR-0044 made the latter's shard
-//! subtree root signable, closing the gap this doc comment used to describe
-//! as unaddressed (see ADR-0021's "Known limitation" note, now superseded by
-//! ADR-0044). Federation gossip carriage of the BLAKE3 attestation is still a
-//! separate, unaddressed follow-up (ADR-0044's own "what this does not do
-//! yet").
+//! `/monitor/proof/blake3/{content_hash}`. The checkpoint's single signature
+//! covers both roots (ADR-0044's binding, now `OLY:SMT:ROOT:V2`), and
+//! federation gossips the same signed checkpoint.
 //!
 //! All routes except the anchored absence route take only `RateLimit` and are
 //! mounted on both the default loopback listener and, when the `federation`
@@ -72,6 +76,7 @@
 //! and its status distinguishes present from absent, so exposing it
 //! anonymously would be an existence oracle for record IDs.
 
+mod checkpoint_authorities;
 mod checkpoints;
 mod mmd;
 mod proof;
@@ -81,6 +86,9 @@ use axum::{routing::get, Router};
 
 use crate::state::AppState;
 
+pub use checkpoint_authorities::{
+    CheckpointAuthoritiesResponse, CheckpointAuthorityEntry, WINDOW_BOUNDS_INCLUSIVE,
+};
 pub use checkpoints::{
     CheckpointSummary, CheckpointsResponse, LatestCheckpointResponse, MonitorCheckpoint,
 };
@@ -98,7 +106,7 @@ pub fn router() -> Router<AppState> {
 
 /// The unauthenticated route set both listeners share. [`router`] adds the
 /// authenticated absence route on top of this; [`public_router`] serves it
-/// as-is. Writing the five routes once is what keeps the two surfaces from
+/// as-is. Writing the six routes once is what keeps the two surfaces from
 /// drifting apart.
 fn public_routes() -> Router<AppState> {
     Router::new()
@@ -106,6 +114,14 @@ fn public_routes() -> Router<AppState> {
         .route(
             "/monitor/checkpoints/latest",
             get(checkpoints::latest_checkpoint),
+        )
+        // Unauthenticated, and on the Tor surface too: the response is a
+        // constant set of PUBLIC keys with no caller-chosen input, so unlike
+        // the absence route below it is not an existence oracle. Same
+        // reasoning as `/redaction/issuer-key`.
+        .route(
+            "/monitor/checkpoint-authorities",
+            get(checkpoint_authorities::get_checkpoint_authorities),
         )
         .route("/monitor/proof/{content_hash}", get(proof::get_proof))
         .route(
@@ -149,6 +165,11 @@ mod tests {
     /// absent pool (`503`), so a route dropped from `public_router` answers
     /// `404` instead and fails here. The absence route is deliberately not
     /// in this list — it is asserted `422` below.
+    ///
+    /// `/monitor/checkpoint-authorities` reads no pool; it answers `503` here
+    /// because the test process pins no checkpoint key, and could answer
+    /// `200` if another test registered a local one, so it is only required
+    /// not to be `404` (see `CHECKPOINT_AUTHORITIES`).
     const PUBLIC_MONITOR_PATHS: [&str; 5] = [
         "/monitor/checkpoints?shard_id=s",
         "/monitor/checkpoints/latest?shard_id=s",
@@ -157,8 +178,15 @@ mod tests {
         "/monitor/mmd/0000000000000000000000000000000000000000000000000000000000000000",
     ];
 
+    const CHECKPOINT_AUTHORITIES: &str = "/monitor/checkpoint-authorities";
+
     #[tokio::test]
     async fn tor_surface_serves_exactly_the_public_monitor_routes() {
+        assert_ne!(
+            status_of(CHECKPOINT_AUTHORITIES).await,
+            StatusCode::NOT_FOUND,
+            "{CHECKPOINT_AUTHORITIES} must stay routed on the Tor surface"
+        );
         for path in PUBLIC_MONITOR_PATHS {
             assert_eq!(
                 status_of(path).await,
@@ -167,16 +195,6 @@ mod tests {
                  answers 404 instead of reaching the absent-pool check"
             );
         }
-
-        // `/monitor/checkpoint-authorities` served the node's Baby Jubjub
-        // checkpoint-authority keys. No checkpoint carries a Baby Jubjub
-        // signature any more (format 3 is SLH-DSA only), so the route is
-        // gone; a 404 proves it is not still mounted.
-        assert_eq!(
-            status_of("/monitor/checkpoint-authorities").await,
-            StatusCode::NOT_FOUND,
-            "the retired Baby Jubjub checkpoint-authorities route must not be served"
-        );
 
         // `absence` is a legal single path segment, so on this router it
         // is captured by `/monitor/proof/blake3/{content_hash}` and

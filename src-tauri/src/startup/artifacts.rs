@@ -298,8 +298,8 @@ pub(crate) async fn reconcile_trust_chain_or_exit(
                 std::process::exit(2);
             }
             tracing::error!(
-                "trust: reconciliation failed ({reason}); continuing on the legacy \
-                 env-list trust path (dev mode only)"
+                "trust: reconciliation failed ({reason}); continuing on the env-pinned \
+                 trust list (dev mode only)"
             );
             None
         }
