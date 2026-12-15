@@ -1,11 +1,10 @@
 //! HTTP integration coverage for `src-tauri/src/api/redaction.rs`.
 //!
-//! Covers the object-level producer (ADR-0030 V3 signed-Merkle bundle):
+//! Covers the object-level producer (ADR-0048 V5 signed-Merkle bundle):
 //! * `POST /redaction/redact` (auth) — auth/scope gating + the cheap input
-//!   guards (invalid base64, unknown document). The full bundle-assembly path
-//!   is NOT exercised here (it needs a committed object manifest + the blind /
-//!   signing keys, covered by the `zk::segment` + `bundle_v4` unit suites);
-//!   these pin the cheap guards. The Groth16 `/redaction/issue` endpoint was
+//!   guards (invalid base64, unknown document), plus V5 issuance from a
+//!   committed PDF through both the direct and staged routes. The Groth16
+//!   `/redaction/issue` endpoint was
 //!   retired in ADR-0030 (no recipient-verifiable artifact); the chunk-era
 //!   `/redaction/link` endpoint was removed earlier in ADR-0026.
 //! * `POST /redaction/describe` (auth) — was untested for authentication
@@ -25,14 +24,6 @@ use crate::common;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::multipart::{Form, Part};
 use serde_json::{json, Value};
-
-#[cfg(feature = "textrun-segmenter")]
-use std::collections::HashSet;
-
-#[cfg(feature = "textrun-segmenter")]
-use olympus_tauri_lib::api::redaction::redact::produce_bundle;
-#[cfg(feature = "textrun-segmenter")]
-use olympus_tauri_lib::zk::segment::{segment_document_with, RedactionGranularity, SegmentFormat};
 
 // ── POST /redaction/redact — auth + cheap input guards (no bundle assembly) ────
 
@@ -310,7 +301,55 @@ async fn stage_redaction_requires_listed_page_and_manifest_version() {
             assert_eq!(response["error"], error);
         } else {
             assert_eq!(response["objectIds"], json!(selected));
-            assert!(response["stagingId"].is_string());
+            let staged = common::post_json_with_key(
+                &h.client,
+                &common::url(h, "/redaction/commit"),
+                &h.api_key,
+                &json!({
+                    "content_hash": ingested["content_hash"],
+                    "original_base64": original_base64,
+                    "staging_id": response["stagingId"],
+                    "recipient_id": "1",
+                }),
+            )
+            .await;
+            let direct = common::post_json_with_key(
+                &h.client,
+                &common::url(h, "/redaction/redact"),
+                &h.api_key,
+                &json!({
+                    "original_base64": original_base64,
+                    "redacted_obj_ids": [7],
+                    "recipient_id": "1",
+                }),
+            )
+            .await;
+            let mut responses = Vec::new();
+            for issued in [staged, direct] {
+                let status = issued.status();
+                let issued: Value = issued.json().await.expect("redaction response JSON");
+                assert_eq!(status, 200, "{issued}");
+                assert_eq!(issued["bundle"]["version"], 5);
+                assert!(issued["bundle"].get("signature_hex").is_none());
+                let bundle =
+                    serde_json::from_value(issued["bundle"].clone()).expect("V5 wire bundle");
+                let public: [u8; 64] = common::redaction_test_key()
+                    .public_key_bytes()
+                    .try_into()
+                    .unwrap();
+                let key_id = olympus_crypto::redaction_v5::redaction_pq_key_id(&public);
+                olympus_tauri_lib::api::redaction::bundle_v5::verify(&bundle, &[(key_id, public)])
+                    .expect("issued V5 verifies under an independently supplied pin");
+                responses.push(issued);
+            }
+            assert_eq!(
+                responses[0]["redactedBase64"],
+                responses[1]["redactedBase64"]
+            );
+            assert_eq!(
+                responses[0]["bundle"]["nullifier"],
+                responses[1]["bundle"]["nullifier"]
+            );
         }
     }
 }
@@ -712,9 +751,7 @@ async fn page_words_ids_are_the_ids_describe_reports_for_the_same_bytes() {
 ///
 /// The browser gesture and its click→id mapping are covered by
 /// `PdfWordSelect.test.tsx`; the endpoint's own guards are above. This test
-/// joins them to the shipping producer. It calls the producer directly rather
-/// than `/redaction/redact` because the shared test server deliberately does not
-/// resolve a bundle signing key (see `ingest_signing_key_registry.rs`).
+/// joins them to the shipping producer through `/redaction/redact`.
 #[cfg(feature = "textrun-segmenter")]
 #[tokio::test]
 async fn redacting_a_page_word_hides_only_that_word() {
@@ -735,7 +772,7 @@ async fn redacting_a_page_word_hides_only_that_word() {
         "0 0 300 100",
     );
     let (content_hash, original_base64) =
-        ingest_word_document(h, pdf.clone(), "page-words-redact-one.pdf").await;
+        ingest_word_document(h, pdf, "page-words-redact-one.pdf").await;
 
     let page = common::post_json_with_key(
         &h.client,
@@ -754,16 +791,28 @@ async fn redacting_a_page_word_hides_only_that_word() {
         .expect("SECRET has a box");
     let secret_id = secret["segmentId"].as_u64().expect("segmentId") as u32;
 
-    // The committed bytes at the same granularity produce the same id space;
-    // the producer needs this manifest's format and segment ids, not the
-    // server's blind secret (that only blinds revealed leaves).
-    let manifest = segment_document_with(&pdf, &[7u8; 32], RedactionGranularity::Word)
-        .expect("word segmentation");
-    assert_eq!(manifest.format, SegmentFormat::PdfTextRun);
-    let redacted: HashSet<u32> = [secret_id].into_iter().collect();
-    let (artifact, bundle) =
-        produce_bundle(&pdf, &manifest, &redacted, "1", &[7u8; 32], &[9u8; 32])
-            .expect("shipping producer");
+    let issued = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/redact"),
+        &h.api_key,
+        &json!({
+            "original_base64": original_base64,
+            "redacted_obj_ids": [secret_id],
+            "recipient_id": "1",
+        }),
+    )
+    .await;
+    let status = issued.status();
+    let issued: Value = issued.json().await.expect("redaction response JSON");
+    assert_eq!(status, 200, "{issued}");
+    let artifact = STANDARD
+        .decode(issued["redactedBase64"].as_str().unwrap())
+        .unwrap();
+    let bundle: olympus_tauri_lib::api::redaction::bundle_v5::V5Bundle =
+        serde_json::from_value(issued["bundle"].clone()).unwrap();
+    assert_eq!(bundle.version, 5);
+    assert_eq!(bundle.format, "pdf-textrun");
+    let segments = &bundle.segments;
 
     let text = String::from_utf8_lossy(&artifact);
     assert!(
@@ -780,8 +829,7 @@ async fn redacting_a_page_word_hides_only_that_word() {
     // The bundle is the other half of the answer: exactly the clicked segment is
     // marked redacted, its span holds the destruction token, and every other
     // segment keeps its revealed binding.
-    let clicked = bundle
-        .segments
+    let clicked = segments
         .iter()
         .find(|segment| segment.segment_id == secret_id)
         .expect("clicked segment is in the bundle");
@@ -791,13 +839,8 @@ async fn redacting_a_page_word_hides_only_that_word() {
     let end = start + clicked.artifact_length as usize;
     assert_eq!(&artifact[start..end], b"REDACTED");
     assert_eq!(
-        bundle
-            .segments
-            .iter()
-            .filter(|segment| segment.redacted)
-            .count(),
+        segments.iter().filter(|segment| segment.redacted).count(),
         1,
         "only the clicked word may be redacted"
     );
-    assert_eq!(bundle.segment_count as usize, manifest.segments.len());
 }

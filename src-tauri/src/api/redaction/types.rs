@@ -93,8 +93,7 @@ pub struct RedactionRedactRequest {
     pub shard_id: Option<String>,
     /// Segment ids to hide (PDF indirect-object id / text block / OOXML part).
     pub redacted_obj_ids: Vec<u32>,
-    /// Recipient field element (decimal string), by convention the recipient's
-    /// BJJ public-key X coordinate.
+    /// Recipient field element (canonical decimal string).
     pub recipient_id: String,
 }
 
@@ -107,8 +106,8 @@ pub struct RedactionRedactResponse {
     /// and length differ from the upload while every revealed segment's leaf
     /// still recomputes from it.
     pub redacted_base64: String,
-    /// The V4 signed-Merkle bundle (ADR-0030 shape, ADR-0048 step 7) bound to the artifact above.
-    pub bundle: crate::api::redaction::bundle_v4::V4Bundle,
+    /// The V5 signed-Merkle bundle (ADR-0030 shape, ADR-0048 step 5) bound to the artifact above.
+    pub bundle: crate::api::redaction::bundle_v5::V5Bundle,
 }
 
 #[derive(Serialize)]

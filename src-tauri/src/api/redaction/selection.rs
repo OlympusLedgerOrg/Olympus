@@ -12,7 +12,7 @@
 //!   hand back a short-lived `staging_id`.
 //! * `POST /redaction/commit` — `commit_redaction`: re-validate the staging
 //!   entry against the live manifest, refuse on drift or a `Blocking` warning,
-//!   and produce the redacted artifact + V3 bundle (delegating to the same core
+//!   and produce the redacted artifact + V5 bundle (delegating to the same core
 //!   [`super::redact::perform_redaction`] `POST /redaction/redact` uses).
 //!
 //! The frontend may display page images, bounds, and warnings, and may propose
@@ -315,9 +315,7 @@ pub(crate) struct CommitRedactionRequest {
     #[serde(flatten)]
     doc: UploadedDoc,
     staging_id: String,
-    /// Recipient field element (decimal string) for the V3 bundle, by
-    /// convention the recipient's BJJ public-key X coordinate — same contract
-    /// as `POST /redaction/redact`.
+    /// Recipient field element (canonical decimal string), as in `POST /redaction/redact`.
     recipient_id: String,
 }
 

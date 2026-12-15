@@ -25,7 +25,7 @@ rotation (per-row pinned keys) and what escrow still buys you.
 | Key                              | Purpose                                                                 | Persistence                                                                                                | Rotation today                                                                    |
 | -------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | Development seed (`node_dev_seed`) | Dev/test only: derives the credential and redaction SLH-DSA keys, ingest key and blind secret when unset | Database row (insert-only, migration `0082`); none in production | Not rotated: a new seed comes with a fresh development database |
-| `OLYMPUS_INGEST_SIGNING_KEY`     | Ed25519 shard/redaction/snapshot signing                                | Env var only; Olympus never persists it — operator escrow in a secret manager is the required durable copy | Manual procedure below                                                            |
+| `OLYMPUS_INGEST_SIGNING_KEY`     | Ed25519 ingest signing                                | Env var only; Olympus never persists it — operator escrow in a secret manager is the required durable copy | Manual procedure below                                                            |
 | `OLYMPUS_ANCHOR_SIGN_KEY`        | Ed25519 anchoring/receipt signing                                       | Env var; **falls back to the ingest key when unset**                                                       | Same as ingest key                                                                |
 | `OLYMPUS_ADMIN_KEY`              | `x-admin-key` break-glass admin header                                  | Env var                                                                                                    | Restart with new value                                                            |
 | `OLYMPUS_REDACTION_BLIND_SECRET` | Redaction blinding salt                                                 | Env var, or derived from the development seed (dev only)                                                  | **Avoid rotating** — detected + gated via `OLYMPUS_BLIND_SECRET_ROTATION=confirm` (see below) |
@@ -76,7 +76,7 @@ Set the new `OLYMPUS_INGEST_SIGNING_KEY` and restart. Consequences to handle:
 
 - **Checkpoints:** unaffected. Each `own_checkpoints` row pins the signing pubkey at emission;
   bundle verification uses the pinned key, never the live one.
-- **Redaction bundles:** `GET /redaction/issuer-key` (`src-tauri/src/api/redaction/issuer_key.rs`)
+- **Historical Ed25519 redactions only:** `GET /redaction/issuer-key` (`src-tauri/src/api/redaction/issuer_key.rs`)
   now serves history, not just the current key. Every ingest signing pubkey this instance
   successfully _registers_ is recorded in `account_signing_keys` (`purpose = 'ingest_signing'`,
   migration 0057) by `bootstrap::ensure_ingest_signing_key`, which runs automatically at startup
@@ -84,9 +84,7 @@ Set the new `OLYMPUS_INGEST_SIGNING_KEY` and restart. Consequences to handle:
   never protected against accidental swap to begin with (see below). The response's `history`
   array lists every registered key with its `validFrom`/`validUntil` window, so a verifier who
   only has the live endpoint (not an out-of-band archive) can still resolve which key signed an
-  older bundle. Each bundle also embeds its own `signer_pubkey`, which is what `bundle_v3::verify`
-  actually checks against — the registry is a discovery aid for verifiers, not part of the trust
-  decision. Registration is logged-and-non-fatal on failure, so `history` is not a guaranteed-
+  older bundle. This history is a discovery aid, not an independent trust pin. Registration is logged-and-non-fatal on failure, so `history` is not a guaranteed-
   complete record: it is empty (not an error) on installs with no DB pool or that haven't
   restarted since upgrading to this registry, and even the _current_ key can be absent from it if
   its own startup registration call hit a transient error — treat any gap (missing entry, or an
@@ -162,8 +160,11 @@ rotating the `olympus_runtime` / `olympus_migrator` role passwords.
 The checkpoint, credential and redaction roles each hold a persistent
 SLH-DSA-SHA2-256s key in a 128-byte raw key file named by
 `OLYMPUS_CHECKPOINT_PQ_KEY_FILE` / `OLYMPUS_CREDENTIAL_PQ_KEY_FILE` /
-`OLYMPUS_REDACTION_PQ_KEY_FILE`. The redaction key will sign V5 redaction
-bundles (ADR-0048 step 5); for now `GET /redaction/issuer-key` only publishes it.
+`OLYMPUS_REDACTION_PQ_KEY_FILE`. The redaction key signs V5 redaction bundles
+(ADR-0048 step 5). In production both redaction issuance routes return `503`
+without it; the ingest key is never a fallback. Distribute the issuer public
+key independently to auditors as their pin; `GET /redaction/issuer-key` is
+for discovery. No bundle carries an authoritative issuer public key.
 Generate each role's key separately — never copy one role's file to
 another, and never reuse fixture or random bytes:
 

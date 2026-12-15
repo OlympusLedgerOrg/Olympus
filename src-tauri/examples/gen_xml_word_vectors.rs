@@ -8,14 +8,14 @@
 //!   → verifiers/test_vectors/xml_word_v4_vectors.json
 //! ```
 //!
-//! **V4 (ADR-0048 step 7).** `produce_bundle` mints signed V4 bundles (BLAKE3
+//! **V4 (ADR-0048 step 7).** These fixtures retain historical V4 signatures (BLAKE3
 //! leaves, hex blindings, `:V4` table and payload), so this generator writes
 //! them to their own file. `xml_word_vectors.json` is the frozen V3 fixture the
 //! V3 verifier paths still check; this generator no longer writes it.
 //!
 //! The point of this file is cross-language agreement, not the crypto: every
 //! case pins the **tokenizer** spans (start, end), the skeleton preimage, and
-//! the bundle the **shipping producer** mints for a fixed blind secret and
+//! the historical V4 bundle for a fixed blind secret and
 //! issuer key. The Rust verifier, the JavaScript reference and the in-app
 //! verifier must reproduce the same spans and the same root from the same bytes;
 //! a tokenizer drift is otherwise invisible until an honest bundle fails to
@@ -23,14 +23,13 @@
 //!
 //! The bundles live here rather than in `redaction_vectors.json` because that
 //! generator is in `olympus-crypto`, which cannot import the `src-tauri`
-//! segmenter. They come from `produce_bundle` — the same function
-//! `POST /redaction/redact` calls — so the verifiers cross-check the producer
-//! rather than a second assembler.
+//! segmenter. They share the shipping producer's artifact transform; the
+//! fixture signer retains V4 so the existing vectors remain reproducible.
 
 use std::collections::HashSet;
 
 use ed25519_dalek::SigningKey;
-use olympus_tauri_lib::api::redaction::redact::produce_bundle;
+use olympus_tauri_lib::api::redaction::{bundle_v4, redact::build_redaction_artifact};
 use olympus_tauri_lib::zk::segment::{xml_word, SegmentManifest, Segmenter};
 use serde_json::{json, Value};
 
@@ -97,8 +96,7 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Build one signed V4 bundle with the **shipping producer** (`produce_bundle`,
-/// the same function `POST /redaction/redact` calls).
+/// Build a historical V4 fixture using the shared artifact transform.
 fn build_bundle(
     doc: &[u8],
     manifest: &SegmentManifest,
@@ -106,12 +104,18 @@ fn build_bundle(
     recipient: &str,
 ) -> Value {
     let redacted: HashSet<u32> = redacted_ids.iter().copied().collect();
-    let (artifact, bundle) =
-        produce_bundle(doc, manifest, &redacted, recipient, &SECRET, &ED25519_SEED)
-            .expect("the shipping producer must assemble the fixture bundle");
+    let (artifact, segments) = build_redaction_artifact(doc, manifest, &redacted, &SECRET)
+        .expect("build artifact and segment table");
+    let bundle = bundle_v4::assemble_and_sign(
+        &manifest.original_root_hex,
+        manifest.format.as_tag(),
+        recipient,
+        segments,
+        &ED25519_SEED,
+    )
+    .expect("sign the historical V4 fixture");
     let mut value = serde_json::to_value(&bundle).expect("serialize V4Bundle");
-    // `V4Bundle` is the wire body the API returns; the artifact is delivered
-    // beside it. The verifier vectors carry both so a port can slice it.
+    // The vectors carry both the historical bundle and its artifact.
     value["artifact_hex"] = Value::String(hex::encode(artifact));
     value
 }

@@ -130,9 +130,9 @@ export function RedactResult({
           lineHeight: 1.5,
         }}
       >
-        Hand the redacted artifact, this bundle, and the issuer Ed25519 pubkey to the recipient.
-        They verify everything in-app in the REDACTION tab — no server round-trip (ADR-0030 V3
-        signed-Merkle).
+        Share the redacted artifact and V5 bundle with the recipient. Give them the SLH-DSA issuer
+        public key through a separate trusted channel so they can pin it and verify offline in the
+        REDACTION tab.
       </p>
 
       <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.7rem", flexWrap: "wrap" }}>

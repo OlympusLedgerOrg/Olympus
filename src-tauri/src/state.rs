@@ -95,8 +95,8 @@ pub struct AppState {
     /// issuance and revocation answer 503.
     pub credential_pq_key: Option<Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
     /// SLH-DSA-SHA2-256s redaction issuer key (ADR-0048 step 5), resolved by
-    /// `api::redaction::pq::resolve_signing_key`. It will sign V5 bundles;
-    /// for now `GET /redaction/issuer-key` only publishes its public half.
+    /// `api::redaction::pq::resolve_signing_key`. Signs V5 bundles; `None`
+    /// refuses issuance with 503 on both redaction routes.
     pub redaction_pq_key: Option<Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
     /// ADR-0041 role-separated trust resolver over the current Active
     /// trust-list snapshot. `Some` only when startup reconciliation found an
@@ -106,15 +106,9 @@ pub struct AppState {
     /// genesis CLI lands). Populated here so the reconciled state is carried
     /// once, not re-derived per future consumer.
     pub trust_resolver: Option<std::sync::Arc<crate::trust::SnapshotTrustResolver>>,
-    /// Ed25519 signing key for redaction-bundle signatures (`POST
-    /// /redaction/issue`). Resolved once at startup by
-    /// [`resolve_ingest_signing_key`]: explicit `OLYMPUS_INGEST_SIGNING_KEY`
-    /// (or `OLYMPUS_DEV_SIGNING_KEY`) hex32 takes precedence; otherwise, in
-    /// dev, a stable key is derived from the persisted development seed so a
-    /// fresh checkout can sign redaction bundles without extra env setup.
-    /// `None` only in production with no explicit key — signing callers then
-    /// fail closed with 503, preserving the "persist your signing key"
-    /// invariant (production keys must be operator-provided and independent).
+    /// Ed25519 ingest signing key, resolved once at startup by
+    /// [`resolve_ingest_signing_key`]. Development can derive a stable fallback
+    /// from the persisted development seed. Does not sign V5 redaction bundles.
     pub ingest_signing_key: Option<SharedSecret32>,
     /// Server-side blinding secret for object-level redaction (ADR-0026).
     /// The per-object Pedersen blinding is derived inside the one-shot
