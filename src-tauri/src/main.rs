@@ -101,6 +101,7 @@ fn main() {
             get_db_error,
             commit_file,
             take_initial_secrets,
+            create_first_operator,
             get_startup_error,
             open_file_dialog,
             pick_file_path,

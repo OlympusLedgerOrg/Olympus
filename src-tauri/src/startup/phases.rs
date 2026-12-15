@@ -112,6 +112,7 @@ pub(crate) type StartupBringupResult = (
     Option<String>,
     Option<crate::db::EmbeddedDb>,
     Option<crate::commands::InitialSecretsSerde>,
+    Option<sqlx::PgPool>,
 );
 
 /// Phase 3: the async server bring-up body run on the dedicated Tokio runtime
@@ -175,6 +176,7 @@ pub(crate) async fn run_server_bringup(
         None
     };
 
+    let pool_for_ipc = pool.clone();
     let mut app_state = crate::state::AppState::new_with_error(pool, db_error.clone());
     let mut initial_secrets: Option<crate::commands::InitialSecretsSerde> = None;
     if let Some(br) = bootstrap_result {
@@ -391,8 +393,14 @@ pub(crate) async fn run_server_bringup(
         .await
         .expect("axum server failed to bind");
     let local_port = addr.port();
-    tx.send((local_port, db_error, embedded, initial_secrets))
-        .expect("receiver dropped before port was sent");
+    tx.send((
+        local_port,
+        db_error,
+        embedded,
+        initial_secrets,
+        pool_for_ipc,
+    ))
+    .expect("receiver dropped before port was sent");
 
     // Bootstrap Tor + start gossip off the critical path so a
     // slow Tor bootstrap can't stall app startup. The task
@@ -465,6 +473,7 @@ pub(crate) fn register_initial_managed_state(app: &tauri::AppHandle) {
     app.manage(crate::commands::InitialSecretsState {
         inner: std::sync::Mutex::new(None),
     });
+    app.manage(crate::commands::PoolState::new());
 
     // Starts empty; the waiter thread publishes a terminal startup error
     // here if the server never reports a port. (A production build with no
@@ -524,7 +533,7 @@ pub(crate) fn spawn_startup_waiter(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
         };
 
-        let Some((port, db_error, embedded, initial_secrets)) = published else {
+        let Some((port, db_error, embedded, initial_secrets, pool)) = published else {
             // The channel closed without a port: the server thread is
             // gone, so nothing will arrive later. This is terminal.
             //
@@ -563,6 +572,9 @@ pub(crate) fn spawn_startup_waiter(
             if let Ok(mut guard) = state.inner.lock() {
                 *guard = initial_secrets;
             }
+        }
+        if let Some(state) = startup_handle.try_state::<crate::commands::PoolState>() {
+            state.set(pool);
         }
         // Clear a STARTUP_TIMEOUT raised above — the server did come
         // up, so the screen must not outlive the condition. Retraction

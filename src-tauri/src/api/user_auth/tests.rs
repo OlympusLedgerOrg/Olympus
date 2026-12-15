@@ -108,3 +108,14 @@ fn normalize_email_trims_and_lowercases() {
         normalize_email("alice@example.com")
     );
 }
+
+#[test]
+fn first_operator_scopes_are_exactly_the_grantable_set() {
+    // The desktop first operator must be able to write and administer, and
+    // must not carry a scope string the rest of the system does not know.
+    let mut granted: Vec<&str> = super::handlers::FIRST_OPERATOR_SCOPES.to_vec();
+    let mut valid: Vec<&str> = VALID_SCOPES.to_vec();
+    granted.sort();
+    valid.sort();
+    assert_eq!(granted, valid);
+}

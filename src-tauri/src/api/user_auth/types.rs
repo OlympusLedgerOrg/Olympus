@@ -162,6 +162,16 @@ pub struct RegisterResponse {
     pub scopes: Vec<String>,
 }
 
+/// `GET /auth/whoami` — the caller's own identity, never another account's.
+#[derive(Serialize)]
+pub struct WhoAmIResponse {
+    pub user_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub scopes: Vec<String>,
+    pub key_fingerprint: String,
+}
+
 #[derive(Serialize)]
 pub struct AdminRegisterResponse {
     pub user_id: Uuid,

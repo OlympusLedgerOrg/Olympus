@@ -25,7 +25,7 @@ use super::helpers::{
 use super::types::{
     default_expiry, parse_expires, AdminRegisterRequest, AdminRegisterResponse, ApiKeyRow,
     DeleteAccountRequest, KeyCreateRequest, KeyCreateResponse, KeyInfo, LoginRequest,
-    LoginResponse, RegisterRequest, RegisterResponse, ReissueKeyRequest, UserRow,
+    LoginResponse, RegisterRequest, RegisterResponse, ReissueKeyRequest, UserRow, WhoAmIResponse,
 };
 
 // ── Route handlers ────────────────────────────────────────────────────────────
@@ -69,6 +69,102 @@ pub(super) async fn register(
             scopes,
         }),
     ))
+}
+
+/// GET /auth/whoami — identity and effective scopes of the caller's own key.
+///
+/// Read-only and self-scoped: the authenticated key decides whose identity
+/// is returned, so there is no account-enumeration surface. The fingerprint
+/// is the first 12 hex chars of the stored key hash, enough to match a key
+/// to a KEYS-page row without revealing key material.
+pub(super) async fn whoami(
+    State(state): State<AppState>,
+    key: AuthenticatedKey,
+) -> Result<Json<WhoAmIResponse>, ApiError> {
+    let pool = state
+        .pool
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
+    let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1::text")
+        .bind(key.user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Unknown account."))?;
+    let stored_hash: String =
+        sqlx::query_scalar("SELECT key_hash FROM api_keys WHERE id = $1::text")
+            .bind(key.db_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Unknown key."))?;
+    Ok(Json(WhoAmIResponse {
+        user_id: key.user_id,
+        email,
+        role: key.user_role.clone(),
+        scopes: key.scopes.clone(),
+        key_fingerprint: stored_hash.chars().take(12).collect(),
+    }))
+}
+
+/// Scopes granted to the desktop first operator: the full grantable set.
+/// The `admin` string is role-bound at authorization time
+/// (`AuthenticatedKey::has_scope`), so it is effective only while the
+/// account keeps `role = 'admin'`.
+pub const FIRST_OPERATOR_SCOPES: &[&str] = &[
+    "read", "verify", "ingest", "commit", "write", "prove", "admin",
+];
+
+/// Create the first desktop operator account (admin role, full scopes).
+///
+/// This is deliberately **not** an HTTP route. Public registration never
+/// establishes administrative authority (see `register`), and loopback
+/// confers no authority (GODMODE spec V2.1 §7.6): the only caller is the
+/// desktop Tauri IPC command, which requires a native confirmation dialog
+/// before invoking this. Headless `olympus-server` has no IPC surface and
+/// cannot reach it.
+///
+/// Closure is permanent and atomic: an advisory transaction lock serialises
+/// concurrent ceremonies, and creation refuses once any non-`system` user
+/// exists — whether that user is an admin or an ordinary registered
+/// account. A node that already has accounts provisions admins through the
+/// authenticated operator route or `OLYMPUS_ADMIN_KEY`, never here.
+pub async fn create_first_operator(
+    pool: &sqlx::PgPool,
+    email: &str,
+    password: &str,
+    name: &str,
+) -> Result<RegisterResponse, ApiError> {
+    let scopes: Vec<String> = FIRST_OPERATOR_SCOPES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let expires = parse_expires(&super::types::default_expiry())?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('create_first_operator'))")
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role <> 'system'")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    if existing > 0 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "First-operator setup is closed: this node already has an account.              Sign in, or provision an admin through the operator route.",
+        ));
+    }
+    let (user_id, key_id, raw_key) =
+        create_user_with_key(&mut tx, email, password, name, &scopes, expires, "admin").await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(RegisterResponse {
+        user_id,
+        email: normalize_email(email),
+        api_key: raw_key,
+        key_id,
+        scopes,
+    })
 }
 
 /// POST /auth/admin/users — admin-protected user creation with chosen scopes.

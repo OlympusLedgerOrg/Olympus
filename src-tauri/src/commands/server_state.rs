@@ -53,6 +53,31 @@ impl ApiState {
     }
 }
 
+/// The server's Postgres pool, published by the startup waiter once
+/// bring-up completes. Only the first-operator IPC command reads it —
+/// ordinary data access stays on the HTTP API so its authz applies.
+pub(crate) struct PoolState {
+    inner: std::sync::Mutex<Option<sqlx::PgPool>>,
+}
+
+impl PoolState {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn set(&self, pool: Option<sqlx::PgPool>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = pool;
+        }
+    }
+
+    pub(crate) fn pool(&self) -> Option<sqlx::PgPool> {
+        self.inner.lock().ok().and_then(|guard| guard.clone())
+    }
+}
+
 #[tauri::command]
 pub(crate) fn get_api_port(state: tauri::State<ApiState>) -> u16 {
     state.port()
