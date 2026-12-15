@@ -25,8 +25,8 @@ use.
 Windows additionally needs the WiX toolset (for MSI) and NSIS (for the setup
 `.exe`) when building installer bundles.
 
-Linux bundle builds additionally need `libwebkit2gtk-4.1-dev`,
-`libsoup-3.0-dev`, `libssl-dev`, `libgtk-3-dev`, `librsvg2-dev`, `patchelf`, and
+Linux bundle builds additionally need `libwebkitgtk-6.0-dev`,
+`libsoup-3.0-dev`, `libssl-dev`, `libgtk-4-dev`, `librsvg2-dev`, `patchelf`, and
 `appimagetool`.
 
 ### Clone and install dependencies
