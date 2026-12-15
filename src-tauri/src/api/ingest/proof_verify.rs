@@ -72,6 +72,7 @@ fn build(
         snapshot_root,
         snapshot_index,
         snapshot_size,
+        checkpoint_interval_secs: crate::anchoring::checkpoint_interval_secs(),
     }
 }
 

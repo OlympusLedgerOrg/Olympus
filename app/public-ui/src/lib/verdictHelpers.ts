@@ -86,6 +86,15 @@ export function proofVerificationToVerdict(resp: ProofVerificationResponse): {
         status: snapshotStatusLabel[resp.status].status,
       },
       { key: "Detail", value: resp.detail, status: "neutral" },
+      ...(resp.status === "pending" && resp.checkpoint_interval_secs
+        ? [
+            {
+              key: "Next Checkpoint",
+              value: `within ~${Math.max(1, Math.round(resp.checkpoint_interval_secs / 60))} min — then verify again`,
+              status: "warn" as const,
+            },
+          ]
+        : []),
       ...(resp.snapshot_root
         ? [
             {

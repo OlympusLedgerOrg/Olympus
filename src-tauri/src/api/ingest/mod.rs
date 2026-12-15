@@ -236,6 +236,10 @@ pub struct ProofVerifyResponse {
     pub snapshot_root: Option<String>,
     pub snapshot_index: Option<u64>,
     pub snapshot_size: Option<u64>,
+    /// Checkpoint producer cadence in seconds. For a `pending` record this
+    /// bounds the wait for a covering checkpoint (check again within this
+    /// long); it is not a phase-accurate ETA.
+    pub checkpoint_interval_secs: u64,
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

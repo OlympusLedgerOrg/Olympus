@@ -108,15 +108,45 @@ pub struct AnchoringConfig {
     /// calendar's claimed block height and Merkle root are unverified hearsay,
     /// so the upgrade cron refuses to run rather than mark receipts verified.
     pub ots_bitcoin_headers_path: Option<std::path::PathBuf>,
-    /// Cron interval in seconds for the periodic anchor task (audit H-A1).
-    /// Loaded from `OLYMPUS_ANCHOR_INTERVAL_SECS` (default 3600).
-    /// Floored at 60s in `cron::spawn` to avoid hammering third-party services.
+    /// Cron interval in seconds for the periodic anchor task (audit H-A1),
+    /// which is also the own-checkpoint producer cadence: a committed record
+    /// waits at most one interval for a covering checkpoint. Loaded from
+    /// `OLYMPUS_ANCHOR_INTERVAL_SECS`; default 3600 in production/preview,
+    /// 300 in development/test so a first user's commit becomes verifiable
+    /// in minutes, not an hour (matching `.env.example`). Floored at 60s in
+    /// `cron::spawn` to avoid hammering third-party services.
     pub interval_secs: u64,
 }
 
 /// 1 hour. Matches the cadence court-evidence.md §6.5 recommends for
 /// "periodic public posting" of checkpoint receipts.
 const DEFAULT_INTERVAL_SECS: u64 = 3600;
+/// Development/test cadence: fast enough that the first-user commit →
+/// checkpoint → verify loop completes while the user is still looking.
+const DEV_DEFAULT_INTERVAL_SECS: u64 = 300;
+
+/// The interval a node with no explicit `OLYMPUS_ANCHOR_INTERVAL_SECS` runs:
+/// development/test get the short cadence, every production-gated mode the
+/// hourly one. Explicit configuration always wins (see `from_env`).
+pub(crate) fn default_interval_secs() -> u64 {
+    if crate::env::allows_development_fallbacks() {
+        DEV_DEFAULT_INTERVAL_SECS
+    } else {
+        DEFAULT_INTERVAL_SECS
+    }
+}
+
+/// Effective checkpoint cadence for display/ETA purposes: the configured
+/// interval, floored the same way `cron::spawn` floors it. This is an upper
+/// bound on the wait for a covering checkpoint, not a phase-accurate ETA —
+/// the cron's phase is not published.
+pub(crate) fn checkpoint_interval_secs() -> u64 {
+    std::env::var("OLYMPUS_ANCHOR_INTERVAL_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(default_interval_secs)
+        .max(60)
+}
 
 impl Default for AnchoringConfig {
     fn default() -> Self {
@@ -177,7 +207,7 @@ impl AnchoringConfig {
         let interval_secs = std::env::var("OLYMPUS_ANCHOR_INTERVAL_SECS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(DEFAULT_INTERVAL_SECS);
+            .unwrap_or_else(default_interval_secs);
         Self {
             rfc3161_url,
             rekor_url,
@@ -972,5 +1002,15 @@ mod tests {
         // Pin the cadence so a future "default" change has to update this test
         // and the operator-facing default in docs/court-evidence.md together.
         assert_eq!(AnchoringConfig::default().interval_secs, 3600);
+    }
+
+    #[test]
+    fn dev_default_interval_is_five_minutes() {
+        // The first-user loop depends on this: development/test default to
+        // 300s (matching .env.example), production modes keep 3600s. The
+        // mode-dependent selection itself is `default_interval_secs`; pin
+        // both constants so neither drifts silently.
+        assert_eq!(DEV_DEFAULT_INTERVAL_SECS, 300);
+        assert!(checkpoint_interval_secs() >= 60);
     }
 }
