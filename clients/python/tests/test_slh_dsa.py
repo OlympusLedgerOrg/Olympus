@@ -24,7 +24,7 @@ def flip_first_byte(value):
     return bytes([value[0] ^ 1]) + value[1:]
 
 
-@pytest.mark.parametrize("name", ["nist", "hybrid"])
+@pytest.mark.parametrize("name", ["nist", "hybrid", "pq_only"])
 def test_openssl_shared_vectors(name):
     openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
     if not openssl:

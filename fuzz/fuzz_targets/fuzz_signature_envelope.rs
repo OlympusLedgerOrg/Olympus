@@ -4,8 +4,8 @@
 //! Fuzz the ADR-0035 signature-envelope wire parser and verifier.
 //!
 //! Invariants:
-//! 1. Arbitrary JSON never panics `SignatureEnvelopeV3::verify_classical` or
-//!    `verify_hybrid_with_keys`.
+//! 1. Arbitrary JSON never panics `SignatureEnvelopeV3::verify_classical`,
+//!    `verify_hybrid_with_keys` or `verify_slh_dsa_with_key`.
 //! 2. Shape errors (schema, suite/algorithm mismatch, duplicate or missing
 //!    components, malformed key/signature lengths) come back as typed errors.
 //! 3. A deserialized envelope never verifies without its actual key.
@@ -48,5 +48,6 @@ fuzz_target!(|data: &[u8]| {
         }
         let _ = envelope
             .verify_hybrid_with_keys(&ed25519_key, &carried(SignatureAlgorithm::SlhDsaSha2_256s));
+        let _ = envelope.verify_slh_dsa_with_key(&carried(SignatureAlgorithm::SlhDsaSha2_256s));
     }
 });

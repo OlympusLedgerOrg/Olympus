@@ -452,7 +452,8 @@ proof under one canonicalization cannot be replayed under another.
 ### 6. Header payload (`olympus-dataset-header/v1`)
 
 *Status: partly implemented.* `olympus-manifest` encodes, decodes, signs and
-verifies headers with the §7 `ed25519` suite. It rejects any header that lists
+verifies headers with the §7 `ed25519` suite, and with the `slh-dsa-sha2-256s`
+suite under the `slh-dsa` feature. It rejects any header that lists
 an extraction, canonicalization or fingerprint profile version without
 published vectors (§0a rule 1). It also rejects an extraction or fingerprint
 row whose parameters its profile definition does not allow, and a
@@ -474,7 +475,7 @@ header = lp("olympus-dataset-header/v1") ‖
          u64_be(rejected_count) ‖ u64_be(unfingerprinted_count) ‖
          global_root ‖ item_root ‖ similarity_root ‖
          lp(suite) ‖                                                        -- ADR-0035 suite wire name (§7)
-         lp(ed25519_key_id) ‖ lp(pq_key_id)                                  -- SLH-DSA key ID is 0 bytes for suite "ed25519"
+         lp(ed25519_key_id) ‖ lp(pq_key_id)                                  -- SLH-DSA key ID is 0 bytes for suite "ed25519", Ed25519 key ID is 0 bytes for "slh-dsa-sha2-256s"
 header_digest = H_header(header)
 ```
 
@@ -508,15 +509,23 @@ so it is covered by `header_digest`:
 |---|---|---|---|
 | `ed25519` | `ed25519` | `verify` with the pinned Ed25519 key | v1 launch suite |
 | `hybrid-ed25519-slh-dsa-sha2-256s` | `hybrid-ed25519-slh-dsa-sha2-256s` | `verify_hybrid` with both pinned keys (ADR-0046) | cryptographic verification requires the `slh-dsa` feature |
+| `slh-dsa-sha2-256s` | `slh-dsa-sha2-256s` | `verify_slh_dsa` with the pinned dataset key | ADR-0048 step 5; signing and verification require the `slh-dsa` feature |
 
-Both cases use domain separator `OLY:DATASET:HEADER:V1` and payload digest
+All three use domain separator `OLY:DATASET:HEADER:V1` and payload digest
 `header_digest` (32 bytes).
 
 Verifier rules (MUST):
 
 - The envelope's suite equals the header's `suite`. Otherwise reject.
 - For `ed25519`, `pq_key_id` is empty. For the hybrid suite, both key IDs
-  are non-empty.
+  are non-empty. For `slh-dsa-sha2-256s`, `ed25519_key_id` is empty and
+  `pq_key_id` is non-empty.
+- An SLH-DSA-only header is verified only with `verify_slh_dsa`: the
+  envelope's carried key must equal the dataset key the caller pinned for
+  `pq_key_id`. `verify` and `verify_hybrid` refuse it, and without the
+  `slh-dsa` feature it fails closed with `UnsupportedAlgorithm`. A sidecar
+  has no signature of its own; `Sidecar::load_authenticated_slh_dsa` checks
+  it against such a header.
 - A hybrid-declared header is verified only with the pinned-key hybrid API
   (`verify_hybrid`, which calls `verify_hybrid_with_keys`): both legs must
   verify against caller-pinned keys, and both `ed25519_key_id` and

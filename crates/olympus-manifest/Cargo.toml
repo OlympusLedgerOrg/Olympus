@@ -20,6 +20,9 @@ canonical = [ "olympus-crypto/canonical" ]
 # Parallelizes the path-compressed SMT build for large manifests. The committed
 # bytes are unchanged; this only changes how independent subtrees are computed.
 parallel = [ "dep:rayon" ]
+# Signs and verifies SLH-DSA-only dataset headers (ADR-0048 step 5). Without
+# it those headers still decode, but verifying one fails closed.
+slh-dsa = [ "olympus-crypto/slh-dsa" ]
 
 [dependencies]
 # Domain-separated leaf/node hashing lives in olympus-crypto (ADR-0005/0027) so
