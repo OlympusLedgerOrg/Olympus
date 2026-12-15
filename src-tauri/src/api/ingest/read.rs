@@ -36,21 +36,16 @@ pub(super) async fn verify_by_hash(
     // same bytes may exist in several shards. Resolve deterministically to the
     // EARLIEST commit (earliest-wins) so a later commit under another shard —
     // e.g. an attacker's — can never shadow the original's verify response.
-    let row = sqlx::query_as::<_, IngestRow>(
-        "SELECT proof_id, record_id, shard_id, record_type, content_hash, merkle_root,
-                ledger_entry_hash, ts, batch_id, poseidon_root, snapshot_root, canonicalization, merkle_proof_json, original_hash, snapshot_path, snapshot_sig, snapshot_index, snapshot_size, original_root
-         FROM ingest_records
-         WHERE content_hash = $1
-         ORDER BY ts ASC, proof_id ASC
-         LIMIT 1",
-    )
+    let row = sqlx::query_as::<_, IngestRow>(select_ingest_row!(
+        "WHERE content_hash = $1 ORDER BY ts ASC, proof_id ASC LIMIT 1"
+    ))
     .bind(&hash)
     .fetch_optional(pool)
     .await
     .map_err(db_err)?
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Hash not found in ledger."))?;
 
-    Ok(Json(row_to_proof_response(&row, true)))
+    Ok(Json(row_to_proof_response(&row)))
 }
 
 // ── Route: GET /ingest/records/{proof_id} ────────────────────────────────────
