@@ -71,7 +71,8 @@ enum Cmd {
     VerifyCheckpoint(VerifyCheckpointArgs),
 
     /// Authenticate one /monitor/checkpoints item and print its anchor digest.
-    VerifyMonitorCheckpoint {
+    #[command(name = "verify-monitor-checkpoint")]
+    MonitorCheckpoint {
         #[arg(long)]
         entry: PathBuf,
         #[arg(long)]
@@ -139,7 +140,7 @@ fn main() -> ExitCode {
     match cli.cmd {
         Cmd::VerifyCanonicalization(args) => run_verify_canonicalization(args),
         Cmd::VerifyCheckpoint(args) => run_verify_checkpoint(args),
-        Cmd::VerifyMonitorCheckpoint {
+        Cmd::MonitorCheckpoint {
             entry,
             pq_public_key,
         } => {
