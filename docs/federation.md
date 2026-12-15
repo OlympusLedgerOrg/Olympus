@@ -93,7 +93,7 @@ Status reflects the v0.10 tree:
 | **H-11 / M-5** | Missing checkpoint existence evidence | **Addressed** | Wire v7 requires the append witness for the newest leaf. The receiver folds the signed prior root and the snapshot root from it and checks the leaf position against the signed tree size before storage. |
 | **H-12 / F-3** | Equivocation auto-block weaponisation | **Addressed** | `OLYMPUS_FEDERATION_AUTO_BLOCK` is default-on for proven equivocation only (decision D3, flipped in Phase 3 PR-3): signature-verified same-size/same-timestamp conflict, or a signed root conflicting with the pinned anchor at its size. The signature gate runs before classification, so a forged push naming a peer key is rejected and cannot block that peer, and a bad or missing consistency proof quarantines instead of blocking. Set it to `0` to opt out. |
 | **Checkpoint wire v6** | Fork splice / unanchored acceptance | **Addressed** | Wire v6 carries a format-3 checkpoint (ADR-0048 step 4) plus an optional consistency-proof envelope. It must verify under the key pinned for the peer at registration, and it is `anchored_accepted` only if it extends the operator's pinned anchor under a verifying consistency proof (or the contiguous append witness). Everything else quarantines labelled or is proven equivocation; only anchored rows anchor, cosign, or serve as latest. Wire v5 and older are refused by name (hard cutover, decision D4). Wire v7 (ADR-0051) keeps these rules, adds the witness envelope, and is itself a hard cutover: v6 is now refused by name too. |
-| **Cryptographic peer identity** | Duplicate keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | A peer's checkpoint identity is its SLH-DSA key ID, unique among active peer rows (migration 0070; the BJJ identity stays unique too, migration 0051). Checkpoints persist the signer's key ID, equivocation and advisory locks key on key ID+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
+| **Cryptographic peer identity** | Duplicate keys under different peer UUIDs bypass equivocation; peer deletion erases evidence | **Addressed** | A peer's checkpoint identity is its SLH-DSA key ID, unique among active peer rows (migration 0070), and an active peer must carry one (migration 0081, which also dropped the retired Baby Jubjub peer identity). Checkpoints persist the signer's key ID, equivocation and advisory locks key on key ID+shard, removal is a soft delete, and the evidence FK is `ON DELETE RESTRICT`. |
 | **Verified replay fast path** | A replay could bypass a mandatory check | **Addressed** | The receiver verifies all v6 evidence before looking up the authenticated statement. An exact statement replay reuses the existing row and reports `replayed=true`. |
 
 If you see a finding in the audit document that is **not** listed here, treat
@@ -141,8 +141,7 @@ is a different header (`x-admin-key`) and does not authenticate these routes.
 ```bash
 curl -X POST -H "X-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
      http://127.0.0.1:$PORT/federation/peers \
-     -d '{"onion_address": "<56 chars>.onion", "bjj_pubkey_x": "<decimal>",
-          "bjj_pubkey_y": "<decimal>", "pq_public_key_hex": "<128 hex>"}'
+     -d '{"onion_address": "<56 chars>.onion", "pq_public_key_hex": "<128 hex>"}'
 ```
 
 The response carries the new peer's `id`. A registered peer is not trusted
@@ -156,8 +155,10 @@ curl -X PUT -H "X-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
 
 The node stores the key and its key ID. Every wire-v6 checkpoint the peer
 sends must carry that key ID and verify under that key. A peer registered
-before the SLH-DSA key pin existed has no key and its checkpoints are refused; there is no update
-path, because ADR-0048 step 4 is a clean break and dev databases are reset.
+before the SLH-DSA key pin existed has no key: migration 0081 retired every
+such peer, and there is no update path, because ADR-0048 is a clean break and
+dev databases are reset. Register it again with its key. The request refuses
+the retired `bjj_pubkey_x`/`bjj_pubkey_y` fields by name.
 The identity endpoint reports `null` for both fields until the node has
 loaded `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`.
 
