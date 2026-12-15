@@ -21,6 +21,13 @@ const VERDICT_CFG: Record<
     label: ">>> SECURITY_BREACH_DETECTED",
     desc: "Hash or Merkle proof mismatch — possible tampering or corrupted proof bundle.",
   },
+  pending: {
+    color: "#f59e0b",
+    borderColor: "#f59e0b",
+    icon: "◷",
+    label: ">>> COMMITTED_PENDING_CHECKPOINT",
+    desc: "Record is committed; no signed checkpoint covers it yet, so no checkpoint-signed proof exists to verify.",
+  },
   unknown: {
     color: "#f59e0b",
     borderColor: "#f59e0b",

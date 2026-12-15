@@ -2,13 +2,13 @@
 /// a short BLAKE3 fingerprint of the key. Closes the "users can't see
 /// what they have / what an endpoint requires" gap.
 ///
-/// Heuristic: derives scopes from the locally-stored `olympus_admin_key`
-/// by hitting a lightweight identity endpoint (`/auth/whoami` — defined
-/// here as the conventional name; falls back to "scopes unknown" if the
-/// endpoint isn't yet implemented so this component is forward-safe).
+/// Derives identity + effective scopes from the session key (admin key if
+/// held, else the ordinary API key) via `GET /auth/whoami`. Every signed-in
+/// operator sees their scopes — a read-only first user must be able to see
+/// *why* ingest refuses, not just admins.
 import { useEffect, useState } from "react";
 import { apiFetch } from "../lib/api";
-import { getStoredAdminKey, hasStoredAdminKey } from "../lib/storage";
+import { getStoredAdminKey, getStoredApiKey } from "../lib/storage";
 
 // Best-effort fetch-error status extraction. The typed ApiError class
 // lives on post-#941 main; this branch was opened before that landed.
@@ -30,6 +30,7 @@ function errStatus(e: unknown): number | null {
 type Identity = {
   user_id?: string;
   email?: string;
+  role?: string;
   scopes?: string[];
   key_fingerprint?: string; // first 12 hex chars of BLAKE3(key)
 };
@@ -39,7 +40,7 @@ const WhoAmIChip: React.FC = () => {
   const [missingEndpoint, setMissingEndpoint] = useState(false);
 
   useEffect(() => {
-    const key = getStoredAdminKey();
+    const key = getStoredAdminKey() || getStoredApiKey();
     if (!key) return;
     let cancelled = false;
     void apiFetch<Identity>("/auth/whoami", {
@@ -63,14 +64,14 @@ const WhoAmIChip: React.FC = () => {
     };
   }, []);
 
-  // No admin key stored → render nothing (Layout doesn't reserve
+  // No session key at all → render nothing (Layout doesn't reserve
   // space for us).
-  if (!hasStoredAdminKey()) {
+  if (!getStoredAdminKey() && !getStoredApiKey()) {
     return null;
   }
 
   const label = identity?.scopes?.length
-    ? identity.scopes.join(" ")
+    ? `${identity.role ? `${identity.role} · ` : ""}${identity.scopes.join(" ")}`
     : missingEndpoint
       ? "scopes unknown"
       : "loading…";

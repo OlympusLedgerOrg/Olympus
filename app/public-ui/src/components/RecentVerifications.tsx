@@ -3,6 +3,7 @@ import { clearRecentVerifications, getRecentVerifications } from "../lib/storage
 import type { RecentVerificationEntry, Verdict } from "../lib/types";
 
 const verdictColor: Record<Verdict, string> = {
+  pending: "var(--warn)",
   verified: "#00FF41",
   failed: "#ff0055",
   unknown: "#f59e0b",

@@ -107,13 +107,23 @@ function statusConfig(verdict: Verdict) {
       badge: "PROOF_FAILED",
     } as const;
   }
+  if (verdict === "pending") {
+    return {
+      mode: "pending",
+      icon: "◷",
+      title: ">>> COMMITTED_PENDING_CHECKPOINT",
+      subtitle:
+        "This record is committed in the ledger. No signed checkpoint covers it yet, so there is no checkpoint-signed proof to verify — check again after the next checkpoint.",
+      badge: "COMMITTED_AWAITING_CHECKPOINT",
+    } as const;
+  }
   return {
     mode: "pending",
     icon: "?",
-    title: ">>> PROOF_PENDING",
+    title: ">>> NOT_IN_LEDGER",
     subtitle:
-      "No committed proof is available for this hash yet, or the server could not return a verification bundle.",
-    badge: "AWAITING_LEDGER_COMMIT",
+      "No record with this hash exists in the ledger. If you just committed it, check the hash; a committed record reports COMMITTED_PENDING_CHECKPOINT instead.",
+    badge: "UNKNOWN_HASH",
   } as const;
 }
 
@@ -172,7 +182,9 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
       ? "VERIFIED"
       : verdict.verdict === "failed"
         ? "INVALID"
-        : "UNKNOWN";
+        : verdict.verdict === "pending"
+          ? "PENDING"
+          : "UNKNOWN";
   // What COPY_RECEIPT_JSON copies: the server's response, verbatim.
   let receiptJson: string;
   try {
