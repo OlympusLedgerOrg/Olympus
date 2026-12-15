@@ -173,15 +173,23 @@ describe("<ProofResultPanel>", () => {
       proofId: "pid-1",
       shardId: "shard-7",
       originalRoot: "or",
-      snapshotRoot: "sr",
-      snapshotIndex: 7,
-      snapshotSize: 16,
-      pathElementsHex: Array.from({ length: 20 }, () => "00"),
-      pathIndices: Array.from({ length: 20 }, () => 0),
-      signatureR8x: "x",
-      signatureR8y: "y",
-      signatureS: "s",
-      signedAtUnix: 1_700_000_000,
+      recordLeaf: "rl",
+      recordIndex: "3",
+      recordSiblings: Array.from({ length: 32 }, () => "00"),
+      recordBits: Array.from({ length: 32 }, () => 0),
+      checkpoint: {
+        checkpointId: "9",
+        formatVersion: "3",
+        shardId: "shard-7",
+        snapshotRoot: "sr",
+        size: "7",
+        signedAtUnix: "1700000000",
+        priorRoot: "pr",
+        blake3SmtRoot: "smt",
+        pqSuite: "slh-dsa-sha2-256s",
+        keyIdHex: "kid",
+        signatureHex: "sig",
+      },
       serverReportsValid: true,
     };
     mockedGetMonitorProof.mockResolvedValue(witness);
@@ -199,7 +207,7 @@ describe("<ProofResultPanel>", () => {
     const [blob, filename] = mockedDownloadBlob.mock.calls[0];
     expect(filename).toBe("olympus-path-evidence-rec-1-7.json");
     const saved = JSON.parse(await (blob as Blob).text()) as Record<string, unknown>;
-    // Exactly the witness: the auditor recognises it by `pathElementsHex`,
+    // Exactly the witness: the auditor recognises it by `recordSiblings`,
     // and nothing Groth16-shaped rides along.
     expect(saved).toEqual(witness);
     expect(saved).not.toHaveProperty("proof_json");

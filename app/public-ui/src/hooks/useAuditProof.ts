@@ -1,12 +1,13 @@
 /**
  * useAuditProof — existence-evidence audit hook.
  *
- * Accepts **path evidence** (ADR-0045 step 4): the existence witness
+ * Accepts **path evidence**: the existence witness
  * `GET /monitor/proof/{contentHash}` serves, as `DOWNLOAD_PATH_EVIDENCE` on
  * ProofResultPanel saves it. Verified entirely in this browser by
- * `verifyRecordExistence`: the depth-20 Poseidon path is folded and the Baby
- * Jubjub snapshot signature checked under an in-window `checkpoint_authority`
- * anchor. No Groth16 proof and no server verdict.
+ * `verifyRecordExistence`: the leaf is recomputed from the content hash, the
+ * 32-level BLAKE3 path is folded to the checkpoint's signed root, and the
+ * checkpoint's SLH-DSA signature is checked under a trusted key (ADR-0048
+ * step 4). No Groth16 proof and no server verdict.
  *
  * A legacy Groth16 bundle (anything carrying a `circuit` field, such as the
  * retired `zk_bundle` route's `document_existence` output) is refused with a
@@ -39,64 +40,70 @@ function retiredBundleError(obj: Record<string, unknown>): Error {
   );
 }
 
-/// Whether a dropped JSON object is path evidence. `pathElementsHex` is the
-/// witness's distinguishing field: no Groth16 bundle shape carries it.
+/// Whether a dropped JSON object is format-3 path evidence. `recordSiblings`
+/// plus a `checkpoint` object is its distinguishing shape.
 function isWitnessShape(raw: unknown): boolean {
-  return !!raw && typeof raw === "object" && "pathElementsHex" in raw;
+  return (
+    !!raw &&
+    typeof raw === "object" &&
+    "recordSiblings" in raw &&
+    typeof (raw as Record<string, unknown>).checkpoint === "object"
+  );
 }
 
 /// Parse path evidence into a `MonitorProofResponse`, checking only the field
-/// *types* `verifyRecordExistence` needs. Field *values* (hex form, path
-/// length, index bits) are left to `verifySnapshot`, which reports them with a
-/// typed reason instead of a parse error.
+/// *types*. Field *values* (hex form, path length, index bits) are left to
+/// `verifyRecordExistence`, which reports them with a typed reason instead of
+/// a parse error.
 function parseWitness(raw: unknown): MonitorProofResponse {
   const obj = raw as Record<string, unknown>;
-  const str = (k: string): string => {
-    const v = obj[k];
+  const strIn = (o: Record<string, unknown>, k: string, where: string): string => {
+    const v = o[k];
     if (typeof v !== "string" || !v.trim()) {
-      throw new Error(`Path evidence is missing a '${k}' string.`);
+      throw new Error(`Path evidence is missing a '${where}${k}' string.`);
     }
     return v;
   };
-  const int = (k: string): number => {
-    const v = obj[k];
-    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) {
-      throw new Error(`Path evidence '${k}' must be a non-negative integer.`);
-    }
-    return v;
-  };
-  const elements = obj.pathElementsHex;
-  if (!Array.isArray(elements) || !elements.every((e) => typeof e === "string")) {
-    throw new Error("Path evidence 'pathElementsHex' must be an array of strings.");
+  const str = (k: string) => strIn(obj, k, "");
+  const siblings = obj.recordSiblings;
+  if (!Array.isArray(siblings) || !siblings.every((e) => typeof e === "string")) {
+    throw new Error("Path evidence 'recordSiblings' must be an array of strings.");
   }
-  const indices = obj.pathIndices;
-  if (!Array.isArray(indices) || !indices.every((i) => typeof i === "number")) {
-    throw new Error("Path evidence 'pathIndices' must be an array of numbers.");
+  const bits = obj.recordBits;
+  if (!Array.isArray(bits) || !bits.every((i) => typeof i === "number")) {
+    throw new Error("Path evidence 'recordBits' must be an array of numbers.");
   }
-  const signedAt = obj.signedAtUnix;
-  if (signedAt !== undefined && signedAt !== null && typeof signedAt !== "number") {
-    throw new Error("Path evidence 'signedAtUnix' must be a number or null.");
-  }
+  const cp = obj.checkpoint as Record<string, unknown>;
+  const c = (k: string) => strIn(cp, k, "checkpoint.");
   return {
     contentHash: str("contentHash"),
     proofId: typeof obj.proofId === "string" ? obj.proofId : "",
-    shardId: typeof obj.shardId === "string" ? obj.shardId : "",
+    shardId: str("shardId"),
     originalRoot: str("originalRoot"),
-    snapshotRoot: str("snapshotRoot"),
-    snapshotIndex: int("snapshotIndex"),
-    snapshotSize: int("snapshotSize"),
-    pathElementsHex: elements as string[],
-    pathIndices: indices as number[],
-    signatureR8x: str("signatureR8x"),
-    signatureR8y: str("signatureR8y"),
-    signatureS: str("signatureS"),
-    signedAtUnix: signedAt ?? null,
+    recordLeaf: str("recordLeaf"),
+    recordIndex: str("recordIndex"),
+    recordSiblings: siblings as string[],
+    recordBits: bits as number[],
+    checkpoint: {
+      checkpointId: typeof cp.checkpointId === "string" ? cp.checkpointId : "",
+      formatVersion: c("formatVersion"),
+      shardId: c("shardId"),
+      snapshotRoot: c("snapshotRoot"),
+      size: c("size"),
+      signedAtUnix: c("signedAtUnix"),
+      priorRoot: c("priorRoot"),
+      blake3SmtRoot: c("blake3SmtRoot"),
+      pqSuite: c("pqSuite"),
+      keyIdHex: c("keyIdHex"),
+      signatureHex: c("signatureHex"),
+    },
     // Carried for display only; `verifyRecordExistence` never consults it.
     serverReportsValid: obj.serverReportsValid === true,
   };
 }
 
-/// Parse dropped JSON into path evidence, refusing a Groth16 bundle by name.
+/// Parse dropped JSON into path evidence, refusing a Groth16 bundle and
+/// Poseidon-era evidence by name.
 function parseEvidence(raw: unknown): MonitorProofResponse {
   if (!raw || typeof raw !== "object") {
     throw new Error("Evidence must be a JSON object.");
@@ -106,7 +113,13 @@ function parseEvidence(raw: unknown): MonitorProofResponse {
   if ("circuit" in obj || "circuit_type" in obj || "circuitName" in obj) {
     throw retiredBundleError(obj);
   }
-  throw new Error("Not path evidence: the JSON has no 'pathElementsHex' array.");
+  if ("pathElementsHex" in obj) {
+    throw new Error(
+      "This is Poseidon-era path evidence, which predates the BLAKE3 snapshot tree " +
+        "(ADR-0048) and can no longer be verified. Download the record's evidence again.",
+    );
+  }
+  throw new Error("Not path evidence: the JSON has no 'recordSiblings' array and 'checkpoint'.");
 }
 
 export interface AuditProofState {
