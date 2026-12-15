@@ -575,14 +575,16 @@ proof request is therefore bounded by the proof bucket alone, and its
 ## 7. M-of-N quorum credentials
 
 A credential can require an **M-of-N federation quorum** instead of a single
-authority signature. Each of the `N` pinned signers (this node's BJJ authority
-key + its trusted peers, from `peer_nodes`) signs the same domain-separated
-message derived from the credential's `commit_id`; the credential is valid only
-when `M` distinct signatures verify. Verification is fully offline against the
-pinned signer set — no node contact, no chain.
+issuer signature. The roster is every SLH-DSA credential key holding
+`federation_authority` (this node's key plus its pins in
+`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`). Each member signs the same
+`OLY:SBT:QUORUM:V3` message, which binds the credential's `commit_id`, `M`
+and the sorted roster; the credential is valid only when `M` distinct members'
+approvals verify and one of them is a key trusted to issue. Verification is
+fully offline against the pinned roster and the caller's trusted issuer keys,
+with no node contact and no chain.
 
-See the dedicated doc for the design, threat model, and the optional
-privacy-preserving ZK attestation:
+See the dedicated doc for the design and threat model:
 [`docs/federation-quorum-credentials.md`](federation-quorum-credentials.md).
 
 **Operator quick reference:**
@@ -599,10 +601,10 @@ privacy-preserving ZK attestation:
 - Issue a quorum credential:
   ```bash
   curl -XPOST localhost:$PORT/credentials -H "x-api-key: $ADMIN" \
-    -d '{"holder_key":"bjj:...","credential_type":"press_credential",
+    -d '{"holder_key":"user:...","credential_type":"press_credential",
          "quorum":true,"quorum_threshold":2}'
   ```
-  The issuing node signs locally, then collects co-signatures from trusted
+  The issuing node signs locally, then collects approvals from trusted
   peers over Tor (`POST /federation/cosign`) until the threshold is met. If it
   can't reach `M`, issuance fails closed with `409 Conflict`. The responder
   applies the same policy shape as checkpoint cosign: every roster member
@@ -613,15 +615,16 @@ privacy-preserving ZK attestation:
   `OLYMPUS_FEDERATION_QUORUM_THRESHOLD`, and signing shares the
   per-requester rate budget and signing semaphore. Refusals carry a
   stable `reason` code.
-- The pinned signer set and threshold are stored on the credential row; the
-  per-signer signatures live in `credential_quorum_signatures`. `POST
+- The roster, threshold and approvals are stored on the credential row
+  (`quorum_pq_roster`, `quorum_threshold`, `quorum_pq_approvals`). `POST
   /credentials/{id}/verify` re-checks the quorum and reports
-  `{threshold, total_signers, valid_signatures, satisfied}`.
+  `{threshold, roster_size, valid_approvals, satisfied, issuer_anchored,
+  rejection}`.
 - There is no ZK quorum proof. The `federation_quorum` circuit, which would
   have proved "≥ M of N signed" without revealing *which* peers signed, never
-  had a trusted setup and was removed by ADR-0045: the node already stores every
-  co-signature in `credential_quorum_signatures`, so the hiding protected
-  nothing. The explicit signature set is the only quorum mechanism.
+  had a trusted setup and was removed by ADR-0045: the node stores every
+  approval in clear on the row, so the hiding protected nothing. The explicit
+  approval set is the only quorum mechanism.
 
 ## 8. Peer demo on two machines
 
