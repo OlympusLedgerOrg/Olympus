@@ -21,7 +21,7 @@ const baseHash: HashVerificationResponse = {
 describe("hashVerificationToVerdict", () => {
   it("never claims a verdict from the receipt alone", () => {
     // Nothing in a receipt is signed: the server's proof status decides.
-    expect(hashVerificationToVerdict(baseHash).verdict).toBe("unknown");
+    expect(hashVerificationToVerdict(baseHash).verdict).toBe("pending");
   });
 
   it("shows the ingest-time snapshot root and position", () => {
@@ -81,9 +81,9 @@ describe("proofVerificationToVerdict", () => {
     expect(r.details.find((d) => d.key === "Snapshot Status")?.status).toBe("err");
   });
 
-  it("status=pending → unknown verdict + warn snapshot status (not a rejection)", () => {
+  it("status=pending → pending verdict, distinct from unknown (not a rejection)", () => {
     const r = proofVerificationToVerdict(make("pending"));
-    expect(r.verdict).toBe("unknown");
+    expect(r.verdict).toBe("pending");
     expect(r.details.find((d) => d.key === "Snapshot Status")?.status).toBe("warn");
   });
 

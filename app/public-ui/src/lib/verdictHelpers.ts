@@ -9,13 +9,16 @@ import type {
  * The receipt-only verdict, shown until POST /ingest/proofs/verify answers.
  * A receipt proves nothing on its own (nothing in it is signed), so it is
  * never "verified" and never "failed": the server's status decides that.
+ * It does prove the server holds the record, so the baseline is "pending"
+ * (committed, awaiting the checkpoint verdict) — never "unknown", which is
+ * reserved for hashes the ledger does not contain at all.
  */
 export function hashVerificationToVerdict(resp: HashVerificationResponse): {
   verdict: Verdict;
   details: VerdictDetail[];
 } {
   return {
-    verdict: "unknown",
+    verdict: "pending",
     details: [
       { key: "Content Hash", value: resp.content_hash, status: "ok", copyable: true },
       { key: "Proof ID", value: resp.proof_id, status: "neutral", copyable: true },
@@ -61,12 +64,18 @@ export function proofVerificationToVerdict(resp: ProofVerificationResponse): {
 } {
   // Authoritative state is `status`. `pending` is NOT a rejection — the
   // record is in the ledger, the snapshot just isn't anchored yet.
-  // `pending` (record exists, snapshot not yet anchored) and `unknown`
-  // (not in ledger at all) both map to the "unknown" verdict — neither is a
-  // pass and neither is a contradiction. The `detail` field below carries the
-  // human distinction.
+  // `pending` (record exists, no checkpoint covers it yet) and `unknown`
+  // (not in ledger at all) are distinct verdicts: a first user who just
+  // committed must be able to tell "committed, awaiting checkpoint" from
+  // "this hash was never committed". Neither is a pass.
   const verdict: Verdict =
-    resp.status === "verified" ? "verified" : resp.status === "invalid" ? "failed" : "unknown";
+    resp.status === "verified"
+      ? "verified"
+      : resp.status === "invalid"
+        ? "failed"
+        : resp.status === "pending"
+          ? "pending"
+          : "unknown";
   const snapshotStatusLabel: Record<
     ProofVerificationResponse["status"],
     { value: string; status: VerdictDetail["status"] }

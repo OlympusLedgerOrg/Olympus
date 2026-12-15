@@ -209,8 +209,59 @@ export function useStartupGate() {
         verifier,
         createdAt: new Date().toISOString(),
       };
-      localStorage.setItem(PROFILE_KEY, JSON.stringify(nextProfile));
+      const previousProfile = localStorage.getItem(PROFILE_KEY);
+      const pendingProfile = JSON.stringify(nextProfile);
+      localStorage.setItem(PROFILE_KEY, pendingProfile);
       setProfile(nextProfile);
+
+      // ── Step 2a: Desktop first-operator setup ─────────────────────────────
+      // On a fresh node the first account must be a usable operator
+      // (write + admin), but public HTTP registration never grants that.
+      // The desktop IPC command creates it behind a native confirmation
+      // dialog and closes permanently once any account exists. If it is
+      // unavailable (browser build, setup already closed) we fall through
+      // to ordinary registration below. A *cancelled* dialog aborts setup
+      // instead: registering a read-only account here would close the
+      // first-operator path forever.
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const created = await invoke<{
+          api_key: string;
+          scopes: string[];
+          role: string;
+        }>("create_first_operator", { email: trimmedEmail, password, name });
+        if (created?.api_key) {
+          setStoredApiKey(created.api_key);
+          if (created.scopes?.includes("admin")) {
+            setStoredAdminKey(created.api_key);
+          }
+          persistApiKeyToKeychain();
+          setNewApiKey(created.api_key);
+          setShowKey(true);
+          return;
+        }
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        if (message === "first-operator setup cancelled") {
+          // Undo only this attempt's write; do not reset existing keys or
+          // overwrite a profile that changed while the dialog was open.
+          if (localStorage.getItem(PROFILE_KEY) === pendingProfile) {
+            if (previousProfile === null) {
+              localStorage.removeItem(PROFILE_KEY);
+            } else {
+              localStorage.setItem(PROFILE_KEY, previousProfile);
+            }
+          }
+          setProfile(readProfile());
+          setError(
+            "First-operator setup cancelled. No account was created — " +
+              "confirm the native dialog to create the operator account.",
+          );
+          setShowKey(false);
+          return;
+        }
+        // Closed / unavailable / not a desktop build: ordinary registration.
+      }
 
       // ── Step 2: Attempt server registration (best-effort) ───────────────────
       // Failure here does NOT prevent local unlock. We fall into air-gap mode:

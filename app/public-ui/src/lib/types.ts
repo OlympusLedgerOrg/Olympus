@@ -9,7 +9,7 @@
 
 // ─── Core domain types ────────────────────────────────────────────────────────
 
-export type Verdict = "verified" | "failed" | "unknown";
+export type Verdict = "verified" | "failed" | "pending" | "unknown";
 
 export type GlitchSoundType = "blip" | "noise" | "success" | "fail";
 

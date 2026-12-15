@@ -98,6 +98,8 @@ function generatePassword(): string {
 export default function AdminPage() {
   const myKey = getStoredApiKey();
 
+  // Pre-fill with the session admin key when setup/sign-in stored one;
+  // otherwise start empty and say so — never claim a pre-fill that is absent.
   const [adminKey, setAdminKey] = useState(getStoredAdminKey);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState(() => generatePassword());
@@ -226,8 +228,8 @@ export default function AdminPage() {
           </div>
           <CopyField label="ACTIVE KEY" value={myKey} />
           <div style={{ fontSize: "0.6rem", color: "rgba(0,255,65,0.35)", lineHeight: 1.5 }}>
-            Pre-filled on the LEDGER tab. If you need to regenerate, reset your account from the
-            startup screen.
+            Held in memory for this session and pre-filled on the HASH_LOOKUP tab. It is shown here
+            because this session holds it; after a restart, sign in to retrieve it.
           </div>
         </div>
       )}
@@ -257,7 +259,7 @@ export default function AdminPage() {
             type="password"
             value={adminKey}
             onChange={(e) => setAdminKey(e.target.value)}
-            placeholder="admin key (pre-filled from your account)"
+            placeholder="admin key (pre-filled when this session holds one)"
             style={inp}
           />
         </div>

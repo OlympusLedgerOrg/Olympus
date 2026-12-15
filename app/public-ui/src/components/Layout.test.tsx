@@ -80,6 +80,7 @@ describe("<Layout>", () => {
     renderLayout("/");
     expect(screen.getByRole("link", { name: /VERIFY/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^KEYS$/i })).toHaveAttribute("href", "/keys");
+    expect(screen.getByRole("link", { name: /^COMMIT$/i })).toHaveAttribute("href", "/commit");
     expect(screen.queryByRole("link", { name: /^USERS$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^SBTs$/i })).not.toBeInTheDocument();
   });

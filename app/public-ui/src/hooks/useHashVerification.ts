@@ -44,8 +44,8 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
   // position); POST /ingest/proofs/verify returns the authoritative
   // four-state status (verified / pending / invalid / unknown) from the
   // record's path under its covering format-3 checkpoint. The card shows the
-  // receipt first, as "unknown" since nothing in it is signed, then upgrades
-  // the verdict the moment the server's status arrives. Pending is not failure.
+  // receipt first as "pending": the record exists but its receipt is unsigned.
+  // The verdict upgrades once the server returns the checkpoint status.
   const reconcileVerdict = useCallback(
     async (data: HashVerificationResponse, requestId: number) => {
       // Drop the entire update if a newer submission has fired — applies to

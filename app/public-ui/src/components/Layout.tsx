@@ -118,6 +118,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <nav style={{ display: "flex", gap: "1.5rem" }}>
               {[
                 { to: "/verify", label: "VERIFY" },
+                { to: "/commit", label: "COMMIT" },
                 { to: "/keys", label: "KEYS" },
                 ...(canManageKeys ? [{ to: "/admin/users", label: "USERS" }] : []),
                 ...(canManageKeys ? [{ to: "/credentials", label: "SBTs" }] : []),

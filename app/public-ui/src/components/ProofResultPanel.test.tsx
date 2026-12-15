@@ -76,9 +76,9 @@ describe("<ProofResultPanel>", () => {
     expect(screen.getByText("VERIFIED")).toBeInTheDocument();
   });
 
-  it("renders the unknown verdict path with the PROOF_PENDING title", () => {
+  it("renders the unknown verdict as NOT_IN_LEDGER, distinct from pending", () => {
     render(<ProofResultPanel verdict={makeVerdict({ verdict: "unknown" })} />);
-    expect(screen.getByText(/PROOF_PENDING/)).toBeInTheDocument();
+    expect(screen.getByText(/NOT_IN_LEDGER/)).toBeInTheDocument();
   });
 
   it("renders the failed verdict path with the PROOF_FAILED badge", () => {
@@ -218,5 +218,11 @@ describe("<ProofResultPanel>", () => {
     render(<ProofResultPanel verdict={makeVerdict()} />);
     await userEvent.click(screen.getByRole("button", { name: /DOWNLOAD_PATH_EVIDENCE/i }));
     expect(await screen.findByText(/network timeout/)).toBeInTheDocument();
+  });
+
+  it("renders the pending verdict as COMMITTED_PENDING_CHECKPOINT", () => {
+    render(<ProofResultPanel verdict={makeVerdict({ verdict: "pending" })} />);
+    expect(screen.getByText(/COMMITTED_PENDING_CHECKPOINT/)).toBeInTheDocument();
+    expect(screen.getByText(/COMMITTED_AWAITING_CHECKPOINT/)).toBeInTheDocument();
   });
 });

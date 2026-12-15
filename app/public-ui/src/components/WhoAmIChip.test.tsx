@@ -6,21 +6,22 @@ vi.mock("../lib/api", () => ({
 }));
 vi.mock("../lib/storage", () => ({
   getStoredAdminKey: vi.fn(),
-  hasStoredAdminKey: vi.fn(),
+  getStoredApiKey: vi.fn(),
 }));
 
 import { apiFetch } from "../lib/api";
-import { getStoredAdminKey, hasStoredAdminKey } from "../lib/storage";
+import { getStoredAdminKey, getStoredApiKey } from "../lib/storage";
 import WhoAmIChip from "./WhoAmIChip";
 
 const mockedApiFetch = vi.mocked(apiFetch);
 const mockedGetStoredAdminKey = vi.mocked(getStoredAdminKey);
-const mockedHasStoredAdminKey = vi.mocked(hasStoredAdminKey);
+const mockedGetStoredApiKey = vi.mocked(getStoredApiKey);
 
 beforeEach(() => {
   mockedApiFetch.mockReset();
   mockedGetStoredAdminKey.mockReset();
-  mockedHasStoredAdminKey.mockReset();
+  mockedGetStoredApiKey.mockReset();
+  mockedGetStoredApiKey.mockReturnValue("");
 });
 
 afterEach(() => {
@@ -28,8 +29,7 @@ afterEach(() => {
 });
 
 describe("<WhoAmIChip>", () => {
-  it("renders nothing when no admin key is stored", () => {
-    mockedHasStoredAdminKey.mockReturnValue(false);
+  it("renders nothing when no session key is stored", () => {
     mockedGetStoredAdminKey.mockReturnValue("");
     const { container } = render(<WhoAmIChip />);
     expect(container).toBeEmptyDOMElement();
@@ -37,7 +37,6 @@ describe("<WhoAmIChip>", () => {
   });
 
   it("shows 'loading…' while the whoami request is in flight", () => {
-    mockedHasStoredAdminKey.mockReturnValue(true);
     mockedGetStoredAdminKey.mockReturnValue("admin-key");
     mockedApiFetch.mockReturnValue(new Promise(() => {})); // never resolves
     render(<WhoAmIChip />);
@@ -49,7 +48,6 @@ describe("<WhoAmIChip>", () => {
   });
 
   it("renders the scope list once whoami resolves", async () => {
-    mockedHasStoredAdminKey.mockReturnValue(true);
     mockedGetStoredAdminKey.mockReturnValue("admin-key");
     mockedApiFetch.mockResolvedValue({
       user_id: "u-1",
@@ -64,7 +62,6 @@ describe("<WhoAmIChip>", () => {
   });
 
   it("renders 'scopes unknown' on 404 (endpoint not implemented)", async () => {
-    mockedHasStoredAdminKey.mockReturnValue(true);
     mockedGetStoredAdminKey.mockReturnValue("admin-key");
     mockedApiFetch.mockRejectedValue(new Error("HTTP 404: not found"));
     render(<WhoAmIChip />);
@@ -72,7 +69,6 @@ describe("<WhoAmIChip>", () => {
   });
 
   it("renders 'scopes unknown' on 501 (not implemented)", async () => {
-    mockedHasStoredAdminKey.mockReturnValue(true);
     mockedGetStoredAdminKey.mockReturnValue("admin-key");
     mockedApiFetch.mockRejectedValue(Object.assign(new Error("server error"), { status: 501 }));
     render(<WhoAmIChip />);
@@ -80,7 +76,6 @@ describe("<WhoAmIChip>", () => {
   });
 
   it("colours the chip green-tinted ccffcc when the admin scope is present", async () => {
-    mockedHasStoredAdminKey.mockReturnValue(true);
     mockedGetStoredAdminKey.mockReturnValue("admin-key");
     mockedApiFetch.mockResolvedValue({
       user_id: "u-1",
