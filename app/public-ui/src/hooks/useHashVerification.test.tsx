@@ -147,7 +147,7 @@ describe("useHashVerification", () => {
     await waitFor(() => expect(result.current.hashError).toBe("server down"));
   });
 
-  it("snapshot endpoint failure falls back to GET-only verdict + recent entry", async () => {
+  it("proof endpoint failure keeps the receipt pending in the card and recent list", async () => {
     const setVerdict = vi.fn();
     mockedVerifyHash.mockResolvedValue(HASH_RESP);
     mockedVerifyProofBundle.mockRejectedValue(new Error("snapshot endpoint down"));
@@ -155,12 +155,14 @@ describe("useHashVerification", () => {
     const { result } = renderHook(() => useHashVerification(setVerdict), { wrapper });
     act(() => result.current.submitHash(VALID_HASH));
 
-    // Verdict from the GET path still posts; a recent-entry is logged using
-    // the GET-only verdict, which a receipt alone never makes "verified".
+    // A receipt means the record exists, not that a checkpoint verified it.
     await waitFor(() => expect(mockedAddRecent).toHaveBeenCalled());
+    expect(setVerdict).toHaveBeenLastCalledWith(
+      expect.objectContaining({ displayHash: VALID_HASH, verdict: "pending" }),
+    );
     expect(mockedAddRecent.mock.calls.at(-1)![0]).toMatchObject({
       hash: VALID_HASH,
-      verdict: "unknown",
+      verdict: "pending",
     });
   });
 
