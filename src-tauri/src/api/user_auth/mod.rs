@@ -3,6 +3,7 @@
 //! Routes
 //! ------
 //! POST   /auth/register               — create account + first API key
+//! GET    /auth/whoami                 — caller's own identity + effective scopes
 //! POST   /auth/login                  — password → list of active API keys
 //! POST   /auth/reissue-key            — email + password → fresh key (no existing key needed)
 //! POST   /auth/keys                   — issue additional key (requires auth)
@@ -37,13 +38,13 @@
 //! - [`crypto`]   — scrypt password hashing + raw-key generation (pre-existing)
 
 use axum::{
-    routing::{delete, post},
+    routing::{delete, get, post},
     Router,
 };
 
 use crate::api::admin_routes::{
     AUTH_ADMIN_USER, AUTH_ADMIN_USERS, AUTH_KEY, AUTH_KEYS, AUTH_LOGIN, AUTH_ME,
-    AUTH_RECOVERY_COMPLETE, AUTH_RECOVERY_REQUEST, AUTH_REGISTER, AUTH_REISSUE_KEY,
+    AUTH_RECOVERY_COMPLETE, AUTH_RECOVERY_REQUEST, AUTH_REGISTER, AUTH_REISSUE_KEY, AUTH_WHOAMI,
 };
 use crate::state::AppState;
 
@@ -58,10 +59,12 @@ mod tests;
 
 // Re-export the previously-public surface at the same paths so no other file
 // in the repo needs its imports changed.
+pub use handlers::{create_first_operator, FIRST_OPERATOR_SCOPES};
 pub use types::{
     AdminRegisterRequest, AdminRegisterResponse, DeleteAccountRequest, KeyCreateRequest,
     KeyCreateResponse, KeyInfo, LoginRequest, LoginResponse, RecoveryCompleteRequest,
     RecoveryRequest, RecoveryRequestResponse, RegisterRequest, RegisterResponse, ReissueKeyRequest,
+    WhoAmIResponse,
 };
 
 // ── Router ────────────────────────────────────────────────────────────────────
@@ -69,6 +72,7 @@ pub use types::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(AUTH_REGISTER, post(handlers::register))
+        .route(AUTH_WHOAMI, get(handlers::whoami))
         .route(AUTH_LOGIN, post(handlers::login))
         .route(AUTH_REISSUE_KEY, post(handlers::reissue_key))
         .route(

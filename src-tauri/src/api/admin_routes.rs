@@ -16,6 +16,7 @@ pub const ADMIN_KEY_SCOPES: &str = "/admin/keys/{key_id}/scopes";
 pub const ADMIN_KEY: &str = "/admin/keys/{key_id}";
 
 pub const AUTH_REGISTER: &str = "/auth/register";
+pub const AUTH_WHOAMI: &str = "/auth/whoami";
 pub const AUTH_LOGIN: &str = "/auth/login";
 pub const AUTH_REISSUE_KEY: &str = "/auth/reissue-key";
 pub const AUTH_KEYS: &str = "/auth/keys";

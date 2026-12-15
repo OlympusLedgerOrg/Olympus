@@ -524,3 +524,28 @@ async fn double_revoke_is_409() {
     .await;
     assert_eq!(second.status(), 409);
 }
+
+#[tokio::test]
+async fn whoami_returns_callers_own_identity_and_scopes() {
+    let h = common::boot().await;
+    let e = email("whoami");
+    let reg = register(h, &e, json!(["read", "verify"])).await;
+    assert_eq!(reg.status(), 201);
+    let body: Value = reg.json().await.expect("JSON");
+    let key = body["api_key"].as_str().expect("api_key");
+
+    let resp = common::get_with_key(&h.client, &common::url(h, "/auth/whoami"), key).await;
+    assert_eq!(resp.status(), 200);
+    let me: Value = resp.json().await.expect("JSON");
+    assert_eq!(me["email"], e);
+    assert_eq!(me["role"], "user");
+    assert_eq!(me["scopes"], json!(["read", "verify"]));
+    assert_eq!(
+        me["key_fingerprint"].as_str().expect("fingerprint").len(),
+        12,
+        "fingerprint is a truncated hash, never key material"
+    );
+
+    let anon = common::get_with_key(&h.client, &common::url(h, "/auth/whoami"), "bogus").await;
+    assert_eq!(anon.status(), 401, "whoami requires a valid key");
+}
