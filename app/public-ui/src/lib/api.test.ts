@@ -157,15 +157,11 @@ describe("simple GET wrappers", () => {
 describe("POST wrappers", () => {
   it("verifyProofBundle sends a JSON body to /ingest/proofs/verify", async () => {
     vi.mocked(fetch).mockResolvedValue(jsonResponse({ status: "verified" }));
-    await verifyProofBundle({
-      content_hash: "ch",
-      merkle_root: "root",
-      merkle_proof: { siblings: [] },
-    });
+    await verifyProofBundle({ content_hash: "ch" });
     const [url, init] = vi.mocked(fetch).mock.calls[0];
     expect(String(url)).toMatch(/\/ingest\/proofs\/verify$/);
     expect(init?.method).toBe("POST");
-    expect(JSON.parse(String(init?.body))).toMatchObject({ content_hash: "ch" });
+    expect(JSON.parse(String(init?.body))).toEqual({ content_hash: "ch" });
   });
 
   it("redactDocument POSTs /redaction/redact with object ids, recipient, and key", async () => {

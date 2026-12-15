@@ -5,15 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/api", () => ({
   getRecordProof: vi.fn(),
+  getMonitorProof: vi.fn(),
+  ApiError: class ApiError extends Error {
+    detail = "";
+  },
 }));
 vi.mock("../lib/audio", () => ({
   playGlitchSound: vi.fn(),
 }));
 
-import { getRecordProof } from "../lib/api";
+import { getMonitorProof, getRecordProof } from "../lib/api";
 import RecordDetailPage from "./RecordDetailPage";
 
 const mockedGetRecordProof = vi.mocked(getRecordProof);
+const mockedGetMonitorProof = vi.mocked(getMonitorProof);
 
 function newQueryClient() {
   // Disable retries + caching across tests so each test starts clean.
@@ -39,15 +44,21 @@ const FULL_RECORD = {
   proof_id: "pid-1",
   record_id: "rec-1",
   shard_id: "shard-7",
+  record_type: "file",
   content_hash: "ch-aaa",
-  merkle_root: "root-bbb",
-  merkle_proof: { siblings: ["s1"], directions: [false] },
   ledger_entry_hash: "leh-ccc",
   timestamp: "2026-05-28T00:00:00Z",
+  issuer: "Olympus",
+  snapshot_root: "root-bbb",
+  snapshot_index: 4,
+  snapshot_size: 5,
+  evidence: "/ingest/records/hash/ch-aaa/inclusion",
+  is_redacted: false,
 };
 
 beforeEach(() => {
   mockedGetRecordProof.mockReset();
+  mockedGetMonitorProof.mockReset();
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText: vi.fn().mockResolvedValue(undefined) },
@@ -86,60 +97,73 @@ describe("<RecordDetailPage>", () => {
     expect(mockedGetRecordProof).toHaveBeenCalledWith("pid-1");
   });
 
-  it("omits Batch ID / Poseidon Root rows when absent", async () => {
-    mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
-    renderAt("/record/pid-1");
-    await screen.findByText(/RECORD_DETAIL/i);
-    // VerdictCard renders keys as `KEY.toUpperCase().replace(/ /g, "_")` —
-    // so the rendered labels are "BATCH_ID" / "POSEIDON_ROOT".
-    expect(screen.queryByText(/BATCH_ID/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/POSEIDON_ROOT/)).not.toBeInTheDocument();
-  });
-
-  it("renders optional Batch ID + Poseidon Root rows when present", async () => {
+  it("omits Batch ID and the snapshot rows when absent, and never shows Poseidon or Merkle rows", async () => {
     mockedGetRecordProof.mockResolvedValue({
       ...FULL_RECORD,
-      batch_id: "batch-xyz",
-      poseidon_root: "pose-root-zzz",
+      snapshot_root: null,
+      snapshot_index: null,
+      snapshot_size: null,
     });
+    renderAt("/record/pid-1");
+    await screen.findByText(/RECORD_DETAIL/i);
+    // VerdictCard renders keys as `KEY.toUpperCase().replace(/ /g, "_")`.
+    expect(screen.queryByText(/BATCH_ID/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/SNAPSHOT_ROOT_AT_INGEST/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/SNAPSHOT_POSITION/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/POSEIDON|MERKLE/)).not.toBeInTheDocument();
+  });
+
+  it("renders Batch ID and the snapshot position when present", async () => {
+    mockedGetRecordProof.mockResolvedValue({ ...FULL_RECORD, batch_id: "batch-xyz" });
     renderAt("/record/pid-1");
     expect(await screen.findByText(/BATCH_ID/)).toBeInTheDocument();
     expect(screen.getByText("batch-xyz")).toBeInTheDocument();
-    expect(screen.getByText(/POSEIDON_ROOT/)).toBeInTheDocument();
-    expect(screen.getByText("pose-root-zzz")).toBeInTheDocument();
+    expect(screen.getByText(/SNAPSHOT_ROOT_AT_INGEST/)).toBeInTheDocument();
+    expect(screen.getByText("4 of 5")).toBeInTheDocument();
   });
 
-  it("renders the MERKLE_PROOF_DETAILS expander with the JSON body", async () => {
+  it("renders the RECEIPT_JSON expander with the receipt", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
     renderAt("/record/pid-1");
-    await screen.findByText(/MERKLE_PROOF_DETAILS/);
-    // The pre block is always in the DOM (the <details> just hides it
-    // visually until opened); assert the JSON content is rendered.
+    await screen.findByText(/RECEIPT_JSON/);
     const pre = document.querySelector("pre");
-    expect(pre?.textContent).toContain('"siblings"');
-    expect(pre?.textContent).toContain('"s1"');
+    expect(pre?.textContent).toContain('"evidence"');
+    expect(pre?.textContent).toContain("/ingest/records/hash/ch-aaa/inclusion");
   });
 
-  it("DOWNLOAD_PROOF_BUNDLE clicks an attached download link and revokes its URL", async () => {
+  it("DOWNLOAD_PATH_EVIDENCE saves the record's checkpoint evidence verbatim", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
-    const createObjectURL = vi.fn(() => "blob:fake");
+    const witness = { contentHash: "ch-aaa", checkpoint: { size: "9" } };
+    mockedGetMonitorProof.mockResolvedValue(witness as never);
+    const createObjectURL = vi.fn<(blob: Blob) => string>(() => "blob:fake");
     const revokeObjectURL = vi.fn();
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
       this: HTMLAnchorElement,
     ) {
       expect(document.body.contains(this)).toBe(true);
-      expect(this.download).toBe("olympus-proof-pid-1.json");
-      expect(revokeObjectURL).not.toHaveBeenCalled();
+      expect(this.download).toBe("olympus-path-evidence-pid-1-9.json");
     });
     Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectURL });
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
 
     renderAt("/record/pid-1");
-    const btn = await screen.findByRole("button", { name: /DOWNLOAD_PROOF_BUNDLE/i });
+    const btn = await screen.findByRole("button", { name: /DOWNLOAD_PATH_EVIDENCE/i });
     btn.click();
-    expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-    expect(click).toHaveBeenCalledOnce();
-    expect(document.querySelector('a[download="olympus-proof-pid-1.json"]')).toBeNull();
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(mockedGetMonitorProof).toHaveBeenCalledWith("ch-aaa");
+    const blob = createObjectURL.mock.calls[0][0];
+    expect(JSON.parse(await blob.text())).toEqual(witness);
     await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake"));
+  });
+
+  it("DOWNLOAD_PATH_EVIDENCE shows why evidence is unavailable", async () => {
+    mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
+    mockedGetMonitorProof.mockRejectedValue(new Error("no checkpoint covers it yet"));
+    renderAt("/record/pid-1");
+    const btn = await screen.findByRole("button", { name: /DOWNLOAD_PATH_EVIDENCE/i });
+    btn.click();
+    expect(
+      await screen.findByText(/Path evidence unavailable: no checkpoint covers it yet/),
+    ).toBeInTheDocument();
   });
 });
