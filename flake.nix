@@ -54,11 +54,14 @@
           corepackPkg = if pkgs ? corepack_22 then pkgs.corepack_22 else if pkgs ? corepack then pkgs.corepack else null;
           optionalCorepack = lib.optional (corepackPkg != null) corepackPkg;
 
-          # Tauri 2 / webkit2gtk-4.1 runtime + build deps (Linux only —
-          # matches the apt packages installed in .github/workflows/ci.yml).
+          # Tauri 2 / GTK4 + WebKitGTK 6 runtime and build deps (Linux
+          # only — matches the apt packages installed by
+          # .github/actions/setup-build-toolchain). `file` provides
+          # libmagic for redaction file-type sniffing and `cmake` is
+          # needed by aws-lc-sys; both mirror docker/Dockerfile.audit.
           linuxTauriInputs = with pkgs; [
-            webkitgtk_4_1
-            gtk3
+            webkitgtk_6_0
+            gtk4
             libayatana-appindicator
             librsvg
             glib
@@ -70,6 +73,9 @@
             dbus
             patchelf
             mold
+            file
+            cmake
+            cargo-tauri
           ];
 
           # Darwin links against the SDK its own stdenv already provides, so no
@@ -94,7 +100,7 @@
           # store copy on that path, so the chooser fails without it.
           gsettingsSchemaPath =
             lib.optionalString pkgs.stdenv.hostPlatform.isLinux
-              "${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}";
+              "${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}";
         in
         {
           devShells.default = pkgs.mkShell {

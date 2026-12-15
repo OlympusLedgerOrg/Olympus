@@ -39,11 +39,11 @@ even though no window opens. On Ubuntu 24.04 (the package list from
 ```bash
 sudo apt-get install -y --no-install-recommends \
   build-essential pkg-config libmagic1 libmagic-dev libssl-dev libsqlite3-dev \
-  cmake libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf mold \
-  libicu74 zlib1g curl
+  cmake libgtk-4-dev libwebkitgtk-6.0-dev libappindicator3-dev librsvg2-dev \
+  patchelf mold libicu74 zlib1g curl
 ```
 
-The runtime also needs `libwebkit2gtk-4.1-0 libgtk-3-0 libappindicator3-1
+The runtime also needs `libwebkitgtk-6.0-4 libgtk-4-1 libappindicator3-1
 librsvg2-2` (the `-dev` packages above pull them in on a build machine).
 
 You need outbound HTTPS on first boot: `pg_embed` downloads PostgreSQL 15 into
