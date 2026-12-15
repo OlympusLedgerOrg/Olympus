@@ -8,6 +8,18 @@
   cross-peer coverage question (§4) is decided — Option 1, submitter-scoped —
   and PR3 is not yet implemented; local insert-only enforcement is no longer
   merely proposed.
+- **Superseded in part by ADR-0048 step 4** (2026-12-10, BLAKE3 snapshot
+  tree and SLH-DSA-only format-3 checkpoints): the Baby Jubjub
+  `TransitionAttestation` described in §1–§2 is no longer written. A format-3
+  checkpoint's single SLH-DSA-SHA2-256s signature (`olympus_crypto::checkpoint_v6`)
+  covers the append transition `prior_root → snapshot_root` under
+  `OLY:SNAPSHOT:PERSIST:V2`, which binds the shard, so there is no separate
+  attestation or BJJ key. Format 1/2 rows that carry the old attestation stay
+  as history and are refused by name where an explicit lookup reaches them.
+  The §4 persistence challenge is answered as `challenge_version` 3, an
+  `OLY:PERSISTENCE:CHALLENGE:V2` SLH-DSA signature by the checkpoint key. The
+  insert-only enforcement of §2 (the write-once guard) is unchanged. This ADR
+  remains the record of why the transition is signed.
 - **Builds on:**
   - ADR-0005 (structured length-prefix framing — `lp(x)` is the normative byte
     encoding for the new `persist_message`).
