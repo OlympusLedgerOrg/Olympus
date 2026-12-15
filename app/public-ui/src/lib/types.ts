@@ -122,6 +122,8 @@ export interface ProofVerificationResponse {
   snapshot_root: string | null;
   snapshot_index: number | null;
   snapshot_size: number | null;
+  /** Configured checkpoint attempt interval (s), not a publication deadline. */
+  checkpoint_interval_secs?: number;
 }
 
 /** Response from GET /ingest/records/{proof_id}. */

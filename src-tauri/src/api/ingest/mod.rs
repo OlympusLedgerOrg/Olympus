@@ -236,6 +236,9 @@ pub struct ProofVerifyResponse {
     pub snapshot_root: Option<String>,
     pub snapshot_index: Option<u64>,
     pub snapshot_size: Option<u64>,
+    /// Configured delay in seconds between checkpoint attempts when enabled.
+    /// This is not a guarantee of publication.
+    pub checkpoint_interval_secs: u64,
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
