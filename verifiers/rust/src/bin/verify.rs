@@ -41,6 +41,7 @@ use clap::{Parser, Subcommand};
 
 use olympus_verifier::canonicalization::{self, CanonicalizationError};
 use olympus_verifier::checkpoint_bundle::{self, BundleError, BundleVerdict, WitnessOptions};
+use olympus_verifier::{checkpoint_v6, slh_dsa, snapshot_tree};
 
 #[derive(Parser)]
 #[command(
@@ -68,6 +69,14 @@ enum Cmd {
     /// block; `--require-witness` makes an unsatisfied witness exit 3
     /// (WITNESS_UNSATISFIED) instead of plain VALID.
     VerifyCheckpoint(VerifyCheckpointArgs),
+
+    /// Authenticate one /monitor/checkpoints item and print its anchor digest.
+    VerifyMonitorCheckpoint {
+        #[arg(long)]
+        entry: PathBuf,
+        #[arg(long)]
+        pq_public_key: String,
+    },
 }
 
 #[derive(Parser)]
@@ -130,7 +139,122 @@ fn main() -> ExitCode {
     match cli.cmd {
         Cmd::VerifyCanonicalization(args) => run_verify_canonicalization(args),
         Cmd::VerifyCheckpoint(args) => run_verify_checkpoint(args),
+        Cmd::VerifyMonitorCheckpoint {
+            entry,
+            pq_public_key,
+        } => {
+            match read_bounded_utf8(&entry, MAX_EVIDENCE_BYTES)
+                .and_then(|json| verify_monitor_checkpoint(&json, &pq_public_key))
+            {
+                Ok(digest) => {
+                    println!("{}", hex::encode(digest));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("ERROR: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MonitorEntry {
+    format_version: String,
+    shard_id: String,
+    snapshot_root: String,
+    size: String,
+    signed_at_unix: String,
+    prior_root: String,
+    blake3_smt_root: String,
+    pq_suite: String,
+    key_id_hex: String,
+    signature_hex: String,
+    append_leaf: String,
+    append_path: MonitorPath,
+    anchor_hash: String,
+}
+
+#[derive(serde::Deserialize)]
+struct MonitorPath {
+    path_elements: Vec<String>,
+    path_indices: Vec<u8>,
+}
+
+fn monitor_hex<const N: usize>(s: &str, field: &str) -> Result<[u8; N], String> {
+    if s.len() != N * 2 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(format!("{field}: expected {} lowercase hex digits", N * 2));
+    }
+    let mut out = [0; N];
+    hex::decode_to_slice(s, &mut out).map_err(|e| format!("{field}: {e}"))?;
+    Ok(out)
+}
+
+fn monitor_decimal(s: &str, field: &str) -> Result<u64, String> {
+    let n = s.parse::<u64>().map_err(|_| format!("invalid {field}"))?;
+    if n.to_string() != s {
+        return Err(format!("noncanonical {field}"));
+    }
+    Ok(n)
+}
+
+// This authenticates the signed statement and its single-leaf transition. It
+// does not establish consistency against a historical pin or verify any OTS
+// receipt. The digest can be passed as prehashed input to an OTS verifier.
+fn verify_monitor_checkpoint(json: &str, pin: &str) -> Result<[u8; 32], String> {
+    let key = monitor_hex::<{ slh_dsa::PUBLIC_KEY_LEN }>(pin, "pinned public key")?;
+    let wire: MonitorEntry = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    if wire.format_version != "3" || wire.pq_suite != checkpoint_v6::PQ_SUITE {
+        return Err("unsupported monitor checkpoint format or signature suite".into());
+    }
+    if wire.shard_id.is_empty()
+        || wire.shard_id.len() > 128
+        || !wire
+            .shard_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
+    {
+        return Err("invalid shardId".into());
+    }
+    if wire.append_path.path_elements.len() != snapshot_tree::SNAPSHOT_DEPTH
+        || wire.append_path.path_indices.len() != snapshot_tree::SNAPSHOT_DEPTH
+        || wire.append_path.path_indices.iter().any(|&b| b > 1)
+    {
+        return Err("invalid appendPath".into());
+    }
+    let cp = checkpoint_v6::CheckpointV6 {
+        shard_id: wire.shard_id,
+        snapshot_root: monitor_hex(&wire.snapshot_root, "snapshotRoot")?,
+        size: monitor_decimal(&wire.size, "size")?,
+        signed_at_unix: monitor_decimal(&wire.signed_at_unix, "signedAtUnix")?,
+        prior_root: monitor_hex(&wire.prior_root, "priorRoot")?,
+        blake3_smt_root: monitor_hex(&wire.blake3_smt_root, "blake3SmtRoot")?,
+    };
+    let key_id = monitor_hex(&wire.key_id_hex, "keyIdHex")?;
+    let sig = monitor_hex::<{ slh_dsa::SIGNATURE_LEN }>(&wire.signature_hex, "signatureHex")?;
+    let siblings = wire
+        .append_path
+        .path_elements
+        .iter()
+        .map(|s| monitor_hex(s, "appendPath element"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let digest = checkpoint_v6::anchor_hash(&cp, &key_id, &sig);
+    if digest != monitor_hex(&wire.anchor_hash, "anchorHash")? {
+        return Err("anchorHash does not match signed checkpoint".into());
+    }
+    checkpoint_v6::verify_checkpoint(
+        &cp,
+        &monitor_hex(&wire.append_leaf, "appendLeaf")?,
+        &siblings,
+        &wire.append_path.path_indices,
+        &key,
+        &key_id,
+        &sig,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(digest)
 }
 
 fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
@@ -378,5 +502,54 @@ mod tests {
         let repeated = format!(r#"{{"witnesses": [], "witnesses": ["{key}"]}}"#);
         let error = parse_witness_pin(&repeated).expect_err("repeated key");
         assert!(error.contains("duplicate field"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod monitor_checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn authenticates_exact_monitor_shape_and_refuses_wrong_evidence() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../test_vectors/checkpoint_v6_vectors.json"
+        ))
+        .unwrap();
+        let base = &vectors["base"];
+        let digest = vectors["digests"]["anchor_hash"].as_str().unwrap();
+        let pin = base["trusted_public_key"].as_str().unwrap();
+        let valid = serde_json::json!({
+            "formatVersion": "3",
+            "shardId": base["shard_id"],
+            "snapshotRoot": base["snapshot_root"],
+            "size": base["size"].as_u64().unwrap().to_string(),
+            "signedAtUnix": base["signed_at_unix"].as_u64().unwrap().to_string(),
+            "priorRoot": base["prior_root"],
+            "blake3SmtRoot": base["blake3_smt_root"],
+            "pqSuite": checkpoint_v6::PQ_SUITE,
+            "keyIdHex": base["key_id"],
+            "signatureHex": base["signature"],
+            "appendLeaf": base["append_leaf"],
+            "appendPath": {
+                "path_elements": base["append_siblings"],
+                "path_indices": base["append_bits"],
+            },
+            "anchorHash": digest,
+            "anchoring": "unanchored",
+        });
+        assert_eq!(
+            hex::encode(verify_monitor_checkpoint(&valid.to_string(), pin).unwrap()),
+            digest
+        );
+        assert!(verify_monitor_checkpoint(&valid.to_string(), &"11".repeat(64)).is_err());
+        for (field, value) in [
+            ("anchorHash", serde_json::json!("00".repeat(32))),
+            ("appendLeaf", serde_json::json!("00".repeat(32))),
+            ("size", serde_json::json!("05")),
+        ] {
+            let mut changed = valid.clone();
+            changed[field] = value;
+            assert!(verify_monitor_checkpoint(&changed.to_string(), pin).is_err());
+        }
     }
 }
