@@ -9,25 +9,21 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
-use crate::state::AppState;
-use crate::zk::pedersen::{self, PedersenCommitment};
-use crate::zk::witness::baby_jubjub::{self, BabyJubJubPubKey};
-
 use super::crypto::{
-    compute_commit_id, compute_commit_id_for_commitment, compute_commit_id_for_commitment_v2,
-    parse_fr_decimal, parse_hex32_lower, verify_sbt_commitment_v2, SBT_COMMITMENT_V2,
+    compute_commit_id, compute_commit_id_for_commitment_v2, parse_hex32_lower,
+    verify_sbt_commitment_v2, SBT_COMMITMENT_V2,
 };
 use super::issue::OpeningPayload;
 use super::pq::{QuorumV3Status, Statement};
 use super::types::CredentialRow;
 use super::{db_err, db_or_503, err, ApiError};
+use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
+use crate::state::AppState;
 
 /// Route body cap for `POST /credentials/{id}/verify` (audit Slice 10 M1).
 ///
 /// The only legitimate body is an optional commitment opening: two
-/// 64-char hex values (version 2) or two decimal field elements (version 1,
-/// each <= 77 digits), which serializes to under 250 bytes; the common case
+/// 64-char hex values, which serializes to under 250 bytes; the common case
 /// sends no body at all.
 /// 4 KiB leaves >16x headroom while refusing the 128 MiB global
 /// allowance this anonymous Tor route previously inherited.
@@ -42,6 +38,15 @@ const MAX_CONCURRENT_CREDENTIAL_VERIFICATIONS: usize = 4;
 static CREDENTIAL_VERIFY_PERMITS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(MAX_CONCURRENT_CREDENTIAL_VERIFICATIONS);
 const CREDENTIAL_VERIFY_QUEUE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Stable reason for a row carrying a version 1 commitment: the Pedersen
+/// commitment on Baby Jubjub that ADR-0048 step 8 retires. The row stays in
+/// the table as history, but the node no longer recomputes its `commit_id`
+/// or opens its commitment, so it never verifies.
+pub(super) const COMMITMENT_V1_RETIRED: &str = "sbt_commitment_v1_retired";
+
+/// `key_credentials.commitment_version` of the retired Pedersen commitment.
+const COMMITMENT_V1: i16 = 1;
 
 async fn acquire_verify_permit(
     permits: &tokio::sync::Semaphore,
@@ -96,8 +101,8 @@ pub(super) struct VerifyResponse {
     /// valid *right now* against a trusted root: `commit_id` recomputes, the
     /// SLH-DSA issuer signature verifies under a key trusted for
     /// `CredentialAuthority` at `issued_at`, the credential is not revoked,
-    /// its signed expiry (if any) has not passed, any supplied commitment
-    /// opening matches, and — for a quorum credential — the M-of-N
+    /// its signed expiry (if any) has not passed, its commitment (if any) is
+    /// not the retired version 1, any supplied commitment opening matches, and — for a quorum credential — the M-of-N
     /// OLY:SBT:QUORUM:V3 threshold is met and anchored (audit H-1/H-2).
     ///
     /// The individual booleans below are diagnostics. Relying parties MUST key
@@ -144,12 +149,18 @@ pub(super) struct VerifyResponse {
     /// it is covered by `commit_id` and cannot be extended post-issuance.
     #[serde(skip_serializing_if = "Option::is_none")]
     expired: Option<bool>,
-    /// Present iff the row has a Pedersen commitment.  `Some(true)` means
-    /// the caller's `opening` produced the stored commitment.  `Some(false)`
-    /// means it did not.  `None` means the row is plaintext and no opening
+    /// Present iff the row has a commitment.  `Some(true)` means the
+    /// caller's `opening` produced the stored commitment.  `Some(false)`
+    /// means it did not, or that the commitment is a retired version 1
+    /// (see `retired`).  `None` means the row is plaintext and no opening
     /// check was performed.
     #[serde(skip_serializing_if = "Option::is_none")]
     commitment_opens: Option<bool>,
+    /// Present iff the row uses a format this node no longer verifies:
+    /// `"sbt_commitment_v1_retired"` for a Pedersen (version 1) commitment
+    /// (ADR-0048 step 8). Such a row is always `INVALID`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retired: Option<&'static str>,
     /// Present iff the row is a quorum credential: the OLY:SBT:QUORUM:V3
     /// (ADR-0048) SLH-DSA approvals over the pinned roster. `valid` requires
     /// it satisfied and anchored by the issuer.
@@ -211,19 +222,16 @@ async fn verify_credential_inner(
     //    domains never get conflated (the tags OLY:SBT:V1,
     //    OLY:SBT:COMMIT:V1 and OLY:SBT:COMMIT-BIND:V2 make them structurally
     //    disjoint, but the recompute call has to match). Version 1 (Pedersen)
-    //    rows are verify-only until ADR-0048 step 8 retires them.
+    //    rows are retired (ADR-0048 step 8): kept as history, never verified.
+    let retired = (row.commitment_version == Some(COMMITMENT_V1)).then_some(COMMITMENT_V1_RETIRED);
     let issued_unix = row.issued_at.and_utc().timestamp();
     let stored_c_v2 = if row.commitment_version == Some(SBT_COMMITMENT_V2) {
         row.commitment_hex.as_deref().and_then(parse_hex32_lower)
     } else {
         None
     };
-    let recomputed_result = match (
-        row.commitment_version,
-        row.commitment_x.as_deref(),
-        row.commitment_y.as_deref(),
-    ) {
-        (Some(SBT_COMMITMENT_V2), _, _) => match stored_c_v2.as_ref() {
+    let recomputed_result = match row.commitment_version {
+        Some(SBT_COMMITMENT_V2) => match stored_c_v2.as_ref() {
             Some(c) => Ok(compute_commit_id_for_commitment_v2(
                 &row.holder_key,
                 &row.credential_type,
@@ -236,13 +244,8 @@ async fn verify_credential_inner(
                 "malformed version 2 commitment".to_owned(),
             )),
         },
-        (Some(1), Some(cx), Some(cy)) => Ok(compute_commit_id_for_commitment(
-            &row.holder_key,
-            &row.credential_type,
-            issued_unix,
-            cx,
-            cy,
-        )),
+        // Nothing to recompute: the row fails below on `retired`.
+        Some(COMMITMENT_V1) => Ok([0u8; 32]),
         _ => compute_commit_id(
             &row.holder_key,
             &row.credential_type,
@@ -260,59 +263,27 @@ async fn verify_credential_inner(
             ([0u8; 32], false)
         }
     };
-    let commit_id_matches = commit_id_canonical && hex::encode(recomputed) == row.commit_id;
+    let commit_id_matches =
+        retired.is_none() && commit_id_canonical && hex::encode(recomputed) == row.commit_id;
 
-    // 1b. If the row is Pedersen-committed and the caller supplied an
-    //     opening, recompute commit(m, r) and compare to the stored
-    //     commitment. Two failure modes both return Some(false):
-    //       - opening fields don't parse as Fr
-    //       - commit(m, r) returns ScalarOutOfRange (m or r >= l)
-    //       - recomputed point != stored point
+    // 1b. If the row is committed, check the caller's opening against the
+    //     stored commitment. Version 2: C = BLAKE3(lp(m) || lp(r)), m and r
+    //     as 64-char hex; any parse failure or mismatch is Some(false). A
+    //     retired version 1 row is Some(false) whatever the opening.
     //     Plaintext rows return None (no commitment to verify).
-    let commitment_opens = if row.commitment_version == Some(SBT_COMMITMENT_V2) {
-        // Version 2: C = BLAKE3(lp(m) || lp(r)), m and r as 64-char hex. Any
-        // parse failure or mismatch is Some(false).
-        let opening_pair = req
-            .opening
-            .as_ref()
-            .and_then(|o| Some((parse_hex32_lower(&o.m)?, parse_hex32_lower(&o.r)?)));
-        Some(match (stored_c_v2.as_ref(), opening_pair) {
-            (Some(c), Some((m, r))) => verify_sbt_commitment_v2(c, &m, &r),
-            _ => false,
-        })
-    } else if row.commitment_version == Some(1) {
-        let stored_x = row.commitment_x.as_deref().and_then(parse_fr_decimal);
-        let stored_y = row.commitment_y.as_deref().and_then(parse_fr_decimal);
-        let opening_pair = req
-            .opening
-            .as_ref()
-            .and_then(|o| Some((parse_fr_decimal(&o.m)?, parse_fr_decimal(&o.r)?)));
-        Some(match (stored_x, stored_y, opening_pair) {
-            (Some(sx), Some(sy), Some((m, r))) => {
-                // Audit defence-in-depth: even though the stored coords
-                // came out of `pedersen::commit` at issue time, validate
-                // the reconstructed point is on BabyJubjub AND in the
-                // prime-order subgroup before equality-comparing. A
-                // database-tier compromise that swapped in a cofactor
-                // variant would otherwise produce a misleading "matched"
-                // for one out of eight openings.
-                let stored_point = BabyJubJubPubKey { x: sx, y: sy };
-                if baby_jubjub::validate_pubkey_subgroup(&stored_point).is_err() {
-                    false
-                } else {
-                    match pedersen::commit(m, r) {
-                        Ok(c) => c == PedersenCommitment { x: sx, y: sy },
-                        // `commit` enforces m,r in [0, l); any range error
-                        // here means the (already strictly-parsed) opening
-                        // was in-field but outside the BJJ subgroup order.
-                        Err(_) => false,
-                    }
-                }
-            }
-            _ => false,
-        })
-    } else {
-        None
+    let commitment_opens = match row.commitment_version {
+        Some(SBT_COMMITMENT_V2) => {
+            let opening_pair = req
+                .opening
+                .as_ref()
+                .and_then(|o| Some((parse_hex32_lower(&o.m)?, parse_hex32_lower(&o.r)?)));
+            Some(match (stored_c_v2.as_ref(), opening_pair) {
+                (Some(c), Some((m, r))) => verify_sbt_commitment_v2(c, &m, &r),
+                _ => false,
+            })
+        }
+        Some(_) => Some(false),
+        None => None,
     };
 
     // 2. The SLH-DSA issuer signature over commit_id, under a key resolved
@@ -384,6 +355,7 @@ async fn verify_credential_inner(
     // claimed time may be unanchored, it may not be from tomorrow.
     let future_dated = issued_unix > now_unix.saturating_add(super::pq::MAX_FUTURE_SKEW_SECS);
     let valid = !future_dated
+        && retired.is_none()
         && overall_valid(
             commit_id_matches,
             issued_signature_valid,
@@ -426,6 +398,7 @@ async fn verify_credential_inner(
         is_revoked,
         expired,
         commitment_opens,
+        retired,
         quorum,
     }))
 }
@@ -438,7 +411,7 @@ async fn verify_credential_inner(
 ///   * it is not revoked,
 ///   * its signed expiry (`details.expires_at`), when present, has not passed
 ///     (a credential without the key never expires),
-///   * any supplied Pedersen opening matched (an absent opening — `None` — does
+///   * any supplied commitment opening matched (an absent opening — `None` — does
 ///     not invalidate; only an explicit `Some(false)` does), and
 ///   * for a quorum credential, the V3 quorum is satisfied and anchored, and
 ///     its roster satisfies the M-2 bounds (`threshold >= 2` over `>= 2`
