@@ -96,6 +96,11 @@ function parseV3Bundle(raw: unknown): V3Bundle {
   // V5 replaces the Ed25519 signature with an `slh_dsa` block; the verifier
   // checks the block's fields and refuses a bundle carrying both.
   const slh = obj.slh_dsa as Record<string, unknown> | undefined;
+  // A present non-string signature_hex is kept out of the parsed bundle below,
+  // so refuse it here; the verifier then sees what the bundle carried.
+  if (obj.signature_hex !== undefined && typeof obj.signature_hex !== "string") {
+    throw new Error("Bundle 'signature_hex' must be a string when present.");
+  }
   if (isV5) {
     if (
       !slh ||

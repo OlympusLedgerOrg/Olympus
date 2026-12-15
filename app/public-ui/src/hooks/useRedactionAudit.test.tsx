@@ -345,6 +345,16 @@ describe("useRedactionAudit", () => {
     expect(result.current.error).toMatch(/slh_dsa/);
   });
 
+  it("rejects a V5 bundle whose signature_hex is present but not a string", async () => {
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile({ ...v5Overrides(), signature_hex: null }));
+    });
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/signature_hex/);
+    expect(result.current.parsed).toBeNull();
+  });
+
   it("asks for the SLH-DSA key when a V5 bundle has no key", async () => {
     const { result } = renderHook(() => useRedactionAudit());
     await act(async () => {
