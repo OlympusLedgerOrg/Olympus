@@ -1,4 +1,15 @@
-# Olympus Proof Bundle v1
+# Olympus Proof Bundle v1 (retired)
+
+> **Retired.** Nothing produces or accepts this format any more. It signed
+> the depth-20 Poseidon snapshot tree with Baby Jubjub, and both went away
+> with ADR-0048 step 4: records now carry a BLAKE3 snapshot path under an
+> SLH-DSA-signed format-3 checkpoint. The browser downloads that path
+> evidence (`GET /monitor/proof/{content_hash}`), `olympus fetch` saves the
+> same body from `/ingest/records/hash/{hash}/inclusion`, and
+> `olympus verify <evidence> --pq-public-key <hex>` checks it
+> ([`clients/cli/README.md`](../clients/cli/README.md#offline-ledger-evidence-verification)).
+> `olympus verify` refuses an `olympus-proof-v1` bundle by name. The text
+> below is kept as a record of the old format.
 
 The browser export is a JSON protocol artifact with schema
 `olympus-proof-v1`. The protocol identity is authoritative under
