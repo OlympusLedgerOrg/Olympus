@@ -1,6 +1,10 @@
-//! M-of-N federation co-signatures: the shared Baby Jubjub verification loop
-//! for checkpoint quorums ([`checkpoint`], ADR-0033) and trust-list
-//! transitions ([`trust`], ADR-0041).
+//! M-of-N federation co-signatures: the Baby Jubjub verification loop for
+//! checkpoint quorums ([`checkpoint`], ADR-0033).
+//!
+//! Trust-list transitions no longer use it. Since ADR-0041 amendment 1 their
+//! approvals are SLH-DSA signatures under the `OLY:TRUST:*:V2` domains
+//! (`olympus_crypto::trust_approval`, `trust::store`); the Baby Jubjub
+//! `OLY:TRUST:*:V1` approvals and their quorum module were removed.
 //!
 //! Credential quorums no longer use it. Since ADR-0048 step 3 a quorum
 //! credential carries OLY:SBT:QUORUM:V3 SLH-DSA approvals only
@@ -10,14 +14,10 @@
 //! [`QUORUM_THRESHOLD_ENV`] still sets the default `M` for a new credential.
 
 use ark_bn254::Fr;
-use ark_ff::PrimeField;
 use serde::{Deserialize, Serialize};
 
 use crate::zk::proof::parse_fr;
 use crate::zk::witness::baby_jubjub::{self, BabyJubJubPubKey, BabyJubJubSignature};
-
-#[cfg(feature = "federation")]
-pub use db::trusted_signer_set;
 
 /// Checkpoint-quorum co-signatures: the same M-of-N primitive applied to a
 /// ledger `root` under the `OLY:CHECKPOINT:QUORUM:V2` domain (ADR-0033).
@@ -26,11 +26,6 @@ pub mod checkpoint;
 /// Witness evidence labels/export for checkpoint quorums (evidence mode):
 /// stored approvals labelled and exported, acceptance never gated.
 pub mod evidence;
-
-/// Trust-list transition approvals (ADR-0041 §5/§7/§8): the same M-of-N
-/// primitive applied to rotation (`OLY:TRUST:ROTATE:V1`), recovery
-/// (`OLY:TRUST:RECOVER:V1`), and genesis (`OLY:TRUST:GENESIS:V1`) messages.
-pub mod trust;
 
 /// Environment variable holding the default quorum threshold `M`.
 pub const QUORUM_THRESHOLD_ENV: &str = "OLYMPUS_FEDERATION_QUORUM_THRESHOLD";
@@ -67,18 +62,18 @@ pub(crate) use crate::zk::proof::fr_to_decimal;
 
 /// A domain-separated quorum message, ready to be verified against.
 ///
-/// ADR-0041 §5 requires the shared verification loop to be extracted "without
-/// allowing callers to pass untyped raw field elements". That is what this
-/// newtype buys: the inner `Fr` is private and the only constructors are the
-/// per-domain ones below, so [`verify_generic_quorum`] cannot be handed an
-/// arbitrary field element — in particular it cannot be handed a message built
-/// for a *different* domain, which is exactly the cross-domain replay the
-/// `OLY:CHECKPOINT:QUORUM:V2` / `OLY:TRUST:*:V1` prefixes exist to prevent.
+/// The verification loop must not accept untyped raw field elements. That is
+/// what this newtype buys: the inner `Fr` is private and the only constructor
+/// is the per-domain one below, so [`verify_generic_quorum`] cannot be handed
+/// an arbitrary field element — in particular it cannot be handed a message
+/// built for a *different* domain, which is exactly the cross-domain replay
+/// the `OLY:CHECKPOINT:QUORUM:V2` prefix exists to prevent.
 ///
-/// The underlying `checkpoint_quorum_message` function stays public and keep returning a bare `Fr`, because signing and
-/// ZK-witness construction legitimately need the field element. Those callers
-/// still cannot reach the shared verifier without going through a constructor
-/// here, so the typing property holds where it matters.
+/// The underlying `checkpoint_quorum_message` function stays public and keeps
+/// returning a bare `Fr`, because signing and ZK-witness construction
+/// legitimately need the field element. Those callers still cannot reach the
+/// shared verifier without going through the constructor here, so the typing
+/// property holds where it matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QuorumMessage(Fr);
 
@@ -93,74 +88,6 @@ impl QuorumMessage {
     ) -> Self {
         Self(checkpoint::checkpoint_quorum_message(
             chain_id, epoch, root, threshold, signers,
-        ))
-    }
-
-    // The three ADR-0041 trust domains below differ from the checkpoint
-    // constructor in where the BLAKE3 digest is computed: `olympus-crypto`
-    // owns the domain-prefixed byte layouts (so offline verifiers can
-    // reproduce them without this crate) and returns the raw 32-byte digest,
-    // which is reduced into `Fr` here via `from_le_bytes_mod_order` — the
-    // **same** reduction `checkpoint_quorum_message` applies to its own
-    // digest, so all four domains present identical digest→field-element
-    // semantics to `verify_generic_quorum` and to signers. Domain separation
-    // is carried entirely by the BLAKE3 prefixes; no trust-domain digest can
-    // collide with a checkpoint digest without a BLAKE3 prefix collision.
-
-    /// The routine trust-rotation domain (`OLY:TRUST:ROTATE:V1`, ADR-0041 §5).
-    pub(crate) fn trust_rotation(
-        previous_snapshot_digest: &[u8; 32],
-        next_snapshot_digest: &[u8; 32],
-        previous_sequence: u64,
-        next_sequence: u64,
-        activation_at: i64,
-    ) -> Self {
-        Self(Fr::from_le_bytes_mod_order(
-            &olympus_crypto::trust_list::trust_rotation_message(
-                previous_snapshot_digest,
-                next_snapshot_digest,
-                previous_sequence,
-                next_sequence,
-                activation_at,
-            ),
-        ))
-    }
-
-    /// The offline role-scoped recovery domain (`OLY:TRUST:RECOVER:V1`,
-    /// ADR-0041 §5/§7).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn trust_recovery(
-        role: olympus_crypto::trust_list::TrustRole,
-        previous_snapshot_digest: &[u8; 32],
-        recovery_snapshot_digest: &[u8; 32],
-        previous_sequence: u64,
-        next_sequence: u64,
-        reason: olympus_crypto::trust_list::RecoveryReason,
-        activation_at: i64,
-    ) -> Self {
-        Self(Fr::from_le_bytes_mod_order(
-            &olympus_crypto::trust_list::trust_recovery_message(
-                role,
-                previous_snapshot_digest,
-                recovery_snapshot_digest,
-                previous_sequence,
-                next_sequence,
-                reason,
-                activation_at,
-            ),
-        ))
-    }
-
-    /// The genesis approval domain (`OLY:TRUST:GENESIS:V1`, ADR-0041 §8).
-    /// The digest binds the full canonical snapshot body **and** the approval
-    /// policy, recomputed here from the structures themselves — a caller can
-    /// never hand this constructor a digest for a different payload.
-    pub(crate) fn trust_genesis(
-        snapshot: &olympus_crypto::trust_list::TrustListSnapshotV1,
-        approval_policy: &olympus_crypto::trust_list::GenesisApprovalPolicy,
-    ) -> Self {
-        Self(Fr::from_le_bytes_mod_order(
-            &olympus_crypto::trust_list::genesis_approval_message(snapshot, approval_policy),
         ))
     }
 }
@@ -187,22 +114,6 @@ pub(crate) fn verify_generic_quorum(
     threshold: usize,
     sigs: &[CollectedSignature],
 ) -> QuorumStatus {
-    verify_generic_quorum_with_identities(message, signers, threshold, sigs).0
-}
-
-/// [`verify_generic_quorum`], additionally returning the normalized
-/// (decimal `x`, decimal `y`) identity of every signer whose signature
-/// actually counted toward `valid_signatures` — the set `verify_generic_quorum`
-/// itself computes and discards. Trust-domain callers persist this set
-/// (ADR-0041 §6 requires candidate records to name "submitted signatures and
-/// valid signer identities", not merely a count); SBT/checkpoint callers keep
-/// using the count-only wrapper above, so their response shape is unchanged.
-pub(crate) fn verify_generic_quorum_with_identities(
-    message: &QuorumMessage,
-    signers: &[QuorumSigner],
-    threshold: usize,
-    sigs: &[CollectedSignature],
-) -> (QuorumStatus, Vec<(String, String)>) {
     use std::collections::BTreeSet;
 
     let allowed: BTreeSet<(String, String)> = signers.iter().filter_map(normalize_signer).collect();
@@ -230,13 +141,12 @@ pub(crate) fn verify_generic_quorum_with_identities(
     }
 
     let valid_signatures = counted.len();
-    let status = QuorumStatus {
+    QuorumStatus {
         threshold,
         total_signers: allowed.len(),
         valid_signatures,
         satisfied: threshold >= 1 && valid_signatures >= threshold,
-    };
-    (status, counted.into_iter().collect())
+    }
 }
 
 /// The configured default threshold `M`, read from [`QUORUM_THRESHOLD_ENV`].
@@ -261,57 +171,6 @@ fn normalize_signer(s: &QuorumSigner) -> Option<(String, String)> {
     let x = parse_fr(&s.x).ok()?;
     let y = parse_fr(&s.y).ok()?;
     Some((fr_to_decimal(&x), fr_to_decimal(&y)))
-}
-
-#[cfg(feature = "federation")]
-mod db {
-    use super::QuorumSigner;
-    use sqlx::PgPool;
-
-    /// Assemble the canonical signer set `N` for a new checkpoint quorum: the
-    /// local BJJ authority key first, then every `trusted` peer's pinned
-    /// authority pubkey (from `peer_nodes`), in `added_at` order. Deduped so a
-    /// peer that happens to share the authority's key (or a duplicate
-    /// registration) is not counted twice.
-    ///
-    /// Only compiled with the `federation` feature — assembling a multi-signer
-    /// set is meaningless without peers to co-sign.
-    pub async fn trusted_signer_set(
-        pool: &PgPool,
-        authority: &crate::zk::witness::baby_jubjub::BabyJubJubPubKey,
-    ) -> Result<Vec<QuorumSigner>, sqlx::Error> {
-        use std::collections::BTreeSet;
-
-        let mut out: Vec<QuorumSigner> = Vec::new();
-        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-
-        let authority_signer = QuorumSigner {
-            x: super::fr_to_decimal(&authority.x),
-            y: super::fr_to_decimal(&authority.y),
-        };
-        if let Some(id) = super::normalize_signer(&authority_signer) {
-            seen.insert(id);
-            out.push(authority_signer);
-        }
-
-        let peers: Vec<(String, String)> = sqlx::query_as(
-            "SELECT bjj_pubkey_x, bjj_pubkey_y FROM peer_nodes
-              WHERE trust_status = 'trusted'
-              ORDER BY added_at",
-        )
-        .fetch_all(pool)
-        .await?;
-
-        for (x, y) in peers {
-            let signer = QuorumSigner { x, y };
-            if let Some(id) = super::normalize_signer(&signer) {
-                if seen.insert(id) {
-                    out.push(signer);
-                }
-            }
-        }
-        Ok(out)
-    }
 }
 
 #[cfg(test)]

@@ -85,6 +85,7 @@ fn to_verifier_bundle(v4: &V4Bundle, artifact: &[u8]) -> Bundle {
             .collect(),
         nullifier: v4.nullifier.clone(),
         signature_hex: v4.signature_hex.clone(),
+        slh_dsa: None,
     }
 }
 

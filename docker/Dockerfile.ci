@@ -5,7 +5,6 @@
 # Pre-installed:
 #   - Rust stable (system-wide via rustup, with rustfmt + clippy)
 #   - Node.js 20 (via NodeSource)
-#   - circom v2.1.9 (pinned binary — bump CIRCOM_VERSION when upgrading)
 #   - libmagic1, build-essential
 #
 # NOT pre-installed (intentionally):
@@ -21,7 +20,7 @@
 FROM ubuntu:24.04
 
 LABEL org.opencontainers.image.source="https://github.com/OlympusLedgerOrg/Olympus"
-LABEL org.opencontainers.image.description="Olympus CI — ubuntu:24.04 + Rust stable + Node 20 + circom 2.1.9"
+LABEL org.opencontainers.image.description="Olympus CI — ubuntu:24.04 + Rust stable + Node 20"
 
 ENV DEBIAN_FRONTEND=noninteractive
 # Install Rust system-wide so all users (including the runner user) can access it.
@@ -55,19 +54,8 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
  && rustup component add rustfmt clippy \
  && rustc --version && cargo --version
 
-# ── circom v2.1.9 ─────────────────────────────────────────────────────────────
-# Pinned to exact version — R1CS/WASM artifacts are compiler-version-sensitive.
-# Update CIRCOM_VERSION + rebuild image + update the circuit cache key in ci.yml.
-ARG CIRCOM_VERSION=v2.1.9
-RUN curl -fsSL \
-    "https://github.com/iden3/circom/releases/download/${CIRCOM_VERSION}/circom-linux-amd64" \
-    -o /usr/local/bin/circom \
- && chmod +x /usr/local/bin/circom \
- && circom --version
-
 # ── Smoke test ────────────────────────────────────────────────────────────────
 RUN node --version \
- && circom --version \
  && rustc --version \
  && echo "All tools verified OK"
 

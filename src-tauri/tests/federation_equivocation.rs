@@ -74,19 +74,14 @@ fn placeholder_key_id(id: Uuid) -> String {
 }
 
 async fn insert_peer_with_key_id(pool: &PgPool, id: Uuid, key_id_hex: String) -> TestPeer {
-    // BJJ coordinates are still NOT NULL and unique among active peers until
-    // the Baby Jubjub removal; derive them from the row's own UUID.
     sqlx::query(
         "INSERT INTO peer_nodes
-             (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y,
-              pq_public_key_hex, pq_key_id_hex)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             (id, name, onion_address, pq_public_key_hex, pq_key_id_hex)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id)
     .bind(format!("peer-{id}"))
     .bind(format!("{}.onion", &id.simple().to_string()[..16]))
-    .bind(id.as_u128().to_string())
-    .bind((!id.as_u128()).to_string())
     .bind(key_id_hex.repeat(2))
     .bind(&key_id_hex)
     .execute(pool)
@@ -1124,7 +1119,8 @@ fn signed_checkpoint(
         shard_id: shard_id.to_owned(),
         snapshot_root,
         size,
-        signed_at_unix: 1_700_000_000,
+        // Different heights must not incidentally trigger a timestamp conflict.
+        signed_at_unix: 1_700_000_000 + size,
         prior_root,
         blake3_smt_root: *blake3::hash(b"test parser-SMT root").as_bytes(),
     };
@@ -1237,15 +1233,12 @@ async fn insert_signing_peer(pool: &PgPool, origin: &TestSigner) -> PeerNode {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO peer_nodes
-             (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y,
-              pq_public_key_hex, pq_key_id_hex)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             (id, name, onion_address, pq_public_key_hex, pq_key_id_hex)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id)
     .bind(format!("peer-{id}"))
     .bind(format!("{}.onion", &id.simple().to_string()[..16]))
-    .bind(id.as_u128().to_string())
-    .bind((!id.as_u128()).to_string())
     .bind(hex::encode(origin.public_key))
     .bind(origin.key_id_hex())
     .execute(pool)
@@ -1583,4 +1576,94 @@ async fn try_boot_embedded() -> anyhow::Result<(PgPool, Option<pg_embed::postgre
     let pool = PgPool::connect(&pg.full_db_uri("olympus")).await?;
     sqlx::migrate!("../migrations").run(&pool).await?;
     Ok((pool, Some(pg)))
+}
+
+#[tokio::test]
+async fn witness_only_replay_requires_the_same_consistency_anchor() {
+    let (pool, _pg) = open_pool().await;
+    let origin = TestSigner::random();
+    let witness = TestSigner::operator_witness();
+    list_operator_witness(&witness);
+    let leaves = test_leaves();
+    let peer = insert_signing_peer(&pool, &origin).await;
+    for repin in [false, true] {
+        let shard = required_shard_with_anchor(&pool, &origin, &leaves).await;
+        let (mut cp, statement) = signed_checkpoint(&origin, &shard, &leaves);
+        cp.consistency = Some(consistency_wire(&shard, &leaves, ANCHOR_SIZE));
+        let pending = verify_and_store(&pool, &federation_config(), &peer, &cp)
+            .await
+            .unwrap();
+        assert_eq!(pending.acceptance_status, "quarantined_pending_witness");
+        if repin {
+            // Change only the root. A size-only stamp check would wrongly advance.
+            olympus_tauri_lib::anchoring::anchor_store::set_anchor(
+                &pool,
+                &origin.key_id_hex(),
+                &shard,
+                ANCHOR_SIZE as i64,
+                &"ab".repeat(32),
+                "pin",
+                "test",
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        cp.consistency = None;
+        let approvals = [&origin, &witness]
+            .map(|signer| approve(signer, &statement, &origin, &roster(&origin, &witness)));
+        cp.witness = Some(envelope(&origin, &witness, approvals.into()));
+        let outcome = verify_and_store(&pool, &federation_config(), &peer, &cp)
+            .await
+            .unwrap();
+        assert!(outcome.replayed);
+        assert_eq!(outcome.checkpoint_id, pending.checkpoint_id);
+        let (status, size) = if repin {
+            ("quarantined_pending_proof", ANCHOR_SIZE)
+        } else {
+            ("anchored_accepted", TREE_SIZE)
+        };
+        assert_eq!(outcome.acceptance_status, status);
+        assert_eq!(outcome.proof_verified, !repin);
+        assert_eq!(
+            pinned_anchor_size(&pool, &origin, &shard).await,
+            size as i64
+        );
+    }
+}
+
+#[tokio::test]
+async fn signed_contradiction_of_manual_pin_freezes_without_prior_peer_row() {
+    let (pool, _pg) = open_pool().await;
+    let origin = TestSigner::random();
+    let peer = insert_signing_peer(&pool, &origin).await;
+    let mut leaves = test_leaves();
+    let shard = required_shard_with_anchor(&pool, &origin, &leaves).await;
+    leaves[0][0] ^= 1;
+    let (cp, _) = signed_checkpoint(&origin, &shard, &leaves[..ANCHOR_SIZE]);
+    let outcome = verify_and_store(&pool, &federation_config(), &peer, &cp)
+        .await
+        .unwrap();
+    assert_eq!(outcome.acceptance_status, "proven_equivocation");
+    assert!(outcome.equivocation_proven && outcome.anchor_frozen && outcome.auto_blocked);
+
+    // A later statement extends the original pin and has a full quorum.
+    // The frozen anchor still prevents advancement.
+    leaves[0][0] ^= 1;
+    let witness = TestSigner::operator_witness();
+    list_operator_witness(&witness);
+    let (mut extension, statement) = signed_checkpoint(&origin, &shard, &leaves);
+    extension.consistency = Some(consistency_wire(&shard, &leaves, ANCHOR_SIZE));
+    let approvals = [&origin, &witness]
+        .map(|signer| approve(signer, &statement, &origin, &roster(&origin, &witness)));
+    extension.witness = Some(envelope(&origin, &witness, approvals.into()));
+    let held = verify_and_store(&pool, &federation_config(), &peer, &extension)
+        .await
+        .unwrap();
+    assert!(held.anchor_frozen && !held.equivocation_proven);
+    assert_eq!(held.acceptance_status, "quarantined_pending_proof");
+    assert_eq!(
+        pinned_anchor_size(&pool, &origin, &shard).await,
+        ANCHOR_SIZE as i64
+    );
 }

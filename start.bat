@@ -55,10 +55,8 @@ if /i "%OLYMPUS_ENV%"=="dev" goto :devnotice
 goto :afterdevnotice
 :devnotice
 echo [Olympus] OLYMPUS_ENV=%OLYMPUS_ENV% - production startup gates are off.
-echo [Olympus] A production run needs a real Groth16 ceremony bundle.
-echo [Olympus] That ceremony is retired (ADR-0045) and its PTAU is no
-echo [Olympus] longer published, so a fresh clone cannot satisfy those
-echo [Olympus] gates - see docs/quickstart.md.
+echo [Olympus] A production run needs persisted signing keys and operator
+echo [Olympus] secrets - see .env.example and docs/quickstart.md.
 :afterdevnotice
 
 :: ── Build if binary is missing ────────────────────────────────────────────────

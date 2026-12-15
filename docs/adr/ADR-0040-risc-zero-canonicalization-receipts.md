@@ -138,7 +138,7 @@ Receipts from earlier images require re-proving.
 because the guest links that crate by path: 0.5.0 (#2117) pinned
 `da539a8c1f9c16704bbd7911c2bb1f7fff6ce75df4b3d745c69d66fbde32e359`, 0.6.0
 (#2122) returned to `43fba4e7…0d12`, 0.8.0 (#2134) pinned `c01fb3d3…8812`,
-and 0.9.0 returns to the image ID accepted today:
+and 0.9.0 (#2216) returns to the image ID accepted today:
 `da539a8c1f9c16704bbd7911c2bb1f7fff6ce75df4b3d745c69d66fbde32e359`.
 The authority is the committed
 `proofs/zkvm/canonicalization/olympus_canonicalization_guest.id`, which the

@@ -60,26 +60,24 @@
 
 use std::collections::BTreeMap;
 
-use olympus_crypto::trust_list::{
-    project_role, snapshot_digest, RotationPolicy, RotationPolicyProfile, TrustListError,
-    TrustListSnapshotV1, TrustRole, TrustTransitionKind,
+use olympus_crypto::trust_approval::{
+    count_trust_genesis_approvals_v2, count_trust_recovery_approval_v2,
+    count_trust_rotation_approvals_v2, TrustApprovalCount,
 };
-use olympus_crypto::trust_wire::{
-    ThresholdPolicyWire, TrustApprovalWire, TrustSnapshotWireV1, TrustTransitionFile,
-    TrustWireError,
+use olympus_crypto::trust_list::{
+    project_role_v2, snapshot_digest_v2, PqKeyError, PqPubKey, RotationPolicy,
+    RotationPolicyProfile, TrustApprovalV2, TrustListError, TrustListSnapshotV2, TrustRole,
+    TrustTransitionKind,
+};
+use olympus_crypto::trust_wire_v2::{
+    PqPubKeyWire, ThresholdPolicyWireV2, TrustApprovalWireV2, TrustSnapshotWireV2,
+    TrustTransitionFileV2, TrustWireV2Error,
 };
 use sqlx::{PgConnection, PgPool};
 use thiserror::Error;
 use uuid::Uuid;
 
 use super::config::{snapshot_freshness_violation, FreshnessViolation, TrustFreshnessConfig};
-use crate::quorum::trust::{
-    verify_trust_genesis_approval, verify_trust_genesis_approval_with_identities,
-    verify_trust_recovery_approval, verify_trust_recovery_approval_with_identities,
-    verify_trust_rotation_approval, verify_trust_rotation_approval_with_identities,
-    TrustQuorumError,
-};
-use crate::quorum::{CollectedSignature, QuorumSigner};
 
 /// Advisory-lock key serialising trust-transition acceptance + activation.
 /// Same distinctive range as `smt::backend::SMT_WRITE_LOCK_KEY`
@@ -95,7 +93,13 @@ pub enum TrustTransitionError {
     #[error("snapshot validation failed: {0}")]
     SnapshotInvalid(#[from] TrustListError),
     #[error("stored transition JSON failed to decode: {0}")]
-    WireInvalid(#[from] TrustWireError),
+    WireInvalid(#[from] TrustWireV2Error),
+    #[error(
+        "candidate {candidate_id} stores a format-1 (Baby JubJub) snapshot; ADR-0041 \
+         amendment 1 accepts only format 2, so a format-1 trust store must be rebuilt \
+         from a new genesis"
+    )]
+    LegacyFormatV1 { candidate_id: Uuid },
     #[error("stored transition JSON failed to deserialize: {0}")]
     StoredJsonInvalid(#[from] serde_json::Error),
     #[error("no trust-transition candidate {0} exists")]
@@ -148,8 +152,8 @@ pub enum TrustTransitionError {
     SnapshotNotFresh(#[from] FreshnessViolation),
 
     // ── authorization rejections ──────────────────────────────────────────
-    #[error("trust-quorum verification input was invalid: {0}")]
-    TrustQuorum(#[from] TrustQuorumError),
+    #[error("pinned recovery key is invalid: {0}")]
+    RecoveryKeyInvalid(#[from] PqKeyError),
     #[error(
         "production refuses active role {role} governed by a local_only rotation policy \
          (ADR-0041 §2)"
@@ -271,7 +275,7 @@ pub struct AcceptedLink {
     pub digest: [u8; 32],
     pub previous_digest: Option<[u8; 32]>,
     pub activation_at: i64,
-    pub snapshot: TrustListSnapshotV1,
+    pub snapshot: TrustListSnapshotV2,
     pub activated: bool,
 }
 
@@ -314,7 +318,7 @@ impl AcceptedChain {
 /// ([`super::reconcile::reconcile_at_startup`]) — the three checkpoints
 /// together cover a role that starts, stays, or is discovered LocalOnly,
 /// since none of them re-runs another's work.
-pub(crate) fn local_only_active_role(snapshot: &TrustListSnapshotV1) -> Option<&'static str> {
+pub(crate) fn local_only_active_role(snapshot: &TrustListSnapshotV2) -> Option<&'static str> {
     snapshot
         .rotation_policies
         .iter()
@@ -333,19 +337,18 @@ fn sequence_to_db(sequence: u64) -> Result<i64, TrustTransitionError> {
     i64::try_from(sequence).map_err(|_| TrustTransitionError::SequenceOutOfRange(sequence))
 }
 
-fn approvals_to_collected(approvals: &[TrustApprovalWire]) -> Vec<CollectedSignature> {
-    approvals
-        .iter()
-        .map(|a| CollectedSignature {
-            signer: QuorumSigner {
-                x: a.x.clone(),
-                y: a.y.clone(),
-            },
-            r8x: a.r8x.clone(),
-            r8y: a.r8y.clone(),
-            s: a.s.clone(),
-        })
-        .collect()
+/// The verification record ADR-0041 §6 asks a candidate to carry: the
+/// threshold, the signer-set size, and the exact keys whose approvals counted.
+fn count_json(count: &TrustApprovalCount) -> serde_json::Value {
+    serde_json::json!({
+        "threshold": count.threshold,
+        "signers": count.signers,
+        "valid_signatures": count.counted.len(),
+        "satisfied": count.threshold_met(),
+        "duplicate_approvals": count.duplicate_approvals,
+        "outside_signer_set": count.outside_signer_set,
+        "valid_signer_ids": count.counted.iter().map(PqPubKeyWire::from_key).collect::<Vec<_>>(),
+    })
 }
 
 // ── Pure validation core ──────────────────────────────────────────────────
@@ -354,16 +357,16 @@ fn approvals_to_collected(approvals: &[TrustApprovalWire]) -> Vec<CollectedSigna
 /// docs: every affected role's prior policy; widened to every prior active
 /// role's policy for role introductions and envelope-only rotations.
 fn required_rotation_policies<'prev>(
-    prev: &'prev TrustListSnapshotV1,
-    next: &TrustListSnapshotV1,
-) -> Result<BTreeMap<TrustRole, &'prev RotationPolicy>, TrustTransitionError> {
+    prev: &'prev TrustListSnapshotV2,
+    next: &TrustListSnapshotV2,
+) -> Result<BTreeMap<TrustRole, &'prev RotationPolicy<PqPubKey>>, TrustTransitionError> {
     let affected: Vec<TrustRole> = TrustRole::ALL
         .into_iter()
-        .filter(|role| project_role(prev, *role) != project_role(next, *role))
+        .filter(|role| project_role_v2(prev, *role) != project_role_v2(next, *role))
         .collect();
 
     let mut require_full_prior_set = affected.is_empty();
-    let mut required: BTreeMap<TrustRole, &RotationPolicy> = BTreeMap::new();
+    let mut required: BTreeMap<TrustRole, &RotationPolicy<PqPubKey>> = BTreeMap::new();
     for role in &affected {
         match prev.rotation_policies.get(role) {
             Some(policy) => {
@@ -392,14 +395,14 @@ fn required_rotation_policies<'prev>(
 /// Successor-shape checks shared by rotation and recovery (ADR-0041 §1/§3/§4).
 fn check_successor_shape(
     tip: &AcceptedLink,
-    next: &TrustListSnapshotV1,
+    next: &TrustListSnapshotV2,
 ) -> Result<(), TrustTransitionError> {
     if next.sequence == tip.sequence {
         // An identical digest would be a byte-identical re-submission of the
         // accepted transition; the acceptance path reports that as
         // already-accepted/superseded with a winner reference. Here the
         // *snapshot content* differs at an accepted sequence — equivocation.
-        if snapshot_digest(next) != tip.digest {
+        if snapshot_digest_v2(next) != tip.digest {
             return Err(TrustTransitionError::SameSequenceEquivocation {
                 sequence: next.sequence,
             });
@@ -451,7 +454,7 @@ struct ValidatedTransition {
 /// same code path as staging's advisory check.
 fn validate_transition(
     tip: Option<&AcceptedLink>,
-    file: &TrustTransitionFile,
+    file: &TrustTransitionFileV2,
     now: i64,
     config: &TrustFreshnessConfig,
     is_prod: bool,
@@ -471,8 +474,8 @@ fn validate_transition(
         }
     }
 
-    let digest = snapshot_digest(snapshot);
-    let collected = approvals_to_collected(&file.approvals);
+    let digest = snapshot_digest_v2(snapshot);
+    let approvals = &file.approvals;
 
     match file.kind {
         TrustTransitionKind::Genesis => {
@@ -493,26 +496,22 @@ fn validate_transition(
             if is_prod && policy.profile == RotationPolicyProfile::LocalOnly {
                 return Err(TrustTransitionError::LocalOnlyGenesisPolicyInProduction);
             }
-            let (status, valid_signer_ids) =
-                verify_trust_genesis_approval_with_identities(policy, snapshot, &collected)?;
-            if !status.satisfied {
+            let count = count_trust_genesis_approvals_v2(policy, snapshot, approvals)?;
+            if !count.threshold_met() {
                 return Err(TrustTransitionError::InsufficientGenesisApprovals {
-                    valid: status.valid_signatures,
-                    required: status.threshold,
+                    valid: count.counted.len(),
+                    required: usize::from(count.threshold),
                 });
             }
             Ok(ValidatedTransition {
                 digest,
                 authorization_json: serde_json::json!({
-                    "genesis_approval_policy": ThresholdPolicyWire::from_genesis_policy(policy),
+                    "genesis_approval_policy": ThresholdPolicyWireV2::from_genesis_policy(policy),
                 }),
                 // ADR-0041 §6: the candidate record must name the submitted
                 // signatures AND the valid signer identities, not merely a
-                // count — `valid_signer_ids` is the exact `(x, y)` set
-                // `verify_trust_genesis_approval_with_identities` counted.
-                verification_json: serde_json::json!({
-                    "genesis": { "status": status, "valid_signer_ids": valid_signer_ids },
-                }),
+                // count — `valid_signer_ids` is the exact key set counted.
+                verification_json: serde_json::json!({ "genesis": count_json(&count) }),
             })
         }
         TrustTransitionKind::Rotation => {
@@ -521,26 +520,25 @@ fn validate_transition(
             let required = required_rotation_policies(&tip.snapshot, snapshot)?;
             let mut statuses = Vec::with_capacity(required.len());
             for (role, policy) in &required {
-                let (status, valid_signer_ids) = verify_trust_rotation_approval_with_identities(
+                let count = count_trust_rotation_approvals_v2(
                     policy,
                     &tip.digest,
                     &digest,
                     tip.sequence,
                     snapshot.sequence,
                     snapshot.activation_at,
-                    &collected,
+                    approvals,
                 )?;
-                if !status.satisfied {
+                if !count.threshold_met() {
                     return Err(TrustTransitionError::InsufficientRoleApprovals {
                         role: role.wire_tag(),
-                        valid: status.valid_signatures,
-                        required: status.threshold,
+                        valid: count.counted.len(),
+                        required: usize::from(count.threshold),
                     });
                 }
                 statuses.push(serde_json::json!({
                     "role": role.wire_tag(),
-                    "status": status,
-                    "valid_signer_ids": valid_signer_ids,
+                    "status": count_json(&count),
                 }));
             }
             Ok(ValidatedTransition {
@@ -552,7 +550,7 @@ fn validate_transition(
                         .iter()
                         .map(|(role, policy)| serde_json::json!({
                             "role": role.wire_tag(),
-                            "policy": ThresholdPolicyWire::from_rotation_policy(policy),
+                            "policy": ThresholdPolicyWireV2::from_rotation_policy(policy),
                         }))
                         .collect::<Vec<_>>(),
                 }),
@@ -571,7 +569,8 @@ fn validate_transition(
                 if unrelated == role {
                     continue;
                 }
-                if project_role(&tip.snapshot, unrelated) != project_role(snapshot, unrelated) {
+                if project_role_v2(&tip.snapshot, unrelated) != project_role_v2(snapshot, unrelated)
+                {
                     return Err(TrustTransitionError::RecoveryScopeViolation {
                         recovering: role.wire_tag(),
                         modified: unrelated.wire_tag(),
@@ -583,7 +582,7 @@ fn validate_transition(
                     role: role.wire_tag(),
                 },
             )?;
-            let (status, valid_signer_ids) = verify_trust_recovery_approval_with_identities(
+            let count = count_trust_recovery_approval_v2(
                 pinned,
                 role,
                 &tip.digest,
@@ -592,9 +591,9 @@ fn validate_transition(
                 snapshot.sequence,
                 reason,
                 snapshot.activation_at,
-                &collected,
+                approvals,
             )?;
-            if !status.satisfied {
+            if !count.threshold_met() {
                 return Err(TrustTransitionError::InsufficientRecoveryApproval {
                     role: role.wire_tag(),
                 });
@@ -606,11 +605,9 @@ fn validate_transition(
                     "previous_snapshot_digest": hex_digest(&tip.digest),
                     "recovery_role": role.wire_tag(),
                     "recovery_reason": reason.wire_tag(),
-                    "recovery_key": olympus_crypto::trust_wire::TrustPubKeyWire::from_key(pinned),
+                    "recovery_key": PqPubKeyWire::from_key(pinned),
                 }),
-                verification_json: serde_json::json!({
-                    "recovery": { "status": status, "valid_signer_ids": valid_signer_ids },
-                }),
+                verification_json: serde_json::json!({ "recovery": count_json(&count) }),
             })
         }
     }
@@ -635,20 +632,30 @@ impl CandidateRow {
     /// Rehydrate the transition file from the immutable row, recomputing the
     /// snapshot digest from the decoded canonical body and refusing a row
     /// whose stored digest disagrees (storage corruption / tamper).
-    fn decode(&self) -> Result<(TrustTransitionFile, [u8; 32]), TrustTransitionError> {
+    fn decode(&self) -> Result<(TrustTransitionFileV2, [u8; 32]), TrustTransitionError> {
         let kind = TrustTransitionKind::from_wire_tag(&self.kind)
-            .ok_or_else(|| TrustWireError::UnknownKindTag(self.kind.clone()))?;
-        let snapshot_wire: TrustSnapshotWireV1 =
+            .ok_or_else(|| TrustWireV2Error::UnknownKindTag(self.kind.clone()))?;
+        // A1.7: a format-1 row is refused by name, so startup reports a
+        // pre-amendment store rather than a generic decode error.
+        if self.snapshot_json.get("format_version") == Some(&serde_json::json!(1)) {
+            return Err(TrustTransitionError::LegacyFormatV1 {
+                candidate_id: self.candidate_id,
+            });
+        }
+        let snapshot_wire: TrustSnapshotWireV2 =
             serde_json::from_value(self.snapshot_json.clone())?;
         let snapshot = snapshot_wire.try_into_snapshot()?;
-        let approvals: Vec<TrustApprovalWire> =
-            serde_json::from_value(self.approvals_json.clone())?;
+        let approvals: Vec<TrustApprovalV2> =
+            serde_json::from_value::<Vec<TrustApprovalWireV2>>(self.approvals_json.clone())?
+                .iter()
+                .map(TrustApprovalWireV2::try_into_approval)
+                .collect::<Result<_, _>>()?;
         let recovery = match (kind, &self.recovery_role, &self.recovery_reason) {
             (TrustTransitionKind::Recovery, Some(role), Some(reason)) => Some((
                 TrustRole::from_wire_tag(role)
-                    .ok_or_else(|| TrustWireError::UnknownRoleTag(role.clone()))?,
+                    .ok_or_else(|| TrustWireV2Error::UnknownRoleTag(role.clone()))?,
                 olympus_crypto::trust_list::RecoveryReason::from_wire_tag(reason)
-                    .ok_or_else(|| TrustWireError::UnknownReasonTag(reason.clone()))?,
+                    .ok_or_else(|| TrustWireV2Error::UnknownReasonTag(reason.clone()))?,
             )),
             (TrustTransitionKind::Recovery, _, _) => {
                 return Err(TrustTransitionError::MissingRecoveryFields)
@@ -657,7 +664,7 @@ impl CandidateRow {
         };
         let genesis_approval_policy = match kind {
             TrustTransitionKind::Genesis => Some(
-                serde_json::from_value::<ThresholdPolicyWire>(
+                serde_json::from_value::<ThresholdPolicyWireV2>(
                     self.authorization_json
                         .get("genesis_approval_policy")
                         .cloned()
@@ -668,7 +675,7 @@ impl CandidateRow {
             _ => None,
         };
 
-        let digest = snapshot_digest(&snapshot);
+        let digest = snapshot_digest_v2(&snapshot);
         if hex_digest(&digest) != self.next_snapshot_digest {
             return Err(TrustTransitionError::CandidateDigestMismatch {
                 candidate_id: self.candidate_id,
@@ -691,7 +698,7 @@ impl CandidateRow {
         }
 
         Ok((
-            TrustTransitionFile {
+            TrustTransitionFileV2 {
                 kind,
                 snapshot,
                 approvals,
@@ -870,19 +877,20 @@ async fn load_accepted_chain_conn(
         // rather than merely well-formed.
         let auth_error =
             |reason: String| TrustTransitionError::ChainAuthorizationInvalid { sequence, reason };
-        let collected = approvals_to_collected(&file.approvals);
+        let approvals = &file.approvals;
         match file.kind {
             TrustTransitionKind::Genesis => {
                 let policy = file
                     .genesis_approval_policy
                     .as_ref()
                     .ok_or_else(|| auth_error("missing genesis approval policy".into()))?;
-                let status = verify_trust_genesis_approval(policy, &snapshot, &collected)
+                let count = count_trust_genesis_approvals_v2(policy, &snapshot, approvals)
                     .map_err(|e| auth_error(e.to_string()))?;
-                if !status.satisfied {
+                if !count.threshold_met() {
                     return Err(auth_error(format!(
                         "genesis approvals: {} of {} required",
-                        status.valid_signatures, status.threshold
+                        count.counted.len(),
+                        count.threshold
                     )));
                 }
             }
@@ -890,22 +898,22 @@ async fn load_accepted_chain_conn(
                 let prev = links.last().expect("chain shape checked above");
                 let required = required_rotation_policies(&prev.snapshot, &snapshot)?;
                 for (role, policy) in &required {
-                    let status = verify_trust_rotation_approval(
+                    let count = count_trust_rotation_approvals_v2(
                         policy,
                         &prev.digest,
                         &digest,
                         prev.sequence,
                         sequence,
                         snapshot.activation_at,
-                        &collected,
+                        approvals,
                     )
                     .map_err(|e| auth_error(e.to_string()))?;
-                    if !status.satisfied {
+                    if !count.threshold_met() {
                         return Err(auth_error(format!(
                             "role {}: {} of {} required",
                             role.wire_tag(),
-                            status.valid_signatures,
-                            status.threshold
+                            count.counted.len(),
+                            count.threshold
                         )));
                     }
                 }
@@ -917,8 +925,8 @@ async fn load_accepted_chain_conn(
                     .ok_or_else(|| auth_error("missing recovery role/reason".into()))?;
                 for unrelated in TrustRole::ALL {
                     if unrelated != role
-                        && project_role(&prev.snapshot, unrelated)
-                            != project_role(&snapshot, unrelated)
+                        && project_role_v2(&prev.snapshot, unrelated)
+                            != project_role_v2(&snapshot, unrelated)
                     {
                         return Err(auth_error(format!(
                             "recovery for {} modified unrelated role {}",
@@ -932,7 +940,7 @@ async fn load_accepted_chain_conn(
                     .recovery_keys
                     .get(&role)
                     .ok_or_else(|| auth_error("predecessor pins no recovery key".into()))?;
-                let status = verify_trust_recovery_approval(
+                let count = count_trust_recovery_approval_v2(
                     pinned,
                     role,
                     &prev.digest,
@@ -941,10 +949,10 @@ async fn load_accepted_chain_conn(
                     sequence,
                     reason,
                     snapshot.activation_at,
-                    &collected,
+                    approvals,
                 )
                 .map_err(|e| auth_error(e.to_string()))?;
-                if !status.satisfied {
+                if !count.threshold_met() {
                     return Err(auth_error("recovery approval unsatisfied".into()));
                 }
             }
@@ -971,7 +979,7 @@ async fn load_accepted_chain_conn(
 /// read here is unlocked because acceptance re-validates under the lock.
 pub async fn stage_candidate(
     pool: &PgPool,
-    file: &TrustTransitionFile,
+    file: &TrustTransitionFileV2,
     now: i64,
     config: &TrustFreshnessConfig,
     is_prod: bool,
@@ -1000,10 +1008,15 @@ pub async fn stage_candidate(
     .bind(next_sequence)
     .bind(snapshot.previous_snapshot_digest.as_ref().map(hex_digest))
     .bind(hex_digest(&validated.digest))
-    .bind(serde_json::to_value(TrustSnapshotWireV1::from_snapshot(
+    .bind(serde_json::to_value(TrustSnapshotWireV2::from_snapshot(
         snapshot,
     ))?)
-    .bind(serde_json::to_value(&file.approvals)?)
+    .bind(serde_json::to_value(
+        file.approvals
+            .iter()
+            .map(TrustApprovalWireV2::from_approval)
+            .collect::<Vec<_>>(),
+    )?)
     .bind(&validated.authorization_json)
     .bind(&validated.verification_json)
     .bind(file.recovery.map(|(role, _)| role.wire_tag()))

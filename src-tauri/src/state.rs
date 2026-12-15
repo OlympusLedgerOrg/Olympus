@@ -103,6 +103,10 @@ pub struct AppState {
     /// `api::credentials::pq::resolve_signing_key`. `None` makes credential
     /// issuance and revocation answer 503.
     pub credential_pq_key: Option<Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
+    /// SLH-DSA-SHA2-256s redaction issuer key (ADR-0048 step 5), resolved by
+    /// `api::redaction::pq::resolve_signing_key`. It will sign V5 bundles;
+    /// for now `GET /redaction/issuer-key` only publishes its public half.
+    pub redaction_pq_key: Option<Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
     /// Full set of issuer pubkeys whose SBTs are accepted by the scope
     /// resolver, in priority order (primary first). Loaded once at startup
     /// from `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` (a JSON array of
@@ -245,6 +249,7 @@ impl AppState {
             bjj_authority_key: None,
             bjj_authority_pubkey: None,
             credential_pq_key: None,
+            redaction_pq_key: None,
             bjj_trusted_issuers: Vec::new(),
             trust_resolver: None,
             ingest_signing_key: None,

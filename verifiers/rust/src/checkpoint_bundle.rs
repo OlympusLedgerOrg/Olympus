@@ -44,7 +44,7 @@ pub struct AnchorPin {
 }
 
 /// Caller-supplied witness pin and requirement. `pin` is the caller's
-/// own trusted-witness set (SLH-DSA public keys, obtained out of band);
+/// own non-empty trusted-witness set (SLH-DSA public keys, obtained out of band);
 /// without it no bundle is witness-satisfied — the carried roster is
 /// evidence, never trust. `require` makes an anchored but
 /// witness-unsatisfied bundle WITNESS_UNSATISFIED instead of VALID.
@@ -288,7 +288,11 @@ enum WitnessEvidence {
     Off,
     /// Roster over the cap: evidence only, never satisfiable, never
     /// truncated into a satisfiable set.
-    Legacy { threshold: u32, roster_size: usize },
+    Legacy {
+        threshold: u32,
+        roster_size: usize,
+        roster_pin: String,
+    },
     Block {
         threshold: u32,
         roster: Vec<[u8; 64]>,
@@ -381,6 +385,7 @@ fn parse_witness_block(raw: &RawWitness) -> Result<WitnessEvidence, BundleError>
         return Ok(WitnessEvidence::Legacy {
             threshold,
             roster_size,
+            roster_pin: roster_pin_id(threshold, &roster),
         });
     }
     Ok(WitnessEvidence::Block {
@@ -396,15 +401,17 @@ fn parse_witness_block(raw: &RawWitness) -> Result<WitnessEvidence, BundleError>
 /// lines the CLI prints (identical in substance to the JS/Python legs)
 /// and the witness status: `absent` (legacy v7/v6), `off` (v8
 /// `witness: null`), `legacy_oversized_roster`, `satisfied`,
-/// `unsatisfied`, or `unanchored` (a witness block whose checkpoint is
-/// not consistency-anchored — satisfaction never substitutes for
-/// anchoring).
+/// `unsatisfied`, or `unanchored` (enough approvals count but the caller
+/// supplied no witness pin). Witness and consistency status are independent.
 pub fn verify_bundle_json(
     text: &str,
     pinned_public_key: &[u8],
     anchor_pin: Option<AnchorPin>,
     witness_options: WitnessOptions,
 ) -> Result<(BundleVerdict, Vec<String>, &'static str), BundleError> {
+    if witness_options.pin.as_ref().is_some_and(Vec::is_empty) {
+        return Err(malformed("witness pin must contain at least one key"));
+    }
     // Schema first, so pre-BLAKE3 bundles are refused by name even though
     // their shape would also fail the strict parse below.
     let probe: serde_json::Value =
@@ -730,10 +737,7 @@ pub fn verify_bundle_json(
     // without one, approvals are only counted — enough to catch a
     // producer "satisfied" label the count contradicts, which is
     // INVALID however the bundle anchors.
-    let pin_supplied = witness_options
-        .pin
-        .as_ref()
-        .is_some_and(|pin| !pin.is_empty());
+    let pin_supplied = witness_options.pin.is_some();
     let mut satisfied: Option<(String, u32, usize)> = None;
     let (witness_status, witness_line): (&'static str, String) = match &witness {
         WitnessEvidence::Absent => (
@@ -747,11 +751,12 @@ pub fn verify_bundle_json(
         WitnessEvidence::Legacy {
             threshold,
             roster_size,
+            roster_pin,
         } => (
             "legacy_oversized_roster",
             format!(
                 "witness legacy_oversized_roster (roster of {roster_size} over the cap of \
-                 {}, threshold {threshold}, carried as evidence, never satisfiable)",
+                 {}, threshold {threshold}, carried as evidence, never satisfiable; roster pin {roster_pin})",
                 checkpoint_quorum_v3::MAX_ROSTER
             ),
         ),
@@ -790,7 +795,7 @@ pub fn verify_bundle_json(
                          but only {counted} of {threshold} approvals count"
                     )));
                 }
-                match witness_options.pin.as_ref().filter(|pin| !pin.is_empty()) {
+                match witness_options.pin.as_ref() {
                     None if counted >= *threshold as usize => (
                         "unanchored",
                         format!(
@@ -865,7 +870,7 @@ pub fn verify_bundle_json(
                 _ => "no anchor pin supplied",
             };
             lines.push(format!(
-                "UNANCHORED (signature valid; {note}; witness {witness_status})"
+                "UNANCHORED (signature valid; {note}; witness {witness_status}; {reason})"
             ));
             return Ok((BundleVerdict::Unanchored { reason }, lines, witness_status));
         }

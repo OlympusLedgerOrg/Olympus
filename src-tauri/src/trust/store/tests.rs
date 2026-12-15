@@ -2,26 +2,80 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::quorum::trust::{approve_trust_genesis, approve_trust_recovery, approve_trust_rotation};
 use crate::trust::config::FreshnessLimit;
-use olympus_crypto::trust_list::{GenesisApprovalPolicy, RecoveryReason, TrustedIssuerEntry};
-use std::collections::BTreeSet;
+use olympus_crypto::signature_envelope::SlhDsaSigningKey;
+use olympus_crypto::trust_approval::{sign_trust_approval_v2, TrustApprovalKind};
+use olympus_crypto::trust_list::{
+    genesis_approval_message_v2, trust_recovery_message_v2, trust_rotation_message_v2,
+    GenesisApprovalPolicy, RecoveryReason, TrustedIssuerEntry, TRUST_PQ_PUBLIC_KEY_LEN,
+    TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
-fn trust_key_for(priv_key: &[u8; 32]) -> olympus_crypto::trust_list::TrustPubKey {
-    use ark_ff::{BigInteger, PrimeField};
-    let pk =
-        crate::zk::witness::baby_jubjub::BabyJubJubPubKey::from_private(priv_key).expect("pubkey");
-    let mut x = [0u8; 32];
-    let mut y = [0u8; 32];
-    x.copy_from_slice(&pk.x.into_bigint().to_bytes_be());
-    y.copy_from_slice(&pk.y.into_bigint().to_bytes_be());
-    olympus_crypto::trust_list::TrustPubKey::new(x, y)
+/// Deterministic SLH-DSA-SHA2-256s key for a test seed. Key generation is
+/// slow, so each seed's key is built once per test binary.
+fn signing_key(seed: &[u8; 32]) -> Arc<SlhDsaSigningKey> {
+    static KEYS: OnceLock<Mutex<HashMap<[u8; 32], Arc<SlhDsaSigningKey>>>> = OnceLock::new();
+    let mut keys = KEYS
+        .get_or_init(Default::default)
+        .lock()
+        .expect("key cache");
+    keys.entry(*seed)
+        .or_insert_with(|| {
+            let mut prf = *seed;
+            prf[0] ^= 0xA5;
+            let mut pk_seed = *seed;
+            pk_seed[0] ^= 0x5A;
+            Arc::new(SlhDsaSigningKey::from_seeds(seed, &prf, &pk_seed))
+        })
+        .clone()
 }
 
-fn sorted_keys(seeds: &[[u8; 32]]) -> Vec<olympus_crypto::trust_list::TrustPubKey> {
+fn trust_key_for(seed: &[u8; 32]) -> PqPubKey {
+    let pk: [u8; TRUST_PQ_PUBLIC_KEY_LEN] = signing_key(seed)
+        .public_key_bytes()
+        .try_into()
+        .expect("64-byte public key");
+    PqPubKey::slh_dsa_sha2_256s(pk)
+}
+
+fn sorted_keys(seeds: &[[u8; 32]]) -> Vec<PqPubKey> {
     let mut keys: Vec<_> = seeds.iter().map(trust_key_for).collect();
     keys.sort_unstable();
     keys
+}
+
+fn approve(seed: &[u8; 32], kind: TrustApprovalKind, message: &[u8; 32]) -> TrustApprovalV2 {
+    sign_trust_approval_v2(&signing_key(seed), kind, message, &[0x42; 32]).expect("sign")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn approve_recovery(
+    seed: &[u8; 32],
+    role: TrustRole,
+    prev: &[u8; 32],
+    next: &[u8; 32],
+    prev_seq: u64,
+    next_seq: u64,
+    reason: RecoveryReason,
+    activation_at: i64,
+) -> TrustApprovalV2 {
+    let message =
+        trust_recovery_message_v2(role, prev, next, prev_seq, next_seq, reason, activation_at);
+    approve(seed, TrustApprovalKind::Recovery, &message)
+}
+
+fn approve_rotation(
+    seed: &[u8; 32],
+    prev: &[u8; 32],
+    next: &[u8; 32],
+    prev_seq: u64,
+    next_seq: u64,
+    activation_at: i64,
+) -> TrustApprovalV2 {
+    let message = trust_rotation_message_v2(prev, next, prev_seq, next_seq, activation_at);
+    approve(seed, TrustApprovalKind::Rotation, &message)
 }
 
 const ROT1: [u8; 32] = [10u8; 32];
@@ -30,11 +84,11 @@ const RECOVERY: [u8; 32] = [200u8; 32];
 const GEN1: [u8; 32] = [20u8; 32];
 const GEN2: [u8; 32] = [21u8; 32];
 
-fn base_snapshot(sequence: u64, previous: Option<[u8; 32]>) -> TrustListSnapshotV1 {
+fn base_snapshot(sequence: u64, previous: Option<[u8; 32]>) -> TrustListSnapshotV2 {
     let role = TrustRole::CredentialAuthority;
     let issued_at = 1_700_000_000 + (sequence as i64 - 1) * 1_000;
-    TrustListSnapshotV1 {
-        format_version: 1,
+    TrustListSnapshotV2 {
+        format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
         sequence,
         issued_at,
         expires_at: issued_at + 90_000,
@@ -59,7 +113,7 @@ fn base_snapshot(sequence: u64, previous: Option<[u8; 32]>) -> TrustListSnapshot
     }
 }
 
-fn genesis_policy() -> GenesisApprovalPolicy {
+fn genesis_policy() -> GenesisApprovalPolicy<PqPubKey> {
     GenesisApprovalPolicy {
         profile: RotationPolicyProfile::Production,
         signers: sorted_keys(&[GEN1, GEN2]),
@@ -67,35 +121,31 @@ fn genesis_policy() -> GenesisApprovalPolicy {
     }
 }
 
-fn approval_wire(sig: CollectedSignature) -> TrustApprovalWire {
-    TrustApprovalWire {
-        x: sig.signer.x,
-        y: sig.signer.y,
-        r8x: sig.r8x,
-        r8y: sig.r8y,
-        s: sig.s,
-    }
-}
-
-fn genesis_file() -> TrustTransitionFile {
-    let snapshot = base_snapshot(1, None);
-    let policy = genesis_policy();
-    let approvals = [GEN1, GEN2]
-        .iter()
-        .map(|key| approval_wire(approve_trust_genesis(key, &snapshot, &policy).expect("sign")))
-        .collect();
-    TrustTransitionFile {
-        kind: TrustTransitionKind::Genesis,
-        snapshot,
-        approvals,
-        recovery: None,
-        genesis_approval_policy: Some(policy),
-    }
+/// The signed genesis file. Signing is slow, so it is built once.
+fn genesis_file() -> TrustTransitionFileV2 {
+    static FILE: OnceLock<TrustTransitionFileV2> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let snapshot = base_snapshot(1, None);
+        let policy = genesis_policy();
+        let message = genesis_approval_message_v2(&snapshot, &policy);
+        let approvals = [GEN1, GEN2]
+            .iter()
+            .map(|key| approve(key, TrustApprovalKind::Genesis, &message))
+            .collect();
+        TrustTransitionFileV2 {
+            kind: TrustTransitionKind::Genesis,
+            snapshot,
+            approvals,
+            recovery: None,
+            genesis_approval_policy: Some(policy),
+        }
+    })
+    .clone()
 }
 
 fn genesis_link() -> AcceptedLink {
     let file = genesis_file();
-    let digest = snapshot_digest(&file.snapshot);
+    let digest = snapshot_digest_v2(&file.snapshot);
     AcceptedLink {
         candidate_id: Uuid::new_v4(),
         kind: TrustTransitionKind::Genesis,
@@ -110,28 +160,25 @@ fn genesis_link() -> AcceptedLink {
 
 fn rotation_file_on(
     tip: &AcceptedLink,
-    mutate: impl FnOnce(&mut TrustListSnapshotV1),
-) -> TrustTransitionFile {
+    mutate: impl FnOnce(&mut TrustListSnapshotV2),
+) -> TrustTransitionFileV2 {
     let mut snapshot = base_snapshot(tip.sequence + 1, Some(tip.digest));
     mutate(&mut snapshot);
-    let digest = snapshot_digest(&snapshot);
+    let digest = snapshot_digest_v2(&snapshot);
     let approvals = [ROT1, ROT2]
         .iter()
         .map(|key| {
-            approval_wire(
-                approve_trust_rotation(
-                    key,
-                    &tip.digest,
-                    &digest,
-                    tip.sequence,
-                    snapshot.sequence,
-                    snapshot.activation_at,
-                )
-                .expect("sign"),
+            approve_rotation(
+                key,
+                &tip.digest,
+                &digest,
+                tip.sequence,
+                snapshot.sequence,
+                snapshot.activation_at,
             )
         })
         .collect();
-    TrustTransitionFile {
+    TrustTransitionFileV2 {
         kind: TrustTransitionKind::Rotation,
         snapshot,
         approvals,
@@ -141,7 +188,7 @@ fn rotation_file_on(
 }
 
 /// Build a role-scoped recovery transition file on `tip`, signed by
-/// `signer` under the recovery domain (`OLY:TRUST:RECOVER:V1`). Only the
+/// `signer` under the recovery domain (`OLY:TRUST:RECOVER:V2`). Only the
 /// recovering role's rotation policy is changed (fresh signers), so the
 /// ADR-0041 §7 scope check on every other role's projection passes
 /// trivially — `base_snapshot` has exactly one active role.
@@ -150,7 +197,7 @@ fn recovery_file_on(
     role: TrustRole,
     reason: RecoveryReason,
     signer: &[u8; 32],
-) -> TrustTransitionFile {
+) -> TrustTransitionFileV2 {
     let mut snapshot = tip.snapshot.clone();
     snapshot.sequence = tip.sequence + 1;
     snapshot.previous_snapshot_digest = Some(tip.digest);
@@ -163,8 +210,8 @@ fn recovery_file_on(
             threshold: 2,
         },
     );
-    let digest = snapshot_digest(&snapshot);
-    let approval = approve_trust_recovery(
+    let digest = snapshot_digest_v2(&snapshot);
+    let approval = approve_recovery(
         signer,
         role,
         &tip.digest,
@@ -173,12 +220,11 @@ fn recovery_file_on(
         snapshot.sequence,
         reason,
         snapshot.activation_at,
-    )
-    .expect("sign");
-    TrustTransitionFile {
+    );
+    TrustTransitionFileV2 {
         kind: TrustTransitionKind::Recovery,
         snapshot,
-        approvals: vec![approval_wire(approval)],
+        approvals: vec![approval],
         recovery: Some((role, reason)),
         genesis_approval_policy: None,
     }
@@ -202,7 +248,7 @@ fn genesis_validates_and_pins_its_policy() {
         validate_transition(None, &genesis_file(), NOW, &dev_config(), false).expect("valid");
     assert_eq!(
         hex::encode(validated.digest),
-        hex::encode(snapshot_digest(&genesis_file().snapshot))
+        hex::encode(snapshot_digest_v2(&genesis_file().snapshot))
     );
     assert!(validated.authorization_json["genesis_approval_policy"].is_object());
 }
@@ -251,19 +297,16 @@ fn candidate_policy_cannot_self_authorize() {
             threshold: 1,
         },
     );
-    let digest = snapshot_digest(&snapshot);
-    let approvals = vec![approval_wire(
-        approve_trust_rotation(
-            &attacker,
-            &tip.digest,
-            &digest,
-            1,
-            2,
-            snapshot.activation_at,
-        )
-        .expect("sign"),
+    let digest = snapshot_digest_v2(&snapshot);
+    let approvals = vec![approve_rotation(
+        &attacker,
+        &tip.digest,
+        &digest,
+        1,
+        2,
+        snapshot.activation_at,
     )];
-    let file = TrustTransitionFile {
+    let file = TrustTransitionFileV2 {
         kind: TrustTransitionKind::Rotation,
         snapshot,
         approvals,
@@ -303,7 +346,7 @@ fn successor_shape_rejections_are_typed() {
             candidate_id: Uuid::new_v4(),
             kind: TrustTransitionKind::Rotation,
             sequence: 2,
-            digest: snapshot_digest(&file.snapshot),
+            digest: snapshot_digest_v2(&file.snapshot),
             previous_digest: Some(tip.digest),
             activation_at: file.snapshot.activation_at,
             snapshot: file.snapshot,
@@ -443,7 +486,7 @@ fn recovery_scope_violation_is_detected_before_signature_checking() {
         candidate_id: Uuid::new_v4(),
         kind: TrustTransitionKind::Genesis,
         sequence: 1,
-        digest: snapshot_digest(&genesis),
+        digest: snapshot_digest_v2(&genesis),
         previous_digest: None,
         activation_at: genesis.activation_at,
         snapshot: genesis.clone(),
@@ -466,7 +509,7 @@ fn recovery_scope_violation_is_detected_before_signature_checking() {
     recovery_snapshot
         .recovery_keys
         .insert(extra_role, trust_key_for(&[99u8; 32]));
-    let file = TrustTransitionFile {
+    let file = TrustTransitionFileV2 {
         kind: TrustTransitionKind::Recovery,
         snapshot: recovery_snapshot,
         approvals: Vec::new(),
@@ -503,7 +546,7 @@ fn recovery_signed_by_the_pinned_key_is_accepted() {
         .expect("pinned-key recovery must be accepted");
     assert_eq!(
         hex::encode(validated.digest),
-        hex::encode(snapshot_digest(&file.snapshot))
+        hex::encode(snapshot_digest_v2(&file.snapshot))
     );
     assert_eq!(
         validated.authorization_json["recovery_role"],
@@ -526,18 +569,15 @@ fn recovery_signed_by_the_routine_rotation_quorum_is_rejected() {
     file.approvals = [ROT1, ROT2]
         .iter()
         .map(|key| {
-            approval_wire(
-                approve_trust_recovery(
-                    key,
-                    TrustRole::CredentialAuthority,
-                    &tip.digest,
-                    &snapshot_digest(&file.snapshot),
-                    tip.sequence,
-                    file.snapshot.sequence,
-                    RecoveryReason::QuorumCompromise,
-                    file.snapshot.activation_at,
-                )
-                .expect("sign"),
+            approve_recovery(
+                key,
+                TrustRole::CredentialAuthority,
+                &tip.digest,
+                &snapshot_digest_v2(&file.snapshot),
+                tip.sequence,
+                file.snapshot.sequence,
+                RecoveryReason::QuorumCompromise,
+                file.snapshot.activation_at,
             )
         })
         .collect();
@@ -551,7 +591,7 @@ fn recovery_signed_by_the_routine_rotation_quorum_is_rejected() {
 
 #[test]
 fn recovery_for_a_role_with_no_pinned_recovery_key_is_rejected() {
-    // `TrustListSnapshotV1::validate` unconditionally requires every
+    // `TrustListSnapshotV2::validate` unconditionally requires every
     // *active* role to carry a recovery key (crypto's
     // `RoleMissingRecoveryKey`), so a role that could reach this store-level
     // `RecoveryKeyNotPinned` check must be one that was never configured on
@@ -565,7 +605,7 @@ fn recovery_for_a_role_with_no_pinned_recovery_key_is_rejected() {
     snapshot.sequence = tip.sequence + 1;
     snapshot.previous_snapshot_digest = Some(tip.digest);
     snapshot.activation_at = tip.activation_at + 100;
-    let file = TrustTransitionFile {
+    let file = TrustTransitionFileV2 {
         kind: TrustTransitionKind::Recovery,
         snapshot,
         approvals: Vec::new(),
@@ -617,4 +657,72 @@ fn envelope_only_rotation_requires_every_prior_active_policy() {
             required: 2
         })
     ));
+}
+
+// ── Stored rows: format 2 only (ADR-0041 amendment 1, A1.7) ─────────────
+
+fn candidate_row(file: &TrustTransitionFileV2, snapshot_json: serde_json::Value) -> CandidateRow {
+    CandidateRow {
+        candidate_id: Uuid::new_v4(),
+        kind: file.kind.wire_tag().to_owned(),
+        next_sequence: i64::try_from(file.snapshot.sequence).expect("small"),
+        next_snapshot_digest: hex::encode(snapshot_digest_v2(&file.snapshot)),
+        snapshot_json,
+        approvals_json: serde_json::to_value(
+            file.approvals
+                .iter()
+                .map(TrustApprovalWireV2::from_approval)
+                .collect::<Vec<_>>(),
+        )
+        .expect("json"),
+        authorization_json: serde_json::json!({
+            "genesis_approval_policy": ThresholdPolicyWireV2::from_genesis_policy(
+                file.genesis_approval_policy.as_ref().expect("genesis policy"),
+            ),
+        }),
+        recovery_role: None,
+        recovery_reason: None,
+    }
+}
+
+#[test]
+fn a_stored_format_2_row_decodes_to_the_signed_file() {
+    let file = genesis_file();
+    let snapshot_json =
+        serde_json::to_value(TrustSnapshotWireV2::from_snapshot(&file.snapshot)).expect("json");
+    let (decoded, digest) = candidate_row(&file, snapshot_json)
+        .decode()
+        .expect("decode");
+    assert_eq!(decoded, file);
+    assert_eq!(digest, snapshot_digest_v2(&file.snapshot));
+}
+
+#[test]
+fn a_stored_format_1_row_is_refused_by_name() {
+    let file = genesis_file();
+    let mut snapshot_json =
+        serde_json::to_value(TrustSnapshotWireV2::from_snapshot(&file.snapshot)).expect("json");
+    snapshot_json["format_version"] = serde_json::json!(1);
+    let row = candidate_row(&file, snapshot_json);
+    let candidate_id = row.candidate_id;
+    assert!(matches!(
+        row.decode(),
+        Err(TrustTransitionError::LegacyFormatV1 { candidate_id: id }) if id == candidate_id
+    ));
+}
+
+#[test]
+fn verification_records_name_the_counted_keys() {
+    let validated =
+        validate_transition(None, &genesis_file(), NOW, &dev_config(), false).expect("valid");
+    let genesis = &validated.verification_json["genesis"];
+    assert_eq!(genesis["valid_signatures"], 2);
+    assert_eq!(genesis["satisfied"], true);
+    let ids: Vec<PqPubKeyWire> =
+        serde_json::from_value(genesis["valid_signer_ids"].clone()).expect("ids");
+    let want: Vec<PqPubKeyWire> = sorted_keys(&[GEN1, GEN2])
+        .iter()
+        .map(PqPubKeyWire::from_key)
+        .collect();
+    assert_eq!(ids, want);
 }

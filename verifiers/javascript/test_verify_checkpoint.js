@@ -366,6 +366,36 @@ function cliRaw(text) {
   }
 }
 const bundleText = JSON.stringify(bundle);
+for (const spelling of ["0.0", "1e0", "-0"]) {
+  const raw = bundleText.replace(/"append_bits":\[[01]/, `"append_bits":[${spelling}`);
+  assert.notEqual(raw, bundleText);
+  const bad = cliRaw(raw);
+  assert.equal(bad.status, 2);
+  assert.match(bad.err, /append_bits entries must be literal/);
+}
+for (const [block, field] of [
+  ["digests", "doc"],
+  ["pq_signature", "doc"],
+  ["ed25519", "scheme"],
+  ["ed25519", "message_doc"],
+  ["anchor_hash", "recompute_doc"],
+]) {
+  const copy = structuredClone(bundle);
+  copy[block][field] = null;
+  assert.throws(
+    () => verifyBundle(copy, pinned),
+    (e) => e instanceof MalformedBundle && e.message.includes(`${block}.${field}`),
+  );
+}
+const padded = bundleText + " ".repeat(2 * 1024 * 1024 - Buffer.byteLength(bundleText));
+assert.equal(cliRaw(padded).status, 3);
+assert.equal(cliRaw(padded + " ").status, 2);
+const invalidUtf8 = Buffer.from(bundleText);
+const docOffset = invalidUtf8.indexOf('"doc":"');
+assert.ok(docOffset >= 0);
+invalidUtf8[docOffset + 7] = 0xff;
+assert.equal(cliRaw(invalidUtf8).status, 2);
+console.log("PASS  strict append bits, text fields and CLI bundle limit");
 const dupSchema = cliRaw(
   bundleText.replace(
     '"schema":"olympus-checkpoint-bundle/v6"',
@@ -478,6 +508,15 @@ for (const c of fixtures.cases) {
     root: b(witnessed.anchor_pin.split(":")[1]),
   };
   const witnessPin = witnessed.witness_pin.map(b);
+  for (const require of [false, true]) {
+    assert.throws(
+      () => verifyBundle(witnessed.bundle, pinned, anchorPin, { pin: [], require }),
+      TypeError,
+    );
+    const omitted = verifyBundle(witnessed.bundle, pinned, anchorPin, { require });
+    assert.equal(omitted.verdict, require ? "WITNESS_UNSATISFIED" : "VALID");
+    assert.equal(omitted.reason, require ? "witness_required_no_pin" : null);
+  }
   const expectWitnessMalformed = (name, mutate, needle) => {
     const t = structuredClone(witnessed.bundle);
     mutate(t.witness);
@@ -577,6 +616,10 @@ for (const c of fixtures.cases) {
   console.log("PASS  CLI --require-witness without a pin exits 3");
   for (const [name, contents] of [
     ["empty witness pin file", JSON.stringify({ witnesses: [] })],
+    [
+      "oversized witness pin file",
+      JSON.stringify({ witnesses: witnessed.witness_pin }).padEnd(65537),
+    ],
     ["witness pin file with a short key", JSON.stringify({ witnesses: ["ab".repeat(32)] })],
     ["witness pin file that is not JSON", "not json"],
   ]) {

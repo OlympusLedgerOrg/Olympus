@@ -24,6 +24,7 @@ const LEAF_DOMAIN = utf8("OLY:REDACT:LEAF:V1");
 const NODE_DOMAIN = utf8("OLY:REDACT:NODE:V1");
 const TABLE_DOMAIN = utf8("OLY:REDACTION:TABLE:V4");
 const BUNDLE_DOMAIN = utf8("OLY:REDACTION_BUNDLE:V4");
+const BUNDLE_V5_DOMAIN = utf8("OLY:REDACTION_BUNDLE:V5");
 const NULLIFIER_DOMAIN = utf8("OLY:REDACTION:NULLIFIER:V1");
 const MIN_SEGMENTS = 2;
 const MAX_SEGMENTS = 1 << 16;
@@ -114,8 +115,31 @@ function tableHashV4(rows) {
 }
 
 function signingMessageV4(originalRootHex, format, segmentCount, recipientId, tableHash) {
-  return concat(
+  return signingMessage(
     BUNDLE_DOMAIN,
+    originalRootHex,
+    format,
+    segmentCount,
+    recipientId,
+    tableHash,
+  );
+}
+
+// ADR-0048 step 5: the V5 payload is the V4 layout under its own domain.
+function signingMessageV5(originalRootHex, format, segmentCount, recipientId, tableHash) {
+  return signingMessage(
+    BUNDLE_V5_DOMAIN,
+    originalRootHex,
+    format,
+    segmentCount,
+    recipientId,
+    tableHash,
+  );
+}
+
+function signingMessage(domain, originalRootHex, format, segmentCount, recipientId, tableHash) {
+  return concat(
+    domain,
     lp(utf8(originalRootHex)),
     lp(utf8(format)),
     u32be(segmentCount),
@@ -141,6 +165,8 @@ module.exports = {
     bundle: "OLY:REDACTION_BUNDLE:V4",
     nullifier: "OLY:REDACTION:NULLIFIER:V1",
   },
+  // ADR-0048 step 5. Kept out of DOMAINS, which mirrors the V4 vectors.
+  BUNDLE_V5_DOMAIN: "OLY:REDACTION_BUNDLE:V5",
   contentDigest,
   deriveBlinding,
   commitment,
@@ -151,5 +177,6 @@ module.exports = {
   foldRoot,
   tableHashV4,
   signingMessageV4,
+  signingMessageV5,
   redactionNullifier,
 };

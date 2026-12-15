@@ -4,12 +4,13 @@
 //! Generate a persistent SLH-DSA-SHA2-256s signing key file for one PQ
 //! role (ADR-0043 Phase 0).
 //!
-//! Usage: `olympus-pq-keygen --purpose checkpoint|credential --out <path>`
+//! Usage: `olympus-pq-keygen --purpose checkpoint|credential|redaction --out <path>`
 //!
 //! The file is created owner-only (Unix `0600`, Windows owner-only DACL)
 //! and never overwritten. Only the public key and its key ID are printed,
 //! for pinning in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` /
-//! `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`; private bytes never leave the file.
+//! `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` / `OLYMPUS_REDACTION_PQ_TRUSTED_KEYS`;
+//! private bytes never leave the file.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,8 +25,11 @@ fn main() -> ExitCode {
             Some("--purpose") => match iter.next().and_then(|value| value.to_str()) {
                 Some("checkpoint") if purpose.is_none() => purpose = Some("checkpoint"),
                 Some("credential") if purpose.is_none() => purpose = Some("credential"),
+                Some("redaction") if purpose.is_none() => purpose = Some("redaction"),
                 other => {
-                    eprintln!("error: --purpose must be checkpoint or credential, got {other:?}");
+                    eprintln!(
+                        "error: --purpose must be checkpoint, credential or redaction, got {other:?}"
+                    );
                     return ExitCode::FAILURE;
                 }
             },
@@ -41,7 +45,7 @@ fn main() -> ExitCode {
                 }
             },
             Some("-h" | "--help") => {
-                println!("usage: olympus-pq-keygen --purpose checkpoint|credential --out <path>");
+                println!("usage: olympus-pq-keygen --purpose checkpoint|credential|redaction --out <path>");
                 return ExitCode::SUCCESS;
             }
             other => {
@@ -51,7 +55,9 @@ fn main() -> ExitCode {
         }
     }
     let (Some(purpose), Some(out)) = (purpose, out) else {
-        eprintln!("usage: olympus-pq-keygen --purpose checkpoint|credential --out <path>");
+        eprintln!(
+            "usage: olympus-pq-keygen --purpose checkpoint|credential|redaction --out <path>"
+        );
         return ExitCode::FAILURE;
     };
     match olympus_tauri_lib::anchoring::checkpoint_pq::generate_signing_key_file(&out, purpose) {
@@ -63,7 +69,7 @@ fn main() -> ExitCode {
             println!(
                 "Pin \"{key_id_hex}\": \"{public_key_hex}\" in the matching \
                  OLYMPUS_*_PQ_TRUSTED_KEYS, escrow the key file offline, and \
-                 never reuse it for the other role."
+                 never reuse it for another role."
             );
             ExitCode::SUCCESS
         }

@@ -213,3 +213,43 @@ fn consistency_nodes_are_capped_at_two_per_level() {
         other => panic!("65 nodes not refused as malformed: {other:?}"),
     }
 }
+
+#[test]
+fn empty_witness_pin_is_not_an_omitted_pin() {
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../test_vectors/checkpoint_bundle_v8_vectors.json"
+    ))
+    .unwrap();
+    let key = hex::decode(fixtures["pq_public_key"].as_str().unwrap()).unwrap();
+    let case = fixtures["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["expect_verdict"] == "VALID_WITNESSED")
+        .unwrap();
+    let anchor = parse_anchor_pin(case["anchor_pin"].as_str().unwrap()).unwrap();
+    let text = case["bundle"].to_string();
+    for require in [false, true] {
+        let check =
+            |pin| verify_bundle_json(&text, &key, Some(anchor), WitnessOptions { pin, require });
+        assert!(
+            matches!(check(Some(vec![])), Err(BundleError::Malformed(m)) if m.contains("witness pin"))
+        );
+        let (verdict, _, status) = check(None).unwrap();
+        assert_eq!(status, "unanchored");
+        if require {
+            assert_eq!(
+                verdict,
+                BundleVerdict::WitnessUnsatisfied {
+                    reason: "witness_required_no_pin"
+                }
+            );
+        } else {
+            assert!(matches!(verdict, BundleVerdict::Valid { .. }));
+        }
+        assert!(matches!(
+            check(case_witness_pin(case)).unwrap().0,
+            BundleVerdict::ValidWitnessed { .. }
+        ));
+    }
+}

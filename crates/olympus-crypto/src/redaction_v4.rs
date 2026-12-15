@@ -219,8 +219,27 @@ pub fn signing_message_v4(
     recipient_id: &str,
     table_hash: &Hash32,
 ) -> Vec<u8> {
+    signing_message_with_prefix(
+        REDACTION_BUNDLE_V4_PREFIX,
+        original_root_hex,
+        format,
+        segment_count,
+        recipient_id,
+        table_hash,
+    )
+}
+
+/// The V4 payload layout under `prefix`. V5 reuses it with its own domain.
+pub(crate) fn signing_message_with_prefix(
+    prefix: &[u8],
+    original_root_hex: &str,
+    format: &str,
+    segment_count: u32,
+    recipient_id: &str,
+    table_hash: &Hash32,
+) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(REDACTION_BUNDLE_V4_PREFIX);
+    out.extend_from_slice(prefix);
     out.extend_from_slice(&lp(original_root_hex.as_bytes()));
     out.extend_from_slice(&lp(format.as_bytes()));
     out.extend_from_slice(&segment_count.to_be_bytes());

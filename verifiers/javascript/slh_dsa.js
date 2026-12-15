@@ -235,7 +235,53 @@ function verifySbtQuorumV3(claimId, threshold, roster, approvals, trustedIssuers
   };
 }
 
+const redactionKeyDomain = encoder.encode("OLY:REDACTION:PQ:KEY:V1");
+const redactionContext = encoder.encode("OLY:REDACTION:PQ:V1");
+
+/** BLAKE3("OLY:REDACTION:PQ:KEY:V1" || public key): a redaction issuer's key ID. */
+function redactionPqKeyId(publicKey) {
+  requireBytes(publicKey, 64, "SLH-DSA-SHA2-256s public key");
+  return blake3(concatBytes(redactionKeyDomain, publicKey));
+}
+
+/** BLAKE3("OLY:REDACTION:PQ:V1" || lp(key_id) || BLAKE3(payload)): what a V5 issuer signs. */
+function redactionPqDigest(keyId, payload) {
+  requireBytes(keyId, 32, "Key ID");
+  if (!(payload instanceof Uint8Array)) throw new TypeError("V5 payload must be bytes");
+  return blake3(concatBytes(redactionContext, lp(keyId), blake3(payload)));
+}
+
+/**
+ * Why a V5 redaction issuer signature fails under an independently pinned
+ * key, or `null` when it verifies. The reasons mirror the Rust
+ * `RedactionPqVerificationError` variants; malformed lengths throw.
+ */
+function redactionV5Rejection(trustedKey, payload, keyId, signature) {
+  requireBytes(keyId, 32, "Key ID");
+  requireBytes(signature, 29_792, "SLH-DSA-SHA2-256s signature");
+  if (!bytesEqual(redactionPqKeyId(trustedKey), keyId)) return "KeyIdMismatch";
+  const ok = verifySlhDsaSha2_256s(
+    trustedKey,
+    redactionPqDigest(keyId, payload),
+    signature,
+    redactionContext,
+  );
+  return ok ? null : "InvalidSignature";
+}
+
+/**
+ * Verify a V5 redaction bundle's SLH-DSA issuer signature over its signed
+ * payload (`signingMessageV5`) under an independently pinned key.
+ */
+function verifyRedactionV5(trustedKey, payload, keyId, signature) {
+  return redactionV5Rejection(trustedKey, payload, keyId, signature) === null;
+}
+
 module.exports = {
+  redactionPqKeyId,
+  redactionPqDigest,
+  redactionV5Rejection,
+  verifyRedactionV5,
   verifySlhDsaSha2_256s,
   verifyCheckpointPq,
   sbtPqKeyId,

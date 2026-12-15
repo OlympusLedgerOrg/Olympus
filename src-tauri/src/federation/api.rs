@@ -61,29 +61,21 @@ fn require_admin(auth: &AuthenticatedKey) -> Result<(), ApiError> {
 
 // ── Tor-exposed routes (hidden service) ─────────────────────────────────────
 
-/// GET /federation/identity — this node's onion address, BJJ pubkey and
-/// checkpoint SLH-DSA public key with its key ID. A peer pins the SLH-DSA key
-/// (`pq_public_key_hex` in `POST /federation/peers`) to verify this node's
-/// wire-v7 checkpoints; both are `null` until the checkpoint key is loaded.
+/// GET /federation/identity — this node's onion address and its checkpoint
+/// SLH-DSA public key with its key ID, the node's only federation identity. A
+/// peer pins the SLH-DSA key (`pq_public_key_hex` in `POST /federation/peers`)
+/// to verify this node's wire-v7 checkpoints; both are `null` until the
+/// checkpoint key is loaded.
 async fn get_identity(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     let config = state
         .federation_config
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Federation not enabled"))?;
 
-    let pubkey = state
-        .bjj_authority_pubkey
-        .as_ref()
-        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "BJJ key not configured"))?;
-
-    let x = crate::zk::proof::fr_to_decimal(&pubkey.x);
-    let y = crate::zk::proof::fr_to_decimal(&pubkey.y);
     let pq_key = crate::anchoring::checkpoint_pq::local_public_key();
 
     Ok(Json(serde_json::json!({
         "onion_address": config.onion_address,
-        "bjj_pubkey_x": x,
-        "bjj_pubkey_y": y,
         "pq_public_key_hex": pq_key.map(hex::encode),
         "pq_key_id_hex": pq_key
             .map(|key| hex::encode(olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&key))),
@@ -241,17 +233,9 @@ async fn add_peer_handler(
             StatusCode::BAD_REQUEST,
             &format!("invalid onion address: {reason}"),
         )),
-        Err(AddPeerError::InvalidPubkey(reason)) => Err(err(
-            StatusCode::BAD_REQUEST,
-            &format!("invalid BJJ pubkey: {reason}"),
-        )),
         Err(AddPeerError::InvalidPqKey(reason)) => Err(err(
             StatusCode::BAD_REQUEST,
             &format!("invalid checkpoint SLH-DSA key: {reason}"),
-        )),
-        Err(AddPeerError::DuplicateIdentity) => Err(err(
-            StatusCode::CONFLICT,
-            "This BJJ signing identity is already registered under another peer record",
         )),
         Err(AddPeerError::DuplicatePqIdentity) => Err(err(
             StatusCode::CONFLICT,

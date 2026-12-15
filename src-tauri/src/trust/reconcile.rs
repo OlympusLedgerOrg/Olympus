@@ -89,7 +89,6 @@ pub async fn startup_trust_resolver(
             activated_now,
             pending_successors,
         } => {
-            use olympus_crypto::trust_list::TrustResolver as _;
             tracing::info!(
                 "trust: accepted trust chain reconciled — Active snapshot sequence {} \
                  (digest {}), {} transition(s) activated at startup, {} accepted \
