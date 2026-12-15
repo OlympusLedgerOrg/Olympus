@@ -24,10 +24,11 @@
 --     superseded) is copied into retired_bjj_authority_keys first: key ID,
 --     public key coordinates, validity window, revocation time and successor
 --     link, exactly as 0056's registry kept them, and never a private byte.
---     Format 1/2 own_checkpoints rows, kept as history, always carry a hash
---     of the authority key that signed them but carry its coordinates
---     (authority_pubkey_x/y, 0053) only when written after 0053, and never
---     its validity window or successor; this archive keeps that lifecycle.
+--     Format 1/2 own_checkpoints rows, kept as history, carry a hash of the
+--     authority key that signed them (NULL on unsigned rows, 0041), its
+--     coordinates (authority_pubkey_x/y) only when written after 0053, and
+--     never its validity window or successor; this archive keeps that
+--     lifecycle.
 --     Nothing reads it at runtime and nothing writes it after this
 --     migration (the runtime role may only SELECT).
 --   * Then the authority rows, the single-active-authority index (0056) and
