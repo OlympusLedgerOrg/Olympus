@@ -318,7 +318,6 @@ src-tauri/src/zk/field_validation.rs
 src-tauri/src/zk/mod.rs
 src-tauri/src/zk/pdf_describe.rs
 src-tauri/src/zk/pdf_objects.rs
-src-tauri/src/zk/pedersen.rs
 src-tauri/src/zk/poseidon.rs
 src-tauri/src/zk/proof.rs
 src-tauri/src/zk/segment.rs

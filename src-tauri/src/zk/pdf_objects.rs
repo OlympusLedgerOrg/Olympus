@@ -663,7 +663,7 @@ fn object_span(
 /// stream files so the caller can surface a clear "unsupported PDF" message.
 /// Span of one in-use indirect object — produced by [`extract_object_spans`]
 /// for callers (audit-side `verify_redaction_binding`) that need the byte
-/// ranges without recomputing per-object Pedersen leaves.
+/// ranges without recomputing per-object commitment leaves.
 #[derive(Debug, Clone, Copy)]
 pub struct ObjectSpan {
     pub obj_id: u32,

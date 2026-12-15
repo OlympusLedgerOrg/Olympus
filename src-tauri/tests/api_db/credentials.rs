@@ -3,7 +3,7 @@
 //! Replaces the deleted `tests/test_sbt_metadata.py` and the SBT subset
 //! previously inside the wider auth-suite. Covers:
 //!
-//! * `POST /credentials` (plaintext + Pedersen-commit path)
+//! * `POST /credentials` (plaintext + committed path)
 //! * `GET  /credentials` (list + filter)
 //! * `GET  /credentials/{id}`
 //! * `POST /credentials/{id}/verify` (plaintext + opening path)
@@ -158,6 +158,100 @@ async fn issue_commit_returns_opening_and_verify_round_trips() {
     // commit_id binding — only the opening fails.
     assert_eq!(v_bad["issued_signature_valid"], Value::Bool(true));
     assert_eq!(v_bad["commit_id_matches"], Value::Bool(true));
+}
+
+/// ADR-0048 step 8: a version 1 (Pedersen on Baby Jubjub) commitment row is
+/// kept as history but never verifies, and says why. The row is a genuine
+/// version 2 credential rewritten in place to the version 1 shape, so the
+/// positive control proves everything else about it still verifies: only
+/// the retired commitment version makes it INVALID.
+#[tokio::test]
+async fn pedersen_v1_commitment_row_is_retired_not_verified() {
+    let h = common::boot().await;
+    let h_key = holder("pedersen-v1");
+
+    let issue = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/credentials"),
+        &h.api_key,
+        &json!({
+            "holder_key": h_key,
+            "credential_type": "press",
+            "details": { "role": "journalist" },
+            "commit": true,
+        }),
+    )
+    .await;
+    assert_eq!(issue.status(), 201);
+    let body: Value = issue.json().await.expect("JSON");
+    let id = body["id"].as_str().expect("id").to_owned();
+    let opening = body["opening"].clone();
+    let verify_url = common::url(h, &format!("/credentials/{id}/verify"));
+
+    // Positive control: as issued (version 2) it verifies with its opening.
+    let before: Value = common::post_json_with_key(
+        &h.client,
+        &verify_url,
+        &h.api_key,
+        &json!({ "opening": opening }),
+    )
+    .await
+    .json()
+    .await
+    .expect("JSON");
+    assert_eq!(before["valid"], Value::Bool(true), "control: {before}");
+    assert!(before.get("retired").is_none(), "control: {before}");
+
+    // Rewrite the commitment to the version 1 shape the table still allows
+    // (x/y decimal coordinates, no hex). commit_id and the SLH-DSA
+    // signature are untouched.
+    let pool = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("connect to harness database");
+    let updated = sqlx::query(
+        "UPDATE key_credentials
+            SET commitment_version = 1, commitment_hex = NULL,
+                commitment_x = '1', commitment_y = '2'
+          WHERE id = $1",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .expect("rewrite row to version 1");
+    assert_eq!(updated.rows_affected(), 1);
+
+    // The same opening that verified a moment ago is refused now.
+    let after: Value = common::post_json_with_key(
+        &h.client,
+        &verify_url,
+        &h.api_key,
+        &json!({ "opening": opening }),
+    )
+    .await
+    .json()
+    .await
+    .expect("JSON");
+    assert_eq!(after["valid"], Value::Bool(false), "{after}");
+    assert_eq!(after["verdict"], json!("INVALID"), "{after}");
+    assert_eq!(
+        after["retired"],
+        json!("sbt_commitment_v1_retired"),
+        "the refusal must name the retired commitment version: {after}"
+    );
+    assert_eq!(after["commitment_opens"], Value::Bool(false), "{after}");
+    assert_eq!(after["commit_id_matches"], Value::Bool(false), "{after}");
+    // The stored history still reads back.
+    let got: Value = common::get_with_key(
+        &h.client,
+        &common::url(h, &format!("/credentials/{id}")),
+        &h.api_key,
+    )
+    .await
+    .json()
+    .await
+    .expect("JSON");
+    assert_eq!(got["commitment"]["version"], json!(1), "{got}");
+    assert_eq!(got["commitment"]["x"], json!("1"), "{got}");
 }
 
 #[tokio::test]

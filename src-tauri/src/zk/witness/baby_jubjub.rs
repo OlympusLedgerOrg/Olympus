@@ -325,12 +325,6 @@ pub(crate) fn ark_fr_to_bigint(f: &Fr) -> BigInt {
     BigInt::from_bytes_be(Sign::Plus, &bytes_be)
 }
 
-/// `BigInt` → arkworks `Fr`, reduced mod r.
-pub(crate) fn bigint_to_ark(n: &BigInt) -> Fr {
-    let (_, bytes_le) = n.to_bytes_le();
-    Fr::from_le_bytes_mod_order(&bytes_le)
-}
-
 /// BabyJubjub prime-subgroup scalar (`babyjubjub_permissive::Fr`, mod `l`)
 /// → arkworks `ark_bn254::Fr` (mod `r ≈ 8·l`). Exact for canonical `s < l`.
 pub(crate) fn perm_scalar_to_ark(s: &bjj::Fr) -> Fr {
