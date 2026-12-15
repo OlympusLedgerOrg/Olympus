@@ -48,19 +48,20 @@ Returned `Verdict` values: `VALID`, `ROOT_MISMATCH`, `KEY_MISMATCH`,
 ### Bind the manifest blob first (offline)
 
 `verify` trusts a `manifest_root` you already hold. To establish it from a
-fetched ledger proof plus the manifest bytes — the same check as
-`olympus verify <bundle> --manifest <blob> --authority-key <x>,<y>` — use `bind_manifest`:
+record's fetched ledger evidence plus the manifest bytes — the same check as
+`olympus verify <evidence> --manifest <blob> --pq-public-key <hex>` — use `bind_manifest`:
 
 ```python
 from olympus_manifest import bind_manifest
 
-ledger = json.load(open("ledger-proof.json"))  # from `olympus fetch`
+ledger = json.load(open("ledger-evidence.json"))  # from `olympus fetch`
 blob   = open("manifest.json", "rb").read()    # raw bytes, not re-serialized
 root   = bind_manifest(ledger, blob)           # raises BindingError on a mismatch
 ```
 
-The snapshot signature itself is checked by `olympus verify`; this helper is
-the blob-to-`content_hash` half that makes `root` trustworthy.
+The snapshot path and the checkpoint's SLH-DSA signature are checked by
+`olympus verify`; this helper is the blob-to-`contentHash` half that makes
+`root` trustworthy.
 
 ## Verify an SLH-DSA signature
 

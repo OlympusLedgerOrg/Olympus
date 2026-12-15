@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cross-check ``bind_manifest`` against the real CLI's ``verify --manifest``.
 
-Both sides must accept the same signed fixture bundle and refuse the same
-tampered blob. The fixture is a genuine BJJ-signed ``olympus-proof-v1`` bundle
-(snapshot digest signed with the deterministic test key); regenerate it with
+Both sides must accept the same signed fixture evidence and refuse the same
+tampered blob. The fixture is genuine format-3 ledger evidence (a BLAKE3
+snapshot path under a checkpoint SLH-DSA-signed with the deterministic test
+key); regenerate it with
 ``cargo test --test e2e regenerate_ledger_binding_fixtures -- --ignored`` in
 ``clients/cli``.
 
@@ -25,14 +26,12 @@ from olympus_manifest import BindingError, bind_manifest
 
 CLI_DIR = pathlib.Path(__file__).resolve().parents[2] / "cli"
 FIXTURES = CLI_DIR / "tests" / "fixtures"
-PROOF = json.loads((FIXTURES / "ledger_bundle.json").read_text())
+PROOF = json.loads((FIXTURES / "ledger_evidence.json").read_text())
 MANIFEST = (FIXTURES / "ledger_manifest.json").read_bytes()
-# Public key for the deterministic test signer in regenerate_ledger_binding_fixtures.
-# Keep this independent of the key claimed by the bundle being verified.
-FIXTURE_AUTHORITY_PIN = (
-    "10008904215758672712301921390103276914560970639198330003191798091575396537586,"
-    "4248994950335582469565918396064301842621917648780630931308885212607957636924"
-)
+# Public key of the deterministic test signer in regenerate_ledger_binding_fixtures,
+# written beside the evidence rather than read from it: the evidence names its
+# signer only by key ID. The CLI test pins this file to the signer's key.
+FIXTURE_PQ_PIN = (FIXTURES / "ledger_pq_public_key.hex").read_text().strip()
 
 
 def _cli() -> str:
@@ -57,8 +56,8 @@ def _verify(tmp_path: pathlib.Path, manifest_name: str) -> subprocess.CompletedP
             "ledger.json",
             "--manifest",
             manifest_name,
-            "--authority-key",
-            FIXTURE_AUTHORITY_PIN,
+            "--pq-public-key",
+            FIXTURE_PQ_PIN,
         ],
         cwd=tmp_path,
         capture_output=True,
@@ -72,7 +71,7 @@ def test_cli_and_bind_manifest_bind_the_same_blob(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     root = bind_manifest(PROOF, MANIFEST)
     assert (
-        f"Manifest: BOUND to content_hash {PROOF['content_hash']} (manifest_root {root})"
+        f"Manifest: BOUND to content_hash {PROOF['contentHash']} (manifest_root {root})"
         in result.stdout
     ), result.stdout
 
@@ -84,7 +83,7 @@ def test_cli_and_bind_manifest_refuse_the_same_tampered_blob(tmp_path):
     combined = result.stdout + result.stderr
     assert result.returncode != 0, combined
     assert "is not the committed blob" in combined
-    assert PROOF["content_hash"] in combined
+    assert PROOF["contentHash"] in combined
 
     with pytest.raises(BindingError, match="not the committed blob") as refused:
         bind_manifest(PROOF, tampered)

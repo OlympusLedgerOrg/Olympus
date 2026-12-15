@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Olympus Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""The proof's content_hash must name the fetched manifest bytes."""
+"""The evidence's contentHash (or a receipt's content_hash) must name the fetched manifest bytes."""
 
 import json
 
@@ -41,3 +41,12 @@ def test_refuses_committed_bytes_that_are_not_a_manifest():
 def test_refuses_a_proof_without_content_hash():
     with pytest.raises(BindingError, match="content_hash"):
         bind_manifest({}, _manifest())
+
+
+def test_binds_fetched_evidence_by_its_contenthash():
+    # `olympus fetch` saves the evidence object, whose field is camelCase.
+    blob = _manifest()
+    evidence = {"contentHash": blake3(blob).hexdigest()}
+    assert bind_manifest(evidence, blob) == ROOT
+    with pytest.raises(BindingError, match="not the committed blob"):
+        bind_manifest(evidence, blob + b"\n")

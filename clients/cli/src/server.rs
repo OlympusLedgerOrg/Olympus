@@ -5,8 +5,10 @@
 //! * `commit` → `POST /ingest/files` (multipart) — the node hashes the manifest
 //!   blob, commits it to the ledger, and returns a `proof_id` + `content_hash`.
 //!   The manifest's own `manifest_root` (inside the blob) is thereby anchored.
-//! * `fetch`  → `GET /ingest/records/hash/{hash}/verify` — pulls the node's
-//!   snapshot proof for a committed blob by its BLAKE3 content hash.
+//! * `fetch`  → `GET /ingest/records/hash/{hash}/inclusion` — pulls a committed
+//!   blob's ledger evidence by its BLAKE3 content hash: the record's snapshot
+//!   path under the newest checkpoint covering it, with that checkpoint's
+//!   SLH-DSA signature. `olympus verify <file> --pq-public-key <hex>` checks it.
 
 use std::time::Duration;
 
@@ -77,9 +79,9 @@ pub fn fetch(a: &Args) -> Result<bool, String> {
     let server = base_url(a)?;
     let hash = a.req("hash")?;
     let resp = client()?
-        .get(format!("{server}/ingest/records/hash/{hash}/verify"))
+        .get(format!("{server}/ingest/records/hash/{hash}/inclusion"))
         .send()
-        .map_err(|e| format!("GET proof: {e}"))?;
+        .map_err(|e| format!("GET evidence: {e}"))?;
     let status = resp.status();
     let body = resp.text().unwrap_or_default();
     if !status.is_success() {
@@ -87,7 +89,7 @@ pub fn fetch(a: &Args) -> Result<bool, String> {
     }
     if let Some(out) = a.opt("out") {
         std::fs::write(out, &body).map_err(|e| format!("writing {out}: {e}"))?;
-        eprintln!("ledger proof for {hash} -> {out}");
+        eprintln!("ledger evidence for {hash} -> {out}");
     } else {
         println!("{body}");
     }

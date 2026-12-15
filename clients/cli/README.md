@@ -133,7 +133,7 @@ in the child; each *added* record, the reverse.
 | `link` | no | Verify the structural version link |
 | `hash` | no | BLAKE3-hash a file |
 | `commit` | yes (`--features server`) | POST a manifest to a node (`/ingest/files`) |
-| `fetch` | yes (`--features server`) | Pull a committed blob's ledger proof by content hash |
+| `fetch` | yes (`--features server`) | Pull a committed blob's ledger evidence by content hash |
 
 Run any command with no arguments to see its flags.
 
@@ -152,35 +152,38 @@ let ok     = olympus_manifest::proof::verify(&proof, &sealed.manifest_root())?.i
 See ADR-0027 (`docs/adr/ADR-0027-dataset-manifest-commitments.md`) for the design
 and `docs/benchmarks/manifest-throughput.md` for performance.
 
-## Offline proof-bundle verification
+## Offline ledger-evidence verification
 
-Verify an exported `olympus-proof-v1` artifact without contacting an Olympus
+Verify a record's ledger evidence (`olympus fetch` output, the body of
+`GET /ingest/records/hash/{hash}/inclusion`) without contacting an Olympus
 node:
 
 ```text
-olympus verify proof.json --authority-key <x>,<y>
+olympus verify ledger.json --pq-public-key <hex>
 ```
 
-`--authority-key` is required: it pins the ledger operator's Baby Jubjub
-authority public key (decimal coordinates, obtained out of band). The
-bundle-embedded `signature_public_key` is never trusted on its own — it must
-equal the pin — because anyone can mint a self-consistent bundle under a
-fresh key. The command checks the canonical `bundle_hash`, reconstructs the
-Poseidon snapshot root from the explicit left/right path, and verifies the
-BJJ signature against the pinned key. It returns a non-zero exit code for
-malformed or invalid artifacts, for a missing/mismatched pin, and for
-unknown flags.
+`--pq-public-key` is required: it pins the ledger operator's SLH-DSA-SHA2-256s
+checkpoint public key (64 bytes, lowercase hex, obtained out of band). The
+evidence names its signer only by key ID, and that ID must be the pinned key's.
+The command recomputes the record's `OLY:SNAP:LEAF:V1` leaf from `contentHash`
+and `originalRoot`, folds the path to the checkpoint's snapshot root, and
+verifies the checkpoint's signature (ADR-0048 step 4); it never reads the
+evidence's own `serverReportsValid`. It returns a non-zero exit code naming
+the first failed check for malformed or invalid evidence, a missing or
+different key, and unknown flags. The retired `olympus-proof-v1` bundle (a
+Baby Jubjub signature over the Poseidon snapshot tree) and the old
+`--authority-key` flag are refused by name.
 
-**Bind a fetched proof to its manifest blob.** Step 1 of the auditor path needs
-both halves: the proof says the blob's BLAKE3 is anchored, and the blob supplies
-the `manifest_root`. One offline command checks the join:
+**Bind fetched evidence to its manifest blob.** Step 1 of the auditor path needs
+both halves: the evidence says the blob's BLAKE3 is anchored, and the blob
+supplies the `manifest_root`. One offline command checks the join:
 
 ```bash
-olympus fetch --hash <content_hash> --server https://node.example > ledger.json
-olympus verify ledger.json --manifest manifest.json --authority-key <x>,<y>
+olympus fetch --hash <content_hash> --server https://node.example --out ledger.json
+olympus verify ledger.json --manifest manifest.json --pq-public-key <hex>
 #  -> Manifest: BOUND to content_hash <content_hash> (manifest_root <hex>)
 ```
 
-The manifest bytes must hash to the proof's `content_hash` (which the snapshot
-signature covers) and must parse as an Olympus dataset manifest; a tampered or
+The manifest bytes must hash to the evidence's `contentHash` (an input to the
+signed leaf) and must parse as an Olympus dataset manifest; a tampered or
 wrong blob is refused before any root is reported.

@@ -6,9 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use ark_bn254::Fr;
-use ark_ff::{BigInteger, PrimeField};
-
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_olympus")
 }
@@ -578,114 +575,70 @@ fn docs_dataset_provenance_fixture_matches_the_pinned_values() {
     );
 }
 
-/// The `olympus-proof-v1` `bundle_hash` rule (`docs/proof-bundle-v1.md`):
-/// BLAKE3 over the compact JSON of the bundle without that member.
-fn canonical_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut keys: Vec<_> = map.keys().collect();
-            keys.sort();
-            format!(
-                "{{{}}}",
-                keys.iter()
-                    .map(|k| format!(
-                        "{}:{}",
-                        serde_json::to_string(k).unwrap(),
-                        canonical_json(&map[*k])
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )
-        }
-        serde_json::Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(canonical_json)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        _ => serde_json::to_string(value).unwrap(),
-    }
-}
-
-const SNAPSHOT_DEPTH: usize = 20;
-
-/// The snapshot tree's node hash, matching `verify_snapshot`'s reconstruction:
-/// `Poseidon(Poseidon(2, left), right)`.
-fn snapshot_node(left: Fr, right: Fr) -> Fr {
-    let h = olympus_crypto::poseidon::poseidon_hash;
-    h(h(Fr::from(2u64), left), right)
-}
-
-fn fr_hex(f: Fr) -> String {
-    hex::encode(f.into_bigint().to_bytes_be())
-}
-
-/// A BJJ-signed `olympus-proof-v1` bundle for `content_hash`: one leaf at index
-/// 0 with zero siblings, signed under the deterministic key used by
-/// `olympus_crypto`'s signer test. Only the fixture generator needs this.
-fn signed_ledger_bundle(content_hash: &str) -> serde_json::Value {
-    use babyjubjub_permissive::PrivateKey;
-
-    let key = PrivateKey::from_bytes(&[3u8; 32]).unwrap();
-    let (pk_x, pk_y) = key.public().coords();
-    let leaf = Fr::from(987_654_321u64);
-    let original_root = fr_hex(leaf);
-    let mut root = leaf;
-    for _ in 0..SNAPSHOT_DEPTH {
-        root = snapshot_node(root, Fr::from(0u64));
-    }
-    let snapshot_root = fr_hex(root);
-    // `verify` rebuilds the path from `merkle_proof`, so the siblings must be
-    // there with their direction.
-    let merkle_proof =
-        vec![serde_json::json!({ "hash": "00".repeat(32), "position": "left" }); SNAPSHOT_DEPTH];
-
-    let digest = olympus_crypto::ledger_snapshot::signing_digest(
-        &snapshot_root,
-        &original_root,
-        0,
-        1,
-        content_hash,
-        &original_root,
+/// Deterministic fixture signer: FIPS 205 seeds `[1;32]`, `[2;32]`, `[3;32]`.
+fn fixture_checkpoint_key() -> olympus_crypto::signature_envelope::SlhDsaSigningKey {
+    olympus_crypto::signature_envelope::SlhDsaSigningKey::from_seeds(
+        &[1u8; 32], &[2u8; 32], &[3u8; 32],
     )
-    .expect("signing digest");
-    let sig = key.sign(digest).expect("bjj sign");
-    let s = Fr::from_le_bytes_mod_order(&sig.s.into_bigint().to_bytes_le());
+}
 
-    let mut bundle = serde_json::json!({
-        "protocol": {
-            "name": "Olympus",
-            "network": "olympus-mainnet",
-            "schema": "olympus-proof-v1",
+/// Format-3 ledger evidence for `content_hash`, shaped exactly like the body of
+/// `GET /ingest/records/hash/{hash}/inclusion`: the record is index 1 of a
+/// size-3 shard tree, and a checkpoint over that tree is signed under the
+/// fixture key. Only the fixture generator needs this.
+fn signed_ledger_evidence(content_hash: &str) -> serde_json::Value {
+    use olympus_crypto::checkpoint_v6::{sign_checkpoint, CheckpointV6};
+    use olympus_crypto::snapshot_tree::{compute_path, compute_root, leaf_hash, Hash32};
+
+    let ch: Hash32 = hex::decode(content_hash).unwrap().try_into().unwrap();
+    let original_root: Hash32 = *blake3::hash(b"fixture original root").as_bytes();
+    let leaves = [
+        leaf_hash(&[0x11; 32], &[0x12; 32]),
+        leaf_hash(&ch, &original_root),
+        leaf_hash(&[0x31; 32], &[0x32; 32]),
+    ];
+    let (root, siblings, bits) = compute_path(&leaves, 1).unwrap();
+    let checkpoint = CheckpointV6 {
+        shard_id: "files".into(),
+        snapshot_root: root,
+        size: 3,
+        signed_at_unix: 1_765_000_000,
+        prior_root: compute_root(&leaves[..2]).unwrap(),
+        blake3_smt_root: [0x5a; 32],
+    };
+    let sig = sign_checkpoint(&fixture_checkpoint_key(), &checkpoint, &[4u8; 32]).unwrap();
+    serde_json::json!({
+        "contentHash": content_hash,
+        "proofId": "fixture-proof",
+        "shardId": "files",
+        "originalRoot": hex::encode(original_root),
+        "recordLeaf": hex::encode(leaves[1]),
+        "recordIndex": "1",
+        "recordSiblings": siblings.iter().map(hex::encode).collect::<Vec<_>>(),
+        "recordBits": bits,
+        "checkpoint": {
+            "checkpointId": "1",
+            "formatVersion": "3",
+            "shardId": "files",
+            "snapshotRoot": hex::encode(checkpoint.snapshot_root),
+            "size": "3",
+            "signedAtUnix": checkpoint.signed_at_unix.to_string(),
+            "priorRoot": hex::encode(checkpoint.prior_root),
+            "blake3SmtRoot": hex::encode(checkpoint.blake3_smt_root),
+            "pqSuite": olympus_crypto::checkpoint_pq::CHECKPOINT_PQ_SUITE,
+            "keyIdHex": hex::encode(sig.key_id),
+            "signatureHex": hex::encode(&sig.signature),
         },
-        "content_hash": content_hash,
-        "original_root": original_root,
-        "commitment": { "value": snapshot_root },
-        "tree": { "leaf_index": 0, "tree_size": 1 },
-        "merkle_proof": merkle_proof,
-        "signature": {
-            "r8x": fr_hex(sig.r8.x),
-            "r8y": fr_hex(sig.r8.y),
-            "s": fr_hex(s),
-        },
-        "signature_public_key": { "x": pk_x.to_string(), "y": pk_y.to_string() },
-    });
-    let mut unhashed = bundle.as_object().unwrap().clone();
-    unhashed.remove("bundle_hash");
-    let hash = blake3::hash(canonical_json(&serde_json::Value::Object(unhashed)).as_bytes())
-        .to_hex()
-        .to_string();
-    bundle["bundle_hash"] = serde_json::Value::String(hash);
-    bundle
+        "serverReportsValid": true,
+        "anchoring": "unanchored",
+    })
 }
 
 /// Rewrites the committed fixtures shared with `clients/python`. Run after a
 /// signing or hash change:
 /// `cargo test --test e2e regenerate_ledger_binding_fixtures -- --ignored`
 #[test]
-#[ignore = "rewrites tests/fixtures/ledger_{manifest,bundle}.json"]
+#[ignore = "rewrites tests/fixtures/ledger_{manifest,evidence,pq_public_key}.*"]
 fn regenerate_ledger_binding_fixtures() {
     use olympus_manifest::commit::seal;
     use olympus_manifest::{DatasetMetadata, RecordIndex};
@@ -706,8 +659,13 @@ fn regenerate_ledger_binding_fixtures() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("ledger_manifest.json"), &manifest).unwrap();
     fs::write(
-        dir.join("ledger_bundle.json"),
-        serde_json::to_vec_pretty(&signed_ledger_bundle(&content_hash)).unwrap(),
+        dir.join("ledger_evidence.json"),
+        serde_json::to_vec_pretty(&signed_ledger_evidence(&content_hash)).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("ledger_pq_public_key.hex"),
+        hex::encode(fixture_checkpoint_key().public_key_bytes()),
     )
     .unwrap();
 }
@@ -721,8 +679,22 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
+/// The fixture key's public half, independent of anything the evidence says.
+fn fixture_pin() -> String {
+    hex::encode(fixture_checkpoint_key().public_key_bytes())
+}
+
 #[test]
-fn ledger_proof_binds_the_manifest_blob() {
+fn committed_pin_fixture_is_the_fixture_key() {
+    // clients/python reads the pin from this file; it must be the signer's key.
+    assert_eq!(
+        String::from_utf8(fixture("ledger_pq_public_key.hex")).unwrap(),
+        fixture_pin()
+    );
+}
+
+#[test]
+fn ledger_evidence_binds_the_manifest_blob() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let manifest = fixture("ledger_manifest.json");
@@ -730,30 +702,36 @@ fn ledger_proof_binds_the_manifest_blob() {
     let bound_root: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
     let bound_root = bound_root["manifest_root"].as_str().unwrap();
     write(root.join("manifest.json"), &manifest);
-    write(root.join("ledger.json"), &fixture("ledger_bundle.json"));
-    // The fixture bundle is signed under the deterministic test key
-    // (PrivateKey::from_bytes(&[3u8; 32])); pin its public coordinates.
-    let bundle: serde_json::Value = serde_json::from_slice(&fixture("ledger_bundle.json")).unwrap();
-    let pin = format!(
-        "{},{}",
-        bundle["signature_public_key"]["x"].as_str().unwrap(),
-        bundle["signature_public_key"]["y"].as_str().unwrap()
-    );
+    write(root.join("ledger.json"), &fixture("ledger_evidence.json"));
+    let pin = fixture_pin();
 
-    // Audit Slice 3, C1: without a pinned authority key the bundle-embedded
-    // key must not be trusted — no VALID, nonzero exit.
+    // Without a pinned checkpoint key nothing is trusted: no VALID, nonzero exit.
     let (ok, out, err) = run(
         root,
         &["verify", "ledger.json", "--manifest", "manifest.json"],
     );
-    assert!(!ok, "unpinned bundle must be refused: {out}{err}");
-    assert!(!out.contains("Result: VALID"), "{out}");
-    assert!(err.contains("--authority-key"), "{err}");
+    assert!(!ok, "unpinned evidence must be refused: {out}{err}");
+    assert!(!out.contains("VALID"), "{out}");
+    assert!(err.contains("--pq-public-key"), "{err}");
 
-    // A pin that does not match the embedded key is refused.
-    let (ok, out, err) = run(root, &["verify", "ledger.json", "--authority-key", "1,2"]);
-    assert!(!ok, "mismatched pin must be refused: {out}{err}");
-    assert!(err.contains("does not match the pinned"), "{err}");
+    // The retired Baby Jubjub flag is refused by name, not ignored.
+    let (ok, _out, err) = run(root, &["verify", "ledger.json", "--authority-key", "1,2"]);
+    assert!(!ok);
+    assert!(
+        err.contains("--authority-key (a Baby Jubjub key) is retired"),
+        "{err}"
+    );
+
+    // A different (well-formed) key is refused on its key ID before any fold.
+    let other = hex::encode(
+        olympus_crypto::signature_envelope::SlhDsaSigningKey::from_seeds(
+            &[9u8; 32], &[9u8; 32], &[9u8; 32],
+        )
+        .public_key_bytes(),
+    );
+    let (ok, out, err) = run(root, &["verify", "ledger.json", "--pq-public-key", &other]);
+    assert!(!ok, "a key that did not sign must be refused: {out}{err}");
+    assert!(err.contains("not the pinned key"), "{err}");
 
     // Unknown flags fail closed instead of being silently ignored.
     let (ok, out, err) = run(
@@ -761,7 +739,7 @@ fn ledger_proof_binds_the_manifest_blob() {
         &[
             "verify",
             "ledger.json",
-            "--authority-key",
+            "--pq-public-key",
             &pin,
             "--bogus-flag",
             "1",
@@ -770,8 +748,7 @@ fn ledger_proof_binds_the_manifest_blob() {
     assert!(!ok, "unknown flag must be refused: {out}{err}");
     assert!(err.contains("unknown flag"), "{err}");
 
-    // Matching blob + pinned key: the signed proof verifies and reports the
-    // bound root.
+    // Matching blob + pinned key: the evidence verifies and reports the root.
     let (ok, out, err) = run(
         root,
         &[
@@ -779,12 +756,14 @@ fn ledger_proof_binds_the_manifest_blob() {
             "ledger.json",
             "--manifest",
             "manifest.json",
-            "--authority-key",
+            "--pq-public-key",
             &pin,
         ],
     );
     let combined = format!("{out}{err}");
     assert!(ok, "the signed fixture should verify: {combined}");
+    assert!(out.contains("Result: VALID"), "{out}");
+    assert!(out.contains("Record: index 1 of 3"), "{out}");
     assert!(
         out.contains(&format!(
             "Manifest: BOUND to content_hash {content_hash} (manifest_root {bound_root})"
@@ -792,7 +771,7 @@ fn ledger_proof_binds_the_manifest_blob() {
         "{out}"
     );
 
-    // One byte changed in the blob: the same proof is refused before parsing.
+    // One byte changed in the blob: the same evidence is refused before parsing.
     let mut tampered = manifest.clone();
     tampered[0] = b'[';
     write(root.join("tampered.json"), &tampered);
@@ -803,7 +782,7 @@ fn ledger_proof_binds_the_manifest_blob() {
             "ledger.json",
             "--manifest",
             "tampered.json",
-            "--authority-key",
+            "--pq-public-key",
             &pin,
         ],
     );
@@ -811,6 +790,91 @@ fn ledger_proof_binds_the_manifest_blob() {
     assert!(!ok, "a tampered blob must be refused: {combined}");
     assert!(combined.contains("is not the committed blob"), "{combined}");
     assert!(combined.contains(&content_hash), "{combined}");
+}
+
+/// Each signed or path byte is load-bearing: one mutation per covered field
+/// must be refused, and say why.
+#[test]
+fn ledger_evidence_mutations_are_refused_with_a_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let evidence: serde_json::Value =
+        serde_json::from_slice(&fixture("ledger_evidence.json")).unwrap();
+    let pin = fixture_pin();
+    fn flip(v: &serde_json::Value) -> serde_json::Value {
+        let s = v.as_str().unwrap();
+        let first = if s.starts_with('0') { "1" } else { "0" };
+        serde_json::Value::String(format!("{first}{}", &s[1..]))
+    }
+    type Mutation<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
+    let cases: Vec<(&str, Mutation<'_>, &str)> = vec![
+        (
+            "contentHash",
+            Box::new(|e| e["contentHash"] = flip(&e["contentHash"])),
+            "recordLeaf is not OLY:SNAP:LEAF:V1",
+        ),
+        (
+            "sibling",
+            Box::new(|e| e["recordSiblings"][0] = flip(&e["recordSiblings"][0])),
+            "evidence refused: record:root_mismatch",
+        ),
+        (
+            "index",
+            Box::new(|e| e["recordIndex"] = "2".into()),
+            "evidence refused: record:index_mismatch",
+        ),
+        (
+            "signed time",
+            Box::new(|e| e["checkpoint"]["signedAtUnix"] = "1765000001".into()),
+            "evidence refused: signature:invalid_signature",
+        ),
+        (
+            "smt root",
+            Box::new(|e| {
+                e["checkpoint"]["blake3SmtRoot"] = flip(&e["checkpoint"]["blake3SmtRoot"])
+            }),
+            "evidence refused: signature:invalid_signature",
+        ),
+        (
+            "format",
+            Box::new(|e| e["checkpoint"]["formatVersion"] = "2".into()),
+            "checkpoint format 2 is not supported",
+        ),
+        (
+            "uppercase hex",
+            Box::new(|e| {
+                e["checkpoint"]["snapshotRoot"] = e["checkpoint"]["snapshotRoot"]
+                    .as_str()
+                    .unwrap()
+                    .to_uppercase()
+                    .into()
+            }),
+            "snapshotRoot must be non-empty lowercase hex",
+        ),
+        (
+            "retired bundle",
+            Box::new(|e| e["protocol"] = serde_json::json!({ "schema": "olympus-proof-v1" })),
+            "olympus-proof-v1 bundles are retired",
+        ),
+    ];
+    // Positive control: the unmutated fixture verifies under the same pin.
+    write(
+        root.join("ok.json"),
+        &serde_json::to_vec(&evidence).unwrap(),
+    );
+    let (ok, out, err) = run(root, &["verify", "ok.json", "--pq-public-key", &pin]);
+    assert!(ok, "control: {out}{err}");
+    for (name, mutate, reason) in cases {
+        let mut e = evidence.clone();
+        mutate(&mut e);
+        write(root.join("m.json"), &serde_json::to_vec(&e).unwrap());
+        let (ok, out, err) = run(root, &["verify", "m.json", "--pq-public-key", &pin]);
+        assert!(!ok, "{name}: mutated evidence must be refused: {out}");
+        assert!(
+            err.contains(reason),
+            "{name}: expected {reason:?}, got {err}"
+        );
+    }
 }
 
 #[test]
