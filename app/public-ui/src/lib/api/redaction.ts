@@ -162,6 +162,22 @@ export interface RedactionIssuerKeyResponse {
    *  "unknown", never as "no prior keys existed" or "this cannot be the
    *  active key". Not yet surfaced in the audit UI. */
   history: RedactionIssuerKeyHistoryEntry[];
+  /** This instance's SLH-DSA V5 redaction issuer key, or null when none is
+   *  loaded. Optional so an older server that omits it still parses. */
+  slhDsa?: RedactionIssuerPqKey | null;
+  /** Every V5 redaction issuer key this instance pins, current and retired,
+   *  sorted by key ID. */
+  slhDsaTrustedKeys?: RedactionIssuerPqKey[];
+}
+
+/** One SLH-DSA-SHA2-256s redaction issuer key (ADR-0048 step 5). */
+export interface RedactionIssuerPqKey {
+  /** Always `slh-dsa-sha2-256s`. */
+  suite: string;
+  /** `BLAKE3("OLY:REDACTION:PQ:KEY:V1" || public key)`, lowercase hex. */
+  keyIdHex: string;
+  /** The 64-byte FIPS 205 public key, lowercase hex. */
+  publicKeyHex: string;
 }
 
 /**

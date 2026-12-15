@@ -91,7 +91,7 @@ describe("<RedactionTab>", () => {
 
   it("wires the issuer pubkey input", () => {
     const { props } = setup();
-    fireEvent.change(screen.getByLabelText("Issuer Ed25519 public key"), {
+    fireEvent.change(screen.getByLabelText("Issuer public key"), {
       target: { value: "aa".repeat(32) },
     });
     expect(props.onIssuerPubkey).toHaveBeenCalledWith("aa".repeat(32));

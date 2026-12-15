@@ -54,6 +54,37 @@ function v3Bundle(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const PQ_KEY_ID = "d9".repeat(32);
+
+/** V5 overrides for `v3Bundle`: V4 rows, an slh_dsa block, no Ed25519 signature. */
+function v5Overrides(): Record<string, unknown> {
+  return {
+    version: 5,
+    signature_hex: undefined,
+    segments: [
+      {
+        segment_id: 0,
+        redacted: false,
+        artifact_offset: 0,
+        artifact_length: 4,
+        blinding_hex: "07".repeat(32),
+      },
+      {
+        segment_id: 1,
+        redacted: true,
+        artifact_offset: 4,
+        artifact_length: 0,
+        leaf_hex: "cd".repeat(32),
+      },
+    ],
+    slh_dsa: {
+      suite: "slh-dsa-sha2-256s",
+      key_id_hex: PQ_KEY_ID,
+      signature_hex: "00".repeat(29_792),
+    },
+  };
+}
+
 function makeBundleFile(overrides: Record<string, unknown> = {}, name = "bundle.json") {
   return new File([JSON.stringify(v3Bundle(overrides))], name, { type: "application/json" });
 }
@@ -225,6 +256,7 @@ describe("useRedactionAudit", () => {
       expect.any(Uint8Array),
       ISSUER,
       "text-line",
+      [],
     );
   });
 
@@ -246,13 +278,14 @@ describe("useRedactionAudit", () => {
       expect.any(Uint8Array),
       ISSUER,
       "text-line",
+      [],
     );
   });
 
   it("rejects a bundle stating an unknown version", async () => {
     const { result } = renderHook(() => useRedactionAudit());
     await act(async () => {
-      await result.current.onBundleFile(makeBundleFile({ version: 5 }));
+      await result.current.onBundleFile(makeBundleFile({ version: 6 }));
     });
     expect(result.current.stage).toBe("error");
     expect(result.current.error).toMatch(/version/);
@@ -275,6 +308,116 @@ describe("useRedactionAudit", () => {
     await waitFor(() => expect(result.current.stage).toBe("done"));
     expect(result.current.verified).toBe(false);
     expect(result.current.verifyReason).toMatch(/fold != original_root/);
+  });
+
+  it("passes a V5 bundle to the verifier with the field's key as the SLH-DSA pin", async () => {
+    const pq = "ab".repeat(64);
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(async () => {
+      await result.current.onFile(makeFile());
+    });
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile(v5Overrides()));
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.parsed?.slh_dsa?.key_id_hex).toBe(PQ_KEY_ID);
+    expect(result.current.parsed?.signature_hex).toBeUndefined();
+    act(() => result.current.setIssuerPubkey(pq));
+    await act(async () => {
+      await result.current.audit();
+    });
+    await waitFor(() => expect(result.current.stage).toBe("done"));
+    expect(mockedVerify).toHaveBeenCalledWith(
+      expect.objectContaining({ version: 5, format: "text-line" }),
+      expect.any(Uint8Array),
+      pq,
+      "text-line",
+      [pq],
+    );
+  });
+
+  it("rejects a V5 bundle without an slh_dsa block", async () => {
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile({ ...v5Overrides(), slh_dsa: undefined }));
+    });
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/slh_dsa/);
+  });
+
+  it("rejects a V5 bundle whose signature_hex is present but not a string", async () => {
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile({ ...v5Overrides(), signature_hex: null }));
+    });
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/signature_hex/);
+    expect(result.current.parsed).toBeNull();
+  });
+
+  it("asks for the SLH-DSA key when a V5 bundle has no key", async () => {
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(async () => {
+      await result.current.onFile(makeFile());
+    });
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile(v5Overrides()));
+    });
+    await act(async () => {
+      await result.current.audit();
+    });
+    expect(result.current.error).toMatch(/SLH-DSA public key/);
+    expect(mockedVerify).not.toHaveBeenCalled();
+  });
+
+  it("auto-fills the pinned SLH-DSA key a V5 bundle names", async () => {
+    const pinned = "12".repeat(64);
+    mockedIssuerKey.mockReset();
+    mockedIssuerKey.mockResolvedValue({
+      ed25519PubkeyHex: ISSUER,
+      history: [],
+      slhDsa: {
+        suite: "slh-dsa-sha2-256s",
+        keyIdHex: "99".repeat(32),
+        publicKeyHex: "34".repeat(64),
+      },
+      slhDsaTrustedKeys: [
+        { suite: "slh-dsa-sha2-256s", keyIdHex: PQ_KEY_ID, publicKeyHex: pinned },
+        { suite: "slh-dsa-sha2-256s", keyIdHex: "99".repeat(32), publicKeyHex: "34".repeat(64) },
+      ],
+    });
+    const { result } = renderHook(() => useRedactionAudit());
+    await waitFor(() => expect(result.current.issuerPubkeyHex).toBe(ISSUER));
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile(v5Overrides()));
+    });
+    expect(result.current.issuerPubkeyHex).toBe(pinned);
+    expect(result.current.issuerKeyAutofilled).toBe(true);
+    // A V4 bundle loaded next swaps the Ed25519 key back in.
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile({ version: 4 }));
+    });
+    expect(result.current.issuerPubkeyHex).toBe(ISSUER);
+  });
+
+  it("never replaces a typed key when a V5 bundle loads", async () => {
+    mockedIssuerKey.mockReset();
+    mockedIssuerKey.mockResolvedValue({
+      ed25519PubkeyHex: ISSUER,
+      history: [],
+      slhDsa: null,
+      slhDsaTrustedKeys: [
+        { suite: "slh-dsa-sha2-256s", keyIdHex: PQ_KEY_ID, publicKeyHex: "12".repeat(64) },
+      ],
+    });
+    const { result } = renderHook(() => useRedactionAudit());
+    await waitFor(() => expect(result.current.issuerPubkeyHex).toBe(ISSUER));
+    act(() => result.current.setIssuerPubkey("56".repeat(64)));
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile(v5Overrides()));
+    });
+    expect(result.current.issuerPubkeyHex).toBe("56".repeat(64));
+    expect(result.current.issuerKeyAutofilled).toBe(false);
   });
 
   it("reset clears file + bundle + issuer key + verdict state", async () => {
