@@ -12,9 +12,9 @@
 //! never pretends to federate. To actually run federation:
 //!
 //!   1. Build with `--features federation`.
-//!   2. Set `OLYMPUS_FEDERATION_ENABLED=1`, persist a BJJ authority key (the
-//!      persistence challenge still signs with it) and set
-//!      `OLYMPUS_CHECKPOINT_PQ_KEY_FILE` so there are checkpoints to gossip.
+//!   2. Set `OLYMPUS_FEDERATION_ENABLED=1` and
+//!      `OLYMPUS_CHECKPOINT_PQ_KEY_FILE` so there are checkpoints to gossip
+//!      (the persistence challenge signs with that key too).
 //!      [`crate::main`] then bootstraps the Tor hidden service via
 //!      [`tor::start_hidden_service`] and spawns the [`gossip`] loop at
 //!      startup; the loop routes peer push/pull over the embedded Tor client.

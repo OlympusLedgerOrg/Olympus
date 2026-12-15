@@ -57,22 +57,25 @@ test("an ignore applies only to the lockfiles on its line", () => {
   // rsa (RUSTSEC-2023-0071) is scoped to the root and host-tools lockfiles.
   assert.ok(ignoresFor(ROOT_LOCK, scopes).includes("RUSTSEC-2023-0071"));
   assert.ok(!ignoresFor(CLI_LOCK, scopes).includes("RUSTSEC-2023-0071"));
-  // crypto-bigint (RUSTSEC-2026-0387) is scoped to the root and the CLI.
-  assert.ok(ignoresFor(CLI_LOCK, scopes).includes("RUSTSEC-2026-0387"));
+  // crypto-bigint (RUSTSEC-2026-0387) is scoped to the root lockfile only.
+  assert.ok(ignoresFor(ROOT_LOCK, scopes).includes("RUSTSEC-2026-0387"));
+  assert.ok(!ignoresFor(CLI_LOCK, scopes).includes("RUSTSEC-2026-0387"));
   assert.ok(!ignoresFor(GUEST_LOCK, scopes).includes("RUSTSEC-2026-0387"));
 });
 
 test("a vulnerable crate entering another lockfile is not pre-ignored", () => {
   // Under the old global baseline, RUSTSEC-2023-0071 was ignored for every
-  // lockfile. rsa appearing in the CLI's graph must now fail.
+  // lockfile. rsa appearing in the CLI's graph must now fail, and so must
+  // crypto-bigint coming back after the CLI dropped Baby Jubjub.
   const scopes = realScopes();
   const errors = checkLock({
     lock: CLI_LOCK,
     ignores: ignoresFor(CLI_LOCK, scopes),
     report: report({ vulns: ["RUSTSEC-2023-0071", "RUSTSEC-2026-0387"] }),
   });
-  assert.equal(errors.length, 1, errors.join("\n"));
+  assert.equal(errors.length, 2, errors.join("\n"));
   assert.match(errors[0], /RUSTSEC-2023-0071 is reported but not ignored for this lockfile/);
+  assert.match(errors[1], /RUSTSEC-2026-0387 is reported but not ignored for this lockfile/);
 });
 
 test("a pruned advisory coming back fails in every lockfile", () => {

@@ -5,24 +5,41 @@ import type {
   VerdictDetail,
 } from "./types";
 
+/**
+ * The receipt-only verdict, shown until POST /ingest/proofs/verify answers.
+ * A receipt proves nothing on its own (nothing in it is signed), so it is
+ * never "verified" and never "failed": the server's status decides that.
+ */
 export function hashVerificationToVerdict(resp: HashVerificationResponse): {
   verdict: Verdict;
   details: VerdictDetail[];
 } {
-  const verdict: Verdict = resp.merkle_proof_valid ? "verified" : "failed";
   return {
-    verdict,
+    verdict: "unknown",
     details: [
       { key: "Content Hash", value: resp.content_hash, status: "ok", copyable: true },
       { key: "Proof ID", value: resp.proof_id, status: "neutral", copyable: true },
       { key: "Record ID", value: resp.record_id, status: "neutral", copyable: true },
       { key: "Shard ID", value: resp.shard_id, status: "neutral" },
-      { key: "Merkle Root", value: resp.merkle_root, status: "neutral", copyable: true },
-      {
-        key: "Merkle Proof",
-        value: resp.merkle_proof_valid ? "Valid" : "Invalid",
-        status: resp.merkle_proof_valid ? "ok" : "err",
-      },
+      ...(resp.snapshot_root
+        ? [
+            {
+              key: "Snapshot Root at Ingest",
+              value: resp.snapshot_root,
+              status: "neutral" as const,
+              copyable: true,
+            },
+          ]
+        : []),
+      ...(resp.snapshot_index !== null && resp.snapshot_size !== null
+        ? [
+            {
+              key: "Snapshot Position",
+              value: `${resp.snapshot_index} of ${resp.snapshot_size}`,
+              status: "neutral" as const,
+            },
+          ]
+        : []),
       {
         key: "Ledger Entry Hash",
         value: resp.ledger_entry_hash,
@@ -34,16 +51,6 @@ export function hashVerificationToVerdict(resp: HashVerificationResponse): {
         value: new Date(resp.timestamp).toLocaleString(),
         status: "neutral",
       },
-      ...(resp.poseidon_root
-        ? [
-            {
-              key: "Poseidon Root",
-              value: resp.poseidon_root,
-              status: "neutral" as const,
-              copyable: true,
-            },
-          ]
-        : []),
     ],
   };
 }
@@ -64,8 +71,8 @@ export function proofVerificationToVerdict(resp: ProofVerificationResponse): {
     ProofVerificationResponse["status"],
     { value: string; status: VerdictDetail["status"] }
   > = {
-    verified: { value: "Verified (path + signature)", status: "ok" },
-    pending: { value: "Pending (no snapshot anchored yet)", status: "warn" },
+    verified: { value: "Verified (path + checkpoint signature)", status: "ok" },
+    pending: { value: "Pending (no checkpoint covers it yet)", status: "warn" },
     invalid: { value: "Invalid (snapshot failed verification)", status: "err" },
     unknown: { value: "Unknown (not in ledger)", status: "err" },
   };

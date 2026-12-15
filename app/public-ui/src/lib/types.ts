@@ -52,65 +52,69 @@ export interface OlympusMerkleProof {
 // ─── API response types ───────────────────────────────────────────────────────
 
 /**
- * Response from GET /ingest/records/hash/{hash}/verify
- * Extends the base IngestionProofResponse with merkle_proof_valid.
+ * A record's ingest receipt: GET /ingest/records/hash/{hash}/verify and
+ * GET /ingest/records/{proof_id} serve the same shape.
  *
- * `merkle_proof` is typed as `Record<string, unknown>` because the server
- * serializes it as an opaque `dict[str, Any]`; use `OlympusMerkleProof` only
- * after explicit validation/casting.
+ * A receipt is not evidence: nothing in it is signed. The snapshot fields are
+ * the record's BLAKE3 tree position at ingest (`null` for a Poseidon-era
+ * row). The checkpoint-signed evidence is served at `evidence`
+ * (`/ingest/records/hash/{hash}/inclusion`, the same object as
+ * `/monitor/proof/{hash}`), which the Audit Proof tab verifies in the browser.
  */
-export interface HashVerificationResponse {
+export interface RecordReceipt {
   proof_id: string;
   record_id: string;
   shard_id: string;
+  record_type: string;
   content_hash: string;
   original_root?: string | null;
-  merkle_root: string;
-  merkle_proof: Record<string, unknown> | null;
-  merkle_proof_valid: boolean;
   ledger_entry_hash: string;
   timestamp: string;
+  batch_id?: string | null;
   canonicalization?: Record<string, unknown> | null;
-  batch_id?: string;
-  poseidon_root?: string;
+  issuer: string;
+  snapshot_root: string | null;
+  snapshot_index: number | null;
+  snapshot_size: number | null;
+  evidence: string;
+  original_hash?: string;
+  is_redacted: boolean;
 }
 
+/** Response from GET /ingest/records/hash/{hash}/verify. */
+export type HashVerificationResponse = RecordReceipt;
+
 /**
- * Request body for POST /ingest/proofs/verify
- *
- * `merkle_proof` is passed through as-is to the server, so we type it as a
- * generic dict to avoid silently dropping fields the server needs.
+ * Request body for POST /ingest/proofs/verify. The server decides from its
+ * own stored rows, so only the content hash (and an optional proof ID to
+ * echo) is sent.
  */
 export interface ProofVerificationRequest {
   proof_id?: string;
   content_hash: string;
-  merkle_root: string;
-  merkle_proof: Record<string, unknown>;
 }
 
 /**
  * Outcome states for POST /ingest/proofs/verify.
  *
- * - `verified`: snapshot path reconstructs the stored root AND the authority
- *   Ed25519 signature is valid.
- * - `pending`: record exists in the ledger but no Poseidon snapshot has been
- *   anchored yet (e.g. JSON-record commits, or files where snapshot
- *   generation soft-failed). NOT a rejection.
- * - `invalid`: snapshot fields exist but verification failed — treat as the
- *   server contradicting itself / tamper / wrong authority key.
+ * - `verified`: the record's path folds to the snapshot root its covering
+ *   format-3 checkpoint signs, and the checkpoint's SLH-DSA signature verifies
+ *   under the node's pinned (or own) checkpoint key.
+ * - `pending`: the record is in the ledger but no checkpoint covers it yet,
+ *   or it is a Poseidon-era row. NOT a rejection.
+ * - `invalid`: the stored evidence contradicts the covering checkpoint, or its
+ *   signature does not verify: the server is contradicting itself.
  * - `unknown`: content_hash is not in the ledger at all.
  */
 export type SnapshotVerifyStatus = "verified" | "pending" | "invalid" | "unknown";
 
 /**
- * Response from POST /ingest/proofs/verify.
- *
- * The authoritative field is `status`. `merkle_proof_valid` is kept for
- * legacy clients and is `null` on `pending`/`unknown` so a client never reads
- * "false" as "rejected" when no inclusion witness exists yet.
+ * Response from POST /ingest/proofs/verify. `status` is the verdict. The
+ * snapshot fields are the covering checkpoint's root and size and the
+ * record's index under it, set only when the evidence was built.
  */
 export interface ProofVerificationResponse {
-  proof_id?: string;
+  proof_id?: string | null;
   content_hash: string;
   status: SnapshotVerifyStatus;
   detail: string;
@@ -118,33 +122,10 @@ export interface ProofVerificationResponse {
   snapshot_root: string | null;
   snapshot_index: number | null;
   snapshot_size: number | null;
-  merkle_proof_valid: boolean | null;
-  merkle_root: string;
-  poseidon_root?: string | null;
 }
 
-/**
- * Response from GET /ingest/records/{proof_id}
- */
-export interface RecordProofResponse {
-  proof_id: string;
-  record_id: string;
-  shard_id: string;
-  content_hash: string;
-  merkle_root: string;
-  ledger_entry_hash: string;
-  timestamp: string;
-  canonicalization?: Record<string, unknown> | null;
-  batch_id?: string;
-  poseidon_root?: string;
-  merkle_proof: Record<string, unknown>;
-  /** Optional signed-proof metadata supplied by newer server versions. */
-  signature?: string | Record<string, unknown> | null;
-  issuer?: string | null;
-  signature_public_key?: { x: string; y: string } | null;
-  leaf_index?: number | null;
-  snapshot_size?: number | null;
-}
+/** Response from GET /ingest/records/{proof_id}. */
+export type RecordProofResponse = RecordReceipt;
 
 // ─── Dataset types ────────────────────────────────────────────────────────────
 

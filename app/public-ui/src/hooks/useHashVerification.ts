@@ -40,13 +40,12 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
   }, [normalizedHash]);
 
   // Two-step verification: GET /ingest/records/hash/.../verify returns the
-  // record metadata (proof_id, record_id, timestamps, etc.); POST
-  // /ingest/proofs/verify returns the authoritative four-state status
-  // (verified / pending / invalid / unknown) by reconstructing the stored
-  // Poseidon snapshot. The card shows the GET metadata first, then upgrades
-  // the verdict the moment the snapshot result arrives. This avoids the
-  // earlier UX where a freshly-committed record with no snapshot yet rendered
-  // as "PROOF_FAILED" — pending is not failure.
+  // record's receipt (proof_id, record_id, timestamps, ingest-time snapshot
+  // position); POST /ingest/proofs/verify returns the authoritative
+  // four-state status (verified / pending / invalid / unknown) from the
+  // record's path under its covering format-3 checkpoint. The card shows the
+  // receipt first, as "unknown" since nothing in it is signed, then upgrades
+  // the verdict the moment the server's status arrives. Pending is not failure.
   const reconcileVerdict = useCallback(
     async (data: HashVerificationResponse, requestId: number) => {
       // Drop the entire update if a newer submission has fired — applies to
@@ -62,11 +61,6 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
         const snapshot = await verifyProofBundle({
           proof_id: data.proof_id,
           content_hash: data.content_hash,
-          // The snapshot endpoint reconstructs root + path from server-stored
-          // fields keyed by content_hash; the request body is required by
-          // the schema but the values aren't trusted.
-          merkle_root: data.merkle_root,
-          merkle_proof: data.merkle_proof ?? {},
         });
         if (!isCurrent()) return;
         const upgraded = proofVerificationToVerdict(snapshot);

@@ -116,7 +116,7 @@ pub(crate) type StartupBringupResult = (
 
 /// Phase 3: the async server bring-up body run on the dedicated Tokio runtime
 /// thread spawned from `main()`'s setup hook — DB connect (embedded or
-/// external), bootstrap, BJJ/ingest-key/blind-secret
+/// external), bootstrap, dev-seed/ingest-key/blind-secret
 /// resolution, the three background crons,
 /// federation bootstrap prep + Tor/gossip spawn, `server::start`, reporting
 /// the bound port back to `main()` via `tx`, then parking forever.
@@ -128,7 +128,6 @@ pub(crate) type StartupBringupResult = (
 /// the invariant those comments describe.
 pub(crate) async fn run_server_bringup(
     app_data_dir: std::path::PathBuf,
-    app_identifier: String,
     tx: std::sync::mpsc::Sender<StartupBringupResult>,
 ) {
     let (pool, db_error, embedded) = match std::env::var("DATABASE_URL") {
@@ -168,32 +167,32 @@ pub(crate) async fn run_server_bringup(
         }
     };
 
-    // Bootstrap: ensure system user, API key, BJJ authority, and SBT exist.
-    let bjj_result = if let Some(ref p) = pool {
-        crate::bootstrap::run(p, Some(&app_identifier)).await
+    // Bootstrap: ensure system user, API key, development seed (development
+    // and test only) and SBT exist.
+    let bootstrap_result = if let Some(ref p) = pool {
+        crate::bootstrap::run(p).await
     } else {
         None
     };
 
     let mut app_state = crate::state::AppState::new_with_error(pool, db_error.clone());
     let mut initial_secrets: Option<crate::commands::InitialSecretsSerde> = None;
-    if let Some(br) = bjj_result {
-        app_state.bjj_authority_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new(
-            br.bjj_authority_key,
-        )));
-        app_state.bjj_authority_pubkey = Some(br.bjj_authority_pubkey);
+    if let Some(br) = bootstrap_result {
+        app_state.dev_seed = br
+            .dev_seed
+            .map(|seed| std::sync::Arc::new(zeroize::Zeroizing::new(seed)));
         app_state.credential_pq_key = br.credential_pq_key.clone();
         app_state.redaction_pq_key = crate::bootstrap::resolve_redaction_pq_key(
-            crate::state::secret_bytes(&app_state.bjj_authority_key),
+            crate::state::secret_bytes(&app_state.dev_seed),
         )
         .await;
         // Resolve the Ed25519 redaction-bundle signing key:
-        // explicit env key in production, else a stable
-        // dev key derived from the (now-set) persisted BJJ
-        // authority so `POST /redaction/issue` works on a
-        // fresh checkout without extra setup.
+        // explicit env key in production, else (development
+        // only) a stable key derived from the persisted
+        // development seed so `POST /redaction/issue` works on
+        // a fresh checkout without extra setup.
         app_state.ingest_signing_key = crate::state::resolve_ingest_signing_key(
-            crate::state::secret_bytes(&app_state.bjj_authority_key),
+            crate::state::secret_bytes(&app_state.dev_seed),
         );
         // Historical redaction/ingest issuer keys
         // (docs/key-rotation.md): record this instance's
@@ -218,9 +217,9 @@ pub(crate) async fn run_server_bringup(
         // Server blinding secret for object-level redaction
         // (ADR-0026): production requires the independent,
         // explicit secret; dev derives a stable fallback from
-        // the persisted BJJ authority for zero-setup local use.
+        // the persisted development seed for zero-setup local use.
         app_state.redaction_blind_secret = crate::state::resolve_redaction_blind_secret(
-            crate::state::secret_bytes(&app_state.bjj_authority_key),
+            crate::state::secret_bytes(&app_state.dev_seed),
         );
         // Blind-secret rotation registry (migration 0059,
         // docs/key-rotation.md): detect a changed
@@ -232,7 +231,7 @@ pub(crate) async fn run_server_bringup(
         // because an unnoticed change makes every
         // previously-redacted object's blinding permanently
         // unreproducible. `pool` is always `Some` here — this
-        // whole block is inside `bjj_result`, which only exists
+        // whole block is inside `bootstrap_result`, which only exists
         // when bootstrap ran against a real pool. Production-only:
         // dev has no such guarantee to lean on and lower stakes.
         if crate::env::enforces_production_gates() {
@@ -278,10 +277,6 @@ pub(crate) async fn run_server_bringup(
                 system_api_key: br
                     .freshly_generated
                     .system_api_key
-                    .map(zeroize::Zeroizing::new),
-                bjj_authority_key_hex: br
-                    .freshly_generated
-                    .bjj_authority_key_hex
                     .map(zeroize::Zeroizing::new),
             });
         }
@@ -367,23 +362,18 @@ pub(crate) async fn run_server_bringup(
             // Tor handle into, so the credentials handler
             // can collect quorum co-signatures over Tor.
             let tor_handle_cell = app_state.tor_handle.clone();
-            match (
-                app_state.pool.clone(),
-                crate::state::secret_bytes(&app_state.bjj_authority_key).copied(),
-                app_state.bjj_authority_pubkey,
-            ) {
-                (Some(pool), Some(_), Some(_)) => {
+            match app_state.pool.clone() {
+                Some(pool) => {
                     // Clone AppState for the verify-only
                     // Tor-facing listener BEFORE app_state
                     // is moved into server::start below.
                     let tor_state = app_state.clone();
                     Some((pool, fed_cfg, state_dir, tor_handle_cell, tor_state))
                 }
-                _ => {
+                None => {
                     tracing::warn!(
-                        "federation: OLYMPUS_FEDERATION_ENABLED set but the BJJ \
-                         authority key or database is unavailable; hidden service \
-                         and gossip not started"
+                        "federation: OLYMPUS_FEDERATION_ENABLED set but the database \
+                         is unavailable; hidden service and gossip not started"
                     );
                     None
                 }

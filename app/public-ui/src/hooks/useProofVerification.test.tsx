@@ -23,11 +23,8 @@ function wrapper({ children }: { children: React.ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
-const VALID_BUNDLE_JSON = JSON.stringify({
-  content_hash: "ch",
-  merkle_root: "root",
-  merkle_proof: { siblings: [] },
-});
+const HASH = "ab".repeat(32);
+const VALID_BUNDLE_JSON = JSON.stringify({ proof_id: "pid", content_hash: HASH });
 
 beforeEach(() => {
   mockedVerifyProofBundle.mockReset();
@@ -55,27 +52,52 @@ describe("useProofVerification", () => {
     expect(mockedVerifyProofBundle).not.toHaveBeenCalled();
   });
 
-  it("rejects bundles missing required fields", () => {
+  it("rejects JSON without a well-formed content hash", () => {
     const setVerdict = vi.fn();
     const { result } = renderHook(() => useProofVerification(setVerdict), { wrapper });
-    act(() => result.current.setProofInput(JSON.stringify({ content_hash: "ch" })));
-    act(() => result.current.submitProof());
-    expect(result.current.proofError).toMatch(/must include content_hash, merkle_root/);
+    for (const body of [{}, { content_hash: "ch" }, { contentHash: 7 }]) {
+      act(() => result.current.setProofInput(JSON.stringify(body)));
+      act(() => result.current.submitProof());
+      expect(result.current.proofError).toMatch(/must include a 64-character hex content_hash/);
+    }
     expect(mockedVerifyProofBundle).not.toHaveBeenCalled();
+  });
+
+  it("accepts downloaded path evidence and sends only the hash and proof ID", async () => {
+    const setVerdict = vi.fn();
+    mockedVerifyProofBundle.mockResolvedValue({
+      content_hash: HASH,
+      status: "pending",
+      detail: "not yet",
+      known_to_server: true,
+      snapshot_root: null,
+      snapshot_index: null,
+      snapshot_size: null,
+    });
+    const { result } = renderHook(() => useProofVerification(setVerdict), { wrapper });
+    act(() =>
+      result.current.setProofInput(
+        JSON.stringify({ contentHash: HASH.toUpperCase(), proofId: "p2", recordSiblings: [] }),
+      ),
+    );
+    act(() => result.current.submitProof());
+    await waitFor(() => expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(1));
+    expect(mockedVerifyProofBundle.mock.calls[0][0]).toEqual({
+      content_hash: HASH,
+      proof_id: "p2",
+    });
   });
 
   it("submits a valid bundle, sets the verdict, and adds a recent-verification entry", async () => {
     const setVerdict = vi.fn();
     mockedVerifyProofBundle.mockResolvedValue({
-      content_hash: "ch",
+      content_hash: HASH,
       status: "verified",
       detail: "ok",
       known_to_server: true,
       snapshot_root: "sr",
       snapshot_index: 0,
       snapshot_size: 1,
-      merkle_proof_valid: true,
-      merkle_root: "root",
     });
 
     const { result } = renderHook(() => useProofVerification(setVerdict), { wrapper });
@@ -83,15 +105,18 @@ describe("useProofVerification", () => {
     act(() => result.current.submitProof());
 
     await waitFor(() => expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(1));
-    expect(mockedVerifyProofBundle.mock.calls[0][0]).toMatchObject({ content_hash: "ch" });
+    expect(mockedVerifyProofBundle.mock.calls[0][0]).toEqual({
+      proof_id: "pid",
+      content_hash: HASH,
+    });
 
     await waitFor(() => expect(setVerdict).toHaveBeenCalled());
     const verdictArg = setVerdict.mock.calls.at(-1)![0];
     expect(verdictArg.verdict).toBe("verified");
-    expect(verdictArg.displayHash).toBe("ch");
+    expect(verdictArg.displayHash).toBe(HASH);
 
     expect(mockedAddRecentVerification).toHaveBeenCalledWith(
-      expect.objectContaining({ hash: "ch", type: "proof", verdict: "verified" }),
+      expect.objectContaining({ hash: HASH, type: "proof", verdict: "verified" }),
     );
   });
 

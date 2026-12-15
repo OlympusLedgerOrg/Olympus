@@ -81,9 +81,8 @@ struct EntryEnvelope {
 
 /// Submit a SHA-256 hash to a Rekor instance.
 ///
-/// **Requires a node-level Ed25519 signing key.** v0.9 wires this through
-/// `AppState::bjj_authority_key` / federation signing, but the signature
-/// itself is Ed25519 on the same key path Sigstore expects.
+/// **Requires a node-level Ed25519 signing key**, on the same key path
+/// Sigstore expects.
 ///
 /// For the moment this submission path is a no-op when no Ed25519 signing
 /// key is configured for federation; the operator must opt in by setting

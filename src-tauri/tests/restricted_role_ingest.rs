@@ -256,7 +256,7 @@ async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
     // Bootstrap and state assembly mirror `common::init`, except every
     // write lands through the runtime pool: a forgotten grant fails here
     // or at ingest, not in production.
-    let bootstrap_result = bootstrap::run(&runtime_pool, None)
+    let bootstrap_result = bootstrap::run(&runtime_pool)
         .await
         .expect("bootstrap should succeed under the runtime role");
     let api_key = bootstrap_result
@@ -266,13 +266,12 @@ async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
         .expect("a fresh database mints the system API key once (ADR-0048 step 6)");
 
     let mut app_state = AppState::new(Some(runtime_pool.clone()));
-    app_state.bjj_authority_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new(
-        bootstrap_result.bjj_authority_key,
-    )));
-    app_state.bjj_authority_pubkey = Some(bootstrap_result.bjj_authority_pubkey);
+    app_state.dev_seed = bootstrap_result
+        .dev_seed
+        .map(|seed| std::sync::Arc::new(zeroize::Zeroizing::new(seed)));
     app_state.credential_pq_key = bootstrap_result.credential_pq_key.clone();
     app_state.redaction_blind_secret =
-        state::resolve_redaction_blind_secret(state::secret_bytes(&app_state.bjj_authority_key));
+        state::resolve_redaction_blind_secret(state::secret_bytes(&app_state.dev_seed));
 
     let addr = server::start(app_state)
         .await

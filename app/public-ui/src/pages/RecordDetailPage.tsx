@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { getRecordProof } from "../lib/api";
+import { ApiError, getMonitorProof, getRecordProof } from "../lib/api";
 import { downloadBlob } from "../lib/download";
 import { playGlitchSound } from "../lib/audio";
 import VerdictCard from "../components/VerdictCard";
@@ -11,6 +12,7 @@ import type { VerdictDetail } from "../lib/types";
 export default function RecordDetailPage() {
   const { proof_id } = useParams<{ proof_id: string }>();
 
+  const [evidenceError, setEvidenceError] = useState<string | null>(null);
   const { data, isLoading, error } = useQuery({
     queryKey: ["record-proof", proof_id],
     queryFn: () => getRecordProof(proof_id!),
@@ -86,12 +88,25 @@ export default function RecordDetailPage() {
       status: "ok",
       copyable: true,
     },
-    {
-      key: "Merkle Root",
-      value: data.merkle_root,
-      status: "neutral",
-      copyable: true,
-    },
+    ...(data.snapshot_root
+      ? [
+          {
+            key: "Snapshot Root at Ingest",
+            value: data.snapshot_root,
+            status: "neutral" as const,
+            copyable: true,
+          },
+        ]
+      : []),
+    ...(data.snapshot_index !== null && data.snapshot_size !== null
+      ? [
+          {
+            key: "Snapshot Position",
+            value: `${data.snapshot_index} of ${data.snapshot_size}`,
+            status: "neutral" as const,
+          },
+        ]
+      : []),
     {
       key: "Ledger Entry Hash",
       value: data.ledger_entry_hash,
@@ -113,42 +128,22 @@ export default function RecordDetailPage() {
           },
         ]
       : []),
-    ...(data.poseidon_root
-      ? [
-          {
-            key: "Poseidon Root",
-            value: data.poseidon_root,
-            status: "neutral" as const,
-            copyable: true,
-          },
-        ]
-      : []),
   ];
 
-  const proofBundle = JSON.stringify(
-    {
-      version: "1.0",
-      algorithm: "blake3",
-      proof_id: data.proof_id,
-      record_id: data.record_id,
-      content_hash: data.content_hash,
-      merkle_root: data.merkle_root,
-      ledger_entry_hash: data.ledger_entry_hash,
-      committed_at: data.timestamp,
-      merkle_proof: data.merkle_proof,
-      // Keep the field in the stable proof-pack schema. Older servers do not
-      // expose a detached signature on this endpoint, while newer servers
-      // may provide one without requiring a UI change.
-      signature: data.signature ?? null,
-      issuer: data.issuer ?? "Olympus",
-    },
-    null,
-    2,
-  );
-
-  const downloadBundle = () => {
-    const blob = new Blob([proofBundle], { type: "application/json" });
-    downloadBlob(blob, `olympus-proof-${data.proof_id}.json`);
+  // The receipt is not evidence (nothing in it is signed). The download is
+  // the record's checkpoint-signed path evidence, saved verbatim; the Audit
+  // Proof tab verifies it in the browser.
+  const downloadEvidence = async () => {
+    setEvidenceError(null);
+    try {
+      const witness = await getMonitorProof(data.content_hash);
+      const blob = new Blob([JSON.stringify(witness, null, 2)], { type: "application/json" });
+      downloadBlob(blob, `olympus-path-evidence-${data.proof_id}-${witness.checkpoint.size}.json`);
+    } catch (e) {
+      setEvidenceError(
+        e instanceof ApiError ? e.detail || e.message : e instanceof Error ? e.message : String(e),
+      );
+    }
   };
 
   return (
@@ -209,7 +204,7 @@ export default function RecordDetailPage() {
         <button
           type="button"
           onClick={() => {
-            downloadBundle();
+            void downloadEvidence();
             playGlitchSound("blip");
           }}
           style={{
@@ -223,11 +218,16 @@ export default function RecordDetailPage() {
             fontFamily: "var(--font-terminal)",
           }}
         >
-          DOWNLOAD_PROOF_BUNDLE
+          DOWNLOAD_PATH_EVIDENCE
         </button>
       </div>
+      {evidenceError && (
+        <p className="ods-error" style={{ marginTop: "0.5rem" }}>
+          Path evidence unavailable: {evidenceError}
+        </p>
+      )}
 
-      {/* Raw Merkle Proof */}
+      {/* Raw receipt */}
       <details style={{ marginTop: "2rem" }}>
         <summary
           style={{
@@ -242,7 +242,7 @@ export default function RecordDetailPage() {
           }}
           onMouseEnter={() => playGlitchSound("blip")}
         >
-          [+] MERKLE_PROOF_DETAILS
+          [+] RECEIPT_JSON
         </summary>
         <pre
           style={{
@@ -258,7 +258,7 @@ export default function RecordDetailPage() {
             lineHeight: 1.5,
           }}
         >
-          {JSON.stringify(data.merkle_proof, null, 2)}
+          {JSON.stringify(data, null, 2)}
         </pre>
       </details>
     </div>

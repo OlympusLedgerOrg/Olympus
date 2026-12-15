@@ -91,7 +91,7 @@ fn prod_runtime_config_missing_env_fails_closed() {
     let errors = runtime_errors_from(&[]);
     let joined = errors.join("\n");
     assert!(
-        joined.contains("OLYMPUS_ADMIN_KEY") && joined.contains("OLYMPUS_BJJ_AUTHORITY_KEY"),
+        joined.contains("OLYMPUS_ADMIN_KEY") && joined.contains("OLYMPUS_INGEST_SIGNING_KEY"),
         "unset OLYMPUS_ENV should enforce production secret gates:\n{joined}"
     );
 }
@@ -105,7 +105,6 @@ fn prod_runtime_config_requires_explicit_secrets_and_blocks_public_write() {
     let joined = errors.join("\n");
     for expected in [
         "OLYMPUS_ADMIN_KEY",
-        "OLYMPUS_BJJ_AUTHORITY_KEY",
         "OLYMPUS_INGEST_SIGNING_KEY",
         "OLYMPUS_REDACTION_BLIND_SECRET",
         "OLYMPUS_ALLOW_PUBLIC_WRITE_REGISTRATION",
@@ -183,7 +182,6 @@ fn prod_runtime_config_rejects_pgoptions_for_external_database() {
 
 #[test]
 fn prod_runtime_config_accepts_strong_explicit_values() {
-    let bjj = valid_hex_32(1);
     let ingest = valid_hex_32(65);
     let redaction = valid_hex_32(129);
     let errors = runtime_errors_from(&[
@@ -192,7 +190,6 @@ fn prod_runtime_config_accepts_strong_explicit_values() {
             "OLYMPUS_ADMIN_KEY",
             "prod-admin-key-0123456789abcdef-strong",
         ),
-        ("OLYMPUS_BJJ_AUTHORITY_KEY", &bjj),
         ("OLYMPUS_INGEST_SIGNING_KEY", &ingest),
         ("OLYMPUS_REDACTION_BLIND_SECRET", &redaction),
         ("OLYMPUS_ALLOW_PUBLIC_WRITE_REGISTRATION", "0"),
@@ -214,11 +211,9 @@ fn prod_runtime_config_accepts_strong_explicit_values() {
 
 #[test]
 fn prod_runtime_config_rejects_dev_and_placeholder_values() {
-    let good_hex = valid_hex_32(33);
     let errors = runtime_errors_from(&[
         ("OLYMPUS_ENV", "production"),
         ("OLYMPUS_ADMIN_KEY", "change_me_use_a_real_admin_key"),
-        ("OLYMPUS_BJJ_AUTHORITY_KEY", &good_hex),
         (
             "OLYMPUS_INGEST_SIGNING_KEY",
             "0000000000000000000000000000000000000000000000000000000000000000",

@@ -15,7 +15,6 @@ pub fn requires_production_preflight() -> bool {
 pub mod federation;
 pub mod ingest_provenance;
 pub mod integrity;
-pub(crate) mod keychain_service;
 pub mod mmd;
 pub mod quorum;
 pub mod routes;

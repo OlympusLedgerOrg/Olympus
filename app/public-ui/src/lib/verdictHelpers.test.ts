@@ -7,34 +7,43 @@ const baseHash: HashVerificationResponse = {
   proof_id: "pid",
   record_id: "rid",
   shard_id: "7",
-  merkle_root: "root",
-  merkle_proof: null,
-  merkle_proof_valid: true,
+  record_type: "file",
   ledger_entry_hash: "leh",
   timestamp: "2026-05-28T00:00:00Z",
+  issuer: "Olympus",
+  snapshot_root: "sr",
+  snapshot_index: 4,
+  snapshot_size: 5,
+  evidence: "/ingest/records/hash/ch/inclusion",
+  is_redacted: false,
 };
 
 describe("hashVerificationToVerdict", () => {
-  it("maps merkle_proof_valid=true to verdict='verified'", () => {
+  it("never claims a verdict from the receipt alone", () => {
+    // Nothing in a receipt is signed: the server's proof status decides.
+    expect(hashVerificationToVerdict(baseHash).verdict).toBe("unknown");
+  });
+
+  it("shows the ingest-time snapshot root and position", () => {
     const r = hashVerificationToVerdict(baseHash);
-    expect(r.verdict).toBe("verified");
-    expect(r.details.find((d) => d.key === "Merkle Proof")?.status).toBe("ok");
+    expect(r.details.find((d) => d.key === "Snapshot Root at Ingest")?.value).toBe("sr");
+    expect(r.details.find((d) => d.key === "Snapshot Position")?.value).toBe("4 of 5");
   });
 
-  it("maps merkle_proof_valid=false to verdict='failed'", () => {
-    const r = hashVerificationToVerdict({ ...baseHash, merkle_proof_valid: false });
-    expect(r.verdict).toBe("failed");
-    expect(r.details.find((d) => d.key === "Merkle Proof")?.status).toBe("err");
+  it("omits the snapshot rows for a Poseidon-era receipt", () => {
+    const r = hashVerificationToVerdict({
+      ...baseHash,
+      snapshot_root: null,
+      snapshot_index: null,
+      snapshot_size: null,
+    });
+    expect(r.details.find((d) => d.key === "Snapshot Root at Ingest")).toBeUndefined();
+    expect(r.details.find((d) => d.key === "Snapshot Position")).toBeUndefined();
   });
 
-  it("appends a poseidon_root row when present", () => {
-    const r = hashVerificationToVerdict({ ...baseHash, poseidon_root: "pr" });
-    expect(r.details.find((d) => d.key === "Poseidon Root")?.value).toBe("pr");
-  });
-
-  it("omits the poseidon_root row when absent", () => {
-    const r = hashVerificationToVerdict(baseHash);
-    expect(r.details.find((d) => d.key === "Poseidon Root")).toBeUndefined();
+  it("shows no Poseidon or Merkle rows", () => {
+    const keys = hashVerificationToVerdict(baseHash).details.map((d) => d.key);
+    expect(keys.filter((k) => /poseidon|merkle/i.test(k))).toEqual([]);
   });
 
   it("formats the timestamp as a locale string", () => {
@@ -57,8 +66,6 @@ describe("proofVerificationToVerdict", () => {
     snapshot_root: null,
     snapshot_index: null,
     snapshot_size: null,
-    merkle_proof_valid: null,
-    merkle_root: "",
     ...extra,
   });
 

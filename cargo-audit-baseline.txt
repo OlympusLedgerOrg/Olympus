@@ -125,7 +125,8 @@ RUSTSEC-2026-0344  Cargo.lock  proofs/zkvm/canonicalization/host-tools/Cargo.loc
 # `modular::constant_mod::Residue` for the secret-scalar Baby Jubjub
 # arithmetic the crate is built around, and `Residue` multiplication is
 # Montgomery multiplication. babyjubjub-permissive is linked by olympus-crypto
-# and the desktop (root lockfile) and by the CLI (clients/cli).
+# and the desktop (root lockfile); the CLI dropped it with its Baby Jubjub
+# verify path (ADR-0048), so clients/cli/Cargo.lock no longer carries it.
 #   * the patched line cannot be installed: 0.7.5, 0.7.6 and 0.7.7 are all
 #     yanked on crates.io, and no 0.6.x or 0.8.x release exists;
 #   * elliptic-curve 0.13.8 (via p256 / ecdsa) independently pins ^0.5.5.
@@ -135,7 +136,7 @@ RUSTSEC-2026-0344  Cargo.lock  proofs/zkvm/canonicalization/host-tools/Cargo.loc
 #   (b) vendor 0.5.5 with the upstream branch removal, as ppv-lite86 is
 #       vendored, and retire it the same way.
 # Track as a security follow-up; do not let this entry sit unchallenged.
-RUSTSEC-2026-0387  Cargo.lock  clients/cli/Cargo.lock
+RUSTSEC-2026-0387  Cargo.lock
 
 #
 # ── libsqlite3-sys 0.38.2 — bundled SQLite < 3.54.0 page-cache leak ────────
