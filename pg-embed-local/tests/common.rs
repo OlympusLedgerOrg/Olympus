@@ -157,13 +157,25 @@ pub async fn setup(
         timeout: Some(Duration::from_secs(60)),
         migration_dir,
     };
-    let fetch_settings = PgFetchSettings {
-        version: PG_V15,
-        ..Default::default()
-    };
+    let fetch_settings = fetch_settings();
     let mut pg = PgEmbed::new(pg_settings, fetch_settings).await?;
     pg.setup().await?;
     Ok(pg)
+}
+
+/// CI may serve the source-pinned archive over loopback so cold acquisition
+/// is exercised without reaching Maven for every PR. Keep the explicit mock
+/// hosts in failure-path tests independent of this helper.
+pub fn fetch_settings() -> PgFetchSettings {
+    let mut settings = PgFetchSettings {
+        version: PG_V15,
+        ..Default::default()
+    };
+    if let Ok(host) = std::env::var("OLYMPUS_PG_EMBED_TEST_HOST") {
+        settings.host = host;
+        settings.fallback_hosts.clear();
+    }
+    settings
 }
 
 /// Sets up a [`PgEmbed`] instance inside a temporary directory.

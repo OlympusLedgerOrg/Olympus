@@ -138,10 +138,7 @@ async fn setup_with_timeout(
         timeout: Some(timeout),
         migration_dir: None,
     };
-    let fetch_settings = PgFetchSettings {
-        version: PG_V15,
-        ..Default::default()
-    };
+    let fetch_settings = common::fetch_settings();
     let mut pg = PgEmbed::new(pg_settings, fetch_settings).await?;
     pg.setup().await?;
     Ok(pg)
@@ -250,10 +247,7 @@ async fn server_timeout() -> Result<()> {
         timeout: Some(Duration::from_secs(60)),
         migration_dir: None,
     };
-    let fetch_settings = PgFetchSettings {
-        version: PG_V15,
-        ..Default::default()
-    };
+    let fetch_settings = common::fetch_settings();
     let mut pg = PgEmbed::new(pg_settings, fetch_settings).await?;
     pg.setup().await?;
     // Deliberately tiny deadline to prove start_db surfaces PgTimedOutError.
@@ -289,10 +283,7 @@ async fn timeout_none() -> Result<()> {
         timeout: None,
         migration_dir: None,
     };
-    let fetch_settings = PgFetchSettings {
-        version: PG_V15,
-        ..Default::default()
-    };
+    let fetch_settings = common::fetch_settings();
     let mut pg = PgEmbed::new(pg_settings, fetch_settings).await?;
     pg.setup().await?;
     common::start_db(&mut pg, port).await?;

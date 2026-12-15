@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Embedded PostgreSQL archive mirror
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pg-embed-archive.yml'
+      - 'pg-embed-local/src/pg_fetch.rs'
+      - 'scripts/pg-embed-ci-archive.sh'
+  schedule:
+    - cron: '21 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    if: github.repository == 'OlympusLedgerOrg/Olympus' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The live upstream check is also the only archive publisher. Keep the
+      # prior verified artifacts available when an upstream outage blocks a refresh.
+      - name: Fetch the source-pinned archive directly from Maven Central
+        id: archive
+        run: |
+          set -euo pipefail
+          echo "name=$(bash scripts/pg-embed-ci-archive.sh name)" >> "$GITHUB_OUTPUT"
+          bash scripts/pg-embed-ci-archive.sh seed "$RUNNER_TEMP/postgres.jar"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.archive.outputs.name }}
+          path: ${{ runner.temp }}/postgres.jar
+          compression-level: 0
+          retention-days: 28
+          if-no-files-found: error

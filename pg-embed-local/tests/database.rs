@@ -5,7 +5,6 @@ use tempfile::TempDir;
 
 use pg_embed::pg_enums::PgAuthMethod;
 use pg_embed::pg_errors::{Error, Result};
-use pg_embed::pg_fetch::{PG_V15, PgFetchSettings};
 use pg_embed::postgres::{PgEmbed, PgSettings};
 
 #[path = "common.rs"]
@@ -96,10 +95,7 @@ async fn full_uri_format() -> Result<()> {
         timeout: Some(Duration::from_secs(10)),
         migration_dir: None,
     };
-    let fetch_settings = PgFetchSettings {
-        version: PG_V15,
-        ..Default::default()
-    };
+    let fetch_settings = common::fetch_settings();
     let pg = PgEmbed::new(pg_settings, fetch_settings).await?;
     assert_eq!(pg.db_uri, "postgres://alice:s3cr3t@localhost:15432");
     assert_eq!(
