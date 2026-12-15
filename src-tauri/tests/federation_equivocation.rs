@@ -74,19 +74,14 @@ fn placeholder_key_id(id: Uuid) -> String {
 }
 
 async fn insert_peer_with_key_id(pool: &PgPool, id: Uuid, key_id_hex: String) -> TestPeer {
-    // BJJ coordinates are still NOT NULL and unique among active peers until
-    // the Baby Jubjub removal; derive them from the row's own UUID.
     sqlx::query(
         "INSERT INTO peer_nodes
-             (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y,
-              pq_public_key_hex, pq_key_id_hex)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             (id, name, onion_address, pq_public_key_hex, pq_key_id_hex)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id)
     .bind(format!("peer-{id}"))
     .bind(format!("{}.onion", &id.simple().to_string()[..16]))
-    .bind(id.as_u128().to_string())
-    .bind((!id.as_u128()).to_string())
     .bind(key_id_hex.repeat(2))
     .bind(&key_id_hex)
     .execute(pool)
@@ -1238,15 +1233,12 @@ async fn insert_signing_peer(pool: &PgPool, origin: &TestSigner) -> PeerNode {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO peer_nodes
-             (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y,
-              pq_public_key_hex, pq_key_id_hex)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             (id, name, onion_address, pq_public_key_hex, pq_key_id_hex)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id)
     .bind(format!("peer-{id}"))
     .bind(format!("{}.onion", &id.simple().to_string()[..16]))
-    .bind(id.as_u128().to_string())
-    .bind((!id.as_u128()).to_string())
     .bind(hex::encode(origin.public_key))
     .bind(origin.key_id_hex())
     .execute(pool)

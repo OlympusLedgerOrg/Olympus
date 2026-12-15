@@ -130,8 +130,21 @@ impl PqRoleRegistry {
 
 static LOADED_PQ_ROLES: Mutex<Option<PqRoleRegistry>> = Mutex::new(None);
 
+/// The PQ signing roles, each with its own key file and key-ID domain.
+const PQ_PURPOSES: [&str; 3] = ["checkpoint", "credential", "redaction"];
+
+fn check_purpose(purpose: &str) -> Result<(), String> {
+    if PQ_PURPOSES.contains(&purpose) {
+        Ok(())
+    } else {
+        Err(format!(
+            "purpose must be \"checkpoint\", \"credential\" or \"redaction\", got {purpose:?}"
+        ))
+    }
+}
+
 /// Load a persistent 128-byte raw FIPS 205 SHA2-256s private key. `purpose`
-/// names the role ("checkpoint", "credential").
+/// names the role ("checkpoint", "credential", "redaction").
 ///
 /// ADR-0043 Phase 0: the file is read through
 /// `safe_file::read_secret_file_exact` — no symlink/reparse/hard-link,
@@ -153,11 +166,7 @@ fn load_signing_key_file_registered(
     purpose: &'static str,
     registry: Option<&Mutex<PqRoleRegistry>>,
 ) -> Result<SlhDsaSigningKey, String> {
-    if purpose != "checkpoint" && purpose != "credential" {
-        return Err(format!(
-            "purpose must be \"checkpoint\" or \"credential\", got {purpose:?}"
-        ));
-    }
+    check_purpose(purpose)?;
     let (bytes, file_identity) =
         super::safe_file::read_secret_file_exact::<SLH_DSA_SHA2_256S_SIGNING_KEY_LEN>(path)
             .map_err(|e| {
@@ -314,7 +323,8 @@ fn reject_cross_role_secret_against(
 }
 
 /// Generate a fresh SLH-DSA-SHA2-256s key file for `purpose`
-/// ("checkpoint" or "credential") at `path`, refusing to overwrite.
+/// ("checkpoint", "credential" or "redaction") at `path`, refusing to
+/// overwrite.
 ///
 /// Three independent 32-byte seeds come from the OS CSPRNG and go through
 /// FIPS 205 `slh_keygen_internal` (`SlhDsaSigningKey::from_seeds`); the
@@ -335,11 +345,7 @@ fn generate_signing_key_file_registered(
     purpose: &'static str,
     registry: Option<&Mutex<PqRoleRegistry>>,
 ) -> Result<(String, String), String> {
-    if purpose != "checkpoint" && purpose != "credential" {
-        return Err(format!(
-            "purpose must be \"checkpoint\" or \"credential\", got {purpose:?}"
-        ));
-    }
+    check_purpose(purpose)?;
     let mut seeds = Zeroizing::new([0u8; 96]);
     rand::rngs::OsRng
         .try_fill_bytes(seeds.as_mut())
@@ -373,10 +379,10 @@ fn generate_signing_key_file_registered(
         .as_slice()
         .try_into()
         .map_err(|_| "generated PQ public key has unexpected length".to_owned())?;
-    let key_id = if purpose == "checkpoint" {
-        olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&public_key_array)
-    } else {
-        olympus_crypto::sbt_pq::sbt_pq_key_id(&public_key_array)
+    let key_id = match purpose {
+        "checkpoint" => olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&public_key_array),
+        "redaction" => olympus_crypto::redaction_v5::redaction_pq_key_id(&public_key_array),
+        _ => olympus_crypto::sbt_pq::sbt_pq_key_id(&public_key_array),
     };
     let encoded_bytes: &[u8; SLH_DSA_SHA2_256S_SIGNING_KEY_LEN] = &encoded;
     reject_cross_role_secret(purpose, encoded_bytes)?;

@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! ADR-0041 runtime trust-list state machine: persistence, reconciliation,
-//! and the snapshot-backed [`TrustResolver`](olympus_crypto::trust_list::TrustResolver).
+//! and the snapshot-backed trust resolver. Every stored snapshot is format 2
+//! (ADR-0041 amendment 1: SLH-DSA keys and approvals). A format-1 row makes
+//! reconciliation fail with an error that names it, which stops a production
+//! start.
 //!
 //! # Step coverage (mirrors `olympus_crypto::trust_list`'s scope note)
 //!
@@ -12,7 +15,7 @@
 //!   constraints, and append-only transition tables (migration `0063`;
 //!   [`store`]);
 //! * **step 5** — the snapshot-backed [`resolver::SnapshotTrustResolver`]
-//!   behind the `TrustResolver` trait, including the continuous
+//!   (ADR-0041 §9's resolver contract over format-2 keys), including the continuous
 //!   decision-time max-age check (security invariant 18);
 //! * **step 11 (subset)** — startup freshness, rollback, coverage,
 //!   policy-profile, and equivocation checks ([`store`]'s validation +

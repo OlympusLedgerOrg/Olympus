@@ -10,11 +10,10 @@ pub struct PeerNode {
     pub id: Uuid,
     pub name: Option<String>,
     pub onion_address: String,
-    pub bjj_pubkey_x: String,
-    pub bjj_pubkey_y: String,
     /// The peer's checkpoint SLH-DSA-SHA2-256s public key (128 lowercase hex
     /// characters), pinned at registration: its wire-v5 checkpoints must
-    /// verify under it. `None` for a peer registered before wire v5.
+    /// verify under it. `None` only on a removed peer registered before wire
+    /// v5 (migration 0081 retired those, and an active row must carry one).
     #[serde(default)]
     pub pq_public_key_hex: Option<String>,
     /// The key ID of `pq_public_key_hex`: the peer's checkpoint identity.
@@ -40,16 +39,16 @@ pub struct PeerNode {
 }
 
 /// Unknown fields are refused, so a request still carrying the retired
-/// per-peer `cosign_credential_types` policy (migration 0072) fails loudly
-/// rather than silently granting nothing: credential co-sign policy lives on
-/// the requester's pin in `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`.
+/// per-peer `cosign_credential_types` policy (migration 0072) or the retired
+/// Baby Jubjub identity `bjj_pubkey_x`/`bjj_pubkey_y` (migration 0081) fails
+/// loudly rather than being ignored: credential co-sign policy lives on the
+/// requester's pin in `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, and a peer's only
+/// identity is its checkpoint SLH-DSA key.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AddPeerRequest {
     pub name: Option<String>,
     pub onion_address: String,
-    pub bjj_pubkey_x: String,
-    pub bjj_pubkey_y: String,
     /// The peer's checkpoint SLH-DSA public key, as its
     /// `GET /federation/identity` reports it (obtain it out of band).
     pub pq_public_key_hex: String,
@@ -82,12 +81,8 @@ pub async fn list_trusted_peers(pool: &PgPool) -> Result<Vec<PeerNode>, sqlx::Er
 pub enum AddPeerError {
     #[error("invalid onion address: {0}")]
     InvalidOnionAddress(String),
-    #[error("invalid BJJ pubkey: {0}")]
-    InvalidPubkey(String),
     #[error("invalid checkpoint SLH-DSA key: {0}")]
     InvalidPqKey(String),
-    #[error("BJJ signing identity is already registered")]
-    DuplicateIdentity,
     #[error("checkpoint SLH-DSA key is already registered")]
     DuplicatePqIdentity,
     #[error("database error: {0}")]
@@ -183,43 +178,23 @@ fn decode_v3_onion_label(label: &str) -> Result<[u8; 35], AddPeerError> {
 pub async fn add_peer(pool: &PgPool, req: &AddPeerRequest) -> Result<PeerNode, AddPeerError> {
     validate_v3_onion_address(&req.onion_address)?;
 
-    // Audit M-8: validate the peer's BJJ pubkey is a well-formed point in
-    // the prime-order subgroup BEFORE persisting. A cofactor-coset or
-    // off-curve point would still parse as decimal Fr values and pass
-    // SQL insertion, but `verify_and_store` would later reject every
-    // checkpoint signed under it — failing closed silently. Catching
-    // this at the boundary turns "your peer is silently broken" into a
-    // 400 with a clear cause.
-    let px = crate::zk::proof::parse_fr(&req.bjj_pubkey_x)
-        .map_err(|e| AddPeerError::InvalidPubkey(format!("x: {e}")))?;
-    let py = crate::zk::proof::parse_fr(&req.bjj_pubkey_y)
-        .map_err(|e| AddPeerError::InvalidPubkey(format!("y: {e}")))?;
-    let candidate = crate::zk::witness::baby_jubjub::BabyJubJubPubKey { x: px, y: py };
-    crate::zk::witness::baby_jubjub::validate_pubkey_subgroup(&candidate)
-        .map_err(|e| AddPeerError::InvalidPubkey(format!("subgroup check: {e}")))?;
-    let canonical_x = crate::zk::proof::fr_to_decimal(&px);
-    let canonical_y = crate::zk::proof::fr_to_decimal(&py);
     let pq_key_id_hex = pq_key_id(&req.pq_public_key_hex)?;
 
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO peer_nodes
-            (id, name, onion_address, bjj_pubkey_x, bjj_pubkey_y,
-             pq_public_key_hex, pq_key_id_hex)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            (id, name, onion_address, pq_public_key_hex, pq_key_id_hex)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id)
     .bind(&req.name)
     .bind(&req.onion_address)
-    .bind(&canonical_x)
-    .bind(&canonical_y)
     .bind(&req.pq_public_key_hex)
     .bind(&pq_key_id_hex)
     .execute(pool)
     .await
     .map_err(
         |e| match e.as_database_error().and_then(|db| db.constraint()) {
-            Some("peer_nodes_active_bjj_identity_unique") => AddPeerError::DuplicateIdentity,
             Some("peer_nodes_active_pq_identity_unique") => AddPeerError::DuplicatePqIdentity,
             _ => AddPeerError::Db(e),
         },
@@ -356,27 +331,35 @@ mod tests {
         }
     }
 
-    /// The retired per-peer co-sign policy (migration 0072) is refused by
-    /// name rather than ignored, so an operator script still sending it learns
-    /// that it no longer grants or limits anything.
+    /// The retired per-peer co-sign policy (migration 0072) and the retired
+    /// Baby Jubjub peer identity (migration 0081) are refused by name rather
+    /// than ignored, so an operator script still sending them learns that
+    /// they no longer grant, limit or identify anything.
     #[test]
-    fn registration_refuses_the_retired_cosign_policy_field() {
+    fn registration_refuses_retired_fields() {
         let base = serde_json::json!({
             "onion_address": "x.onion",
-            "bjj_pubkey_x": "1",
-            "bjj_pubkey_y": "2",
             "pq_public_key_hex": "00",
         });
         serde_json::from_value::<AddPeerRequest>(base.clone()).expect("positive control");
-        let mut retired = base;
-        retired["cosign_credential_types"] = serde_json::json!(["press_credential"]);
-        let err = serde_json::from_value::<AddPeerRequest>(retired)
-            .expect_err("the retired field must be refused");
-        assert!(
-            err.to_string()
-                .contains("unknown field `cosign_credential_types`"),
-            "{err}"
-        );
+        for (field, value) in [
+            (
+                "cosign_credential_types",
+                serde_json::json!(["press_credential"]),
+            ),
+            ("bjj_pubkey_x", serde_json::json!("1")),
+            ("bjj_pubkey_y", serde_json::json!("2")),
+        ] {
+            let mut retired = base.clone();
+            retired[field] = value;
+            let err = serde_json::from_value::<AddPeerRequest>(retired)
+                .expect_err("a retired field must be refused");
+            assert!(
+                err.to_string()
+                    .contains(&format!("unknown field `{field}`")),
+                "{field}: {err}"
+            );
+        }
     }
 
     #[test]

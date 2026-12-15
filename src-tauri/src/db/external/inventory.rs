@@ -228,8 +228,16 @@ use sqlx::postgres::PgConnection;
 /// changes — 832 inventory rows before and after. Same helper and PostgreSQL
 /// 16; the control run (0079 applied, 0080 absent) reproduced the 0079 result
 /// above exactly.
+///
+/// Regenerated 2026-12-15 for `0081_peer_drop_baby_jubjub` (Baby Jubjub
+/// removal). It retires active peers that carry no checkpoint SLH-DSA key,
+/// drops `peer_nodes.bjj_pubkey_x`/`bjj_pubkey_y` with their 0051 CHECK and
+/// active-identity unique index, and adds
+/// `peer_nodes_active_pq_identity_required` — 832 inventory rows before, 829
+/// after. Run against the verified PostgreSQL 15.16 package; the control run
+/// (0080 applied, 0081 absent) reproduced the 0080 result above exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "02f37f10ff793f140040fc19eaa6b859b749071df333bc5c720b29ff05f353fd";
+    "e81bf85ec0d203a4d89af27791d24ccd9da243a618b22503540af3acced9cfbf";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

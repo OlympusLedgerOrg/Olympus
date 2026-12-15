@@ -867,7 +867,7 @@ mod tests {
     fn a_verdict_serializes_its_binding_and_a_refusal_keeps_it() {
         let claim = claim_for(br#"{"a":1}"#);
         let (evidence, root) = evidence_for(claim.canonical_digest);
-        let image_id = "c01fb3d39b2bbcb8010ea0ec9547a5987b9e8f0a14f9d7b0a662930a67408812";
+        let image_id = "da539a8c1f9c16704bbd7911c2bb1f7fff6ce75df4b3d745c69d66fbde32e359";
         let response = VerifyResponse {
             valid: false,
             circuit: CANONICALIZATION_RECEIPT_INCLUSION_ID.to_owned(),
