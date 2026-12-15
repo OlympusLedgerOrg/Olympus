@@ -862,8 +862,8 @@ describe("redactionBinding V4: ADR-0048 BLAKE3 conformance", CRYPTO_SUITE, () =>
     });
     it("an unknown version", () => {
       const b = base();
-      b.version = 5;
-      reject(b, /unsupported bundle version 5/);
+      b.version = 6;
+      reject(b, /unsupported bundle version 6/);
     });
   });
 });
