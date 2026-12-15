@@ -1,6 +1,6 @@
 [package]
 name = "olympus-crypto"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 description = "Shared Olympus protocol crypto primitives"
 license = "Apache-2.0"
@@ -44,6 +44,9 @@ redaction = [
 # (`redaction_v4`). Off by default to keep it out of the RISC Zero
 # canonicalization guest's pinned ELF/ImageID (see `trust-list` below).
 redaction-v4 = [ "dep:zeroize" ]
+# ADR-0048 step 5: the V5 redaction payload and its SLH-DSA issuer signature
+# (`redaction_v5`).
+redaction-v5 = [ "redaction-v4", "slh-dsa" ]
 # Experimental crypto-agility envelope for sidecar signatures. This is not a
 # consensus or ledger-hash feature; callers opt in when they want typed
 # Ed25519/hybrid signature metadata around an already-domain-separated digest.
@@ -62,7 +65,7 @@ slh-dsa = [ "signature-envelope", "dep:slh-dsa" ]
 # protocol types into the guest would change that ImageID for no reason.
 trust-list = [  ]
 # ADR-0041 serde JSON *storage* representation for trust-list snapshots and
-# signed transition files (`trust_wire`). Split from `trust-list` so the base
+# signed transition files (`trust_wire_v2`). Split from `trust-list` so the base
 # feature keeps its no-dependency guarantee (offline verifiers can reproduce a
 # digest with nothing but BLAKE3), and serde stays out of any consumer that
 # only needs the protocol types.
@@ -142,6 +145,14 @@ name = "gen_redaction_v4_vectors"
 required-features = [ "redaction-v4" ]
 
 [[example]]
+name = "gen_redaction_v5_vectors"
+required-features = [ "redaction-v5" ]
+
+[[example]]
+name = "gen_redaction_v5_bundle_vectors"
+required-features = [ "redaction-v5" ]
+
+[[example]]
 name = "gen_snapshot_vectors"
 required-features = [ "snapshot" ]
 
@@ -168,6 +179,10 @@ required-features = [ "snapshot-tree", "slh-dsa" ]
 [[example]]
 name = "checkpoint_quorum_cost"
 required-features = [ "snapshot-tree", "slh-dsa" ]
+
+[[example]]
+name = "gen_trust_list_v2_vectors"
+required-features = [ "trust-list" ]
 
 [dev-dependencies]
 # Cross-implementation Poseidon parity test (R6-M1): light-poseidon is the

@@ -1875,8 +1875,6 @@ mod tests {
             id: Uuid::new_v4(),
             name: Some("test".to_owned()),
             onion_address: "abcd.onion".to_owned(),
-            bjj_pubkey_x: "1".to_owned(),
-            bjj_pubkey_y: "2".to_owned(),
             pq_public_key_hex: Some(s(&b["trusted_public_key"])),
             pq_key_id_hex: Some(s(&b["key_id"])),
             trust_status: "trusted".to_owned(),

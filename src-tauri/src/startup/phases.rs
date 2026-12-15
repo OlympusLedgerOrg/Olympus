@@ -183,6 +183,10 @@ pub(crate) async fn run_server_bringup(
         )));
         app_state.bjj_authority_pubkey = Some(br.bjj_authority_pubkey);
         app_state.credential_pq_key = br.credential_pq_key.clone();
+        app_state.redaction_pq_key = crate::bootstrap::resolve_redaction_pq_key(
+            crate::state::secret_bytes(&app_state.bjj_authority_key),
+        )
+        .await;
         // Resolve the Ed25519 redaction-bundle signing key:
         // explicit env key in production, else a stable
         // dev key derived from the (now-set) persisted BJJ

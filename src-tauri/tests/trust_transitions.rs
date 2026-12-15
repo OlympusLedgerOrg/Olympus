@@ -14,19 +14,21 @@
 //! the three trust tables — which no other test binary touches — rather than
 //! namespacing rows. Everything else in the shared database is left alone.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use olympus_crypto::signature_envelope::SlhDsaSigningKey;
+use olympus_crypto::trust_approval::{sign_trust_approval_v2, TrustApprovalKind};
 use olympus_crypto::trust_list::{
-    snapshot_digest, GenesisApprovalPolicy, RotationPolicy, RotationPolicyProfile,
-    TrustListSnapshotV1, TrustPubKey, TrustResolver, TrustRole, TrustTransitionKind,
-    TrustedIssuerEntry,
+    genesis_approval_message_v2, snapshot_digest_v2, trust_rotation_message_v2,
+    GenesisApprovalPolicy, PqPubKey, RotationPolicy, RotationPolicyProfile, TrustApprovalV2,
+    TrustListSnapshotV2, TrustRole, TrustTransitionKind, TrustedIssuerEntry,
+    TRUST_PQ_PUBLIC_KEY_LEN, TRUST_SNAPSHOT_FORMAT_VERSION_V2,
 };
-use olympus_crypto::trust_wire::{TrustApprovalWire, TrustTransitionFile};
-use olympus_tauri_lib::quorum::trust::{approve_trust_genesis, approve_trust_rotation};
-use olympus_tauri_lib::quorum::CollectedSignature;
+use olympus_crypto::trust_wire_v2::{TrustApprovalWireV2, TrustTransitionFileV2};
 use olympus_tauri_lib::trust::{
     accept_candidate, activate_transition, load_accepted_chain, reconcile_at_startup,
     stage_candidate, FreshnessLimit, TrustFreshnessConfig, TrustReconcileOutcome,
@@ -65,28 +67,59 @@ fn now() -> i64 {
     t0() + 2_000
 }
 
-fn trust_key_for(priv_key: &[u8; 32]) -> TrustPubKey {
-    use ark_ff::{BigInteger, PrimeField};
-    let pk = olympus_tauri_lib::zk::witness::baby_jubjub::BabyJubJubPubKey::from_private(priv_key)
-        .expect("pubkey");
-    let mut x = [0u8; 32];
-    let mut y = [0u8; 32];
-    x.copy_from_slice(&pk.x.into_bigint().to_bytes_be());
-    y.copy_from_slice(&pk.y.into_bigint().to_bytes_be());
-    TrustPubKey::new(x, y)
+/// Deterministic SLH-DSA-SHA2-256s key for a test seed, built once per seed
+/// because key generation is slow.
+fn signing_key(seed: &[u8; 32]) -> Arc<SlhDsaSigningKey> {
+    static KEYS: OnceLock<Mutex<HashMap<[u8; 32], Arc<SlhDsaSigningKey>>>> = OnceLock::new();
+    let mut keys = KEYS
+        .get_or_init(Default::default)
+        .lock()
+        .expect("key cache");
+    keys.entry(*seed)
+        .or_insert_with(|| {
+            let mut prf = *seed;
+            prf[0] ^= 0xA5;
+            let mut pk_seed = *seed;
+            pk_seed[0] ^= 0x5A;
+            Arc::new(SlhDsaSigningKey::from_seeds(seed, &prf, &pk_seed))
+        })
+        .clone()
 }
 
-fn sorted_keys(seeds: &[[u8; 32]]) -> Vec<TrustPubKey> {
+fn trust_key_for(seed: &[u8; 32]) -> PqPubKey {
+    let pk: [u8; TRUST_PQ_PUBLIC_KEY_LEN] = signing_key(seed)
+        .public_key_bytes()
+        .try_into()
+        .expect("64-byte public key");
+    PqPubKey::slh_dsa_sha2_256s(pk)
+}
+
+fn approve(seed: &[u8; 32], kind: TrustApprovalKind, message: &[u8; 32]) -> TrustApprovalV2 {
+    sign_trust_approval_v2(&signing_key(seed), kind, message, &[0x42; 32]).expect("sign")
+}
+
+/// The stored form of a set of approvals.
+fn approvals_json(approvals: &[TrustApprovalV2]) -> serde_json::Value {
+    serde_json::to_value(
+        approvals
+            .iter()
+            .map(TrustApprovalWireV2::from_approval)
+            .collect::<Vec<_>>(),
+    )
+    .expect("encode")
+}
+
+fn sorted_keys(seeds: &[[u8; 32]]) -> Vec<PqPubKey> {
     let mut keys: Vec<_> = seeds.iter().map(trust_key_for).collect();
     keys.sort_unstable();
     keys
 }
 
-fn base_snapshot(sequence: u64, previous: Option<[u8; 32]>) -> TrustListSnapshotV1 {
+fn base_snapshot(sequence: u64, previous: Option<[u8; 32]>) -> TrustListSnapshotV2 {
     let role = TrustRole::CredentialAuthority;
     let issued_at = t0() + (sequence as i64 - 1) * 1_000;
-    TrustListSnapshotV1 {
-        format_version: 1,
+    TrustListSnapshotV2 {
+        format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
         sequence,
         issued_at,
         expires_at: issued_at + 90_000,
@@ -111,17 +144,7 @@ fn base_snapshot(sequence: u64, previous: Option<[u8; 32]>) -> TrustListSnapshot
     }
 }
 
-fn approval_wire(sig: CollectedSignature) -> TrustApprovalWire {
-    TrustApprovalWire {
-        x: sig.signer.x,
-        y: sig.signer.y,
-        r8x: sig.r8x,
-        r8y: sig.r8y,
-        s: sig.s,
-    }
-}
-
-fn genesis_policy() -> GenesisApprovalPolicy {
+fn genesis_policy() -> GenesisApprovalPolicy<PqPubKey> {
     GenesisApprovalPolicy {
         profile: RotationPolicyProfile::Production,
         signers: sorted_keys(&[GEN1, GEN2]),
@@ -131,15 +154,16 @@ fn genesis_policy() -> GenesisApprovalPolicy {
 
 /// A fully signed genesis file. `mutate` runs before signing, so the
 /// approvals always cover the final snapshot body.
-fn genesis_file_with(mutate: impl FnOnce(&mut TrustListSnapshotV1)) -> TrustTransitionFile {
+fn genesis_file_with(mutate: impl FnOnce(&mut TrustListSnapshotV2)) -> TrustTransitionFileV2 {
     let mut snapshot = base_snapshot(1, None);
     mutate(&mut snapshot);
     let policy = genesis_policy();
+    let message = genesis_approval_message_v2(&snapshot, &policy);
     let approvals = [GEN1, GEN2]
         .iter()
-        .map(|key| approval_wire(approve_trust_genesis(key, &snapshot, &policy).expect("sign")))
+        .map(|key| approve(key, TrustApprovalKind::Genesis, &message))
         .collect();
-    TrustTransitionFile {
+    TrustTransitionFileV2 {
         kind: TrustTransitionKind::Genesis,
         snapshot,
         approvals,
@@ -148,7 +172,7 @@ fn genesis_file_with(mutate: impl FnOnce(&mut TrustListSnapshotV1)) -> TrustTran
     }
 }
 
-fn genesis_file() -> TrustTransitionFile {
+fn genesis_file() -> TrustTransitionFileV2 {
     genesis_file_with(|_| {})
 }
 
@@ -157,28 +181,25 @@ fn genesis_file() -> TrustTransitionFile {
 fn rotation_file(
     prev_sequence: u64,
     prev_digest: [u8; 32],
-    mutate: impl FnOnce(&mut TrustListSnapshotV1),
-) -> TrustTransitionFile {
+    mutate: impl FnOnce(&mut TrustListSnapshotV2),
+) -> TrustTransitionFileV2 {
     let mut snapshot = base_snapshot(prev_sequence + 1, Some(prev_digest));
     mutate(&mut snapshot);
-    let digest = snapshot_digest(&snapshot);
+    let digest = snapshot_digest_v2(&snapshot);
     let approvals = [ROT1, ROT2]
         .iter()
         .map(|key| {
-            approval_wire(
-                approve_trust_rotation(
-                    key,
-                    &prev_digest,
-                    &digest,
-                    prev_sequence,
-                    snapshot.sequence,
-                    snapshot.activation_at,
-                )
-                .expect("sign"),
-            )
+            let message = trust_rotation_message_v2(
+                &prev_digest,
+                &digest,
+                prev_sequence,
+                snapshot.sequence,
+                snapshot.activation_at,
+            );
+            approve(key, TrustApprovalKind::Rotation, &message)
         })
         .collect();
-    TrustTransitionFile {
+    TrustTransitionFileV2 {
         kind: TrustTransitionKind::Rotation,
         snapshot,
         approvals,
@@ -228,7 +249,10 @@ async fn genesis_stage_accept_reconcile_and_resolve() {
         .await
         .expect("stage genesis");
     assert_eq!(staged.next_sequence, 1);
-    assert_eq!(staged.next_snapshot_digest, snapshot_digest(&file.snapshot));
+    assert_eq!(
+        staged.next_snapshot_digest,
+        snapshot_digest_v2(&file.snapshot)
+    );
 
     let accepted = accept_candidate(&pool, staged.candidate_id, now(), &config, false)
         .await
@@ -438,7 +462,7 @@ async fn rollback_skip_wrong_predecessor_and_equivocation_are_rejected() {
     // the fixture clock's freshness window so the SEQUENCE check is what
     // fires, not the future-dated gate (`base_snapshot(4)` would otherwise
     // be issued 1 000 s ahead of `now()`).
-    let skipped = rotation_file(3, snapshot_digest(&rotation.snapshot), |s| {
+    let skipped = rotation_file(3, snapshot_digest_v2(&rotation.snapshot), |s| {
         s.issued_at = t0();
         s.expires_at = t0() + 90_000;
         s.activation_at = t0() + 1_600;
@@ -490,7 +514,7 @@ async fn rollback_skip_wrong_predecessor_and_equivocation_are_rejected() {
     );
 
     // Decreasing signed activation_at on an otherwise-valid successor.
-    let tip_digest = snapshot_digest(&rotation.snapshot);
+    let tip_digest = snapshot_digest_v2(&rotation.snapshot);
     let decreasing = rotation_file(2, tip_digest, |s| {
         s.issued_at = t0();
         s.expires_at = t0() + 90_000;
@@ -771,7 +795,7 @@ async fn accepted_chain_reconstructs_equal_to_what_was_accepted() {
     assert_eq!(chain.links.len(), 2);
     assert_eq!(chain.links[0].kind, TrustTransitionKind::Genesis);
     assert_eq!(chain.links[0].snapshot, genesis.snapshot);
-    assert_eq!(chain.links[0].digest, snapshot_digest(&genesis.snapshot));
+    assert_eq!(chain.links[0].digest, snapshot_digest_v2(&genesis.snapshot));
     assert_eq!(chain.links[1].kind, TrustTransitionKind::Rotation);
     assert_eq!(chain.links[1].snapshot, rotation.snapshot);
     assert_eq!(chain.links[1].previous_digest, Some(chain.links[0].digest));
@@ -785,7 +809,7 @@ async fn accepted_chain_reconstructs_equal_to_what_was_accepted() {
     sqlx::query(
         "UPDATE trust_transition_candidates SET approvals_json = $1 WHERE candidate_id = $2",
     )
-    .bind(serde_json::to_value(&genesis.approvals).expect("encode"))
+    .bind(approvals_json(&genesis.approvals))
     .bind(r.candidate_id)
     .execute(&pool)
     .await
@@ -809,7 +833,7 @@ async fn accepted_chain_reconstructs_equal_to_what_was_accepted() {
                 snapshot_json = jsonb_set(snapshot_json, '{activation_at}', '9999999999')
           WHERE candidate_id = $2",
     )
-    .bind(serde_json::to_value(&rotation.approvals).expect("encode"))
+    .bind(approvals_json(&rotation.approvals))
     .bind(r.candidate_id)
     .execute(&pool)
     .await
