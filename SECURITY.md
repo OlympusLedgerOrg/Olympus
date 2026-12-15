@@ -174,10 +174,10 @@ for signing shard headers. **This key must be protected with the following contr
    following the documented procedure in
    [docs/key-rotation.md](docs/key-rotation.md) (and immediately on suspected
    compromise), keeping the old public key trusted for verification of
-   historical roots. For BJJ issuer/SBT keys, historical acceptance is
-   configured through the trusted-issuer set
-   (`OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON`,
-   `src-tauri/src/api/trusted_issuers.rs`).
+   historical roots. For SBT/credential issuer keys (SLH-DSA), historical
+   acceptance is configured through the key-ID pins in
+   `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, whose optional validity windows
+   bound each key's issuing period.
 3. **Restrict process access** — Run the Olympus API in a container or VM with
    restricted process listing (`hidepid=2` for procfs) to prevent key extraction
    from `/proc/PID/environ`.
@@ -340,9 +340,11 @@ Authentication and authorization are enforced in
 `src-tauri/src/api/middleware/auth.rs`, not by a separate sequencer service (the
 Go sequencer and its `X-Sequencer-Token` were retired in v0.9.0).
 
-- **API keys** — Requests authenticate with an API key. Keys can be derived from
-  the Baby Jubjub authority key via `derive_api_key_from_bjj`; the bootstrap key
-  - initial API key are surfaced once on first launch.
+- **API keys** — Requests authenticate with an API key. Every key (epoch 2,
+  ADR-0048 step 6) is derived from a fresh random root secret that is wiped once
+  the key exists; only its hash is stored, so a key cannot be re-derived. The
+  bootstrap system key is surfaced once on first launch; further keys are
+  minted through the `x-admin-key`-gated `POST /admin/users/{user_id}/keys`.
 - **SBT-driven scopes** — Authorization is resolved from the caller's
   Soul-Bound Tokens. The `credential_type → scopes` mapping is **hardcoded and
   fail-closed**: an unknown credential type grants no scopes. Treat the mapping

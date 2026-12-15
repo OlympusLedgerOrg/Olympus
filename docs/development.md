@@ -42,9 +42,11 @@ The Tauri process:
 
 - Provisions a per-user data dir for `pg_embed` PostgreSQL
 - Applies sqlx migrations from `migrations/` on startup
-- Loads or generates the Baby Jubjub authority key (`OLYMPUS_BJJ_AUTHORITY_KEY`)
-- Derives the bootstrap API key from the BJJ key (`derive_api_key_from_bjj`)
-- Issues the bootstrap authority SBT
+- In development and test, loads or generates the 32-byte development seed
+  (`node_dev_seed`, migration `0082`) that unset dev keys derive from
+- Mints the bootstrap system API key once, from fresh randomness (it cannot be
+  re-derived)
+- Issues the bootstrap authority SBT when a credential SLH-DSA key resolves
 - Starts the embedded Axum HTTP server on `OLYMPUS_API_PORT` (default ephemeral)
 
 ## Useful commands
@@ -98,7 +100,6 @@ for the authoritative list. Common overrides:
 |---|---|
 | `OLYMPUS_API_PORT` | Pin the HTTP port (default: ephemeral; tests pin 3737) |
 | `OLYMPUS_DEV_SIGNING_KEY=true` | Auto-generate an Ed25519 dev key on startup |
-| `OLYMPUS_BJJ_AUTHORITY_KEY` | Persistent BJJ key (32-byte hex); auto-generated if absent |
 | `OLYMPUS_ENV=production` | Enforce the strict runtime-configuration checks; a failure exits with code 2 |
 | `DATABASE_URL` | Skip `pg_embed` and use this external PostgreSQL runtime role. Production requires `sslmode=verify-full`. |
 | `OLYMPUS_DATABASE_MIGRATION_URL` | Use the distinct maintenance role on the same external database; it hands its exclusive lifecycle lock to a shared migration-session hold, which closes only after the runtime pool has its own shared-lock keeper. Required in production. |
@@ -144,9 +145,10 @@ retained; do not create a new empty application schema for an upgrade.
 ## Working with SBTs and scopes
 
 The SBT-driven scope resolver in `src-tauri/src/api/middleware/auth.rs`
-unions the legacy `api_keys.scopes` column with scopes derived from
-active `key_credentials` rows joined via
-`holder_key = "bjj:{x}:{y}"`. The `credential_type → scopes` mapping is
+unions the legacy `api_keys.scopes` column with, for keys minted as SBT
+holders (the bootstrap system key and admin-minted keys), scopes derived
+from active `key_credentials` rows joined via
+`holder_key = "user:{user_id}"`. The `credential_type → scopes` mapping is
 hardcoded in `scopes_for_credential_type` and **fail-closed**: unknown
 types grant nothing.
 
@@ -157,7 +159,7 @@ To grant a holder press credentials end-to-end:
 curl -X POST http://127.0.0.1:$PORT/credentials \
   -H "X-API-Key: $ADMIN_KEY" -H "Content-Type: application/json" \
   -d '{
-    "holder_key": "bjj:'"$HOLDER_X"':'"$HOLDER_Y"'",
+    "holder_key": "user:'"$HOLDER_USER_ID"'",
     "credential_type": "press_credential",
     "details": {"outlet": "Example Press"}
   }'
