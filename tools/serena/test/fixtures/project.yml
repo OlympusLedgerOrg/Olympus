@@ -30,6 +30,7 @@ ignored_paths:
   - "app/public-ui/src/lib/pdfDocument.ts"
   - "app/public-ui/src/lib/redactionBinding.conformance.test.ts"
   - "app/public-ui/src/lib/redactionBinding.ts"
+  - "app/public-ui/src/lib/redactionBindingV5.conformance.test.ts"
   - "app/public-ui/src/lib/redactionGeometry.vectors.json"
   - "app/public-ui/src/lib/redactionHitTest.test.ts"
   - "app/public-ui/src/lib/redactionHitTest.ts"
