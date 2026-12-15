@@ -22,18 +22,14 @@ pretends to federate). To run it:
    cargo tauri build --features federation
    # or, for dev:  cargo tauri dev -- --features federation
    ```
-2. Persist a BJJ authority key (`OLYMPUS_BJJ_AUTHORITY_KEY`, or let bootstrap
-   generate one). It no longer signs checkpoints, but the node still derives
-   its bootstrap API key from it and a peer registration still carries its
-   public coordinates.
-3. Provision the checkpoint post-quantum key **before startup**. Wire v6
+2. Provision the checkpoint post-quantum key **before startup**. Wire v6
    checkpoints are signed with SLH-DSA-SHA2-256s alone and the receiver
    refuses anything else, so a node without this step cannot federate at all:
    - Write a persistent 128-byte raw FIPS 205 SHA2-256s **private** key to a
      file and set `OLYMPUS_CHECKPOINT_PQ_KEY_FILE` to its path. The anchor cron
      loads it once at startup; if it is missing or invalid the node logs
      `checkpoint production disabled` and emits no checkpoints rather than
-     signing under an ephemeral key. Keep it as carefully as the BJJ key — a
+     signing under an ephemeral key. Keep it like a root key — a
      regenerated key cannot re-sign history.
    - Incoming checkpoints are **not** trusted through an environment pin.
      Wire v6 verifies a peer's checkpoint only under the SLH-DSA key stored
@@ -60,7 +56,7 @@ pretends to federate). To run it:
      It is optional for a single node: without a matching pin, own rows
      verify under the local key loaded from the file above when its key ID
      matches.
-4. Set `OLYMPUS_FEDERATION_ENABLED=1`.
+3. Set `OLYMPUS_FEDERATION_ENABLED=1`.
 
 On startup `main.rs` then bootstraps the Tor hidden service
 (`tor::start_hidden_service`) and spawns the gossip loop (`gossip::spawn`).

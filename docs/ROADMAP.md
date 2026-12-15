@@ -50,10 +50,9 @@ review**.
   review of `crates/olympus-crypto`, `src-tauri/`, `proofs/`, and `verifiers/`,
   with remediations tracked as public PRs (see `SECURITY.md`).
 - ☐ **In-band key rotation and revocation.** Procedures live in
-  [docs/key-rotation.md](key-rotation.md). Landed: the authority-key
-  registry in `account_signing_keys` (migration 0056 — validity windows + identity-immutable
-  supersession via `OLYMPUS_AUTHORITY_ROTATION=confirm`), trusted
-  issuers loaded from that registry, per-row-pinned checkpoint-bundle export,
+  [docs/key-rotation.md](key-rotation.md). Landed: SLH-DSA credential and
+  checkpoint keys pinned by key ID with validity windows (the Baby Jubjub authority-key
+  registry of migration 0056 was retired by migration 0082), per-row-pinned checkpoint-bundle export,
   rotation integration tests, role-separated trust resolution (an
   ADR-0041 subset: `olympus-crypto` `TrustRole` grants per issuer entry,
   role-filtered at each verification site — full trust-list snapshots and

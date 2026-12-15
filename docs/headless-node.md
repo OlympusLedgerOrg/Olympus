@@ -64,11 +64,11 @@ were what was tested.
 
 ## Start the node
 
-The node must **not** run as root (PostgreSQL refuses to). Choose a stable
-32-byte BJJ authority key once and keep it:
+The node must **not** run as root (PostgreSQL refuses to). Choose an
+operator admin key once and keep it; it is how you mint API keys later:
 
 ```bash
-export OLYMPUS_BJJ_AUTHORITY_KEY=$(openssl rand -hex 32)   # store this like a root key
+export OLYMPUS_ADMIN_KEY=$(openssl rand -hex 32)   # store this like a root key
 export OLYMPUS_ENV=development      # must be explicit; see below
 export OLYMPUS_API_PORT=3737
 export OLYMPUS_DATA_DIR=$HOME/olympus-data
@@ -96,47 +96,45 @@ First boot took under a minute here, including the PostgreSQL download,
 
 Olympus treats an unset or unrecognised `OLYMPUS_ENV` as production-class for
 key handling, but this binary only *refuses* the literal `production`/`prod`.
-With `OLYMPUS_ENV` unset the node still booted and logged
-`new BJJ authority key generated — set OLYMPUS_BJJ_AUTHORITY_KEY env var to
-persist`. Set it explicitly so the behaviour is not accidental.
+Development is what lets the node fall back to keys derived from its
+development seed (below) instead of requiring each one to be provisioned. Set
+it explicitly so the behaviour is not accidental.
 
 ## Keys on first run
 
 ADR-0043 (local secret storage and recovery) is **Proposed, not implemented**:
 it leaves "what happens on headless first-run" as an open question. What the
-code actually does, observed:
+code does (`src-tauri/src/bootstrap.rs`; there is no Baby Jubjub authority key
+since migration `0082`):
 
-| Start | Observed |
-|---|---|
-| `OLYMPUS_BJJ_AUTHORITY_KEY` set, fresh data dir | Key loaded from env, system user + API key + authority SBT created. Restart with the same key: `authority SBT already exists`, data intact. |
-| Same data dir, **different** key | Process stays up and `/health` still says `ok`, but bootstrap fails: log says `derives to a different pubkey than the active authority` followed by a misleading `bootstrap did not run (no DB pool); auth will 503`. Ingest returned `503` (`OLYMPUS_REDACTION_BLIND_SECRET unavailable`). Rotation needs `OLYMPUS_AUTHORITY_ROTATION=confirm` per [`key-rotation.md`](key-rotation.md). |
-| No key set, `OLYMPUS_ENV=development`, fresh data dir | Key generated and stored in a **dev-mode database column**; OS keychain write failed (`No default store has been set`). Nothing prints the key. Not for anything you want to keep. |
+- **Development seed.** In development and test, bootstrap loads the 32-byte
+  `node_dev_seed` row, or generates and stores it on a fresh database. The
+  credential and redaction SLH-DSA keys, the Ed25519 ingest key and the
+  redaction blinding secret are derived from it when not set explicitly. It
+  lives in the database, so it survives restarts with the same data dir and
+  is gone with it. Not for anything you want to keep.
+- **Production** has no seed: set `OLYMPUS_INGEST_SIGNING_KEY`,
+  `OLYMPUS_REDACTION_BLIND_SECRET` and `OLYMPUS_ADMIN_KEY` (see
+  `.env.example`), plus the SLH-DSA key files you use.
+- `OLYMPUS_BJJ_AUTHORITY_KEY` and `OLYMPUS_AUTHORITY_ROTATION` are retired: if
+  set, bootstrap logs a warning and ignores them.
 
-So for any node you care about, supply `OLYMPUS_BJJ_AUTHORITY_KEY` yourself
-and back it up: losing it makes everything signed under it unverifiable
-(see the comments in `bootstrap.rs`). `AGENTS.md` also lists the persisted
-Ed25519 ingest key; this guide did not set `OLYMPUS_INGEST_SIGNING_KEY` or
-`OLYMPUS_REDACTION_BLIND_SECRET`, and did not check how they are resolved
-after a restart. Production requires both (see `.env.example`).
+### Get an API key
 
-### Get the API key
-
-The server does not print the bootstrap API key. It is derived from the BJJ
-key (`derive_api_key_from_bjj` in `src-tauri/src/api/middleware/auth.rs`):
-
-```text
-api_key = "oly_" + hex(BLAKE3("OLY:APIKEY:V1" || bjj_key_bytes))
-```
-
-Any BLAKE3 tool works. With only the CLI at hand, write the 45-byte preimage
-and use `olympus hash`:
+On a fresh database bootstrap mints a `system-bootstrap` API key from fresh
+randomness and stores only its hash. `olympus-server` does not print it (the
+desktop app shows it once), and it cannot be re-derived. Mint your own with
+the admin key instead; the system user is
+`00000000-0000-0000-0000-000000000001`:
 
 ```bash
-python3 -c "import os,sys; sys.stdout.buffer.write(b'OLY:APIKEY:V1'+bytes.fromhex(os.environ['OLYMPUS_BJJ_AUTHORITY_KEY']))" > pre.bin
-olympus hash pre.bin        # prints the 64-hex digest; the API key is oly_<digest>
+curl -sS -X POST http://127.0.0.1:3737/admin/users/00000000-0000-0000-0000-000000000001/keys \
+  -H "x-admin-key: $OLYMPUS_ADMIN_KEY" -H 'content-type: application/json' \
+  -d '{"name":"cli","scopes":["read","write"]}'
 ```
 
-Treat the result as a secret: it is the bootstrap system user's key.
+The response's `raw_key` (`oly_…`) is shown once. Treat it as a secret and
+export it as `OLY_API_KEY` for the steps below.
 
 ## Point the CLI at the node
 

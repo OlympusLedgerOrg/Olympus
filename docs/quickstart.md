@@ -67,10 +67,10 @@ changes. No circuit or ceremony setup is needed: Olympus left Groth16
 
 Before running in production, configure stable,
 independent 32-byte-hex values for both `OLYMPUS_INGEST_SIGNING_KEY` and
-`OLYMPUS_REDACTION_BLIND_SECRET` (alongside the persisted
-`OLYMPUS_BJJ_AUTHORITY_KEY`). The blind secret is required for object-redaction
-ingest and issuance; keeping it independent ensures a BJJ-key compromise cannot
-retroactively de-hide historical redactions. Then build with production mode
+`OLYMPUS_REDACTION_BLIND_SECRET`, plus `OLYMPUS_ADMIN_KEY`. The blind secret is
+required for object-redaction ingest and issuance; keeping it independent
+ensures compromise of another key cannot retroactively de-hide historical
+redactions. Then build with production mode
 explicit:
 
 **Bash / Zsh:**
@@ -147,8 +147,7 @@ even if an older record still lists the `admin` scope. No database reset is need
 ### Where `<bootstrap_key>` comes from
 
 On the very first launch against an empty database, bootstrap mints a non-admin
-system API key (an `oly_…` string) and shows it — together with the Baby Jubjub
-authority private key — in a one-shot "save these now" modal
+system API key (an `oly_…` string) and shows it in a one-shot "save this now" modal
 (`InitialSecretsModal`). That modal is the only place the raw key is ever
 displayed: the database stores just its BLAKE3 hash, and the key is
 deliberately never written to logs, stdout, or stderr.
@@ -166,19 +165,11 @@ So the modal is the one chance to copy the key. `curl` does not share the
 frontend's memory either way, so command-line checks always need the copied
 value.
 
-If you dismissed the modal without saving, the key is recoverable as long as you
-have the BJJ authority key hex (from that same modal, or pinned via
-`OLYMPUS_BJJ_AUTHORITY_KEY`) — it is a pure derivation, not a random secret:
+If you dismissed the modal without saving, the key is gone: it was minted from
+fresh randomness that is wiped once the key exists (ADR-0048 step 6), so
+nothing can re-derive it.
 
-```text
-bootstrap_key = "oly_" || hex( blake3( "OLY:APIKEY:V1" || bjj_private_key_bytes ) )
-```
-
-That is `derive_api_key_from_bjj` in
-[`src-tauri/src/api/middleware/auth.rs`](../src-tauri/src/api/middleware/auth.rs);
-recomputing it off the same 32 bytes always reproduces the same key.
-
-If both secrets are lost, mint a replacement through an account that still has
+Mint a replacement through an account that still has
 `admin` scope (`POST /admin/users/{user_id}/keys`), or set `OLYMPUS_ADMIN_KEY` and
 use the `x-admin-key` operator path — that env gate exists precisely so losing
 every database-backed admin key is recoverable. Re-bootstrapping is **not** the

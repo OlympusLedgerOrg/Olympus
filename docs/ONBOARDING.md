@@ -107,7 +107,7 @@ installer version is published.
 
 - `src-tauri/src/main.rs` — Tauri entry, IPC commands.
 - `src-tauri/src/server/mod.rs` — Axum router setup.
-- `src-tauri/src/state.rs` — `AppState` (pool, BJJ keys).
+- `src-tauri/src/state.rs` — `AppState` (pool, signing keys, development seed).
 - `src-tauri/src/api/middleware/auth.rs` — `AuthenticatedKey`, `RateLimit`, SBT-driven scope resolver.
 - `src-tauri/src/api/zk/` — `/zk/verify`, `/zk/prove` (scope-gated).
 - `src-tauri/src/api/credentials/` — Olympus-native SBTs (issue / list / revoke / verify).
@@ -116,7 +116,7 @@ installer version is published.
 
 `app/public-ui/` is a single SPA. API client lives in `app/public-ui/src/lib/api/` (split by domain, re-exported through `index.ts`); all hooks use the `getApiBase()` helper so the same code works in Tauri and standalone-Vite. Notable v0.9.x surfaces:
 
-- `InitialSecretsModal.tsx` — first-launch dialog that surfaces the API key + BJJ key once.
+- `InitialSecretsModal.tsx` — first-launch dialog that surfaces the system API key once.
 - `CredentialsPage.tsx` — SBT issue / list / revoke / verify.
 - `AdminUsersPage.tsx` — mint keys, edit scopes, promote roles.
 - `StartupErrorScreen.tsx` — production startup-error landing page.
@@ -133,7 +133,8 @@ its circuits, ceremony keys and setup scripts. What replaced each statement:
 - canonicalization: `canonicalization_receipt_inclusion` on `/zk/verify`, a
   fixed-image RISC Zero receipt composed with a signed BLAKE3 SMT membership
   proof;
-- quorums: the explicit BJJ signature set.
+- quorums: the explicit SLH-DSA approval set (`OLY:SBT:QUORUM:V3`,
+  `OLY:CHECKPOINT:QUORUM:V3`).
 
 Every retired identifier answers `410 Gone` with a pointer to its replacement.
 ADR-0030 had already removed `redaction_validity`; redaction uses a signed
@@ -169,7 +170,6 @@ Common `.env` variables (full list in [AGENTS.md](../AGENTS.md)):
 | `OLYMPUS_API_PORT` | HTTP port for the embedded Axum server (default ephemeral; contributor docs pin to 3737) |
 | `OLYMPUS_INGEST_SIGNING_KEY` | Persistent Ed25519 key (production) |
 | `OLYMPUS_DEV_SIGNING_KEY=true` | Dev auto-generation |
-| `OLYMPUS_BJJ_AUTHORITY_KEY` | Persistent Baby Jubjub authority key (32-byte hex) |
 | `OLYMPUS_ADMIN_KEY` | Required by `/key/admin/generate` and `/key/admin/reload-keys` (header `x-admin-key`) |
 | `OLYMPUS_ANCHOR_RFC3161_URL` | RFC 3161 TSA endpoint (enables RFC 3161 anchoring) |
 | `OLYMPUS_ANCHOR_REKOR_URL` | Sigstore Rekor URL (enables Rekor anchoring) |
