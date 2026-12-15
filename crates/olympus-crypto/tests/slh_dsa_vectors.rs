@@ -4,7 +4,8 @@
 #![cfg(feature = "slh-dsa")]
 
 use olympus_crypto::signature_envelope::{
-    signature_envelope_message, SignatureAlgorithm, SignatureEnvelopeV3, SLH_DSA_SHA2_256S_CONTEXT,
+    signature_envelope_message, SignatureAlgorithm, SignatureEnvelopeError, SignatureEnvelopeV3,
+    SignatureSuite, SLH_DSA_SHA2_256S_CONTEXT,
 };
 use serde_json::Value;
 use slh_dsa::{Sha2_256s, Signature, VerifyingKey};
@@ -74,5 +75,48 @@ fn hybrid_envelope_matches_the_shared_digest_and_verifies_both_legs() {
             SignatureAlgorithm::Ed25519,
             SignatureAlgorithm::SlhDsaSha2_256s
         ]
+    );
+}
+
+#[test]
+fn pq_only_envelope_matches_the_shared_digest_and_verifies_under_its_pin() {
+    let vectors = vectors();
+    let case = &vectors["pq_only"];
+    let mut wire = case["envelope"].clone();
+    wire["payload_digest"] = serde_json::json!(decode(&wire["payload_digest"]));
+    for component in wire["signatures"].as_array_mut().unwrap() {
+        component["public_key"] = serde_json::json!(decode(&component["public_key"]));
+        component["signature"] = serde_json::json!(decode(&component["signature"]));
+    }
+    let envelope: SignatureEnvelopeV3 = serde_json::from_value(wire).unwrap();
+    assert_eq!(envelope.suite, SignatureSuite::SlhDsaSha2_256s);
+    let suite = envelope.suite.descriptor();
+    assert_eq!(decode(&case["context"]), SLH_DSA_SHA2_256S_CONTEXT);
+    assert_eq!(
+        signature_envelope_message(
+            &envelope.domain_separator,
+            &envelope.payload_digest,
+            suite.suite,
+            &suite.algorithms,
+        )
+        .as_slice(),
+        decode(&case["message"])
+    );
+
+    let pinned = envelope.signatures[0].public_key.clone();
+    envelope.verify_slh_dsa_with_key(&pinned).unwrap();
+    let mut other = pinned.clone();
+    other[0] ^= 1;
+    assert_eq!(
+        envelope.verify_slh_dsa_with_key(&other),
+        Err(SignatureEnvelopeError::VerificationFailed(
+            SignatureAlgorithm::SlhDsaSha2_256s
+        ))
+    );
+    assert_eq!(
+        envelope.verify_classical(),
+        Err(SignatureEnvelopeError::MissingSignature(
+            SignatureAlgorithm::Ed25519
+        ))
     );
 }
