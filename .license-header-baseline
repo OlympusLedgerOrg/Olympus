@@ -222,7 +222,6 @@ scripts/setup-wsl.sh
 scripts/verify-release.ps1
 scripts/verify-release.sh
 src-tauri/build.rs
-src-tauri/examples/gen_checkpoint_quorum_vectors.rs
 src-tauri/examples/smt_node_depth_histogram.rs
 src-tauri/examples/smt_persistent_benchmark.rs
 src-tauri/examples/smt_read_stress_benchmark.rs
@@ -318,7 +317,6 @@ src-tauri/src/zk/field_validation.rs
 src-tauri/src/zk/mod.rs
 src-tauri/src/zk/pdf_describe.rs
 src-tauri/src/zk/pdf_objects.rs
-src-tauri/src/zk/poseidon.rs
 src-tauri/src/zk/proof.rs
 src-tauri/src/zk/segment.rs
 src-tauri/src/zk/segment/ooxml.rs
@@ -326,8 +324,6 @@ src-tauri/src/zk/segment/pdf_textrun.rs
 src-tauri/src/zk/segment/pdf_xref.rs
 src-tauri/src/zk/segment/text.rs
 src-tauri/src/zk/snapshot.rs
-src-tauri/src/zk/witness/baby_jubjub.rs
-src-tauri/src/zk/witness/mod.rs
 src-tauri/tests/api_admin_users.rs
 src-tauri/tests/api_cors_preflight.rs
 src-tauri/tests/api_db.rs

@@ -25,11 +25,9 @@ pub(crate) mod pdf_syntax;
 // content-stream word ranges that segmenter commits.
 #[cfg(feature = "textrun-segmenter")]
 pub(crate) mod pdf_word_boxes;
-pub mod poseidon;
 pub mod proof;
 // Format-agnostic redaction segment abstraction (ADR-0026 §2): the `Segmenter`
 // trait + `SegmentManifest` that generalise the PDF object scheme to text and
 // OOXML over the ADR-0030 variable-depth Poseidon redaction commitment.
 pub mod segment;
 pub mod snapshot;
-pub mod witness;
