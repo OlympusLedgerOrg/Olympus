@@ -36,8 +36,6 @@ ignored_paths:
   - "clients/python/native/"
   - "clients/python/src/olympus_manifest/hashing.py"
   - "clients/python/src/olympus_manifest/smt.py"
-  - "crates/babyjubjub-permissive/"
-  - "crates/light-poseidon/"
   - "crates/olympus-crypto/"
   - "crates/olympus-manifest/"
   - "proofs/"

@@ -10,8 +10,8 @@
 //!
 //! **V4 (ADR-0048 step 7).** These fixtures retain historical V4 signatures (BLAKE3
 //! leaves, hex blindings, `:V4` table and payload), so this generator writes
-//! them to their own file. `xml_word_vectors.json` is the frozen V3 fixture the
-//! V3 verifier paths still check; this generator no longer writes it.
+//! them to their own file. The frozen V3 fixture `xml_word_vectors.json` was
+//! deleted with the V3 verifier paths (ADR-0048 step 8).
 //!
 //! The point of this file is cross-language agreement, not the crypto: every
 //! case pins the **tokenizer** spans (start, end), the skeleton preimage, and
@@ -21,9 +21,8 @@
 //! a tokenizer drift is otherwise invisible until an honest bundle fails to
 //! verify.
 //!
-//! The bundles live here rather than in `redaction_vectors.json` because that
-//! generator is in `olympus-crypto`, which cannot import the `src-tauri`
-//! segmenter. They share the shipping producer's artifact transform; the
+//! The bundles are generated here rather than in `olympus-crypto` because that
+//! crate cannot import the `src-tauri` segmenter. They share the shipping producer's artifact transform; the
 //! fixture signer retains V4 so the existing vectors remain reproducible.
 
 use std::collections::HashSet;

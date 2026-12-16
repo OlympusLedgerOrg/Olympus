@@ -45,7 +45,7 @@ its fixed-width journal claim.
 
 The guest, the host-side prover and both verifiers are pinned to
 `risc0-zkvm 3.1.0` (`risc0-circuit-recursion` 4.1.0). The `olympus-crypto`
-0.9.0 build pins guest image ID `da539a8c…e359`. Receipts for the earlier
+0.11.0 build pins guest image ID `43fba4e7…0d12`. Receipts for the earlier
 images must be re-proven against the current guest.
 RISC Zero binds the succinct verifier parameters into verification: a receipt
 names the parameters digest it was produced under, and the verifier accepts
@@ -64,12 +64,13 @@ system configuration this verifier no longer accepts. The two digests in the
 message are what distinguish the two cases.
 
 Re-proving is the only remedy. The verifier never sees the source JSON, so a
-holder must keep the original source bytes and run the pinned prover again —
-the `host-tools` prover, or `POST /zk/prove` on a build with the `zkvm-prover`
-feature. Olympus persists neither the receipt nor its source
-(`canonicalizationReceipt` is a request payload), so there is no stored
-artifact to migrate or delete, and Olympus cannot re-prove on a holder's
-behalf.
+holder must keep the original source bytes and prove them again through
+`POST /zk/prove` on a build with the `zkvm-prover` feature (supported Linux or
+WSL2 tooling). The `host-tools` binary only measures cycles and proves the
+fixed fixture sample; it does not take a holder's source bytes. Olympus
+persists neither the receipt nor its source (`canonicalizationReceipt` is a
+request payload), so there is no stored artifact to migrate or delete, and
+Olympus cannot re-prove on a holder's behalf.
 
 There is no path that accepts both control roots. Letting a receipt's own
 parameters digest select its trust configuration would double the accepted

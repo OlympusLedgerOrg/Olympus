@@ -28,8 +28,6 @@ nothing failed when they drifted. They are now gated:
   `crates/olympus-crypto/tests/vector_conformance.rs`, Merkle/proof in the
   verifier test) and the whole file byte-pinned (see `proofs/README.md` for
   which fields are frozen legacy values).
-- `checkpoint_quorum_vectors.json` under `verifiers/test_vectors/` was already
-  gated by the Rust and JavaScript verifier suites.
 
 The existing golden files under `verifiers/test_vectors/` remain the source of
 truth for stage-specific vectors. The subdirectories here document where to

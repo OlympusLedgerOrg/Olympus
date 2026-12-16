@@ -14,9 +14,8 @@ Tauri 2 desktop binary
 ├── Axum server    — embedded HTTP API                     (src-tauri/src/server/, api/)
 ├── pg_embed       — embedded PostgreSQL                   (pg-embed-local/)
 ├── sqlx           — migrations + queries                  (migrations/)
-└── ZK runtime     — arkworks 0.6 (Baby Jubjub, Poseidon; no Groth16)
-                     RISC Zero receipt verification for canonicalization
-                     vendored light-poseidon 0.4 (arkworks 0.6 bump)
+└── ZK runtime     — RISC Zero receipt verification for canonicalization
+                     (no Groth16; Baby Jubjub and Poseidon retired, ADR-0048)
                                                            (src-tauri/src/zk/, proofs/)
 ```
 
@@ -133,7 +132,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 | BLAKE3 (domain-separated) | All ledger hashing, CD-HS-ST leaf/node hashes, global keys |
 | Ed25519 (ed25519-dalek) | Shard header signing, checkpoint roots |
 | SLH-DSA-SHA2-256s (FIPS 205) | The one signature on every checkpoint (ADR-0048 step 4); federation co-signatures and persistence-challenge answers by the same checkpoint key; credential signatures under a separate key (ADR-0048 step 3) |
-| Baby Jubjub + Poseidon (BN254) | API-key derivation and Pedersen credential commitments; Poseidon inside redaction (ADR-0030). No checkpoint, snapshot tree or credential signature uses them |
+| BN254 scalar field (arkworks) | Range checks on decimal field-element encodings that wire formats still carry, such as the redaction `recipient_id`. Baby Jubjub, Pedersen and Poseidon were retired in ADR-0048 step 8, and no code computes them. The persistence-challenge digest still binds a legacy `poseidon_root` decimal string as opaque ASCII |
 | RISC Zero 3.1.0 | Fixed-image canonicalization receipt, composed with a signed BLAKE3 SMT membership proof as `canonicalization_receipt_inclusion` (ADR-0045) |
 | Tor (arti-client 0.49) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
 | RFC 3161 | Accredited TSA receipts on every checkpoint (`anchoring/rfc3161.rs`) |
@@ -162,7 +161,6 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 │   └── src/anchoring/              RFC 3161 + Rekor + OpenTimestamps clients
 ├── crates/olympus-crypto/          shared crypto utilities (no PyO3)
 ├── crates/olympus-manifest/        dataset manifests (ADR-0027) + content-addressed commitments (RFC-0000 draft)
-├── crates/light-poseidon/          vendored upstream + arkworks 0.6 bump
 ├── clients/cli/                    standalone `olympus` dataset-manifest CLI
 ├── clients/python/                 verify-only Python SDK (`olympus-manifest`)
 ├── pg-embed-local/                 pg_embed fork with workspace-local patches

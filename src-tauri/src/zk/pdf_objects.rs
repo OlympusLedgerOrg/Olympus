@@ -1844,7 +1844,7 @@ mod tests {
     }
 
     /// The (objects → leaves → root) pipeline uses the shared
-    /// `olympus_crypto::redaction` hiding-leaf primitive and folds (ADR-0030 §1
+    /// `olympus_crypto::redaction_v4` hiding-leaf primitive and folds (ADR-0030 §1
     /// variable-depth) to the manifest root.
     #[test]
     fn leaves_match_shared_primitive_and_root_folds() {

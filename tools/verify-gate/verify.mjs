@@ -39,8 +39,6 @@ const RUST_PACKAGES = new Map([
   ["src-tauri", "olympus-desktop"],
   ["crates/olympus-crypto", "olympus-crypto"],
   ["crates/olympus-manifest", "olympus-manifest"],
-  ["crates/light-poseidon", "light-poseidon"],
-  ["crates/babyjubjub-permissive", "babyjubjub-permissive"],
 ]);
 
 const ROOT_MANIFESTS = new Set(["Cargo.toml", "Cargo.lock"]);

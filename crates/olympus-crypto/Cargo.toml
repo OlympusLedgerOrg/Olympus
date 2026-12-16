@@ -1,6 +1,6 @@
 [package]
 name = "olympus-crypto"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "Shared Olympus protocol crypto primitives"
 license = "Apache-2.0"
@@ -16,30 +16,14 @@ publish = false
 # canonicalization guest path-depends on this crate with `canonical`, so any
 # unconditional code changes its pinned, reproducibility-checked ELF/ImageID.
 persistence-challenge = [  ]
-# Pull in BN254 Poseidon for ZK-circuit commitment computation (e.g. redaction).
-poseidon = [ "dep:ark-bn254", "dep:ark-ff", "dep:num-bigint" ]
 # Canonical JSON (JCS / RFC 8785 + Olympus Decimal rules) for SBT commit digests.
 canonical = [ "dep:unicode-normalization" ]
 # Sparse Merkle Forest: per-shard 256-height SMT + existence/non-existence proofs.
 smt = [ "dep:serde" ]
-# Relying-party verification of the signed Poseidon ledger snapshot (zk::snapshot).
-# Uses BJJ EdDSA-Poseidon (the same authority key Olympus uses for SBTs and
-# federation checkpoints), not Ed25519, so a single trust anchor verifies all
-# internal ledger state.
-snapshot = [ "poseidon", "dep:serde", "dep:babyjubjub-permissive" ]
 # ADR-0048 step 4: the depth-20 snapshot tree over BLAKE3 (`snapshot_tree`).
 # Pulls no dependencies; off by default only to keep it out of the RISC Zero
 # canonicalization guest's pinned ELF/ImageID (see `trust-list` below).
 snapshot-tree = [  ]
-# Object-level redaction hiding-leaf commitment (ADR-0025/0026): Pedersen on
-# Baby Jubjub + Poseidon leaf. Shared by the in-process prover and both offline
-# verifiers so the leaf computation has one source of truth.
-redaction = [
-  "poseidon",
-  "dep:babyjubjub-permissive",
-  "dep:zeroize",
-  "redaction-v4",
-]
 # ADR-0048 step 7: the BLAKE3 redaction commitment and V4 bundle encoders
 # (`redaction_v4`). Off by default to keep it out of the RISC Zero
 # canonicalization guest's pinned ELF/ImageID (see `trust-list` below).
@@ -71,9 +55,10 @@ trust-list = [  ]
 # only needs the protocol types.
 trust-list-wire = [ "trust-list", "dep:serde" ]
 # Canonical container writers (traditional-xref PDF + Stored ZIP) shared by the
-# desktop redaction producer and `examples/gen_redaction_vectors.rs`, so the
-# conformance vectors are derived from production code rather than hand-matched
-# to it (audit V6 `I-01`, second route).
+# desktop redaction producer and its vector generator
+# (`src-tauri/examples/gen_redaction_format_vectors.rs`), so the conformance
+# vectors are derived from production code rather than hand-matched to it
+# (audit V6 `I-01`, second route).
 container = [ "dep:zip" ]
 
 [dependencies]
@@ -81,24 +66,11 @@ blake3 = "1"
 hex = "0.4"
 thiserror = "2"
 
-# Optional heavy deps — only compiled when the `poseidon` feature is enabled.
-# Pinned to match the workspace root Cargo.toml ark versions.
-ark-bn254 = { version = "=0.6.0", optional = true }
-ark-ff = { version = "=0.6.0", optional = true }
-num-bigint = { version = "0.4", optional = true }
 # Unicode NFC normalization for canonical JSON (matches src/canonical.rs + the
 # JS/Python reference implementations). Only compiled with the `canonical` feature.
 unicode-normalization = { version = "0.1", optional = true }
-# Serde derive for SMT / snapshot proof (de)serialization.
+# Serde derive for SMT proof and trust-list wire (de)serialization.
 serde = { version = "1", features = [ "derive" ], optional = true }
-# BJJ EdDSA-Poseidon verification for signed ledger snapshots. Only with the
-# `snapshot` feature. The in-repo, permissively licensed (Apache-2.0)
-# circomlib-compatible implementation — byte-for-byte compatible with the
-# iden3 reference, and the same crate src-tauri's signer uses, so signer and
-# verifier share scalar derivation + signature shape exactly. Replaced
-# `babyjubjub-rs` (transitive GPL-3.0 `poseidon-rs`); its point coordinates
-# are `ark_bn254::Fr`, so no iden3↔arkworks field bridge is needed.
-babyjubjub-permissive = { path = "../babyjubjub-permissive", optional = true }
 zeroize = { version = "1.8", optional = true }
 # Ed25519 verification/signing for the opt-in signature-envelope module.
 ed25519-dalek = { version = "3", features = [ "rand_core" ], optional = true }
@@ -137,10 +109,6 @@ name = "gen_sbt_pq_vectors"
 required-features = [ "slh-dsa" ]
 
 [[example]]
-name = "gen_redaction_vectors"
-required-features = [ "redaction", "container" ]
-
-[[example]]
 name = "gen_redaction_v4_vectors"
 required-features = [ "redaction-v4" ]
 
@@ -151,10 +119,6 @@ required-features = [ "redaction-v5" ]
 [[example]]
 name = "gen_redaction_v5_bundle_vectors"
 required-features = [ "redaction-v5" ]
-
-[[example]]
-name = "gen_snapshot_vectors"
-required-features = [ "snapshot" ]
 
 [[example]]
 name = "gen_snapshot_tree_vectors"
@@ -185,18 +149,5 @@ name = "gen_trust_list_v2_vectors"
 required-features = [ "trust-list" ]
 
 [dev-dependencies]
-# Cross-implementation Poseidon parity test (R6-M1): light-poseidon is the
-# implementation src-tauri's ZK layer uses; this crate's hand-rolled
-# `poseidon_hash` must agree with it byte-for-byte or the host generates
-# witnesses the circuit rejects. Dev-only; the test is gated behind `poseidon`.
-light-poseidon = { path = "../light-poseidon" }
-ark-bn254 = "=0.6.0"
-ark-ff = "=0.6.0"
-# Parse crates/light-poseidon/bn254_x5_seed.json in the seed-reproducibility
-# test (seed_reproduces_light_poseidon_parameters). Dev-only.
+# The vector tests and generators read and write the JSON fixtures. Dev-only.
 serde_json = "1"
-# `gen_redaction_vectors` (ADR-0030 V3) signs the bundle payload with a fixed
-# deterministic Ed25519 key and emits the verifying key + signatures into the
-# cross-language vectors. Dev-only (examples may use dev-dependencies); the
-# canonical encoders live in `src/redaction.rs` and are dep-free.
-ed25519-dalek = { version = "3", features = [ "rand_core" ] }

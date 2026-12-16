@@ -4,10 +4,12 @@
 //! ADR-0048 step 4: the ledger snapshot tree over BLAKE3, depth 32 since
 //! ADR-0050 (it was depth 20 when ADR-0048 introduced it).
 //!
-//! This replaces the depth-20 Poseidon append tree in `zk::snapshot` and
-//! [`crate::ledger_snapshot`]. Nothing produces or consumes it yet: this module
-//! only pins the byte layout and the fold/verify rules so every reader can be
-//! checked against one set of vectors before the producer switches.
+//! This replaces the depth-20 Poseidon append tree in `zk::snapshot` and the
+//! retired `ledger_snapshot` module. The desktop producer does not emit it yet.
+//! `checkpoint_v6` and `clients/cli`'s ledger-evidence check (`leaf_hash`)
+//! consume it, and this module pins the byte layout and the fold/verify rules
+//! so every reader can be checked against one set of vectors before the
+//! producer switches.
 //!
 //! ```text
 //! leaf           = BLAKE3("OLY:SNAP:LEAF:V1" || lp(content_hash) || lp(original_root))

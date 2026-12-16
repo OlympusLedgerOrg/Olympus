@@ -257,6 +257,15 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Removed
 
+- **Baby Jubjub, Pedersen and Poseidon (ADR-0048 step 8).** The vendored
+  `light-poseidon` and `babyjubjub-permissive` crates are deleted.
+  `olympus-crypto` 0.11.0 drops the `poseidon`, `snapshot` and `redaction`
+  features with their `poseidon`, `ledger_snapshot` and `redaction` (V3)
+  modules; the retired domain constants stay pinned. CI loses the
+  light-poseidon provenance and seed jobs, and the V3 redaction, snapshot,
+  xml-word, text-run, checkpoint-quorum and Baby Jubjub EdDSA vector files
+  are deleted with the Poseidon and Pedersen blocks of `vectors.json`.
+
 - **Format-1 (Baby Jubjub) trust lists (ADR-0041 amendment 1, A1.7).**
   `olympus-crypto` 0.9.0 drops `trust_list::TrustPubKey`,
   `TrustListSnapshotV1`, the `OLY:TRUST:*:V1` domains and their message and

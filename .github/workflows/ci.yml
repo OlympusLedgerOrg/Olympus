@@ -81,7 +81,6 @@ jobs:
               - 'clippy.toml'
               - 'fuzz/**'
               - 'verifiers/test_vectors/**'
-              - 'verifiers/javascript/rust_eddsa_vectors.json'
               - 'app/public-ui/src/lib/redactionGeometry.vectors.json'
               - '.github/actions/**'
               # Dev tooling that runs against the Rust build — broken hooks
@@ -105,8 +104,6 @@ jobs:
             crypto-fuzz:
               - 'fuzz/**'
               - 'crates/olympus-crypto/**'
-              - 'crates/light-poseidon/**'
-              - 'crates/babyjubjub-permissive/**'
             docs:
               - 'docs/adr/**'
               - 'scripts/check_adr_index.mjs'
@@ -471,8 +468,7 @@ jobs:
       #     findings) -- flags every `unsafe` block unconditionally. That is
       #     an audit-checklist item ("did you use unsafe, go look"), not a
       #     confirmed-bug pattern, and this codebase has legitimate unsafe in
-      #     vendored/patched crates (light-poseidon, babyjubjub-permissive)
-      #     and pg-embed's process handling. A blocking CI gate needs a
+      #     pg-embed's process handling. A blocking CI gate needs a
       #     pattern that's wrong when it fires, not a reminder to read code
       #     that's already been reviewed.
       #   * rust.lang.security.current-exe.current-exe -- fires on
@@ -566,7 +562,7 @@ jobs:
   # crates.io, so cargo-semver-checks' default "compare against last
   # published version" has nothing to compare against -- --baseline-rev
   # origin/main compares against the base branch instead. --all-features is
-  # required: this crate's ADR-0005 constants and SMT/canonical/poseidon API
+  # required: this crate's ADR-0005 constants and SMT/canonical/BLAKE3 API
   # sit behind feature flags, and without --all-features semver-checks would
   # only see the default-feature subset and miss a breaking change gated
   # behind e.g. `smt` or `canonical`.
@@ -706,11 +702,11 @@ jobs:
 
   # ── JavaScript reference verifier ────────────────────────────────────────────
   # Parity with the Rust verifier conformance job above. Without this the JS
-  # verifier's crypto deps (@noble/curves, @noble/hashes, circomlibjs,
+  # verifier's crypto deps (@noble/curves, @noble/hashes, @noble/post-quantum,
   # blake3-wasm) are only SBOM'd / npm-audited, never actually exercised — so a
   # Dependabot bump that breaks them at runtime can pass green (e.g. a
   # @noble/curves major that drops a subpath export). Run its full conformance
-  # suite (canonical-JSON 780-vector parity, BJJ vectors, checkpoint verify).
+  # suite (canonical-JSON 780-vector parity, SLH-DSA vectors, checkpoint verify).
   js-verifier:
     name: JS verifier conformance
     runs-on: ubuntu-latest
@@ -1438,63 +1434,6 @@ jobs:
             sleep "$delay"
           done
 
-  # ── Vendored light-poseidon provenance (audit L-20) ──────────────────────────
-  # Fails CI if `crates/light-poseidon` has drifted from the upstream pinned
-  # SHA outside the documented arkworks-version edits. See
-  # `crates/light-poseidon/PROVENANCE.md` for the re-vendor procedure.
-  light-poseidon-provenance:
-    name: light-poseidon provenance check
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # No job token in git config while this job runs PR-controlled
-          # code: scripts/check_light_poseidon_upstream.sh is PR-modifiable.
-          persist-credentials: false
-      - name: Verify vendored copy matches upstream pin
-        run: bash scripts/check_light_poseidon_upstream.sh
-
-  # ── light-poseidon seed reproducibility (L-20 companion) ─────────────────────
-  # Proves `crates/light-poseidon/bn254_x5_seed.json` (a compact ~0.6 MB seed,
-  # 4 little-endian u64 limbs per BN254 field element) reproduces the committed
-  # ~1.5 MB parameter table that L-20 pins to upstream — for every Circom width
-  # (t = 2..=13). Drives the test
-  # `olympus_crypto::poseidon::tests::seed_reproduces_light_poseidon_parameters`.
-  # Combined with the L-20 byte-for-byte check above, this transitively pins the
-  # seed to upstream so a drifting seed fails CI before any proof uses it.
-  light-poseidon-seed:
-    name: light-poseidon seed reproduces params
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # No job token in git config while this job runs PR-controlled
-          # code: `cargo nextest` builds and runs PR-controlled code.
-          persist-credentials: false
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
-        with:
-          toolchain: 1.95.0
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@37ba67210166984a515120020147f0b4ae3b8667 # nextest
-      - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: ". -> target"
-          # As in `pg-embed-lib`: registry only, no target/ (one small test).
-          cache-targets: false
-      - name: Verify seed reproduces the committed Poseidon parameters
-        run: cargo nextest run --locked --profile ci -p olympus-crypto --features poseidon seed_reproduces_light_poseidon_parameters
-
   # ── Vendored Sigstore trust root provenance ──────────────────────────────────
   # Fails CI if `src-tauri/vendor/sigstore/trusted_root.json` is no longer the
   # target Sigstore's TUF metadata publishes. That file supplies the Rekor log
@@ -2050,8 +1989,8 @@ jobs:
           done
 
       # `src-tauri` is only one workspace member. Run the library suites
-      # explicitly so olympus-manifest, olympus-crypto, light-poseidon, and
-      # babyjubjub-permissive are merge-gating rather than coverage-only.
+      # explicitly so olympus-manifest and olympus-crypto are merge-gating
+      # rather than coverage-only.
       - name: cargo nextest (non-desktop workspace libraries)
         run: cargo nextest run --locked --profile ci --workspace --exclude olympus-desktop --all-features
 
@@ -2065,17 +2004,13 @@ jobs:
             .ssmf_nonexistence_proof == $generated[0].ssmf_nonexistence_proof
           ' verifiers/test_vectors/vectors.json >/dev/null
 
-          cargo run --locked -p olympus-crypto --example gen_redaction_vectors --features redaction,container
-          cargo run --locked -p babyjubjub-permissive --example gen_rust_eddsa_vectors
           cargo run --locked -p olympus-manifest --example gen_dataset_proof_vectors \
             > verifiers/test_vectors/dataset_compact_proof_vectors.json
           cargo run --locked -p olympus-manifest --example gen_dataset_profile_vectors \
             > verifiers/test_vectors/dataset_profile_vectors.json
           git diff --exit-code -- \
             verifiers/test_vectors/dataset_compact_proof_vectors.json \
-            verifiers/test_vectors/dataset_profile_vectors.json \
-            verifiers/test_vectors/redaction_vectors.json \
-            verifiers/javascript/rust_eddsa_vectors.json
+            verifiers/test_vectors/dataset_profile_vectors.json
 
       # `--tests` runs both lib unit tests AND integration tests in
       # src-tauri/tests/. The embedded-Postgres binaries are excluded here and

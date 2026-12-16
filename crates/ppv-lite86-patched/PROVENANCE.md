@@ -15,10 +15,10 @@ fn shuffle3012(self) -> Self { unimplemented!() }
 ```
 
 The generic path is the one selected on **aarch64** (Apple Silicon). Olympus's
-`babyjubjub-permissive` crate uses `blake-hash` (the original BLAKE-512), which
-drives ppv-lite86's `u64x4` lane shuffles. So on Apple Silicon, any BLAKE-512
-call — including **Baby Jubjub key derivation and EdDSA signing** — panics with
-`not implemented`. On x86 the SIMD path is used and the bug is never reached,
+former `babyjubjub-permissive` crate used `blake-hash` (the original
+BLAKE-512), which drives ppv-lite86's `u64x4` lane shuffles. So on Apple
+Silicon, any BLAKE-512 call — including **Baby Jubjub key derivation and EdDSA
+signing** — panicked with `not implemented`. On x86 the SIMD path is used and the bug is never reached,
 which is why it went unnoticed (all development/CI was x86 until macОС CI was
 added).
 
@@ -49,11 +49,10 @@ Nothing else is modified. No new dependencies, no API changes.
 ## Correctness
 
 `generic::test::test_shuffle64_matches_simd_lane_order` pins the generic lane
-permutations directly. In addition,
-`crates/babyjubjub-permissive/src/eddsa.rs::blake512_cross_platform_known_answer`
-pins the BLAKE-512 digest of a fixed input. The expected value was computed on
-the proven-correct x86 SIMD path; `macos-ci.yml` runs the same test on Apple
-Silicon through this patched generic path, so a wrong shuffle fails CI on arm64.
+permutations directly. The BLAKE-512 known-answer test that also exercised
+this path on Apple Silicon went with `babyjubjub-permissive` (ADR-0048 step 8).
+`blake-hash` has left the dependency graph with it; `rand_chacha` still links
+this crate.
 
 ## Wiring
 
@@ -64,9 +63,10 @@ Silicon through this patched generic path, so a wrong shuffle fails CI on arm64.
 
 ## Retire when
 
-An upstream `ppv-lite86` release implements the generic `u64x4` shuffles. At
-that point, drop the `[patch]` entry, remove this directory, and delete the
-exclude line. Upstream tracking: cryptocorrosion/cryptocorrosion.
+An upstream `ppv-lite86` release implements the generic `u64x4` shuffles, or
+nothing in the dependency graph reaches the generic `u64x4` path. At that
+point, drop the `[patch]` entry, remove this directory, and delete the exclude
+line. Upstream tracking: cryptocorrosion/cryptocorrosion.
 
 Checked 2026-06-10: upstream 0.2.21 (latest) still leaves
 `u64x4_generic::shuffle1230` / `shuffle3012` as `unimplemented!()`
