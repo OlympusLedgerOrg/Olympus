@@ -154,6 +154,12 @@ const flipHex = (h, i) => {
 
 // Schema and encoding (exit 2).
 expectRejection(
+  "array that coerces to a superseded schema",
+  (t) => ({ ...t, schema: ["olympus-checkpoint-bundle/v8"] }),
+  MalformedBundle,
+  "unsupported bundle schema",
+);
+expectRejection(
   "v5 bundle refused as pre-BLAKE3",
   (t) => ({ ...t, schema: "olympus-checkpoint-bundle/v5" }),
   MalformedBundle,

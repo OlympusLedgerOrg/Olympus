@@ -9,6 +9,31 @@ use olympus_verifier::checkpoint_bundle::{
     parse_anchor_pin, verify_bundle_json, BundleError, BundleVerdict, WitnessOptions,
 };
 
+#[test]
+fn superseded_schema_refusal_requires_a_unique_schema_key() {
+    for (version, reason) in [
+        (8, "superseded_schema_v8"),
+        (7, "superseded_schema_v7"),
+        (6, "superseded_schema_v6"),
+    ] {
+        let single = format!(r#"{{"schema":"olympus-checkpoint-bundle/v{version}"}}"#);
+        let (verdict, _, witness) =
+            verify_bundle_json(&single, &[], None, WitnessOptions::default()).unwrap();
+        assert!(
+            matches!(verdict, BundleVerdict::Unanchored { reason: actual } if actual == reason)
+        );
+        assert_eq!(witness, "superseded");
+
+        let duplicate = format!(
+            r#"{{"schema":"olympus-checkpoint-bundle/v9","sch\u0065ma":"olympus-checkpoint-bundle/v{version}"}}"#
+        );
+        let error = verify_bundle_json(&duplicate, &[], None, WitnessOptions::default())
+            .expect_err("a repeated schema is malformed, not superseded");
+        assert!(matches!(&error, BundleError::Malformed(_)), "{error}");
+        assert!(error.to_string().contains("duplicate field"));
+    }
+}
+
 /// The witness pin a fixture case supplies, if any: an array of 128-hex
 /// trusted keys under `witness_pin` (or `witnesses` / `witness_keys`),
 /// or the pin-file shape `{"witnesses": [...]}`.

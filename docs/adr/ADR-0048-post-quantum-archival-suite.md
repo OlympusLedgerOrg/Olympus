@@ -599,7 +599,8 @@ is also the FIPS 205 context. Signing is hedged, with fresh OS randomness for
 every signature. A verifier resolves the key ID against its own pinned key
 set for that class and never trusts a key carried in the artifact. Existing
 Ed25519 artifacts stay verifiable as legacy and are labelled classical-only,
-as [Versions and rollback](#versions-and-rollback) requires.
+as [Versions and rollback](#versions-and-rollback) requires, except for the
+explicit pre-v1 checkpoint-bundle cutover in item 2.
 
 1. **Redaction bundles (V5).** The V4 segment table, signed payload and
    nullifier are unchanged except for the `:V5` payload domain
@@ -616,10 +617,12 @@ as [Versions and rollback](#versions-and-rollback) requires.
    (`checkpoint_v6::anchor_hash`), so the separate Ed25519 signature over
    `anchor_hash` (red-team C1, migration 0042) adds no authenticity that a
    post-quantum verifier relies on. Checkpoint bundle schema v9 drops the
-   `ed25519` block; pre-v1 hard cutover, no dual-acceptance window: v8/v7
+   `ed25519` block; pre-v1 hard cutover, no dual-acceptance window: v8/v7/v6
    bundles are refused by name as superseded schema (UNANCHORED class,
-   never VALID), not verified under the old rules. New checkpoints stop
-   writing the Ed25519 columns, and the columns stay for history. No
+   never VALID), not verified under the old rules. Retain the original
+   exported bytes, the matching historical verifier and its independent
+   trust inputs if a historical bundle still needs to be checked. New
+   checkpoints stop writing the Ed25519 columns, which stay for history. No
    Ed25519 anchor key is provisioned for this leg; an existing
    `anchor-ed25519.key` file is inert and is not auto-deleted. Federation
    acceptance carries no Ed25519 leg (wire v7 checkpoints verify under the

@@ -207,9 +207,11 @@ cargo run --release -- verify-canonicalization \
 # 3. Verify a checkpoint bundle with an independently trusted key and a
 #    pinned anchor. VALID (exit 0) requires --anchor to match the bundle's
 #    carried anchor and the consistency proof to fold from it; without a
-#    pin, or for a legacy v6 bundle, the verdict is UNANCHORED (exit 3),
-#    never VALID. signed_at_unix is claimed-time. A v8 bundle also carries
-#    witness-quorum evidence: add --witness-pin <witnesses.json> (your own
+#    pin, a verified v9 bundle is UNANCHORED (exit 3), never VALID.
+#    Superseded v8/v7/v6 also exit 3 but are refused without checking
+#    signatures (reason superseded_schema_v8/v7/v6; witness superseded).
+#    signed_at_unix is claimed-time. A v9 bundle carries optional witness
+#    evidence: add --witness-pin <witnesses.json> (your own
 #    trusted witness keys) for VALID_WITNESSED, and --require-witness to
 #    make an unsatisfied witness exit 3 instead of plain VALID.
 cd verifiers/javascript
@@ -390,8 +392,12 @@ predating the BLAKE3 snapshot tree.
 
 Consequence for rotation:
 
-- Re-exporting an unchanged checkpoint row produces a byte-identical
-  bundle.
+- A re-export is not a substitute for the originally delivered file. Even
+  with identical export options and witness state, v9 serializes the same
+  format-3 checkpoint differently from v8; the signed statement and
+  anchor hash can be unchanged while the exported bytes differ. If exact
+  bytes matter, preserve the original bundle, timestamp proofs, matching
+  verifier version, and independently obtained trust inputs.
 - After rotating the checkpoint SLH-DSA key, old checkpoints export
   only while the retired key stays pinned in
   `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` (labelled by its key ID). Pin

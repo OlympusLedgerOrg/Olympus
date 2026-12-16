@@ -606,6 +606,16 @@ async fn write_witnessed_exports(
     store_checkpoint_quorum_approvals_v3(&pool, row.id, &approvals)
         .await
         .unwrap();
+    // Exercise the real export and verify_own with neither legacy column set.
+    let cleared = sqlx::query(
+        "UPDATE own_checkpoints SET ed25519_pubkey_hex = NULL, ed25519_signature_hex = NULL WHERE id = $1",
+    )
+    .bind(row.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cleared.rows_affected(), 1);
+
     let app = checkpoint_bundle::router().with_state(AppState::new(Some(pool)));
     for (name, suffix) in [("anchored.json", "?anchor_size=2"), ("proofless.json", "")] {
         let request = Request::builder()
@@ -624,6 +634,9 @@ async fn write_witnessed_exports(
             "{}",
             String::from_utf8_lossy(&bytes)
         );
+        let bundle: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(bundle["schema"], "olympus-checkpoint-bundle/v9");
+        assert!(bundle.get("ed25519").is_none());
         fs::write(dir.join(name), &bytes).unwrap(); // exact HTTP body, no reserialization
     }
 }
@@ -666,7 +679,6 @@ async fn witnessed_export_matches_offline_clis() {
             "--nocapture",
         ])
         .env(EXPORT_DIR, &exports)
-        .env("OLYMPUS_ANCHOR_SIGN_KEY", hex::encode([42; 32]))
         .env("OLYMPUS_ADMIN_KEY", "checkpoint-test-admin")
         .env("OLYMPUS_CHECKPOINT_QUORUM_WITNESSES", hex::encode(member))
         .env("OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD", "2")

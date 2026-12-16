@@ -267,7 +267,7 @@ function parseBundle(bundle) {
   // Hard cutover (pre-v1, no dual-acceptance window): superseded
   // schemas are refused by name as UNANCHORED, exit 3 class, without
   // checking their cryptography under the superseded rules.
-  if (Object.hasOwn(SUPERSEDED_SCHEMAS, schema)) {
+  if (typeof schema === "string" && Object.hasOwn(SUPERSEDED_SCHEMAS, schema)) {
     return { superseded: { schema, reason: SUPERSEDED_SCHEMAS[schema] } };
   }
   if (schema !== SCHEMA) {

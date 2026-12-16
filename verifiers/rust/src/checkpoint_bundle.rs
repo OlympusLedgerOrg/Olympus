@@ -431,6 +431,15 @@ pub fn verify_bundle_json(
         _ => None,
     };
     if let Some(reason) = superseded_reason {
+        // Value retains only the last occurrence. A typed parse rejects
+        // repeated schema fields without requiring the old bundle shape.
+        #[derive(serde::Deserialize)]
+        struct SupersededSchemaProbe {
+            #[serde(rename = "schema")]
+            _schema: serde::de::IgnoredAny,
+        }
+        serde_json::from_str::<SupersededSchemaProbe>(text)
+            .map_err(|e| malformed(format!("bundle shape: {e}")))?;
         let lines = vec![format!(
             "UNANCHORED (superseded schema {schema}: refused by name, not verified \
              under superseded rules; witness superseded; {reason})"

@@ -96,9 +96,14 @@ while the checkpoint itself still needs its signature under the pin.
 - **Verdicts, identical in JS/Rust/Python:** VALID (exit 0) only with a
   pinned key and a pinned anchor exactly matching the carried anchor
   and a proof folding from that anchor, and the verdict names its
-  anchor. UNANCHORED (exit 3) when cryptography verifies but anchoring
-  is absent — no pin, no proof, or a legacy v6 bundle. INVALID
-  (exit 1) for failed checks. ADR-0051 refines the anchored verdict
+  anchor. For supported bundles, UNANCHORED (exit 3) means cryptography
+  verifies but anchoring is absent (no pin or no proof). After the v9
+  cutover, superseded v8/v7/v6 bundles also exit 3 with UNANCHORED,
+  but with reason `superseded_schema_v8`, `superseded_schema_v7`, or
+  `superseded_schema_v6` and witness status `superseded`. That is a format
+  refusal, not a signature check; do not infer authentication from the
+  verdict or exit code alone. INVALID (exit 1) is for failed checks.
+  ADR-0051 refines the anchored verdict
   with VALID_WITNESSED (exit 0) and WITNESS_UNSATISFIED (exit 3).
 - **Acceptance:** advancement requires a verifying consistency proof
   or the contiguous append witness. Any required quorum must also pass. The same
