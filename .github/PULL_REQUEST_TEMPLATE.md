@@ -27,11 +27,11 @@ part of the task, or apply the `scope-override` label and say why below.
 - [ ] Non-DB `cargo nextest`, shared-process embedded-Postgres `cargo test`, workspace doctests, and Clippy pass locally (prefer the `.githooks/pre-push` hook, which runs the canonical commands)
 - [ ] Frontend changes: `pnpm exec tsc -b` + `pnpm exec eslint . --max-warnings 0` pass **from inside** `app/public-ui` (`tsc -b` is what the build runs; without `--max-warnings 0` eslint exits 0 on warnings)
 
-**If this PR touches cryptographic code** (leaf/node hashing, SMT, Poseidon, canonicalization, signatures):
+**If this PR touches cryptographic code** (leaf/node hashing, SMT, canonicalization, signatures):
 
 - [ ] Domain constants come from `crates/olympus-crypto` — not redefined locally
 - [ ] Any leaf/SMT hash layout change updates `olympus-crypto`, both verifiers (`verifiers/rust`, `verifiers/javascript`), the `smt_leaves` schema, **and** regenerates the SSMF golden vectors (`cargo run -p olympus-crypto --example gen_ssmf_vectors --features smt`) in this same PR
 
 **If this PR adds or bumps dependencies:**
 
-- [ ] No GPL in the runtime graph (`cargo deny check bans licenses sources`); Baby Jubjub / Poseidon stay on the vendored permissive crates
+- [ ] No GPL in the runtime graph (`cargo deny check bans licenses sources`)
