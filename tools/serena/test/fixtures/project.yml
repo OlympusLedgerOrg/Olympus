@@ -16,7 +16,6 @@ ignored_paths:
   - "app/public-ui/src/lib/api/monitor.ts"
   - "app/public-ui/src/lib/api/redaction.ts"
   - "app/public-ui/src/lib/api/zk.ts"
-  - "app/public-ui/src/lib/babyJubjub.ts"
   - "app/public-ui/src/lib/blake3.test.ts"
   - "app/public-ui/src/lib/blake3.ts"
   - "app/public-ui/src/lib/canonicalJson.conformance.test.ts"

@@ -11,8 +11,8 @@ export default defineConfig({
     setupFiles: ["./src/setupTests.ts"],
     include: ["src/**/*.{test,spec}.{ts,tsx}"],
     // Vitest's 5s default is tuned for component tests, and this suite also
-    // contains real cryptographic work: a redaction-bundle verification folds
-    // every leaf through Poseidon and Pedersen, which runs in seconds on a
+    // contains real cryptographic work: a V5 redaction-bundle verification
+    // checks an SLH-DSA-SHA2-256s signature, which runs in seconds on a
     // developer machine and several times slower on a loaded CI runner. At 5s
     // those cases failed on the Windows runner while passing everywhere else —
     // a timeout that reports as a test failure but says nothing about the code.

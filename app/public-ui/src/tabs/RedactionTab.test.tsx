@@ -4,12 +4,13 @@ import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 import RedactionTab from "./RedactionTab";
 import { renderWithSkin } from "../__tests__/render";
-import type { V3Bundle } from "../lib/redactionBinding";
+import type { RedactionBundle } from "../lib/redactionBinding";
 
 type RedactionTabProps = ComponentProps<typeof RedactionTab>;
 
-function bundle(overrides: Partial<V3Bundle> = {}): V3Bundle {
+function bundle(overrides: Partial<RedactionBundle> = {}): RedactionBundle {
   return {
+    version: 4,
     original_root: "ab".repeat(32),
     format: "text-line",
     segment_count: 2,
@@ -20,7 +21,7 @@ function bundle(overrides: Partial<V3Bundle> = {}): V3Bundle {
         redacted: false,
         artifact_offset: 0,
         artifact_length: 4,
-        blinding_decimal: "7",
+        blinding_hex: "07".repeat(32),
       },
       {
         segment_id: 1,

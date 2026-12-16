@@ -109,11 +109,8 @@ export function RedactResult({
                   }}
                 >
                   <code style={{ color: `${purple}0.7)` }}>#{s.segment_id}</code>
-                  <code
-                    style={{ color: accent, wordBreak: "break-all" }}
-                    title={s.blinding_decimal}
-                  >
-                    {short(s.blinding_decimal ?? "")}
+                  <code style={{ color: accent, wordBreak: "break-all" }} title={s.blinding_hex}>
+                    {short(s.blinding_hex ?? "")}
                   </code>
                 </div>
               ))}

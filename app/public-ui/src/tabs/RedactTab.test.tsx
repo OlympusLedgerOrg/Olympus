@@ -103,6 +103,7 @@ function doneResult(redactedObjIds: number[]): RedactDocumentResponse {
   return {
     redactedBase64: "QUJD",
     bundle: {
+      version: 4,
       original_root: "cd".repeat(32),
       format: "pdf-object",
       segment_count: 3,
@@ -121,7 +122,7 @@ function doneResult(redactedObjIds: number[]): RedactDocumentResponse {
               redacted: false,
               artifact_offset: 0,
               artifact_length: 10,
-              blinding_decimal: "12345",
+              blinding_hex: "12".repeat(32),
             },
       ),
       nullifier: "ef".repeat(32),
@@ -345,6 +346,8 @@ describe("<RedactTab> (browser path)", () => {
     });
     renderWithSkin(<RedactTab hook={hook} />);
     expect(screen.getByText(/REVEALED_SEGMENTS/)).toBeInTheDocument();
+    // Each revealed segment shows its hex blinding (segments 1 and 3).
+    expect(screen.getAllByTitle("12".repeat(32))).toHaveLength(2);
     // Browser path shows the in-memory download button…
     fireEvent.click(screen.getByText("DOWNLOAD_REDACTED_FILE"));
     expect(hook.downloadRedacted).toHaveBeenCalled();

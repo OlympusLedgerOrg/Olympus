@@ -8,7 +8,7 @@ interface RecipientFieldProps {
   onChange: (value: string) => void;
 }
 
-/** Recipient public-key (field element, decimal) input. */
+/** Recipient ID (field element, decimal) input. */
 export function RecipientField({ recipientId, onChange }: RecipientFieldProps) {
   return (
     <div style={{ marginTop: "0.85rem" }}>
@@ -27,7 +27,7 @@ export function RecipientField({ recipientId, onChange }: RecipientFieldProps) {
           type="text"
           value={recipientId}
           onChange={(e) => onChange(e.target.value)}
-          placeholder="recipient BJJ pubkey X"
+          placeholder="recipient ID (decimal)"
           aria-label="Recipient ID"
           style={{ ...textInput(purple, accent), width: "100%" }}
         />

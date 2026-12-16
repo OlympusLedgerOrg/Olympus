@@ -26,8 +26,9 @@ function makeFile(name = "redacted.txt", content = "data") {
   return new File([content], name, { type: "text/plain" });
 }
 
-function v3Bundle(overrides: Record<string, unknown> = {}) {
+function v4Bundle(overrides: Record<string, unknown> = {}) {
   return {
+    version: 4,
     original_root: "ab".repeat(32),
     format: "text-line",
     segment_count: 2,
@@ -38,7 +39,7 @@ function v3Bundle(overrides: Record<string, unknown> = {}) {
         redacted: false,
         artifact_offset: 0,
         artifact_length: 4,
-        blinding_decimal: "7",
+        blinding_hex: "07".repeat(32),
       },
       {
         segment_id: 1,
@@ -56,7 +57,7 @@ function v3Bundle(overrides: Record<string, unknown> = {}) {
 
 const PQ_KEY_ID = "d9".repeat(32);
 
-/** V5 overrides for `v3Bundle`: V4 rows, an slh_dsa block, no Ed25519 signature. */
+/** V5 overrides for `v4Bundle`: an slh_dsa block, no Ed25519 signature. */
 function v5Overrides(): Record<string, unknown> {
   return {
     version: 5,
@@ -86,7 +87,7 @@ function v5Overrides(): Record<string, unknown> {
 }
 
 function makeBundleFile(overrides: Record<string, unknown> = {}, name = "bundle.json") {
-  return new File([JSON.stringify(v3Bundle(overrides))], name, { type: "application/json" });
+  return new File([JSON.stringify(v4Bundle(overrides))], name, { type: "application/json" });
 }
 
 beforeEach(() => {
@@ -280,6 +281,18 @@ describe("useRedactionAudit", () => {
       "text-line",
       [],
     );
+  });
+
+  it("rejects a retired V3 bundle, which states no version or 3", async () => {
+    for (const version of [undefined, 3]) {
+      const { result } = renderHook(() => useRedactionAudit());
+      await act(async () => {
+        await result.current.onBundleFile(makeBundleFile({ version }));
+      });
+      expect(result.current.stage).toBe("error");
+      expect(result.current.error).toMatch(/retired V3 redaction bundle/);
+      expect(result.current.parsed).toBeNull();
+    }
   });
 
   it("rejects a bundle stating an unknown version", async () => {
