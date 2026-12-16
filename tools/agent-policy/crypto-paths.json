@@ -3,8 +3,6 @@
   "paths": [
     "crates/olympus-crypto/",
     "crates/olympus-manifest/",
-    "crates/light-poseidon/",
-    "crates/babyjubjub-permissive/",
     "src-tauri/src/zk/",
     "src-tauri/src/smt/",
     "src-tauri/src/quorum/",

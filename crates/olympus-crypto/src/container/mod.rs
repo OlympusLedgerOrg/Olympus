@@ -15,8 +15,8 @@
 //! - `src-tauri`'s `zk::pdf_objects::rebuild_redacted` (traditional-xref PDFs),
 //! - `src-tauri`'s `zk::segment::pdf_xref::rebuild_traditional_with_spans`
 //!   (modern PDFs rebuilt down to a traditional xref), and
-//! - `olympus-crypto`'s own `examples/gen_redaction_vectors.rs`, which built the
-//!   conformance vectors both offline verifiers are tested against.
+//! - `olympus-crypto`'s own V3 vector generator (retired in ADR-0048 step 8),
+//!   which built the conformance vectors both offline verifiers were tested against.
 //!
 //! The three agreed only because their constants had been *updated to match*
 //! each other by hand. Audit V6 `I-01` recorded that as the root cause of

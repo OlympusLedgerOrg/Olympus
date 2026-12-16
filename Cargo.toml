@@ -9,8 +9,6 @@ members = [
   "src-tauri",
   "crates/olympus-crypto",
   "crates/olympus-manifest",
-  "crates/light-poseidon",
-  "crates/babyjubjub-permissive",
 ]
 exclude = [
   "verifiers/rust",
@@ -54,10 +52,11 @@ resolver = "2"
 [patch.crates-io]
 # ppv-lite86 0.2.20 leaves u64x4_generic::shuffle1230/shuffle3012 as
 # `unimplemented!()`, panicking ("not implemented") on the generic (non-x86)
-# path used by aarch64 — which breaks blake-hash/Blake-512 and thus BJJ keygen
-# on Apple Silicon. The vendored copy implements those two shuffles bit-exactly
-# via to_lanes/from_lanes. Byte-identical to upstream 0.2.20 otherwise. Drop
-# this patch once an upstream release implements the generic u64x4 shuffles.
+# path used by aarch64 — which broke blake-hash/Blake-512 and thus the retired
+# BJJ keygen on Apple Silicon. The vendored copy implements those two shuffles
+# bit-exactly via to_lanes/from_lanes. Byte-identical to upstream 0.2.20
+# otherwise. Drop this patch once an upstream release implements the generic
+# u64x4 shuffles, or nothing in the graph reaches that path.
 # See crates/ppv-lite86-patched/PROVENANCE.md.
 ppv-lite86 = { path = "crates/ppv-lite86-patched" }
 

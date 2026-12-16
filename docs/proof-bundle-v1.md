@@ -22,7 +22,8 @@ is intentionally independent of pretty-printed download formatting.
 
 The persisted `signature` is the BJJ EdDSA-Poseidon signature over the
 ledger-snapshot signing digest
-(`olympus_crypto::ledger_snapshot::signing_digest_v2`), which folds the snapshot
+(`signing_digest_v2` in `olympus_crypto::ledger_snapshot`, a module ADR-0048
+step 8 removed with Baby Jubjub and Poseidon), which folds the snapshot
 root (`merkle_root`), `tree.leaf_index`, `tree.tree_size`, `content_hash`,
 `original_root`, and the authority's `signed_at` timestamp. It is **not** a
 signature over the browser-generated `bundle_hash`. Everything else here —

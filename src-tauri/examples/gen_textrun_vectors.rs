@@ -9,14 +9,13 @@
 //!
 //! **V4 (ADR-0048 step 7).** These fixtures retain V4 signatures. The
 //! leaves, blindings and table use the shipping producer's artifact transform.
-//! `redaction_textrun_vectors.json` is the frozen V3 fixture the V3 verifier paths
-//! still check; this generator no longer writes it, because the segmenter now
-//! commits BLAKE3 leaves and could only produce a mixed-scheme V3 file.
+//! The frozen V3 fixture `redaction_textrun_vectors.json` was deleted with the V3
+//! verifier paths (ADR-0048 step 8).
 //!
-//! **Why this lives here and not beside the other redaction vectors.**
-//! `crates/olympus-crypto/examples/gen_redaction_vectors.rs` hand-builds every
-//! other format's fixture, which works because those artifacts are simple enough
-//! to write out by hand. It cannot work for `pdf-textrun`: the artifact is a
+//! **Why this lives here and not in `olympus-crypto`.** The retired V3 generator
+//! there hand-built every other format's fixture, which worked because those
+//! artifacts are simple enough to write out by hand. It cannot work for
+//! `pdf-textrun`: the artifact is a
 //! rebuilt traditional-xref PDF whose exact bytes come from the segmenter's
 //! re-emit, and the committed preimages include skeleton leaves whose encoding is
 //! the segmenter's own. A hand-written fixture would be a *second* implementation
@@ -31,10 +30,6 @@
 //! artifact transform, and everything it emits — artifact bytes, spans, leaves,
 //! skeleton preimages, blindings, signature — is whatever the producer actually
 //! produces. Both offline verifiers check themselves against it.
-//!
-//! Separate file rather than merging into `redaction_vectors.json` so there is no
-//! ordering hazard between the two generators: running one can never clobber the
-//! other's output.
 
 use std::collections::HashSet;
 

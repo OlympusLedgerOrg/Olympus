@@ -5,8 +5,8 @@
 # Maps the outgoing diff (origin/main...HEAD) onto the workspace dependency
 # graph and runs only the gates that diff can affect:
 #
-#   light-poseidon <- babyjubjub-permissive <- olympus-crypto <- olympus-desktop
-#                                              olympus-crypto <- olympus-manifest <- clients/cli
+#   olympus-crypto <- olympus-desktop
+#   olympus-crypto <- olympus-manifest <- clients/cli
 #   pg-embed-local <- olympus-desktop
 #
 # A change is gated in its own crate plus every dependent (downstream) crate;
@@ -107,7 +107,7 @@ fi
 
 # ── Map changed paths onto gates ─────────────────────────────────────────────
 # Booleans instead of associative arrays: macOS ships bash 3.2.
-IN_LP=0 IN_BJJ=0 IN_CRYPTO=0 IN_MANIFEST=0 IN_DESKTOP=0   # main-workspace members
+IN_CRYPTO=0 IN_MANIFEST=0 IN_DESKTOP=0   # main-workspace members
 FULL=$FULL_FALLBACK                           # unknown Rust → whole workspace
 GATE_PGE=0 GATE_VER_RUST=0 GATE_CLI=0 GATE_CTX_JSON=0
 NOTE_VER_JS=0 NOTE_PY=0 NOTE_ZKVM=0 NOTE_FUZZ=0
@@ -136,8 +136,6 @@ while IFS= read -r f; do
         # olympus-manifest sits downstream of the crypto family, and
         # clients/cli path-depends on manifest + crypto, so those changes
         # gate it too.
-        crates/light-poseidon/*)        IN_LP=1; IN_BJJ=1; IN_CRYPTO=1; IN_MANIFEST=1; IN_DESKTOP=1; GATE_CLI=1 ;;
-        crates/babyjubjub-permissive/*) IN_BJJ=1; IN_CRYPTO=1; IN_MANIFEST=1; IN_DESKTOP=1; GATE_CLI=1 ;;
         crates/olympus-crypto/*)        IN_CRYPTO=1; IN_MANIFEST=1; IN_DESKTOP=1; GATE_CLI=1 ;;
         crates/olympus-manifest/*)      IN_MANIFEST=1; GATE_CLI=1 ;;
         src-tauri/*)                    IN_DESKTOP=1 ;;
@@ -168,8 +166,6 @@ if [ "$FULL" = "1" ]; then
     SCOPE_DESC="full workspace"
     IN_DESKTOP=1
 else
-    [ "$IN_LP" = "1" ]       && SCOPE_ARGS+=(-p light-poseidon)
-    [ "$IN_BJJ" = "1" ]      && SCOPE_ARGS+=(-p babyjubjub-permissive)
     [ "$IN_CRYPTO" = "1" ]   && SCOPE_ARGS+=(-p olympus-crypto)
     [ "$IN_MANIFEST" = "1" ] && SCOPE_ARGS+=(-p olympus-manifest)
     [ "$IN_DESKTOP" = "1" ]  && SCOPE_ARGS+=(-p olympus-desktop)
@@ -275,7 +271,7 @@ if [ "$RUST_GATED" = "1" ]; then
     run_check "cargo nextest run ${SCOPE_DESC} (non-DB)" \
         cargo nextest run "${SCOPE_ARGS[@]}" -E "$EMBEDDED_POSTGRES_NEXTEST_FILTER"
 
-    # A bare `-p olympus-crypto` run silently skips the canonical/smt/poseidon
+    # A bare `-p olympus-crypto` run silently skips the canonical/smt/snapshot-tree
     # test modules (feature-gated; a green default-features run proves little).
     # CI's workspace --all-features job covers this; mirror it for the one
     # crate where it bites. olympus-crypto has no Windows-unlinkable features,

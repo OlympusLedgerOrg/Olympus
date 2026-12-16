@@ -46,7 +46,6 @@ reviews:
     - "!**/.claude/**"
     - "!**/src-tauri/gen/**" # tauri-generated schemas
     - "!**/verifiers/test_vectors/vectors.json" # golden vectors
-    - "!**/crates/light-poseidon/**" # vendored upstream
 
   # Per-path review priorities. CodeRabbit prepends these to the prompt when
   # reviewing a file matching the glob, so concerns are tuned to the actual
@@ -66,7 +65,7 @@ reviews:
           ADR-level change, not a routine one.
     - path: "crates/olympus-crypto/**"
       instructions: |
-        Parity-locked with `light-poseidon` and the JS verifier. Flag any
+        Parity-locked with the JS and Rust verifiers. Flag any
         change to:
         - Domain prefix constants (LEAF_PREFIX, NODE_PREFIX, EMPTY_LEAF_PREFIX,
           PEDERSEN_H_PREFIX, SBT_OPEN_PREFIX, SBT_COMMIT_BIND_PREFIX,
@@ -642,8 +641,6 @@ code_generation:
           bottom of each module. Mirror the existing style: small focused
           named functions, `assert!`/`assert_eq!`, and `#[should_panic]`
           for invariant guards (see `leaf_hash_rejects_non_32_byte_key`).
-          For Poseidon-touching changes, add a parity-vs-`light-poseidon`
-          test in the `poseidon::tests` module.
       - path: "src-tauri/src/zk/**"
         instructions: |
           Tests are colocated under `#[cfg(test)] mod tests`. For signature or

@@ -558,7 +558,7 @@ function validateCanonicalOoxmlCentralDirectory(artifact, centralStart, entries)
 //
 // A byte-exact port of src-tauri/src/zk/segment/pdf_textrun.rs and of the Rust
 // verifier's arm. Three implementations must agree on every byte; the vectors in
-// redaction_textrun_vectors.json come from the real producer, so a divergence
+// redaction_textrun_v4_vectors.json come from the real producer, so a divergence
 // here fails loudly rather than certifying a bundle the producer never made.
 
 const REDACTED_WORD_TOKEN = Buffer.from("REDACTED");

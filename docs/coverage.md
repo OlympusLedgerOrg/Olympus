@@ -10,7 +10,6 @@ The eventual goal is **≥85% line coverage per module**:
 
 - `src-tauri/` (excluding the `prover` feature path; see [Known limitations](#known-limitations))
 - `crates/olympus-crypto`
-- `crates/light-poseidon` (vendored — best-effort)
 - `app/public-ui/`
 
 Excluded by design:

@@ -1295,7 +1295,7 @@ fn pdf_textrun_spans(artifact: &[u8]) -> Result<Vec<ArtifactSpan>, RejectReason>
 // A byte-exact port of `src-tauri/src/zk/segment/xml_word.rs` and of the other
 // two verifiers' arms. Words are maximal runs of non-XML-whitespace bytes in
 // character data; markup is skipped and never tokenized. The signed vectors in
-// `verifiers/test_vectors/xml_word_vectors.json` come from the real producer, so
+// `verifiers/test_vectors/xml_word_v4_vectors.json` come from the real producer, so
 // a tokenizer divergence fails conformance instead of certifying a bundle the
 // producer never made.
 
@@ -1578,7 +1578,7 @@ fn validate_redacted_bytes(
     }
 }
 
-// ── table_hash / payload / nullifier (mirror olympus_crypto::redaction) ───────
+// ── table_hash / payload / nullifier (mirror olympus_crypto::redaction_v4) ────
 
 /// The segment-table digest. V5 keeps V4's table unchanged, so one domain
 /// serves both.

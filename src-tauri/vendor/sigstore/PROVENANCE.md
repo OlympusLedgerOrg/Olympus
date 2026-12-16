@@ -6,8 +6,8 @@ resolve the **Rekor transparency-log public key** that
 key's provenance is a reviewed artifact in this repository rather than a PEM
 transcribed into an environment variable by hand.
 
-Same posture as `proofs/vendor/circomlib` and `crates/light-poseidon`: pin the
-upstream artifact, record how it was obtained, and have CI report when the pin
+Same posture the retired `proofs/vendor/circomlib` and `crates/light-poseidon`
+took: pin the upstream artifact, record how it was obtained, and have CI report when the pin
 drifts.
 
 That report is **non-blocking**. The `sigstore trust root provenance check` job

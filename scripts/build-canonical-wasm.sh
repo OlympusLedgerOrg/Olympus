@@ -52,8 +52,7 @@ rm -rf "$build"
 mkdir -p "$build/crates"
 tar -C "$repo" --exclude=target -cf - \
   rust-toolchain.toml \
-  crates/olympus-canonical-wasm crates/olympus-crypto \
-  crates/babyjubjub-permissive crates/light-poseidon |
+  crates/olympus-canonical-wasm crates/olympus-crypto |
   tar -C "$build" -xf -
 
 export RUSTFLAGS="--remap-path-prefix=$build=/olympus --remap-path-prefix=$cargo_home=/cargo"

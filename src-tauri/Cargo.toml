@@ -66,7 +66,7 @@ textrun-segmenter = [  ]
 # both offline verifiers refused the tag BY NAME because their span-derivation
 # arms, and the signed bundles that prove them, had not landed. They have now,
 # against vectors generated from the real producer
-# (`verifiers/test_vectors/xml_word_vectors.json`).
+# (`verifiers/test_vectors/xml_word_v4_vectors.json`).
 #
 # Turning it on changes one thing: a UTF-8 `<?xml` upload commits at word
 # granularity instead of `text-line`, and only when the ingest call site can
@@ -122,12 +122,10 @@ serde_json = "1"
 axum = { version = "0.8", features = [ "multipart" ] }
 
 olympus-crypto = { path = "../crates/olympus-crypto", features = [
-  "poseidon",
   "canonical",
-  "snapshot",
   "snapshot-tree",
   "smt",
-  "redaction",
+  "redaction-v4",
   "signature-envelope",
   "trust-list",
   "trust-list-wire",
@@ -150,15 +148,10 @@ tokio = { version = "1", features = [
 ] }
 parking_lot = "0.12"
 
-# ── BN254 / Poseidon field arithmetic (in-process) ─────────────────────
-# All ark-* pinned to 0.6.x to match the workspace root and olympus-crypto.
-# light-poseidon is vendored as a workspace member at crates/light-poseidon/ —
-# the upstream 0.4.0 release is still pinned to ark-* 0.5, so the vendored copy
-# has its Cargo.toml bumped to 0.6.  The Poseidon hash output is byte-identical
-# (verified by the upstream doctest hash_bytes_be([[1;32], [2;32]]) == [13,84,…]).
+# ── BN254 field arithmetic (in-process) ────────────────────────────────
+# All ark-* pinned to 0.6.x to match the workspace root.
 ark-bn254 = "=0.6.0"
 ark-ff = "=0.6.0"
-light-poseidon = { path = "../crates/light-poseidon" }
 # Canonicalization receipts execute the exact Rust JCS/NFC/decimal parser in a
 # RISC Zero guest. `disable-dev-mode` is mandatory: production verification
 # must never honor RISC0_DEV_MODE or fake receipts.
@@ -166,13 +159,6 @@ risc0-zkvm = { version = "=3.1.0", default-features = false, features = [
   "std",
   "disable-dev-mode",
 ] }
-# Baby Jubjub EdDSA-Poseidon signer — in-repo, permissively licensed
-# (Apache-2.0) circomlib-compatible implementation. Replaces `babyjubjub-rs`
-# (whose transitive `poseidon-rs` dependency is GPL-3.0); the permissive crate
-# is byte-for-byte compatible with the iden3 reference, so existing SBT /
-# checkpoint signatures and persisted authority pubkeys remain valid. Point
-# coordinates are `ark_bn254::Fr`, so no iden3↔arkworks field bridge is needed.
-babyjubjub-permissive = { path = "../crates/babyjubjub-permissive" }
 color-eyre = "0.6"
 anyhow = "1"
 # Stream combinators used by the admin CSV export (`Body::from_stream`).

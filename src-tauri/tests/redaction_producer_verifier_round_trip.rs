@@ -7,10 +7,10 @@
 //! round-trip gate still does not exist". Until this file, nothing anywhere fed
 //! the output of the shipping redaction producer into
 //! `olympus_verifier::redaction::verify_bundle_v5`. The offline verifiers were
-//! exercised only against `verifiers/test_vectors/redaction_vectors.json`, which
-//! is emitted by `gen_redaction_vectors.rs` — a *second* implementation that
-//! hand-rolls its own containers and cannot call the real producer (the
-//! generator lives in `olympus-crypto`, which must not depend on `src-tauri`).
+//! exercised only against the V3 `redaction_vectors.json` fixture (retired in
+//! ADR-0048 step 8), which a generator in `olympus-crypto` emitted — a *second*
+//! implementation that hand-rolled its own containers and could not call the
+//! real producer, because `olympus-crypto` must not depend on `src-tauri`.
 //!
 //! Vectors built that way can only ever prove `verifier == generator`. They
 //! cannot prove `verifier == producer`, and the gap is not hypothetical: audit

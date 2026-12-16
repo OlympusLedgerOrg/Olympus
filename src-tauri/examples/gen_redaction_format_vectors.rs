@@ -17,7 +17,7 @@
 //! seed so the file is byte-identical on every run;
 //! `olympus-crypto`'s `gen_redaction_v5_bundle_vectors` re-signs these bundles
 //! as V5, which is what the offline verifiers check. The old V3 fixtures for
-//! these formats (`redaction_vectors.json`) can then retire with the V3 paths.
+//! these formats retired with the V3 paths (ADR-0048 step 8).
 
 use std::collections::HashSet;
 

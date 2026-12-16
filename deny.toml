@@ -71,10 +71,9 @@ license-files = [ { path = "LICENSE", hash = 0xbd0eed23 } ]
 # GPL is banned outright (see the allow-list above).
 #
 # Removed: the former `poseidon-rs` (GPL-3.0) carve-out. It was pulled in
-# transitively by `babyjubjub-rs = "0.0.11"`. Olympus replaced `babyjubjub-rs`
-# with the in-repo permissive `crates/babyjubjub-permissive` (Apache-2.0, built
-# on the vendored `light-poseidon`), so neither `babyjubjub-rs` nor its
-# transitive `poseidon-rs` is in the dependency graph any more and the
+# transitively by `babyjubjub-rs = "0.0.11"`, which Olympus replaced with an
+# in-repo permissive crate; ADR-0048 step 8 then retired Baby Jubjub and
+# Poseidon altogether, so neither crate is in the dependency graph and the
 # exception is no longer needed. See THIRD_PARTY_LICENSES.md.
 
 # ---------------------------------------------------------------------------

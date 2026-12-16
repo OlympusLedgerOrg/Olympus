@@ -15,13 +15,13 @@ exists for human review of the *categories* of obligation we are subject to.
 
 | Class | Examples | Where it lives | Obligation | Status |
 |---|---|---|---|---|
-| Apache-2.0 / MIT / BSD-3-Clause | tauri, axum, sqlx, tokio, serde, blake3, arkworks (`ark-bn254`, `ark-ff`, `ark-ec`), RISC Zero (`risc0-zkvm`), light-poseidon, reqwest, hyper, react, vite, tailwindcss, react-query, vitest | Statically linked into the desktop binary and frontend bundle | Attribution + bundle license text | Bundled under `LICENSES/` in the installer |
+| Apache-2.0 / MIT / BSD-3-Clause | tauri, axum, sqlx, tokio, serde, blake3, arkworks (`ark-bn254`, `ark-ff`, `ark-ec`), RISC Zero (`risc0-zkvm`), reqwest, hyper, react, vite, tailwindcss, react-query, vitest | Statically linked into the desktop binary and frontend bundle | Attribution + bundle license text | Bundled under `LICENSES/` in the installer |
 | PostgreSQL License | Embedded PostgreSQL (via `pg_embed`) | Bundled binary, executed at runtime | Attribution | Bundled under `LICENSES/` |
 | OFL-1.1 (SIL Open Font License) | The 18 web font families of the UI type system — Orbitron, Audiowide, Rajdhani, Oxanium, Exo 2, Michroma, Share Tech Mono, IBM Plex Mono, IBM Plex Sans, JetBrains Mono, Space Mono, Roboto Mono, VT323, Press Start 2P, Silkscreen, Pixelify Sans, DotGothic16, Inter | `app/public-ui/public/fonts/` — 92 `.woff2` files copied verbatim into the frontend bundle | Retain the copyright and licence notice with the fonts; the fonts may not be sold on their own | Satisfied. Licence classification and the per-family copyright notices are read from name IDs 14 and 0 of each shipped binary — not from memory — and recorded in [app/public-ui/public/fonts/PROVENANCE.md](app/public-ui/public/fonts/PROVENANCE.md) with per-file SHA-256 digests. [LICENSES/LICENSE-OFL-1.1](LICENSES/LICENSE-OFL-1.1) carries the notices plus the full licence text, and ships in every installer via the `../LICENSES/*` entry in `bundle.resources` |
 | LGPL-2.1-or-later | GLib, GTK-rs, WebKitGTK bindings (Linux Tauri stack) | Dynamically linked from Tauri on Linux | User must be able to substitute the LGPL component | Satisfied by dynamic linking |
 | NCSA (University of Illinois/NCSA Open Source License) | `libfuzzer-sys` (via the `fuzz/` and `verifiers/rust/fuzz/` harnesses) | **Dev-only.** Fuzz harnesses are never built into a release; zero occurrences in the shipped workspace lock. | Attribution if distributed — not distributed | Allowed in `deny.toml` so the two fuzz Cargo trees can be gated by the policy at all (they previously were not checked). Permissive, OSI-approved, FSF-free |
 | ~~GPL-3.0 (iden3 ZK toolchain)~~ — **removed** | ~~`circom`, `snarkjs`, `circomlib`~~ | Build-time only in earlier releases; deleted with the Groth16 stack (ADR-0045 step 7) | None | See the historical note below |
-| ~~GPL-3.0 (transitive runtime)~~ — **removed** | ~~`poseidon-rs@0.0.8` via `babyjubjub-rs@0.0.11`~~ | No longer in the dependency graph | None | Replaced by the in-repo permissive `crates/babyjubjub-permissive`; `deny.toml` exception deleted. See "Resolved GPL-3.0 exception" below |
+| ~~GPL-3.0 (transitive runtime)~~ — **removed** | ~~`poseidon-rs@0.0.8` via `babyjubjub-rs@0.0.11`~~ | No longer in the dependency graph | None | Replaced by an in-repo permissive crate, itself retired in ADR-0048 step 8; `deny.toml` exception deleted. See "Resolved GPL-3.0 exception" below |
 
 ## Note on iden3 / GPL-3.0 circuit templates (historical)
 
@@ -49,20 +49,16 @@ for the library. No court has tested this framing.
 
 Olympus previously linked one GPL-3.0 crate transitively: `poseidon-rs@0.0.8`,
 pulled in by `babyjubjub-rs@0.0.11`. Olympus code never called it — the
-Poseidon hot path uses the vendored permissive
-[crates/light-poseidon/](crates/light-poseidon/) (Apache-2.0) — but
-`poseidon-rs` was statically linked because `babyjubjub-rs` depended on it.
+Poseidon hot path used a vendored permissive `light-poseidon` (Apache-2.0) —
+but `poseidon-rs` was statically linked because `babyjubjub-rs` depended on it.
 
 **This is now fixed.** `babyjubjub-rs` was replaced everywhere it was used
 (the desktop EdDSA signer/verifier in `src-tauri/src/zk/`, the Pedersen
 generators, and the relying-party snapshot verifier in
-`crates/olympus-crypto/`) by the in-repo, permissively licensed
-[crates/babyjubjub-permissive/](crates/babyjubjub-permissive/) (Apache-2.0),
-which is built on `ark-ed-on-bn254`-style arkworks primitives + the vendored
-`light-poseidon`. It is byte-for-byte compatible with the iden3 reference —
-guarded by frozen parity vectors in
-`crates/babyjubjub-permissive/tests/` — so existing SBT / federation
-checkpoint signatures and persisted authority pubkeys remain valid.
+`crates/olympus-crypto/`) by an in-repo, permissively licensed
+`babyjubjub-permissive` crate (Apache-2.0), built on `ark-ed-on-bn254`-style
+arkworks primitives + the vendored `light-poseidon`. ADR-0048 step 8 later
+retired Baby Jubjub and Poseidon, and removed both crates.
 
 With `babyjubjub-rs` gone, its transitive `poseidon-rs` is no longer in the
 dependency graph, and the narrow `deny.toml` exception was deleted. GPL-3.0

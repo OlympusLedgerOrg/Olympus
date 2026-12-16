@@ -69,7 +69,7 @@ area resolves to that default owner; the granular rows describe where
 
 | Area | Paths | Notes |
 |------|-------|-------|
-| Shared crypto | `crates/olympus-crypto/`, `crates/light-poseidon/`, `crates/babyjubjub-permissive/` | Hash/SMT/Poseidon invariants — changes are migration-class (see `AGENTS.md` → Critical Invariants). |
+| Shared crypto | `crates/olympus-crypto/` | Hash/SMT/signature invariants — changes are migration-class (see `AGENTS.md` → Critical Invariants). |
 | ZK / circuits | `proofs/`, `src-tauri/src/zk/` | Circuit + ceremony changes require an ADR and a manifest regeneration. |
 | Backend / API | `src-tauri/src/` | Axum routes, auth, anchoring, federation, embedded DB. |
 | Frontend | `app/public-ui/` | React + TypeScript UI. |

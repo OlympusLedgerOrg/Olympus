@@ -991,28 +991,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "babyjubjub-permissive"
-version = "0.1.0"
-dependencies = [
- "ark-bn254 0.6.0",
- "ark-ec 0.6.0",
- "ark-ff 0.6.0",
- "ark-std 0.6.0",
- "blake-hash",
- "blake3",
- "crypto-bigint",
- "hex",
- "light-poseidon",
- "num-bigint 0.4.8",
- "proptest",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "subtle",
- "zeroize",
-]
-
-[[package]]
 name = "backtrace"
 version = "0.3.76"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1096,10 +1074,6 @@ name = "bit-vec"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
-dependencies = [
- "borsh",
- "serde",
-]
 
 [[package]]
 name = "bitflags"
@@ -1126,17 +1100,6 @@ dependencies = [
  "radium",
  "tap",
  "wyz",
-]
-
-[[package]]
-name = "blake-hash"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94d1988118c887f61418940e322d574e8a2dd67165f1f1556eaae22e4019c6af"
-dependencies = [
- "block-buffer 0.9.0",
- "digest 0.9.0",
- "ppv-lite86",
 ]
 
 [[package]]
@@ -1177,15 +1140,6 @@ name = "block"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d8c1fef690941d3e7788d328517591fecc684c084084702d6ff1641e993699a"
-
-[[package]]
-name = "block-buffer"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4152116fd6e9dadb291ae18fc1ec3575ed6d84c29642d97890f4b4a3417297e4"
-dependencies = [
- "generic-array",
-]
 
 [[package]]
 name = "block-buffer"
@@ -1244,7 +1198,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a88b7ea17d208c4193f2c1e6de3c35fe71f98c96982d5ced308bdcc749ff6e1f"
 dependencies = [
  "borsh-derive",
- "bytes",
  "cfg_aliases",
 ]
 
@@ -2403,15 +2356,6 @@ dependencies = [
  "rustc_version",
  "syn 2.0.117",
  "unicode-xid",
-]
-
-[[package]]
-name = "digest"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3dd60d1080a57a05ab032377049e0591415d2b31afd7028356dbf3cc6dcb066"
-dependencies = [
- "generic-array",
 ]
 
 [[package]]
@@ -4883,16 +4827,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "light-poseidon"
-version = "0.4.0"
-dependencies = [
- "ark-bn254 0.6.0",
- "ark-ff 0.6.0",
- "num-bigint 0.4.8",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5779,14 +5713,9 @@ dependencies = [
 name = "olympus-crypto"
 version = "0.10.0"
 dependencies = [
- "ark-bn254 0.6.0",
- "ark-ff 0.6.0",
- "babyjubjub-permissive",
  "blake3",
  "ed25519-dalek",
  "hex",
- "light-poseidon",
- "num-bigint 0.4.8",
  "serde",
  "serde_json",
  "slh-dsa",
@@ -5806,7 +5735,6 @@ dependencies = [
  "arti-client",
  "async-stream",
  "axum",
- "babyjubjub-permissive",
  "base64 0.23.1",
  "blake3",
  "chrono",
@@ -5824,7 +5752,6 @@ dependencies = [
  "hyper-util",
  "keyring",
  "libc",
- "light-poseidon",
  "num-bigint 0.4.8",
  "olympus-crypto",
  "olympus-verifier",
@@ -6504,17 +6431,12 @@ version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
 dependencies = [
- "bit-set",
- "bit-vec 0.10.2",
  "bitflags 2.13.0",
  "chacha20",
  "core_detect",
  "num-traits",
  "rand 0.10.4",
  "rand_xorshift",
- "regex-syntax",
- "rusty-fork",
- "tempfile",
  "unarray",
 ]
 
@@ -6581,12 +6503,6 @@ dependencies = [
  "web-sys",
  "winapi",
 ]
-
-[[package]]
-name = "quick-error"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
 
 [[package]]
 name = "quick-xml"
@@ -7611,18 +7527,6 @@ name = "rustversion"
 version = "1.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
-
-[[package]]
-name = "rusty-fork"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2"
-dependencies = [
- "fnv",
- "quick-error",
- "tempfile",
- "wait-timeout",
-]
 
 [[package]]
 name = "ruzstd"
@@ -11122,15 +11026,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
- "libc",
-]
-
-[[package]]
-name = "wait-timeout"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
-dependencies = [
  "libc",
 ]
 

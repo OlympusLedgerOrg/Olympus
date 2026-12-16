@@ -4,11 +4,17 @@
 //! tags that must stay identical across the Python extension, the Go-facing
 //! Rust sidecar, and verifiers.
 //!
-//! Optional feature `poseidon`: BN254 Poseidon for ZK-circuit commitments.
+//! Optional feature `smt`: the per-shard sparse Merkle tree and its proofs.
 //! Optional feature `canonical`: JCS / RFC 8785 canonical JSON for SBT digests.
 
-#[cfg(feature = "poseidon")]
-pub mod poseidon;
+// ADR-0048 step 8 removed the `poseidon`, `snapshot` and `redaction`
+// features: BN254 Poseidon, the Baby Jubjub-signed Poseidon ledger snapshot
+// and the V3 redaction leaf (Pedersen on Baby Jubjub, Poseidon fold), with
+// the vendored `light-poseidon` and `babyjubjub-permissive` crates. The
+// domain tags below that name them stay pinned so a retired tag is never
+// reused. BLAKE3 replaces them in `snapshot_tree`, `redaction_v4` and
+// `redaction_v5`; SLH-DSA-SHA2-256s replaces the Baby Jubjub signatures.
+// The SMT, canonical JSON and the leaf/node hashes below are unaffected.
 
 #[cfg(feature = "canonical")]
 pub mod canonical;
@@ -19,11 +25,8 @@ pub mod canonical_proof;
 #[cfg(feature = "smt")]
 pub mod smt;
 
-#[cfg(feature = "snapshot")]
-pub mod ledger_snapshot;
-
 /// ADR-0048 step 4: the snapshot tree over BLAKE3 (depth 32, ADR-0050), replacing the
-/// Poseidon tree in `ledger_snapshot`. Not yet produced or consumed.
+/// retired Poseidon ledger snapshot tree. Not yet produced or consumed.
 #[cfg(feature = "snapshot-tree")]
 pub mod snapshot_tree;
 
@@ -38,11 +41,8 @@ pub mod opaque_chunk;
 #[cfg(feature = "snapshot-tree")]
 pub mod checkpoint_v6;
 
-#[cfg(feature = "redaction")]
-pub mod redaction;
-
 /// ADR-0048 step 7: the BLAKE3 redaction commitment, fold and V4 bundle
-/// encoders that replace the Pedersen/Poseidon leaf in `redaction`.
+/// encoders that replaced the retired V3 Pedersen/Poseidon leaf.
 #[cfg(feature = "redaction-v4")]
 pub mod redaction_v4;
 

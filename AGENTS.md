@@ -79,7 +79,7 @@ that rejection list turns it back on.
 layout (`olympus_context` serves it without a model call).
 
 **Language ownership.** Rust: Tauri app, embedded Axum server, the cryptographic
-hot path (BLAKE3, Ed25519, Poseidon, SMT, canonicalization), `pg_embed`, every DB
+hot path (BLAKE3, Ed25519, SLH-DSA, SMT, canonicalization), `pg_embed`, every DB
 operation, SBTs, anchoring. TypeScript: `app/public-ui/` only. Python:
 `clients/python/`, a verify-only SDK — not a service. Go and server-side Python are
 retired; `verifiers/` (Rust + JavaScript) holds the reference implementations and
@@ -91,12 +91,13 @@ replaces the pure-Python verifier — its tests cross-check the two.
 **Layout.** `src-tauri/` (`startup/`, `server/mod.rs`), `crates/olympus-crypto` (the
 authoritative hash and SMT constants), `proofs/zkvm/` (the RISC Zero
 canonicalization guest),
-`verifiers/`, `clients/python/`, `app/public-ui/`, `migrations/` — five workspace
+`verifiers/`, `clients/python/`, `app/public-ui/`, `migrations/` — three workspace
 members, and seven other Cargo workspaces that need `--manifest-path`
 (`context.json.workspace`).
 
-**Two names that mislead.** Redaction is not a SNARK (ADR-0030): an Ed25519
-signature over a variable-depth Poseidon fold of hiding leaves, zero-filled in
+**Two names that mislead.** Redaction is not a SNARK (ADR-0030): a V5 bundle is
+an SLH-DSA-SHA2-256s signature over a variable-depth BLAKE3 fold of hiding leaves
+(ADR-0048 steps 5 and 7; Baby Jubjub, Pedersen and Poseidon are gone), zero-filled in
 place by format-specific `Segmenter`s (`zk/segment/`) so non-redacted units stay
 byte-identical. The canonicalization composite is
 `canonicalization_receipt_inclusion` (ADR-0045 step 5): a RISC Zero receipt plus
