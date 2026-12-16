@@ -61,8 +61,6 @@ pub struct CheckpointSummary {
     /// backends are configured. Its presence does not mean any anchor
     /// receipt exists.
     pub anchor_hash: String,
-    pub ed25519_pubkey_hex: Option<String>,
-    pub ed25519_signature_hex: Option<String>,
 }
 
 impl From<OwnCheckpointRow> for CheckpointSummary {
@@ -72,8 +70,6 @@ impl From<OwnCheckpointRow> for CheckpointSummary {
             append_leaf: r.appended_leaf,
             append_path: r.append_path,
             anchor_hash: hex::encode(r.anchor_hash),
-            ed25519_pubkey_hex: r.ed25519_pubkey_hex,
-            ed25519_signature_hex: r.ed25519_signature_hex,
         }
     }
 }
