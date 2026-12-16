@@ -19,7 +19,7 @@
 pub const DEFAULT_MMD_SECONDS: i64 = 86_400;
 
 /// Floor on a configured MMD. Matches the anchoring cron's own
-/// `MIN_INTERVAL_SECS` floor (`anchoring::cron`) — an MMD shorter than the
+/// `MIN_INTERVAL_SECS` floor (`anchoring::mod`) — an MMD shorter than the
 /// fastest possible checkpoint cadence could never be met even by an
 /// operator running checkpoints as often as physically allowed, making every
 /// record a permanent, unactionable "breach."

@@ -85,6 +85,56 @@ describe("<AdminUsersPage>", () => {
     expect((last[1]?.headers as Headers).get("x-admin-key")).toBeNull();
   });
 
+  it("both keys stored (first-operator key in both slots) → session x-api-key wins", async () => {
+    // First-operator setup stores the same key as session + admin key.
+    // Replaying it as x-admin-key (OLYMPUS_ADMIN_KEY env path) fails, so
+    // the session credential must take precedence.
+    storageMock.apiKey = "oly_first_operator";
+    storageMock.adminKey = "oly_first_operator";
+    const fetchSpy = mockFetchOk({ rows: [SAMPLE_ROW] });
+    vi.stubGlobal("fetch", fetchSpy);
+    render(<AdminUsersPage />);
+    expect(screen.getByText(/Using your signed-in admin session/)).toBeInTheDocument();
+    expect(await screen.findByText("user@example.com")).toBeInTheDocument();
+    const last = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
+    expect((last[1]?.headers as Headers).get("x-api-key")).toBe("oly_first_operator");
+    expect((last[1]?.headers as Headers).get("x-admin-key")).toBeNull();
+    // Recovery entry is never prefilled from the stored key.
+    await openRecovery();
+    expect(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i)).toHaveValue("");
+  });
+
+  it("session outranks even a distinct stored operator key", async () => {
+    storageMock.apiKey = "session-key";
+    storageMock.adminKey = "stored-operator-key";
+    const fetchSpy = mockFetchOk({ rows: [SAMPLE_ROW] });
+    vi.stubGlobal("fetch", fetchSpy);
+    render(<AdminUsersPage />);
+    expect(await screen.findByText("user@example.com")).toBeInTheDocument();
+    const last = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
+    expect((last[1]?.headers as Headers).get("x-api-key")).toBe("session-key");
+    expect((last[1]?.headers as Headers).get("x-admin-key")).toBeNull();
+  });
+
+  it("explicit recovery entry overrides the session as x-admin-key", async () => {
+    storageMock.apiKey = "session-key";
+    storageMock.adminKey = "session-key";
+    const fetchSpy = mockFetchOk({ rows: [SAMPLE_ROW] });
+    vi.stubGlobal("fetch", fetchSpy);
+    render(<AdminUsersPage />);
+    expect(await screen.findByText("user@example.com")).toBeInTheDocument();
+    await openRecovery();
+    fireEvent.change(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i), {
+      target: { value: "explicit-recovery-key" },
+    });
+    await waitFor(() => {
+      const last = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
+      expect((last[1]?.headers as Headers).get("x-admin-key")).toBe("explicit-recovery-key");
+      expect((last[1]?.headers as Headers).get("x-api-key")).toBeNull();
+    });
+    expect(screen.getByText(/explicitly entered operator recovery key/i)).toBeInTheDocument();
+  });
+
   it("names the way in when there is no admin session", () => {
     render(<AdminUsersPage />);
     expect(
