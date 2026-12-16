@@ -1,8 +1,11 @@
 /// Admin-only page for managing users and their API keys.
 ///
-/// Gated by the operator's `OLYMPUS_ADMIN_KEY` (pasted into the field at
-/// top; stored only in component state — never persisted to localStorage
-/// because it grants ungated mutation of the entire users + keys table).
+/// Uses the existing first-operator admin session (the stored API key,
+/// sent as `x-api-key`; the backend requires admin role + `admin`
+/// scope). A session-authenticated admin is never asked to paste
+/// `OLYMPUS_ADMIN_KEY` — that env key remains only as a collapsed
+/// operator-recovery fallback, held in component state, never
+/// persisted.
 ///
 /// Mirrors the backend at src-tauri/src/api/admin_users.rs:
 ///   * GET    /admin/users
@@ -12,6 +15,7 @@
 ///   * DELETE /admin/keys/{key_id}
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getApiBase } from "../lib/api";
+import { getStoredAdminKey, getStoredApiKey } from "../lib/storage";
 
 type Row = {
   user_id: string;
@@ -103,9 +107,21 @@ function groupRows(rows: Row[]): GroupedUser[] {
   return Array.from(map.values());
 }
 
-async function adminFetch(adminKey: string, path: string, init?: RequestInit): Promise<Response> {
+/** Credential for admin routes: the operator recovery key when one is
+ * explicitly entered/stored, else the first-operator session key. The
+ * backend accepts either (`x-admin-key` env path, or `x-api-key` with
+ * admin role + scope) and fails closed on both. */
+export type AdminCredential =
+  { kind: "operator"; key: string } | { kind: "session"; key: string } | { kind: "none" };
+
+async function adminFetch(
+  credential: AdminCredential,
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
   const headers = new Headers(init?.headers);
-  headers.set("x-admin-key", adminKey);
+  if (credential.kind === "operator") headers.set("x-admin-key", credential.key);
+  else if (credential.kind === "session") headers.set("x-api-key", credential.key);
   if (init?.body && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
@@ -118,7 +134,14 @@ async function adminFetch(adminKey: string, path: string, init?: RequestInit): P
 }
 
 const AdminUsersPage: React.FC = () => {
-  const [adminKey, setAdminKey] = useState("");
+  const [adminKey, setAdminKey] = useState(() => getStoredAdminKey());
+  const [sessionKey] = useState(() => getStoredApiKey());
+  const [showRecovery, setShowRecovery] = useState(false);
+  const credential: AdminCredential = adminKey.trim()
+    ? { kind: "operator", key: adminKey.trim() }
+    : sessionKey
+      ? { kind: "session", key: sessionKey }
+      : { kind: "none" };
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -132,11 +155,11 @@ const AdminUsersPage: React.FC = () => {
   const grouped = useMemo(() => groupRows(rows), [rows]);
 
   const refresh = useCallback(async () => {
-    if (!adminKey.trim()) return;
+    if (credential.kind === "none") return;
     setLoading(true);
     setError(null);
     try {
-      const resp = await adminFetch(adminKey, "/admin/users");
+      const resp = await adminFetch(credential, "/admin/users");
       if (!resp.ok) {
         const body = await resp.json().catch(() => ({}));
         throw new Error(body.detail ?? `HTTP ${resp.status}`);
@@ -148,7 +171,9 @@ const AdminUsersPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [adminKey]);
+    // credential is derived from adminKey/sessionKey each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminKey, sessionKey]);
 
   // Initial + adminKey-change reload. The rule fires because refresh()
   // ultimately calls setState; that's the intended behavior — we are
@@ -175,24 +200,29 @@ const AdminUsersPage: React.FC = () => {
       <section
         style={{ marginBottom: "2rem", padding: "1rem", border: "1px solid rgba(0,255,65,0.2)" }}
       >
-        <label style={lbl}>OPERATOR ADMIN KEY (matches OLYMPUS_ADMIN_KEY env var)</label>
-        <input
-          type="password"
-          value={adminKey}
-          onChange={(e) => setAdminKey(e.target.value)}
-          placeholder="paste your OLYMPUS_ADMIN_KEY here"
-          style={inp}
-          autoComplete="off"
-          spellCheck={false}
-        />
+        {credential.kind === "session" && (
+          <div style={{ fontSize: "0.65rem", color: "rgba(0,255,65,0.75)", lineHeight: 1.6 }}>
+            Using your signed-in admin session — no key pasting needed. If this session lacks admin
+            role/scope, the server will refuse by name below.
+          </div>
+        )}
+        {credential.kind === "none" && (
+          <div style={{ fontSize: "0.65rem", color: "rgba(255,200,120,0.85)", lineHeight: 1.6 }}>
+            No admin session. Sign in / unlock as the first operator (the account created at first
+            boot), then return here — USERS runs on that session alone.
+          </div>
+        )}
         <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.6rem" }}>
           <button
             type="button"
             onClick={refresh}
             style={btn("primary")}
-            disabled={!adminKey.trim() || loading}
+            disabled={credential.kind === "none" || loading}
           >
             {loading ? "LOADING…" : "LOAD USERS"}
+          </button>
+          <button type="button" onClick={() => setShowRecovery((v) => !v)} style={btn("ghost")}>
+            {showRecovery ? "HIDE OPERATOR RECOVERY" : "OPERATOR RECOVERY KEY"}
           </button>
           {error && (
             <span style={{ color: "#ff4477", fontSize: "0.65rem", alignSelf: "center" }}>
@@ -200,18 +230,33 @@ const AdminUsersPage: React.FC = () => {
             </span>
           )}
         </div>
-        <div
-          style={{
-            marginTop: "0.6rem",
-            fontSize: "0.6rem",
-            color: "rgba(255,200,120,0.7)",
-            lineHeight: 1.5,
-          }}
-        >
-          The admin key never leaves your browser session — it's not persisted to localStorage and
-          not sent anywhere except the local <code>x-admin-key</code> header. Close this tab to
-          forget it.
-        </div>
+        {showRecovery && (
+          <div style={{ marginTop: "0.8rem" }}>
+            <label style={lbl}>
+              OPERATOR RECOVERY KEY (matches OLYMPUS_ADMIN_KEY env var; optional)
+            </label>
+            <input
+              type="password"
+              value={adminKey}
+              onChange={(e) => setAdminKey(e.target.value)}
+              placeholder="paste your OLYMPUS_ADMIN_KEY here"
+              style={inp}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <div
+              style={{
+                marginTop: "0.6rem",
+                fontSize: "0.6rem",
+                color: "rgba(255,200,120,0.7)",
+                lineHeight: 1.5,
+              }}
+            >
+              Recovery only — a signed-in admin never needs this. It is not persisted to
+              localStorage and is sent only as the local <code>x-admin-key</code> header.
+            </div>
+          </div>
+        )}
       </section>
 
       {justMinted && (
@@ -271,13 +316,13 @@ const AdminUsersPage: React.FC = () => {
         <UserCard
           key={u.user_id}
           user={u}
-          adminKey={adminKey}
+          credential={credential}
           onMint={(raw, scopes) => setJustMinted({ user_email: u.email, raw_key: raw, scopes })}
           onChanged={refresh}
         />
       ))}
 
-      {grouped.length === 0 && adminKey.trim() && !loading && !error && (
+      {grouped.length === 0 && credential.kind !== "none" && !loading && !error && (
         <div
           style={{
             fontSize: "0.7rem",
@@ -295,10 +340,10 @@ const AdminUsersPage: React.FC = () => {
 
 const UserCard: React.FC<{
   user: GroupedUser;
-  adminKey: string;
+  credential: AdminCredential;
   onMint: (raw_key: string, scopes: string[]) => void;
   onChanged: () => void;
-}> = ({ user, adminKey, onMint, onChanged }) => {
+}> = ({ user, credential, onMint, onChanged }) => {
   const [newKeyName, setNewKeyName] = useState("");
   const [newKeyScopes, setNewKeyScopes] = useState<string[]>(["read", "verify"]);
   const [busy, setBusy] = useState(false);
@@ -318,7 +363,7 @@ const UserCard: React.FC<{
     setBusy(true);
     setActionError(null);
     try {
-      const resp = await adminFetch(adminKey, `/admin/users/${user.user_id}/keys`, {
+      const resp = await adminFetch(credential, `/admin/users/${user.user_id}/keys`, {
         method: "POST",
         body: JSON.stringify({ name: newKeyName.trim(), scopes: newKeyScopes }),
       });
@@ -341,7 +386,7 @@ const UserCard: React.FC<{
     setBusy(true);
     setActionError(null);
     try {
-      const resp = await adminFetch(adminKey, `/admin/users/${user.user_id}/role`, {
+      const resp = await adminFetch(credential, `/admin/users/${user.user_id}/role`, {
         method: "PATCH",
         body: JSON.stringify({ role }),
       });
@@ -362,7 +407,7 @@ const UserCard: React.FC<{
     setBusy(true);
     setActionError(null);
     try {
-      const resp = await adminFetch(adminKey, `/admin/keys/${key_id}`, { method: "DELETE" });
+      const resp = await adminFetch(credential, `/admin/keys/${key_id}`, { method: "DELETE" });
       if (!resp.ok) {
         const body = await resp.json().catch(() => ({}));
         throw new Error(body.detail ?? `HTTP ${resp.status}`);
@@ -379,7 +424,7 @@ const UserCard: React.FC<{
     setBusy(true);
     setActionError(null);
     try {
-      const resp = await adminFetch(adminKey, `/admin/keys/${key_id}/scopes`, {
+      const resp = await adminFetch(credential, `/admin/keys/${key_id}/scopes`, {
         method: "PATCH",
         body: JSON.stringify({ scopes }),
       });

@@ -206,4 +206,35 @@ describe("useHashVerification", () => {
     expect(result.current.hashInput).toBe("");
     expect(result.current.hashError).toBeNull();
   });
+
+  it("pending upgrade keeps checkpoint interval fields in raw for the bound", async () => {
+    const setVerdict = vi.fn();
+    mockedVerifyHash.mockResolvedValue(HASH_RESP);
+    mockedVerifyProofBundle.mockResolvedValue({
+      content_hash: VALID_HASH,
+      status: "pending" as const,
+      detail: "awaiting checkpoint",
+      known_to_server: true,
+      snapshot_root: null,
+      snapshot_index: null,
+      snapshot_size: null,
+      checkpoint_interval_secs: 300,
+      checkpoint_production_enabled: true,
+      checkpoint_disabled_reason: null,
+    });
+    const { result } = renderHook(() => useHashVerification(setVerdict), { wrapper });
+    act(() => result.current.submitHash(VALID_HASH));
+    await waitFor(() =>
+      expect(setVerdict).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          verdict: "pending",
+          raw: expect.objectContaining({
+            proof_id: "pid",
+            checkpoint_interval_secs: 300,
+            checkpoint_production_enabled: true,
+          }),
+        }),
+      ),
+    );
+  });
 });

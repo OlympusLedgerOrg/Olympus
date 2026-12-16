@@ -30,6 +30,7 @@
  */
 
 import { apiFetch } from "./core";
+import { getStoredAdminKey, getStoredApiKey } from "../storage";
 import {
   CheckpointV6Error,
   PQ_SUITE,
@@ -360,5 +361,33 @@ export async function verifyRecordExistence(
     null,
     "the record's path folds to the checkpoint's signed root, and the SLH-DSA signature verifies",
     { keyIdHex: cp.keyIdHex, publicKeyHex: byId.publicKeyHex },
+  );
+}
+
+/** Checkpoint bundle as served by the admin export route. Kept opaque
+ * apart from the schema label the UI checks before saving: the offline
+ * verifier, not this client, is what validates the contents. */
+export interface CheckpointBundleExport {
+  schema: string;
+  anchoring?: string;
+  checkpoint?: { id?: string; shard_id?: string; size?: string };
+  [key: string]: unknown;
+}
+
+/** Export the v9 checkpoint bundle for `checkpointId`, anchored at
+ * genesis (`anchor_size=0`). Admin-gated server-side: the first-operator
+ * session key (admin role + scope) is sent as `x-api-key`; a stored
+ * operator admin key, when held, takes the `x-admin-key` path. No
+ * credential is ever prompted for here — without one the server's
+ * 401/403 detail surfaces to the caller by name. */
+export function getCheckpointBundle(checkpointId: string): Promise<CheckpointBundleExport> {
+  const headers: Record<string, string> = {};
+  const adminKey = getStoredAdminKey();
+  const apiKey = getStoredApiKey();
+  if (adminKey) headers["x-admin-key"] = adminKey;
+  else if (apiKey) headers["x-api-key"] = apiKey;
+  return apiFetch<CheckpointBundleExport>(
+    `/api/admin/checkpoints/${encodeURIComponent(checkpointId)}/bundle?anchor_size=0`,
+    { cache: "no-store", headers },
   );
 }

@@ -8,6 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../lib/api", () => ({
   getApiBase: () => Promise.resolve(""),
 }));
+const storageMock = vi.hoisted(() => ({ adminKey: "", apiKey: "" }));
+vi.mock("../lib/storage", () => ({
+  getStoredAdminKey: () => storageMock.adminKey,
+  getStoredApiKey: () => storageMock.apiKey,
+}));
 
 import AdminUsersPage from "./AdminUsersPage";
 
@@ -44,6 +49,8 @@ const SAMPLE_ROW = {
 };
 
 beforeEach(() => {
+  storageMock.adminKey = "";
+  storageMock.apiKey = "";
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText: vi.fn().mockResolvedValue(undefined) },
@@ -60,18 +67,46 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function openRecovery() {
+  await userEvent.click(screen.getByRole("button", { name: /OPERATOR RECOVERY KEY/i }));
+}
+
 describe("<AdminUsersPage>", () => {
-  it("renders the page heading + admin-key gate", () => {
+  it("uses the first-operator admin session without asking for a pasted key", async () => {
+    storageMock.apiKey = "session-key";
+    const fetchSpy = mockFetchOk({ rows: [SAMPLE_ROW] });
+    vi.stubGlobal("fetch", fetchSpy);
+    render(<AdminUsersPage />);
+    expect(screen.getByText(/Using your signed-in admin session/)).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/OLYMPUS_ADMIN_KEY/i)).not.toBeInTheDocument();
+    expect(await screen.findByText("user@example.com")).toBeInTheDocument();
+    const last = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
+    expect((last[1]?.headers as Headers).get("x-api-key")).toBe("session-key");
+    expect((last[1]?.headers as Headers).get("x-admin-key")).toBeNull();
+  });
+
+  it("names the way in when there is no admin session", () => {
+    render(<AdminUsersPage />);
+    expect(
+      screen.getByText(/No admin session\. Sign in \/ unlock as the first operator/),
+    ).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/OLYMPUS_ADMIN_KEY/i)).not.toBeInTheDocument();
+  });
+
+  it("renders the page heading + recovery gate behind a toggle", async () => {
     render(<AdminUsersPage />);
     expect(screen.getByRole("heading", { name: /ADMIN.*USERS/i })).toBeInTheDocument();
-    expect(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i)).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/OLYMPUS_ADMIN_KEY/i)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /LOAD USERS|LOADING/i })).toBeDisabled();
+    await openRecovery();
+    expect(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i)).toBeInTheDocument();
   });
 
   it("LOAD USERS becomes available after the refresh settles", async () => {
     render(<AdminUsersPage />);
     // useEffect refires on every keystroke; set the value in one shot
     // via fireEvent.change so we don't fan out N fetches.
+    await openRecovery();
     fireEvent.change(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i), {
       target: { value: "admin-key" },
     });
@@ -82,6 +117,7 @@ describe("<AdminUsersPage>", () => {
     const fetchSpy = mockFetchOk({ rows: [SAMPLE_ROW] });
     vi.stubGlobal("fetch", fetchSpy);
     render(<AdminUsersPage />);
+    await openRecovery();
     fireEvent.change(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i), {
       target: { value: "admin-key" },
     });
@@ -99,6 +135,7 @@ describe("<AdminUsersPage>", () => {
   it("surfaces backend error detail when the request fails", async () => {
     vi.stubGlobal("fetch", mockFetchErr(403, "forbidden"));
     render(<AdminUsersPage />);
+    await openRecovery();
     fireEvent.change(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i), {
       target: { value: "bad-key" },
     });
@@ -110,6 +147,7 @@ describe("<AdminUsersPage>", () => {
   it("shows the empty-state message when no users are returned", async () => {
     vi.stubGlobal("fetch", mockFetchOk({ rows: [] }));
     render(<AdminUsersPage />);
+    await openRecovery();
     fireEvent.change(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i), {
       target: { value: "admin-key" },
     });
@@ -139,6 +177,7 @@ describe("<AdminUsersPage>", () => {
     vi.stubGlobal("fetch", fetchSpy);
 
     render(<AdminUsersPage />);
+    await openRecovery();
     fireEvent.change(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i), {
       target: { value: "admin-key" },
     });
@@ -168,6 +207,7 @@ describe("<AdminUsersPage>", () => {
     vi.stubGlobal("fetch", fetchSpy);
 
     render(<AdminUsersPage />);
+    await openRecovery();
     fireEvent.change(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i), {
       target: { value: "admin-key" },
     });
@@ -199,6 +239,7 @@ describe("<AdminUsersPage>", () => {
     });
     vi.stubGlobal("fetch", fetchSpy);
     render(<AdminUsersPage />);
+    await openRecovery();
     fireEvent.change(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i), {
       target: { value: "admin-key" },
     });
@@ -236,6 +277,7 @@ describe("<AdminUsersPage>", () => {
     });
     vi.stubGlobal("fetch", fetchSpy);
     render(<AdminUsersPage />);
+    await openRecovery();
     fireEvent.change(screen.getByPlaceholderText(/OLYMPUS_ADMIN_KEY/i), {
       target: { value: "admin-key" },
     });
