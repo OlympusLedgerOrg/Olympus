@@ -2186,7 +2186,11 @@ async function main() {
       v5d.issuer_key_id_hex,
       "V5 key ID mismatch",
     );
-    assert.strictEqual(v5d.cases.length, 2, "V5 case count");
+    assert.deepStrictEqual(
+      v5d.cases.map((c) => c.name),
+      ["pdf-textrun", "xml-word", "text-line", "pdf-object", "pdf-xref-stream", "ooxml-part"],
+      "V5 cases cover every producer format",
+    );
     for (const c of v5d.cases) {
       const b = c.bundle;
       verifyV5(b, [pin], b.format);

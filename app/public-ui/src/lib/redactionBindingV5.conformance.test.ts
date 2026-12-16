@@ -64,7 +64,14 @@ describe("redactionBinding V5: ADR-0048 step 5 SLH-DSA conformance", CRYPTO_SUIT
     });
     expect(PIN.length).toBe(64);
     expect(bytesToHex(redactionPqKeyId(PIN))).toBe(v5.issuer_key_id_hex);
-    expect(v5.cases.map((c) => c.name)).toEqual(["pdf-textrun", "xml-word"]);
+    expect(v5.cases.map((c) => c.name)).toEqual([
+      "pdf-textrun",
+      "xml-word",
+      "text-line",
+      "pdf-object",
+      "pdf-xref-stream",
+      "ooxml-part",
+    ]);
   });
 
   it("reproduces each case's table hash and V5 payload, keeping V4's table", () => {
