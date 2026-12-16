@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SkinProvider } from "../skins/SkinProvider";
+import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../lib/api", () => ({
   getPublicStats: vi.fn(),
@@ -153,13 +154,17 @@ function newClient() {
   });
 }
 
-function renderHome() {
+function renderHome(
+  initialEntries: React.ComponentProps<typeof MemoryRouter>["initialEntries"] = ["/verify"],
+) {
   return render(
-    <QueryClientProvider client={newClient()}>
-      <SkinProvider>
-        <HomePage />
-      </SkinProvider>
-    </QueryClientProvider>,
+    <MemoryRouter initialEntries={initialEntries}>
+      <QueryClientProvider client={newClient()}>
+        <SkinProvider>
+          <HomePage />
+        </SkinProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -189,6 +194,20 @@ describe("<HomePage>", () => {
     // Default tab pre-selected is HASH_LOOKUP — HashTab's "BLAKE3 content hash" label renders
     expect(screen.getByLabelText(/BLAKE3 content hash/i)).toBeInTheDocument();
     await waitFor(() => expect(mockedGetPublicStats).toHaveBeenCalled());
+  });
+
+  it("prefills the hash from SPA navigation state without a reload", async () => {
+    mockedGetPublicStats.mockResolvedValue({
+      nodes: 1,
+      shards: 1,
+      proofs: 1,
+      sbts_issued: 1,
+      uptime: "1m",
+      uptime_seconds: 60,
+    });
+    const hash = "ab".repeat(32);
+    renderHome([{ pathname: "/verify", state: { contentHash: hash } }]);
+    await waitFor(() => expect(hashHook.setHashInput).toHaveBeenCalledWith(hash));
   });
 
   it("API_OFFLINE pill shows when the stats query errors", async () => {

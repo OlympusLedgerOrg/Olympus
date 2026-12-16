@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { getPublicStats, type PublicStatsResponse } from "../lib/api";
 import { playGlitchSound } from "../lib/audio";
@@ -49,7 +50,18 @@ export default function HomePage() {
   });
   const stats = statsQuery.data ?? FALLBACK_STATS;
 
+  const location = useLocation();
   const hashHook = useHashVerification(setVerdictResult);
+  const setHashInput = hashHook.setHashInput;
+  useEffect(() => {
+    const state = location.state as { contentHash?: unknown } | null;
+    const fromState = typeof state?.contentHash === "string" ? state.contentHash : "";
+    const fromHash = location.hash.replace(/^#/, "");
+    const candidate = fromState || fromHash;
+    if (/^[0-9a-fA-F]{64}$/.test(candidate)) {
+      setHashInput(candidate.toLowerCase());
+    }
+  }, [location.hash, location.state, setHashInput]);
   const proofHook = useProofVerification(setVerdictResult);
   const fileHook = useFileCommit(setVerdictResult, hashHook.submitHash);
   const auditHook = useAuditProof();

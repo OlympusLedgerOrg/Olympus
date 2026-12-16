@@ -1,4 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -30,6 +32,7 @@ import { clearStoredApiKey, getStoredApiKey } from "../lib/storage";
 import IngestPage from "./IngestPage";
 
 const mockedApiFetch = vi.mocked(apiFetch);
+const render = (ui: ReactElement) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
 const mockedHashFile = vi.mocked(hashFile);
 
 const VALID_KEY = "a".repeat(64);
