@@ -48,9 +48,11 @@ pub struct OwnCheckpointRow {
     /// timestamp.
     pub anchor_hash: [u8; 32],
     pub pq_signature: CheckpointPqWire,
-    // Red-team C1 / migration 0042: Ed25519 signature over `anchor_hash`,
-    // pinned at emission so re-export is byte-identical after key rotation.
-    // NULL when no OLYMPUS_INGEST_SIGNING_KEY is loaded.
+    // Migration 0042 columns, retired by the PQ-only cutover (ADR-0048
+    // step-5 item 2): new rows always write NULL here — no Ed25519 key
+    // signs `anchor_hash`, and the ingest key is never an anchor-signer
+    // fallback. Historical rows keep whatever they pinned at emission;
+    // the columns stay until a later cleanup migration drops them.
     pub ed25519_pubkey_hex: Option<String>,
     pub ed25519_signature_hex: Option<String>,
     /// Snapshot root at `tree_size - 1` (stored in `transition_original_root`).
@@ -190,27 +192,6 @@ pub fn path_json(siblings: &[Hash32], bits: &[u8]) -> serde_json::Value {
         "path_elements": siblings.iter().map(hex::encode).collect::<Vec<_>>(),
         "path_indices": bits,
     })
-}
-
-/// Resolve the Ed25519 signing key: dedicated env key, legacy ingest
-/// fallback, then desktop-provisioned file. Conflicts fail closed.
-fn resolve_ed25519_signing_key() -> Option<ed25519_dalek::SigningKey> {
-    match super::provisioning::resolve_anchor_signing_key() {
-        Ok(key) => key,
-        Err(error) => {
-            tracing::error!("anchor signing key refused: {error}");
-            None
-        }
-    }
-}
-
-/// Ed25519-sign `anchor_hash`. Returns `(pubkey_hex, signature_hex)`.
-fn sign_anchor_hash_ed25519(anchor_hash: &[u8; 32]) -> Option<(String, String)> {
-    use ed25519_dalek::Signer;
-    let sk = resolve_ed25519_signing_key()?;
-    let pubkey_hex = hex::encode(sk.verifying_key().to_bytes());
-    let sig_hex = hex::encode(sk.sign(anchor_hash).to_bytes());
-    Some((pubkey_hex, sig_hex))
 }
 
 /// One committed record in a shard's snapshot tree.
@@ -507,10 +488,8 @@ pub async fn build_and_persist_for_shard(
         key_id_hex: hex::encode(signature.key_id),
         signature_hex: hex::encode(&signature.signature),
     };
-    let (ed25519_pubkey_hex, ed25519_signature_hex) = match sign_anchor_hash_ed25519(&anchor_hash) {
-        Some((pk, sig)) => (Some(pk), Some(sig)),
-        None => (None, None),
-    };
+    // PQ-only: the retired Ed25519 columns are NULL on every new row.
+    let (ed25519_pubkey_hex, ed25519_signature_hex) = (None, None);
 
     let row = OwnCheckpointRow {
         id: Uuid::new_v4(),
