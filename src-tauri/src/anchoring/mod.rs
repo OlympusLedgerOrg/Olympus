@@ -48,6 +48,7 @@ pub mod ots_bitcoin;
 pub mod ots_format;
 mod ots_tree;
 pub mod own_checkpoint;
+pub mod provisioning;
 pub mod rekor;
 pub mod rfc3161;
 mod rfc3161_verify;

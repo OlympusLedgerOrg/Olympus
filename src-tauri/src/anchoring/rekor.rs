@@ -106,33 +106,12 @@ pub async fn submit(
 /// (via `Once`) so a `journalctl | grep anchor` reveals which key Rekor
 /// receipts are signed with.
 fn resolve_signing_key() -> Result<String, AnchorError> {
-    use std::sync::Once;
-    static LOG_ONCE: Once = Once::new();
-    match std::env::var("OLYMPUS_ANCHOR_SIGN_KEY") {
-        Ok(k) => {
-            LOG_ONCE.call_once(|| {
-                tracing::info!("rekor: signing receipts with OLYMPUS_ANCHOR_SIGN_KEY (dedicated)");
-            });
-            Ok(k)
-        }
-        Err(_) => match std::env::var("OLYMPUS_INGEST_SIGNING_KEY") {
-            Ok(k) => {
-                LOG_ONCE.call_once(|| {
-                    tracing::warn!(
-                        "rekor: OLYMPUS_ANCHOR_SIGN_KEY unset; falling back to \
-                         OLYMPUS_INGEST_SIGNING_KEY for receipt signing. To isolate \
-                         anchor identity from ingest identity, set \
-                         OLYMPUS_ANCHOR_SIGN_KEY to a separate 32-byte hex Ed25519 key."
-                    );
-                });
-                Ok(k)
-            }
-            Err(_) => Err(AnchorError::NotConfigured(
-                "OLYMPUS_ANCHOR_SIGN_KEY (or OLYMPUS_INGEST_SIGNING_KEY) must be set \
-                 to use the Rekor anchor"
-                    .to_owned(),
-            )),
-        },
+    match super::provisioning::resolve_anchor_signing_key() {
+        Ok(Some(key)) => Ok(hex::encode(key.to_bytes())),
+        Ok(None) => Err(AnchorError::NotConfigured(
+            "OLYMPUS_ANCHOR_SIGN_KEY (or OLYMPUS_INGEST_SIGNING_KEY, or desktop first-boot provisioning) must be set to use the Rekor anchor".to_owned(),
+        )),
+        Err(error) => Err(AnchorError::NotConfigured(error)),
     }
 }
 

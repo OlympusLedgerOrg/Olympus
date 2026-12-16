@@ -30,6 +30,28 @@ pub(crate) struct FirstOperatorResponse {
     key_id: String,
     scopes: Vec<String>,
     role: &'static str,
+    checkpoint_key_id: String,
+    checkpoint_production_enabled: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn native_dialog_helper_error() -> Option<String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path).any(|dir| {
+        ["zenity", "kdialog"].iter().any(|name| {
+            let candidate = dir.join(name);
+            candidate.is_file()
+        })
+    });
+    (!found).then(|| {
+        "first-operator setup cannot open its native confirmation dialog: neither zenity          nor kdialog is installed. Install zenity (or kdialog), then retry; setup was not          cancelled by you and no account or keys were created"
+            .to_owned()
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_dialog_helper_error() -> Option<String> {
+    None
 }
 
 #[tauri::command]
@@ -42,6 +64,9 @@ pub(crate) async fn create_first_operator(
 ) -> Result<FirstOperatorResponse, String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+    if let Some(error) = native_dialog_helper_error() {
+        return Err(error);
+    }
     let pool = pool_state
         .pool()
         .ok_or_else(|| "the local Olympus server has not finished starting yet".to_owned())?;
@@ -54,6 +79,9 @@ pub(crate) async fn create_first_operator(
         .message(format!(
             "Create the first operator account for {email} with full \
              administrative access to this Olympus node?\n\n\
+             This also provisions this node's checkpoint and anchor signing \
+             keys if they do not already exist. Existing keys are never \
+             overwritten.\n\n\
              This is a one-time setup: once any account exists, this path \
              closes permanently."
         ))
@@ -69,6 +97,21 @@ pub(crate) async fn create_first_operator(
     if !rx.await.unwrap_or(false) {
         return Err("first-operator setup cancelled".to_owned());
     }
+
+    // Provision keys before the account: if provisioning fails, setup stays
+    // open and no read-only/admin account strands the node without
+    // checkpoint production. Existing valid keys are reused verbatim.
+    let app_data_dir = {
+        use tauri::Manager as _;
+        app.path()
+            .app_data_dir()
+            .map_err(|e| format!("resolve desktop app-data directory: {e}"))?
+    };
+    let checkpoint_key_id = tokio::task::spawn_blocking(move || {
+        crate::anchoring::provisioning::provision_desktop_keys(&app_data_dir)
+    })
+    .await
+    .map_err(|e| format!("first-operator key provisioning task failed: {e}"))??;
 
     let created = crate::api::user_auth::create_first_operator(&pool, &email, &password, &name)
         .await
@@ -86,5 +129,7 @@ pub(crate) async fn create_first_operator(
         key_id: created.key_id.to_string(),
         scopes: created.scopes,
         role: "admin",
+        checkpoint_key_id,
+        checkpoint_production_enabled: true,
     })
 }

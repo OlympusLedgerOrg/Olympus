@@ -26,14 +26,14 @@ rotation (per-row pinned keys) and what escrow still buys you.
 | -------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | Development seed (`node_dev_seed`) | Dev/test only: derives the credential and redaction SLH-DSA keys, ingest key and blind secret when unset | Database row (insert-only, migration `0082`); none in production | Not rotated: a new seed comes with a fresh development database |
 | `OLYMPUS_INGEST_SIGNING_KEY`     | Ed25519 ingest signing                                | Env var only; Olympus never persists it — operator escrow in a secret manager is the required durable copy | Manual procedure below                                                            |
-| `OLYMPUS_ANCHOR_SIGN_KEY`        | Ed25519 anchoring/receipt signing                                       | Env var; **falls back to the ingest key when unset**                                                       | Same as ingest key                                                                |
+| `OLYMPUS_ANCHOR_SIGN_KEY`        | Ed25519 anchoring/receipt signing                                       | Env var, else desktop-provisioned `<app-data>/keys/anchor-ed25519.key`, else **falls back to the ingest key** | Same as ingest key; provisioned file is never auto-regenerated |
 | `OLYMPUS_ADMIN_KEY`              | `x-admin-key` break-glass admin header                                  | Env var                                                                                                    | Restart with new value                                                            |
 | `OLYMPUS_REDACTION_BLIND_SECRET` | Redaction blinding salt                                                 | Env var, or derived from the development seed (dev only)                                                  | **Avoid rotating** — detected + gated via `OLYMPUS_BLIND_SECRET_ROTATION=confirm` (see below) |
 | Ceremony coordinator key         | Signed Groth16 ceremony manifests (retired, ADR-0045)                   | Offline, operator-held                                                                                     | No longer gates anything; bound or delete its issuer entry                        |
 | API keys                         | HTTP caller authentication                                              | `api_keys` table (BLAKE3 hash)                                                                             | Supported: issue new + revoke old                                                 |
 | Account Ed25519 signing keys     | User/operator payload signing                                           | `account_signing_keys` (public keys only)                                                                  | Supported: register + revoke with `replaced_by_key_id`                            |
 | Federation onion identity        | Tor hidden-service address                                              | Arti key files                                                                                             | Supported: `POST /federation/identity/rotate` ([federation.md §3](federation.md)) |
-| Checkpoint PQ key (`OLYMPUS_CHECKPOINT_PQ_KEY_FILE`) | SLH-DSA-SHA2-256s checkpoint/quorum/persistence signing | 128-byte raw key file, owner-only (below) | Generate successor + re-pin (below) |
+| Checkpoint PQ key (`OLYMPUS_CHECKPOINT_PQ_KEY_FILE`) | SLH-DSA-SHA2-256s checkpoint/quorum/persistence signing | Env-named file, else desktop-provisioned `<app-data>/keys/checkpoint-pq.key`; 128-byte raw, owner-only (below) | Generate successor + re-pin (below); never auto-regenerated |
 | Credential PQ key (`OLYMPUS_CREDENTIAL_PQ_KEY_FILE`) | SLH-DSA-SHA2-256s credential issue/revoke/quorum signing | 128-byte raw key file, owner-only (below) | Generate successor + re-pin (below) |
 
 API keys, account signing keys and the federation onion identity already have complete in-band
@@ -90,9 +90,13 @@ Set the new `OLYMPUS_INGEST_SIGNING_KEY` and restart. Consequences to handle:
   its own startup registration call hit a transient error — treat any gap (missing entry, or an
   empty array) as "unknown", never as "no prior keys existed" or "this cannot be the active key",
   and still archive old keys out-of-band as a durability backstop.
-- **Anchoring:** if `OLYMPUS_ANCHOR_SIGN_KEY` is unset, anchoring falls back to the ingest key
-  (`src-tauri/src/anchoring/own_checkpoint.rs`, `rekor.rs`) — rotating the ingest key then also
-  rotates your anchoring identity. Set a dedicated `OLYMPUS_ANCHOR_SIGN_KEY` to decouple them.
+- **Anchoring:** desktop first-operator setup provisions a dedicated anchor key and the
+  checkpoint PQ key under `<app-data>/keys/` (0600, no overwrite) when no environment key is
+  configured, so checkpoint production and bundle export work out of the box. Existing
+  environment-configured installs are unchanged; environment/local disagreement fails closed
+  rather than choosing an authority silently. Headless installs still configure keys by env.
+  If neither a dedicated nor provisioned anchor key exists, anchoring falls back to the ingest
+  key — rotating ingest then also rotates anchoring identity.
 - Legacy note: rows flagged `snapshot_sig_legacy` (pre-BJJ Ed25519 snapshot signatures,
   migration `0034`) are permanently `Pending` and unaffected by any rotation.
 
