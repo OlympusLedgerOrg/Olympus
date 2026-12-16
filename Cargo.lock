@@ -5900,13 +5900,10 @@ dependencies = [
 name = "olympus-verifier"
 version = "0.7.0"
 dependencies = [
- "ark-bn254 0.6.0",
- "ark-ff 0.6.0",
  "base64 0.23.1",
  "blake3",
  "ed25519-dalek",
  "hex",
- "light-poseidon",
  "num-bigint 0.4.8",
  "risc0-zkvm",
  "serde",

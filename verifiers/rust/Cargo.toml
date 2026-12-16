@@ -14,10 +14,8 @@ license = "Apache-2.0"
 description = "High-performance Rust verifier for Olympus commitments"
 repository = "https://github.com/OlympusLedgerOrg/Olympus"
 keywords = [ "cryptography", "merkle", "blake3", "verification" ]
-# Not published to crates.io: this is an in-repo conformance verifier with a
-# `light-poseidon` path dependency. `cargo-deny`'s `allow-wildcard-paths`
-# exemption only applies to *private* crates (crates.io forbids path deps), so
-# without this the V3 redaction verifier's path dep trips `wildcard = "deny"`.
+# Not published to crates.io: this is an in-repo conformance verifier, never a
+# library for outside use.
 publish = false
 
 [dependencies]
@@ -27,14 +25,10 @@ base64 = "0.23"
 serde = { version = "1.0", features = [ "derive" ] }
 serde_json = "1.0"
 ed25519-dalek = "3.0.0"
-# num-bigint (MIT/Apache-2.0) — big-integer arithmetic for the Baby Jubjub
-# Pedersen verifier; the same crate the rest of the workspace already pins.
+# num-bigint (MIT/Apache-2.0) — the redaction verifier's range check that a
+# recipient ID is a canonical decimal below the BN254 order; the same crate the
+# rest of the workspace already pins.
 num-bigint = "0.4"
-
-# Baby Jubjub / Poseidon field arithmetic for the EdDSA and ADR-0030 redaction
-# verifiers. The Groth16 verifier these once served was removed (ADR-0045).
-ark-bn254 = "=0.6.0"
-ark-ff = "=0.6.0"
 thiserror = "2"
 
 # SLH-DSA-SHA2-256s (FIPS 205) verification for post-quantum signatures, for the
@@ -43,15 +37,6 @@ thiserror = "2"
 # exact version `olympus-crypto` uses (ADR-0046): pre-1.0, so a patch bump could
 # change behaviour. Verify-only here; no signing key or RNG is touched.
 slh-dsa = "=0.2.0"
-
-# ADR-0030 V3 redaction verifier: Poseidon over BN254. Path dep on the vendored
-# (Apache-2.0) light-poseidon — the SAME implementation src-tauri's ZK layer and
-# `olympus-crypto`'s `poseidon_hash` agree with byte-for-byte (pinned by an
-# olympus-crypto dev test). We deliberately do NOT hand-roll round constants here:
-# the genuinely-independent cross-check is the JavaScript verifier's local
-# Poseidon/Baby Jubjub implementation; this Rust leg is an independent
-# *re-fold + re-verify* of the same vectors.
-light-poseidon = { path = "../../crates/light-poseidon" }
 
 # ADR-0040 canonicalization receipt verification. This standalone verifier
 # intentionally carries no prover/client features. `disable-dev-mode` makes
