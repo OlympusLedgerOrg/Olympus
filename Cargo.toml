@@ -5,11 +5,7 @@
 # (witness verification). Shared crypto now lives solely in
 # `crates/olympus-crypto`.
 [workspace]
-members = [
-  "src-tauri",
-  "crates/olympus-crypto",
-  "crates/olympus-manifest",
-]
+members = [ "src-tauri", "crates/olympus-crypto", "crates/olympus-manifest" ]
 exclude = [
   "verifiers/rust",
   # Browser binding to the canonical-JSON encoder: its own workspace and
