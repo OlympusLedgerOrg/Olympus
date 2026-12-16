@@ -268,7 +268,7 @@ repository, with links to the relevant source evidence.
 | Property | Mitigation | Evidence |
 |----------|-----------|---------|
 | Redaction commitment | Document parts are committed as hiding leaves and folded into a signed-Merkle redaction root before any release decision | [`src-tauri/src/zk/segment.rs`](../src-tauri/src/zk/segment.rs); [`crates/olympus-crypto/src/redaction_v4.rs`](../crates/olympus-crypto/src/redaction_v4.rs) |
-| Redaction proof binding | ADR-0030 V3 verifier deterministically replays the redacted artifact, derives offsets/labels from the artifact, recomputes revealed leaves, checks destroyed redacted spans, folds to `original_root`, and verifies the issuer Ed25519 signature over the segment table | [`verifiers/rust/src/redaction.rs`](../verifiers/rust/src/redaction.rs); [`verifiers/javascript/test_redaction.js`](../verifiers/javascript/test_redaction.js); [`docs/adr/ADR-0030-redaction-signed-merkle-drop-groth16.md`](adr/ADR-0030-redaction-signed-merkle-drop-groth16.md) |
+| Redaction proof binding | The V5 verifier (`verify_bundle_v5`, ADR-0048 step 5) deterministically replays the redacted artifact, derives offsets/labels from the artifact, recomputes revealed leaves, checks destroyed redacted spans, folds to `original_root`, and verifies the issuer's SLH-DSA-SHA2-256s signature over the segment table against a pinned redaction issuer key | [`verifiers/rust/src/redaction.rs`](../verifiers/rust/src/redaction.rs); [`verifiers/javascript/test_redaction.js`](../verifiers/javascript/test_redaction.js); [`docs/adr/ADR-0048-post-quantum-archival-suite.md`](adr/ADR-0048-post-quantum-archival-suite.md) |
 | Semantic equivalence | Canonicalization ensures whitespace / formatting changes do not mask content changes | [`crates/olympus-crypto/src/canonical.rs`](../crates/olympus-crypto/src/canonical.rs) — JCS/RFC 8785 structure plus NFC normalization of keys and string values, and exact-decimal numbers (not ECMAScript doubles); the module header lists the full rule set |
 
 > **Verifier note:** selective-disclosure verification requires both ADR-0030
@@ -315,7 +315,7 @@ digest equality. `docs/court-evidence.md` §3 gives the commands.
 - [`crates/olympus-crypto/src/checkpoint_v6.rs`](../crates/olympus-crypto/src/checkpoint_v6.rs) —
   `verify_record`, and the three digests the checkpoint signature covers.
 - [`src-tauri/src/api/redaction/`](../src-tauri/src/api/redaction/) —
-  V3 signed-Merkle redaction bundles and manifest-backed redaction transforms.
+  V5 SLH-DSA-signed redaction bundles and manifest-backed redaction transforms.
 
 ### T5 — Infrastructure / Operational Attacks
 
