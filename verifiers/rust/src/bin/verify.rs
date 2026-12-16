@@ -611,15 +611,30 @@ mod monitor_checkpoint_tests {
             hex::encode(verify_monitor_checkpoint(&valid.to_string(), pin, None).unwrap()),
             digest
         );
-        assert!(verify_monitor_checkpoint(&valid.to_string(), &"11".repeat(64), None).is_err());
-        for (field, value) in [
-            ("anchorHash", serde_json::json!("00".repeat(32))),
-            ("appendLeaf", serde_json::json!("00".repeat(32))),
-            ("size", serde_json::json!("05")),
+        assert_eq!(
+            verify_monitor_checkpoint(&valid.to_string(), &"11".repeat(64), None).unwrap_err(),
+            "the signature names a key other than the pinned one"
+        );
+        for (field, value, expected) in [
+            (
+                "anchorHash",
+                serde_json::json!("00".repeat(32)),
+                "anchorHash does not match signed checkpoint",
+            ),
+            (
+                "appendLeaf",
+                serde_json::json!("00".repeat(32)),
+                "append path: path folds to a root that differs from the signed root",
+            ),
+            ("size", serde_json::json!("05"), "noncanonical size"),
         ] {
             let mut changed = valid.clone();
             changed[field] = value;
-            assert!(verify_monitor_checkpoint(&changed.to_string(), pin, None).is_err());
+            assert_eq!(
+                verify_monitor_checkpoint(&changed.to_string(), pin, None).unwrap_err(),
+                expected,
+                "{field}"
+            );
         }
     }
 

@@ -561,13 +561,20 @@ never reported valid. All proof-serving routes share one budget: 4 KiB request
 cap on the federation route, a per-origin rate bucket separate from the
 shared 60/min, two concurrent generations, and a bounded proof cache.
 Every request whose sizes pass the `422` checks is charged to the proof
-bucket before any proof lookup; on the monitor door that is after the
-latest-checkpoint read every call to that route makes, and a request
-without `anchor_size` is never charged. The shared 60/min limiter
+bucket before any proof lookup. For `/monitor/checkpoints/latest`, that is
+after the latest-checkpoint read, and a request without `anchor_size`
+is never charged. The exact-size `/monitor/checkpoints/consistency` route
+charges every request that passes its size checks. The shared 60/min limiter
 applies to every Tor request but, on the local listener, only to
 requests that carry authentication material. An unauthenticated local
 proof request is therefore bounded by the proof bucket alone, and its
-`422` refusals and the monitor door's checkpoint read are not limited.
+`422` refusals and the latest route's checkpoint read are not limited.
+
+Publisher rollback: unset `OLYMPUS_CHECKPOINT_PUBLISH_REPO` to pause staging.
+Once a `.consistency.json` sidecar is on archive `main`, do not resume with
+a publisher that predates sidecar support: it rejects the path when scanning
+archive history. Keep archived proofs untouched and resume only with a
+sidecar-aware publisher.
 
 ---
 
