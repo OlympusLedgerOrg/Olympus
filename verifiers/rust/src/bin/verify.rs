@@ -77,6 +77,12 @@ enum Cmd {
         entry: PathBuf,
         #[arg(long)]
         pq_public_key: String,
+        /// Independently trusted previous checkpoint, as <size>:<root>.
+        #[arg(long, requires = "consistency_proof")]
+        anchor: Option<String>,
+        /// Monitor consistency envelope from the pinned size to this entry.
+        #[arg(long, requires = "anchor")]
+        consistency_proof: Option<PathBuf>,
     },
 }
 
@@ -143,10 +149,28 @@ fn main() -> ExitCode {
         Cmd::MonitorCheckpoint {
             entry,
             pq_public_key,
+            anchor,
+            consistency_proof,
         } => {
-            match read_bounded_utf8(&entry, MAX_EVIDENCE_BYTES)
-                .and_then(|json| verify_monitor_checkpoint(&json, &pq_public_key))
-            {
+            let verified = (|| {
+                let gap = match (anchor, consistency_proof) {
+                    (Some(pin), Some(path)) => Some((
+                        checkpoint_bundle::parse_anchor_pin(&pin).ok_or_else(|| {
+                            "--anchor must be <size>:<64 lowercase hex>".to_owned()
+                        })?,
+                        read_bounded_utf8(&path, 8 * 1024)?,
+                    )),
+                    (None, None) => None,
+                    _ => return Err("provide both --anchor and --consistency-proof".into()),
+                };
+                let json = read_bounded_utf8(&entry, MAX_EVIDENCE_BYTES)?;
+                verify_monitor_checkpoint(
+                    &json,
+                    &pq_public_key,
+                    gap.as_ref().map(|(pin, proof)| (*pin, proof.as_str())),
+                )
+            })();
+            match verified {
                 Ok(digest) => {
                     println!("{}", hex::encode(digest));
                     ExitCode::SUCCESS
@@ -201,10 +225,21 @@ fn monitor_decimal(s: &str, field: &str) -> Result<u64, String> {
     Ok(n)
 }
 
-// This authenticates the signed statement and its single-leaf transition. It
-// does not establish consistency against a historical pin or verify any OTS
-// receipt. The digest can be passed as prehashed input to an OTS verifier.
-fn verify_monitor_checkpoint(json: &str, pin: &str) -> Result<[u8; 32], String> {
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MonitorConsistency {
+    prior_size: u64,
+    nodes: Vec<String>,
+    digest: String,
+}
+
+// Always authenticate the signed statement and append witness. When supplied,
+// also verify consistency from the caller's own anchor; OTS remains separate.
+fn verify_monitor_checkpoint(
+    json: &str,
+    pin: &str,
+    gap: Option<(checkpoint_bundle::AnchorPin, &str)>,
+) -> Result<[u8; 32], String> {
     let key = monitor_hex::<{ slh_dsa::PUBLIC_KEY_LEN }>(pin, "pinned public key")?;
     let wire: MonitorEntry = serde_json::from_str(json).map_err(|e| e.to_string())?;
     if wire.format_version != "3" || wire.pq_suite != checkpoint_v6::PQ_SUITE {
@@ -255,6 +290,31 @@ fn verify_monitor_checkpoint(json: &str, pin: &str) -> Result<[u8; 32], String> 
         &sig,
     )
     .map_err(|e| e.to_string())?;
+    if let Some((anchor, proof)) = gap {
+        let envelope: MonitorConsistency = serde_json::from_str(proof)
+            .map_err(|e| format!("invalid consistency envelope: {e}"))?;
+        if envelope.prior_size != anchor.size || anchor.size >= cp.size {
+            return Err("consistency proof must extend the pinned anchor size".into());
+        }
+        if envelope.nodes.len() > 2 * snapshot_tree::SNAPSHOT_DEPTH {
+            return Err("consistency proof contains too many nodes".into());
+        }
+        let nodes = envelope
+            .nodes
+            .iter()
+            .map(|s| monitor_hex(s, "consistency node"))
+            .collect::<Result<Vec<_>, _>>()?;
+        snapshot_tree::verify_consistency(
+            &cp.shard_id,
+            anchor.size,
+            &anchor.root,
+            cp.size,
+            &cp.snapshot_root,
+            &nodes,
+            &monitor_hex(&envelope.digest, "consistency digest")?,
+        )
+        .map_err(|e| format!("consistency verification failed: {}: {e}", e.code()))?;
+    }
     Ok(digest)
 }
 
@@ -510,16 +570,17 @@ mod tests {
 mod monitor_checkpoint_tests {
     use super::*;
 
-    #[test]
-    fn authenticates_exact_monitor_shape_and_refuses_wrong_evidence() {
-        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
             "../../../test_vectors/checkpoint_v6_vectors.json"
         ))
-        .unwrap();
+        .unwrap()
+    }
+
+    fn monitor_entry(vectors: &serde_json::Value) -> serde_json::Value {
         let base = &vectors["base"];
         let digest = vectors["digests"]["anchor_hash"].as_str().unwrap();
-        let pin = base["trusted_public_key"].as_str().unwrap();
-        let valid = serde_json::json!({
+        serde_json::json!({
             "formatVersion": "3",
             "shardId": base["shard_id"],
             "snapshotRoot": base["snapshot_root"],
@@ -537,12 +598,20 @@ mod monitor_checkpoint_tests {
             },
             "anchorHash": digest,
             "anchoring": "unanchored",
-        });
+        })
+    }
+
+    #[test]
+    fn authenticates_exact_monitor_shape_and_refuses_wrong_evidence() {
+        let vectors = fixture();
+        let pin = vectors["base"]["trusted_public_key"].as_str().unwrap();
+        let digest = vectors["digests"]["anchor_hash"].as_str().unwrap();
+        let valid = monitor_entry(&vectors);
         assert_eq!(
-            hex::encode(verify_monitor_checkpoint(&valid.to_string(), pin).unwrap()),
+            hex::encode(verify_monitor_checkpoint(&valid.to_string(), pin, None).unwrap()),
             digest
         );
-        assert!(verify_monitor_checkpoint(&valid.to_string(), &"11".repeat(64)).is_err());
+        assert!(verify_monitor_checkpoint(&valid.to_string(), &"11".repeat(64), None).is_err());
         for (field, value) in [
             ("anchorHash", serde_json::json!("00".repeat(32))),
             ("appendLeaf", serde_json::json!("00".repeat(32))),
@@ -550,7 +619,63 @@ mod monitor_checkpoint_tests {
         ] {
             let mut changed = valid.clone();
             changed[field] = value;
-            assert!(verify_monitor_checkpoint(&changed.to_string(), pin).is_err());
+            assert!(verify_monitor_checkpoint(&changed.to_string(), pin, None).is_err());
         }
+    }
+
+    #[test]
+    fn checks_gap_from_independent_anchor_to_signed_target() {
+        let vectors = fixture();
+        let cp = &vectors["base"];
+        let pin = cp["trusted_public_key"].as_str().unwrap();
+        assert_eq!(cp["size"].as_u64(), Some(5));
+        let entry = monitor_entry(&vectors).to_string();
+
+        // Size five is covered by [0,4) at depth two and the final leaf.
+        let nodes = [
+            monitor_hex(cp["append_siblings"][2].as_str().unwrap(), "frontier").unwrap(),
+            monitor_hex(cp["append_leaf"].as_str().unwrap(), "leaf").unwrap(),
+        ];
+        let anchor = checkpoint_bundle::AnchorPin {
+            size: 0,
+            root: snapshot_tree::empty_hashes()[snapshot_tree::SNAPSHOT_DEPTH],
+        };
+        let digest = snapshot_tree::consistency_digest(
+            cp["shard_id"].as_str().unwrap(),
+            anchor.size,
+            &anchor.root,
+            5,
+            &monitor_hex(cp["snapshot_root"].as_str().unwrap(), "root").unwrap(),
+            &nodes,
+        );
+        let mut proof = serde_json::json!({"prior_size": 0, "nodes": nodes.map(hex::encode), "digest": hex::encode(digest)});
+        assert_eq!(
+            hex::encode(
+                verify_monitor_checkpoint(&entry, pin, Some((anchor, &proof.to_string()))).unwrap()
+            ),
+            vectors["digests"]["anchor_hash"].as_str().unwrap(),
+        );
+        let wrong = checkpoint_bundle::AnchorPin {
+            root: [1; 32],
+            ..anchor
+        };
+        assert!(
+            verify_monitor_checkpoint(&entry, pin, Some((wrong, &proof.to_string())))
+                .unwrap_err()
+                .contains("consistency_digest_mismatch")
+        );
+        proof["prior_size"] = 1.into();
+        assert!(
+            verify_monitor_checkpoint(&entry, pin, Some((anchor, &proof.to_string())))
+                .unwrap_err()
+                .contains("pinned anchor size")
+        );
+        proof["prior_size"] = 0.into();
+        proof["nodes"][0] = "00".repeat(32).into();
+        assert!(
+            verify_monitor_checkpoint(&entry, pin, Some((anchor, &proof.to_string())))
+                .unwrap_err()
+                .contains("consistency_digest_mismatch")
+        );
     }
 }

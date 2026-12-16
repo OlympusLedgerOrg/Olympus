@@ -17,7 +17,8 @@ TARGET = "OlympusLedgerOrg/olympus-checkpoints"
 MAGIC = b"\x00OpenTimestamps\x00\x00Proof\x00\xbf\x89\xe2\xe8\x84\xe8\x92\x94"
 LIMIT = 16 * 1024 * 1024
 HEX32 = re.compile(r"[0-9a-f]{64}\Z")
-SLOT = re.compile(r"checkpoints/([0-9]{20})\.(json|ots)\Z")
+SLOT = re.compile(r"checkpoints/([0-9]{20})\.(json|ots|consistency\.json)\Z")
+MAX_CONSISTENCY_BYTES = 8 * 1024
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -25,11 +26,11 @@ class NoRedirect(HTTPRedirectHandler):
         raise ValueError("node redirected; refusing to forward the API key")
 
 
-def download(base, key, path):
+def download(base, key, path, limit=LIMIT):
     req = Request(base + path, headers={"X-API-Key": key})
     with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=30) as response:
-        data = response.read(LIMIT + 1)
-    if len(data) > LIMIT:
+        data = response.read(limit + 1)
+    if len(data) > limit:
         raise ValueError("node response exceeds byte limit")
     return data
 
@@ -89,7 +90,7 @@ def archive_location(seq, suffix):
     return f"checkpoints/{seq:020}.{suffix}"
 
 
-def inspect_slots(files, seq, load, entry, proof, item, initial_prior):
+def inspect_slots(files, seq, load, entry, proof, item, initial_prior, initial_size=None):
     pairs = {}
     for path in files:
         match = SLOT.fullmatch(path)
@@ -98,7 +99,7 @@ def inspect_slots(files, seq, load, entry, proof, item, initial_prior):
         idx, suffix = int(match[1]), match[2]
         pairs.setdefault(idx, set()).add(suffix)
     if sorted(pairs) != list(range(1, len(pairs) + 1)) or any(
-        pair != {"json", "ots"} for pair in pairs.values()
+        not {"json", "ots"} <= pair for pair in pairs.values()
     ):
         raise ValueError("archive main is not contiguous")
     if seq in pairs:
@@ -107,20 +108,45 @@ def inspect_slots(files, seq, load, entry, proof, item, initial_prior):
                 "ARCHIVE CONFLICT: the existing slot contains different bytes; "
                 "possible split view; compare signed statements before classifying"
             )
-        return False
+        return False, None
     if seq != len(pairs) + 1:
         raise ValueError("the requested slot is not the next archive sequence")
+    size = int(item["size"])
     for idx in reversed(sorted(pairs)):
         old = json.loads(load(archive_location(idx, "json")))
         if old["shardId"] == item["shardId"]:
-            if (old["snapshotRoot"] != item["priorRoot"] or
-                    int(old["size"]) + 1 != int(item["size"])):
-                raise ValueError("archive predecessor mismatch; refusing to skip or fork")
+            anchor = (int(old["size"]), old["snapshotRoot"])
             break
     else:
-        if initial_prior is None or item["priorRoot"] != initial_prior:
+        if initial_prior is None:
             raise ValueError("first entry for this shard requires an independently pinned prior root")
-    return True
+        if initial_size is None and item["priorRoot"] != initial_prior:
+            raise ValueError("first nonadjacent entry also requires an independently pinned --initial-size")
+        anchor = (size - 1 if initial_size is None else initial_size, initial_prior)
+    prior_size, prior_root = anchor
+    if prior_size < 0 or size <= prior_size or not HEX32.fullmatch(prior_root):
+        raise ValueError("invalid archive predecessor or checkpoint does not extend it")
+    if size == prior_size + 1:
+        if item["priorRoot"] != prior_root:
+            raise ValueError("archive predecessor mismatch for adjacent checkpoint")
+        return True, None
+    return True, anchor
+
+
+def verify_gap(node, key, shard, size, anchor, verifier, signed, workdir, env):
+    prior_size, prior_root = anchor
+    raw = download(node, key, "/monitor/checkpoints/consistency?" + urlencode({
+        "shard_id": shard, "prior_size": prior_size, "size": size
+    }), limit=MAX_CONSISTENCY_BYTES)
+    sidecar = Path(workdir) / "verify.consistency.json"
+    sidecar.write_bytes(raw)
+    checked = subprocess.run(
+        [*verifier, "--anchor", f"{prior_size}:{prior_root}", "--consistency-proof", str(sidecar)],
+        env=env, check=True, capture_output=True, timeout=90,
+    ).stdout.decode("ascii").strip()
+    if checked != signed:
+        raise ValueError("consistency verifier returned a different checkpoint digest")
+    return raw
 
 
 def stage(args, node, key, deploy_key, authority_pin):
@@ -163,10 +189,10 @@ def stage(args, node, key, deploy_key, authority_pin):
 
         signed = Path(wd) / "verify.json"
         signed.write_bytes(entry)
+        verifier = ["olympus-verifier", "verify-monitor-checkpoint", "--entry", str(signed),
+                    "--pq-public-key", authority_pin]
         verified_digest = subprocess.run(
-            ["olympus-verifier", "verify-monitor-checkpoint", "--entry", str(signed),
-             "--pq-public-key", authority_pin], env=env, check=True, capture_output=True,
-            timeout=90,
+            verifier, env=env, check=True, capture_output=True, timeout=90,
         ).stdout.decode("ascii").strip()
         if verified_digest != digest:
             raise ValueError("offline verifier digest did not match the OTS receipt")
@@ -178,21 +204,33 @@ def stage(args, node, key, deploy_key, authority_pin):
         git("fetch", "--no-tags", "origin", "refs/heads/main")
         base = git("rev-parse", "FETCH_HEAD").decode().strip()
         files = git("ls-tree", "-r", "--name-only", "-z", base, "--", "checkpoints/").decode()
-        if not inspect_slots(files.rstrip("\0").split("\0") if files else [], seq,
-                             lambda p: git("show", f"{base}:{p}"), entry, proof, item,
-                             args.initial_prior):
+        should_stage, anchor = inspect_slots(
+            files.rstrip("\0").split("\0") if files else [], seq,
+            lambda p: git("show", f"{base}:{p}"), entry, proof, item,
+            args.initial_prior, args.initial_size,
+        )
+        if not should_stage:
             print("Identical checkpoint already archived.")
             return
+        blobs = {path: entry, archive_location(seq, "ots"): proof}
+        if anchor is not None:
+            blobs[archive_location(seq, "consistency.json")] = verify_gap(
+                node, key, shard, int(item["size"]), anchor, verifier, digest, wd, env,
+            )
         branch = f"refs/heads/incoming/checkpoint-{seq:020}"
         if git("ls-remote", "--refs", "origin", branch):
             git("fetch", "--no-tags", "origin", branch)
-            if (git("show", f"FETCH_HEAD:{path}"),
-                    git("show", f"FETCH_HEAD:{archive_location(seq, 'ots')}")) != (entry, proof):
+            prefix = f"checkpoints/{seq:020}."
+            staged = {
+                p for p in git("ls-tree", "-r", "--name-only", "-z", "FETCH_HEAD",
+                               "--", "checkpoints/").decode().split("\0") if p.startswith(prefix)
+            }
+            if staged != blobs.keys() or any(git("show", f"FETCH_HEAD:{p}") != b for p, b in blobs.items()):
                 raise ValueError("ARCHIVE CONFLICT: staging slot differs; possible split view")
             print("Identical checkpoint already staged; review and merge it through archive CI.")
             return
         git("read-tree", base)
-        for dest, blob in ((path, entry), (archive_location(seq, "ots"), proof)):
+        for dest, blob in blobs.items():
             oid = git("hash-object", "-w", "--stdin", data=blob).decode().strip()
             git("update-index", "--add", "--cacheinfo", f"100644,{oid},{dest}")
         tree = git("write-tree").decode().strip()
@@ -217,7 +255,11 @@ def main():
     parser.add_argument("--checkpoint-id", required=True)
     parser.add_argument("--sequence", type=int, required=True)
     parser.add_argument("--initial-prior")
+    parser.add_argument("--initial-size", type=int,
+                        help="independently pinned prior size for a first nonadjacent entry")
     args = parser.parse_args()
+    if args.initial_size is not None and (args.initial_prior is None or args.initial_size < 0):
+        parser.error("--initial-size must be nonnegative and used with --initial-prior")
     node = os.environ["OLYMPUS_CHECKPOINT_PUBLISH_NODE_URL"].rstrip("/")
     url = urlsplit(node)
     if (not url.hostname or url.username or url.password or url.query or url.fragment or url.path or

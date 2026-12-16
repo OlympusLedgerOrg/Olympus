@@ -1077,6 +1077,23 @@ async fn consistency_proof_serving_both_doors() {
         .expect("GET latest anchor_size=6");
     assert_eq!(resp.status(), 422);
 
+    // Publisher selects the exact timestamped checkpoint even after the tip advances.
+    ingest_file(h, &shard, &common::unique_id("consistency-newer")).await;
+    let newer = checkpoint_shard(&pool, &shard).await;
+    assert_eq!(newer.tree_size, 6);
+    let resp = h
+        .client
+        .get(common::url(
+            h,
+            &format!("/monitor/checkpoints/consistency?shard_id={shard}&prior_size=3&size=5"),
+        ))
+        .send()
+        .await
+        .expect("GET consistency to historical size");
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.expect("JSON");
+    fold(&body, 3, &unhex32(&Value::from(prior.ledger_root.clone())));
+
     // Federation door serves the same envelope for the same sizes. The
     // route is mounted only in `federation` builds, which the api_db
     // suite does not enable by default; CI's `federation-check` job runs
