@@ -1,279 +1,231 @@
 {
-    "$defs": {
-        "hex32": {
-            "pattern": "^[0-9a-f]{64}$",
-            "type": "string"
-        },
-        "u64string": {
-            "description": "Canonical decimal string of an unsigned 64-bit integer (verifiers also bound it to 2^64 - 1)",
-            "pattern": "^(0|[1-9][0-9]*)$",
-            "type": "string"
-        }
+  "$defs": {
+    "hex32": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
     },
-    "$id": "https://olympus-protocol.org/schemas/checkpoint_bundle.json",
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
-    "description": "Checkpoint bundle schema olympus-checkpoint-bundle/v9: v8 minus the ed25519 block (ADR-0048 step 5 item 2). One SLH-DSA-SHA2-256s signature over the checkpoint digests, an external-anchor digest, an optional consistency proof and an optional witness block. Superseded v8/v7/v6 bundles are refused by name as UNANCHORED (exit 3), never VALID; an ed25519 block in a v9 bundle is an unknown field (MALFORMED, exit 2). Normative text: docs/checkpoint-bundle-schema.md. Integers the cryptography commits to are canonical decimal strings, never JSON numbers; hex is lowercase without 0x.",
-    "properties": {
-        "anchor_hash": {
-            "additionalProperties": false,
-            "properties": {
-                "algorithm": {
-                    "const": "BLAKE3"
-                },
-                "domain": {
-                    "const": "OLY:CHECKPOINT_ANCHOR:V3"
-                },
-                "recompute_doc": {
-                    "type": "string"
-                },
-                "value_hex": {
-                    "$ref": "#/$defs/hex32"
-                }
-            },
-            "required": [
-                "algorithm",
-                "domain",
-                "value_hex",
-                "recompute_doc"
-            ],
-            "type": "object"
+    "u64string": {
+      "description": "Canonical decimal string of an unsigned 64-bit integer (verifiers also bound it to 2^64 - 1)",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "type": "string"
+    }
+  },
+  "$id": "https://olympus-protocol.org/schemas/checkpoint_bundle.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "description": "Checkpoint bundle schema olympus-checkpoint-bundle/v9: v8 minus the ed25519 block (ADR-0048 step 5 item 2). One SLH-DSA-SHA2-256s signature over the checkpoint digests, an external-anchor digest, an optional consistency proof and an optional witness block. Superseded v8/v7/v6 bundles are refused by name as UNANCHORED (exit 3), never VALID; an ed25519 block in a v9 bundle is an unknown field (MALFORMED, exit 2). Normative text: docs/checkpoint-bundle-schema.md. Integers the cryptography commits to are canonical decimal strings, never JSON numbers; hex is lowercase without 0x.",
+  "properties": {
+    "anchor_hash": {
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {
+          "const": "BLAKE3"
         },
-        "anchoring": {
-            "description": "Producer label, never a verdict; must agree with consistency being non-null",
-            "enum": [
-                "anchored",
-                "unanchored"
-            ]
+        "domain": {
+          "const": "OLY:CHECKPOINT_ANCHOR:V3"
         },
-        "append": {
-            "additionalProperties": false,
-            "properties": {
-                "append_bits": {
-                    "items": {
-                        "enum": [
-                            0,
-                            1
-                        ]
-                    },
-                    "maxItems": 32,
-                    "minItems": 32,
-                    "type": "array"
-                },
-                "append_leaf": {
-                    "$ref": "#/$defs/hex32"
-                },
-                "append_siblings": {
-                    "items": {
-                        "$ref": "#/$defs/hex32"
-                    },
-                    "maxItems": 32,
-                    "minItems": 32,
-                    "type": "array"
-                }
-            },
-            "required": [
-                "append_leaf",
-                "append_siblings",
-                "append_bits"
-            ],
-            "type": "object"
+        "recompute_doc": {
+          "type": "string"
         },
-        "checkpoint": {
-            "additionalProperties": false,
-            "properties": {
-                "blake3_smt_root": {
-                    "$ref": "#/$defs/hex32"
-                },
-                "checkpoint_scope": {
-                    "const": "shard"
-                },
-                "format_version": {
-                    "const": "3"
-                },
-                "id": {
-                    "description": "own_checkpoints.id UUID; not signed",
-                    "type": "string"
-                },
-                "prior_root": {
-                    "$ref": "#/$defs/hex32"
-                },
-                "shard_id": {
-                    "pattern": "^[A-Za-z0-9:._-]{1,128}$",
-                    "type": "string"
-                },
-                "signed_at_unix": {
-                    "$ref": "#/$defs/u64string"
-                },
-                "size": {
-                    "$ref": "#/$defs/u64string"
-                },
-                "snapshot_root": {
-                    "$ref": "#/$defs/hex32"
-                }
-            },
-            "required": [
-                "id",
-                "format_version",
-                "checkpoint_scope",
-                "shard_id",
-                "snapshot_root",
-                "size",
-                "signed_at_unix",
-                "prior_root",
-                "blake3_smt_root"
-            ],
-            "type": "object"
-        },
-        "consistency": {
-            "additionalProperties": false,
-            "properties": {
-                "anchor_root": {
-                    "$ref": "#/$defs/hex32"
-                },
-                "anchor_size": {
-                    "$ref": "#/$defs/u64string"
-                },
-                "digest": {
-                    "$ref": "#/$defs/hex32"
-                },
-                "nodes": {
-                    "items": {
-                        "$ref": "#/$defs/hex32"
-                    },
-                    "maxItems": 64,
-                    "type": "array"
-                }
-            },
-            "required": [
-                "anchor_size",
-                "anchor_root",
-                "nodes",
-                "digest"
-            ],
-            "type": [
-                "object",
-                "null"
-            ]
-        },
-        "digests": {
-            "additionalProperties": false,
-            "description": "Convenience only; a verifier recomputes them and must not trust these values",
-            "properties": {
-                "doc": {
-                    "type": "string"
-                },
-                "smt_root": {
-                    "$ref": "#/$defs/hex32"
-                },
-                "statement": {
-                    "$ref": "#/$defs/hex32"
-                },
-                "transition": {
-                    "$ref": "#/$defs/hex32"
-                }
-            },
-            "required": [
-                "statement",
-                "transition",
-                "smt_root",
-                "doc"
-            ],
-            "type": "object"
-        },
-        "pq_signature": {
-            "additionalProperties": false,
-            "properties": {
-                "doc": {
-                    "type": "string"
-                },
-                "key_id_hex": {
-                    "$ref": "#/$defs/hex32"
-                },
-                "signature_hex": {
-                    "pattern": "^[0-9a-f]{59584}$",
-                    "type": "string"
-                },
-                "suite": {
-                    "const": "slh-dsa-sha2-256s"
-                }
-            },
-            "required": [
-                "suite",
-                "key_id_hex",
-                "signature_hex",
-                "doc"
-            ],
-            "type": "object"
-        },
-        "schema": {
-            "const": "olympus-checkpoint-bundle/v9"
-        },
-        "witness": {
-            "additionalProperties": false,
-            "description": "null when quorum is off; otherwise stored checkpoint-quorum approvals, checked against the verifier's own witness pin",
-            "properties": {
-                "approvals": {
-                    "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                            "key_id_hex": {
-                                "$ref": "#/$defs/hex32"
-                            },
-                            "signature_hex": {
-                                "pattern": "^[0-9a-f]{59584}$",
-                                "type": "string"
-                            }
-                        },
-                        "required": [
-                            "key_id_hex",
-                            "signature_hex"
-                        ],
-                        "type": "object"
-                    },
-                    "type": "array"
-                },
-                "roster": {
-                    "items": {
-                        "pattern": "^[0-9a-f]{128}$",
-                        "type": "string"
-                    },
-                    "type": "array"
-                },
-                "threshold": {
-                    "$ref": "#/$defs/u64string"
-                },
-                "witness_status": {
-                    "enum": [
-                        "satisfied",
-                        "unsatisfied",
-                        "legacy_oversized_roster"
-                    ]
-                }
-            },
-            "required": [
-                "threshold",
-                "roster",
-                "approvals",
-                "witness_status"
-            ],
-            "type": [
-                "object",
-                "null"
-            ]
+        "value_hex": {
+          "$ref": "#/$defs/hex32"
         }
+      },
+      "required": ["algorithm", "domain", "value_hex", "recompute_doc"],
+      "type": "object"
     },
-    "required": [
-        "schema",
-        "anchoring",
-        "checkpoint",
-        "append",
-        "digests",
-        "pq_signature",
-        "anchor_hash",
-        "consistency",
-        "witness"
-    ],
-    "title": "Olympus Checkpoint Bundle v9",
-    "type": "object"
+    "anchoring": {
+      "description": "Producer label, never a verdict; must agree with consistency being non-null",
+      "enum": ["anchored", "unanchored"]
+    },
+    "append": {
+      "additionalProperties": false,
+      "properties": {
+        "append_bits": {
+          "items": {
+            "enum": [0, 1]
+          },
+          "maxItems": 32,
+          "minItems": 32,
+          "type": "array"
+        },
+        "append_leaf": {
+          "$ref": "#/$defs/hex32"
+        },
+        "append_siblings": {
+          "items": {
+            "$ref": "#/$defs/hex32"
+          },
+          "maxItems": 32,
+          "minItems": 32,
+          "type": "array"
+        }
+      },
+      "required": ["append_leaf", "append_siblings", "append_bits"],
+      "type": "object"
+    },
+    "checkpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "blake3_smt_root": {
+          "$ref": "#/$defs/hex32"
+        },
+        "checkpoint_scope": {
+          "const": "shard"
+        },
+        "format_version": {
+          "const": "3"
+        },
+        "id": {
+          "description": "own_checkpoints.id UUID; not signed",
+          "type": "string"
+        },
+        "prior_root": {
+          "$ref": "#/$defs/hex32"
+        },
+        "shard_id": {
+          "pattern": "^[A-Za-z0-9:._-]{1,128}$",
+          "type": "string"
+        },
+        "signed_at_unix": {
+          "$ref": "#/$defs/u64string"
+        },
+        "size": {
+          "$ref": "#/$defs/u64string"
+        },
+        "snapshot_root": {
+          "$ref": "#/$defs/hex32"
+        }
+      },
+      "required": [
+        "id",
+        "format_version",
+        "checkpoint_scope",
+        "shard_id",
+        "snapshot_root",
+        "size",
+        "signed_at_unix",
+        "prior_root",
+        "blake3_smt_root"
+      ],
+      "type": "object"
+    },
+    "consistency": {
+      "additionalProperties": false,
+      "properties": {
+        "anchor_root": {
+          "$ref": "#/$defs/hex32"
+        },
+        "anchor_size": {
+          "$ref": "#/$defs/u64string"
+        },
+        "digest": {
+          "$ref": "#/$defs/hex32"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/hex32"
+          },
+          "maxItems": 64,
+          "type": "array"
+        }
+      },
+      "required": ["anchor_size", "anchor_root", "nodes", "digest"],
+      "type": ["object", "null"]
+    },
+    "digests": {
+      "additionalProperties": false,
+      "description": "Convenience only; a verifier recomputes them and must not trust these values",
+      "properties": {
+        "doc": {
+          "type": "string"
+        },
+        "smt_root": {
+          "$ref": "#/$defs/hex32"
+        },
+        "statement": {
+          "$ref": "#/$defs/hex32"
+        },
+        "transition": {
+          "$ref": "#/$defs/hex32"
+        }
+      },
+      "required": ["statement", "transition", "smt_root", "doc"],
+      "type": "object"
+    },
+    "pq_signature": {
+      "additionalProperties": false,
+      "properties": {
+        "doc": {
+          "type": "string"
+        },
+        "key_id_hex": {
+          "$ref": "#/$defs/hex32"
+        },
+        "signature_hex": {
+          "pattern": "^[0-9a-f]{59584}$",
+          "type": "string"
+        },
+        "suite": {
+          "const": "slh-dsa-sha2-256s"
+        }
+      },
+      "required": ["suite", "key_id_hex", "signature_hex", "doc"],
+      "type": "object"
+    },
+    "schema": {
+      "const": "olympus-checkpoint-bundle/v9"
+    },
+    "witness": {
+      "additionalProperties": false,
+      "description": "null when quorum is off; otherwise stored checkpoint-quorum approvals, checked against the verifier's own witness pin",
+      "properties": {
+        "approvals": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key_id_hex": {
+                "$ref": "#/$defs/hex32"
+              },
+              "signature_hex": {
+                "pattern": "^[0-9a-f]{59584}$",
+                "type": "string"
+              }
+            },
+            "required": ["key_id_hex", "signature_hex"],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "roster": {
+          "items": {
+            "pattern": "^[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threshold": {
+          "$ref": "#/$defs/u64string"
+        },
+        "witness_status": {
+          "enum": ["satisfied", "unsatisfied", "legacy_oversized_roster"]
+        }
+      },
+      "required": ["threshold", "roster", "approvals", "witness_status"],
+      "type": ["object", "null"]
+    }
+  },
+  "required": [
+    "schema",
+    "anchoring",
+    "checkpoint",
+    "append",
+    "digests",
+    "pq_signature",
+    "anchor_hash",
+    "consistency",
+    "witness"
+  ],
+  "title": "Olympus Checkpoint Bundle v9",
+  "type": "object"
 }
