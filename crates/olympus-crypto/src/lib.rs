@@ -25,8 +25,8 @@ pub mod canonical_proof;
 #[cfg(feature = "smt")]
 pub mod smt;
 
-/// ADR-0048 step 4: the snapshot tree over BLAKE3 (depth 32, ADR-0050), replacing the
-/// retired Poseidon ledger snapshot tree. Not yet produced or consumed.
+/// ADR-0048 step 4: the BLAKE3 snapshot tree (depth 32, ADR-0050). `checkpoint_v6` and
+/// `clients/cli` consume it; the desktop producer does not emit it yet.
 #[cfg(feature = "snapshot-tree")]
 pub mod snapshot_tree;
 

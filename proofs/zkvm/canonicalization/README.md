@@ -64,12 +64,13 @@ system configuration this verifier no longer accepts. The two digests in the
 message are what distinguish the two cases.
 
 Re-proving is the only remedy. The verifier never sees the source JSON, so a
-holder must keep the original source bytes and run the pinned prover again —
-the `host-tools` prover, or `POST /zk/prove` on a build with the `zkvm-prover`
-feature. Olympus persists neither the receipt nor its source
-(`canonicalizationReceipt` is a request payload), so there is no stored
-artifact to migrate or delete, and Olympus cannot re-prove on a holder's
-behalf.
+holder must keep the original source bytes and prove them again through
+`POST /zk/prove` on a build with the `zkvm-prover` feature (supported Linux or
+WSL2 tooling). The `host-tools` binary only measures cycles and proves the
+fixed fixture sample; it does not take a holder's source bytes. Olympus
+persists neither the receipt nor its source (`canonicalizationReceipt` is a
+request payload), so there is no stored artifact to migrate or delete, and
+Olympus cannot re-prove on a holder's behalf.
 
 There is no path that accepts both control roots. Letting a receipt's own
 parameters digest select its trust configuration would double the accepted
