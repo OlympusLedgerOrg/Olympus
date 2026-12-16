@@ -13,8 +13,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import treeVectorsRaw from "../../../../../verifiers/test_vectors/snapshot_tree_vectors.json?raw";
 import v6VectorsRaw from "../../../../../verifiers/test_vectors/checkpoint_v6_vectors.json?raw";
 import {
+  clearStoredAdminKey,
+  clearStoredApiKey,
+  setStoredAdminKey,
+  setStoredApiKey,
+} from "../storage";
+import {
   WINDOW_BOUNDS_INCLUSIVE,
   coversSigningTime,
+  getCheckpointBundle,
   verifyRecordExistence,
   type CheckpointAuthoritiesResponse,
   type CheckpointAuthorityEntry,
@@ -113,6 +120,8 @@ function serveAnchors(body: CheckpointAuthoritiesResponse) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  clearStoredApiKey();
+  clearStoredAdminKey();
 });
 
 describe("coversSigningTime", () => {
@@ -222,4 +231,62 @@ describe("verifyRecordExistence", () => {
     badTime.checkpoint.signedAtUnix = String(v6.signed_at_unix + 1);
     expect((await verifyRecordExistence(badTime, pin)).reason).toBe("signature:invalid_signature");
   }, 60_000);
+});
+
+describe("getCheckpointBundle credential selection", () => {
+  const SESSION_HEX = "ab".repeat(32);
+
+  function serveBundle() {
+    return vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ schema: "olympus-checkpoint-bundle/v9" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+  }
+
+  function sentHeaders(fetchSpy: ReturnType<typeof serveBundle>): Record<string, string> {
+    const init = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1][1] as RequestInit;
+    return init.headers as Record<string, string>;
+  }
+
+  it("stored admin key equal to the session key goes as x-api-key, not x-admin-key", async () => {
+    // First-operator setup stores the raw `oly_…` key in both slots; the
+    // session getter strips the prefix, the admin copy retains it.
+    setStoredApiKey(`oly_${SESSION_HEX}`);
+    setStoredAdminKey(`oly_${SESSION_HEX}`);
+    const fetchSpy = serveBundle();
+    await getCheckpointBundle("cp-1");
+    const headers = sentHeaders(fetchSpy);
+    expect(headers["x-api-key"]).toBe(SESSION_HEX);
+    expect(headers["x-admin-key"]).toBeUndefined();
+  });
+
+  it("a distinct stored operator key keeps the x-admin-key path", async () => {
+    setStoredApiKey(`oly_${SESSION_HEX}`);
+    setStoredAdminKey("distinct-operator-env-key");
+    const fetchSpy = serveBundle();
+    await getCheckpointBundle("cp-1");
+    const headers = sentHeaders(fetchSpy);
+    expect(headers["x-admin-key"]).toBe("distinct-operator-env-key");
+    expect(headers["x-api-key"]).toBeUndefined();
+  });
+
+  it("with no session, the stored operator key is the fallback", async () => {
+    setStoredAdminKey("operator-env-key");
+    const fetchSpy = serveBundle();
+    await getCheckpointBundle("cp-1");
+    const headers = sentHeaders(fetchSpy);
+    expect(headers["x-admin-key"]).toBe("operator-env-key");
+    expect(headers["x-api-key"]).toBeUndefined();
+  });
+
+  it("session-only sends x-api-key", async () => {
+    setStoredApiKey(`oly_${SESSION_HEX}`);
+    const fetchSpy = serveBundle();
+    await getCheckpointBundle("cp-1");
+    const headers = sentHeaders(fetchSpy);
+    expect(headers["x-api-key"]).toBe(SESSION_HEX);
+    expect(headers["x-admin-key"]).toBeUndefined();
+  });
 });

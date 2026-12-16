@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getApiBase } from "../lib/api";
+import { getApiBase, isTauri } from "../lib/api";
 import { safeJsonFetch } from "../lib/safeJson";
 import {
   getStoredApiKey,
@@ -218,19 +218,26 @@ export function useStartupGate() {
       // On a fresh node the first account must be a usable operator
       // (write + admin), but public HTTP registration never grants that.
       // The desktop IPC command creates it behind a native confirmation
-      // dialog and closes permanently once any account exists. If it is
-      // unavailable (browser build, setup already closed) we fall through
-      // to ordinary registration below. A *cancelled* dialog aborts setup
-      // instead: registering a read-only account here would close the
-      // first-operator path forever.
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const created = await invoke<{
-          api_key: string;
-          scopes: string[];
-          role: string;
-        }>("create_first_operator", { email: trimmedEmail, password, name });
-        if (created?.api_key) {
+      // dialog and closes permanently once any account exists.
+      //
+      // In Tauri, ANY first-operator IPC failure hard-stops setup: a
+      // cancelled dialog, a missing zenity/kdialog helper, a corrupt
+      // checkpoint PQ key, setup already closed, or a keyless response.
+      // Falling through to ordinary registration would create a read-only
+      // account and close the first-operator path forever, stranding the
+      // node without an admin. Only a non-Tauri (browser) build skips the
+      // IPC attempt and registers ordinarily below.
+      if (isTauri()) {
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          const created = await invoke<{
+            api_key: string;
+            scopes: string[];
+            role: string;
+          }>("create_first_operator", { email: trimmedEmail, password, name });
+          if (!created?.api_key) {
+            throw new Error("first-operator setup returned no API key");
+          }
           setStoredApiKey(created.api_key);
           if (created.scopes?.includes("admin")) {
             setStoredAdminKey(created.api_key);
@@ -239,12 +246,12 @@ export function useStartupGate() {
           setNewApiKey(created.api_key);
           setShowKey(true);
           return;
-        }
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        if (message === "first-operator setup cancelled") {
-          // Undo only this attempt's write; do not reset existing keys or
-          // overwrite a profile that changed while the dialog was open.
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          // Undo only this attempt's pending-profile write; do not reset
+          // existing keys or overwrite a profile that changed while the
+          // dialog was open. Restoring the prior profile (or none) keeps
+          // setup retryable after the named problem is fixed.
           if (localStorage.getItem(PROFILE_KEY) === pendingProfile) {
             if (previousProfile === null) {
               localStorage.removeItem(PROFILE_KEY);
@@ -253,14 +260,31 @@ export function useStartupGate() {
             }
           }
           setProfile(readProfile());
-          setError(
-            "First-operator setup cancelled. No account was created — " +
-              "confirm the native dialog to create the operator account.",
-          );
           setShowKey(false);
+          if (message === "first-operator setup cancelled") {
+            setError(
+              "First-operator setup cancelled. No account was created — " +
+                "confirm the native dialog to create the operator account.",
+            );
+          } else if (/first-operator setup is closed/i.test(message)) {
+            // An account already exists on this node: registering another
+            // one here would not grant admin, so point at sign-in instead.
+            setMode("login");
+            setError(
+              `First-operator setup failed: ${message} ` +
+                "No account was created by this attempt — sign in with the " +
+                "existing account instead of registering a new one.",
+            );
+          } else {
+            setError(
+              `First-operator setup failed: ${message}. ` +
+                "No account was created — fix the problem named above and " +
+                "retry setup. Ordinary registration was not attempted: it " +
+                "would close first-operator setup permanently.",
+            );
+          }
           return;
         }
-        // Closed / unavailable / not a desktop build: ordinary registration.
       }
 
       // ── Step 2: Attempt server registration (best-effort) ───────────────────

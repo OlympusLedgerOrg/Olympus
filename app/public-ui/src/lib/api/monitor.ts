@@ -30,7 +30,7 @@
  */
 
 import { apiFetch } from "./core";
-import { getStoredAdminKey, getStoredApiKey } from "../storage";
+import { getStoredAdminKey, getStoredApiKey, normalizeApiKey } from "../storage";
 import {
   CheckpointV6Error,
   PQ_SUITE,
@@ -375,17 +375,24 @@ export interface CheckpointBundleExport {
 }
 
 /** Export the v9 checkpoint bundle for `checkpointId`, anchored at
- * genesis (`anchor_size=0`). Admin-gated server-side: the first-operator
- * session key (admin role + scope) is sent as `x-api-key`; a stored
- * operator admin key, when held, takes the `x-admin-key` path. No
- * credential is ever prompted for here — without one the server's
- * 401/403 detail surfaces to the caller by name. */
+ * genesis (`anchor_size=0`). Admin-gated server-side. Credential
+ * selection: a stored operator key that *is* the first-operator session
+ * key (setup stores the same key in both slots) must go as `x-api-key`
+ * — replaying it as `x-admin-key`, the `OLYMPUS_ADMIN_KEY` env path,
+ * fails. A distinct stored operator key keeps the `x-admin-key` path,
+ * and with no session it is the fallback. The comparison is normalized
+ * because the session getter strips the `oly_` prefix the stored admin
+ * copy retains. No credential is ever prompted for here — without one
+ * the server's 401/403 detail surfaces to the caller by name. */
 export function getCheckpointBundle(checkpointId: string): Promise<CheckpointBundleExport> {
   const headers: Record<string, string> = {};
   const adminKey = getStoredAdminKey();
   const apiKey = getStoredApiKey();
-  if (adminKey) headers["x-admin-key"] = adminKey;
-  else if (apiKey) headers["x-api-key"] = apiKey;
+  if (apiKey && (!adminKey || normalizeApiKey(adminKey) === normalizeApiKey(apiKey))) {
+    headers["x-api-key"] = apiKey;
+  } else if (adminKey) {
+    headers["x-admin-key"] = adminKey;
+  }
   return apiFetch<CheckpointBundleExport>(
     `/api/admin/checkpoints/${encodeURIComponent(checkpointId)}/bundle?anchor_size=0`,
     { cache: "no-store", headers },
