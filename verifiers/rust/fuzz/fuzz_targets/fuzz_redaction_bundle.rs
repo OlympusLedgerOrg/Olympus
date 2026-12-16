@@ -1,4 +1,4 @@
-//! Fuzz target for the redaction bundle verifier (ADR-0030 V3 and ADR-0048 V4).
+//! Fuzz target for the V4 redaction bundle verifier (ADR-0048 step 7).
 //!
 //! The target deliberately feeds arbitrary, often-invalid bundle shapes into
 //! `verify_bundle`. The contract is panic freedom: malformed artifacts, segment
@@ -10,7 +10,6 @@
 use arbitrary::Arbitrary;
 use ed25519_dalek::SigningKey;
 use libfuzzer_sys::fuzz_target;
-use olympus_verifier::pedersen::Curve;
 use olympus_verifier::redaction::{verify_bundle, Bundle, BundleVersion, Segment};
 
 #[derive(Arbitrary, Debug)]
@@ -27,7 +26,6 @@ struct FuzzSegment {
 
 #[derive(Arbitrary, Debug)]
 struct FuzzBundle {
-    v4: bool,
     original_root: String,
     format: String,
     segment_count: u64,
@@ -39,7 +37,6 @@ struct FuzzBundle {
 }
 
 fuzz_target!(|input: FuzzBundle| {
-    let curve = Curve::baby_jubjub();
     let signing_key = SigningKey::from_bytes(&[7u8; 32]);
     let issuer_pubkey = signing_key.verifying_key();
 
@@ -60,11 +57,7 @@ fuzz_target!(|input: FuzzBundle| {
         .collect();
 
     let bundle = Bundle {
-        version: if input.v4 {
-            BundleVersion::V4
-        } else {
-            BundleVersion::V3
-        },
+        version: BundleVersion::V4,
         original_root: input.original_root,
         format: input.format,
         segment_count: input.segment_count.min(64),
@@ -76,5 +69,5 @@ fuzz_target!(|input: FuzzBundle| {
         slh_dsa: None,
     };
 
-    let _ = verify_bundle(&curve, &bundle, &issuer_pubkey, true);
+    let _ = verify_bundle(&bundle, &issuer_pubkey, true);
 });

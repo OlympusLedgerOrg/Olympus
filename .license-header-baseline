@@ -360,5 +360,4 @@ verifiers/rust/fuzz/fuzz_targets/fuzz_verify_merkle_proof.rs
 verifiers/rust/src/bin/hash_batch.rs
 verifiers/rust/src/bin/verify.rs
 verifiers/rust/src/lib.rs
-verifiers/rust/src/pedersen.rs
 verifiers/rust/src/redaction.rs
