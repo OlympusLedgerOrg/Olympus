@@ -361,12 +361,24 @@ fn provision_desktop_keys_with_env(app_data_dir: &Path, env: &EnvKeys) -> Result
 mod tests {
     use super::*;
 
+    fn temp_app_data() -> (tempfile::TempDir, PathBuf) {
+        let directory = tempfile::tempdir().expect("create isolated app data directory");
+        // macOS TMPDIR can start under /var, a symlink the key-file guard rejects.
+        #[cfg(unix)]
+        let path = directory
+            .path()
+            .canonicalize()
+            .expect("resolve temp directory");
+        #[cfg(not(unix))]
+        let path = directory.path().to_path_buf();
+        (directory, path)
+    }
+
     #[test]
     fn provision_creates_owner_only_keys_and_reuses_without_regeneration() {
-        let app_data = tempfile::tempdir().expect("create isolated app data directory");
-        let dir = app_data.path();
+        let (_app_data, dir) = temp_app_data();
         let env = EnvKeys::default();
-        let first = provision_desktop_keys_with_env(dir, &env).unwrap();
+        let first = provision_desktop_keys_with_env(&dir, &env).unwrap();
         let checkpoint = dir.join("keys").join(CHECKPOINT_KEY_FILE);
         let anchor = dir.join("keys").join(ANCHOR_KEY_FILE);
         let checkpoint_bytes = std::fs::read(&checkpoint).unwrap();
@@ -394,13 +406,13 @@ mod tests {
                 0o700
             );
         }
-        let second = provision_desktop_keys_with_env(dir, &env).unwrap();
+        let second = provision_desktop_keys_with_env(&dir, &env).unwrap();
         assert_eq!(first, second, "existing authority must be reused");
         let conflict = EnvKeys {
             checkpoint_path: Some(dir.join("elsewhere.key")),
             ..Default::default()
         };
-        let error = provision_desktop_keys_with_env(dir, &conflict).unwrap_err();
+        let error = provision_desktop_keys_with_env(&dir, &conflict).unwrap_err();
         assert!(error.contains("configuration conflict"), "{error}");
         assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes);
         assert_eq!(std::fs::read(&anchor).unwrap(), anchor_bytes);
@@ -408,8 +420,7 @@ mod tests {
 
     #[test]
     fn provision_refuses_corrupt_existing_key_without_regenerating() {
-        let app_data = tempfile::tempdir().expect("create isolated app data directory");
-        let dir = app_data.path();
+        let (_app_data, dir) = temp_app_data();
         let keys = dir.join("keys");
         ensure_keys_dir(&keys).unwrap();
         let checkpoint = keys.join(CHECKPOINT_KEY_FILE);
@@ -419,7 +430,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&checkpoint, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let error = provision_desktop_keys_with_env(dir, &EnvKeys::default()).unwrap_err();
+        let error = provision_desktop_keys_with_env(&dir, &EnvKeys::default()).unwrap_err();
         assert!(!error.is_empty());
         assert_eq!(std::fs::read(&checkpoint).unwrap(), vec![7u8; 128]);
     }
