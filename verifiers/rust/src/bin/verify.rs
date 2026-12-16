@@ -17,7 +17,7 @@
 //!
 //! Exits 0 on accept, 1 on clean reject, 2 on malformed inputs / parse error.
 //!
-//! Checkpoint bundles (schema v8, legacy v7/v6):
+//! Checkpoint bundles (schema v9 only; superseded v8/v7/v6 refused by name as UNANCHORED):
 //!
 //! ```text
 //! cargo run --release -- verify-checkpoint \
@@ -28,8 +28,8 @@
 //!
 //! Exits 0 only for VALID / VALID_WITNESSED (anchored against the
 //! caller's pinned anchor; witnessed additionally against the caller's
-//! witness pin), 3 for UNANCHORED (cryptography verifies, anchoring
-//! absent — including every legacy v6 bundle) and WITNESS_UNSATISFIED
+//! witness pin), 3 for UNANCHORED (anchoring absent, or a superseded
+//! v8/v7/v6 schema refused by name) and WITNESS_UNSATISFIED
 //! (`--require-witness` unmet), 1 for INVALID, 2 for malformed —
 //! including a malformed `--witness-pin` file, which fails closed.
 
@@ -61,11 +61,12 @@ enum Cmd {
     /// canonicalization receipt plus BLAKE3 SMT membership evidence.
     VerifyCanonicalization(VerifyCanonicalizationArgs),
 
-    /// Verify a checkpoint bundle (schema v8, legacy v7/v6) under a
+    /// Verify a checkpoint bundle (schema v9 only) under a
     /// pinned SLH-DSA key and, for a VALID verdict, a pinned anchor.
-    /// Without an anchor pin — or with a legacy v6 bundle — the verdict
-    /// is UNANCHORED (exit 3), never VALID. VALID_WITNESSED additionally
-    /// requires the caller's witness pin to satisfy the v8 witness
+    /// Without an anchor pin — or with a superseded v8/v7/v6 bundle —
+    /// the verdict is UNANCHORED (exit 3), never VALID.
+    /// VALID_WITNESSED additionally requires the caller's witness pin
+    /// to satisfy the v9 witness
     /// block; `--require-witness` makes an unsatisfied witness exit 3
     /// (WITNESS_UNSATISFIED) instead of plain VALID.
     VerifyCheckpoint(VerifyCheckpointArgs),

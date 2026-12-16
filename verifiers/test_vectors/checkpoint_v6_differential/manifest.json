@@ -1,10 +1,10 @@
 {
   "schema": "olympus-checkpoint-v6-differential-corpus/v1",
-  "description": "Machine-readable expectations for the checkpoint v6 cross-runtime differential corpus (140 fixtures: 69 Layer A three-runtime, 36 Layer B JS bundle CLI, 35 Layer C Rust evidence CLI). Generated corpus data (~9.8 MB) is not committed; deterministic generators in this directory reproduce it byte-identically and the hashes below pin it. Status values: locked = asserted by the JS runner where applicable; pending-js-fix = expectation assumes the parallel JS fixes PR (duplicate-key rejection, integer width) and the JS runner skips-with-loud-report until it lands; pending-confirmation = expectation awaiting Anthony's confirmation; known-cli-limitation = documented composite-CLI limitation, not asserted at CLI level.",
+  "description": "Machine-readable expectations for the checkpoint v6 cross-runtime differential corpus (142 fixtures: 69 Layer A three-runtime, 38 Layer B JS bundle CLI, 35 Layer C Rust evidence CLI). Generated corpus data (~9.8 MB) is not committed; deterministic generators in this directory reproduce it byte-identically and the hashes below pin it. Status values: locked = asserted by the JS runner where applicable; pending-js-fix = expectation assumes the parallel JS fixes PR (duplicate-key rejection, integer width) and the JS runner skips-with-loud-report until it lands; pending-confirmation = expectation awaiting Anthony's confirmation; known-cli-limitation = documented composite-CLI limitation, not asserted at CLI level.",
   "provenance": {
     "run_date": "2026-12-10",
     "basis": "JS and Rust verifiers on main 468ffb3; Python verifier from draft PR #2090 head e55f80c (since merged as 2221a187). 37 of 40 plan classes run; zero critical divergences in Layer A; one accept-of-negative (JS duplicate JSON keys).",
-    "test_keys": "Fixed published test seeds only: SLH-DSA seeds [1;32][2;32][3;32], randomizer [4;32], other key [5;32][6;32][7;32], Ed25519 anchor secret fill(9). No real keys or secrets."
+    "test_keys": "Fixed published test seeds only: SLH-DSA seeds [1;32][2;32][3;32], randomizer [4;32], other key [5;32][6;32][7;32], Ed25519 secret fill(9) for superseded-schema and injected-ed25519 fixtures only. No real keys or secrets."
   },
   "generated_corpus": {
     "corpus_a": {
@@ -17,10 +17,10 @@
     },
     "corpus_raw": {
       "generator": "generate_raw_corpus.js",
-      "fixtures": 71,
-      "total_bytes": 5396154,
-      "generated_manifest_sha256": "2c6b3da2f7968a1c473a28d1698b80296313583c4d74ae83f08853342d888995",
-      "note": "Per-fixture SHA-256 values regenerated for snapshot tree depth 32 (ADR-0050)."
+      "fixtures": 73,
+      "total_bytes": 5513181,
+      "generated_manifest_sha256": "346b76b226ec0b5e553ef77abb7197ea126989ed0b0c6b97c9954213e423b692",
+      "note": "Per-fixture SHA-256 values regenerated for bundle v9 (ed25519 block dropped; superseded v8/v7/v6 refused by name as UNANCHORED; injected ed25519 block is an unknown field)."
     }
   },
   "pending_decisions": [
@@ -1243,16 +1243,16 @@
         "javascript-cli"
       ],
       "file": "P5__substitute-bundle-from-vectors.json",
-      "sha256": "71cc19f96edf856d66b4821c1ef0465a5f40d3eaa4a84bf3c8a01b04491a7b32",
-      "bytes": 63397,
+      "sha256": "45e0c8da0a6a2b4387a32145e1fe993e66af03e4f724a678b69260472388783f",
+      "bytes": 63071,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "UNANCHORED",
         "code": null
       },
-      "expect_detail": "exit 3, legacy v6 bundle verifies as UNANCHORED (Phase 3 PR-5)",
+      "expect_detail": "exit 3, v9 bundle without a consistency proof is UNANCHORED (no_consistency_proof)",
       "status": "locked",
-      "note": "SUBSTITUTE for producer-captured bundle: assembled from checkpoint_v6_vectors.json base + Ed25519 anchor sealing (secret fill(9)) exactly as test_verify_checkpoint.js; NOT captured from a running node. Legacy v6: cryptography verifies but no consistency proof, so UNANCHORED exit 3, never VALID."
+      "note": "SUBSTITUTE for producer-captured bundle: assembled from checkpoint_v6_vectors.json base exactly as test_verify_checkpoint.js; NOT captured from a running node."
     },
     {
       "id": "P6",
@@ -1285,8 +1285,8 @@
         "javascript-cli"
       ],
       "file": "P7a__bundle-uppercase-pin.json",
-      "sha256": "71cc19f96edf856d66b4821c1ef0465a5f40d3eaa4a84bf3c8a01b04491a7b32",
-      "bytes": 63397,
+      "sha256": "45e0c8da0a6a2b4387a32145e1fe993e66af03e4f724a678b69260472388783f",
+      "bytes": 63071,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303EC6E421CDBB9E9D0476C74E6CAFFE7D290B55C78F7EB7CD243E1A5D0BEE622E5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1323,14 +1323,14 @@
         "javascript-cli"
       ],
       "file": "N22a__digests-transition-smtroot-swapped.json",
-      "sha256": "6f2d5d107967590ee20746eb810ace0609a671560a84638302c29956a3232b53",
-      "bytes": 63397,
+      "sha256": "6a96cb2b1c2a91deb8949f485d492aa838af72c9ebd3df175e8f6b7bfa82040c",
+      "bytes": 63071,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
         "code": null
       },
-      "expect_detail": "exit 1, [1/4 digests] digests.transition",
+      "expect_detail": "exit 1, [1/5 digests] digests.transition",
       "status": "locked",
       "note": "transition and smt_root swapped in digests convenience block; signed fields intact."
     },
@@ -1342,14 +1342,14 @@
         "javascript-cli"
       ],
       "file": "N22b__anchor-value-is-pq-message.json",
-      "sha256": "9a87f4f59c5636baa0584d86c7b61302b5070a17d9507120228dcca0664f61e6",
-      "bytes": 63397,
+      "sha256": "92742881b4ead003738292d4bc84437767cca68dc75575877817fda611e019f7",
+      "bytes": 63071,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
         "code": null
       },
-      "expect_detail": "exit 1, [3/4 anchor]",
+      "expect_detail": "exit 1, [3/5 anchor]",
       "status": "locked",
       "note": "anchor_hash.value_hex replaced by pq_message digest (anchor/pq-message cross-context swap)."
     },
@@ -1361,8 +1361,8 @@
         "javascript-cli"
       ],
       "file": "N24a__schema-v5.json",
-      "sha256": "eb5f8794130626c9d81141b4c239cb0f975867dccdaf1a3919c0acd146bcb9b2",
-      "bytes": 63397,
+      "sha256": "3a63e8d577ae53604927939b147d5e6d6ab3e2e68b25262bcb0bfa9cc9ecce73",
+      "bytes": 63071,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1379,17 +1379,17 @@
       "runtimes": [
         "javascript-cli"
       ],
-      "file": "N24b__schema-v7.json",
-      "sha256": "da13d81b4a925dc0b721010e64a7ee77712418ed20ae9f90733756c698eeabaf",
-      "bytes": 63397,
+      "file": "N24b__schema-v7-superseded.json",
+      "sha256": "9152fe38ac3c50f2d05703343dc1f7e11b886d9bd714808f27eeb22644b5711a",
+      "bytes": 63441,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
-        "verdict": "MALFORMED",
+        "verdict": "UNANCHORED",
         "code": null
       },
-      "expect_detail": "exit 2, unsupported bundle schema",
+      "expect_detail": "exit 3, superseded_schema_v7 refused by name, never VALID",
       "status": "locked",
-      "note": "Unknown future schema v7."
+      "note": "Superseded schema v7 with its ed25519 block intact."
     },
     {
       "id": "N24c",
@@ -1399,8 +1399,8 @@
         "javascript-cli"
       ],
       "file": "N24c__schema-missing.json",
-      "sha256": "9cfe2e8ace0da0d060693a990623b75ecf009ea3126b8ba96e22306511214d5f",
-      "bytes": 63357,
+      "sha256": "10d27a5977ff24ec4aeeb57559c8ea282a27ba7bba6cda540db590a3f22f1fd5",
+      "bytes": 63031,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1411,6 +1411,44 @@
       "note": "Schema field deleted."
     },
     {
+      "id": "N24d",
+      "class": "N24",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N24d__schema-v8-superseded.json",
+      "sha256": "f888b9e93208ca69f9a4c67b28bc3b8adb3d3309b435ff2577a35de09f642581",
+      "bytes": 63456,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "UNANCHORED",
+        "code": null
+      },
+      "expect_detail": "exit 3, superseded_schema_v8 refused by name, never VALID",
+      "status": "locked",
+      "note": "Superseded schema v8 with its ed25519 block intact."
+    },
+    {
+      "id": "N24e",
+      "class": "N24",
+      "layer": "B",
+      "runtimes": [
+        "javascript-cli"
+      ],
+      "file": "N24e__schema-v6-superseded.json",
+      "sha256": "64fb2504bbda955b1ca96f4e813e4c02f78b83abb9467c51c36cf5d33b05e611",
+      "bytes": 63397,
+      "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
+      "expect": {
+        "verdict": "UNANCHORED",
+        "code": null
+      },
+      "expect_detail": "exit 3, superseded_schema_v6 refused by name, never VALID",
+      "status": "locked",
+      "note": "Superseded schema v6 with its ed25519 block intact."
+    },
+    {
       "id": "N25a",
       "class": "N25",
       "layer": "B",
@@ -1418,8 +1456,8 @@
         "javascript-cli"
       ],
       "file": "N25a__bundle-extra-top-field.json",
-      "sha256": "687a5262404004ce8e92d2cdc0ac0e5e293fe20b65299d4be7d7f547c42a4711",
-      "bytes": 63413,
+      "sha256": "8a7d13a7e6e56b6f1f4401e81aa698a7f77e5a121418665c8243dc9cbc3405fe",
+      "bytes": 63087,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1437,8 +1475,8 @@
         "javascript-cli"
       ],
       "file": "N25b__bundle-missing-pq-signature.json",
-      "sha256": "1ebdb5cad09869aa407948e0386fae83dba3b658bd3d70cdd60d7ba6a5a82f7c",
-      "bytes": 3642,
+      "sha256": "bbc992e20f4314b0f066c1e26a98a1e0509421ad6ed604279a3d0dab23a7df64",
+      "bytes": 3316,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1456,8 +1494,8 @@
         "javascript-cli"
       ],
       "file": "N25c__bundle-missing-checkpoint-size.json",
-      "sha256": "247668eb6a672b4d7736078815eb25b8318be65d01b236cfd1e42d3ccb6fc2e1",
-      "bytes": 63386,
+      "sha256": "aa150911cee005076c35b452c4f69faa8a23d8a215cdc854e3ee85f0546fa2b7",
+      "bytes": 63060,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1522,7 +1560,7 @@
       },
       "expect_detail": "exit 2 per plan N25",
       "status": "pending-confirmation",
-      "note": "Unknown extra TOP-LEVEL evidence field. Note: top-level Evidence struct has no deny_unknown_fields and the served body already carries ignored fields (checkpointId/contentHash/serverReportsValid), so parser acceptance here may be by design; flagged either way. Expectation REJECTED as MALFORMED (unknown top-level field) is PENDING Anthony's confirmation (2026-12-10 recommendation: reject unknown fields, not overridden). Rust evidence parser on main accepts the field and REJECTs later at the value_hash step; proposed follow-up is deny_unknown_fields (or a documented allowlist) on the top-level Evidence struct -- not in this PR."
+      "note": "Unknown extra TOP-LEVEL evidence field. Note: top-level Evidence struct has no deny_unknown_fields and the served body already carries ignored fields (checkpointId/contentHash/serverReportsValid), so parser acceptance here may be by design; flagged either way."
     },
     {
       "id": "N26a",
@@ -1532,8 +1570,8 @@
         "javascript-cli"
       ],
       "file": "N26a__bundle-uppercase-snapshot-root.json",
-      "sha256": "33586d3a54d332846e1552bfdeb1e347dbd1f685b81b0c2ca0ddd5a48a425b69",
-      "bytes": 63397,
+      "sha256": "9ab963316ef21b6c9ab578ad3271b2ef9239bd6745dda6aecf190f7fd4c257ca",
+      "bytes": 63071,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1551,8 +1589,8 @@
         "javascript-cli"
       ],
       "file": "N26b__bundle-odd-length-root.json",
-      "sha256": "66b2a7f3eec9474cb2b40f30889e065a57cf191464d90c0874199156929b39dc",
-      "bytes": 63396,
+      "sha256": "25e032b647274a9cd9559eb8b51507a96fbbde69caa6505ed80b08cc8971ec1b",
+      "bytes": 63070,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1570,8 +1608,8 @@
         "javascript-cli"
       ],
       "file": "N26c__bundle-0x-root.json",
-      "sha256": "0b7af644655919f6b27141d1a28aa48d4be514b4859be49885d8d05847e5c027",
-      "bytes": 63399,
+      "sha256": "fa670c0b9f0b8b2fafd32085c1417f8b9e371ecc37f34ecc24717e0f7ecf6f50",
+      "bytes": 63073,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1589,8 +1627,8 @@
         "javascript-cli"
       ],
       "file": "N26d__bundle-nonhex-root.json",
-      "sha256": "3aca3a004ed367f47b86a1a7c5953b352ed328cd66d21398432c2188ea9618ab",
-      "bytes": 63397,
+      "sha256": "723789394e773f540055364814e0f95b3a92e14f63764c61cbc9a1d1c56cea5a",
+      "bytes": 63071,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1684,8 +1722,8 @@
         "javascript-cli"
       ],
       "file": "N27a__bundle-size-leading-zero.json",
-      "sha256": "de992ceb56f9b273b73439b497723e0ed765616b6686514558f73069145f30ab",
-      "bytes": 63398,
+      "sha256": "df0f3b6f8821bbbc3b4603ff2bd74a59bd418cec606dc6de44fc59a56d358db7",
+      "bytes": 63072,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1703,8 +1741,8 @@
         "javascript-cli"
       ],
       "file": "N27b__bundle-size-plus.json",
-      "sha256": "474aa22e398482e1ef642b4328a09f08cfdb4c0e91a6c6253975687d3972b9a9",
-      "bytes": 63398,
+      "sha256": "c2272a31e76d6580e1ef8417a762f3e894563e728b986f21cd528c6e239ad3d7",
+      "bytes": 63072,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1722,8 +1760,8 @@
         "javascript-cli"
       ],
       "file": "N27c__bundle-size-space.json",
-      "sha256": "2afe4394fd5482ec40f4c9636e29b927ebb29cc7cde7ff18a27a33d215372d06",
-      "bytes": 63398,
+      "sha256": "1bed43c56453af59c0916977b9951a1bb59a312d56e7ce07900deac815d634e8",
+      "bytes": 63072,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1741,8 +1779,8 @@
         "javascript-cli"
       ],
       "file": "N27d__bundle-size-decimal-point.json",
-      "sha256": "8c7135559ded650e9e32a1b065915df0a5964bcf131e8bc2eb211f260bf0e472",
-      "bytes": 63399,
+      "sha256": "c95a4e4e21cbe4b99157d84a3c33c5522e3d1947a17de48c71c182050374cd72",
+      "bytes": 63073,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1760,8 +1798,8 @@
         "javascript-cli"
       ],
       "file": "N27e__bundle-size-exponent.json",
-      "sha256": "517b06e79ad9590ac8dd992fc0b8396795a6f996eaa956fc7b436b907564d805",
-      "bytes": 63399,
+      "sha256": "3d34c8e48005d3d582ffdb37d8e0252bf9da04ce99792f264e5c6c113e3b9210",
+      "bytes": 63073,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1779,8 +1817,8 @@
         "javascript-cli"
       ],
       "file": "N27f__bundle-size-empty.json",
-      "sha256": "d689d7b52e33c337030921254e6442ce1ebf4f56615d738704494b6366e59286",
-      "bytes": 63396,
+      "sha256": "24da6e5553ac4175fc6fc98b1be6d8e2e42a9557025d55c2bcc06c815920cbb5",
+      "bytes": 63070,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1798,8 +1836,8 @@
         "javascript-cli"
       ],
       "file": "N27g__bundle-size-over-u64-max.json",
-      "sha256": "045ec247cfc6b08ea6b20eef46745a59507aa44048545984beb4d8e8e65d0c70",
-      "bytes": 63416,
+      "sha256": "cbbfe09f53a77ac4368ab73d8720db337bd0eed834fabd6d7165419c8211161f",
+      "bytes": 63090,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1817,8 +1855,8 @@
         "javascript-cli"
       ],
       "file": "N27h__bundle-signed-at-leading-zero.json",
-      "sha256": "1e18b62c20cbc0db2d8423fff8a1037ed3f1c20a34734100ca15162658dc20a5",
-      "bytes": 63398,
+      "sha256": "8dbf296dea89904f24f47e1b104766937c2499763e4252a7bc7800f534f54b14",
+      "bytes": 63072,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1836,8 +1874,8 @@
         "javascript-cli"
       ],
       "file": "N27i__bundle-signed-at-plus.json",
-      "sha256": "2cb1fbc0d64452e007cfe41ae5f5d848adbb061dcdc6940373dcff00488b5860",
-      "bytes": 63398,
+      "sha256": "6d991db280a4c67cab0ae0e95ae5ca6d395777ab0a12a5dd6ae9fc98f97dc8ad",
+      "bytes": 63072,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1987,9 +2025,9 @@
       "runtimes": [
         "javascript-cli"
       ],
-      "file": "N28a__bundle-dup-schema-v6-then-v5.json",
-      "sha256": "c08deec484c8194945062e757a07a6a5434995444375567665efa11fae8a09f1",
-      "bytes": 63437,
+      "file": "N28a__bundle-dup-schema-v9-then-v5.json",
+      "sha256": "f1441c67659b87597b640507526cbcb831778526e1a3f9a9c25b699187ccd28a",
+      "bytes": 63111,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -1997,7 +2035,7 @@
       },
       "expect_detail": "exit 2",
       "status": "locked",
-      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). File order v6 then v5 (last-wins parser sees v5)."
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). File order v9 then v5 (last-wins parser sees v5)."
     },
     {
       "id": "N28b",
@@ -2006,9 +2044,9 @@
       "runtimes": [
         "javascript-cli"
       ],
-      "file": "N28b__bundle-dup-schema-v5-then-v6.json",
-      "sha256": "2788d52ded3a48ed6ba308888dd30c6cc7f7b05b5770202e68092a5111cca016",
-      "bytes": 63437,
+      "file": "N28b__bundle-dup-schema-v5-then-v9.json",
+      "sha256": "0d9e976eb363674f25a4adc51bb584158c48da5e76e1233eb8f9b0a34d04ad0e",
+      "bytes": 63111,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2016,7 +2054,7 @@
       },
       "expect_detail": "exit 2",
       "status": "locked",
-      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). File order v5 then v6 (last-wins parser sees valid v6 and may ACCEPT). JS bundle parser on main does not reject duplicate JSON keys (N28b/N28d ACCEPT, N28c REJECTs at the digests step); expectation assumes the parallel JS duplicate-key fix."
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). File order v5 then v9 (last-wins parser sees valid v9 and may ACCEPT)."
     },
     {
       "id": "N28c",
@@ -2026,8 +2064,8 @@
         "javascript-cli"
       ],
       "file": "N28c__bundle-dup-nested-size-5-then-6.json",
-      "sha256": "e18a2f8ef5c6177d01d3111898b97ac2752beb938fba0da17ccecf591ba2a0eb",
-      "bytes": 63408,
+      "sha256": "709092dba1c89f5cd7af07d143f9d0c35cb6f2d5405bb9de4bdd48e7b3c65f91",
+      "bytes": 63082,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2035,7 +2073,7 @@
       },
       "expect_detail": "exit 2",
       "status": "locked",
-      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Nested checkpoint.size duplicated 5 then 6. JS bundle parser on main does not reject duplicate JSON keys (N28b/N28d ACCEPT, N28c REJECTs at the digests step); expectation assumes the parallel JS duplicate-key fix."
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Nested checkpoint.size duplicated 5 then 6."
     },
     {
       "id": "N28d",
@@ -2045,8 +2083,8 @@
         "javascript-cli"
       ],
       "file": "N28d__bundle-dup-nested-size-6-then-5.json",
-      "sha256": "feed2d1d324bd9636c502aa23d361a92dad995af9fec06c64499ca61382196b5",
-      "bytes": 63408,
+      "sha256": "de60616f59b2a4b7196098238f26f53e293b01904dbbcfe40734ecd33e4ea3e0",
+      "bytes": 63082,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2054,7 +2092,7 @@
       },
       "expect_detail": "exit 2",
       "status": "locked",
-      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Nested checkpoint.size duplicated 6 then 5 (last-wins parser sees valid 5 and may ACCEPT). JS bundle parser on main does not reject duplicate JSON keys (N28b/N28d ACCEPT, N28c REJECTs at the digests step); expectation assumes the parallel JS duplicate-key fix."
+      "note": "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here). Nested checkpoint.size duplicated 6 then 5 (last-wins parser sees valid 5 and may ACCEPT)."
     },
     {
       "id": "N28e",
@@ -2064,8 +2102,8 @@
         "javascript-cli"
       ],
       "file": "N28e__bundle-trailing-bytes.json",
-      "sha256": "c37eff51cabf474ec7b635d7329074b3980b648c9dd921dd46964f8028b0d44d",
-      "bytes": 63400,
+      "sha256": "5c02b2895c9c2477eaabce8116d216d6e092518bc5fefdbd26d83cc51c8540d8",
+      "bytes": 63074,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2083,8 +2121,8 @@
         "javascript-cli"
       ],
       "file": "N28f__bundle-trailing-comma.json",
-      "sha256": "9757dc4aa941a79649fd78719711472f01c7c9e8e04faad512e974555c3308c3",
-      "bytes": 63398,
+      "sha256": "fb32470f2082a0c3e00ec1e5f1fc1b626899a92c751c6cd8c3e152e2c5d88bc8",
+      "bytes": 63072,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2102,8 +2140,8 @@
         "javascript-cli"
       ],
       "file": "N28g__bundle-bom.json",
-      "sha256": "1ede23496e5d496108c5c2d64ebc86adc3a078be5c9b12fd6e1641fa072f1482",
-      "bytes": 63400,
+      "sha256": "ce7c31cddbe20b84b3dfd7cbd2ee22d40680f47dc9d8b49351eaf801b3ee395e",
+      "bytes": 63074,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
@@ -2273,14 +2311,14 @@
         "javascript-cli"
       ],
       "file": "N29a__digests-statement-mutated.json",
-      "sha256": "3632eeacc41dc518f786b3cd387f0dfbe21ea99c8af2941f395525d8d6ea5230",
-      "bytes": 63397,
+      "sha256": "5552d10d040882c51f82bceb690b5fbe5accb01175afe14d7c6e9f7ea4ae3538",
+      "bytes": 63071,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
         "code": null
       },
-      "expect_detail": "exit 1, [1/4 digests] digests.statement",
+      "expect_detail": "exit 1, [1/5 digests] digests.statement",
       "status": "locked",
       "note": "Digests block statement mutated, signed fields intact."
     },
@@ -2292,14 +2330,14 @@
         "javascript-cli"
       ],
       "file": "N29b__anchor-mutated.json",
-      "sha256": "49f7b1ce6f7a0ca9162ea8babef27382c178a7008d2e9180474e79aed008ee39",
-      "bytes": 63397,
+      "sha256": "d650c7a40d0dc9cf52d3072628d832648d799e0d7d9e13858d9c98e1ac4a1362",
+      "bytes": 63071,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "REJECT",
         "code": null
       },
-      "expect_detail": "exit 1, [3/4 anchor]",
+      "expect_detail": "exit 1, [3/5 anchor]",
       "status": "locked",
       "note": "Anchor value mutated."
     },
@@ -2310,17 +2348,17 @@
       "runtimes": [
         "javascript-cli"
       ],
-      "file": "N29c__ed25519-sig-mutated.json",
-      "sha256": "0e591a8e0cf8147a125aa8d4cb5abe7ce234d0fc3836f7036a7cc927e42add82",
-      "bytes": 63397,
+      "file": "N29c__ed25519-block-injected.json",
+      "sha256": "fa4b947b1a752b8bbfc34abfd3e2afd8acb39e51a60e58b274fa30610475e27e",
+      "bytes": 63456,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
-        "verdict": "REJECT",
+        "verdict": "MALFORMED",
         "code": null
       },
-      "expect_detail": "exit 1, [4/4 Ed25519] signature does not verify",
+      "expect_detail": "exit 2, exactly the keys (ed25519 is an unknown field in v9)",
       "status": "locked",
-      "note": "Ed25519 signature byte flipped."
+      "note": "A well-formed ed25519 block injected into a v9 bundle: unknown field, refused before any signature check."
     },
     {
       "id": "N29d",
@@ -2329,17 +2367,17 @@
       "runtimes": [
         "javascript-cli"
       ],
-      "file": "N29d__ed25519-wrong-pubkey.json",
-      "sha256": "62e73c3519a9356d1ab50495a7e3b0a52e13e171ee428171e8b2bc7445a80d0d",
-      "bytes": 63397,
+      "file": "N29d__ed25519-block-injected-wrong-pubkey.json",
+      "sha256": "0a0cdd2ee7c09ef36a718b8ecdbcb448cff3a88e63c80b90245db63dd422483d",
+      "bytes": 63456,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
-        "verdict": "REJECT",
+        "verdict": "MALFORMED",
         "code": null
       },
-      "expect_detail": "exit 1, [4/4 Ed25519] signature does not verify",
+      "expect_detail": "exit 2, exactly the keys (ed25519 is an unknown field in v9)",
       "status": "locked",
-      "note": "Ed25519 pubkey replaced with another test key (fill(7)); signature unchanged."
+      "note": "Injected ed25519 block with another test key (fill(7)): still an unknown field, never verified."
     },
     {
       "id": "N29e",
@@ -2348,17 +2386,17 @@
       "runtimes": [
         "javascript-cli"
       ],
-      "file": "N29e__ed25519-sig-truncated.json",
-      "sha256": "8440293d9dd13b3649ecd647ad92b10b540e2cd520d67bbf24cb449e4e284855",
-      "bytes": 63395,
+      "file": "N29e__ed25519-block-injected-sig-truncated.json",
+      "sha256": "ae4b80e0a4380bc45c461829bbd497cff87fd274df5ae3467d48011184a7cd3b",
+      "bytes": 63454,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
         "verdict": "MALFORMED",
         "code": null
       },
-      "expect_detail": "exit 2, ed25519.signature_hex must be 128 chars",
+      "expect_detail": "exit 2, exactly the keys (ed25519 is an unknown field in v9)",
       "status": "locked",
-      "note": "Ed25519 signature truncated to 63 bytes: malformed length at parse, so MALFORMED not REJECT."
+      "note": "Injected ed25519 block with a truncated signature: unknown field at parse, so MALFORMED not REJECT."
     },
     {
       "id": "N29f",
@@ -2367,17 +2405,17 @@
       "runtimes": [
         "javascript-cli"
       ],
-      "file": "N29f__ed25519-message-mutated.json",
-      "sha256": "0b863274da5805d3ee414c2aa0debccb7d9e75e1d01342e7a6ce892fc557f665",
-      "bytes": 63397,
+      "file": "N29f__ed25519-block-injected-message-mutated.json",
+      "sha256": "07b6cb657d1e20a13cb89b3f5ffa916b2439f19a606af8a65bcc09ef81f680d7",
+      "bytes": 63456,
       "pin_hex": "0303030303030303030303030303030303030303030303030303030303030303ec6e421cdbb9e9d0476c74e6caffe7d290b55c78f7eb7cd243e1a5d0bee622e5",
       "expect": {
-        "verdict": "REJECT",
+        "verdict": "MALFORMED",
         "code": null
       },
-      "expect_detail": "exit 1, [4/4 Ed25519] ed25519.message_hex",
+      "expect_detail": "exit 2, exactly the keys (ed25519 is an unknown field in v9)",
       "status": "locked",
-      "note": "Ed25519 message_hex mutated away from anchor."
+      "note": "Injected ed25519 block whose message_hex is not the anchor: unknown field, never verified."
     },
     {
       "id": "N30a",

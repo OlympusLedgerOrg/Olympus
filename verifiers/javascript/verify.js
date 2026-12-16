@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Verify an Olympus checkpoint bundle (schema v8, legacy v7 with witness
- * absent, or legacy v6) under an SLH-DSA public key the caller pinned out
+ * Verify an Olympus checkpoint bundle (schema v9 only) under an
+ * SLH-DSA public key the caller pinned out
  * of band, and — for a VALID verdict — an anchor (size + root) the caller
  * pinned out of band.
  *
@@ -15,8 +15,9 @@
  * Exit 0: VALID (anchored: the carried consistency proof folds from the
  * caller's pinned anchor to the signed root) or VALID_WITNESSED (anchored
  * and the carried quorum approvals satisfy the caller's witness pin; both
- * anchors are named). Exit 3: UNANCHORED (the cryptography verifies but
- * no anchor pin / no consistency proof anchors it — never read as VALID,
+ * anchors are named). Exit 3: UNANCHORED (no anchor pin / no
+ * consistency proof anchors it, or a superseded v8/v7/v6 schema
+ * refused by name — never read as VALID,
  * however many witnesses signed) or WITNESS_UNSATISFIED (anchored, but
  * --require-witness was given and the witness evidence does not satisfy
  * the caller's pin). Exit 1: INVALID, a check failed. Exit 2: the bundle
@@ -24,18 +25,21 @@
  * (including a malformed or empty witness pin file: fail closed).
  *
  * A checkpoint carries one signature, SLH-DSA-SHA2-256s over the
- * statement, append-transition and SMT-root digests. Schema v7 added an
- * optional consistency proof from a carried anchor; the carried anchor is
- * evidence, not trust, and is compared against the caller's pin before
- * folding. Schema v8 adds a witness block: the stored
+ * statement, append-transition and SMT-root digests. Schema v9 is v8
+ * minus the `ed25519` block (ADR-0048 step 5 item 2): an optional
+ * consistency proof from a carried anchor (evidence, not trust,
+ * compared against the caller's pin before folding) and a witness
+ * block: the stored
  * OLY:CHECKPOINT:QUORUM:V3 approvals and the producer's witness status
  * (`null` when quorum is off). The carried roster and approvals are
  * evidence, not trust: witness-satisfied is judged only against the
  * caller's own witness pin, and a producer `satisfied` label whose
- * approvals do not even count to the threshold is INVALID. Legacy v7
- * bundles carry no witness block (witness absent; they can print VALID,
- * never VALID_WITNESSED); legacy v6 bundles carry no proof either and
- * verify as UNANCHORED. Bundles of schema v5 or older bound a Poseidon
+ * approvals do not even count to the threshold is INVALID. Superseded
+ * v8/v7/v6 bundles are refused by name as UNANCHORED
+ * (`superseded_schema_v8` / `_v7` / `_v6`), never verified under the
+ * superseded rules and never VALID; an `ed25519` block injected into a
+ * v9 bundle is an unknown field (MALFORMED, exit 2). Bundles of schema
+ * v5 or older bound a Poseidon
  * snapshot root and Baby Jubjub signatures; this verifier refuses them
  * by name instead of guessing. `signed_at_unix` is signer-claimed time
  * (Slice 3 H2): no verdict here shows the key was authorised at that
@@ -44,7 +48,6 @@
 "use strict";
 
 const fs = require("fs");
-const { ed25519 } = require("@noble/curves/ed25519.js");
 const { blake3 } = require("@noble/hashes/blake3.js");
 const v6 = require("./checkpoint_v6.js");
 const {
@@ -54,9 +57,12 @@ const {
 } = require("./checkpoint_quorum_v3.js");
 const { SNAPSHOT_DEPTH, SnapshotTreeError, verifyConsistency } = require("./snapshot_tree.js");
 
-const SCHEMA = "olympus-checkpoint-bundle/v8";
-const LEGACY_V7_SCHEMA = "olympus-checkpoint-bundle/v7";
-const LEGACY_SCHEMA = "olympus-checkpoint-bundle/v6";
+const SCHEMA = "olympus-checkpoint-bundle/v9";
+const SUPERSEDED_SCHEMAS = {
+  "olympus-checkpoint-bundle/v8": "superseded_schema_v8",
+  "olympus-checkpoint-bundle/v7": "superseded_schema_v7",
+  "olympus-checkpoint-bundle/v6": "superseded_schema_v6",
+};
 const ROSTER_PIN_DOMAIN = new TextEncoder().encode("OLY:CHECKPOINT:QUORUM:PIN:V1");
 const FORMAT_VERSION = "3";
 const U64_MAX = (1n << 64n) - 1n;
@@ -258,29 +264,28 @@ function parseBundle(bundle) {
         `root and Baby Jubjub signatures, which this verifier no longer checks`,
     );
   }
-  if (schema !== SCHEMA && schema !== LEGACY_V7_SCHEMA && schema !== LEGACY_SCHEMA) {
+  // Hard cutover (pre-v1, no dual-acceptance window): superseded
+  // schemas are refused by name as UNANCHORED, exit 3 class, without
+  // checking their cryptography under the superseded rules.
+  if (Object.hasOwn(SUPERSEDED_SCHEMAS, schema)) {
+    return { superseded: { schema, reason: SUPERSEDED_SCHEMAS[schema] } };
+  }
+  if (schema !== SCHEMA) {
     malformed(`unsupported bundle schema: ${JSON.stringify(schema)}`);
   }
-  const legacy = schema === LEGACY_SCHEMA;
-  const current = schema === SCHEMA;
-  requireObject(
-    bundle,
-    "bundle",
-    legacy
-      ? ["schema", "checkpoint", "append", "digests", "pq_signature", "ed25519", "anchor_hash"]
-      : [
-          "schema",
-          "anchoring",
-          "checkpoint",
-          "append",
-          "digests",
-          "pq_signature",
-          "ed25519",
-          "anchor_hash",
-          "consistency",
-          ...(current ? ["witness"] : []),
-        ],
-  );
+  // Exact top-level keys: v9 carries a witness block or explicit null
+  // and no `ed25519` block — an injected one is an unknown field.
+  requireObject(bundle, "bundle", [
+    "schema",
+    "anchoring",
+    "checkpoint",
+    "append",
+    "digests",
+    "pq_signature",
+    "anchor_hash",
+    "consistency",
+    "witness",
+  ]);
 
   const c = requireObject(bundle.checkpoint, "checkpoint", [
     "id",
@@ -363,21 +368,6 @@ function parseBundle(bundle) {
     ),
   };
 
-  const e = requireObject(bundle.ed25519, "ed25519", [
-    "scheme",
-    "pubkey_hex",
-    "signature_hex",
-    "message_hex",
-    "message_doc",
-  ]);
-  requireText(e.scheme, "ed25519.scheme");
-  requireText(e.message_doc, "ed25519.message_doc");
-  const ed = {
-    pubkey: requireLowerHex(e.pubkey_hex, "ed25519.pubkey_hex", 64),
-    signature: requireLowerHex(e.signature_hex, "ed25519.signature_hex", 128),
-    message: requireLowerHex(e.message_hex, "ed25519.message_hex", 64),
-  };
-
   const h = requireObject(bundle.anchor_hash, "anchor_hash", [
     "algorithm",
     "domain",
@@ -390,52 +380,46 @@ function parseBundle(bundle) {
   requireText(h.recompute_doc, "anchor_hash.recompute_doc");
   const anchorHash = requireLowerHex(h.value_hex, "anchor_hash.value_hex", 64);
 
-  // Schema v7+ consistency block. The label travels with the artifact and
+  // Consistency block. The label travels with the artifact and
   // must agree with the block's presence; a disagreement is malformed,
   // not a verdict either way.
   let consistency = null;
-  if (!legacy) {
-    if (bundle.anchoring !== "anchored" && bundle.anchoring !== "unanchored") {
-      malformed('anchoring must be "anchored" or "unanchored"');
+  if (bundle.anchoring !== "anchored" && bundle.anchoring !== "unanchored") {
+    malformed('anchoring must be "anchored" or "unanchored"');
+  }
+  if ((bundle.anchoring === "anchored") !== (bundle.consistency !== null)) {
+    malformed("anchoring label disagrees with the consistency block's presence");
+  }
+  if (bundle.consistency !== null) {
+    const k = requireObject(bundle.consistency, "consistency", [
+      "anchor_size",
+      "anchor_root",
+      "nodes",
+      "digest",
+    ]);
+    if (!Array.isArray(k.nodes) || k.nodes.length > 2 * SNAPSHOT_DEPTH) {
+      malformed(`consistency.nodes must hold at most ${2 * SNAPSHOT_DEPTH} entries`);
     }
-    if ((bundle.anchoring === "anchored") !== (bundle.consistency !== null)) {
-      malformed("anchoring label disagrees with the consistency block's presence");
-    }
-    if (bundle.consistency !== null) {
-      const k = requireObject(bundle.consistency, "consistency", [
-        "anchor_size",
-        "anchor_root",
-        "nodes",
-        "digest",
-      ]);
-      if (!Array.isArray(k.nodes) || k.nodes.length > 2 * SNAPSHOT_DEPTH) {
-        malformed(`consistency.nodes must hold at most ${2 * SNAPSHOT_DEPTH} entries`);
-      }
-      consistency = {
-        anchorSize: requireU64String(k.anchor_size, "consistency.anchor_size"),
-        anchorRoot: requireLowerHex(k.anchor_root, "consistency.anchor_root", 64),
-        nodes: k.nodes.map((n, i) => requireLowerHex(n, `consistency.nodes[${i}]`, 64)),
-        digest: requireLowerHex(k.digest, "consistency.digest", 64),
-      };
-    }
+    consistency = {
+      anchorSize: requireU64String(k.anchor_size, "consistency.anchor_size"),
+      anchorRoot: requireLowerHex(k.anchor_root, "consistency.anchor_root", 64),
+      nodes: k.nodes.map((n, i) => requireLowerHex(n, `consistency.nodes[${i}]`, 64)),
+      digest: requireLowerHex(k.digest, "consistency.digest", 64),
+    };
   }
 
-  // Schema v8 witness block. `undefined` is witness absent (legacy v7/v6
-  // carry no block), `null` is quorum off, and an object is carried
+  // Schema v9 witness block. `null` is quorum off, and an object is carried
   // evidence whose producer label must at least agree with its shape:
   // `legacy_oversized_roster` holds exactly when the roster exceeds the
   // cap, and an empty roster appears only as unsatisfied evidence with no
   // approvals (evidence mode configured, no pin yet). Anything else is
   // malformed, not a verdict either way.
-  let witness;
-  if (current) {
-    witness = bundle.witness === null ? null : parseWitness(bundle.witness);
-  }
+  const witness = bundle.witness === null ? null : parseWitness(bundle.witness);
 
-  return { checkpoint, append, stated, pqSignature, ed, anchorHash, consistency, witness, legacy };
+  return { checkpoint, append, stated, pqSignature, anchorHash, consistency, witness };
 }
 
-/** Check the encoding and shape of a v8 witness block. */
+/** Check the encoding and shape of a v9 witness block. */
 function parseWitness(w) {
   requireObject(w, "witness", ["threshold", "roster", "approvals", "witness_status"]);
   if (
@@ -554,7 +538,7 @@ const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /**
  * Judge the witness evidence against the caller's pin. The computed
- * status is "absent" (legacy v7/v6), "off" (witness: null),
+ * status is "off" (witness: null),
  * "legacy_oversized_roster" (retained evidence over the cap, never
  * satisfiable), "satisfied" (a pin was supplied and the anchored quorum
  * verdict accepts: threshold met, origin counted, a counted non-origin
@@ -568,12 +552,6 @@ const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
  * the producer trusted.
  */
 function evaluateWitness(p, pin) {
-  if (p.witness === undefined) {
-    return {
-      status: "absent",
-      line: "witness absent (legacy bundle carries no witness block)",
-    };
-  }
   if (p.witness === null) {
     return { status: "off", line: "witness off (quorum not configured; witness: null)" };
   }
@@ -612,7 +590,7 @@ function evaluateWitness(p, pin) {
   ).validApprovals;
   if (w.producerStatus === "satisfied" && counted < w.threshold) {
     throw new VerificationFailure(
-      `[6/6 witness] witness_status_mismatch: producer claims satisfied but only ` +
+      `[5/5 witness] witness_status_mismatch: producer claims satisfied but only ` +
         `${counted} of ${w.threshold} approvals count`,
     );
   }
@@ -654,7 +632,7 @@ function evaluateWitness(p, pin) {
       counted: outcome.validApprovals,
       trustedCounted: outcome.trustedCounted,
       line:
-        `OK   [6/6 witness] satisfied against the caller's witness pin: counted ` +
+        `OK   [5/5 witness] satisfied against the caller's witness pin: counted ` +
         `${outcome.validApprovals}/${w.threshold} approvals, ${outcome.trustedCounted} ` +
         `trusted witness(es) counted; roster pin ${pinId}`,
     };
@@ -681,7 +659,7 @@ function evaluateWitness(p, pin) {
  * witness-satisfied for an accepting verdict. Returns
  * `{ verdict, reason, witness_status, lines }` where verdict is "VALID"
  * (anchored), "VALID_WITNESSED" (anchored and witness-satisfied),
- * "UNANCHORED" (cryptography verifies, anchoring absent — witness
+ * "UNANCHORED" (anchoring absent or superseded schema — witness
  * satisfaction never substitutes), or "WITNESS_UNSATISFIED" (anchored,
  * witness required but not satisfied); throws MalformedBundle or
  * VerificationFailure (INVALID).
@@ -700,6 +678,18 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions 
     );
   }
   const p = parseBundle(bundle);
+  if (p.superseded) {
+    const { schema, reason } = p.superseded;
+    return {
+      verdict: "UNANCHORED",
+      reason,
+      witness_status: "superseded",
+      lines: [
+        `UNANCHORED (superseded schema ${schema}: refused by name, not verified ` +
+          `under superseded rules; witness superseded; ${reason})`,
+      ],
+    };
+  }
   const lines = [];
   const fail = (msg) => {
     throw new VerificationFailure(msg);
@@ -715,10 +705,10 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions 
     ["smt_root", "smtRoot"],
   ]) {
     if (!same(d[key], p.stated[key])) {
-      fail(`[1/6 digests] digests.${name} is not the digest of the checkpoint fields`);
+      fail(`[1/5 digests] digests.${name} is not the digest of the checkpoint fields`);
     }
   }
-  lines.push(`OK   [1/6 digests]    statement ${hx(d.statement)}`);
+  lines.push(`OK   [1/5 digests]    statement ${hx(d.statement)}`);
 
   // 2. The append path from prior_root to snapshot_root at index size - 1,
   //    then the one SLH-DSA signature under the caller's pin.
@@ -733,50 +723,34 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions 
       p.pqSignature.signature,
     );
   } catch (e) {
-    if (e instanceof v6.CheckpointV6Error) fail(`[2/6 checkpoint] ${e.code}: ${e.message}`);
+    if (e instanceof v6.CheckpointV6Error) fail(`[2/5 checkpoint] ${e.code}: ${e.message}`);
     throw e;
   }
   lines.push(
-    `OK   [2/6 checkpoint] append path and SLH-DSA-SHA2-256s signature under the pinned key ${hx(p.pqSignature.keyId)}`,
+    `OK   [2/5 checkpoint] append path and SLH-DSA-SHA2-256s signature under the pinned key ${hx(p.pqSignature.keyId)}`,
   );
 
   // 3. The external-anchor digest commits to the signed message and the
   //    signature itself.
   const anchor = v6.anchorHash(p.checkpoint, p.pqSignature.keyId, p.pqSignature.signature);
   if (!same(anchor, p.anchorHash)) {
-    fail(`[3/6 anchor] recomputed ${hx(anchor)}, bundle states ${hx(p.anchorHash)}`);
+    fail(`[3/5 anchor] recomputed ${hx(anchor)}, bundle states ${hx(p.anchorHash)}`);
   }
-  lines.push(`OK   [3/6 anchor]     BLAKE3 ${hx(anchor)}`);
-
-  // 4. Ed25519 over the anchor digest (strict RFC 8032, as the producer's
-  //    verify_strict). The key is the one the bundle names: this proves which
-  //    Ed25519 key signed the anchor, not that the key is trusted.
-  if (!same(p.ed.message, anchor))
-    fail("[4/6 Ed25519] ed25519.message_hex is not the anchor digest");
-  let edOk;
-  try {
-    edOk = ed25519.verify(p.ed.signature, anchor, p.ed.pubkey, { zip215: false });
-  } catch {
-    edOk = false;
-  }
-  if (!edOk) fail("[4/6 Ed25519] signature does not verify over the anchor digest");
-  lines.push(`OK   [4/6 Ed25519]    signer ${hx(p.ed.pubkey)}`);
+  lines.push(`OK   [3/5 anchor]     BLAKE3 ${hx(anchor)}`);
 
   lines.push(
     `shard ${p.checkpoint.shardId}, size ${p.checkpoint.size}, root ${hx(p.checkpoint.snapshotRoot)}, signed_at_unix ${p.checkpoint.signedAtUnix} (claimed-time)`,
   );
 
-  // 5. Anchoring. The carried anchor is evidence, not trust: VALID needs
+  // 4. Anchoring. The carried anchor is evidence, not trust: VALID needs
   //    the caller's own pin, an exact match with the carried anchor, and
   //    a proof that folds from the pinned anchor to the signed root.
   let anchored = false;
   let unanchoredReason = null;
   let unanchoredNote = null;
   if (p.consistency === null) {
-    unanchoredReason = p.legacy ? "legacy_v6_no_consistency_proof" : "no_consistency_proof";
-    unanchoredNote = p.legacy
-      ? "legacy v6 bundle carries no consistency proof"
-      : "bundle carries no consistency proof";
+    unanchoredReason = "no_consistency_proof";
+    unanchoredNote = "bundle carries no consistency proof";
   } else if (anchorPin === null) {
     unanchoredReason = "no_anchor_pin";
     unanchoredNote = "no anchor pin supplied";
@@ -786,7 +760,7 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions 
       !same(anchorPin.root, p.consistency.anchorRoot)
     ) {
       fail(
-        `[5/6 consistency] anchor_mismatch: carried anchor size ${p.consistency.anchorSize} ` +
+        `[4/5 consistency] anchor_mismatch: carried anchor size ${p.consistency.anchorSize} ` +
           `root ${hx(p.consistency.anchorRoot)} is not the pinned anchor size ${anchorPin.size} ` +
           `root ${hx(anchorPin.root)}`,
       );
@@ -802,16 +776,16 @@ function verifyBundle(bundle, pinnedPublicKey, anchorPin = null, witnessOptions 
         p.consistency.digest,
       );
     } catch (e) {
-      if (e instanceof SnapshotTreeError) fail(`[5/6 consistency] ${e.code}: ${e.message}`);
+      if (e instanceof SnapshotTreeError) fail(`[4/5 consistency] ${e.code}: ${e.message}`);
       throw e;
     }
     anchored = true;
     lines.push(
-      `OK   [5/6 consistency] proof folds from pinned anchor size ${anchorPin.size} root ${hx(anchorPin.root)}`,
+      `OK   [4/5 consistency] proof folds from pinned anchor size ${anchorPin.size} root ${hx(anchorPin.root)}`,
     );
   }
 
-  // 6. Witness. Evaluated even when unanchored — the witness line travels
+  // 5. Witness. Evaluated even when unanchored — the witness line travels
   //    with the UNANCHORED verdict, and a producer label that overstates
   //    the carried approvals is INVALID either way — but witness
   //    satisfaction never substitutes for consistency anchoring.
@@ -983,8 +957,7 @@ if (require.main === module) {
 
 module.exports = {
   SCHEMA,
-  LEGACY_V7_SCHEMA,
-  LEGACY_SCHEMA,
+  SUPERSEDED_SCHEMAS,
   MalformedBundle,
   VerificationFailure,
   parseBundle,

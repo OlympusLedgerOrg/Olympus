@@ -682,7 +682,11 @@ async fn witnessed_export_matches_offline_clis() {
         let bundle = exports.join(name);
         let bytes = fs::read(&bundle).unwrap();
         let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(wire["schema"], "olympus-checkpoint-bundle/v8");
+        assert_eq!(wire["schema"], "olympus-checkpoint-bundle/v9");
+        assert!(
+            wire.get("ed25519").is_none(),
+            "v9 bundle must not carry an ed25519 block"
+        );
         assert_eq!(wire["witness"]["witness_status"], "satisfied");
         assert_eq!(wire["witness"]["approvals"].as_array().unwrap().len(), 2);
         assert_eq!(wire["consistency"].is_object(), proof);

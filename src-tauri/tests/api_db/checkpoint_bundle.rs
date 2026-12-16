@@ -15,7 +15,7 @@
 //! | authenticated non-admin / no admin scope | `403` |
 //! | unknown checkpoint id | `404` |
 //! | pre-BLAKE3 (format 1/2) row | `409` |
-//! | format-3 row without Ed25519, or with a malformed stored signature | `409` |
+//! | format-3 row without Ed25519 (bundle v9 has no Ed25519 leg) | `409` only from the PQ-signature check, never for missing Ed25519 |
 //! | database query failure | `500` |
 //! | no database configured | `503` |
 //!
@@ -154,7 +154,13 @@ async fn bundle_returns_409_for_a_pre_blake3_checkpoint() {
 }
 
 #[tokio::test]
-async fn bundle_returns_409_for_a_checkpoint_without_ed25519() {
+async fn bundle_without_ed25519_is_not_refused_for_missing_ed25519() {
+    // Bundle v9 dropped the Ed25519 block and its 409: a format-3 row
+    // with no Ed25519 columns proceeds to the PQ-signature check. This
+    // fixture's PQ key is untrusted, so it still 409s — but from the
+    // signer-key lookup, never for missing Ed25519. (A row whose PQ
+    // signature verifies bundles 200; checkpoint_v6_producer covers
+    // the signed round trip.)
     let h = common::boot().await;
     let pool = PgPool::connect(&h.database_url).await.expect("test pool");
     let shard = common::unique_id("bundle-no-ed25519");
@@ -162,8 +168,13 @@ async fn bundle_returns_409_for_a_checkpoint_without_ed25519() {
 
     let detail = admin_conflict_detail(h, id).await;
     assert!(
-        detail.contains("Checkpoint has no Ed25519 signature"),
-        "409 must come from the missing-Ed25519 check, got: {detail:?}"
+        !detail.contains("Ed25519"),
+        "409 must not come from a missing-Ed25519 check, got: {detail:?}"
+    );
+    assert!(
+        detail.contains("CHECKPOINT_PQ_TRUSTED_KEYS")
+            || detail.contains("pinned checkpoint PQ key"),
+        "409 must come from the signer-key lookup, got: {detail:?}"
     );
 }
 
