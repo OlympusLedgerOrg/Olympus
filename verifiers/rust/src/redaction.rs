@@ -3359,7 +3359,17 @@ mod tests {
     fn v5_vectors_verify_with_the_pinned_key() {
         let d = v5_vectors();
         let (pins, bundles) = v5_cases();
-        assert_eq!(bundles.len(), 2);
+        let mut names: Vec<&str> = d["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        let mut formats = FORMATS.to_vec();
+        formats.sort_unstable();
+        // ADR-0048 step 8: every format the producer mints has a V5 case.
+        assert_eq!(names, formats);
         for (case, b) in d["cases"].as_array().unwrap().iter().zip(&bundles) {
             assert_eq!(b.version, BundleVersion::V5);
             assert_eq!(verify_bundle_v5(b, &pins, true), Ok(()), "{}", case["name"]);

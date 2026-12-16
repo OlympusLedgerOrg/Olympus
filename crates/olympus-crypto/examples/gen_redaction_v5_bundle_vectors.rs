@@ -12,7 +12,8 @@
 //!
 //! A V5 bundle keeps V4's segment table, table hash and nullifier, so each
 //! V5 vector re-signs a producer-generated V4 bundle (with its redacted
-//! artifact) under the V5 payload domain. The issuer key and the hedging
+//! artifact) under the V5 payload domain: the pdf-textrun and xml-word
+//! fixtures, then the four formats in `redaction_formats_v4_vectors.json`. The issuer key and the hedging
 //! randomizer are fixed, so the output is byte-identical on every run.
 
 use olympus_crypto::redaction_v4::{table_hash_v4, RedactionTableEntryV4};
@@ -29,6 +30,8 @@ const RANDOMIZER: [u8; 32] = [0x5a; 32];
 const TEXTRUN_V4: &str =
     include_str!("../../../verifiers/test_vectors/redaction_textrun_v4_vectors.json");
 const XML_WORD_V4: &str = include_str!("../../../verifiers/test_vectors/xml_word_v4_vectors.json");
+const FORMATS_V4: &str =
+    include_str!("../../../verifiers/test_vectors/redaction_formats_v4_vectors.json");
 
 fn str_field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key]
@@ -113,10 +116,21 @@ fn main() {
             .clone(),
     );
     cases.push(xml);
+    // ADR-0048 step 8: text-line, pdf-object, pdf-xref-stream and ooxml-part,
+    // appended after the first two so their indices stay put.
+    let formats: Value = serde_json::from_str(FORMATS_V4).expect("format vectors");
+    for c in formats["cases"].as_array().expect("format cases") {
+        let mut case = json!({ "name": c["name"] });
+        case.as_object_mut()
+            .unwrap()
+            .extend(to_v5(&c["bundle"], &issuer).as_object().unwrap().clone());
+        cases.push(case);
+    }
 
     let vector = json!({
         "description": "ADR-0048 step 5 V5 redaction bundles: producer-generated V4 bundles \
-            (redaction_textrun_v4_vectors.json, xml_word_v4_vectors.json case 0) re-signed \
+            (redaction_textrun_v4_vectors.json, xml_word_v4_vectors.json case 0, then the \
+            four cases of redaction_formats_v4_vectors.json) re-signed \
             under the V5 payload domain with an SLH-DSA-SHA2-256s issuer key. The table hash \
             and nullifier are unchanged from V4. The key uses FIPS 205 \
             slh_keygen_internal(seed, seed + 1, seed + 2) with each byte repeated 32 times; \
