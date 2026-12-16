@@ -110,20 +110,48 @@ pub struct AnchoringConfig {
     /// so the upgrade cron refuses to run rather than mark receipts verified.
     pub ots_bitcoin_headers_path: Option<std::path::PathBuf>,
     /// Cron interval in seconds for the periodic anchor task (audit H-A1),
-    /// which also controls the delay between own-checkpoint attempts. Defaults
-    /// to 3600 in all modes; override with `OLYMPUS_ANCHOR_INTERVAL_SECS`.
-    /// Floored at 60s in `cron::spawn` to protect third-party services.
+    /// which also controls the delay between own-checkpoint attempts. Loaded
+    /// from `OLYMPUS_ANCHOR_INTERVAL_SECS`, which always wins; unset (or
+    /// unparseable) defaults to 3600 in production/preview and 300 in
+    /// explicit development/test, so a first user's commit becomes
+    /// verifiable in minutes, not an hour. Floored at 60s to protect
+    /// third-party services. `AnchoringConfig::default()` stays at the
+    /// hourly production cadence; only `from_env` applies the mode default.
     pub interval_secs: u64,
 }
 
 /// 1 hour. Matches the cadence court-evidence.md §6.5 recommends for
 /// "periodic public posting" of checkpoint receipts.
 const DEFAULT_INTERVAL_SECS: u64 = 3600;
+/// Development/test cadence: fast enough that the first-user commit →
+/// checkpoint → verify loop completes while the user is still looking.
+const DEV_DEFAULT_INTERVAL_SECS: u64 = 300;
+/// Lower bound on the cron interval. Anything tighter risks tripping
+/// third-party rate limits (freetsa.org and the public OTS calendars
+/// publish 1/minute / 1/hour ceilings); the cron is for periodic court
+/// evidence, not per-request anchoring.
+pub(crate) const MIN_INTERVAL_SECS: u64 = 60;
 
-fn configured_interval_secs(value: Option<&str>) -> u64 {
+/// The interval a node with no explicit `OLYMPUS_ANCHOR_INTERVAL_SECS`
+/// runs: explicit development/test get the short cadence, every
+/// production-gated mode (production and preview) the hourly one.
+fn default_interval_secs(mode: crate::env::EnvironmentMode) -> u64 {
+    if mode.allows_development_fallbacks() {
+        DEV_DEFAULT_INTERVAL_SECS
+    } else {
+        DEFAULT_INTERVAL_SECS
+    }
+}
+
+/// Resolve the configured interval: an explicit parseable
+/// `OLYMPUS_ANCHOR_INTERVAL_SECS` wins in every mode; absent, blank, or
+/// unparseable falls back to the mode default. Always floored at
+/// [`MIN_INTERVAL_SECS`], so no caller can configure a tighter cadence.
+fn configured_interval_secs(value: Option<&str>, mode: crate::env::EnvironmentMode) -> u64 {
     value
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_INTERVAL_SECS)
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or_else(|| default_interval_secs(mode))
+        .max(MIN_INTERVAL_SECS)
 }
 
 /// Configured delay between checkpoint attempts, floored as in `cron::spawn`.
@@ -134,8 +162,8 @@ pub(crate) fn checkpoint_interval_secs() -> u64 {
         std::env::var("OLYMPUS_ANCHOR_INTERVAL_SECS")
             .ok()
             .as_deref(),
+        crate::env::environment_mode(),
     )
-    .max(60)
 }
 
 impl Default for AnchoringConfig {
@@ -208,6 +236,7 @@ impl AnchoringConfig {
             std::env::var("OLYMPUS_ANCHOR_INTERVAL_SECS")
                 .ok()
                 .as_deref(),
+            crate::env::environment_mode(),
         );
         Self {
             rfc3161_url,
@@ -1006,9 +1035,47 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_interval_defaults_to_one_hour_and_allows_override() {
-        assert_eq!(configured_interval_secs(None), 3600);
-        assert_eq!(configured_interval_secs(Some("invalid")), 3600);
-        assert_eq!(configured_interval_secs(Some("300")), 300);
+    fn checkpoint_interval_defaults_by_mode_and_explicit_value_wins() {
+        use crate::env::EnvironmentMode::{Development, Preview, Production, Test};
+
+        // Unset, blank, or unparseable: explicit development/test run the
+        // five-minute first-user cadence; production and preview stay hourly.
+        for mode in [Development, Test] {
+            assert_eq!(configured_interval_secs(None, mode), 300, "{mode:?}");
+            assert_eq!(configured_interval_secs(Some(""), mode), 300, "{mode:?}");
+            assert_eq!(
+                configured_interval_secs(Some("invalid"), mode),
+                300,
+                "{mode:?}"
+            );
+        }
+        for mode in [Production, Preview] {
+            assert_eq!(configured_interval_secs(None, mode), 3600, "{mode:?}");
+            assert_eq!(configured_interval_secs(Some(""), mode), 3600, "{mode:?}");
+            assert_eq!(
+                configured_interval_secs(Some("invalid"), mode),
+                3600,
+                "{mode:?}"
+            );
+        }
+
+        // An explicit value wins in every mode, in both directions.
+        for mode in [Development, Test, Production, Preview] {
+            assert_eq!(configured_interval_secs(Some("120"), mode), 120, "{mode:?}");
+            assert_eq!(
+                configured_interval_secs(Some(" 120 "), mode),
+                120,
+                "{mode:?}"
+            );
+        }
+        assert_eq!(configured_interval_secs(Some("3600"), Development), 3600);
+        assert_eq!(configured_interval_secs(Some("300"), Production), 300);
+        assert_eq!(configured_interval_secs(Some("300"), Preview), 300);
+
+        // The 60s floor applies to explicit values too.
+        for mode in [Development, Test, Production, Preview] {
+            assert_eq!(configured_interval_secs(Some("30"), mode), 60, "{mode:?}");
+            assert_eq!(configured_interval_secs(Some("0"), mode), 60, "{mode:?}");
+        }
     }
 }

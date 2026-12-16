@@ -2,10 +2,13 @@
 ///
 /// Uses the existing first-operator admin session (the stored API key,
 /// sent as `x-api-key`; the backend requires admin role + `admin`
-/// scope). A session-authenticated admin is never asked to paste
+/// scope). The session credential takes precedence over any stored
+/// operator key: first-operator setup stores the same key in both
+/// slots, and sending it as `x-admin-key` (the `OLYMPUS_ADMIN_KEY` env
+/// path) fails. A session-authenticated admin is never asked to paste
 /// `OLYMPUS_ADMIN_KEY` — that env key remains only as a collapsed
-/// operator-recovery fallback, held in component state, never
-/// persisted.
+/// operator-recovery override, entered explicitly, held in component
+/// state, never persisted and never prefilled from storage.
 ///
 /// Mirrors the backend at src-tauri/src/api/admin_users.rs:
 ///   * GET    /admin/users
@@ -107,10 +110,14 @@ function groupRows(rows: Row[]): GroupedUser[] {
   return Array.from(map.values());
 }
 
-/** Credential for admin routes: the operator recovery key when one is
- * explicitly entered/stored, else the first-operator session key. The
- * backend accepts either (`x-admin-key` env path, or `x-api-key` with
- * admin role + scope) and fails closed on both. */
+/** Credential for admin routes, in precedence order: an explicitly
+ * entered operator recovery key, else the first-operator session key,
+ * else a stored operator key (only reachable with no session). The
+ * session outranks the stored key because first-operator setup stores
+ * the session key in both slots, and that key authenticates as
+ * `x-api-key`, not as the `OLYMPUS_ADMIN_KEY` env key. The backend
+ * accepts either path (`x-admin-key`, or `x-api-key` with admin role +
+ * scope) and fails closed on both. */
 export type AdminCredential =
   { kind: "operator"; key: string } | { kind: "session"; key: string } | { kind: "none" };
 
@@ -134,14 +141,20 @@ async function adminFetch(
 }
 
 const AdminUsersPage: React.FC = () => {
-  const [adminKey, setAdminKey] = useState(() => getStoredAdminKey());
+  // Explicit recovery entry only — deliberately NOT seeded from the
+  // stored operator key, so a stored first-operator key can never be
+  // silently replayed as `x-admin-key`.
+  const [recoveryKey, setRecoveryKey] = useState("");
   const [sessionKey] = useState(() => getStoredApiKey());
+  const [storedAdminKey] = useState(() => getStoredAdminKey());
   const [showRecovery, setShowRecovery] = useState(false);
-  const credential: AdminCredential = adminKey.trim()
-    ? { kind: "operator", key: adminKey.trim() }
+  const credential: AdminCredential = recoveryKey.trim()
+    ? { kind: "operator", key: recoveryKey.trim() }
     : sessionKey
       ? { kind: "session", key: sessionKey }
-      : { kind: "none" };
+      : storedAdminKey.trim()
+        ? { kind: "operator", key: storedAdminKey.trim() }
+        : { kind: "none" };
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -171,11 +184,11 @@ const AdminUsersPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-    // credential is derived from adminKey/sessionKey each render.
+    // credential is derived from recoveryKey/sessionKey/storedAdminKey each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adminKey, sessionKey]);
+  }, [recoveryKey, sessionKey, storedAdminKey]);
 
-  // Initial + adminKey-change reload. The rule fires because refresh()
+  // Initial + recoveryKey-change reload. The rule fires because refresh()
   // ultimately calls setState; that's the intended behavior — we are
   // syncing from the backend, which is an external system.
   useEffect(() => {
@@ -204,6 +217,18 @@ const AdminUsersPage: React.FC = () => {
           <div style={{ fontSize: "0.65rem", color: "rgba(0,255,65,0.75)", lineHeight: 1.6 }}>
             Using your signed-in admin session — no key pasting needed. If this session lacks admin
             role/scope, the server will refuse by name below.
+          </div>
+        )}
+        {credential.kind === "operator" && recoveryKey.trim() && (
+          <div style={{ fontSize: "0.65rem", color: "rgba(255,200,120,0.85)", lineHeight: 1.6 }}>
+            Using the explicitly entered operator recovery key, overriding your signed-in session.
+            Clear it to return to the session credential.
+          </div>
+        )}
+        {credential.kind === "operator" && !recoveryKey.trim() && (
+          <div style={{ fontSize: "0.65rem", color: "rgba(255,200,120,0.85)", lineHeight: 1.6 }}>
+            No admin session — using the stored operator key. Sign in / unlock as the first operator
+            to run USERS on that session instead.
           </div>
         )}
         {credential.kind === "none" && (
@@ -237,8 +262,8 @@ const AdminUsersPage: React.FC = () => {
             </label>
             <input
               type="password"
-              value={adminKey}
-              onChange={(e) => setAdminKey(e.target.value)}
+              value={recoveryKey}
+              onChange={(e) => setRecoveryKey(e.target.value)}
               placeholder="paste your OLYMPUS_ADMIN_KEY here"
               style={inp}
               autoComplete="off"
@@ -252,8 +277,9 @@ const AdminUsersPage: React.FC = () => {
                 lineHeight: 1.5,
               }}
             >
-              Recovery only — a signed-in admin never needs this. It is not persisted to
-              localStorage and is sent only as the local <code>x-admin-key</code> header.
+              Recovery only — a signed-in admin never needs this. Entering a key here explicitly
+              overrides the session credential. It is not persisted to localStorage and is sent only
+              as the local <code>x-admin-key</code> header.
             </div>
           </div>
         )}

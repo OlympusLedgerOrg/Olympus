@@ -9,13 +9,31 @@ use std::time::Duration;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
-use super::{anchor_all, AnchoringConfig};
+use super::{anchor_all, AnchoringConfig, MIN_INTERVAL_SECS};
 
-/// Lower bound on the cron interval. Anything tighter risks tripping
-/// third-party rate limits (freetsa.org and the public OTS calendars
-/// publish 1/minute / 1/hour ceilings); the cron is for periodic court
-/// evidence, not per-request anchoring.
-const MIN_INTERVAL_SECS: u64 = 60;
+/// Retry delay after a tick that produced or reused no checkpoint row
+/// (nothing ingested yet, every shard deferred, or the tick failed).
+/// Such a tick submits nothing to third parties, so retrying at this
+/// bound cannot trip their rate limits — but sleeping the full interval
+/// would strand a record ingested just after an empty first tick (the
+/// QA4 first-user failure: provisioning, empty tick, then an hour's wait
+/// for the first checkpoint). Once a tick produces or reuses a row, the
+/// full configured interval applies again, so external anchor
+/// submissions stay at most one batch per interval.
+const EMPTY_TICK_RETRY_SECS: u64 = 60;
+
+/// Delay before the next tick. A tick that produced or reused at least
+/// one checkpoint row waits the full (floored) interval; an
+/// empty/deferred/failed tick retries after
+/// `min(interval, EMPTY_TICK_RETRY_SECS)`.
+fn next_delay_secs(interval_secs: u64, produced_row: bool) -> u64 {
+    let interval = interval_secs.max(MIN_INTERVAL_SECS);
+    if produced_row {
+        interval
+    } else {
+        interval.min(EMPTY_TICK_RETRY_SECS)
+    }
+}
 
 /// Delay before the first tick so the embedded Postgres has a moment to
 /// finish migrations and bootstrap before we hit it with queries.
@@ -34,8 +52,9 @@ const STARTUP_DELAY_SECS: u64 = 30;
 pub fn spawn(pool: PgPool, cfg: AnchoringConfig, http: Arc<reqwest::Client>) -> JoinHandle<()> {
     let interval = cfg.interval_secs.max(MIN_INTERVAL_SECS);
     tracing::info!(
-        "anchor cron: starting (interval={interval}s, own_checkpoint_producer=on, \
-         rfc3161={}, rekor={}, ots_calendars={})",
+        "anchor cron: starting (interval={interval}s, empty_tick_retry={}s, \
+         own_checkpoint_producer=on, rfc3161={}, rekor={}, ots_calendars={})",
+        next_delay_secs(interval, false),
         cfg.rfc3161_url.is_some(),
         cfg.rekor_url.is_some(),
         cfg.ots_calendars.len(),
@@ -102,10 +121,16 @@ pub fn spawn(pool: PgPool, cfg: AnchoringConfig, http: Arc<reqwest::Client>) -> 
             tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS) - elapsed).await;
         }
         loop {
-            if let Err(e) = run_once(&pool, &cfg, &http, &key).await {
-                tracing::warn!("anchor cron: tick failed: {e}");
-            }
-            tokio::time::sleep(Duration::from_secs(interval)).await;
+            // A failed tick produced no row, so it takes the short retry
+            // like an empty/deferred one rather than burning the interval.
+            let produced_row = match run_once(&pool, &cfg, &http, &key).await {
+                Ok(produced_row) => produced_row,
+                Err(e) => {
+                    tracing::warn!("anchor cron: tick failed: {e}");
+                    false
+                }
+            };
+            tokio::time::sleep(Duration::from_secs(next_delay_secs(interval, produced_row))).await;
         }
     })
 }
@@ -121,26 +146,29 @@ pub fn spawn(pool: PgPool, cfg: AnchoringConfig, http: Arc<reqwest::Client>) -> 
 /// with a real `checkpoint_id` so the receipt joins back to a persisted
 /// checkpoint.
 ///
-/// Returns `Ok(())` on success or graceful no-op ("no ingest records
-/// with a complete snapshot yet"); only DB/anchoring failures surface
-/// as `Err`.
+/// Returns `Ok(true)` when the tick produced or reused at least one
+/// checkpoint row, `Ok(false)` on a graceful no-op ("no ingest records
+/// with a complete snapshot yet", or every shard deferred/failed); only
+/// failures to list the shards surface as `Err`. The boolean drives
+/// [`next_delay_secs`]: no row means the short retry, a row means the
+/// full interval before the next external submission batch.
 async fn run_once(
     pool: &PgPool,
     cfg: &AnchoringConfig,
     http: &reqwest::Client,
     pq_key: &Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     // Every shard with uncovered records gets its checkpoint this tick; a
     // shard that defers or fails is logged and does not block the others.
     let rows = super::own_checkpoint::build_and_persist_pending(pool, Some(pq_key)).await?;
     if rows.is_empty() {
         tracing::debug!("anchor cron: no checkpoint-ready snapshot; skipping tick");
-        return Ok(());
+        return Ok(false);
     }
     for row in rows {
         anchor_row(pool, cfg, http, &row).await;
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn anchor_row(
@@ -205,5 +233,26 @@ mod tests {
         // floor still applies via the constant. The test exists so any
         // change to MIN_INTERVAL_SECS surfaces in code review.
         const { assert!(MIN_INTERVAL_SECS >= 60) };
+    }
+
+    #[test]
+    fn empty_tick_retries_soon_and_produced_row_waits_full_interval() {
+        // QA4: an empty first tick must not strand the first record for
+        // the whole interval, in either the hourly or the dev cadence.
+        assert_eq!(next_delay_secs(3600, false), 60);
+        assert_eq!(next_delay_secs(300, false), 60);
+        assert_eq!(next_delay_secs(90, false), 60);
+        assert_eq!(next_delay_secs(60, false), 60);
+
+        // A produced/reused row restores the full configured interval,
+        // preserving the external anchor submission rate.
+        assert_eq!(next_delay_secs(3600, true), 3600);
+        assert_eq!(next_delay_secs(300, true), 300);
+        assert_eq!(next_delay_secs(90, true), 90);
+
+        // The 60s floor applies however the interval was configured.
+        assert_eq!(next_delay_secs(30, false), 60);
+        assert_eq!(next_delay_secs(30, true), 60);
+        assert_eq!(next_delay_secs(0, true), 60);
     }
 }

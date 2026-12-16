@@ -7,6 +7,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("../lib/api", () => ({
   getApiBase: vi.fn().mockResolvedValue("http://127.0.0.1:3737"),
+  // Default: browser build — ordinary registration, no IPC attempt.
+  // Desktop tests flip this to true.
+  isTauri: vi.fn().mockReturnValue(false),
 }));
 vi.mock("../lib/safeJson", () => ({
   safeJsonFetch: vi.fn(),
@@ -25,6 +28,7 @@ vi.mock("./LoadingSplash", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
+import { isTauri } from "../lib/api";
 import { safeJsonFetch } from "../lib/safeJson";
 import {
   clearStoredAdminKey,
@@ -35,6 +39,8 @@ import {
 } from "../lib/storage";
 import StartupGate from "./StartupGate";
 
+const mockedIsTauri = vi.mocked(isTauri);
+const mockedInvoke = vi.mocked(invoke);
 const mockedSafeJsonFetch = vi.mocked(safeJsonFetch);
 const mockedSetStoredApiKey = vi.mocked(setStoredApiKey);
 const mockedSetStoredAdminKey = vi.mocked(setStoredAdminKey);
@@ -98,6 +104,10 @@ async function fillSetupAndSubmit(email: string, password: string, confirm: stri
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  mockedIsTauri.mockReset();
+  mockedIsTauri.mockReturnValue(false);
+  mockedInvoke.mockReset();
+  mockedInvoke.mockRejectedValue("desktop IPC unavailable");
   mockedSafeJsonFetch.mockReset();
   mockedSetStoredApiKey.mockReset();
   mockedSetStoredAdminKey.mockReset();
@@ -188,6 +198,7 @@ describe("<StartupGate>", () => {
   });
 
   it("cancelled first-operator setup can be retried after relaunch", async () => {
+    mockedIsTauri.mockReturnValue(true);
     vi.mocked(invoke)
       .mockRejectedValueOnce("first-operator setup cancelled")
       .mockResolvedValueOnce({ api_key: "oly_first", scopes: ["admin"], role: "admin" });
@@ -215,6 +226,70 @@ describe("<StartupGate>", () => {
     expect(mockedSafeJsonFetch).not.toHaveBeenCalled();
   });
 
+  it("desktop: missing zenity/kdialog hard-stops setup by name, never registers", async () => {
+    mockedIsTauri.mockReturnValue(true);
+    mockedInvoke.mockRejectedValueOnce(
+      "first-operator setup cannot open its native confirmation dialog: neither zenity " +
+        "nor kdialog is installed. Install zenity (or kdialog), then retry; setup was not " +
+        "cancelled by you and no account or keys were created",
+    );
+    render(
+      <StartupGate>
+        <div>app body</div>
+      </StartupGate>,
+    );
+    await screen.findByText("FIRST BOOT");
+    await fillSetupAndSubmit("user@example.com", "longenoughpw1234");
+    expect(await screen.findByText(/neither zenity nor kdialog is installed/i)).toBeInTheDocument();
+    expect(screen.getByText(/Ordinary registration was not attempted/i)).toBeInTheDocument();
+    // Pending local profile restored away so setup stays retryable, and
+    // ordinary registration (which would burn first-operator setup) never ran.
+    expect(localStorage.getItem(PROFILE_KEY)).toBeNull();
+    expect(mockedSafeJsonFetch).not.toHaveBeenCalled();
+    expect(mockedSetStoredApiKey).not.toHaveBeenCalled();
+    expect(screen.queryByText("app body")).not.toBeInTheDocument();
+  });
+
+  it("desktop: corrupt checkpoint PQ key hard-stops setup by name, never registers", async () => {
+    mockedIsTauri.mockReturnValue(true);
+    mockedInvoke.mockRejectedValueOnce(
+      "first-operator key provisioning task failed: checkpoint PQ key file is corrupt " +
+        "and will not be regenerated",
+    );
+    render(
+      <StartupGate>
+        <div>app body</div>
+      </StartupGate>,
+    );
+    await screen.findByText("FIRST BOOT");
+    await fillSetupAndSubmit("user@example.com", "longenoughpw1234");
+    expect(await screen.findByText(/checkpoint PQ key file is corrupt/i)).toBeInTheDocument();
+    expect(localStorage.getItem(PROFILE_KEY)).toBeNull();
+    expect(mockedSafeJsonFetch).not.toHaveBeenCalled();
+    expect(mockedSetStoredApiKey).not.toHaveBeenCalled();
+    expect(screen.queryByText("app body")).not.toBeInTheDocument();
+  });
+
+  it("desktop: setup already closed hard-stops into sign-in, never registers", async () => {
+    mockedIsTauri.mockReturnValue(true);
+    mockedInvoke.mockRejectedValueOnce(
+      "First-operator setup is closed: this node already has an account. " +
+        "Sign in, or provision an admin through the operator route.",
+    );
+    render(
+      <StartupGate>
+        <div>app body</div>
+      </StartupGate>,
+    );
+    await screen.findByText("FIRST BOOT");
+    await fillSetupAndSubmit("user@example.com", "longenoughpw1234");
+    expect(await screen.findByRole("button", { name: /^SIGN IN$/i })).toBeInTheDocument();
+    expect(screen.getByText(/sign in with the existing account/i)).toBeInTheDocument();
+    expect(localStorage.getItem(PROFILE_KEY)).toBeNull();
+    expect(mockedSafeJsonFetch).not.toHaveBeenCalled();
+    expect(mockedSetStoredApiKey).not.toHaveBeenCalled();
+  });
+
   it("setup happy path: server returns api_key + admin scope → stores both keys", async () => {
     mockedSafeJsonFetch.mockResolvedValueOnce({
       ok: true,
@@ -234,6 +309,8 @@ describe("<StartupGate>", () => {
     await screen.findByText("FIRST BOOT");
     await fillSetupAndSubmit("user@example.com", "longenoughpw1234");
     await waitFor(() => expect(mockedSetStoredApiKey).toHaveBeenCalledWith("oly_minted_key"));
+    // Browser build: no first-operator IPC attempt, ordinary registration only.
+    expect(mockedInvoke).not.toHaveBeenCalled();
     expect(mockedSetStoredAdminKey).toHaveBeenCalledWith("oly_minted_key");
     expect(localStorage.getItem(PROFILE_KEY)).not.toBeNull();
   });
