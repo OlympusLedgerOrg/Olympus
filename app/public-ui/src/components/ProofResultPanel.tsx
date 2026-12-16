@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Verdict, VerdictState } from "../lib/types";
 import CopyButton from "./CopyButton";
-import { ApiError, getMonitorProof } from "../lib/api";
+import { ApiError, getCheckpointBundle, getMonitorProof, isTauri, tauriInvoke } from "../lib/api";
 import { downloadBlob } from "../lib/download";
 
 type VerificationResult = {
@@ -142,8 +142,18 @@ function copyText(value?: string) {
   void navigator.clipboard?.writeText(value);
 }
 
-function downloadJson(filename: string, payload: string) {
+/** Save JSON with explicit feedback: native save dialog under Tauri
+ * (returns the exact saved path, or null on cancel), browser download
+ * otherwise (feedback names the file). Never a silent cwd write. */
+async function saveJson(filename: string, payload: string): Promise<string | null> {
+  if (isTauri()) {
+    return tauriInvoke<string | null>("save_text_to_disk", {
+      content: payload,
+      filenameHint: filename,
+    });
+  }
   downloadBlob(new Blob([payload], { type: "application/json" }), filename);
+  return filename;
 }
 
 export default function ProofResultPanel({ verdict }: { verdict: VerdictState }) {
@@ -166,6 +176,9 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
   const committedAt = result.committed_at ?? result.timestamp;
   const [evidenceStage, setEvidenceStage] = useState<"idle" | "loading" | "error">("idle");
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
+  const [savedTo, setSavedTo] = useState<string | null>(null);
+  const [bundleStage, setBundleStage] = useState<"idle" | "loading" | "error">("idle");
+  const [bundleError, setBundleError] = useState<string | null>(null);
 
   // ADR-0045 step 4 / ADR-0048 step 4: the downloadable proof is the raw existence witness
   // `GET /monitor/proof/{contentHash}` serves, saved verbatim. The Audit Proof
@@ -185,10 +198,11 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
       // checkpoint, so a re-download under a newer checkpoint is never
       // silently saved as "...(1).json" beside a stale file under the
       // expected name.
-      downloadJson(
+      const saved = await saveJson(
         `olympus-path-evidence-${result.record_id ?? witness.contentHash}-${witness.checkpoint.size}.json`,
         JSON.stringify(witness, null, 2),
       );
+      setSavedTo(saved);
       setEvidenceStage("idle");
     } catch (e) {
       // 404 = no committed snapshot for this hash; surface the server's detail.
@@ -196,6 +210,45 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
         e instanceof ApiError ? e.detail || e.message : e instanceof Error ? e.message : String(e);
       setEvidenceStage("error");
       setEvidenceError(msg);
+    }
+  }
+
+  // Checkpoint bundle export (QA3 gate 8): reachable click-only from the
+  // anchored/VALID state. The covering checkpoint's ID comes from the
+  // monitor witness; the bundle itself is admin-gated and carries the
+  // session credential (see getCheckpointBundle). Errors — including
+  // 409 classes — surface by name; nothing downloads silently.
+  async function onDownloadCheckpointBundle() {
+    if (!result.content_hash) {
+      setBundleStage("error");
+      setBundleError("Record has no content_hash to locate its covering checkpoint.");
+      return;
+    }
+    setBundleStage("loading");
+    setBundleError(null);
+    try {
+      const witness = await getMonitorProof(result.content_hash);
+      const bundle = await getCheckpointBundle(witness.checkpoint.checkpointId);
+      if (bundle.schema !== "olympus-checkpoint-bundle/v9" || "ed25519" in bundle) {
+        throw new Error(
+          `refusing to save unexpected bundle schema ${String(bundle.schema)} (expected olympus-checkpoint-bundle/v9 with no ed25519 block)`,
+        );
+      }
+      const saved = await saveJson(
+        `olympus-checkpoint-bundle-${witness.checkpoint.shardId}-${witness.checkpoint.size}.json`,
+        JSON.stringify(bundle, null, 2),
+      );
+      setSavedTo(saved);
+      setBundleStage("idle");
+    } catch (e) {
+      const msg =
+        e instanceof ApiError
+          ? `HTTP ${e.status}: ${e.detail || e.message}`
+          : e instanceof Error
+            ? e.message
+            : String(e);
+      setBundleStage("error");
+      setBundleError(msg);
     }
   }
 
@@ -301,7 +354,25 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
             >
               {evidenceStage === "loading" ? "FETCHING_PATH..." : "DOWNLOAD_PATH_EVIDENCE"}
             </button>
+            {verdict.verdict === "verified" && (
+              <button
+                type="button"
+                disabled={!result.content_hash || bundleStage === "loading"}
+                onClick={onDownloadCheckpointBundle}
+                title="Export the covering checkpoint's v9 bundle (anchored at genesis) for offline verification. Uses your admin session; no key pasting."
+              >
+                {bundleStage === "loading" ? "EXPORTING_BUNDLE..." : "DOWNLOAD_CHECKPOINT_BUNDLE"}
+              </button>
+            )}
           </div>
+          {savedTo && (
+            <p style={{ marginTop: "0.5rem", fontSize: "0.65rem" }}>Saved to {savedTo}</p>
+          )}
+          {bundleStage === "error" && bundleError && (
+            <p className="ods-error" style={{ marginTop: "0.5rem" }}>
+              Checkpoint bundle export failed: {bundleError}
+            </p>
+          )}
           {evidenceStage === "error" && evidenceError && (
             <p className="ods-error" style={{ marginTop: "0.5rem" }}>
               Path evidence unavailable: {evidenceError}

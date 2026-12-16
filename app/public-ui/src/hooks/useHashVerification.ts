@@ -70,7 +70,10 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
           // status line stays prominent at the top.
           details: [...upgraded.details, ...baseline.details],
           displayHash: data.content_hash,
-          raw: data,
+          // Receipt fields plus the snapshot verdict's checkpoint fields:
+          // ProofResultPanel reads the pending bound / disabled reason
+          // from raw, and the receipt alone does not carry them (QA3).
+          raw: { ...data, ...snapshot },
         });
         addRecentVerification({
           hash: data.content_hash,

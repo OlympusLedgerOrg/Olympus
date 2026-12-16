@@ -7,6 +7,7 @@ vi.mock("../lib/api", async () => {
   return {
     ...actual,
     getMonitorProof: vi.fn(),
+    getCheckpointBundle: vi.fn(),
   };
 });
 // Spy on the real download so the DOWNLOAD_PATH_EVIDENCE tests still exercise it.
@@ -15,12 +16,18 @@ vi.mock("../lib/download", async () => {
   return { downloadBlob: vi.fn(actual.downloadBlob) };
 });
 
-import { ApiError, getMonitorProof, type MonitorProofResponse } from "../lib/api";
+import {
+  ApiError,
+  getCheckpointBundle,
+  getMonitorProof,
+  type MonitorProofResponse,
+} from "../lib/api";
 import { downloadBlob } from "../lib/download";
 import ProofResultPanel from "./ProofResultPanel";
 import type { VerdictState } from "../lib/types";
 
 const mockedGetMonitorProof = vi.mocked(getMonitorProof);
+const mockedGetCheckpointBundle = vi.mocked(getCheckpointBundle);
 const mockedDownloadBlob = vi.mocked(downloadBlob);
 
 const VALID_HASH = "ff".repeat(32);
@@ -56,6 +63,7 @@ function makeVerdict(overrides: Partial<VerdictState> = {}): VerdictState {
 
 beforeEach(() => {
   mockedGetMonitorProof.mockReset();
+  mockedGetCheckpointBundle.mockReset();
   mockedDownloadBlob.mockClear();
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -140,7 +148,7 @@ describe("<ProofResultPanel>", () => {
     const written = vi.mocked(navigator.clipboard.writeText).mock.calls[0][0];
     expect(JSON.parse(written)).toEqual(BASE_RAW);
     // The retired olympus-proof-v1 bundle and its buttons are gone.
-    expect(screen.queryByRole("button", { name: /DOWNLOAD_BUNDLE/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /DOWNLOAD_CHECKPOINT_BUNDLE/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /VIEW_MERKLE_PATH/i })).not.toBeInTheDocument();
   });
 
@@ -243,5 +251,105 @@ describe("<ProofResultPanel>", () => {
     expect(screen.getByText(/CHECKPOINT PRODUCTION DISABLED/)).toBeInTheDocument();
     expect(screen.getByText(/CHECKPOINTING_DISABLED/)).toBeInTheDocument();
     expect(screen.queryByText(/Next checkpoint attempt/)).not.toBeInTheDocument();
+  });
+
+  it("renders the next-checkpoint bound when production is enabled", () => {
+    render(
+      <ProofResultPanel
+        verdict={makeVerdict({
+          verdict: "pending",
+          raw: {
+            ...BASE_RAW,
+            checkpoint_interval_secs: 300,
+            checkpoint_production_enabled: true,
+            checkpoint_disabled_reason: null,
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText(/Next checkpoint attempt within ~5 min/)).toBeInTheDocument();
+  });
+
+  it("DOWNLOAD_CHECKPOINT_BUNDLE exports v9 and names the saved file", async () => {
+    mockedGetMonitorProof.mockResolvedValue({
+      contentHash: VALID_HASH,
+      proofId: "pid-1",
+      shardId: "shard-7",
+      originalRoot: "or",
+      recordLeaf: "rl",
+      recordIndex: "3",
+      recordSiblings: Array.from({ length: 32 }, () => "00"),
+      recordBits: Array.from({ length: 32 }, () => 0),
+      checkpoint: {
+        checkpointId: "cp-1",
+        formatVersion: "3",
+        shardId: "shard-7",
+        snapshotRoot: "sr",
+        size: "7",
+        signedAtUnix: "1700000000",
+        priorRoot: "pr",
+        blake3SmtRoot: "smt",
+        pqSuite: "slh-dsa-sha2-256s",
+        keyIdHex: "kid",
+        signatureHex: "sig",
+      },
+      serverReportsValid: true,
+    });
+    mockedGetCheckpointBundle.mockResolvedValue({
+      schema: "olympus-checkpoint-bundle/v9",
+      anchoring: "anchored",
+      checkpoint: { id: "cp-1", shard_id: "shard-7", size: "7" },
+    });
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:bundle"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+
+    render(<ProofResultPanel verdict={makeVerdict()} />);
+    await userEvent.click(screen.getByRole("button", { name: /DOWNLOAD_CHECKPOINT_BUNDLE/i }));
+    expect(
+      await screen.findByText(/Saved to olympus-checkpoint-bundle-shard-7-7\.json/),
+    ).toBeInTheDocument();
+    expect(mockedGetCheckpointBundle).toHaveBeenCalledWith("cp-1");
+    const [blob, filename] = mockedDownloadBlob.mock.calls[0];
+    expect(filename).toBe("olympus-checkpoint-bundle-shard-7-7.json");
+    const saved = JSON.parse(await (blob as Blob).text()) as Record<string, unknown>;
+    expect(saved.schema).toBe("olympus-checkpoint-bundle/v9");
+    expect(saved).not.toHaveProperty("ed25519");
+  });
+
+  it("DOWNLOAD_CHECKPOINT_BUNDLE surfaces a 409 by name and saves nothing", async () => {
+    mockedGetMonitorProof.mockResolvedValue({
+      contentHash: VALID_HASH,
+      proofId: "pid-1",
+      shardId: "shard-7",
+      originalRoot: "or",
+      recordLeaf: "rl",
+      recordIndex: "3",
+      recordSiblings: [],
+      recordBits: [],
+      checkpoint: {
+        checkpointId: "cp-1",
+        formatVersion: "3",
+        shardId: "shard-7",
+        snapshotRoot: "sr",
+        size: "7",
+        signedAtUnix: "1700000000",
+        priorRoot: "pr",
+        blake3SmtRoot: "smt",
+        pqSuite: "slh-dsa-sha2-256s",
+        keyIdHex: "kid",
+        signatureHex: "sig",
+      },
+      serverReportsValid: true,
+    });
+    mockedGetCheckpointBundle.mockRejectedValue(
+      new ApiError(409, "pre-BLAKE3 checkpoint is not bundleable"),
+    );
+    render(<ProofResultPanel verdict={makeVerdict()} />);
+    await userEvent.click(screen.getByRole("button", { name: /DOWNLOAD_CHECKPOINT_BUNDLE/i }));
+    expect(await screen.findByText(/HTTP 409: pre-BLAKE3/)).toBeInTheDocument();
+    expect(mockedDownloadBlob).not.toHaveBeenCalled();
   });
 });
