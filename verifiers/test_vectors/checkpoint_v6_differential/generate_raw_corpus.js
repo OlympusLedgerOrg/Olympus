@@ -5,9 +5,10 @@
 // Layer C (Rust format-3 evidence CLI) raw-byte differential fixtures.
 // See README.md in this directory; manifest.json is the machine-readable
 // expectation record. Test keys only: the checkpoint signature/key come
-// from the committed shared vectors (deterministic test seeds) and the
-// Ed25519 anchor key is the published test secret fill(9), exactly as
-// verifiers/javascript/test_verify_checkpoint.js assembles it.
+// from the committed shared vectors (deterministic test seeds). The
+// bundle is schema v9 (no `ed25519` block); superseded-schema and
+// injected-`ed25519` fixtures carry the old block sealed with the
+// published test secret fill(9).
 //
 // P5 is a SUBSTITUTE bundle assembled from vectors, not producer-captured
 // from a running node (none was available). Labelled as such in the manifest.
@@ -21,7 +22,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const JS_DIR = path.resolve(__dirname, "../../javascript");
-const { ed25519 } = require(path.join(JS_DIR, "node_modules/@noble/curves/ed25519.js"));
+const { ed25519 } = require(path.join(JS_DIR, "node_modules/@noble/curves/ed25519.js")); // superseded/injected fixtures only
 
 const REPO = path.resolve(__dirname, "../../..");
 const OUT = process.argv[2]
@@ -63,14 +64,17 @@ function sealAnchor(bundle) {
     b(bundle.pq_signature.signature_hex),
   );
   bundle.anchor_hash.value_hex = hx(anchor);
-  bundle.ed25519.message_hex = hx(anchor);
-  bundle.ed25519.signature_hex = hx(ed25519.sign(anchor, edSecret));
+  if (bundle.ed25519) {
+    bundle.ed25519.message_hex = hx(anchor);
+    bundle.ed25519.signature_hex = hx(ed25519.sign(anchor, edSecret));
+  }
   return bundle;
 }
 
 // Mirror of test_verify_checkpoint.js bundle assembly (producer field names).
 const validBundle = sealAnchor({
-  schema: "olympus-checkpoint-bundle/v6",
+  schema: "olympus-checkpoint-bundle/v9",
+  anchoring: "unanchored",
   checkpoint: {
     id: "00000000-0000-4000-8000-000000000001",
     format_version: "3",
@@ -99,20 +103,35 @@ const validBundle = sealAnchor({
     signature_hex: base.signature,
     doc: "documentation only",
   },
-  ed25519: {
-    scheme: "Ed25519 (RFC 8032)",
-    pubkey_hex: hx(ed25519.getPublicKey(edSecret)),
-    signature_hex: "",
-    message_hex: "",
-    message_doc: "documentation only",
-  },
   anchor_hash: {
     algorithm: "BLAKE3",
     domain: "OLY:CHECKPOINT_ANCHOR:V3",
     value_hex: "",
     recompute_doc: "documentation only",
   },
+  consistency: null,
+  witness: null,
 });
+// The superseded v8 shape: validBundle plus the old ed25519 block,
+// sealed over the anchor. Refused by name, never verified.
+function supersededBundle(schema) {
+  const t = structuredClone(validBundle);
+  t.schema = schema;
+  if (schema === "olympus-checkpoint-bundle/v6") {
+    delete t.anchoring;
+    delete t.consistency;
+    delete t.witness;
+  }
+  if (schema === "olympus-checkpoint-bundle/v7") delete t.witness;
+  t.ed25519 = {
+    scheme: "Ed25519 (RFC 8032)",
+    pubkey_hex: hx(ed25519.getPublicKey(edSecret)),
+    signature_hex: hx(ed25519.sign(b(t.anchor_hash.value_hex), edSecret)),
+    message_hex: t.anchor_hash.value_hex,
+    message_doc: "documentation only",
+  };
+  return t;
+}
 if (validBundle.anchor_hash.value_hex !== vectors.digests.anchor_hash) {
   throw new Error("anchor mismatch vs vectors; refusing to generate");
 }
@@ -155,7 +174,7 @@ function mustReplace(s, from, to) {
 
 // ---- Positives / pin encoding (P5, P6, P7) ----
 add("P5", "B", "substitute-bundle-from-vectors", rawBundle, "UNANCHORED",
-  "exit 3, legacy v6 bundle verifies as UNANCHORED (Phase 3 PR-5)", "SUBSTITUTE for producer-captured bundle: assembled from checkpoint_v6_vectors.json base + Ed25519 anchor sealing (secret fill(9)) exactly as test_verify_checkpoint.js; NOT captured from a running node.");
+  "exit 3, v9 bundle without a consistency proof is UNANCHORED (no_consistency_proof)", "SUBSTITUTE for producer-captured bundle: assembled from checkpoint_v6_vectors.json base exactly as test_verify_checkpoint.js; NOT captured from a running node.");
 add("P6", "C", "valid-format3-evidence", rawEvidence, "ACCEPT",
   "exit 0 per plan; see note",
   "Valid format-3 evidence from canonicalization_checkpoint_v6_evidence.json. KNOWN CLI BLOCKER: verify-canonicalization is a composite (RISC Zero receipt + evidence); the only committed receipt fixture's canonical_digest != leaf value_hash 0xAA*32, so the CLI cannot ACCEPT this evidence with any available receipt and is expected to REJECT at the value_hash step for receipt reasons, not evidence reasons. Library-level accept is covered by the repo unit test inclusion_under_signed_root_accepts_the_committed_digest.");
@@ -169,18 +188,22 @@ add("P7b", "C", "evidence-uppercase-pin", rawEvidence, "MALFORMED",
 // ---- N22 digest / anchor swaps (bundle) ----
 add("N22a", "B", "digests-transition-smtroot-swapped",
   bundleBytes((t) => { [t.digests.transition, t.digests.smt_root] = [t.digests.smt_root, t.digests.transition]; }),
-  "REJECT", "exit 1, [1/4 digests] digests.transition", "transition and smt_root swapped in digests convenience block; signed fields intact.");
+  "REJECT", "exit 1, [1/5 digests] digests.transition", "transition and smt_root swapped in digests convenience block; signed fields intact.");
 add("N22b", "B", "anchor-value-is-pq-message",
   bundleBytes((t) => { t.anchor_hash.value_hex = vectors.digests.pq_message; }),
-  "REJECT", "exit 1, [3/4 anchor]", "anchor_hash.value_hex replaced by pq_message digest (anchor/pq-message cross-context swap).");
+  "REJECT", "exit 1, [3/5 anchor]", "anchor_hash.value_hex replaced by pq_message digest (anchor/pq-message cross-context swap).");
 
 // ---- N24 schema ----
 add("N24a", "B", "schema-v5", bundleBytes((t) => { t.schema = "olympus-checkpoint-bundle/v5"; }),
   "MALFORMED", "exit 2, predates the BLAKE3 snapshot tree", "Schema v5.");
-add("N24b", "B", "schema-v7", bundleBytes((t) => { t.schema = "olympus-checkpoint-bundle/v7"; }),
-  "MALFORMED", "exit 2, unsupported bundle schema", "Unknown future schema v7.");
+add("N24b", "B", "schema-v7-superseded", JSON.stringify(supersededBundle("olympus-checkpoint-bundle/v7")),
+  "UNANCHORED", "exit 3, superseded_schema_v7 refused by name, never VALID", "Superseded schema v7 with its ed25519 block intact.");
 add("N24c", "B", "schema-missing", bundleBytes((t) => { delete t.schema; }),
   "MALFORMED", "exit 2, unsupported bundle schema", "Schema field deleted.");
+add("N24d", "B", "schema-v8-superseded", JSON.stringify(supersededBundle("olympus-checkpoint-bundle/v8")),
+  "UNANCHORED", "exit 3, superseded_schema_v8 refused by name, never VALID", "Superseded schema v8 with its ed25519 block intact.");
+add("N24e", "B", "schema-v6-superseded", JSON.stringify(supersededBundle("olympus-checkpoint-bundle/v6")),
+  "UNANCHORED", "exit 3, superseded_schema_v6 refused by name, never VALID", "Superseded schema v6 with its ed25519 block intact.");
 
 // ---- N25 unknown / missing fields ----
 add("N25a", "B", "bundle-extra-top-field", bundleBytes((t) => { t.extra_field = 1; }),
@@ -258,14 +281,14 @@ add("N27p", "C", "evidence-signed-at-leading-zero",
 // behaviour unknown per plan; unanimous/single-runtime accept of a negative
 // is a spec-bug candidate, not agreement) ----
 const dupNote = "Duplicate JSON keys, literal bytes. Plan N28: expect MALFORMED, current behaviour unknown; accept = spec-bug candidate (single-runtime here).";
-add("N28a", "B", "bundle-dup-schema-v6-then-v5",
-  mustReplace(rawBundle, '"schema":"olympus-checkpoint-bundle/v6"',
-    '"schema":"olympus-checkpoint-bundle/v6","schema":"olympus-checkpoint-bundle/v5"'),
-  "MALFORMED", "exit 2", dupNote + " File order v6 then v5 (last-wins parser sees v5).");
-add("N28b", "B", "bundle-dup-schema-v5-then-v6",
-  mustReplace(rawBundle, '"schema":"olympus-checkpoint-bundle/v6"',
-    '"schema":"olympus-checkpoint-bundle/v5","schema":"olympus-checkpoint-bundle/v6"'),
-  "MALFORMED", "exit 2", dupNote + " File order v5 then v6 (last-wins parser sees valid v6 and may ACCEPT).");
+add("N28a", "B", "bundle-dup-schema-v9-then-v5",
+  mustReplace(rawBundle, '"schema":"olympus-checkpoint-bundle/v9"',
+    '"schema":"olympus-checkpoint-bundle/v9","schema":"olympus-checkpoint-bundle/v5"'),
+  "MALFORMED", "exit 2", dupNote + " File order v9 then v5 (last-wins parser sees v5).");
+add("N28b", "B", "bundle-dup-schema-v5-then-v9",
+  mustReplace(rawBundle, '"schema":"olympus-checkpoint-bundle/v9"',
+    '"schema":"olympus-checkpoint-bundle/v5","schema":"olympus-checkpoint-bundle/v9"'),
+  "MALFORMED", "exit 2", dupNote + " File order v5 then v9 (last-wins parser sees valid v9 and may ACCEPT).");
 add("N28c", "B", "bundle-dup-nested-size-5-then-6",
   mustReplace(rawBundle, '"size":"5"', '"size":"5","size":"6"'),
   "MALFORMED", "exit 2", dupNote + " Nested checkpoint.size duplicated 5 then 6.");
@@ -300,26 +323,39 @@ add("N28n", "C", "evidence-trailing-comma", rawEvidence.slice(0, -1) + ",}",
 add("N28o", "C", "evidence-bom", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(rawEvidence)]),
   "MALFORMED", "exit 2", "UTF-8 BOM prefix before evidence JSON.");
 
-// ---- N29 digests / anchor / Ed25519 tamper (bundle) ----
+// ---- N29 digests / anchor tamper + injected ed25519 block (bundle) ----
 add("N29a", "B", "digests-statement-mutated",
   bundleBytes((t) => { t.digests.statement = flipHex(t.digests.statement); }),
-  "REJECT", "exit 1, [1/4 digests] digests.statement", "Digests block statement mutated, signed fields intact.");
+  "REJECT", "exit 1, [1/5 digests] digests.statement", "Digests block statement mutated, signed fields intact.");
 add("N29b", "B", "anchor-mutated",
   bundleBytes((t) => { t.anchor_hash.value_hex = flipHex(t.anchor_hash.value_hex); }),
-  "REJECT", "exit 1, [3/4 anchor]", "Anchor value mutated.");
-add("N29c", "B", "ed25519-sig-mutated",
-  bundleBytes((t) => { t.ed25519.signature_hex = flipHex(t.ed25519.signature_hex); }),
-  "REJECT", "exit 1, [4/4 Ed25519] signature does not verify", "Ed25519 signature byte flipped.");
-add("N29d", "B", "ed25519-wrong-pubkey",
-  bundleBytes((t) => { t.ed25519.pubkey_hex = hx(ed25519.getPublicKey(new Uint8Array(32).fill(7))); }),
-  "REJECT", "exit 1, [4/4 Ed25519] signature does not verify", "Ed25519 pubkey replaced with another test key (fill(7)); signature unchanged.");
-add("N29e", "B", "ed25519-sig-truncated",
-  bundleBytes((t) => { t.ed25519.signature_hex = t.ed25519.signature_hex.slice(0, 126); }),
-  "MALFORMED", "exit 2, ed25519.signature_hex must be 128 chars",
-  "Ed25519 signature truncated to 63 bytes: malformed length at parse, so MALFORMED not REJECT.");
-add("N29f", "B", "ed25519-message-mutated",
-  bundleBytes((t) => { t.ed25519.message_hex = flipHex(t.ed25519.message_hex); }),
-  "REJECT", "exit 1, [4/4 Ed25519] ed25519.message_hex", "Ed25519 message_hex mutated away from anchor.");
+  "REJECT", "exit 1, [3/5 anchor]", "Anchor value mutated.");
+const injectedEd = (mutate) => bundleBytes((t) => {
+  t.ed25519 = {
+    scheme: "Ed25519 (RFC 8032)",
+    pubkey_hex: hx(ed25519.getPublicKey(edSecret)),
+    signature_hex: hx(ed25519.sign(b(t.anchor_hash.value_hex), edSecret)),
+    message_hex: t.anchor_hash.value_hex,
+    message_doc: "documentation only",
+  };
+  if (mutate) mutate(t);
+});
+add("N29c", "B", "ed25519-block-injected",
+  injectedEd(null),
+  "MALFORMED", "exit 2, exactly the keys (ed25519 is an unknown field in v9)",
+  "A well-formed ed25519 block injected into a v9 bundle: unknown field, refused before any signature check.");
+add("N29d", "B", "ed25519-block-injected-wrong-pubkey",
+  injectedEd((t) => { t.ed25519.pubkey_hex = hx(ed25519.getPublicKey(new Uint8Array(32).fill(7))); }),
+  "MALFORMED", "exit 2, exactly the keys (ed25519 is an unknown field in v9)",
+  "Injected ed25519 block with another test key (fill(7)): still an unknown field, never verified.");
+add("N29e", "B", "ed25519-block-injected-sig-truncated",
+  injectedEd((t) => { t.ed25519.signature_hex = t.ed25519.signature_hex.slice(0, 126); }),
+  "MALFORMED", "exit 2, exactly the keys (ed25519 is an unknown field in v9)",
+  "Injected ed25519 block with a truncated signature: unknown field at parse, so MALFORMED not REJECT.");
+add("N29f", "B", "ed25519-block-injected-message-mutated",
+  injectedEd((t) => { t.ed25519.message_hex = flipHex(t.ed25519.message_hex); }),
+  "MALFORMED", "exit 2, exactly the keys (ed25519 is an unknown field in v9)",
+  "Injected ed25519 block whose message_hex is not the anchor: unknown field, never verified.");
 
 // ---- N30 format-3 evidence faults ----
 add("N30a", "C", "evidence-formatversion-2",

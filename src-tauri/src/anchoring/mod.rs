@@ -1,6 +1,6 @@
 //! External anchoring of Olympus ledger roots.
 //!
-//! Olympus signs its own checkpoint roots (Ed25519 + Baby Jubjub), but a
+//! Olympus signs its own checkpoint roots (SLH-DSA, PQ-only), but a
 //! signature only proves *we* attest to a root — it doesn't prove the root
 //! existed at time T to a court / outside auditor / journalist's lawyer.
 //! For that, the root has to be embedded in someone else's transparency
@@ -164,9 +164,19 @@ impl AnchoringConfig {
         let rfc3161_url = std::env::var("OLYMPUS_ANCHOR_RFC3161_URL")
             .ok()
             .and_then(|u| validate_anchor_url("OLYMPUS_ANCHOR_RFC3161_URL", u));
-        let rekor_url = std::env::var("OLYMPUS_ANCHOR_REKOR_URL")
-            .ok()
-            .and_then(|u| validate_anchor_url("OLYMPUS_ANCHOR_REKOR_URL", u));
+        // PQ-only cutover: Rekor submission is off. No dedicated Rekor
+        // signing-key config exists, and the retired anchor key / ingest
+        // key are never borrowed as its signer (see `rekor` module docs).
+        // Drop the URL loudly so no submission claim/backoff churn starts.
+        let rekor_url = match std::env::var("OLYMPUS_ANCHOR_REKOR_URL") {
+            Ok(u) if !u.trim().is_empty() => {
+                tracing::warn!(
+                    "OLYMPUS_ANCHOR_REKOR_URL is set but Rekor submission is                      DISABLED (PQ-only cutover: no dedicated Rekor signing key;                      the retired anchor key and ingest key are never fallback                      signers). The URL is ignored; unset it."
+                );
+                None
+            }
+            _ => None,
+        };
         let ots_calendars: Vec<String> = std::env::var("OLYMPUS_ANCHOR_OTS_CALENDARS")
             .ok()
             .map(|s| {

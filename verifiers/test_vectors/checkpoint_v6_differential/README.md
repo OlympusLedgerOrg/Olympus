@@ -10,8 +10,8 @@ verifiers, with one machine-readable expectation record.
 
 ## What is committed, and what is generated
 
-The generated corpus is ~9.8 MB (Layer A `corpus_a.json` ~4.4 MB; 71 raw
-Layer B/C files ~5.4 MB), almost all of it 29,792-byte SLH-DSA signatures.
+The generated corpus is ~9.8 MB (Layer A `corpus_a.json` ~4.4 MB; 73 raw
+Layer B/C files ~5.5 MB), almost all of it 29,792-byte SLH-DSA signatures.
 It is **not committed**. Instead this directory commits:
 
 - `manifest.json` — the expectation record: per-fixture class, layer,
@@ -19,12 +19,13 @@ It is **not committed**. Instead this directory commits:
   SHA-256/byte size of every generated raw fixture plus the generated
   `corpus_a.json`. Expectations live here, not only in prose.
 - `generate_corpus_a.js` — deterministic Layer A generator (69 fixtures).
-- `generate_raw_corpus.js` — deterministic Layer B/C generator (71 files).
+- `generate_raw_corpus.js` — deterministic Layer B/C generator (73 files).
 
 Both generators are repo-relative, use only fixed published test seeds
 (SLH-DSA `[1;32][2;32][3;32]`, randomizer `[4;32]`, other key
-`[5;32][6;32][7;32]`, Ed25519 anchor secret `fill(9)` — the same test keys
-as the committed vectors), and reproduce the pinned hashes byte-identically.
+`[5;32][6;32][7;32]`, Ed25519 secret `fill(9)` for the superseded-schema
+and injected-`ed25519` fixtures only — the same test keys as the
+committed vectors), and reproduce the pinned hashes byte-identically.
 Regeneration is the reviewable artefact; a hash mismatch is a corpus change
 and must update `manifest.json` in the same PR.
 
@@ -37,10 +38,12 @@ and must update `manifest.json` in the same PR.
   or empty FIPS 205 context, zero signature/key, field/tree/record faults,
   boundary sizes and indices, and cross-context replay (SBT, trust-list
   genesis, digest swap, domain mutation).
-- **Layer B (36 fixtures, JavaScript bundle CLI only).**
-  `verify.js verify-checkpoint` over raw bundle bytes: schema, unknown /
-  missing fields, hex and canonical-u64 encoding, duplicate JSON keys and
-  other raw-byte JSON faults, digest/anchor/Ed25519 tamper. There is no
+- **Layer B (38 fixtures, JavaScript bundle CLI only).**
+  `verify.js verify-checkpoint` over raw bundle v9 bytes: schema
+  (superseded v8/v7/v6 refused by name as UNANCHORED), unknown / missing
+  fields (including an injected `ed25519` block), hex and canonical-u64
+  encoding, duplicate JSON keys and other raw-byte JSON faults,
+  digest/anchor tamper. There is no
   Rust or Python bundle parser, so this layer is single-runtime.
 - **Layer C (35 fixtures, Rust evidence CLI only).** Format-3 evidence
   through `olympus-verifier verify-canonicalization`: the same encoding

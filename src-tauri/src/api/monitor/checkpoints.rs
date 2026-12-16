@@ -61,8 +61,6 @@ pub struct CheckpointSummary {
     /// backends are configured. Its presence does not mean any anchor
     /// receipt exists.
     pub anchor_hash: String,
-    pub ed25519_pubkey_hex: Option<String>,
-    pub ed25519_signature_hex: Option<String>,
 }
 
 impl From<OwnCheckpointRow> for CheckpointSummary {
@@ -72,8 +70,6 @@ impl From<OwnCheckpointRow> for CheckpointSummary {
             append_leaf: r.appended_leaf,
             append_path: r.append_path,
             anchor_hash: hex::encode(r.anchor_hash),
-            ed25519_pubkey_hex: r.ed25519_pubkey_hex,
-            ed25519_signature_hex: r.ed25519_signature_hex,
         }
     }
 }
@@ -208,6 +204,56 @@ pub(super) async fn list_checkpoints(
     }))
 }
 
+#[derive(Deserialize)]
+pub(super) struct ConsistencyQuery {
+    shard_id: String,
+    prior_size: u64,
+    size: u64,
+}
+
+/// Serve a proof for an exact checkpoint pair, even if a newer checkpoint
+/// appeared while the requested checkpoint's timestamp was pending.
+pub(super) async fn checkpoint_consistency(
+    State(state): State<AppState>,
+    _rl: RateLimit,
+    origin: Option<Extension<RateLimitOrigin>>,
+    Query(query): Query<ConsistencyQuery>,
+) -> Result<Json<ConsistencyEnvelope>, ApiError> {
+    validate_shard(&query.shard_id)?;
+    let pool = state
+        .pool
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
+    let origin = origin
+        .map(|Extension(o)| o)
+        .unwrap_or(RateLimitOrigin::Local);
+    monitor_consistency(pool, origin, &query.shard_id, query.prior_size, query.size)
+        .await
+        .map(Json)
+}
+
+async fn monitor_consistency(
+    pool: &sqlx::PgPool,
+    origin: RateLimitOrigin,
+    shard_id: &str,
+    prior_size: u64,
+    size: u64,
+) -> Result<ConsistencyEnvelope, ApiError> {
+    serve_consistency_proof(pool, origin, shard_id, prior_size, size)
+        .await
+        .map_err(|e| {
+            if matches!(e, ProofServingError::Internal(_)) {
+                tracing::error!("monitor: checkpoint consistency: {e}");
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "consistency proof unavailable",
+                )
+            } else {
+                err(e.status_code(), &e.to_string())
+            }
+        })
+}
+
 pub(super) async fn latest_checkpoint(
     State(state): State<AppState>,
     _rl: RateLimit,
@@ -258,19 +304,8 @@ pub(super) async fn latest_checkpoint(
             let origin = origin
                 .map(|Extension(o)| o)
                 .unwrap_or(RateLimitOrigin::Local);
-            let envelope = serve_consistency_proof(pool, origin, &query.shard_id, prior_size, size)
-                .await
-                .map_err(|e| {
-                    if matches!(e, ProofServingError::Internal(_)) {
-                        tracing::error!("monitor: latest_checkpoint consistency: {e}");
-                        err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "consistency proof unavailable",
-                        )
-                    } else {
-                        err(e.status_code(), &e.to_string())
-                    }
-                })?;
+            let envelope =
+                monitor_consistency(pool, origin, &query.shard_id, prior_size, size).await?;
             ("consistency-proof", Some(envelope))
         }
     };

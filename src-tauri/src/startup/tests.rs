@@ -27,7 +27,19 @@ fn runtime_warnings_from(entries: &[(&str, &str)]) -> Vec<String> {
 }
 
 #[test]
-fn prod_warning_on_anchor_key_fallback_when_anchoring_configured() {
+fn warning_on_retired_anchor_key_and_disabled_rekor() {
+    // Retired anchor env key: ignored-with-warning, never a fallback.
+    let warnings = runtime_warnings_from(&[
+        ("OLYMPUS_ENV", "production"),
+        ("OLYMPUS_ANCHOR_SIGN_KEY", &valid_hex_32(0x40)),
+    ]);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("OLYMPUS_ANCHOR_SIGN_KEY") && w.contains("IGNORED")),
+        "expected retired-anchor-key warning: {warnings:?}"
+    );
+    // Rekor URL set: submission disabled, no ingest/anchor fallback.
     let warnings = runtime_warnings_from(&[
         ("OLYMPUS_ENV", "production"),
         ("OLYMPUS_ANCHOR_REKOR_URL", "https://rekor.sigstore.dev"),
@@ -35,36 +47,35 @@ fn prod_warning_on_anchor_key_fallback_when_anchoring_configured() {
     assert!(
         warnings
             .iter()
-            .any(|w| w.contains("OLYMPUS_ANCHOR_SIGN_KEY")
-                && w.contains("OLYMPUS_INGEST_SIGNING_KEY")),
-        "expected shared-signer fallback warning: {warnings:?}"
+            .any(|w| w.contains("Rekor submission is DISABLED") && w.contains("never fallback")),
+        "expected Rekor-disabled warning: {warnings:?}"
     );
+    // Retired-config warnings fire in development too.
+    let warnings = runtime_warnings_from(&[
+        ("OLYMPUS_ENV", "development"),
+        ("OLYMPUS_ANCHOR_SIGN_KEY", &valid_hex_32(0x40)),
+    ]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
 
 #[test]
-fn no_anchor_warning_when_dedicated_key_set_or_anchoring_unconfigured() {
-    // Dedicated key set → no warning.
-    let warnings = runtime_warnings_from(&[
-        ("OLYMPUS_ENV", "production"),
-        ("OLYMPUS_ANCHOR_REKOR_URL", "https://rekor.sigstore.dev"),
-        ("OLYMPUS_ANCHOR_SIGN_KEY", &valid_hex_32(0x40)),
-    ]);
-    assert!(
-        warnings.is_empty(),
-        "dedicated anchor key must silence the warning: {warnings:?}"
-    );
-    // No anchoring backend configured → no warning either.
+fn no_anchor_warning_when_retired_config_absent() {
     let warnings = runtime_warnings_from(&[("OLYMPUS_ENV", "production")]);
     assert!(
         warnings.is_empty(),
-        "unconfigured anchoring must not warn: {warnings:?}"
+        "clean config must not warn: {warnings:?}"
     );
-    // Dev mode skips the check entirely.
+    // Anchoring backends that remain (RFC 3161 / OTS) do not warn: they
+    // need no Ed25519 signer and there is no fallback to couple.
     let warnings = runtime_warnings_from(&[
-        ("OLYMPUS_ENV", "development"),
-        ("OLYMPUS_ANCHOR_REKOR_URL", "https://rekor.sigstore.dev"),
+        ("OLYMPUS_ENV", "production"),
+        ("OLYMPUS_ANCHOR_RFC3161_URL", "https://tsa.example.com"),
+        (
+            "OLYMPUS_ANCHOR_OTS_CALENDARS",
+            "https://alice.btc.calendar.opentimestamps.org",
+        ),
     ]);
-    assert!(warnings.is_empty(), "dev mode must not warn: {warnings:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 fn valid_hex_32(seed: u8) -> String {

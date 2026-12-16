@@ -3,13 +3,13 @@
 
 """Shared differential bundle fixtures: verdict, exit code, reason and
 witness status must agree across the JS, Rust and Python bundle
-verifiers. v7 fixtures (Phase 3 PR-5) plus v8 witness fixtures
-(checkpoint-quorum PR-4) when ``checkpoint_bundle_v8_vectors.json`` is
-present.
+verifiers. Bundle v9 only; superseded v8/v7/v6 fixtures must be
+refused by name as UNANCHORED, and an injected ``ed25519`` block in a
+v9 bundle is an unknown field.
 
-Every fixture case needs the SLH-DSA + Ed25519 signature legs, so those
-suites run only when ``OLYMPUS_TEST_OPENSSL`` names an OpenSSL 3.5+
-executable. Witness parse/cap/label refusals are malformed before any
+Fixture cases that reach the SLH-DSA leg run only when
+``OLYMPUS_TEST_OPENSSL`` names an OpenSSL 3.5+ executable. Superseded
+refusal and witness parse/cap/label refusals happen before any
 signature work and run unconditionally.
 """
 
@@ -32,9 +32,9 @@ from olympus_manifest.checkpoint_bundle import (
 
 VECTORS = Path(__file__).resolve().parents[3] / "verifiers/test_vectors"
 FIXTURES = json.loads(
-    (VECTORS / "checkpoint_bundle_v7_vectors.json").read_text(encoding="utf-8")
+    (VECTORS / "checkpoint_bundle_v9_vectors.json").read_text(encoding="utf-8")
 )
-V8_PATH = VECTORS / "checkpoint_bundle_v8_vectors.json"
+V9_PATH = VECTORS / "checkpoint_bundle_v9_vectors.json"
 
 
 def _openssl():
@@ -78,31 +78,41 @@ def _check_case(case, pinned, openssl):
             assert case["expect_roster_pin"] in "\n".join(result.lines), case["name"]
 
 
-def test_bundle_v7_differential_fixtures():
+def test_bundle_v9_differential_fixtures():
     openssl = _openssl()
     pinned = bytes.fromhex(FIXTURES["pq_public_key"])
     for case in FIXTURES["cases"]:
         _check_case(case, pinned, openssl)
-        # Legacy bundles never carry witness evidence.
-        if case["expect_verdict"] not in ("INVALID", "MALFORMED"):
-            pin = parse_anchor_pin(case["anchor_pin"]) if case["anchor_pin"] else None
-            result = verify_bundle(case["bundle"], pinned, pin, openssl=openssl)
-            assert result.witness_status == "absent", case["name"]
 
 
-def test_bundle_v8_differential_fixtures():
-    if not V8_PATH.exists():
-        pytest.skip("checkpoint_bundle_v8_vectors.json not generated yet")
-    openssl = _openssl()
-    fixtures = json.loads(V8_PATH.read_text(encoding="utf-8"))
-    pinned = bytes.fromhex(fixtures["pq_public_key"])
-    for case in fixtures["cases"]:
-        _check_case(case, pinned, openssl)
+def test_superseded_schemas_refused_by_name_without_openssl():
+    # Refusal by name happens before any signature work: no OpenSSL
+    # needed, never VALID, witness status "superseded".
+    pinned = bytes.fromhex(FIXTURES["pq_public_key"])
+    for case in FIXTURES["cases"]:
+        if case["expect_reason"] and case["expect_reason"].startswith(
+            "superseded_schema_"
+        ):
+            result = verify_bundle(
+                case["bundle"], pinned, openssl="/nonexistent/openssl"
+            )
+            assert result.verdict == "UNANCHORED", case["name"]
+            assert result.reason == case["expect_reason"], case["name"]
+            assert result.witness_status == "superseded", case["name"]
+            assert "refused by name" in result.lines[0], case["name"]
 
 
-def _v8_bundle(witness):
+def test_injected_ed25519_block_is_unknown_field_without_openssl():
+    pinned = bytes.fromhex(FIXTURES["pq_public_key"])
     bundle = copy.deepcopy(FIXTURES["cases"][0]["bundle"])
-    bundle["schema"] = "olympus-checkpoint-bundle/v8"
+    assert "ed25519" not in bundle
+    bundle["ed25519"] = {"scheme": "Ed25519 (RFC 8032)"}
+    with pytest.raises(MalformedBundle, match="exactly the keys"):
+        verify_bundle(bundle, pinned, openssl="/nonexistent/openssl")
+
+
+def _v9_bundle(witness):
+    bundle = copy.deepcopy(FIXTURES["cases"][0]["bundle"])
     bundle["witness"] = witness
     return bundle
 
@@ -118,7 +128,7 @@ def _witness(**overrides):
     return block
 
 
-def test_bundle_v8_witness_ladder():
+def test_bundle_v9_witness_ladder():
     openssl = _openssl()
     pinned = bytes.fromhex(FIXTURES["pq_public_key"])
     anchor = parse_anchor_pin(FIXTURES["cases"][0]["anchor_pin"])
@@ -126,7 +136,7 @@ def test_bundle_v8_witness_ladder():
 
     def run(witness, **kwargs):
         return verify_bundle(
-            _v8_bundle(witness), pinned, anchor, openssl=openssl, **kwargs
+            _v9_bundle(witness), pinned, anchor, openssl=openssl, **kwargs
         )
 
     result = run(None)
@@ -163,60 +173,56 @@ def test_bundle_v8_witness_ladder():
 def test_witness_parse_caps_and_label_are_malformed():
     pinned = bytes.fromhex(FIXTURES["pq_public_key"])
     approval = {"key_id_hex": "22" * 32, "signature_hex": "33" * 29792}
-    keys = "anchor_hash, anchoring, append, checkpoint, consistency, digests, ed25519, pq_signature, schema"
+    keys = "anchor_hash, anchoring, append, checkpoint, consistency, digests, pq_signature, schema"
     roster_cap = "witness.witness_status legacy_oversized_roster holds exactly when the roster exceeds the cap of 16"
     malformed = [
-        # v8 without the witness key, and v7 carrying one.
+        # v9 without the witness key.
         (
-            {k: v for k, v in _v8_bundle(None).items() if k != "witness"},
+            {k: v for k, v in _v9_bundle(None).items() if k != "witness"},
             f"bundle must have exactly the keys {keys}, witness; got {keys}",
         ),
         (
-            {**FIXTURES["cases"][0]["bundle"], "witness": None},
-            f"bundle must have exactly the keys {keys}; got {keys}, witness",
-        ),
-        (
-            _v8_bundle({**_witness(), "extra": 1}),
+            _v9_bundle({**_witness(), "extra": 1}),
             "witness must have exactly the keys approvals, roster, threshold, witness_status",
         ),
         (
-            _v8_bundle(_witness(threshold=2)),
+            _v9_bundle(_witness(threshold=2)),
             "witness.threshold must be a canonical decimal string",
         ),
         (
-            _v8_bundle(_witness(threshold="1")),
+            _v9_bundle(_witness(threshold="1")),
             "witness.threshold must satisfy 2 <= threshold <= 2^32 - 1",
         ),
         (
-            _v8_bundle(_witness(threshold="3")),
+            _v9_bundle(_witness(threshold="3")),
             "witness.threshold must not exceed the roster size",
         ),
         (
-            _v8_bundle(_witness(roster=["11" * 64, "00" * 64])),
+            _v9_bundle(_witness(roster=["11" * 64, "00" * 64])),
             "witness.roster must be sorted and deduplicated",
         ),
         (
-            _v8_bundle(_witness(roster=["00" * 64, "00" * 64])),
+            _v9_bundle(_witness(roster=["00" * 64, "00" * 64])),
             "witness.roster must be sorted and deduplicated",
         ),
         (
-            _v8_bundle(_witness(roster=["00" * 64])),
+            _v9_bundle(_witness(roster=["00" * 64])),
             "witness.threshold must not exceed the roster size",
         ),
         (
-            _v8_bundle(_witness(approvals=[approval] * 3)),
+            _v9_bundle(_witness(approvals=[approval] * 3)),
             "witness.approvals must not outnumber roster members",
         ),
         (
-            _v8_bundle(_witness(witness_status="off")),
+            _v9_bundle(_witness(witness_status="off")),
             "witness.witness_status must be",
         ),
         (
-            _v8_bundle(_witness(witness_status="legacy_oversized_roster")),
+            _v9_bundle(_witness(witness_status="legacy_oversized_roster")),
             roster_cap,
         ),
         (
-            _v8_bundle(
+            _v9_bundle(
                 _witness(
                     roster=[f"{i:02x}" * 64 for i in range(17)],
                     witness_status="unsatisfied",
@@ -225,17 +231,17 @@ def test_witness_parse_caps_and_label_are_malformed():
             roster_cap,
         ),
         (
-            _v8_bundle(_witness(roster=[], witness_status="satisfied")),
+            _v9_bundle(_witness(roster=[], witness_status="satisfied")),
             "an empty witness roster appears only with unsatisfied and no approvals",
         ),
         (
-            _v8_bundle(_witness(roster=[], approvals=[approval])),
+            _v9_bundle(_witness(roster=[], approvals=[approval])),
             "witness.approvals must not outnumber roster members",
         ),
         (
             # Past Python's int() digit limit: refused by length, not a
             # ValueError traceback.
-            _v8_bundle(_witness(threshold="9" * 4301)),
+            _v9_bundle(_witness(threshold="9" * 4301)),
             "witness.threshold must be a canonical decimal string",
         ),
     ]
@@ -347,7 +353,7 @@ def test_consistency_nodes_are_capped_at_two_per_level():
 
 
 def test_witness_pin_omission_is_distinct_from_empty():
-    fixtures = json.loads(V8_PATH.read_text(encoding="utf-8"))
+    fixtures = FIXTURES
     case = next(c for c in fixtures["cases"] if c["expect_verdict"] == "VALID_WITNESSED")
     key = bytes.fromhex(fixtures["pq_public_key"])
     anchor = parse_anchor_pin(case["anchor_pin"])
@@ -381,15 +387,15 @@ def test_cli_input_byte_limits(tmp_path, capsys, pin_file):
 
 def test_wire_text_and_bit_types():
     for block, field in (
-        ("digests", "doc"), ("pq_signature", "doc"), ("ed25519", "scheme"),
-        ("ed25519", "message_doc"), ("anchor_hash", "recompute_doc"),
+        ("digests", "doc"), ("pq_signature", "doc"),
+        ("anchor_hash", "recompute_doc"),
     ):
-        bundle = _v8_bundle(None)
+        bundle = _v9_bundle(None)
         bundle[block][field] = None
         with pytest.raises(MalformedBundle, match=re.escape(f"{block}.{field}")):
             verify_bundle(bundle, bytes(64), openssl="/unused")
     for token in ("0.0", "1e0", "-0"):
-        raw = json.dumps(_v8_bundle(None))
+        raw = json.dumps(_v9_bundle(None))
         changed = re.sub(r'"append_bits": \[[01]', f'"append_bits": [{token}', raw)
         assert changed != raw
         with pytest.raises(MalformedBundle, match="append_bits"):

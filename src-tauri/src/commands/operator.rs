@@ -79,8 +79,8 @@ pub(crate) async fn create_first_operator(
         .message(format!(
             "Create the first operator account for {email} with full \
              administrative access to this Olympus node?\n\n\
-             This also provisions this node's checkpoint and anchor signing \
-             keys if they do not already exist. Existing keys are never \
+             This also provisions this node's checkpoint PQ signing key \
+             if it does not already exist. An existing key is never \
              overwritten.\n\n\
              This is a one-time setup: once any account exists, this path \
              closes permanently."

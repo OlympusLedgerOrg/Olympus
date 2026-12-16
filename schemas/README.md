@@ -47,7 +47,10 @@ Specifies the format of a shard commitment, including the Merkle root, timestamp
 Defines the structure of a source authenticity proof, including agency signatures and metadata. Used by external verifiers to validate document provenance.
 
 ### verification_bundle.json
-Defines the offline verification bundle. Each bundle contains the SMT proof, shard header, signature, and optional timestamp token so third parties can verify inclusion without database access. Consumed by the offline verifiers in `verifiers/`.
+Defines the offline (shard) verification bundle. Each bundle contains the SMT proof, shard header, signature, and optional timestamp token so third parties can verify inclusion without database access. Consumed by the offline verifiers in `verifiers/`. Not the checkpoint bundle (see below); its Ed25519 signature belongs to the shard header, not the retired checkpoint anchor leg.
+
+### checkpoint_bundle.json
+Defines checkpoint bundle schema `olympus-checkpoint-bundle/v9` (v8 minus the `ed25519` block): the SLH-DSA-signed checkpoint fields, append witness, anchor digest, optional consistency proof and witness block. Superseded v8/v7/v6 bundles are refused by name as UNANCHORED. Normative text is `docs/checkpoint-bundle-schema.md`; producer `src-tauri/src/api/checkpoint_bundle.rs`, verifiers in `verifiers/` and `clients/python/`.
 
 ### proof_asset.json
 Defines the versioned envelope for a proof asset. It wraps a `verification_bundle` with stable fields (`asset_id`, `canonical_claim`, `merkle_root`, `zk_public_inputs`) so the asset contract can be implemented later without schema churn.
@@ -62,6 +65,7 @@ The Rust types in `src-tauri/` (Axum handlers under `src-tauri/src/api/`) and
 shapes:
 
 - Verification-bundle / proof responses ⇄ `verification_bundle.json`
+- Checkpoint bundle export (`GET /api/admin/checkpoints/{id}/bundle`) ⇄ `checkpoint_bundle.json`
 - Proof / dataset asset envelopes ⇄ `proof_asset.json`, `dataset_asset.json`
 - SMT inclusion-proof responses (`src-tauri/src/smt/`, `src-tauri/src/api/ledger/`) ⇄ `leaf_record.json`
 - Shard header + federation flows (`src-tauri/src/api/shards.rs`, federation layer) ⇄ `shard_commit.json`

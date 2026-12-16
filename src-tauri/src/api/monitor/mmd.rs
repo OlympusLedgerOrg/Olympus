@@ -10,8 +10,9 @@
 //!
 //! **What is, and isn't, independently verifiable here.** The *covering
 //! checkpoint* side is real evidence: `first_covering_checkpoint` (when
-//! present) is a BJJ/Ed25519-signed `own_checkpoints` row a caller can verify
-//! offline against the authority pubkey, exactly like `/monitor/checkpoints`.
+//! present) is an SLH-DSA-signed format-3 `own_checkpoints` row a caller can
+//! verify offline against a pinned checkpoint key, exactly like
+//! `/monitor/checkpoints`.
 //! The *ingest-time* side is not: `ingested_at_unix` is read straight from
 //! `ingest_records.ts`, an unsigned server-clock timestamp with no
 //! cryptographic receipt binding it — nothing here stops the operator of

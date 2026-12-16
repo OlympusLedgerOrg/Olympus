@@ -3,12 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Generate checkpoint_bundle_v8_vectors.json: shared differential bundle
+ * Generate checkpoint_bundle_v9_vectors.json: shared differential bundle
  * fixtures consumed identically by the JS, Rust and Python bundle
- * verifiers (checkpoint-quorum PR-4). The checkpoint, append path and
+ * verifiers. Schema v9 is v8 minus the `ed25519` block (ADR-0048 step 5
+ * item 2); the superseded v8/v7/v6 fixtures below carry the old block
+ * (sealed with the fixed test secret fill(9)) and must be refused by
+ * name as UNANCHORED, and a v9 bundle with an injected `ed25519` block
+ * must be refused as an unknown field. The checkpoint, append path and
  * SLH-DSA signature come from checkpoint_v6_vectors.json (producer
- * crate); the Ed25519 seal uses the same fixed test secret as
- * verifiers/javascript/test_verify_checkpoint.js. The consistency proof
+ * crate). The consistency proof
  * anchors at size 4: frontier cover of [0, 4) is append_siblings[2] (the
  * subtree root of leaves 0..3) and the suffix cover of [4, 5) is the
  * append leaf, folding to prior_root and snapshot_root respectively.
@@ -21,7 +24,7 @@
  * and 41. Signing runs with extraEntropy off, so regeneration is
  * byte-identical.
  *
- *   node verifiers/test_vectors/generate_checkpoint_bundle_v8_vectors.js
+ *   node verifiers/test_vectors/generate_checkpoint_bundle_v9_vectors.js
  */
 "use strict";
 
@@ -58,12 +61,15 @@ function sealAnchor(bundle) {
     b(bundle.pq_signature.signature_hex),
   );
   bundle.anchor_hash.value_hex = hx(anchor);
-  bundle.ed25519.message_hex = hx(anchor);
-  bundle.ed25519.signature_hex = hx(ed25519.sign(anchor, edSecret));
+  if (bundle.ed25519) {
+    bundle.ed25519.message_hex = hx(anchor);
+    bundle.ed25519.signature_hex = hx(ed25519.sign(anchor, edSecret));
+  }
   return bundle;
 }
 
 function baseBundle(schema) {
+  const superseded = schema !== "olympus-checkpoint-bundle/v9";
   return sealAnchor({
     schema,
     checkpoint: {
@@ -94,13 +100,17 @@ function baseBundle(schema) {
       signature_hex: base.signature,
       doc: "documentation only",
     },
-    ed25519: {
-      scheme: "Ed25519 (RFC 8032)",
-      pubkey_hex: hx(ed25519.getPublicKey(edSecret)),
-      signature_hex: "",
-      message_hex: "",
-      message_doc: "documentation only",
-    },
+    ...(superseded
+      ? {
+          ed25519: {
+            scheme: "Ed25519 (RFC 8032)",
+            pubkey_hex: hx(ed25519.getPublicKey(edSecret)),
+            signature_hex: "",
+            message_hex: "",
+            message_doc: "documentation only",
+          },
+        }
+      : {}),
     anchor_hash: {
       algorithm: "BLAKE3",
       domain: "OLY:CHECKPOINT_ANCHOR:V3",
@@ -135,16 +145,18 @@ const wrongPin = `${anchorSize}:${"00".repeat(32)}`;
 function orderedBundle(schema, anchoring, block, witness) {
   const bundle = baseBundle(schema);
   // Producer field order: schema, anchoring, checkpoint, ..., consistency,
-  // witness (v8 only; v7 carries no witness field).
+  // witness (v9/v8; v7 carries no witness field, v9 no ed25519 block).
   const ordered = { schema: bundle.schema, anchoring };
   for (const k of ["checkpoint", "append", "digests", "pq_signature", "ed25519", "anchor_hash"]) {
-    ordered[k] = bundle[k];
+    if (k in bundle) ordered[k] = bundle[k];
   }
   ordered.consistency = block;
   if (witness !== undefined) ordered.witness = witness;
   return ordered;
 }
 
+const v9 = (anchoring, block, witness) =>
+  orderedBundle("olympus-checkpoint-bundle/v9", anchoring, block, witness);
 const v8 = (anchoring, block, witness) =>
   orderedBundle("olympus-checkpoint-bundle/v8", anchoring, block, witness);
 const v7 = (anchoring, block) => orderedBundle("olympus-checkpoint-bundle/v7", anchoring, block);
@@ -266,10 +278,10 @@ function fixture(name, bundle, pins, verdict, exit, reason, witnessStatus) {
 }
 
 const cases = [
-  // The v7 cases extended to v8 with witness null (quorum off).
+  // Anchored/unanchored with witness null (quorum off).
   fixture(
-    "v8 anchored, witness off, pin matches carried anchor",
-    v8("anchored", consistency, null),
+    "v9 anchored, witness off, pin matches carried anchor",
+    v9("anchored", consistency, null),
     { anchor: anchorPin },
     "VALID",
     0,
@@ -277,8 +289,8 @@ const cases = [
     "off",
   ),
   fixture(
-    "v8 anchored, witness off, no anchor pin supplied",
-    v8("anchored", consistency, null),
+    "v9 anchored, witness off, no anchor pin supplied",
+    v9("anchored", consistency, null),
     {},
     "UNANCHORED",
     3,
@@ -286,8 +298,8 @@ const cases = [
     "off",
   ),
   fixture(
-    "v8 anchored, witness off, pin differs from carried anchor",
-    v8("anchored", consistency, null),
+    "v9 anchored, witness off, pin differs from carried anchor",
+    v9("anchored", consistency, null),
     { anchor: wrongPin },
     "INVALID",
     1,
@@ -295,8 +307,8 @@ const cases = [
     "off",
   ),
   fixture(
-    "v8 anchored, witness off, proof node tampered (digest restated)",
-    v8("anchored", tamperedNodes, null),
+    "v9 anchored, witness off, proof node tampered (digest restated)",
+    v9("anchored", tamperedNodes, null),
     { anchor: anchorPin },
     "INVALID",
     1,
@@ -304,37 +316,84 @@ const cases = [
     "off",
   ),
   fixture(
-    "v8 unanchored, witness off, pin supplied but no proof carried",
-    v8("unanchored", null, null),
+    "v9 unanchored, witness off, pin supplied but no proof carried",
+    v9("unanchored", null, null),
     { anchor: anchorPin },
     "UNANCHORED",
     3,
     "no_consistency_proof",
     "off",
   ),
-  // Legacy schemas: witness absent, never VALID_WITNESSED.
+  // Superseded schemas: refused by name as UNANCHORED (exit 3), never
+  // verified under the superseded rules, never VALID — even anchored
+  // with a matching pin.
   fixture(
-    "v7 legacy anchored, witness absent",
-    v7("anchored", consistency),
+    "v8 superseded schema refused by name, anchored with matching pin",
+    v8("anchored", consistency, null),
     { anchor: anchorPin },
-    "VALID",
-    0,
-    null,
-    "absent",
+    "UNANCHORED",
+    3,
+    "superseded_schema_v8",
+    "superseded",
   ),
   fixture(
-    "v6 legacy bundle verifies as UNANCHORED, witness absent",
+    "v7 superseded schema refused by name, anchored with matching pin",
+    v7("anchored", consistency),
+    { anchor: anchorPin },
+    "UNANCHORED",
+    3,
+    "superseded_schema_v7",
+    "superseded",
+  ),
+  fixture(
+    "v6 superseded schema refused by name",
     baseBundle("olympus-checkpoint-bundle/v6"),
     { anchor: anchorPin },
     "UNANCHORED",
     3,
-    "legacy_v6_no_consistency_proof",
-    "absent",
+    "superseded_schema_v6",
+    "superseded",
+  ),
+  // An ed25519 block injected into a v9 bundle is an unknown field.
+  fixture(
+    "v9 with injected ed25519 block rejected as unknown field",
+    (() => {
+      const bundle = v9("anchored", consistency, null);
+      bundle.ed25519 = {
+        scheme: "Ed25519 (RFC 8032)",
+        pubkey_hex: hx(ed25519.getPublicKey(edSecret)),
+        signature_hex: "00".repeat(64),
+        message_hex: bundle.anchor_hash.value_hex,
+        message_doc: "documentation only",
+      };
+      return bundle;
+    })(),
+    { anchor: anchorPin },
+    "MALFORMED",
+    2,
+    "exactly the keys",
+    null,
+  ),
+  // Tampered PQ signature: step 2 refuses before anchoring is judged.
+  fixture(
+    "v9 tampered PQ signature",
+    (() => {
+      const bundle = v9("anchored", consistency, null);
+      const sig = b(bundle.pq_signature.signature_hex);
+      sig[100] ^= 0x01;
+      bundle.pq_signature.signature_hex = hx(sig);
+      return bundle;
+    })(),
+    { anchor: anchorPin },
+    "INVALID",
+    1,
+    "signature:invalid_signature",
+    "off",
   ),
   // Witnessed: roster [origin, 11, 21], threshold 2, approvals origin + 11.
   fixture(
-    "v8 witnessed, pin accepts roster and approvals",
-    v8("anchored", consistency, witnessed),
+    "v9 witnessed, pin accepts roster and approvals",
+    v9("anchored", consistency, witnessed),
     { anchor: anchorPin, witness: witnessPin },
     "VALID_WITNESSED",
     0,
@@ -342,8 +401,8 @@ const cases = [
     "satisfied",
   ),
   fixture(
-    "v8 witnessed, no witness pin supplied",
-    v8("anchored", consistency, witnessed),
+    "v9 witnessed, no witness pin supplied",
+    v9("anchored", consistency, witnessed),
     { anchor: anchorPin },
     "VALID",
     0,
@@ -351,8 +410,8 @@ const cases = [
     "unanchored",
   ),
   fixture(
-    "v8 witnessed, required but no witness pin supplied",
-    v8("anchored", consistency, witnessed),
+    "v9 witnessed, required but no witness pin supplied",
+    v9("anchored", consistency, witnessed),
     { anchor: anchorPin, require: true },
     "WITNESS_UNSATISFIED",
     3,
@@ -361,8 +420,8 @@ const cases = [
   ),
   // Grafted roster [origin, 31, 41], approvals origin + 31, pin [11, 21].
   fixture(
-    "v8 grafted roster counts but does not anchor against the pin",
-    v8("anchored", consistency, grafted),
+    "v9 grafted roster counts but does not anchor against the pin",
+    v9("anchored", consistency, grafted),
     { anchor: anchorPin, witness: witnessPin },
     "VALID",
     0,
@@ -370,8 +429,8 @@ const cases = [
     "unsatisfied",
   ),
   fixture(
-    "v8 grafted roster, witness required",
-    v8("anchored", consistency, grafted),
+    "v9 grafted roster, witness required",
+    v9("anchored", consistency, grafted),
     { anchor: anchorPin, witness: witnessPin, require: true },
     "WITNESS_UNSATISFIED",
     3,
@@ -380,8 +439,8 @@ const cases = [
   ),
   // Witness satisfaction never substitutes for consistency anchoring.
   fixture(
-    "v8 unanchored consistency, satisfied witness",
-    v8("unanchored", null, witnessed),
+    "v9 unanchored consistency, satisfied witness",
+    v9("unanchored", null, witnessed),
     { anchor: anchorPin, witness: witnessPin },
     "UNANCHORED",
     3,
@@ -390,8 +449,8 @@ const cases = [
   ),
   // Producer label overstating the carried approvals is INVALID.
   fixture(
-    "v8 producer claims satisfied below the threshold",
-    v8("anchored", consistency, overstated),
+    "v9 producer claims satisfied below the threshold",
+    v9("anchored", consistency, overstated),
     { anchor: anchorPin, witness: witnessPin },
     "INVALID",
     1,
@@ -400,8 +459,8 @@ const cases = [
   ),
   // Retained evidence that can never satisfy.
   fixture(
-    "v8 legacy oversized roster is evidence only",
-    v8("anchored", consistency, legacyWitness),
+    "v9 legacy oversized roster is evidence only",
+    v9("anchored", consistency, legacyWitness),
     { anchor: anchorPin },
     "VALID",
     0,
@@ -409,8 +468,8 @@ const cases = [
     "legacy_oversized_roster",
   ),
   fixture(
-    "v8 empty roster, evidence mode without a pin yet",
-    v8("anchored", consistency, emptyWitness),
+    "v9 empty roster, evidence mode without a pin yet",
+    v9("anchored", consistency, emptyWitness),
     { anchor: anchorPin, witness: witnessPin },
     "VALID",
     0,
@@ -421,16 +480,17 @@ const cases = [
 
 const out = {
   description:
-    "Checkpoint bundle v8 differential fixtures (checkpoint-quorum PR-4). " +
+    "Checkpoint bundle v9 differential fixtures (v8 minus the ed25519 " +
+    "block; superseded v8/v7/v6 refused by name as UNANCHORED). " +
     "Each case is verified under pq_public_key, the optional anchor pin " +
     "(<size>:<root hex>), the optional witness pin (array of 128-hex " +
     "witness public keys, or null) and require_witness; verdict, exit " +
     "code, reason and witness status must agree across the JS, Rust and " +
     "Python bundle verifiers.",
-  generator: "verifiers/test_vectors/generate_checkpoint_bundle_v8_vectors.js",
+  generator: "verifiers/test_vectors/generate_checkpoint_bundle_v9_vectors.js",
   pq_public_key: base.trusted_public_key,
   cases,
 };
-const target = path.join(__dirname, "checkpoint_bundle_v8_vectors.json");
+const target = path.join(__dirname, "checkpoint_bundle_v9_vectors.json");
 fs.writeFileSync(target, JSON.stringify(out, null, 2) + "\n");
 console.log(`wrote ${target} (${cases.length} cases)`);

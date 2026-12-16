@@ -283,6 +283,9 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
     // stored-evidence witness label is off and asserts no satisfaction.
     assert_eq!(body["witness"]["witnessStatus"], "off");
     assert_eq!(body["witness"]["counted"], 0);
+    // ADR-0048 step 5 item 2: no Ed25519 anchor leg on monitor rows.
+    assert!(body.get("ed25519PubkeyHex").is_none(), "{body}");
+    assert!(body.get("ed25519SignatureHex").is_none(), "{body}");
 
     let resp = h
         .client
@@ -1076,6 +1079,23 @@ async fn consistency_proof_serving_both_doors() {
         .await
         .expect("GET latest anchor_size=6");
     assert_eq!(resp.status(), 422);
+
+    // Publisher selects the exact timestamped checkpoint even after the tip advances.
+    ingest_file(h, &shard, &common::unique_id("consistency-newer")).await;
+    let newer = checkpoint_shard(&pool, &shard).await;
+    assert_eq!(newer.tree_size, 6);
+    let resp = h
+        .client
+        .get(common::url(
+            h,
+            &format!("/monitor/checkpoints/consistency?shard_id={shard}&prior_size=3&size=5"),
+        ))
+        .send()
+        .await
+        .expect("GET consistency to historical size");
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.expect("JSON");
+    fold(&body, 3, &unhex32(&Value::from(prior.ledger_root.clone())));
 
     // Federation door serves the same envelope for the same sizes. The
     // route is mounted only in `federation` builds, which the api_db

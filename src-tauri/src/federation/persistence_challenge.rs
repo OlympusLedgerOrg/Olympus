@@ -1136,8 +1136,6 @@ mod wire_contract {
             append_leaf: "f".repeat(64),
             append_path: serde_json::json!({"path_elements": [], "path_indices": []}),
             anchor_hash: "a".repeat(64),
-            ed25519_pubkey_hex: None,
-            ed25519_signature_hex: None,
         }
     }
 

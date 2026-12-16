@@ -23,6 +23,9 @@
 //!   (Phase 3 PR-2), served through the same budget as
 //!   `POST /federation/consistency-proof`; without it the response is
 //!   labelled `"anchoring": "unanchored"`.
+//! * `GET /monitor/checkpoints/consistency` — the same envelope for
+//!   explicit `shard_id`, `prior_size`, and `size`, including an older
+//!   signed checkpoint selected for archive publication.
 //! * `GET /monitor/proof/{content_hash}` — the raw, offline-verifiable
 //!   BLAKE3 snapshot-tree evidence for a committed record (a
 //!   "get-proof-by-hash" equivalent): its path under the newest format-3
@@ -106,7 +109,7 @@ pub fn router() -> Router<AppState> {
 
 /// The unauthenticated route set both listeners share. [`router`] adds the
 /// authenticated absence route on top of this; [`public_router`] serves it
-/// as-is. Writing the six routes once is what keeps the two surfaces from
+/// as-is. Defining the public routes once keeps the two surfaces from
 /// drifting apart.
 fn public_routes() -> Router<AppState> {
     Router::new()
@@ -114,6 +117,10 @@ fn public_routes() -> Router<AppState> {
         .route(
             "/monitor/checkpoints/latest",
             get(checkpoints::latest_checkpoint),
+        )
+        .route(
+            "/monitor/checkpoints/consistency",
+            get(checkpoints::checkpoint_consistency),
         )
         // Unauthenticated, and on the Tor surface too: the response is a
         // constant set of PUBLIC keys with no caller-chosen input, so unlike
@@ -170,9 +177,10 @@ mod tests {
     /// because the test process pins no checkpoint key, and could answer
     /// `200` if another test registered a local one, so it is only required
     /// not to be `404` (see `CHECKPOINT_AUTHORITIES`).
-    const PUBLIC_MONITOR_PATHS: [&str; 5] = [
+    const PUBLIC_MONITOR_PATHS: [&str; 6] = [
         "/monitor/checkpoints?shard_id=s",
         "/monitor/checkpoints/latest?shard_id=s",
+        "/monitor/checkpoints/consistency?shard_id=s&prior_size=0&size=1",
         "/monitor/proof/0000000000000000000000000000000000000000000000000000000000000000",
         "/monitor/proof/blake3/0000000000000000000000000000000000000000000000000000000000000000",
         "/monitor/mmd/0000000000000000000000000000000000000000000000000000000000000000",
