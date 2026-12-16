@@ -19,6 +19,12 @@ criteria = "safe-to-deploy"
 version = "1.0.0"
 notes = "Reviewed new Tauri transitive: Cargo manifest data model/parser plus read-only manifest/workspace helpers. No build script, native/FFI, process, network, or write/delete filesystem surface found."
 
+[[audits.chrono]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.45 -> 0.4.46"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Bounds and overflow fixes: ISO-week construction uses checked year arithmetic at i32 limits, minute-rounded offsets no longer emit +24:00, TZif transition mapping uses saturating adds, and the OHOS tzdata index skips a trailing partial entry instead of slicing out of bounds. Time zone designations up to 31 bytes (and underscores) are accepted, with the name buffer widened to match. NaiveDate day and week iterators gain an end bound so reverse iteration is correct. The wasm cfg gates move from target_arch wasm32 to target_family wasm. No unsafe code or new dependencies. Upstream now marks chrono as unmaintained (RUSTSEC-2026-0543)."
+
 [[audits.crossbeam-epoch]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
