@@ -1,22 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Desktop first-boot checkpoint/anchor key provisioning.
+//! Desktop first-boot checkpoint PQ key provisioning.
 //!
 //! Environment configuration remains authoritative for existing installs.
-//! The desktop first-operator ceremony may create the two missing local
-//! keys exactly once under `<app-data>/keys/`; existing files are validated
-//! and reused, never overwritten or silently regenerated. If environment
-//! and local provisioning name different authorities, resolution fails
-//! closed instead of choosing one silently.
+//! The desktop first-operator ceremony may create the missing local
+//! checkpoint PQ key exactly once under `<app-data>/keys/`; an existing
+//! file is validated and reused, never overwritten or silently
+//! regenerated. If environment and local provisioning name different
+//! authorities, resolution fails closed instead of choosing one silently.
+//!
+//! PQ-only cutover (ADR-0048 step-5 item 2, PR-3): no Ed25519 anchor key
+//! is provisioned or resolved any more. A pre-cutover
+//! `keys/anchor-ed25519.key` file and a set `OLYMPUS_ANCHOR_SIGN_KEY`
+//! are inert: startup warns loudly, the value/file is never used to sign
+//! anything, and the file is never auto-deleted (key material removal is
+//! the operator's call).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use rand::RngCore as _;
-use zeroize::Zeroizing;
-
 pub(crate) const CHECKPOINT_KEY_FILE: &str = "checkpoint-pq.key";
-pub(crate) const ANCHOR_KEY_FILE: &str = "anchor-ed25519.key";
+/// Pre-cutover Ed25519 anchor key file name. Retained only so startup can
+/// warn that an existing file is retired and inert; never created, read
+/// for signing, or deleted by Olympus.
+pub(crate) const RETIRED_ANCHOR_KEY_FILE: &str = "anchor-ed25519.key";
 
 static DESKTOP_APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -29,6 +36,7 @@ pub(crate) struct CheckpointProductionStatus {
 static STATUS: Mutex<Option<CheckpointProductionStatus>> = Mutex::new(None);
 
 pub(crate) fn set_desktop_app_data_dir(path: PathBuf) {
+    warn_retired_anchor_material(Some(&path));
     if let Err(existing) = DESKTOP_APP_DATA_DIR.set(path.clone()) {
         if existing != path {
             tracing::error!(
@@ -87,10 +95,6 @@ fn local_checkpoint_path() -> Option<PathBuf> {
     desktop_keys_dir().map(|dir| dir.join(CHECKPOINT_KEY_FILE))
 }
 
-fn local_anchor_path() -> Option<PathBuf> {
-    desktop_keys_dir().map(|dir| dir.join(ANCHOR_KEY_FILE))
-}
-
 fn same_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
@@ -125,79 +129,55 @@ pub(crate) fn resolve_checkpoint_key_path() -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn parse_env_secret(name: &str) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
-    match std::env::var(name) {
-        Ok(value) if value.trim().is_empty() => {
-            Err(format!("{name} is set but empty; refusing to fall back"))
-        }
-        Ok(value) => {
-            let value = Zeroizing::new(value);
-            let decoded = Zeroizing::new(
-                hex::decode(value.trim()).map_err(|_| format!("{name} must be 32-byte hex"))?,
-            );
-            let bytes: [u8; 32] = decoded
-                .as_slice()
-                .try_into()
-                .map_err(|_| format!("{name} must be 32-byte hex"))?;
-            Ok(Some(Zeroizing::new(bytes)))
-        }
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            Err(format!("{name} is set but is not valid UTF-8"))
-        }
-    }
+/// Warning for a set `OLYMPUS_ANCHOR_SIGN_KEY`: retired, ignored, never
+/// used to sign. Pure so the wording is unit-testable.
+pub(crate) fn retired_anchor_env_warning(env_set: bool) -> Option<String> {
+    env_set.then(|| {
+        "OLYMPUS_ANCHOR_SIGN_KEY is retired (PQ-only checkpoint cutover) and is          IGNORED: it signs nothing, and neither the ingest key nor any other          key falls back as an anchor signer. Unset it."
+            .to_owned()
+    })
 }
 
-fn read_local_anchor(path: &Path) -> Result<Zeroizing<[u8; 32]>, String> {
-    super::safe_file::read_secret_file_exact::<32>(path)
-        .map(|(bytes, _)| bytes)
-        .map_err(|e| {
-            format!(
-                "desktop-provisioned anchor key {} refused: {e}; Olympus never \
-                 auto-chmods or regenerates secret files",
-                path.display()
-            )
-        })
+/// Warning for a pre-cutover `anchor-ed25519.key` under `app_data_dir`:
+/// inert, never read for signing, never auto-deleted. Existence only —
+/// the file's contents are not inspected, so even a corrupt retired file
+/// cannot block startup or provisioning.
+pub(crate) fn retired_anchor_file_warning(app_data_dir: &Path) -> Option<String> {
+    let path = app_data_dir.join("keys").join(RETIRED_ANCHOR_KEY_FILE);
+    path.exists().then(|| {
+        format!(
+            "retired Ed25519 anchor key {} is inert (PQ-only checkpoint              cutover): Olympus never reads it for signing and never deletes              key material automatically; it is safe for the operator to remove",
+            path.display()
+        )
+    })
 }
 
-/// Resolve the Ed25519 anchor signing key: dedicated environment key, then
-/// the legacy ingest-key fallback, then the desktop-provisioned file.
-/// Environment/local disagreement fails closed.
-pub(crate) fn resolve_anchor_signing_key() -> Result<Option<ed25519_dalek::SigningKey>, String> {
-    let local_path = local_anchor_path().filter(|path| path.exists());
-    let local = local_path.as_deref().map(read_local_anchor).transpose()?;
-    let env_anchor = parse_env_secret("OLYMPUS_ANCHOR_SIGN_KEY")?;
-    let env_ingest = parse_env_secret("OLYMPUS_INGEST_SIGNING_KEY")?;
-
-    if let Some(local) = &local {
-        if let Some(env) = &env_anchor {
-            if env.as_ref() != local.as_ref() {
-                return Err(
-                    "anchor key configuration conflict: OLYMPUS_ANCHOR_SIGN_KEY differs from \
-                     the desktop-provisioned anchor key; refusing to choose an authority \
-                     silently"
-                        .to_owned(),
-                );
-            }
-        } else if env_ingest.is_some() {
-            return Err(
-                "anchor key configuration conflict: OLYMPUS_INGEST_SIGNING_KEY is set while a \
-                 desktop-provisioned dedicated anchor key exists; set \
-                 OLYMPUS_ANCHOR_SIGN_KEY explicitly or remove the provisioned key"
-                    .to_owned(),
-            );
+/// Emit the retired-anchor warnings at most once per process each (env
+/// and file separately, so an early env-only call cannot suppress the
+/// later file warning once the app-data dir is known).
+pub(crate) fn warn_retired_anchor_material(app_data_dir: Option<&Path>) {
+    use std::sync::Once;
+    static ENV_ONCE: Once = Once::new();
+    static FILE_ONCE: Once = Once::new();
+    if let Some(warning) =
+        retired_anchor_env_warning(std::env::var_os("OLYMPUS_ANCHOR_SIGN_KEY").is_some())
+    {
+        ENV_ONCE.call_once(|| tracing::warn!("{warning}"));
+    }
+    if let Some(dir) = app_data_dir {
+        if let Some(warning) = retired_anchor_file_warning(dir) {
+            FILE_ONCE.call_once(|| tracing::warn!("{warning}"));
         }
     }
-
-    let bytes = env_anchor.or(env_ingest).or(local);
-    Ok(bytes.map(|bytes| ed25519_dalek::SigningKey::from_bytes(&bytes)))
 }
 
 #[derive(Default)]
 struct EnvKeys {
     checkpoint_path: Option<PathBuf>,
-    anchor: Option<Zeroizing<[u8; 32]>>,
-    ingest: Option<Zeroizing<[u8; 32]>>,
+    /// `OLYMPUS_ANCHOR_SIGN_KEY` present (any value, even malformed): it
+    /// is ignored with a warning, never parsed and never a startup or
+    /// provisioning failure.
+    anchor_env_set: bool,
 }
 
 fn env_keys() -> Result<EnvKeys, String> {
@@ -210,8 +190,7 @@ fn env_keys() -> Result<EnvKeys, String> {
     };
     Ok(EnvKeys {
         checkpoint_path,
-        anchor: parse_env_secret("OLYMPUS_ANCHOR_SIGN_KEY")?,
-        ingest: parse_env_secret("OLYMPUS_INGEST_SIGNING_KEY")?,
+        anchor_env_set: std::env::var_os("OLYMPUS_ANCHOR_SIGN_KEY").is_some(),
     })
 }
 
@@ -257,56 +236,9 @@ fn ensure_keys_dir(path: &Path) -> Result<(), String> {
     }
 }
 
-fn provision_anchor(path: &Path, checkpoint_path: &Path, env: &EnvKeys) -> Result<(), String> {
-    if path.exists() {
-        let local = read_local_anchor(path)?;
-        if let Some(anchor) = &env.anchor {
-            if anchor.as_ref() != local.as_ref() {
-                return Err(
-                    "anchor key configuration conflict: OLYMPUS_ANCHOR_SIGN_KEY differs from \
-                     the desktop-provisioned anchor key"
-                        .to_owned(),
-                );
-            }
-        } else if env.ingest.is_some() {
-            return Err(
-                "anchor key configuration conflict: OLYMPUS_INGEST_SIGNING_KEY is set while a \
-                 desktop-provisioned dedicated anchor key exists"
-                    .to_owned(),
-            );
-        }
-        return Ok(());
-    }
-    if env.anchor.is_some() || env.ingest.is_some() {
-        // Existing environment-configured install: unchanged.
-        return Ok(());
-    }
-
-    // Distinctness against every 32-byte quarter of the checkpoint PQ key.
-    let (pq_bytes, _) = super::safe_file::read_secret_file_exact::<128>(checkpoint_path)
-        .map_err(|e| format!("read checkpoint key for role distinctness: {e}"))?;
-    loop {
-        let mut candidate = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng
-            .try_fill_bytes(candidate.as_mut())
-            .map_err(|e| format!("anchor key generation randomness: {e}"))?;
-        if pq_bytes.chunks_exact(32).any(|q| q == candidate.as_ref()) {
-            continue;
-        }
-        super::safe_file::create_secret_file(path, &candidate, |persisted, _| {
-            if persisted == candidate.as_ref() {
-                Ok(())
-            } else {
-                Err("generated anchor key changed during write/readback".to_owned())
-            }
-        })
-        .map_err(|e| format!("provision anchor key {}: {e}", path.display()))?;
-        return Ok(());
-    }
-}
-
-/// Provision (or validate existing) desktop checkpoint + anchor keys.
-/// Returns the checkpoint PQ key ID hex for operator pinning/display.
+/// Provision (or validate existing) the desktop checkpoint PQ key — the
+/// only key first-operator setup creates. Returns the checkpoint PQ key
+/// ID hex for operator pinning/display.
 pub fn provision_desktop_keys(app_data_dir: &Path) -> Result<String, String> {
     provision_desktop_keys_with_env(app_data_dir, &env_keys()?)
 }
@@ -316,7 +248,14 @@ fn provision_desktop_keys_with_env(app_data_dir: &Path, env: &EnvKeys) -> Result
     let keys_dir = app_data_dir.join("keys");
     ensure_keys_dir(&keys_dir)?;
     let local_checkpoint = keys_dir.join(CHECKPOINT_KEY_FILE);
-    let local_anchor = keys_dir.join(ANCHOR_KEY_FILE);
+    // Retired Ed25519 anchor material (file and/or env) is inert: warn
+    // loudly, never read it, never delete it, never let it block setup.
+    if let Some(warning) = retired_anchor_env_warning(env.anchor_env_set) {
+        tracing::warn!("{warning}");
+    }
+    if let Some(warning) = retired_anchor_file_warning(app_data_dir) {
+        tracing::warn!("{warning}");
+    }
 
     let checkpoint_path = if let Some(env_path) = &env.checkpoint_path {
         if local_checkpoint.exists() && !same_path(env_path, &local_checkpoint) {
@@ -338,15 +277,8 @@ fn provision_desktop_keys_with_env(app_data_dir: &Path, env: &EnvKeys) -> Result
         local_checkpoint.clone()
     };
 
-    provision_anchor(&local_anchor, &checkpoint_path, env)?;
-
-    // Final validation through the same resolvers cron/bundle paths use.
+    // Final validation through the same loader the cron path uses.
     let key = super::checkpoint_pq::load_signing_key(&checkpoint_path)?;
-    // Validate from the explicit inputs, not the process-global resolver:
-    // the global app-data registration is first-writer-wins by design.
-    if env.anchor.is_none() && env.ingest.is_none() {
-        read_local_anchor(&local_anchor)?;
-    }
     set_checkpoint_status(true, None);
     let public_key: [u8; 64] = key
         .public_key_bytes()
@@ -375,28 +307,25 @@ mod tests {
     }
 
     #[test]
-    fn provision_creates_owner_only_keys_and_reuses_without_regeneration() {
+    fn provision_creates_only_checkpoint_pq_key_and_reuses_without_regeneration() {
         let (_app_data, dir) = temp_app_data();
         let env = EnvKeys::default();
         let first = provision_desktop_keys_with_env(&dir, &env).unwrap();
         let checkpoint = dir.join("keys").join(CHECKPOINT_KEY_FILE);
-        let anchor = dir.join("keys").join(ANCHOR_KEY_FILE);
+        let retired_anchor = dir.join("keys").join(RETIRED_ANCHOR_KEY_FILE);
         let checkpoint_bytes = std::fs::read(&checkpoint).unwrap();
-        let anchor_bytes = std::fs::read(&anchor).unwrap();
         assert_eq!(checkpoint_bytes.len(), 128);
-        assert_eq!(anchor_bytes.len(), 32);
-        assert!(!checkpoint_bytes
-            .chunks_exact(32)
-            .any(|q| q == anchor_bytes.as_slice()));
+        assert!(
+            !retired_anchor.exists(),
+            "PQ-only provisioning must not create an Ed25519 anchor key"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            for path in [&checkpoint, &anchor] {
-                assert_eq!(
-                    std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
-                    0o600
-                );
-            }
+            assert_eq!(
+                std::fs::metadata(&checkpoint).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
             assert_eq!(
                 std::fs::metadata(dir.join("keys"))
                     .unwrap()
@@ -408,6 +337,7 @@ mod tests {
         }
         let second = provision_desktop_keys_with_env(&dir, &env).unwrap();
         assert_eq!(first, second, "existing authority must be reused");
+        assert!(!retired_anchor.exists());
         let conflict = EnvKeys {
             checkpoint_path: Some(dir.join("elsewhere.key")),
             ..Default::default()
@@ -415,7 +345,50 @@ mod tests {
         let error = provision_desktop_keys_with_env(&dir, &conflict).unwrap_err();
         assert!(error.contains("configuration conflict"), "{error}");
         assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes);
-        assert_eq!(std::fs::read(&anchor).unwrap(), anchor_bytes);
+
+        // Pre-cutover anchor material is inert: a (even corrupt) retired
+        // file plus a set anchor env var neither block provisioning nor
+        // are read, regenerated, or deleted. (Same directory/key: the
+        // process-global PQ registry refuses a second checkpoint identity
+        // in one test process, so this cannot be a separate provision.)
+        std::fs::write(&retired_anchor, b"not a key").unwrap();
+        let retired_env = EnvKeys {
+            anchor_env_set: true,
+            ..Default::default()
+        };
+        let third = provision_desktop_keys_with_env(&dir, &retired_env).unwrap();
+        assert_eq!(first, third);
+        assert_eq!(
+            std::fs::read(&retired_anchor).unwrap(),
+            b"not a key",
+            "retired anchor key material must be left exactly as found"
+        );
+    }
+
+    /// Retired anchor material warns loudly: a (even corrupt) retired
+    /// file and a set anchor env var both produce named warnings.
+    #[test]
+    fn retired_anchor_file_and_env_warn_loudly() {
+        let (_app_data, dir) = temp_app_data();
+        let keys = dir.join("keys");
+        ensure_keys_dir(&keys).unwrap();
+        let retired = keys.join(RETIRED_ANCHOR_KEY_FILE);
+        std::fs::write(&retired, b"not a key").unwrap();
+
+        let file_warning = retired_anchor_file_warning(&dir).expect("retired file must warn");
+        assert!(file_warning.contains("inert"), "{file_warning}");
+        assert!(file_warning.contains("never deletes"), "{file_warning}");
+        assert!(
+            file_warning.contains(RETIRED_ANCHOR_KEY_FILE),
+            "{file_warning}"
+        );
+        let env_warning = retired_anchor_env_warning(true).expect("retired env must warn");
+        assert!(
+            env_warning.contains("OLYMPUS_ANCHOR_SIGN_KEY"),
+            "{env_warning}"
+        );
+        assert!(env_warning.contains("IGNORED"), "{env_warning}");
+        assert!(retired_anchor_env_warning(false).is_none());
     }
 
     #[test]
