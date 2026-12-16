@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from "react-router-dom";
 import type { CommitResult, Granularity } from "./types";
 import { lbl, notice } from "./styles";
 
@@ -135,8 +136,9 @@ export function CommitResultPanel({ result, granularity, onReset }: CommitResult
       </div>
 
       <div style={{ display: "flex", gap: "0.75rem" }}>
-        <a
-          href={`/verify#${result.content_hash}`}
+        <Link
+          to="/verify"
+          state={{ contentHash: result.content_hash }}
           style={{
             flex: 1,
             display: "block",
@@ -152,7 +154,7 @@ export function CommitResultPanel({ result, granularity, onReset }: CommitResult
           }}
         >
           VERIFY THIS RECORD
-        </a>
+        </Link>
         <button
           type="button"
           onClick={onReset}

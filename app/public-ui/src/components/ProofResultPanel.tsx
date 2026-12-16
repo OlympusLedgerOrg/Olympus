@@ -19,6 +19,9 @@ type VerificationResult = {
   is_redacted?: boolean;
   original_hash?: string;
   record_type?: string;
+  checkpoint_interval_secs?: number;
+  checkpoint_production_enabled?: boolean;
+  checkpoint_disabled_reason?: string | null;
 };
 
 type ResultRow = {
@@ -83,6 +86,13 @@ function normalizeResult(verdict: VerdictState): VerificationResult {
     is_redacted: raw.is_redacted === true,
     original_hash: asString(raw.original_hash),
     record_type: asString(raw.record_type),
+    checkpoint_interval_secs:
+      typeof raw.checkpoint_interval_secs === "number" ? raw.checkpoint_interval_secs : undefined,
+    checkpoint_production_enabled:
+      typeof raw.checkpoint_production_enabled === "boolean"
+        ? raw.checkpoint_production_enabled
+        : undefined,
+    checkpoint_disabled_reason: asString(raw.checkpoint_disabled_reason) ?? null,
   };
 }
 
@@ -138,7 +148,21 @@ function downloadJson(filename: string, payload: string) {
 
 export default function ProofResultPanel({ verdict }: { verdict: VerdictState }) {
   const result = normalizeResult(verdict);
-  const cfg = statusConfig(verdict.verdict);
+  const baseCfg = statusConfig(verdict.verdict);
+  const checkpointDisabled =
+    verdict.verdict === "pending" && result.checkpoint_production_enabled === false;
+  const cfg = checkpointDisabled
+    ? {
+        ...baseCfg,
+        subtitle: `CHECKPOINT PRODUCTION DISABLED — this record is committed but will stay pending until checkpoint production is provisioned. ${result.checkpoint_disabled_reason ?? ""}`,
+        badge: "CHECKPOINTING_DISABLED",
+      }
+    : verdict.verdict === "pending" && result.checkpoint_interval_secs
+      ? {
+          ...baseCfg,
+          subtitle: `${baseCfg.subtitle} Next checkpoint attempt within ~${Math.max(1, Math.round(result.checkpoint_interval_secs / 60))} min; publication can take longer.`,
+        }
+      : baseCfg;
   const committedAt = result.committed_at ?? result.timestamp;
   const [evidenceStage, setEvidenceStage] = useState<"idle" | "loading" | "error">("idle");
   const [evidenceError, setEvidenceError] = useState<string | null>(null);

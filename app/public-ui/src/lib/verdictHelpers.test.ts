@@ -90,13 +90,28 @@ describe("proofVerificationToVerdict", () => {
   it("shows the configured attempt cadence without promising publication", () => {
     const r = proofVerificationToVerdict(make("pending", { checkpoint_interval_secs: 300 }));
     expect(r.details.find((d) => d.key === "Checkpoint Cadence")?.value).toBe(
-      "~5 min between attempts when enabled; publication can take longer",
+      "next attempt within ~5 min; publication can take longer",
     );
     expect(
       proofVerificationToVerdict(make("pending")).details.find(
         (d) => d.key === "Checkpoint Cadence",
       ),
     ).toBeUndefined();
+  });
+
+  it("pending with checkpointing disabled is loud, not a cadence promise", () => {
+    const r = proofVerificationToVerdict(
+      make("pending", {
+        checkpoint_interval_secs: 300,
+        checkpoint_production_enabled: false,
+        checkpoint_disabled_reason: "checkpoint production is disabled: no key provisioned",
+      }),
+    );
+    expect(r.details.find((d) => d.key === "Checkpoint Production")).toMatchObject({
+      status: "err",
+      value: expect.stringContaining("disabled"),
+    });
+    expect(r.details.find((d) => d.key === "Checkpoint Cadence")).toBeUndefined();
   });
 
   it("status=unknown → unknown verdict + err snapshot status", () => {

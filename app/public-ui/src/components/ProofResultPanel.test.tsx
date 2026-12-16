@@ -225,4 +225,23 @@ describe("<ProofResultPanel>", () => {
     expect(screen.getByText(/COMMITTED_PENDING_CHECKPOINT/)).toBeInTheDocument();
     expect(screen.getByText(/COMMITTED_AWAITING_CHECKPOINT/)).toBeInTheDocument();
   });
+
+  it("renders checkpointing-disabled pending loudly with no cadence promise", () => {
+    render(
+      <ProofResultPanel
+        verdict={makeVerdict({
+          verdict: "pending",
+          raw: {
+            ...BASE_RAW,
+            checkpoint_interval_secs: 300,
+            checkpoint_production_enabled: false,
+            checkpoint_disabled_reason: "checkpoint production is disabled: no key provisioned",
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText(/CHECKPOINT PRODUCTION DISABLED/)).toBeInTheDocument();
+    expect(screen.getByText(/CHECKPOINTING_DISABLED/)).toBeInTheDocument();
+    expect(screen.queryByText(/Next checkpoint attempt/)).not.toBeInTheDocument();
+  });
 });

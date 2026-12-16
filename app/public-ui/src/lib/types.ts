@@ -124,6 +124,8 @@ export interface ProofVerificationResponse {
   snapshot_size: number | null;
   /** Configured checkpoint attempt interval (s), not a publication deadline. */
   checkpoint_interval_secs?: number;
+  checkpoint_production_enabled?: boolean;
+  checkpoint_disabled_reason?: string | null;
 }
 
 /** Response from GET /ingest/records/{proof_id}. */
