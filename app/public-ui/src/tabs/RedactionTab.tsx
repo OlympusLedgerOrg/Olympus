@@ -1,12 +1,12 @@
 /**
- * RedactionTab — in-app offline verifier for the ADR-0030 V3 and ADR-0048 V4
+ * RedactionTab — in-app offline verifier for the ADR-0048 V4 and V5
  * signed-Merkle redaction bundles.
  *
  * Three inputs:
  *   1. Redacted artifact file — BLAKE3-hashed in-browser so the operator can
  *      confirm they loaded the right file; its bytes drive revealed-segment
  *      reconstruction in the fold check.
- *   2. Bundle JSON — `{version?, original_root, format, segment_count, recipient_id,
+ *   2. Bundle JSON — `{version, original_root, format, segment_count, recipient_id,
  *      segments, nullifier, signature_hex | slh_dsa, ...}`.
  *   3. Issuer public key (hex; Ed25519, or SLH-DSA for V5) — the trust anchor the signature is
  *      checked against.
@@ -17,7 +17,7 @@
  */
 import { useCallback, useRef, useState } from "react";
 import type { RedactionAuditStage } from "../hooks/useRedactionAudit";
-import type { V3Bundle } from "../lib/redactionBinding";
+import type { RedactionBundle } from "../lib/redactionBinding";
 
 interface RedactionTabProps {
   stage: RedactionAuditStage;
@@ -25,7 +25,7 @@ interface RedactionTabProps {
   fileHash: string | null;
   fileProgress: number;
   bundleName: string | null;
-  parsed: V3Bundle | null;
+  parsed: RedactionBundle | null;
   issuerPubkeyHex: string;
   issuerKeyAutofilled: boolean;
   verified: boolean | null;
@@ -277,9 +277,9 @@ export default function RedactionTab({
             letterSpacing: "0.04em",
           }}
         >
-          AUDIT runs entirely in-app (ADR-0030 V3, ADR-0048 V4/V5): the variable-depth fold over the
-          artifact, the issuer signature (Ed25519, or SLH-DSA for V5), and the nullifier are all
-          checked locally — no server round-trip.
+          AUDIT runs entirely in-app (ADR-0048 V4/V5): the variable-depth fold over the artifact,
+          the issuer signature (Ed25519, or SLH-DSA for V5), and the nullifier are all checked
+          locally — no server round-trip.
         </p>
       </div>
 

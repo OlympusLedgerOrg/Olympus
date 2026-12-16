@@ -13,4 +13,4 @@ export * from "./verification";
 export * from "./redaction";
 export * from "./monitor";
 
-export type { V3Bundle, V3Segment } from "../redactionBinding";
+export type { RedactionBundle, RedactionSegment } from "../redactionBinding";

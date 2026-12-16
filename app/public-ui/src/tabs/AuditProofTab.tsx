@@ -7,7 +7,7 @@
  * `document_existence` bundle is refused with a pointer to that record's path
  * evidence, and the server answers the retired identifiers `410 Gone`.
  *
- * Redaction (ADR-0030 V3) is signed-Merkle, not a Groth16 circuit — it is
+ * Redaction (ADR-0048 V5) is signed-Merkle, not a Groth16 circuit — it is
  * verified in-app from the delivered artifact + bundle in the Redaction tab.
  */
 import { useCallback, useRef, useState } from "react";

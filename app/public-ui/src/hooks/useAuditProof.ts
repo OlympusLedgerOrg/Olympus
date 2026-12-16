@@ -14,8 +14,8 @@
  * pointer to the path evidence for the same record: ADR-0045 retired every
  * Groth16 identifier, and `/zk/verify` answers them `410 Gone`.
  *
- * Redaction is no longer a Groth16 circuit (ADR-0030 V3 is signed-Merkle); the
- * Redaction tab verifies V3 and V4 bundles in-app via `verifyRedactionBundle`.
+ * Redaction is no longer a Groth16 circuit (ADR-0048 V5 is signed-Merkle); the
+ * Redaction tab verifies V4 and V5 bundles in-app via `verifyRedactionBundle`.
  */
 import { useCallback, useRef, useState } from "react";
 import {

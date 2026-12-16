@@ -3,14 +3,14 @@
 /** Segment-level redaction (ADR-0026/0028), object manifest, ADR-0029 object
  * classification + previews, and Olympus-owned redaction (producer side). */
 
-import type { V3Bundle } from "../redactionBinding";
+import type { RedactionBundle } from "../redactionBinding";
 import { apiFetch } from "./core";
 
 // ─── Segment-level redaction (ADR-0026 / ADR-0028) ────────────────────────────
 //
 // The producer selects SEGMENTS to hide by id — a segment is one PDF object
 // (traditional or modern), one text line-block, or one OOXML package part. The
-// original is committed with one Poseidon hiding leaf per segment. The redacted
+// original is committed with one BLAKE3 hiding leaf per segment. The redacted
 // artifact's byte shape is FORMAT-DEPENDENT: in-place NUL-fill (length preserved)
 // for traditional PDF and text; a canonically re-emitted container (Stored ZIP)
 // for OOXML and modern PDFs (rebuilt traditional-xref) — those differ in bytes
@@ -416,7 +416,7 @@ export function getPageWords(
  * Response from POST /redaction/redact (ADR-0048 V5). The server
  * `#[serde(rename_all = "camelCase")]`s the wrapper (`redactedBase64`,
  * `bundle`); `bundle` is the V5 signed-Merkle bundle, whose own fields are
- * snake_case (the `V3Bundle` type has no `rename_all`).
+ * snake_case (the `RedactionBundle` type has no `rename_all`).
  */
 export interface RedactDocumentResponse {
   /** Base64 of the redacted artifact. Byte shape is format-dependent: same length
@@ -425,7 +425,7 @@ export interface RedactDocumentResponse {
    *  modern (xref-stream) PDFs. Revealed segments still recompute from it. */
   redactedBase64: string;
   /** The ADR-0048 V5 signed-Merkle bundle bound to the redacted artifact. */
-  bundle: V3Bundle;
+  bundle: RedactionBundle;
 }
 
 /**

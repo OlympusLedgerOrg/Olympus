@@ -4,7 +4,7 @@
  * Mirror image of `useRedactionAudit` (the recipient/verifier): here the
  * *issuer* uploads the ORIGINAL (already-committed) PDF, fetches its committed
  * object manifest, checks the indirect objects to hide, and gets back a
- * binding-compatible redacted artifact + the ADR-0030 V3 signed-Merkle bundle.
+ * binding-compatible redacted artifact + the ADR-0048 V5 signed-Merkle bundle.
  *
  * Two code paths:
  *
@@ -35,7 +35,7 @@ import {
   type RedactionObjectDescription,
   type RedactionSegmentDescription,
 } from "../lib/api";
-import type { V3Bundle } from "../lib/redactionBinding";
+import type { RedactionBundle } from "../lib/redactionBinding";
 import { bytesToBase64, base64ToBytes } from "../lib/bytes";
 import { hashBytes } from "../lib/blake3";
 import { downloadBlob } from "../lib/download";
@@ -377,7 +377,7 @@ export function useRedactionCreate() {
         };
 
         const tauriResult = await invoke<{
-          bundle: V3Bundle;
+          bundle: RedactionBundle;
           savedPath: string | null;
         }>("redact_by_path", {
           path: s.filePath,

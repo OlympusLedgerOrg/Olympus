@@ -25,12 +25,12 @@ import {
   verifyRedactionBundle,
   verifyV4,
   verifyV5,
-  type V3Bundle,
+  type RedactionBundle,
 } from "./redactionBinding";
 
 interface V5Case {
   name: string;
-  bundle: V3Bundle & { artifact_hex: string };
+  bundle: RedactionBundle & { artifact_hex: string };
   payload_hex: string;
   table_hash_hex: string;
 }
@@ -46,13 +46,14 @@ const v5 = JSON.parse(v5VectorsRaw) as V5Vectors;
 const PIN = hexToBytes(v5.issuer_public_key_hex);
 const CRYPTO_SUITE = { timeout: 60_000 };
 
-const clone = (b: V3Bundle): V3Bundle => JSON.parse(JSON.stringify(b)) as V3Bundle;
-const mutate = (fn: (b: V3Bundle) => void): V3Bundle => {
+const clone = (b: RedactionBundle): RedactionBundle =>
+  JSON.parse(JSON.stringify(b)) as RedactionBundle;
+const mutate = (fn: (b: RedactionBundle) => void): RedactionBundle => {
   const b = clone(v5.cases[1].bundle);
   fn(b);
   return b;
 };
-const verifyPinned = (b: V3Bundle) => verifyV5(b, [PIN], b.format);
+const verifyPinned = (b: RedactionBundle) => verifyV5(b, [PIN], b.format);
 
 describe("redactionBinding V5: ADR-0048 step 5 SLH-DSA conformance", CRYPTO_SUITE, () => {
   it("pins the suite, domains and issuer key ID against the shared vectors", () => {
@@ -77,9 +78,8 @@ describe("redactionBinding V5: ADR-0048 step 5 SLH-DSA conformance", CRYPTO_SUIT
   it("reproduces each case's table hash and V5 payload, keeping V4's table", () => {
     for (const c of v5.cases) {
       const b = c.bundle;
-      const th = tableHash(b.segments, 5);
+      const th = tableHash(b.segments);
       expect(bytesToHex(th), c.name).toBe(c.table_hash_hex);
-      expect(bytesToHex(tableHash(b.segments, 4)), c.name).toBe(c.table_hash_hex);
       const payload = signingPayload(
         b.original_root,
         b.format,

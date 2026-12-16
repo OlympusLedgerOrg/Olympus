@@ -1,21 +1,20 @@
 /**
- * useRedactionAudit — in-app offline verifier for the ADR-0030 V3 and ADR-0048
- * V4 and V5 signed-Merkle redaction bundles (Phase 3).
+ * useRedactionAudit — in-app offline verifier for the ADR-0048 V4 and V5
+ * signed-Merkle redaction bundles (Phase 3).
  *
  * The recipient holds three things, all delivered out-of-band by the issuer:
  *   1. The redacted artifact file — its raw bytes drive revealed-segment
  *      reconstruction. (Also BLAKE3-hashed in-browser so the operator can see
  *      they loaded the file they think they did.)
- *   2. A bundle JSON — `{version?, original_root, format, segment_count, recipient_id,
+ *   2. A bundle JSON — `{version, original_root, format, segment_count, recipient_id,
  *      segments, nullifier, signature_hex | slh_dsa, ...}`.
  *   3. The issuer's public key (hex) — the trust anchor the signature is
- *      checked against: Ed25519 for V3/V4, SLH-DSA-SHA2-256s for V5.
+ *      checked against: Ed25519 for V4, SLH-DSA-SHA2-256s for V5.
  *
  * The audit is a SINGLE local cryptographic check — `verifyRedactionBundle`
  * (`lib/redactionBinding.ts`), which runs the V5 verifier for a bundle stating
- * `"version": 5` (what the producer mints), the V4 verifier for one stating
- * `4` and the V3 verifier for one stating no version. All
- * are byte-for-byte ports of the canonical Rust encoders / the JS reference
+ * `"version": 5` (what the producer mints) and the V4 verifier for one stating
+ * `4`. Both are byte-for-byte ports of the canonical Rust encoders / the JS reference
  * verifier): structural rules + per-segment canonical-form rejects +
  * variable-depth fold == original_root + issuer signature (Ed25519, or
  * SLH-DSA for V5) + nullifier. No server round-trip and no Tauri IPC — the same code
@@ -27,8 +26,8 @@ import { getRedactionIssuerKey, type RedactionIssuerKeyResponse } from "../lib/a
 import {
   verifyRedactionBundle,
   type SlhDsaBlock,
-  type V3Bundle,
-  type V3Segment,
+  type RedactionBundle,
+  type RedactionSegment,
 } from "../lib/redactionBinding";
 
 export type RedactionAuditStage = "idle" | "hashing" | "ready" | "verifying" | "done" | "error";
@@ -49,12 +48,12 @@ const FORMAT_TAGS = new Set([
 ]);
 
 /**
- * Parse + minimally shape-check a dropped JSON object into a `V3Bundle`. The
+ * Parse + minimally shape-check a dropped JSON object into a `RedactionBundle`. The
  * heavy cryptographic + canonical-form validation lives in
  * `verifyRedactionBundle`; this only rejects obviously-malformed JSON early so
  * the operator gets a clear message before the audit runs.
  */
-function parseV3Bundle(raw: unknown): V3Bundle {
+function parseRedactionBundle(raw: unknown): RedactionBundle {
   if (!raw || typeof raw !== "object") {
     throw new Error("Bundle must be a JSON object.");
   }
@@ -64,13 +63,20 @@ function parseV3Bundle(raw: unknown): V3Bundle {
   if (obj.circuit === "redaction_validity" || obj.proof_json || obj.proofJson) {
     throw new Error(
       "This looks like a legacy redaction_validity (V2) proof bundle. The " +
-        "redaction scheme is now ADR-0030 V3 signed-Merkle — re-issue the bundle.",
+        "redaction scheme is now ADR-0048 V5 signed-Merkle — re-issue the bundle.",
     );
   }
 
-  // ADR-0048: a V4 or V5 bundle states its version; a V3 one states none.
-  if (obj.version !== undefined && obj.version !== 3 && obj.version !== 4 && obj.version !== 5) {
-    throw new Error("Bundle 'version' must be 3, 4 or 5 when present.");
+  // ADR-0048: a V4 or V5 bundle states its version. The retired ADR-0030 V3
+  // bundle stated none (or 3); step 8 removed its verifier.
+  if (obj.version === undefined || obj.version === 3) {
+    throw new Error(
+      "This is a retired V3 redaction bundle (Pedersen and Poseidon), which is no " +
+        "longer verified. Re-issue it as a V5 bundle.",
+    );
+  }
+  if (obj.version !== 4 && obj.version !== 5) {
+    throw new Error("Bundle 'version' must be 4 or 5.");
   }
   const isV5 = obj.version === 5;
 
@@ -121,12 +127,12 @@ function parseV3Bundle(raw: unknown): V3Bundle {
   }
 
   return {
-    ...(obj.version === undefined ? {} : { version: obj.version as number }),
+    version: obj.version as number,
     original_root: obj.original_root,
     format,
     segment_count: obj.segment_count,
     recipient_id: obj.recipient_id,
-    segments: obj.segments as V3Segment[],
+    segments: obj.segments as RedactionSegment[],
     nullifier: obj.nullifier,
     ...(typeof obj.signature_hex === "string" ? { signature_hex: obj.signature_hex } : {}),
     ...(slh === undefined ? {} : { slh_dsa: slh as unknown as SlhDsaBlock }),
@@ -141,9 +147,9 @@ export interface RedactionAuditState {
   fileHash: string | null;
   fileProgress: number;
   bundleName: string | null;
-  parsed: V3Bundle | null;
+  parsed: RedactionBundle | null;
   /** Issuer verifying key (hex) the signature is checked against: Ed25519 for
-   *  a V3/V4 bundle, the 64-byte SLH-DSA public key for a V5 one. */
+   *  a V4 bundle, the 64-byte SLH-DSA public key for a V5 one. */
   issuerPubkeyHex: string;
   /** `true` iff the key was auto-filled from this instance's `/redaction/issuer-key`
    *  (a convenience anchor) rather than typed/pasted by the auditor. */
@@ -175,7 +181,7 @@ const INITIAL: RedactionAuditState = {
  * current SLH-DSA key, which the verifier will then refuse as not pinned), and
  * otherwise the Ed25519 key.
  */
-function autofillKey(r: RedactionIssuerKeyResponse, parsed: V3Bundle | null): string {
+function autofillKey(r: RedactionIssuerKeyResponse, parsed: RedactionBundle | null): string {
   if (parsed?.version !== 5) return r.ed25519PubkeyHex;
   const keyId = parsed.slh_dsa?.key_id_hex;
   const pinned = (r.slhDsaTrustedKeys ?? []).find((k) => k.keyIdHex === keyId);
@@ -184,7 +190,7 @@ function autofillKey(r: RedactionIssuerKeyResponse, parsed: V3Bundle | null): st
 
 function resolveStage(
   fileHash: string | null,
-  parsed: V3Bundle | null,
+  parsed: RedactionBundle | null,
   current: RedactionAuditStage,
 ): RedactionAuditStage {
   if (current === "hashing" || current === "verifying" || current === "done") {
@@ -196,7 +202,10 @@ function resolveStage(
 
 export function useRedactionAudit() {
   const [state, setState] = useState<RedactionAuditState>(INITIAL);
-  const parsedRef = useRef<V3Bundle | null>(null);
+  const parsedRef = useRef<RedactionBundle | null>(null);
+  // Why the selected bundle was rejected. Picking the artifact or editing the
+  // issuer key keeps it on screen; only another bundle or a reset clears it.
+  const bundleErrorRef = useRef<string | null>(null);
   // Keep the dropped File handle so audit() can re-read its bytes without
   // holding ~MB of ArrayBuffer in component state.
   const fileRef = useRef<File | null>(null);
@@ -251,6 +260,7 @@ export function useRedactionAudit() {
 
   const reset = useCallback(() => {
     parsedRef.current = null;
+    bundleErrorRef.current = null;
     fileRef.current = null;
     issuerKeyRef.current = "";
     issuerAutofilledRef.current = false;
@@ -273,7 +283,7 @@ export function useRedactionAudit() {
       // A new file must not carry a stale verdict.
       verified: null,
       verifyReason: null,
-      error: null,
+      error: bundleErrorRef.current,
     }));
     try {
       const hash = await hashFile(file, (pct) => {
@@ -300,6 +310,7 @@ export function useRedactionAudit() {
 
   const onBundleFile = useCallback(async (file: File) => {
     parsedRef.current = null;
+    bundleErrorRef.current = null;
     auditReqId.current += 1;
     const myReq = ++bundleReqId.current;
     setState((prev) => ({
@@ -313,7 +324,7 @@ export function useRedactionAudit() {
     try {
       const text = await file.text();
       if (bundleReqId.current !== myReq) return;
-      const parsed = parseV3Bundle(JSON.parse(text));
+      const parsed = parseRedactionBundle(JSON.parse(text));
       parsedRef.current = parsed;
       // Re-pick the auto-filled key for this bundle's version (and, for V5,
       // its key ID). A key the auditor typed is never replaced.
@@ -338,10 +349,12 @@ export function useRedactionAudit() {
       }));
     } catch (e) {
       if (bundleReqId.current !== myReq) return;
+      const message = e instanceof Error ? e.message : String(e);
+      bundleErrorRef.current = message;
       setState((prev) => ({
         ...prev,
         stage: "error",
-        error: e instanceof Error ? e.message : String(e),
+        error: message,
       }));
     }
   }, []);
@@ -358,7 +371,7 @@ export function useRedactionAudit() {
       // Changing the trust anchor invalidates any prior verdict.
       verified: null,
       verifyReason: null,
-      error: null,
+      error: bundleErrorRef.current,
     }));
   }, []);
 

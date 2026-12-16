@@ -81,6 +81,7 @@ function bundleResponse(redactedObjIds: number[]): RedactDocumentResponse {
   return {
     redactedBase64: "QUJD",
     bundle: {
+      version: 4,
       original_root: "cd".repeat(32),
       format: "pdf-object",
       segment_count: 3,
@@ -99,7 +100,7 @@ function bundleResponse(redactedObjIds: number[]): RedactDocumentResponse {
               redacted: false,
               artifact_offset: 0,
               artifact_length: 10,
-              blinding_decimal: "7",
+              blinding_hex: "07".repeat(32),
             },
       ),
       nullifier: "ef".repeat(32),

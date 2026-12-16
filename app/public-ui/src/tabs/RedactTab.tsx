@@ -7,7 +7,7 @@
  *      (GET /redaction/manifest/{content_hash}); check the indirect objects to
  *      hide from the listing.
  *   3. Set the recipient ID, then REDACT.
- *   4. Download the redacted artifact and the ADR-0030 V3 signed-Merkle bundle and
+ *   4. Download the redacted artifact and the ADR-0048 V5 signed-Merkle bundle and
  *      hand both to the recipient, who audits them in the REDACTION tab.
  *
  * Tauri path: uses path-based invoke flow — `pick_file_path` for the click
