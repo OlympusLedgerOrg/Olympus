@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Build a checkpoint bundle (legacy v6 shape) from the shared checkpoint vectors (the
- * checkpoint, append path and SLH-DSA signature all come from the producer
- * crate) and exercise verify.js: the CLI exit codes, and every check
- * rejecting a tampered bundle for its own reason. The shared v8
- * differential fixtures cover the witness ladder (VALID_WITNESSED,
- * WITNESS_UNSATISFIED, grafted and legacy rosters) and the legacy v7/v6
- * shapes.
+ * Build a checkpoint bundle (v9 shape, unanchored) from the shared
+ * checkpoint vectors (the checkpoint, append path and SLH-DSA signature
+ * all come from the producer crate) and exercise verify.js: the CLI exit
+ * codes, and every check rejecting a tampered bundle for its own reason.
+ * The shared v9 differential fixtures cover the witness ladder
+ * (VALID_WITNESSED, WITNESS_UNSATISFIED, grafted and legacy rosters),
+ * superseded v8/v7/v6 refusal by name, and injected-`ed25519` rejection.
  */
 "use strict";
 
@@ -18,7 +18,6 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { execFileSync } = require("child_process");
-const { ed25519 } = require("@noble/curves/ed25519.js");
 
 const v6 = require("./checkpoint_v6.js");
 const {
@@ -35,9 +34,8 @@ const base = v.base;
 const b = (h) => Uint8Array.from(Buffer.from(h, "hex"));
 const hx = (u) => Buffer.from(u).toString("hex");
 const pinned = b(base.trusted_public_key);
-const edSecret = new Uint8Array(32).fill(9);
 
-/** Recompute the anchor and the Ed25519 signature over it, as the producer does. */
+/** Recompute the anchor digest, as the producer does. */
 function sealAnchor(bundle) {
   const c = bundle.checkpoint;
   const anchor = v6.anchorHash(
@@ -53,8 +51,6 @@ function sealAnchor(bundle) {
     b(bundle.pq_signature.signature_hex),
   );
   bundle.anchor_hash.value_hex = hx(anchor);
-  bundle.ed25519.message_hex = hx(anchor);
-  bundle.ed25519.signature_hex = hx(ed25519.sign(anchor, edSecret));
   return bundle;
 }
 
@@ -77,7 +73,8 @@ function restateDigests(bundle) {
 
 // Field names and layout mirror src-tauri/src/api/checkpoint_bundle.rs.
 const bundle = sealAnchor({
-  schema: "olympus-checkpoint-bundle/v6",
+  schema: "olympus-checkpoint-bundle/v9",
+  anchoring: "unanchored",
   checkpoint: {
     id: "00000000-0000-4000-8000-000000000001",
     format_version: "3",
@@ -106,29 +103,38 @@ const bundle = sealAnchor({
     signature_hex: base.signature,
     doc: "documentation only",
   },
-  ed25519: {
-    scheme: "Ed25519 (RFC 8032)",
-    pubkey_hex: hx(ed25519.getPublicKey(edSecret)),
-    signature_hex: "",
-    message_hex: "",
-    message_doc: "documentation only",
-  },
   anchor_hash: {
     algorithm: "BLAKE3",
     domain: "OLY:CHECKPOINT_ANCHOR:V3",
     value_hex: "",
     recompute_doc: "documentation only",
   },
+  consistency: null,
+  witness: null,
 });
 
 // The vectors' anchor digest is the one the producer would stamp.
 assert.equal(bundle.anchor_hash.value_hex, v.digests.anchor_hash);
 
-const legacy = verifyBundle(bundle, pinned);
-assert.equal(legacy.verdict, "UNANCHORED");
-assert.equal(legacy.reason, "legacy_v6_no_consistency_proof");
-assert.equal(legacy.witness_status, "absent");
-console.log("PASS  legacy v6 bundle verifies as UNANCHORED, never VALID");
+const unanchored = verifyBundle(bundle, pinned);
+assert.equal(unanchored.verdict, "UNANCHORED");
+assert.equal(unanchored.reason, "no_consistency_proof");
+assert.equal(unanchored.witness_status, "off");
+console.log("PASS  v9 bundle without a proof is UNANCHORED, never VALID");
+// Superseded schemas are refused by name as UNANCHORED, never VALID,
+// without checking their cryptography.
+for (const [schema, reason] of [
+  ["olympus-checkpoint-bundle/v8", "superseded_schema_v8"],
+  ["olympus-checkpoint-bundle/v7", "superseded_schema_v7"],
+  ["olympus-checkpoint-bundle/v6", "superseded_schema_v6"],
+]) {
+  const r = verifyBundle({ ...bundle, schema }, pinned);
+  assert.equal(r.verdict, "UNANCHORED", schema);
+  assert.equal(r.reason, reason, schema);
+  assert.equal(r.witness_status, "superseded", schema);
+  assert.match(r.lines[0], /superseded schema .* refused by name/);
+}
+console.log("PASS  superseded v8/v7/v6 refused by name as UNANCHORED");
 
 function expectRejection(name, tamper, kind, needle, key = pinned) {
   const t = tamper(structuredClone(bundle));
@@ -148,6 +154,12 @@ const flipHex = (h, i) => {
 
 // Schema and encoding (exit 2).
 expectRejection(
+  "array that coerces to a superseded schema",
+  (t) => ({ ...t, schema: ["olympus-checkpoint-bundle/v8"] }),
+  MalformedBundle,
+  "unsupported bundle schema",
+);
+expectRejection(
   "v5 bundle refused as pre-BLAKE3",
   (t) => ({ ...t, schema: "olympus-checkpoint-bundle/v5" }),
   MalformedBundle,
@@ -155,7 +167,7 @@ expectRejection(
 );
 expectRejection(
   "unknown schema",
-  (t) => ({ ...t, schema: "olympus-checkpoint-bundle/v9" }),
+  (t) => ({ ...t, schema: "olympus-checkpoint-bundle/v10" }),
   MalformedBundle,
   "unsupported bundle schema",
 );
@@ -222,13 +234,13 @@ expectRejection(
   "stated digest that the fields do not produce",
   (t) => ((t.digests.statement = "00".repeat(32)), t),
   VerificationFailure,
-  "[1/6 digests] digests.statement",
+  "[1/5 digests] digests.statement",
 );
 expectRejection(
   "relabelled shard with restated digests and a resealed anchor",
   (t) => sealAnchor(restateDigests(((t.checkpoint.shard_id = "other"), t))),
   VerificationFailure,
-  "[2/6 checkpoint] signature:invalid_signature",
+  "[2/5 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "moved signing time",
@@ -237,7 +249,7 @@ expectRejection(
       restateDigests(((t.checkpoint.signed_at_unix = String(base.signed_at_unix + 1)), t)),
     ),
   VerificationFailure,
-  "[2/6 checkpoint] signature:invalid_signature",
+  "[2/5 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "SMT root swapped",
@@ -248,13 +260,13 @@ expectRejection(
       ),
     ),
   VerificationFailure,
-  "[2/6 checkpoint] signature:invalid_signature",
+  "[2/5 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "append path direction flipped",
   (t) => ((t.append.append_bits[0] ^= 1), t),
   VerificationFailure,
-  "[2/6 checkpoint] append:index_mismatch",
+  "[2/5 checkpoint] append:index_mismatch",
 );
 expectRejection(
   "prior root changed",
@@ -263,49 +275,43 @@ expectRejection(
       restateDigests(((t.checkpoint.prior_root = flipHex(t.checkpoint.prior_root, 31)), t)),
     ),
   VerificationFailure,
-  "[2/6 checkpoint] append:prior_root_mismatch",
+  "[2/5 checkpoint] append:prior_root_mismatch",
 );
 expectRejection(
   "size zero",
   (t) => sealAnchor(restateDigests(((t.checkpoint.size = "0"), t))),
   VerificationFailure,
-  "[2/6 checkpoint] empty_checkpoint",
+  "[2/5 checkpoint] empty_checkpoint",
 );
 expectRejection(
   "PQ signature byte flipped",
   (t) =>
     sealAnchor(((t.pq_signature.signature_hex = flipHex(t.pq_signature.signature_hex, 100)), t)),
   VerificationFailure,
-  "[2/6 checkpoint] signature:invalid_signature",
+  "[2/5 checkpoint] signature:invalid_signature",
 );
 expectRejection(
   "pinned key is another key",
   (t) => t,
   VerificationFailure,
-  "[2/6 checkpoint] signature:key_id_mismatch",
+  "[2/5 checkpoint] signature:key_id_mismatch",
   new Uint8Array(64).fill(1),
 );
 expectRejection(
   "anchor digest changed",
   (t) => ((t.anchor_hash.value_hex = "00".repeat(32)), t),
   VerificationFailure,
-  "[3/6 anchor]",
+  "[3/5 anchor]",
 );
 expectRejection(
-  "Ed25519 signs a different message",
-  (t) => ((t.ed25519.message_hex = "00".repeat(32)), t),
-  VerificationFailure,
-  "[4/6 Ed25519] ed25519.message_hex",
-);
-expectRejection(
-  "Ed25519 signature byte flipped",
-  (t) => ((t.ed25519.signature_hex = flipHex(t.ed25519.signature_hex, 0)), t),
-  VerificationFailure,
-  "[4/6 Ed25519] signature does not verify",
+  "injected ed25519 block is an unknown field",
+  (t) => ((t.ed25519 = { scheme: "Ed25519 (RFC 8032)" }), t),
+  MalformedBundle,
+  "exactly the keys",
 );
 
 // The CLI maps the verdicts to exit codes.
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "olympus-bundle-v8-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "olympus-bundle-v9-"));
 function cli(b_, key = base.trusted_public_key, extra = []) {
   const file = path.join(tmp, `b${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify(b_));
@@ -329,7 +335,8 @@ function cli(b_, key = base.trusted_public_key, extra = []) {
     return { status: e.status, out: e.stdout.toString(), err: e.stderr.toString() };
   }
 }
-assert.equal(cli(bundle).status, 3); // legacy v6: UNANCHORED
+assert.equal(cli(bundle).status, 3); // v9 without a proof: UNANCHORED
+assert.equal(cli({ ...bundle, schema: "olympus-checkpoint-bundle/v8" }).status, 3); // superseded: UNANCHORED
 const wrongKey = cli(bundle, "01".repeat(64));
 assert.equal(wrongKey.status, 1);
 assert.match(wrongKey.err, /key_id_mismatch/);
@@ -376,8 +383,6 @@ for (const spelling of ["0.0", "1e0", "-0"]) {
 for (const [block, field] of [
   ["digests", "doc"],
   ["pq_signature", "doc"],
-  ["ed25519", "scheme"],
-  ["ed25519", "message_doc"],
   ["anchor_hash", "recompute_doc"],
 ]) {
   const copy = structuredClone(bundle);
@@ -398,8 +403,8 @@ assert.equal(cliRaw(invalidUtf8).status, 2);
 console.log("PASS  strict append bits, text fields and CLI bundle limit");
 const dupSchema = cliRaw(
   bundleText.replace(
-    '"schema":"olympus-checkpoint-bundle/v6"',
-    '"schema":"olympus-checkpoint-bundle/v5","schema":"olympus-checkpoint-bundle/v6"',
+    '"schema":"olympus-checkpoint-bundle/v9"',
+    '"schema":"olympus-checkpoint-bundle/v5","schema":"olympus-checkpoint-bundle/v9"',
   ),
 );
 assert.equal(dupSchema.status, 2);
@@ -426,7 +431,7 @@ console.log("PASS  strict bundle JSON parser (duplicates at any depth)");
 // (checkpoint-quorum PR-4).
 const fixtures = JSON.parse(
   fs.readFileSync(
-    path.join(__dirname, "../test_vectors/checkpoint_bundle_v8_vectors.json"),
+    path.join(__dirname, "../test_vectors/checkpoint_bundle_v9_vectors.json"),
     "utf8",
   ),
 );
@@ -442,7 +447,13 @@ for (const c of fixtures.cases) {
     pin: c.witness_pin === null ? null : c.witness_pin.map(b),
     require: c.require_witness,
   };
-  if (c.expect_verdict === "INVALID") {
+  if (c.expect_verdict === "MALFORMED") {
+    assert.throws(
+      () => verifyBundle(c.bundle, b(fixtures.pq_public_key), pin, witnessOptions),
+      (e) => e instanceof MalformedBundle && e.message.includes(c.expect_reason),
+      c.name,
+    );
+  } else if (c.expect_verdict === "INVALID") {
     assert.throws(
       () => verifyBundle(c.bundle, b(fixtures.pq_public_key), pin, witnessOptions),
       (e) => e instanceof VerificationFailure && e.message.includes(c.expect_reason),
@@ -568,18 +579,18 @@ for (const c of fixtures.cases) {
     },
     "empty witness roster",
   );
-  // A v8 bundle without the witness key is malformed, not witness absent.
+  // A v9 bundle without the witness key is malformed, not witness absent.
   const noWitness = structuredClone(witnessed.bundle);
   delete noWitness.witness;
   assert.throws(
     () => verifyBundle(noWitness, pinned, anchorPin),
     (e) => e instanceof MalformedBundle && e.message.includes("exactly the keys"),
   );
-  console.log("PASS  v8 bundle without a witness key is malformed");
+  console.log("PASS  v9 bundle without a witness key is malformed");
   // Consistency unanchored outranks a required witness: UNANCHORED, with
   // the satisfied witness line included, never WITNESS_UNSATISFIED.
   const unanchored = fixtures.cases.find(
-    (c) => c.name === "v8 unanchored consistency, satisfied witness",
+    (c) => c.name === "v9 unanchored consistency, satisfied witness",
   );
   const r = verifyBundle(unanchored.bundle, pinned, anchorPin, {
     pin: witnessPin,

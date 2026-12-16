@@ -6,8 +6,11 @@ SLH-DSA-SHA2-256s on 2026-12-10 (see
 [Amendment](#amendment-2026-12-10-slh-dsa-sha2-256s)). Step 5 formats
 proposed on 2026-12-14 (see
 [Amendment](#amendment-2026-12-14-proposed-step-5-formats)); the owner
-chose the derived admin MAC key the same day. The amendment is accepted
-when this PR merges.
+chose the derived admin MAC key the same day. Step-5 item 2 (checkpoint
+anchor statement / bundle v9) was accepted by the owner on 2026-12-15
+("I want pq"); items 1 and 3 are implemented, item 2 is in progress, and
+item 4 (live admin MAC) is pending and explicitly **not** accepted by
+that acceptance.
 **Owner acceptance:** Approved 2026-12-06 in the [PR #1975 acceptance comment](https://github.com/OlympusLedgerOrg/Olympus/pull/1975#issuecomment-7451397664).
 The scope decisions in that approval are recorded in
 [Acceptance scope](#acceptance-scope); this ADR, not the comment, is the
@@ -578,7 +581,12 @@ format, not for this amendment.
 
 ## Amendment (2026-12-14, proposed): step 5 formats
 
-**Status.** Proposed for owner acceptance. Nothing below is implemented.
+**Status.** Proposed 2026-12-14. Item 2 was accepted by the owner on
+2026-12-15 ("I want pq"). Items 1 (redaction V5) and 3 (dataset
+`slh-dsa-sha2-256s` suite) are implemented; item 2 (checkpoint anchor
+statement, bundle v9) is in progress; item 4 (live admin MAC) is pending
+and explicitly not accepted — the 2026-12-15 acceptance covers item 2
+only and does not implicitly accept item 4.
 Step 5 says to move the archival Ed25519 paths to SLH-DSA and to give live
 admin requests a keyed BLAKE3 MAC, but the steps above do not fix the
 formats. This amendment proposes them, following the precedents of
@@ -591,7 +599,8 @@ is also the FIPS 205 context. Signing is hedged, with fresh OS randomness for
 every signature. A verifier resolves the key ID against its own pinned key
 set for that class and never trusts a key carried in the artifact. Existing
 Ed25519 artifacts stay verifiable as legacy and are labelled classical-only,
-as [Versions and rollback](#versions-and-rollback) requires.
+as [Versions and rollback](#versions-and-rollback) requires, except for the
+explicit pre-v1 checkpoint-bundle cutover in item 2.
 
 1. **Redaction bundles (V5).** The V4 segment table, signed payload and
    nullifier are unchanged except for the `:V5` payload domain
@@ -608,9 +617,17 @@ as [Versions and rollback](#versions-and-rollback) requires.
    (`checkpoint_v6::anchor_hash`), so the separate Ed25519 signature over
    `anchor_hash` (red-team C1, migration 0042) adds no authenticity that a
    post-quantum verifier relies on. Checkpoint bundle schema v9 drops the
-   `ed25519` block; v8 bundles keep verifying with that block checked as
-   before. New checkpoints stop writing the Ed25519 columns, and the columns
-   stay for history.
+   `ed25519` block; pre-v1 hard cutover, no dual-acceptance window: v8/v7/v6
+   bundles are refused by name as superseded schema (UNANCHORED class,
+   never VALID), not verified under the old rules. Retain the original
+   exported bytes, the matching historical verifier and its independent
+   trust inputs if a historical bundle still needs to be checked. New
+   checkpoints stop writing the Ed25519 columns, which stay for history. No
+   Ed25519 anchor key is provisioned for this leg; an existing
+   `anchor-ed25519.key` file is inert and is not auto-deleted. Federation
+   acceptance carries no Ed25519 leg (wire v7 checkpoints verify under the
+   pinned SLH-DSA key only; the only Ed25519 in `federation/` is Tor onion
+   identity), so no wire bump is required for this item.
 3. **Dataset headers and sidecars.** Add an SLH-DSA-only header suite,
    `slh-dsa-sha2-256s`, beside `ed25519` and
    `hybrid-ed25519-slh-dsa-sha2-256s`, signed through the existing

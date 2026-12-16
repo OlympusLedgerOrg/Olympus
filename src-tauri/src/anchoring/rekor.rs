@@ -2,8 +2,8 @@
 //!
 //! Submits a `hashedrekord/v0.0.1` entry to a Rekor instance. The entry's
 //! payload is just the SHA-256 hash we want to anchor; the signature field
-//! is over that hash, signed with the node's federation Ed25519 authority
-//! key (the same key that signs shard headers). Receiving a UUID + log
+//! is over that hash, signed with an Ed25519 key Rekor's schema demands.
+//! Receiving a UUID + log
 //! index from Rekor is proof that the hash entered the log at the
 //! returned `integratedTime`, which the log then includes in its periodic
 //! signed tree heads.
@@ -13,6 +13,18 @@
 //! every Rekor instance supports it. The richer shapes (intoto, rfc3161,
 //! cose) require the artifact itself to be expressible in their schema,
 //! which adds nothing for us beyond hash + signature.
+//!
+//! PQ-only cutover decision (ADR-0048 step-5 item 2, PR-3): there is no
+//! dedicated Rekor signing-key configuration in this codebase (only the
+//! log-verification `OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM`), and the retired
+//! anchor key / ingest key must never be borrowed as the Rekor signer.
+//! Rekor submission is therefore OFF: [`submit`] is a no-op returning
+//! `NotConfigured`, and `AnchoringConfig::from_env` drops
+//! `OLYMPUS_ANCHOR_REKOR_URL` with a loud warning. Re-enabling Rekor
+//! requires a deliberate, dedicated optional Rekor key config — a new
+//! decision, not a fallback. [`submit_with_signing_key`] remains only as
+//! the explicit-key client such a config (and the tests) would call; no
+//! configuration path reaches it today.
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Deserialize;
@@ -81,42 +93,26 @@ struct EntryEnvelope {
 
 /// Submit a SHA-256 hash to a Rekor instance.
 ///
-/// **Requires a node-level Ed25519 signing key**, on the same key path
-/// Sigstore expects.
-///
-/// For the moment this submission path is a no-op when no Ed25519 signing
-/// key is configured for federation; the operator must opt in by setting
-/// `OLYMPUS_INGEST_SIGNING_KEY` (or a dedicated `OLYMPUS_ANCHOR_SIGN_KEY`).
+/// Disabled by the PQ-only cutover (see module docs): no dedicated Rekor
+/// signing key is configured anywhere, and neither the retired
+/// `OLYMPUS_ANCHOR_SIGN_KEY` nor `OLYMPUS_INGEST_SIGNING_KEY` may be
+/// borrowed as the Rekor signer. Always `NotConfigured`; no network
+/// call, no key resolution.
 pub async fn submit(
-    http: &reqwest::Client,
-    rekor_url: &str,
-    hash: &[u8; 32],
+    _http: &reqwest::Client,
+    _rekor_url: &str,
+    _hash: &[u8; 32],
 ) -> Result<AnchorReceipt, AnchorError> {
-    let signing_key_hex = resolve_signing_key()?;
-    submit_with_signing_key(http, rekor_url, hash, &signing_key_hex).await
-}
-
-/// Resolve the Ed25519 signing key for Rekor entries. Prefers the
-/// dedicated `OLYMPUS_ANCHOR_SIGN_KEY`; falls back to
-/// `OLYMPUS_INGEST_SIGNING_KEY`.
-///
-/// Audit L-A1: the fallback used to be silent — operators wanting
-/// anchor-signing isolated from ingest-signing wouldn't notice the keys
-/// were conflated. The choice is now logged exactly once per process
-/// (via `Once`) so a `journalctl | grep anchor` reveals which key Rekor
-/// receipts are signed with.
-fn resolve_signing_key() -> Result<String, AnchorError> {
-    match super::provisioning::resolve_anchor_signing_key() {
-        Ok(Some(key)) => Ok(hex::encode(key.to_bytes())),
-        Ok(None) => Err(AnchorError::NotConfigured(
-            "OLYMPUS_ANCHOR_SIGN_KEY (or OLYMPUS_INGEST_SIGNING_KEY, or desktop first-boot provisioning) must be set to use the Rekor anchor".to_owned(),
-        )),
-        Err(error) => Err(AnchorError::NotConfigured(error)),
-    }
+    Err(AnchorError::NotConfigured(
+        "Rekor submission is disabled: no dedicated Rekor signing key is          configured, and the retired anchor key / ingest key are never used          as a fallback signer (PQ-only cutover)"
+            .to_owned(),
+    ))
 }
 
 /// Submit using a caller-supplied 32-byte Ed25519 signing key (hex-encoded).
-/// Separated from [`submit`] so tests can avoid mutating process env vars.
+/// No configuration path calls this today (see module docs); it is the
+/// explicit-key client a future dedicated Rekor key config would use,
+/// and what the tests exercise.
 pub async fn submit_with_signing_key(
     http: &reqwest::Client,
     rekor_url: &str,
@@ -446,6 +442,21 @@ fn pem_encode(label: &str, der: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn submit_is_disabled_without_dedicated_rekor_key() {
+        // Even with a URL, submission is off and makes no network call:
+        // the unreachable URL would error differently if it were dialed.
+        let http = reqwest::Client::new();
+        let err = submit(&http, "https://127.0.0.1:1", &[0u8; 32])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AnchorError::NotConfigured(ref m)
+                if m.contains("disabled") && m.contains("never used")),
+            "got: {err:?}"
+        );
+    }
 
     #[test]
     fn pem_encode_wraps_at_64() {

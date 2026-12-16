@@ -2,15 +2,17 @@
 //! bundle JSON documented in `docs/checkpoint-bundle-schema.md` and referenced
 //! by `docs/court-evidence.md` §3.
 //!
-//! Schema v8 (checkpoint-quorum PR-4 evidence mode; checkpoint format 3,
-//! ADR-0048 step 4). A
-//! checkpoint covers one shard's BLAKE3
-//! snapshot tree and carries one signature, SLH-DSA-SHA2-256s over the three
+//! Schema v9 (checkpoint format 3, ADR-0048 step 5 item 2): v8 minus the
+//! `ed25519` block. A checkpoint covers one shard's BLAKE3 snapshot tree
+//! and carries one signature, SLH-DSA-SHA2-256s over the three
 //! [`olympus_crypto::checkpoint_v6`] digests. The bundle carries the signed
 //! fields, the one-leaf append witness from `prior_root` to `snapshot_root`,
-//! the PQ signature, the Ed25519 signature over the external-anchor digest,
-//! and that digest. A verifier recomputes every digest itself; the `digests`
-//! block is a convenience it must not trust.
+//! the PQ signature, and the external-anchor digest (which already commits
+//! to the PQ message and signature bytes, so an Ed25519 signature over it
+//! authenticated nothing a PQ verifier does not already get). A verifier
+//! recomputes every digest itself; the `digests` block is a convenience it
+//! must not trust. A format-3 checkpoint with a valid PQ signature is
+//! always bundleable, whether or not an Ed25519 anchor key ever signed it.
 //!
 //! With `?anchor_size=<n>` (`0` is genesis) the bundle is `anchoring:
 //! "anchored"` and carries a consistency proof from that size, generated
@@ -23,8 +25,8 @@
 //! witness status against its locally trusted witness set (`null` when
 //! quorum is off); VALID_WITNESSED additionally requires the verifier's
 //! own witness pin, and witness satisfaction never substitutes for
-//! consistency anchoring. Legacy v7 bundles carry no witness block and
-//! verify with `witness: "absent"`.
+//! consistency anchoring. Superseded v8/v7/v6 bundles are refused by name
+//! as UNANCHORED (exit 3 class), never VALID; this producer emits v9 only.
 //!
 //! Numeric fields the cryptography commits to are strings, never JSON numbers,
 //! so JavaScript readers cannot round them. Rows from checkpoint formats 1-2
@@ -58,9 +60,9 @@ fn err(status: StatusCode, detail: &str) -> ApiError {
 }
 
 /// The bundle schema identifier this producer emits.
-pub const BUNDLE_SCHEMA: &str = "olympus-checkpoint-bundle/v8";
+pub const BUNDLE_SCHEMA: &str = "olympus-checkpoint-bundle/v9";
 
-// ── Response schema (v8) ──────────────────────────────────────────────────────
+// ── Response schema (v9) ──────────────────────────────────────────────────────
 //
 // Mirrors `docs/checkpoint-bundle-schema.md`. Field names are stable wire
 // format; renaming any of them is a schema bump. They match
@@ -76,7 +78,6 @@ pub struct CheckpointBundle {
     pub append: AppendWitness,
     pub digests: DigestsBlock,
     pub pq_signature: PqSignatureBlock,
-    pub ed25519: Ed25519Block,
     pub anchor_hash: AnchorHashBlock,
     /// Consistency proof from the carried anchor, or `null`. The carried
     /// `anchor_root` is evidence for a third party, not trust: verifiers
@@ -154,15 +155,6 @@ pub struct PqSignatureBlock {
     pub key_id_hex: String,
     pub signature_hex: String,
     pub doc: &'static str,
-}
-
-#[derive(Serialize)]
-pub struct Ed25519Block {
-    pub scheme: &'static str,
-    pub pubkey_hex: String,
-    pub signature_hex: String,
-    pub message_hex: String,
-    pub message_doc: &'static str,
 }
 
 #[derive(Serialize)]
@@ -305,23 +297,10 @@ fn assemble_checkpoint_bundle(
     witness: crate::quorum::evidence::WitnessEvidence,
 ) -> Result<CheckpointBundle, ApiError> {
     let conflict = |e: String| err(StatusCode::CONFLICT, &e);
-    let (Some(ed_pk), Some(ed_sig)) = (
-        row.ed25519_pubkey_hex.clone(),
-        row.ed25519_signature_hex.clone(),
-    ) else {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Checkpoint has no Ed25519 signature: no usable Ed25519 key was available \
-             when it was emitted (OLYMPUS_ANCHOR_SIGN_KEY, else OLYMPUS_INGEST_SIGNING_KEY; \
-             a malformed OLYMPUS_ANCHOR_SIGN_KEY blocks the fallback). Bundles require \
-             it; fixing the key signs new checkpoints only, not this one.",
-        ));
-    };
-
     // Append path, SLH-DSA signature (operator pin, else the local key) and
-    // the stored anchor hash.
+    // the stored anchor hash. No Ed25519 leg: stored Ed25519 columns, when
+    // present on a pre-cutover row, are history the bundle does not carry.
     row.verify_own().map_err(conflict)?;
-    verify_ed25519(&ed_pk, &ed_sig, &row.anchor_hash)?;
 
     let checkpoint = row.checkpoint().map_err(conflict)?;
     let digests = checkpoint.digests();
@@ -369,14 +348,6 @@ fn assemble_checkpoint_bundle(
                   transition || smt_root). Verify under a public key you pinned yourself \
                   whose key ID BLAKE3(OLY:CHECKPOINT:PQ:KEY:V1 || public_key) equals key_id_hex.",
         },
-        ed25519: Ed25519Block {
-            scheme: "Ed25519 (RFC 8032)",
-            pubkey_hex: ed_pk,
-            signature_hex: ed_sig,
-            message_hex: hex::encode(row.anchor_hash),
-            message_doc: "Ed25519 signs `anchor_hash`: \
-                          ed25519_verify(pubkey, signature, anchor_hash).",
-        },
         anchor_hash: AnchorHashBlock {
             algorithm: "BLAKE3",
             domain: "OLY:CHECKPOINT_ANCHOR:V3",
@@ -390,44 +361,6 @@ fn assemble_checkpoint_bundle(
     })
 }
 
-/// Strict RFC 8032 verification of the stored Ed25519 signature over
-/// `anchor_hash`, refusing non-canonical hex.
-fn verify_ed25519(pk_hex: &str, sig_hex: &str, anchor_hash: &[u8; 32]) -> Result<(), ApiError> {
-    let pk: [u8; 32] = hex::decode(pk_hex)
-        .ok()
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| {
-            err(
-                StatusCode::CONFLICT,
-                "Stored Ed25519 public key is invalid.",
-            )
-        })?;
-    let sig: [u8; 64] = hex::decode(sig_hex)
-        .ok()
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| err(StatusCode::CONFLICT, "Stored Ed25519 signature is invalid."))?;
-    if hex::encode(pk) != pk_hex || hex::encode(sig) != sig_hex {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Stored Ed25519 key or signature is not canonical lowercase hexadecimal.",
-        ));
-    }
-    ed25519_dalek::VerifyingKey::from_bytes(&pk)
-        .map_err(|_| {
-            err(
-                StatusCode::CONFLICT,
-                "Stored Ed25519 public key is invalid.",
-            )
-        })?
-        .verify_strict(anchor_hash, &ed25519_dalek::Signature::from_bytes(&sig))
-        .map_err(|_| {
-            err(
-                StatusCode::CONFLICT,
-                "Stored Ed25519 signature does not verify over the checkpoint anchor hash.",
-            )
-        })
-}
-
 pub fn router() -> Router<AppState> {
     Router::new().route(
         "/api/admin/checkpoints/{id}/bundle",
@@ -435,7 +368,7 @@ pub fn router() -> Router<AppState> {
     )
 }
 
-/// The v8 witness block, or `null` when quorum is off. Approvals are
+/// The v9 witness block, or `null` when quorum is off. Approvals are
 /// exported as stored (verified at collection, re-verified for the
 /// status label); the verifier recounts against its own witness pin.
 fn witness_block(witness: crate::quorum::evidence::WitnessEvidence) -> Option<WitnessBlock> {

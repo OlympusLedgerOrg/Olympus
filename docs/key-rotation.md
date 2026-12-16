@@ -26,7 +26,7 @@ rotation (per-row pinned keys) and what escrow still buys you.
 | -------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | Development seed (`node_dev_seed`) | Dev/test only: derives the credential and redaction SLH-DSA keys, ingest key and blind secret when unset | Database row (insert-only, migration `0082`); none in production | Not rotated: a new seed comes with a fresh development database |
 | `OLYMPUS_INGEST_SIGNING_KEY`     | Ed25519 ingest signing                                | Env var only; Olympus never persists it — operator escrow in a secret manager is the required durable copy | Manual procedure below                                                            |
-| `OLYMPUS_ANCHOR_SIGN_KEY`        | Ed25519 anchoring/receipt signing                                       | Env var, else desktop-provisioned `<app-data>/keys/anchor-ed25519.key`, else **falls back to the ingest key** | Same as ingest key; provisioned file is never auto-regenerated |
+| `OLYMPUS_ANCHOR_SIGN_KEY` (retired) | Was Ed25519 anchoring/receipt signing; **signs nothing** since the PQ-only checkpoint cutover | If set, ignored with a loud startup warning; a pre-cutover `<app-data>/keys/anchor-ed25519.key` is inert, warned about, and never auto-deleted | Unset it; the operator may delete the retired file. The ingest key is never an anchor-signer fallback |
 | `OLYMPUS_ADMIN_KEY`              | `x-admin-key` break-glass admin header                                  | Env var                                                                                                    | Restart with new value                                                            |
 | `OLYMPUS_REDACTION_BLIND_SECRET` | Redaction blinding salt                                                 | Env var, or derived from the development seed (dev only)                                                  | **Avoid rotating** — detected + gated via `OLYMPUS_BLIND_SECRET_ROTATION=confirm` (see below) |
 | Ceremony coordinator key         | Signed Groth16 ceremony manifests (retired, ADR-0045)                   | Offline, operator-held                                                                                     | No longer gates anything; bound or delete its issuer entry                        |
@@ -74,8 +74,8 @@ credential-key pin retention described below.
 
 Set the new `OLYMPUS_INGEST_SIGNING_KEY` and restart. Consequences to handle:
 
-- **Checkpoints:** unaffected. Each `own_checkpoints` row pins the signing pubkey at emission;
-  bundle verification uses the pinned key, never the live one.
+- **Checkpoints:** unaffected. Checkpoints are SLH-DSA-signed; new rows write NULL Ed25519
+  columns and no checkpoint path resolves the ingest key as a signer.
 - **Historical Ed25519 redactions only:** `GET /redaction/issuer-key` (`src-tauri/src/api/redaction/issuer_key.rs`)
   now serves history, not just the current key. Every ingest signing pubkey this instance
   successfully _registers_ is recorded in `account_signing_keys` (`purpose = 'ingest_signing'`,
@@ -90,13 +90,15 @@ Set the new `OLYMPUS_INGEST_SIGNING_KEY` and restart. Consequences to handle:
   its own startup registration call hit a transient error — treat any gap (missing entry, or an
   empty array) as "unknown", never as "no prior keys existed" or "this cannot be the active key",
   and still archive old keys out-of-band as a durability backstop.
-- **Anchoring:** desktop first-operator setup provisions a dedicated anchor key and the
-  checkpoint PQ key under `<app-data>/keys/` (0600, no overwrite) when no environment key is
-  configured, so checkpoint production and bundle export work out of the box. Existing
-  environment-configured installs are unchanged; environment/local disagreement fails closed
-  rather than choosing an authority silently. Headless installs still configure keys by env.
-  If neither a dedicated nor provisioned anchor key exists, anchoring falls back to the ingest
-  key — rotating ingest then also rotates anchoring identity.
+- **Anchoring:** unaffected by ingest rotation. Desktop first-operator setup provisions only
+  the checkpoint PQ key under `<app-data>/keys/` (0600, no overwrite) when no environment key
+  is configured. There is no Ed25519 anchor signer any more (PQ-only cutover): new checkpoints
+  write NULL Ed25519 columns, `OLYMPUS_ANCHOR_SIGN_KEY` is ignored with a loud warning, a
+  pre-cutover `anchor-ed25519.key` is inert and never auto-deleted, and the ingest key never
+  falls back as an anchor signer. Rekor submission is likewise off: no dedicated Rekor signing
+  key configuration exists, so `OLYMPUS_ANCHOR_REKOR_URL` is ignored with a warning rather than
+  borrowing the retired anchor or ingest key; re-enabling Rekor requires a deliberate dedicated
+  optional Rekor key config.
 - Legacy note: rows flagged `snapshot_sig_legacy` (pre-BJJ Ed25519 snapshot signatures,
   migration `0034`) are permanently `Pending` and unaffected by any rotation.
 
@@ -197,7 +199,7 @@ has multiple hard links, is not exactly 128 bytes, is group/world
 accessible or owned by another user (Unix), or whose Windows DACL grants
 access beyond owner/SYSTEM/Administrators. It also refuses the same
 path, file, bytes, or public key serving two PQ roles, and key material
-embedding an ingest, blind, or anchor secret **when that secret is configured
+embedding an ingest or blind secret **when that secret is configured
 through its environment variable**. Secrets resolved only from the OS keychain,
 database, or a derivation path are not visible to this check; that residual is
 closed by the Phase 1 custody store, not by Phase 0 file hardening. Refusals name the
@@ -225,6 +227,6 @@ and nothing can re-sign history under the lost key.
 
 A database backup without key custody is an unverifiable restore. Whatever backs up PostgreSQL
 must be paired with escrow of: the ingest signing key (or the knowledge that it is env-derived in dev), the redaction blind
-secret, the anchor signing key when dedicated, and both PQ key files (checkpoint and
+secret, and both PQ key files (checkpoint and
 credential) plus any retired PQ predecessors still pinned for historical verification. (A ceremony
 coordinator key no longer needs escrow: nothing verifies what it signed since ADR-0045.) Store them under separate access control from the database backups.

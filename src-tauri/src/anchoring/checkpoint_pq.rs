@@ -153,7 +153,8 @@ fn check_purpose(purpose: &str) -> Result<(), String> {
 /// refusal with remediation; nothing is auto-chmodded or silently
 /// accepted. The same path, file object, bytes, or public key under the
 /// other PQ role refuses, as does key material embedding another role's
-/// configured 32-byte secret (ingest/blind/anchor).
+/// configured 32-byte secret (ingest/blind; the retired
+/// `OLYMPUS_ANCHOR_SIGN_KEY` is ignored entirely and not checked).
 pub(crate) fn load_signing_key_file(
     path: &Path,
     purpose: &'static str,
@@ -258,7 +259,6 @@ fn reject_cross_role_secret(purpose: &str, bytes: &[u8]) -> Result<(), String> {
     for (name, var) in [
         ("ingest signing", "OLYMPUS_INGEST_SIGNING_KEY"),
         ("redaction blind", "OLYMPUS_REDACTION_BLIND_SECRET"),
-        ("anchor signing", "OLYMPUS_ANCHOR_SIGN_KEY"),
     ] {
         match std::env::var(var) {
             Ok(value) if value.trim().is_empty() => {}

@@ -157,8 +157,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser(
         "verify-checkpoint",
-        help="verify a checkpoint bundle (v8/v7 anchored VALID or "
-        "VALID_WITNESSED exit 0; UNANCHORED or WITNESS_UNSATISFIED "
+        help="verify a checkpoint bundle (v9 only; anchored VALID or "
+        "VALID_WITNESSED exit 0; UNANCHORED — including superseded "
+        "v8/v7/v6 refused by name — or WITNESS_UNSATISFIED "
         "exit 3; INVALID exit 1; malformed exit 2)",
     )
     p.add_argument("--bundle", required=True)

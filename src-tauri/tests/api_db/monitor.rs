@@ -283,6 +283,9 @@ async fn checkpoints_latest_and_list_scope_by_shard_newest_first() {
     // stored-evidence witness label is off and asserts no satisfaction.
     assert_eq!(body["witness"]["witnessStatus"], "off");
     assert_eq!(body["witness"]["counted"], 0);
+    // ADR-0048 step 5 item 2: no Ed25519 anchor leg on monitor rows.
+    assert!(body.get("ed25519PubkeyHex").is_none(), "{body}");
+    assert!(body.get("ed25519SignatureHex").is_none(), "{body}");
 
     let resp = h
         .client

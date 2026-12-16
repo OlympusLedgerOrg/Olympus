@@ -1,14 +1,19 @@
 # Checkpoint Bundle Schema (`bundle.json`)
 
-> **Status:** v8 (checkpoint-quorum PR-4 evidence mode; checkpoint format
-> 3, ADR-0048 step 4). A checkpoint covers one shard's depth-32 BLAKE3
+> **Status:** v9 (checkpoint format 3, ADR-0048 step 5 item 2): v8 minus
+> the `ed25519` block. A checkpoint covers one shard's depth-32 BLAKE3
 > snapshot tree and carries **one** signature, SLH-DSA-SHA2-256s, plus an
 > optional consistency proof from a carried anchor and a witness block of
-> stored checkpoint-quorum approvals. Legacy v7 bundles verify with
-> witness absent; legacy v6 bundles verify as **UNANCHORED** (exit 3),
-> never VALID. Bundles of schema v5 and older bound a Poseidon
-> snapshot root and Baby Jubjub signatures; the node no longer emits them
-> and the verifiers refuse them by name.
+> stored checkpoint-quorum approvals. There is no Ed25519 leg: the anchor
+> digest already commits to the PQ message and signature bytes, so an
+> Ed25519 signature over it authenticated nothing a PQ verifier does not
+> already get. Hard cutover, pre-v1: superseded v8/v7/v6 bundles are
+> refused by name as **UNANCHORED** (exit 3, `superseded_schema_v8` /
+> `_v7` / `_v6`), never verified under the superseded rules and never
+> VALID; an `ed25519` block injected into a v9 bundle is an unknown
+> field (MALFORMED, exit 2). Bundles of schema v5 and older bound a
+> Poseidon snapshot root and Baby Jubjub signatures; the node no longer
+> emits them and the verifiers refuse them by name.
 
 `docs/court-evidence.md` §3 documents:
 
@@ -22,7 +27,7 @@ verifier in `verifiers/javascript/verify.js`, the Rust verifier
 (`olympus-py verify-checkpoint --openssl <abs path>`) and the producer in
 `src-tauri/src/api/checkpoint_bundle.rs` agree on the same bytes. Shared
 differential fixtures:
-`verifiers/test_vectors/checkpoint_bundle_v8_vectors.json`. The
+`verifiers/test_vectors/checkpoint_bundle_v9_vectors.json`. The
 digest recipes are `olympus_crypto::checkpoint_v6`, re-derived
 independently in `verifiers/javascript/checkpoint_v6.js`; both are pinned by
 `verifiers/test_vectors/checkpoint_v6_vectors.json`.
@@ -38,10 +43,12 @@ Headers: x-admin-key: <OLYMPUS_ADMIN_KEY>
 
 `{id}` is the `own_checkpoints.id` UUID, as listed by `GET /monitor/checkpoints`
 or logged by the anchoring cron. Before emitting, the node verifies the
-append path, the SLH-DSA signature (under a pinned key, else its own key when
-the key ID matches) and the Ed25519 signature. It answers `409` for a format
-1 or 2 row (pre-BLAKE3), a malformed row, or a row without an Ed25519
-signature.
+append path and the SLH-DSA signature (under a pinned key, else its own key
+when the key ID matches). It answers `409` for a format 1 or 2 row
+(pre-BLAKE3) or a malformed row. A format-3 checkpoint with a valid PQ
+signature is always bundleable, whether or not an Ed25519 anchor key ever
+signed it; stored Ed25519 columns on pre-cutover rows are history the
+bundle does not carry.
 
 With `?anchor_size=<n>` (`0` is genesis) the bundle is
 `anchoring: "anchored"` and carries a consistency proof from that size,
@@ -58,15 +65,14 @@ pin over the roster cap, evidence only); it is `null` when quorum is off
 without gating acceptance. Required mode gates federation advancement
 on quorum as well as consistency (ADR-0051).
 
-## Schema (v8)
+## Schema (v9)
 
 Integers the cryptography commits to are **strings** of canonical decimal
 digits (`0`, or a non-zero digit followed by digits, at most `2^64 - 1`),
 never JSON numbers, so a JavaScript reader cannot round them. Hex fields are
 lowercase, without `0x` or whitespace. Every object has exactly the keys
-below. The descriptive fields `digests.doc`, `pq_signature.doc`,
-`ed25519.scheme`, `ed25519.message_doc` and `anchor_hash.recompute_doc`
-must be strings even though their text is outside the signed statement.
+below. The descriptive fields `digests.doc`, `pq_signature.doc` and
+`anchor_hash.recompute_doc` must be strings even though their text is outside the signed statement.
 Each `append_bits` element is a literal JSON number token `0` or `1`.
 Verify the original JSON text to check token spelling before a generic
 decoder can turn `-0`, `0.0` or `1e0` into an integer.
@@ -78,7 +84,7 @@ whether witnessing is optional or required.
 
 ```json
 {
-  "schema": "olympus-checkpoint-bundle/v8",
+  "schema": "olympus-checkpoint-bundle/v9",
   "anchoring": "anchored" | "unanchored",
   "checkpoint": {
     "id": "<uuid>",
@@ -108,13 +114,6 @@ whether witnessing is optional or required.
     "signature_hex": "<59,584 hex: 29,792 bytes>",
     "doc": "<text>"
   },
-  "ed25519": {
-    "scheme": "Ed25519 (RFC 8032)",
-    "pubkey_hex": "<64 hex>",
-    "signature_hex": "<128 hex>",
-    "message_hex": "<64 hex: equals anchor_hash.value_hex>",
-    "message_doc": "<text>"
-  },
   "anchor_hash": {
     "algorithm": "BLAKE3",
     "domain": "OLY:CHECKPOINT_ANCHOR:V3",
@@ -139,9 +138,9 @@ whether witnessing is optional or required.
 ```
 
 `anchoring` must agree with `consistency` being non-null; a disagreement
-is malformed. Legacy v7 bundles have no `witness` field (witness absent);
-legacy v6 bundles have neither field. In a witness block the roster is
-sorted and deduplicated, approvals never outnumber roster members, and
+is malformed. Every object has exactly the keys shown: an `ed25519` block
+injected into a v9 bundle is an unknown field, refused as MALFORMED. In a
+witness block the roster is sorted and deduplicated, approvals never outnumber roster members, and
 `legacy_oversized_roster` holds exactly when the roster exceeds the cap
 of 16 — such evidence is retained, never satisfiable. An empty roster
 appears only with `unsatisfied` and no approvals (evidence mode
@@ -190,16 +189,16 @@ and `verifiers/javascript/snapshot_tree.js`.
 | `append.*`                                 | `own_checkpoints.transition_leaf`, `transition_path`          | One-leaf append witness: folding the empty leaf gives `prior_root`, folding `append_leaf` gives `snapshot_root`, and the bits encode index `size - 1`. |
 | `digests.*`                                | recomputed by the node                                        | Convenience only. A verifier recomputes them and must not trust these values.                                                                          |
 | `pq_signature.key_id_hex`, `signature_hex` | `own_checkpoints.pq_signature`                                | The signer is named by key ID. The public key is **not** in the bundle.                                                                                |
-| `ed25519.*`                                | `own_checkpoints.ed25519_pubkey_hex`, `ed25519_signature_hex` | Ed25519 over the raw 32-byte anchor digest.                                                                                                            |
 | `anchor_hash.value_hex`                    | `own_checkpoints.anchor_hash`                                 | The digest submitted to external timestamping.                                                                                                         |
 
 ## Verification
 
-The verifiers exit `2` for a malformed bundle, another schema version or
-bad arguments, `1` (INVALID) when a check fails, `3` when the
-cryptography verifies but anchoring is absent (UNANCHORED) or a required
-witness is unsatisfied (WITNESS_UNSATISFIED), and `0` only for VALID
-(anchored) or VALID_WITNESSED (anchored and witness-satisfied):
+The verifiers exit `2` for a malformed bundle, an unknown schema version
+or bad arguments, `1` (INVALID) when a check fails, `3` when anchoring
+is absent (UNANCHORED — including a superseded v8/v7/v6 schema refused
+by name, whose cryptography is not checked) or a required witness is
+unsatisfied (WITNESS_UNSATISFIED), and `0` only for VALID (anchored) or
+VALID_WITNESSED (anchored and witness-satisfied):
 
 1. **Digests.** Recompute `statement`, `transition` and `smt_root` from the
    `checkpoint` fields and require the `digests` block to state the same
@@ -214,17 +213,13 @@ witness is unsatisfied (WITNESS_UNSATISFIED), and `0` only for VALID
    `signature:…`).
 3. **Anchor.** Recompute `anchor` and require it to equal
    `anchor_hash.value_hex`.
-4. **Ed25519.** `ed25519.message_hex` must equal the anchor, and the
-   signature must verify under strict RFC 8032 rules. The Ed25519 key is the
-   one the bundle names, so this shows which Ed25519 key signed the anchor,
-   not that the key is trusted.
-5. **Consistency / anchoring.** VALID requires the caller's pinned anchor
+4. **Consistency / anchoring.** VALID requires the caller's pinned anchor
    (`--anchor <size>:<root>`): the carried `anchor_size`/`anchor_root`
    must match it exactly (`anchor_mismatch` otherwise — a bundle is never
    "valid under its own anchor") and the proof must fold from the pinned
    anchor to the signed root, envelope digest recomputed. No pin
-   (`no_anchor_pin`), no proof (`no_consistency_proof`), or a legacy v6
-   bundle (`legacy_v6_no_consistency_proof`) is UNANCHORED, exit `3` —
+   (`no_anchor_pin`) or no proof (`no_consistency_proof`) is UNANCHORED,
+   exit `3` —
    however many witnesses signed; quorum never substitutes for
    consistency anchoring. A missing proof takes precedence over a missing
    pin. With a well-formed proof but no pin, the verifier skips the
@@ -232,7 +227,7 @@ witness is unsatisfied (WITNESS_UNSATISFIED), and `0` only for VALID
    candidate of size `n < m` fails with `consistency_size_order`. At
    `n = m`, require equal roots and a digest-bound proof with zero nodes.
    An empty node list is distinct from a missing proof.
-6. **Witness.** The carried roster and approvals are evidence, checked
+5. **Witness.** The carried roster and approvals are evidence, checked
    against the caller's witness pin (`--witness-pin witnesses.json`,
    `{"witnesses": ["<128 hex>", ...]}`, fail-closed on a malformed or
    empty pin file). Witness-satisfied means the anchored quorum verdict:
@@ -295,8 +290,10 @@ trimming whitespace invalidates the signature. So:
 - explicit scope and shard, so a shard snapshot cannot pass as a node-wide checkpoint;
 - the `*doc` fields are documentation only and take part in no digest.
 
-An incompatible change bumps the schema version. The deliberate
-mixed-version cases are v7 (checkable as before, witness absent — it can
-print VALID but never VALID_WITNESSED) and v6 (checkable for what it
-actually proves, as UNANCHORED, because court-evidence bundles already
-exported should not become unverifiable — but it can never print VALID).
+An incompatible change bumps the schema version. There is no
+mixed-version acceptance: v9 is the only schema the verifiers accept.
+Superseded v8/v7/v6 bundles are refused by name as UNANCHORED
+(`superseded_schema_v8` / `_v7` / `_v6`, exit `3`, witness status
+`superseded`) without checking their cryptography — pre-v1, with no
+production artifacts, a legacy reader would be a deliberate decision,
+not a default.
