@@ -36,7 +36,7 @@ fn main() {
 - ✅ BLAKE3 hash verification
 - ✅ Merkle tree root computation
 - ✅ Inclusion proof verification
-- ✅ Pedersen commitment verification (Baby Jubjub, `C = m*G + r*H`)
+- ✅ Redaction bundle verification (V4 Ed25519 and V5 SLH-DSA issuers)
 - ✅ Zero-copy operations where possible
 - ✅ Memory-safe and thread-safe
 - ✅ High performance
