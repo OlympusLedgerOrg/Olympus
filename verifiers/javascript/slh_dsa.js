@@ -33,7 +33,7 @@ function verifySlhDsaSha2_256s(publicKey, message, signature, context) {
 
 /**
  * Verify the SLH-DSA leg of a checkpoint under an independently trusted key.
- * The caller reconstructs the unreduced digests and verifies the BJJ legs.
+ * The caller reconstructs the unreduced digests.
  */
 function verifyCheckpointPq(trustedKey, { statement, transition, smtRoot }, keyId, signature) {
   if (!(trustedKey instanceof Uint8Array) || trustedKey.length !== 64) {

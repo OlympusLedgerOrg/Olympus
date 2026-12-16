@@ -346,9 +346,7 @@ start.sh
 verifiers/javascript/client.d.ts
 verifiers/javascript/client.js
 verifiers/javascript/hash_batch.js
-verifiers/javascript/test_babyjubjub_parity.js
 verifiers/javascript/test_canonical_json.js
-verifiers/javascript/test_checkpoint_quorum.js
 verifiers/javascript/test_conformance.js
 verifiers/javascript/test_redaction.js
 verifiers/javascript/test.js
