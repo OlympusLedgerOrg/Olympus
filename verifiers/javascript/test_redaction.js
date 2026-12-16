@@ -1251,8 +1251,7 @@ function verifyBundle(bundle, issuerPubkey, format, opts) {
     // optional-field correctness + canonical-form rejects
     if (s.redacted) {
       if (typeof s.leaf_hex !== "string") throw new Error("redacted seg missing leaf_hex");
-      if (!validHex32(s.leaf_hex))
-        throw new Error("non-canonical leaf_hex at seg " + s.segment_id);
+      if (!validHex32(s.leaf_hex)) throw new Error("non-canonical leaf_hex at seg " + s.segment_id);
       if (s.blinding_decimal !== undefined || s.blinding_hex !== undefined)
         throw new Error("redacted seg carries blinding");
     } else {
@@ -1724,10 +1723,7 @@ async function main() {
   {
     const pdf = formatBundle("pdf-object");
     pdf.artifact_hex += Buffer.from("hidden-after-eof").toString("hex");
-    assert.throws(
-      () => verifyV4(pdf, issuerPubkey, pdf.format),
-      /hidden bytes after pdf EOF/,
-    );
+    assert.throws(() => verifyV4(pdf, issuerPubkey, pdf.format), /hidden bytes after pdf EOF/);
     checks++;
 
     const pdfTrailer = formatBundle("pdf-object");
@@ -1996,9 +1992,7 @@ async function main() {
     );
   }
 
-  console.log(
-    `PASS test_redaction.js — ${checks} checks (ADR-0048 V4/V5 signed-Merkle redaction)`,
-  );
+  console.log(`PASS test_redaction.js — ${checks} checks (ADR-0048 V4/V5 signed-Merkle redaction)`);
 }
 
 main().catch((e) => {
