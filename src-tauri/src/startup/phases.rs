@@ -176,6 +176,7 @@ pub(crate) async fn run_server_bringup(
         None
     };
 
+    crate::anchoring::provisioning::set_desktop_app_data_dir(app_data_dir.clone());
     let pool_for_ipc = pool.clone();
     let mut app_state = crate::state::AppState::new_with_error(pool, db_error.clone());
     let mut initial_secrets: Option<crate::commands::InitialSecretsSerde> = None;

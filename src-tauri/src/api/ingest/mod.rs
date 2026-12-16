@@ -239,6 +239,10 @@ pub struct ProofVerifyResponse {
     /// Configured delay in seconds between checkpoint attempts when enabled.
     /// This is not a guarantee of publication.
     pub checkpoint_interval_secs: u64,
+    /// Whether this node can currently produce checkpoints at all.
+    pub checkpoint_production_enabled: bool,
+    /// Named reason when production is disabled; never a silent pending.
+    pub checkpoint_disabled_reason: Option<String>,
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

@@ -192,17 +192,16 @@ pub fn path_json(siblings: &[Hash32], bits: &[u8]) -> serde_json::Value {
     })
 }
 
-/// Resolve the Ed25519 signing key from the same env var precedence
-/// `anchoring::rekor` uses (dedicated `OLYMPUS_ANCHOR_SIGN_KEY` →
-/// fallback `OLYMPUS_INGEST_SIGNING_KEY`). `None` when neither is set.
+/// Resolve the Ed25519 signing key: dedicated env key, legacy ingest
+/// fallback, then desktop-provisioned file. Conflicts fail closed.
 fn resolve_ed25519_signing_key() -> Option<ed25519_dalek::SigningKey> {
-    use ed25519_dalek::SigningKey;
-    let hex_str = std::env::var("OLYMPUS_ANCHOR_SIGN_KEY")
-        .or_else(|_| std::env::var("OLYMPUS_INGEST_SIGNING_KEY"))
-        .ok()?;
-    let bytes = hex::decode(hex_str.trim()).ok()?;
-    let arr: [u8; 32] = bytes.try_into().ok()?;
-    Some(SigningKey::from_bytes(&arr))
+    match super::provisioning::resolve_anchor_signing_key() {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::error!("anchor signing key refused: {error}");
+            None
+        }
+    }
 }
 
 /// Ed25519-sign `anchor_hash`. Returns `(pubkey_hex, signature_hex)`.

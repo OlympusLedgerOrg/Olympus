@@ -63,6 +63,7 @@ fn build(
     snapshot_size: Option<u64>,
 ) -> ProofVerifyResponse {
     let known_to_server = row_proof_id.is_some();
+    let checkpoint_status = crate::anchoring::provisioning::checkpoint_production_status();
     ProofVerifyResponse {
         proof_id: row_proof_id.or(body_proof_id),
         content_hash,
@@ -73,6 +74,8 @@ fn build(
         snapshot_index,
         snapshot_size,
         checkpoint_interval_secs: crate::anchoring::checkpoint_interval_secs(),
+        checkpoint_production_enabled: checkpoint_status.enabled,
+        checkpoint_disabled_reason: checkpoint_status.disabled_reason,
     }
 }
 

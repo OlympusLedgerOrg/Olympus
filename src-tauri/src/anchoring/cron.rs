@@ -41,33 +41,66 @@ pub fn spawn(pool: PgPool, cfg: AnchoringConfig, http: Arc<reqwest::Client>) -> 
         cfg.ots_calendars.len(),
     );
     tokio::spawn(async move {
-        let Some(path) = std::env::var_os("OLYMPUS_CHECKPOINT_PQ_KEY_FILE") else {
-            tracing::warn!(
-                "checkpoint production disabled: OLYMPUS_CHECKPOINT_PQ_KEY_FILE is unset"
-            );
-            return;
-        };
-        let key = match tokio::task::spawn_blocking(move || {
-            super::checkpoint_pq::load_signing_key(std::path::Path::new(&path))
-        })
-        .await
-        {
-            Ok(Ok(key)) => Arc::new(key),
-            Ok(Err(error)) => {
-                tracing::error!("checkpoint production disabled: {error}");
-                return;
+        // Wait for a key instead of exiting: desktop first-operator setup
+        // provisions it after this task starts. Polling resolution also lets
+        // an operator fix a malformed/conflicting configuration without a
+        // restart. No key is ever generated here.
+        let started = tokio::time::Instant::now();
+        let mut last_error: Option<String> = None;
+        let key = loop {
+            let resolved = super::provisioning::resolve_checkpoint_key_path();
+            match resolved {
+                Ok(Some(path)) => {
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        super::checkpoint_pq::load_signing_key(&path)
+                    })
+                    .await;
+                    match loaded {
+                        Ok(Ok(key)) => break Arc::new(key),
+                        Ok(Err(error)) => {
+                            let reason = format!("checkpoint production disabled: {error}");
+                            if last_error.as_deref() != Some(&reason) {
+                                tracing::error!("{reason}");
+                                last_error = Some(reason.clone());
+                            }
+                            super::provisioning::set_checkpoint_status(false, Some(reason));
+                        }
+                        Err(error) => {
+                            let reason = format!(
+                                "checkpoint production disabled: signing-key task failed: {error}"
+                            );
+                            if last_error.as_deref() != Some(&reason) {
+                                tracing::error!("{reason}");
+                                last_error = Some(reason.clone());
+                            }
+                            super::provisioning::set_checkpoint_status(false, Some(reason));
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let reason = "checkpoint production disabled: no checkpoint PQ key is provisioned (desktop first-operator setup provisions one; headless installs set OLYMPUS_CHECKPOINT_PQ_KEY_FILE)".to_owned();
+                    if last_error.as_deref() != Some(&reason) {
+                        tracing::warn!("{reason}");
+                        last_error = Some(reason.clone());
+                    }
+                    super::provisioning::set_checkpoint_status(false, Some(reason));
+                }
+                Err(reason) => {
+                    if last_error.as_deref() != Some(&reason) {
+                        tracing::error!("{reason}");
+                        last_error = Some(reason.clone());
+                    }
+                    super::provisioning::set_checkpoint_status(false, Some(reason));
+                }
             }
-            Err(error) => {
-                tracing::error!("checkpoint signing-key task failed: {error}");
-                return;
-            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
         };
-        // Publish the key: its public half so own-checkpoint emission and
-        // bundle export verify this node's rows even when only remote
-        // authorities are pinned in OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS, and
-        // the key for federation checkpoint co-signing.
         super::checkpoint_pq::register_local_signer(Arc::clone(&key));
-        tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS)).await;
+        super::provisioning::set_checkpoint_status(true, None);
+        let elapsed = started.elapsed();
+        if elapsed < Duration::from_secs(STARTUP_DELAY_SECS) {
+            tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS) - elapsed).await;
+        }
         loop {
             if let Err(e) = run_once(&pool, &cfg, &http, &key).await {
                 tracing::warn!("anchor cron: tick failed: {e}");
