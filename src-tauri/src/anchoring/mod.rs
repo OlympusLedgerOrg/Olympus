@@ -110,41 +110,32 @@ pub struct AnchoringConfig {
     /// so the upgrade cron refuses to run rather than mark receipts verified.
     pub ots_bitcoin_headers_path: Option<std::path::PathBuf>,
     /// Cron interval in seconds for the periodic anchor task (audit H-A1),
-    /// which also controls the delay between own-checkpoint attempts. Loaded from
-    /// `OLYMPUS_ANCHOR_INTERVAL_SECS`; default 3600 in production/preview,
-    /// 300 in development/test so a first user's commit becomes verifiable
-    /// in minutes, not an hour (matching `.env.example`). Floored at 60s in
-    /// `cron::spawn` to avoid hammering third-party services.
+    /// which also controls the delay between own-checkpoint attempts. Defaults
+    /// to 3600 in all modes; override with `OLYMPUS_ANCHOR_INTERVAL_SECS`.
+    /// Floored at 60s in `cron::spawn` to protect third-party services.
     pub interval_secs: u64,
 }
 
 /// 1 hour. Matches the cadence court-evidence.md §6.5 recommends for
 /// "periodic public posting" of checkpoint receipts.
 const DEFAULT_INTERVAL_SECS: u64 = 3600;
-/// Development/test cadence: fast enough that the first-user commit →
-/// checkpoint → verify loop completes while the user is still looking.
-const DEV_DEFAULT_INTERVAL_SECS: u64 = 300;
 
-/// The interval a node with no explicit `OLYMPUS_ANCHOR_INTERVAL_SECS` runs:
-/// development/test get the short cadence, every production-gated mode the
-/// hourly one. Explicit configuration always wins (see `from_env`).
-pub(crate) fn default_interval_secs() -> u64 {
-    if crate::env::allows_development_fallbacks() {
-        DEV_DEFAULT_INTERVAL_SECS
-    } else {
-        DEFAULT_INTERVAL_SECS
-    }
+fn configured_interval_secs(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_INTERVAL_SECS)
 }
 
 /// Configured delay between checkpoint attempts, floored as in `cron::spawn`.
 /// This does not indicate whether checkpoint production is running or when a
 /// covering checkpoint will be published.
 pub(crate) fn checkpoint_interval_secs() -> u64 {
-    std::env::var("OLYMPUS_ANCHOR_INTERVAL_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(default_interval_secs)
-        .max(60)
+    configured_interval_secs(
+        std::env::var("OLYMPUS_ANCHOR_INTERVAL_SECS")
+            .ok()
+            .as_deref(),
+    )
+    .max(60)
 }
 
 impl Default for AnchoringConfig {
@@ -203,10 +194,11 @@ impl AnchoringConfig {
                     }
                 }
             });
-        let interval_secs = std::env::var("OLYMPUS_ANCHOR_INTERVAL_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_else(default_interval_secs);
+        let interval_secs = configured_interval_secs(
+            std::env::var("OLYMPUS_ANCHOR_INTERVAL_SECS")
+                .ok()
+                .as_deref(),
+        );
         Self {
             rfc3161_url,
             rekor_url,
@@ -1004,12 +996,9 @@ mod tests {
     }
 
     #[test]
-    fn dev_default_interval_is_five_minutes() {
-        // The first-user loop depends on this: development/test default to
-        // 300s (matching .env.example), production modes keep 3600s. The
-        // mode-dependent selection itself is `default_interval_secs`; pin
-        // both constants so neither drifts silently.
-        assert_eq!(DEV_DEFAULT_INTERVAL_SECS, 300);
-        assert!(checkpoint_interval_secs() >= 60);
+    fn checkpoint_interval_defaults_to_one_hour_and_allows_override() {
+        assert_eq!(configured_interval_secs(None), 3600);
+        assert_eq!(configured_interval_secs(Some("invalid")), 3600);
+        assert_eq!(configured_interval_secs(Some("300")), 300);
     }
 }
