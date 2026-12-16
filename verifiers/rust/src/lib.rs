@@ -1,37 +1,16 @@
 //! Olympus Verifier for Rust
 //!
 //! High-performance implementation for verifying Olympus commitments.
-//!
-//! ADR-0031 transition attestations are mirrored in [`transition`]. That TODO
-//! was written when the BJJ-signed `TransitionAttestation` lived only on the
-//! local `own_checkpoints` row, so there was nothing offline to verify. It is
-//! since carried on the `PeerCheckpoint` gossip envelope as `append_transition`
-//! (wire v3) and in the checkpoint bundle, so no further wire bump is needed.
-
-/// Pedersen commitments on Baby Jubjub — cross-language verifier leg (issue #992).
-pub mod pedersen;
 
 /// Independent canonicalization verifier: RISC Zero receipt + BLAKE3 SMT
 /// membership under a signed shard root (ADR-0045 step 5).
 pub mod canonicalization;
 
-/// ADR-0031 append-only transition attestations — independent re-derivation of
-/// the `OLY:SNAPSHOT:PERSIST:V1` signing digest.
-pub mod transition;
-
-/// ADR-0044 BLAKE3 CD-HS-ST SMT root attestations — independent re-derivation
-/// of the `OLY:SMT:ROOT:V1` signing digest.
-pub mod smt_root;
-
 /// ADR-0048 step 4 BLAKE3 snapshot tree — independent re-derivation of the
 /// `OLY:SNAP:*` leaf, node, empty and root-statement hashes and path checks.
 pub mod snapshot_tree;
 
-/// Baby Jubjub EdDSA-Poseidon signature verification, so the signed digests
-/// this crate re-derives can also be authenticated rather than trusted.
-pub mod eddsa;
-
-/// ADR-0030 V3 signed-Merkle redaction bundle offline verifier (Phase 3).
+/// ADR-0030 signed-Merkle redaction bundle offline verifier (V4 and V5).
 pub mod redaction;
 
 /// SLH-DSA-SHA2-256s (FIPS 205) verification (ADR-0048): used by the
