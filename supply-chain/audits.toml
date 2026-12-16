@@ -241,6 +241,12 @@ criteria = "safe-to-deploy"
 delta = "1.52.3 -> 1.53.0"
 notes = "AI-assisted complete upstream delta review with elevated scrutiny. New unstable io_uring statx/rename operations preserve owned-buffer and operation lifetimes and include cancellation, shutdown, and descriptor-leak tests; stable changes fix mpsc waker leakage, invalid FastRand state, and timer/runtime correctness. No unbounded capability expansion found."
 
+[[audits.tokio]]
+who = "Anthony Smith <wombatvagina69@gmail.com>"
+criteria = "safe-to-deploy"
+delta = "1.54.1 -> 1.54.2"
+notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Panic-safety fixes in the runtime: the task harness releases its ref-count and resets JOIN_WAKER through drop guards when a scheduler or join waker panics, a panic payload whose destructor panics aborts instead of unwinding through the harness, a panicking LocalSet waker is caught, and the current_thread scheduler puts its driver back into the core if a waker panics while parked. Unstable io_uring paths drop cancelled operation resources outside the ring lock and leak rather than free buffers the kernel may still use when shutdown fails. No new unsafe blocks or dependencies; the only manifest change drops a nix dev-dependency feature."
+
 [[audits.urlpattern]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
