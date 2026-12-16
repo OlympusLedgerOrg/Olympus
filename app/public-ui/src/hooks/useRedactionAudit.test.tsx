@@ -295,6 +295,24 @@ describe("useRedactionAudit", () => {
     }
   });
 
+  it("keeps the V3 message when the artifact or issuer key changes", async () => {
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile({ version: 3 }));
+    });
+    await act(async () => {
+      await result.current.onFile(makeFile());
+    });
+    expect(result.current.error).toMatch(/retired V3 redaction bundle/);
+    act(() => result.current.setIssuerPubkey(ISSUER));
+    expect(result.current.error).toMatch(/retired V3 redaction bundle/);
+    await act(async () => {
+      await result.current.onBundleFile(makeBundleFile());
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.stage).toBe("ready");
+  });
+
   it("rejects a bundle stating an unknown version", async () => {
     const { result } = renderHook(() => useRedactionAudit());
     await act(async () => {

@@ -192,6 +192,11 @@ describe("redactionBinding V4: per-format producer bundles", () => {
   });
 
   it("rejects hidden bytes appended after an otherwise valid signed artifact", () => {
+    const expected = {
+      "text-line": /artifact bytes not fully covered/,
+      "pdf-object": /hidden bytes after pdf EOF/,
+      "ooxml-part": /hidden bytes after ooxml EOCD/,
+    } as const;
     for (const fmt of ["text-line", "pdf-object", "ooxml-part"] as const) {
       const b = formatBundle(fmt);
       const artifact = artifactOf(b);
@@ -199,7 +204,8 @@ describe("redactionBinding V4: per-format producer bundles", () => {
       appended.set(artifact);
       appended.set(new TextEncoder().encode("HIDDEN"), artifact.length);
       const r = verifyRedactionBundle(b, appended, ISSUER, fmt);
-      expect(r.ok, `${fmt}: ${r.reason}`).toBe(false);
+      expect(r.ok, fmt).toBe(false);
+      expect(r.reason, fmt).toMatch(expected[fmt]);
     }
   });
 

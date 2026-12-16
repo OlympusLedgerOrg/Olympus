@@ -203,6 +203,9 @@ function resolveStage(
 export function useRedactionAudit() {
   const [state, setState] = useState<RedactionAuditState>(INITIAL);
   const parsedRef = useRef<RedactionBundle | null>(null);
+  // Why the selected bundle was rejected. Picking the artifact or editing the
+  // issuer key keeps it on screen; only another bundle or a reset clears it.
+  const bundleErrorRef = useRef<string | null>(null);
   // Keep the dropped File handle so audit() can re-read its bytes without
   // holding ~MB of ArrayBuffer in component state.
   const fileRef = useRef<File | null>(null);
@@ -257,6 +260,7 @@ export function useRedactionAudit() {
 
   const reset = useCallback(() => {
     parsedRef.current = null;
+    bundleErrorRef.current = null;
     fileRef.current = null;
     issuerKeyRef.current = "";
     issuerAutofilledRef.current = false;
@@ -279,7 +283,7 @@ export function useRedactionAudit() {
       // A new file must not carry a stale verdict.
       verified: null,
       verifyReason: null,
-      error: null,
+      error: bundleErrorRef.current,
     }));
     try {
       const hash = await hashFile(file, (pct) => {
@@ -306,6 +310,7 @@ export function useRedactionAudit() {
 
   const onBundleFile = useCallback(async (file: File) => {
     parsedRef.current = null;
+    bundleErrorRef.current = null;
     auditReqId.current += 1;
     const myReq = ++bundleReqId.current;
     setState((prev) => ({
@@ -344,10 +349,12 @@ export function useRedactionAudit() {
       }));
     } catch (e) {
       if (bundleReqId.current !== myReq) return;
+      const message = e instanceof Error ? e.message : String(e);
+      bundleErrorRef.current = message;
       setState((prev) => ({
         ...prev,
         stage: "error",
-        error: e instanceof Error ? e.message : String(e),
+        error: message,
       }));
     }
   }, []);
@@ -364,7 +371,7 @@ export function useRedactionAudit() {
       // Changing the trust anchor invalidates any prior verdict.
       verified: null,
       verifyReason: null,
-      error: null,
+      error: bundleErrorRef.current,
     }));
   }, []);
 
