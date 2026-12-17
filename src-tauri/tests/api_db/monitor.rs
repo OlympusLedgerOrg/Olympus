@@ -904,10 +904,11 @@ async fn mmd_reports_pending_then_covered_within_policy() {
         .as_i64()
         .expect("ingestedAtUnix");
 
-    // A planted unverifiable row covering this record, timestamped inside
-    // policy: verified-only serving must skip it, so MMD stays pending
-    // rather than flipping to covered on a forged row (Phase 3 PR-6).
-    insert_checkpoint(&pool, &shard, snapshot_size, ingested_at + 30).await;
+    // These planted rows would cover the record, but neither verifies, so
+    // MMD must stay pending. Keep both above the actual tree tip: a row at
+    // the tip would also enter the signer's continuity check and correctly
+    // defer the first real signature when no retained anchor verifies.
+    insert_checkpoint(&pool, &shard, snapshot_size + 1, ingested_at + 30).await;
     insert_checkpoint(&pool, &shard, 1_000_000, ingested_at + 30).await;
     let resp = h
         .client
