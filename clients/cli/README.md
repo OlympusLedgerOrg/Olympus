@@ -49,9 +49,11 @@ olympus commit --manifest manifest.json --server https://node.example --api-key 
 olympus prove --manifest manifest.json --index index.json \
     --shard train --record train/doc-00042.txt --out proof.json   # kind auto-detected
 
-# 4. Verify a proof offline against the manifest root.
-olympus verify --proof proof.json --manifest manifest.json
-#  -> VALID INCLUSION: train/doc-00042.txt is committed in dataset 'acme-corpus' v1 ...
+# 4. Verify a proof offline, pinned to the manifest_root from the anchored
+#    manifest copy (obtained out of band, not from the prover).
+olympus verify --proof proof.json --manifest manifest.json \
+    --expected-root <64-hex manifest_root>
+#  -> VALID INCLUSION: train/doc-00042.txt is committed in dataset 'acme-corpus' v1 (anchored root <full root>)
 ```
 
 > `record_id` is the POSIX path relative to `--data` (`train/doc-00042.txt`), not
@@ -62,6 +64,13 @@ olympus verify --proof proof.json --manifest manifest.json
 > id instead of returning a valid exclusion proof for a question nobody asked.
 > Pass `--kind inclusion` when the record must be present, or `--kind exclusion`
 > to assert absence anyway.
+
+> **Verdicts name their anchor.** The manifest file given to `verify` is
+> unauthenticated, so `VALID` (exit 0) requires `--expected-root <64hex>`
+> pinned out of band and names the full root, dataset and version. Without a
+> pin, a structurally consistent proof is `UNANCHORED` (exit 3); a pin that
+> differs from the manifest root is `INVALID …: RootMismatch` (exit 1), as is
+> any structural failure. A malformed pin and unknown flags fail closed.
 
 > `--model-hash` identifies the **parser's model artifact** that produced the
 > records (for example the OCR/layout weights), not the model trained on the
@@ -113,10 +122,17 @@ olympus diff \
     --out-child m2_linked.json --out-diff diff.json
 #  -> sealed incremental v2 on parent v1   added: N   removed: M   diff_root: ...
 
-# Verify the version link from committed artifacts alone:
+# Structural version-link check from the artifacts alone:
 olympus link --child m2_linked.json --parent-manifest m1.json \
     --diff diff.json
+#  -> STRUCTURAL LINK OK: ... (exit 3)
 ```
+
+`link` never prints `VALID`: neither manifest is authenticated and diff
+completeness (no unlisted changes between the roots — an empty diff over a
+changed root reconciles) is unproven, so a consistent link is
+`STRUCTURAL LINK OK` with exit 3 and an inconsistent one is `INVALID LINK`
+with exit 1.
 
 The record-level guarantee behind a link is established with ordinary proofs:
 each *removed* record has an inclusion proof in the parent + an exclusion proof
@@ -128,9 +144,9 @@ in the child; each *added* record, the reverse.
 |---|---|---|
 | `build` | no | Hash a directory into a manifest + record index |
 | `prove` | no | Inclusion/exclusion proof for a record (`--kind inclusion\|exclusion\|auto`) |
-| `verify` | no | Verify a proof against a manifest's `manifest_root` |
+| `verify` | no | Verify a proof against a pinned `--expected-root` (unpinned: `UNANCHORED`, exit 3) |
 | `diff` | no | Seal an incremental version + emit the diff artifact |
-| `link` | no | Verify the structural version link |
+| `link` | no | Structural version-link check (`STRUCTURAL LINK OK`, exit 3; never `VALID`) |
 | `hash` | no | BLAKE3-hash a file |
 | `commit` | yes (`--features server`) | POST a manifest to a node (`/ingest/files`) |
 | `fetch` | yes (`--features server`) | Pull a committed blob's ledger evidence by content hash |

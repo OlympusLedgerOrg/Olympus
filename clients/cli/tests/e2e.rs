@@ -11,13 +11,20 @@ fn bin() -> &'static str {
 }
 
 fn run(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    let (code, out, err) = run_code(dir, args);
+    (code == 0, out, err)
+}
+
+/// Like [`run`], but returns the exact exit code: verdicts distinguish
+/// anchored VALID (0), INVALID (1) and UNANCHORED/STRUCTURAL (3).
+fn run_code(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(bin())
         .args(args)
         .current_dir(dir)
         .output()
         .expect("spawn olympus");
     (
-        out.status.success(),
+        out.status.code().expect("exit code"),
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
@@ -81,12 +88,99 @@ fn full_pipeline_build_prove_verify_diff_link() {
         ],
     );
     assert!(ok, "prove inclusion failed: {err}");
-    let (ok, out, err) = run(
+    let root_v1 = manifest_root(root, "m1.json");
+    // No pin: the manifest is unauthenticated, so a structurally consistent
+    // proof is UNANCHORED (exit 3), never VALID (audit M9).
+    let (code, out, err) = run_code(
         root,
         &["verify", "--proof", "inc.json", "--manifest", "m1.json"],
     );
-    assert!(ok, "verify inclusion failed: {err}");
-    assert!(out.contains("VALID INCLUSION"), "{out}");
+    assert_eq!(code, 3, "unpinned verify must exit 3: {out}{err}");
+    assert!(out.contains("UNANCHORED INCLUSION"), "{out}");
+    assert!(out.contains(&root_v1), "full root must be named: {out}");
+    assert!(!out.contains("VALID"), "{out}");
+    // Pinned to the manifest root out of band: VALID, naming the full anchor.
+    let (code, out, err) = run_code(
+        root,
+        &[
+            "verify",
+            "--proof",
+            "inc.json",
+            "--manifest",
+            "m1.json",
+            "--expected-root",
+            &root_v1,
+        ],
+    );
+    assert_eq!(code, 0, "pinned verify failed: {err}");
+    assert!(
+        out.contains(&format!(
+            "VALID INCLUSION: files/keep.txt is committed in dataset 'demo' v1 \
+             (anchored root {root_v1})"
+        )),
+        "{out}"
+    );
+    // A well-formed but wrong pin is INVALID RootMismatch (exit 1), with the
+    // reason and both roots named.
+    let wrong_pin = "00".repeat(32);
+    let (code, out, err) = run_code(
+        root,
+        &[
+            "verify",
+            "--proof",
+            "inc.json",
+            "--manifest",
+            "m1.json",
+            "--expected-root",
+            &wrong_pin,
+        ],
+    );
+    assert_eq!(code, 1, "wrong pin must exit 1: {out}{err}");
+    assert!(
+        out.contains("INVALID INCLUSION: RootMismatch")
+            && out.contains(&wrong_pin)
+            && out.contains(&root_v1),
+        "{out}"
+    );
+    // A malformed pin fails closed; it must not degrade into UNANCHORED.
+    for bad_pin in ["AB".repeat(32), "zz".repeat(32), "ab".to_string()] {
+        let (code, out, err) = run_code(
+            root,
+            &[
+                "verify",
+                "--proof",
+                "inc.json",
+                "--manifest",
+                "m1.json",
+                "--expected-root",
+                &bad_pin,
+            ],
+        );
+        assert_eq!(code, 1, "malformed pin {bad_pin:?}: {out}{err}");
+        assert!(err.contains("64 lowercase hex"), "{err}");
+        assert!(
+            !out.contains("VALID") && !out.contains("UNANCHORED"),
+            "{out}"
+        );
+    }
+    // Unknown flags fail closed beside a would-be VALID verdict.
+    let (code, out, err) = run_code(
+        root,
+        &[
+            "verify",
+            "--proof",
+            "inc.json",
+            "--manifest",
+            "m1.json",
+            "--expected-root",
+            &root_v1,
+            "--expected-rooot",
+            &root_v1,
+        ],
+    );
+    assert_eq!(code, 1, "unknown flag must exit 1: {out}{err}");
+    assert!(err.contains("unknown flag"), "{err}");
+    assert!(!out.contains("VALID"), "{out}");
 
     // ── exclusion proof for an absent record, then verify ─────────────────────
     let (ok, _o, err) = run(
@@ -106,12 +200,29 @@ fn full_pipeline_build_prove_verify_diff_link() {
         ],
     );
     assert!(ok, "prove exclusion failed: {err}");
-    let (ok, out, _e) = run(
+    let (code, out, err) = run_code(
         root,
         &["verify", "--proof", "exc.json", "--manifest", "m1.json"],
     );
-    assert!(ok, "verify exclusion failed");
-    assert!(out.contains("VALID EXCLUSION"), "{out}");
+    assert_eq!(code, 3, "unpinned exclusion must exit 3: {out}{err}");
+    assert!(out.contains("UNANCHORED EXCLUSION"), "{out}");
+    let (code, out, err) = run_code(
+        root,
+        &[
+            "verify",
+            "--proof",
+            "exc.json",
+            "--manifest",
+            "m1.json",
+            "--expected-root",
+            &root_v1,
+        ],
+    );
+    assert_eq!(code, 0, "pinned exclusion failed: {err}");
+    assert!(
+        out.contains(&format!("VALID EXCLUSION: files/ghost.txt is absent from dataset 'demo' v1 (anchored root {root_v1})")),
+        "{out}"
+    );
 
     // ── v2 dataset: drop.txt removed, new.txt added ───────────────────────────
     let v2 = root.join("data_v2");
@@ -141,11 +252,14 @@ fn full_pipeline_build_prove_verify_diff_link() {
 
     // ── tamper detection: the v1 inclusion proof must NOT verify against the
     // v2 manifest (version label mismatch fails closed → non-zero exit).
-    let (ok, out, err) = run(
+    let (code, out, err) = run_code(
         root,
         &["verify", "--proof", "inc.json", "--manifest", "m2.json"],
     );
-    assert!(!ok, "v1 proof should fail against v2 root: {out}");
+    assert_eq!(
+        code, 1,
+        "structurally invalid proof is INVALID even unpinned: {out}{err}"
+    );
     // Assert the specific cryptographic failure mode, not just a non-zero exit.
     let combined = format!("{out}{err}");
     assert!(
@@ -176,7 +290,8 @@ fn full_pipeline_build_prove_verify_diff_link() {
     assert!(out.contains("added:     1"), "{out}");
     assert!(out.contains("removed:   1"), "{out}");
 
-    let (ok, out, err) = run(
+    // Structural only (audit M4): consistent link exits 3, never VALID.
+    let (code, out, err) = run_code(
         root,
         &[
             "link",
@@ -188,8 +303,136 @@ fn full_pipeline_build_prove_verify_diff_link() {
             "diff.json",
         ],
     );
-    assert!(ok, "link failed: {err}");
-    assert!(out.contains("VALID LINK"), "{out}");
+    assert_eq!(code, 3, "link must exit 3: {out}{err}");
+    assert!(out.contains("STRUCTURAL LINK OK"), "{out}");
+    assert!(out.contains("unauthenticated"), "{out}");
+    assert!(out.contains("completeness is unproven"), "{out}");
+    assert!(!out.contains("VALID"), "{out}");
+
+    // Unknown flags fail closed for link too.
+    let (code, out, err) = run_code(
+        root,
+        &[
+            "link",
+            "--child",
+            "m2_linked.json",
+            "--parent-manifest",
+            "m1.json",
+            "--diff",
+            "diff.json",
+            "--expected-root",
+            &root_v1,
+        ],
+    );
+    assert_eq!(code, 1, "unknown link flag must exit 1: {out}{err}");
+    assert!(err.contains("unknown flag"), "{err}");
+    assert!(!out.contains("STRUCTURAL LINK OK"), "{out}");
+
+    // An inconsistent link is INVALID LINK (exit 1) with its reason: the
+    // unlinked child carries no parent reference.
+    let (code, out, err) = run_code(
+        root,
+        &[
+            "link",
+            "--child",
+            "m2.json",
+            "--parent-manifest",
+            "m1.json",
+            "--diff",
+            "diff.json",
+        ],
+    );
+    assert_eq!(code, 1, "unlinked child must exit 1: {out}{err}");
+    assert!(out.contains("INVALID LINK: NoParent"), "{out}");
+}
+
+/// Audit M4 regression: an empty diff over a changed root (same record count,
+/// one record swapped) reconciles structurally. It must surface as
+/// STRUCTURAL LINK OK / exit 3 — the exact case that used to print
+/// `VALID LINK … − 0 + 0` with exit 0.
+#[test]
+fn empty_diff_over_changed_root_link_is_structural_exit_3() {
+    use olympus_manifest::diff::ManifestDiff;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root.join("data_v1/keep.txt"), b"alpha");
+    write(root.join("data_v2/keep.txt"), b"alpha-edited");
+    for (data, version, manifest, index) in [
+        ("data_v1", "1", "m1.json", "i1.json"),
+        ("data_v2", "2", "m2.json", "i2.json"),
+    ] {
+        let (ok, _o, err) = run(
+            root,
+            &[
+                "build",
+                "--data",
+                data,
+                "--dataset-id",
+                "demo",
+                "--version",
+                version,
+                "--shard",
+                "files",
+                "--out",
+                manifest,
+                "--index",
+                index,
+                "--created-at",
+                "1700000000",
+            ],
+        );
+        assert!(ok, "build {manifest} failed: {err}");
+    }
+    let parent_root = manifest_root(root, "m1.json");
+    let child_root = manifest_root(root, "m2.json");
+    assert_ne!(parent_root, child_root, "the edit must move the root");
+
+    // Forge the empty diff + matching child summary an attacker would supply.
+    let empty = ManifestDiff {
+        dataset_id: "demo".to_string(),
+        parent_version: 1,
+        parent_root: parent_root.clone(),
+        child_version: 2,
+        child_root: child_root.clone(),
+        parent_record_count: 1,
+        child_record_count: 1,
+        added: vec![],
+        removed: vec![],
+    };
+    write(
+        root.join("empty_diff.json"),
+        &serde_json::to_vec_pretty(&empty).unwrap(),
+    );
+    let mut child: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("m2.json")).unwrap()).unwrap();
+    child["parent"] = serde_json::json!({"version": 1, "manifest_root": parent_root});
+    child["diff"] = serde_json::to_value(empty.summary().unwrap()).unwrap();
+    write(
+        root.join("m2_forged.json"),
+        &serde_json::to_vec_pretty(&child).unwrap(),
+    );
+
+    let (code, out, err) = run_code(
+        root,
+        &[
+            "link",
+            "--child",
+            "m2_forged.json",
+            "--parent-manifest",
+            "m1.json",
+            "--diff",
+            "empty_diff.json",
+        ],
+    );
+    assert_eq!(code, 3, "empty-diff link must exit 3: {out}{err}");
+    assert!(out.contains("STRUCTURAL LINK OK"), "{out}");
+    assert!(out.contains("− 0 + 0"), "{out}");
+    assert!(
+        out.contains(&parent_root) && out.contains(&child_root),
+        "{out}"
+    );
+    assert!(!out.contains("VALID"), "{out}");
 }
 
 /// Two shards, ids stored as paths relative to `--data`:
@@ -356,11 +599,20 @@ fn verify_prints_the_record_id_once() {
         "prove progress line repeats the shard: {err}"
     );
 
-    let (ok, out, err) = run(
+    let pinned = manifest_root(root, "m.json");
+    let (code, out, err) = run_code(
         root,
-        &["verify", "--proof", "p.json", "--manifest", "m.json"],
+        &[
+            "verify",
+            "--proof",
+            "p.json",
+            "--manifest",
+            "m.json",
+            "--expected-root",
+            &pinned,
+        ],
     );
-    assert!(ok, "verify failed: {err}");
+    assert_eq!(code, 0, "verify failed: {err}");
     assert!(
         out.contains("VALID INCLUSION: train/doc-1.txt is committed"),
         "verify must print the id once: {out}"

@@ -25,21 +25,53 @@ from .slh_dsa import OpenSSLVerificationError
 
 
 def _verify(args: argparse.Namespace) -> int:
+    """Record-proof verdicts mirror the Rust CLI (audit M9/L13).
+
+    Exit 0 only for ``VALID`` against a pinned ``--expected-root`` (64
+    lowercase hex, obtained out of band), naming the full root, dataset and
+    version. A structurally consistent proof without a pin is ``UNANCHORED``
+    (exit 3): the supplied manifest is unauthenticated. A pin that differs
+    from the manifest root is ``INVALID root_mismatch`` (exit 1), as is any
+    structural failure with or without a pin. A malformed pin is a usage
+    error (exit 2) and never degrades into "no pin".
+    """
+    import re
+
+    pin = args.expected_root
+    if pin is not None and not re.fullmatch(r"[0-9a-f]{64}", pin):
+        print(
+            "ERROR: --expected-root must be 64 lowercase hex characters",
+            file=sys.stderr,
+        )
+        return 2
     with open(args.proof) as f:
         bundle = json.load(f)
     with open(args.manifest) as f:
         manifest = json.load(f)
     verdict = verify_against_manifest(bundle, manifest)
-    label = bundle.get("kind", "?").upper()
-    if verdict.is_valid:
-        rel = "is committed in" if bundle["kind"] == "inclusion" else "is absent from"
+    label = str(bundle.get("kind", "?")).upper()
+    if not verdict.is_valid:
+        print(f"INVALID {label}: {verdict.value}")
+        return 1
+    rel = "is committed in" if bundle.get("kind") == "inclusion" else "is absent from"
+    record = f"{bundle.get('shard_id')}/{bundle.get('record_id')}"
+    dataset = f"dataset '{manifest.get('dataset_id')}' v{manifest.get('version')}"
+    manifest_root = manifest.get("manifest_root")
+    if pin is None:
         print(
-            f"VALID {label}: {bundle['shard_id']}/{bundle['record_id']} {rel} "
-            f"dataset '{manifest['dataset_id']}' v{manifest['version']}"
+            f"UNANCHORED {label}: {record} {rel} {dataset} "
+            f"(manifest_root {manifest_root} is unauthenticated; pass "
+            "--expected-root <64hex> pinned out of band to anchor it)"
         )
-        return 0
-    print(f"INVALID {label}: {verdict.value}")
-    return 1
+        return 3
+    if pin != manifest_root:
+        print(
+            f"INVALID {label}: root_mismatch (expected-root {pin} != "
+            f"manifest_root {manifest_root} for {dataset})"
+        )
+        return 1
+    print(f"VALID {label}: {record} {rel} {dataset} (anchored root {pin})")
+    return 0
 
 
 def _read_bounded_utf8(path: str, limit: int) -> str:
@@ -150,9 +182,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="olympus-py", description="Olympus manifest client")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("verify", help="verify a record proof against a manifest")
+    p = sub.add_parser(
+        "verify",
+        help="verify a record proof against a manifest (VALID exit 0 only "
+        "with a pinned --expected-root; unpinned UNANCHORED exit 3; "
+        "INVALID exit 1)",
+    )
     p.add_argument("--proof", required=True)
     p.add_argument("--manifest", required=True)
+    p.add_argument(
+        "--expected-root",
+        help="pinned manifest_root (64 lowercase hex) obtained out of band",
+    )
     p.set_defaults(func=_verify)
 
     p = sub.add_parser(
