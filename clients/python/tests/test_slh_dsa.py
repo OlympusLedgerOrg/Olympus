@@ -10,7 +10,9 @@ import pytest
 
 from olympus_manifest.slh_dsa import (
     OpenSSLVerificationError,
+    _openssl_env,
     verify_checkpoint_pq,
+    verify_ed25519,
     verify_slh_dsa_sha2_256s,
 )
 
@@ -296,3 +298,219 @@ def test_sbt_pq_shared_vector():
     assert unanchored.satisfied
     assert not unanchored.issuer_anchored
     assert not unanchored.accepted
+
+
+# Audit M10: the OpenSSL child must not inherit the ambient environment
+# or working directory; an absolute executable path alone does not stop
+# OPENSSL_CONF/provider/loader variables from choosing the code or
+# configuration that decides a verdict.
+_POISONED_ENV = {
+    "OPENSSL_CONF": "/tmp/evil.cnf",
+    "OPENSSL_CONF_INCLUDE": "/tmp/evil-include",
+    "OPENSSL_MODULES": "/tmp/evil-modules",
+    "OPENSSL_ENGINES": "/tmp/evil-engines",
+    "LD_PRELOAD": "/tmp/evil.so",
+    "LD_LIBRARY_PATH": "/tmp/evil-lib",
+    "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+    "DYLD_LIBRARY_PATH": "/tmp/evil-lib",
+    "LIBPATH": "/tmp/evil-lib",
+    "SHLIB_PATH": "/tmp/evil-lib",
+    "RANDFILE": "/tmp/evil.rnd",
+    "SSL_CERT_FILE": "/tmp/evil-ca.pem",
+    "SSL_CERT_DIR": "/tmp/evil-ca",
+    "HOME": "/tmp/evil-home",
+    "PATH": "/tmp/evil-bin",
+    "LANG": "xx_YY.UTF-8",
+    "LC_ALL": "xx_YY.UTF-8",
+}
+
+_EVIL_OPENSSL_CONF = """\
+openssl_conf = openssl_init
+[openssl_init]
+providers = provider_sect
+[provider_sect]
+evil = evil_sect
+[evil_sect]
+module = /tmp/evil-provider.so
+activate = 1
+"""
+
+
+def _poison_parent_env(monkeypatch, tmp_path):
+    evil_conf = tmp_path / "evil.cnf"
+    evil_conf.write_text(_EVIL_OPENSSL_CONF, encoding="utf-8")
+    for name, value in _POISONED_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("OPENSSL_CONF", str(evil_conf))
+    monkeypatch.setenv("OPENSSL_MODULES", str(tmp_path / "no-modules"))
+    monkeypatch.setenv("OPENSSL_ENGINES", str(tmp_path / "no-engines"))
+    # A caller cwd an attacker could plant relative config/modules in.
+    monkeypatch.chdir(tmp_path)
+    return evil_conf
+
+
+def _clean_child_env():
+    env = {"LANG": "C", "LC_ALL": "C"}
+    for name in ("SystemRoot", "WINDIR"):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    return env
+
+
+def _assert_poison_is_potent(openssl, evil_conf):
+    """Positive control: the poison really does alter this OpenSSL.
+
+    Run directly with the evil config, the default provider is not
+    activated; with a clean environment it is. Without this control, the
+    poisoned-verification tests below could pass vacuously on a binary
+    that ignores OPENSSL_CONF.
+    """
+    clean = subprocess.run(
+        [openssl, "list", "-providers"],
+        capture_output=True,
+        timeout=10,
+        env=_clean_child_env(),
+    )
+    poisoned = subprocess.run(
+        [openssl, "list", "-providers"],
+        capture_output=True,
+        timeout=10,
+        env={**_clean_child_env(), "OPENSSL_CONF": str(evil_conf)},
+    )
+    assert b"default" in clean.stdout
+    assert b"default" not in poisoned.stdout
+
+
+def test_openssl_env_is_an_allowlist():
+    env = _openssl_env({**_POISONED_ENV, "systemroot": "C:\\Windows", "WINDIR": "C:\\Windows"})
+    for name in _POISONED_ENV:
+        if name not in ("LANG", "LC_ALL"):
+            assert name not in env, name
+    assert env["LANG"] == "C"
+    assert env["LC_ALL"] == "C"
+    if os.name == "nt":
+        assert env == {
+            "LANG": "C",
+            "LC_ALL": "C",
+            "SystemRoot": "C:\\Windows",
+            "WINDIR": "C:\\Windows",
+        }
+    else:
+        assert env == {"LANG": "C", "LC_ALL": "C"}
+
+
+def test_openssl_invocations_use_controlled_env_and_cwd(monkeypatch, tmp_path):
+    _poison_parent_env(monkeypatch, tmp_path)
+    calls = []
+
+    def capture(command, **kwargs):
+        calls.append((command, kwargs, Path(kwargs["cwd"]).is_dir()))
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", capture)
+    assert verify_slh_dsa_sha2_256s(
+        bytes(64), b"m", bytes(29_792), b"c", openssl=tmp_path / "openssl"
+    )
+    assert verify_ed25519(bytes(32), b"m", bytes(64), openssl=tmp_path / "openssl")
+    assert len(calls) == 2
+    for _command, kwargs, cwd_existed in calls:
+        assert set(kwargs["env"]) <= {"LANG", "LC_ALL", "SystemRoot", "WINDIR"}
+        assert kwargs["env"]["LANG"] == "C"
+        assert kwargs["env"]["LC_ALL"] == "C"
+        # Controlled cwd: the fresh per-call temp dir, never the
+        # (poisoned) caller cwd.
+        assert cwd_existed
+        assert Path(kwargs["cwd"]).name.startswith("olympus-")
+        assert Path(kwargs["cwd"]) != tmp_path
+
+
+def test_poisoned_environment_cannot_alter_slh_dsa_verification(monkeypatch, tmp_path):
+    openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
+    if not openssl:
+        pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
+    vector = json.loads(VECTOR_PATH.read_text(encoding="utf-8"))["nist"]
+    key = bytes.fromhex(vector["public_key"])
+    message = bytes.fromhex(vector["message"])
+    signature = bytes.fromhex(vector["signature"])
+    context = bytes.fromhex(vector["context"])
+
+    clean_valid = verify_slh_dsa_sha2_256s(key, message, signature, context, openssl=openssl)
+    clean_invalid = verify_slh_dsa_sha2_256s(
+        key, flip_first_byte(message), signature, context, openssl=openssl
+    )
+    assert clean_valid is True
+    assert clean_invalid is False
+
+    evil_conf = _poison_parent_env(monkeypatch, tmp_path)
+    _assert_poison_is_potent(openssl, evil_conf)
+    # Same verdicts, same outcome class: the invalid signature is still
+    # a plain False (not a backend error), the valid one still True.
+    assert (
+        verify_slh_dsa_sha2_256s(key, message, signature, context, openssl=openssl)
+        is clean_valid
+    )
+    assert (
+        verify_slh_dsa_sha2_256s(
+            key, flip_first_byte(message), signature, context, openssl=openssl
+        )
+        is clean_invalid
+    )
+
+
+def test_poisoned_environment_cannot_alter_ed25519_verification(monkeypatch, tmp_path):
+    openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
+    if not openssl:
+        pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
+    # Generate the fixture with the trusted binary under a clean
+    # environment, before poisoning the parent.
+    key_file = tmp_path / "key.pem"
+    message_file = tmp_path / "message.bin"
+    signature_file = tmp_path / "signature.bin"
+    message_file.write_bytes(b"olympus ed25519 poison test")
+    for command in (
+        [openssl, "genpkey", "-algorithm", "ED25519", "-out", str(key_file)],
+        [
+            openssl,
+            "pkey",
+            "-in",
+            str(key_file),
+            "-pubout",
+            "-outform",
+            "DER",
+            "-out",
+            str(tmp_path / "key.der"),
+        ],
+        [
+            openssl,
+            "pkeyutl",
+            "-sign",
+            "-inkey",
+            str(key_file),
+            "-rawin",
+            "-in",
+            str(message_file),
+            "-out",
+            str(signature_file),
+        ],
+    ):
+        subprocess.run(
+            command, check=True, capture_output=True, timeout=10, env=_clean_child_env()
+        )
+    public_key = (tmp_path / "key.der").read_bytes()[-32:]
+    message = message_file.read_bytes()
+    signature = signature_file.read_bytes()
+
+    clean_valid = verify_ed25519(public_key, message, signature, openssl=openssl)
+    clean_invalid = verify_ed25519(
+        public_key, flip_first_byte(message), signature, openssl=openssl
+    )
+    assert clean_valid is True
+    assert clean_invalid is False
+
+    evil_conf = _poison_parent_env(monkeypatch, tmp_path)
+    _assert_poison_is_potent(openssl, evil_conf)
+    assert verify_ed25519(public_key, message, signature, openssl=openssl) is clean_valid
+    assert (
+        verify_ed25519(public_key, flip_first_byte(message), signature, openssl=openssl)
+        is clean_invalid
+    )

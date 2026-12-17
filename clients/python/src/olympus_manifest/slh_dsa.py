@@ -4,12 +4,13 @@
 """Opt-in verification of pure SLH-DSA-SHA2-256s (and the bundle Ed25519
 leg) using a trusted OpenSSL 3.5+ executable."""
 
+import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Union
+from typing import Optional, Union
 
 from blake3 import blake3
 
@@ -21,6 +22,76 @@ _SPKI_PREFIX = bytes.fromhex("3050300b0609608648016503040318034100")
 
 class OpenSSLVerificationError(RuntimeError):
     """OpenSSL could not perform the requested verification."""
+
+
+def _openssl_env(environ: Optional[Mapping[str, str]] = None) -> dict:
+    """Build the only environment an OpenSSL child process may see (audit M10).
+
+    Allowlist, not denylist: a denylist of ``OPENSSL_CONF``,
+    ``OPENSSL_CONF_INCLUDE``, ``OPENSSL_MODULES``, ``OPENSSL_ENGINES``,
+    loader variables (``LD_PRELOAD``/``LD_LIBRARY_PATH``,
+    ``DYLD_INSERT_LIBRARIES``/``DYLD_LIBRARY_PATH``, ``LIBPATH``,
+    ``SHLIB_PATH``), ``RANDFILE``, ``SSL_CERT_FILE``/``SSL_CERT_DIR``,
+    ``HOME`` (``~/.rnd``) and friends misses the next variable OpenSSL or
+    a loader learns to honour. Anything not listed here cannot reach the
+    child, so ambient environment cannot choose the code or configuration
+    that decides a verdict.
+
+    Stock provider loading is preserved: with the ``OPENSSL_*`` overrides
+    absent, OpenSSL falls back to the config, module and engine
+    directories compiled into the executable the caller pinned by absolute
+    path -- part of that trusted installation -- and the default provider
+    carrying SLH-DSA-SHA2-256s and Ed25519 loads from there (or is built
+    in). A provider reachable only through an environment override (a
+    custom ``OPENSSL_CONF``/``OPENSSL_MODULES``, e.g. an out-of-tree
+    provider) deliberately no longer loads; verification then fails
+    closed as a backend error instead of silently trusting ambient
+    configuration.
+
+    ``PATH`` is omitted: the executable path is absolute, no shell runs,
+    and ``pkeyutl`` spawns no helper, so a parent ``PATH`` would only add
+    search surface. ``LANG``/``LC_ALL`` are pinned to ``C`` because the
+    verdict classification below matches OpenSSL's English output
+    substrings; locale must not change the outcome class. On Windows,
+    ``SystemRoot``/``WINDIR`` are copied (case-insensitively) because
+    system DLL and CSPRNG initialisation can require them; they name the
+    OS installation, not OpenSSL configuration.
+    """
+    source = os.environ if environ is None else environ
+    env = {"LANG": "C", "LC_ALL": "C"}
+    if os.name == "nt":
+        for name in ("SystemRoot", "WINDIR"):
+            for key, value in source.items():
+                if key.upper() == name.upper() and value:
+                    env[name] = value
+                    break
+    return env
+
+
+def _run_openssl(
+    command: list, *, cwd: Path, label: str
+) -> subprocess.CompletedProcess:
+    """Run OpenSSL with a controlled environment and working directory.
+
+    Every OpenSSL invocation in this module goes through here. ``cwd`` is
+    the per-call temporary directory holding the inputs (fresh, and
+    owner-only on POSIX): relative config-include, module, engine or
+    ``.rnd`` resolution then cannot reach files planted in the caller's
+    working directory, and a package directory -- which may be shared or
+    writable and persists planted files -- is never used. All file
+    arguments are absolute, so the controlled cwd changes nothing else.
+    """
+    try:
+        return subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            env=_openssl_env(),
+            cwd=cwd,
+        )
+    except (OSError, subprocess.TimeoutExpired, NotImplementedError) as exc:
+        raise OpenSSLVerificationError(f"Could not run OpenSSL for {label}") from exc
 
 
 def verify_slh_dsa_sha2_256s(
@@ -76,12 +147,7 @@ def verify_slh_dsa_sha2_256s(
         ]
         if context:
             command.extend(["-pkeyopt", "hexcontext-string:" + context.hex()])
-        try:
-            result = subprocess.run(
-                command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10
-            )
-        except (OSError, subprocess.TimeoutExpired, NotImplementedError) as exc:
-            raise OpenSSLVerificationError("Could not run OpenSSL for SLH-DSA") from exc
+        result = _run_openssl(command, cwd=root, label="SLH-DSA")
 
     if result.returncode == 0:
         return True
@@ -431,12 +497,7 @@ def verify_ed25519(
             "-sigfile",
             str(signature_file),
         ]
-        try:
-            result = subprocess.run(
-                command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10
-            )
-        except (OSError, subprocess.TimeoutExpired, NotImplementedError) as exc:
-            raise OpenSSLVerificationError("Could not run OpenSSL for Ed25519") from exc
+        result = _run_openssl(command, cwd=root, label="Ed25519")
 
     if result.returncode == 0:
         return True
