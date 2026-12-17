@@ -35,6 +35,7 @@ verdict.
 from __future__ import annotations
 
 import json
+import math
 import re
 import struct
 from dataclasses import dataclass
@@ -134,7 +135,17 @@ def parse_anchor_pin(value: str) -> AnchorPin | None:
 
 
 def parse_bundle_json(text: str) -> dict:
-    """Parse bundle JSON refusing duplicate object keys at any depth."""
+    """Parse bundle JSON refusing duplicate object keys at any depth.
+
+    Also refused, as MALFORMED before any schema classification (so a
+    superseded bundle carrying one is MALFORMED, never UNANCHORED by
+    name): the non-JSON constants ``NaN``/``Infinity``/``-Infinity``
+    that plain ``json.loads`` accepts, non-finite float tokens such
+    as ``1e999``, and lone-surrogate string escapes. The Rust serde
+    parser refuses the constants and the surrogate escapes and the
+    JS parser refuses the constants, so accepting them here would
+    classify the same bundle differently per runtime (audit L11).
+    """
 
     def no_duplicates(pairs):
         obj = {}
@@ -151,15 +162,53 @@ def parse_bundle_json(text: str) -> dict:
             raise _malformed("append.append_bits entries must be literal 0 or 1")
         return int(token)
 
+    def no_constant(token):
+        raise _malformed(f'bundle JSON has non-JSON constant "{token}"')
+
+    def finite_float(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise _malformed(f'bundle JSON number "{token}" is not finite')
+        return value
+
     try:
-        bundle = json.loads(text, object_pairs_hook=no_duplicates, parse_int=parse_integer)
+        bundle = json.loads(
+            text,
+            object_pairs_hook=no_duplicates,
+            parse_int=parse_integer,
+            parse_constant=no_constant,
+            parse_float=finite_float,
+        )
     except MalformedBundle:
         raise
     except (ValueError, RecursionError) as e:
         raise _malformed(f"bundle JSON: {e}") from e
     if not isinstance(bundle, dict):
         raise _malformed("bundle must be a JSON object")
+    _reject_lone_surrogates(bundle)
     return bundle
+
+
+def _reject_lone_surrogates(bundle: dict) -> None:
+    """Refuse lone-surrogate escapes anywhere in keys or string values.
+
+    ``json.loads`` keeps a lone ``\\ud800`` as a surrogate code point
+    (a valid pair is combined into one character); serde_json refuses
+    the same bytes, so the bundle is MALFORMED here too.
+    """
+    stack = [bundle]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            if any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+                raise _malformed(
+                    "bundle JSON contains a lone-surrogate string escape"
+                )
+        elif isinstance(value, dict):
+            stack.extend(value.keys())
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
 
 
 def roster_pin_id(threshold: int, roster) -> str:
