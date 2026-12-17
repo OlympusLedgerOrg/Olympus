@@ -212,7 +212,7 @@ async fn anchor_receipt_evidence_is_append_only() {
     .await
     .expect("receipt still present");
     assert!(
-        row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at")
+        row.try_get::<Option<time::OffsetDateTime>, _>("verified_at")
             .expect("verified_at")
             .is_none(),
         "verified_at must be unchanged"

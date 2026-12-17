@@ -62,7 +62,7 @@ pub(super) async fn request_recovery(
         .unwrap_or(900);
 
     let now = naive_utc();
-    let expires_at = now + chrono::Duration::seconds(ttl_secs);
+    let expires_at = now + time::Duration::seconds(ttl_secs);
     let raw_token: String = {
         let bytes: [u8; 32] = rand::random();
         // URL-safe base64: use hex for simplicity (matches Python secrets.token_urlsafe approx.)
@@ -93,7 +93,7 @@ pub(super) async fn request_recovery(
     let response = RecoveryRequestResponse {
         detail: MSG.to_owned(),
         recovery_token: return_token.then_some(raw_token),
-        expires_at: return_token.then(|| expires_at.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        expires_at: return_token.then(|| crate::time_compat::secs_z(expires_at)),
     };
     Ok((StatusCode::ACCEPTED, Json(response)))
 }
@@ -209,7 +209,7 @@ pub(super) async fn complete_recovery(
             key_id,
             name: "recovered".to_owned(),
             scopes,
-            expires_at: expires.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            expires_at: crate::time_compat::secs_z(expires),
         }),
     ))
 }

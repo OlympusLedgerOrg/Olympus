@@ -7,7 +7,6 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::Utc;
 use uuid::Uuid;
 
 use super::*;
@@ -225,10 +224,7 @@ pub(super) async fn simple_document_ingest(
                 commit_id: upsert_row.commit_id,
                 doc_hash: upsert_row.doc_hash,
                 shard_id: upsert_row.shard_id,
-                epoch: upsert_row
-                    .epoch_timestamp
-                    .format("%Y-%m-%dT%H:%M:%S")
-                    .to_string(),
+                epoch: crate::time_compat::secs(upsert_row.epoch_timestamp),
                 message: "Document already recorded (UNANCHORED — no checkpoint covers simple-ledger commits; this is not a verified ledger record).".to_owned(),
                 steps,
             }),
@@ -251,7 +247,7 @@ pub(super) async fn simple_document_ingest(
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(&activity_id)
-    .bind(Utc::now())
+    .bind(crate::time_compat::now_utc())
     .bind("DOCUMENT_SUBMITTED")
     .bind("Document Recorded")
     .bind(format!(
@@ -283,7 +279,7 @@ pub(super) async fn simple_document_ingest(
             commit_id: upsert_row.commit_id,
             doc_hash: upsert_row.doc_hash,
             shard_id: DEFAULT_SHARD.to_owned(),
-            epoch: now.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            epoch: crate::time_compat::secs(now),
             message: "Document recorded (UNANCHORED — no checkpoint covers simple-ledger commits; this is not a verified ledger record).".to_owned(),
             steps,
         }),
@@ -386,7 +382,7 @@ fn simple_verification_response(row: Option<DocCommitRow>) -> SimpleVerification
             verdict: "unanchored",
             commit_id: Some(r.commit_id),
             doc_hash: Some(r.doc_hash),
-            epoch: Some(r.epoch_timestamp.format("%Y-%m-%dT%H:%M:%S").to_string()),
+            epoch: Some(crate::time_compat::secs(r.epoch_timestamp)),
             shard_id: Some(r.shard_id),
             merkle_root: r.merkle_root,
             message: "UNANCHORED — a simple-ledger row exists for this document, but no checkpoint covers simple-ledger commits, so this is not a verified ledger record."
@@ -416,10 +412,7 @@ mod tests {
             request_id: None,
             doc_hash: "77".repeat(32),
             commit_id: "0xdeadbeef".to_owned(),
-            epoch_timestamp: chrono::NaiveDate::from_ymd_opt(2020, 1, 1)
-                .unwrap()
-                .and_hms_opt(0, 0, 0)
-                .unwrap(),
+            epoch_timestamp: time::macros::datetime!(2020-01-01 0:00),
             shard_id: "forged-shard".to_owned(),
             merkle_root,
             zk_proof: None,

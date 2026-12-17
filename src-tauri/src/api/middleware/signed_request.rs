@@ -499,7 +499,7 @@ fn parse_hex32(s: &str) -> Result<[u8; 32], SignedRequestRejection> {
 }
 
 fn enforce_freshness(timestamp_utc: i64) -> Result<(), SignedRequestRejection> {
-    let now = chrono::Utc::now().timestamp();
+    let now = crate::time_compat::unix_now();
     let window = signed_request_freshness_secs();
     if timestamp_utc < now.saturating_sub(window) || timestamp_utc > now.saturating_add(window) {
         return Err(SignedRequestRejection::unauthorized(
@@ -594,10 +594,10 @@ async fn reserve_nonce(
     Ok(())
 }
 
-fn nonce_expires_at(timestamp_utc: i64) -> Result<chrono::NaiveDateTime, SignedRequestRejection> {
+fn nonce_expires_at(timestamp_utc: i64) -> Result<time::PrimitiveDateTime, SignedRequestRejection> {
     let expires = timestamp_utc.saturating_add(signed_request_freshness_secs());
-    chrono::DateTime::<chrono::Utc>::from_timestamp(expires, 0)
-        .map(|value| value.naive_utc())
+    crate::time_compat::from_unix(expires)
+        .map(crate::time_compat::naive_utc)
         .ok_or_else(|| SignedRequestRejection::bad_request("Signed request timestamp is invalid."))
 }
 
@@ -673,7 +673,7 @@ mod tests {
             method: method.to_string(),
             path: path.to_string(),
             body_hash,
-            timestamp_utc: chrono::Utc::now().timestamp(),
+            timestamp_utc: crate::time_compat::unix_now(),
             nonce: "nonce-123".to_string(),
             scope: "ingest".to_string(),
         };
@@ -759,7 +759,7 @@ mod tests {
             method: "POST".to_string(),
             path: "/ingest/files".to_string(),
             body_hash: *blake3::hash(payload).as_bytes(),
-            timestamp_utc: chrono::Utc::now().timestamp(),
+            timestamp_utc: crate::time_compat::unix_now(),
             nonce: "nonce-123".to_string(),
             scope: "ingest".to_string(),
         };
@@ -873,9 +873,12 @@ mod tests {
 
     #[test]
     fn future_dated_nonce_lives_through_entire_acceptance_window() {
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::time_compat::unix_now();
         let future_edge = now.saturating_add(signed_request_freshness_secs());
-        let expiry = nonce_expires_at(future_edge).unwrap().and_utc().timestamp();
+        let expiry = nonce_expires_at(future_edge)
+            .unwrap()
+            .assume_utc()
+            .unix_timestamp();
         assert_eq!(
             expiry,
             future_edge.saturating_add(signed_request_freshness_secs())

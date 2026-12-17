@@ -144,8 +144,8 @@ struct OperatorBindingRow {
     operator_id: Option<String>,
     ed25519_public_key: Option<String>,
     operator_label: Option<String>,
-    activated_at: Option<chrono::NaiveDateTime>,
-    operator_revoked_at: Option<chrono::NaiveDateTime>,
+    activated_at: Option<time::PrimitiveDateTime>,
+    operator_revoked_at: Option<time::PrimitiveDateTime>,
 }
 
 /// Enroll the current authority API key for ADR-0036 signed requests.
@@ -242,7 +242,7 @@ pub(super) async fn enroll_operator_key(
                     api_key_id,
                     public_key: public_key_hex,
                     label: binding.operator_label.unwrap_or(label),
-                    activated_at: activated_at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                    activated_at: crate::time_compat::secs_z(activated_at),
                 }),
             ));
         }
@@ -270,7 +270,7 @@ pub(super) async fn enroll_operator_key(
     }
 
     let operator_id = Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().naive_utc();
+    let now = crate::time_compat::now_naive_utc();
     let insert_result = sqlx::query(
         r#"INSERT INTO operators
               (id, ed25519_public_key, role, label, created_at, activated_at)
@@ -317,7 +317,7 @@ pub(super) async fn enroll_operator_key(
             api_key_id,
             public_key: public_key_hex,
             label,
-            activated_at: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            activated_at: crate::time_compat::secs_z(now),
         }),
     ))
 }
@@ -422,7 +422,7 @@ pub(super) async fn revoke_signing_key(
     let now = utc_now();
     // `replaced_by_key_id` / `revoked_by_key_id` / `key_id` are all
     // `VARCHAR(36)`; bind the string forms of the `Uuid`s. `revoked_at` is
-    // `TIMESTAMPTZ`, so `now: DateTime<Utc>` encodes correctly.
+    // `TIMESTAMPTZ`, so `now: OffsetDateTime` encodes correctly.
     sqlx::query(
         "UPDATE account_signing_keys
          SET revoked_at = $1,
@@ -529,7 +529,7 @@ pub(super) async fn dev_generate_signing_key(
             public_key: public_key_hex,
             label,
             purpose: body.purpose,
-            created_at: now.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            created_at: crate::time_compat::utc_secs(now),
             revoked_at: None,
             replaced_by_key_id: None,
             private_key: private_key_hex,

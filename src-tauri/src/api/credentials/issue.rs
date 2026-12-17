@@ -122,7 +122,7 @@ pub(super) async fn issue_credential(
         )
     })?;
 
-    let issued_at_unix = chrono::Utc::now().timestamp();
+    let issued_at_unix = crate::time_compat::unix_now();
 
     // Signed expiry (details.expires_at). The param is injected into
     // `details` BEFORE canonicalization so the expiry is bound into
@@ -235,8 +235,8 @@ pub(super) async fn issue_credential(
     let issuer = body
         .issuer
         .unwrap_or_else(|| "olympus:federation".to_owned());
-    let issued_at_naive = chrono::DateTime::from_timestamp(issued_at_unix, 0)
-        .map(|t| t.naive_utc())
+    let issued_at_naive = crate::time_compat::from_unix(issued_at_unix)
+        .map(crate::time_compat::naive_utc)
         .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "bad timestamp"))?;
 
     let cv_param: Option<i16> = commitment_hex.as_ref().map(|_| SBT_COMMITMENT_V2);

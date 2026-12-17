@@ -21,6 +21,7 @@ mod routes;
 mod server;
 mod smt;
 mod state;
+mod time_compat;
 mod trust;
 mod zk;
 

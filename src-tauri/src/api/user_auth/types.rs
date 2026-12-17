@@ -1,8 +1,8 @@
 //! DB row types, request/response schemas, and serde defaults for the
 //! user-auth module. Pure data — no handlers or policy logic.
 
-use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::{OffsetDateTime, PrimitiveDateTime};
 use uuid::Uuid;
 
 use axum::http::StatusCode;
@@ -19,11 +19,11 @@ pub(super) struct UserRow {
     pub(super) email: String,
     pub(super) password_hash: String,
     // `users.created_at` is TIMESTAMPTZ (migration 0010); sqlx 0.9 refuses
-    // to decode TIMESTAMPTZ into `NaiveDateTime` and the whole query 500s
+    // to decode TIMESTAMPTZ into `PrimitiveDateTime` and the whole query 500s
     // (same mismatch documented in `admin_users.rs::UserKeyRow`). Decode as
-    // `DateTime<Utc>`.
+    // `OffsetDateTime`.
     #[allow(dead_code)]
-    pub(super) created_at: DateTime<Utc>,
+    pub(super) created_at: OffsetDateTime,
 }
 
 #[derive(sqlx::FromRow)]
@@ -32,8 +32,8 @@ pub(super) struct ApiKeyRow {
     // SELECT below casts them `id::uuid, user_id::uuid` to decode into
     // `Uuid` — and every WHERE that compares them to a bound `Uuid` casts
     // the placeholder `$n::text`. `expires_at` / `created_at` / `revoked_at`
-    // are TIMESTAMPTZ, which sqlx 0.9 will only decode into `DateTime<Utc>`
-    // (decoding into `NaiveDateTime` 500s — same mismatch documented in
+    // are TIMESTAMPTZ, which sqlx 0.9 will only decode into `OffsetDateTime`
+    // (decoding into `PrimitiveDateTime` 500s — same mismatch documented in
     // `admin_users.rs::UserKeyRow`).
     pub(super) id: Uuid,
     #[allow(dead_code)]
@@ -44,9 +44,9 @@ pub(super) struct ApiKeyRow {
     /// never expires. Every active-key query must use the same predicate as
     /// the authentication extractor:
     /// `(expires_at IS NULL OR expires_at > NOW())`.
-    pub(super) expires_at: Option<DateTime<Utc>>,
-    pub(super) created_at: DateTime<Utc>,
-    pub(super) revoked_at: Option<DateTime<Utc>>,
+    pub(super) expires_at: Option<OffsetDateTime>,
+    pub(super) created_at: OffsetDateTime,
+    pub(super) revoked_at: Option<OffsetDateTime>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -140,9 +140,8 @@ pub(super) fn key_default_scopes() -> Vec<String> {
     KEY_DEFAULT_SCOPES.iter().map(|s| s.to_string()).collect()
 }
 pub(super) fn default_expiry() -> String {
-    let now = chrono::Utc::now();
-    let exp = now + chrono::Duration::days(DEFAULT_EXPIRY_DAYS);
-    exp.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    let exp = crate::time_compat::now_utc() + time::Duration::days(DEFAULT_EXPIRY_DAYS);
+    crate::time_compat::utc_secs_z(exp)
 }
 pub(super) fn default_role() -> String {
     "user".to_owned()
@@ -217,11 +216,11 @@ pub struct RecoveryRequestResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
 }
-pub(super) fn parse_expires(s: &str) -> Result<NaiveDateTime, ApiError> {
+pub(super) fn parse_expires(s: &str) -> Result<PrimitiveDateTime, ApiError> {
     // Accept ISO 8601 with optional trailing Z.
     let normalised = s.replace('Z', "+00:00");
-    chrono::DateTime::parse_from_rfc3339(&normalised)
-        .map(|dt| dt.naive_utc())
+    crate::time_compat::parse_rfc3339_utc(&normalised)
+        .map(crate::time_compat::naive_utc)
         .map_err(|_| {
             err(
                 StatusCode::UNPROCESSABLE_ENTITY,

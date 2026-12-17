@@ -315,7 +315,7 @@ pub(super) async fn reissue_key(
             key_id,
             name: "reissued".to_owned(),
             scopes,
-            expires_at: expires.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            expires_at: crate::time_compat::secs_z(expires),
         }),
     ))
 }
@@ -348,7 +348,7 @@ pub(super) async fn create_key(
             key_id,
             name: body.name,
             scopes,
-            expires_at: expires.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            expires_at: crate::time_compat::secs_z(expires),
         }),
     ))
 }

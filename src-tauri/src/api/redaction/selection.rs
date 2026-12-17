@@ -22,7 +22,6 @@
 
 use axum::{extract::State, http::StatusCode, Json};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -201,7 +200,8 @@ pub(crate) struct StageRedactionResponse {
     manifest_version: u64,
     object_ids: Vec<String>,
     warnings: Vec<RedactionWarning>,
-    expires_at: chrono::DateTime<Utc>,
+    #[serde(with = "crate::time_compat::serde_utc")]
+    expires_at: time::OffsetDateTime,
 }
 
 pub(crate) async fn stage_redaction(
@@ -293,7 +293,7 @@ pub(crate) async fn stage_redaction(
                 object_ids,
                 warnings,
             },
-            Utc::now(),
+            crate::time_compat::now_utc(),
         )
         .map_err(redaction_err)?;
 
@@ -361,7 +361,7 @@ pub(crate) async fn commit_redaction(
         .collect();
     let borrowed = borrow_regions(&regions);
 
-    let now = Utc::now();
+    let now = crate::time_compat::now_utc();
     // `prepare_commit` needs the recomputed warnings up front to detect drift
     // and blocking severity; recompute against the *staged* object_ids (not
     // anything from this request) so a digest change only reflects a real

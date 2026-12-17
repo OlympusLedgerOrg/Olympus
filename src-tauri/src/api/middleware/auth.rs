@@ -117,7 +117,7 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
         credential_type: String,
         commit_id: String,
         details: Option<serde_json::Value>,
-        issued_at: chrono::NaiveDateTime,
+        issued_at: time::PrimitiveDateTime,
         quorum_threshold: Option<i32>,
         issued_pq_signature:
             Option<sqlx::types::Json<crate::api::credentials::pq::CredentialPqWire>>,
@@ -148,7 +148,7 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
 
     let mut out: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for r in rows {
-        let issued_at_unix = r.issued_at.and_utc().timestamp();
+        let issued_at_unix = r.issued_at.assume_utc().unix_timestamp();
         let details = r.details.unwrap_or_else(|| serde_json::json!({}));
 
         // Signed expiry: `details.expires_at` (unix seconds) lives inside
@@ -156,7 +156,7 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
         // recomputed below — a database write cannot extend it without
         // breaking the signature. Expired (or malformed — fail closed) grants
         // nothing. Credentials without the key never expire.
-        if crate::api::credentials::details_expired(&details, chrono::Utc::now().timestamp())
+        if crate::api::credentials::details_expired(&details, crate::time_compat::unix_now())
             == Some(true)
         {
             tracing::debug!(
@@ -195,7 +195,7 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
         if !crate::api::credentials::pq::verify_fresh_issue(
             &r.commit_id,
             issued_at_unix,
-            chrono::Utc::now().timestamp(),
+            crate::time_compat::unix_now(),
             r.issued_pq_signature.as_deref(),
         ) {
             tracing::warn!(
@@ -213,7 +213,7 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
             let quorum = crate::api::credentials::pq::verify_quorum_v3_fresh(
                 &r.commit_id,
                 issued_at_unix,
-                chrono::Utc::now().timestamp(),
+                crate::time_compat::unix_now(),
                 threshold,
                 r.quorum_pq_roster.as_ref(),
                 r.quorum_pq_approvals.as_ref(),
@@ -373,7 +373,7 @@ pub async fn require_admin_auth(
     };
 
     let key_hash = blake3_key_hash(&raw);
-    let now = chrono::Utc::now().naive_utc();
+    let now = crate::time_compat::now_naive_utc();
 
     #[derive(sqlx::FromRow)]
     struct AdminCheck {

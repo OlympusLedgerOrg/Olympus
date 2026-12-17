@@ -86,8 +86,8 @@ async fn list_anchors(
                 "anchored_hash":   hex::encode(&r.anchored_hash),
                 "checkpoint_id":   r.checkpoint_id,
                 "target":          r.target,
-                "submitted_at":    r.submitted_at,
-                "verified_at":     r.verified_at,
+                "submitted_at":    crate::time_compat::utc_rfc3339(r.submitted_at),
+                "verified_at":     r.verified_at.map(crate::time_compat::utc_rfc3339),
                 "metadata":        r.metadata,
                 "receipt_bytes":   r.blob_size,
             })

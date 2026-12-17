@@ -24,8 +24,8 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::PrimitiveDateTime;
 
 use crate::state::AppState;
 
@@ -58,8 +58,8 @@ fn db_err(e: sqlx::Error) -> ApiError {
     err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
 }
 
-fn naive_utc() -> NaiveDateTime {
-    Utc::now().naive_utc()
+fn naive_utc() -> PrimitiveDateTime {
+    crate::time_compat::now_naive_utc()
 }
 
 // ── DB row ────────────────────────────────────────────────────────────────────
@@ -72,7 +72,7 @@ struct IngestRow {
     record_type: String,
     content_hash: String,
     ledger_entry_hash: String,
-    ts: NaiveDateTime,
+    ts: PrimitiveDateTime,
     batch_id: Option<String>,
     // The shard's BLAKE3 snapshot root right after this record was appended
     // (`files::snapshot`). No signature covers it on its own: a format-3
@@ -273,7 +273,7 @@ fn row_to_proof_response(row: &IngestRow) -> RecordProofResponse {
         content_hash: row.content_hash.clone(),
         original_root: row.original_root.clone(),
         ledger_entry_hash: row.ledger_entry_hash.clone(),
-        timestamp: row.ts.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        timestamp: crate::time_compat::secs_z(row.ts),
         batch_id: row.batch_id.clone(),
         canonicalization,
         issuer: "Olympus".to_owned(),

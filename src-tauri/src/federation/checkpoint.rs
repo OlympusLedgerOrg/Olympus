@@ -341,7 +341,8 @@ pub struct StoredCheckpoint {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub witness_approvals: Option<i32>,
-    pub received_at: chrono::NaiveDateTime,
+    #[serde(with = "crate::time_compat::serde_naive")]
+    pub received_at: time::PrimitiveDateTime,
 }
 
 // The list projection: every stored column except the witness envelope,

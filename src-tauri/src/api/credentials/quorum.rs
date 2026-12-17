@@ -164,7 +164,7 @@ pub(super) async fn build_quorum(
     let status = pq::verify_quorum_v3_fresh(
         &hex::encode(commit_id_bytes),
         issued_at_unix,
-        chrono::Utc::now().timestamp(),
+        crate::time_compat::unix_now(),
         threshold as i32,
         Some(&pq_roster_json),
         Some(&pq_approvals_json),

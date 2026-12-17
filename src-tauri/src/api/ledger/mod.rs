@@ -46,8 +46,8 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::PrimitiveDateTime;
 
 use crate::state::AppState;
 
@@ -83,8 +83,8 @@ fn db_err(e: sqlx::Error) -> ApiError {
     err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
 }
 
-fn naive_utc() -> NaiveDateTime {
-    Utc::now().naive_utc()
+fn naive_utc() -> PrimitiveDateTime {
+    crate::time_compat::now_naive_utc()
 }
 
 // ── DB row (shared: read + simple) ──────────────────────────────────────────
@@ -96,7 +96,7 @@ pub(super) struct DocCommitRow {
     request_id: Option<String>,
     pub(super) doc_hash: String,
     pub(super) commit_id: String,
-    pub(super) epoch_timestamp: NaiveDateTime,
+    pub(super) epoch_timestamp: PrimitiveDateTime,
     pub(super) shard_id: String,
     pub(super) merkle_root: Option<String>,
     #[allow(dead_code)]

@@ -196,7 +196,7 @@ sqlx = { version = "0.9", features = [
   "postgres",
   "sqlite-bundled",
   "macros",
-  "chrono",
+  "time",
   "uuid",
   "migrate",
 ] }
@@ -257,8 +257,10 @@ spki = { version = "0.8", features = [ "pem" ] }
 # 429s on all keys.  Fix: `sudo hwclock -s` to re-sync the realtime clock.
 governor = "0.10"
 
-# Timestamps & UUIDs
-chrono = { version = "0.4", features = [ "serde" ] }
+# Timestamps & UUIDs. `time` replaced `chrono` after RUSTSEC-2026-0543 marked
+# it unmaintained; `time` was already in the tree (Tauri's `cookie`, `zip`,
+# `plist`). `crate::time_compat` keeps every emitted string in chrono's shape.
+time = { version = "0.3", features = [ "parsing", "macros" ] }
 uuid = { version = "1", features = [ "v4", "serde" ] }
 
 # SHA-256 for anchoring and OpenTimestamps verification.

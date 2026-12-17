@@ -20,18 +20,20 @@ pub struct PeerNode {
     #[serde(default)]
     pub pq_key_id_hex: Option<String>,
     pub trust_status: String,
-    pub last_seen_at: Option<chrono::NaiveDateTime>,
-    pub added_at: chrono::NaiveDateTime,
+    #[serde(with = "crate::time_compat::serde_naive::option")]
+    pub last_seen_at: Option<time::PrimitiveDateTime>,
+    #[serde(with = "crate::time_compat::serde_naive")]
+    pub added_at: time::PrimitiveDateTime,
     /// Soft-removal timestamp. Signed checkpoints remain linked to this row;
     /// direct deletion is restricted by migration 0051 (M-15).
-    #[serde(default)]
-    pub removed_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, with = "crate::time_compat::serde_utc::option")]
+    pub removed_at: Option<time::OffsetDateTime>,
     /// Audit L-F2: timestamp of the most recent pull failure. `None` if
     /// no failure has been recorded since startup (or since migration
     /// 0031 added the columns). Paired with `last_seen_at`: a peer with
     /// `last_pull_error_at > last_seen_at` is failing right now.
-    #[serde(default)]
-    pub last_pull_error_at: Option<chrono::NaiveDateTime>,
+    #[serde(default, with = "crate::time_compat::serde_naive::option")]
+    pub last_pull_error_at: Option<time::PrimitiveDateTime>,
     /// Short human-readable failure reason from the last pull attempt.
     /// Truncated by [`record_pull_error`] to 512 chars to bound row size.
     #[serde(default)]

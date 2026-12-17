@@ -25,8 +25,8 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::state::AppState;
 
@@ -55,9 +55,9 @@ struct UserRow {
     role: String,
     plan: String,
     // `users.created_at` is TIMESTAMPTZ (migration 0010), so it MUST decode into
-    // a tz-aware type — `NaiveDateTime` is a sqlx type mismatch that 500s the
+    // a tz-aware type — `PrimitiveDateTime` is a sqlx type mismatch that 500s the
     // whole endpoint on every call. Found by the 2026-06-20 E2E sweep.
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 // ── Response types ────────────────────────────────────────────────────────────
@@ -231,7 +231,7 @@ fn customer_response(row: UserRow) -> CustomerResponse {
         email: row.email,
         role: row.role,
         plan: row.plan,
-        created_at: row.created_at.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        created_at: crate::time_compat::utc_secs(row.created_at),
     }
 }
 
@@ -285,7 +285,7 @@ async fn export_customers_csv(
                         escape_csv_field(&row.email),
                         escape_csv_field(&row.role),
                         escape_csv_field(&row.plan),
-                        row.created_at.format("%Y-%m-%dT%H:%M:%S"),
+                        crate::time_compat::utc_secs(row.created_at),
                     );
                     yield Ok(axum::body::Bytes::from(line));
                 }

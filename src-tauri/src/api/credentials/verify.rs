@@ -224,7 +224,7 @@ async fn verify_credential_inner(
     //    disjoint, but the recompute call has to match). Version 1 (Pedersen)
     //    rows are retired (ADR-0048 step 8): kept as history, never verified.
     let retired = (row.commitment_version == Some(COMMITMENT_V1)).then_some(COMMITMENT_V1_RETIRED);
-    let issued_unix = row.issued_at.and_utc().timestamp();
+    let issued_unix = row.issued_at.assume_utc().unix_timestamp();
     let stored_c_v2 = if row.commitment_version == Some(SBT_COMMITMENT_V2) {
         row.commitment_hex.as_deref().and_then(parse_hex32_lower)
     } else {
@@ -306,7 +306,7 @@ async fn verify_credential_inner(
         super::pq::verify(
             &row.commit_id,
             Statement::Revoke {
-                revoked_at_unix: revoked_at.and_utc().timestamp(),
+                revoked_at_unix: revoked_at.assume_utc().unix_timestamp(),
             },
             row.revoked_pq_signature.as_deref(),
         )
@@ -343,7 +343,7 @@ async fn verify_credential_inner(
     //     database-tier write cannot extend it without breaking the
     //     signature. Committed rows store `{}` → no expiry (`None`);
     //     malformed values fail closed as expired.
-    let now_unix = chrono::Utc::now().timestamp();
+    let now_unix = crate::time_compat::unix_now();
     let expired = super::types::details_expired(&row.details, now_unix);
     let is_expired = expired == Some(true);
 

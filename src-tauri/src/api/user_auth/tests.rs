@@ -14,9 +14,8 @@ use super::types::{default_expiry, parse_expires};
 fn default_expiry_is_short_window_not_year_2099() {
     let exp_str = default_expiry();
     let parsed = parse_expires(&exp_str).expect("default_expiry must be well-formed");
-    let now = chrono::Utc::now().naive_utc();
-    let delta = parsed.signed_duration_since(now);
-    let days = delta.num_days();
+    let now = crate::time_compat::now_naive_utc();
+    let days = (parsed - now).whole_days();
     assert!(
         (DEFAULT_EXPIRY_DAYS - 1..=DEFAULT_EXPIRY_DAYS + 1).contains(&days),
         "default_expiry should land within ±1 day of DEFAULT_EXPIRY_DAYS \

@@ -356,14 +356,14 @@ async fn external_role_lifecycle_attests_real_sessions_and_tears_down_migrator()
     .execute(&mut *dml)
     .await
     .expect("insert-only replay-cache grant");
-    let nonce_expiry: chrono::NaiveDateTime = sqlx::query_scalar(
+    let nonce_expiry: time::PrimitiveDateTime = sqlx::query_scalar(
         "SELECT expires_at FROM signed_request_nonces \
          WHERE key_id = 'runtime-acl-key' AND nonce = 'runtime-acl-nonce'",
     )
     .fetch_one(&mut *dml)
     .await
     .expect("predicate columns have exact SELECT grants");
-    assert!(nonce_expiry > chrono::Utc::now().naive_utc());
+    assert!(nonce_expiry > olympus_tauri_lib::time_compat::now_naive_utc());
     sqlx::query(
         "DELETE FROM signed_request_nonces \
          WHERE key_id = 'runtime-acl-key' AND nonce = 'runtime-acl-nonce'",
