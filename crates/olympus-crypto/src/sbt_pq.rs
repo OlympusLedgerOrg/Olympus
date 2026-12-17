@@ -8,12 +8,24 @@
 //!
 //! ```text
 //! key_id   = BLAKE3("OLY:SBT:PQ:KEY:V1" || public_key)
-//! issue    = BLAKE3("OLY:SBT:PQ:ISSUE:V1"  || lp(suite) || key_id || commit_id)
-//! revoke   = BLAKE3("OLY:SBT:PQ:REVOKE:V1" || lp(suite) || key_id || commit_id
-//!                   || i64be(revoked_at_unix))
+//! policy   = u8(quorum_required) || u32be(threshold_or_0)
+//!            || u32be(roster_size) || Σ lp(suite) || lp(public_key)
+//! issue    = BLAKE3("OLY:SBT:PQ:ISSUE:V2"  || lp(suite) || key_id || commit_id
+//!                   || policy)
+//! revoke   = BLAKE3("OLY:SBT:PQ:REVOKE:V2" || lp(suite) || key_id || commit_id
+//!                   || i64be(revoked_at_unix) || policy)
 //! approval = BLAKE3("OLY:SBT:QUORUM:V3" || lp(claim_id) || u32be(threshold)
 //!                   || u32be(roster_size) || Σ lp(suite) || lp(public_key))
 //! ```
+//!
+//! The V2 issue/revoke statements bind the credential's quorum policy
+//! (audit M8): whether a quorum is required and, when it is, the exact
+//! threshold and canonical roster. A database write that nulls the quorum
+//! columns to downgrade a quorum credential to single-signer, or grafts a
+//! quorum onto a non-quorum credential, changes the policy the verifier
+//! reconstructs and the issuer signature no longer verifies. The retired
+//! V1 statements bound `commit_id` only and are not accepted anywhere;
+//! there is no legacy fallback (pre-v1 hard cutover).
 //!
 //! `commit_id` and `claim_id` are the credential's raw 32-byte commitment
 //! (`OLY:SBT:V1` or `OLY:SBT:COMMIT:V1`), not its hex form. The issue and
@@ -39,10 +51,15 @@ use thiserror::Error;
 /// Stable wire name of the only suite this format accepts.
 pub const SBT_PQ_SUITE: &str = "slh-dsa-sha2-256s";
 const SBT_PQ_KEY_DOMAIN_V1: &[u8] = b"OLY:SBT:PQ:KEY:V1";
-/// Digest domain and FIPS 205 context of an issuer signature.
+/// Retired issuer-signature domain (bound `commit_id` only, audit M8).
+/// Pinned so the tag is never reused; no signer or verifier accepts it.
 pub const SBT_PQ_ISSUE_DOMAIN_V1: &[u8] = b"OLY:SBT:PQ:ISSUE:V1";
-/// Digest domain and FIPS 205 context of a revocation signature.
+/// Retired revocation-signature domain. See [`SBT_PQ_ISSUE_DOMAIN_V1`].
 pub const SBT_PQ_REVOKE_DOMAIN_V1: &[u8] = b"OLY:SBT:PQ:REVOKE:V1";
+/// Digest domain and FIPS 205 context of an issuer signature.
+pub const SBT_PQ_ISSUE_DOMAIN_V2: &[u8] = b"OLY:SBT:PQ:ISSUE:V2";
+/// Digest domain and FIPS 205 context of a revocation signature.
+pub const SBT_PQ_REVOKE_DOMAIN_V2: &[u8] = b"OLY:SBT:PQ:REVOKE:V2";
 /// Digest domain and FIPS 205 context of a quorum approval (ADR-0048).
 pub const SBT_QUORUM_V3_DOMAIN: &[u8] = b"OLY:SBT:QUORUM:V3";
 /// Largest SBT quorum roster (distinct members) issuance or verification
@@ -70,6 +87,69 @@ pub enum SbtPqVerificationError {
     MalformedSignature,
     #[error("SLH-DSA-SHA2-256s credential signature verification failed")]
     InvalidSignature,
+    #[error("credential quorum policy is outside the quorum bounds")]
+    InvalidQuorumPolicy,
+}
+
+/// The quorum policy an issuer/revoker signature binds (audit M8).
+///
+/// `NotRequired` is signed explicitly (flag 0, threshold 0, empty roster),
+/// never inferred from missing columns at verification time alone: the
+/// verifier reconstructs the policy from the stored row and the signature
+/// must cover exactly that policy, so nulling a quorum credential's
+/// threshold/roster/approvals cannot downgrade it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SbtQuorumPolicy {
+    NotRequired,
+    Required {
+        threshold: u32,
+        roster: Vec<SbtPqPublicKey>,
+    },
+}
+
+impl SbtQuorumPolicy {
+    pub fn quorum_required(&self) -> bool {
+        matches!(self, Self::Required { .. })
+    }
+
+    /// The canonical (sorted, deduplicated) roster; empty when not required.
+    pub fn canonical_roster(&self) -> Vec<SbtPqPublicKey> {
+        match self {
+            Self::NotRequired => Vec::new(),
+            Self::Required { roster, .. } => canonical_roster(roster),
+        }
+    }
+
+    /// Whether this policy is inside the quorum bounds (always true for
+    /// `NotRequired`).
+    pub fn validate(&self) -> Result<(), SbtQuorumV3Error> {
+        self.encode(&mut blake3::Hasher::new())
+    }
+
+    /// Append the policy tail shared by the V2 issue/revoke preimages.
+    /// A required policy outside `2 <= M <= N <= 10` is refused rather
+    /// than hashed, so issuance and verification reject it the same way.
+    fn encode(&self, hasher: &mut blake3::Hasher) -> Result<(), SbtQuorumV3Error> {
+        match self {
+            Self::NotRequired => {
+                hasher.update(&[0u8]);
+                hasher.update(&0u32.to_be_bytes());
+                hasher.update(&0u32.to_be_bytes());
+            }
+            Self::Required { threshold, roster } => {
+                let roster = canonical_roster(roster);
+                check_quorum_bounds(*threshold, roster.len())?;
+                hasher.update(&[1u8]);
+                hasher.update(&threshold.to_be_bytes());
+                hasher.update(&(roster.len() as u32).to_be_bytes());
+                for key in &roster {
+                    hasher.update(&length_prefixed(SBT_PQ_SUITE.as_bytes()));
+                    hasher.update(&length_prefixed(key));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -97,30 +177,41 @@ pub fn sbt_pq_key_id(public_key: &SbtPqPublicKey) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-/// The issuer-signature digest. See the module docs for the preimage.
-pub fn sbt_pq_issue_message(suite: &str, key_id: &[u8; 32], commit_id: &[u8; 32]) -> [u8; 32] {
+/// The V2 issuer-signature digest. See the module docs for the preimage.
+/// The quorum `policy` is part of the signed statement (audit M8).
+pub fn sbt_pq_issue_message(
+    suite: &str,
+    key_id: &[u8; 32],
+    commit_id: &[u8; 32],
+    policy: &SbtQuorumPolicy,
+) -> Result<[u8; 32], SbtQuorumV3Error> {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(SBT_PQ_ISSUE_DOMAIN_V1);
+    hasher.update(SBT_PQ_ISSUE_DOMAIN_V2);
     hasher.update(&length_prefixed(suite.as_bytes()));
     hasher.update(key_id);
     hasher.update(commit_id);
-    *hasher.finalize().as_bytes()
+    policy.encode(&mut hasher)?;
+    Ok(*hasher.finalize().as_bytes())
 }
 
-/// The revocation-signature digest. See the module docs for the preimage.
+/// The V2 revocation-signature digest, binding the same quorum `policy`
+/// as issuance so a revocation cannot be transplanted onto a row whose
+/// policy was altered after issuance.
 pub fn sbt_pq_revoke_message(
     suite: &str,
     key_id: &[u8; 32],
     commit_id: &[u8; 32],
     revoked_at_unix: i64,
-) -> [u8; 32] {
+    policy: &SbtQuorumPolicy,
+) -> Result<[u8; 32], SbtQuorumV3Error> {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(SBT_PQ_REVOKE_DOMAIN_V1);
+    hasher.update(SBT_PQ_REVOKE_DOMAIN_V2);
     hasher.update(&length_prefixed(suite.as_bytes()));
     hasher.update(key_id);
     hasher.update(commit_id);
     hasher.update(&revoked_at_unix.to_be_bytes());
-    *hasher.finalize().as_bytes()
+    policy.encode(&mut hasher)?;
+    Ok(*hasher.finalize().as_bytes())
 }
 
 /// Deduplicate and sort a roster by its encoded entry, as ADR-0048 requires.
@@ -176,22 +267,32 @@ pub fn sbt_quorum_v3_message(
 fn sign(
     key: &SlhDsaSigningKey,
     domain: &[u8],
-    message: impl FnOnce(&[u8; 32]) -> [u8; 32],
+    message: impl FnOnce(&[u8; 32]) -> Result<[u8; 32], SbtQuorumV3Error>,
     randomizer: &[u8; 32],
-) -> Result<SbtPqSignature, SlhDsaSigningError> {
+) -> Result<SbtPqSignature, SbtPqSigningError> {
     let public_key: SbtPqPublicKey = key
         .public_key_bytes()
         .try_into()
         .map_err(|_| SlhDsaSigningError)?;
     let key_id = sbt_pq_key_id(&public_key);
-    let signature = key.sign_hedged(&message(&key_id), domain, randomizer)?;
+    let signature = key.sign_hedged(&message(&key_id)?, domain, randomizer)?;
     Ok(SbtPqSignature { key_id, signature })
+}
+
+/// Signing a policy-bound credential statement failed: the policy is
+/// outside the quorum bounds, or SLH-DSA signing itself failed.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SbtPqSigningError {
+    #[error(transparent)]
+    Policy(#[from] SbtQuorumV3Error),
+    #[error(transparent)]
+    Signing(#[from] SlhDsaSigningError),
 }
 
 fn verify(
     trusted_public_key: &[u8],
     domain: &[u8],
-    message: impl FnOnce(&[u8; 32]) -> [u8; 32],
+    message: impl FnOnce(&[u8; 32]) -> Result<[u8; 32], SbtQuorumV3Error>,
     signed: &SbtPqSignature,
 ) -> Result<(), SbtPqVerificationError> {
     use SbtPqVerificationError::*;
@@ -209,65 +310,75 @@ fn verify(
         .map_err(|_| MalformedPublicKey)?;
     let signature = Signature::<Sha2_256s>::try_from(signed.signature.as_slice())
         .map_err(|_| MalformedSignature)?;
-    key.try_verify_with_context(&message(&signed.key_id), domain, &signature)
+    let message = message(&signed.key_id).map_err(|_| InvalidQuorumPolicy)?;
+    key.try_verify_with_context(&message, domain, &signature)
         .map_err(|_| InvalidSignature)
 }
 
-/// Sign a credential's `commit_id` as its issuer, with the hedged FIPS 205
-/// variant. Supply fresh OS randomness for each call.
+/// Sign a credential's `commit_id` and quorum `policy` as its issuer,
+/// with the hedged FIPS 205 variant. Supply fresh OS randomness per call.
 pub fn sign_sbt_issue(
     key: &SlhDsaSigningKey,
     commit_id: &[u8; 32],
+    policy: &SbtQuorumPolicy,
     randomizer: &[u8; 32],
-) -> Result<SbtPqSignature, SlhDsaSigningError> {
+) -> Result<SbtPqSignature, SbtPqSigningError> {
     sign(
         key,
-        SBT_PQ_ISSUE_DOMAIN_V1,
-        |key_id| sbt_pq_issue_message(SBT_PQ_SUITE, key_id, commit_id),
+        SBT_PQ_ISSUE_DOMAIN_V2,
+        |key_id| sbt_pq_issue_message(SBT_PQ_SUITE, key_id, commit_id, policy),
         randomizer,
     )
 }
 
-/// Verify an issuer signature against the caller's independently pinned key.
+/// Verify an issuer signature over `commit_id` and `policy` against the
+/// caller's independently pinned key. A signature made over any other
+/// policy — including the downgraded non-quorum policy reconstructed
+/// after the quorum columns were nulled — fails.
 pub fn verify_sbt_issue(
     trusted_public_key: &[u8],
     commit_id: &[u8; 32],
+    policy: &SbtQuorumPolicy,
     signed: &SbtPqSignature,
 ) -> Result<(), SbtPqVerificationError> {
     verify(
         trusted_public_key,
-        SBT_PQ_ISSUE_DOMAIN_V1,
-        |key_id| sbt_pq_issue_message(SBT_PQ_SUITE, key_id, commit_id),
+        SBT_PQ_ISSUE_DOMAIN_V2,
+        |key_id| sbt_pq_issue_message(SBT_PQ_SUITE, key_id, commit_id, policy),
         signed,
     )
 }
 
-/// Sign a revocation of `commit_id` at `revoked_at_unix`.
+/// Sign the revocation of `commit_id` at `revoked_at_unix`, binding the
+/// credential's quorum `policy`.
 pub fn sign_sbt_revoke(
     key: &SlhDsaSigningKey,
     commit_id: &[u8; 32],
     revoked_at_unix: i64,
+    policy: &SbtQuorumPolicy,
     randomizer: &[u8; 32],
-) -> Result<SbtPqSignature, SlhDsaSigningError> {
+) -> Result<SbtPqSignature, SbtPqSigningError> {
     sign(
         key,
-        SBT_PQ_REVOKE_DOMAIN_V1,
-        |key_id| sbt_pq_revoke_message(SBT_PQ_SUITE, key_id, commit_id, revoked_at_unix),
+        SBT_PQ_REVOKE_DOMAIN_V2,
+        |key_id| sbt_pq_revoke_message(SBT_PQ_SUITE, key_id, commit_id, revoked_at_unix, policy),
         randomizer,
     )
 }
 
-/// Verify a revocation signature against the caller's independently pinned key.
+/// Verify a revocation signature against the caller's independently
+/// pinned key, over the same `policy` issuance bound.
 pub fn verify_sbt_revoke(
     trusted_public_key: &[u8],
     commit_id: &[u8; 32],
     revoked_at_unix: i64,
+    policy: &SbtQuorumPolicy,
     signed: &SbtPqSignature,
 ) -> Result<(), SbtPqVerificationError> {
     verify(
         trusted_public_key,
-        SBT_PQ_REVOKE_DOMAIN_V1,
-        |key_id| sbt_pq_revoke_message(SBT_PQ_SUITE, key_id, commit_id, revoked_at_unix),
+        SBT_PQ_REVOKE_DOMAIN_V2,
+        |key_id| sbt_pq_revoke_message(SBT_PQ_SUITE, key_id, commit_id, revoked_at_unix, policy),
         signed,
     )
 }
@@ -282,7 +393,10 @@ pub fn sign_sbt_quorum_v3(
     randomizer: &[u8; 32],
 ) -> Result<SbtPqSignature, SbtQuorumV3SigningError> {
     let message = sbt_quorum_v3_message(claim_id, threshold, roster)?;
-    Ok(sign(key, SBT_QUORUM_V3_DOMAIN, |_| message, randomizer)?)
+    sign(key, SBT_QUORUM_V3_DOMAIN, |_| Ok(message), randomizer).map_err(|e| match e {
+        SbtPqSigningError::Signing(e) => SbtQuorumV3SigningError::Signing(e),
+        SbtPqSigningError::Policy(e) => SbtQuorumV3SigningError::Quorum(e),
+    })
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -355,7 +469,7 @@ fn count_quorum_approvals(
         if counted.contains(member) {
             continue;
         }
-        if verify(member, SBT_QUORUM_V3_DOMAIN, |_| message, approval).is_ok() {
+        if verify(member, SBT_QUORUM_V3_DOMAIN, |_| Ok(message), approval).is_ok() {
             counted.insert(*member);
         }
     }
@@ -424,7 +538,7 @@ mod tests {
 
     fn vector() -> Value {
         serde_json::from_str(include_str!(
-            "../../../verifiers/test_vectors/sbt_pq_v1.json"
+            "../../../verifiers/test_vectors/sbt_pq_v2.json"
         ))
         .unwrap()
     }
@@ -443,6 +557,18 @@ mod tests {
 
     fn public(key: &SlhDsaSigningKey) -> SbtPqPublicKey {
         key.public_key_bytes().try_into().unwrap()
+    }
+
+    fn quorum_policy(v: &Value) -> SbtQuorumPolicy {
+        SbtQuorumPolicy::Required {
+            threshold: v["issue_quorum"]["threshold"].as_u64().unwrap() as u32,
+            roster: v["issue_quorum"]["canonical_roster_hex"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|k| bytes(k).try_into().unwrap())
+                .collect(),
+        }
     }
 
     fn signature(value: &Value) -> SbtPqSignature {
@@ -465,48 +591,138 @@ mod tests {
         let randomizer = digest(&v["randomizer_hex"]);
 
         let issue = &v["issue"];
+        assert_eq!(issue["quorum_required"], false);
         assert_eq!(
-            sbt_pq_issue_message(SBT_PQ_SUITE, &key_id, &commit_id),
+            sbt_pq_issue_message(
+                SBT_PQ_SUITE,
+                &key_id,
+                &commit_id,
+                &SbtQuorumPolicy::NotRequired
+            )
+            .unwrap(),
             digest(&issue["digest_hex"])
         );
         let issued = signature(issue);
         assert_eq!(
-            sign_sbt_issue(&issuer, &commit_id, &randomizer).unwrap(),
+            sign_sbt_issue(
+                &issuer,
+                &commit_id,
+                &SbtQuorumPolicy::NotRequired,
+                &randomizer
+            )
+            .unwrap(),
             issued
         );
-        verify_sbt_issue(&pinned, &commit_id, &issued).unwrap();
+        verify_sbt_issue(&pinned, &commit_id, &SbtQuorumPolicy::NotRequired, &issued).unwrap();
+
+        // Audit M8: the quorum-policy issue signature binds threshold+roster.
+        let policy = quorum_policy(&v);
+        let issue_quorum = &v["issue_quorum"];
+        assert_eq!(
+            sbt_pq_issue_message(SBT_PQ_SUITE, &key_id, &commit_id, &policy).unwrap(),
+            digest(&issue_quorum["digest_hex"])
+        );
+        let issued_quorum = signature(issue_quorum);
+        assert_eq!(
+            sign_sbt_issue(&issuer, &commit_id, &policy, &randomizer).unwrap(),
+            issued_quorum
+        );
+        verify_sbt_issue(&pinned, &commit_id, &policy, &issued_quorum).unwrap();
+        // Downgrade: nulling the quorum columns reconstructs NotRequired,
+        // under which the quorum-bound signature must fail.
+        assert_eq!(
+            verify_sbt_issue(
+                &pinned,
+                &commit_id,
+                &SbtQuorumPolicy::NotRequired,
+                &issued_quorum
+            ),
+            Err(SbtPqVerificationError::InvalidSignature)
+        );
+        // Graft: a non-quorum signature must not verify as quorum-required.
+        assert_eq!(
+            verify_sbt_issue(&pinned, &commit_id, &policy, &issued),
+            Err(SbtPqVerificationError::InvalidSignature)
+        );
+        // Threshold and roster tamper each break the issuer signature.
+        let SbtQuorumPolicy::Required { threshold, roster } = &policy else {
+            unreachable!()
+        };
+        for tampered in [
+            SbtQuorumPolicy::Required {
+                threshold: threshold + 1,
+                roster: roster.clone(),
+            },
+            SbtQuorumPolicy::Required {
+                threshold: *threshold,
+                roster: roster[..roster.len() - 1].to_vec(),
+            },
+        ] {
+            assert_eq!(
+                verify_sbt_issue(&pinned, &commit_id, &tampered, &issued_quorum),
+                Err(SbtPqVerificationError::InvalidSignature),
+                "tampered policy {tampered:?} must not verify"
+            );
+        }
+        // An out-of-bounds policy is refused by name, before signature work.
+        let degenerate = SbtQuorumPolicy::Required {
+            threshold: 1,
+            roster: roster.clone(),
+        };
+        assert_eq!(
+            verify_sbt_issue(&pinned, &commit_id, &degenerate, &issued_quorum),
+            Err(SbtPqVerificationError::InvalidQuorumPolicy)
+        );
 
         let revoke = &v["revoke"];
         let at = revoke["revoked_at_unix"].as_i64().unwrap();
         assert_eq!(
-            sbt_pq_revoke_message(SBT_PQ_SUITE, &key_id, &commit_id, at),
+            sbt_pq_revoke_message(SBT_PQ_SUITE, &key_id, &commit_id, at, &policy).unwrap(),
             digest(&revoke["digest_hex"])
         );
         let revoked = signature(revoke);
         assert_eq!(
-            sign_sbt_revoke(&issuer, &commit_id, at, &randomizer).unwrap(),
+            sign_sbt_revoke(&issuer, &commit_id, at, &policy, &randomizer).unwrap(),
             revoked
         );
-        verify_sbt_revoke(&pinned, &commit_id, at, &revoked).unwrap();
+        verify_sbt_revoke(&pinned, &commit_id, at, &policy, &revoked).unwrap();
+        // A revocation signed over the quorum policy does not verify over
+        // the downgraded policy, so policy tamper cannot launder it.
+        assert_eq!(
+            verify_sbt_revoke(
+                &pinned,
+                &commit_id,
+                at,
+                &SbtQuorumPolicy::NotRequired,
+                &revoked
+            ),
+            Err(SbtPqVerificationError::InvalidSignature)
+        );
 
         // Each statement rejects the other's signature: the domains differ.
         assert_eq!(
-            verify_sbt_issue(&pinned, &commit_id, &revoked),
+            verify_sbt_issue(&pinned, &commit_id, &policy, &revoked),
             Err(SbtPqVerificationError::InvalidSignature)
         );
         assert_eq!(
-            verify_sbt_revoke(&pinned, &commit_id, at, &issued),
+            verify_sbt_revoke(
+                &pinned,
+                &commit_id,
+                at,
+                &SbtQuorumPolicy::NotRequired,
+                &issued
+            ),
             Err(SbtPqVerificationError::InvalidSignature)
         );
         // The revocation binds its time and the issue binds its credential.
         assert_eq!(
-            verify_sbt_revoke(&pinned, &commit_id, at + 1, &revoked),
+            verify_sbt_revoke(&pinned, &commit_id, at + 1, &policy, &revoked),
             Err(SbtPqVerificationError::InvalidSignature)
         );
         let mut other = commit_id;
         other[31] ^= 1;
         assert_eq!(
-            verify_sbt_issue(&pinned, &other, &issued),
+            verify_sbt_issue(&pinned, &other, &SbtQuorumPolicy::NotRequired, &issued),
             Err(SbtPqVerificationError::InvalidSignature)
         );
 
@@ -515,55 +731,131 @@ mod tests {
         let mut wrong_pin = pinned.clone();
         wrong_pin[0] ^= 1;
         assert_eq!(
-            verify_sbt_issue(&wrong_pin, &commit_id, &issued),
+            verify_sbt_issue(
+                &wrong_pin,
+                &commit_id,
+                &SbtQuorumPolicy::NotRequired,
+                &issued
+            ),
             Err(SbtPqVerificationError::KeyIdMismatch)
         );
         assert_eq!(
-            verify_sbt_issue(&pinned[1..], &commit_id, &issued),
+            verify_sbt_issue(
+                &pinned[1..],
+                &commit_id,
+                &SbtQuorumPolicy::NotRequired,
+                &issued
+            ),
             Err(SbtPqVerificationError::MalformedPublicKey)
         );
         for length in [0, issued.signature.len() - 1, issued.signature.len() + 1] {
             let mut malformed = issued.clone();
             malformed.signature.resize(length, 0);
             assert_eq!(
-                verify_sbt_issue(&pinned, &commit_id, &malformed),
+                verify_sbt_issue(
+                    &pinned,
+                    &commit_id,
+                    &SbtQuorumPolicy::NotRequired,
+                    &malformed
+                ),
                 Err(SbtPqVerificationError::MalformedSignature)
             );
         }
         let mut flipped = issued.clone();
         flipped.signature[100] ^= 1;
         assert_eq!(
-            verify_sbt_issue(&pinned, &commit_id, &flipped),
+            verify_sbt_issue(&pinned, &commit_id, &SbtQuorumPolicy::NotRequired, &flipped),
             Err(SbtPqVerificationError::InvalidSignature)
         );
     }
 
     #[test]
     fn issue_and_revoke_digests_bind_every_field() {
-        let base = sbt_pq_issue_message(SBT_PQ_SUITE, &[1; 32], &[2; 32]);
+        let none = SbtQuorumPolicy::NotRequired;
+        let required = SbtQuorumPolicy::Required {
+            threshold: 2,
+            roster: vec![[3; 64], [4; 64]],
+        };
+        let base = sbt_pq_issue_message(SBT_PQ_SUITE, &[1; 32], &[2; 32], &none).unwrap();
         assert_ne!(
             base,
-            sbt_pq_issue_message("slh-dsa-sha2-192s", &[1; 32], &[2; 32])
+            sbt_pq_issue_message("slh-dsa-sha2-192s", &[1; 32], &[2; 32], &none).unwrap()
         );
-        assert_ne!(base, sbt_pq_issue_message(SBT_PQ_SUITE, &[9; 32], &[2; 32]));
-        assert_ne!(base, sbt_pq_issue_message(SBT_PQ_SUITE, &[1; 32], &[9; 32]));
-        let revoke = sbt_pq_revoke_message(SBT_PQ_SUITE, &[1; 32], &[2; 32], 7);
+        assert_ne!(
+            base,
+            sbt_pq_issue_message(SBT_PQ_SUITE, &[9; 32], &[2; 32], &none).unwrap()
+        );
+        assert_ne!(
+            base,
+            sbt_pq_issue_message(SBT_PQ_SUITE, &[1; 32], &[9; 32], &none).unwrap()
+        );
+        // The policy tail: required-vs-not, threshold, and roster each bind.
+        let quorum = sbt_pq_issue_message(SBT_PQ_SUITE, &[1; 32], &[2; 32], &required).unwrap();
+        assert_ne!(base, quorum);
+        assert_ne!(
+            quorum,
+            sbt_pq_issue_message(
+                SBT_PQ_SUITE,
+                &[1; 32],
+                &[2; 32],
+                &SbtQuorumPolicy::Required {
+                    threshold: 2,
+                    roster: vec![[3; 64], [5; 64]],
+                },
+            )
+            .unwrap()
+        );
+        // Roster order/duplicates canonicalize, as in the quorum approval.
+        assert_eq!(
+            quorum,
+            sbt_pq_issue_message(
+                SBT_PQ_SUITE,
+                &[1; 32],
+                &[2; 32],
+                &SbtQuorumPolicy::Required {
+                    threshold: 2,
+                    roster: vec![[4; 64], [3; 64], [3; 64]],
+                },
+            )
+            .unwrap()
+        );
+        // Out-of-bounds policies are refused, not hashed.
+        assert_eq!(
+            sbt_pq_issue_message(
+                SBT_PQ_SUITE,
+                &[1; 32],
+                &[2; 32],
+                &SbtQuorumPolicy::Required {
+                    threshold: 1,
+                    roster: vec![[3; 64], [4; 64]],
+                },
+            ),
+            Err(SbtQuorumV3Error::ThresholdOutOfRange {
+                threshold: 1,
+                roster_size: 2
+            })
+        );
+        let revoke = sbt_pq_revoke_message(SBT_PQ_SUITE, &[1; 32], &[2; 32], 7, &none).unwrap();
         assert_ne!(revoke, base);
         assert_ne!(
             revoke,
-            sbt_pq_revoke_message("slh-dsa-sha2-192s", &[1; 32], &[2; 32], 7)
+            sbt_pq_revoke_message("slh-dsa-sha2-192s", &[1; 32], &[2; 32], 7, &none).unwrap()
         );
         assert_ne!(
             revoke,
-            sbt_pq_revoke_message(SBT_PQ_SUITE, &[9; 32], &[2; 32], 7)
+            sbt_pq_revoke_message(SBT_PQ_SUITE, &[9; 32], &[2; 32], 7, &none).unwrap()
         );
         assert_ne!(
             revoke,
-            sbt_pq_revoke_message(SBT_PQ_SUITE, &[1; 32], &[9; 32], 7)
+            sbt_pq_revoke_message(SBT_PQ_SUITE, &[1; 32], &[9; 32], 7, &none).unwrap()
         );
         assert_ne!(
             revoke,
-            sbt_pq_revoke_message(SBT_PQ_SUITE, &[1; 32], &[2; 32], 8)
+            sbt_pq_revoke_message(SBT_PQ_SUITE, &[1; 32], &[2; 32], 8, &none).unwrap()
+        );
+        assert_ne!(
+            revoke,
+            sbt_pq_revoke_message(SBT_PQ_SUITE, &[1; 32], &[2; 32], 7, &required).unwrap()
         );
     }
 
@@ -782,5 +1074,51 @@ mod tests {
         assert_eq!(at_cap.roster_size, 10);
         assert_eq!(at_cap.valid_approvals, 0);
         assert!(!at_cap.accepts());
+    }
+
+    #[test]
+    fn quorum_policy_accessors_and_validate() {
+        let a = [1; 64];
+        let b = [2; 64];
+        let c = [3; 64];
+
+        // quorum_required distinguishes the two variants.
+        assert!(!SbtQuorumPolicy::NotRequired.quorum_required());
+        let required = SbtQuorumPolicy::Required {
+            threshold: 2,
+            roster: vec![c, a, b, a],
+        };
+        assert!(required.quorum_required());
+
+        // canonical_roster is sorted and deduplicated; empty when not required.
+        assert_eq!(
+            SbtQuorumPolicy::NotRequired.canonical_roster(),
+            Vec::<SbtPqPublicKey>::new()
+        );
+        assert_eq!(required.canonical_roster(), vec![a, b, c]);
+
+        // validate accepts in-bound policies and refuses out-of-bound ones
+        // with the same error message construction would.
+        assert_eq!(SbtQuorumPolicy::NotRequired.validate(), Ok(()));
+        assert_eq!(required.validate(), Ok(()));
+        assert_eq!(
+            SbtQuorumPolicy::Required {
+                threshold: 2,
+                roster: vec![a, a],
+            }
+            .validate(),
+            Err(SbtQuorumV3Error::RosterTooSmall(1))
+        );
+        assert_eq!(
+            SbtQuorumPolicy::Required {
+                threshold: 4,
+                roster: vec![a, b, c],
+            }
+            .validate(),
+            Err(SbtQuorumV3Error::ThresholdOutOfRange {
+                threshold: 4,
+                roster_size: 3
+            })
+        );
     }
 }

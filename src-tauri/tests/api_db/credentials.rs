@@ -778,3 +778,146 @@ async fn bootstrap_authority_sbt_carries_a_verifying_slh_dsa_signature() {
     assert_eq!(v["issued_signature_valid"], Value::Bool(true), "{v}");
     assert_eq!(v["valid"], Value::Bool(true), "{v}");
 }
+
+/// Audit M8: the V2 issuer signature binds the quorum policy, so a
+/// database write cannot graft a quorum onto a non-quorum credential,
+/// leave partial quorum columns that read as non-quorum, or half-clear
+/// a revocation back to live. Each tamper is refused with its reason;
+/// restoring the genuine row verifies again (the control).
+#[tokio::test]
+async fn quorum_policy_and_revocation_tamper_fail_closed() {
+    let h = common::boot().await;
+    let issue = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/credentials"),
+        &h.api_key,
+        &json!({
+            "holder_key": holder("m8-policy"),
+            "credential_type": "press",
+            "details": { "role": "journalist" },
+        }),
+    )
+    .await;
+    assert_eq!(issue.status(), 201);
+    let id = issue.json::<Value>().await.expect("JSON")["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let pool = sqlx::PgPool::connect(&h.database_url).await.expect("pool");
+    let verify = || async {
+        common::post_json_with_key(
+            &h.client,
+            &common::url(h, &format!("/credentials/{id}/verify")),
+            &h.api_key,
+            &json!({}),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .expect("JSON")
+    };
+
+    // Genuine non-quorum control.
+    let v = verify().await;
+    assert_eq!(v["valid"], Value::Bool(true), "{v}");
+    assert!(v.get("policy_rejection").is_none(), "{v}");
+
+    // Graft: quorum columns appear on a credential issued non-quorum.
+    // The policy reconstructs, but the issuer signature was made over
+    // the non-quorum policy, so it no longer verifies.
+    sqlx::query(
+        "UPDATE key_credentials
+            SET quorum_threshold = 2,
+                quorum_pq_roster = $1,
+                quorum_pq_approvals = '[]'::jsonb
+          WHERE id = $2",
+    )
+    .bind(json!(["00".repeat(64), "11".repeat(64)]))
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .expect("graft quorum columns");
+    let v = verify().await;
+    assert_eq!(v["valid"], Value::Bool(false), "{v}");
+    assert_eq!(v["issued_signature_valid"], Value::Bool(false), "{v}");
+    assert!(v.get("policy_rejection").is_none(), "{v}");
+
+    // Revocation authenticates the stored policy against the issuer
+    // signature before signing over it: the grafted (well-formed but
+    // never issued) policy is refused and the row stays unrevoked, so a
+    // later restore is not stuck behind a revocation proof that cannot
+    // verify.
+    let refused = common::post_json_with_key(
+        &h.client,
+        &common::url(h, &format!("/credentials/{id}/revoke")),
+        &h.api_key,
+        &json!({}),
+    )
+    .await;
+    assert_eq!(refused.status(), 409);
+    let refused_body: Value = refused.json().await.expect("JSON");
+    assert!(
+        refused_body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("does not verify over its stored quorum policy")),
+        "revoke refused for another reason: {refused_body}"
+    );
+    let still_live: bool = sqlx::query_scalar(
+        "SELECT revoked_at IS NULL AND revoked_pq_signature IS NULL
+           FROM key_credentials WHERE id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .expect("read revocation columns");
+    assert!(still_live);
+
+    // Partial: threshold left, roster/approvals nulled. Refused by name,
+    // never read as the non-quorum policy the signature binds.
+    sqlx::query(
+        "UPDATE key_credentials
+            SET quorum_pq_roster = NULL, quorum_pq_approvals = NULL
+          WHERE id = $1",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .expect("partial quorum columns");
+    let v = verify().await;
+    assert_eq!(v["valid"], Value::Bool(false), "{v}");
+    assert_eq!(v["policy_rejection"], json!("quorum_policy_partial"), "{v}");
+
+    // Restore the genuine row: the control verifies again.
+    sqlx::query("UPDATE key_credentials SET quorum_threshold = NULL WHERE id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .expect("restore non-quorum row");
+    let v = verify().await;
+    assert_eq!(v["valid"], Value::Bool(true), "{v}");
+
+    // Genuine revocation, then half-clear it: timestamp left, signature
+    // nulled. Still revoked, signature invalid, never live.
+    let revoke = common::post_json_with_key(
+        &h.client,
+        &common::url(h, &format!("/credentials/{id}/revoke")),
+        &h.api_key,
+        &json!({}),
+    )
+    .await;
+    assert_eq!(revoke.status(), 200);
+    let v = verify().await;
+    assert_eq!(v["is_revoked"], Value::Bool(true), "{v}");
+    assert_eq!(v["revoked_signature_valid"], Value::Bool(true), "{v}");
+    assert_eq!(v["valid"], Value::Bool(false), "{v}");
+
+    sqlx::query("UPDATE key_credentials SET revoked_pq_signature = NULL WHERE id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .expect("half-clear revocation");
+    let v = verify().await;
+    assert_eq!(v["is_revoked"], Value::Bool(true), "{v}");
+    assert_eq!(v["revoked_signature_valid"], Value::Bool(false), "{v}");
+    assert_eq!(v["valid"], Value::Bool(false), "{v}");
+}

@@ -1,5 +1,6 @@
 //! `POST /credentials/{id}/revoke` — authority-signed revocation: one
-//! SLH-DSA-SHA2-256s signature over `OLY:SBT:PQ:REVOKE:V1` (`super::pq`,
+//! SLH-DSA-SHA2-256s signature over `OLY:SBT:PQ:REVOKE:V2`, binding the
+//! credential's quorum policy as issuance did (audit M8) (`super::pq`,
 //! ADR-0048 step 3).
 
 use axum::{
@@ -42,8 +43,53 @@ pub(super) async fn revoke_credential(
     let commit_id = crate::anchoring::checkpoint_pq::decode_hex::<32>(&row.commit_id, "commit_id")
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
 
+    // The revocation binds the same policy issuance bound, reconstructed
+    // from the stored columns. A row whose policy columns are partial or
+    // malformed already fails verification; refuse to sign a revocation
+    // over a policy nobody issued rather than launder the tamper.
+    let policy = super::pq::policy_from_columns(
+        row.quorum_threshold,
+        row.quorum_pq_roster.as_ref(),
+        row.quorum_pq_approvals.as_ref(),
+    )
+    .map_err(|reason| {
+        err(
+            StatusCode::CONFLICT,
+            &format!("credential quorum policy is not reconstructable: {reason}"),
+        )
+    })?;
+
+    // A well-formed policy is not yet the issued policy: a database write
+    // can substitute one structurally valid policy for another. Authenticate
+    // it against the stored V2 issuer signature before attesting to it, so
+    // a revocation never binds a policy nobody issued (and the guarded
+    // UPDATE below never locks in a proof that cannot verify).
+    //
+    // The refusal applies only while the issuer key is still trusted at
+    // `issued_at`. Once an operator removes a compromised issuer's pin, the
+    // credential already grants nothing here, and refusing would leave the
+    // node unable to record revocation evidence for relying parties that
+    // still resolve that issuer themselves.
+    let issued_at_unix = row.issued_at.assume_utc().unix_timestamp();
+    let issued_wire = row.issued_pq_signature.as_deref();
+    let issued_policy_verifies = super::pq::verify(
+        &row.commit_id,
+        super::pq::Statement::Issue {
+            issued_at_unix,
+            policy: policy.clone(),
+        },
+        issued_wire,
+    );
+    if !issued_policy_verifies && super::pq::key_trusted_to_issue(issued_wire, issued_at_unix) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "credential issuer signature does not verify over its stored quorum policy; \
+             it already fails verification and cannot be revoked",
+        ));
+    }
+
     let revoked_at_unix = crate::time_compat::unix_now();
-    let pq_sig = super::pq::sign_revoke(pq_key, commit_id, revoked_at_unix)
+    let pq_sig = super::pq::sign_revoke(pq_key, commit_id, revoked_at_unix, policy)
         .await
         .map_err(|e| {
             err(

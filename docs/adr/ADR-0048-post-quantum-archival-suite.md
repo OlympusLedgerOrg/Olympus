@@ -680,3 +680,33 @@ against the static pins in `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, with no
 rotation, until the ADR-0041 amendment gives trusted issuers a
 post-quantum key. Trust-list signers remain BJJ until that amendment.
 `docs/sbt-deployment.md` describes the formats.
+
+## Amendment (2026-12-17): credential statements bind the quorum policy (audit M8)
+
+The V1 issue/revoke statements above bound `commit_id` only. Whether a
+quorum was required, its threshold and roster, and whether the credential
+was revoked were read from unsigned row columns, so a database-tier write
+could null `quorum_threshold`/`quorum_pq_roster`/`quorum_pq_approvals` to
+downgrade a quorum credential to single-signer, or clear a revocation.
+Migration 0067's shape CHECK constrained only which columns are present
+together; it authenticated none of them.
+
+Issuance and revocation are now `OLY:SBT:PQ:ISSUE:V2` /
+`OLY:SBT:PQ:REVOKE:V2`, each binding a policy tail
+`u8(quorum_required) || u32be(threshold_or_0) || u32be(roster_size) ||
+Σ lp(suite) || lp(public_key)` over the canonical roster. The non-quorum
+policy is signed explicitly. Partial quorum columns are refused by name
+(`quorum_policy_partial`) and never read as non-quorum in the verify
+endpoint and in scope resolution; the JavaScript and Python offline
+verifiers take no stored columns and instead require the policy as an
+explicit argument, throwing when it is missing. This is a
+hard cutover with no legacy fallback: V1 signatures verify nowhere, and
+the bootstrap authority SBT re-mints when its stored signature does not
+verify as V2. Vectors: `verifiers/test_vectors/sbt_pq_v2.json`.
+
+Residual, stated plainly: clearing *both* revocation columns restores the
+genuine pre-revocation row, and no row-local signature can distinguish
+that rollback from never-revoked. Closing it needs an external monotonic
+anchor for revocation state (for example checkpoint-anchored revocation
+records with anchored absence), which is a separate leg. Half-cleared
+revocations (either column alone) fail closed today.

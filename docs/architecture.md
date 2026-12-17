@@ -403,8 +403,8 @@ invalidates historical proofs.
   The old `OLY:LEAF:V1` marker remains pinned only as a legacy reference
   constant; it is not the live leaf preimage.
 - **Node / empty-leaf / signing domains** stay versioned and disjoint:
-  `OLY:NODE:V1`, `OLY:EMPTY-LEAF:V1`, `OLY:SBT:PQ:ISSUE:V1`,
-  `OLY:SBT:PQ:REVOKE:V1`, `OLY:SBT:QUORUM:V3`,
+  `OLY:NODE:V1`, `OLY:EMPTY-LEAF:V1`, `OLY:SBT:PQ:ISSUE:V2`,
+  `OLY:SBT:PQ:REVOKE:V2`, `OLY:SBT:QUORUM:V3`,
   `OLY:CHECKPOINT:PQ:V1`, `OLY:CHECKPOINT:PQ:KEY:V1`, `OLY:SNAP:LEAF:V1`,
   `OLY:SNAP:NODE:V1`, `OLY:SNAP:ROOT:V3`, `OLY:SNAPSHOT:PERSIST:V2`,
   `OLY:SMT:ROOT:V2`, `OLY:CHECKPOINT_ANCHOR:V3`,

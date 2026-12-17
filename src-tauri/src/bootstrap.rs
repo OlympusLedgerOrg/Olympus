@@ -552,17 +552,80 @@ async fn ensure_system_sbt(
     // ADR-0048 step 3: a row without an SLH-DSA signature (minted before
     // migration 0066) no longer verifies, so it does not count; a fresh one
     // is minted. Step 6: neither does one issued to the retired `bjj:x:y`
-    // holder, which no key resolves any more.
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM key_credentials
-         WHERE issuer = 'olympus:system' AND credential_type = 'authority_sbt'
-           AND holder_key = $1
-           AND sbt_nontransferable = true AND revoked_at IS NULL
-           AND issued_pq_signature IS NOT NULL)",
+    // holder, which no key resolves any more. Audit M8: neither does a
+    // retired V1 (policy-unbound) signature — existence is proven by
+    // verifying the stored signature under this node's key over the
+    // reconstructed policy and recomputed commit_id, not by a non-NULL
+    // column, so the hard cutover re-mints instead of stranding the node
+    // with an authority SBT that grants nothing.
+    #[derive(sqlx::FromRow)]
+    struct ExistingSbt {
+        credential_type: String,
+        issued_at: time::PrimitiveDateTime,
+        commit_id: String,
+        details: serde_json::Value,
+        quorum_threshold: Option<i32>,
+        // Raw JSON, decoded per row below: one retained candidate whose
+        // envelope the strict wire type rejects (the column CHECK allows
+        // extra members) must not fail the whole lookup and block both
+        // the valid candidates and the mint branch.
+        issued_pq_signature: Option<serde_json::Value>,
+        quorum_pq_roster: Option<serde_json::Value>,
+        quorum_pq_approvals: Option<serde_json::Value>,
+    }
+    let existing: Vec<ExistingSbt> = sqlx::query_as(
+        "SELECT credential_type, issued_at, commit_id, details,
+                quorum_threshold, issued_pq_signature,
+                quorum_pq_roster, quorum_pq_approvals
+           FROM key_credentials
+          WHERE issuer = 'olympus:system' AND credential_type = 'authority_sbt'
+            AND holder_key = $1
+            AND sbt_nontransferable = true AND revoked_at IS NULL
+            AND revoked_pq_signature IS NULL
+            AND issued_pq_signature IS NOT NULL",
     )
     .bind(&holder_key)
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await?;
+    let own_public_key = pq_key.public_key_bytes();
+    let exists = existing.iter().any(|row| {
+        let Ok(policy) = crate::api::credentials::pq::policy_from_columns(
+            row.quorum_threshold,
+            row.quorum_pq_roster.as_ref(),
+            row.quorum_pq_approvals.as_ref(),
+        ) else {
+            return false;
+        };
+        // The system SBT is minted non-quorum; a quorum-policy row here
+        // is not the bootstrap credential.
+        if policy.quorum_required() {
+            return false;
+        }
+        let issued_at_unix = row.issued_at.assume_utc().unix_timestamp();
+        let Ok(recomputed) = crate::api::credentials::compute_commit_id(
+            &holder_key,
+            &row.credential_type,
+            issued_at_unix,
+            &row.details,
+        ) else {
+            return false;
+        };
+        if hex::encode(recomputed) != row.commit_id {
+            return false;
+        }
+        let Some(signed) = row
+            .issued_pq_signature
+            .clone()
+            .and_then(|raw| {
+                serde_json::from_value::<crate::api::credentials::pq::CredentialPqWire>(raw).ok()
+            })
+            .and_then(|wire| wire.decode().ok())
+        else {
+            return false;
+        };
+        olympus_crypto::sbt_pq::verify_sbt_issue(&own_public_key, &recomputed, &policy, &signed)
+            .is_ok()
+    });
 
     if exists {
         tracing::info!("bootstrap: authority SBT already exists");
@@ -595,8 +658,13 @@ async fn ensure_system_sbt(
         rand::rngs::OsRng
             .try_fill_bytes(randomizer.as_mut())
             .map_err(|e| sqlx::Error::Protocol(format!("SLH-DSA randomness: {e}")))?;
-        let signed = olympus_crypto::sbt_pq::sign_sbt_issue(pq_key, &commit_id_bytes, &randomizer)
-            .map_err(|e| sqlx::Error::Protocol(format!("SLH-DSA sign failed: {e}")))?;
+        let signed = olympus_crypto::sbt_pq::sign_sbt_issue(
+            pq_key,
+            &commit_id_bytes,
+            &olympus_crypto::sbt_pq::SbtQuorumPolicy::NotRequired,
+            &randomizer,
+        )
+        .map_err(|e| sqlx::Error::Protocol(format!("SLH-DSA sign failed: {e}")))?;
         crate::api::credentials::pq::CredentialPqWire {
             key_id_hex: hex::encode(signed.key_id),
             signature_hex: hex::encode(signed.signature),

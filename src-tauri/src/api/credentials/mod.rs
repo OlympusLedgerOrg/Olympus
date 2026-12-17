@@ -26,8 +26,8 @@
 //! doubles. A stock JCS library therefore does **not** reproduce these bytes;
 //! `crates/olympus-crypto/src/canonical.rs` is authoritative. Key ordering
 //! still never changes the digest. The signature is over an
-//! `OLY:SBT:PQ:ISSUE:V1` digest binding the suite, key ID and commit_id
-//! (`olympus_crypto::sbt_pq`).
+//! `OLY:SBT:PQ:ISSUE:V2` digest binding the suite, key ID, commit_id and
+//! the credential's quorum policy (audit M8; `olympus_crypto::sbt_pq`).
 //!
 //! Routes
 //! ------

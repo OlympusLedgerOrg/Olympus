@@ -718,7 +718,7 @@ Each is the 32-byte BLAKE3 output that the V1 constructors already produce. An a
 ### A1.4 Consumers
 
 - **Runtime trust API (§9).** `issuer_is_active_for` takes a `PqPubKey`. A new lookup, `issuer_for_key_id(class_key_domain, key_id, role, at)`, finds the active entry whose key has the given key ID, for artifacts that name only a key ID. A consumer verifies with the matched entry's key and never with a key carried by the artifact.
-- **SBT issuers.** `CredentialAuthority` and `RevocationAuthority` entries supply the keys for `OLY:SBT:PQ:ISSUE:V1` and `OLY:SBT:PQ:REVOKE:V1`, and `FederationAuthority` entries supply the `OLY:SBT:QUORUM:V3` roster keys. Credentials name the issuer by `OLY:SBT:PQ:KEY:V1` key ID.
+- **SBT issuers.** `CredentialAuthority` and `RevocationAuthority` entries supply the keys for `OLY:SBT:PQ:ISSUE:V2` and `OLY:SBT:PQ:REVOKE:V2`, and `FederationAuthority` entries supply the `OLY:SBT:QUORUM:V3` roster keys. Credentials name the issuer by `OLY:SBT:PQ:KEY:V1` key ID.
 - **Checkpoints.** `CheckpointAuthority` entries supply the `OLY:CHECKPOINT:PQ:V1` keys. A checkpoint names only its key ID, so the verifier uses `issuer_for_key_id`.
 - **Static pins.** Once consumers switch to the resolver (implementation step 6), `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` and `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` become genesis-import material, and `OLYMPUS_BJJ_TRUSTED_ISSUERS_JSON` is deleted rather than imported. Each pin file maps key ID hex to public-key hex, and the importer rejects a pin whose label is not the key ID of its key.
 - **Signer activation (§10).** `previous_pubkey` and `next_pubkey` become `PqPubKey`s. A node activates a signer only if it holds the matching private key.

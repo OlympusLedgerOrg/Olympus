@@ -104,7 +104,11 @@ fn scopes_for_credential_type(credential_type: &str) -> &'static [&'static str] 
 ///       window verifies historically and grants no scopes — and that
 ///       verifies under it, and
 ///   (c) for a quorum credential, carry an OLY:SBT:QUORUM:V3 quorum that is
-///       satisfied and anchored by a trusted issuer.
+///       satisfied and anchored by a trusted issuer, and
+///   (d) carry quorum columns that reconstruct the exact policy its
+///       OLY:SBT:PQ:ISSUE:V2 signature binds (audit M8) — partial columns
+///       are refused, and nulling them breaks the issuer signature in (b)
+///       instead of downgrading the credential to single-signer.
 ///
 /// The holder is the key's account, named by [`sbt_holder_key`] (ADR-0048
 /// step 6); that string is opaque here and is never used to verify
@@ -121,13 +125,15 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
         quorum_threshold: Option<i32>,
         issued_pq_signature:
             Option<sqlx::types::Json<crate::api::credentials::pq::CredentialPqWire>>,
+        revoked_pq_signature:
+            Option<sqlx::types::Json<crate::api::credentials::pq::CredentialPqWire>>,
         quorum_pq_roster: Option<serde_json::Value>,
         quorum_pq_approvals: Option<serde_json::Value>,
     }
 
     let rows: Result<Vec<Row>, _> = sqlx::query_as(
         r#"SELECT credential_type, commit_id, details, issued_at,
-                  quorum_threshold, issued_pq_signature,
+                  quorum_threshold, issued_pq_signature, revoked_pq_signature,
                   quorum_pq_roster, quorum_pq_approvals
              FROM key_credentials
             WHERE holder_key = $1
@@ -189,13 +195,44 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
             continue;
         }
 
-        // (b) The SLH-DSA issuer signature under a trusted key. A row with
-        // no signature, an untrusted or out-of-window key, or a bad
-        // signature grants nothing.
+        // A revocation signature with no revoked_at (the query filters
+        // revoked_at) is still a revoked credential: fail closed rather
+        // than grant scopes on a half-cleared revocation (audit M8).
+        if r.revoked_pq_signature.is_some() {
+            tracing::warn!(
+                "resolve_sbt_scopes: revocation signature present without revoked_at on {} — failing closed",
+                r.credential_type
+            );
+            continue;
+        }
+
+        // (d) The quorum policy reconstructed from the stored columns.
+        // Partial columns grant nothing and are never read as non-quorum.
+        let policy = match crate::api::credentials::pq::policy_from_columns(
+            r.quorum_threshold,
+            r.quorum_pq_roster.as_ref(),
+            r.quorum_pq_approvals.as_ref(),
+        ) {
+            Ok(policy) => policy,
+            Err(reason) => {
+                tracing::warn!(
+                    "resolve_sbt_scopes: quorum policy rejected on {}: {reason}",
+                    r.credential_type
+                );
+                continue;
+            }
+        };
+
+        // (b) The SLH-DSA issuer signature under a trusted key, over the
+        // commit_id and that policy. A row with no signature, an
+        // untrusted or out-of-window key, a bad signature, or a policy
+        // altered after issuance (including nulled quorum columns)
+        // grants nothing.
         if !crate::api::credentials::pq::verify_fresh_issue(
             &r.commit_id,
             issued_at_unix,
             crate::time_compat::unix_now(),
+            &policy,
             r.issued_pq_signature.as_deref(),
         ) {
             tracing::warn!(

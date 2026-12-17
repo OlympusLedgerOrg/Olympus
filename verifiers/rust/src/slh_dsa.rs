@@ -6,7 +6,7 @@
 //! Olympus post-quantum signatures are pure (not pre-hash) SLH-DSA-SHA2-256s
 //! signatures with a fixed FIPS 205 context string per format: credentials and
 //! checkpoints use their statement's digest domain (for example
-//! `OLY:SBT:PQ:ISSUE:V1`, `OLY:CHECKPOINT:PQ:V1`), and the signature envelope
+//! `OLY:SBT:PQ:ISSUE:V2`, `OLY:CHECKPOINT:PQ:V1`), and the signature envelope
 //! uses `OLY:SIGNATURE-ENVELOPE:V3`. Callers pass the context. This module is
 //! the one place this crate checks such a signature; the statement-specific
 //! verifiers (such as [`crate::checkpoint_v6`]) re-derive their message and

@@ -5,7 +5,10 @@
 //!
 //! An issuer is identified by its `OLY:SBT:PQ:KEY:V1` key ID and nothing else
 //! (no Baby Jubjub key). Issuance, revocation and quorum approvals are each one
-//! SLH-DSA signature (`olympus_crypto::sbt_pq`).
+//! SLH-DSA signature (`olympus_crypto::sbt_pq`); the V2 issue/revoke
+//! statements also bind the credential's quorum policy (audit M8), so
+//! the stored threshold/roster cannot be nulled or altered after the
+//! fact without breaking the issuer signature.
 //!
 //! Trusted keys come from `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, a JSON object
 //! keyed by key ID (lowercase hex). A value is either the 128-hex-character
@@ -31,7 +34,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use olympus_crypto::sbt_pq::{self, SbtPqPublicKey, SbtPqSignature};
+use olympus_crypto::sbt_pq::{self, SbtPqPublicKey, SbtPqSignature, SbtQuorumPolicy};
 use olympus_crypto::signature_envelope::{
     SlhDsaSigningKey, SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN, SLH_DSA_SHA2_256S_SIGNATURE_LEN,
 };
@@ -180,25 +183,66 @@ async fn sign_with(
     .map_err(|e| format!("credential signing task: {e}"))?
 }
 
-/// Sign a credential's `commit_id` as its issuer.
+/// Stable rejection: some but not all quorum columns are present, so the
+/// row's policy cannot be reconstructed (audit M8). Never fall back to
+/// treating such a row as non-quorum.
+pub(crate) const POLICY_PARTIAL: &str = "quorum_policy_partial";
+/// Stable rejection: the stored roster is not an array of SLH-DSA keys.
+pub(crate) const POLICY_ROSTER_MALFORMED: &str = "quorum_policy_roster_malformed";
+/// Stable rejection: threshold/roster outside `2 <= M <= N <= 10`.
+pub(crate) const POLICY_OUT_OF_BOUNDS: &str = "quorum_policy_out_of_bounds";
+
+/// Reconstruct the quorum policy a credential row claims, for checking
+/// against the policy its V2 issuer/revoker signature binds (audit M8).
+///
+/// All three quorum columns NULL is the explicitly-signed non-quorum
+/// policy. A threshold plus a well-formed roster is the required policy
+/// (approvals are evidence for it, not part of it, so their absence is a
+/// quorum-satisfaction failure, not a policy failure). Every other shape
+/// — threshold without roster, roster/approvals without threshold — is
+/// refused by name rather than silently read as non-quorum, which is
+/// what let a database write downgrade a quorum credential.
+pub(crate) fn policy_from_columns(
+    threshold: Option<i32>,
+    roster: Option<&serde_json::Value>,
+    approvals: Option<&serde_json::Value>,
+) -> Result<SbtQuorumPolicy, &'static str> {
+    match (threshold, roster, approvals) {
+        (None, None, None) => Ok(SbtQuorumPolicy::NotRequired),
+        (Some(threshold), Some(roster), _) => {
+            let roster = roster_from_json(roster).ok_or(POLICY_ROSTER_MALFORMED)?;
+            let threshold = u32::try_from(threshold).map_err(|_| POLICY_OUT_OF_BOUNDS)?;
+            let policy = SbtQuorumPolicy::Required { threshold, roster };
+            policy.validate().map_err(|_| POLICY_OUT_OF_BOUNDS)?;
+            Ok(policy)
+        }
+        _ => Err(POLICY_PARTIAL),
+    }
+}
+
+/// Sign a credential's `commit_id` and quorum `policy` as its issuer
+/// (OLY:SBT:PQ:ISSUE:V2, audit M8).
 pub(crate) async fn sign_issue(
     key: Arc<SlhDsaSigningKey>,
     commit_id: [u8; 32],
+    policy: SbtQuorumPolicy,
 ) -> Result<CredentialPqWire, String> {
     sign_with(key, move |key, randomizer| {
-        sbt_pq::sign_sbt_issue(key, &commit_id, randomizer).map_err(|e| e.to_string())
+        sbt_pq::sign_sbt_issue(key, &commit_id, &policy, randomizer).map_err(|e| e.to_string())
     })
     .await
 }
 
-/// Sign the revocation of `commit_id` at `revoked_at_unix`.
+/// Sign the revocation of `commit_id` at `revoked_at_unix`, binding the
+/// same quorum `policy` issuance bound (OLY:SBT:PQ:REVOKE:V2).
 pub(crate) async fn sign_revoke(
     key: Arc<SlhDsaSigningKey>,
     commit_id: [u8; 32],
     revoked_at_unix: i64,
+    policy: SbtQuorumPolicy,
 ) -> Result<CredentialPqWire, String> {
     sign_with(key, move |key, randomizer| {
-        sbt_pq::sign_sbt_revoke(key, &commit_id, revoked_at_unix, randomizer)
+        sbt_pq::sign_sbt_revoke(key, &commit_id, revoked_at_unix, &policy, randomizer)
             .map_err(|e| e.to_string())
     })
     .await
@@ -487,10 +531,18 @@ fn may_request_cosign_with_config(
 
 /// Which signature a stored SLH-DSA signature claims to be.
 pub(crate) enum Statement {
-    /// An issuer signature, checked against `CredentialAuthority` at issuance.
-    Issue { issued_at_unix: i64 },
-    /// A revocation, checked against `RevocationAuthority` at revocation.
-    Revoke { revoked_at_unix: i64 },
+    /// An issuer signature over the quorum policy reconstructed from the
+    /// row, checked against `CredentialAuthority` at issuance.
+    Issue {
+        issued_at_unix: i64,
+        policy: SbtQuorumPolicy,
+    },
+    /// A revocation over the same policy, checked against
+    /// `RevocationAuthority` at revocation.
+    Revoke {
+        revoked_at_unix: i64,
+        policy: SbtQuorumPolicy,
+    },
 }
 
 /// Verify a stored credential signature. A missing or malformed signature, an
@@ -541,6 +593,7 @@ pub(crate) fn verify_fresh_issue(
     commit_id_hex: &str,
     issued_at_unix: i64,
     now_unix: i64,
+    policy: &SbtQuorumPolicy,
     wire: Option<&CredentialPqWire>,
 ) -> bool {
     let result = (|| -> Result<(), String> {
@@ -556,7 +609,8 @@ pub(crate) fn verify_fresh_issue(
             issued_at_unix,
             now_unix,
         )?;
-        sbt_pq::verify_sbt_issue(&key.public_key, &commit_id, &signed).map_err(|e| e.to_string())
+        sbt_pq::verify_sbt_issue(&key.public_key, &commit_id, policy, &signed)
+            .map_err(|e| e.to_string())
     })();
     match result {
         Ok(()) => true,
@@ -598,23 +652,29 @@ fn verify_with_config(
         .decode()?;
     let commit_id = decode_hex::<32>(commit_id_hex, "credential commit_id")?;
     match statement {
-        Statement::Issue { issued_at_unix } => {
+        Statement::Issue {
+            issued_at_unix,
+            policy,
+        } => {
             let key = trusted_key(
                 config,
                 &signed.key_id,
                 TrustRole::CredentialAuthority,
                 issued_at_unix,
             )?;
-            sbt_pq::verify_sbt_issue(&key, &commit_id, &signed)
+            sbt_pq::verify_sbt_issue(&key, &commit_id, &policy, &signed)
         }
-        Statement::Revoke { revoked_at_unix } => {
+        Statement::Revoke {
+            revoked_at_unix,
+            policy,
+        } => {
             let key = trusted_key(
                 config,
                 &signed.key_id,
                 TrustRole::RevocationAuthority,
                 revoked_at_unix,
             )?;
-            sbt_pq::verify_sbt_revoke(&key, &commit_id, revoked_at_unix, &signed)
+            sbt_pq::verify_sbt_revoke(&key, &commit_id, revoked_at_unix, &policy, &signed)
         }
     }
     .map_err(|e| e.to_string())
@@ -941,8 +1001,17 @@ mod tests {
         FIXTURE.get_or_init(|| {
             let key = derive_dev_key(&[3; 32]);
             register_local_key(&key);
-            let issued = sbt_pq::sign_sbt_issue(&key, &COMMIT_ID, &[1; 32]).unwrap();
-            let revoked = sbt_pq::sign_sbt_revoke(&key, &COMMIT_ID, 99, &[1; 32]).unwrap();
+            let issued =
+                sbt_pq::sign_sbt_issue(&key, &COMMIT_ID, &SbtQuorumPolicy::NotRequired, &[1; 32])
+                    .unwrap();
+            let revoked = sbt_pq::sign_sbt_revoke(
+                &key,
+                &COMMIT_ID,
+                99,
+                &SbtQuorumPolicy::NotRequired,
+                &[1; 32],
+            )
+            .unwrap();
             (
                 public(&key),
                 CredentialPqWire::encode(issued),
@@ -956,7 +1025,9 @@ mod tests {
         static FIXTURE: OnceLock<(SbtPqPublicKey, CredentialPqWire)> = OnceLock::new();
         FIXTURE.get_or_init(|| {
             let key = derive_dev_key(&[4; 32]);
-            let issued = sbt_pq::sign_sbt_issue(&key, &COMMIT_ID, &[1; 32]).unwrap();
+            let issued =
+                sbt_pq::sign_sbt_issue(&key, &COMMIT_ID, &SbtQuorumPolicy::NotRequired, &[1; 32])
+                    .unwrap();
             (public(&key), CredentialPqWire::encode(issued))
         })
     }
@@ -964,6 +1035,14 @@ mod tests {
     fn issue() -> Statement {
         Statement::Issue {
             issued_at_unix: ISSUED_AT,
+            policy: SbtQuorumPolicy::NotRequired,
+        }
+    }
+
+    fn revoke_at(revoked_at_unix: i64) -> Statement {
+        Statement::Revoke {
+            revoked_at_unix,
+            policy: SbtQuorumPolicy::NotRequired,
         }
     }
 
@@ -987,14 +1066,7 @@ mod tests {
         let (local, issued, revoked) = fixture();
         assert_eq!(local_key_id(), Some(sbt_pq::sbt_pq_key_id(local)));
         check(None, issue(), Some(issued)).unwrap();
-        check(
-            None,
-            Statement::Revoke {
-                revoked_at_unix: 99,
-            },
-            Some(revoked),
-        )
-        .unwrap();
+        check(None, revoke_at(99), Some(revoked)).unwrap();
         // A key nobody pinned is refused by key ID before any signature check.
         let (_, remote_issued) = remote_fixture();
         let unknown = check(None, issue(), Some(remote_issued)).unwrap_err();
@@ -1003,14 +1075,7 @@ mod tests {
         // resolves, and the signature fails over the other digest.
         let replayed = check(None, issue(), Some(revoked)).unwrap_err();
         assert!(replayed.contains("verification failed"), "{replayed}");
-        let moved = check(
-            None,
-            Statement::Revoke {
-                revoked_at_unix: 100,
-            },
-            Some(revoked),
-        )
-        .unwrap_err();
+        let moved = check(None, revoke_at(100), Some(revoked)).unwrap_err();
         assert!(moved.contains("verification failed"), "{moved}");
         let missing = check(None, issue(), None).unwrap_err();
         assert!(missing.contains("no SLH-DSA signature"), "{missing}");
@@ -1338,6 +1403,78 @@ mod tests {
         );
         assert!(!status.accepts());
         assert_eq!(status.rejection, Some(V3_FUTURE_ISSUED));
+    }
+
+    /// Audit M8: policy reconstruction refuses partial quorum columns by
+    /// name, and a signature bound to one policy never verifies under
+    /// another — the downgrade (null the quorum columns) and the graft
+    /// (add them) both fail.
+    #[test]
+    fn quorum_policy_reconstruction_and_binding_fail_closed() {
+        let (local, issued, _) = fixture();
+        let peer = public(&derive_dev_key(&[4; 32]));
+        let roster_json = roster_to_json(&[*local, peer]);
+        let approvals_json = serde_json::json!([]);
+
+        // Genuine shapes.
+        assert_eq!(
+            policy_from_columns(None, None, None),
+            Ok(SbtQuorumPolicy::NotRequired)
+        );
+        let required = policy_from_columns(Some(2), Some(&roster_json), Some(&approvals_json))
+            .expect("genuine quorum policy");
+        assert!(required.quorum_required());
+        // Approvals absent is still the required policy (evidence missing,
+        // not policy missing).
+        assert_eq!(
+            policy_from_columns(Some(2), Some(&roster_json), None),
+            Ok(required.clone())
+        );
+
+        // Partial shapes are refused by name, never read as non-quorum:
+        // threshold nulled but roster/approvals left, roster nulled but
+        // threshold left, approvals grafted onto a non-quorum row.
+        for (threshold, roster, approvals) in [
+            (None, Some(&roster_json), Some(&approvals_json)),
+            (None, Some(&roster_json), None),
+            (None, None, Some(&approvals_json)),
+            (Some(2), None, Some(&approvals_json)),
+            (Some(2), None, None),
+        ] {
+            assert_eq!(
+                policy_from_columns(threshold, roster, approvals),
+                Err(POLICY_PARTIAL),
+                "partial policy ({threshold:?}, roster={}, approvals={}) must be refused",
+                roster.is_some(),
+                approvals.is_some()
+            );
+        }
+        // Malformed roster and out-of-bounds threshold, each by name.
+        assert_eq!(
+            policy_from_columns(Some(2), Some(&serde_json::json!(["zz"])), None),
+            Err(POLICY_ROSTER_MALFORMED)
+        );
+        assert_eq!(
+            policy_from_columns(Some(1), Some(&roster_json), None),
+            Err(POLICY_OUT_OF_BOUNDS)
+        );
+        assert_eq!(
+            policy_from_columns(Some(3), Some(&roster_json), None),
+            Err(POLICY_OUT_OF_BOUNDS)
+        );
+
+        // The non-quorum fixture signature does not verify under the
+        // required policy (graft), with the signature-failure reason.
+        let grafted = check(
+            None,
+            Statement::Issue {
+                issued_at_unix: ISSUED_AT,
+                policy: required,
+            },
+            Some(issued),
+        )
+        .unwrap_err();
+        assert!(grafted.contains("verification failed"), "{grafted}");
     }
 
     #[test]

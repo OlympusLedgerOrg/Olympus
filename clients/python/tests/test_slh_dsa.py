@@ -122,21 +122,56 @@ def test_sbt_pq_shared_vector():
         sbt_pq_key_id,
         sbt_pq_revoke_message,
         SbtQuorumApproval,
+        SbtQuorumPolicy,
         sbt_quorum_v3_message,
         verify_sbt_issue_pq,
         verify_sbt_quorum_v3,
         verify_sbt_revoke_pq,
     )
 
-    v = json.loads(VECTOR_PATH.with_name("sbt_pq_v1.json").read_text(encoding="utf-8"))
+    v = json.loads(VECTOR_PATH.with_name("sbt_pq_v2.json").read_text(encoding="utf-8"))
     key = bytes.fromhex(v["issuer_public_key_hex"])
     key_id = bytes.fromhex(v["issuer_key_id_hex"])
     commit_id = bytes.fromhex(v["commit_id_hex"])
     at = v["revoke"]["revoked_at_unix"]
     assert sbt_pq_key_id(key) == key_id
-    assert sbt_pq_issue_message(key_id, commit_id).hex() == v["issue"]["digest_hex"]
-    assert sbt_pq_revoke_message(key_id, commit_id, at).hex() == v["revoke"]["digest_hex"]
-    assert sbt_pq_revoke_message(key_id, commit_id, at + 1).hex() != v["revoke"]["digest_hex"]
+    # Audit M8: V2 statements bind the quorum policy, stated explicitly.
+    non_quorum = SbtQuorumPolicy.not_required()
+    quorum_policy = SbtQuorumPolicy.required(
+        v["issue_quorum"]["threshold"],
+        [bytes.fromhex(k) for k in v["issue_quorum"]["canonical_roster_hex"]],
+    )
+    assert (
+        sbt_pq_issue_message(key_id, commit_id, non_quorum).hex()
+        == v["issue"]["digest_hex"]
+    )
+    assert (
+        sbt_pq_issue_message(key_id, commit_id, quorum_policy).hex()
+        == v["issue_quorum"]["digest_hex"]
+    )
+    # Downgrade/graft digests differ from both genuine statements.
+    assert (
+        sbt_pq_issue_message(key_id, commit_id, non_quorum).hex()
+        != v["issue_quorum"]["digest_hex"]
+    )
+    assert (
+        sbt_pq_revoke_message(key_id, commit_id, at, quorum_policy).hex()
+        == v["revoke"]["digest_hex"]
+    )
+    assert (
+        sbt_pq_revoke_message(key_id, commit_id, at + 1, quorum_policy).hex()
+        != v["revoke"]["digest_hex"]
+    )
+    assert (
+        sbt_pq_revoke_message(key_id, commit_id, at, non_quorum).hex()
+        != v["revoke"]["digest_hex"]
+    )
+    with pytest.raises(ValueError, match="stated explicitly"):
+        sbt_pq_issue_message(key_id, commit_id, None)
+    with pytest.raises(ValueError, match="outside"):
+        sbt_pq_issue_message(
+            key_id, commit_id, SbtQuorumPolicy.required(1, quorum_policy.roster)
+        )
 
     q = v["quorum"]
     roster = [bytes.fromhex(k) for k in q["canonical_roster_hex"]]
@@ -184,28 +219,71 @@ def test_sbt_pq_shared_vector():
         )
 
     issued = bytes.fromhex(v["issue"]["signature_hex"])
+    issued_quorum = bytes.fromhex(v["issue_quorum"]["signature_hex"])
     revoked = bytes.fromhex(v["revoke"]["signature_hex"])
     # The key-ID guard fires before any backend call. openssl="" is not an
     # absolute path, so reaching the backend raises: the control below shows
     # that, and the guarded call returning False shows it never got there.
     with pytest.raises(ValueError, match="must be absolute"):
-        verify_sbt_issue_pq(key, key_id, issued, commit_id=commit_id, openssl="")
+        verify_sbt_issue_pq(
+            key, key_id, issued, commit_id=commit_id, policy=non_quorum, openssl=""
+        )
     assert not verify_sbt_issue_pq(
-        key, flip_first_byte(key_id), issued, commit_id=commit_id, openssl=""
+        key,
+        flip_first_byte(key_id),
+        issued,
+        commit_id=commit_id,
+        policy=non_quorum,
+        openssl="",
     )
 
     openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
     if not openssl:
         pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
-    assert verify_sbt_issue_pq(key, key_id, issued, commit_id=commit_id, openssl=openssl)
+    assert verify_sbt_issue_pq(
+        key, key_id, issued, commit_id=commit_id, policy=non_quorum, openssl=openssl
+    )
+    assert verify_sbt_issue_pq(
+        key, key_id, issued_quorum, commit_id=commit_id, policy=quorum_policy, openssl=openssl
+    )
+    # Downgrade and graft: each genuine signature fails under the other policy.
+    assert not verify_sbt_issue_pq(
+        key, key_id, issued_quorum, commit_id=commit_id, policy=non_quorum, openssl=openssl
+    )
+    assert not verify_sbt_issue_pq(
+        key, key_id, issued, commit_id=commit_id, policy=quorum_policy, openssl=openssl
+    )
     assert verify_sbt_revoke_pq(
-        key, key_id, revoked, commit_id=commit_id, revoked_at_unix=at, openssl=openssl
+        key,
+        key_id,
+        revoked,
+        commit_id=commit_id,
+        revoked_at_unix=at,
+        policy=quorum_policy,
+        openssl=openssl,
+    )
+    assert not verify_sbt_revoke_pq(
+        key,
+        key_id,
+        revoked,
+        commit_id=commit_id,
+        revoked_at_unix=at,
+        policy=non_quorum,
+        openssl=openssl,
     )
     # The key ID matches below, so only the signature check can reject: the
     # revoke signature is not an issue signature, and its time is bound.
-    assert not verify_sbt_issue_pq(key, key_id, revoked, commit_id=commit_id, openssl=openssl)
+    assert not verify_sbt_issue_pq(
+        key, key_id, revoked, commit_id=commit_id, policy=quorum_policy, openssl=openssl
+    )
     assert not verify_sbt_revoke_pq(
-        key, key_id, revoked, commit_id=commit_id, revoked_at_unix=at + 1, openssl=openssl
+        key,
+        key_id,
+        revoked,
+        commit_id=commit_id,
+        revoked_at_unix=at + 1,
+        policy=quorum_policy,
+        openssl=openssl,
     )
     outcome = verify_sbt_quorum_v3(
         commit_id, q["threshold"], roster, approvals, [issuer], openssl=openssl

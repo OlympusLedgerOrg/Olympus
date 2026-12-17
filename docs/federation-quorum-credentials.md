@@ -67,8 +67,8 @@ digest. Each approval is one SLH-DSA-SHA2-256s signature with
 
 Binding `M` and the roster means neither can be altered after issuance
 without invalidating every approval (audit R3-01). The domain keeps an approval
-disjoint from an issuance signature (`OLY:SBT:PQ:ISSUE:V1`) and a revocation
-signature (`OLY:SBT:PQ:REVOKE:V1`), so a signature made in one role can never
+disjoint from an issuance signature (`OLY:SBT:PQ:ISSUE:V2`) and a revocation
+signature (`OLY:SBT:PQ:REVOKE:V2`), so a signature made in one role can never
 be replayed in another. **Do not build a verifier from a shortened form of this
 preimage**: omitting any field gives a different digest and rejects every valid
 approval.
@@ -80,7 +80,11 @@ approval.
 1. Compute `commit_id` exactly as for a single-issuer credential: over the
    plaintext `details` (`OLY:SBT:V1`), or over the BLAKE3 version 2 commitment
    for `commit: true` rows (`OLY:SBT:COMMIT-BIND:V2`). The issuer's
-   `OLY:SBT:PQ:ISSUE:V1` signature is still produced and stored.
+   `OLY:SBT:PQ:ISSUE:V2` signature is produced after the quorum is built
+   and before the row is stored; it is stored with the quorum columns and
+   binds this credential's quorum policy (threshold and roster, audit M8),
+   so nulling the quorum columns later breaks the issuer signature instead
+   of downgrading the credential.
 2. Assemble the roster from the `federation_authority` pins plus this node,
    and check `2 ≤ M ≤ N ≤ 10`.
 3. The issuing node signs `approval_msg` with its credential key. That
