@@ -25,9 +25,8 @@ pub mod canonical_proof;
 #[cfg(feature = "smt")]
 pub mod smt;
 
-/// ADR-0048 step 4: the BLAKE3 snapshot tree (depth 32, ADR-0050). Consumed by
-/// `checkpoint_v6`, `clients/cli` and `src-tauri` (ingest record evidence, anchoring
-/// and the format-3 checkpoint producer, federation verification, `zk::snapshot`).
+/// ADR-0048 step 4: the BLAKE3 snapshot tree (depth 32, ADR-0050). Consumed by `checkpoint_v6`,
+/// `clients/cli` and `src-tauri` (ingest, anchoring, federation, `zk::snapshot`).
 #[cfg(feature = "snapshot-tree")]
 pub mod snapshot_tree;
 
