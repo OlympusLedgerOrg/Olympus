@@ -199,8 +199,6 @@ pub enum SegmentError {
     TooFewSegments { found: usize, min: usize },
     #[error("leaf computation failed: {0}")]
     LeafComputationFailed(String),
-    #[error("Poseidon error: {0}")]
-    Poseidon(String),
     #[error(
         "object {id} is a structural PDF object ({kind}); redacting it would corrupt \
          the document — a redacted object is replaced with `null`, and a page-tree \

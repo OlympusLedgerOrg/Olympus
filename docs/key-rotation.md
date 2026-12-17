@@ -26,7 +26,7 @@ rotation (per-row pinned keys) and what escrow still buys you.
 | -------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | Development seed (`node_dev_seed`) | Dev/test only: derives the credential and redaction SLH-DSA keys, ingest key and blind secret when unset | Database row (insert-only, migration `0082`); none in production | Not rotated: a new seed comes with a fresh development database |
 | `OLYMPUS_INGEST_SIGNING_KEY`     | Ed25519 ingest signing                                | Env var only; Olympus never persists it — operator escrow in a secret manager is the required durable copy | Manual procedure below                                                            |
-| `OLYMPUS_ANCHOR_SIGN_KEY` (retired) | Was Ed25519 anchoring/receipt signing; **signs nothing** since the PQ-only checkpoint cutover | If set, ignored with a loud startup warning; a pre-cutover `<app-data>/keys/anchor-ed25519.key` is inert, warned about, and never auto-deleted | Unset it; the operator may delete the retired file. The ingest key is never an anchor-signer fallback |
+| `OLYMPUS_ANCHOR_SIGN_KEY` (retired) | Was Ed25519 anchoring/receipt signing; **signs nothing** since the checkpoint PQ cutover | If set, ignored with a loud startup warning; a pre-cutover `<app-data>/keys/anchor-ed25519.key` is inert, warned about, and never auto-deleted | Unset it; the operator may delete the retired file. The ingest key is never an anchor-signer fallback |
 | `OLYMPUS_ADMIN_KEY`              | `x-admin-key` break-glass admin header                                  | Env var                                                                                                    | Restart with new value                                                            |
 | `OLYMPUS_REDACTION_BLIND_SECRET` | Redaction blinding salt                                                 | Env var, or derived from the development seed (dev only)                                                  | **Avoid rotating** — detected + gated via `OLYMPUS_BLIND_SECRET_ROTATION=confirm` (see below) |
 | Ceremony coordinator key         | Signed Groth16 ceremony manifests (retired, ADR-0045)                   | Offline, operator-held                                                                                     | No longer gates anything; bound or delete its issuer entry                        |
@@ -92,7 +92,7 @@ Set the new `OLYMPUS_INGEST_SIGNING_KEY` and restart. Consequences to handle:
   and still archive old keys out-of-band as a durability backstop.
 - **Anchoring:** unaffected by ingest rotation. Desktop first-operator setup provisions only
   the checkpoint PQ key under `<app-data>/keys/` (0600, no overwrite) when no environment key
-  is configured. There is no Ed25519 anchor signer any more (PQ-only cutover): new checkpoints
+  is configured. There is no Ed25519 anchor signer any more (checkpoint PQ cutover; Olympus is not PQ-only overall): new checkpoints
   write NULL Ed25519 columns, `OLYMPUS_ANCHOR_SIGN_KEY` is ignored with a loud warning, a
   pre-cutover `anchor-ed25519.key` is inert and never auto-deleted, and the ingest key never
   falls back as an anchor signer. Rekor submission is likewise off: no dedicated Rekor signing
@@ -112,7 +112,7 @@ enforcement is a separate factor and is unaffected.
 
 ## Avoid rotating `OLYMPUS_REDACTION_BLIND_SECRET`
 
-This value is a deterministic salt, not a signing key: the per-object Pedersen blinding for
+This value is a deterministic salt, not a signing key: the per-object redaction blinding (BLAKE3 hiding leaves, ADR-0048; Pedersen commitments are retired) for
 every object-level redaction is derived from `(secret, content_hash, obj_id)`
 (`state::resolve_redaction_blind_secret`), so it must reproduce byte-identically across restarts
 and re-ingests. **Rotating it makes every blinding computed under the prior secret permanently

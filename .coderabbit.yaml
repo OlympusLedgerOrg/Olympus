@@ -53,11 +53,15 @@ reviews:
   path_instructions:
     - path: "src-tauri/src/zk/**"
       instructions: |
-        Cryptographic hot path. Flag any change that:
-        - Touches field/curve encoding (`from_*_mod_order`, `Fr::MODULUS`,
-          BN254 / BJJ subgroup checks).
+        Cryptographic hot path (BLAKE3 snapshot tree, redaction hiding
+        leaves, RISC Zero receipt verification; Baby Jubjub/Poseidon/
+        Pedersen were retired by ADR-0048 step 8). Flag any change that:
+        - Reintroduces Baby Jubjub, Poseidon or Pedersen computation, or
+          weakens the BN254 scalar range check on wire-format
+          field-element encodings (e.g. redaction `recipient_id`).
         - Adds or removes a domain prefix (`OLY:*:V*`) or changes its bytes.
-        - Skips subgroup membership / R8 / pubkey-on-curve checks.
+        - Accepts a retired artifact (Poseidon-era snapshot, V3 redaction,
+          bundle v8 or older) instead of refusing it by name.
         - Uses `assert!` (vs `debug_assert!` or `Result`) on values that can
           cross a trust boundary (API handler, verifier path, IPC).
         - Reintroduces a Groth16 prover or verifier, or an `ark-groth16` /
@@ -74,8 +78,9 @@ reviews:
           is load-bearing (R6-L1 collision class); do NOT downgrade to
           `debug_assert!`.
         - SMT shard-domain binding (cross-shard replay protection).
-        - Snapshot verifier signing payload format (must be byte-identical
-          to `src-tauri/src/zk/snapshot.rs::signing_payload`).
+        - Checkpoint/snapshot signing payload format (`checkpoint_v6`
+          digests must stay byte-identical across the Rust/JS/Python
+          verifiers; bundle v9 has no Ed25519 leg).
         - Any new `from_*_mod_order` use that doesn't first reject values
           `>= modulus` (audit M-3 pattern).
     - path: "src-tauri/src/api/middleware/auth.rs"
@@ -88,13 +93,17 @@ reviews:
           only authorized derivation.
     - path: "src-tauri/src/api/credentials/**"
       instructions: |
-        SBT issuance + verification. Flag any change that:
-        - Calls `from_*_mod_order` without rejecting overlarge inputs
-          (audit M-3); `parse_fr_decimal` is the choke point.
-        - Skips `validate_signature_r8` or `validate_pubkey_subgroup` before
-          `verify_signature`.
-        - Accepts stored Pedersen commitment coordinates without reconstructing
-          the BJJ point and running the subgroup check.
+        SBT issuance + verification (SLH-DSA only, ADR-0048 step 3;
+        Baby Jubjub signs no credential). Flag any change that:
+        - Resolves an issuer key from the credential row instead of trust
+          pins (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`) or this node's own
+          key, or skips the role/validity-window check at
+          `issued_at`/`revoked_at`.
+        - Verifies a Pedersen commitment-version-1 row as valid (retired
+          history; it must never verify) or accepts a commitment that
+          does not recompute to the signed `commit_id`.
+        - Weakens quorum roster/threshold binding or counts approvals
+          from outside the pinned roster.
     - path: "src-tauri/src/api/user_auth/**"
       instructions: |
         User auth + API key issuance. Flag any change that:
@@ -102,14 +111,16 @@ reviews:
           90 days; audit L-7).
         - Logs raw API key material — only `key_id` may appear in logs.
         - Bypasses `validate_scopes` or the SELF_SERVICE / PRIVILEGED split.
-    - path: "src-tauri/src/api/trusted_issuers.rs"
+    - path: "src-tauri/src/trust/**"
       instructions: |
-        BJJ trust boundary. Flag any change that:
+        SLH-DSA trust boundary (credential/checkpoint key pins; there is
+        no Baby Jubjub authority key). Flag any change that:
         - Broadens issuer trust without an explicit role and validity-window check.
         - Re-introduces a bootstrap key outside the resolved/versioned trust state.
-        - Changes coordinate parsing, deduplication, or `TrustedIssuer::covers`
+        - Changes key-ID derivation, deduplication, or validity-window
           semantics without fail-closed tests.
-        - Accepts malformed, overlarge, off-curve, or wrong-subgroup public keys.
+        - Accepts a pin whose label is not its key's ID, or a malformed
+          SLH-DSA public key.
     - path: "src-tauri/src/quorum/**"
       instructions: |
         Domain-separated M-of-N verification. Flag any change that:
@@ -139,24 +150,26 @@ reviews:
         module header on `federation/mod.rs` and the per-finding fixes in
         `verify.rs`, `gossip.rs`, `api.rs`, and `auth.rs::resolve_sbt_scopes`.
         Flag any change that regresses one of those invariants:
-        - SBT scope derivation MUST verify the issuer signature against
-          `state.bjj_trusted_issuers` via `verify_signature` (H-7); a row
-          without populated `issuer_pubkey_*` / `issued_sig_*` MUST grant
-          no scopes.
-        - Authority SBT bootstrap MUST insert the row with a populated
-          BJJ-EdDSA signature; never re-introduce NULL signature columns (H-8).
+        - SBT scope derivation MUST SLH-DSA-verify the issuer signature
+          against trust pins resolved by key ID, never a key read from
+          the row (H-7); an unsigned or untrusted row MUST grant no scopes.
+        - Authority SBT bootstrap MUST insert the row self-signed with
+          the credential SLH-DSA key; never re-introduce an unsigned
+          authority row (H-8).
         - Every federation admin handler MUST gate on `AuthenticatedKey` +
           `admin` scope via `require_admin` (H-10); never expose a Tor route
           without that gate.
-        - `verify::verify_and_store` is the only sanctioned path to ingest
-          a peer checkpoint — it MUST run signature verification AND
-          `verify_checkpoint_proof` BEFORE persisting (H-11 / M-5). Null /
-          placeholder proofs MUST be hard-rejected.
-        - `auto_block_equivocators` defaults to FALSE (H-12 / F-3); any
-          equivocation-driven block MUST gate on verified signatures from
-          BOTH conflicting checkpoints.
-        - Gossip verifier dispatch MUST NOT silently fall back to a different
-          circuit's verifier on mismatch (H-5); reject the checkpoint instead.
+        - A peer checkpoint is stored only if it verifies under the
+          SLH-DSA key pinned for that peer at registration, with its
+          append/consistency witness checked before promotion to
+          `anchored_accepted` (H-11 / M-5). Null / placeholder proofs
+          MUST be hard-rejected; wire v6 and older are refused by name.
+        - Equivocation auto-block is default-on for proven equivocation
+          only (`OLYMPUS_FEDERATION_AUTO_BLOCK=0` opts out; H-12 / F-3);
+          any equivocation-driven block MUST gate on verified signatures
+          from BOTH conflicting checkpoints.
+        - Gossip verification MUST NOT silently fall back to a weaker
+          check on mismatch (H-5); quarantine or reject instead.
         Also flag: any direct `reqwest::Client::new()` (use the pool on
         `AppState`), any new admin route added outside the `require_admin`
         gate, and any change that loosens the trusted-issuer set check
@@ -170,7 +183,7 @@ reviews:
       instructions: |
         sqlx migrations applied at Tauri startup. Flag any:
         - `DROP COLUMN` on a column that holds attested data (`content_hash`,
-          `snapshot_*`, `commit_id`, BJJ pubkey fields).
+          `snapshot_*`, `commit_id`, historical BJJ pubkey/signature fields).
         - Migration that reorders existing rows or modifies historical data.
         - Missing `IF NOT EXISTS` / `IF EXISTS` on idempotent statements.
     - path: ".github/workflows/**"
@@ -249,7 +262,7 @@ reviews:
         Apply when the PR changes a security boundary. Concretely: anything
         under src-tauri/src/api/middleware/, src-tauri/src/quorum/,
         src-tauri/src/federation/, src-tauri/src/zk/, crates/olympus-crypto/,
-        or src-tauri/src/api/{credentials,keys,trusted_issuers}. Also apply
+        or src-tauri/src/api/{credentials,keys} or src-tauri/src/trust/. Also apply
         for any change to an OLY:*:V* domain prefix, an SBT scope mapping, an
         auth or admin gate, a fail-closed default, or a dependency bump that
         resolves a RUSTSEC / GHSA advisory.
@@ -376,7 +389,8 @@ reviews:
 
           Separately, flag as a security-policy change (not a refactor) any
           migration that DROPs a column holding attested data (content_hash,
-          snapshot_*, commit_id, BJJ pubkey fields), reorders or rewrites
+          snapshot_*, commit_id, historical BJJ pubkey/signature fields),
+          reorders or rewrites
           historical rows, or omits IF NOT EXISTS / IF EXISTS on a statement
           that should be idempotent.
 
@@ -644,10 +658,10 @@ code_generation:
       - path: "src-tauri/src/zk/**"
         instructions: |
           Tests are colocated under `#[cfg(test)] mod tests`. For signature or
-          Poseidon changes, add a round-trip test using a deterministic
-          private key and a known message; assert via the iden3 reference
-          verifier as the oracle. Avoid live RISC Zero proving in unit tests:
-          it is slow and feature-gated.
+          snapshot/redaction changes, add a round-trip test using a
+          deterministic key and a known message, plus a refusal test for
+          retired Baby Jubjub/Poseidon/Pedersen artifacts. Avoid live
+          RISC Zero proving in unit tests: it is slow and feature-gated.
       - path: "src-tauri/src/api/**"
         instructions: |
           For handler-shape changes, prefer testing the pure helpers

@@ -148,10 +148,6 @@ tokio = { version = "1", features = [
 ] }
 parking_lot = "0.12"
 
-# ── BN254 field arithmetic (in-process) ────────────────────────────────
-# All ark-* pinned to 0.6.x to match the workspace root.
-ark-bn254 = "=0.6.0"
-ark-ff = "=0.6.0"
 # Canonicalization receipts execute the exact Rust JCS/NFC/decimal parser in a
 # RISC Zero guest. `disable-dev-mode` is mandatory: production verification
 # must never honor RISC0_DEV_MODE or fake receipts.
@@ -227,7 +223,7 @@ scrypt = "0.12"
 subtle = "2" # constant-time comparison for password verify
 rand = "0.8" # CSPRNG for salts / raw key material
 # Audit L-21: this crate "owns" rand_core 0.6.4 (pulled transitively via
-# `rand = "0.8"` and `ark-* = 0.6`). The lockfile lists additional
+# `rand = "0.8"`). The lockfile lists additional
 # rand_core versions (0.3.1, 0.4.2, 0.9.5, 0.10.1) brought in by
 # unrelated transitive deps (`getrandom`, tor stack, etc). Rust's
 # coherence rules keep the types disjoint across semver-incompatible

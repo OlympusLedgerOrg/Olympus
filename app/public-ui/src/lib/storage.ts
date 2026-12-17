@@ -94,10 +94,6 @@ export function clearRecentVerifications(): void {
 //      that needs the user to revisit Olympus to harvest the key from
 //      memory is meaningfully harder to land than one that reads
 //      `localStorage["olympus_api_key"]` opportunistically.
-//   4. The unified BJJ↔API-key design (PR #945) still applies: the API
-//      key is derived from the BJJ private key. The BJJ key is never
-//      stored in the webview at all (only ever surfaced once at
-//      bootstrap via the InitialSecretsModal).
 //
 // All access to these two secrets MUST go through the helpers below.
 // `InitialSecretsModal.tsx` only writes to `localStorage` for the

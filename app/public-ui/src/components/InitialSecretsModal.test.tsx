@@ -25,7 +25,6 @@ const mockedSetStoredApiKey = vi.mocked(setStoredApiKey);
 const mockedInvoke = vi.mocked(tauriInvoke);
 
 const VALID_KEY = "oly_" + "a".repeat(64);
-const VALID_BJJ = "bd1942d22f73d4230163e4c0d7cbf7427db1efad7995a3b84f66756915814b61";
 
 beforeEach(() => {
   localStorage.clear();
@@ -57,7 +56,6 @@ describe("<InitialSecretsModal>", () => {
     localStorage.setItem("olympus_initial_secrets_seen", new Date().toISOString());
     mockedInvoke.mockResolvedValue({
       system_api_key: VALID_KEY,
-      bjj_authority_key_hex: VALID_BJJ,
     });
     const { container } = render(<InitialSecretsModal />);
     await new Promise((r) => setTimeout(r, 0));
@@ -72,60 +70,57 @@ describe("<InitialSecretsModal>", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("renders both secrets when take_initial_secrets returns a payload", async () => {
+  it("renders the system API key when take_initial_secrets returns a payload", async () => {
     mockedInvoke.mockResolvedValue({
       system_api_key: VALID_KEY,
-      bjj_authority_key_hex: VALID_BJJ,
     });
     render(<InitialSecretsModal />);
     expect(await screen.findByText(/FIRST LAUNCH/i)).toBeInTheDocument();
     expect(screen.getByText(VALID_KEY)).toBeInTheDocument();
-    expect(screen.getByText(VALID_BJJ)).toBeInTheDocument();
     expect(screen.getByText("SYSTEM API KEY (NON-ADMIN)")).toBeInTheDocument();
+    // No retired BJJ authority-key section (audit M2): the backend emits
+    // only system_api_key and OLYMPUS_BJJ_AUTHORITY_KEY is ignored.
+    expect(screen.queryByText(/BJJ|OLYMPUS_BJJ_AUTHORITY_KEY/i)).not.toBeInTheDocument();
     expect(mockedSetStoredAdminKey).not.toHaveBeenCalled();
     expect(mockedSetStoredApiKey).toHaveBeenCalledWith(VALID_KEY);
   });
 
-  it("renders only the BJJ section when the API key is null", async () => {
+  it("renders nothing when the API key is null", async () => {
     mockedInvoke.mockResolvedValue({
       system_api_key: null,
-      bjj_authority_key_hex: VALID_BJJ,
     });
-    render(<InitialSecretsModal />);
-    expect(await screen.findByText(VALID_BJJ)).toBeInTheDocument();
-    expect(screen.queryByText(/SYSTEM API KEY/i)).not.toBeInTheDocument();
+    const { container } = render(<InitialSecretsModal />);
+    await waitFor(() => expect(mockedInvoke).toHaveBeenCalledWith("take_initial_secrets"));
+    expect(container).toBeEmptyDOMElement();
   });
 
-  it("dismiss button is disabled until both keys are copied or manualAck is checked", async () => {
+  it("dismiss button is disabled until the key is copied or manualAck is checked", async () => {
     mockedInvoke.mockResolvedValue({
       system_api_key: VALID_KEY,
-      bjj_authority_key_hex: VALID_BJJ,
     });
     render(<InitialSecretsModal />);
     await screen.findByText(/FIRST LAUNCH/i);
-    expect(screen.getByRole("button", { name: /COPY KEYS TO ENABLE/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /COPY KEY TO ENABLE/i })).toBeDisabled();
   });
 
   it("ticking the manual-ack checkbox unblocks the dismiss button", async () => {
     mockedInvoke.mockResolvedValue({
       system_api_key: VALID_KEY,
-      bjj_authority_key_hex: VALID_BJJ,
     });
     render(<InitialSecretsModal />);
     await screen.findByText(/FIRST LAUNCH/i);
     await userEvent.click(screen.getByRole("checkbox"));
-    expect(screen.getByRole("button", { name: /I'VE SAVED BOTH KEYS/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /I'VE SAVED THE KEY/i })).toBeEnabled();
   });
 
   it("dismiss writes the acknowledgement timestamp and unmounts the dialog", async () => {
     mockedInvoke.mockResolvedValue({
       system_api_key: VALID_KEY,
-      bjj_authority_key_hex: VALID_BJJ,
     });
     render(<InitialSecretsModal />);
     await screen.findByText(/FIRST LAUNCH/i);
     await userEvent.click(screen.getByRole("checkbox"));
-    await userEvent.click(screen.getByRole("button", { name: /I'VE SAVED BOTH KEYS/i }));
+    await userEvent.click(screen.getByRole("button", { name: /I'VE SAVED THE KEY/i }));
 
     expect(localStorage.getItem("olympus_initial_secrets_seen")).not.toBeNull();
     // unmount is timeout-driven (200ms in source); wait for it.
@@ -134,21 +129,18 @@ describe("<InitialSecretsModal>", () => {
     });
   });
 
-  it("the COPY API-key button writes to clipboard and the dismiss path enables if the BJJ side is also satisfied", async () => {
+  it("the COPY API-key button writes to clipboard and enables the dismiss path", async () => {
     mockedInvoke.mockResolvedValue({
       system_api_key: VALID_KEY,
-      bjj_authority_key_hex: VALID_BJJ,
     });
     render(<InitialSecretsModal />);
     await screen.findByText(/FIRST LAUNCH/i);
 
     const copyButtons = screen.getAllByRole("button", { name: /^COPY$/i });
-    expect(copyButtons.length).toBeGreaterThanOrEqual(2);
+    expect(copyButtons).toHaveLength(1);
     await userEvent.click(copyButtons[0]);
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(VALID_KEY);
-    await userEvent.click(copyButtons[1]);
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(VALID_BJJ);
 
-    expect(await screen.findByRole("button", { name: /I'VE SAVED BOTH KEYS/i })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: /I'VE SAVED THE KEY/i })).toBeEnabled();
   });
 });

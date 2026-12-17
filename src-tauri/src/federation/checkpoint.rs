@@ -290,10 +290,6 @@ impl PeerCheckpoint {
     }
 }
 
-/// Kept for `cosign.rs`, which still renders BJJ field elements until the
-/// Baby Jubjub removal.
-pub use crate::zk::proof::fr_to_decimal;
-
 fn hash(s: &str, field: &'static str) -> Result<Hash32, String> {
     crate::anchoring::checkpoint_pq::decode_hex::<32>(s, field)
 }

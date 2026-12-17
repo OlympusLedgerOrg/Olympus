@@ -17,8 +17,8 @@ fn shuffle3012(self) -> Self { unimplemented!() }
 The generic path is the one selected on **aarch64** (Apple Silicon). Olympus's
 former `babyjubjub-permissive` crate used `blake-hash` (the original
 BLAKE-512), which drives ppv-lite86's `u64x4` lane shuffles. So on Apple
-Silicon, any BLAKE-512 call — including **Baby Jubjub key derivation and EdDSA
-signing** — panicked with `not implemented`. On x86 the SIMD path is used and the bug is never reached,
+Silicon, any BLAKE-512 call — including the then-live **Baby Jubjub key derivation and EdDSA
+signing** (retired by ADR-0048) — panicked with `not implemented`. On x86 the SIMD path is used and the bug is never reached,
 which is why it went unnoticed (all development/CI was x86 until macОС CI was
 added).
 

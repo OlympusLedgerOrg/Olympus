@@ -30,7 +30,7 @@ Quality tooling across both halves: `cargo nextest`, `cargo test --doc`,
 
 ```text
 Rust       → Tauri app, Axum HTTP server, cryptographic hot path: BLAKE3,
-             Ed25519, Poseidon, SMT, canonicalization, embedded PostgreSQL,
+             Ed25519, SLH-DSA, SMT, canonicalization, embedded PostgreSQL,
              all DB operations, SBT issue/verify/revoke, anchoring
              (RFC 3161 / Sigstore Rekor / OpenTimestamps), federation
              (Tor hidden service + checkpoint gossip).
@@ -130,7 +130,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 | Primitive | Where used |
 |-----------|-----------|
 | BLAKE3 (domain-separated) | All ledger hashing, CD-HS-ST leaf/node hashes, global keys |
-| Ed25519 (ed25519-dalek) | Shard header signing, checkpoint roots |
+| Ed25519 (ed25519-dalek) | Signed admin requests, dataset headers (the CLI is Ed25519-only), the persistent ingest key, signature-envelope/hybrid suites, Tor onion identity, RFC 3161 CMS algorithm recognition, and historical redaction V4 verification. It does not sign checkpoint evidence (SLH-DSA; bundle v9 has no Ed25519 leg). ML-DSA is not implemented, so Olympus is not PQ-only |
 | SLH-DSA-SHA2-256s (FIPS 205) | The one signature on every checkpoint (ADR-0048 step 4); federation co-signatures and persistence-challenge answers by the same checkpoint key; credential signatures under a separate key (ADR-0048 step 3) |
 | BN254 scalar field (arkworks) | Range checks on decimal field-element encodings that wire formats still carry, such as the redaction `recipient_id`. Baby Jubjub, Pedersen and Poseidon were retired in ADR-0048 step 8, and no code computes them. The persistence-challenge digest still binds a legacy `poseidon_root` decimal string as opaque ASCII |
 | RISC Zero 3.1.0 | Fixed-image canonicalization receipt, composed with a signed BLAKE3 SMT membership proof as `canonicalization_receipt_inclusion` (ADR-0045) |
@@ -150,8 +150,8 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 │   ├── src/lib.rs                  shared lib for tests
 │   ├── src/server/mod.rs           Axum router wiring
 │   ├── src/api/                    HTTP route handlers (see below)
-│   ├── src/api/middleware/auth.rs  AuthenticatedKey, RateLimit, BJJ-derived API keys, SBT-scope resolver
-│   ├── src/state.rs                AppState (DB pool, BJJ keys, proofs_dir, rate limiters)
+│   ├── src/api/middleware/auth.rs  AuthenticatedKey, RateLimit, API-key auth, SBT-scope resolver
+│   ├── src/state.rs                AppState (DB pool, key/trust state, proofs_dir, rate limiters)
 │   ├── src/bootstrap.rs            first-launch: keys, authority SBT, system user
 │   ├── src/integrity/              file-level integrity helpers
 │   ├── src/zk/                     receipt verification, BLAKE3 snapshot tree, redaction
@@ -164,7 +164,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 ├── clients/cli/                    standalone `olympus` dataset-manifest CLI
 ├── clients/python/                 verify-only Python SDK (`olympus-manifest`)
 ├── pg-embed-local/                 pg_embed fork with workspace-local patches
-├── migrations/                     sqlx migrations (0001 … 0052)
+├── migrations/                     sqlx migrations (0001 … 0082)
 ├── proofs/
 │   └── zkvm/                       pinned RISC Zero canonicalization guest + build script
 └── verifiers/
@@ -214,9 +214,10 @@ Two-tier auth, all in [`src-tauri/src/api/middleware/auth.rs`](../src-tauri/src/
    scope set is the **union** of:
    - the legacy `api_keys.scopes` column (fallback for system-bootstrap
      and any pre-#945 row), plus
-   - scopes derived from active SBTs the holder owns, joined via
-     `holder_key = "bjj:{x}:{y}"` against the new
-     `api_keys.bjj_pubkey_x/y` columns from PR #945.
+   - scopes derived from active SBTs the holder owns. Only a key minted
+     as an SBT holder (the bootstrap system key and admin-minted keys,
+     `api_keys.sbt_holder`) reads its account's credentials, joined via
+     `holder_key = "user:{user_id}"` (migration `0078`).
 
 Mapping `credential_type → scopes` is hardcoded in
 `scopes_for_credential_type` and **fail-closed**: unknown types grant
@@ -235,32 +236,28 @@ To make the mapping runtime-configurable, promote it to `AppState` and
 load from a signed manifest — but the current shape treats it as
 federation security policy, not config.
 
-## The unified-key story
+## API keys (epoch 2)
 
-Before v0.9.0 there were two parallel secrets per identity: an opaque
-API key (hash persisted) and a Baby Jubjub private key (only the pubkey
-persisted). In v0.9.0 they were unified:
-
-```text
-api_key = "oly_" || hex(BLAKE3("OLY:APIKEY:V1" || bjj_priv))
-```
-
-Holders manage one secret (the BJJ private key). The API key is a
-one-way derivation, so leaking the API key cannot reveal the BJJ key.
-Holders who keep the BJJ key can re-derive the API key losslessly.
-
-Migration `0028_api_keys_bjj_pubkey.sql` adds `bjj_pubkey_x/y` to
-`api_keys` so the server can pivot from an authenticated API key to the
-holder's BJJ identity — which is the join key into `key_credentials`
-for SBT-scope resolution.
+API keys are independent secret material, not derived from any signing
+key. Epoch 1 keys were derived from a Baby Jubjub private key whose
+public key was stored on the row, so a quantum break of that curve would
+have recovered the API key; migration `0078` (ADR-0048 step 6) revoked
+every epoch 1 key and dropped the `bjj_pubkey_x/y` columns. Epoch 2 keys
+come from a fresh 32-byte root via BLAKE3 `derive_key("OLY:APIKEY:V2",
+root)` (bootstrap and admin minting) or 32 bytes of OS randomness
+(self-service keys); only the BLAKE3 hash is persisted. SBT holders are
+named `holder_key = "user:{user_id}"`, and only keys minted as SBT
+holders (`api_keys.sbt_holder`) resolve scopes from `key_credentials`.
 
 ## SBTs (Soulbound Tokens)
 
 Olympus issues its own SBTs natively — no EVM mirror, no chain. Every
-row in `key_credentials` is BJJ-EdDSA-signed by the federation authority
-key at issue time, and again at revocation time. Verifiers re-check
-offline using just the federation's BJJ public key — no callback to the
-node. See [`docs/sbt-deployment.md`](sbt-deployment.md) for the
+row in `key_credentials` is signed with SLH-DSA-SHA2-256s (ADR-0048
+step 3) over a BLAKE3 commitment of its fields, at issue time and again
+at revocation time; Baby Jubjub signs no credential. Verifiers re-check
+offline using the issuer's SLH-DSA public key resolved from their own
+trust pins (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`), never from the row —
+no callback to the node. See [`docs/sbt-deployment.md`](sbt-deployment.md) for the
 verification protocol and [`src-tauri/src/api/credentials/`](../src-tauri/src/api/credentials/)
 for the implementation.
 
@@ -307,9 +304,11 @@ and the `shardId` and `blake3SmtRoot` the membership step used. A
 `valid: false` verdict keeps the binding, and `detail` names the step that
 failed.
 
-The `redaction_validity` circuit was removed earlier (ADR-0030): redaction uses
-a signed Merkle fold (Ed25519 signature over a variable-depth Poseidon root of
-the per-segment hiding leaves), not a SNARK.
+The `redaction_validity` circuit was removed earlier (ADR-0030): redaction
+is a signed Merkle fold, not a SNARK. Current V5 bundles carry an
+SLH-DSA-SHA2-256s signature over a variable-depth BLAKE3 fold of
+per-segment hiding leaves (ADR-0048 steps 5 and 7); Ed25519 appears only
+in historical V4 bundle verification.
 
 RISC Zero receipt verification is cross-platform and remains available in the
 native Windows desktop. Local receipt generation is compiled only with the
@@ -404,17 +403,23 @@ invalidates historical proofs.
   The old `OLY:LEAF:V1` marker remains pinned only as a legacy reference
   constant; it is not the live leaf preimage.
 - **Node / empty-leaf / signing domains** stay versioned and disjoint:
-  `OLY:NODE:V1`, `OLY:EMPTY-LEAF:V1`, `OLY:SBT:OPEN:V1`,
-  `OLY:SBT:COMMIT:V1`, `OLY:SBT:REVOKE:V1`, `OLY:SBT:QUORUM:V2`,
+  `OLY:NODE:V1`, `OLY:EMPTY-LEAF:V1`, `OLY:SBT:PQ:ISSUE:V1`,
+  `OLY:SBT:PQ:REVOKE:V1`, `OLY:SBT:QUORUM:V3`,
   `OLY:CHECKPOINT:PQ:V1`, `OLY:CHECKPOINT:PQ:KEY:V1`, `OLY:SNAP:LEAF:V1`,
   `OLY:SNAP:NODE:V1`, `OLY:SNAP:ROOT:V3`, `OLY:SNAPSHOT:PERSIST:V2`,
   `OLY:SMT:ROOT:V2`, `OLY:CHECKPOINT_ANCHOR:V3`,
   `OLY:CHECKPOINT:QUORUM:V3`, `OLY:PERSISTENCE:CHALLENGE:V2`, and
-  `OLY:APIKEY:V1`.
+  `OLY:APIKEY:V2`.
 - **Persistent Ed25519 ingest-signing key** — ephemeral keys make
   historical signed roots unverifiable.
-- **Persistent Baby Jubjub authority key** — same property, and
-  required for SBT signing + unified-API-key derivation.
+- **Persistent SLH-DSA checkpoint, credential and redaction keys** —
+  same property. There is no Baby Jubjub authority key (migration
+  `0082`); in development and test the credential and redaction keys
+  derive from the persisted `node_dev_seed`. The checkpoint signing key is
+  provisioned as a separate file and must be backed up separately from the
+  database. A database-only restore may need a separately configured trusted
+  public-key pin to verify old checkpoints. `OLYMPUS_BJJ_AUTHORITY_KEY`
+  is ignored with a warning.
 - **Canonical JSON**: JCS / RFC 8785 structure, raw UTF-8 strings, plus two
   deliberate divergences that make it non-interoperable with a stock JCS
   library: NFC normalization of keys and string values, and exact-decimal
@@ -438,13 +443,16 @@ The app is self-contained — no external services are required to run a base no
   path, ACL, grant-option, off-path, and catalog checks repeat on every pool
   checkout. See [`external-postgresql-roles.md`](external-postgresql-roles.md).
 - BLAKE3 CD-HS-ST sparse Merkle tree
-- Ed25519 root signing (persistent authority key)
+- Ed25519 where it remains load-bearing: signed admin requests, dataset
+  headers, the persistent ingest key, signature envelopes, Tor identity
+  and RFC 3161 CMS recognition (not checkpoint evidence; ML-DSA is not
+  implemented, so Olympus is not PQ-only)
 - SLH-DSA-SHA2-256s checkpoints over a depth-32 BLAKE3 snapshot tree (ADR-0048
   step 4); no Groth16 prover or verifier (ADR-0045)
 - `/zk/prove` and `/zk/verify` HTTP endpoints for RISC Zero canonicalization
   receipts bound to a signed BLAKE3 SMT root (scope-gated via API key)
 - Federation feature (`--features federation`): Tor hidden service, peer trust
-  management, wire-v5 checkpoint gossip, SLH-DSA checkpoint co-signing,
+  management, wire-v7 checkpoint gossip, SLH-DSA checkpoint co-signing,
   equivocation detection
 - External anchoring (RFC 3161 / Sigstore Rekor / OpenTimestamps): every
   checkpoint can be co-signed by an accredited TSA, registered in a public
@@ -461,7 +469,7 @@ and deleted (ADR-0045).
 |------|-------|
 | Tauri entry point | `src-tauri/src/main.rs` |
 | Axum server / router | `src-tauri/src/server/mod.rs` |
-| ZK helpers (Poseidon, snapshots, redaction, canonicalization receipts) | `src-tauri/src/zk/` |
+| Snapshot/redaction/receipt helpers (BLAKE3 snapshot tree, redaction, canonicalization receipts) | `src-tauri/src/zk/` |
 | Shared crypto crate | `crates/olympus-crypto/` |
 | Frontend API client | `app/public-ui/src/lib/api/` |
 | sqlx migrations | `migrations/` |

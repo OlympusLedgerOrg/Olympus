@@ -76,7 +76,7 @@ cd verifiers/javascript && npm ci && npm test   # not a pnpm workspace member
 |---|---|
 | `src-tauri/` | Tauri 2 app — entry, HTTP API, federation, anchoring, ZK helpers |
 | `src-tauri/src/api/` | Axum route handlers (`ingest`, `ledger`, `credentials`, `zk`, `redaction`, etc.) |
-| `src-tauri/src/zk/` | Poseidon, snapshots, redaction segmenters, canonicalization receipts |
+| `src-tauri/src/zk/` | BLAKE3 snapshot tree, redaction segmenters, canonicalization receipts |
 | `src-tauri/src/federation/` | Tor hidden-service + checkpoint gossip (feature-gated) |
 | `src-tauri/src/anchoring/` | RFC 3161 / Sigstore Rekor / OpenTimestamps anchoring |
 | `app/public-ui/` | React + TypeScript + Vite + Tailwind + React Query |
@@ -126,10 +126,12 @@ installer version is published.
 No Groth16 circuit ships. ADR-0045 retired the Circom stack and step 7 deleted
 its circuits, ceremony keys and setup scripts. What replaced each statement:
 
-- record existence: the signed depth-20 Poseidon snapshot path from
-  `GET /monitor/proof/{content_hash}`;
+- record existence: the depth-32 BLAKE3 snapshot path from
+  `GET /monitor/proof/{content_hash}`, under the newest SLH-DSA-signed
+  format-3 checkpoint covering the record;
 - anchored absence: `GET /monitor/proof/blake3/absence`, checked against the
-  shard's signed `SmtRootAttestation`;
+  shard's BLAKE3 SMT root as covered by that checkpoint's SLH-DSA
+  signature;
 - canonicalization: `canonicalization_receipt_inclusion` on `/zk/verify`, a
   fixed-image RISC Zero receipt composed with a signed BLAKE3 SMT membership
   proof;
@@ -137,8 +139,9 @@ its circuits, ceremony keys and setup scripts. What replaced each statement:
   `OLY:CHECKPOINT:QUORUM:V3`).
 
 Every retired identifier answers `410 Gone` with a pointer to its replacement.
-ADR-0030 had already removed `redaction_validity`; redaction uses a signed
-Merkle fold over format-agnostic segment leaves, not a SNARK.
+ADR-0030 had already removed `redaction_validity`; redaction V5 uses an
+SLH-DSA signature over a BLAKE3 Merkle fold of format-agnostic segment
+hiding leaves, not a SNARK (ADR-0048).
 
 ---
 

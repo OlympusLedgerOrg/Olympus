@@ -47,6 +47,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bn254_fr_modulus_is_the_scalar_field_order() {
+        // Pins the num-bigint constant that replaced `ark_bn254::Fr::MODULUS`:
+        // r - 1 is the largest in-range recipient_id, r itself is out.
+        let r = bn254_fr_modulus();
+        assert_eq!(
+            r.to_string(),
+            "21888242871839275222246405745257275088548364400416034343698204186575808495617"
+        );
+        assert_eq!(r.bits(), 254);
+    }
+
+    #[test]
     fn content_hash_guard_normalizes_case_and_keeps_the_422_message() {
         let hash = "ab".repeat(32);
         assert_eq!(
@@ -72,11 +84,17 @@ mod tests {
     }
 }
 
-/// The BN254 scalar field modulus as a `BigUint`, for the bundle's
-/// `recipient_id` range check (`< r`).
+/// The BN254 scalar field modulus `r` as a `BigUint`, for the bundle's
+/// `recipient_id` range check (`< r`). A recipient ID stays a canonical
+/// decimal below `r`, as every producer has always minted it; this mirrors
+/// the Rust verifier's `bn254_r` (`verifiers/rust/src/redaction.rs`) so the
+/// range check needs no field-arithmetic dependency.
 pub(crate) fn bn254_fr_modulus() -> num_bigint::BigUint {
-    use ark_ff::{BigInteger, PrimeField};
-    num_bigint::BigUint::from_bytes_be(&ark_bn254::Fr::MODULUS.to_bytes_be())
+    num_bigint::BigUint::parse_bytes(
+        b"21888242871839275222246405745257275088548364400416034343698204186575808495617",
+        10,
+    )
+    .expect("BN254 r")
 }
 
 // ── Request / response types ──────────────────────────────────────────────────

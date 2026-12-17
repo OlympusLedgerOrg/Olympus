@@ -57,11 +57,13 @@ updates:
       # change (#1758).
       - dependency-name: "num-bigint"
         versions: [">=0.5"]
-      # The Groth16 prover (zk::prove::prove_circom) and Pedersen blinding
-      # (zk::pedersen) take rand 0.8's RngCore + CryptoRng because arkworks
-      # 0.6 (ark-std, ark-groth16) is on rand 0.8 / rand_core 0.6. A rand 0.9+
-      # RNG cannot be passed to them, so a bump splits proof randomness across
-      # two RNG families (audit L-21). It moves only with arkworks (#1867).
+      # The remaining direct arkworks use (BN254 scalar range checks on
+      # wire-format field-element encodings, e.g. redaction recipient_id)
+      # is on rand 0.8 / rand_core 0.6 via ark-std 0.6; Baby Jubjub,
+      # Pedersen and Poseidon were retired by ADR-0048 step 8 and the
+      # Groth16 prover by ADR-0045. A rand 0.9+ bump still splits RNG
+      # families across the arkworks boundary (audit L-21). It moves only
+      # with arkworks (#1867).
       - dependency-name: "rand"
         versions: [">=0.9"]
   - package-ecosystem: "cargo"

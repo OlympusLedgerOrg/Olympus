@@ -4,8 +4,7 @@
 //! Persistence-challenge answers over format-3 checkpoints
 //! (`OLY:PERSISTENCE:CHALLENGE:V2`, ADR-0031 §4 on ADR-0048 step 4).
 //!
-//! The V1 answer (crate root, [`crate::persistence_challenge_message`]) was
-//! signed with Baby Jubjub and bound the checkpoint by its database ID, its
+//! The retired V1 answer was signed with Baby Jubjub and bound the checkpoint by its database ID, its
 //! Poseidon `ledger_root` decimal string and a Poseidon ingest receipt. A
 //! format-3 checkpoint has none of those: one SLH-DSA signature covers its
 //! message ([`crate::checkpoint_pq::checkpoint_pq_message`]), which already

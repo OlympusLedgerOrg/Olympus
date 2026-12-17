@@ -501,8 +501,9 @@ pub fn verify_proof(proof: &Proof, expected_root: Option<&[u8; 32]>) -> bool {
 //
 // `verify_existence_proof`/`verify_nonexistence_proof` above fold all 256
 // siblings and compare against `proof.root_hash` — the tree's **global**
-// root. But `SmtRootAttestation` (ADR-0044) BJJ-signs the **shard subtree**
-// root, the node at depth `SHARD_PREFIX_BITS` (64) along the shard's prefix
+// root. But a format-3 checkpoint's SLH-DSA signature (ADR-0044 binding,
+// `OLY:SMT:ROOT:V2`) covers the **shard subtree** root, the node at depth
+// `SHARD_PREFIX_BITS` (64) along the shard's prefix
 // (`SparseMerkleTree::shard_subtree_root`) — the same node the tree's own
 // `update` pass materialises after exactly `SMT_DEPTH - SHARD_PREFIX_BITS`
 // (192) fold steps, before continuing on to the global root. A full

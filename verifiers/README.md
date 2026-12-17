@@ -24,8 +24,12 @@ re-derive its outputs independently.
 Each verifier can:
 1. Verify BLAKE3 hashes
 2. Verify Merkle tree roots
-3. Verify Poseidon commitments
+3. Verify SLH-DSA checkpoint/redaction evidence and BLAKE3 snapshot paths (Baby Jubjub/Poseidon/Pedersen artifacts are refused by name, ADR-0048)
 4. Verify inclusion proofs
+
+Credential evidence verification is JavaScript-only. The Rust verifier
+provides generic SLH-DSA verification; Rust consumers must implement the
+credential-specific framing separately.
 
 ## Domain Separation Conventions
 
@@ -74,7 +78,7 @@ These vectors cover:
 - Legacy binary-Merkle parent hash (domain-separated)
 - Legacy binary-Merkle root/proof cases
 - Parser-bound SMT inclusion / non-inclusion cases using ADR-0005 leaves
-- Poseidon commitment root
+- BLAKE3 snapshot-tree / checkpoint-v6 digests and SLH-DSA evidence fixtures
 - Canonicalizer JCS regression vectors (`canonicalizer_vectors.tsv`) with 500+
   input/output pairs and pinned BLAKE3 hashes for Unicode/NFC, escaped nulls,
   numeric format variants, and nested ordering stability
@@ -104,7 +108,7 @@ All verifiers produce identical results for the same inputs, demonstrating:
 - Implementation independence
 
 **Confirmed parity:** Rust and JavaScript (the offline reference implementations)
-produce byte-for-byte identical BLAKE3, legacy Merkle, SMT, Pedersen, redaction,
+produce byte-for-byte identical BLAKE3, legacy Merkle, SMT, snapshot, redaction,
 and checkpoint-quorum results for the committed fixtures.
 
 The `ci.yml` workflow runs the verifier conformance suites on every commit and PR.

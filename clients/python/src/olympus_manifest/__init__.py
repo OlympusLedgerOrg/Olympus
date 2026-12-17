@@ -17,7 +17,7 @@ Quick start::
 from .binding import BindingError, bind_manifest
 from .proof import Verdict, record_tree_key, verify, verify_against_manifest
 from .client import OlympusClient, hash_file, scan
-from . import hashing, smt, snapshot
+from . import hashing, smt
 
 __all__ = [
     "Verdict",
@@ -31,7 +31,6 @@ __all__ = [
     "scan",
     "hashing",
     "smt",
-    "snapshot",
 ]
 
-__version__ = "0.6.0"
+__version__ = "0.9.0"

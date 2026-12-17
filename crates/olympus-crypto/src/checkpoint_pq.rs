@@ -81,8 +81,8 @@ pub enum CheckpointPqVerificationError {
     InvalidSignature,
 }
 
-/// Verify the SLH-DSA leg against the caller's eligible, independently trusted
-/// key. The caller also verifies the BJJ signatures and applies trust policy.
+/// Verify the SLH-DSA signature against the caller's eligible, independently
+/// trusted key. The caller applies trust policy (pin, validity window).
 pub fn verify_checkpoint_pq(
     trusted_public_key: &[u8],
     digests: &CheckpointPqDigests,
@@ -117,7 +117,6 @@ pub fn verify_checkpoint_pq(
 /// The preimage is the domain tag, the UTF-8 suite with a u32 big-endian
 /// length prefix, then the key ID, statement digest, transition digest and
 /// SMT root attestation digest (each exactly 32 bytes, in that order).
-/// Use the unreduced BLAKE3 digests before conversion to Baby Jubjub scalars.
 /// Callers resolve the key through trusted policy and reconstruct the three
 /// digests from the checkpoint and attestations they are verifying.
 pub fn checkpoint_pq_message(

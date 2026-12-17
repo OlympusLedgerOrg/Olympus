@@ -25,12 +25,14 @@ the snarkjs tooling, the trusted-setup and Phase 2 ceremony scripts, and the
 committed development ceremony artifacts that used to live here were deleted in
 ADR-0045 step 7. No proof Olympus serves or checks needs a trusted setup:
 
-- record existence is the signed depth-20 Poseidon snapshot path
-  (`GET /monitor/proof/{content_hash}`);
+- record existence is the depth-32 BLAKE3 snapshot path
+  (`GET /monitor/proof/{content_hash}`) under an SLH-DSA-signed
+  format-3 checkpoint (ADR-0048);
 - canonicalization is a RISC Zero succinct receipt from the guest above,
   composed with a BLAKE3 SMT membership proof under a signed shard root
   (`/zk/verify` statement `canonicalization_receipt_inclusion`);
-- redaction is a signed Merkle fold (ADR-0030), not a SNARK.
+- redaction V5 is an SLH-DSA signature over a BLAKE3 Merkle fold of
+  hiding leaves (ADR-0030, ADR-0048), not a SNARK.
 
 ## Security notes
 

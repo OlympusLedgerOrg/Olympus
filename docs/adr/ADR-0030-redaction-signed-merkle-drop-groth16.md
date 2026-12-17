@@ -1,8 +1,13 @@
 # ADR-0030: Redaction via signed Merkle fold (drop the Groth16 circuit)
 
-- **Status:** **Accepted, implemented — 2026-06-15.** The
+- **Status:** Accepted, implemented (2026-06-15); superseded in part by ADR-0048 (V5 SLH-DSA/BLAKE3; V3 not live)
+  The signed-Merkle-fold design stands, but the V3 bundle
+  described below (Pedersen hiding leaves, Ed25519 issuer signature) is
+  no longer live: current V5 bundles carry an SLH-DSA-SHA2-256s signature
+  over a BLAKE3 fold of hiding leaves (ADR-0048 steps 5 and 7), V4
+  verifies historically under Ed25519, and V3 is refused. The
   `redaction_validity` Groth16 circuit, vkey, manifest, prove/verify arms, and
-  circuit source were removed. The signed-Merkle V3 redaction bundle is live.
+  circuit source were removed.
   The ceremony-power reduction discussed below was superseded by the unified and
   federation-quorum circuits, which still require the shared power-20 ptau.
   *(Spec-hardened by a second adversarial review the same day — see "Second
