@@ -578,8 +578,8 @@ async fn ensure_system_sbt(
     // to `"{}"` deterministically, so the runtime verifier will
     // recompute the same commit_id.
     let details = serde_json::json!({});
-    let issued_at = chrono::Utc::now();
-    let issued_at_unix = issued_at.timestamp();
+    let issued_at = crate::time_compat::now_utc();
+    let issued_at_unix = issued_at.unix_timestamp();
     let commit_id_bytes = crate::api::credentials::compute_commit_id(
         &holder_key,
         "authority_sbt",
@@ -616,7 +616,7 @@ async fn ensure_system_sbt(
     )
     .bind(&cred_id)
     .bind(&holder_key)
-    .bind(issued_at.naive_utc())
+    .bind(crate::time_compat::naive_utc(issued_at))
     .bind(&commit_id_hex)
     .bind(&details)
     .bind(sqlx::types::Json(&pq_signature))

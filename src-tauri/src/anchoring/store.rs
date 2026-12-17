@@ -234,8 +234,10 @@ pub struct AnchorRow {
     pub anchored_hash: Vec<u8>,
     pub checkpoint_id: Option<Uuid>,
     pub target: String,
-    pub submitted_at: chrono::DateTime<chrono::Utc>,
-    pub verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(with = "crate::time_compat::serde_utc")]
+    pub submitted_at: time::OffsetDateTime,
+    #[serde(with = "crate::time_compat::serde_utc::option")]
+    pub verified_at: Option<time::OffsetDateTime>,
     pub metadata: serde_json::Value,
     pub blob_size: i64,
 }

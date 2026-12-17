@@ -126,8 +126,8 @@ async fn fetch_history(pool: &sqlx::PgPool) -> Result<Vec<IssuerKeyHistoryEntry>
     #[derive(sqlx::FromRow)]
     struct Row {
         public_key: String,
-        valid_from: Option<chrono::DateTime<chrono::Utc>>,
-        valid_until: Option<chrono::DateTime<chrono::Utc>>,
+        valid_from: Option<time::OffsetDateTime>,
+        valid_until: Option<time::OffsetDateTime>,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT public_key, valid_from, valid_until FROM account_signing_keys \
@@ -140,8 +140,8 @@ async fn fetch_history(pool: &sqlx::PgPool) -> Result<Vec<IssuerKeyHistoryEntry>
         .into_iter()
         .map(|r| IssuerKeyHistoryEntry {
             ed25519_pubkey_hex: r.public_key,
-            valid_from: r.valid_from.map(|t| t.to_rfc3339()),
-            valid_until: r.valid_until.map(|t| t.to_rfc3339()),
+            valid_from: r.valid_from.map(crate::time_compat::utc_to_rfc3339),
+            valid_until: r.valid_until.map(crate::time_compat::utc_to_rfc3339),
         })
         .collect())
 }

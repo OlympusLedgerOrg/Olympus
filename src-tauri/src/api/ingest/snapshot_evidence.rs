@@ -18,9 +18,9 @@
 //! about which row a hash names or what its evidence is. The BLAKE3
 //! parser-SMT routes use [`fetch_record_identity_row`] for the same reason.
 
-use chrono::NaiveDateTime;
 use olympus_crypto::snapshot_tree::Hash32;
 use sqlx::PgPool;
+use time::PrimitiveDateTime;
 
 use crate::anchoring::own_checkpoint::{self, OwnCheckpointRow};
 use crate::zk::snapshot::{record_leaf, SNAPSHOT_SUITE_BLAKE3};
@@ -34,7 +34,7 @@ pub(crate) struct SnapshotRow {
     pub(crate) content_hash: String,
     /// Ingest-commit time (server clock, naive UTC), the "MMD clock start" for
     /// `api::monitor::mmd`.
-    pub(crate) ts: NaiveDateTime,
+    pub(crate) ts: PrimitiveDateTime,
     pub(crate) original_root: Option<String>,
     pub(crate) snapshot_index: Option<i64>,
     pub(crate) snapshot_size: Option<i64>,

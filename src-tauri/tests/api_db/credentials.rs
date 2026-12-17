@@ -500,7 +500,7 @@ async fn admin_scope_without_admin_role_cannot_issue() {
 #[tokio::test]
 async fn issue_with_expiry_validates_and_enforces() {
     let h = common::boot().await;
-    let now = chrono::Utc::now().timestamp();
+    let now = olympus_tauri_lib::time_compat::unix_now();
 
     // (1) Past expiry is rejected at issuance — a credential must never be
     //     minted already-expired.

@@ -28,9 +28,9 @@ use axum::{
     routing::{delete, get, patch, post},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use time::OffsetDateTime;
 
 use crate::api::admin_routes::{
     ADMIN_KEY, ADMIN_KEY_SCOPES, ADMIN_USERS, ADMIN_USER_KEYS, ADMIN_USER_ROLE,
@@ -105,15 +105,17 @@ struct UserKeyRow {
     role: String,
     plan: String,
     // `users.created_at` and `api_keys.created_at` are TIMESTAMPTZ in
-    // the schema (migration 0010) — decode as DateTime<Utc>, not
-    // NaiveDateTime, otherwise sqlx errors with a mismatched-type
+    // the schema (migration 0010) — decode as OffsetDateTime, not
+    // PrimitiveDateTime, otherwise sqlx errors with a mismatched-type
     // panic that surfaces as a 500 on every GET /admin/users.
-    user_created_at: DateTime<Utc>,
+    #[serde(with = "crate::time_compat::serde_utc")]
+    user_created_at: OffsetDateTime,
     key_id: Option<String>,
     key_name: Option<String>,
     key_hash_prefix: Option<String>,
     key_scopes: Option<String>,
-    key_created_at: Option<DateTime<Utc>>,
+    #[serde(with = "crate::time_compat::serde_utc::option")]
+    key_created_at: Option<OffsetDateTime>,
 }
 
 /// One row per (user, key); users with zero keys appear once with null

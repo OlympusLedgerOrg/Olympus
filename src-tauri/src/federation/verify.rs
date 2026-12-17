@@ -127,7 +127,7 @@ fn verify_checkpoint(peer: &PeerNode, cp: &PeerCheckpoint) -> Result<(), String>
     // Slice 3 H2 fresh-arrival gate: claimed signing time may be
     // unanchored, it may not be from the future. Checked before the
     // signature so the refusal names the reason.
-    let now_unix = chrono::Utc::now().timestamp();
+    let now_unix = crate::time_compat::unix_now();
     if cp.signed_at_unix > (now_unix + MAX_FUTURE_SKEW_SECS).max(0) as u64 {
         return Err(format!(
             "checkpoint signed_at_unix {} is in the future (now {now_unix}, \
@@ -1831,7 +1831,6 @@ mod tests {
     //! `tests/federation_equivocation.rs` against live Postgres.
     use super::*;
     use crate::anchoring::checkpoint_pq::CheckpointPqWire;
-    use chrono::Utc;
 
     fn base() -> serde_json::Value {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
@@ -1879,7 +1878,7 @@ mod tests {
             pq_key_id_hex: Some(s(&b["key_id"])),
             trust_status: "trusted".to_owned(),
             last_seen_at: None,
-            added_at: Utc::now().naive_utc(),
+            added_at: crate::time_compat::now_naive_utc(),
             removed_at: None,
             last_pull_error_at: None,
             last_pull_error_msg: None,
@@ -2153,7 +2152,7 @@ mod tests {
         // name before signature verification, so no valid signature is
         // needed to prove the gate.
         let mut cp = signed_checkpoint();
-        cp.signed_at_unix = (chrono::Utc::now().timestamp() + MAX_FUTURE_SKEW_SECS + 3600) as u64;
+        cp.signed_at_unix = (crate::time_compat::unix_now() + MAX_FUTURE_SKEW_SECS + 3600) as u64;
         let err = verify_checkpoint(&pinned_peer(), &cp).unwrap_err();
         assert!(err.contains("in the future"), "{err}");
     }

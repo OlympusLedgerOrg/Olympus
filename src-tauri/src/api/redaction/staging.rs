@@ -6,12 +6,12 @@
 //! The table is deliberately in-memory: it gates a short-lived UI selection
 //! against the canonical segment manifest, but it is not a durable draft system.
 
-use chrono::{DateTime, Duration, Utc};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
+use time::{Duration, OffsetDateTime};
 
 use crate::zk::segment::SegmentManifest;
 
@@ -103,16 +103,16 @@ pub struct RedactionStagingEntry {
     pub object_ids: Vec<String>,
     pub warnings: Vec<RedactionWarning>,
     pub warning_digest: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumedStagingRecord {
     pub doc_id: String,
-    pub consumed_at: DateTime<Utc>,
+    pub consumed_at: OffsetDateTime,
     pub resulting_manifest_version: u64,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,7 +161,7 @@ impl RedactionStagingTable {
         &self,
         manifest: &SegmentManifest,
         request: RedactionStageRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<StagedRedaction, RedactionError> {
         self.stage_with_ttl(manifest, request, now, DEFAULT_STAGING_TTL)
     }
@@ -170,7 +170,7 @@ impl RedactionStagingTable {
         &self,
         manifest: &SegmentManifest,
         request: RedactionStageRequest,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
         ttl: Duration,
     ) -> Result<StagedRedaction, RedactionError> {
         let actual = manifest_version_digest(manifest);
@@ -229,7 +229,7 @@ impl RedactionStagingTable {
         staging_id: &str,
         live_manifest: &SegmentManifest,
         recomputed_warnings: &[RedactionWarning],
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<RedactionStagingEntry, RedactionError> {
         let records = self.records.lock();
         let record = records
@@ -274,7 +274,7 @@ impl RedactionStagingTable {
         doc_id: &str,
         staging_id: &str,
         resulting_manifest_version: u64,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<(), RedactionError> {
         let mut records = self.records.lock();
         let record = records
@@ -315,7 +315,7 @@ impl RedactionStagingTable {
         result
     }
 
-    pub fn purge_expired(&self, now: DateTime<Utc>) -> usize {
+    pub fn purge_expired(&self, now: OffsetDateTime) -> usize {
         let mut records = self.records.lock();
         let before = records.len();
         records.retain(|_, record| match record {
@@ -348,7 +348,7 @@ pub fn spawn_redaction_staging_reaper(
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            let purged = table.purge_expired(Utc::now());
+            let purged = table.purge_expired(OffsetDateTime::now_utc());
             if purged > 0 {
                 tracing::debug!(purged, "purged expired redaction staging records");
             }
@@ -566,7 +566,7 @@ mod tests {
                     object_ids: vec!["2".to_owned()],
                     warnings: vec![],
                 },
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .unwrap_err();
         assert!(matches!(
@@ -595,7 +595,7 @@ mod tests {
                     object_ids: vec!["2".to_owned()],
                     warnings: vec![],
                 },
-                Utc::now(),
+                OffsetDateTime::now_utc(),
             )
             .unwrap();
         assert_eq!(table.record_count(), 1);
@@ -605,7 +605,7 @@ mod tests {
     fn prepare_commit_detects_warning_drift_and_blocking() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let staged = table
             .stage(
                 &manifest,
@@ -641,7 +641,7 @@ mod tests {
     fn prepare_commit_refuses_blocking_warning_even_when_digest_matches() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let warnings = vec![warning(RedactionWarningSeverity::Blocking)];
         let staged = table
             .stage(
@@ -671,7 +671,7 @@ mod tests {
     #[test]
     fn purge_expired_prunes_doc_locks_without_active_records() {
         let table = RedactionStagingTable::new();
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let lock = table.document_lock("doc");
         drop(lock);
 
@@ -711,7 +711,7 @@ mod tests {
     fn mark_consumed_prunes_doc_lock_when_no_active_owner_remains() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let staged = table
             .stage(
                 &manifest,
@@ -746,7 +746,7 @@ mod tests {
     fn consumed_staging_id_returns_consumed_until_tombstone_expiry() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let staged = table
             .stage_with_ttl(
                 &manifest,
@@ -800,7 +800,7 @@ mod tests {
     fn stage_pins_canonical_ids_ttl_and_warning_digest() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let warnings = vec![warning(RedactionWarningSeverity::Info)];
         let mut request = stage_request(&manifest, &["3", "1", "3"]);
         request.warnings = warnings.clone();
@@ -830,7 +830,11 @@ mod tests {
         let manifest = manifest(&[1, 2, 3]);
 
         let err = table
-            .stage(&manifest, stage_request(&manifest, &["99"]), Utc::now())
+            .stage(
+                &manifest,
+                stage_request(&manifest, &["99"]),
+                OffsetDateTime::now_utc(),
+            )
             .unwrap_err();
 
         assert!(matches!(err, RedactionError::ObjectNotFound { .. }));
@@ -841,7 +845,7 @@ mod tests {
     fn peek_pending_object_ids_separates_pending_consumed_and_unknown() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let staged = table
             .stage(&manifest, stage_request(&manifest, &["2"]), now)
             .unwrap();
@@ -883,7 +887,7 @@ mod tests {
     fn peek_ignores_expiry_because_prepare_commit_owns_that_check() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let staged = table
             .stage_with_ttl(
                 &manifest,
@@ -917,7 +921,7 @@ mod tests {
     fn prepare_commit_rejects_foreign_and_unknown_ids_and_expires_only_past_the_deadline() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let staged = table
             .stage_with_ttl(
                 &manifest,
@@ -951,7 +955,7 @@ mod tests {
     fn prepare_commit_rejects_a_manifest_that_changed_after_staging() {
         let table = RedactionStagingTable::new();
         let staged_against = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let staged = table
             .stage(&staged_against, stage_request(&staged_against, &["2"]), now)
             .unwrap();
@@ -969,7 +973,7 @@ mod tests {
     fn mark_consumed_rejects_unknown_foreign_and_expired_records() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let next = manifest_version_digest(&manifest) + 1;
 
         assert!(matches!(
@@ -1007,7 +1011,7 @@ mod tests {
     fn mark_consumed_twice_is_already_consumed_until_the_tombstone_expires() {
         let table = RedactionStagingTable::new();
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let staged = table
             .stage_with_ttl(
                 &manifest,
@@ -1082,7 +1086,7 @@ mod tests {
     async fn reaper_purges_already_expired_records_on_its_first_tick() {
         let table = Arc::new(RedactionStagingTable::new());
         let manifest = manifest(&[1, 2, 3]);
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         table
             .stage_with_ttl(
                 &manifest,

@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::{NaiveDateTime, Utc};
+use time::PrimitiveDateTime;
 
 use super::*;
 use crate::api::middleware::auth::RateLimit;
@@ -16,7 +16,7 @@ use crate::state::AppState;
 #[derive(sqlx::FromRow)]
 struct ActivityRow {
     id: String,
-    timestamp: chrono::DateTime<Utc>,
+    timestamp: time::OffsetDateTime,
     activity_type: String,
     title: String,
     description: String,
@@ -61,7 +61,7 @@ pub(super) async fn get_ledger_state(
         .await
         .map_err(db_err)?;
 
-    let last_epoch: Option<NaiveDateTime> =
+    let last_epoch: Option<PrimitiveDateTime> =
         sqlx::query_scalar("SELECT MAX(epoch_timestamp) FROM doc_commits")
             .fetch_one(pool)
             .await
@@ -115,7 +115,7 @@ pub(super) async fn get_ledger_state(
         global_state_root: global_root,
         shard_count: shard_ids.len(),
         total_commits,
-        last_epoch: last_epoch.map(|dt| dt.format("%Y-%m-%dT%H:%M:%S").to_string()),
+        last_epoch: last_epoch.map(crate::time_compat::secs),
     }))
 }
 
@@ -169,7 +169,7 @@ fn commit_summary(row: &DocCommitRow) -> CommitSummary {
     CommitSummary {
         commit_id: row.commit_id.clone(),
         doc_hash: row.doc_hash.clone(),
-        epoch: row.epoch_timestamp.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        epoch: crate::time_compat::secs(row.epoch_timestamp),
         shard_id: row.shard_id.clone(),
         merkle_root: row.merkle_root.clone(),
     }
@@ -204,10 +204,7 @@ pub(super) async fn get_commit_proof(
         Json(ProofResponse {
             commit_id: commit.commit_id,
             shard_id: commit.shard_id,
-            epoch: commit
-                .epoch_timestamp
-                .format("%Y-%m-%dT%H:%M:%S")
-                .to_string(),
+            epoch: crate::time_compat::secs(commit.epoch_timestamp),
             status: "pending",
             reason: "This route serves no ZK proof: the Groth16 layer it once \
                      waited on is retired (ADR-0045). This record is anchored in \
@@ -281,7 +278,7 @@ pub(super) async fn get_ledger_activity(
         .into_iter()
         .map(|r| ActivityItem {
             id: r.id,
-            timestamp: r.timestamp.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            timestamp: crate::time_compat::utc_secs(r.timestamp),
             activity_type: r.activity_type,
             title: r.title,
             description: r.description,
@@ -304,9 +301,7 @@ mod tests {
             request_id: None,
             doc_hash: "dh".into(),
             commit_id: "cid".into(),
-            epoch_timestamp: chrono::DateTime::from_timestamp(0, 0)
-                .expect("epoch 0 is valid")
-                .naive_utc(),
+            epoch_timestamp: time::macros::datetime!(1970-01-01 0:00),
             shard_id: "0x4F3A".into(),
             merkle_root: Some("mr".into()),
             zk_proof: None,

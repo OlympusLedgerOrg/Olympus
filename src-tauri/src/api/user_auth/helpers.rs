@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use axum::{http::StatusCode, Json};
-use chrono::NaiveDateTime;
+use time::PrimitiveDateTime;
 use uuid::Uuid;
 
 use crate::api::middleware::auth::blake3_key_hash;
@@ -57,8 +57,8 @@ pub(super) fn db_err(e: sqlx::Error) -> ApiError {
     err(StatusCode::INTERNAL_SERVER_ERROR, "Database error.")
 }
 
-pub(super) fn naive_utc() -> NaiveDateTime {
-    chrono::Utc::now().naive_utc()
+pub(super) fn naive_utc() -> PrimitiveDateTime {
+    crate::time_compat::now_naive_utc()
 }
 
 // ── Scope helpers ─────────────────────────────────────────────────────────────
@@ -211,7 +211,7 @@ pub(super) async fn create_user_with_key(
     password: &str,
     name: &str,
     scopes: &[String],
-    expires_at: NaiveDateTime,
+    expires_at: PrimitiveDateTime,
     role: &str,
 ) -> Result<(Uuid, Uuid, String), ApiError> {
     // Normalise before the duplicate check and insert so case/whitespace
@@ -270,7 +270,7 @@ pub(super) async fn insert_api_key<'e, E>(
     user_id: Uuid,
     name: &str,
     scopes: &[String],
-    expires_at: NaiveDateTime,
+    expires_at: PrimitiveDateTime,
 ) -> Result<(String, Uuid), ApiError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
@@ -310,10 +310,8 @@ pub(super) fn key_info(row: &ApiKeyRow) -> Result<KeyInfo, ApiError> {
         id: row.id,
         name: row.name.clone(),
         scopes,
-        expires_at: row
-            .expires_at
-            .map(|expires_at| expires_at.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
-        created_at: row.created_at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        expires_at: row.expires_at.map(crate::time_compat::utc_secs_z),
+        created_at: crate::time_compat::utc_secs_z(row.created_at),
         revoked: row.revoked_at.is_some(),
     })
 }

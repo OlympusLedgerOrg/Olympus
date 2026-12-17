@@ -50,8 +50,8 @@ pub(super) struct CredentialRow {
     pub(super) id: String,
     pub(super) holder_key: String,
     pub(super) credential_type: String,
-    pub(super) issued_at: chrono::NaiveDateTime,
-    pub(super) revoked_at: Option<chrono::NaiveDateTime>,
+    pub(super) issued_at: time::PrimitiveDateTime,
+    pub(super) revoked_at: Option<time::PrimitiveDateTime>,
     pub(super) issuer: String,
     pub(super) commit_id: String,
     pub(super) details: serde_json::Value,
@@ -160,8 +160,10 @@ impl From<CredentialRow> for CredentialView {
             id: r.id,
             holder_key: r.holder_key,
             credential_type: r.credential_type,
-            issued_at: r.issued_at.and_utc().to_rfc3339(),
-            revoked_at: r.revoked_at.map(|t| t.and_utc().to_rfc3339()),
+            issued_at: crate::time_compat::utc_to_rfc3339(r.issued_at.assume_utc()),
+            revoked_at: r
+                .revoked_at
+                .map(|t| crate::time_compat::utc_to_rfc3339(t.assume_utc())),
             issuer: r.issuer,
             commit_id: r.commit_id,
             details: r.details,
@@ -180,9 +182,9 @@ mod tests {
 
     /// A plaintext credential row with every optional column NULL.
     fn bare_row() -> CredentialRow {
-        let ts = chrono::DateTime::from_timestamp(1_700_000_000, 0)
-            .expect("valid ts")
-            .naive_utc();
+        let ts = crate::time_compat::naive_utc(
+            crate::time_compat::from_unix(1_700_000_000).expect("valid ts"),
+        );
         CredentialRow {
             id: "id-1".into(),
             holder_key: "alice".into(),

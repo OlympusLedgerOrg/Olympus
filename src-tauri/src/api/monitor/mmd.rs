@@ -38,7 +38,6 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::Utc;
 use serde::Serialize;
 
 use crate::anchoring::own_checkpoint::first_covering_verified_for_shard;
@@ -166,7 +165,7 @@ pub(super) async fn get_mmd_evidence(
         }
     };
 
-    let ingested_at_unix = row.ts.and_utc().timestamp();
+    let ingested_at_unix = row.ts.assume_utc().unix_timestamp();
     let mmd_seconds = state.mmd_policy.mmd_seconds;
 
     let covering = first_covering_verified_for_shard(
@@ -205,7 +204,7 @@ pub(super) async fn get_mmd_evidence(
             )
         }
         None => {
-            let elapsed = (Utc::now().timestamp() - ingested_at_unix).max(0);
+            let elapsed = (crate::time_compat::unix_now() - ingested_at_unix).max(0);
             let status = classify(false, elapsed, mmd_seconds);
             (elapsed, status, None)
         }

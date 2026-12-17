@@ -81,7 +81,7 @@ pub(super) async fn admin_generate_key(
 
     // Validate expires_at parses.
     let normalised = body.expires_at.replace('Z', "+00:00");
-    chrono::DateTime::parse_from_rfc3339(&normalised).map_err(|_| {
+    crate::time_compat::parse_rfc3339_utc(&normalised).map_err(|_| {
         err(
             StatusCode::UNPROCESSABLE_ENTITY,
             "expires_at must be ISO 8601, e.g. 2027-01-01T00:00:00Z",

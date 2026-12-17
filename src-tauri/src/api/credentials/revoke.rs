@@ -42,7 +42,7 @@ pub(super) async fn revoke_credential(
     let commit_id = crate::anchoring::checkpoint_pq::decode_hex::<32>(&row.commit_id, "commit_id")
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
 
-    let revoked_at_unix = chrono::Utc::now().timestamp();
+    let revoked_at_unix = crate::time_compat::unix_now();
     let pq_sig = super::pq::sign_revoke(pq_key, commit_id, revoked_at_unix)
         .await
         .map_err(|e| {
@@ -51,8 +51,8 @@ pub(super) async fn revoke_credential(
                 &format!("SLH-DSA sign (revoke): {e}"),
             )
         })?;
-    let revoked_at_naive = chrono::DateTime::from_timestamp(revoked_at_unix, 0)
-        .map(|t| t.naive_utc())
+    let revoked_at_naive = crate::time_compat::from_unix(revoked_at_unix)
+        .map(crate::time_compat::naive_utc)
         .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "bad timestamp"))?;
 
     // `AND revoked_at IS NULL` closes the TOCTOU between the SELECT above and

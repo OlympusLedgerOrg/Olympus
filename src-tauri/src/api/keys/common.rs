@@ -3,9 +3,9 @@
 //! payload + verification, and label/purpose validation.
 
 use axum::{http::StatusCode, Json};
-use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -41,8 +41,8 @@ pub(super) fn db_err(e: sqlx::Error) -> ApiError {
 // Column types mirror migration `0013_add_account_signing_keys.sql`:
 // `key_id` / `user_id` / `replaced_by_key_id` are `VARCHAR(36)` and
 // `created_at` / `revoked_at` are `TIMESTAMPTZ`. sqlx 0.9 refuses to decode
-// `VARCHAR -> Uuid` or `TIMESTAMPTZ -> NaiveDateTime`, so decoding them as
-// `String` / `DateTime<Utc>` is what keeps every `query_as::<_, SigningKeyRow>`
+// `VARCHAR -> Uuid` or `TIMESTAMPTZ -> PrimitiveDateTime`, so decoding them as
+// `String` / `OffsetDateTime` is what keeps every `query_as::<_, SigningKeyRow>`
 // from 500ing (same fix class as `admin_users.rs::UserKeyRow`, PR #1276).
 #[derive(sqlx::FromRow)]
 pub(super) struct SigningKeyRow {
@@ -51,8 +51,8 @@ pub(super) struct SigningKeyRow {
     pub(super) public_key: String,
     pub(super) label: String,
     pub(super) purpose: String,
-    pub(super) created_at: DateTime<Utc>,
-    pub(super) revoked_at: Option<DateTime<Utc>>,
+    pub(super) created_at: OffsetDateTime,
+    pub(super) revoked_at: Option<OffsetDateTime>,
     pub(super) replaced_by_key_id: Option<String>,
 }
 
@@ -260,19 +260,17 @@ pub(super) fn signing_key_response(row: &SigningKeyRow) -> SigningKeyResponse {
         public_key: row.public_key.clone(),
         label: row.label.clone(),
         purpose: row.purpose.clone(),
-        created_at: row.created_at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        revoked_at: row
-            .revoked_at
-            .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        created_at: crate::time_compat::utc_secs_z(row.created_at),
+        revoked_at: row.revoked_at.map(crate::time_compat::utc_secs_z),
         replaced_by_key_id: row.replaced_by_key_id.clone(),
     }
 }
 
 /// Current UTC instant for the `TIMESTAMPTZ` `created_at` / `revoked_at`
-/// columns. Returns `DateTime<Utc>` (not `NaiveDateTime`) so the bind encodes
+/// columns. Returns `OffsetDateTime` (not `PrimitiveDateTime`) so the bind encodes
 /// as `timestamptz`, matching the column type — see `SigningKeyRow`.
-pub(super) fn utc_now() -> DateTime<Utc> {
-    Utc::now()
+pub(super) fn utc_now() -> OffsetDateTime {
+    crate::time_compat::now_utc()
 }
 
 // ── Helper: shared label + purpose validation ────────────────────────────────
