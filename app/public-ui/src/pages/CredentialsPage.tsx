@@ -246,7 +246,11 @@ const CredentialsPage: React.FC = () => {
           (r.commitment_opens != null ? `commitment opens:       ${r.commitment_opens}\n` : "") +
           `\nThis is a server-side re-check. The real verification is\n` +
           `done OFFLINE by anyone with the issuer's SLH-DSA public key:\n` +
-          `BLAKE3 the commit and check the SLH-DSA-SHA2-256s signature.`,
+          `BLAKE3 the commit, rebuild the quorum policy from the threshold\n` +
+          `and roster in COPY JSON (none when quorum is absent), and check the\n` +
+          `SLH-DSA-SHA2-256s signature over OLY:SBT:PQ:ISSUE:V2. That covers\n` +
+          `the issuer signature only; quorum approvals and revocation are\n` +
+          `separate checks (docs/sbt-deployment.md).`,
       );
     } catch (e) {
       setError(errMsg(e));

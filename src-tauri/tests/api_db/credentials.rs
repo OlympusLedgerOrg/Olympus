@@ -842,6 +842,29 @@ async fn quorum_policy_and_revocation_tamper_fail_closed() {
     assert_eq!(v["issued_signature_valid"], Value::Bool(false), "{v}");
     assert!(v.get("policy_rejection").is_none(), "{v}");
 
+    // Revocation authenticates the stored policy against the issuer
+    // signature before signing over it: the grafted (well-formed but
+    // never issued) policy is refused and the row stays unrevoked, so a
+    // later restore is not stuck behind a revocation proof that cannot
+    // verify.
+    let refused = common::post_json_with_key(
+        &h.client,
+        &common::url(h, &format!("/credentials/{id}/revoke")),
+        &h.api_key,
+        &json!({}),
+    )
+    .await;
+    assert_eq!(refused.status(), 409);
+    let still_live: bool = sqlx::query_scalar(
+        "SELECT revoked_at IS NULL AND revoked_pq_signature IS NULL
+           FROM key_credentials WHERE id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .expect("read revocation columns");
+    assert!(still_live);
+
     // Partial: threshold left, roster/approvals nulled. Refused by name,
     // never read as the non-quorum policy the signature binds.
     sqlx::query(

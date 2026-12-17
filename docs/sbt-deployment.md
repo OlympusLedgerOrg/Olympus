@@ -63,7 +63,33 @@ and, when it is, the exact threshold and canonical roster; the non-quorum
 policy is signed explicitly (`u8(0) || u32be(0) || u32be(0)`), so nulling
 a quorum credential's threshold/roster/approvals breaks the issuer
 signature instead of downgrading it to single-signer. The retired V1
-statements bound `commit_id` only and verify nowhere. The stored signature is `{"key_id_hex", "signature_hex"}`
+statements bound `commit_id` only and verify nowhere.
+
+Credential cutover (audit M8, hard cutover with no legacy fallback):
+
+- **What breaks.** Every credential issued before the upgrade carries a V1
+  issuer signature (and a V1 revocation signature if it was revoked).
+  These stay unverifiable forever: `POST /credentials/{id}/verify` reports
+  `issued_signature_valid: false`, and scope resolution grants nothing
+  from them, so any key whose scopes came from such an SBT loses those
+  scopes at the upgrade.
+- **Finding them.** List credentials (`GET /credentials`, or the
+  `/credentials` page) and re-verify each one: a live credential whose
+  issuer signature no longer verifies, with an unchanged `commit_id`, is
+  a pre-cutover credential. In SQL, they are the rows issued before the
+  upgrade (`issued_at` earlier than the deploy time).
+- **Reissuing.** Revoke nothing (revocation refuses a credential whose
+  issuer signature does not verify); issue a fresh credential to the same
+  holder with the same type and details, and retire the old row from your
+  records. The system authority credential is the exception: bootstrap
+  re-mints it on the next start when its stored signature does not verify
+  as V2.
+- **No mixed versions.** Do not run a pre-cutover binary against a
+  database after the upgrade, alongside or as a rollback: it writes V1
+  revocation signatures that no V2 node verifies, and the guarded
+  revocation write cannot replace them.
+
+The stored signature is `{"key_id_hex", "signature_hex"}`
 (29,792 bytes, 59,584 hex characters). A verifier resolves the issuer's
 SLH-DSA key from its own trust configuration, never from the credential.
 The `key_id` is the issuer's whole identity: `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`
@@ -196,9 +222,13 @@ and treated as expired by enforcement — fail closed.
 
 ## Offline verification (no Olympus node)
 
-A holder, lawyer, or auditor can verify a credential against the
-issuer's public key by recomputing `commit_id` and checking the
-SLH-DSA signature. Olympus pins this interoperability contract through the
+A holder, lawyer, or auditor can verify a credential's issuer
+signature against the issuer's public key by recomputing `commit_id`,
+rebuilding the quorum policy from the credential's `quorum` object
+(`threshold` and `pq_roster`; no quorum when `quorum` is absent), and
+checking the SLH-DSA signature. That check covers the signature alone:
+quorum approvals (`OLY:SBT:QUORUM:V3`) and revocation are separate
+checks. Olympus pins this interoperability contract through the
 Rust implementation in [`crates/olympus-crypto`](../crates/olympus-crypto), the
 maintained JavaScript verifier in
 [`verifiers/javascript/`](../verifiers/javascript/), and their shared test
@@ -213,8 +243,23 @@ commit = BLAKE3(
     || i64_be(issued_at)
     || len32(details)   || details
 )
-assert slh_dsa_sha2_256s.verify(pinned_pq_pk, issue_digest(pinned_pq_pk, commit),
-                                pq_signature, context="OLY:SBT:PQ:ISSUE:V2")
+key_id = BLAKE3("OLY:SBT:PQ:KEY:V1" || pinned_pq_pk)
+assert key_id == pq_signature.key_id
+# Explicit policy: never inferred from a missing roster alone.
+if credential.quorum is None:
+    policy = u8(0) || u32_be(0) || u32_be(0)
+else:
+    roster = sorted(set(credential.quorum.pq_roster))  # 64-byte keys
+    policy = u8(1) || u32_be(credential.quorum.threshold) || u32_be(len(roster))
+             || Σ (len32("slh-dsa-sha2-256s") || "slh-dsa-sha2-256s"
+                   || len32(pk) || pk  for pk in roster)
+issue_digest = BLAKE3("OLY:SBT:PQ:ISSUE:V2"
+                      || len32("slh-dsa-sha2-256s") || "slh-dsa-sha2-256s"
+                      || key_id || commit || policy)
+assert slh_dsa_sha2_256s.verify(pinned_pq_pk, issue_digest,
+                                pq_signature.signature,
+                                context="OLY:SBT:PQ:ISSUE:V2")
+# Signature only: check quorum approvals and revocation separately.
 ```
 
 The JavaScript verifier (`verifiers/javascript/slh_dsa.js`) and the

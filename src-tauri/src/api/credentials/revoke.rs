@@ -59,6 +59,27 @@ pub(super) async fn revoke_credential(
         )
     })?;
 
+    // A well-formed policy is not yet the issued policy: a database write
+    // can substitute one structurally valid policy for another. Authenticate
+    // it against the stored V2 issuer signature before attesting to it, so
+    // a revocation never binds a policy nobody issued (and the guarded
+    // UPDATE below never locks in a proof that cannot verify).
+    let issued_policy_verifies = super::pq::verify(
+        &row.commit_id,
+        super::pq::Statement::Issue {
+            issued_at_unix: row.issued_at.assume_utc().unix_timestamp(),
+            policy: policy.clone(),
+        },
+        row.issued_pq_signature.as_deref(),
+    );
+    if !issued_policy_verifies {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "credential issuer signature does not verify over its stored quorum policy; \
+             it already fails verification and cannot be revoked",
+        ));
+    }
+
     let revoked_at_unix = crate::time_compat::unix_now();
     let pq_sig = super::pq::sign_revoke(pq_key, commit_id, revoked_at_unix, policy)
         .await

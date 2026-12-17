@@ -1075,4 +1075,50 @@ mod tests {
         assert_eq!(at_cap.valid_approvals, 0);
         assert!(!at_cap.accepts());
     }
+
+    #[test]
+    fn quorum_policy_accessors_and_validate() {
+        let a = [1; 64];
+        let b = [2; 64];
+        let c = [3; 64];
+
+        // quorum_required distinguishes the two variants.
+        assert!(!SbtQuorumPolicy::NotRequired.quorum_required());
+        let required = SbtQuorumPolicy::Required {
+            threshold: 2,
+            roster: vec![c, a, b, a],
+        };
+        assert!(required.quorum_required());
+
+        // canonical_roster is sorted and deduplicated; empty when not required.
+        assert_eq!(
+            SbtQuorumPolicy::NotRequired.canonical_roster(),
+            Vec::<SbtPqPublicKey>::new()
+        );
+        assert_eq!(required.canonical_roster(), vec![a, b, c]);
+
+        // validate accepts in-bound policies and refuses out-of-bound ones
+        // with the same error message construction would.
+        assert_eq!(SbtQuorumPolicy::NotRequired.validate(), Ok(()));
+        assert_eq!(required.validate(), Ok(()));
+        assert_eq!(
+            SbtQuorumPolicy::Required {
+                threshold: 2,
+                roster: vec![a, a],
+            }
+            .validate(),
+            Err(SbtQuorumV3Error::RosterTooSmall(1))
+        );
+        assert_eq!(
+            SbtQuorumPolicy::Required {
+                threshold: 4,
+                roster: vec![a, b, c],
+            }
+            .validate(),
+            Err(SbtQuorumV3Error::ThresholdOutOfRange {
+                threshold: 4,
+                roster_size: 3
+            })
+        );
+    }
 }

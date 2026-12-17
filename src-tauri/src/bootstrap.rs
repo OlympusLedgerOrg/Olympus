@@ -565,8 +565,11 @@ async fn ensure_system_sbt(
         commit_id: String,
         details: serde_json::Value,
         quorum_threshold: Option<i32>,
-        issued_pq_signature:
-            Option<sqlx::types::Json<crate::api::credentials::pq::CredentialPqWire>>,
+        // Raw JSON, decoded per row below: one retained candidate whose
+        // envelope the strict wire type rejects (the column CHECK allows
+        // extra members) must not fail the whole lookup and block both
+        // the valid candidates and the mint branch.
+        issued_pq_signature: Option<serde_json::Value>,
         quorum_pq_roster: Option<serde_json::Value>,
         quorum_pq_approvals: Option<serde_json::Value>,
     }
@@ -612,8 +615,11 @@ async fn ensure_system_sbt(
         }
         let Some(signed) = row
             .issued_pq_signature
-            .as_ref()
-            .and_then(|wire| wire.0.decode().ok())
+            .clone()
+            .and_then(|raw| {
+                serde_json::from_value::<crate::api::credentials::pq::CredentialPqWire>(raw).ok()
+            })
+            .and_then(|wire| wire.decode().ok())
         else {
             return false;
         };

@@ -81,9 +81,10 @@ approval.
    plaintext `details` (`OLY:SBT:V1`), or over the BLAKE3 version 2 commitment
    for `commit: true` rows (`OLY:SBT:COMMIT-BIND:V2`). The issuer's
    `OLY:SBT:PQ:ISSUE:V2` signature is produced after the quorum is built
-   and stored; it binds this credential's quorum policy (threshold and
-   roster, audit M8), so nulling the quorum columns later breaks the
-   issuer signature instead of downgrading the credential.
+   and before the row is stored; it is stored with the quorum columns and
+   binds this credential's quorum policy (threshold and roster, audit M8),
+   so nulling the quorum columns later breaks the issuer signature instead
+   of downgrading the credential.
 2. Assemble the roster from the `federation_authority` pins plus this node,
    and check `2 ≤ M ≤ N ≤ 10`.
 3. The issuing node signs `approval_msg` with its credential key. That
