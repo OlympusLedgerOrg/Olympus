@@ -48,15 +48,22 @@ digest, with the domain string doubling as the FIPS 205 context:
 
 ```text
 key_id  = BLAKE3("OLY:SBT:PQ:KEY:V1" || pk)            # pk: 64 bytes
-issue   = BLAKE3("OLY:SBT:PQ:ISSUE:V1"
-                 || lp("slh-dsa-sha2-256s") || key_id || commit_id)
-revoke  = BLAKE3("OLY:SBT:PQ:REVOKE:V1"
+policy  = u8(quorum_required) || u32be(threshold_or_0)
+          || u32be(roster_size) || Σ lp("slh-dsa-sha2-256s") || lp(pk)
+issue   = BLAKE3("OLY:SBT:PQ:ISSUE:V2"
+                 || lp("slh-dsa-sha2-256s") || key_id || commit_id || policy)
+revoke  = BLAKE3("OLY:SBT:PQ:REVOKE:V2"
                  || lp("slh-dsa-sha2-256s") || key_id || commit_id
-                 || i64be(revoked_at_unix))
+                 || i64be(revoked_at_unix) || policy)
 ```
 
 `lp(·)` is a `u32` big-endian length prefix and `commit_id` is the raw
-32 bytes. The stored signature is `{"key_id_hex", "signature_hex"}`
+32 bytes. The policy tail (audit M8) binds whether a quorum is required
+and, when it is, the exact threshold and canonical roster; the non-quorum
+policy is signed explicitly (`u8(0) || u32be(0) || u32be(0)`), so nulling
+a quorum credential's threshold/roster/approvals breaks the issuer
+signature instead of downgrading it to single-signer. The retired V1
+statements bound `commit_id` only and verify nowhere. The stored signature is `{"key_id_hex", "signature_hex"}`
 (29,792 bytes, 59,584 hex characters). A verifier resolves the issuer's
 SLH-DSA key from its own trust configuration, never from the credential.
 The `key_id` is the issuer's whole identity: `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`
@@ -207,13 +214,13 @@ commit = BLAKE3(
     || len32(details)   || details
 )
 assert slh_dsa_sha2_256s.verify(pinned_pq_pk, issue_digest(pinned_pq_pk, commit),
-                                pq_signature, context="OLY:SBT:PQ:ISSUE:V1")
+                                pq_signature, context="OLY:SBT:PQ:ISSUE:V2")
 ```
 
 The JavaScript verifier (`verifiers/javascript/slh_dsa.js`) and the
 Python client (`clients/python/src/olympus_manifest/slh_dsa.py`) verify
 the SLH-DSA issue and revoke signatures, and the JavaScript verifier also
-verifies V3 quorum approvals, all against `verifiers/test_vectors/sbt_pq_v1.json`.
+verifies V3 quorum approvals, all against `verifiers/test_vectors/sbt_pq_v2.json`.
 Neither yet verifies a whole credential file end to end, and the Rust
 offline verifier in `verifiers/rust` does not check SLH-DSA credential signatures yet.
 

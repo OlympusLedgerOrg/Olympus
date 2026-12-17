@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Regenerate `verifiers/test_vectors/sbt_pq_v1.json` (ADR-0048 step 3):
+//! Regenerate `verifiers/test_vectors/sbt_pq_v2.json` (ADR-0048 step 3):
 //!
 //! ```text
 //! cargo run --release -p olympus-crypto --features slh-dsa \
-//!     --example gen_sbt_pq_vectors > verifiers/test_vectors/sbt_pq_v1.json
+//!     --example gen_sbt_pq_vectors > verifiers/test_vectors/sbt_pq_v2.json
 //! ```
 //!
 //! Keys come from fixed FIPS 205 seeds and signatures from a fixed hedging
@@ -14,8 +14,8 @@
 use olympus_crypto::length_prefixed;
 use olympus_crypto::sbt_pq::{
     sbt_pq_issue_message, sbt_pq_key_id, sbt_pq_revoke_message, sbt_quorum_v3_message,
-    sign_sbt_issue, sign_sbt_quorum_v3, sign_sbt_revoke, SbtPqPublicKey, SBT_PQ_ISSUE_DOMAIN_V1,
-    SBT_PQ_REVOKE_DOMAIN_V1, SBT_PQ_SUITE, SBT_QUORUM_V3_DOMAIN,
+    sign_sbt_issue, sign_sbt_quorum_v3, sign_sbt_revoke, SbtPqPublicKey, SbtQuorumPolicy,
+    SBT_PQ_ISSUE_DOMAIN_V2, SBT_PQ_REVOKE_DOMAIN_V2, SBT_PQ_SUITE, SBT_QUORUM_V3_DOMAIN,
 };
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 use serde_json::json;
@@ -34,36 +34,118 @@ fn public(key: &SlhDsaSigningKey) -> SbtPqPublicKey {
 }
 
 fn main() {
-    let commit_id = *blake3::hash(b"olympus sbt_pq_v1 example commit_id").as_bytes();
+    let commit_id = *blake3::hash(b"olympus sbt_pq_v2 example commit_id").as_bytes();
     let randomizer = [0x5a; 32];
     let issuer = key(ISSUER_SEED);
     let issuer_public = public(&issuer);
     let key_id = sbt_pq_key_id(&issuer_public);
     let suite = length_prefixed(SBT_PQ_SUITE.as_bytes());
 
-    let issue_preimage = [SBT_PQ_ISSUE_DOMAIN_V1, &suite, &key_id, &commit_id].concat();
-    let issue_digest = sbt_pq_issue_message(SBT_PQ_SUITE, &key_id, &commit_id);
-    assert_eq!(*blake3::hash(&issue_preimage).as_bytes(), issue_digest);
-    let issued = sign_sbt_issue(&issuer, &commit_id, &randomizer).expect("sign issue");
-
-    let revoke_preimage = [
-        SBT_PQ_REVOKE_DOMAIN_V1,
-        &suite,
-        &key_id,
-        &commit_id,
-        &REVOKED_AT_UNIX.to_be_bytes(),
-    ]
-    .concat();
-    let revoke_digest = sbt_pq_revoke_message(SBT_PQ_SUITE, &key_id, &commit_id, REVOKED_AT_UNIX);
-    assert_eq!(*blake3::hash(&revoke_preimage).as_bytes(), revoke_digest);
-    let revoked =
-        sign_sbt_revoke(&issuer, &commit_id, REVOKED_AT_UNIX, &randomizer).expect("sign revoke");
-
+    // Audit M8: the V2 statements bind the quorum policy. `issue` is the
+    // explicitly-signed non-quorum policy; `issue_quorum` and `revoke`
+    // bind the required policy over the member roster below.
     let members: Vec<SlhDsaSigningKey> = MEMBER_SEEDS.iter().map(|s| key(*s)).collect();
     let roster: Vec<SbtPqPublicKey> = members.iter().map(public).collect();
     let mut canonical = roster.clone();
     canonical.sort();
     canonical.dedup();
+    let quorum_policy = SbtQuorumPolicy::Required {
+        threshold: THRESHOLD,
+        roster: roster.clone(),
+    };
+    let policy_tail = |policy: &SbtQuorumPolicy| -> Vec<u8> {
+        match policy {
+            SbtQuorumPolicy::NotRequired => [
+                vec![0u8],
+                0u32.to_be_bytes().to_vec(),
+                0u32.to_be_bytes().to_vec(),
+            ]
+            .concat(),
+            SbtQuorumPolicy::Required { threshold, .. } => {
+                let mut tail = [
+                    vec![1u8],
+                    threshold.to_be_bytes().to_vec(),
+                    (canonical.len() as u32).to_be_bytes().to_vec(),
+                ]
+                .concat();
+                for member in &canonical {
+                    tail.extend_from_slice(&suite);
+                    tail.extend_from_slice(&length_prefixed(member));
+                }
+                tail
+            }
+        }
+    };
+
+    let issue_preimage = [
+        SBT_PQ_ISSUE_DOMAIN_V2,
+        &suite,
+        &key_id,
+        &commit_id,
+        &policy_tail(&SbtQuorumPolicy::NotRequired),
+    ]
+    .concat();
+    let issue_digest = sbt_pq_issue_message(
+        SBT_PQ_SUITE,
+        &key_id,
+        &commit_id,
+        &SbtQuorumPolicy::NotRequired,
+    )
+    .expect("non-quorum policy");
+    assert_eq!(*blake3::hash(&issue_preimage).as_bytes(), issue_digest);
+    let issued = sign_sbt_issue(
+        &issuer,
+        &commit_id,
+        &SbtQuorumPolicy::NotRequired,
+        &randomizer,
+    )
+    .expect("sign issue");
+
+    let issue_quorum_preimage = [
+        SBT_PQ_ISSUE_DOMAIN_V2,
+        &suite,
+        &key_id,
+        &commit_id,
+        &policy_tail(&quorum_policy),
+    ]
+    .concat();
+    let issue_quorum_digest =
+        sbt_pq_issue_message(SBT_PQ_SUITE, &key_id, &commit_id, &quorum_policy)
+            .expect("quorum policy");
+    assert_eq!(
+        *blake3::hash(&issue_quorum_preimage).as_bytes(),
+        issue_quorum_digest
+    );
+    let issued_quorum = sign_sbt_issue(&issuer, &commit_id, &quorum_policy, &randomizer)
+        .expect("sign issue quorum");
+
+    let revoke_preimage = [
+        SBT_PQ_REVOKE_DOMAIN_V2,
+        &suite,
+        &key_id,
+        &commit_id,
+        &REVOKED_AT_UNIX.to_be_bytes(),
+        &policy_tail(&quorum_policy),
+    ]
+    .concat();
+    let revoke_digest = sbt_pq_revoke_message(
+        SBT_PQ_SUITE,
+        &key_id,
+        &commit_id,
+        REVOKED_AT_UNIX,
+        &quorum_policy,
+    )
+    .expect("quorum policy");
+    assert_eq!(*blake3::hash(&revoke_preimage).as_bytes(), revoke_digest);
+    let revoked = sign_sbt_revoke(
+        &issuer,
+        &commit_id,
+        REVOKED_AT_UNIX,
+        &quorum_policy,
+        &randomizer,
+    )
+    .expect("sign revoke");
+
     let mut quorum_preimage = [
         SBT_QUORUM_V3_DOMAIN,
         &length_prefixed(&commit_id),
@@ -103,14 +185,28 @@ fn main() {
         "commit_id_hex": hex::encode(commit_id),
         "randomizer_hex": hex::encode(randomizer),
         "issue": {
-            "context": String::from_utf8_lossy(SBT_PQ_ISSUE_DOMAIN_V1),
+            "context": String::from_utf8_lossy(SBT_PQ_ISSUE_DOMAIN_V2),
+            "quorum_required": false,
             "preimage_hex": hex::encode(&issue_preimage),
             "digest_hex": hex::encode(issue_digest),
             "key_id_hex": hex::encode(issued.key_id),
             "signature_hex": hex::encode(&issued.signature),
         },
+        "issue_quorum": {
+            "context": String::from_utf8_lossy(SBT_PQ_ISSUE_DOMAIN_V2),
+            "quorum_required": true,
+            "threshold": THRESHOLD,
+            "canonical_roster_hex": canonical.iter().map(hex::encode).collect::<Vec<_>>(),
+            "preimage_hex": hex::encode(&issue_quorum_preimage),
+            "digest_hex": hex::encode(issue_quorum_digest),
+            "key_id_hex": hex::encode(issued_quorum.key_id),
+            "signature_hex": hex::encode(&issued_quorum.signature),
+        },
         "revoke": {
-            "context": String::from_utf8_lossy(SBT_PQ_REVOKE_DOMAIN_V1),
+            "context": String::from_utf8_lossy(SBT_PQ_REVOKE_DOMAIN_V2),
+            "quorum_required": true,
+            "threshold": THRESHOLD,
+            "canonical_roster_hex": canonical.iter().map(hex::encode).collect::<Vec<_>>(),
             "revoked_at_unix": REVOKED_AT_UNIX,
             "preimage_hex": hex::encode(&revoke_preimage),
             "digest_hex": hex::encode(revoke_digest),

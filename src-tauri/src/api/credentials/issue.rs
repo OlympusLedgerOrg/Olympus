@@ -221,16 +221,6 @@ pub(super) async fn issue_credential(
         (cid, details.clone(), None, None)
     };
     let commit_id_hex = hex::encode(commit_id_bytes);
-    // ADR-0048 step 3: the issuer's one SLH-DSA signature over commit_id.
-    let pq_sig = super::pq::sign_issue(std::sync::Arc::clone(&pq_key), commit_id_bytes)
-        .await
-        .map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("SLH-DSA sign: {e}"),
-            )
-        })?;
-
     let id = Uuid::new_v4().to_string();
     let issuer = body
         .issuer
@@ -277,6 +267,30 @@ pub(super) async fn issue_credential(
         ),
         None => (None, None, None),
     };
+
+    // ADR-0048 step 3 + audit M8: the issuer's one SLH-DSA signature
+    // (OLY:SBT:PQ:ISSUE:V2) binds commit_id AND the quorum policy exactly
+    // as it will be stored — required with this threshold/roster, or
+    // explicitly not required. Deriving the policy from the stored
+    // columns (not from the request) is what makes a later database
+    // write nulling those columns break this signature instead of
+    // downgrading the credential to single-signer.
+    let policy =
+        super::pq::policy_from_columns(q_threshold, q_pq_roster.as_ref(), q_pq_approvals.as_ref())
+            .map_err(|reason| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("quorum policy: {reason}"),
+                )
+            })?;
+    let pq_sig = super::pq::sign_issue(std::sync::Arc::clone(&pq_key), commit_id_bytes, policy)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("SLH-DSA sign: {e}"),
+            )
+        })?;
 
     // Red-team: the UNIQUE constraint on `commit_id` (migration 0040)
     // turns two concurrent issuances of the same `(holder, type,

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// Independent reader for verifiers/test_vectors/sbt_pq_v1.json (ADR-0048
+// Independent reader for verifiers/test_vectors/sbt_pq_v2.json (ADR-0048
 // step 3): rebuilds every preimage from its framing and verifies every
 // signature with @noble/post-quantum, then mutates each bound field.
 
@@ -18,7 +18,7 @@ const {
   sbtQuorumV3Message,
   verifySbtQuorumV3,
 } = require("@olympus/verifier/slh-dsa");
-const v = require("../test_vectors/sbt_pq_v1.json");
+const v = require("../test_vectors/sbt_pq_v2.json");
 
 const hex = (s) => Uint8Array.from(Buffer.from(s, "hex"));
 const flip = (bytes, index = 0) => {
@@ -33,33 +33,118 @@ const keyId = hex(v.issuer_key_id_hex);
 const commitId = hex(v.commit_id_hex);
 assert.deepEqual(sbtPqKeyId(key), keyId);
 
-// Issue: preimage framing, digest, signature, and every rejection.
+// Issue (V2, audit M8): the signature binds the quorum policy. The
+// non-quorum policy is stated explicitly, never defaulted.
+const nonQuorum = { quorumRequired: false };
+const quorumPolicy = {
+  quorumRequired: true,
+  threshold: v.issue_quorum.threshold,
+  roster: v.issue_quorum.canonical_roster_hex.map(hex),
+};
 assert.deepEqual(blake3(hex(v.issue.preimage_hex)), hex(v.issue.digest_hex));
-assert.deepEqual(sbtPqIssueMessage(keyId, commitId), hex(v.issue.digest_hex));
+assert.deepEqual(sbtPqIssueMessage(keyId, commitId, nonQuorum), hex(v.issue.digest_hex));
 const issued = hex(v.issue.signature_hex);
-assert.equal(verifySbtIssuePq(key, commitId, keyId, issued), true);
-assert.equal(verifySbtIssuePq(flip(key), commitId, keyId, issued), false, "binds the pinned key");
-assert.equal(verifySbtIssuePq(key, flip(commitId, 31), keyId, issued), false, "binds commit_id");
-assert.equal(verifySbtIssuePq(key, commitId, flip(keyId), issued), false, "binds the key ID");
+assert.equal(verifySbtIssuePq(key, commitId, nonQuorum, keyId, issued), true);
 assert.equal(
-  verifySbtIssuePq(key, commitId, keyId, flip(issued, 100)),
+  verifySbtIssuePq(flip(key), commitId, nonQuorum, keyId, issued),
+  false,
+  "binds the pinned key",
+);
+assert.equal(
+  verifySbtIssuePq(key, flip(commitId, 31), nonQuorum, keyId, issued),
+  false,
+  "binds commit_id",
+);
+assert.equal(
+  verifySbtIssuePq(key, commitId, nonQuorum, flip(keyId), issued),
+  false,
+  "binds the key ID",
+);
+assert.equal(
+  verifySbtIssuePq(key, commitId, nonQuorum, keyId, flip(issued, 100)),
   false,
   "binds the signature",
 );
-assert.throws(() => verifySbtIssuePq(key, commitId, keyId, issued.subarray(1)), {
+assert.throws(() => verifySbtIssuePq(key, commitId, nonQuorum, keyId, issued.subarray(1)), {
   name: "TypeError",
   message: /signature must be 29792 bytes/,
+});
+// No policy stated is a refusal by name, never a non-quorum default.
+assert.throws(() => verifySbtIssuePq(key, commitId, undefined, keyId, issued), {
+  name: "TypeError",
+  message: /quorum policy must be stated explicitly/,
+});
+
+// Quorum-policy issue: genuine verifies; the downgrade (verify as
+// non-quorum, as after nulling the quorum columns), the graft (verify a
+// non-quorum signature as quorum), and threshold/roster tamper all fail.
+assert.deepEqual(blake3(hex(v.issue_quorum.preimage_hex)), hex(v.issue_quorum.digest_hex));
+assert.deepEqual(sbtPqIssueMessage(keyId, commitId, quorumPolicy), hex(v.issue_quorum.digest_hex));
+const issuedQuorum = hex(v.issue_quorum.signature_hex);
+assert.equal(verifySbtIssuePq(key, commitId, quorumPolicy, keyId, issuedQuorum), true);
+assert.equal(
+  verifySbtIssuePq(key, commitId, nonQuorum, keyId, issuedQuorum),
+  false,
+  "downgrade to non-quorum must fail",
+);
+assert.equal(
+  verifySbtIssuePq(key, commitId, quorumPolicy, keyId, issued),
+  false,
+  "grafting a quorum onto a non-quorum credential must fail",
+);
+assert.equal(
+  verifySbtIssuePq(
+    key,
+    commitId,
+    { ...quorumPolicy, threshold: quorumPolicy.threshold + 1 },
+    keyId,
+    issuedQuorum,
+  ),
+  false,
+  "binds the threshold",
+);
+assert.equal(
+  verifySbtIssuePq(
+    key,
+    commitId,
+    { ...quorumPolicy, roster: quorumPolicy.roster.slice(0, -1) },
+    keyId,
+    issuedQuorum,
+  ),
+  false,
+  "binds the roster",
+);
+assert.throws(() => sbtPqIssueMessage(keyId, commitId, { ...quorumPolicy, threshold: 1 }), {
+  name: "RangeError",
+  message: /threshold 1 is outside/,
 });
 
 // Revoke: binds its time, and is not interchangeable with the issue leg.
 const at = v.revoke.revoked_at_unix;
 assert.deepEqual(blake3(hex(v.revoke.preimage_hex)), hex(v.revoke.digest_hex));
-assert.deepEqual(sbtPqRevokeMessage(keyId, commitId, at), hex(v.revoke.digest_hex));
+assert.deepEqual(sbtPqRevokeMessage(keyId, commitId, at, quorumPolicy), hex(v.revoke.digest_hex));
 const revoked = hex(v.revoke.signature_hex);
-assert.equal(verifySbtRevokePq(key, commitId, at, keyId, revoked), true);
-assert.equal(verifySbtRevokePq(key, commitId, at + 1, keyId, revoked), false, "binds the time");
-assert.equal(verifySbtRevokePq(key, commitId, at, keyId, issued), false, "issue is not revoke");
-assert.equal(verifySbtIssuePq(key, commitId, keyId, revoked), false, "revoke is not issue");
+assert.equal(verifySbtRevokePq(key, commitId, at, quorumPolicy, keyId, revoked), true);
+assert.equal(
+  verifySbtRevokePq(key, commitId, at + 1, quorumPolicy, keyId, revoked),
+  false,
+  "binds the time",
+);
+assert.equal(
+  verifySbtRevokePq(key, commitId, at, nonQuorum, keyId, revoked),
+  false,
+  "revocation binds the quorum policy",
+);
+assert.equal(
+  verifySbtRevokePq(key, commitId, at, nonQuorum, keyId, issued),
+  false,
+  "issue is not revoke",
+);
+assert.equal(
+  verifySbtIssuePq(key, commitId, quorumPolicy, keyId, revoked),
+  false,
+  "revoke is not issue",
+);
 
 // Quorum V3: canonical roster, message, distinct-member counting, bounds.
 const q = v.quorum;
@@ -149,4 +234,4 @@ assert.throws(() => sbtQuorumV3Message(commitId, 2, [roster[0], roster[0]]), {
   message: /needs two distinct members/,
 });
 
-console.log("sbt_pq_v1 vectors: ok");
+console.log("sbt_pq_v2 vectors: ok");

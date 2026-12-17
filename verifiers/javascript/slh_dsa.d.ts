@@ -24,29 +24,43 @@ export function verifyCheckpointPq(
 /** BLAKE3("OLY:SBT:PQ:KEY:V1" || public key). */
 export function sbtPqKeyId(publicKey: Uint8Array): Uint8Array;
 
-/** ADR-0048 step 3 issuer-signature digest over a raw 32-byte commit_id. */
-export function sbtPqIssueMessage(keyId: Uint8Array, commitId: Uint8Array): Uint8Array;
+/**
+ * The quorum policy a V2 issuer/revoker signature binds (audit M8).
+ * Must be stated explicitly; there is no non-quorum default.
+ */
+export type SbtQuorumPolicy =
+  { quorumRequired: false } | { quorumRequired: true; threshold: number; roster: Uint8Array[] };
 
-/** ADR-0048 step 3 revocation-signature digest. */
+/** V2 issuer-signature digest over commit_id and the quorum policy. */
+export function sbtPqIssueMessage(
+  keyId: Uint8Array,
+  commitId: Uint8Array,
+  policy: SbtQuorumPolicy,
+): Uint8Array;
+
+/** V2 revocation-signature digest, binding the same policy. */
 export function sbtPqRevokeMessage(
   keyId: Uint8Array,
   commitId: Uint8Array,
   revokedAtUnix: number | bigint,
+  policy: SbtQuorumPolicy,
 ): Uint8Array;
 
-/** Verify a credential's SLH-DSA issuer signature under an independently pinned key. */
+/** Verify an issuer signature under a pinned key, over the stated policy. */
 export function verifySbtIssuePq(
   trustedKey: Uint8Array,
   commitId: Uint8Array,
+  policy: SbtQuorumPolicy,
   keyId: Uint8Array,
   signature: Uint8Array,
 ): boolean;
 
-/** Verify a credential's SLH-DSA revocation signature under an independently pinned key. */
+/** Verify a revocation signature under a pinned key, over the same policy. */
 export function verifySbtRevokePq(
   trustedKey: Uint8Array,
   commitId: Uint8Array,
   revokedAtUnix: number | bigint,
+  policy: SbtQuorumPolicy,
   keyId: Uint8Array,
   signature: Uint8Array,
 ): boolean;

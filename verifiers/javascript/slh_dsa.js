@@ -65,8 +65,8 @@ function verifyCheckpointPq(trustedKey, { statement, transition, smtRoot }, keyI
 }
 
 const sbtKeyDomain = encoder.encode("OLY:SBT:PQ:KEY:V1");
-const sbtIssueContext = encoder.encode("OLY:SBT:PQ:ISSUE:V1");
-const sbtRevokeContext = encoder.encode("OLY:SBT:PQ:REVOKE:V1");
+const sbtIssueContext = encoder.encode("OLY:SBT:PQ:ISSUE:V2");
+const sbtRevokeContext = encoder.encode("OLY:SBT:PQ:REVOKE:V2");
 const sbtQuorumContext = encoder.encode("OLY:SBT:QUORUM:V3");
 /** Largest SBT quorum roster (distinct members) accepted; bounds bundle size. */
 const SBT_QUORUM_V3_MAX_ROSTER = 10;
@@ -101,19 +101,68 @@ function sbtPqKeyId(publicKey) {
   return blake3(concatBytes(sbtKeyDomain, publicKey));
 }
 
-/** The ADR-0048 step 3 issuer-signature digest over a raw 32-byte commit_id. */
-function sbtPqIssueMessage(keyId, commitId) {
-  requireBytes(keyId, 32, "Key ID");
-  requireBytes(commitId, 32, "commit_id");
-  return blake3(concatBytes(sbtIssueContext, lp(checkpointSuite), keyId, commitId));
+/**
+ * The quorum-policy tail the V2 issue/revoke statements bind (audit M8):
+ * `u8(quorum_required) || u32be(threshold_or_0) || u32be(roster_size) ||
+ * Σ lp(suite) || lp(public_key)` over the canonical roster. The policy
+ * must be stated explicitly — `{ quorumRequired: false }` or
+ * `{ quorumRequired: true, threshold, roster }` — never defaulted, so a
+ * caller cannot silently verify a quorum credential as non-quorum (the
+ * downgrade a database write nulling the quorum columns attempted).
+ * Out-of-bounds required policies throw, as the producer refuses them.
+ */
+function sbtQuorumPolicyTail(policy) {
+  if (!policy || typeof policy.quorumRequired !== "boolean") {
+    throw new TypeError(
+      "quorum policy must be stated explicitly: { quorumRequired: false } or " +
+        "{ quorumRequired: true, threshold, roster }",
+    );
+  }
+  if (!policy.quorumRequired) {
+    return concatBytes(Uint8Array.of(0), u32be(0), u32be(0));
+  }
+  const members = canonicalRoster(policy.roster);
+  if (members.length < 2) throw new RangeError("SBT quorum roster needs two distinct members");
+  if (members.length > SBT_QUORUM_V3_MAX_ROSTER) {
+    throw new RangeError(
+      `SBT quorum roster has ${members.length} distinct members, over the maximum of ${SBT_QUORUM_V3_MAX_ROSTER}`,
+    );
+  }
+  if (
+    !Number.isInteger(policy.threshold) ||
+    policy.threshold < 2 ||
+    policy.threshold > members.length
+  ) {
+    throw new RangeError(
+      `SBT quorum threshold ${policy.threshold} is outside 2..=${members.length}`,
+    );
+  }
+  const entries = members.map((key) => concatBytes(lp(checkpointSuite), lp(key)));
+  return concatBytes(Uint8Array.of(1), u32be(policy.threshold), u32be(members.length), ...entries);
 }
 
-/** The revocation-signature digest; `revokedAtUnix` is a signed 64-bit integer. */
-function sbtPqRevokeMessage(keyId, commitId, revokedAtUnix) {
+/** The V2 issuer-signature digest over commit_id and the quorum policy. */
+function sbtPqIssueMessage(keyId, commitId, policy) {
   requireBytes(keyId, 32, "Key ID");
   requireBytes(commitId, 32, "commit_id");
   return blake3(
-    concatBytes(sbtRevokeContext, lp(checkpointSuite), keyId, commitId, i64be(revokedAtUnix)),
+    concatBytes(sbtIssueContext, lp(checkpointSuite), keyId, commitId, sbtQuorumPolicyTail(policy)),
+  );
+}
+
+/** The V2 revocation digest; `revokedAtUnix` is a signed 64-bit integer. */
+function sbtPqRevokeMessage(keyId, commitId, revokedAtUnix, policy) {
+  requireBytes(keyId, 32, "Key ID");
+  requireBytes(commitId, 32, "commit_id");
+  return blake3(
+    concatBytes(
+      sbtRevokeContext,
+      lp(checkpointSuite),
+      keyId,
+      commitId,
+      i64be(revokedAtUnix),
+      sbtQuorumPolicyTail(policy),
+    ),
   );
 }
 
@@ -123,26 +172,29 @@ function verifySbtLeg(trustedKey, keyId, signature, message, context) {
   return verifySlhDsaSha2_256s(trustedKey, message, signature, context);
 }
 
-/** Verify a credential's SLH-DSA issuer signature under an independently pinned key. */
-function verifySbtIssuePq(trustedKey, commitId, keyId, signature) {
+/**
+ * Verify a credential's SLH-DSA issuer signature under an independently
+ * pinned key, over the quorum policy reconstructed from the credential.
+ */
+function verifySbtIssuePq(trustedKey, commitId, policy, keyId, signature) {
   requireBytes(keyId, 32, "Key ID");
   return verifySbtLeg(
     trustedKey,
     keyId,
     signature,
-    sbtPqIssueMessage(keyId, commitId),
+    sbtPqIssueMessage(keyId, commitId, policy),
     sbtIssueContext,
   );
 }
 
-/** Verify a credential's SLH-DSA revocation signature under an independently pinned key. */
-function verifySbtRevokePq(trustedKey, commitId, revokedAtUnix, keyId, signature) {
+/** Verify a revocation signature under a pinned key, over the same policy. */
+function verifySbtRevokePq(trustedKey, commitId, revokedAtUnix, policy, keyId, signature) {
   requireBytes(keyId, 32, "Key ID");
   return verifySbtLeg(
     trustedKey,
     keyId,
     signature,
-    sbtPqRevokeMessage(keyId, commitId, revokedAtUnix),
+    sbtPqRevokeMessage(keyId, commitId, revokedAtUnix, policy),
     sbtRevokeContext,
   );
 }

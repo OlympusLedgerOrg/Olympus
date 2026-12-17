@@ -135,9 +135,19 @@ pub(super) struct VerifyResponse {
     issuer_trusted: bool,
     commit_id_matches: bool,
     /// `true` iff the SLH-DSA-SHA2-256s issuer signature (ADR-0048 step 3,
-    /// `OLY:SBT:PQ:ISSUE:V1`) verifies over `commit_id` under that trusted key.
+    /// `OLY:SBT:PQ:ISSUE:V2`) verifies over `commit_id` and the quorum
+    /// policy reconstructed from the stored columns (audit M8) under that
+    /// trusted key. Nulling a quorum credential's threshold/roster
+    /// reconstructs the non-quorum policy and this goes false.
     issued_signature_valid: bool,
-    /// The revocation signature (`OLY:SBT:PQ:REVOKE:V1`). Present iff revoked.
+    /// Present iff the stored quorum columns do not reconstruct a policy
+    /// (partial, malformed roster, or out of bounds — audit M8). Such a
+    /// row is always `INVALID`; it is never read as non-quorum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_rejection: Option<&'static str>,
+    /// The revocation signature (`OLY:SBT:PQ:REVOKE:V2`, policy-bound).
+    /// Present iff either revocation column is set; `Some(false)` when
+    /// exactly one is set or the signature does not verify.
     revoked_signature_valid: Option<bool>,
     is_revoked: bool,
     /// `Some(true)` iff the signed `details.expires_at` (unix seconds) has
@@ -286,30 +296,52 @@ async fn verify_credential_inner(
         None => None,
     };
 
-    // 2. The SLH-DSA issuer signature over commit_id, under a key resolved
-    //    from configuration by the signature's key ID (ADR-0048 step 3).
-    //    `issuer_trusted` reports the trust anchoring on its own (audit H-1).
+    // 2. The quorum policy the row claims (audit M8), reconstructed from
+    //    the stored columns and checked against the policy the V2 issuer
+    //    signature binds. Partial columns are refused by name, never
+    //    read as non-quorum.
+    let policy = super::pq::policy_from_columns(
+        row.quorum_threshold,
+        row.quorum_pq_roster.as_ref(),
+        row.quorum_pq_approvals.as_ref(),
+    );
+    let policy_rejection = policy.as_ref().err().copied();
+
+    // 2b. The SLH-DSA issuer signature over commit_id and that policy,
+    //     under a key resolved from configuration by the signature's key
+    //     ID (ADR-0048 step 3). `issuer_trusted` reports the trust
+    //     anchoring on its own (audit H-1).
     let issued = row.issued_pq_signature.as_deref();
     let issuer_trusted = super::pq::key_trusted_to_issue(issued, issued_unix);
     let issued_signature_valid = commit_id_matches
-        && super::pq::verify(
-            &row.commit_id,
-            Statement::Issue {
-                issued_at_unix: issued_unix,
-            },
-            issued,
-        );
+        && policy.as_ref().is_ok_and(|policy| {
+            super::pq::verify(
+                &row.commit_id,
+                Statement::Issue {
+                    issued_at_unix: issued_unix,
+                    policy: policy.clone(),
+                },
+                issued,
+            )
+        });
 
-    // 3. If revoked, verify the revocation signature too.
-    let is_revoked = row.revoked_at.is_some();
-    let revoked_signature_valid = row.revoked_at.map(|revoked_at| {
-        super::pq::verify(
+    // 3. Revocation state comes from either column: a row with a
+    //    revocation signature but no timestamp (or the reverse) is
+    //    revoked and fails closed, never silently live. Clearing both
+    //    columns is a rollback to the genuine pre-revocation state,
+    //    which no row-local signature can distinguish — that needs an
+    //    external monotonic anchor (see the M8 residual note).
+    let is_revoked = row.revoked_at.is_some() || row.revoked_pq_signature.is_some();
+    let revoked_signature_valid = is_revoked.then(|| match (row.revoked_at, policy.as_ref()) {
+        (Some(revoked_at), Ok(policy)) => super::pq::verify(
             &row.commit_id,
             Statement::Revoke {
                 revoked_at_unix: revoked_at.assume_utc().unix_timestamp(),
+                policy: policy.clone(),
             },
             row.revoked_pq_signature.as_deref(),
-        )
+        ),
+        _ => false,
     });
 
     // 4. Quorum: the stored OLY:SBT:QUORUM:V3 roster, threshold and
@@ -364,21 +396,23 @@ async fn verify_credential_inner(
             is_expired,
             commitment_opens,
             quorum.as_ref(),
+            policy_rejection.is_none(),
         );
     let issuer_window_covers_now = super::pq::key_window_covers_now(issued, now_unix);
     // Fresh acceptance mirrors scope resolution: issuer window covers
     // now, and a quorum anchor must too (not just at claimed issuance).
-    let fresh_quorum_accepts = row.quorum_threshold.is_none_or(|threshold| {
-        super::pq::verify_quorum_v3_fresh(
-            &row.commit_id,
-            issued_unix,
-            now_unix,
-            threshold,
-            row.quorum_pq_roster.as_ref(),
-            row.quorum_pq_approvals.as_ref(),
-        )
-        .accepts()
-    });
+    let fresh_quorum_accepts = policy_rejection.is_none()
+        && row.quorum_threshold.is_none_or(|threshold| {
+            super::pq::verify_quorum_v3_fresh(
+                &row.commit_id,
+                issued_unix,
+                now_unix,
+                threshold,
+                row.quorum_pq_roster.as_ref(),
+                row.quorum_pq_approvals.as_ref(),
+            )
+            .accepts()
+        });
     let fresh_acceptance = valid && issuer_window_covers_now && fresh_quorum_accepts;
 
     Ok(Json(VerifyResponse {
@@ -394,6 +428,7 @@ async fn verify_credential_inner(
         issuer_trusted,
         commit_id_matches,
         issued_signature_valid,
+        policy_rejection,
         revoked_signature_valid,
         is_revoked,
         expired,
@@ -416,7 +451,10 @@ async fn verify_credential_inner(
 ///   * for a quorum credential, the V3 quorum is satisfied and anchored, and
 ///     its roster satisfies the M-2 bounds (`threshold >= 2` over `>= 2`
 ///     members — the genuine-multi-party constraint `build_quorum` enforces
-///     at issuance, so a tampered self-satisfiable row can't pass here either).
+///     at issuance, so a tampered self-satisfiable row can't pass here either), and
+///   * the stored quorum columns reconstruct a policy at all (audit M8:
+///     partial columns are never read as non-quorum).
+#[allow(clippy::too_many_arguments)] // one bool per verdict signal; tests pin each position
 fn overall_valid(
     commit_id_matches: bool,
     issued_signature_valid: bool,
@@ -425,6 +463,7 @@ fn overall_valid(
     is_expired: bool,
     commitment_opens: Option<bool>,
     quorum: Option<&QuorumV3Status>,
+    policy_reconstructable: bool,
 ) -> bool {
     commit_id_matches
         && issued_signature_valid
@@ -432,6 +471,7 @@ fn overall_valid(
         && !is_revoked
         && !is_expired
         && commitment_opens != Some(false)
+        && policy_reconstructable
         && quorum.is_none_or(|q| q.accepts() && q.threshold >= 2 && q.roster_size >= 2)
 }
 
@@ -464,7 +504,7 @@ mod tests {
 
     /// Every signal good, with the quorum given.
     fn verdict(q: Option<&QuorumV3Status>) -> bool {
-        overall_valid(true, true, true, false, false, None, q)
+        overall_valid(true, true, true, false, false, None, q, true)
     }
 
     #[test]
@@ -478,7 +518,8 @@ mod tests {
             false,
             false,
             Some(true),
-            None
+            None,
+            true
         ));
         // Satisfied, in-bounds, issuer-anchored quorum.
         assert!(verdict(Some(&accepted())));
@@ -487,13 +528,17 @@ mod tests {
     #[test]
     fn untrusted_issuer_is_invalid() {
         // H-1: signature verifies but the key holds no trust.
-        assert!(!overall_valid(true, true, false, false, false, None, None));
+        assert!(!overall_valid(
+            true, true, false, false, false, None, None, true
+        ));
     }
 
     #[test]
     fn revoked_is_invalid_even_when_signatures_and_quorum_pass() {
         // H-2: a revoked credential must never report valid.
-        assert!(!overall_valid(true, true, true, true, false, None, None));
+        assert!(!overall_valid(
+            true, true, true, true, false, None, None, true
+        ));
         assert!(!overall_valid(
             true,
             true,
@@ -501,7 +546,8 @@ mod tests {
             true,
             false,
             None,
-            Some(&accepted())
+            Some(&accepted()),
+            true
         ));
     }
 
@@ -534,14 +580,17 @@ mod tests {
             false,
             false,
             Some(false),
-            None
+            None,
+            true
         ));
         assert!(verdict(None));
     }
 
     #[test]
     fn expired_is_invalid_even_when_everything_else_passes() {
-        assert!(!overall_valid(true, true, true, false, true, None, None));
+        assert!(!overall_valid(
+            true, true, true, false, true, None, None, true
+        ));
         assert!(!overall_valid(
             true,
             true,
@@ -549,14 +598,24 @@ mod tests {
             false,
             true,
             None,
-            Some(&accepted())
+            Some(&accepted()),
+            true
         ));
     }
 
     #[test]
     fn commit_mismatch_or_bad_signature_is_invalid() {
-        assert!(!overall_valid(false, true, true, false, false, None, None));
-        assert!(!overall_valid(true, false, true, false, false, None, None));
+        assert!(!overall_valid(
+            false, true, true, false, false, None, None, true
+        ));
+        assert!(!overall_valid(
+            true, false, true, false, false, None, None, true
+        ));
+        // M8: partial quorum columns never verify, even with every other
+        // signal green and no quorum status to reject.
+        assert!(!overall_valid(
+            true, true, true, false, false, None, None, false
+        ));
     }
 }
 

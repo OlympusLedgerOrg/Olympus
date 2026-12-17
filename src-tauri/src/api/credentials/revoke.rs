@@ -1,5 +1,6 @@
 //! `POST /credentials/{id}/revoke` — authority-signed revocation: one
-//! SLH-DSA-SHA2-256s signature over `OLY:SBT:PQ:REVOKE:V1` (`super::pq`,
+//! SLH-DSA-SHA2-256s signature over `OLY:SBT:PQ:REVOKE:V2`, binding the
+//! credential's quorum policy as issuance did (audit M8) (`super::pq`,
 //! ADR-0048 step 3).
 
 use axum::{
@@ -42,8 +43,24 @@ pub(super) async fn revoke_credential(
     let commit_id = crate::anchoring::checkpoint_pq::decode_hex::<32>(&row.commit_id, "commit_id")
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
 
+    // The revocation binds the same policy issuance bound, reconstructed
+    // from the stored columns. A row whose policy columns are partial or
+    // malformed already fails verification; refuse to sign a revocation
+    // over a policy nobody issued rather than launder the tamper.
+    let policy = super::pq::policy_from_columns(
+        row.quorum_threshold,
+        row.quorum_pq_roster.as_ref(),
+        row.quorum_pq_approvals.as_ref(),
+    )
+    .map_err(|reason| {
+        err(
+            StatusCode::CONFLICT,
+            &format!("credential quorum policy is not reconstructable: {reason}"),
+        )
+    })?;
+
     let revoked_at_unix = crate::time_compat::unix_now();
-    let pq_sig = super::pq::sign_revoke(pq_key, commit_id, revoked_at_unix)
+    let pq_sig = super::pq::sign_revoke(pq_key, commit_id, revoked_at_unix, policy)
         .await
         .map_err(|e| {
             err(

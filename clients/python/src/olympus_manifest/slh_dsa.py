@@ -140,8 +140,8 @@ def verify_checkpoint_pq(
 
 # ADR-0048 step 3: SLH-DSA-SHA2-256s credential (SBT) signatures.
 _SBT_KEY_DOMAIN = b"OLY:SBT:PQ:KEY:V1"
-_SBT_ISSUE_CONTEXT = b"OLY:SBT:PQ:ISSUE:V1"
-_SBT_REVOKE_CONTEXT = b"OLY:SBT:PQ:REVOKE:V1"
+_SBT_ISSUE_CONTEXT = b"OLY:SBT:PQ:ISSUE:V2"
+_SBT_REVOKE_CONTEXT = b"OLY:SBT:PQ:REVOKE:V2"
 _SBT_QUORUM_CONTEXT = b"OLY:SBT:QUORUM:V3"
 SBT_QUORUM_V3_MAX_ROSTER = 10
 _SUITE_LP = len(_CHECKPOINT_SUITE).to_bytes(4, "big") + _CHECKPOINT_SUITE
@@ -158,15 +158,75 @@ def sbt_pq_key_id(public_key: bytes) -> bytes:
     return blake3(_SBT_KEY_DOMAIN + public_key).digest()
 
 
-def sbt_pq_issue_message(key_id: bytes, commit_id: bytes) -> bytes:
-    """The issuer-signature digest over a raw 32-byte commit_id."""
+@dataclass(frozen=True)
+class SbtQuorumPolicy:
+    """The quorum policy a V2 issuer/revoker signature binds (audit M8).
+
+    State it explicitly: ``SbtQuorumPolicy.not_required()`` or
+    ``SbtQuorumPolicy.required(threshold, roster)``. There is no
+    non-quorum default, so a quorum credential cannot be silently
+    verified as single-signer after its quorum columns were nulled.
+    """
+
+    quorum_required: bool
+    threshold: int = 0
+    roster: tuple = ()
+
+    @classmethod
+    def not_required(cls) -> "SbtQuorumPolicy":
+        return cls(quorum_required=False)
+
+    @classmethod
+    def required(cls, threshold: int, roster: Sequence[bytes]) -> "SbtQuorumPolicy":
+        return cls(quorum_required=True, threshold=threshold, roster=tuple(roster))
+
+
+def _sbt_quorum_policy_tail(policy: SbtQuorumPolicy) -> bytes:
+    if not isinstance(policy, SbtQuorumPolicy):
+        raise ValueError(
+            "quorum policy must be stated explicitly: "
+            "SbtQuorumPolicy.not_required() or SbtQuorumPolicy.required(threshold, roster)"
+        )
+    if not policy.quorum_required:
+        if policy.threshold != 0 or policy.roster:
+            raise ValueError("non-quorum policy must carry no threshold or roster")
+        return b"\x00" + (0).to_bytes(4, "big") + (0).to_bytes(4, "big")
+    for key in policy.roster:
+        _require(key, 64, "Roster key")
+    members = sorted(set(policy.roster))
+    if len(members) < 2:
+        raise ValueError("SBT quorum roster needs two distinct members")
+    if len(members) > SBT_QUORUM_V3_MAX_ROSTER:
+        raise ValueError(
+            f"SBT quorum roster has {len(members)} distinct members, "
+            f"over the maximum of {SBT_QUORUM_V3_MAX_ROSTER}"
+        )
+    if type(policy.threshold) is not int or not 2 <= policy.threshold <= len(members):
+        raise ValueError(
+            f"SBT quorum threshold {policy.threshold} is outside 2..={len(members)}"
+        )
+    body = b"".join(_SUITE_LP + len(key).to_bytes(4, "big") + key for key in members)
+    return (
+        b"\x01"
+        + policy.threshold.to_bytes(4, "big")
+        + len(members).to_bytes(4, "big")
+        + body
+    )
+
+
+def sbt_pq_issue_message(key_id: bytes, commit_id: bytes, policy: SbtQuorumPolicy) -> bytes:
+    """The V2 issuer-signature digest over commit_id and the quorum policy."""
     _require(key_id, 32, "Key ID")
     _require(commit_id, 32, "commit_id")
-    return blake3(_SBT_ISSUE_CONTEXT + _SUITE_LP + key_id + commit_id).digest()
+    return blake3(
+        _SBT_ISSUE_CONTEXT + _SUITE_LP + key_id + commit_id + _sbt_quorum_policy_tail(policy)
+    ).digest()
 
 
-def sbt_pq_revoke_message(key_id: bytes, commit_id: bytes, revoked_at_unix: int) -> bytes:
-    """The revocation-signature digest; the time is a signed 64-bit integer."""
+def sbt_pq_revoke_message(
+    key_id: bytes, commit_id: bytes, revoked_at_unix: int, policy: SbtQuorumPolicy
+) -> bytes:
+    """The V2 revocation digest, binding the same policy as issuance."""
     _require(key_id, 32, "Key ID")
     _require(commit_id, 32, "commit_id")
     return blake3(
@@ -175,6 +235,7 @@ def sbt_pq_revoke_message(key_id: bytes, commit_id: bytes, revoked_at_unix: int)
         + key_id
         + commit_id
         + revoked_at_unix.to_bytes(8, "big", signed=True)
+        + _sbt_quorum_policy_tail(policy)
     ).digest()
 
 
@@ -215,13 +276,14 @@ def verify_sbt_issue_pq(
     signature: bytes,
     *,
     commit_id: bytes,
+    policy: SbtQuorumPolicy,
     openssl: Union[str, Path],
 ) -> bool:
-    """Verify a credential's SLH-DSA issuer signature under a pinned key."""
+    """Verify an issuer signature under a pinned key, over the stated policy."""
     _require(signature, 29_792, "SLH-DSA-SHA2-256s signature")
     if sbt_pq_key_id(public_key) != key_id:
         return False
-    message = sbt_pq_issue_message(key_id, commit_id)
+    message = sbt_pq_issue_message(key_id, commit_id, policy)
     return verify_slh_dsa_sha2_256s(
         public_key, message, signature, _SBT_ISSUE_CONTEXT, openssl=openssl
     )
@@ -234,13 +296,14 @@ def verify_sbt_revoke_pq(
     *,
     commit_id: bytes,
     revoked_at_unix: int,
+    policy: SbtQuorumPolicy,
     openssl: Union[str, Path],
 ) -> bool:
-    """Verify a credential's SLH-DSA revocation signature under a pinned key."""
+    """Verify a revocation signature under a pinned key, over the same policy."""
     _require(signature, 29_792, "SLH-DSA-SHA2-256s signature")
     if sbt_pq_key_id(public_key) != key_id:
         return False
-    message = sbt_pq_revoke_message(key_id, commit_id, revoked_at_unix)
+    message = sbt_pq_revoke_message(key_id, commit_id, revoked_at_unix, policy)
     return verify_slh_dsa_sha2_256s(
         public_key, message, signature, _SBT_REVOKE_CONTEXT, openssl=openssl
     )

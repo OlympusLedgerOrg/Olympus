@@ -38,8 +38,8 @@
     "leaf_prefix_format": "ADR-0005 structured binary: u8(0x01) || 'OLY' || u8(LEAF) || u8(V1) || lp(shard_id)",
     "leaf_prefix_legacy": "OLY:LEAF:V1| (retained as pinned marker only — NOT the live prefix)",
     "quorum_domain": "OLY:SBT:QUORUM:V3",
-    "single_issuer_domain": "OLY:SBT:PQ:ISSUE:V1",
-    "revocation_domain": "OLY:SBT:PQ:REVOKE:V1",
+    "single_issuer_domain": "OLY:SBT:PQ:ISSUE:V2",
+    "revocation_domain": "OLY:SBT:PQ:REVOKE:V2",
     "transition_attestation_domain": "OLY:SNAPSHOT:PERSIST:V2",
     "smt_root_attestation_domain": "OLY:SMT:ROOT:V2"
   },
