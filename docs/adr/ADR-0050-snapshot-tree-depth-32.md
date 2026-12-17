@@ -70,6 +70,14 @@ The legacy Poseidon ledger snapshot (`ledger_snapshot`, the web app's
 `ledgerSnapshot.ts`, `verifiers/rust/src/transition.rs`) is a separate,
 retired tree and stays at depth 20.
 
+## Migration
+
+Migration `0074_snapshot_depth_32.sql` only widens the CHECKs from migration
+0073 (sizes to 2^32, the stored frontier to 1,024 bytes) and rewrites no
+stored rows, so it applies cleanly to any database. It does not convert
+depth-20 data: a database that holds depth-20 snapshot roots, paths,
+frontiers or checkpoints must be reset (see Consequences).
+
 ## Consequences
 
 - **Every root changes.** Each snapshot root, record path, append path,
