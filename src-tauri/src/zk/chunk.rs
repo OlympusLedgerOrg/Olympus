@@ -1,5 +1,4 @@
-//! The opaque-file fallback commitment, and the `Fr` hex helper the
-//! segmenters still use.
+//! The opaque-file fallback commitment.
 //!
 //! File ingest commits a file it cannot segment (opaque binary, or a document
 //! whose segmenter refuses it) under the ADR-0048 step 4 BLAKE3 chunk root:
@@ -9,7 +8,6 @@
 //! are kept in `chunk_hashes`. It replaced a depth-4 Poseidon root over
 //! field-reduced chunk digests; nothing redacts at chunk granularity any more.
 
-use ark_bn254::Fr;
 use olympus_crypto::opaque_chunk::{opaque_chunk_tree, OpaqueChunkError};
 
 /// An opaque file's 16 chunk digests and the root over them, hex-encoded for
@@ -28,23 +26,6 @@ pub fn chunk_tree_from_bytes(bytes: &[u8]) -> Result<ChunkTree, OpaqueChunkError
         chunk_hashes_hex: tree.chunks.iter().map(hex::encode).collect(),
         original_root_hex: hex::encode(tree.root),
     })
-}
-
-/// Convert an `Fr` to a canonical lower-hex 64-character string for
-/// storage in TEXT columns (`original_root`, `snapshot_root`, etc.).  The
-/// inverse is `crate::zk::proof::parse_fr`.
-pub fn fr_to_hex(f: Fr) -> String {
-    use ark_ff::{BigInteger, PrimeField};
-    let bytes = f.into_bigint().to_bytes_be();
-    let mut hex = String::with_capacity(64);
-    let pad = 32 - bytes.len();
-    for _ in 0..pad {
-        hex.push_str("00");
-    }
-    for b in &bytes {
-        hex.push_str(&format!("{:02x}", b));
-    }
-    hex
 }
 
 #[cfg(test)]
@@ -76,12 +57,5 @@ mod tests {
             chunk_tree_from_bytes(b""),
             Err(OpaqueChunkError::EmptyInput)
         ));
-    }
-
-    #[test]
-    fn fr_hex_is_64_chars() {
-        let hex = fr_to_hex(Fr::from(7u64));
-        assert_eq!(hex.len(), 64);
-        assert!(hex.ends_with("07"));
     }
 }

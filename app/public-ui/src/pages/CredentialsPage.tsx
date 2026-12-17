@@ -408,7 +408,7 @@ const CredentialsPage: React.FC = () => {
               type="text"
               value={newHolder}
               onChange={(e) => setNewHolder(e.target.value)}
-              placeholder="user:<uuid>, email:..., bjj:<x>:<y>"
+              placeholder="user:<uuid>, email:..."
               style={inp}
             />
           </div>

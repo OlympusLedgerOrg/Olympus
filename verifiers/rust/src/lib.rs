@@ -44,11 +44,10 @@ const HASH_SEPARATOR: &[u8] = b"|";
 /// (`olympus-crypto` pins `LEAF_PREFIX` as a legacy marker for the same
 /// reason).
 const LEAF_PREFIX: &[u8] = b"OLY:LEAF:V1";
-/// Ledger domain with two uses: the **legacy** binary-Merkle entry chain
-/// (`compute_ledger_entry_hash`, pre-SMT pipeline only) and the **live**
-/// dual-root commitment (`compute_dual_commitment`, V2 — committed test
-/// vectors exercise it). The domain itself is not legacy; only the entry
-/// chain is.
+/// **Legacy** ledger domain of the binary-Merkle entry chain
+/// (`compute_ledger_entry_hash`, pre-SMT pipeline only). The retired V2
+/// dual-root commitment that also used it was removed: nothing produces a
+/// Poseidon root to bind.
 const LEDGER_PREFIX: &[u8] = b"OLY:LEDGER:V1";
 
 /// SMT empty-leaf sentinel (BLAKE3(b"OLY:EMPTY-LEAF:V1")) — must match
@@ -176,41 +175,6 @@ pub fn compute_ledger_entry_hash(canonical_payload_bytes: &[u8]) -> [u8; 32] {
     let mut combined = Vec::with_capacity(LEDGER_PREFIX.len() + canonical_payload_bytes.len());
     combined.extend_from_slice(LEDGER_PREFIX);
     combined.extend_from_slice(canonical_payload_bytes);
-    compute_blake3(&combined)
-}
-
-/// Compute the dual-root commitment binding hash (V2).
-///
-/// Formula:
-///   BLAKE3(OLY:LEDGER:V1 | "|" | len_b3 | blake3_root_bytes
-///                        | "|" | len_pos | poseidon_root_32be_bytes)
-///
-/// where `len_b3` and `len_pos` are 2-byte big-endian length prefixes (always
-/// `0x0020 = 32`), and `poseidon_root_32be` is the 32-byte big-endian
-/// encoding of the BN128 field element.
-///
-/// This matches the Python reference (V2, PR 4: M-15 + M-14):
-///   `blake3_hash([LEDGER_PREFIX, SEP, len_b3, blake3_root,
-///                 SEP, len_pos, poseidon_root_32be])`
-pub fn compute_dual_commitment(blake3_root: &[u8; 32], poseidon_root_32be: &[u8; 32]) -> [u8; 32] {
-    let len_b3 = (blake3_root.len() as u16).to_be_bytes();
-    let len_pos = (poseidon_root_32be.len() as u16).to_be_bytes();
-    let mut combined = Vec::with_capacity(
-        LEDGER_PREFIX.len()
-            + HASH_SEPARATOR.len()
-            + len_b3.len()
-            + 32
-            + HASH_SEPARATOR.len()
-            + len_pos.len()
-            + 32,
-    );
-    combined.extend_from_slice(LEDGER_PREFIX);
-    combined.extend_from_slice(HASH_SEPARATOR);
-    combined.extend_from_slice(&len_b3);
-    combined.extend_from_slice(blake3_root);
-    combined.extend_from_slice(HASH_SEPARATOR);
-    combined.extend_from_slice(&len_pos);
-    combined.extend_from_slice(poseidon_root_32be);
     compute_blake3(&combined)
 }
 
@@ -378,8 +342,8 @@ pub fn verify_smt_inclusion(proof: &SmtInclusionProof) -> bool {
 }
 
 /// Bits of the shard prefix at the top of every SMT key (ADR-0005). The node at
-/// this depth along a shard's prefix is the shard subtree root that
-/// `SmtRootAttestation` signs (ADR-0044). Mirrors
+/// this depth along a shard's prefix is the shard subtree root that a
+/// format-3 checkpoint signs (ADR-0044 binding). Mirrors
 /// `olympus_crypto::smt::SHARD_PREFIX_BITS`.
 const SMT_SHARD_PREFIX_BITS: usize = 64;
 
@@ -701,94 +665,6 @@ mod tests {
             let payload_bytes = hex::decode(payload_hex).expect("payload hex must decode");
             let got = hex::encode(compute_ledger_entry_hash(&payload_bytes));
             assert_eq!(got, *expected_hash, "ledger_entry_hash mismatch");
-        }
-    }
-
-    #[test]
-    fn conformance_dual_root_commitment() {
-        // Dual-root commitment conformance vectors generated from the Python reference
-        // implementation. Each case stores:
-        //   blake3_root_hex      : BLAKE3 Merkle root of the document parts
-        //   poseidon_root_32be   : Poseidon root encoded as 32-byte big-endian hex
-        //   expected_dual        : BLAKE3(OLY:LEDGER:V1 | "|" | blake3_root | "|" | poseidon_root_32be)
-        //   expected_blake3_consistent: whether blake3_root matches recomputed root from parts
-        //   document_parts       : UTF-8 document sections used to rebuild the BLAKE3 root
-        //
-        // Note: Poseidon root consistency (expected_valid) requires the full Poseidon hash
-        // implementation and is validated by the Python conformance test only.
-        struct DualRootCommitmentVector {
-            description: &'static str,
-            document_parts: &'static [&'static str],
-            blake3_root_hex: &'static str,
-            poseidon_root_32be_hex: &'static str,
-            expected_dual: &'static str,
-            expected_blake3_consistent: bool,
-        }
-        let cases: &[DualRootCommitmentVector] = &[
-            DualRootCommitmentVector {
-                description: "Valid: both roots from same 3-section document",
-                document_parts: &["section A", "section B", "section C"],
-                blake3_root_hex: "487f19f5f9226d91d8b59732d51baff231710c4f171a170e8573e4ca1666967b",
-                poseidon_root_32be_hex:
-                    "18a53b4212bf0cf8cef46e92830204178bf8a3a266ddf389cce2cd4ae2e903e5",
-                expected_dual: "11392f039f5823c9916749bcb55b03227c0c7700d5115ffab46f45965dc44993",
-                expected_blake3_consistent: true,
-            },
-            DualRootCommitmentVector {
-                description: "Invalid: Poseidon root from unrelated document",
-                document_parts: &["section A", "section B", "section C"],
-                blake3_root_hex: "487f19f5f9226d91d8b59732d51baff231710c4f171a170e8573e4ca1666967b",
-                poseidon_root_32be_hex:
-                    "08ce2263d65d7ea15782e3ef9029a934275e4be7b51a35e49a1ad74be1d934c1",
-                expected_dual: "be6ee9795ca414471a3165267bff046112ca5257bc014536296f29a1695ab787",
-                expected_blake3_consistent: true,
-            },
-            DualRootCommitmentVector {
-                description: "Edge: single-leaf document",
-                document_parts: &["minimal"],
-                blake3_root_hex: "cf57382d603eef611238e86c5d0fc6175326570ecfa4d1a6445d65f8d0b40d7f",
-                poseidon_root_32be_hex:
-                    "16f987bf796eaea13eff0678e11b547e740e0490f01a3c3ef0dbf1027e649c99",
-                expected_dual: "460901d08c75e68d1dba341f369b0dc7562d9d1f8cbc7826a0658afbc31f075f",
-                expected_blake3_consistent: true,
-            },
-            DualRootCommitmentVector {
-                description: "Malformed: corrupted BLAKE3 root",
-                document_parts: &["section A", "section B", "section C"],
-                blake3_root_hex: "deadbeefa0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
-                poseidon_root_32be_hex:
-                    "18a53b4212bf0cf8cef46e92830204178bf8a3a266ddf389cce2cd4ae2e903e5",
-                expected_dual: "899a4d503e790e3c9550fe8187492a2164909210e84e1ad46823c58661c14d84",
-                expected_blake3_consistent: false,
-            },
-        ];
-
-        for case in cases {
-            // 1. Verify the dual_commitment formula
-            let blake3_root_bytes = hex::decode(case.blake3_root_hex).expect("blake3_root hex");
-            let poseidon_bytes = hex::decode(case.poseidon_root_32be_hex).expect("poseidon hex");
-            let blake3_arr: [u8; 32] = blake3_root_bytes.try_into().expect("32 bytes");
-            let pos_arr: [u8; 32] = poseidon_bytes.try_into().expect("32 bytes");
-            let got_dual = hex::encode(compute_dual_commitment(&blake3_arr, &pos_arr));
-            assert_eq!(
-                got_dual, case.expected_dual,
-                "dual_commitment formula mismatch for {:?}",
-                case.description,
-            );
-
-            // 2. Verify BLAKE3 root consistency with document parts
-            let leaves: Vec<Vec<u8>> = case
-                .document_parts
-                .iter()
-                .map(|s| s.as_bytes().to_vec())
-                .collect();
-            let computed_root = compute_merkle_root(&leaves).expect("merkle root");
-            let blake3_consistent = computed_root == case.blake3_root_hex;
-            assert_eq!(
-                blake3_consistent, case.expected_blake3_consistent,
-                "expected_blake3_consistent mismatch for {:?}: computed={}, vector={}",
-                case.description, computed_root, case.blake3_root_hex,
-            );
         }
     }
 

@@ -5,13 +5,13 @@
 # Default owners for everything in the repo
 *       @OlympusLedgerOrg
 
-# Shared crypto primitives (BLAKE3/SMT/Poseidon — migration-class invariants)
+# Shared crypto primitives (BLAKE3/SMT/SLH-DSA — migration-class invariants)
 /crates/            @OlympusLedgerOrg
 
 # Backend / API (Axum server, embedded DB, anchoring, federation)
 /src-tauri/         @OlympusLedgerOrg
 
-# ZK circuits + prover/verifier (more specific than /src-tauri/ above)
+# Snapshot/redaction/receipt helpers + RISC Zero guest (more specific than /src-tauri/ above)
 /proofs/            @OlympusLedgerOrg
 /src-tauri/src/zk/  @OlympusLedgerOrg
 

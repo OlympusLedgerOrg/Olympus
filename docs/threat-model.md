@@ -3,8 +3,9 @@
 *A plain-English summary for auditors, policymakers, and grant committees.*
 
 > **v0.10 court-readiness statement — read this before the mitigation
-> tables.** Olympus v0.10 still depends on a real multi-contributor
-> Phase 2 ceremony for court-grade production use. The red-team fixes
+> tables.** Olympus v0.10 no longer depends on a trusted setup: ADR-0045
+> retired Groth16, and ADR-0048 replaced Baby Jubjub/Poseidon/Pedersen
+> evidence with BLAKE3 + SLH-DSA. The red-team fixes
 > formerly tracked as OTS-1, OTS-2, GRV-1, and CKPT-1 are implemented
 > in the current tree. See
 > [`docs/court-evidence.md` §0](court-evidence.md#0-v010-court-readiness-statement--read-this-first)
@@ -54,8 +55,10 @@ computer exists.
 Two plain facts about the mathematics:
 
 - **Signatures and key agreement break; hashes weaken.**  The elliptic-curve
-  mathematics behind Ed25519 and Baby Jubjub is exactly what a quantum computer
+  mathematics behind Ed25519 is exactly what a quantum computer
   solves, so signatures become forgeable and key agreement becomes readable.
+  (Baby Jubjub, the other elliptic curve Olympus once used, was retired
+  by ADR-0048; no live signature or commitment uses it.)
   Hash-based integrity (BLAKE3) is not solved, but its collision strength
   falls: a 256-bit hash gives about 128-bit collision resistance classically
   and about **85-bit** against a quantum collision search, roughly
@@ -74,32 +77,42 @@ What Olympus has today, stated plainly:
   and persistence-challenge answers use the same scheme, and so do SBT
   credentials and their quorum approvals (ADR-0048 step 3).  Its security
   rests on SHA-2, so a quantum computer weakens it as it weakens a hash and
-  does not break it.  The Ed25519 anchor on evidence bundles, dataset
-  headers, redaction bundles and signed requests is still elliptic curve,
-  and so are trust-list approvals; those are forgeable by a future quantum
-  adversary.
-- The API key is derived from the Baby Jubjub private key while the Baby
-  Jubjub **public** key is stored, so one break of that curve would yield the
-  private key and the API key for an identity that still uses it.
-- The redaction and ZK privacy layer rests on elliptic-curve commitments and
-  pairings.  ADR-0045 (Proposed) would remove Groth16, which makes the proof
-  layer more transparent, but it does not make the commitments post-quantum.
+  does not break it.  Checkpoint evidence (bundle v9) has no Ed25519 leg.
+  Ed25519 remains load-bearing elsewhere — dataset headers, signed admin
+  requests, the persistent ingest key, signature-envelope/hybrid suites,
+  Tor onion identity, RFC 3161 CMS algorithm recognition, and historical
+  redaction V4 verification — and those uses are forgeable by a future
+  quantum adversary.  ML-DSA is not implemented.
+- API keys are independent secret material (epoch 2, migration `0078`):
+  they are not derived from any signing key.  The epoch 1 keys that were
+  derived from a Baby Jubjub private key were all revoked by that
+  migration, precisely because one break of that curve would have yielded
+  the API key.
+- Redaction V5 is an SLH-DSA signature over a BLAKE3 fold of hiding
+  leaves, and no Groth16 proof, Pedersen commitment or pairing remains
+  in the live proof layer (ADR-0045, ADR-0048).  The RISC Zero
+  canonicalization receipt carries its own proof-system assumptions;
+  historical redaction V4 bundles still verify under Ed25519.
 - Federation transport is Tor, whose onion identity and handshakes are also
   elliptic-curve.  External RFC 3161 and Sigstore/Rekor timestamps are
   RSA/ECDSA and will break independently of anything Olympus does.
 - The Rust hybrid signature envelope supports Ed25519 and SLH-DSA-SHA2-256s
   behind an optional feature (ADR-0046). The live dataset and signed-request
-  paths still require classical signatures. ADR-0038's post-quantum
-  encryption envelope has conformance vectors. Its ML-KEM implementation is
-  future work.
+  paths still require classical signatures. ML-DSA is not implemented
+  (envelope-policy vectors only; they do not verify ML-DSA authenticity).
+  ADR-0038's post-quantum encryption envelope has conformance vectors.
+  Its ML-KEM implementation is future work.
 
 What this means for a claim:
 
-Olympus does **not** claim to be post-quantum.  It claims that the ledger's
-hash-based integrity is weakened, not broken, by a quantum adversary, and
-that post-quantum signatures and key establishment are designed but not yet
-shipped.  No claim above roughly **85-bit** quantum collision resistance is
-made for any signed artifact built on a 32-byte digest until the ledger hash
+Olympus does **not** claim to be post-quantum, and it is not PQ-only:
+checkpoint, credential and redaction evidence verify with no Ed25519
+assumption, but Ed25519 remains load-bearing in the paths listed above
+and ML-DSA is not implemented.  It claims that the ledger's hash-based
+integrity is weakened, not broken, by a quantum adversary, that
+post-quantum signatures ship for the evidence paths above, and that
+post-quantum key establishment is designed but not yet shipped.  No
+claim above roughly **85-bit** quantum collision resistance is made for any signed artifact built on a 32-byte digest until the ledger hash
 itself is widened, because widening only the signed digest would not raise
 record integrity.  The SBT and quorum statements use a different construction,
 and their exact bound is an open question in ADR-0047.  The
@@ -182,10 +195,9 @@ Document → Canonicalize → Hash → Merkle Tree → Signed Checkpoint → Roo
   pubkey, and revocation is an out-of-band publishing concern. See
   [`docs/court-evidence.md` §6.1](court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation).
   An in-band PKI revocation mechanism is a **v1.0 roadmap item**.
-- **v0.10 trusted-setup ceremony** — v0.10 ships with a single-contributor dev
-  Phase 2 ceremony. Production startup refuses to run against it (audit
-  A-2/A-3/A-4, PR #1164). v1.0 ships the real multi-contributor ceremony.
-  See [`docs/court-evidence.md` §0 + §5.1](court-evidence.md#0-v010-court-readiness-statement--read-this-first).
+- **Trusted setup** — retired, not pending: ADR-0045 removed Groth16 and
+  its ceremony keys/scripts, so no proof Olympus serves or checks needs
+  a trusted setup. See [`docs/court-evidence.md` §0 + §5](court-evidence.md#0-v010-court-readiness-statement--read-this-first).
 - **Completeness** — Olympus cannot force a government agency to submit all
   records.  It only guarantees the integrity of what it has received.
 - **Single-operator deletion** — If the only copy of the ledger is deleted and
@@ -257,10 +269,10 @@ repository, with links to the relevant source evidence.
 | Ed25519 signing on the Rekor anchor path | Two distinct guarantees, deliberately not conflated. **Log authenticity:** the signed entry timestamp is verified with ECDSA P-256 at submission against the log key resolved from the vendored Sigstore trust root by the entry's own `logID`, validated at its `integratedTime` (`OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` overrides for a private Rekor) — this proves *Rekor* countersigned the entry, and nothing about who submitted it (audit M-A2). **Operator attribution:** the entry payload is additionally signed with the operator's Ed25519 key, but the SET check does not inspect that signature, and Olympus ships no binding from that public key to an operator identity. Attribution therefore requires a verifier to check the embedded Ed25519 signature independently *and* to obtain the operator's public key through a trusted channel. | [`src-tauri/src/anchoring/rekor.rs`](../src-tauri/src/anchoring/rekor.rs) |
 | RFC 3161 timestamp token | Domain-separated BLAKE3 checkpoint digest submitted to the TSA. Receipt acceptance requires the exact nonce and `TSTInfo.messageImprint`, a valid CMS signature, an ESS signer-certificate binding (including `issuerSerial` when present), and a signer chain trusted for the time-stamping purpose at token `genTime`. Windows requires operator-reviewed roots from `OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS` and never promotes certificates from the current-user ROOT store; Unix also uses its system trust paths. SHA-256 OID `AlgorithmIdentifier` parameters must be absent or canonical DER NULL (`05 00`); invalid receipts are refused before storage. | [`src-tauri/src/anchoring/rfc3161.rs`](../src-tauri/src/anchoring/rfc3161.rs); [`src-tauri/src/anchoring/tstinfo.rs`](../src-tauri/src/anchoring/tstinfo.rs) |
 | OpenTimestamps upgrade | A bounded Timestamp AST parser derives the pending commitment from the original anchored hash, parses the calendar response as a commitment-rooted subtree, requires a Bitcoin attestation, merges it into the original tree, and reparses the persisted bytes. Pending rows are claimed with cross-process leases and rotate through bounded exponential backoff, so the same oldest batch cannot starve later receipts. The node records the claimed height/root but deliberately leaves `bitcoin_attestation_verified=false` and `verified_at=NULL`; a tag supplied by a calendar is not Bitcoin consensus verification. | [`src-tauri/src/anchoring/ots_tree.rs`](../src-tauri/src/anchoring/ots_tree.rs); [`src-tauri/src/anchoring/ots.rs`](../src-tauri/src/anchoring/ots.rs); [`src-tauri/src/anchoring/store.rs`](../src-tauri/src/anchoring/store.rs); [`migrations/0052_harden_anchor_retry_state.sql`](../migrations/0052_harden_anchor_retry_state.sql) |
-| Anchor cron actually runs (PR #1165) | Before PR #1165 the anchor cron read a never-written BLAKE3 column from `ingest_records` and was silently inert — the `anchor_receipts` table stayed empty under any operator configuration. PR #1165 introduced `own_checkpoints` as the canonical producer; the cron now ticks once per `OLYMPUS_ANCHOR_INTERVAL_SECS`, checkpoints every shard whose BLAKE3 snapshot tree outgrew its newest checkpoint (one SLH-DSA signature plus an Ed25519 signature over the anchor digest), inserts a row, then calls the RFC 3161 / Rekor / OTS backends for each configured URL. Migration 0052 suppresses known duplicates by `(kind, hash, target)` and provides at-least-once retry semantics, with a lease before network I/O and bounded retry after failure. If a remote accepts a submission but the local process cannot durably record that outcome, a later retry may re-submit it. **Anchoring is opt-in per backend:** zero URLs configured = producer-only mode (rows in `own_checkpoints`, none in `anchor_receipts`). | [`src-tauri/src/anchoring/cron.rs`](../src-tauri/src/anchoring/cron.rs); [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs); [`src-tauri/src/anchoring/store.rs`](../src-tauri/src/anchoring/store.rs); [`migrations/0052_harden_anchor_retry_state.sql`](../migrations/0052_harden_anchor_retry_state.sql); [`docs/court-evidence.md` §1.1](court-evidence.md#11-what-the-v09-binary-actually-enforces-online) |
-| Independent court-side verification | The standalone Rust verifier has no Groth16 path (ADR-0045 step 6 deleted `olympus-verifier verify`); it repeats the complete canonicalization composite (`olympus-verifier verify-canonicalization`): the fixed-image RISC Zero receipt, journal and source commitment, then the format-3 checkpoint's SLH-DSA signature under a checkpoint key the relying party pins (`--pq-public-key`), the BLAKE3 SMT fold to the signed shard root, and `value_hash == canonical_digest`. The offline verifier cannot check key-validity windows, so the relying party pins the key in force at the checkpoint. The JS/Rust/Python checkpoint-bundle verifiers check bundle v8 (v7 witness-absent): VALID (exit 0) only with a pinned key and pinned anchor exactly matching the carried anchor, UNANCHORED (exit 3) for no pin, no proof, or a legacy v6 bundle, INVALID (exit 1) with a reason code otherwise; `signed_at` is labelled claimed-time in every verdict. See [`docs/court-evidence.md` §3](court-evidence.md#3-independent-verification--minimal-commands) for the operator runbook. | [`verifiers/rust/src/canonicalization.rs`](../verifiers/rust/src/canonicalization.rs); [`verifiers/rust/src/bin/verify.rs`](../verifiers/rust/src/bin/verify.rs); [`verifiers/javascript/verify.js`](../verifiers/javascript/verify.js) |
+| Anchor cron actually runs (PR #1165) | Before PR #1165 the anchor cron read a never-written BLAKE3 column from `ingest_records` and was silently inert — the `anchor_receipts` table stayed empty under any operator configuration. PR #1165 introduced `own_checkpoints` as the canonical producer; the cron now ticks once per `OLYMPUS_ANCHOR_INTERVAL_SECS`, checkpoints every shard whose BLAKE3 snapshot tree outgrew its newest checkpoint (one SLH-DSA signature; bundle v9 carries no Ed25519 leg), inserts a row, then calls the RFC 3161 / Rekor / OTS backends for each configured URL. Migration 0052 suppresses known duplicates by `(kind, hash, target)` and provides at-least-once retry semantics, with a lease before network I/O and bounded retry after failure. If a remote accepts a submission but the local process cannot durably record that outcome, a later retry may re-submit it. **Anchoring is opt-in per backend:** zero URLs configured = producer-only mode (rows in `own_checkpoints`, none in `anchor_receipts`). | [`src-tauri/src/anchoring/cron.rs`](../src-tauri/src/anchoring/cron.rs); [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs); [`src-tauri/src/anchoring/store.rs`](../src-tauri/src/anchoring/store.rs); [`migrations/0052_harden_anchor_retry_state.sql`](../migrations/0052_harden_anchor_retry_state.sql); [`docs/court-evidence.md` §1.1](court-evidence.md#11-what-the-v09-binary-actually-enforces-online) |
+| Independent court-side verification | The standalone Rust verifier has no Groth16 path (ADR-0045 step 6 deleted `olympus-verifier verify`); it repeats the complete canonicalization composite (`olympus-verifier verify-canonicalization`): the fixed-image RISC Zero receipt, journal and source commitment, then the format-3 checkpoint's SLH-DSA signature under a checkpoint key the relying party pins (`--pq-public-key`), the BLAKE3 SMT fold to the signed shard root, and `value_hash == canonical_digest`. The offline verifier cannot check key-validity windows, so the relying party pins the key in force at the checkpoint. The JS/Rust/Python checkpoint-bundle verifiers check bundle v9: VALID (exit 0) only with a pinned key and pinned anchor exactly matching the carried anchor, UNANCHORED (exit 3) for no pin, no proof, or a superseded v8/v7/v6 bundle, INVALID (exit 1) with a reason code otherwise; `signed_at` is labelled claimed-time in every verdict. See [`docs/court-evidence.md` §3](court-evidence.md#3-independent-verification--minimal-commands) for the operator runbook. | [`verifiers/rust/src/canonicalization.rs`](../verifiers/rust/src/canonicalization.rs); [`verifiers/rust/src/bin/verify.rs`](../verifiers/rust/src/bin/verify.rs); [`verifiers/javascript/verify.js`](../verifiers/javascript/verify.js) |
 | Production ceremony enforcement (retired) | Moot since ADR-0045 step 6: nothing loads a Groth16 proving or verifying key, so production startup no longer verifies ceremony manifests or reads `OLYMPUS_CEREMONY_TRUSTED_CONTRIBUTORS_JSON`. The authenticated-contributor, coordinator/self-attestation and dev-ceremony gates were removed with the code they protected; no evidence path depends on a trusted setup. | [`docs/adr/ADR-0045-leave-groth16.md`](adr/ADR-0045-leave-groth16.md) |
-| Bootstrap secrets handling | Initial API key + BJJ authority private key are surfaced once via the in-app `InitialSecretsModal` (the sole sanctioned channel) and zeroized after handoff. No `eprintln!` / `tracing::*` of raw secrets anywhere in `src-tauri/src/` (audit C-1 / PR [#1161](https://github.com/OlympusLedgerOrg/Olympus/pull/1161)). Frontend stores secrets in JS module-level variables only — not localStorage / sessionStorage. | [`src-tauri/src/bootstrap.rs`](../src-tauri/src/bootstrap.rs); [`src-tauri/src/commands/secrets.rs`](../src-tauri/src/commands/secrets.rs) — `take_initial_secrets`; [`app/public-ui/src/components/InitialSecretsModal.tsx`](../app/public-ui/src/components/InitialSecretsModal.tsx) |
+| Bootstrap secrets handling | The initial system API key is surfaced once via the in-app `InitialSecretsModal` (the sole sanctioned channel) and zeroized after handoff. There is no Baby Jubjub authority key to surface (migration `0082`); `OLYMPUS_BJJ_AUTHORITY_KEY` is retired and ignored with a warning. No `eprintln!` / `tracing::*` of raw secrets anywhere in `src-tauri/src/` (audit C-1 / PR [#1161](https://github.com/OlympusLedgerOrg/Olympus/pull/1161)). Frontend stores secrets in JS module-level variables only — not localStorage / sessionStorage. | [`src-tauri/src/bootstrap.rs`](../src-tauri/src/bootstrap.rs); [`src-tauri/src/commands/secrets.rs`](../src-tauri/src/commands/secrets.rs) — `take_initial_secrets`; [`app/public-ui/src/components/InitialSecretsModal.tsx`](../app/public-ui/src/components/InitialSecretsModal.tsx) |
 | Dual-root / snapshot binding | File commits append each record to the shard's BLAKE3 snapshot tree (ADR-0048 step 4); legacy `merkle_root` / `poseidon_root` fields are compatibility aliases when surfaced. A record's snapshot path and the parser-bound BLAKE3 SMT proof are each verified as plain paths under roots that one format-3 checkpoint signature covers; the unified Groth16 circuit that once tied them together is retired (`410`). The SMT leaf hash itself binds `shard_id`, `key`, `value_hash`, `parser_id`, `canonical_parser_version`, and `model_hash`; it does **not** include the compatibility `poseidon_root` column. | [`src-tauri/src/api/ingest/files/snapshot.rs`](../src-tauri/src/api/ingest/files/snapshot.rs) — snapshot append; [`src-tauri/src/api/monitor/proof_blake3.rs`](../src-tauri/src/api/monitor/proof_blake3.rs) — BLAKE3 SMT membership under the signed shard root |
 
 ### T4 — Over-Redaction or Secret Redaction

@@ -151,9 +151,12 @@ remaining maintainers or designated stewards will:
    redundancy.
 3. Update [`MAINTAINERS.md`](MAINTAINERS.md) and `.github/CODEOWNERS`.
 
-The persistence requirements for signing keys (Ed25519 and Baby Jubjub) in
-`AGENTS.md` exist precisely so that historical signed roots remain verifiable
-across a succession.
+The persistence requirements for signing keys (the SLH-DSA checkpoint,
+credential and redaction keys, and the Ed25519 keys that remain
+load-bearing in admin/dataset/ingest/envelope/Tor/RFC 3161 paths; there
+is no Baby Jubjub authority key, and ML-DSA is not implemented) in
+`AGENTS.md` exist precisely so that historical signed roots remain
+verifiable across a succession.
 
 ## Bootstrapping clause
 

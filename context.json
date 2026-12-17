@@ -40,8 +40,8 @@
     "quorum_domain": "OLY:SBT:QUORUM:V3",
     "single_issuer_domain": "OLY:SBT:PQ:ISSUE:V1",
     "revocation_domain": "OLY:SBT:PQ:REVOKE:V1",
-    "transition_attestation_domain": "OLY:SNAPSHOT:PERSIST:V1",
-    "smt_root_attestation_domain": "OLY:SMT:ROOT:V1"
+    "transition_attestation_domain": "OLY:SNAPSHOT:PERSIST:V2",
+    "smt_root_attestation_domain": "OLY:SMT:ROOT:V2"
   },
 
   "leaf_hash_signature": "leaf_hash(shard_id, key, value_hash, parser_id, canonical_parser_version, model_hash)",
@@ -58,10 +58,10 @@
     "production": [],
     "feature_gated": [],
     "removed": [
-      "redaction_validity (ADR-0030 — replaced by signed Merkle fold)",
-      "federation_quorum (ADR-0045 — the explicit BJJ signature set is authoritative)",
+      "redaction_validity (ADR-0030 — replaced by signed Merkle fold; current V5 is SLH-DSA over a BLAKE3 fold, ADR-0048)",
+      "federation_quorum (ADR-0045/ADR-0048 — the explicit SLH-DSA approval set is authoritative; Baby Jubjub signs nothing)",
       "non_existence (ADR-0045 — anchored absence is GET /monitor/proof/blake3/absence)",
-      "document_existence (ADR-0045 step 4 — the signed depth-20 snapshot path is the proof)",
+      "document_existence (ADR-0045 step 4 — the depth-32 BLAKE3 snapshot path under an SLH-DSA-signed checkpoint is the proof)",
       "unified_canonicalization_inclusion_root_sign (ADR-0045 step 5 — canonicalization_receipt_inclusion: RISC Zero receipt + signed BLAKE3 SMT membership)"
     ],
     "artifacts_note": "ADR-0045 step 7 deleted the Groth16 circuits, keys, manifests and setup scripts; proofs/ now holds only the RISC Zero canonicalization guest (proofs/zkvm/)"

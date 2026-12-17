@@ -4,12 +4,10 @@
 // node_bin)` shell-exec surface for no benefit. Audit finding F-9.
 pub mod canonicalization;
 pub mod chunk;
-pub mod field_validation;
 // PDF object-level redaction commitment (ADR-0025): traditional-xref object
-// extraction + in-place zero-fill redaction. Replaces the chunk scheme's
-// commitment construction. Under ADR-0030 the Groth16 `redaction_validity`
-// circuit is dropped; the per-segment hiding leaves fold into the
-// variable-depth Poseidon commitment the V3 signed-Merkle bundle proves over.
+// extraction + in-place zero-fill redaction. The per-segment hiding leaves
+// fold into the variable-depth BLAKE3 commitment the V4/V5 signed-Merkle
+// bundles prove over (ADR-0048 steps 5 and 7).
 pub mod pdf_describe;
 pub mod pdf_objects;
 // ADR-0037's coordinate contract: `pdf_placement`'s user-space rects normalized
@@ -25,9 +23,8 @@ pub(crate) mod pdf_syntax;
 // content-stream word ranges that segmenter commits.
 #[cfg(feature = "textrun-segmenter")]
 pub(crate) mod pdf_word_boxes;
-pub mod proof;
 // Format-agnostic redaction segment abstraction (ADR-0026 §2): the `Segmenter`
 // trait + `SegmentManifest` that generalise the PDF object scheme to text and
-// OOXML over the ADR-0030 variable-depth Poseidon redaction commitment.
+// OOXML over the ADR-0030 variable-depth BLAKE3 redaction commitment.
 pub mod segment;
 pub mod snapshot;

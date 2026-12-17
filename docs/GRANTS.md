@@ -66,7 +66,7 @@ Olympus is not a document storage app. It is a proof layer.
 
 - **Privacy-preserving:** verification can happen from a hash, so private files do not need to be uploaded just to check whether they are committed.
 - **Portable:** proof bundles can move outside the UI and be verified independently — including offline today, via the standalone verifiers.
-- **Tamper-evident:** committed records are bound into an append-only Merkle structure; dual BLAKE3 + Poseidon roots and Ed25519-signed shard headers anchor ledger integrity.
+- **Tamper-evident:** committed records are bound into an append-only Merkle structure; each shard's depth-32 BLAKE3 snapshot tree and BLAKE3 SMT root are covered by one SLH-DSA checkpoint signature (ADR-0048). Ed25519 remains in admin/dataset/ingest/envelope/Tor/RFC 3161 paths and ML-DSA is not implemented, so Olympus is not PQ-only.
 - **Practical:** the local prototype launches and runs on a normal desktop with no external services.
 - **Sits beside, not over:** the workflow can run as a notary sidecar next to existing document portals instead of replacing them.
 

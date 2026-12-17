@@ -31,11 +31,16 @@ function toHex(bytes) {
 }
 
 /**
- * Convert hex string to bytes
+ * Convert hex string to bytes. Strict: an even-length string of hex digits
+ * only — anything else throws instead of silently decoding to zero bytes
+ * (`"zz"` must not become `00`, `"-1"` must not become `ff`).
  * @param {string} hex - Hex string
  * @returns {Uint8Array} - Bytes
  */
 function fromHex(hex) {
+  if (typeof hex !== "string" || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error("fromHex: expected an even-length hex string");
+  }
   const bytes = new Uint8Array(hex.length / 2);
   for (let i = 0; i < hex.length; i += 2) {
     bytes[i / 2] = parseInt(hex.substr(i, 2), 16);
@@ -62,6 +67,15 @@ function verifyBlake3Hash(data, expectedHash) {
  * @returns {Uint8Array} - Parent hash
  */
 function merkleParentHash(leftHash, rightHash) {
+  // Fixed-width children only: variable lengths would let a `|` separator
+  // shift across the field boundary and alias distinct (left, right) pairs.
+  // Mirrors olympus_crypto::node_hash, which asserts 32-byte inputs.
+  if (!(leftHash instanceof Uint8Array) || leftHash.length !== 32) {
+    throw new Error("merkleParentHash: leftHash must be a 32-byte Uint8Array");
+  }
+  if (!(rightHash instanceof Uint8Array) || rightHash.length !== 32) {
+    throw new Error("merkleParentHash: rightHash must be a 32-byte Uint8Array");
+  }
   // Concatenate: NODE_PREFIX || HASH_SEPARATOR || left || HASH_SEPARATOR || right
   // Prefixes must match olympus_crypto (crates/olympus-crypto/src/lib.rs::NODE_PREFIX): OLY:NODE:V1
   const NODE_PREFIX = new TextEncoder().encode("OLY:NODE:V1");
@@ -90,6 +104,9 @@ function merkleParentHash(leftHash, rightHash) {
 }
 
 /**
+ * @deprecated Legacy pre-SMT binary-Merkle helper, kept hardened for the
+ * committed conformance vectors. Current inclusion goes through the SMT /
+ * snapshot-tree verifiers.
  * Compute Merkle leaf hash (BLAKE3 with LEAF_PREFIX)
  * @param {Uint8Array} leafData - Leaf data
  * @returns {Uint8Array} - Leaf hash
@@ -115,13 +132,19 @@ function merkleLeafHash(leafData) {
 }
 
 /**
+ * @deprecated Legacy pre-SMT binary-Merkle helper (see merkleLeafHash).
  * Compute Merkle tree root from leaves
  * @param {Uint8Array[]} leaves - Array of leaf data
  * @returns {string} - Merkle root (hex string)
  */
 function computeMerkleRoot(leaves) {
-  if (leaves.length === 0) {
+  if (!Array.isArray(leaves) || leaves.length === 0) {
     throw new Error("Cannot compute Merkle root of empty tree");
+  }
+  for (const leaf of leaves) {
+    if (!(leaf instanceof Uint8Array)) {
+      throw new Error("computeMerkleRoot: leaves must be Uint8Arrays");
+    }
   }
 
   // Hash all leaves with domain separation
@@ -150,38 +173,53 @@ function computeMerkleRoot(leaves) {
 }
 
 /**
+ * @deprecated Legacy pre-SMT binary-Merkle helper (see merkleLeafHash),
+ * hardened: a proof needs 1..256 siblings (zero siblings would make
+ * leaf == root true for any claimed root; the cap matches the SMT depth),
+ * every hash is exactly 32 bytes, and malformed input returns false
+ * instead of throwing or decoding laxly.
  * Verify a Merkle inclusion proof
  * @param {Object} proof - Merkle proof object
- * @param {Uint8Array} proof.leafHash - Hash of the leaf
- * @param {Array<{hash: string, position: string}>} proof.siblings - Sibling hashes and positions
- * @param {string} proof.rootHash - Expected root hash (hex)
+ * @param {Uint8Array} proof.leafHash - 32-byte hash of the leaf
+ * @param {Array<{hash: string, position: string}>} proof.siblings - Sibling hashes (64-char hex) and positions
+ * @param {string} proof.rootHash - Expected root hash (64-char hex)
  * @returns {boolean} - True if proof is valid
  */
+const MAX_MERKLE_SIBLINGS = 256;
+
 function verifyMerkleProof(proof) {
-  let currentHash = proof.leafHash;
+  if (!proof || typeof proof !== "object") return false;
+  const { leafHash, siblings, rootHash } = proof;
+  if (!(leafHash instanceof Uint8Array) || leafHash.length !== 32) return false;
+  if (!Array.isArray(siblings) || siblings.length === 0 || siblings.length > MAX_MERKLE_SIBLINGS) {
+    return false;
+  }
+  if (typeof rootHash !== "string" || !/^[0-9a-fA-F]{64}$/.test(rootHash)) return false;
 
-  for (const sibling of proof.siblings) {
+  let currentHash = leafHash;
+  for (const sibling of siblings) {
+    if (!sibling || typeof sibling !== "object") return false;
+    if (typeof sibling.hash !== "string" || !/^[0-9a-fA-F]{64}$/.test(sibling.hash)) return false;
     const siblingBytes = fromHex(sibling.hash);
-
     if (sibling.position === "left") {
       currentHash = merkleParentHash(siblingBytes, currentHash);
     } else if (sibling.position === "right") {
       currentHash = merkleParentHash(currentHash, siblingBytes);
     } else {
-      throw new Error("Invalid sibling position: " + sibling.position);
+      return false;
     }
   }
 
-  return toHex(currentHash) === proof.rootHash.toLowerCase();
+  return toHex(currentHash) === rootHash.toLowerCase();
 }
 
 /**
  * Compute the ledger entry hash from pre-canonicalized payload bytes.
  * Formula: BLAKE3(OLY:LEDGER:V1 || canonical_json_bytes(payload))
- * LEGACY binary-Merkle entry chain (pre-SMT pipeline only) — current ledger
- * inclusion goes through the ADR-0005 SMT path. The OLY:LEDGER:V1 domain
- * itself is NOT legacy: computeDualCommitment below uses it for the live V2
- * dual-root commitment (mirroring the Rust verifier's classification).
+ * @deprecated LEGACY binary-Merkle entry chain (pre-SMT pipeline only) —
+ * current ledger inclusion goes through the ADR-0005 SMT path. The retired
+ * V2 dual-root commitment that also used OLY:LEDGER:V1 was removed: nothing
+ * produces a Poseidon root to bind.
  * The canonical_json_bytes must be produced by the Olympus canonical JSON encoder
  * (JCS / RFC 8785 with the Olympus divergences, including exact-decimal
  * numeric rules — the authoritative implementation is
@@ -195,82 +233,6 @@ function computeLedgerEntryHash(canonicalPayloadBytes) {
   combined.set(LEDGER_PREFIX, 0);
   combined.set(canonicalPayloadBytes, LEDGER_PREFIX.length);
   return computeBlake3(combined);
-}
-
-/**
- * Compute the dual-root commitment binding hash (V2) from BLAKE3 and Poseidon roots.
- *
- * Formula:
- *   BLAKE3(OLY:LEDGER:V1 | "|" | lenB3 | blake3RootBytes
- *                        | "|" | lenPos | poseidonRoot32BEBytes)
- *
- * where lenB3 and lenPos are 2-byte big-endian length prefixes (always
- * 0x0020 = 32), and poseidonRoot32BEBytes is the 32-byte big-endian encoding
- * of the BN128 field element expressed as a decimal string.
- *
- * This matches the Python reference (V2, PR 4: M-15 + M-14):
- *   blake3_hash([LEDGER_PREFIX, SEP, lenB3, blake3_root_bytes,
- *                SEP, lenPos, poseidon_root_32be])
- *
- * @param {string} blake3RootHex - BLAKE3 Merkle root as 64-char hex string
- * @param {string} poseidonRootDecimal - Poseidon root as decimal string (BN128 field element)
- * @returns {string} - 64-char hex dual commitment hash
- */
-function computeDualCommitment(blake3RootHex, poseidonRootDecimal) {
-  const LEDGER_PREFIX = new TextEncoder().encode("OLY:LEDGER:V1");
-  const SEP = new TextEncoder().encode("|");
-  const blake3RootBytes = fromHex(blake3RootHex);
-
-  // Encode poseidon root decimal string as 32-byte big-endian
-  const poseidonBytes = bigIntTo32BytesBE(BigInt(poseidonRootDecimal));
-
-  // 2-byte big-endian length prefixes (M-14)
-  const lenB3 = new Uint8Array([
-    (blake3RootBytes.length >> 8) & 0xff,
-    blake3RootBytes.length & 0xff,
-  ]);
-  const lenPos = new Uint8Array([(poseidonBytes.length >> 8) & 0xff, poseidonBytes.length & 0xff]);
-
-  const combined = new Uint8Array(
-    LEDGER_PREFIX.length +
-      SEP.length +
-      lenB3.length +
-      blake3RootBytes.length +
-      SEP.length +
-      lenPos.length +
-      poseidonBytes.length,
-  );
-  let offset = 0;
-  combined.set(LEDGER_PREFIX, offset);
-  offset += LEDGER_PREFIX.length;
-  combined.set(SEP, offset);
-  offset += SEP.length;
-  combined.set(lenB3, offset);
-  offset += lenB3.length;
-  combined.set(blake3RootBytes, offset);
-  offset += blake3RootBytes.length;
-  combined.set(SEP, offset);
-  offset += SEP.length;
-  combined.set(lenPos, offset);
-  offset += lenPos.length;
-  combined.set(poseidonBytes, offset);
-
-  return toHex(computeBlake3(combined));
-}
-
-/**
- * Encode a BigInt as a 32-byte big-endian Uint8Array.
- * @param {bigint} n - Non-negative integer to encode
- * @returns {Uint8Array} - 32 bytes, big-endian
- */
-function bigIntTo32BytesBE(n) {
-  const bytes = new Uint8Array(32);
-  let tmp = n;
-  for (let i = 31; i >= 0; i--) {
-    bytes[i] = Number(tmp & 0xffn);
-    tmp >>= 8n;
-  }
-  return bytes;
 }
 
 // ---------------------------------------------------------------------------
@@ -654,27 +616,6 @@ function canonicalJsonEncodeBytes(val) {
   return new TextEncoder().encode(canonicalJsonEncode(val));
 }
 
-/**
- * Check the leaf-to-root path bits against a claimed snapshot position.
- * Callers must also authenticate the snapshot and fold the path.
- * @param {number[]} indices
- * @param {bigint} index
- * @param {bigint} size
- * @returns {boolean}
- */
-function snapshotPathMatchesIndex(indices, index, size) {
-  return (
-    Array.isArray(indices) &&
-    indices.length === 20 &&
-    typeof index === "bigint" &&
-    typeof size === "bigint" &&
-    index >= 0n &&
-    index < size &&
-    size <= 1n << 20n &&
-    Array.from(indices).every((bit, level) => bit === Number((index >> BigInt(level)) & 1n))
-  );
-}
-
 // Export functions
 module.exports = {
   computeBlake3,
@@ -686,8 +627,6 @@ module.exports = {
   computeMerkleRoot,
   verifyMerkleProof,
   computeLedgerEntryHash,
-  computeDualCommitment,
-  snapshotPathMatchesIndex,
   // Canonical JSON encoder (JCS / RFC 8785 subset)
   canonicalJsonEncode,
   canonicalJsonEncodeBytes,

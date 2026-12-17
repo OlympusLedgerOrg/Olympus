@@ -22,9 +22,9 @@
 //! deduplicated and sorted by its encoded entry, and every member signs the same
 //! message, so the approval binds the threshold and the roster but no key ID.
 //!
-//! These signatures sit beside the Baby Jubjub ones and never replace them in
-//! this format: a verifier requires both legs, as ADR-0046 does for checkpoints.
-//! The verifier supplies every public key from independently pinned trust.
+//! These are the only credential signatures: Baby Jubjub signs no credential
+//! (ADR-0048 step 3). The verifier supplies every public key from
+//! independently pinned trust.
 
 use crate::length_prefixed;
 use crate::signature_envelope::{

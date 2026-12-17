@@ -75,7 +75,7 @@ describe("<CredentialsPage>", () => {
     render(<CredentialsPage />);
     await waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(1));
 
-    // Source placeholder is the literal `user:<uuid>, email:..., bjj:<x>:<y>`.
+    // Source placeholder is the literal `user:<uuid>, email:...`.
     await userEvent.type(screen.getByPlaceholderText(/user:.*email:/i), "holder-new");
 
     // Default button label is "ISSUE + SIGN" (the source toggles to

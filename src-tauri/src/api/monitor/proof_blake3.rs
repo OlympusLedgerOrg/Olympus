@@ -2,19 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `GET /monitor/proof/blake3/{content_hash}` — ADR-0044 follow-up: serves a
-//! BLAKE3 CD-HS-ST parser-bound SMT membership proof against the shard's
-//! signed `SmtRootAttestation`, closing the gap `monitor::proof` (the
-//! Poseidon witness endpoint) explicitly left open — "nothing signs the
-//! BLAKE3 tree's root" is no longer true as of ADR-0044, and
-//! `PersistentSmt::prove` finally has a production caller.
+//! BLAKE3 CD-HS-ST parser-bound SMT membership proof against the shard
+//! subtree root a format-3 checkpoint's SLH-DSA signature covers
+//! (ADR-0044 binding, `OLY:SMT:ROOT:V2`).
 //!
 //! Serves the proof against the shard's **subtree** root
-//! (`PersistentSmt::shard_subtree_root`), the root `SmtRootAttestation`
+//! (`PersistentSmt::shard_subtree_root`), the root the checkpoint
 //! actually signs — not the tree's global 256-depth root `prove()`'s own
 //! `root_hash` field carries. `server_reports_valid` is therefore computed
 //! via `olympus_crypto::smt::verify_*_proof_against_shard_root`, which folds
-//! only the leaf-side 192 siblings, not the full-depth verifiers
-//! `monitor::proof` module doc still correctly uses for the Poseidon tree.
+//! only the leaf-side 192 siblings, not the full-depth (256-sibling)
+//! verifiers that fold to the unsigned global root.
 
 use axum::{
     extract::{Path, Query, State},

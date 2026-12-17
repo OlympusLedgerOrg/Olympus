@@ -18,9 +18,8 @@
 //!    journal decodes (ADR-0040);
 //! 2. the caller's `sourceCommitment` equals the journal's;
 //! 3. the BLAKE3 SMT existence proof folds to the shard root it names, and
-//!    that root carries a `SmtRootAttestation` this node stored and that
-//!    verifies under a trusted `CheckpointAuthority` key whose window covers
-//!    the attesting checkpoint;
+//!    that root is covered by a stored format-3 checkpoint whose SLH-DSA
+//!    signature verifies under a pinned (or this node's own) checkpoint key;
 //! 4. the proved leaf's `value_hash` equals the journal's `canonical_digest`.
 //!
 //! Step 4 holds for a JSON record because `/ingest/files` commits the
@@ -795,7 +794,7 @@ mod tests {
     }
 
     /// A one-record tree committing `value_hash`, its existence evidence, and
-    /// the shard root `SmtRootAttestation` would sign.
+    /// the shard root a format-3 checkpoint would sign.
     fn evidence_for(value_hash: [u8; 32]) -> (SmtEvidence, [u8; 32]) {
         let mut tree = SparseMerkleTree::new();
         let key = shard_record_key(SHARD, &olympus_crypto::record_key("file", "r1", 1));

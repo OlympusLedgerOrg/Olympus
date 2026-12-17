@@ -68,7 +68,7 @@ All protocol decisions are recorded in [adr/](adr/). Key ones:
 | [ADR-0025](adr/ADR-0025-pdf-object-level-redaction.md)                 | PDF object-level redaction commitment           | **Accepted, amended**     |
 | [ADR-0026](adr/ADR-0026-multiformat-object-redaction-producer.md)      | Multi-format object redaction producer          | **Accepted, implemented** |
 | [ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md)               | Dataset-manifest commitments + CLI/SDK          | **Accepted, implemented** |
-| [ADR-0030](adr/ADR-0030-redaction-signed-merkle-drop-groth16.md)       | Signed-Merkle redaction; drop redaction Groth16 | **Accepted, implemented** |
+| [ADR-0030](adr/ADR-0030-redaction-signed-merkle-drop-groth16.md)       | Signed-Merkle redaction; drop redaction Groth16 | **Accepted, implemented; superseded in part by ADR-0048** (V5 SLH-DSA/BLAKE3) |
 | [ADR-0031](adr/ADR-0031-transition-attestations-insert-only-ledger.md) | Transition attestations + insert-only ledger    | **Accepted, implemented** |
 | [ADR-0032](adr/ADR-0032-retire-witness-over-root-cosignature.md)       | Retire witness-over-root cosignature            | **Accepted**              |
 | [ADR-0033](adr/ADR-0033-checkpoint-quorum-cosignatures.md)             | Checkpoint-quorum co-signatures                 | **Accepted**              |
@@ -81,7 +81,7 @@ See [adr/README.md](adr/README.md) for the full index.
 
 ### How it works (architecture)
 
-- **[Executive Summary](executive-summary.md)** — High level: one global tree, shard headers, ledger chains
+- **[Executive Summary](executive-summary.md)** — High level: one global tree, shard checkpoints, ledger chains
 - **[Threat Model](threat-model.md)** — What adversaries we assume; what we prove
 - **[Evidence Pack](court-evidence.md)** — Verification in adversarial settings (Daubert / Frye admissibility)
 

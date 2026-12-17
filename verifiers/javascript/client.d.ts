@@ -5,7 +5,6 @@ export interface OlympusCommitResponse {
   id: string;
   committed_at: string;
   ledger_entry_hash: string;
-  poseidon_root: string | null;
 }
 
 export interface OlympusProofBundle {
@@ -19,7 +18,6 @@ export interface OlympusProofBundle {
   timestamp: string;
   canonicalization: Record<string, unknown>;
   batch_id?: string | null;
-  poseidon_root?: string | null;
 }
 
 /**
@@ -41,7 +39,6 @@ export interface OlympusVerificationResponse {
   snapshot_size: number | null;
   merkle_proof_valid: boolean | null;
   merkle_root: string;
-  poseidon_root: string | null;
 }
 
 export declare class OlympusClient {
@@ -132,19 +129,19 @@ export function computeBlake3(data: Uint8Array): Uint8Array;
 /** Encode a byte array as a lowercase hex string. */
 export function toHex(bytes: Uint8Array): string;
 
-/** Decode a hex string into a Uint8Array. */
+/** Decode a hex string into a Uint8Array. Strict: throws on non-hex or odd-length input. */
 export function fromHex(hex: string): Uint8Array;
 
 /** Return true iff BLAKE3(data) equals the given hex string (case-insensitive). */
 export function verifyBlake3Hash(data: Uint8Array, expectedHex: string): boolean;
 
-/** Compute the BLAKE3 Merkle parent hash of two child hashes. */
+/** Compute the BLAKE3 Merkle parent hash of two 32-byte child hashes (throws otherwise). */
 export function merkleParentHash(left: Uint8Array, right: Uint8Array): Uint8Array;
 
-/** Compute the BLAKE3 Merkle leaf hash (OLY:LEAF:V1 domain separation). */
+/** @deprecated Legacy pre-SMT helper, hardened. Compute the BLAKE3 Merkle leaf hash (OLY:LEAF:V1 domain separation). */
 export function merkleLeafHash(data: Uint8Array): Uint8Array;
 
-/** Build a Merkle tree from leaves and return the root as a hex string. */
+/** @deprecated Legacy pre-SMT helper, hardened. Build a Merkle tree from leaves and return the root as a hex string. */
 export function computeMerkleRoot(leaves: Uint8Array[]): string;
 
 /** One sibling entry in a Merkle inclusion proof. */
@@ -165,18 +162,12 @@ export interface MerkleProof {
   rootHash: string;
 }
 
-/** Verify a Merkle inclusion proof. Returns true iff the proof is valid. */
+/** @deprecated Legacy pre-SMT helper, hardened (1..256 siblings, 32-byte hashes, malformed input returns false). Verify a Merkle inclusion proof. */
 export function verifyMerkleProof(proof: MerkleProof): boolean;
 
 /**
+ * @deprecated Legacy pre-SMT entry chain.
  * Compute the ledger entry hash from pre-canonicalized payload bytes.
  * Formula: BLAKE3(OLY:LEDGER:V1 || canonical_json_bytes)
  */
 export function computeLedgerEntryHash(canonicalPayloadBytes: Uint8Array): Uint8Array;
-
-/**
- * Compute the dual-root commitment hash binding a BLAKE3 Merkle root and a
- * Poseidon root (BN128 field element expressed as a decimal string).
- * Returns a 64-character hex string.
- */
-export function computeDualCommitment(blake3RootHex: string, poseidonRootDecimal: string): string;

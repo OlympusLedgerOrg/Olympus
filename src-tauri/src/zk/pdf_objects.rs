@@ -71,21 +71,18 @@ pub enum PdfObjectError {
     TooManyObjects { found: usize, max: usize },
     #[error("leaf computation failed: {0}")]
     LeafComputationFailed(String),
-    #[error("Poseidon error: {0}")]
-    PoseidonError(String),
 }
 
 impl PdfObjectError {
     /// Map a [`crate::zk::segment::SegmentError`] from the shared variable-depth
     /// fold back into a PDF-specific error (the fold can only raise
-    /// `TooFewSegments` / `TooManySegments` / `Poseidon` here).
+    /// `TooFewSegments` / `TooManySegments` here).
     fn from_segment(e: crate::zk::segment::SegmentError) -> Self {
         use crate::zk::segment::SegmentError;
         match e {
             SegmentError::TooManySegments { found, max } => {
                 PdfObjectError::TooManyObjects { found, max }
             }
-            SegmentError::Poseidon(s) => PdfObjectError::PoseidonError(s),
             other => PdfObjectError::LeafComputationFailed(other.to_string()),
         }
     }
@@ -102,7 +99,7 @@ pub struct PdfObject {
     pub byte_offset: u64,
     /// Length of the raw object bytes (`byte_offset` through end of `endobj`).
     pub byte_length: u64,
-    /// Lower-hex 64-char field element of the object's Poseidon leaf.
+    /// Lower-hex 64-char BLAKE3 leaf hash of the object.
     pub leaf_hex: String,
 }
 
@@ -1071,7 +1068,6 @@ impl From<PdfObjectError> for SegmentError {
                 SegmentError::TooManySegments { found, max }
             }
             PdfObjectError::LeafComputationFailed(s) => SegmentError::LeafComputationFailed(s),
-            PdfObjectError::PoseidonError(s) => SegmentError::Poseidon(s),
         }
     }
 }

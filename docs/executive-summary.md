@@ -21,8 +21,10 @@ Olympus is a **CD-HS-ST (Constant-Depth Hierarchical Sparse Tree)**–backed int
 - **Cryptographic proofs** of existence and non-existence
 - **Jurisdictional sharding** encoded directly into the key space (county, period, stream)
 - **A single global state root** — one 256-level Sparse Merkle Tree commits all records across all shards
-- **Offline verification** using modern cryptography (BLAKE3, Ed25519,
-  Poseidon over BN254, Groth16 zkSNARKs, RISC Zero receipts, Baby Jubjub EdDSA)
+- **Offline verification** using modern cryptography (BLAKE3,
+  SLH-DSA-SHA2-256s checkpoint/credential/redaction signatures, RISC Zero
+  receipts; Ed25519 remains in admin/dataset/ingest/envelope/Tor/RFC 3161
+  paths and ML-DSA is not implemented, so Olympus is not PQ-only)
 
 Think of it as **Certificate Transparency for institutions**, generalized to *any* sensitive record.
 
@@ -60,12 +62,15 @@ key = H(GLOBAL_KEY_PREFIX || shard_id || record_key)
 
 This replaces an earlier two-tree model (per-shard SMT + forest SMT) that had consistency hazards.
 
-### 2. Shard Headers (Jurisdictional Snapshots)
-Each update to a shard produces a **shard header** that captures the tree root at that point:
+### 2. Shard Checkpoints (Jurisdictional Snapshots)
+Each shard's records append to its depth-32 BLAKE3 snapshot tree, and
+checkpoint ticks produce a format-3 **checkpoint** for shards that grew:
 
-- Ed25519-signed commitment to the global tree root after the shard update
-- Includes shard-specific metadata (shard ID, sequence number, timestamp)
-- Anyone can verify authenticity without trusting the operator
+- One SLH-DSA-SHA2-256s signature over the snapshot root statement, the
+  append transition, and the shard's BLAKE3 SMT root (ADR-0048)
+- Includes shard ID, tree size and timestamp in the signed statement
+- Anyone can verify authenticity against a pinned checkpoint key
+  without trusting the operator (bundle v9; no Ed25519 leg)
 
 ### 3. Ledger Entries (Tamper-Evident Chain)
 Every commit is recorded as a chained **ledger entry**:
@@ -134,41 +139,33 @@ It **eliminates the need for it**.
 
 Olympus is in active development at **v0.10** and is intentionally **pre-v1**.
 The desktop app, the core ledger, and the cryptographic proof system are live.
-The remaining pre-launch milestone is a trusted-setup ceremony — a one-time step
-carried out by several independent parties so that no single one of them,
-including the Olympus team, keeps the ability to forge proofs. The current
-Groth16 keys are single-contributor development artifacts and are **not** a
-basis for production trust claims. See [`ROADMAP.md`](ROADMAP.md).
+No trusted-setup ceremony gates launch: ADR-0045 retired Groth16 and its
+ceremony keys/scripts, and ADR-0048 replaced Baby Jubjub/Poseidon/Pedersen
+evidence with BLAKE3 + SLH-DSA. See [`ROADMAP.md`](ROADMAP.md).
 
 The implementation includes:
 
 - A working CD-HS-ST — a single global 256-level Sparse Merkle Tree with shard
   identity encoded into the leaf key (`olympus_crypto::smt`), as described under
   [Architecture](#1-one-global-tree-cd-hs-st) above.
-- A signed depth-20 Poseidon ledger snapshot per record (Ed25519 over a canonical
-  payload), generated at commit time and verifiable offline against the
-  authority pubkey.
-- Groth16 proof generation and verification for `document_existence` and
-  `unified_section_commitment_inclusion_root`. ADR-0045 removed the
-  feature-gated `federation_quorum` circuit and the unanchored `non_existence`
-  circuit. ADR-0030
-  retired the former `redaction_validity` circuit in favor of signed
-  Merkle replay for redaction verification.
-  The unified R1CS proves only a structured section commitment plus inclusion.
-  The public `unified_canonicalization_inclusion_root` protocol composes it with
-  a receipt from a fixed RISC Zero guest that runs the exact shared Rust
-  JCS/NFC/decimal canonicalizer. Its one-section journal binds the private source
-  commitment and canonical digest to the Groth16 public commitment. The old
-  `_sign` identifier remains retired, and checkpoint signatures are still
-  verified independently.
-- Cross-platform verification of the combined receipt and Groth16 proof in the
-  desktop runtime. Local RISC Zero proving is an explicit `zkvm-prover` feature
-  on supported Linux environments, including WSL2 for Windows operators; native
-  Windows verification does not depend on a remote prover.
-- The canonicalization composition reuses the existing Groth16 R1CS, vkey,
-  zkey, public signals, and signed manifest unchanged, so it introduces no new
-  Groth16 ceremony. Future circuit changes still require the normal atomic
-  ceremony workflow.
+- A depth-32 BLAKE3 ledger snapshot path per record, covered by the
+  shard's SLH-DSA-signed format-3 checkpoint (ADR-0048) and verifiable
+  offline against a pinned checkpoint public key. Bundle v9 carries no
+  Ed25519 leg; superseded bundles are refused as UNANCHORED, never VALID.
+- No Groth16 proof generation or verification: ADR-0045 retired every
+  Circom circuit (`document_existence`, `non_existence`,
+  `federation_quorum`, the `unified_*` family) and ADR-0030 had already
+  retired `redaction_validity`. Record existence is the signed BLAKE3
+  snapshot path, anchored absence is a BLAKE3 SMT proof under the signed
+  shard root, quorums are explicit SLH-DSA approval sets, and redaction
+  V5 is an SLH-DSA signature over a BLAKE3 Merkle fold of hiding leaves.
+- Canonicalization as `canonicalization_receipt_inclusion`: a receipt
+  from a fixed RISC Zero guest running the exact shared Rust
+  JCS/NFC/decimal canonicalizer, composed with BLAKE3 SMT membership
+  under a signed shard root. Local RISC Zero proving is an explicit
+  `zkvm-prover` feature on supported Linux environments, including WSL2
+  for Windows operators; native Windows verification does not depend on
+  a remote prover.
 - A Tauri 2 desktop app with an embedded Axum HTTP server and embedded
   PostgreSQL (`pg_embed`) — no external Python, Go, Node, or Docker
   required at runtime. Windows / Linux / macOS native installers are
