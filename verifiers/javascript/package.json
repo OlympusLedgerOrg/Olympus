@@ -40,7 +40,7 @@
     "@noble/post-quantum": "0.8.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "blake3-wasm": "^2.1.5"
   },
   "overrides": {
