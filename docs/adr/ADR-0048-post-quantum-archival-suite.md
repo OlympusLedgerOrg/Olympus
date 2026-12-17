@@ -695,10 +695,11 @@ Issuance and revocation are now `OLY:SBT:PQ:ISSUE:V2` /
 `OLY:SBT:PQ:REVOKE:V2`, each binding a policy tail
 `u8(quorum_required) || u32be(threshold_or_0) || u32be(roster_size) ||
 Σ lp(suite) || lp(public_key)` over the canonical roster. The non-quorum
-policy is signed explicitly; partial quorum columns are refused by name
-(`quorum_policy_partial`) and never read as non-quorum, in the verify
-endpoint, in scope resolution, and in the JavaScript/Python offline
-verifiers, which require the policy to be stated explicitly. This is a
+policy is signed explicitly. Partial quorum columns are refused by name
+(`quorum_policy_partial`) and never read as non-quorum in the verify
+endpoint and in scope resolution; the JavaScript and Python offline
+verifiers take no stored columns and instead require the policy as an
+explicit argument, throwing when it is missing. This is a
 hard cutover with no legacy fallback: V1 signatures verify nowhere, and
 the bootstrap authority SBT re-mints when its stored signature does not
 verify as V2. Vectors: `verifiers/test_vectors/sbt_pq_v2.json`.

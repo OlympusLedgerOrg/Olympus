@@ -64,15 +64,23 @@ pub(super) async fn revoke_credential(
     // it against the stored V2 issuer signature before attesting to it, so
     // a revocation never binds a policy nobody issued (and the guarded
     // UPDATE below never locks in a proof that cannot verify).
+    //
+    // The refusal applies only while the issuer key is still trusted at
+    // `issued_at`. Once an operator removes a compromised issuer's pin, the
+    // credential already grants nothing here, and refusing would leave the
+    // node unable to record revocation evidence for relying parties that
+    // still resolve that issuer themselves.
+    let issued_at_unix = row.issued_at.assume_utc().unix_timestamp();
+    let issued_wire = row.issued_pq_signature.as_deref();
     let issued_policy_verifies = super::pq::verify(
         &row.commit_id,
         super::pq::Statement::Issue {
-            issued_at_unix: row.issued_at.assume_utc().unix_timestamp(),
+            issued_at_unix,
             policy: policy.clone(),
         },
-        row.issued_pq_signature.as_deref(),
+        issued_wire,
     );
-    if !issued_policy_verifies {
+    if !issued_policy_verifies && super::pq::key_trusted_to_issue(issued_wire, issued_at_unix) {
         return Err(err(
             StatusCode::CONFLICT,
             "credential issuer signature does not verify over its stored quorum policy; \

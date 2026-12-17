@@ -855,6 +855,13 @@ async fn quorum_policy_and_revocation_tamper_fail_closed() {
     )
     .await;
     assert_eq!(refused.status(), 409);
+    let refused_body: Value = refused.json().await.expect("JSON");
+    assert!(
+        refused_body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("does not verify over its stored quorum policy")),
+        "revoke refused for another reason: {refused_body}"
+    );
     let still_live: bool = sqlx::query_scalar(
         "SELECT revoked_at IS NULL AND revoked_pq_signature IS NULL
            FROM key_credentials WHERE id = $1",

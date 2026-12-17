@@ -74,14 +74,21 @@ Credential cutover (audit M8, hard cutover with no legacy fallback):
   from them, so any key whose scopes came from such an SBT loses those
   scopes at the upgrade.
 - **Finding them.** List credentials (`GET /credentials`, or the
-  `/credentials` page) and re-verify each one: a live credential whose
-  issuer signature no longer verifies, with an unchanged `commit_id`, is
-  a pre-cutover credential. In SQL, they are the rows issued before the
-  upgrade (`issued_at` earlier than the deploy time).
+  `/credentials` page) and re-verify each one. A live credential whose
+  issuer signature no longer verifies is a *candidate*, not proof: the
+  same result comes from a missing signature or an issuer key that is no
+  longer trusted. Confirm each candidate against your own issuance
+  records (in SQL, `issued_at` earlier than the deploy time) before
+  reissuing it.
 - **Reissuing.** Revoke nothing (revocation refuses a credential whose
-  issuer signature does not verify); issue a fresh credential to the same
-  holder with the same type and details, and retire the old row from your
-  records. The system authority credential is the exception: bootstrap
+  issuer key is still trusted but whose signature does not verify); issue
+  a fresh credential to the same holder with the same type and details,
+  and retire the old row from your records. A credential that carried a
+  quorum (`quorum_threshold` and `quorum_pq_roster` set) must be reissued as
+  a quorum credential with the same threshold over the intended roster,
+  with fresh approvals collected. If those peers cannot approve, stop:
+  do not reissue it as a single-issuer credential, which would grant the
+  same scopes without the approvals the original required. The system authority credential is the exception: bootstrap
   re-mints it on the next start when its stored signature does not verify
   as V2.
 - **No mixed versions.** Do not run a pre-cutover binary against a
