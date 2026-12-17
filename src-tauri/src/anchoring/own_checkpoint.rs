@@ -1035,7 +1035,8 @@ struct ParserSmtLeaf {
 /// snapshot-side counterpart to compare against — it is bound by folding it
 /// into the recomputed root (audit M3) — but a matched leaf whose triple
 /// could never have been written (empty or NUL-bearing, both refused by the
-/// SMT write path and by proof verification) is an error, not a deferral.
+/// SMT write path) is an error, not a deferral. Proof verification also
+/// refuses empty provenance fields.
 async fn load_parser_smt_leaves(
     tx: &mut sqlx::PgConnection,
     shard_id: &str,
@@ -1197,8 +1198,8 @@ fn ensure_recomputed_smt_root(
     ))
 }
 
-/// Prior format-3 checkpoint rows for the shard below the current size,
-/// newest size first, bounded like the verified-only readers so planted
+/// Existing format-3 checkpoint rows for the shard up to and including
+/// the current size, newest size first. Bound the read so malformed
 /// rows cannot turn one checkpoint tick into unbounded SLH-DSA
 /// verifications.
 async fn load_prior_checkpoint_candidates(
@@ -1208,7 +1209,7 @@ async fn load_prior_checkpoint_candidates(
 ) -> Result<Vec<Result<OwnCheckpointRow, String>>, String> {
     let rows: Vec<CheckpointDbRow> = sqlx::query_as(select_checkpoints!(
         "WHERE format_version = $1 AND checkpoint_scope = 'shard'
-            AND shard_id = $2 AND tree_size >= 1 AND tree_size < $3
+            AND shard_id = $2 AND tree_size >= 1 AND tree_size <= $3
           ORDER BY tree_size DESC, checkpoint_timestamp DESC, id DESC LIMIT $4"
     ))
     .bind(FORMAT_VERSION)
@@ -1228,20 +1229,32 @@ async fn load_prior_checkpoint_candidates(
 /// recomputes cleanly. The only in-database anchor against that is the
 /// newest *verified* prior checkpoint for the shard: its signed SMT root
 /// commits the provenance of the first `tree_size` records, and the parser
-/// SMT is write-once, so those leaves must still fold to it. Unverifiable
-/// candidate rows are skipped (the verified-only readers' rule), so a
-/// planted row cannot block checkpointing; with no verified prior — the
-/// shard's first checkpoint — there is no earlier signed state to hold the
-/// leaves to, and the recomputed-vs-stored check is the whole gate.
+/// SMT is write-once, so those leaves must still fold to it. At the current
+/// size, both roots must match a retained verified checkpoint before reuse.
+/// Only an empty candidate set permits a first checkpoint. If the bounded
+/// read returns rows but no verified anchor, defer without signing.
+///
+/// If restored state conflicts with a retained valid signature, pause
+/// publication for the shard and preserve the checkpoint and its external
+/// evidence. Compare independently retained copies. Resume this shard only
+/// from state that matches its signed history; if that is impossible, start
+/// a separately identified and independently pinned shard without claiming
+/// continuity. Never delete a signed checkpoint to make this check pass.
 fn ensure_prior_checkpoint_continuity(
     shard_id: &str,
     snapshot_leaves: &[Hash32],
     parser_leaves: &[ParserSmtLeaf],
     candidates: Vec<Result<OwnCheckpointRow, String>>,
 ) -> Result<(), String> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
     let verified = verified_rows(candidates, (MAX_UNVERIFIED_SKIPPED + 1) as usize);
     let Some(prior_size) = verified.iter().map(|r| r.tree_size).max() else {
-        return Ok(());
+        return Err(format!(
+            "checkpoint deferred for shard {shard_id}: retained checkpoint rows were found, \
+             but no anchor verified in the bounded candidate window; refusing to sign"
+        ));
     };
     let at_size: Vec<&OwnCheckpointRow> = verified
         .iter()
@@ -1584,6 +1597,17 @@ mod tests {
             }
             assert!(validate_provenance_field(field, "fine").is_ok());
         }
+    }
+
+    #[test]
+    fn continuity_distinguishes_first_checkpoint_from_unresolved_history() {
+        assert!(ensure_prior_checkpoint_continuity("files", &[], &[], Vec::new()).is_ok());
+        let malformed = (0..=MAX_UNVERIFIED_SKIPPED)
+            .map(|_| Err("test row failed to decode".to_owned()))
+            .collect();
+        let err = ensure_prior_checkpoint_continuity("files", &[], &[], malformed)
+            .expect_err("retained rows without a verified anchor must block signing");
+        assert!(err.contains("no anchor verified in the bounded candidate window"));
     }
 
     /// Audit M3, consistent-rewrite case: provenance and the node chain

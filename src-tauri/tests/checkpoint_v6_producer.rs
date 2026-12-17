@@ -122,14 +122,13 @@ async fn checkpoint_count(pool: &PgPool) -> i64 {
 
 #[tokio::test]
 async fn format3_checkpoint_is_signed_and_verifies_independently() {
-    let (pool, _pg) = open_pool().await;
-    // Only this shard's ingest rows: the other test in this binary runs
-    // concurrently on another shard of the same database.
+    let (pool, _pg, _shared_db) = open_pool().await;
+    // The supplied database is exclusive to this suite and protected by the
+    // fixture lock while its tests reset and use the shared SMT tables.
     sqlx::query("TRUNCATE smt_leaves, smt_nodes CASCADE")
         .execute(&pool)
         .await
         .expect("clean slate");
-    // Only this shard's checkpoints: other tests in this binary insert their own.
     sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1")
         .bind(SHARD)
         .execute(&pool)
@@ -242,7 +241,10 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
     let err = build_and_persist_for_shard(&pool, Some(&key), SHARD)
         .await
         .expect_err("stale SMT root must not be reused");
-    assert!(err.contains("refusing to reuse or re-sign"), "{err}");
+    assert!(
+        err.contains("no anchor verified in the bounded candidate window"),
+        "{err}"
+    );
     assert_eq!(checkpoint_count(&pool).await, 1);
 
     // A row from before the break is named as such, not served.
@@ -336,7 +338,7 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
 #[tokio::test]
 async fn tampered_provenance_or_node_state_is_not_signed() {
     const SHARD: &str = "m3-provenance-anchor";
-    let (pool, _pg) = open_pool().await;
+    let (pool, _pg, _shared_db) = open_pool().await;
     let key = checkpoint_pq_key::checkpoint_signing_key();
     for statement in [
         "DELETE FROM ingest_records WHERE shard_id = $1",
@@ -348,14 +350,8 @@ async fn tampered_provenance_or_node_state_is_not_signed() {
             .await
             .unwrap();
     }
-    let prefix = olympus_crypto::smt::shard_prefix(SHARD);
-    let mut lo = [0u8; 32];
-    lo[..8].copy_from_slice(&prefix);
-    let mut hi = [u8::MAX; 32];
-    hi[..8].copy_from_slice(&prefix);
-    sqlx::query("DELETE FROM smt_leaves WHERE key >= $1 AND key <= $2")
-        .bind(lo.as_slice())
-        .bind(hi.as_slice())
+    // Reset leaves and their cached paths together for repeat invocations.
+    sqlx::query("TRUNCATE smt_leaves, smt_nodes")
         .execute(&pool)
         .await
         .unwrap();
@@ -501,13 +497,19 @@ async fn tampered_provenance_or_node_state_is_not_signed() {
         .expect("restored genuine state checkpoints");
     assert_eq!(row.tree_size, 5);
     assert_eq!(count(&pool).await, 3);
+    let reused = build_and_persist_for_shard(&pool, Some(&key), SHARD)
+        .await
+        .unwrap()
+        .expect("matching current-size roots reuse the retained checkpoint");
+    assert_eq!(reused.id, row.id);
+    assert_eq!(count(&pool).await, 3);
 }
 
 #[tokio::test]
 async fn writer_and_producer_agree_on_the_canonical_leaf_set() {
     // A dedicated shard keeps this isolated from the test above.
     const SHARD: &str = "leaf-set-invariant";
-    let (pool, _pg) = open_pool().await;
+    let (pool, _pg, _shared_db) = open_pool().await;
     sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
         .bind(SHARD)
         .execute(&pool)
@@ -577,7 +579,7 @@ async fn every_shard_with_uncovered_records_awaits_a_checkpoint() {
     // Two idle shards ingested before any tick: both must be scheduled, not
     // only the one ingested last.
     let shards = ["await-ckpt-a", "await-ckpt-b"];
-    let (pool, _pg) = open_pool().await;
+    let (pool, _pg, _shared_db) = open_pool().await;
     for shard in shards {
         sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
             .bind(shard)
@@ -668,8 +670,18 @@ async fn every_shard_with_uncovered_records_awaits_a_checkpoint() {
 
 // ── Embedded Postgres boot (same pattern as tests/smt_pg_backend.rs) ──────────
 
-async fn open_pool() -> (PgPool, Option<pg_embed::postgres::PgEmbed>) {
+static SHARED_TEST_DB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The external URL must point to a throwaway database exclusive to this
+/// test binary. Keep the lock for the full fixture lifetime: some tests
+/// clear the shared SMT tables, regardless of shard.
+async fn open_pool() -> (
+    PgPool,
+    Option<pg_embed::postgres::PgEmbed>,
+    Option<tokio::sync::MutexGuard<'static, ()>>,
+) {
     if let Ok(url) = std::env::var("OLYMPUS_TEST_PG_URL") {
+        let guard = SHARED_TEST_DB.lock().await;
         let pool = PgPool::connect(&url)
             .await
             .expect("connect OLYMPUS_TEST_PG_URL");
@@ -677,12 +689,12 @@ async fn open_pool() -> (PgPool, Option<pg_embed::postgres::PgEmbed>) {
             .run(&pool)
             .await
             .expect("migrate provided db");
-        return (pool, None);
+        return (pool, None, Some(guard));
     }
     let mut last_err = None;
     for _ in 0..5 {
         match try_boot_embedded().await {
-            Ok(pair) => return pair,
+            Ok((pool, pg)) => return (pool, pg, None),
             Err(e) => last_err = Some(e),
         }
     }
@@ -751,7 +763,7 @@ async fn write_witnessed_exports(
     use tower::ServiceExt;
 
     fs::create_dir(dir).unwrap();
-    let (pool, _pg) = open_pool().await;
+    let (pool, _pg, _shared_db) = open_pool().await;
     let shard = format!("export-{}", uuid::Uuid::new_v4().simple());
     let prefix = insert_records(&pool, &shard, 2).await;
     let entries = smt_entries(&shard, 4);
