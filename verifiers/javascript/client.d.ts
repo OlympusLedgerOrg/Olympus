@@ -76,8 +76,12 @@ export declare class OlympusClient {
 export interface SmtInclusionProof {
   key: Uint8Array;
   valueHash: Uint8Array;
+  /** Non-empty shard identifier (ADR-0005); bound into the leaf and the key prefix. */
+  shardId: string;
   parserId: string;
   canonicalParserVersion: string;
+  /** Non-empty parser model-artifact hash (ADR-0004). */
+  modelHash: string;
   /** Exactly 256 entries, each 32 bytes, leaf-to-root. */
   siblings: Uint8Array[];
   rootHash: Uint8Array;
@@ -99,25 +103,45 @@ export const SMT_EMPTY_LEAF_HEX: string;
  * Returns a new Uint8Array copy each call to prevent external mutation. */
 export function getSmtEmptyLeaf(): Uint8Array;
 
-/** Compute the SMT leaf hash with parser-identity binding (ADR-0003). */
+/** Compute the SMT leaf hash with shard + parser-identity binding (ADR-0003/0004/0005). */
 export function smtLeafHash(
+  shardId: string,
   key: Uint8Array,
   valueHash: Uint8Array,
   parserId: string,
   canonicalParserVersion: string,
+  modelHash: string,
 ): Uint8Array;
 
 /**
- * Verify an SMT inclusion proof. Returns false (never throws) for any
- * input-validation failure, matching the Python reference's behavior.
+ * Caller-pinned expected SMT root: 32 bytes, or a 64-character hex string
+ * (either case, no `0x` prefix). It must name a root the caller authenticated
+ * independently of the proof (e.g. a pinned checkpoint/manifest root) —
+ * never the proof's own `rootHash`, which would be self-anchoring.
  */
-export function verifySmtInclusion(proof: SmtInclusionProof): boolean;
+export type SmtExpectedRoot = Uint8Array | string;
 
 /**
- * Verify an SMT non-inclusion proof. Returns false (never throws) for any
+ * Verify an SMT inclusion proof against the required caller-pinned
+ * `expectedRoot`. Returns false (never throws) for a missing/malformed
+ * expected root, a `proof.rootHash` that does not equal it, or any other
+ * input-validation failure, matching the Python reference's behavior.
+ */
+export function verifySmtInclusion(
+  proof: SmtInclusionProof,
+  expectedRoot: SmtExpectedRoot,
+): boolean;
+
+/**
+ * Verify an SMT non-inclusion proof against the required caller-pinned
+ * `expectedRoot`. Returns false (never throws) for a missing/malformed
+ * expected root, a `proof.rootHash` that does not equal it, or any other
  * input-validation failure.
  */
-export function verifySmtNonInclusion(proof: SmtNonInclusionProof): boolean;
+export function verifySmtNonInclusion(
+  proof: SmtNonInclusionProof,
+  expectedRoot: SmtExpectedRoot,
+): boolean;
 
 // ---------------------------------------------------------------------------
 // Primitive crypto / Merkle helpers — mirrors verifier.js exports

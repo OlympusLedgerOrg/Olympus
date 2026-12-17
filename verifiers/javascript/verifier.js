@@ -354,6 +354,30 @@ function bytesEqual(a, b) {
 }
 
 /**
+ * Normalise a caller-pinned expected SMT root to 32 bytes, or return null.
+ *
+ * The expected root is the anchor: it MUST come from a source the caller
+ * authenticated independently of the proof (e.g. a pinned checkpoint or
+ * manifest root), never from `proof.rootHash` itself — a proof that is only
+ * checked against its own root is self-anchoring and proves nothing.
+ * Accepts a 32-byte Uint8Array or a 64-character hex string (either case,
+ * no `0x` prefix). Anything else — missing, null, wrong type, wrong
+ * length, non-hex — returns null so callers fail closed.
+ *
+ * @param {Uint8Array|string} expectedRoot
+ * @returns {Uint8Array|null}
+ */
+function parseExpectedRoot(expectedRoot) {
+  if (expectedRoot instanceof Uint8Array) {
+    return expectedRoot.length === 32 ? expectedRoot : null;
+  }
+  if (typeof expectedRoot === "string" && /^[0-9a-fA-F]{64}$/.test(expectedRoot)) {
+    return fromHex(expectedRoot);
+  }
+  return null;
+}
+
+/**
  * Walk siblings from leaf to root starting at `start`; return whether the
  * computed root matches `root`.
  *
@@ -374,7 +398,13 @@ function smtWalkAndCheck(pathBits, siblings, start, root) {
 }
 
 /**
- * Verify an SMT inclusion proof.
+ * Verify an SMT inclusion proof against a caller-pinned expected root.
+ *
+ * `expectedRoot` is required: a 32-byte Uint8Array or a 64-character hex
+ * string naming the root the caller authenticated independently of the
+ * proof. A missing/malformed expected root, or a `proof.rootHash` that does
+ * not equal it, returns false — the proof is never checked against its own
+ * root alone (that would be self-anchoring).
  *
  * Returns false for any input-validation failure (matches the Python
  * reference: never throws).
@@ -387,10 +417,13 @@ function smtWalkAndCheck(pathBits, siblings, start, root) {
  * @param {string} proof.canonicalParserVersion - Non-empty canonical parser version
  * @param {string} proof.modelHash - Non-empty parser model-artifact hash (ADR-0004)
  * @param {Uint8Array[]} proof.siblings - Exactly 256 32-byte siblings, leaf-to-root
- * @param {Uint8Array} proof.rootHash - 32-byte root
+ * @param {Uint8Array} proof.rootHash - 32-byte root; must equal `expectedRoot`
+ * @param {Uint8Array|string} expectedRoot - Required pinned root: 32 bytes or 64 hex chars
  * @returns {boolean}
  */
-function verifySmtInclusion(proof) {
+function verifySmtInclusion(proof, expectedRoot) {
+  const expected = parseExpectedRoot(expectedRoot);
+  if (!expected) return false;
   if (!proof) return false;
   const {
     key,
@@ -405,6 +438,7 @@ function verifySmtInclusion(proof) {
   if (!(key instanceof Uint8Array) || key.length !== 32) return false;
   if (!(valueHash instanceof Uint8Array) || valueHash.length !== 32) return false;
   if (!(rootHash instanceof Uint8Array) || rootHash.length !== 32) return false;
+  if (!bytesEqual(rootHash, expected)) return false;
   if (typeof shardId !== "string" || shardId === "") return false;
   if (typeof parserId !== "string" || parserId === "") return false;
   if (typeof canonicalParserVersion !== "string" || canonicalParserVersion === "") return false;
@@ -417,7 +451,7 @@ function verifySmtInclusion(proof) {
   if (!shardIdMatchesKey(shardId, key)) return false;
   const pathBits = keyToPathBits(key);
   const leaf = smtLeafHash(shardId, key, valueHash, parserId, canonicalParserVersion, modelHash);
-  return smtWalkAndCheck(pathBits, siblings, leaf, rootHash);
+  return smtWalkAndCheck(pathBits, siblings, leaf, expected);
 }
 
 /**
@@ -442,28 +476,38 @@ function shardIdMatchesKey(shardId, key) {
 }
 
 /**
- * Verify an SMT non-inclusion proof.
+ * Verify an SMT non-inclusion proof against a caller-pinned expected root.
+ *
+ * `expectedRoot` is required, with the same contract as
+ * {@link verifySmtInclusion}: a 32-byte Uint8Array or a 64-character hex
+ * string naming the root the caller authenticated independently of the
+ * proof. A missing/malformed expected root, or a `proof.rootHash` that does
+ * not equal it, returns false — never self-anchoring.
  *
  * Returns false for any input-validation failure.
  *
  * @param {Object} proof
  * @param {Uint8Array} proof.key - 32-byte key
  * @param {Uint8Array[]} proof.siblings - Exactly 256 32-byte siblings, leaf-to-root
- * @param {Uint8Array} proof.rootHash - 32-byte root
+ * @param {Uint8Array} proof.rootHash - 32-byte root; must equal `expectedRoot`
+ * @param {Uint8Array|string} expectedRoot - Required pinned root: 32 bytes or 64 hex chars
  * @returns {boolean}
  */
-function verifySmtNonInclusion(proof) {
+function verifySmtNonInclusion(proof, expectedRoot) {
+  const expected = parseExpectedRoot(expectedRoot);
+  if (!expected) return false;
   if (!proof) return false;
   const { key, siblings, rootHash } = proof;
   if (!(key instanceof Uint8Array) || key.length !== 32) return false;
   if (!(rootHash instanceof Uint8Array) || rootHash.length !== 32) return false;
+  if (!bytesEqual(rootHash, expected)) return false;
   if (!Array.isArray(siblings) || siblings.length !== 256) return false;
   for (const sib of siblings) {
     if (!(sib instanceof Uint8Array) || sib.length !== 32) return false;
   }
   const pathBits = keyToPathBits(key);
   // Use a copy of SMT_EMPTY_LEAF to prevent callers from mutating the constant
-  return smtWalkAndCheck(pathBits, siblings, new Uint8Array(SMT_EMPTY_LEAF), rootHash);
+  return smtWalkAndCheck(pathBits, siblings, new Uint8Array(SMT_EMPTY_LEAF), expected);
 }
 
 /**

@@ -6,6 +6,12 @@ counterparts ``verify_existence_proof_against_shard_root`` /
 ``verify_nonexistence_proof_against_shard_root``. A proof dict uses the same
 field names the Rust ``Proof`` enum serialises (``key``/``value_hash``/
 ``siblings``/``root_hash`` as byte arrays, provenance fields as strings).
+
+The global-root verifiers require a caller-pinned ``expected_root``: the
+anchor must come from a source the caller authenticated independently of
+the proof (e.g. a pinned checkpoint or manifest root), never from the
+proof's own ``root_hash`` — a proof checked only against its own root is
+self-anchoring and proves nothing.
 """
 
 from __future__ import annotations
@@ -34,11 +40,28 @@ def _to_hash32(v: Any) -> bytes:
     return b
 
 
-def verify_existence(proof: dict, expected_root: bytes | None = None) -> bool:
-    """Verify an existence proof, optionally anchored to ``expected_root``.
+def _is_expected_root(expected_root: object) -> bool:
+    """True iff ``expected_root`` is exactly 32 ``bytes``.
 
-    Returns ``False`` (never raises) on any malformed or missing field.
+    ``None``, a hex ``str``, ``bytearray``/list forms, and any other length
+    are rejected: the anchor's type is part of the contract, so a caller
+    that has not pinned a real root fails closed instead of silently
+    verifying against the proof's own root.
     """
+    return isinstance(expected_root, bytes) and len(expected_root) == 32
+
+
+def verify_existence(proof: dict, expected_root: bytes) -> bool:
+    """Verify an existence proof against the required pinned ``expected_root``.
+
+    ``expected_root`` is a required positional argument and must be exactly
+    32 ``bytes`` naming a root the caller authenticated independently of
+    the proof. Returns ``False`` (never raises) for a ``None``/wrong-type/
+    wrong-length ``expected_root``, a proof ``root_hash`` that does not
+    equal it, or any malformed or missing proof field.
+    """
+    if not _is_expected_root(expected_root):
+        return False
     try:
         if not isinstance(proof, dict):
             return False
@@ -46,7 +69,7 @@ def verify_existence(proof: dict, expected_root: bytes | None = None) -> bool:
         if not isinstance(siblings, list) or len(siblings) != hashing.SMT_DEPTH:
             return False
         root = _to_hash32(proof["root_hash"])
-        if expected_root is not None and root != expected_root:
+        if root != expected_root:
             return False
         shard_id = proof.get("shard_id", "")
         parser_id = proof.get("parser_id", "")
@@ -75,16 +98,23 @@ def verify_existence(proof: dict, expected_root: bytes | None = None) -> bool:
             model_hash.encode("utf-8"),
         )
         sibs = [_to_hash32(s) for s in siblings]
-        return hashing.fold_to_root(key, start, sibs) == root
+        return hashing.fold_to_root(key, start, sibs) == expected_root
     except (KeyError, ValueError, TypeError):
         return False
 
 
-def verify_nonexistence(proof: dict, expected_root: bytes | None = None) -> bool:
-    """Verify a non-existence proof, optionally anchored to ``expected_root``.
+def verify_nonexistence(proof: dict, expected_root: bytes) -> bool:
+    """Verify a non-existence proof against the required pinned ``expected_root``.
 
-    Returns ``False`` (never raises) on any malformed or missing field.
+    Same anchor contract as :func:`verify_existence`: ``expected_root`` is
+    a required positional argument, exactly 32 ``bytes``, authenticated by
+    the caller independently of the proof. Returns ``False`` (never
+    raises) for a ``None``/wrong-type/wrong-length ``expected_root``, a
+    proof ``root_hash`` that does not equal it, or any malformed or
+    missing proof field.
     """
+    if not _is_expected_root(expected_root):
+        return False
     try:
         if not isinstance(proof, dict):
             return False
@@ -92,11 +122,11 @@ def verify_nonexistence(proof: dict, expected_root: bytes | None = None) -> bool
         if not isinstance(siblings, list) or len(siblings) != hashing.SMT_DEPTH:
             return False
         root = _to_hash32(proof["root_hash"])
-        if expected_root is not None and root != expected_root:
+        if root != expected_root:
             return False
         key = _to_hash32(proof["key"])
         sibs = [_to_hash32(s) for s in siblings]
-        return hashing.fold_to_root(key, hashing.empty_leaf(), sibs) == root
+        return hashing.fold_to_root(key, hashing.empty_leaf(), sibs) == expected_root
     except (KeyError, ValueError, TypeError):
         return False
 
@@ -104,7 +134,8 @@ def verify_nonexistence(proof: dict, expected_root: bytes | None = None) -> bool
 # ── shard-scoped verification (ADR-0044 proof-serving) ──────────────────────
 #
 # `verify_existence`/`verify_nonexistence` above fold all 256 siblings and
-# compare against `proof["root_hash"]` — the tree's *global* root. But a
+# compare against the caller-pinned `expected_root` (which the proof's
+# `root_hash` must also equal) — the tree's *global* root. But a
 # format-3 checkpoint's SLH-DSA signature (ADR-0044 binding) covers the
 # *shard subtree* root, the node at depth `SHARD_PREFIX_BITS` (64) along
 # the shard's prefix. These two
