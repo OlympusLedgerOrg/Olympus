@@ -24,8 +24,12 @@ re-derive its outputs independently.
 Each verifier can:
 1. Verify BLAKE3 hashes
 2. Verify Merkle tree roots
-3. Verify SLH-DSA checkpoint/credential/redaction evidence and BLAKE3 snapshot paths (Baby Jubjub/Poseidon/Pedersen artifacts are refused by name, ADR-0048)
+3. Verify SLH-DSA checkpoint/redaction evidence and BLAKE3 snapshot paths (Baby Jubjub/Poseidon/Pedersen artifacts are refused by name, ADR-0048)
 4. Verify inclusion proofs
+
+Credential evidence verification is JavaScript-only. The Rust verifier
+provides generic SLH-DSA verification; Rust consumers must implement the
+credential-specific framing separately.
 
 ## Domain Separation Conventions
 

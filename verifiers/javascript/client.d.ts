@@ -152,17 +152,17 @@ export interface MerkleSibling {
   position: "left" | "right";
 }
 
-/** Merkle inclusion proof as produced by computeMerkleRoot. */
+/** Legacy binary-Merkle inclusion proof. */
 export interface MerkleProof {
   /** Hash of the leaf being proved. */
   leafHash: Uint8Array;
-  /** Ordered list of sibling hashes from leaf to root. */
+  /** Ordered list of up to 256 sibling hashes from leaf to root; empty for a singleton. */
   siblings: MerkleSibling[];
-  /** Expected root hash as a hex string. */
+  /** Independently authenticated expected root hash as a hex string. */
   rootHash: string;
 }
 
-/** @deprecated Legacy pre-SMT helper, hardened (1..256 siblings, 32-byte hashes, malformed input returns false). Verify a Merkle inclusion proof. */
+/** @deprecated Legacy pre-SMT helper. Checks up to 256 siblings and 32-byte hashes. Malformed input returns false; an empty path verifies only when the leaf hash equals the expected root. */
 export function verifyMerkleProof(proof: MerkleProof): boolean;
 
 /**

@@ -1,7 +1,7 @@
 # ADR-0030: Redaction via signed Merkle fold (drop the Groth16 circuit)
 
-- **Status:** **Accepted, implemented — 2026-06-15; superseded in part
-  by ADR-0048.** The signed-Merkle-fold design stands, but the V3 bundle
+- **Status:** Accepted, implemented (2026-06-15); superseded in part by ADR-0048 (V5 SLH-DSA/BLAKE3; V3 not live)
+  The signed-Merkle-fold design stands, but the V3 bundle
   described below (Pedersen hiding leaves, Ed25519 issuer signature) is
   no longer live: current V5 bundles carry an SLH-DSA-SHA2-256s signature
   over a BLAKE3 fold of hiding leaves (ADR-0048 steps 5 and 7), V4

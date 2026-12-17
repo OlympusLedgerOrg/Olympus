@@ -139,8 +139,8 @@ because the guest links that crate by path: 0.5.0 (#2117) pinned
 `da539a8c1f9c16704bbd7911c2bb1f7fff6ce75df4b3d745c69d66fbde32e359`, 0.6.0
 (#2122) returned to `43fba4e7…0d12`, 0.8.0 (#2134) pinned `c01fb3d3…8812`,
 0.9.0 (#2216) returned to `da539a8c…e359`, which 0.10.0 (#2226) kept, and
-0.11.0 (#2265) returns to the image ID accepted today:
-`43fba4e75c7ac2b3800c52eb959794bfb9d4dcea00a76592e049359b9dbd0d12`.
+0.11.0 (#2265) returned to `43fba4e7…0d12`. The image ID for 0.12.0 is
+`6a9c991c0c21919baf7f57d9f98d5128f54924d2b3e3b4d3368f212f3bbcb696`.
 The authority is the committed
 `proofs/zkvm/canonicalization/olympus_canonicalization_guest.id`, which the
 desktop verifier checks against the image ID it computes from the committed

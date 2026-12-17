@@ -23,8 +23,10 @@
 //! message, so the approval binds the threshold and the roster but no key ID.
 //!
 //! These are the only credential signatures: Baby Jubjub signs no credential
-//! (ADR-0048 step 3). The verifier supplies every public key from
-//! independently pinned trust.
+//! (ADR-0048 step 3). Issuance and revocation use an independently pinned
+//! issuer key. Quorum verification checks approvals against the supplied
+//! roster and requires at least one counted key in the independently pinned
+//! issuer set; other roster keys need not be independently pinned.
 
 use crate::length_prefixed;
 use crate::signature_envelope::{

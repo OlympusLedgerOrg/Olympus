@@ -1,6 +1,10 @@
 # ADR-0009: Poseidon Hash Suite Contract (poseidon-bn254-v1)
 
-**Status:** Superseded by ADR-0045 and ADR-0048 (Poseidon retired; ADR-0048 step 8 removed the implementation — no live code computes Poseidon and Poseidon-era artifacts are refused by name). Historical body below is unchanged.
+**Status:** Superseded by ADR-0045/ADR-0048 (Poseidon retired; historical body below unchanged)
+
+ADR-0048 step 8 removed the implementation. No live code computes Poseidon, and
+Poseidon-era artifacts are refused by name.
+
 **Date:** 2026-05-02  
 **Authors:** Olympus Core Team  
 

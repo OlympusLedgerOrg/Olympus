@@ -414,9 +414,12 @@ invalidates historical proofs.
   historical signed roots unverifiable.
 - **Persistent SLH-DSA checkpoint, credential and redaction keys** —
   same property. There is no Baby Jubjub authority key (migration
-  `0082`); in development and test these keys derive from the persisted
-  `node_dev_seed`, and `OLYMPUS_BJJ_AUTHORITY_KEY` is ignored with a
-  warning.
+  `0082`); in development and test the credential and redaction keys
+  derive from the persisted `node_dev_seed`. The checkpoint signing key is
+  provisioned as a separate file and must be backed up separately from the
+  database. A database-only restore may need a separately configured trusted
+  public-key pin to verify old checkpoints. `OLYMPUS_BJJ_AUTHORITY_KEY`
+  is ignored with a warning.
 - **Canonical JSON**: JCS / RFC 8785 structure, raw UTF-8 strings, plus two
   deliberate divergences that make it non-interoperable with a stock JCS
   library: NFC normalization of keys and string values, and exact-decimal

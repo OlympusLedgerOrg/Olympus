@@ -174,10 +174,10 @@ function computeMerkleRoot(leaves) {
 
 /**
  * @deprecated Legacy pre-SMT binary-Merkle helper (see merkleLeafHash),
- * hardened: a proof needs 1..256 siblings (zero siblings would make
- * leaf == root true for any claimed root; the cap matches the SMT depth),
- * every hash is exactly 32 bytes, and malformed input returns false
- * instead of throwing or decoding laxly.
+ * with up to 256 siblings. A singleton has no siblings and its leaf hash
+ * must equal the expected root. Callers must authenticate the expected root
+ * independently and compute the leaf hash from the record being verified.
+ * Hashes must be exactly 32 bytes, and malformed input returns false.
  * Verify a Merkle inclusion proof
  * @param {Object} proof - Merkle proof object
  * @param {Uint8Array} proof.leafHash - 32-byte hash of the leaf
@@ -191,7 +191,7 @@ function verifyMerkleProof(proof) {
   if (!proof || typeof proof !== "object") return false;
   const { leafHash, siblings, rootHash } = proof;
   if (!(leafHash instanceof Uint8Array) || leafHash.length !== 32) return false;
-  if (!Array.isArray(siblings) || siblings.length === 0 || siblings.length > MAX_MERKLE_SIBLINGS) {
+  if (!Array.isArray(siblings) || siblings.length > MAX_MERKLE_SIBLINGS) {
     return false;
   }
   if (typeof rootHash !== "string" || !/^[0-9a-fA-F]{64}$/.test(rootHash)) return false;

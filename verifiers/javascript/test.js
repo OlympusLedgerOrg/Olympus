@@ -2,6 +2,7 @@
  * Simple test suite for Olympus JavaScript verifier
  */
 
+const { throws } = require("node:assert/strict");
 const {
   verifyBlake3Hash,
   computeMerkleRoot,
@@ -116,61 +117,63 @@ function testLegacyMerkleHardening() {
 
   // fromHex is strict: no silent zero/ff decoding, no odd lengths.
   for (const bad of ["zz", "-1", "0", "0g", " 00", 12, null]) {
-    let threw = false;
-    try {
-      fromHex(bad);
-    } catch {
-      threw = true;
-    }
-    assert(threw, `fromHex(${JSON.stringify(bad)}) must throw`);
+    throws(() => fromHex(bad), {
+      message: "fromHex: expected an even-length hex string",
+    });
   }
   assert(toHex(fromHex("0aFF")) === "0aff", "fromHex accepts mixed-case hex");
 
-  // Parent hash requires fixed-width 32-byte children (no `|` boundary alias).
+  // Parent hash requires fixed-width 32-byte children.
   const h32 = new Uint8Array(32).fill(7);
-  for (const [left, right] of [
-    [new Uint8Array(31), h32],
-    [h32, new Uint8Array(33)],
-    ["ab".repeat(32), h32],
+  for (const [left, right, side] of [
+    [new Uint8Array(31), h32, "leftHash"],
+    [h32, new Uint8Array(33), "rightHash"],
+    ["ab".repeat(32), h32, "leftHash"],
   ]) {
-    let threw = false;
-    try {
-      merkleParentHash(left, right);
-    } catch {
-      threw = true;
-    }
-    assert(threw, "merkleParentHash must reject non-32-byte children");
+    throws(() => merkleParentHash(left, right), {
+      message: "merkleParentHash: " + side + " must be a 32-byte Uint8Array",
+    });
   }
 
-  const leafHash = merkleLeafHash(new TextEncoder().encode("alpha"));
+  const leaf = new TextEncoder().encode("alpha");
+  const leafHash = merkleLeafHash(leaf);
   const sibling = { hash: toHex(h32), position: "right" };
   const rootHash = toHex(merkleParentHash(leafHash, h32));
+  const control = { leafHash, siblings: [sibling], rootHash };
+  assert(verifyMerkleProof(control) === true, "well-formed proof still verifies");
+  const singleton = { leafHash, siblings: [], rootHash: computeMerkleRoot([leaf]) };
+  assert(verifyMerkleProof(singleton) === true, "singleton proof verifies");
   assert(
-    verifyMerkleProof({ leafHash, siblings: [sibling], rootHash }) === true,
-    "well-formed proof still verifies",
+    verifyMerkleProof({ ...singleton, rootHash }) === false,
+    "zero siblings cannot reach a different root",
   );
-  // Zero siblings: leaf == root must not verify for any claimed root.
+
+  // Both paths would match their roots if folded, so only the cap rejects 257.
+  let capRoot = leafHash;
+  for (let i = 0; i < 256; i++) capRoot = merkleParentHash(capRoot, h32);
+  const atCap = { leafHash, siblings: Array(256).fill(sibling), rootHash: toHex(capRoot) };
+  assert(verifyMerkleProof(atCap) === true, "256 siblings are accepted");
   assert(
-    verifyMerkleProof({ leafHash, siblings: [], rootHash: toHex(leafHash) }) === false,
-    "zero-sibling proof must not verify",
+    verifyMerkleProof({
+      leafHash,
+      siblings: [...atCap.siblings, sibling],
+      rootHash: toHex(merkleParentHash(capRoot, h32)),
+    }) === false,
+    "257 siblings exceed the cap even with a matching folded root",
   );
-  // Uncapped siblings are refused before folding.
-  assert(
-    verifyMerkleProof({ leafHash, siblings: Array(257).fill(sibling), rootHash }) === false,
-    "over-cap sibling count must not verify",
-  );
-  // Lax sibling/root encodings and shapes fail closed, never throw.
-  for (const proof of [
-    { leafHash, siblings: [{ hash: "zz".repeat(32), position: "right" }], rootHash },
-    { leafHash, siblings: [{ hash: "ab".repeat(31), position: "right" }], rootHash },
-    { leafHash, siblings: [{ hash: toHex(h32), position: "up" }], rootHash },
-    { leafHash: new Uint8Array(31), siblings: [sibling], rootHash },
-    { leafHash, siblings: [sibling], rootHash: "zz".repeat(32) },
-    { leafHash, siblings: "nope", rootHash },
-    null,
+
+  for (const [reason, change] of [
+    ["non-hex sibling hash", { siblings: [{ ...sibling, hash: "gz".repeat(32) }] }],
+    ["wrong-width sibling hash", { siblings: [{ ...sibling, hash: sibling.hash.slice(2) }] }],
+    ["invalid sibling position", { siblings: [{ ...sibling, position: "up" }] }],
+    ["wrong-width leaf hash", { leafHash: leafHash.slice(1) }],
+    ["non-hex root hash", { rootHash: "zz".repeat(32) }],
+    ["wrong-width root hash", { rootHash: rootHash.slice(2) }],
+    ["siblings must be an array", { siblings: "nope" }],
   ]) {
-    assert(verifyMerkleProof(proof) === false, "malformed proof must return false");
+    assert(verifyMerkleProof({ ...control, ...change }) === false, reason);
   }
+  assert(verifyMerkleProof(null) === false, "proof must be an object");
 
   console.log("  \u2713 legacy Merkle hardening works");
 }
