@@ -327,6 +327,182 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
     );
 }
 
+/// Audit M3: checkpoint signing recomputes the parser-SMT subtree root from
+/// the leaf preimages (provenance triple included) and refuses — signing
+/// nothing — when a provenance field or the stored node root was altered,
+/// and when provenance plus the node root were rewritten consistently
+/// under a prior signed checkpoint. The genuine state checkpoints at each
+/// step as the control.
+#[tokio::test]
+async fn tampered_provenance_or_node_state_is_not_signed() {
+    const SHARD: &str = "m3-provenance-anchor";
+    let (pool, _pg) = open_pool().await;
+    let key = checkpoint_pq_key::checkpoint_signing_key();
+    for statement in [
+        "DELETE FROM ingest_records WHERE shard_id = $1",
+        "DELETE FROM own_checkpoints WHERE shard_id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(SHARD)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let prefix = olympus_crypto::smt::shard_prefix(SHARD);
+    let mut lo = [0u8; 32];
+    lo[..8].copy_from_slice(&prefix);
+    let mut hi = [u8::MAX; 32];
+    hi[..8].copy_from_slice(&prefix);
+    sqlx::query("DELETE FROM smt_leaves WHERE key >= $1 AND key <= $2")
+        .bind(lo.as_slice())
+        .bind(hi.as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    async fn count(pool: &PgPool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM own_checkpoints WHERE shard_id = $1")
+            .bind(SHARD)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+    async fn set_node_root(pool: &PgPool, root: &[u8; 32]) {
+        sqlx::query("UPDATE smt_nodes SET hash = $1 WHERE depth = 64 AND path_bits = $2")
+            .bind(root.as_slice())
+            .bind(olympus_crypto::smt::shard_prefix(SHARD).as_slice())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    /// The reference tree's shard root for `entries` with `parser_id` on the
+    /// first leaf and the fixture provenance on the rest.
+    fn reference_root(entries: &[([u8; 32], [u8; 32])], first_parser: &str) -> [u8; 32] {
+        let mut tree = olympus_crypto::smt::SparseMerkleTree::new();
+        for (i, (k, v)) in entries.iter().enumerate() {
+            tree.update(
+                *k,
+                *v,
+                SHARD,
+                if i == 0 { first_parser } else { "test-parser" },
+                "v1",
+                "none",
+            );
+        }
+        tree.shard_subtree_root(SHARD)
+    }
+
+    let leaves = insert_records(&pool, SHARD, 3).await;
+    let entries = smt_entries(SHARD, 5);
+    let genuine_root = write_smt(&pool, SHARD, &entries[..3]).await;
+    assert_eq!(genuine_root, reference_root(&entries[..3], "test-parser"));
+
+    // Each provenance field altered alone: the node chain is stale, the
+    // recomputed root disagrees with it, and nothing is signed.
+    for (column, tamper, restore) in [
+        (
+            "parser_id",
+            "UPDATE smt_leaves SET parser_id = 'tampered' WHERE key = $1",
+            "UPDATE smt_leaves SET parser_id = 'test-parser' WHERE key = $1",
+        ),
+        (
+            "canonical_parser_version",
+            "UPDATE smt_leaves SET canonical_parser_version = 'tampered' WHERE key = $1",
+            "UPDATE smt_leaves SET canonical_parser_version = 'v1' WHERE key = $1",
+        ),
+        (
+            "model_hash",
+            "UPDATE smt_leaves SET model_hash = 'tampered' WHERE key = $1",
+            "UPDATE smt_leaves SET model_hash = 'none' WHERE key = $1",
+        ),
+    ] {
+        sqlx::query(tamper)
+            .bind(entries[0].0.as_slice())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let err = build_and_persist_for_shard(&pool, Some(&key), SHARD)
+            .await
+            .expect_err("tampered provenance must not be signed");
+        assert!(
+            err.contains("does not match the stored smt_nodes depth-64 root")
+                && err.contains(column),
+            "{column}: {err}"
+        );
+        assert_eq!(count(&pool).await, 0, "{column}: nothing signed");
+        sqlx::query(restore)
+            .bind(entries[0].0.as_slice())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // The stored node root altered alone: same refusal.
+    let mut altered = genuine_root;
+    altered[0] ^= 1;
+    set_node_root(&pool, &altered).await;
+    let err = build_and_persist_for_shard(&pool, Some(&key), SHARD)
+        .await
+        .expect_err("tampered node root must not be signed");
+    assert!(
+        err.contains("does not match the stored smt_nodes depth-64 root"),
+        "{err}"
+    );
+    assert_eq!(count(&pool).await, 0);
+    set_node_root(&pool, &genuine_root).await;
+
+    // Genuine control at size 3, then a genuine extension to 4.
+    let row = build_and_persist_for_shard(&pool, Some(&key), SHARD)
+        .await
+        .unwrap()
+        .expect("genuine state checkpoints");
+    assert_eq!(row.tree_size, 3);
+    let leaves = extend_records(&pool, SHARD, leaves, 4).await;
+    write_smt(&pool, SHARD, &entries[3..4]).await;
+    let row = build_and_persist_for_shard(&pool, Some(&key), SHARD)
+        .await
+        .unwrap()
+        .expect("genuine extension checkpoints");
+    assert_eq!(row.tree_size, 4);
+    assert_eq!(count(&pool).await, 2);
+
+    // Consistent rewrite under the signed checkpoints: a covered leaf's
+    // provenance and the depth-64 node root move together, so the
+    // recomputed root matches the stored node — but not the root the
+    // size-4 checkpoint signed. The size-5 checkpoint must be refused.
+    extend_records(&pool, SHARD, leaves, 5).await;
+    write_smt(&pool, SHARD, &entries[4..5]).await;
+    sqlx::query("UPDATE smt_leaves SET parser_id = 'false-parser' WHERE key = $1")
+        .bind(entries[0].0.as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+    set_node_root(&pool, &reference_root(&entries, "false-parser")).await;
+    let err = build_and_persist_for_shard(&pool, Some(&key), SHARD)
+        .await
+        .expect_err("consistently rewritten provenance must not be signed");
+    assert!(
+        err.contains("prior verified checkpoint")
+            && err.contains("altered checkpointed provenance"),
+        "{err}"
+    );
+    assert_eq!(count(&pool).await, 2, "no size-5 checkpoint signed");
+
+    // Restored genuine state checkpoints at size 5.
+    sqlx::query("UPDATE smt_leaves SET parser_id = 'test-parser' WHERE key = $1")
+        .bind(entries[0].0.as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+    set_node_root(&pool, &reference_root(&entries, "test-parser")).await;
+    let row = build_and_persist_for_shard(&pool, Some(&key), SHARD)
+        .await
+        .unwrap()
+        .expect("restored genuine state checkpoints");
+    assert_eq!(row.tree_size, 5);
+    assert_eq!(count(&pool).await, 3);
+}
+
 #[tokio::test]
 async fn writer_and_producer_agree_on_the_canonical_leaf_set() {
     // A dedicated shard keeps this isolated from the test above.
