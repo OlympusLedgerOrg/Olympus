@@ -208,8 +208,11 @@ pub fn verify(bundle: &RecordProofBundle, expected_root: &[u8; 32]) -> Result<Ve
 /// followed by `Valid`. (Exclusion proofs carry no provenance triple; their
 /// labels are still bound to the manifest.)
 ///
-/// The caller is responsible for establishing that `manifest` is the real
-/// anchored document (by hashing the committed blob).
+/// This is a structural check against a caller-supplied document: the
+/// manifest is **not authenticated** here, so [`Verdict::Valid`] from this
+/// function alone must not be rendered as an anchored `VALID` verdict. The
+/// caller must pin `manifest.manifest_root` to a root obtained out of band
+/// (or hash the anchored blob) before claiming validity (audit M9).
 pub fn verify_against_manifest(
     bundle: &RecordProofBundle,
     manifest: &DatasetManifest,

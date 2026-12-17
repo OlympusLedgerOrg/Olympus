@@ -60,9 +60,8 @@ built dataset 'demo-seaborn' v1
 - `--shard-from-subdir` makes each top-level subdirectory a shard (`train`,
   `eval`). Without it, all records go in one shard named `files`.
 - **The record id keeps the subdirectory**: the file `demo/train/iris.csv` is
-  record `train/iris.csv` in shard `train`. The CLI therefore prints it as
-  `train/train/iris.csv` (shard, then record id). Use `--record train/iris.csv`,
-  not `--record iris.csv`.
+  record `train/iris.csv` in shard `train`, and the CLI prints that id once.
+  Use `--record train/iris.csv`, not `--record iris.csv`.
 - `manifest.json` is the small document you would anchor. `index.json` is the
   full record list, kept by the prover; the manifest never contains it.
 
@@ -71,23 +70,31 @@ built dataset 'demo-seaborn' v1
 ```bash
 olympus prove --manifest manifest.json --index index.json \
   --shard train --record train/iris.csv --out proof_in.json
-olympus verify --proof proof_in.json --manifest manifest.json
+olympus verify --proof proof_in.json --manifest manifest.json \
+  --expected-root f81856ac978aee295ce570520d61fbb6b4e92777e0b3dd138a127c2672e891e5
 ```
 
 ```text
-VALID INCLUSION: train/train/iris.csv is committed in dataset 'demo-seaborn' v1 (root f81856ac978aee29…)
+VALID INCLUSION: train/iris.csv is committed in dataset 'demo-seaborn' v1 (anchored root f81856ac978aee295ce570520d61fbb6b4e92777e0b3dd138a127c2672e891e5)
 ```
+
+`--expected-root` is the `manifest_root` from step 3, pinned out of band (in a
+real audit, from the anchored manifest copy — see "What `verify` trusts"
+below). The manifest file alone is unauthenticated: without the pin the same
+proof is `UNANCHORED INCLUSION …` with exit status 3, and a pin that differs
+from the manifest root is `INVALID INCLUSION: RootMismatch` (exit 1).
 
 ## 5. Prove a record is not in the dataset
 
 ```bash
 olympus prove --manifest manifest.json --index index.json \
   --shard train --record train/titanic.csv --out proof_out.json
-olympus verify --proof proof_out.json --manifest manifest.json
+olympus verify --proof proof_out.json --manifest manifest.json \
+  --expected-root f81856ac978aee295ce570520d61fbb6b4e92777e0b3dd138a127c2672e891e5
 ```
 
 ```text
-VALID EXCLUSION: train/train/titanic.csv is absent from dataset 'demo-seaborn' v1 (root f81856ac978aee29…)
+VALID EXCLUSION: train/titanic.csv is absent from dataset 'demo-seaborn' v1 (anchored root f81856ac978aee295ce570520d61fbb6b4e92777e0b3dd138a127c2672e891e5)
 ```
 
 This proves the record id `train/titanic.csv` is absent from shard `train`. The
@@ -144,17 +151,18 @@ sealed incremental v2 on parent v1
 
 `link` checks that the child names the parent you expect, that the diff
 artifact's endpoints (dataset, versions, roots, record counts) match both
-manifests, and that its diff summary matches the diff file. Give it the
-anchored parent manifest itself:
+manifests, and that its diff summary matches the diff file:
 
 ```bash
 olympus link --child manifest_v2_linked.json --diff diff.json \
-  --parent-manifest manifest_v1.json
+  --parent-manifest manifest.json
 ```
 
 ```text
-VALID LINK: v2 is parent v1 − 1 + 1 (diff_root …)
+STRUCTURAL LINK OK: dataset 'demo-seaborn' v2 names parent v1 − 1 + 1 (parent_root …, child_root …, diff_root …); manifests are unauthenticated and diff completeness is unproven
 ```
+
+(exit status 3 — `link` is structural only and never prints `VALID`.)
 
 Each of these was rejected, with exit status 1:
 
@@ -176,10 +184,10 @@ it. To check the claim itself, prove each changed record against both versions:
 # removed record: in v1, absent from v2
 olympus prove --manifest manifest.json --index index.json \
   --shard train --record train/tips.csv --out r1.json
-olympus verify --proof r1.json --manifest manifest.json              # VALID INCLUSION
+olympus verify --proof r1.json --manifest manifest.json --expected-root f81856ac978aee295ce570520d61fbb6b4e92777e0b3dd138a127c2672e891e5              # VALID INCLUSION
 olympus prove --manifest manifest_v2_linked.json --index index_v2.json \
   --shard train --record train/tips.csv --out r2.json
-olympus verify --proof r2.json --manifest manifest_v2_linked.json    # VALID EXCLUSION
+olympus verify --proof r2.json --manifest manifest_v2_linked.json --expected-root <v2 manifest_root>    # VALID EXCLUSION
 ```
 
 Added records are the mirror image (`train/planets.csv`: exclusion against v1,
@@ -190,10 +198,15 @@ CLI does not expose them, so with the CLI you pair the proofs yourself.
 
 ## What `verify` trusts
 
-`olympus verify` checks the proof against the `manifest_root` in the manifest
-file you give it. It does not decide whether that manifest is the genuine one.
-In a real audit, take the manifest from the anchored copy (its hash is
-committed to the ledger), not from the party being audited.
+`olympus verify` checks the proof against the manifest file you give it, but
+that file is unauthenticated: `VALID` (exit 0) additionally requires
+`--expected-root <64hex>` to match its `manifest_root` exactly, and the
+verdict names the full anchored root, dataset and version. Without a pin the
+result is `UNANCHORED` (exit 3); a mismatched pin is `INVALID …: RootMismatch`
+(exit 1). In a real audit, pin the root from the anchored manifest copy (its
+hash is committed to the ledger), not from the party being audited — a
+self-consistent proof+manifest pair from that party is exactly the
+`UNANCHORED` case.
 
 ## Notes
 

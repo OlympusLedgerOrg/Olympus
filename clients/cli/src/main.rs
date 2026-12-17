@@ -32,9 +32,9 @@ USAGE:
 COMMANDS:
     build    Hash a local directory into a dataset manifest + record index
     prove    Produce an inclusion/exclusion proof for a record
-    verify   Verify a record proof against a manifest, or `verify <bundle.json>`
+    verify   Verify a record proof against a pinned --expected-root, or `verify <bundle.json>`
     diff     Seal an incremental version on top of a parent (v2 = v1 − + )
-    link     Verify the structural version link between parent and child
+    link     Structural version-link check (never VALID; exit 3 when consistent)
     hash     BLAKE3-hash a file
     dataset-build   Commit a JSONL file or directory (RFC-0000), sign the header
     dataset-verify  Verify a dataset header's signature (and its private sidecar)
@@ -71,35 +71,40 @@ fn main() -> ExitCode {
     };
     let args = Args::parse(argv);
 
-    let result = match command.as_str() {
+    let result: Result<u8, String> = match command.as_str() {
         "build" => cmd_build(&args),
         "prove" => cmd_prove(&args),
         "verify" => cmd_verify(&args),
         "diff" => cmd_diff(&args),
         "link" => cmd_link(&args),
         "hash" => cmd_hash(&args),
-        "dataset-build" => dataset::cmd_build(&args),
-        "dataset-verify" => dataset::cmd_verify(&args),
+        "dataset-build" => dataset::cmd_build(&args).map(|_| EXIT_OK),
+        "dataset-verify" => dataset::cmd_verify(&args).map(|_| EXIT_OK),
         "commit" => cmd_commit(&args),
         "fetch" => cmd_fetch(&args),
         "help" | "-h" | "--help" => {
             print!("{USAGE}");
-            Ok(false)
+            Ok(EXIT_OK)
         }
         other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
     };
 
     match result {
-        Ok(true) => ExitCode::SUCCESS,
-        // `false` signals a clean run that nonetheless represents a negative
-        // verification result; map it to a non-zero code for pipeline gating.
-        Ok(false) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(msg) => {
             eprintln!("error: {msg}");
             ExitCode::FAILURE
         }
     }
 }
+
+/// Exit codes for verification verdicts, shared with the Python CLI and the
+/// checkpoint-bundle verifier: 0 only for an anchored `VALID`, 1 for
+/// `INVALID`/errors, 3 for a structurally consistent but unanchored result
+/// (`UNANCHORED` record proof, `STRUCTURAL LINK OK`) that must not gate a
+/// pipeline as success.
+const EXIT_OK: u8 = 0;
+const EXIT_UNANCHORED: u8 = 3;
 
 /// Map a manifest-layer error to a CLI message.
 fn me(e: ManifestError) -> String {
@@ -193,7 +198,7 @@ olympus build --data <dir> --dataset-id <id> [options]
     --parser-id/--parser-version/--model-hash <text> Provenance bound into leaves
 ";
 
-fn cmd_build(a: &Args) -> Result<bool, String> {
+fn cmd_build(a: &Args) -> Result<u8, String> {
     require(a, &["data", "dataset-id"], BUILD_USAGE)?;
     let data = a.req("data")?;
     let dataset_id = a.req("dataset-id")?;
@@ -241,7 +246,7 @@ fn cmd_build(a: &Args) -> Result<bool, String> {
         hex::encode(content_hash)
     );
     println!("  record index:  {index_path}");
-    Ok(true)
+    Ok(EXIT_OK)
 }
 
 // ── prove ────────────────────────────────────────────────────────────────────
@@ -297,7 +302,7 @@ fn near_misses(index: &RecordIndex, shard_id: &str, record: &str) -> Vec<String>
     out
 }
 
-fn cmd_prove(a: &Args) -> Result<bool, String> {
+fn cmd_prove(a: &Args) -> Result<u8, String> {
     require(a, &["manifest", "index", "shard", "record"], PROVE_USAGE)?;
     let manifest: DatasetManifest = read_json(a.req("manifest")?)?;
     let index: RecordIndex = read_json(a.req("index")?)?;
@@ -358,19 +363,27 @@ fn cmd_prove(a: &Args) -> Result<bool, String> {
         }
         None => println!("{}", String::from_utf8_lossy(&json)),
     }
-    Ok(true)
+    Ok(EXIT_OK)
 }
 
 // ── verify ───────────────────────────────────────────────────────────────────
 
 const VERIFY_USAGE: &str = "\
-olympus verify --proof <path> --manifest <path>
+olympus verify --proof <path> --manifest <path> [--expected-root <64hex>]
 olympus verify <evidence.json> --pq-public-key <hex> [--manifest <path>]
 
     --proof <path>      Record proof bundle to verify (record-proof mode)
-    --manifest <path>   Manifest providing the trusted manifest_root; with a
-                        positional ledger evidence file, binds that blob to
-                        the evidence's contentHash
+    --manifest <path>   Manifest document the proof is checked against; with
+                        a positional ledger evidence file, binds that blob to
+                        the evidence's contentHash. The document itself is
+                        unauthenticated in record-proof mode.
+    --expected-root <64hex>
+                        Pinned manifest_root (64 lowercase hex), obtained out
+                        of band from the anchored manifest. Required for a
+                        VALID verdict (exit 0, naming the full root). Without
+                        it a structurally consistent proof is UNANCHORED
+                        (exit 3); a pin that differs from the manifest root
+                        is INVALID RootMismatch (exit 1).
     --pq-public-key <hex>
                         Pinned SLH-DSA-SHA2-256s checkpoint public key (64
                         bytes, lowercase hex) for positional ledger evidence
@@ -379,7 +392,7 @@ olympus verify <evidence.json> --pq-public-key <hex> [--manifest <path>]
                         signer only by key ID, which must be this key's.
 ";
 
-fn cmd_verify(a: &Args) -> Result<bool, String> {
+fn cmd_verify(a: &Args) -> Result<u8, String> {
     // Fail closed on unknown flags: a misspelled trust flag must not be
     // silently ignored while the verdict prints VALID (audit Slice 3, C1).
     if a.opt("authority-key").is_some() {
@@ -389,7 +402,7 @@ fn cmd_verify(a: &Args) -> Result<bool, String> {
                 .into(),
         );
     }
-    let unknown = a.unknown_keys(&["proof", "manifest", "pq-public-key"]);
+    let unknown = a.unknown_keys(&["proof", "manifest", "pq-public-key", "expected-root"]);
     if !unknown.is_empty() {
         return Err(format!(
             "unknown flag(s) for verify: {}\n\n{VERIFY_USAGE}",
@@ -406,6 +419,13 @@ fn cmd_verify(a: &Args) -> Result<bool, String> {
         ));
     }
     if a.positional().len() == 1 && a.opt("proof").is_none() {
+        if a.opt("expected-root").is_some() {
+            return Err(
+                "--expected-root applies only to record-proof mode (--proof/--manifest); \
+                 ledger evidence is anchored by --pq-public-key"
+                    .into(),
+            );
+        }
         return cmd_verify_ledger_evidence(
             &a.positional()[0],
             a.opt("manifest"),
@@ -416,35 +436,80 @@ fn cmd_verify(a: &Args) -> Result<bool, String> {
         return Err("--pq-public-key applies only to a positional ledger evidence file".into());
     }
     require(a, &["proof", "manifest"], VERIFY_USAGE)?;
+    // A malformed pin fails closed before any verdict is printed: it must
+    // never degrade into "no pin" (UNANCHORED) or be silently ignored.
+    let expected_root = match a.opt("expected-root") {
+        Some(pin) => Some(parse_expected_root(pin)?),
+        None => None,
+    };
     let bundle: RecordProofBundle = read_json(a.req("proof")?)?;
     let manifest: DatasetManifest = read_json(a.req("manifest")?)?;
 
     // Labels fail closed: schema/dataset/version/metadata-provenance
-    // mismatches are LabelMismatch, never a warning followed by VALID.
+    // mismatches are LabelMismatch, never a warning followed by VALID. A
+    // structurally invalid proof is INVALID (exit 1) with or without a pin.
     let verdict = verify_against_manifest(&bundle, &manifest).map_err(me)?;
 
     let label = match bundle.kind {
         ProofKind::Inclusion => "INCLUSION",
         ProofKind::Exclusion => "EXCLUSION",
     };
-    if verdict == Verdict::Valid {
-        println!(
-            "VALID {label}: {} {} dataset '{}' v{} (root {}…)",
-            display_record(&bundle.shard_id, &bundle.record_id),
-            match bundle.kind {
-                ProofKind::Inclusion => "is committed in",
-                ProofKind::Exclusion => "is absent from",
-            },
-            manifest.dataset_id,
-            manifest.version,
-            &manifest.manifest_root[..16],
-        );
-        Ok(true)
-    } else {
+    if verdict != Verdict::Valid {
         println!("INVALID {label}: {verdict:?}");
-        // Non-zero would be ideal but we keep a single failure path; emit a
-        // clear marker and let callers grep. Return an error for exit code.
-        Err(format!("proof did not verify: {verdict:?}"))
+        return Err(format!("proof did not verify: {verdict:?}"));
+    }
+    // Structurally consistent with the supplied manifest. That manifest is
+    // unauthenticated, so VALID additionally requires the caller's pinned
+    // root to match it exactly (audit M9/L13: no VALID without a named
+    // anchor; the full root, dataset and version are named).
+    let relation = match bundle.kind {
+        ProofKind::Inclusion => "is committed in",
+        ProofKind::Exclusion => "is absent from",
+    };
+    let record = display_record(&bundle.shard_id, &bundle.record_id);
+    match expected_root {
+        None => {
+            println!(
+                "UNANCHORED {label}: {record} {relation} dataset '{}' v{} \
+                 (manifest_root {} is unauthenticated; pass --expected-root \
+                 <64hex> pinned out of band to anchor it)",
+                manifest.dataset_id, manifest.version, manifest.manifest_root,
+            );
+            Ok(EXIT_UNANCHORED)
+        }
+        Some(pin) if pin != manifest.manifest_root => {
+            println!(
+                "INVALID {label}: RootMismatch (expected-root {pin} != \
+                 manifest_root {} for dataset '{}' v{})",
+                manifest.manifest_root, manifest.dataset_id, manifest.version,
+            );
+            Err("proof did not verify: RootMismatch".into())
+        }
+        Some(pin) => {
+            println!(
+                "VALID {label}: {record} {relation} dataset '{}' v{} \
+                 (anchored root {pin})",
+                manifest.dataset_id, manifest.version,
+            );
+            Ok(EXIT_OK)
+        }
+    }
+}
+
+/// Validate a `--expected-root` pin: exactly 64 lowercase hex characters.
+/// Uppercase or truncated pins are refused, not normalised, so the value the
+/// operator pinned is the value compared and printed.
+fn parse_expected_root(pin: &str) -> Result<String, String> {
+    if pin.len() == 64
+        && pin
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        Ok(pin.to_string())
+    } else {
+        Err(format!(
+            "--expected-root must be 64 lowercase hex characters, got {pin:?}"
+        ))
     }
 }
 
@@ -482,7 +547,7 @@ fn cmd_verify_ledger_evidence(
     path: &str,
     manifest: Option<&str>,
     pq_public_key: Option<&str>,
-) -> Result<bool, String> {
+) -> Result<u8, String> {
     let pinned = match pq_public_key {
         Some(key) => ledger_evidence::parse_pinned_key(key)?,
         None => {
@@ -530,7 +595,7 @@ fn cmd_verify_ledger_evidence(
             record.content_hash, m.manifest_root
         );
     }
-    Ok(true)
+    Ok(EXIT_OK)
 }
 
 // ── diff (incremental version) ────────────────────────────────────────────────
@@ -547,7 +612,7 @@ olympus diff --parent-manifest <p> --parent-index <p> --child-manifest <c> --chi
     --out-diff <path>         Write the diff artifact (default diff.json)
 ";
 
-fn cmd_diff(a: &Args) -> Result<bool, String> {
+fn cmd_diff(a: &Args) -> Result<u8, String> {
     require(
         a,
         &[
@@ -587,7 +652,7 @@ fn cmd_diff(a: &Args) -> Result<bool, String> {
     println!("  diff_root: {}", summary.diff_root);
     println!("  child manifest -> {child_out}");
     println!("  diff artifact  -> {diff_out}");
-    Ok(true)
+    Ok(EXIT_OK)
 }
 
 // ── link ─────────────────────────────────────────────────────────────────────
@@ -599,66 +664,117 @@ olympus link --child <path> --parent-manifest <path> --diff <path>
     --parent-manifest <path> Parent manifest document (required); the diff
                              endpoints and child labels are bound to it
     --diff <path>            Diff artifact (required)
+
+Structural check only: neither manifest is authenticated and diff
+completeness (no unlisted changes) is unproven, so a consistent link is
+STRUCTURAL LINK OK with exit 3, never VALID. An inconsistent link is
+INVALID LINK with exit 1.
 ";
 
-fn cmd_link(a: &Args) -> Result<bool, String> {
+fn cmd_link(a: &Args) -> Result<u8, String> {
+    // Fail closed on unknown flags/positionals, as in `verify`: a misspelled
+    // trust flag must not be silently ignored beside a passing verdict.
+    let unknown = a.unknown_keys(&["child", "parent-manifest", "diff"]);
+    if !unknown.is_empty() || !a.positional().is_empty() {
+        return Err(format!(
+            "unknown flag(s) for link: {}\n\n{LINK_USAGE}",
+            unknown
+                .iter()
+                .map(|k| format!("--{k}"))
+                .chain(a.positional().iter().cloned())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     require(a, &["child", "parent-manifest", "diff"], LINK_USAGE)?;
     let child: DatasetManifest = read_json(a.req("child")?)?;
     let parent: DatasetManifest = read_json(a.req("parent-manifest")?)?;
     let diff: olympus_manifest::diff::ManifestDiff = read_json(a.req("diff")?)?;
 
-    let verdict = verify_link(&parent, &child, &diff).map_err(me)?;
-    if verdict == LinkVerdict::Valid {
-        println!(
-            "VALID LINK: v{} is parent v{} − {} + {} (diff_root {})",
-            child.version,
-            parent.version,
-            diff.removed.len(),
-            diff.added.len(),
-            hex::encode(diff.diff_root().map_err(me)?),
-        );
-        Ok(true)
-    } else {
-        println!("INVALID LINK: {verdict:?}");
-        Err(format!("version link did not verify: {verdict:?}"))
+    // Structural only (audit M4): the manifests are unauthenticated and an
+    // unlisted change — even an empty diff over a changed root — reconciles.
+    // A consistent link therefore exits 3 as STRUCTURAL LINK OK, never VALID.
+    match verify_link(&parent, &child, &diff) {
+        Ok(LinkVerdict::StructuralOk) => {
+            println!(
+                "STRUCTURAL LINK OK: dataset '{}' v{} names parent v{} − {} + {} \
+                 (parent_root {}, child_root {}, diff_root {}); manifests are \
+                 unauthenticated and diff completeness is unproven",
+                child.dataset_id,
+                child.version,
+                parent.version,
+                diff.removed.len(),
+                diff.added.len(),
+                parent.manifest_root,
+                child.manifest_root,
+                hex::encode(diff.diff_root().map_err(me)?),
+            );
+            Ok(EXIT_UNANCHORED)
+        }
+        Ok(verdict) => {
+            println!("INVALID LINK: {verdict:?}");
+            Err(format!("version link did not verify: {verdict:?}"))
+        }
+        Err(e) => {
+            println!("INVALID LINK: {e}");
+            Err(format!("version link did not verify: {e}"))
+        }
     }
 }
 
 // ── hash ─────────────────────────────────────────────────────────────────────
 
-fn cmd_hash(a: &Args) -> Result<bool, String> {
+fn cmd_hash(a: &Args) -> Result<u8, String> {
     let Some(path) = a.positional().first() else {
         return Err("usage: olympus hash <file>".into());
     };
     let (hex, len) =
         scan::hash_file(std::path::Path::new(path)).map_err(|e| format!("hashing {path}: {e}"))?;
     println!("{hex}  {len}  {path}");
-    Ok(true)
+    Ok(EXIT_OK)
 }
 
 // ── server commands (feature-gated) ───────────────────────────────────────────
 
 #[cfg(feature = "server")]
-fn cmd_commit(a: &Args) -> Result<bool, String> {
-    server::commit(a)
+fn cmd_commit(a: &Args) -> Result<u8, String> {
+    server::commit(a).map(|_| EXIT_OK)
 }
 #[cfg(feature = "server")]
-fn cmd_fetch(a: &Args) -> Result<bool, String> {
-    server::fetch(a)
+fn cmd_fetch(a: &Args) -> Result<u8, String> {
+    server::fetch(a).map(|_| EXIT_OK)
 }
 
 #[cfg(not(feature = "server"))]
-fn cmd_commit(_a: &Args) -> Result<bool, String> {
+fn cmd_commit(_a: &Args) -> Result<u8, String> {
     Err("`commit` requires building with --features server".into())
 }
 #[cfg(not(feature = "server"))]
-fn cmd_fetch(_a: &Args) -> Result<bool, String> {
+fn cmd_fetch(_a: &Args) -> Result<u8, String> {
     Err("`fetch` requires building with --features server".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expected_root_pin_must_be_64_lowercase_hex() {
+        assert_eq!(
+            parse_expected_root(&"ab".repeat(32)).unwrap(),
+            "ab".repeat(32)
+        );
+        for bad in [
+            "",
+            "ab",
+            &"AB".repeat(32),
+            &"zz".repeat(32),
+            &"a".repeat(63),
+        ] {
+            let err = parse_expected_root(bad).unwrap_err();
+            assert!(err.contains("64 lowercase hex"), "{err}");
+        }
+    }
 
     #[test]
     fn bind_manifest_accepts_only_the_committed_manifest() {

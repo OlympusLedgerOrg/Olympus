@@ -365,11 +365,17 @@ pub fn seal_incremental(
     Ok(diff)
 }
 
-/// Structural outcome of [`verify_link`].
+/// Structural outcome of [`verify_link`]. No variant is an anchored verdict:
+/// neither manifest is authenticated here and diff completeness (no unlisted
+/// changes between the two roots) is not proven, so callers must not render
+/// [`LinkVerdict::StructuralOk`] as `VALID`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkVerdict {
-    /// Parent ref and diff summary are present and consistent with the diff.
-    Valid,
+    /// Parent ref, diff endpoints/counts, and diff summary are mutually
+    /// consistent. Structural only: the manifests are unauthenticated and an
+    /// unlisted change (even an empty diff over a changed root) is not
+    /// excluded.
+    StructuralOk,
     /// The child manifest carries no parent reference.
     NoParent,
     /// The child's parent ref does not match the supplied parent root/version.
@@ -386,9 +392,10 @@ pub enum LinkVerdict {
 }
 
 impl LinkVerdict {
-    /// `true` only for [`LinkVerdict::Valid`].
-    pub fn is_valid(self) -> bool {
-        matches!(self, LinkVerdict::Valid)
+    /// `true` only for [`LinkVerdict::StructuralOk`]. This is **not** an
+    /// anchored-valid predicate; see the enum docs.
+    pub fn is_structural_ok(self) -> bool {
+        matches!(self, LinkVerdict::StructuralOk)
     }
 }
 
@@ -402,9 +409,10 @@ impl LinkVerdict {
 ///
 /// Takes the [`DatasetManifest`] documents directly, so a verifier can check
 /// the link from committed artifacts alone without the (large) record index.
-/// The caller is responsible for establishing that `parent` is the real
-/// anchored parent manifest; everything in `child` and `diff` is then bound
-/// to it.
+/// Neither manifest is authenticated and completeness is unproven: an empty
+/// diff reconciles over a changed root, and an unlisted swap reconciles the
+/// counts. Even if the caller anchors both manifests out of band, this check
+/// alone never earns a `VALID` verdict (audit M4).
 pub fn verify_link(
     parent: &DatasetManifest,
     child: &DatasetManifest,
@@ -450,7 +458,7 @@ pub fn verify_link(
     if summary != &expected {
         return Ok(LinkVerdict::DiffMismatch);
     }
-    Ok(LinkVerdict::Valid)
+    Ok(LinkVerdict::StructuralOk)
 }
 
 /// Whether two bundles name the same `(shard_id, record_id, record_version)`.
@@ -574,7 +582,7 @@ mod tests {
         // Structural link verifies.
         assert_eq!(
             verify_link(&parent.manifest, &child.manifest, &diff).unwrap(),
-            LinkVerdict::Valid
+            LinkVerdict::StructuralOk
         );
 
         let parent_root = parent.manifest_root();
@@ -662,7 +670,7 @@ mod tests {
         assert_ne!(diff.removed[0].content_hash, diff.added[0].content_hash);
         assert_eq!(
             verify_link(&parent.manifest, &child.manifest, &diff).unwrap(),
-            LinkVerdict::Valid
+            LinkVerdict::StructuralOk
         );
     }
 
@@ -727,5 +735,36 @@ mod tests {
         child.manifest.diff.as_mut().unwrap().added = 5;
         let err = verify_link(&parent.manifest, &child.manifest, &diff).unwrap_err();
         assert!(err.to_string().contains("duplicate added entry"), "{err}");
+    }
+
+    #[test]
+    fn empty_diff_over_changed_root_is_structural_only_not_complete() {
+        // Audit M4: v2 edits a record in place (root moves, count unchanged),
+        // but the supplied diff lists no changes at all. Endpoints, counts and
+        // summary all reconcile, so the structural check passes — which is
+        // exactly why StructuralOk must never be rendered as VALID.
+        let (parent, mut child, _parent_index, _child_index) = sealed_pair();
+        assert_ne!(parent.manifest.manifest_root, child.manifest.manifest_root);
+        assert_eq!(parent.manifest.record_count, child.manifest.record_count);
+        let empty = ManifestDiff {
+            dataset_id: "ds".to_string(),
+            parent_version: parent.manifest.version,
+            parent_root: parent.manifest.manifest_root.clone(),
+            child_version: child.manifest.version,
+            child_root: child.manifest.manifest_root.clone(),
+            parent_record_count: parent.manifest.record_count,
+            child_record_count: child.manifest.record_count,
+            added: vec![],
+            removed: vec![],
+        };
+        child.manifest.parent = Some(crate::ParentRef {
+            version: parent.manifest.version,
+            manifest_root: parent.manifest.manifest_root.clone(),
+        });
+        child.manifest.diff = Some(empty.summary().unwrap());
+        assert_eq!(
+            verify_link(&parent.manifest, &child.manifest, &empty).unwrap(),
+            LinkVerdict::StructuralOk
+        );
     }
 }

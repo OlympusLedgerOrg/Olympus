@@ -279,13 +279,13 @@ the id it found, or the shard that holds it:
 ```bash
 olympus prove --manifest m1.json --index i1.json --shard train \
   --record train/doc-1.txt --out p_in.json
-olympus verify --proof p_in.json --manifest m1.json
-# VALID INCLUSION: train/doc-1.txt is committed in dataset 'acme-corpus' v1 (root c9dc922a3d55a92a…)
+olympus verify --proof p_in.json --manifest m1.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee
+# VALID INCLUSION: train/doc-1.txt is committed in dataset 'acme-corpus' v1 (anchored root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee)
 
 olympus prove --manifest m1.json --index i1.json --shard train \
   --record train/doc-9.txt --out p_ex.json
-olympus verify --proof p_ex.json --manifest m1.json
-# VALID EXCLUSION: train/doc-9.txt is absent from dataset 'acme-corpus' v1 (root c9dc922a3d55a92a…)
+olympus verify --proof p_ex.json --manifest m1.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee
+# VALID EXCLUSION: train/doc-9.txt is absent from dataset 'acme-corpus' v1 (anchored root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee)
 
 # a basename is refused, not answered with an exclusion proof
 olympus prove --manifest m1.json --index i1.json --shard train --record doc-1.txt
@@ -330,9 +330,10 @@ olympus build --data ./data --dataset-id acme-corpus --version 1 \
   --source https://example.org/src --created-at 1700000000 \
   --out m1_other_model.json --index i1_other_model.json
 
-olympus verify --proof p_in_relabelled.json --manifest m1.json   # INVALID INCLUSION: KeyMismatch    (exit 1)
-olympus verify --proof p_ex_relabelled.json --manifest m1.json   # INVALID EXCLUSION: KeyMismatch    (exit 1)
-olympus verify --proof p_in.json --manifest m1_other_model.json  # INVALID INCLUSION: RootMismatch   (exit 1)
+olympus verify --proof p_in_relabelled.json --manifest m1.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee   # INVALID INCLUSION: KeyMismatch    (exit 1)
+olympus verify --proof p_ex_relabelled.json --manifest m1.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee   # INVALID EXCLUSION: KeyMismatch    (exit 1)
+olympus verify --proof p_in.json --manifest m1_other_model.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee  # INVALID INCLUSION: LabelMismatch (provenance triple)   (exit 1)
+olympus verify --proof p_in.json --manifest m1.json              # UNANCHORED INCLUSION: … manifest_root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee is unauthenticated … (exit 3)
 ```
 
 `m1_other_model.json` above is the same fixture with `--model-hash
@@ -354,8 +355,8 @@ olympus build --data ./data --dataset-id acme-corpus --version 1 \
 #   manifest_root: c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee   (unchanged)
 #   manifest blob: m1c.json  (sha = blake3:9cf4e678ce0922f29c04890b6eae5da6065aebd025d0aed8db654e6fcb3b2383)
 
-olympus verify --proof p_in.json --manifest m1c.json
-# VALID INCLUSION: … (root c9dc922a3d55a92a…)
+olympus verify --proof p_in.json --manifest m1c.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee
+# VALID INCLUSION: … (anchored root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee)
 ```
 
 That pair is the concrete form of "blob-bound, not leaf-bound": the proof
@@ -390,7 +391,8 @@ olympus diff --parent-manifest m1.json --parent-index i1.json \
 
 olympus link --child m2_linked.json --parent-manifest m1.json \
   --diff diff.json
-# VALID LINK: v2 is parent v1 − 1 + 1 (diff_root 818599fe…)
+# STRUCTURAL LINK OK: dataset 'acme-corpus' v2 names parent v1 − 1 + 1 (parent_root c9dc…, child_root b04f…, diff_root 818599fe…); manifests are unauthenticated and diff completeness is unproven
+# (exit 3)
 ```
 
 The record-level half of the link is ordinary proofs — removal is inclusion in
@@ -399,20 +401,26 @@ the parent plus exclusion in the child, and addition the reverse:
 ```bash
 olympus prove --manifest m1.json --index i1.json --shard train --record train/doc-2.txt --kind inclusion --out rem_in.json
 olympus prove --manifest m2.json --index i2.json --shard train --record train/doc-2.txt --kind exclusion --out rem_ex.json
-olympus verify --proof rem_in.json --manifest m1.json   # VALID INCLUSION
-olympus verify --proof rem_ex.json --manifest m2.json   # VALID EXCLUSION
+olympus verify --proof rem_in.json --manifest m1.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee   # VALID INCLUSION
+olympus verify --proof rem_ex.json --manifest m2.json --expected-root b04f3bf2c7ed8f0ac89fde4af5612cbff8f4e8b42056e701162581b89b6c8f31   # VALID EXCLUSION
 
 olympus prove --manifest m1.json --index i1.json --shard train --record train/doc-4.txt --kind exclusion --out add_ex.json
 olympus prove --manifest m2.json --index i2.json --shard train --record train/doc-4.txt --kind inclusion --out add_in.json
-olympus verify --proof add_ex.json --manifest m1.json   # VALID EXCLUSION
-olympus verify --proof add_in.json --manifest m2.json   # VALID INCLUSION
+olympus verify --proof add_ex.json --manifest m1.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee   # VALID EXCLUSION
+olympus verify --proof add_in.json --manifest m2.json --expected-root b04f3bf2c7ed8f0ac89fde4af5612cbff8f4e8b42056e701162581b89b6c8f31   # VALID INCLUSION
 
 # the other direction: a v2 proof against the v1 manifest
-olympus verify --proof add_in.json --manifest m1.json   # INVALID INCLUSION: RootMismatch (exit 1)
+olympus verify --proof add_in.json --manifest m1.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee   # INVALID INCLUSION: LabelMismatch (v2 bundle, v1 manifest) (exit 1)
 ```
 
-`diff`/`link` check the structure only. Nothing at the node enforces `parent` or
-`diff_root`, which is why the record-level proofs above are the actual claim.
+`diff`/`link` check the structure only, and `link` says so: a consistent link
+is `STRUCTURAL LINK OK` (exit 3), never `VALID`, because neither manifest is
+authenticated by the command and completeness is unproven — an empty diff over
+a changed root, or an unlisted swap, reconciles the counts. Nothing at the
+node enforces `parent` or `diff_root`, which is why the pinned record-level
+proofs above are the actual claim. The same anchor rule applies to `verify`:
+the manifest file is unauthenticated, so `VALID` (exit 0) requires
+`--expected-root` pinned out of band; unpinned is `UNANCHORED` (exit 3).
 
 **RFC-0000 exact layer.** The draft has no CLI, so its checks are the crate's
 tests:
