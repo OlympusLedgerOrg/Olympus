@@ -342,6 +342,18 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Changed
 
+- **JS/Python SMT verifiers require a caller-pinned expected root
+  (breaking).** `verifySmtInclusion`/`verifySmtNonInclusion`
+  (`@olympus/verifier` 0.9.0) now take a required `expectedRoot` (32-byte
+  `Uint8Array` or 64-character hex string), and Python
+  `smt.verify_existence`/`verify_nonexistence` (`olympus-manifest`
+  0.10.0) take a required positional `expected_root` of exactly 32
+  `bytes`. A missing/malformed anchor, or a proof `root_hash` that does
+  not equal it, fails closed — proofs are no longer checked against their
+  own root alone (self-anchoring). Callers must pin a root they
+  authenticated independently of the proof (e.g. a checkpoint/manifest
+  root). No wire-format or hash change; existing proofs verify unchanged
+  once the pinned root is supplied.
 - **The canonicalization guest moved to RISC Zero 3.1.0; its image ID
   changed.** The guest now pins `risc0-zkvm = "=3.1.0"` like the verifiers,
   and is built by `cargo-risczero 3.1.0` in the digest-pinned

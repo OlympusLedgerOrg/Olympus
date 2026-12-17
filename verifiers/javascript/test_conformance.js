@@ -19,6 +19,7 @@ const {
   computeLedgerEntryHash,
   SMT_EMPTY_LEAF_HEX,
   getSmtEmptyLeaf,
+  smtLeafHash,
   verifySmtInclusion,
   verifySmtNonInclusion,
   canonicalJsonEncodeBytes,
@@ -370,7 +371,7 @@ function testSmtExistenceProof(vectors) {
   assert(cases.length > 0, "no ssmf_existence_proof vectors found");
   for (const vec of cases) {
     const proof = buildInclusionProof(vec);
-    const got = verifySmtInclusion(proof);
+    const got = verifySmtInclusion(proof, vec.root_hash);
     assert(
       got === vec.expected_valid,
       `ssmf_existence_proof verify (${vec.description}): got ${got}, want ${vec.expected_valid}`,
@@ -385,7 +386,7 @@ function testSmtNonExistenceProof(vectors) {
   assert(cases.length > 0, "no ssmf_nonexistence_proof vectors found");
   for (const vec of cases) {
     const proof = buildNonInclusionProof(vec);
-    const got = verifySmtNonInclusion(proof);
+    const got = verifySmtNonInclusion(proof, fromHex(vec.root_hash));
     assert(
       got === vec.expected_valid,
       `ssmf_nonexistence_proof verify (${vec.description}): got ${got}, want ${vec.expected_valid}`,
@@ -399,78 +400,88 @@ function testSmtNegatives(vectors) {
   const baseExist = vectors.ssmf_existence_proof[0];
   const baseNonExist = vectors.ssmf_nonexistence_proof[0];
 
-  // Sanity baselines
+  // Pinned anchors come from the vector file, not the proof under test.
+  const pinnedExist = fromHex(baseExist.root_hash);
+  const pinnedNonExist = fromHex(baseNonExist.root_hash);
+
+  // Sanity baselines (positive controls for every negative below)
   assert(
-    verifySmtInclusion(buildInclusionProof(baseExist)),
-    "baseline inclusion proof must verify",
+    verifySmtInclusion(buildInclusionProof(baseExist), pinnedExist),
+    "baseline inclusion proof must verify against its pinned root",
   );
   assert(
-    verifySmtNonInclusion(buildNonInclusionProof(baseNonExist)),
-    "baseline non-inclusion proof must verify",
+    verifySmtNonInclusion(buildNonInclusionProof(baseNonExist), pinnedNonExist),
+    "baseline non-inclusion proof must verify against its pinned root",
   );
 
   // 1) empty shard_id (ADR-0005)
   {
     const p = buildInclusionProof(baseExist);
     p.shardId = "";
-    assert(verifySmtInclusion(p) === false, "empty shard_id must fail");
+    assert(verifySmtInclusion(p, pinnedExist) === false, "empty shard_id must fail");
   }
   // 2) tampered shard_id (ADR-0005): bound into the leaf prefix
   {
     const p = buildInclusionProof(baseExist);
     p.shardId = `${p.shardId}x`;
-    assert(verifySmtInclusion(p) === false, "tampered shard_id must fail");
+    assert(verifySmtInclusion(p, pinnedExist) === false, "tampered shard_id must fail");
   }
   // 3) empty parser_id
   {
     const p = buildInclusionProof(baseExist);
     p.parserId = "";
-    assert(verifySmtInclusion(p) === false, "empty parser_id must fail");
+    assert(verifySmtInclusion(p, pinnedExist) === false, "empty parser_id must fail");
   }
   // 2) empty canonical_parser_version
   {
     const p = buildInclusionProof(baseExist);
     p.canonicalParserVersion = "";
-    assert(verifySmtInclusion(p) === false, "empty canonical_parser_version must fail");
+    assert(
+      verifySmtInclusion(p, pinnedExist) === false,
+      "empty canonical_parser_version must fail",
+    );
   }
   // 3) empty model_hash (ADR-0004)
   {
     const p = buildInclusionProof(baseExist);
     p.modelHash = "";
-    assert(verifySmtInclusion(p) === false, "empty model_hash must fail");
+    assert(verifySmtInclusion(p, pinnedExist) === false, "empty model_hash must fail");
   }
   // 4) tampered model_hash (ADR-0004): bound into the leaf, so the root no longer reconstructs
   {
     const p = buildInclusionProof(baseExist);
     p.modelHash = `${p.modelHash}x`;
-    assert(verifySmtInclusion(p) === false, "tampered model_hash must fail");
+    assert(verifySmtInclusion(p, pinnedExist) === false, "tampered model_hash must fail");
   }
   // 5) tampered root
   {
     const p = buildInclusionProof(baseExist);
     p.rootHash = new Uint8Array(p.rootHash);
     p.rootHash[0] ^= 0x01;
-    assert(verifySmtInclusion(p) === false, "tampered root must fail");
+    assert(
+      verifySmtInclusion(p, pinnedExist) === false,
+      "tampered rootHash != pinned expectedRoot must fail",
+    );
   }
   // 4) wrong value_hash
   {
     const p = buildInclusionProof(baseExist);
     p.valueHash = new Uint8Array(p.valueHash);
     p.valueHash[31] ^= 0xff;
-    assert(verifySmtInclusion(p) === false, "wrong value_hash must fail");
+    assert(verifySmtInclusion(p, pinnedExist) === false, "wrong value_hash must fail");
   }
   // 7) wrong number of siblings (255 instead of 256)
   {
     const p = buildInclusionProof(baseExist);
     p.siblings = p.siblings.slice(0, 255);
-    assert(verifySmtInclusion(p) === false, "255 siblings must fail");
+    assert(verifySmtInclusion(p, pinnedExist) === false, "255 siblings must fail");
   }
   // 8) corrupted sibling[100]
   {
     const p = buildInclusionProof(baseExist);
     p.siblings[100] = new Uint8Array(p.siblings[100]);
     p.siblings[100][0] ^= 0x01;
-    assert(verifySmtInclusion(p) === false, "corrupted sibling[100] must fail");
+    assert(verifySmtInclusion(p, pinnedExist) === false, "corrupted sibling[100] must fail");
   }
 
   // Parallel tampering for non-inclusion
@@ -478,14 +489,163 @@ function testSmtNegatives(vectors) {
     const p = buildNonInclusionProof(baseNonExist);
     p.rootHash = new Uint8Array(p.rootHash);
     p.rootHash[0] ^= 0x01;
-    assert(verifySmtNonInclusion(p) === false, "tampered non-inclusion root must fail");
+    assert(
+      verifySmtNonInclusion(p, pinnedNonExist) === false,
+      "tampered non-inclusion rootHash != pinned expectedRoot must fail",
+    );
   }
   {
     const p = buildNonInclusionProof(baseNonExist);
     p.siblings = p.siblings.slice(0, 200);
-    assert(verifySmtNonInclusion(p) === false, "wrong sibling count must fail");
+    assert(verifySmtNonInclusion(p, pinnedNonExist) === false, "wrong sibling count must fail");
   }
   console.log("  ✓ ssmf negatives: 12 cases");
+}
+
+// Fold siblings leaf-to-root the way the verifier does, so a test can build
+// a fully fabricated, internally consistent proof (attacker-chosen leaf and
+// root) and prove it only verifies against its own root — never against a
+// pinned one, and never with the anchor missing.
+function foldSmtRoot(key, start, siblings) {
+  let current = start;
+  for (let i = 0; i < 256; i++) {
+    const bitPos = 255 - i;
+    const bit = (key[bitPos >> 3] >>> (7 - (bitPos & 7))) & 1;
+    current =
+      bit === 0 ? merkleParentHash(current, siblings[i]) : merkleParentHash(siblings[i], current);
+  }
+  return current;
+}
+
+function testSmtExpectedRootAnchoring(vectors) {
+  console.log("Testing conformance: ssmf expected-root anchoring...");
+  const baseExist = vectors.ssmf_existence_proof[0];
+  const baseNonExist = vectors.ssmf_nonexistence_proof[0];
+  const pinnedExist = fromHex(baseExist.root_hash);
+  const pinnedNonExist = fromHex(baseNonExist.root_hash);
+  let cases = 0;
+  const check = (cond, reason) => {
+    cases++;
+    assert(cond, reason);
+  };
+
+  // Positive controls: genuine proofs verify against the pinned root in
+  // both accepted forms (32 bytes; 64 hex chars, either case).
+  check(
+    verifySmtInclusion(buildInclusionProof(baseExist), pinnedExist) === true,
+    "control: genuine inclusion proof vs pinned root (bytes) must verify",
+  );
+  check(
+    verifySmtInclusion(buildInclusionProof(baseExist), baseExist.root_hash) === true,
+    "control: genuine inclusion proof vs pinned root (lowercase hex) must verify",
+  );
+  check(
+    verifySmtInclusion(buildInclusionProof(baseExist), baseExist.root_hash.toUpperCase()) === true,
+    "control: genuine inclusion proof vs pinned root (uppercase hex) must verify",
+  );
+  check(
+    verifySmtNonInclusion(buildNonInclusionProof(baseNonExist), pinnedNonExist) === true,
+    "control: genuine non-inclusion proof vs pinned root (bytes) must verify",
+  );
+
+  // Fabricated inclusion proof: attacker-chosen value_hash, siblings kept,
+  // root recomputed so the proof is internally consistent (self-anchoring).
+  const fabricated = buildInclusionProof(baseExist);
+  fabricated.valueHash = new Uint8Array(fabricated.valueHash);
+  fabricated.valueHash[0] ^= 0xff;
+  const fabricatedLeaf = smtLeafHash(
+    fabricated.shardId,
+    fabricated.key,
+    fabricated.valueHash,
+    fabricated.parserId,
+    fabricated.canonicalParserVersion,
+    fabricated.modelHash,
+  );
+  const attackerRoot = foldSmtRoot(fabricated.key, fabricatedLeaf, fabricated.siblings);
+  fabricated.rootHash = attackerRoot;
+  check(
+    toHex(attackerRoot) !== baseExist.root_hash,
+    "fabricated root must differ from the pinned root (test setup)",
+  );
+  check(
+    verifySmtInclusion(fabricated, attackerRoot) === true,
+    "control: fabricated inclusion proof is internally consistent vs its own root",
+  );
+  check(
+    verifySmtInclusion(fabricated, pinnedExist) === false,
+    "fabricated inclusion proof vs pinned root must fail (no self-anchoring)",
+  );
+  check(
+    verifySmtInclusion(fabricated) === false,
+    "fabricated inclusion proof with missing expectedRoot must fail closed",
+  );
+
+  // Fabricated non-inclusion proof: attacker-chosen sibling, root
+  // recomputed so the proof is internally consistent. (Flipping the key's
+  // low bit alone would not fabricate anything here: the deepest sibling
+  // is the empty-leaf sentinel, so that fold still reaches the same root.)
+  const fabricatedNon = buildNonInclusionProof(baseNonExist);
+  fabricatedNon.siblings[0] = new Uint8Array(fabricatedNon.siblings[0]);
+  fabricatedNon.siblings[0][0] ^= 0xff;
+  const attackerNonRoot = foldSmtRoot(fabricatedNon.key, getSmtEmptyLeaf(), fabricatedNon.siblings);
+  fabricatedNon.rootHash = attackerNonRoot;
+  check(
+    toHex(attackerNonRoot) !== baseNonExist.root_hash,
+    "fabricated non-inclusion root must differ from the pinned root (test setup)",
+  );
+  check(
+    verifySmtNonInclusion(fabricatedNon, attackerNonRoot) === true,
+    "control: fabricated non-inclusion proof is internally consistent vs its own root",
+  );
+  check(
+    verifySmtNonInclusion(fabricatedNon, pinnedNonExist) === false,
+    "fabricated non-inclusion proof vs pinned root must fail (no self-anchoring)",
+  );
+  check(
+    verifySmtNonInclusion(fabricatedNon) === false,
+    "fabricated non-inclusion proof with missing expectedRoot must fail closed",
+  );
+
+  // Genuine proof, wrong pinned root. (All SMT vectors share one tree
+  // root, so the wrong root is the pinned root with one bit flipped.)
+  const wrongRoot = new Uint8Array(pinnedExist);
+  wrongRoot[0] ^= 0x01;
+  check(
+    verifySmtInclusion(buildInclusionProof(baseExist), wrongRoot) === false,
+    "genuine inclusion proof vs wrong pinned root must fail",
+  );
+  check(
+    verifySmtNonInclusion(buildNonInclusionProof(baseNonExist), wrongRoot) === false,
+    "genuine non-inclusion proof vs wrong pinned root must fail",
+  );
+
+  // Missing/malformed expectedRoot on a genuine proof: the anchor is the
+  // only defect, so each false is attributable to the anchor check alone.
+  const malformedRoots = [
+    ["undefined", undefined],
+    ["null", null],
+    ["empty string", ""],
+    ["non-hex 64-char string", "z".repeat(64)],
+    ["63-char hex string", baseExist.root_hash.slice(0, 63)],
+    ["65-char hex string", `${baseExist.root_hash}0`],
+    ["0x-prefixed hex string", `0x${baseExist.root_hash}`],
+    ["number", 42],
+    ["plain object", {}],
+    ["array of root bytes", Array.from(pinnedExist)],
+    ["31-byte Uint8Array", new Uint8Array(31)],
+    ["33-byte Uint8Array", new Uint8Array(33)],
+  ];
+  for (const [label, badRoot] of malformedRoots) {
+    check(
+      verifySmtInclusion(buildInclusionProof(baseExist), badRoot) === false,
+      `genuine inclusion proof with malformed expectedRoot (${label}) must fail closed`,
+    );
+    check(
+      verifySmtNonInclusion(buildNonInclusionProof(baseNonExist), badRoot) === false,
+      `genuine non-inclusion proof with malformed expectedRoot (${label}) must fail closed`,
+    );
+  }
+  console.log(`  \u2713 ssmf expected-root anchoring: ${cases} cases`);
 }
 
 function runSmtTests(vectors) {
@@ -493,6 +653,7 @@ function runSmtTests(vectors) {
   testSmtExistenceProof(vectors);
   testSmtNonExistenceProof(vectors);
   testSmtNegatives(vectors);
+  testSmtExpectedRootAnchoring(vectors);
 }
 
 runConformanceTests();

@@ -136,11 +136,97 @@ def test_missing_proof_schema_rejected():
 def test_smt_verifiers_never_raise_on_garbage():
     from olympus_manifest import smt
 
+    # A well-formed pinned root is supplied throughout, so each False is
+    # attributable to the garbage proof, not the anchor check.
     assert smt.verify_existence({}, b"\x00" * 32) is False
-    assert smt.verify_existence({"siblings": "nope"}, None) is False
-    assert smt.verify_nonexistence({"key": "zz", "siblings": []}, None) is False
+    assert smt.verify_existence({"siblings": "nope"}, b"\x00" * 32) is False
+    assert smt.verify_nonexistence({"key": "zz", "siblings": []}, b"\x00" * 32) is False
     # Wrong sibling count and bad byte arrays must not raise.
-    assert smt.verify_existence({"root_hash": [0] * 32, "siblings": [[0]]}, None) is False
+    assert (
+        smt.verify_existence({"root_hash": [0] * 32, "siblings": [[0]]}, b"\x00" * 32)
+        is False
+    )
+
+
+def test_smt_expected_root_anchoring():
+    """M5: SMT verifiers must never self-anchor.
+
+    A fabricated, internally consistent proof (attacker-chosen leaf/sibling
+    and recomputed root) verifies against its own root — the positive
+    control — but must fail against the pinned manifest root, with the
+    anchor missing, and with a malformed anchor.
+    """
+    from olympus_manifest import smt
+
+    pinned = bytes.fromhex(VECTORS["manifest_root"])
+    inclusion = VECTORS["inclusion_bundle"]["smt_proof"]
+    exclusion = VECTORS["exclusion_bundle"]["smt_proof"]
+
+    # Positive controls: genuine proofs against the pinned root.
+    assert smt.verify_existence(inclusion, pinned) is True
+    assert smt.verify_nonexistence(exclusion, pinned) is True
+
+    # Fabricated existence proof: tampered value_hash, root recomputed.
+    fabricated = json.loads(json.dumps(inclusion))
+    fabricated["value_hash"][0] ^= 0xFF
+    leaf = hashing.leaf_hash(
+        fabricated["shard_id"].encode(),
+        bytes(fabricated["key"]),
+        bytes(fabricated["value_hash"]),
+        fabricated["parser_id"].encode(),
+        fabricated["canonical_parser_version"].encode(),
+        fabricated["model_hash"].encode(),
+    )
+    attacker_root = hashing.fold_to_root(
+        bytes(fabricated["key"]),
+        leaf,
+        [bytes(sib) for sib in fabricated["siblings"]],
+    )
+    fabricated["root_hash"] = list(attacker_root)
+    assert attacker_root != pinned  # test setup: roots really differ
+    assert smt.verify_existence(fabricated, attacker_root) is True  # control
+    assert smt.verify_existence(fabricated, pinned) is False  # no self-anchoring
+
+    # Fabricated non-existence proof: tampered sibling, root recomputed.
+    fabricated_non = json.loads(json.dumps(exclusion))
+    fabricated_non["siblings"][0][0] ^= 0xFF
+    attacker_non_root = hashing.fold_to_root(
+        bytes(fabricated_non["key"]),
+        hashing.empty_leaf(),
+        [bytes(sib) for sib in fabricated_non["siblings"]],
+    )
+    fabricated_non["root_hash"] = list(attacker_non_root)
+    assert attacker_non_root != pinned  # test setup
+    assert smt.verify_nonexistence(fabricated_non, attacker_non_root) is True
+    assert smt.verify_nonexistence(fabricated_non, pinned) is False
+
+    # Genuine proofs against a wrong pinned root.
+    wrong_root = bytes([pinned[0] ^ 0x01]) + pinned[1:]
+    assert smt.verify_existence(inclusion, wrong_root) is False
+    assert smt.verify_nonexistence(exclusion, wrong_root) is False
+
+    # Missing anchor: required positional argument, so omission is a
+    # TypeError naming expected_root — never a silent self-anchored True.
+    with pytest.raises(TypeError, match="expected_root"):
+        smt.verify_existence(inclusion)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="expected_root"):
+        smt.verify_nonexistence(exclusion)  # type: ignore[call-arg]
+
+    # Malformed anchors on genuine proofs: the anchor is the only defect.
+    malformed_roots = [
+        None,
+        VECTORS["manifest_root"],  # hex str, not bytes
+        bytearray(pinned),
+        list(pinned),
+        b"",
+        b"\x00" * 31,
+        b"\x00" * 33,
+        42,
+        True,
+    ]
+    for bad_root in malformed_roots:
+        assert smt.verify_existence(inclusion, bad_root) is False, repr(bad_root)
+        assert smt.verify_nonexistence(exclusion, bad_root) is False, repr(bad_root)
 
 
 def test_verify_against_manifest_handles_bad_root():
