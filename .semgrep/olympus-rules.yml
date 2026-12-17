@@ -59,6 +59,9 @@ rules:
       exclude:
         - "**/src-tauri/src/smt/backend.rs"
         - "**/src-tauri/tests/smt_pg_backend.rs"
+        # This throwaway fixture deliberately mutates provenance and stored
+        # nodes to verify that the real checkpoint producer refuses to sign.
+        - "**/src-tauri/tests/checkpoint_v6_producer.rs"
 
   - id: ledger-delete-violates-insert-only
     languages: [rust]

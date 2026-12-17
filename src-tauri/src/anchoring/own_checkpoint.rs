@@ -418,7 +418,7 @@ pub async fn build_and_persist_for_shard(
     }
     let prior_root = olympus_crypto::snapshot_tree::compute_root(&leaves[..n - 1])
         .map_err(|e| format!("rebuild prior snapshot root: {e}"))?;
-    if !parser_smt_matches_snapshot(&mut tx, &snap.shard_id, &rows).await? {
+    let Some(parser_leaves) = load_parser_smt_leaves(&mut tx, &snap.shard_id, &rows).await? else {
         // Warn: the shard emits no checkpoint until the trees agree, and a
         // failed parser-SMT write does not resolve on its own.
         tracing::warn!(
@@ -427,11 +427,31 @@ pub async fn build_and_persist_for_shard(
             "checkpoint deferred: parser SMT and snapshot tree cover different records"
         );
         return Ok(None);
-    }
+    };
     let smt_root = shard_subtree_root_in_tx(&mut tx, &snap.shard_id).await?;
+    let prior_candidates =
+        load_prior_checkpoint_candidates(&mut tx, &snap.shard_id, snap.snapshot_size).await?;
     tx.commit()
         .await
         .map_err(|e| format!("commit snapshot-consistency transaction: {e}"))?;
+
+    // Audit M3: never sign the stored depth-64 node hash on trust. Recompute
+    // the shard subtree root from the leaf preimages matched above — key,
+    // value_hash and shard_id against the snapshot rows, plus the full
+    // provenance triple (parser_id, canonical_parser_version, model_hash)
+    // the leaf hash binds — and refuse on any disagreement with the stored
+    // node. The hashing runs after the read transaction commits (the
+    // checkpoint describes the captured instant either way), so a large
+    // shard does not hold the REPEATABLE READ snapshot open while folding.
+    // Cost is linear in the shard's leaf count: one fold per distinct
+    // internal node below depth 64, at most 192 node hashes per leaf.
+    let recomputed = recompute_shard_subtree_root(&snap.shard_id, &parser_leaves);
+    ensure_recomputed_smt_root(&snap.shard_id, &recomputed, &smt_root)?;
+    // A consistent rewrite of provenance *and* the node chain passes the
+    // check above, so also hold the leaves a previous verified checkpoint
+    // already signed to that checkpoint's SMT root (see
+    // `ensure_prior_checkpoint_continuity`).
+    ensure_prior_checkpoint_continuity(&snap.shard_id, &leaves, &parser_leaves, prior_candidates)?;
 
     // Dedup: an unchanged tip reuses its row. The cron is the sole, serialized
     // producer, so check-then-insert needs no extra locking; the partial
@@ -990,24 +1010,48 @@ fn ensure_smt_root_reusable(
     ))
 }
 
+/// One parser-SMT leaf preimage for a snapshot record, as stored in
+/// `smt_leaves`. `snapshot_index` is the record's position in the shard's
+/// snapshot tree, so the leaves a prior checkpoint covered can be selected
+/// back out (see [`ensure_prior_checkpoint_continuity`]).
+#[derive(Debug, Clone)]
+struct ParserSmtLeaf {
+    key: [u8; 32],
+    value_hash: [u8; 32],
+    parser_id: String,
+    canonical_parser_version: String,
+    model_hash: String,
+    snapshot_index: usize,
+}
+
 /// File ingest commits the snapshot tree and the parser SMT separately, so a
 /// database snapshot may hold only the first write. Compare the actual leaves
 /// before signing; the bookkeeping flag can lag the SMT.
-async fn parser_smt_matches_snapshot(
+///
+/// Returns the shard's leaf preimages in key order when the parser SMT
+/// covers exactly the snapshot records (same key, `value_hash` and
+/// `shard_id` for each), or `None` when the two trees cover different
+/// records and checkpointing must defer. The provenance triple has no
+/// snapshot-side counterpart to compare against — it is bound by folding it
+/// into the recomputed root (audit M3) — but a matched leaf whose triple
+/// could never have been written (empty or NUL-bearing, both refused by the
+/// SMT write path) is an error, not a deferral. Proof verification also
+/// refuses empty provenance fields.
+async fn load_parser_smt_leaves(
     tx: &mut sqlx::PgConnection,
     shard_id: &str,
     rows: &[ShardLeaf],
-) -> Result<bool, String> {
+) -> Result<Option<Vec<ParserSmtLeaf>>, String> {
     use olympus_crypto::{record_key, smt::shard_record_key};
 
     let mut expected = HashMap::with_capacity(rows.len());
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         let version = u64::try_from(row.version)
             .map_err(|_| "negative version in canonical snapshot record".to_owned())?;
         let identity = record_key(&row.record_type, &row.record_id, version);
         let key = shard_record_key(shard_id, &identity);
         let value_hash = hash(&row.content_hash, "content_hash")?;
-        if expected.insert(key, value_hash).is_some() {
+        if expected.insert(key, (value_hash, index)).is_some() {
             return Err("duplicate parser SMT key in canonical snapshot".to_owned());
         }
     }
@@ -1015,26 +1059,277 @@ async fn parser_smt_matches_snapshot(
     // The primary-key range covers precisely the prefix whose root is signed.
     let first = shard_record_key(shard_id, &[0; 32]);
     let last = shard_record_key(shard_id, &[u8::MAX; 32]);
-    let mut leaves = sqlx::query_as::<_, (Vec<u8>, Vec<u8>, String)>(
-        "SELECT key, value_hash, shard_id FROM smt_leaves WHERE key >= $1 AND key <= $2",
+    let mut stored = sqlx::query_as::<_, (Vec<u8>, Vec<u8>, String, String, String, String)>(
+        "SELECT key, value_hash, shard_id, parser_id, canonical_parser_version, model_hash \
+           FROM smt_leaves WHERE key >= $1 AND key <= $2 ORDER BY key ASC",
     )
     .bind(first.as_slice())
     .bind(last.as_slice())
     .fetch(&mut *tx);
-    while let Some((key, value_hash, stored_shard)) = leaves
+    let mut leaves = Vec::with_capacity(rows.len());
+    while let Some((key, value_hash, stored_shard, parser_id, cpv, model_hash)) = stored
         .try_next()
         .await
         .map_err(|e| format!("read parser SMT shard leaves: {e}"))?
     {
-        if stored_shard != shard_id
-            || expected
-                .remove(key.as_slice())
-                .is_none_or(|hash| hash.as_slice() != value_hash.as_slice())
-        {
-            return Ok(false);
+        let Some((expected_hash, snapshot_index)) = expected.remove(key.as_slice()) else {
+            return Ok(None);
+        };
+        if stored_shard != shard_id || expected_hash.as_slice() != value_hash.as_slice() {
+            return Ok(None);
         }
+        let key: [u8; 32] = key
+            .try_into()
+            .map_err(|v: Vec<u8>| format!("smt_leaves.key is {} bytes; expected 32", v.len()))?;
+        validate_provenance_field("parser_id", &parser_id)?;
+        validate_provenance_field("canonical_parser_version", &cpv)?;
+        validate_provenance_field("model_hash", &model_hash)?;
+        leaves.push(ParserSmtLeaf {
+            key,
+            value_hash: expected_hash,
+            parser_id,
+            canonical_parser_version: cpv,
+            model_hash,
+            snapshot_index,
+        });
     }
-    Ok(expected.is_empty())
+    if expected.is_empty() {
+        Ok(Some(leaves))
+    } else {
+        Ok(None)
+    }
+}
+
+/// A provenance field the SMT write path would have refused: empty (the leaf
+/// hash requires non-empty fields, ADR-0003/0004) or NUL-bearing.
+fn validate_provenance_field(field: &'static str, value: &str) -> Result<(), String> {
+    if value.is_empty() || value.contains('\0') {
+        return Err(format!(
+            "smt_leaves.{field} is empty or contains NUL; refusing to sign a checkpoint \
+             over a provenance triple the SMT write path could not have committed"
+        ));
+    }
+    Ok(())
+}
+
+/// Recompute the shard's depth-64 SMT subtree root from leaf preimages
+/// alone, folding the canonical `leaf_hash` (which binds shard, key,
+/// value_hash and the full provenance triple) up the 192 levels below the
+/// shard prefix. `leaves` must be in key order and all belong to
+/// `shard_id`; an empty slice yields the empty-subtree hash at that depth.
+///
+/// The fold walks the sorted leaves as a binary trie — one `node_hash` per
+/// distinct internal node below depth 64, empty siblings from the
+/// precomputed empty-subtree table — so it allocates no per-node paths and
+/// costs at most 192 node hashes per leaf, less where leaves share
+/// prefixes. It must agree with `PersistentSmt::shard_subtree_root` and
+/// `olympus_crypto::smt::SparseMerkleTree::shard_subtree_root` for the same
+/// leaves; the unit tests pin that against the in-memory tree.
+fn recompute_shard_subtree_root(shard_id: &str, leaves: &[ParserSmtLeaf]) -> [u8; 32] {
+    use olympus_crypto::smt::{empty_subtree_hash, SHARD_PREFIX_BITS, SMT_DEPTH};
+
+    let hashed: Vec<([u8; 32], [u8; 32])> = leaves
+        .iter()
+        .map(|leaf| {
+            (
+                leaf.key,
+                olympus_crypto::leaf_hash(
+                    shard_id.as_bytes(),
+                    &leaf.key,
+                    &leaf.value_hash,
+                    leaf.parser_id.as_bytes(),
+                    leaf.canonical_parser_version.as_bytes(),
+                    leaf.model_hash.as_bytes(),
+                ),
+            )
+        })
+        .collect();
+
+    fn bit(key: &[u8; 32], depth: usize) -> u8 {
+        (key[depth / 8] >> (7 - (depth % 8))) & 1
+    }
+
+    fn subtree(leaves: &[([u8; 32], [u8; 32])], depth: usize) -> [u8; 32] {
+        if leaves.is_empty() {
+            return empty_subtree_hash(SMT_DEPTH - depth);
+        }
+        if leaves.len() == 1 {
+            // Fold the lone leaf up to `depth`, empty sibling at each level.
+            let (key, mut current) = leaves[0];
+            for child_depth in (depth + 1..=SMT_DEPTH).rev() {
+                let empty = empty_subtree_hash(SMT_DEPTH - child_depth);
+                current = if bit(&key, child_depth - 1) == 0 {
+                    olympus_crypto::node_hash(&current, &empty)
+                } else {
+                    olympus_crypto::node_hash(&empty, &current)
+                };
+            }
+            return current;
+        }
+        let split = leaves.partition_point(|(key, _)| bit(key, depth) == 0);
+        let left = subtree(&leaves[..split], depth + 1);
+        let right = subtree(&leaves[split..], depth + 1);
+        olympus_crypto::node_hash(&left, &right)
+    }
+
+    subtree(&hashed, SHARD_PREFIX_BITS)
+}
+
+/// Refuse to sign when the root recomputed from the leaf preimages is not
+/// the stored depth-64 `smt_nodes` hash: either the provenance triple (or
+/// another leaf field) was altered without updating the node chain, or the
+/// node chain was altered without the leaves. The two cannot be told apart
+/// from the root alone, so the reason names both.
+fn ensure_recomputed_smt_root(
+    shard_id: &str,
+    recomputed: &[u8; 32],
+    stored: &[u8; 32],
+) -> Result<(), String> {
+    if recomputed == stored {
+        return Ok(());
+    }
+    Err(format!(
+        "parser SMT root mismatch for shard {shard_id}: root {} recomputed from smt_leaves \
+         (key, value_hash, shard_id, parser_id, canonical_parser_version, model_hash) does \
+         not match the stored smt_nodes depth-64 root {}; refusing to sign a checkpoint \
+         over unverified provenance/node state",
+        hex::encode(recomputed),
+        hex::encode(stored),
+    ))
+}
+
+/// Existing format-3 checkpoint rows for the shard up to and including
+/// the current size, newest size first. Bound the read so malformed
+/// rows cannot turn one checkpoint tick into unbounded SLH-DSA
+/// verifications.
+async fn load_prior_checkpoint_candidates(
+    tx: &mut sqlx::PgConnection,
+    shard_id: &str,
+    tree_size: i64,
+) -> Result<Vec<Result<OwnCheckpointRow, String>>, String> {
+    let rows: Vec<CheckpointDbRow> = sqlx::query_as(select_checkpoints!(
+        "WHERE format_version = $1 AND checkpoint_scope = 'shard'
+            AND shard_id = $2 AND tree_size >= 1 AND tree_size <= $3
+          ORDER BY tree_size DESC, checkpoint_timestamp DESC, id DESC LIMIT $4"
+    ))
+    .bind(FORMAT_VERSION)
+    .bind(shard_id)
+    .bind(tree_size)
+    .bind(MAX_UNVERIFIED_SKIPPED + 1)
+    .fetch_all(tx)
+    .await
+    .map_err(|e| format!("query prior own_checkpoints for shard: {e}"))?;
+    Ok(rows.into_iter().map(row_to_own_checkpoint).collect())
+}
+
+/// Hold the leaves a previous checkpoint already signed to that checkpoint.
+///
+/// [`ensure_recomputed_smt_root`] catches a provenance rewrite that leaves
+/// the node chain stale (and vice versa), but a consistent rewrite of both
+/// recomputes cleanly. The only in-database anchor against that is the
+/// newest *verified* prior checkpoint for the shard: its signed SMT root
+/// commits the provenance of the first `tree_size` records, and the parser
+/// SMT is write-once, so those leaves must still fold to it. At the current
+/// size, both roots must match a retained verified checkpoint before reuse.
+/// Only an empty candidate set permits a first checkpoint. If the bounded
+/// read returns rows but no verified anchor, defer without signing.
+///
+/// If restored state conflicts with a retained valid signature, pause
+/// publication for the shard and preserve the checkpoint and its external
+/// evidence. Compare independently retained copies. Resume this shard only
+/// from state that matches its signed history; if that is impossible, start
+/// a separately identified and independently pinned shard without claiming
+/// continuity. Never delete a signed checkpoint to make this check pass.
+fn ensure_prior_checkpoint_continuity(
+    shard_id: &str,
+    snapshot_leaves: &[Hash32],
+    parser_leaves: &[ParserSmtLeaf],
+    candidates: Vec<Result<OwnCheckpointRow, String>>,
+) -> Result<(), String> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let verified = verified_rows(candidates, (MAX_UNVERIFIED_SKIPPED + 1) as usize);
+    let Some(prior_size) = verified.iter().map(|r| r.tree_size).max() else {
+        return Err(format!(
+            "checkpoint deferred for shard {shard_id}: retained checkpoint rows were found, \
+             but no anchor verified in the bounded candidate window; refusing to sign"
+        ));
+    };
+    let at_size: Vec<&OwnCheckpointRow> = verified
+        .iter()
+        .filter(|r| r.tree_size == prior_size)
+        .collect();
+    let prior = at_size[0];
+    if at_size
+        .iter()
+        .any(|r| r.ledger_root != prior.ledger_root || r.blake3_smt_root != prior.blake3_smt_root)
+    {
+        return Err(format!(
+            "multiple verified own checkpoint roots at shard {shard_id} size {prior_size}; \
+             refusing to sign over an equivocated prior checkpoint"
+        ));
+    }
+    check_prior_anchor(shard_id, snapshot_leaves, parser_leaves, prior)
+}
+
+/// The continuity comparison against one verified prior checkpoint: the
+/// covered snapshot leaves must still fold to its signed snapshot root and
+/// the covered parser-SMT leaves (provenance triple included) to its signed
+/// SMT root.
+fn check_prior_anchor(
+    shard_id: &str,
+    snapshot_leaves: &[Hash32],
+    parser_leaves: &[ParserSmtLeaf],
+    prior: &OwnCheckpointRow,
+) -> Result<(), String> {
+    let prior_size = prior.tree_size;
+    let covered = usize::try_from(prior_size)
+        .map_err(|_| "prior checkpoint tree_size does not fit usize".to_owned())?;
+    if covered > snapshot_leaves.len() {
+        return Err(format!(
+            "prior verified checkpoint {} for shard {shard_id} covers {prior_size} records, \
+             more than the current snapshot; refusing to sign",
+            prior.id
+        ));
+    }
+    let covered_root = olympus_crypto::snapshot_tree::compute_root(&snapshot_leaves[..covered])
+        .map_err(|e| format!("rebuild covered snapshot root: {e}"))?;
+    if hex::encode(covered_root) != prior.ledger_root {
+        return Err(format!(
+            "prior verified checkpoint {} for shard {shard_id} at size {prior_size} signs \
+             snapshot root {}, but the first {prior_size} snapshot leaves now fold to {}; \
+             refusing to sign over altered checkpointed records",
+            prior.id,
+            prior.ledger_root,
+            hex::encode(covered_root),
+        ));
+    }
+    let covered_leaves: Vec<ParserSmtLeaf> = parser_leaves
+        .iter()
+        .filter(|leaf| leaf.snapshot_index < covered)
+        .cloned()
+        .collect();
+    if covered_leaves.len() != covered {
+        return Err(format!(
+            "prior verified checkpoint {} for shard {shard_id} covers {prior_size} records, \
+             but only {} parser SMT leaves match them; refusing to sign",
+            prior.id,
+            covered_leaves.len()
+        ));
+    }
+    let recomputed = recompute_shard_subtree_root(shard_id, &covered_leaves);
+    if hex::encode(recomputed) != prior.blake3_smt_root {
+        return Err(format!(
+            "prior verified checkpoint {} for shard {shard_id} at size {prior_size} signs \
+             BLAKE3 SMT root {}, but the covered parser SMT leaves now recompute to {}; \
+             refusing to sign over altered checkpointed provenance/node state",
+            prior.id,
+            prior.blake3_smt_root,
+            hex::encode(recomputed),
+        ));
+    }
+    Ok(())
 }
 
 /// Read the shard's BLAKE3 SMT subtree root inside `tx`, at the same node
@@ -1201,5 +1496,173 @@ mod tests {
         });
         assert_eq!(kept.len(), 1);
         assert_eq!(verified.get(), 1, "no verification past the page limit");
+    }
+    /// Parser-SMT leaves for `shard`, in key order, with distinct keys and
+    /// provenance, plus the in-memory reference tree's shard root for them.
+    fn parser_leaves(shard: &str, n: usize) -> (Vec<ParserSmtLeaf>, [u8; 32]) {
+        use olympus_crypto::smt::{shard_record_key, SparseMerkleTree};
+        let mut leaves: Vec<ParserSmtLeaf> = (0..n)
+            .map(|i| {
+                let identity = olympus_crypto::record_key("file", &format!("r{i}"), 1);
+                ParserSmtLeaf {
+                    key: shard_record_key(shard, &identity),
+                    value_hash: *blake3::hash(format!("content-{i}").as_bytes()).as_bytes(),
+                    parser_id: format!("parser-{i}@1.0.0"),
+                    canonical_parser_version: "v1".into(),
+                    model_hash: "none".into(),
+                    snapshot_index: i,
+                }
+            })
+            .collect();
+        leaves.sort_by_key(|leaf| leaf.key);
+        let mut reference = SparseMerkleTree::new();
+        for leaf in &leaves {
+            reference.update(
+                leaf.key,
+                leaf.value_hash,
+                shard,
+                &leaf.parser_id,
+                &leaf.canonical_parser_version,
+                &leaf.model_hash,
+            );
+        }
+        (leaves, reference.shard_subtree_root(shard))
+    }
+
+    /// Audit M3: the recomputed root is the reference tree's root for the
+    /// genuine leaves (including the singleton and empty cases), so the
+    /// producer's fold is the canonical one, not a look-alike.
+    #[test]
+    fn recomputed_smt_root_matches_reference_tree() {
+        for n in [0, 1, 2, 5, 17] {
+            let (leaves, reference_root) = parser_leaves("files", n);
+            assert_eq!(
+                recompute_shard_subtree_root("files", &leaves),
+                reference_root,
+                "n={n}"
+            );
+            assert!(ensure_recomputed_smt_root("files", &reference_root, &reference_root).is_ok());
+        }
+    }
+
+    /// Audit M3 negative cases: altering any one provenance field, or the
+    /// stored node root, makes the recomputed root disagree with the stored
+    /// depth-64 root, and the refusal names that disagreement. (Which side
+    /// moved cannot be told from the root alone; the reason says so by
+    /// naming the leaf fields and the stored node.)
+    #[test]
+    fn tampered_provenance_or_node_root_is_refused() {
+        let (leaves, stored_root) = parser_leaves("files", 5);
+        type Tampering = (&'static str, fn(&mut ParserSmtLeaf));
+        let tamperings: [Tampering; 3] = [
+            ("parser_id", |leaf| leaf.parser_id = "false-parser".into()),
+            ("canonical_parser_version", |leaf| {
+                leaf.canonical_parser_version = "v999".into()
+            }),
+            ("model_hash", |leaf| leaf.model_hash = "false-model".into()),
+        ];
+        for (field, tamper) in tamperings {
+            let mut tampered = leaves.clone();
+            tamper(&mut tampered[0]);
+            let recomputed = recompute_shard_subtree_root("files", &tampered);
+            assert_ne!(recomputed, stored_root, "{field} must move the root");
+            let err = ensure_recomputed_smt_root("files", &recomputed, &stored_root)
+                .expect_err("tampered provenance must be refused");
+            assert!(
+                err.contains("does not match the stored smt_nodes depth-64 root")
+                    && err.contains(field)
+                    && err.contains("refusing to sign"),
+                "{field}: {err}"
+            );
+        }
+        // The node side alone: genuine leaves, altered stored root.
+        let recomputed = recompute_shard_subtree_root("files", &leaves);
+        let mut altered_node = stored_root;
+        altered_node[0] ^= 1;
+        let err = ensure_recomputed_smt_root("files", &recomputed, &altered_node)
+            .expect_err("tampered node root must be refused");
+        assert!(
+            err.contains("does not match the stored smt_nodes depth-64 root"),
+            "{err}"
+        );
+        // A provenance value the write path could not have committed is
+        // named by field.
+        for field in ["parser_id", "canonical_parser_version", "model_hash"] {
+            for bad in ["", "a\0b"] {
+                let err = validate_provenance_field(field, bad).unwrap_err();
+                assert!(
+                    err.contains(field) && err.contains("refusing to sign"),
+                    "{err}"
+                );
+            }
+            assert!(validate_provenance_field(field, "fine").is_ok());
+        }
+    }
+
+    #[test]
+    fn continuity_distinguishes_first_checkpoint_from_unresolved_history() {
+        assert!(ensure_prior_checkpoint_continuity("files", &[], &[], Vec::new()).is_ok());
+        let malformed = (0..=MAX_UNVERIFIED_SKIPPED)
+            .map(|_| Err("test row failed to decode".to_owned()))
+            .collect();
+        let err = ensure_prior_checkpoint_continuity("files", &[], &[], malformed)
+            .expect_err("retained rows without a verified anchor must block signing");
+        assert!(err.contains("no anchor verified in the bounded candidate window"));
+    }
+
+    /// Audit M3, consistent-rewrite case: provenance and the node chain
+    /// altered together recompute cleanly against each other, so the leaves
+    /// a prior verified checkpoint signed are held to that checkpoint's
+    /// root. Here the prior row is fabricated with the genuine covered
+    /// roots (its signature is not what this check reads; candidate
+    /// verification is `verified_rows`' job, tested above), so this pins
+    /// the continuity comparison itself.
+    #[test]
+    fn prior_checkpoint_continuity_catches_consistent_rewrite() {
+        let shard = "files";
+        let (leaves, _full_root) = parser_leaves(shard, 5);
+        let snapshot_leaves: Vec<Hash32> = (0..5)
+            .map(|i| *blake3::hash(format!("snap-{i}").as_bytes()).as_bytes())
+            .collect();
+        let covered = 3;
+        let covered_leaves: Vec<ParserSmtLeaf> = leaves
+            .iter()
+            .filter(|leaf| leaf.snapshot_index < covered)
+            .cloned()
+            .collect();
+        let mut prior = own_row(covered as i64);
+        prior.shard_id = shard.into();
+        prior.ledger_root = hex::encode(
+            olympus_crypto::snapshot_tree::compute_root(&snapshot_leaves[..covered]).unwrap(),
+        );
+        prior.blake3_smt_root = hex::encode(recompute_shard_subtree_root(shard, &covered_leaves));
+
+        // Genuine control: covered leaves unchanged, newer leaves added.
+        check_prior_anchor(shard, &snapshot_leaves, &leaves, &prior)
+            .expect("genuine covered leaves pass continuity");
+
+        // Rewrite one covered leaf's provenance. Its recomputed root now
+        // disagrees with the prior signed root even though a matching node
+        // chain would satisfy `ensure_recomputed_smt_root`.
+        let mut tampered = leaves.clone();
+        let covered_leaf = tampered
+            .iter_mut()
+            .find(|leaf| leaf.snapshot_index == 0)
+            .unwrap();
+        covered_leaf.parser_id = "false-parser".into();
+        let err = check_prior_anchor(shard, &snapshot_leaves, &tampered, &prior)
+            .expect_err("rewritten checkpointed provenance must be refused");
+        assert!(
+            err.contains("prior verified checkpoint")
+                && err.contains("altered checkpointed provenance"),
+            "{err}"
+        );
+
+        // Altering a covered snapshot leaf is refused on the snapshot root.
+        let mut moved_snapshot = snapshot_leaves.clone();
+        moved_snapshot[0][0] ^= 1;
+        let err = check_prior_anchor(shard, &moved_snapshot, &leaves, &prior)
+            .expect_err("altered checkpointed record must be refused");
+        assert!(err.contains("altered checkpointed records"), "{err}");
     }
 }
