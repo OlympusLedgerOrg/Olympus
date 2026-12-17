@@ -59,10 +59,37 @@ pub fn from_unix(secs: i64) -> Option<OffsetDateTime> {
     OffsetDateTime::from_unix_timestamp(secs).ok()
 }
 
+/// Why [`parse_rfc3339_utc`] rejected its input.
+#[derive(Debug)]
+pub enum Rfc3339UtcError {
+    /// The text is not RFC 3339.
+    Parse(time::error::Parse),
+    /// The text is valid RFC 3339, but its UTC reading falls outside the years
+    /// `time` represents (-9999..=9999), e.g. `9999-12-31T23:59:59-01:00`.
+    OutOfRange,
+}
+
+impl fmt::Display for Rfc3339UtcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(e) => write!(f, "invalid RFC 3339 timestamp: {e}"),
+            Self::OutOfRange => f.write_str("timestamp is out of range once converted to UTC"),
+        }
+    }
+}
+
+impl std::error::Error for Rfc3339UtcError {}
+
 /// Parses an RFC 3339 timestamp with any offset and returns it in UTC.
 /// Replaces `chrono::DateTime::parse_from_rfc3339(..).with_timezone(&Utc)`.
-pub fn parse_rfc3339_utc(s: &str) -> Result<OffsetDateTime, time::error::Parse> {
-    OffsetDateTime::parse(s, &Rfc3339).map(|dt| dt.to_offset(UtcOffset::UTC))
+///
+/// The UTC conversion is checked: `to_offset` would panic (and abort a release
+/// build) when an offset pushes the instant past year 9999.
+pub fn parse_rfc3339_utc(s: &str) -> Result<OffsetDateTime, Rfc3339UtcError> {
+    OffsetDateTime::parse(s, &Rfc3339)
+        .map_err(Rfc3339UtcError::Parse)?
+        .checked_to_offset(UtcOffset::UTC)
+        .ok_or(Rfc3339UtcError::OutOfRange)
 }
 
 /// chrono's `DateTime<Utc>` serde form, `YYYY-MM-DDTHH:MM:SS[.fff…]Z`.
@@ -171,35 +198,67 @@ fn write_iso(
     Ok(())
 }
 
+/// Why [`parse_naive_iso`] rejected its input.
+#[derive(Debug, PartialEq, Eq)]
+enum NaiveIsoError {
+    /// Not `YYYY-MM-DD[T ]HH:MM:SS`: a separator is missing or a field is not
+    /// a number.
+    Shape,
+    /// A `.` with no digits after it, or a non-digit in the fraction.
+    InvalidFraction,
+    /// The fields name no calendar date (e.g. February 30).
+    InvalidDate,
+    /// The fields name no time of day (e.g. hour 24).
+    InvalidTime,
+}
+
+impl fmt::Display for NaiveIsoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Shape => "expected YYYY-MM-DDTHH:MM:SS[.f]",
+            Self::InvalidFraction => "invalid fractional seconds",
+            Self::InvalidDate => "no such calendar date",
+            Self::InvalidTime => "no such time of day",
+        })
+    }
+}
+
 /// Parses chrono's `NaiveDateTime` string form, `YYYY-MM-DDTHH:MM:SS[.f]`
 /// (a space is accepted in place of `T`, as chrono's `FromStr` does).
-fn parse_naive_iso(s: &str) -> Option<PrimitiveDateTime> {
-    let (date, time) = s.split_once(['T', ' '])?;
+fn parse_naive_iso(s: &str) -> Result<PrimitiveDateTime, NaiveIsoError> {
+    use NaiveIsoError::{InvalidDate, InvalidFraction, InvalidTime, Shape};
+
+    fn num<T: std::str::FromStr>(field: Option<&str>) -> Result<T, NaiveIsoError> {
+        field.ok_or(Shape)?.parse().map_err(|_| Shape)
+    }
+
+    let (date, time) = s.split_once(['T', ' ']).ok_or(Shape)?;
     let mut d = date.splitn(3, '-');
-    let year: i32 = d.next()?.parse().ok()?;
-    let month: u8 = d.next()?.parse().ok()?;
-    let day: u8 = d.next()?.parse().ok()?;
+    let year: i32 = num(d.next())?;
+    let month: u8 = num(d.next())?;
+    let day: u8 = num(d.next())?;
     let (hms, frac) = match time.split_once('.') {
         Some((hms, frac)) => (hms, Some(frac)),
         None => (time, None),
     };
     let mut t = hms.splitn(3, ':');
-    let hour: u8 = t.next()?.parse().ok()?;
-    let minute: u8 = t.next()?.parse().ok()?;
-    let second: u8 = t.next()?.parse().ok()?;
+    let hour: u8 = num(t.next())?;
+    let minute: u8 = num(t.next())?;
+    let second: u8 = num(t.next())?;
     let nano = match frac {
         None => 0,
         Some(f) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
             // chrono keeps the first nine digits and ignores the rest.
             let digits = &f[..f.len().min(9)];
-            let value: u32 = digits.parse().ok()?;
+            let value: u32 = digits.parse().map_err(|_| InvalidFraction)?;
             value * 10u32.pow(9 - digits.len() as u32)
         }
-        Some(_) => return None,
+        Some(_) => return Err(InvalidFraction),
     };
-    let date = Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day).ok()?;
-    let time = Time::from_hms_nano(hour, minute, second, nano).ok()?;
-    Some(PrimitiveDateTime::new(date, time))
+    let month = time::Month::try_from(month).map_err(|_| InvalidDate)?;
+    let date = Date::from_calendar_date(year, month, day).map_err(|_| InvalidDate)?;
+    let time = Time::from_hms_nano(hour, minute, second, nano).map_err(|_| InvalidTime)?;
+    Ok(PrimitiveDateTime::new(date, time))
 }
 
 /// `#[serde(with = "crate::time_compat::serde_utc")]` on an
@@ -255,7 +314,7 @@ pub mod serde_naive {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PrimitiveDateTime, D::Error> {
         let s = String::deserialize(d)?;
         super::parse_naive_iso(&s)
-            .ok_or_else(|| de::Error::custom(format!("invalid date-time: {s:?}")))
+            .map_err(|e| de::Error::custom(format!("invalid date-time {s:?}: {e}")))
     }
 
     /// The same shape for `Option<PrimitiveDateTime>` (`null` when `None`).
@@ -279,7 +338,7 @@ pub mod serde_naive {
             Option::<String>::deserialize(d)?
                 .map(|s| {
                     super::super::parse_naive_iso(&s)
-                        .ok_or_else(|| de::Error::custom(format!("invalid date-time: {s:?}")))
+                        .map_err(|e| de::Error::custom(format!("invalid date-time {s:?}: {e}")))
                 })
                 .transpose()
         }
@@ -389,10 +448,53 @@ mod tests {
     fn naive_parse_accepts_chrono_forms() {
         assert_eq!(
             parse_naive_iso("2026-12-17 00:25:05.1234567891"),
-            Some(datetime!(2026-12-17 00:25:05.123456789))
+            Ok(datetime!(2026-12-17 00:25:05.123456789))
         );
-        assert_eq!(parse_naive_iso("2026-12-17T00:25:05."), None);
-        assert_eq!(parse_naive_iso("2026-02-30T00:00:00"), None);
+        assert_eq!(
+            parse_naive_iso("2026-12-17T00:25:05"),
+            Ok(datetime!(2026-12-17 00:25:05))
+        );
+    }
+
+    #[test]
+    fn naive_parse_rejects_trailing_dot_fraction() {
+        assert_eq!(
+            parse_naive_iso("2026-12-17T00:25:05."),
+            Err(NaiveIsoError::InvalidFraction)
+        );
+        assert_eq!(
+            parse_naive_iso("2026-12-17T00:25:05.12a"),
+            Err(NaiveIsoError::InvalidFraction)
+        );
+    }
+
+    #[test]
+    fn naive_parse_rejects_impossible_calendar_date() {
+        assert_eq!(
+            parse_naive_iso("2026-02-30T00:00:00"),
+            Err(NaiveIsoError::InvalidDate)
+        );
+        assert_eq!(
+            parse_naive_iso("2026-13-01T00:00:00"),
+            Err(NaiveIsoError::InvalidDate)
+        );
+    }
+
+    #[test]
+    fn naive_parse_rejects_impossible_time_of_day() {
+        assert_eq!(
+            parse_naive_iso("2026-12-17T24:00:00"),
+            Err(NaiveIsoError::InvalidTime)
+        );
+    }
+
+    #[test]
+    fn naive_parse_rejects_missing_separator() {
+        assert_eq!(parse_naive_iso("2026-12-17"), Err(NaiveIsoError::Shape));
+        assert_eq!(
+            parse_naive_iso("2026-12-17T00:25"),
+            Err(NaiveIsoError::Shape)
+        );
     }
 
     #[test]
@@ -402,10 +504,40 @@ mod tests {
             naive_utc(from_unix(1_700_000_000).unwrap()),
             datetime!(2023-11-14 22:13:20)
         );
-        assert!(from_unix(i64::MAX).is_none());
         assert_eq!(
             parse_rfc3339_utc("2026-12-16T19:25:05-05:00").unwrap(),
             datetime!(2026-12-17 00:25:05 UTC)
         );
+    }
+
+    #[test]
+    fn from_unix_rejects_seconds_past_year_9999() {
+        // `from_unix` has one failure mode; the boundary pins it.
+        assert_eq!(
+            from_unix(253_402_300_799),
+            Some(datetime!(9999-12-31 23:59:59 UTC))
+        );
+        assert_eq!(from_unix(253_402_300_800), None);
+    }
+
+    #[test]
+    fn rfc3339_utc_rejects_offset_that_leaves_the_year_range() {
+        // Parses locally, but its UTC reading is in year 10000.
+        assert!(matches!(
+            parse_rfc3339_utc("9999-12-31T23:59:59-01:00"),
+            Err(Rfc3339UtcError::OutOfRange)
+        ));
+        assert_eq!(
+            parse_rfc3339_utc("9999-12-31T22:59:59-01:00").unwrap(),
+            datetime!(9999-12-31 23:59:59 UTC)
+        );
+    }
+
+    #[test]
+    fn rfc3339_utc_rejects_non_rfc3339_text() {
+        assert!(matches!(
+            parse_rfc3339_utc("2026-12-17 00:25:05"),
+            Err(Rfc3339UtcError::Parse(_))
+        ));
     }
 }
