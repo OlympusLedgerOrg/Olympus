@@ -143,6 +143,27 @@ export function verifySmtNonInclusion(
   expectedRoot: SmtExpectedRoot,
 ): boolean;
 
+/**
+ * Verify an SMT inclusion proof against a signed shard subtree root (the node
+ * a format-3 checkpoint signs). Folds the leaf-side 192 siblings; `shardId`
+ * must equal the proof's own shard and hash to the key's prefix.
+ */
+export function verifySmtInclusionAgainstShardRoot(
+  proof: SmtInclusionProof,
+  shardId: string,
+  shardRoot: SmtExpectedRoot,
+): boolean;
+
+/**
+ * Verify an SMT non-inclusion proof against a signed shard subtree root.
+ * `shardId` must hash to the key's prefix.
+ */
+export function verifySmtNonInclusionAgainstShardRoot(
+  proof: SmtNonInclusionProof,
+  shardId: string,
+  shardRoot: SmtExpectedRoot,
+): boolean;
+
 // ---------------------------------------------------------------------------
 // Primitive crypto / Merkle helpers — mirrors verifier.js exports
 // ---------------------------------------------------------------------------
