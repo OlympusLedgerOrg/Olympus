@@ -258,6 +258,7 @@ fn ooxml(method: zip::CompressionMethod) -> Vec<u8> {
 <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
 <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
 <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+<Default Extension=\"png\" ContentType=\"image/png\"/>\
 <Override PartName=\"/word/document.xml\" \
 ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
 </Types>",
@@ -292,6 +293,12 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:creator>Author Name</dc:creato
             zw.start_file(name, options).expect("zip entry");
             zw.write_all(body.as_bytes()).expect("zip write");
         }
+        // Every `.xml` / `.rels` part is structural to the OOXML segmenter, so
+        // a binary part is the only kind a non-empty redaction can remove.
+        zw.start_file("word/media/image1.png", options)
+            .expect("zip entry");
+        zw.write_all(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+            .expect("zip write");
         zw.finish().expect("zip finish");
     }
     cursor.into_inner()

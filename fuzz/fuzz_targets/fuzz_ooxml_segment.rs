@@ -8,8 +8,9 @@
 //! and a returned manifest is well formed (`olympus_fuzz::check_manifest`).
 //!
 //! Mutating ZIP bytes mostly breaks CRCs and offsets, so the seeds in
-//! `fuzz/corpus/fuzz_ooxml_segment/` are small valid `.docx` / `.xlsx`
-//! containers (stored and deflated) to start from.
+//! `fuzz/corpus/fuzz_ooxml_segment/` are small valid `.docx` containers
+//! (stored and deflated) to start from. Each carries one binary media part,
+//! the only kind of part a non-empty redaction may remove.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
