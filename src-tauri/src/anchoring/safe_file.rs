@@ -414,6 +414,21 @@ fn secret_parent_guard(
     unix_path::parent_guard(path)
 }
 
+/// Refuse a pin directory writable by principals outside the operator trust boundary.
+/// This checks the effective ACL, including inherited entries, without modifying it.
+#[cfg(windows)]
+pub(crate) fn validate_pin_directory(path: &Path) -> Result<(), SafeOperatorFileError> {
+    windows::validate_pin_directory(path)
+}
+
+/// Refuse an opened pin file that is a reparse point, not a regular file,
+/// or writable by principals outside the operator trust boundary. Judged on
+/// the handle the caller reads from, so a path swap cannot change it.
+#[cfg(windows)]
+pub(crate) fn validate_pin_file(file: &std::fs::File) -> Result<(), SafeOperatorFileError> {
+    windows::validate_pin_file(file)
+}
+
 #[cfg(windows)]
 fn secret_parent_guard(
     path: &Path,
@@ -556,6 +571,20 @@ mod windows {
     const OWNER_ACCESS: u32 =
         FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE_ACCESS | WRITE_DAC_ACCESS;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+    /// Rights that can modify a directory or replace its entries. Another
+    /// principal may hold read rights on a pin directory, never these.
+    const DIRECTORY_MODIFY_ACCESS: u32 = 0x0000_0002 // FILE_ADD_FILE
+        | 0x0000_0004 // FILE_ADD_SUBDIRECTORY
+        | 0x0000_0010 // FILE_WRITE_EA
+        | 0x0000_0040 // FILE_DELETE_CHILD
+        | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x0200_0000 // MAXIMUM_ALLOWED
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x4000_0000; // GENERIC_WRITE
+
     /// Data/write/delete/control rights that must never be granted to a
     /// non-trusted principal on a secret file.
     const SENSITIVE_ACCESS: u32 = 0x0000_0001 // FILE_READ_DATA
@@ -739,6 +768,31 @@ mod windows {
             return Err(SafeOperatorFileError::HardLinked);
         }
 
+        validate_owner_acl(file, true)?;
+        identity_of(file)
+    }
+
+    pub(super) fn validate_pin_directory(path: &Path) -> Result<(), SafeOperatorFileError> {
+        validate_owner_acl(&open_directory(path, false)?, false)
+    }
+
+    pub(super) fn validate_pin_file(file: &std::fs::File) -> Result<(), SafeOperatorFileError> {
+        let info = handle_info(file)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(SafeOperatorFileError::LinkedPath);
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Err(SafeOperatorFileError::NotRegularFile);
+        }
+        // The pin is public (epoch and digest), so others may read it; only
+        // rights that change or replace it are refused, as for its directory.
+        validate_owner_acl(file, false)
+    }
+
+    fn validate_owner_acl(
+        file: &std::fs::File,
+        explicit: bool,
+    ) -> Result<(), SafeOperatorFileError> {
         let (_current_buffer, current_sid) = current_user_sid()?;
         let mut owner: *mut core::ffi::c_void = std::ptr::null_mut();
         let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -788,9 +842,9 @@ mod windows {
             {
                 return Err(io_error("read secret file descriptor control"));
             }
-            if control & (SE_DACL_PRESENT) == 0
-                || control & (SE_DACL_PROTECTED) == 0
-                || control & (SE_DACL_DEFAULTED) != 0
+            if control & SE_DACL_PRESENT == 0
+                || (explicit
+                    && (control & SE_DACL_PROTECTED == 0 || control & SE_DACL_DEFAULTED != 0))
             {
                 return Err(SafeOperatorFileError::PermissionsTooBroad(
                     "DACL is not present, protected, and explicit; restrict the \
@@ -853,7 +907,23 @@ mod windows {
                 } else {
                     false
                 };
-                ace_verdict(header.AceType, mask, trusted).map_err(|message| {
+                // A pin directory or pin file is judged on the rights that
+                // can change it or replace its children; another principal
+                // may still read it. FILE_DELETE_CHILD (0x40) can replace a pin even
+                // without delete access on the pin file itself, so it
+                // counts as write permission. A file keeps the strict
+                // secret rule: any grant to another principal fails.
+                let sensitive_mask = if explicit {
+                    mask
+                } else {
+                    let modify = mask & DIRECTORY_MODIFY_ACCESS;
+                    if modify & 0x40 != 0 {
+                        modify | 0x2
+                    } else {
+                        modify
+                    }
+                };
+                ace_verdict(header.AceType, sensitive_mask, trusted).map_err(|message| {
                     SafeOperatorFileError::PermissionsTooBroad(message.to_owned())
                 })?;
                 if header.AceType == ACCESS_ALLOWED_ACE_TYPE
@@ -870,7 +940,7 @@ mod windows {
                         .to_owned(),
                 ));
             }
-            identity_of(file)
+            Ok(())
         })();
         // SAFETY: descriptor was allocated by GetSecurityInfo.
         unsafe { LocalFree(descriptor as HLOCAL) };

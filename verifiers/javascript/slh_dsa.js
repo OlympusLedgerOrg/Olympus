@@ -6,6 +6,11 @@ const { concatBytes } = require("@noble/hashes/utils.js");
 const { slh_dsa_sha2_256s } = require("@noble/post-quantum/slh-dsa.js");
 
 const encoder = new TextEncoder();
+const {
+  shardRecordKey,
+  verifySmtInclusionAgainstShardRoot,
+  verifySmtNonInclusionAgainstShardRoot,
+} = require("./verifier.js");
 const checkpointContext = encoder.encode("OLY:CHECKPOINT:PQ:V1");
 const checkpointKeyDomain = encoder.encode("OLY:CHECKPOINT:PQ:KEY:V1");
 const checkpointSuite = encoder.encode("slh-dsa-sha2-256s");
@@ -79,9 +84,31 @@ function lp(bytes) {
   return concatBytes(u32be(bytes.length), bytes);
 }
 
-function i64be(value) {
+// DataView's BigInt setters wrap modulo 2^64, so a value outside the
+// field's range would encode as a different statement. Reject instead:
+// numbers must be safe integers and bigints must fit the field.
+function checkedBigInt(value, min, max, what) {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      throw new RangeError(`${what} must be a safe integer`);
+    }
+  } else if (typeof value !== "bigint") {
+    throw new TypeError(`${what} must be an integer`);
+  }
+  const big = BigInt(value);
+  if (big < min || big > max) {
+    throw new RangeError(`${what} is out of range`);
+  }
+  return big;
+}
+
+const I64_MIN = -(2n ** 63n);
+const I64_MAX = 2n ** 63n - 1n;
+const U64_MAX = 2n ** 64n - 1n;
+
+function i64be(value, what = "timestamp") {
   const out = new Uint8Array(8);
-  new DataView(out.buffer).setBigInt64(0, BigInt(value));
+  new DataView(out.buffer).setBigInt64(0, checkedBigInt(value, I64_MIN, I64_MAX, what));
   return out;
 }
 
@@ -160,7 +187,7 @@ function sbtPqRevokeMessage(keyId, commitId, revokedAtUnix, policy) {
       lp(checkpointSuite),
       keyId,
       commitId,
-      i64be(revokedAtUnix),
+      i64be(revokedAtUnix, "revoked_at_unix"),
       sbtQuorumPolicyTail(policy),
     ),
   );
@@ -287,6 +314,102 @@ function verifySbtQuorumV3(claimId, threshold, roster, approvals, trustedIssuers
   };
 }
 
+const revocationEpochContext = encoder.encode("OLY:SBT:REVOCATION-EPOCH:V1");
+/** SMT shard holding the revoked set (ADR-0052); part of the format. */
+const REVOCATION_SHARD_ID = "sbt-revocations";
+const REVOCATION_LEAF_PARSER_ID = "olympus-revocation-epoch-v1";
+const REVOCATION_LEAF_PARSER_VERSION = "v1";
+const REVOCATION_LEAF_MODEL_HASH = "none";
+
+function u64be(value, what) {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, checkedBigInt(value, 0n, U64_MAX, what));
+  return out;
+}
+
+/**
+ * The ADR-0052 revocation-epoch statement digest:
+ * BLAKE3(domain || lp(suite) || key_id || u64be(epoch) || prev_epoch_digest
+ *        || set_root || u64be(revoked_count) || i64be(issued_at_unix)).
+ */
+function sbtRevocationEpochMessage(keyId, epoch) {
+  requireBytes(keyId, 32, "Key ID");
+  requireBytes(epoch.prevEpochDigest, 32, "prev_epoch_digest");
+  requireBytes(epoch.setRoot, 32, "set_root");
+  return blake3(
+    concatBytes(
+      revocationEpochContext,
+      lp(checkpointSuite),
+      keyId,
+      u64be(epoch.epoch, "epoch"),
+      epoch.prevEpochDigest,
+      epoch.setRoot,
+      u64be(epoch.revokedCount, "revoked_count"),
+      i64be(epoch.issuedAtUnix, "issued_at_unix"),
+    ),
+  );
+}
+
+/**
+ * Judge a credential against a signed revocation epoch (ADR-0052).
+ * `trustedKey` is the caller's pinned authority key; `pin` is the newest
+ * { epoch, epochDigest } the caller has retained, or null. Returns
+ * { verdict, epoch, setRoot, reason } where verdict is
+ * "NOT_REVOKED_AS_OF" | "REVOKED" | "UNANCHORED" | "MALFORMED" — never
+ * plain VALID. Missing epoch/proof is UNANCHORED; rollback below the pin
+ * and equivocation at the pin refuse by name.
+ */
+function judgeSbtRevocation(trustedKey, commitId, epoch, keyId, signature, pin, proof) {
+  requireBytes(commitId, 32, "commit_id");
+  const unanchored = (reason) => ({ verdict: "UNANCHORED", epoch: null, setRoot: null, reason });
+  const malformed = (reason) => ({ verdict: "MALFORMED", epoch: null, setRoot: null, reason });
+  if (!epoch || !signature) return unanchored("revocation_epoch_missing");
+  requireBytes(keyId, 32, "Key ID");
+  const digest = sbtRevocationEpochMessage(keyId, epoch);
+  if (!verifySbtLeg(trustedKey, keyId, signature, digest, revocationEpochContext)) {
+    return malformed("revocation_epoch_signature_invalid");
+  }
+  if (pin) {
+    if (BigInt(epoch.epoch) < BigInt(pin.epoch)) {
+      return unanchored("revocation_epoch_rollback_below_pin");
+    }
+    if (BigInt(epoch.epoch) === BigInt(pin.epoch) && !bytesEqual(digest, pin.epochDigest)) {
+      return malformed("revocation_epoch_equivocation_at_pin");
+    }
+  }
+  if (!proof) return unanchored("revocation_absence_proof_missing");
+  const expectedKey = shardRecordKey(REVOCATION_SHARD_ID, commitId);
+  if (!proof.key || !bytesEqual(proof.key, expectedKey)) {
+    return malformed("revocation_proof_for_other_credential");
+  }
+  if (proof.kind === "existence") {
+    if (
+      proof.shardId !== REVOCATION_SHARD_ID ||
+      proof.parserId !== REVOCATION_LEAF_PARSER_ID ||
+      proof.canonicalParserVersion !== REVOCATION_LEAF_PARSER_VERSION ||
+      proof.modelHash !== REVOCATION_LEAF_MODEL_HASH
+    ) {
+      return malformed("revocation_proof_malformed");
+    }
+    if (!verifySmtInclusionAgainstShardRoot(proof, REVOCATION_SHARD_ID, epoch.setRoot)) {
+      return malformed("revocation_proof_root_mismatch");
+    }
+    return { verdict: "REVOKED", epoch: epoch.epoch, setRoot: epoch.setRoot, reason: null };
+  }
+  if (proof.kind === "non_existence") {
+    if (!verifySmtNonInclusionAgainstShardRoot(proof, REVOCATION_SHARD_ID, epoch.setRoot)) {
+      return malformed("revocation_proof_root_mismatch");
+    }
+    return {
+      verdict: "NOT_REVOKED_AS_OF",
+      epoch: epoch.epoch,
+      setRoot: epoch.setRoot,
+      reason: null,
+    };
+  }
+  return malformed("revocation_proof_malformed");
+}
+
 const redactionKeyDomain = encoder.encode("OLY:REDACTION:PQ:KEY:V1");
 const redactionContext = encoder.encode("OLY:REDACTION:PQ:V1");
 
@@ -344,4 +467,7 @@ module.exports = {
   sbtQuorumV3Message,
   verifySbtQuorumV3,
   SBT_QUORUM_V3_MAX_ROSTER,
+  REVOCATION_SHARD_ID,
+  sbtRevocationEpochMessage,
+  judgeSbtRevocation,
 };

@@ -470,6 +470,17 @@ function shardPrefix(shardId) {
   return computeBlake3(buf).slice(0, 8);
 }
 
+/** 64-bit shard prefix || low 192 bits of recordKey. Mirrors shard_record_key. */
+function shardRecordKey(shardId, recordKey) {
+  if (!(recordKey instanceof Uint8Array) || recordKey.length !== 32) {
+    throw new Error("shardRecordKey: recordKey must be a 32-byte Uint8Array");
+  }
+  const key = new Uint8Array(32);
+  key.set(shardPrefix(shardId), 0);
+  key.set(recordKey.slice(0, 24), 8);
+  return key;
+}
+
 /** ADR-0005 authority link: key's high 64 bits must be shardPrefix(shardId). */
 function shardIdMatchesKey(shardId, key) {
   return bytesEqual(shardPrefix(shardId), key.slice(0, 8));
@@ -843,6 +854,7 @@ module.exports = {
   smtLeafHash,
   verifySmtInclusion,
   verifySmtNonInclusion,
+  shardRecordKey,
   verifySmtInclusionAgainstShardRoot,
   verifySmtNonInclusionAgainstShardRoot,
 };

@@ -168,6 +168,10 @@ pub(crate) async fn run_server_bringup(
         }
     };
 
+    // Before bootstrap: bootstrap creates revocation genesis and publishes
+    // the retained pin, whose path lives under the app data directory.
+    crate::anchoring::provisioning::set_desktop_app_data_dir(app_data_dir.clone());
+
     // Bootstrap: ensure system user, API key, development seed (development
     // and test only) and SBT exist.
     let bootstrap_result = if let Some(ref p) = pool {
@@ -176,7 +180,6 @@ pub(crate) async fn run_server_bringup(
         None
     };
 
-    crate::anchoring::provisioning::set_desktop_app_data_dir(app_data_dir.clone());
     let pool_for_ipc = pool.clone();
     let mut app_state = crate::state::AppState::new_with_error(pool, db_error.clone());
     let mut initial_secrets: Option<crate::commands::InitialSecretsSerde> = None;
