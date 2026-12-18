@@ -1420,8 +1420,9 @@ mod tests {
             // this implementation's own outputs for fixed seeds. They stop an
             // slh-dsa upgrade, a context change or a message change from
             // altering the produced bytes without a deliberate wire-format
-            // decision. NIST known-answer vectors belong in the shared vector
-            // file (ADR-0046, "Vector pins").
+            // decision. The NIST known-answer tests for key generation and
+            // signing are in `tests/slh_dsa_acvp_kats.rs` (ADR-0046, "Vector
+            // pins").
             let envelope = hybrid([0x11; 32]);
             let pq = envelope
                 .signatures
