@@ -256,6 +256,12 @@ async fn init() -> Booted {
     std::env::set_var("OLYMPUS_REG_RATE_LIMIT_PER_MIN", "1000000");
 
     let data_root = make_data_root();
+    // Each binary owns a different database/log and therefore needs its
+    // own retained epoch pin, never an operator pin or shared cwd default.
+    std::env::set_var(
+        "OLYMPUS_REVOCATION_PIN_FILE",
+        data_root.join("revocation-keys").join("epoch.pin"),
+    );
     let pg_port = pick_free_port();
     let pg = start_embedded_pg(&data_root, pg_port).await;
     let database_url = pg.full_db_uri("olympus");
@@ -526,7 +532,7 @@ fn patch_pg_conf(data_dir: &std::path::Path, port: u16) -> std::io::Result<()> {
     let existing = std::fs::read_to_string(&conf).unwrap_or_default();
     if !existing.contains("listen_addresses = '127.0.0.1'") {
         let patch = format!(
-            "\n# Olympus tests: bind IPv4 only — avoids Windows Hyper-V IPv6 permission errors\nlisten_addresses = '127.0.0.1'\nport = {port}\n"
+            "\n# Olympus tests: use only the ephemeral IPv4 listener\nlisten_addresses = '127.0.0.1'\nport = {port}\nunix_socket_directories = ''\n"
         );
         let mut f = std::fs::OpenOptions::new().append(true).open(&conf)?;
         f.write_all(patch.as_bytes())?;

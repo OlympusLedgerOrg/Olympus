@@ -566,9 +566,6 @@ pub(crate) fn verify(
     }
 }
 
-/// Whether the issuer signature's key ID names a key trusted for
-/// `CredentialAuthority` at `issued_at_unix`. Trust only: the signature itself
-/// is checked by [`verify`].
 /// Resolve a pinned public key trusted for `RevocationAuthority` at `at`
 /// (ADR-0052 epoch signer). Key comes from configuration/local key, never
 /// from the epoch row.
@@ -583,6 +580,9 @@ pub(crate) fn trusted_public_key(key_id: &[u8; 32], at: i64) -> Option<SbtPqPubl
     .ok()
 }
 
+/// Whether the issuer signature's key ID names a key trusted for
+/// `CredentialAuthority` at `issued_at_unix`. Trust only: the signature itself
+/// is checked by [`verify`].
 pub(crate) fn key_trusted_to_issue(wire: Option<&CredentialPqWire>, issued_at_unix: i64) -> bool {
     let Some(signed) = wire.and_then(|wire| wire.decode().ok()) else {
         return false;

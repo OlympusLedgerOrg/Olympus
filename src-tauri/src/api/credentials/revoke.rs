@@ -30,8 +30,8 @@ pub(super) async fn revoke_credential(
         .await
         .map_err(db_err)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "credential not found"))?;
-    if row.revoked_at.is_some() {
-        return Err(err(StatusCode::CONFLICT, "credential is already revoked"));
+    if row.revoked_at.is_some() || row.revoked_pq_signature.is_some() {
+        return reconcile_retry(pool, row, &id).await;
     }
 
     let pq_key = state.credential_pq_key.clone().ok_or_else(|| {
@@ -101,10 +101,9 @@ pub(super) async fn revoke_credential(
         .map(crate::time_compat::naive_utc)
         .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "bad timestamp"))?;
 
-    // ADR-0052: the row update, the append-only revocation record, and the
-    // signed epoch advance commit atomically. Clearing the columns later
-    // cannot un-revoke: the record and epoch root still contain the
-    // credential, and the pin outside the DB refuses a rolled-back epoch.
+    // ADR-0052: the row update, revocation record and signed epoch commit
+    // atomically. The producer publishes the pin after commit. Verification
+    // and scope decisions belong to the separately stacked enforcement code.
     let signed = pq_sig
         .decode()
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
@@ -117,13 +116,13 @@ pub(super) async fn revoke_credential(
     )
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
     let mut tx = pool.begin().await.map_err(db_err)?;
-    // `AND revoked_at IS NULL` closes the TOCTOU between the SELECT above and
-    // this UPDATE (see git history): first writer wins, loser gets 409.
+    // Preserve either legacy revocation marker. A racing committed revoke
+    // reaches the same pin-recovery path as a later retry.
     let result = sqlx::query(
         "UPDATE key_credentials
             SET revoked_at = $1,
                 revoked_pq_signature = $2
-          WHERE id = $3 AND revoked_at IS NULL",
+          WHERE id = $3 AND revoked_at IS NULL AND revoked_pq_signature IS NULL",
     )
     .bind(revoked_at_naive)
     .bind(sqlx::types::Json(&pq_sig))
@@ -132,9 +131,16 @@ pub(super) async fn revoke_credential(
     .await
     .map_err(db_err)?;
     if result.rows_affected() == 0 {
-        return Err(err(StatusCode::CONFLICT, "credential is already revoked"));
+        tx.rollback().await.map_err(db_err)?;
+        let row = sqlx::query_as("SELECT * FROM key_credentials WHERE id = $1")
+            .bind(&id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "credential not found"))?;
+        return reconcile_retry(pool, row, &id).await;
     }
-    let epoch_row = super::revocation_epoch::record_revocation_tx(
+    super::revocation_epoch::record_revocation_tx(
         &mut tx,
         &pq_key,
         &id,
@@ -145,15 +151,9 @@ pub(super) async fn revoke_credential(
     .await
     .map_err(|e| err(StatusCode::CONFLICT, &e))?;
     tx.commit().await.map_err(db_err)?;
-    super::revocation_epoch::advance_pin(olympus_crypto::revocation_epoch::RevocationPin {
-        epoch: u64::try_from(epoch_row.epoch).unwrap_or(0),
-        epoch_digest: epoch_row
-            .epoch_digest
-            .as_slice()
-            .try_into()
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "epoch digest"))?,
-    })
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+    super::revocation_epoch::reconcile_pin(pool, None)
+        .await
+        .map_err(pin_pending)?;
 
     let updated: CredentialRow = sqlx::query_as("SELECT * FROM key_credentials WHERE id = $1")
         .bind(&id)
@@ -161,4 +161,26 @@ pub(super) async fn revoke_credential(
         .await
         .map_err(db_err)?;
     Ok(Json(updated.into()))
+}
+
+async fn reconcile_retry(
+    pool: &sqlx::PgPool,
+    row: CredentialRow,
+    id: &str,
+) -> Result<Json<CredentialView>, ApiError> {
+    if super::revocation_epoch::reconcile_pin(pool, Some((id, &row.commit_id)))
+        .await
+        .map_err(pin_pending)?
+    {
+        return Ok(Json(row.into()));
+    }
+    Err(err(StatusCode::CONFLICT, "credential is already revoked"))
+}
+
+fn pin_pending(reason: String) -> ApiError {
+    tracing::warn!(%reason, "revocation committed but pin reconciliation failed");
+    err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "revocation committed; retained pin update pending, retry to reconcile",
+    )
 }

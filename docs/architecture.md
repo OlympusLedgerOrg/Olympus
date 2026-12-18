@@ -204,6 +204,15 @@ All routes mount on the embedded Axum server. Authentication is via
 | `/auth/*` | self-service auth (login / whoami / recovery) | varies |
 | `/public/stats`, `/v1/public/stats` | counters for the frontend home page | (none) |
 
+The revocation producer commits the credential update, its revocation record,
+and its signed epoch together. Pin publication follows the database commit.
+If publishing fails, retry the same revoke after fixing the pin directory;
+the retry reconciles the already-committed epoch without signing again.
+Use an operator-owned pin directory that other users cannot modify.
+Bootstrap attempts legacy import separately from fresh revocations. Check
+the service log for a named import refusal, restore independently verifiable
+evidence as needed, and retry bootstrap before relying on epoch evidence.
+
 ## Authentication and scopes
 
 Two-tier auth, all in [`src-tauri/src/api/middleware/auth.rs`](../src-tauri/src/api/middleware/auth.rs):

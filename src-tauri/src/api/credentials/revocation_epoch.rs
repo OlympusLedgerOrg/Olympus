@@ -3,25 +3,21 @@
 //! ADR-0052 revocation-epoch producer: append-only records + issuer-signed
 //! monotonic epochs, with the retained pin kept outside the database.
 //!
-//! The credential row's `revoked_at`/`revoked_pq_signature` columns remain
-//! as the revocation evidence a relying party re-verifies, but they are no
-//! longer the state: clearing them (or restoring a pre-revocation snapshot)
-//! cannot un-revoke, because the record and the signed epoch root still
-//! contain the credential, and an epoch below the pin file refuses.
-//!
-//! Epoch advancement is serialized by a transaction advisory lock and the
-//! set root always recomputes from the records table before signing — a
-//! checkpoint/epoch must not sign a root the DB merely asserts (M3 rule).
+//! This producer records and signs epochs and advances a local retained pin.
+//! The stacked enforcement leg consumes the proof helper below.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use olympus_crypto::revocation_epoch::{
     build_revocation_set, check_epoch_transition, genesis_epoch, prove_revocation,
-    revocation_epoch_digest, sign_revocation_epoch, RevocationEpoch, RevocationPin,
-    RevocationVerdict,
+    revocation_epoch_digest, sign_revocation_epoch, verify_revocation_epoch, RevocationEpoch,
+    RevocationPin, RevocationVerdict, REVOCATION_SHARD_ID,
 };
-use olympus_crypto::sbt_pq::{sbt_pq_key_id, sbt_pq_revoke_message, SbtQuorumPolicy};
+use olympus_crypto::sbt_pq::{
+    sbt_pq_key_id, sbt_pq_revoke_message, SbtPqSignature, SbtQuorumPolicy,
+};
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 use olympus_crypto::smt::Proof;
 use rand::RngCore;
@@ -45,6 +41,13 @@ pub(crate) struct EpochRow {
 }
 
 impl EpochRow {
+    fn pin(&self) -> Result<RevocationPin, String> {
+        Ok(RevocationPin {
+            epoch: u64::try_from(self.epoch).map_err(|_| "epoch range")?,
+            epoch_digest: to32(&self.epoch_digest, "epoch_digest")?,
+        })
+    }
+
     pub(crate) fn epoch(&self) -> Result<RevocationEpoch, String> {
         Ok(RevocationEpoch {
             epoch: u64::try_from(self.epoch).map_err(|_| "epoch out of range")?,
@@ -88,12 +91,18 @@ pub(crate) fn pin_path() -> PathBuf {
 /// Read the retained pin. A missing file is no pin yet; a corrupt file is
 /// an error — never silently treated as no pin.
 pub(crate) fn read_pin() -> Result<Option<RevocationPin>, String> {
-    let path = pin_path();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
+    read_pin_at(&pin_path())
+}
+
+fn read_pin_at(path: &Path) -> Result<Option<RevocationPin>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
+        Ok(_) => return Err("revocation pin is not a regular file".to_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("revocation pin {}: {e}", path.display())),
-    };
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("revocation pin {}: {e}", path.display()))?;
     let mut parts = text.split_whitespace();
     let epoch: u64 = parts
         .next()
@@ -110,42 +119,118 @@ pub(crate) fn read_pin() -> Result<Option<RevocationPin>, String> {
     }))
 }
 
-/// Advance the pin to a verified epoch. Monotonic: a lower epoch, or a
-/// different digest at the same epoch, refuses. Owner-only, atomic rename.
-pub(crate) fn advance_pin(pin: RevocationPin) -> Result<(), String> {
-    if let Some(existing) = read_pin()? {
+fn pin_directory(path: &Path) -> Result<&Path, String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or("revocation pin needs a dedicated directory")?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(parent)
+        .map_err(|e| format!("revocation pin dir: {e}"))?;
+    let metadata =
+        std::fs::symlink_metadata(parent).map_err(|e| format!("revocation pin dir: {e}"))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("revocation pin needs a dedicated non-link directory".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions or side effects.
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
+            return Err("revocation pin directory must be operator-owned and not writable by group or others".to_owned());
+        }
+    }
+    #[cfg(windows)]
+    crate::anchoring::safe_file::validate_pin_directory(parent)
+        .map_err(|e| format!("revocation pin needs a protected directory: {e}"))?;
+    Ok(parent)
+}
+
+fn private_file_options() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options
+}
+
+/// Hold the same sidecar lock across comparison, write, and replacement.
+/// Never remove the lock file: its identity must outlive each publication.
+fn advance_pin_at(path: &Path, pin: RevocationPin) -> Result<(), String> {
+    let parent = pin_directory(path)?;
+    let mut lock_name = path.as_os_str().to_owned();
+    lock_name.push(".lock");
+    let lock = private_file_options()
+        .create(true)
+        .truncate(false)
+        .open(lock_name)
+        .map_err(|e| format!("revocation pin lock: {e}"))?;
+    if !lock
+        .metadata()
+        .map_err(|e| format!("revocation pin lock: {e}"))?
+        .is_file()
+    {
+        return Err("revocation pin lock is not a regular file".to_owned());
+    }
+    lock.lock()
+        .map_err(|e| format!("revocation pin lock: {e}"))?;
+
+    if let Some(existing) = read_pin_at(path)? {
         if pin.epoch < existing.epoch {
-            return Err("revocation_epoch_rollback_below_pin".to_string());
+            return Err("revocation_epoch_rollback_below_pin".to_owned());
         }
         if pin.epoch == existing.epoch {
             if pin.epoch_digest != existing.epoch_digest {
-                return Err("revocation_epoch_equivocation_at_pin".to_string());
+                return Err("revocation_epoch_equivocation_at_pin".to_owned());
             }
+            #[cfg(unix)]
+            std::fs::File::open(parent)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| format!("revocation pin directory sync: {e}"))?;
             return Ok(());
         }
     }
-    let path = pin_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("revocation pin dir: {e}"))?;
+    let mut nonce = [0u8; 16];
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|e| format!("revocation pin nonce: {e}"))?;
+    let tmp = parent.join(format!(".revocation-pin-{}.tmp", hex::encode(nonce)));
+    let mut output = private_file_options()
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("revocation pin create: {e}"))?;
+    let result = (|| {
+        writeln!(output, "{} {}", pin.epoch, hex::encode(pin.epoch_digest))?;
+        output.sync_all()?;
+        drop(output);
+        std::fs::rename(&tmp, path)?;
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok::<_, std::io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    let tmp = path.with_extension("pin.tmp");
-    std::fs::write(
-        &tmp,
-        format!("{} {}\n", pin.epoch, hex::encode(pin.epoch_digest)),
-    )
-    .map_err(|e| format!("revocation pin write: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("revocation pin chmod: {e}"))?;
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("revocation pin rename: {e}"))
+    result.map_err(|e| format!("revocation pin publish: {e}"))
+}
+
+async fn publish_pin(row: &EpochRow) -> Result<(), String> {
+    let pin = row.pin()?;
+    tokio::task::spawn_blocking(move || advance_pin_at(&pin_path(), pin))
+        .await
+        .map_err(|e| format!("revocation pin task: {e}"))?
 }
 
 async fn sign_epoch(
@@ -165,10 +250,13 @@ async fn sign_epoch(
 
 async fn load_records(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    through: Option<i64>,
 ) -> Result<Vec<([u8; 32], [u8; 32])>, String> {
     let rows: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
-        "SELECT commit_id, revoke_digest FROM sbt_revocation_records ORDER BY epoch",
+        "SELECT commit_id, revoke_digest FROM sbt_revocation_records
+        WHERE $1::bigint IS NULL OR epoch <= $1 ORDER BY epoch",
     )
+    .bind(through)
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| format!("revocation records: {e}"))?;
@@ -186,6 +274,145 @@ async fn latest_epoch(
         .map_err(|e| format!("revocation epochs: {e}"))
 }
 
+type Records = Vec<([u8; 32], [u8; 32])>;
+
+async fn lock_epochs(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), String> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(EPOCH_LOCK)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("epoch lock: {e}"))?;
+    Ok(())
+}
+
+fn bound_statement(row: &EpochRow) -> Result<(RevocationEpoch, RevocationPin, [u8; 32]), String> {
+    let epoch = row.epoch()?;
+    let pin = row.pin()?;
+    let key_id = to32(&row.key_id, "key_id")?;
+    if pin.epoch_digest != revocation_epoch_digest(&epoch, &key_id) {
+        return Err("revocation_epoch_digest_mismatch".to_owned());
+    }
+    Ok((epoch, pin, key_id))
+}
+
+fn verify_record_set(
+    epoch: &RevocationEpoch,
+    records: &[([u8; 32], [u8; 32])],
+) -> Result<(), String> {
+    if epoch.revoked_count != records.len() as u64 {
+        return Err("revocation_epoch_record_count_mismatch".to_owned());
+    }
+    if olympus_crypto::revocation_epoch::revocation_set_root(records).map_err(|e| e.to_string())?
+        != epoch.set_root
+    {
+        return Err("revocation_epoch_record_root_mismatch".to_owned());
+    }
+    Ok(())
+}
+
+/// Authenticate the database head and the exact records that may be signed
+/// forward. When the pin lags, verify the digest chain back to it and ensure
+/// the pinned set is still present as an authenticated prefix of these rows.
+async fn verified_head(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(Option<EpochRow>, Records), String> {
+    let path = pin_path();
+    pin_directory(&path)?;
+    let retained = read_pin_at(&path)?;
+    let latest = latest_epoch(tx).await?;
+    let records = load_records(tx, None).await?;
+    let Some(row) = latest else {
+        if retained.is_some() {
+            return Err("revocation_epoch_rollback_below_pin".to_owned());
+        }
+        if !records.is_empty() {
+            return Err("revocation records exist without epochs".to_owned());
+        }
+        return Ok((None, records));
+    };
+    let (epoch, head, key_id) = bound_statement(&row)?;
+    if let Some(pin) = retained.as_ref() {
+        if head.epoch < pin.epoch {
+            return Err("revocation_epoch_rollback_below_pin".to_owned());
+        }
+        if head.epoch == pin.epoch && head.epoch_digest != pin.epoch_digest {
+            return Err("revocation_epoch_equivocation_at_pin".to_owned());
+        }
+    }
+    let public = super::pq::trusted_public_key(&key_id, epoch.issued_at_unix)
+        .ok_or("revocation_epoch_signature_invalid: untrusted issuer")?;
+    verify_revocation_epoch(
+        &public,
+        &epoch,
+        &SbtPqSignature {
+            key_id,
+            signature: row.signature.clone(),
+        },
+    )
+    .map_err(|e| format!("revocation_epoch_signature_invalid: {e}"))?;
+    verify_record_set(&epoch, &records)?;
+
+    if let Some(pin) = retained.as_ref().filter(|pin| pin.epoch < head.epoch) {
+        let floor = i64::try_from(pin.epoch).map_err(|_| "retained epoch range")?;
+        // No extra signatures are needed here: the verified head binds its
+        // predecessor digest, and each recomputed digest binds the next link.
+        let ancestors: Vec<EpochRow> = sqlx::query_as(
+            "SELECT epoch, prev_epoch_digest, set_root, revoked_count,
+                    issued_at_unix, epoch_digest, key_id, ''::bytea AS signature
+               FROM sbt_revocation_epochs WHERE epoch >= $1 AND epoch < $2
+              ORDER BY epoch DESC",
+        )
+        .bind(floor)
+        .bind(row.epoch)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| format!("revocation epoch ancestry: {e}"))?;
+        let mut expected = (head.epoch - 1, epoch.prev_epoch_digest);
+        let mut matched = false;
+        for ancestor in ancestors {
+            let (statement, position, _) = bound_statement(&ancestor)?;
+            if (position.epoch, position.epoch_digest) != expected {
+                return Err("revocation_epoch_ancestry_mismatch".to_owned());
+            }
+            if position.epoch == pin.epoch {
+                if position.epoch_digest != pin.epoch_digest {
+                    return Err("revocation_epoch_equivocation_at_pin".to_owned());
+                }
+                let prefix = load_records(tx, Some(floor)).await?;
+                verify_record_set(&statement, &prefix)?;
+                // The second SQL read must not introduce evidence outside
+                // the previously authenticated record set (READ COMMITTED).
+                let authenticated: std::collections::HashSet<_> = records.iter().copied().collect();
+                if prefix.iter().any(|record| !authenticated.contains(record)) {
+                    return Err("revocation_epoch_ancestry_mismatch".to_owned());
+                }
+                matched = true;
+                break;
+            }
+            expected = (position.epoch - 1, statement.prev_epoch_digest);
+        }
+        if !matched {
+            return Err("revocation_epoch_ancestry_mismatch".to_owned());
+        }
+    }
+    Ok((Some(row), records))
+}
+
+/// Load validated prior state, creating genesis only for a genuinely new log.
+/// The caller owns the epoch transaction lock.
+async fn head_or_genesis(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &Arc<SlhDsaSigningKey>,
+    now_unix: i64,
+) -> Result<(EpochRow, Records), String> {
+    let (head, records) = verified_head(tx).await?;
+    let head = match head {
+        Some(row) => row,
+        None => insert_epoch(tx, key, None, &records, now_unix).await?,
+    };
+    Ok((head, records))
+}
+
 /// Insert one signed epoch over `records` (already including any new
 /// record's leaf), chained to `prev`. The root recomputes here.
 async fn insert_epoch(
@@ -200,19 +427,20 @@ async fn insert_epoch(
             .try_into()
             .map_err(|_| "credential key must be 64 bytes")?,
     );
+    if super::pq::trusted_public_key(&key_id, issued_at_unix).is_none() {
+        return Err("revocation_epoch_signer_not_trusted".to_owned());
+    }
     let tree = build_revocation_set(records).map_err(|e| e.to_string())?;
     let epoch = match prev {
         None => {
             let mut genesis = genesis_epoch(issued_at_unix);
-            genesis.set_root =
-                tree.shard_subtree_root(olympus_crypto::revocation_epoch::REVOCATION_SHARD_ID);
+            genesis.set_root = tree.shard_subtree_root(REVOCATION_SHARD_ID);
             genesis
         }
         Some(prev_row) => RevocationEpoch {
             epoch: u64::try_from(prev_row.epoch).map_err(|_| "epoch range")? + 1,
             prev_epoch_digest: to32(&prev_row.epoch_digest, "epoch_digest")?,
-            set_root: tree
-                .shard_subtree_root(olympus_crypto::revocation_epoch::REVOCATION_SHARD_ID),
+            set_root: tree.shard_subtree_root(REVOCATION_SHARD_ID),
             revoked_count: records.len() as u64,
             issued_at_unix,
         },
@@ -263,19 +491,8 @@ async fn ensure_epochs_tx(
     key: &Arc<SlhDsaSigningKey>,
     now_unix: i64,
 ) -> Result<EpochRow, String> {
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(EPOCH_LOCK)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| format!("epoch lock: {e}"))?;
-    let mut records = load_records(tx).await?;
-    let mut latest = latest_epoch(tx).await?;
-    if latest.is_none() {
-        if !records.is_empty() {
-            return Err("revocation records exist without epochs".to_string());
-        }
-        latest = Some(insert_epoch(tx, key, None, &records, now_unix).await?);
-    }
+    lock_epochs(tx).await?;
+    let (mut latest, mut records) = head_or_genesis(tx, key, now_unix).await?;
     // Pre-epoch revoked rows not yet recorded.
     let pending: Vec<(
         String,
@@ -289,7 +506,7 @@ async fn ensure_epochs_tx(
         "SELECT kc.id, kc.commit_id, kc.revoked_at, kc.revoked_pq_signature,
                 kc.quorum_threshold, kc.quorum_pq_roster, kc.quorum_pq_approvals
            FROM key_credentials kc
-          WHERE kc.revoked_at IS NOT NULL
+          WHERE (kc.revoked_at IS NOT NULL OR kc.revoked_pq_signature IS NOT NULL)
             AND NOT EXISTS (
                 SELECT 1 FROM sbt_revocation_records r
                  WHERE encode(r.commit_id, 'hex') = kc.commit_id)
@@ -299,12 +516,14 @@ async fn ensure_epochs_tx(
     .await
     .map_err(|e| format!("pending revocations: {e}"))?;
     for (id, commit_hex, revoked_at, wire, threshold, roster, approvals) in pending {
+        let unverified =
+            |reason: &str| format!("revocation_epoch_import_unverified: credential {id}: {reason}");
         let revoked_at_unix = revoked_at
             .map(|t| t.assume_utc().unix_timestamp())
-            .ok_or("revoked row without revoked_at")?;
+            .ok_or_else(|| unverified("revoked row without revoked_at"))?;
         let policy: SbtQuorumPolicy =
             super::pq::policy_from_columns(threshold, roster.as_ref(), approvals.as_ref())
-                .map_err(|reason| format!("import revocation {id}: {reason}"))?;
+                .map_err(unverified)?;
         let verified = super::pq::verify(
             &commit_hex,
             super::pq::Statement::Revoke {
@@ -314,17 +533,17 @@ async fn ensure_epochs_tx(
             wire.as_deref(),
         );
         if !verified {
-            return Err(format!(
-                "revocation_epoch_import_unverified: credential {id} revoked columns \
-                 do not carry a verifying V2 revocation signature"
+            return Err(unverified(
+                "revoked columns do not carry a verifying V2 revocation signature",
             ));
         }
         let signed = wire
             .as_deref()
-            .ok_or("revoked row without signature")?
-            .decode()?;
-        let commit_id =
-            crate::anchoring::checkpoint_pq::decode_hex::<32>(&commit_hex, "commit_id")?;
+            .ok_or_else(|| unverified("revoked row without signature"))?
+            .decode()
+            .map_err(|e| unverified(&e))?;
+        let commit_id = crate::anchoring::checkpoint_pq::decode_hex::<32>(&commit_hex, "commit_id")
+            .map_err(|e| unverified(&e))?;
         let digest = sbt_pq_revoke_message(
             olympus_crypto::sbt_pq::SBT_PQ_SUITE,
             &signed.key_id,
@@ -334,7 +553,7 @@ async fn ensure_epochs_tx(
         )
         .map_err(|e| e.to_string())?;
         records.push((commit_id, digest));
-        let epoch_row = insert_epoch(tx, key, latest.as_ref(), &records, now_unix).await?;
+        let epoch_row = insert_epoch(tx, key, Some(&latest), &records, now_unix).await?;
         sqlx::query(
             "INSERT INTO sbt_revocation_records
                 (commit_id, revoke_digest, credential_id, revoked_at_unix, epoch)
@@ -348,12 +567,13 @@ async fn ensure_epochs_tx(
         .execute(&mut **tx)
         .await
         .map_err(|e| format!("insert revocation record: {e}"))?;
-        latest = Some(epoch_row);
+        latest = epoch_row;
     }
-    latest.ok_or_else(|| "no revocation epoch".to_string())
+    Ok(latest)
 }
 
-/// Public entry: ensure epochs exist (genesis + import), advance the pin.
+/// Legacy import and pin reconciliation used by the separate bootstrap and
+/// verifier paths. Import is never a prerequisite for a fresh revoke.
 pub(crate) async fn ensure_revocation_epochs(
     pool: &sqlx::PgPool,
     key: &Arc<SlhDsaSigningKey>,
@@ -363,11 +583,41 @@ pub(crate) async fn ensure_revocation_epochs(
     tx.commit()
         .await
         .map_err(|e| format!("epoch commit: {e}"))?;
-    advance_pin(RevocationPin {
-        epoch: u64::try_from(latest.epoch).map_err(|_| "epoch range")?,
-        epoch_digest: to32(&latest.epoch_digest, "epoch_digest")?,
-    })?;
+    reconcile_pin(pool, None).await?;
     Ok(latest)
+}
+
+/// Re-publish the newest authenticated *committed* head. Hold the DB lock
+/// through publication so a delayed caller catches up rather than publishing
+/// a stale snapshot. Retry-only reconciliation does not import or sign.
+pub(crate) async fn reconcile_pin(
+    pool: &sqlx::PgPool,
+    credential: Option<(&str, &str)>,
+) -> Result<bool, String> {
+    let mut tx = pool.begin().await.map_err(|e| format!("epoch tx: {e}"))?;
+    lock_epochs(&mut tx).await?;
+    if let Some((id, commit_hex)) = credential {
+        let commit_id = crate::anchoring::checkpoint_pq::decode_hex::<32>(commit_hex, "commit_id")?;
+        let recorded: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sbt_revocation_records
+                              WHERE credential_id = $1 AND commit_id = $2)",
+        )
+        .bind(id)
+        .bind(commit_id.as_slice())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| format!("revocation record lookup: {e}"))?;
+        if !recorded {
+            return Ok(false);
+        }
+    }
+    let (head, _) = verified_head(&mut tx).await?;
+    let head = head.ok_or("revocation_epoch_missing")?;
+    publish_pin(&head).await?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("pin reconciliation: {e}"))?;
+    Ok(true)
 }
 
 /// Record a fresh revocation atomically with its epoch advance. Caller
@@ -380,8 +630,8 @@ pub(crate) async fn record_revocation_tx(
     revoke_digest: [u8; 32],
     revoked_at_unix: i64,
 ) -> Result<EpochRow, String> {
-    let latest = ensure_epochs_tx(tx, key, revoked_at_unix).await?;
-    let mut records = load_records(tx).await?;
+    lock_epochs(tx).await?;
+    let (latest, mut records) = head_or_genesis(tx, key, revoked_at_unix).await?;
     if records.iter().any(|(c, _)| *c == commit_id) {
         return Err("credential is already revoked".to_string());
     }
@@ -404,7 +654,8 @@ pub(crate) async fn record_revocation_tx(
 }
 
 /// Judge one credential against the latest epoch, the retained pin, and a
-/// proof built from the records table. Used by verify/auth enforcement.
+/// proof built from records at or before that epoch. The stacked leg 3
+/// verifier and scope resolver call this helper.
 pub(crate) async fn judge_credential(
     pool: &sqlx::PgPool,
     commit_id: &[u8; 32],
@@ -420,8 +671,9 @@ pub(crate) async fn judge_credential(
         });
     };
     let records: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
-        "SELECT commit_id, revoke_digest FROM sbt_revocation_records ORDER BY epoch",
+        "SELECT commit_id, revoke_digest FROM sbt_revocation_records WHERE epoch <= $1 ORDER BY epoch",
     )
+    .bind(row.epoch)
     .fetch_all(pool)
     .await
     .map_err(|e| format!("revocation records: {e}"))?;
@@ -450,4 +702,63 @@ pub(crate) async fn judge_credential(
         read_pin()?.as_ref(),
         Some(&proof),
     ))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn pin(epoch: u64, digest: u8) -> RevocationPin {
+        RevocationPin {
+            epoch,
+            epoch_digest: [digest; 32],
+        }
+    }
+
+    #[test]
+    fn pin_existing_directory_mode_is_preserved() {
+        let base = tempfile::tempdir().expect("temporary pin directory");
+        let parent = base.path().join("existing");
+        std::fs::create_dir(&parent).expect("existing directory");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = parent.join("epoch.pin");
+        advance_pin_at(&path, pin(1, 1)).expect("secure existing directory");
+        assert_eq!(
+            parent.metadata().unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(advance_pin_at(&path, pin(2, 2))
+            .unwrap_err()
+            .contains("not writable by group or others"));
+        assert_eq!(
+            parent.metadata().unwrap().permissions().mode() & 0o777,
+            0o775
+        );
+    }
+
+    #[test]
+    fn concurrent_publishers_cannot_lower_the_pin() {
+        let base = tempfile::tempdir().expect("temporary pin directory");
+        let path = base.path().join("keys").join("epoch.pin");
+        advance_pin_at(&path, pin(0, 0)).expect("genesis pin");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let older = scope.spawn(|| {
+                barrier.wait();
+                if let Err(reason) = advance_pin_at(&path, pin(1, 1)) {
+                    assert_eq!(reason, "revocation_epoch_rollback_below_pin");
+                }
+            });
+            barrier.wait();
+            advance_pin_at(&path, pin(2, 2)).expect("newest pin");
+            older.join().expect("other publisher");
+        });
+        assert_eq!(read_pin_at(&path).unwrap().unwrap().epoch, 2);
+        assert_eq!(
+            advance_pin_at(&path, pin(2, 3)).unwrap_err(),
+            "revocation_epoch_equivocation_at_pin"
+        );
+    }
 }

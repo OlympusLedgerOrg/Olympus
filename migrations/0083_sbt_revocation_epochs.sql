@@ -20,7 +20,7 @@
 --
 -- The runtime role holds SELECT/INSERT only (db/external/grants.rs):
 -- records and epochs are append-only evidence. Existing revoked rows are
--- imported by the producer as successive epochs on first use, after their
+-- eligible for explicit import as successive epochs, after their
 -- stored V2 revocation signatures verify; this migration deliberately
 -- does not fabricate digests in SQL.
 

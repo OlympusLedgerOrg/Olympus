@@ -7,7 +7,7 @@
 //! * `GET  /credentials` (list + filter)
 //! * `GET  /credentials/{id}`
 //! * `POST /credentials/{id}/verify` (plaintext + opening path)
-//! * `POST /credentials/{id}/revoke` (+ double-revoke 409)
+//! * `POST /credentials/{id}/revoke` (including idempotent retry)
 
 use crate::common;
 
@@ -294,6 +294,21 @@ async fn revoke_credential_round_trip() {
         "{revoked_body}"
     );
 
+    let db = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("test DB");
+    let record: (i64, i64) = sqlx::query_as(
+        "SELECT r.epoch, e.revoked_count FROM sbt_revocation_records r
+           JOIN sbt_revocation_epochs e ON e.epoch = r.epoch
+          WHERE r.credential_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&db)
+    .await
+    .expect("revocation and signed epoch committed together");
+    assert!(record.0 > 0);
+    assert_eq!(record.0, record.1);
+
     // Verify now reports is_revoked + revoked_signature_valid.
     let verify = common::post_json_with_key(
         &h.client,
@@ -311,6 +326,29 @@ async fn revoke_credential_round_trip() {
     assert!(v["revocation_epoch"].is_number(), "{v}");
     assert!(v["revocation_set_root"].is_string(), "{v}");
     assert_eq!(v["valid"], Value::Bool(false));
+
+    // Retry returns the committed result and must not append another record.
+    let again = common::post_json_with_key(
+        &h.client,
+        &common::url(h, &format!("/credentials/{id}/revoke")),
+        &h.api_key,
+        &json!({}),
+    )
+    .await;
+    assert_eq!(again.status(), 200);
+    let repeated: Value = again.json().await.expect("JSON");
+    assert_eq!(repeated["revoked_at"], revoked_body["revoked_at"]);
+    assert_eq!(
+        repeated["revoked_pq_signature"],
+        revoked_body["revoked_pq_signature"]
+    );
+    let epochs: Vec<i64> =
+        sqlx::query_scalar("SELECT epoch FROM sbt_revocation_records WHERE credential_id = $1")
+            .bind(&id)
+            .fetch_all(&db)
+            .await
+            .expect("read committed record");
+    assert_eq!(epochs, [record.0]);
 
     // Clearing both revocation columns (the M8 rollback) must not
     // resurrect the credential: the signed epoch still contains it.
@@ -336,16 +374,6 @@ async fn revoke_credential_round_trip() {
     assert_eq!(v["revocation_verdict"], json!("REVOKED"), "{v}");
     assert_eq!(v["valid"], Value::Bool(false), "{v}");
     assert_eq!(v["fresh_acceptance"], Value::Bool(false), "{v}");
-
-    // Double revoke → 409.
-    let again = common::post_json_with_key(
-        &h.client,
-        &common::url(h, &format!("/credentials/{id}/revoke")),
-        &h.api_key,
-        &json!({}),
-    )
-    .await;
-    assert_eq!(again.status(), 409);
 }
 
 #[tokio::test]

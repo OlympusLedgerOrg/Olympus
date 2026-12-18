@@ -414,6 +414,13 @@ fn secret_parent_guard(
     unix_path::parent_guard(path)
 }
 
+/// Refuse a pin directory writable by principals outside the operator trust boundary.
+/// This checks the effective ACL, including inherited entries, without modifying it.
+#[cfg(windows)]
+pub(crate) fn validate_pin_directory(path: &Path) -> Result<(), SafeOperatorFileError> {
+    windows::validate_pin_directory(path)
+}
+
 #[cfg(windows)]
 fn secret_parent_guard(
     path: &Path,
@@ -739,6 +746,18 @@ mod windows {
             return Err(SafeOperatorFileError::HardLinked);
         }
 
+        validate_owner_acl(file, true)?;
+        identity_of(file)
+    }
+
+    pub(super) fn validate_pin_directory(path: &Path) -> Result<(), SafeOperatorFileError> {
+        validate_owner_acl(&open_directory(path, false)?, false)
+    }
+
+    fn validate_owner_acl(
+        file: &std::fs::File,
+        explicit: bool,
+    ) -> Result<(), SafeOperatorFileError> {
         let (_current_buffer, current_sid) = current_user_sid()?;
         let mut owner: *mut core::ffi::c_void = std::ptr::null_mut();
         let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -788,9 +807,9 @@ mod windows {
             {
                 return Err(io_error("read secret file descriptor control"));
             }
-            if control & (SE_DACL_PRESENT) == 0
-                || control & (SE_DACL_PROTECTED) == 0
-                || control & (SE_DACL_DEFAULTED) != 0
+            if control & SE_DACL_PRESENT == 0
+                || (explicit
+                    && (control & SE_DACL_PROTECTED == 0 || control & SE_DACL_DEFAULTED != 0))
             {
                 return Err(SafeOperatorFileError::PermissionsTooBroad(
                     "DACL is not present, protected, and explicit; restrict the \
@@ -853,7 +872,15 @@ mod windows {
                 } else {
                     false
                 };
-                ace_verdict(header.AceType, mask, trusted).map_err(|message| {
+                // FILE_DELETE_CHILD (0x40) can replace a pin even without
+                // delete access on the pin file itself. Treat it as write
+                // permission when checking a directory.
+                let sensitive_mask = if !explicit && mask & 0x40 != 0 {
+                    mask | 0x2
+                } else {
+                    mask
+                };
+                ace_verdict(header.AceType, sensitive_mask, trusted).map_err(|message| {
                     SafeOperatorFileError::PermissionsTooBroad(message.to_owned())
                 })?;
                 if header.AceType == ACCESS_ALLOWED_ACE_TYPE
@@ -870,7 +897,7 @@ mod windows {
                         .to_owned(),
                 ));
             }
-            identity_of(file)
+            Ok(())
         })();
         // SAFETY: descriptor was allocated by GetSecurityInfo.
         unsafe { LocalFree(descriptor as HLOCAL) };
