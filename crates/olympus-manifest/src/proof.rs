@@ -30,6 +30,7 @@ pub enum ProofKind {
 
 /// A self-contained, offline-verifiable record proof.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordProofBundle {
     /// Always [`RECORD_PROOF_SCHEMA`].
     pub schema: String,

@@ -25,6 +25,7 @@ const SCHEMA: &str = "olympus-dataset-sidecar/v1";
 
 /// A source file and its extraction profile index for an audit rebuild.
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceFile {
     /// Dataset-relative source path.
     pub path: String,
@@ -33,6 +34,7 @@ pub struct SourceFile {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Item {
     key: [u8; 32],
     preimage: ItemPreimage,
@@ -41,6 +43,7 @@ struct Item {
 
 /// Secret witness material. This type intentionally does not implement Debug.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Sidecar {
     schema: String,
     root: GlobalRootInput,

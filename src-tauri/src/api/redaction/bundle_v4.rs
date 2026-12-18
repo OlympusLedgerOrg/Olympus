@@ -67,6 +67,7 @@ pub const BUNDLE_VERSION: u32 = 4;
 
 /// One segment row of a V4 bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct V4Segment {
     pub segment_id: u32,
     pub redacted: bool,
@@ -87,6 +88,7 @@ pub struct V4Segment {
 
 /// A complete V4 redaction bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct V4Bundle {
     /// Always [`BUNDLE_VERSION`].
     pub version: u32,

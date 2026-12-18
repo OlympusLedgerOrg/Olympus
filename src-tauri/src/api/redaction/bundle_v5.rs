@@ -41,6 +41,7 @@ pub const BUNDLE_VERSION: u32 = 5;
 
 /// The issuer's post-quantum signature over the V5 payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct V5IssuerSignature {
     /// Always [`REDACTION_PQ_SUITE`].
     pub suite: String,
@@ -52,6 +53,7 @@ pub struct V5IssuerSignature {
 
 /// A complete V5 redaction bundle. The segment rows are V4's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct V5Bundle {
     /// Always [`BUNDLE_VERSION`].
     pub version: u32,
@@ -267,6 +269,23 @@ mod tests {
         assert!(json.get("signature_hex").is_none());
         let back: V5Bundle = serde_json::from_value(json).unwrap();
         assert_eq!(verify(&back, &pins(3)), Ok(()));
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected_at_every_bundle_level() {
+        // Audit L6: bundle, issuer-signature block and segment rows are
+        // deny_unknown_fields; the round-trip above is the positive control.
+        let json = serde_json::to_value(sample()).unwrap();
+        for mutate in [
+            |j: &mut serde_json::Value| j["extra"] = serde_json::json!(1),
+            |j: &mut serde_json::Value| j["slh_dsa"]["extra"] = serde_json::json!(1),
+            |j: &mut serde_json::Value| j["segments"][0]["extra"] = serde_json::json!(1),
+        ] {
+            let mut bad = json.clone();
+            mutate(&mut bad);
+            let err = serde_json::from_value::<V5Bundle>(bad).unwrap_err();
+            assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+        }
     }
 
     #[test]
