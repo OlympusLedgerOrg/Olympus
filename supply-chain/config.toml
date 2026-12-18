@@ -3885,10 +3885,6 @@ version = "0.4.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.slh-dsa]]
-version = "0.2.0-rc.5"
-criteria = "safe-to-deploy"
-
-[[exemptions.slh-dsa]]
 version = "0.2.0"
 criteria = "safe-to-deploy"
 
