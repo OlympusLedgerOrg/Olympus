@@ -6,11 +6,16 @@ name: Nightly Fuzz (3h)
 # fuzzing depth. This workflow runs every target for a real budget on a
 # schedule instead, where a long runtime doesn't block anyone's PR.
 #
-# Each of the 5 targets gets the FULL 3-hour budget, run in parallel across
-# 5 separate runners (a matrix job), not a 3-hour budget divided five ways --
-# splitting it would dilute the one thing this workflow exists to buy over
+# Each of the 11 targets gets the FULL 3-hour budget, run in parallel across
+# 11 separate runners (a matrix job), not a 3-hour budget divided eleven ways
+# -- splitting it would dilute the one thing this workflow exists to buy over
 # the PR smoke test: real per-target depth. Wall-clock for the whole nightly
-# run is therefore ~3 hours (plus setup), not 15.
+# run is therefore ~3 hours (plus setup), not 33.
+#
+# `fuzz_args` carries per-target libFuzzer flags. The document-parser targets
+# set a per-input -timeout because the parser DoS bugs the V8 audit found are
+# hangs, which libFuzzer's default 1200 s timeout would never report, and
+# `parser_seeds` has them generate their seed corpus first.
 
 on:
   schedule:
@@ -54,6 +59,49 @@ jobs:
             fuzz_root: fuzz
             cache_workspace: "fuzz -> fuzz/target"
             cache_key: nightly-root-fuzz
+          # Seeded from the committed fuzz/corpus/fuzz_signature_envelope/.
+          - target: fuzz_signature_envelope
+            workdir: fuzz
+            fuzz_root: fuzz
+            cache_workspace: "fuzz -> fuzz/target"
+            cache_key: nightly-root-fuzz
+          # Document parsers (src-tauri/src/zk/, compiled by path into the
+          # root fuzz crate; see fuzz/src/lib.rs).
+          - target: fuzz_pdf_segment
+            workdir: fuzz
+            fuzz_root: fuzz
+            cache_workspace: "fuzz -> fuzz/target"
+            cache_key: nightly-root-fuzz
+            parser_seeds: true
+            fuzz_args: -timeout=10 -max_len=262144
+          - target: fuzz_pdf_describe
+            workdir: fuzz
+            fuzz_root: fuzz
+            cache_workspace: "fuzz -> fuzz/target"
+            cache_key: nightly-root-fuzz
+            parser_seeds: true
+            fuzz_args: -timeout=10 -max_len=262144
+          - target: fuzz_ooxml_segment
+            workdir: fuzz
+            fuzz_root: fuzz
+            cache_workspace: "fuzz -> fuzz/target"
+            cache_key: nightly-root-fuzz
+            parser_seeds: true
+            fuzz_args: -timeout=10 -max_len=262144
+          - target: fuzz_xml_word
+            workdir: fuzz
+            fuzz_root: fuzz
+            cache_workspace: "fuzz -> fuzz/target"
+            cache_key: nightly-root-fuzz
+            parser_seeds: true
+            fuzz_args: -timeout=10 -max_len=262144
+          - target: fuzz_segment_document
+            workdir: fuzz
+            fuzz_root: fuzz
+            cache_workspace: "fuzz -> fuzz/target"
+            cache_key: nightly-root-fuzz
+            parser_seeds: true
+            fuzz_args: -timeout=10 -max_len=262144
           # verifiers/rust/fuzz -- exercises the offline Rust verifier.
           # `cargo fuzz` is invoked from verifiers/rust (it auto-discovers
           # the nested fuzz/ subdir); corpus/artifacts land under
@@ -121,9 +169,19 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo +nightly-2026-07-20 install cargo-fuzz --version 0.13.2 --locked
 
+      # Adds the generated seed-* files next to whatever corpus the restore
+      # step brought back; fuzzer-found entries are left alone.
+      - name: Generate parser seed corpus
+        if: matrix.parser_seeds
+        run: cargo +nightly-2026-07-20 run --locked --manifest-path fuzz/Cargo.toml --example gen_parser_seeds
+
       - name: Fuzz ${{ matrix.target }} (3h)
         working-directory: ${{ matrix.workdir }}
-        run: cargo +nightly-2026-07-20 fuzz run ${{ matrix.target }} -- -max_total_time=10800
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+          FUZZ_ARGS: ${{ matrix.fuzz_args }}
+        # FUZZ_ARGS is unquoted on purpose: it holds several libFuzzer flags.
+        run: cargo +nightly-2026-07-20 fuzz run "$FUZZ_TARGET" -- -max_total_time=10800 $FUZZ_ARGS
 
       # A crashing input is the actual point of running this long -- keep it
       # somewhere a human can pull down and reproduce locally, since the job
