@@ -10,6 +10,7 @@
 //!   snapshot build/sign/persist
 //! - [`parser_smt`] — soft parser-bound BLAKE3 SMT commit (ADR-0003/0004)
 
+mod cpu;
 mod parser_smt;
 mod route;
 mod snapshot;
