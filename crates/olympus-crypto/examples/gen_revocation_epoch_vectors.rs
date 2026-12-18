@@ -99,6 +99,26 @@ fn main() {
         issued_at_unix: ISSUED_AT_UNIX,
     };
     let tree = build_revocation_set(&records).expect("set tree");
+    // Epoch 2: a second revocation, so archive-entry ancestry (a gap
+    // between a pinned anchor and the head) has a signed chain to verify.
+    let revoked_commit2 = *blake3::hash(b"olympus revocation epoch revoked commit 2").as_bytes();
+    let revoke_digest2 = sbt_pq_revoke_message(
+        SBT_PQ_SUITE,
+        &key_id,
+        &revoked_commit2,
+        ISSUED_AT_UNIX,
+        &SbtQuorumPolicy::NotRequired,
+    )
+    .expect("revoke digest 2");
+    let records2 = [records[0], (revoked_commit2, revoke_digest2)];
+    let epoch1_digest = revocation_epoch_digest(&epoch1, &key_id);
+    let epoch2 = RevocationEpoch {
+        epoch: 2,
+        prev_epoch_digest: epoch1_digest,
+        set_root: revocation_set_root(&records2).expect("set root 2"),
+        revoked_count: 2,
+        issued_at_unix: ISSUED_AT_UNIX,
+    };
 
     let out = json!({
         "suite": SBT_PQ_SUITE,
@@ -114,6 +134,7 @@ fn main() {
         "revoke_digest_hex": hex::encode(revoke_digest),
         "genesis": epoch_json(&genesis, &issuer, &key_id),
         "epoch1": epoch_json(&epoch1, &issuer, &key_id),
+        "epoch2": epoch_json(&epoch2, &issuer, &key_id),
         "membership_proof": proof_json(&prove_revocation(&tree, &revoked_commit)),
         "absence_proof": proof_json(&prove_revocation(&tree, &live_commit)),
     });
