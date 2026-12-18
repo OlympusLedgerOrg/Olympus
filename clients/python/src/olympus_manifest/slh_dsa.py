@@ -646,3 +646,133 @@ def judge_sbt_revocation(
             "NOT_REVOKED_AS_OF", epoch.epoch, epoch.set_root, None
         )
     return SbtRevocationVerdict("MALFORMED", None, None, "revocation_proof_malformed")
+
+
+_ARCHIVE_ENTRY_SCHEMA_V1 = "olympus-revocation-epoch-archive-entry/v1"
+_MAX_ARCHIVE_ANCESTRY = 32
+_EPOCH_FIELDS = frozenset(
+    {
+        "epoch",
+        "prevEpochDigest",
+        "setRoot",
+        "revokedCount",
+        "issuedAtUnix",
+        "keyId",
+        "signature",
+        "epochDigest",
+    }
+)
+
+
+def _archive_decimal(value: object, low: int, high: int, what: str) -> int:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"revocation_epoch_archive_entry_malformed: {what}")
+    digits = value[1:] if value.startswith("-") else value
+    if not digits.isdigit() or (len(digits) > 1 and digits.startswith("0")):
+        raise ValueError(f"revocation_epoch_archive_entry_malformed: {what}")
+    parsed = int(value)
+    if str(parsed) != value or not low <= parsed <= high:
+        raise ValueError(f"revocation_epoch_archive_entry_malformed: {what}")
+    return parsed
+
+
+def _archive_hex(value: object, length: int, what: str) -> bytes:
+    if (
+        not isinstance(value, str)
+        or len(value) != length * 2
+        or any(c not in "0123456789abcdef" for c in value)
+    ):
+        raise ValueError(f"revocation_epoch_archive_entry_malformed: {what}")
+    return bytes.fromhex(value)
+
+
+def _archive_statement(wire: object, what: str) -> tuple:
+    if not isinstance(wire, dict):
+        raise ValueError(f"revocation_epoch_archive_entry_malformed: {what}")
+    allowed = _EPOCH_FIELDS | ({"schema", "ancestry"} if what == "head" else frozenset())
+    unknown = set(wire) - allowed
+    if unknown:
+        raise ValueError(
+            f"revocation_epoch_archive_entry_malformed: unknown field {sorted(unknown)[0]}"
+        )
+    if not _EPOCH_FIELDS <= set(wire):
+        raise ValueError(f"revocation_epoch_archive_entry_malformed: {what} missing field")
+    epoch = SbtRevocationEpoch(
+        epoch=_archive_decimal(wire["epoch"], 0, 2**64 - 1, f"{what} epoch"),
+        prev_epoch_digest=_archive_hex(wire["prevEpochDigest"], 32, f"{what} prevEpochDigest"),
+        set_root=_archive_hex(wire["setRoot"], 32, f"{what} setRoot"),
+        revoked_count=_archive_decimal(
+            wire["revokedCount"], 0, 2**64 - 1, f"{what} revokedCount"
+        ),
+        issued_at_unix=_archive_decimal(
+            wire["issuedAtUnix"], -(2**63), 2**63 - 1, f"{what} issuedAtUnix"
+        ),
+    )
+    return (
+        epoch,
+        _archive_hex(wire["keyId"], 32, f"{what} keyId"),
+        _archive_hex(wire["signature"], 29_792, f"{what} signature"),
+        _archive_hex(wire["epochDigest"], 32, f"{what} epochDigest"),
+    )
+
+
+def revocation_epoch_pin_from_archive_entry(
+    public_key: bytes,
+    entry: dict,
+    anchor: Optional[SbtRevocationPin] = None,
+    *,
+    openssl: Union[str, Path],
+) -> SbtRevocationPin:
+    """Verify one published revocation-epoch archive entry (ADR-0052)
+    under the caller's pinned key and return the pin it earns for
+    ``judge_sbt_revocation``.
+
+    Every ancestry and head signature verifies and every stated digest
+    recomputes before any pin is returned; with an ``anchor`` pin the
+    ancestry must be exactly the epochs strictly between anchor and
+    head. Raises ``ValueError`` naming the refusal reason. Takes the
+    parsed JSON object; duplicate-key rejection is the strict text
+    parser's job (the Rust CLI), not this mirror's.
+    """
+    _require(public_key, 64, "SLH-DSA-SHA2-256s public key")
+    if not isinstance(entry, dict):
+        raise ValueError("revocation_epoch_archive_entry_malformed: entry")
+    if entry.get("schema") != _ARCHIVE_ENTRY_SCHEMA_V1:
+        raise ValueError("revocation_epoch_archive_entry_schema_unsupported")
+    ancestry = entry.get("ancestry")
+    if not isinstance(ancestry, list):
+        raise ValueError("revocation_epoch_archive_entry_malformed: ancestry")
+    if len(ancestry) > _MAX_ARCHIVE_ANCESTRY:
+        raise ValueError("revocation_epoch_archive_ancestry_too_large")
+    chain = [_archive_statement(wire, f"ancestry[{i}]") for i, wire in enumerate(ancestry)]
+    chain.append(_archive_statement(entry, "head"))
+    for epoch, key_id, signature, stated_digest in chain:
+        digest = sbt_revocation_epoch_message(key_id, epoch)
+        if digest != stated_digest:
+            raise ValueError("revocation_epoch_digest_mismatch")
+        if sbt_pq_key_id(public_key) != key_id or not verify_slh_dsa_sha2_256s(
+            public_key, digest, signature, _REVOCATION_EPOCH_CONTEXT, openssl=openssl
+        ):
+            raise ValueError("revocation_epoch_signature_invalid")
+    for (prev, _, _, prev_digest), (epoch, _, _, _) in zip(chain, chain[1:]):
+        if epoch.epoch != prev.epoch + 1:
+            raise ValueError("revocation_epoch_ancestry_not_contiguous")
+        if epoch.prev_epoch_digest != prev_digest:
+            raise ValueError("revocation_epoch_ancestry_prev_digest_mismatch")
+    head, _, _, head_digest = chain[-1]
+    if anchor is not None:
+        if head.epoch < anchor.epoch:
+            raise ValueError("revocation_epoch_rollback_below_pin")
+        if head.epoch == anchor.epoch:
+            if len(chain) != 1:
+                raise ValueError("revocation_epoch_ancestry_not_contiguous")
+            if head_digest != anchor.epoch_digest:
+                raise ValueError("revocation_epoch_equivocation_at_pin")
+        else:
+            if len(chain) - 1 != head.epoch - anchor.epoch - 1:
+                raise ValueError("revocation_epoch_ancestry_not_contiguous")
+            if chain[0][0].prev_epoch_digest != anchor.epoch_digest:
+                raise ValueError("revocation_epoch_ancestry_prev_digest_mismatch")
+    elif chain[0][0].epoch == 0 and chain[0][0].prev_epoch_digest != bytes(32):
+        raise ValueError("revocation_epoch_genesis_prev_digest_nonzero")
+    return SbtRevocationPin(head.epoch, head_digest)

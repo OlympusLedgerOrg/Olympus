@@ -602,3 +602,64 @@ def test_revocation_epoch_shared_vector():
         proof=absence, openssl=openssl,
     )
     assert verdict.reason == "revocation_proof_for_other_credential"
+
+
+def test_revocation_epoch_archive_entry_pin():
+    """ADR-0052 published entries: strict shape refuses unconditionally;
+    the earned pin needs OpenSSL 3.5+ signature verification."""
+    from olympus_manifest.slh_dsa import (
+        SbtRevocationPin,
+        revocation_epoch_pin_from_archive_entry,
+    )
+
+    archive = json.loads(
+        VECTOR_PATH.with_name("revocation_epoch_archive_entry_v1.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    key = bytes.fromhex(archive["issuer_public_key_hex"])
+    genesis_pin = SbtRevocationPin(0, bytes.fromhex(archive["genesis_entry"]["epochDigest"]))
+
+    def refusal(entry, anchor, reason):
+        with pytest.raises(ValueError, match=reason):
+            revocation_epoch_pin_from_archive_entry(
+                key, entry, anchor, openssl="/nonexistent/openssl"
+            )
+
+    refusal({**archive["adjacent_entry"], "extra": True}, None, "unknown field")
+    refusal({**archive["adjacent_entry"], "epoch": "01"}, None, "malformed")
+    refusal(
+        {**archive["adjacent_entry"], "epochDigest": "00" * 32},
+        None,
+        "revocation_epoch_digest_mismatch",
+    )
+    refusal(
+        {**archive["gap_entry"], "ancestry": [archive["gap_entry"]["ancestry"][0]] * 33},
+        None,
+        "revocation_epoch_archive_ancestry_too_large",
+    )
+
+    openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
+    if not openssl:
+        pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
+    pin = revocation_epoch_pin_from_archive_entry(
+        key, archive["adjacent_entry"], genesis_pin, openssl=openssl
+    )
+    assert pin == SbtRevocationPin(
+        1, bytes.fromhex(archive["adjacent_entry"]["epochDigest"])
+    )
+    pin = revocation_epoch_pin_from_archive_entry(
+        key, archive["gap_entry"], genesis_pin, openssl=openssl
+    )
+    assert pin.epoch == 2
+    with pytest.raises(ValueError, match="revocation_epoch_equivocation_at_pin"):
+        revocation_epoch_pin_from_archive_entry(
+            key,
+            archive["adjacent_entry"],
+            SbtRevocationPin(1, bytes(32)),
+            openssl=openssl,
+        )
+    with pytest.raises(ValueError, match="revocation_epoch_ancestry_not_contiguous"):
+        revocation_epoch_pin_from_archive_entry(
+            key, {**archive["gap_entry"], "ancestry": []}, genesis_pin, openssl=openssl
+        )

@@ -410,6 +410,140 @@ function judgeSbtRevocation(trustedKey, commitId, epoch, keyId, signature, pin, 
   return malformed("revocation_proof_malformed");
 }
 
+const ARCHIVE_ENTRY_SCHEMA_V1 = "olympus-revocation-epoch-archive-entry/v1";
+const MAX_ARCHIVE_ANCESTRY = 32;
+const EPOCH_FIELDS = [
+  "epoch",
+  "prevEpochDigest",
+  "setRoot",
+  "revokedCount",
+  "issuedAtUnix",
+  "keyId",
+  "signature",
+  "epochDigest",
+];
+
+function archiveFail(reason) {
+  throw new Error(reason);
+}
+
+function archiveDecimal(value, min, max, what) {
+  if (typeof value !== "string" || !/^-?(0|[1-9][0-9]*)$/.test(value)) {
+    archiveFail(`revocation_epoch_archive_entry_malformed: ${what}`);
+  }
+  const parsed = BigInt(value);
+  if (parsed < min || parsed > max) {
+    archiveFail(`revocation_epoch_archive_entry_malformed: ${what}`);
+  }
+  return parsed;
+}
+
+function archiveHex(value, bytes, what) {
+  if (
+    typeof value !== "string" ||
+    value.length !== bytes * 2 ||
+    !/^[0-9a-f]+$/.test(value)
+  ) {
+    archiveFail(`revocation_epoch_archive_entry_malformed: ${what}`);
+  }
+  const out = new Uint8Array(bytes);
+  for (let i = 0; i < bytes; i++) out[i] = parseInt(value.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function archiveStatement(wire, what) {
+  if (!wire || typeof wire !== "object" || Array.isArray(wire)) {
+    archiveFail(`revocation_epoch_archive_entry_malformed: ${what}`);
+  }
+  for (const field of Object.keys(wire)) {
+    if (!EPOCH_FIELDS.includes(field) && !(what === "head" && ["schema", "ancestry"].includes(field))) {
+      archiveFail(`revocation_epoch_archive_entry_malformed: unknown field ${field}`);
+    }
+  }
+  for (const field of EPOCH_FIELDS) {
+    if (!(field in wire)) {
+      archiveFail(`revocation_epoch_archive_entry_malformed: missing ${field}`);
+    }
+  }
+  return {
+    epoch: archiveDecimal(wire.epoch, 0n, U64_MAX, `${what} epoch`),
+    prevEpochDigest: archiveHex(wire.prevEpochDigest, 32, `${what} prevEpochDigest`),
+    setRoot: archiveHex(wire.setRoot, 32, `${what} setRoot`),
+    revokedCount: archiveDecimal(wire.revokedCount, 0n, U64_MAX, `${what} revokedCount`),
+    issuedAtUnix: archiveDecimal(wire.issuedAtUnix, I64_MIN, I64_MAX, `${what} issuedAtUnix`),
+    keyId: archiveHex(wire.keyId, 32, `${what} keyId`),
+    signature: archiveHex(wire.signature, 29_792, `${what} signature`),
+    epochDigest: archiveHex(wire.epochDigest, 32, `${what} epochDigest`),
+  };
+}
+
+/**
+ * Verify one published revocation-epoch archive entry (ADR-0052) under the
+ * caller's pinned key and return the { epoch, epochDigest } pin it earns
+ * for judgeSbtRevocation. Every ancestry and head signature verifies and
+ * every stated digest recomputes before any pin is returned; with an
+ * `anchor` pin ({ epoch, epochDigest }) ancestry must be exactly the
+ * epochs strictly between anchor and head. Throws an Error naming the
+ * refusal reason. Takes the parsed JSON object; duplicate-key rejection
+ * is the strict text parser's job (the Rust CLI), not this mirror's.
+ */
+function revocationEpochPinFromArchiveEntry(trustedKey, entry, anchor = null) {
+  requireBytes(trustedKey, 64, "SLH-DSA-SHA2-256s public key");
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    archiveFail("revocation_epoch_archive_entry_malformed: entry");
+  }
+  if (entry.schema !== ARCHIVE_ENTRY_SCHEMA_V1) {
+    archiveFail("revocation_epoch_archive_entry_schema_unsupported");
+  }
+  if (!Array.isArray(entry.ancestry)) {
+    archiveFail("revocation_epoch_archive_entry_malformed: ancestry");
+  }
+  if (entry.ancestry.length > MAX_ARCHIVE_ANCESTRY) {
+    archiveFail("revocation_epoch_archive_ancestry_too_large");
+  }
+  const chain = entry.ancestry.map((wire, i) => archiveStatement(wire, `ancestry[${i}]`));
+  chain.push(archiveStatement(entry, "head"));
+  for (const statement of chain) {
+    const digest = sbtRevocationEpochMessage(statement.keyId, statement);
+    if (!bytesEqual(digest, statement.epochDigest)) {
+      archiveFail("revocation_epoch_digest_mismatch");
+    }
+    if (!verifySbtLeg(trustedKey, statement.keyId, statement.signature, digest, revocationEpochContext)) {
+      archiveFail("revocation_epoch_signature_invalid");
+    }
+  }
+  for (let i = 1; i < chain.length; i++) {
+    if (chain[i].epoch !== chain[i - 1].epoch + 1n) {
+      archiveFail("revocation_epoch_ancestry_not_contiguous");
+    }
+    if (!bytesEqual(chain[i].prevEpochDigest, chain[i - 1].epochDigest)) {
+      archiveFail("revocation_epoch_ancestry_prev_digest_mismatch");
+    }
+  }
+  const head = chain[chain.length - 1];
+  if (anchor) {
+    const anchorEpoch = BigInt(anchor.epoch);
+    requireBytes(anchor.epochDigest, 32, "anchor epochDigest");
+    if (head.epoch < anchorEpoch) archiveFail("revocation_epoch_rollback_below_pin");
+    if (head.epoch === anchorEpoch) {
+      if (chain.length !== 1) archiveFail("revocation_epoch_ancestry_not_contiguous");
+      if (!bytesEqual(head.epochDigest, anchor.epochDigest)) {
+        archiveFail("revocation_epoch_equivocation_at_pin");
+      }
+    } else {
+      if (BigInt(chain.length - 1) !== head.epoch - anchorEpoch - 1n) {
+        archiveFail("revocation_epoch_ancestry_not_contiguous");
+      }
+      if (!bytesEqual(chain[0].prevEpochDigest, anchor.epochDigest)) {
+        archiveFail("revocation_epoch_ancestry_prev_digest_mismatch");
+      }
+    }
+  } else if (head && chain[0].epoch === 0n && !chain[0].prevEpochDigest.every((b) => b === 0)) {
+    archiveFail("revocation_epoch_genesis_prev_digest_nonzero");
+  }
+  return { epoch: head.epoch, epochDigest: head.epochDigest };
+}
+
 const redactionKeyDomain = encoder.encode("OLY:REDACTION:PQ:KEY:V1");
 const redactionContext = encoder.encode("OLY:REDACTION:PQ:V1");
 
@@ -470,4 +604,5 @@ module.exports = {
   REVOCATION_SHARD_ID,
   sbtRevocationEpochMessage,
   judgeSbtRevocation,
+  revocationEpochPinFromArchiveEntry,
 };

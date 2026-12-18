@@ -8,7 +8,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { sbtRevocationEpochMessage, judgeSbtRevocation } = require("@olympus/verifier/slh-dsa");
+const {
+  sbtRevocationEpochMessage,
+  judgeSbtRevocation,
+  revocationEpochPinFromArchiveEntry,
+} = require("@olympus/verifier/slh-dsa");
 const v = require("../test_vectors/sbt_revocation_epoch_v1.json");
 
 const hex = (s) => Uint8Array.from(Buffer.from(s, "hex"));
@@ -136,6 +140,48 @@ assert.throws(
 assert.deepEqual(
   sbtRevocationEpochMessage(keyId, { ...epoch1, epoch: BigInt(epoch1.epoch) }),
   hex(v.epoch1.digest_hex),
+);
+
+// Published archive entries: the pin is earned only after every ancestry
+// and head signature verifies and the chain reaches the caller's anchor.
+const archive = require("../test_vectors/revocation_epoch_archive_entry_v1.json");
+const archiveKey = hex(archive.issuer_public_key_hex);
+const genesisPin = { epoch: 0n, epochDigest: hex(archive.genesis_entry.epochDigest) };
+let earned = revocationEpochPinFromArchiveEntry(archiveKey, archive.adjacent_entry, genesisPin);
+assert.equal(earned.epoch, 1n);
+assert.deepEqual(earned.epochDigest, hex(archive.adjacent_entry.epochDigest));
+earned = revocationEpochPinFromArchiveEntry(archiveKey, archive.gap_entry, genesisPin);
+assert.equal(earned.epoch, 2n);
+assert.deepEqual(earned.epochDigest, hex(archive.gap_entry.epochDigest));
+// The earned pin drives the judge: genesis replayed against it is rollback.
+assert.equal(
+  judgeSbtRevocation(key, liveId, genesis, keyId, hex(v.genesis.signature_hex), earned, absence)
+    .reason,
+  "revocation_epoch_rollback_below_pin",
+);
+const archiveRefusal = (entry, anchor, reason) =>
+  assert.throws(
+    () => revocationEpochPinFromArchiveEntry(archiveKey, entry, anchor),
+    new RegExp(reason),
+  );
+archiveRefusal(archive.adjacent_entry, { epoch: 1n, epochDigest: new Uint8Array(32) },
+  "revocation_epoch_equivocation_at_pin");
+archiveRefusal(archive.gap_entry, { epoch: 0n, epochDigest: new Uint8Array(32) },
+  "revocation_epoch_ancestry_prev_digest_mismatch");
+archiveRefusal({ ...archive.gap_entry, ancestry: [] }, genesisPin,
+  "revocation_epoch_ancestry_not_contiguous");
+archiveRefusal({ ...archive.adjacent_entry, extra: true }, null, "unknown field");
+archiveRefusal({ ...archive.adjacent_entry, epoch: "01" }, null,
+  "revocation_epoch_archive_entry_malformed");
+archiveRefusal({ ...archive.adjacent_entry, epochDigest: "00".repeat(32) }, null,
+  "revocation_epoch_digest_mismatch");
+const badSig = archive.adjacent_entry.signature.replace(/^../, (m) => (m === "00" ? "01" : "00"));
+archiveRefusal({ ...archive.adjacent_entry, signature: badSig }, null,
+  "revocation_epoch_signature_invalid");
+archiveRefusal(
+  { ...archive.gap_entry, ancestry: Array(33).fill(archive.gap_entry.ancestry[0]) },
+  null,
+  "revocation_epoch_archive_ancestry_too_large",
 );
 
 console.log("revocation epoch: all checks passed");
