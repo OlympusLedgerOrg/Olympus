@@ -317,7 +317,10 @@ no row and logs `checkpoint deferred`). Both are pre-existing properties, and
 PR3 adds no checkpoint trigger to hide them: the only producer today is the
 checkpoint cron (`anchoring/cron.rs`), and a route that forces one would be a
 new admin mutation with its own ADR-0036 signed-envelope registration —
-explicitly not part of this PR.
+explicitly not part of this PR. (Update, V8 audit: the checkpoint cron now
+retries unfinished parser-SMT commits each tick with the same write-once rules
+as ingest, so a transient failure no longer stalls a shard; a conflicting or
+unusable row still does, and is logged at error level with its shard.)
 
 **Cost.** A stack of small PRs, ~700–1,000 lines with tests in total — the repo's
 one-concern and crypto-PR rules forbid shipping this as one diff: (1) the

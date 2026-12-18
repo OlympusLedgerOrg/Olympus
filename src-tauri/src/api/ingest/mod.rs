@@ -41,6 +41,9 @@ pub(crate) mod snapshot_evidence;
 mod zk_bundle;
 
 use files::ingest_file;
+/// Retry parser-SMT commits a transient failure left unfinished; the anchor
+/// cron runs one batch per tick (V8 audit, shard checkpoint stall).
+pub use files::{backfill_pending_smt_commits, BackfillReport, BACKFILL_BATCH};
 use inclusion::get_record_inclusion;
 use proof_verify::{verify_proof_bundle, PROOF_VERIFY_BODY_LIMIT};
 use read::{get_record, verify_by_hash};

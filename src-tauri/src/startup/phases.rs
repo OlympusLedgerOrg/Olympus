@@ -320,6 +320,7 @@ pub(crate) async fn run_server_bringup(
             pool.clone(),
             app_state.anchoring.clone(),
             app_state.anchor_http.clone(),
+            app_state.ingest_provenance.clone(),
         )
     });
 

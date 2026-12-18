@@ -27,6 +27,8 @@ use olympus_tauri_lib::anchoring::own_checkpoint::{
     build_and_persist_for_shard, build_and_persist_pending, fetch_by_id, load_shard_leaves,
     shards_awaiting_checkpoint, PRE_BLAKE3_REASON,
 };
+use olympus_tauri_lib::api::ingest::{backfill_pending_smt_commits, BackfillReport};
+use olympus_tauri_lib::ingest_provenance::IngestProvenance;
 use olympus_tauri_lib::smt::{PersistentSmt, PgBackend};
 use olympus_tauri_lib::zk::snapshot::{record_leaf, snapshot_new_record, SNAPSHOT_SUITE_BLAKE3};
 
@@ -666,6 +668,118 @@ async fn every_shard_with_uncovered_records_awaits_a_checkpoint() {
             .await
             .unwrap();
     }
+}
+
+/// Run backfill passes until the walk reaches the end, summing the passes.
+async fn backfill_all(pool: &PgPool, provenance: &IngestProvenance) -> BackfillReport {
+    let mut total = BackfillReport::default();
+    let mut after: Option<String> = None;
+    for _ in 0..1_000 {
+        let pass = backfill_pending_smt_commits(pool, provenance, after.as_deref())
+            .await
+            .expect("backfill pass");
+        total.scanned += pass.scanned;
+        total.committed += pass.committed;
+        total.pending += pass.pending;
+        total.conflicts += pass.conflicts;
+        total.unusable += pass.unusable;
+        for shard in pass.stalled_shards {
+            if !total.stalled_shards.contains(&shard) {
+                total.stalled_shards.push(shard);
+            }
+        }
+        after = pass.next_after;
+        if after.is_none() {
+            return total;
+        }
+    }
+    panic!("backfill walk did not finish");
+}
+
+async fn smt_flags(pool: &PgPool, shard: &str) -> Vec<bool> {
+    sqlx::query_scalar(
+        "SELECT smt_committed FROM ingest_records WHERE shard_id = $1 ORDER BY snapshot_index",
+    )
+    .bind(shard)
+    .fetch_all(pool)
+    .await
+    .expect("read smt_committed flags")
+}
+
+async fn leaf(pool: &PgPool, key: &[u8; 32]) -> Option<(Vec<u8>, String)> {
+    sqlx::query_as("SELECT value_hash, parser_id FROM smt_leaves WHERE key = $1")
+        .bind(key.as_slice())
+        .fetch_optional(pool)
+        .await
+        .expect("read SMT leaf")
+}
+
+/// V8 audit, shard checkpoint stall: a parser-SMT commit that failed at
+/// ingest left its row unflagged and the shard deferred for good. The cron's
+/// backfill replays the commit with the same write-once rules as ingest, so
+/// the shard checkpoints again, and a conflicting leaf is reported, never
+/// overwritten.
+#[tokio::test]
+async fn backfill_unblocks_a_shard_stalled_by_a_failed_parser_smt_commit() {
+    let (pool, _pg, _shared_db) = open_pool().await;
+    // Unique per run, so a supplied database needs no cleanup between runs.
+    let shard = format!("backfill-{}", uuid::Uuid::new_v4().simple());
+    let key = checkpoint_pq_key::checkpoint_signing_key();
+    let provenance = IngestProvenance::default();
+
+    let leaves = insert_records(&pool, &shard, 3).await;
+    let entries = smt_entries(&shard, 4);
+    // Record 0 reached the tree but not the flag (a crash between the two);
+    // records 1 and 2 never reached the tree.
+    write_smt(&pool, &shard, &entries[..1]).await;
+    assert_eq!(smt_flags(&pool, &shard).await, vec![false; 3]);
+    assert!(
+        build_and_persist_for_shard(&pool, Some(&key), &shard)
+            .await
+            .unwrap()
+            .is_none(),
+        "the shard is deferred while its parser SMT is behind"
+    );
+
+    let report = backfill_all(&pool, &provenance).await;
+    assert!(report.committed >= 3, "{report:?}");
+    assert!(!report.stalled_shards.contains(&shard), "{report:?}");
+    assert_eq!(smt_flags(&pool, &shard).await, vec![true; 3]);
+    let (value, parser) = leaf(&pool, &entries[0].0).await.expect("leaf 0");
+    assert_eq!(value, entries[0].1, "an existing leaf is not rewritten");
+    assert_eq!(
+        parser, "test-parser",
+        "an existing leaf keeps its provenance"
+    );
+    for (key, value) in &entries[1..3] {
+        let (stored, parser) = leaf(&pool, key).await.expect("backfilled leaf");
+        assert_eq!(&stored, value);
+        assert_eq!(parser, provenance.parser_id);
+    }
+
+    let row = build_and_persist_for_shard(&pool, Some(&key), &shard)
+        .await
+        .expect("checkpoint")
+        .expect("the backfilled shard checkpoints again");
+    assert_eq!(row.tree_size, 3);
+
+    // Record 3's identity already holds other content: a conflict stays a
+    // conflict, the row stays unflagged and the shard is reported stalled.
+    extend_records(&pool, &shard, leaves, 4).await;
+    write_smt(&pool, &shard, &[(entries[3].0, [0xdd; 32])]).await;
+    let report = backfill_all(&pool, &provenance).await;
+    assert!(report.conflicts >= 1, "{report:?}");
+    assert!(report.stalled_shards.contains(&shard), "{report:?}");
+    assert_eq!(
+        smt_flags(&pool, &shard).await,
+        vec![true, true, true, false]
+    );
+    let (value, _) = leaf(&pool, &entries[3].0).await.expect("leaf 3");
+    assert_eq!(value, [0xdd; 32], "a conflicting leaf is never overwritten");
+    assert!(build_and_persist_for_shard(&pool, Some(&key), &shard)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 // ── Embedded Postgres boot (same pattern as tests/smt_pg_backend.rs) ──────────

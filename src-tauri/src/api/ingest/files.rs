@@ -14,4 +14,5 @@ mod parser_smt;
 mod route;
 mod snapshot;
 
+pub use parser_smt::{backfill_pending_smt_commits, BackfillReport, BACKFILL_BATCH};
 pub(super) use route::ingest_file;

@@ -268,6 +268,7 @@ async fn main() {
             pool.clone(),
             app_state.anchoring.clone(),
             app_state.anchor_http.clone(),
+            app_state.ingest_provenance.clone(),
         )
     });
     let _ots_upgrade_cron = app_state.pool.as_ref().map(|pool| {
