@@ -34,7 +34,7 @@ def test_refuses_a_tampered_blob():
 
 def test_refuses_committed_bytes_that_are_not_a_manifest():
     blob = b"{}"
-    with pytest.raises(BindingError, match="64-hex manifest_root"):
+    with pytest.raises(BindingError, match="64 lowercase hex"):
         bind_manifest(_proof(blob), blob)
 
 
@@ -50,3 +50,63 @@ def test_binds_fetched_evidence_by_its_contenthash():
     assert bind_manifest(evidence, blob) == ROOT
     with pytest.raises(BindingError, match="not the committed blob"):
         bind_manifest(evidence, blob + b"\n")
+
+
+# ── audit M6: strict JSON for the hash-committed blob ───────────────────────
+# The blob is committed by hash, so every runtime must read the same
+# manifest_root from the same bytes. Each blob below is genuinely
+# committed (the proof names its BLAKE3); only the parsing is at fault.
+# The positive control is test_binds_the_committed_blob above.
+
+
+@pytest.mark.parametrize(
+    "blob,reason",
+    [
+        # Two manifest_root keys: last-wins would return ROOT while
+        # the Rust serde parser refuses the duplicate field outright.
+        (
+            ('{"manifest_root":"' + "cd" * 32 + '","manifest_root":"' + ROOT + '"}').encode(),
+            'duplicate object key "manifest_root"',
+        ),
+        # Duplicate keys are refused at any depth, not just the root.
+        (
+            ('{"manifest_root":"' + ROOT + '","metadata":{"a":1,"a":2}}').encode(),
+            'duplicate object key "a"',
+        ),
+        # 64 characters is not a root: it must be lowercase hex.
+        (('{"manifest_root":"' + "zz" * 32 + '"}').encode(), "64 lowercase hex"),
+        (('{"manifest_root":"' + "AB" * 32 + '"}').encode(), "64 lowercase hex"),
+        (('{"manifest_root":"' + "ab" * 31 + '"}').encode(), "64 lowercase hex"),
+        # Non-JSON constants plain json.loads accepts.
+        (('{"manifest_root":"' + ROOT + '","x":NaN}').encode(), 'non-JSON constant "NaN"'),
+        (
+            ('{"manifest_root":"' + ROOT + '","x":Infinity}').encode(),
+            'non-JSON constant "Infinity"',
+        ),
+        (
+            ('{"manifest_root":"' + ROOT + '","x":-Infinity}').encode(),
+            'non-JSON constant "-Infinity"',
+        ),
+        # A float token that overflows to infinity is not finite either.
+        (('{"manifest_root":"' + ROOT + '","x":1e999}').encode(), "is not finite"),
+        # Lone-surrogate escapes, in a value and in a key.
+        (
+            ('{"manifest_root":"' + ROOT + '","x":"\\ud800"}').encode(),
+            "lone-surrogate",
+        ),
+        (
+            ('{"manifest_root":"' + ROOT + '","\\ud800":1}').encode(),
+            "lone-surrogate",
+        ),
+    ],
+)
+def test_refuses_non_strict_manifest_json(blob, reason):
+    with pytest.raises(BindingError, match=reason):
+        bind_manifest(_proof(blob), blob)
+
+
+def test_binds_manifest_with_valid_surrogate_pair_and_float():
+    # Positive control for the strictness above: a paired surrogate
+    # escape and a finite float are ordinary JSON and still bind.
+    blob = ('{"manifest_root":"' + ROOT + '","x":"\\ud83d\\ude00","y":1.5}').encode()
+    assert bind_manifest(_proof(blob), blob) == ROOT

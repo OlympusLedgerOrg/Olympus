@@ -37,6 +37,72 @@ fn superseded_schema_refusal_requires_a_unique_schema_key() {
 /// The witness pin a fixture case supplies, if any: an array of 128-hex
 /// trusted keys under `witness_pin` (or `witnesses` / `witness_keys`),
 /// or the pin-file shape `{"witnesses": [...]}`.
+#[test]
+fn superseded_bundle_duplicate_unknown_or_nested_keys_are_malformed() {
+    // JS `parseBundleJson` and Python `parse_bundle_json` refuse duplicate
+    // keys at any depth before the superseded-schema refusal, so the same
+    // bytes are MALFORMED there, not UNANCHORED. Duplicate unknown and
+    // nested keys must not slip past the schema probe here either.
+    for text in [
+        // Duplicate unknown top-level key (escaped spelling counts).
+        r#"{"schema":"olympus-checkpoint-bundle/v8","extra":1,"extr\u0061":2}"#,
+        // Duplicate nested key.
+        r#"{"schema":"olympus-checkpoint-bundle/v7","checkpoint":{"size":"5","size":"6"}}"#,
+        // Duplicate key inside an array element.
+        r#"{"schema":"olympus-checkpoint-bundle/v6","witness":{"approvals":[{"a":1,"a":2}]}}"#,
+    ] {
+        let error = verify_bundle_json(text, &[], None, WitnessOptions::default())
+            .expect_err("duplicate keys are malformed, not superseded");
+        assert!(matches!(&error, BundleError::Malformed(_)), "{error}");
+        assert!(error.to_string().contains("duplicate field"), "{error}");
+    }
+    // Positive control: unique keys still refuse by name as UNANCHORED.
+    let (verdict, _, witness) = verify_bundle_json(
+        r#"{"schema":"olympus-checkpoint-bundle/v8","checkpoint":{"size":"5"}}"#,
+        &[],
+        None,
+        WitnessOptions::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        verdict,
+        BundleVerdict::Unanchored {
+            reason: "superseded_schema_v8"
+        }
+    ));
+    assert_eq!(witness, "superseded");
+}
+
+#[test]
+fn out_of_domain_checkpoint_size_is_malformed_not_append_mismatch() {
+    // Named class for negative / over-u64 sizes is MALFORMED (shape fault
+    // at u64 decode), matching the JS/Python bundle parsers'
+    // `requireU64String` / `_u64_string`. `append:index_mismatch` is
+    // reserved for an in-domain size whose append index/path mismatches.
+    let raw = include_str!("../../test_vectors/checkpoint_bundle_v9_vectors.json");
+    let fixtures: serde_json::Value = serde_json::from_str(raw).unwrap();
+    let pinned = hex::decode(fixtures["pq_public_key"].as_str().unwrap()).unwrap();
+    let base = fixtures["cases"][0]["bundle"].clone();
+    for size in ["-1", "18446744073709551616"] {
+        let mut bundle = base.clone();
+        bundle["checkpoint"]["size"] = size.into();
+        let error = verify_bundle_json(
+            &serde_json::to_string(&bundle).unwrap(),
+            &pinned,
+            None,
+            WitnessOptions::default(),
+        )
+        .expect_err("out-of-domain size is malformed");
+        assert!(matches!(&error, BundleError::Malformed(_)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("checkpoint.size must be a canonical decimal string"),
+            "{error}"
+        );
+    }
+}
+
 fn case_witness_pin(case: &serde_json::Value) -> Option<Vec<[u8; 64]>> {
     let value = ["witness_pin", "witnesses", "witness_keys"]
         .iter()

@@ -8,7 +8,7 @@ fn rk(b: u8) -> [u8; 32] {
 fn unknown_fields_are_rejected_on_proof_surfaces() {
     // Audit L6 (dataset proof surface): existence/non-existence proofs are
     // deny_unknown_fields. Through the untagged Proof enum the rejection
-    // reason is the generic variant mismatch, so assert refusal itself;
+    // reason is the generic variant mismatch; the concrete types name the field.
     // the unmutated JSON is the positive control.
     let zero = serde_json::json!(vec![0u8; 32]);
     for (mut value, is_existence) in [
@@ -28,7 +28,11 @@ fn unknown_fields_are_rejected_on_proof_surfaces() {
         let parsed: Proof = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(matches!(parsed, Proof::Existence(_)), is_existence);
         value["extra"] = serde_json::json!(1);
-        assert!(serde_json::from_value::<Proof>(value.clone()).is_err());
+        let err = serde_json::from_value::<Proof>(value.clone()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "data did not match any variant of untagged enum Proof"
+        );
         if is_existence {
             let err = serde_json::from_value::<ExistenceProof>(value).unwrap_err();
             assert!(err.to_string().contains("unknown field `extra`"), "{err}");

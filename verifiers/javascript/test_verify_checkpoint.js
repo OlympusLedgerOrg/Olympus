@@ -369,7 +369,7 @@ function cliRaw(text) {
     return { status: 0 };
   } catch (e) {
     if (typeof e.status !== "number") throw e;
-    return { status: e.status, err: e.stderr.toString() };
+    return { status: e.status, out: e.stdout.toString(), err: e.stderr.toString() };
   }
 }
 const bundleText = JSON.stringify(bundle);
@@ -416,6 +416,21 @@ const dupSize = cliRaw(
 assert.equal(dupSize.status, 2);
 assert.match(dupSize.err, /MALFORMED: duplicate JSON object key "size"/);
 console.log("PASS  duplicate nested size key refused as malformed");
+const legacy = cliRaw(
+  String.raw`{"schema":"olympus-checkpoint-bundle/v8","extra":"\ud83d\ude00","number":1e10}`,
+);
+assert.equal(legacy.status, 3);
+assert.match(legacy.out, /superseded schema .* refused by name/);
+for (const [field, reason] of [
+  [String.raw`"\ud800":null`, /lone-surrogate string escape/],
+  [String.raw`"extra":"\udc00"`, /lone-surrogate string escape/],
+  ['"number":1e999', /number is not finite/],
+]) {
+  const malformedLegacy = cliRaw(`{"schema":"olympus-checkpoint-bundle/v8",${field}}`);
+  assert.equal(malformedLegacy.status, 2);
+  assert.match(malformedLegacy.err, reason);
+}
+console.log("PASS  lexical JSON errors are malformed before superseded-schema refusal");
 assert.throws(
   () => parseBundleJson('{"a":[{"b":1,"b":2}]}'),
   (e) => e instanceof MalformedBundle && e.message.includes('duplicate JSON object key "b"'),

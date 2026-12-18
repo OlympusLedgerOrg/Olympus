@@ -537,8 +537,15 @@ const SMT_EMPTY_LEAF_HEX = toHex(SMT_EMPTY_LEAF);
  * - Object keys are sorted by UTF-16 code units (native JS sort).
  * - Strings are NFC-normalized before encoding.
  * - Non-ASCII characters are emitted as raw UTF-8, not ``\uXXXX`` escapes.
- * - ``null``, ``true``, ``false``, integers, and arrays are handled
+ * - ``null``, ``true``, ``false``, safe integers, and arrays are handled
  *   identically to the Rust encoder.
+ * - Only JSON-shaped values are accepted (audit M7): unsafe integers,
+ *   non-plain objects (``Date``, ``Map``, class instances, typed arrays,
+ *   boxed primitives, …), lone surrogates in string values or object keys,
+ *   symbol-keyed or non-enumerable properties, extra properties on arrays,
+ *   and sparse-array holes all reject instead of silently colliding with a
+ *   different document's encoding. Plain objects must have
+ *   ``Object.prototype`` or a null prototype.
  *
  * **⚠ NON-AUTHORITATIVE FOR THE NUMBER DOMAIN (audit M-1).**
  * The authoritative canonicalizer is the Rust ``olympus_crypto::canonical``
@@ -549,10 +556,15 @@ const SMT_EMPTY_LEAF_HEX = toHex(SMT_EMPTY_LEAF);
  * through a double — integers beyond 2^53, high-precision decimals, or literals
  * whose shortest-double form differs from their exact-decimal normal form — it
  * can produce different canonical bytes (hence a different BLAKE3 commitment)
- * than the Rust producer. **Do not use this function to derive or re-derive a
+ * than the Rust producer. Unsafe integers (integer-valued doubles beyond
+ * ``Number.MAX_SAFE_INTEGER``) now reject outright rather than colliding, but
+ * that cannot recover precision already lost before this function runs: a
+ * high-precision decimal parsed via ``JSON.parse`` can collapse onto a
+ * neighbouring value at the parse stage, before the encoder ever sees it.
+ * **Do not use this function to derive or re-derive a
  * ledger/SBT commitment from a raw document; consume the Rust-produced
  * pre-canonicalized bytes instead.** It remains safe for structural/string
- * canonicalization and for the integer-only fixtures in the conformance suite,
+ * canonicalization and for the safe-integer fixtures in the conformance suite,
  * which the cross-language test pins byte-for-byte. Closing the gap fully
  * requires porting the exact-decimal token-stream algorithm into JS (tracked).
  *
@@ -562,20 +574,66 @@ const SMT_EMPTY_LEAF_HEX = toHex(SMT_EMPTY_LEAF);
  * non-integer numbers. JavaScript has no separate ``Decimal`` type, so this
  * encoder accepts JS ``number`` values (finite only). ``NaN`` and ``±Infinity``
  * are rejected with an error, matching Python's rejection of ``float('nan')``
- * and ``float('inf')``.  All positive test vectors were generated from the
- * Python encoder using ``Decimal`` inputs, so round-trip output is
- * byte-identical for all vectors in ``canonicalizer_vectors.tsv``.
+ * and ``float('inf')``, and unsafe integers reject as described above.  All
+ * positive test vectors were generated from the Python encoder using
+ * ``Decimal`` inputs; round-trip output is byte-identical for every vector in
+ * ``canonicalizer_vectors.tsv`` except the vectors carrying an unsafe integer
+ * (``1e20``), which this encoder now rejects by design.
  *
- * @param {*} val - Value to encode. Must be null, boolean, finite number,
- *   string, Array, or plain Object. Other types throw TypeError.
+ * @param {*} val - Value to encode. Must be null, boolean, finite number
+ *   (safe integer if integer-valued), string, Array, or plain Object.
+ *   Other types throw TypeError.
  * @returns {string} Canonical JSON string.
- * @throws {Error} If val contains NaN, Infinity, or an unsupported type.
+ * @throws {Error} If val contains NaN, Infinity, an unsafe integer, a lone
+ *   surrogate, a non-plain object, symbol-keyed/non-enumerable/extra
+ *   properties, a sparse-array hole, or an unsupported type.
  */
 // Maximum nesting depth — matches src/canonical.rs MAX_DEPTH (64).
 const _CANONICAL_JSON_MAX_DEPTH = 64;
 
 function canonicalJsonEncode(val) {
   return _canonicalJsonEncodeInner(val, 0);
+}
+
+// Reject lone (unpaired) UTF-16 surrogates — they produce malformed JSON and
+// distinct lone-surrogate strings would collide once encoded as UTF-8.
+// ``context`` names where the string appeared ("string" / "object key") so the
+// rejection reason is unambiguous.
+function _assertNoLoneSurrogates(s, context) {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      // charCodeAt past the end is NaN, and every NaN comparison is false —
+      // a trailing lone high surrogate must be checked by bounds, not range.
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : NaN;
+      if (!(next >= 0xdc00 && next <= 0xdfff))
+        throw new Error(
+          "canonicalJsonEncode: lone high surrogate in " + context + " at index " + i,
+        );
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      throw new Error("canonicalJsonEncode: lone low surrogate in " + context + " at index " + i);
+    }
+  }
+}
+
+// Symbol-keyed and non-enumerable own properties carry data the canonical
+// form cannot represent; dropping them silently would collide distinct
+// documents, so reject. ``exempt`` names own properties that are part of the
+// container itself (an array's ``length``).
+function _assertNoHiddenProperties(val, exempt) {
+  if (Object.getOwnPropertySymbols(val).length > 0) {
+    throw new Error("canonicalJsonEncode: symbol-keyed properties are not allowed");
+  }
+  for (const name of Object.getOwnPropertyNames(val)) {
+    if (exempt !== undefined && exempt.has(name)) continue;
+    const descriptor = Object.getOwnPropertyDescriptor(val, name);
+    if (descriptor !== undefined && !descriptor.enumerable) {
+      throw new Error(
+        "canonicalJsonEncode: non-enumerable property is not allowed: " + JSON.stringify(name),
+      );
+    }
+  }
 }
 
 function _canonicalJsonEncodeInner(val, depth) {
@@ -594,41 +652,70 @@ function _canonicalJsonEncodeInner(val, depth) {
       const description = Number.isNaN(val) ? "NaN" : val > 0 ? "Infinity" : "-Infinity";
       throw new Error("canonicalJsonEncode: non-finite number not allowed: " + description);
     }
+    // An integer-valued double beyond MAX_SAFE_INTEGER has already lost the
+    // distinction between neighbouring integers (9007199254740992 and the
+    // literal 9007199254740993 are the same double), so encoding it would
+    // collide distinct documents. The Rust encoder keeps such integers exact;
+    // this encoder cannot, so it rejects them instead (audit M7).
+    if (Number.isInteger(val) && !Number.isSafeInteger(val)) {
+      throw new Error("canonicalJsonEncode: unsafe integer not allowed: " + JSON.stringify(val));
+    }
     return JSON.stringify(val);
   }
   if (typeof val === "string") {
     const s = val.normalize("NFC");
-    // Reject lone (unpaired) UTF-16 surrogates — they produce malformed JSON.
-    for (let i = 0; i < s.length; i++) {
-      const c = s.charCodeAt(i);
-      if (c >= 0xd800 && c <= 0xdbff) {
-        const next = s.charCodeAt(i + 1);
-        if (next < 0xdc00 || next > 0xdfff)
-          throw new Error("canonicalJsonEncode: lone high surrogate at index " + i);
-        i++;
-      } else if (c >= 0xdc00 && c <= 0xdfff) {
-        throw new Error("canonicalJsonEncode: lone low surrogate at index " + i);
-      }
-    }
+    _assertNoLoneSurrogates(s, "string");
     return JSON.stringify(s);
   }
   if (Array.isArray(val)) {
-    return (
-      "[" +
-      val
-        .map(function (v) {
-          return _canonicalJsonEncodeInner(v, depth + 1);
-        })
-        .join(",") +
-      "]"
-    );
+    // An Array subclass instance can carry state (private fields, methods)
+    // the canonical form cannot represent; only plain arrays encode.
+    if (Object.getPrototypeOf(val) !== Array.prototype) {
+      throw new TypeError("canonicalJsonEncode: non-plain array not allowed");
+    }
+    _assertNoHiddenProperties(val, new Set(["length"]));
+    // Extra (non-index) properties would be dropped silently, colliding
+    // e.g. [1] with [1] carrying an own "extra" property.
+    for (const name of Object.getOwnPropertyNames(val)) {
+      if (name === "length") continue;
+      const isIndex =
+        /^(0|[1-9][0-9]*)$/.test(name) && Number(name) < val.length && Number(name) < 4294967295;
+      if (!isIndex) {
+        throw new Error(
+          "canonicalJsonEncode: extra array property is not allowed: " + JSON.stringify(name),
+        );
+      }
+    }
+    const items = [];
+    for (let i = 0; i < val.length; i++) {
+      // A hole has no JSON value; Array.prototype.map would skip it and emit
+      // invalid JSON ("[1,,3]") or collide "[,]" with "[]".
+      if (!Object.prototype.hasOwnProperty.call(val, i)) {
+        throw new Error("canonicalJsonEncode: sparse array hole at index " + i);
+      }
+      items.push(_canonicalJsonEncodeInner(val[i], depth + 1));
+    }
+    return "[" + items.join(",") + "]";
   }
   if (typeof val === "object") {
+    // Only plain objects encode. Date/Map/Set/RegExp/Promise/Error, boxed
+    // primitives, typed arrays, and class instances carry state outside
+    // their own enumerable properties and would collide with "{}" or with a
+    // plain object holding the same own properties.
+    const proto = Object.getPrototypeOf(val);
+    if (proto !== Object.prototype && proto !== null) {
+      const tag = Object.prototype.toString.call(val).slice(8, -1);
+      throw new TypeError("canonicalJsonEncode: non-plain object not allowed: " + tag);
+    }
+    _assertNoHiddenProperties(val, undefined);
     // NFC-normalise keys first, then sort by normalised form (UTF-16 code-unit
     // order, which is JS default string sort). Sorting on the raw key before
     // normalising would diverge from src/canonical.rs for supplementary-plane
     // characters whose NFC form changes their sort position.
     const nfcPairs = Object.keys(val).map(function (k) {
+      // Keys get the same lone-surrogate rejection as string values; NFC
+      // normalization leaves a lone surrogate untouched, so check the raw key.
+      _assertNoLoneSurrogates(k, "object key");
       return { raw: k, nfc: k.normalize("NFC") };
     });
     nfcPairs.sort(function (a, b) {
