@@ -283,6 +283,8 @@ migration-only.
 | `trust_transition_candidates`  | `SELECT`, `INSERT`             |
 | `trust_candidate_events`       | `SELECT`, `INSERT`             |
 | `trust_accepted_transitions`   | `SELECT`, `INSERT`             |
+| `sbt_revocation_epochs`        | `SELECT`, `INSERT`             |
+| `sbt_revocation_records`       | `SELECT`, `INSERT`             |
 | `_sqlx_migrations`             | —                              |
 
 There is no table-wide runtime `UPDATE`, `TRUNCATE`, `REFERENCES`, or `TRIGGER`

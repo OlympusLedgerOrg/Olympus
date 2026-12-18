@@ -48,6 +48,10 @@ pub(crate) fn set_desktop_app_data_dir(path: PathBuf) {
     }
 }
 
+pub(crate) fn desktop_app_data_dir() -> Option<PathBuf> {
+    DESKTOP_APP_DATA_DIR.get().cloned()
+}
+
 fn desktop_keys_dir() -> Option<PathBuf> {
     DESKTOP_APP_DATA_DIR.get().map(|dir| dir.join("keys"))
 }

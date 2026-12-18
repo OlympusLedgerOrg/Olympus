@@ -150,6 +150,18 @@ pub(super) struct VerifyResponse {
     /// exactly one is set or the signature does not verify.
     revoked_signature_valid: Option<bool>,
     is_revoked: bool,
+    /// ADR-0052 anchored revocation verdict: `NOT_REVOKED_AS_OF` /
+    /// `REVOKED` naming `revocation_epoch` + `revocation_set_root`, or
+    /// `UNANCHORED` / `MALFORMED` with `revocation_reason`. `valid`
+    /// requires `NOT_REVOKED_AS_OF`; clearing the row columns cannot
+    /// produce it.
+    revocation_verdict: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revocation_epoch: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revocation_set_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revocation_reason: Option<&'static str>,
     /// `Some(true)` iff the signed `details.expires_at` (unix seconds) has
     /// passed — or is malformed, which fails closed. `Some(false)` when the
     /// expiry is present and still in the future. `None` when the credential
@@ -331,7 +343,51 @@ async fn verify_credential_inner(
     //    columns is a rollback to the genuine pre-revocation state,
     //    which no row-local signature can distinguish — that needs an
     //    external monotonic anchor (see the M8 residual note).
-    let is_revoked = row.revoked_at.is_some() || row.revoked_pq_signature.is_some();
+    // ADR-0052: anchored state judges alongside the columns. Ensure
+    // genesis/import when this node holds the authority key; without it
+    // a missing epoch is UNANCHORED and `valid` fails closed.
+    if let Some(key) = state.credential_pq_key.as_ref() {
+        if let Err(e) = super::revocation_epoch::ensure_revocation_epochs(pool, key).await {
+            tracing::warn!("revocation epochs ensure: {e}");
+        }
+    }
+    let commit_bytes =
+        crate::anchoring::checkpoint_pq::decode_hex::<32>(&row.commit_id, "commit_id")
+            .unwrap_or([0u8; 32]);
+    let revocation = super::revocation_epoch::judge_credential(pool, &commit_bytes)
+        .await
+        .unwrap_or(
+            olympus_crypto::revocation_epoch::RevocationVerdict::Unanchored {
+                reason: "revocation_epoch_missing",
+            },
+        );
+    let (revocation_verdict, revocation_epoch, revocation_set_root, revocation_reason) =
+        match &revocation {
+            olympus_crypto::revocation_epoch::RevocationVerdict::NotRevokedAsOf {
+                epoch,
+                set_root,
+            } => (
+                "NOT_REVOKED_AS_OF",
+                Some(*epoch),
+                Some(hex::encode(set_root)),
+                None,
+            ),
+            olympus_crypto::revocation_epoch::RevocationVerdict::Revoked { epoch, set_root } => {
+                ("REVOKED", Some(*epoch), Some(hex::encode(set_root)), None)
+            }
+            olympus_crypto::revocation_epoch::RevocationVerdict::Unanchored { reason } => {
+                ("UNANCHORED", None, None, Some(*reason))
+            }
+            olympus_crypto::revocation_epoch::RevocationVerdict::Malformed { reason } => {
+                ("MALFORMED", None, None, Some(*reason))
+            }
+        };
+    let anchored_not_revoked = matches!(
+        revocation,
+        olympus_crypto::revocation_epoch::RevocationVerdict::NotRevokedAsOf { .. }
+    );
+    let is_revoked =
+        row.revoked_at.is_some() || row.revoked_pq_signature.is_some() || !anchored_not_revoked;
     let revoked_signature_valid = is_revoked.then(|| match (row.revoked_at, policy.as_ref()) {
         (Some(revoked_at), Ok(policy)) => super::pq::verify(
             &row.commit_id,
@@ -431,6 +487,10 @@ async fn verify_credential_inner(
         policy_rejection,
         revoked_signature_valid,
         is_revoked,
+        revocation_verdict,
+        revocation_epoch,
+        revocation_set_root,
+        revocation_reason,
         expired,
         commitment_opens,
         retired,

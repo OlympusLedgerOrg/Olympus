@@ -88,6 +88,17 @@ pub async fn run(pool: &PgPool) -> Option<BootstrapResult> {
             if let Err(e) = ensure_system_sbt(pool, pq_key).await {
                 tracing::warn!("bootstrap: SBT mint: {e}");
             }
+            // ADR-0052: genesis epoch + import of pre-epoch revocations.
+            // Failure leaves enforcement fail-closed (UNANCHORED), never
+            // silently not-revoked.
+            if let Some(key) = credential_pq_key.as_ref() {
+                if let Err(e) =
+                    crate::api::credentials::revocation_epoch::ensure_revocation_epochs(pool, key)
+                        .await
+                {
+                    tracing::warn!("bootstrap: revocation epochs: {e}");
+                }
+            }
         }
         None => tracing::warn!(
             "bootstrap: no SLH-DSA credential key ({}), so no authority SBT is minted \

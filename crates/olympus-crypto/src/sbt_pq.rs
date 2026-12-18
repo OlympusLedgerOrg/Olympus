@@ -264,7 +264,7 @@ pub fn sbt_quorum_v3_message(
     Ok(*hasher.finalize().as_bytes())
 }
 
-fn sign(
+pub(crate) fn sign_statement(
     key: &SlhDsaSigningKey,
     domain: &[u8],
     message: impl FnOnce(&[u8; 32]) -> Result<[u8; 32], SbtQuorumV3Error>,
@@ -289,7 +289,7 @@ pub enum SbtPqSigningError {
     Signing(#[from] SlhDsaSigningError),
 }
 
-fn verify(
+pub(crate) fn verify_statement(
     trusted_public_key: &[u8],
     domain: &[u8],
     message: impl FnOnce(&[u8; 32]) -> Result<[u8; 32], SbtQuorumV3Error>,
@@ -323,7 +323,7 @@ pub fn sign_sbt_issue(
     policy: &SbtQuorumPolicy,
     randomizer: &[u8; 32],
 ) -> Result<SbtPqSignature, SbtPqSigningError> {
-    sign(
+    sign_statement(
         key,
         SBT_PQ_ISSUE_DOMAIN_V2,
         |key_id| sbt_pq_issue_message(SBT_PQ_SUITE, key_id, commit_id, policy),
@@ -341,7 +341,7 @@ pub fn verify_sbt_issue(
     policy: &SbtQuorumPolicy,
     signed: &SbtPqSignature,
 ) -> Result<(), SbtPqVerificationError> {
-    verify(
+    verify_statement(
         trusted_public_key,
         SBT_PQ_ISSUE_DOMAIN_V2,
         |key_id| sbt_pq_issue_message(SBT_PQ_SUITE, key_id, commit_id, policy),
@@ -358,7 +358,7 @@ pub fn sign_sbt_revoke(
     policy: &SbtQuorumPolicy,
     randomizer: &[u8; 32],
 ) -> Result<SbtPqSignature, SbtPqSigningError> {
-    sign(
+    sign_statement(
         key,
         SBT_PQ_REVOKE_DOMAIN_V2,
         |key_id| sbt_pq_revoke_message(SBT_PQ_SUITE, key_id, commit_id, revoked_at_unix, policy),
@@ -375,7 +375,7 @@ pub fn verify_sbt_revoke(
     policy: &SbtQuorumPolicy,
     signed: &SbtPqSignature,
 ) -> Result<(), SbtPqVerificationError> {
-    verify(
+    verify_statement(
         trusted_public_key,
         SBT_PQ_REVOKE_DOMAIN_V2,
         |key_id| sbt_pq_revoke_message(SBT_PQ_SUITE, key_id, commit_id, revoked_at_unix, policy),
@@ -393,7 +393,7 @@ pub fn sign_sbt_quorum_v3(
     randomizer: &[u8; 32],
 ) -> Result<SbtPqSignature, SbtQuorumV3SigningError> {
     let message = sbt_quorum_v3_message(claim_id, threshold, roster)?;
-    sign(key, SBT_QUORUM_V3_DOMAIN, |_| Ok(message), randomizer).map_err(|e| match e {
+    sign_statement(key, SBT_QUORUM_V3_DOMAIN, |_| Ok(message), randomizer).map_err(|e| match e {
         SbtPqSigningError::Signing(e) => SbtQuorumV3SigningError::Signing(e),
         SbtPqSigningError::Policy(e) => SbtQuorumV3SigningError::Quorum(e),
     })
@@ -469,7 +469,7 @@ fn count_quorum_approvals(
         if counted.contains(member) {
             continue;
         }
-        if verify(member, SBT_QUORUM_V3_DOMAIN, |_| Ok(message), approval).is_ok() {
+        if verify_statement(member, SBT_QUORUM_V3_DOMAIN, |_| Ok(message), approval).is_ok() {
             counted.insert(*member);
         }
     }

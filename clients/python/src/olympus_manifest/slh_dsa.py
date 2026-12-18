@@ -510,3 +510,139 @@ def verify_ed25519(
     raise OpenSSLVerificationError(
         f"OpenSSL could not verify Ed25519 (exit {result.returncode})."
     )
+
+
+# ADR-0052: issuer-signed monotonic revocation epochs. "Not revoked" is an
+# anchored absence claim against the epoch's signed SMT set root; verdicts
+# name the epoch/root and are never plain VALID.
+_REVOCATION_EPOCH_CONTEXT = b"OLY:SBT:REVOCATION-EPOCH:V1"
+REVOCATION_SHARD_ID = "sbt-revocations"
+_REVOCATION_LEAF_PARSER_ID = "olympus-revocation-epoch-v1"
+_REVOCATION_LEAF_PARSER_VERSION = "v1"
+_REVOCATION_LEAF_MODEL_HASH = "none"
+
+
+@dataclass(frozen=True)
+class SbtRevocationEpoch:
+    epoch: int
+    prev_epoch_digest: bytes
+    set_root: bytes
+    revoked_count: int
+    issued_at_unix: int
+
+
+@dataclass(frozen=True)
+class SbtRevocationPin:
+    """Newest epoch the caller has retained; rollback below it refuses."""
+
+    epoch: int
+    epoch_digest: bytes
+
+
+@dataclass(frozen=True)
+class SbtRevocationVerdict:
+    verdict: str  # NOT_REVOKED_AS_OF | REVOKED | UNANCHORED | MALFORMED
+    epoch: Optional[int]
+    set_root: Optional[bytes]
+    reason: Optional[str]
+
+
+def sbt_revocation_epoch_message(key_id: bytes, epoch: SbtRevocationEpoch) -> bytes:
+    """ADR-0052 epoch statement digest (see module comment)."""
+    _require(key_id, 32, "Key ID")
+    _require(epoch.prev_epoch_digest, 32, "prev_epoch_digest")
+    _require(epoch.set_root, 32, "set_root")
+    return blake3(
+        _REVOCATION_EPOCH_CONTEXT
+        + _SUITE_LP
+        + key_id
+        + epoch.epoch.to_bytes(8, "big")
+        + epoch.prev_epoch_digest
+        + epoch.set_root
+        + epoch.revoked_count.to_bytes(8, "big")
+        + epoch.issued_at_unix.to_bytes(8, "big", signed=True)
+    ).digest()
+
+
+def judge_sbt_revocation(
+    public_key: bytes,
+    key_id: bytes,
+    signature: Optional[bytes],
+    *,
+    commit_id: bytes,
+    epoch: Optional[SbtRevocationEpoch],
+    pin: Optional[SbtRevocationPin],
+    proof: Optional[dict],
+    openssl: Union[str, Path],
+) -> SbtRevocationVerdict:
+    """Judge a credential against a signed revocation epoch (ADR-0052).
+
+    ``public_key`` is the caller's pinned authority key. Missing epoch or
+    proof is UNANCHORED, never not-revoked; rollback below ``pin`` and
+    equivocation at ``pin`` refuse by name. ``proof`` uses the SMT dict
+    shape (``kind``/``key``/``siblings`` plus leaf provenance for
+    existence) with byte values.
+    """
+    from . import hashing, smt
+
+    _require(commit_id, 32, "commit_id")
+    if epoch is None or signature is None:
+        return SbtRevocationVerdict("UNANCHORED", None, None, "revocation_epoch_missing")
+    _require(key_id, 32, "Key ID")
+    _require(signature, 29_792, "SLH-DSA-SHA2-256s signature")
+    digest = sbt_revocation_epoch_message(key_id, epoch)
+    if sbt_pq_key_id(public_key) != key_id or not verify_slh_dsa_sha2_256s(
+        public_key, digest, signature, _REVOCATION_EPOCH_CONTEXT, openssl=openssl
+    ):
+        return SbtRevocationVerdict(
+            "MALFORMED", None, None, "revocation_epoch_signature_invalid"
+        )
+    if pin is not None:
+        if epoch.epoch < pin.epoch:
+            return SbtRevocationVerdict(
+                "UNANCHORED", None, None, "revocation_epoch_rollback_below_pin"
+            )
+        if epoch.epoch == pin.epoch and digest != pin.epoch_digest:
+            return SbtRevocationVerdict(
+                "MALFORMED", None, None, "revocation_epoch_equivocation_at_pin"
+            )
+    if proof is None:
+        return SbtRevocationVerdict(
+            "UNANCHORED", None, None, "revocation_absence_proof_missing"
+        )
+    expected_key = hashing.shard_record_key(REVOCATION_SHARD_ID, commit_id)
+    if proof.get("key") != expected_key:
+        return SbtRevocationVerdict(
+            "MALFORMED", None, None, "revocation_proof_for_other_credential"
+        )
+    kind = proof.get("kind")
+    if kind == "existence":
+        if (
+            proof.get("shard_id") != REVOCATION_SHARD_ID
+            or proof.get("parser_id") != _REVOCATION_LEAF_PARSER_ID
+            or proof.get("canonical_parser_version") != _REVOCATION_LEAF_PARSER_VERSION
+            or proof.get("model_hash") != _REVOCATION_LEAF_MODEL_HASH
+        ):
+            return SbtRevocationVerdict(
+                "MALFORMED", None, None, "revocation_proof_malformed"
+            )
+        fields = {k: proof[k] for k in proof if k != "kind"}
+        if not smt.verify_existence_against_shard_root(
+            fields, REVOCATION_SHARD_ID, epoch.set_root
+        ):
+            return SbtRevocationVerdict(
+                "MALFORMED", None, None, "revocation_proof_root_mismatch"
+            )
+        return SbtRevocationVerdict("REVOKED", epoch.epoch, epoch.set_root, None)
+    if kind == "non_existence":
+        fields = {k: proof[k] for k in proof if k != "kind"}
+        if not smt.verify_nonexistence_against_shard_root(
+            fields, REVOCATION_SHARD_ID, epoch.set_root
+        ):
+            return SbtRevocationVerdict(
+                "MALFORMED", None, None, "revocation_proof_root_mismatch"
+            )
+        return SbtRevocationVerdict(
+            "NOT_REVOKED_AS_OF", epoch.epoch, epoch.set_root, None
+        )
+    return SbtRevocationVerdict("MALFORMED", None, None, "revocation_proof_malformed")
