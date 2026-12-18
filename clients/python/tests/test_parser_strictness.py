@@ -13,6 +13,7 @@ a bare ``struct.error``.
 import copy
 import json
 import pathlib
+import re
 
 import pytest
 
@@ -88,6 +89,17 @@ def test_unknown_smt_proof_field_is_malformed():
     _assert_malformed(bundle, "unknown smt_proof field(s): evil")
 
 
+@pytest.mark.parametrize("target", ["bundle", "smt_proof"])
+@pytest.mark.parametrize("unknown_string_key", [False, True])
+def test_non_string_proof_object_key_is_malformed(target, unknown_string_key):
+    bundle = _inclusion()
+    obj = bundle if target == "bundle" else bundle["smt_proof"]
+    if unknown_string_key:
+        obj["extra"] = 1
+    obj[42] = 1
+    _assert_malformed(bundle, f"{target} keys must be strings")
+
+
 def test_missing_smt_proof_field_is_malformed_not_smt_invalid():
     bundle = _inclusion()
     del bundle["smt_proof"]["parser_id"]
@@ -100,9 +112,10 @@ def test_exclusion_with_provenance_field_is_malformed():
     _assert_malformed(bundle, "unexpected parser_id")
 
 
-def test_exclusion_with_stated_content_hash_is_malformed():
+@pytest.mark.parametrize("content_hash", ["11" * 32, None, False])
+def test_exclusion_with_invalid_content_hash_is_malformed(content_hash):
     bundle = _exclusion()
-    bundle["content_hash"] = "11" * 32
+    bundle["content_hash"] = content_hash
     _assert_malformed(bundle, "content_hash must be absent or empty")
 
 
@@ -111,6 +124,8 @@ def test_exclusion_with_empty_content_hash_still_verifies():
     # but its default empty string is the same statement.
     bundle = _exclusion()
     bundle["content_hash"] = ""
+    assert verify(bundle, ROOT) is Verdict.VALID
+    del bundle["content_hash"]
     assert verify(bundle, ROOT) is Verdict.VALID
 
 
@@ -158,26 +173,26 @@ def test_int_sibling_does_not_alias_to_zero_bytes():
 
 
 @pytest.mark.parametrize(
-    "bad",
+    "bad,error,reason",
     [
-        32,  # int -> zero bytes under bytes(v)
-        0,
-        True,  # bool -> one zero byte
-        "AB" * 32,  # uppercase hex
-        "ab cd",  # hex whitespace
-        " ab",
-        "abc",  # odd-length hex
-        [True] * 32,  # booleans are not bytes
-        [256],
-        [-1],
-        [1.0],
-        None,
-        1.5,
-        {"0": 1},
+        (32, TypeError, "expected byte array, lowercase hex, or bytes, got int"),
+        (0, TypeError, "expected byte array, lowercase hex, or bytes, got int"),
+        (True, TypeError, "expected byte array, lowercase hex, or bytes, got bool"),
+        ("AB" * 32, ValueError, "expected even-length lowercase hex"),
+        ("ab cd", ValueError, "expected even-length lowercase hex"),
+        (" ab", ValueError, "expected even-length lowercase hex"),
+        ("abc", ValueError, "expected even-length lowercase hex"),
+        ([True] * 32, ValueError, "byte array entries must be integers in 0..=255"),
+        ([256], ValueError, "byte array entries must be integers in 0..=255"),
+        ([-1], ValueError, "byte array entries must be integers in 0..=255"),
+        ([1.0], ValueError, "byte array entries must be integers in 0..=255"),
+        (None, TypeError, "expected byte array, lowercase hex, or bytes, got NoneType"),
+        (1.5, TypeError, "expected byte array, lowercase hex, or bytes, got float"),
+        ({"0": 1}, TypeError, "expected byte array, lowercase hex, or bytes, got dict"),
     ],
 )
-def test_to_bytes_rejects_aliasing_forms(bad):
-    with pytest.raises((ValueError, TypeError)):
+def test_to_bytes_rejects_aliasing_forms(bad, error, reason):
+    with pytest.raises(error, match=rf"^{re.escape(reason)}$"):
         smt._to_bytes(bad)
 
 
@@ -202,8 +217,10 @@ def test_smt_verifiers_reject_unknown_fields():
     assert smt.verify_nonexistence(exclusion, ROOT) is True
 
     inclusion["evil"] = 1
+    assert not smt._has_exact_fields(inclusion, smt._EXISTENCE_FIELDS)
     assert smt.verify_existence(inclusion, ROOT) is False
     exclusion["evil"] = 1
+    assert not smt._has_exact_fields(exclusion, smt._NONEXISTENCE_FIELDS)
     assert smt.verify_nonexistence(exclusion, ROOT) is False
 
 
@@ -225,6 +242,7 @@ def test_shard_root_verifiers_reject_unknown_fields():
         is True
     )
     existence["evil"] = 1
+    assert not smt._has_exact_fields(existence, smt._EXISTENCE_FIELDS)
     assert (
         smt.verify_existence_against_shard_root(
             existence, sp["existence_shard_id"], shard_a
@@ -232,6 +250,7 @@ def test_shard_root_verifiers_reject_unknown_fields():
         is False
     )
     nonexistence["evil"] = 1
+    assert not smt._has_exact_fields(nonexistence, smt._NONEXISTENCE_FIELDS)
     assert (
         smt.verify_nonexistence_against_shard_root(
             nonexistence, sp["nonexistence_shard_id"], shard_a

@@ -78,7 +78,7 @@ const malformed = (msg) => {
 };
 
 /**
- * Parse bundle JSON, refusing duplicate object keys at any depth.
+ * Parse bundle JSON, refusing duplicate keys, lone surrogates and overflowing floats.
  *
  * JSON.parse is last-wins, so a bundle whose bytes state two schemas or
  * two sizes would verify against whichever value came last while another
@@ -100,7 +100,13 @@ function parseBundleJson(text) {
     let out = "";
     while (pos < text.length) {
       const ch = text[pos++];
-      if (ch === '"') return out;
+      if (ch === '"') {
+        // In Unicode mode a valid pair is one code point outside this range.
+        if (/[\uD800-\uDFFF]/u.test(out)) {
+          malformed("bundle JSON contains a lone-surrogate string escape");
+        }
+        return out;
+      }
       if (ch === "\\") {
         const esc = text[pos++];
         const simple = {
@@ -213,7 +219,12 @@ function parseBundleJson(text) {
       if (appendBits && number[0] !== "0" && number[0] !== "1") {
         malformed("append.append_bits entries must be literal 0 or 1");
       }
-      return Number(number[0]);
+      const value = Number(number[0]);
+      // Match Python's parse_float check without reclassifying integer tokens.
+      if ((number[2] || number[3]) && !Number.isFinite(value)) {
+        malformed("bundle JSON number is not finite");
+      }
+      return value;
     }
     fail(`unexpected token ${JSON.stringify(ch)}`);
   }
