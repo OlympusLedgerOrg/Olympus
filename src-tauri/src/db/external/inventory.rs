@@ -248,8 +248,18 @@ use sqlx::postgres::PgConnection;
 /// `bjj_private_dev` columns — 829 inventory rows before, 845 after. Same helper and PostgreSQL
 /// 15.16 package; the 0081 result above, produced the same day, is the
 /// control for this migration set.
+///
+/// Regenerated 2026-12-17 for `0083_sbt_revocation_epochs` (ADR-0052). It
+/// adds the insert-only `sbt_revocation_epochs` and
+/// `sbt_revocation_records` tables with their keys, CHECKs, foreign key
+/// and epoch index — 845 inventory rows before, 880 after. Computed with
+/// this file's SQL and digest on PostgreSQL 16.2 over the migration set
+/// applied file-by-file plus sqlx's `_sqlx_migrations` table; the control
+/// run (0082 applied, 0083 absent) reproduced the 0082 result
+/// (`b4d90f9a13c200b152a56ceda07d9606c73fd08030a8880b0b1bd35d67fa00de`,
+/// 845 rows) exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "b4d90f9a13c200b152a56ceda07d9606c73fd08030a8880b0b1bd35d67fa00de";
+    "a85bb3042710c0d028639272e3ee2d480957ffaf41a03b2d02724c2e2ed2b63c";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

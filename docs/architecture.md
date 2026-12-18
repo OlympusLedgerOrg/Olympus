@@ -164,7 +164,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 ├── clients/cli/                    standalone `olympus` dataset-manifest CLI
 ├── clients/python/                 verify-only Python SDK (`olympus-manifest`)
 ├── pg-embed-local/                 pg_embed fork with workspace-local patches
-├── migrations/                     sqlx migrations (0001 … 0082)
+├── migrations/                     sqlx migrations (0001 … 0083)
 ├── proofs/
 │   └── zkvm/                       pinned RISC Zero canonicalization guest + build script
 └── verifiers/

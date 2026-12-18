@@ -89,7 +89,7 @@ pub(super) async fn revoke_credential(
     }
 
     let revoked_at_unix = crate::time_compat::unix_now();
-    let pq_sig = super::pq::sign_revoke(pq_key, commit_id, revoked_at_unix, policy)
+    let pq_sig = super::pq::sign_revoke(pq_key.clone(), commit_id, revoked_at_unix, policy.clone())
         .await
         .map_err(|e| {
             err(
@@ -101,11 +101,24 @@ pub(super) async fn revoke_credential(
         .map(crate::time_compat::naive_utc)
         .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "bad timestamp"))?;
 
+    // ADR-0052: the row update, the append-only revocation record, and the
+    // signed epoch advance commit atomically. Clearing the columns later
+    // cannot un-revoke: the record and epoch root still contain the
+    // credential, and the pin outside the DB refuses a rolled-back epoch.
+    let signed = pq_sig
+        .decode()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+    let revoke_digest = olympus_crypto::sbt_pq::sbt_pq_revoke_message(
+        olympus_crypto::sbt_pq::SBT_PQ_SUITE,
+        &signed.key_id,
+        &commit_id,
+        revoked_at_unix,
+        &policy,
+    )
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
     // `AND revoked_at IS NULL` closes the TOCTOU between the SELECT above and
-    // this UPDATE: two concurrent revokes could both pass the `is_some()` check,
-    // then both write different `revoked_at`/signatures, leaving the row signed
-    // for a timestamp some observers already rejected. The guarded UPDATE makes
-    // the first writer win; the loser's `rows_affected() == 0` becomes a 409.
+    // this UPDATE (see git history): first writer wins, loser gets 409.
     let result = sqlx::query(
         "UPDATE key_credentials
             SET revoked_at = $1,
@@ -115,13 +128,32 @@ pub(super) async fn revoke_credential(
     .bind(revoked_at_naive)
     .bind(sqlx::types::Json(&pq_sig))
     .bind(&id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db_err)?;
-
     if result.rows_affected() == 0 {
         return Err(err(StatusCode::CONFLICT, "credential is already revoked"));
     }
+    let epoch_row = super::revocation_epoch::record_revocation_tx(
+        &mut tx,
+        &pq_key,
+        &id,
+        commit_id,
+        revoke_digest,
+        revoked_at_unix,
+    )
+    .await
+    .map_err(|e| err(StatusCode::CONFLICT, &e))?;
+    tx.commit().await.map_err(db_err)?;
+    super::revocation_epoch::advance_pin(olympus_crypto::revocation_epoch::RevocationPin {
+        epoch: u64::try_from(epoch_row.epoch).unwrap_or(0),
+        epoch_digest: epoch_row
+            .epoch_digest
+            .as_slice()
+            .try_into()
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "epoch digest"))?,
+    })
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
 
     let updated: CredentialRow = sqlx::query_as("SELECT * FROM key_credentials WHERE id = $1")
         .bind(&id)

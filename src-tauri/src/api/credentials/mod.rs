@@ -121,6 +121,7 @@ mod issue;
 pub(crate) mod pq;
 mod quorum;
 mod read;
+pub(crate) mod revocation_epoch;
 mod revoke;
 mod types;
 mod verify;
