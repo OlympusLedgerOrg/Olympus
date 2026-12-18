@@ -235,21 +235,41 @@ pub fn verify_receipt_inclusion(
 /// format-3 checkpoint whose signature covers it. The top-level `shardId` and
 /// `blake3SmtRoot` must equal the checkpoint's. `serverReportsValid` is
 /// ignored; the caller recomputes everything it claims.
+///
+/// Unknown top-level fields are MALFORMED (differential N25f): the served
+/// body's descriptive fields are an explicit typed allowlist
+/// (`contentHash`, `proofKind`, `checkpointTreeSize`, `anchoring`,
+/// `checkpointId`, `serverReportsValid`), each cross-checked against the
+/// signed checkpoint where it restates one, and anything else refuses
+/// rather than being silently dropped for another reader to interpret.
 pub fn parse_monitor_evidence(
     json: &str,
 ) -> Result<(SmtInclusionProof, SignedShardRoot), CanonicalizationError> {
     #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Evidence {
         shard_id: String,
         proof: ExistenceProofJson,
         blake3_smt_root: String,
         checkpoint: CheckpointJson,
+        // Allowlisted served-body fields: typed, optional so older
+        // evidence without them still parses, never trusted.
+        #[serde(default)]
+        content_hash: Option<String>,
+        #[serde(default)]
+        proof_kind: Option<String>,
+        #[serde(default)]
+        checkpoint_tree_size: Option<String>,
+        #[serde(default)]
+        anchoring: Option<String>,
+        #[serde(default)]
+        checkpoint_id: Option<String>,
+        #[serde(default)]
+        server_reports_valid: Option<bool>,
     }
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct CheckpointJson {
-        #[allow(dead_code)]
         checkpoint_id: String,
         format_version: String,
         shard_id: String,
@@ -340,6 +360,41 @@ pub fn parse_monitor_evidence(
             "blake3SmtRoot differs from checkpoint.blake3SmtRoot".to_owned(),
         ));
     }
+    // Allowlisted descriptive fields must not contradict the signed
+    // checkpoint they restate; a label another reader trusts must not be
+    // smuggled past this parser disagreeing with the signed fields.
+    if let Some(content_hash) = &evidence.content_hash {
+        hex32("contentHash", content_hash)?;
+    }
+    if let Some(proof_kind) = &evidence.proof_kind {
+        if proof_kind != "existence" {
+            return Err(malformed(format!(
+                "proofKind is {proof_kind:?}; this parser reads membership (existence) evidence only"
+            )));
+        }
+    }
+    if let Some(tree_size) = &evidence.checkpoint_tree_size {
+        if u64_decimal("checkpointTreeSize", tree_size)? != checkpoint.size {
+            return Err(malformed(
+                "checkpointTreeSize differs from checkpoint.size".to_owned(),
+            ));
+        }
+    }
+    if let Some(anchoring) = &evidence.anchoring {
+        if anchoring != "unanchored" {
+            return Err(malformed(format!(
+                "anchoring is {anchoring:?}; monitor evidence is served unanchored, anchoring is the caller's pin"
+            )));
+        }
+    }
+    if let Some(checkpoint_id) = &evidence.checkpoint_id {
+        if *checkpoint_id != c.checkpoint_id {
+            return Err(malformed(
+                "checkpointId differs from checkpoint.checkpointId".to_owned(),
+            ));
+        }
+    }
+    let _ = evidence.server_reports_valid;
     let root = SignedShardRoot {
         key_id: hex32("checkpoint.keyIdHex", &c.key_id_hex)?,
         signature: lower_hex(
@@ -844,6 +899,39 @@ mod tests {
         malformed("invalid length 31, expected an array of length 32", &|e| {
             e["proof"]["siblings"] = serde_json::json!([vec![0u8; 31]])
         });
+        // N25f: an extra top-level field is MALFORMED, not ignored.
+        malformed("unknown field `extraField`", &|e| {
+            e["extraField"] = serde_json::json!(1)
+        });
+        // Allowlisted served-body labels must not contradict the signed
+        // checkpoint or this parser's membership claim.
+        malformed("proofKind is \"non_existence\"", &|e| {
+            e["proofKind"] = "non_existence".into()
+        });
+        malformed("anchoring is \"anchored\"", &|e| {
+            e["anchoring"] = "anchored".into()
+        });
+        malformed("checkpointTreeSize differs from checkpoint.size", &|e| {
+            e["checkpointTreeSize"] = "999".into()
+        });
+        malformed("checkpointId differs from checkpoint.checkpointId", &|e| {
+            e["checkpointId"] = "00000000-0000-4000-8000-000000000010".into()
+        });
+        malformed(
+            "contentHash must be 64 lowercase hexadecimal characters",
+            &|e| e["contentHash"] = "zz".into(),
+        );
+        malformed("invalid type: string \"yes\", expected a boolean", &|e| {
+            e["serverReportsValid"] = "yes".into()
+        });
+
+        // Positive control: the current producer's full served body
+        // (allowlisted labels agreeing with the checkpoint) parses.
+        let mut served = evidence.clone();
+        served["proofKind"] = "existence".into();
+        served["checkpointTreeSize"] = served["checkpoint"]["size"].clone();
+        served["anchoring"] = "unanchored".into();
+        parse_monitor_evidence(&served.to_string()).unwrap();
     }
 
     /// RISC Zero binds the succinct verifier parameter set into receipt

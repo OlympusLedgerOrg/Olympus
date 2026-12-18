@@ -127,6 +127,96 @@ fn invalid(msg: impl Into<String>) -> BundleError {
     BundleError::Invalid(msg.into())
 }
 
+/// A JSON value parsed with duplicate object keys refused at any depth.
+///
+/// `serde_json::Value` is last-wins, so a superseded bundle stating a key
+/// twice (unknown or nested, not just `schema`) would refuse by name as
+/// UNANCHORED here while the JS `parseBundleJson` and Python
+/// `parse_bundle_json` legs refuse the same bytes as MALFORMED. A bundle
+/// is evidence: its bytes must mean one thing in every runtime, so the
+/// duplicate check runs before the schema probe, exactly as in those legs.
+/// Escaped spellings of a key decode before comparison, so
+/// `"extra"`/`"extr\u0061"` is a duplicate.
+struct StrictJson(serde_json::Value);
+
+impl<'de> Deserialize<'de> for StrictJson {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = StrictJson;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<StrictJson, E> {
+                Ok(StrictJson(serde_json::Value::Bool(v)))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<StrictJson, E> {
+                Ok(StrictJson(serde_json::Value::Number(v.into())))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<StrictJson, E> {
+                Ok(StrictJson(serde_json::Value::Number(v.into())))
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<StrictJson, E>
+            where
+                E: serde::de::Error,
+            {
+                serde_json::Number::from_f64(v)
+                    .map(|n| StrictJson(serde_json::Value::Number(n)))
+                    .ok_or_else(|| E::custom("non-finite number"))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<StrictJson, E> {
+                Ok(StrictJson(serde_json::Value::String(v.to_owned())))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<StrictJson, E> {
+                Ok(StrictJson(serde_json::Value::String(v)))
+            }
+
+            fn visit_unit<E>(self) -> Result<StrictJson, E> {
+                Ok(StrictJson(serde_json::Value::Null))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<StrictJson, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element::<StrictJson>()? {
+                    items.push(item.0);
+                }
+                Ok(StrictJson(serde_json::Value::Array(items)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<StrictJson, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut object = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if object.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!("duplicate field `{key}`")));
+                    }
+                    let value = map.next_value::<StrictJson>()?;
+                    object.insert(key, value.0);
+                }
+                Ok(StrictJson(serde_json::Value::Object(object)))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawBundle {
@@ -404,10 +494,12 @@ pub fn verify_bundle_json(
     if witness_options.pin.as_ref().is_some_and(Vec::is_empty) {
         return Err(malformed("witness pin must contain at least one key"));
     }
-    // Schema first, so pre-BLAKE3 bundles are refused by name even though
-    // their shape would also fail the strict parse below.
-    let probe: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| malformed(format!("bundle JSON: {e}")))?;
+    // Duplicate keys first (MALFORMED at any depth, matching the JS and
+    // Python legs), then schema, so pre-BLAKE3 bundles are refused by name
+    // even though their shape would also fail the strict parse below.
+    let probe: serde_json::Value = serde_json::from_str::<StrictJson>(text)
+        .map(|strict| strict.0)
+        .map_err(|e| malformed(format!("bundle JSON: {e}")))?;
     let schema = probe.get("schema").and_then(|v| v.as_str()).unwrap_or("");
     if let Some(old) = schema
         .strip_prefix("olympus-checkpoint-bundle/v")
@@ -431,15 +523,8 @@ pub fn verify_bundle_json(
         _ => None,
     };
     if let Some(reason) = superseded_reason {
-        // Value retains only the last occurrence. A typed parse rejects
-        // repeated schema fields without requiring the old bundle shape.
-        #[derive(serde::Deserialize)]
-        struct SupersededSchemaProbe {
-            #[serde(rename = "schema")]
-            _schema: serde::de::IgnoredAny,
-        }
-        serde_json::from_str::<SupersededSchemaProbe>(text)
-            .map_err(|e| malformed(format!("bundle shape: {e}")))?;
+        // Duplicate keys (schema, unknown, or nested) already refused as
+        // MALFORMED by the StrictJson probe above.
         let lines = vec![format!(
             "UNANCHORED (superseded schema {schema}: refused by name, not verified \
              under superseded rules; witness superseded; {reason})"

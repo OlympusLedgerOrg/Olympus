@@ -122,6 +122,8 @@ def verify_detailed(bundle: dict, expected_root: bytes) -> ProofVerdict:
     """
     if not isinstance(bundle, dict):
         return ProofVerdict(Verdict.MALFORMED, "bundle must be an object")
+    if any(not isinstance(key, str) for key in bundle):
+        return ProofVerdict(Verdict.MALFORMED, "bundle keys must be strings")
     if bundle.get("schema") != RECORD_PROOF_SCHEMA:
         return ProofVerdict(
             Verdict.LABEL_MISMATCH,
@@ -146,6 +148,8 @@ def verify_detailed(bundle: dict, expected_root: bytes) -> ProofVerdict:
     kind = bundle["kind"]
     if not isinstance(sp, dict):
         return ProofVerdict(Verdict.MALFORMED, "smt_proof must be an object")
+    if any(not isinstance(key, str) for key in sp):
+        return ProofVerdict(Verdict.MALFORMED, "smt_proof keys must be strings")
     if kind not in ("inclusion", "exclusion"):
         return ProofVerdict(
             Verdict.MALFORMED, 'kind must be "inclusion" or "exclusion"'
@@ -202,7 +206,7 @@ def verify_detailed(bundle: dict, expected_root: bytes) -> ProofVerdict:
     # hash on an exclusion bundle is a field this kind does not carry.
     # Checked after the kind/variant agreement so a relabelled
     # inclusion bundle stays KIND_MISMATCH.
-    if kind == "exclusion" and bundle.get("content_hash") not in (None, ""):
+    if kind == "exclusion" and "content_hash" in bundle and bundle["content_hash"] != "":
         return ProofVerdict(
             Verdict.MALFORMED,
             "content_hash must be absent or empty for an exclusion proof",
