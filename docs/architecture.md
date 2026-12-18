@@ -164,7 +164,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 ├── clients/cli/                    standalone `olympus` dataset-manifest CLI
 ├── clients/python/                 verify-only Python SDK (`olympus-manifest`)
 ├── pg-embed-local/                 pg_embed fork with workspace-local patches
-├── migrations/                     sqlx migrations (0001 … 0082)
+├── migrations/                     sqlx migrations (0001 … 0083)
 ├── proofs/
 │   └── zkvm/                       pinned RISC Zero canonicalization guest + build script
 └── verifiers/
@@ -203,6 +203,15 @@ All routes mount on the embedded Axum server. Authentication is via
 | `/anchors/{id}/receipt` | raw receipt bytes (verifier-friendly Content-Type) | `read` / `verify` / `admin` |
 | `/auth/*` | self-service auth (login / whoami / recovery) | varies |
 | `/public/stats`, `/v1/public/stats` | counters for the frontend home page | (none) |
+
+The revocation producer commits the credential update, its revocation record,
+and its signed epoch together. Pin publication follows the database commit.
+If publishing fails, retry the same revoke after fixing the pin directory;
+the retry reconciles the already-committed epoch without signing again.
+Use an operator-owned pin directory that other users cannot modify.
+Bootstrap attempts legacy import separately from fresh revocations. Check
+the service log for a named import refusal, restore independently verifiable
+evidence as needed, and retry bootstrap before relying on epoch evidence.
 
 ## Authentication and scopes
 

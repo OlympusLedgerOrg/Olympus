@@ -566,6 +566,20 @@ pub(crate) fn verify(
     }
 }
 
+/// Resolve a pinned public key trusted for `RevocationAuthority` at `at`
+/// (ADR-0052 epoch signer). Key comes from configuration/local key, never
+/// from the epoch row.
+pub(crate) fn trusted_public_key(key_id: &[u8; 32], at: i64) -> Option<SbtPqPublicKey> {
+    let config = pin_config().ok()?;
+    trusted_key(
+        config.as_deref(),
+        key_id,
+        TrustRole::RevocationAuthority,
+        at,
+    )
+    .ok()
+}
+
 /// Whether the issuer signature's key ID names a key trusted for
 /// `CredentialAuthority` at `issued_at_unix`. Trust only: the signature itself
 /// is checked by [`verify`].

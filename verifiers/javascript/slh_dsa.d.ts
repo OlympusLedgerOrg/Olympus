@@ -115,3 +115,38 @@ export function verifyRedactionV5(
   keyId: Uint8Array,
   signature: Uint8Array,
 ): boolean;
+
+/** SMT shard holding the revoked set (ADR-0052); part of the format. */
+export const REVOCATION_SHARD_ID: string;
+
+export type SbtRevocationEpoch = {
+  epoch: number | bigint;
+  prevEpochDigest: Uint8Array;
+  setRoot: Uint8Array;
+  revokedCount: number | bigint;
+  issuedAtUnix: number | bigint;
+};
+
+/** ADR-0052 revocation-epoch statement digest. */
+export function sbtRevocationEpochMessage(keyId: Uint8Array, epoch: SbtRevocationEpoch): Uint8Array;
+
+/**
+ * Judge a credential against a signed revocation epoch (ADR-0052). Never
+ * plain VALID: not-revoked is NOT_REVOKED_AS_OF a named epoch/root;
+ * missing epoch/proof is UNANCHORED; rollback below `pin` and
+ * equivocation at `pin` refuse by name in `reason`.
+ */
+export function judgeSbtRevocation(
+  trustedKey: Uint8Array,
+  commitId: Uint8Array,
+  epoch: SbtRevocationEpoch | null,
+  keyId: Uint8Array,
+  signature: Uint8Array | null,
+  pin: { epoch: number | bigint; epochDigest: Uint8Array } | null,
+  proof: object | null,
+): {
+  verdict: "NOT_REVOKED_AS_OF" | "REVOKED" | "UNANCHORED" | "MALFORMED";
+  epoch: number | bigint | null;
+  setRoot: Uint8Array | null;
+  reason: string | null;
+};
