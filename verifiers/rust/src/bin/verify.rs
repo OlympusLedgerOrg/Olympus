@@ -41,7 +41,7 @@ use clap::{Parser, Subcommand};
 
 use olympus_verifier::canonicalization::{self, CanonicalizationError};
 use olympus_verifier::checkpoint_bundle::{self, BundleError, BundleVerdict, WitnessOptions};
-use olympus_verifier::{checkpoint_v6, slh_dsa, snapshot_tree};
+use olympus_verifier::{checkpoint_v6, revocation_epoch, slh_dsa, snapshot_tree};
 
 #[derive(Parser)]
 #[command(
@@ -70,6 +70,22 @@ enum Cmd {
     /// block; `--require-witness` makes an unsatisfied witness exit 3
     /// (WITNESS_UNSATISFIED) instead of plain VALID.
     VerifyCheckpoint(VerifyCheckpointArgs),
+
+    /// Authenticate one published revocation-epoch archive entry
+    /// (ADR-0052) and print its recomputed head epoch digest.
+    #[command(name = "verify-revocation-epoch")]
+    RevocationEpoch {
+        #[arg(long)]
+        entry: PathBuf,
+        #[arg(long)]
+        pq_public_key: String,
+        /// Independently trusted previous epoch, as <epoch>:<digest>.
+        /// Ancestry must be exactly the epochs strictly between it and
+        /// the entry head; without it the entry chains internally only
+        /// and the printed digest still needs an external comparison.
+        #[arg(long)]
+        anchor: Option<String>,
+    },
 
     /// Authenticate one /monitor/checkpoints item and print its anchor digest.
     #[command(name = "verify-monitor-checkpoint")]
@@ -147,6 +163,38 @@ fn main() -> ExitCode {
     match cli.cmd {
         Cmd::VerifyCanonicalization(args) => run_verify_canonicalization(args),
         Cmd::VerifyCheckpoint(args) => run_verify_checkpoint(args),
+        Cmd::RevocationEpoch {
+            entry,
+            pq_public_key,
+            anchor,
+        } => {
+            let verified = (|| {
+                let anchor = match &anchor {
+                    Some(pin) => {
+                        Some(revocation_epoch::parse_anchor_pin(pin).ok_or_else(|| {
+                            "--anchor must be <epoch>:<64 lowercase hex>".to_owned()
+                        })?)
+                    }
+                    None => None,
+                };
+                let key = monitor_hex::<{ slh_dsa::PUBLIC_KEY_LEN }>(
+                    &pq_public_key,
+                    "pinned public key",
+                )?;
+                let json = read_bounded_utf8(&entry, MAX_REVOCATION_ENTRY_BYTES)?;
+                revocation_epoch::verify_archive_entry(&json, &key, anchor)
+            })();
+            match verified {
+                Ok(digest) => {
+                    println!("{}", hex::encode(digest));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("ERROR: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Cmd::MonitorCheckpoint {
             entry,
             pq_public_key,
@@ -396,6 +444,10 @@ fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
 /// Bound on the evidence file: 256 siblings as JSON byte arrays (~40 KiB) plus
 /// a hex SLH-DSA-SHA2-256s signature (~58 KiB).
 const MAX_EVIDENCE_BYTES: usize = 1024 * 1024;
+
+/// Bound on a revocation-epoch archive entry: head plus the capped
+/// ancestry, each carrying a hex SLH-DSA signature (~58 KiB).
+const MAX_REVOCATION_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 
 fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;

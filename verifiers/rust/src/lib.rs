@@ -27,6 +27,11 @@ pub mod checkpoint_v6;
 /// VALID only against the caller's pinned anchor (Phase 3 PR-5).
 pub mod checkpoint_bundle;
 
+/// ADR-0052 revocation-epoch archive entries — independent re-derivation
+/// of the epoch statement digest and strict published-entry verification
+/// against the caller's pinned key and anchor.
+pub mod revocation_epoch;
+
 /// `OLY:CHECKPOINT:QUORUM:V3` checkpoint co-signatures (ADR-0033 on ADR-0048
 /// step 4) — independent re-derivation of the approval message and the
 /// M-of-N count over a pinned roster.
