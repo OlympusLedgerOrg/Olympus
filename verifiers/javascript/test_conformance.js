@@ -22,6 +22,8 @@ const {
   smtLeafHash,
   verifySmtInclusion,
   verifySmtNonInclusion,
+  verifySmtInclusionAgainstShardRoot,
+  verifySmtNonInclusionAgainstShardRoot,
   canonicalJsonEncodeBytes,
 } = require("./verifier");
 
@@ -648,12 +650,87 @@ function testSmtExpectedRootAnchoring(vectors) {
   console.log(`  \u2713 ssmf expected-root anchoring: ${cases} cases`);
 }
 
+// Shard-scoped proofs: the `shard_scoped_proof` block that
+// crates/olympus-manifest/examples/gen_python_vectors.rs generates from the Rust
+// SparseMerkleTree (a two-shard tree). The shard roots are Rust's.
+function testSmtShardRoot() {
+  console.log("Testing conformance: shard-scoped SMT proofs...");
+  const file = path.join(__dirname, "..", "..", "clients", "python", "tests", "vectors.json");
+  const v = JSON.parse(fs.readFileSync(file, "utf8")).shard_scoped_proof;
+  const bytes = (list) => Uint8Array.from(list);
+  const e = v.existence_proof;
+  const exist = () => ({
+    key: bytes(e.key),
+    valueHash: bytes(e.value_hash),
+    shardId: e.shard_id,
+    parserId: e.parser_id,
+    canonicalParserVersion: e.canonical_parser_version,
+    modelHash: e.model_hash,
+    siblings: e.siblings.map(bytes),
+    rootHash: bytes(e.root_hash),
+  });
+  const n = v.nonexistence_proof;
+  const absent = () => ({
+    key: bytes(n.key),
+    siblings: n.siblings.map(bytes),
+    rootHash: bytes(n.root_hash),
+  });
+  const shard = v.existence_shard_id;
+  const absentShard = v.nonexistence_shard_id;
+  const rootA = v.shard_a_root;
+  const rootB = v.shard_b_root;
+
+  assert(verifySmtInclusionAgainstShardRoot(exist(), shard, rootA), "inclusion vs shard root");
+  assert(
+    verifySmtInclusionAgainstShardRoot(exist(), shard, fromHex(rootA)),
+    "inclusion vs shard root bytes",
+  );
+  assert(!verifySmtInclusionAgainstShardRoot(exist(), shard, rootB), "another shard's root");
+  assert(!verifySmtInclusionAgainstShardRoot(exist(), shard, v.global_root), "global root");
+  assert(!verifySmtInclusionAgainstShardRoot(exist(), "shard-b", rootA), "relabelled shard");
+  {
+    const p = exist();
+    p.valueHash[0] ^= 1;
+    assert(!verifySmtInclusionAgainstShardRoot(p, shard, rootA), "altered value");
+  }
+
+  assert(
+    verifySmtNonInclusionAgainstShardRoot(absent(), absentShard, rootA),
+    "absence vs shard root",
+  );
+  assert(!verifySmtNonInclusionAgainstShardRoot(absent(), absentShard, rootB), "absence, root B");
+  assert(
+    !verifySmtNonInclusionAgainstShardRoot(absent(), absentShard, v.global_root),
+    "absence, global root",
+  );
+  assert(!verifySmtNonInclusionAgainstShardRoot(absent(), "shard-b", rootA), "absence relabelled");
+  assert(!verifySmtNonInclusionAgainstShardRoot(absent(), absentShard, "zz"), "malformed root");
+
+  // Only the leaf-side 192 siblings are folded, for both kinds.
+  for (const [build, verify, sid] of [
+    [exist, verifySmtInclusionAgainstShardRoot, shard],
+    [absent, verifySmtNonInclusionAgainstShardRoot, absentShard],
+  ]) {
+    const below = build();
+    below.siblings[191][0] ^= 1;
+    assert(!verify(below, sid, rootA), "sibling 191 is folded");
+    const above = build();
+    above.siblings[192][0] ^= 1;
+    assert(verify(above, sid, rootA), "sibling 192 is not folded");
+    const short = build();
+    short.siblings.pop();
+    assert(!verify(short, sid, rootA), "255 siblings");
+  }
+  console.log("  \u2713 shard-scoped SMT proofs");
+}
+
 function runSmtTests(vectors) {
   testSmtEmptyLeafConstant();
   testSmtExistenceProof(vectors);
   testSmtNonExistenceProof(vectors);
   testSmtNegatives(vectors);
   testSmtExpectedRootAnchoring(vectors);
+  testSmtShardRoot();
 }
 
 runConformanceTests();
