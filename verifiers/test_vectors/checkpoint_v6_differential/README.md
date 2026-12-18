@@ -43,8 +43,9 @@ and must update `manifest.json` in the same PR.
   (superseded v8/v7/v6 refused by name as UNANCHORED), unknown / missing
   fields (including an injected `ed25519` block), hex and canonical-u64
   encoding, duplicate JSON keys and other raw-byte JSON faults,
-  digest/anchor tamper. There is no
-  Rust or Python bundle parser, so this layer is single-runtime.
+  digest/anchor tamper. The Rust and Python bundle parsers are asserted
+  against the committed v9 vectors, not this raw corpus, so this layer
+  stays single-runtime here.
 - **Layer C (35 fixtures, Rust evidence CLI only).** Format-3 evidence
   through `olympus-verifier verify-canonicalization`: the same encoding
   classes against the evidence parser, plus evidence-specific faults.
@@ -75,14 +76,19 @@ that shape this corpus's statuses:
   prior-root fold fires before the append fold). This correction is the
   only fixture-content change from the run corpus; fixture fields are
   byte-identical, so the pinned `corpus_a.json` hash differs from the run's.
-- **N25f extra top-level evidence field** — the Rust top-level `Evidence`
-  struct has no `deny_unknown_fields` (nested structs do), so the field is
-  accepted and the fixture rejects later. The manifest expectation is
-  `MALFORMED` (reject unknown fields), **pending Anthony's confirmation**;
-  the proposed `deny_unknown_fields` follow-up is not part of the corpus PR.
-  Note the served body already carries ignored fields
-  (`checkpointId`/`contentHash`/`serverReportsValid`), so the alternative
-  is a documented allowlist.
+- **N25f extra top-level evidence field** — decided in audit slice 4
+  Leg D: `MALFORMED`. The Rust top-level `Evidence` struct is
+  `deny_unknown_fields` with a typed allowlist for the served-body fields
+  (`contentHash`/`proofKind`/`checkpointTreeSize`/`anchoring`/
+  `checkpointId`/`serverReportsValid`), cross-checked against the signed
+  checkpoint; anything else refuses. Status `locked`.
+- **Out-of-domain size class (G4/G5)** — decided in audit slice 4 Leg D:
+  a negative or over-u64 `size` is `MALFORMED` at u64 decode in every
+  runtime (the bundle parsers already agree); `append:index_mismatch` is
+  reserved for in-domain sizes whose append index/path mismatches. Rust
+  already refuses `MALFORMED`; the JS/Python library `verifyCheckpoint`
+  still returns `append:index_mismatch`, so `N13-size-negative` and
+  `N13-size-over-u64` are `pending-js-fix` until those legs align.
 
 ## Not run / not locked
 
@@ -139,15 +145,14 @@ node verifiers/test_vectors/checkpoint_v6_differential/generate_raw_corpus.js [o
 
 ## Follow-ups (not in the corpus PR)
 
-- Flip the five `pending-js-fix` fixtures to `locked` when the JS fixes PR
-  merges; the runner reports if one starts passing early.
+- Flip `pending-js-fix` fixtures to `locked` when the JS fix merges; the
+  runner reports if one starts passing early. Currently pending: the two
+  out-of-domain-size fixtures above (JS and Python library alignment).
 - Python and Rust Layer A harnesses over this same manifest, and a Rust
   Layer C harness, to make the lock three-runtime in CI. The Python
   verifier has merged (#2090) and its CI leg already sets
   `OLYMPUS_TEST_OPENSSL` on Ubuntu 26.04 / OpenSSL 3.5, but no harness
   consumes this manifest yet, so the three-runtime CI lock is not active.
-- Decide N25f (above) and the agreed verdict class for out-of-domain
-  integers / shape faults per runtime (manifest `pending_decisions`).
 - Add P8/N31/N32 when #2092 and the ADR-0041 amendment land; replace the
   P5 substitute with a producer-captured bundle; generate a matched
   receipt+evidence pair for a CLI-level P6.

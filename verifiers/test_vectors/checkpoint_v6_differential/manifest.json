@@ -23,18 +23,7 @@
       "note": "Per-fixture SHA-256 values regenerated for bundle v9 (ed25519 block dropped; superseded v8/v7/v6 refused by name as UNANCHORED; injected ed25519 block is an unknown field)."
     }
   },
-  "pending_decisions": [
-    {
-      "id": "N25f",
-      "question": "Reject unknown top-level fields in format-3 evidence (deny_unknown_fields) or document an allowlist for served-body fields (checkpointId/contentHash/serverReportsValid)?",
-      "recommendation": "Reject unknown fields; expectation in this manifest is MALFORMED pending Anthony's confirmation."
-    },
-    {
-      "id": "G4/G5",
-      "question": "Agreed verdict class/code for out-of-domain integers and shape faults per runtime (e.g. Rust MALFORMED at u64 decode vs JS/Python REJECT append:index_mismatch for negative/over-u64 size)?",
-      "recommendation": "Specify before treating those fixtures as a three-runtime lock."
-    }
-  ],
+  "pending_decisions": [],
   "not_run": [
     {
       "class": "P8",
@@ -770,11 +759,11 @@
         "rust"
       ],
       "expect": {
-        "verdict": "REJECT",
-        "code": "append:index_mismatch"
+        "verdict": "MALFORMED",
+        "code": null
       },
-      "status": "locked",
-      "note": "JS/Python REJECT append:index_mismatch; Rust refuses MALFORMED at u64 decode. Out-of-domain integer class per runtime still to be specified (gap G4)."
+      "status": "pending-js-fix",
+      "note": "Decided (audit slice 4 Leg D): out-of-domain size is MALFORMED at u64 decode in every runtime, matching the bundle parsers; append:index_mismatch is reserved for in-domain sizes. Rust already refuses MALFORMED; JS/Python library verifyCheckpoint still returns append:index_mismatch and must align (pending-js-fix covers the JS leg; Python likewise)."
     },
     {
       "id": "N13-size-over-u64",
@@ -787,11 +776,11 @@
         "rust"
       ],
       "expect": {
-        "verdict": "REJECT",
-        "code": "append:index_mismatch"
+        "verdict": "MALFORMED",
+        "code": null
       },
-      "status": "locked",
-      "note": "JS/Python REJECT append:index_mismatch; Rust refuses MALFORMED at u64 decode. Out-of-domain integer class per runtime still to be specified (gap G4)."
+      "status": "pending-js-fix",
+      "note": "Decided (audit slice 4 Leg D): out-of-domain size is MALFORMED at u64 decode in every runtime, matching the bundle parsers; append:index_mismatch is reserved for in-domain sizes. Rust already refuses MALFORMED; JS/Python library verifyCheckpoint still returns append:index_mismatch and must align (pending-js-fix covers the JS leg; Python likewise)."
     },
     {
       "id": "N14-shard-mutated",
@@ -1558,9 +1547,9 @@
         "verdict": "MALFORMED",
         "code": null
       },
-      "expect_detail": "exit 2 per plan N25",
-      "status": "pending-confirmation",
-      "note": "Unknown extra TOP-LEVEL evidence field. Note: top-level Evidence struct has no deny_unknown_fields and the served body already carries ignored fields (checkpointId/contentHash/serverReportsValid), so parser acceptance here may be by design; flagged either way."
+      "expect_detail": "exit 2, unknown field extraField",
+      "status": "locked",
+      "note": "Unknown extra TOP-LEVEL evidence field is MALFORMED (decided, audit slice 4 Leg D): the Rust Evidence struct is deny_unknown_fields with a typed allowlist for the served-body fields (contentHash/proofKind/checkpointTreeSize/anchoring/checkpointId/serverReportsValid), cross-checked against the signed checkpoint."
     },
     {
       "id": "N26a",
