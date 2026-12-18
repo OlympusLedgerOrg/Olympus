@@ -306,6 +306,36 @@ async fn revoke_credential_round_trip() {
     let v: Value = verify.json().await.expect("JSON");
     assert_eq!(v["is_revoked"], Value::Bool(true));
     assert_eq!(v["revoked_signature_valid"], Value::Bool(true));
+    // ADR-0052: anchored verdict names its epoch/root.
+    assert_eq!(v["revocation_verdict"], json!("REVOKED"), "{v}");
+    assert!(v["revocation_epoch"].is_number(), "{v}");
+    assert!(v["revocation_set_root"].is_string(), "{v}");
+    assert_eq!(v["valid"], Value::Bool(false));
+
+    // Clearing both revocation columns (the M8 rollback) must not
+    // resurrect the credential: the signed epoch still contains it.
+    let pool = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("test pool");
+    sqlx::query(
+        "UPDATE key_credentials SET revoked_at = NULL, revoked_pq_signature = NULL WHERE id = $1",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .expect("clear columns");
+    let verify = common::post_json_with_key(
+        &h.client,
+        &common::url(h, &format!("/credentials/{id}/verify")),
+        &h.api_key,
+        &json!({}),
+    )
+    .await;
+    assert_eq!(verify.status(), 200);
+    let v: Value = verify.json().await.expect("JSON");
+    assert_eq!(v["revocation_verdict"], json!("REVOKED"), "{v}");
+    assert_eq!(v["valid"], Value::Bool(false), "{v}");
+    assert_eq!(v["fresh_acceptance"], Value::Bool(false), "{v}");
 
     // Double revoke → 409.
     let again = common::post_json_with_key(

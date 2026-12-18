@@ -198,6 +198,27 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
         // A revocation signature with no revoked_at (the query filters
         // revoked_at) is still a revoked credential: fail closed rather
         // than grant scopes on a half-cleared revocation (audit M8).
+        // ADR-0052: anchored absence, not NULL columns. Clearing both
+        // revocation columns (or restoring a pre-revocation snapshot)
+        // still judges REVOKED/UNANCHORED against the signed epoch and
+        // the pin outside the DB; only NOT_REVOKED_AS_OF grants scopes.
+        match crate::api::credentials::revocation_epoch::judge_credential(pool, &recomputed).await {
+            Ok(olympus_crypto::revocation_epoch::RevocationVerdict::NotRevokedAsOf { .. }) => {}
+            Ok(other) => {
+                tracing::warn!(
+                    "resolve_sbt_scopes: revocation verdict {other:?} on {} — failing closed",
+                    r.credential_type
+                );
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "resolve_sbt_scopes: revocation judge failed on {}: {e} — failing closed",
+                    r.credential_type
+                );
+                continue;
+            }
+        }
         if r.revoked_pq_signature.is_some() {
             tracing::warn!(
                 "resolve_sbt_scopes: revocation signature present without revoked_at on {} — failing closed",
