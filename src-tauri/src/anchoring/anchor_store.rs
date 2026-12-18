@@ -297,10 +297,30 @@ pub async fn list_anchors(pool: &PgPool) -> Result<Vec<CheckpointAnchor>, String
     .map_err(|e| format!("list checkpoint anchors: {e}"))
 }
 
-/// Set (or re-pin) one anchor, appending the audit event with old and
-/// new values in the same transaction. Re-setting the identical anchor
-/// is a no-op that writes no event, so pins-file application at every
-/// startup does not spam the audit trail.
+/// Who is setting an anchor, which decides what it may overwrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Repin {
+    /// An explicit operator action (admin API, tests): may move the anchor
+    /// anywhere, including backwards, and demotes peer rows the old anchor
+    /// accepted that the new one does not cover.
+    Operator,
+    /// The pins file, re-read at every startup: sets an anchor only where none
+    /// exists. A stored anchor that differs is kept, because by then it has
+    /// either advanced on verified proofs or been re-pinned by an operator, and
+    /// replaying the file would move it backwards (V8 audit P2).
+    PinsFile,
+}
+
+/// Set (or re-pin) one anchor as an operator action, appending the audit
+/// event with old and new values in the same transaction. Re-setting the
+/// identical anchor is a no-op that writes no event.
+///
+/// A re-pin that is not a forward move demotes every peer checkpoint the old
+/// anchor had accepted above the new size (or at it, with another root) back to
+/// `quarantined_unanchored`, so a fork of the new anchor cannot sit beside
+/// rows accepted on the old branch. The admin API then runs
+/// `federation::verify::promote_after_anchor_set`, which re-promotes the ones
+/// that extend the new anchor.
 #[allow(clippy::too_many_arguments)]
 pub async fn set_anchor(
     pool: &PgPool,
@@ -311,6 +331,32 @@ pub async fn set_anchor(
     source: &str,
     pinned_by: &str,
     note: Option<&str>,
+) -> Result<CheckpointAnchor, String> {
+    write_anchor(
+        pool,
+        signer_key_id_hex,
+        shard_id,
+        anchor_size,
+        anchor_root,
+        source,
+        pinned_by,
+        note,
+        Repin::Operator,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_anchor(
+    pool: &PgPool,
+    signer_key_id_hex: &str,
+    shard_id: &str,
+    anchor_size: i64,
+    anchor_root: &str,
+    source: &str,
+    pinned_by: &str,
+    note: Option<&str>,
+    repin: Repin,
 ) -> Result<CheckpointAnchor, String> {
     validate_anchor_input(
         signer_key_id_hex,
@@ -328,6 +374,18 @@ pub async fn set_anchor(
     // second's audit event would hide the first. A transaction-scoped
     // advisory lock on the pair serialises them; the second then reads the
     // first's committed row.
+    //
+    // The federation acceptance lock is taken first: acceptance holds it while
+    // it reads and advances this anchor row, and a re-pin rewrites the peer
+    // rows acceptance stamps. Same order as acceptance (signer lock, then the
+    // anchor row), so the two cannot deadlock.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!(
+            "checkpoint-signer-v6:{signer_key_id_hex}:{shard_id}"
+        ))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("lock checkpoint signer pair: {e}"))?;
     let lock_identity = format!("checkpoint-anchor-v1:{signer_key_id_hex}:{shard_id}");
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(lock_identity)
@@ -347,11 +405,52 @@ pub async fn set_anchor(
     .map_err(|e| format!("lock checkpoint anchor: {e}"))?;
 
     if let Some(old) = &old {
-        if old.anchor_size == anchor_size && old.anchor_root == anchor_root && old.source == source
-        {
+        let same_checkpoint = old.anchor_size == anchor_size && old.anchor_root == anchor_root;
+        if same_checkpoint && (old.source == source || repin == Repin::PinsFile) {
             tx.commit()
                 .await
                 .map_err(|e| format!("commit anchor transaction: {e}"))?;
+            return Ok(old.clone());
+        }
+        if repin == Repin::PinsFile {
+            // Never overwrite from the pins file. The common case is benign: the
+            // anchor started at this pin and advanced on verified proofs. Any
+            // other difference is the operator's to resolve, through the admin
+            // API, because guessing which side is right is how anchors get
+            // swapped.
+            let advanced_from_pin = anchor_size < old.anchor_size
+                && was_anchor(
+                    &mut tx,
+                    signer_key_id_hex,
+                    shard_id,
+                    anchor_size,
+                    anchor_root,
+                )
+                .await?;
+            tx.commit()
+                .await
+                .map_err(|e| format!("commit anchor transaction: {e}"))?;
+            if advanced_from_pin {
+                tracing::debug!(
+                    signer_key_id = %signer_key_id_hex,
+                    shard_id = %shard_id,
+                    pin_size = anchor_size,
+                    anchor_size = old.anchor_size,
+                    "checkpoint anchor has advanced past its pin; pin left as history"
+                );
+            } else {
+                tracing::warn!(
+                    signer_key_id = %signer_key_id_hex,
+                    shard_id = %shard_id,
+                    pin_size = anchor_size,
+                    pin_root = %anchor_root,
+                    anchor_size = old.anchor_size,
+                    anchor_root = %old.anchor_root,
+                    anchor_source = %old.source,
+                    "pins file disagrees with the stored checkpoint anchor; kept the stored \
+                     anchor. Re-pin through the admin API to change it"
+                );
+            }
             return Ok(old.clone());
         }
         tracing::warn!(
@@ -394,6 +493,19 @@ pub async fn set_anchor(
     .await
     .map_err(|e| format!("upsert checkpoint anchor: {e}"))?;
 
+    if let Some(old) = &old {
+        if anchor_size <= old.anchor_size {
+            demote_rows_off_anchor(
+                &mut tx,
+                signer_key_id_hex,
+                shard_id,
+                anchor_size,
+                anchor_root,
+            )
+            .await?;
+        }
+    }
+
     sqlx::query(
         "INSERT INTO checkpoint_anchor_events \
             (id, signer_key_id_hex, shard_id, old_anchor_size, old_anchor_root, old_source, \
@@ -421,13 +533,82 @@ pub async fn set_anchor(
     Ok(row)
 }
 
-/// Apply pins-file entries as `source='pin'` anchors. Config pins win
-/// over DB anchors on conflict (the conflict is logged by
-/// [`set_anchor`]); silently preferring either side is how anchors get
-/// swapped.
+/// Whether `(size, root)` was ever this pair's anchor, by the audit trail.
+async fn was_anchor(
+    conn: &mut sqlx::PgConnection,
+    signer_key_id_hex: &str,
+    shard_id: &str,
+    size: i64,
+    root: &str,
+) -> Result<bool, String> {
+    let (found,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(
+             SELECT 1 FROM checkpoint_anchor_events
+              WHERE signer_key_id_hex = $1 AND shard_id = $2
+                AND new_anchor_size = $3 AND new_anchor_root = $4
+         )",
+    )
+    .bind(signer_key_id_hex)
+    .bind(shard_id)
+    .bind(size)
+    .bind(root)
+    .fetch_one(conn)
+    .await
+    .map_err(|e| format!("anchor history lookup: {e}"))?;
+    Ok(found)
+}
+
+/// After an operator moves an anchor backwards or sideways, the peer rows the
+/// old anchor accepted beyond the new one are no longer vouched for. Return
+/// them to `quarantined_unanchored` so nothing accepted on the old branch is
+/// co-signed or advanced from; the promotion loop re-accepts the ones that
+/// extend the new anchor. Equivocation evidence and quarantined rows are left
+/// as they are.
+async fn demote_rows_off_anchor(
+    conn: &mut sqlx::PgConnection,
+    signer_key_id_hex: &str,
+    shard_id: &str,
+    anchor_size: i64,
+    anchor_root: &str,
+) -> Result<u64, String> {
+    let demoted = sqlx::query(
+        "UPDATE peer_checkpoints
+            SET acceptance_status = 'quarantined_unanchored',
+                anchor_size = NULL, anchor_root = NULL
+          WHERE signer_key_id_hex = $1
+            AND shard_id = $2
+            AND acceptance_status IN ('anchored_accepted', 'historical_verified')
+            AND (tree_size > $3 OR (tree_size = $3 AND ledger_root <> $4))",
+    )
+    .bind(signer_key_id_hex)
+    .bind(shard_id)
+    .bind(anchor_size)
+    .bind(anchor_root)
+    .execute(conn)
+    .await
+    .map_err(|e| format!("demote peer checkpoints off the re-pinned anchor: {e}"))?
+    .rows_affected();
+    if demoted > 0 {
+        tracing::warn!(
+            signer_key_id = %signer_key_id_hex,
+            shard_id = %shard_id,
+            anchor_size,
+            demoted,
+            "checkpoint anchor re-pinned backwards; demoted peer checkpoints it no longer covers"
+        );
+    }
+    Ok(demoted)
+}
+
+/// Apply pins-file entries as `source='pin'` anchors, only where a pair has no
+/// anchor yet. The file is re-read at every startup, and by then a stored
+/// anchor has advanced on verified proofs or been re-pinned by an operator;
+/// letting the file win moved an advanced anchor backwards and unfroze a
+/// frozen one (V8 audit P2). A pin that disagrees with the stored anchor is
+/// logged and left alone; the admin API is the one way to re-pin.
 pub async fn apply_anchor_pins(pool: &PgPool, pins: &[AnchorPin]) -> Result<(), String> {
     for pin in pins {
-        set_anchor(
+        write_anchor(
             pool,
             &pin.signer_key_id,
             &pin.shard,
@@ -436,6 +617,7 @@ pub async fn apply_anchor_pins(pool: &PgPool, pins: &[AnchorPin]) -> Result<(), 
             "pin",
             "pins-file",
             pin.note.as_deref(),
+            Repin::PinsFile,
         )
         .await?;
     }
