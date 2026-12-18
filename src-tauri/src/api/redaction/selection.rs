@@ -372,14 +372,6 @@ pub(crate) async fn commit_redaction(
     .await?;
     require_object_format(manifest.format)?;
 
-    let regions = recover_object_regions(&original, manifest.format)?;
-    let dicts: BTreeMap<u32, &[u8]> = borrow_regions(&regions)
-        .iter()
-        .map(|(&id, &r)| (id, dict_region(r)))
-        .collect();
-    let borrowed = borrow_regions(&regions);
-
-    let now = crate::time_compat::now_utc();
     // `prepare_commit` needs the recomputed warnings up front to detect drift
     // and blocking severity; recompute against the *staged* object_ids (not
     // anything from this request) so a digest change only reflects a real
@@ -395,7 +387,24 @@ pub(crate) async fn commit_redaction(
         .iter()
         .filter_map(|s| s.parse::<u32>().ok())
         .collect();
-    let recomputed_warnings = compute_redaction_warnings(&dicts, &borrowed, &selected);
+    // Parsing and the warning scan run on the blocking pool (V8 audit), like
+    // stage above; the document comes back for the redaction itself.
+    let format = manifest.format;
+    let (original, recomputed_warnings) = run_parse(move || {
+        let warnings = {
+            let regions = recover_object_regions(&original, format)?;
+            let borrowed = borrow_regions(&regions);
+            let dicts: BTreeMap<u32, &[u8]> = borrowed
+                .iter()
+                .map(|(&id, &r)| (id, dict_region(r)))
+                .collect();
+            compute_redaction_warnings(&dicts, &borrowed, &selected)
+        };
+        Ok((original, warnings))
+    })
+    .await?;
+
+    let now = crate::time_compat::now_utc();
 
     let entry = state
         .redaction_staging
@@ -417,7 +426,7 @@ pub(crate) async fn commit_redaction(
 
     let response = perform_redaction(
         &state,
-        &original,
+        original,
         &manifest,
         &redacted_set,
         &body.recipient_id,
