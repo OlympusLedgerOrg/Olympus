@@ -70,7 +70,7 @@ revoked set:
   legacy fallback treats a bare DB row as not-revoked.
 - Signer withdrawal. When the head's signer is no longer trusted for
   `revocation_authority` (its pin removed after a rotation or compromise),
-  the node still accepts that head if and only if its retained pin names
+  normal verification still accepts that head only if the retained pin names
   exactly that epoch and digest: the node pinned it only after verifying
   it under the then-trusted key, and the digest binds every field and the
   key ID. The node's trusted successor key then signs the next epoch,
@@ -80,13 +80,80 @@ revoked set:
   stolen key cannot extend the log on this node. Operator order: bring
   the pin up to the head first (any credential verify advances it while
   the key is still trusted), then withdraw the key. If the key is
-  withdrawn while the pin trails the head (a revocation committed but its
-  pin update failed), the node refuses that head until the operator
-  restores trust in the key, and while it is trusted again it can sign
-  backdated epochs. The append-only and ancestry checks bound what such
-  epochs can do: they can only add revocations, never remove one, so
-  this fails closed. Offline verifiers hold their own pins and are
-  unaffected by this node rule.
+  withdrawn while the pin trails the head, use the recovery procedure
+  below; do not restore trust in the old key. Offline verifiers hold their
+  own pins and are unaffected by this node rule.
+
+### Recover a committed head after signer withdrawal
+
+1. Keep the old signer withdrawn and retain the existing
+   `revocation-epoch.pin`. Stop all instances using this database and pin
+   before recovery. Do not edit or replace the pin by hand.
+2. Obtain the exact **committed** head epoch and digest from evidence
+   retained independently of the database under recovery. For example,
+   use a trusted off-host copy of the node's `revocation epoch committed`
+   event captured before withdrawal. The node emits that event after the
+   fresh revocation commits and before trying to publish the pin. Do not use an
+   epoch or digest copied from the database under recovery, or a log whose
+   integrity or pre-withdrawal provenance you cannot establish.
+3. Set `OLYMPUS_REVOCATION_RECOVERY_PIN=<epoch>:<64 lowercase hex digits>`
+   for one startup. It authorizes exactly one head, not a signing key.
+   The node requires the existing pin, the exact recovered head, digest
+   ancestry back to the existing pin, and matching revocation sets. If
+   the pin changes during verification or any check fails, recovery refuses.
+4. Confirm the `revocation pin recovered` log event, then remove the
+   setting. Ordinary verification
+   resumes against the advanced pin; only a trusted successor may extend
+   it. If no independently retained evidence exists (including a crash
+   before a commitment event was retained), leave recovery unset and
+   remain fail-closed. This mechanism cannot reconstruct evidence that
+   was never retained.
+
+## External publication
+
+Epoch heads are publishable as archive entries so a reader with no
+retained pin — or one whose whole machine rolled back — can detect a
+stale or forked epoch against evidence the node cannot rewrite:
+
+- The entry format is `olympus-revocation-epoch-archive-entry/v1`: the
+  head epoch's signed fields (`epoch`, `prevEpochDigest`, `setRoot`,
+  `revokedCount`, `issuedAtUnix`, `keyId`, `signature`, `epochDigest`;
+  decimals as canonical strings, hex lowercase) plus `ancestry`, the
+  signed intermediate epochs strictly between a reader's pinned anchor
+  and the head, ascending by one epoch each and prev-digest chained,
+  capped at 32. An OpenTimestamps proof over the recomputed head
+  `epochDigest` timestamps the head; it does not replace signature or
+  chain verification.
+- Archive-entry verification is Rust-only. The
+  `verify_archive_entry` library function returns the recomputed head
+  digest on success, and
+  `olympus-verifier verify-revocation-epoch --entry <entry.json>
+--pq-public-key <pin> [--anchor "<epoch>:<digest>"]` prints that digest.
+  The JavaScript and Python credential judges accept separately supplied
+  pins; they do not parse archive entries or verify archive ancestry.
+  Every ancestry and head signature verifies under the caller's one
+  pinned key. An ancestry signed under a rotated-out authority refuses,
+  so the reader re-pins at the rotation head first. Every stated digest
+  recomputes. A head below
+  the anchor is `revocation_epoch_rollback_below_pin`, a different digest
+  at the anchor epoch is `revocation_epoch_equivocation_at_pin`, and a
+  skipped intermediate is `revocation_epoch_ancestry_not_contiguous`.
+  The Rust library rejects duplicate fields when Serde deserializes
+  `WireEntry` and `WireEpoch`. Both structs use `deny_unknown_fields` to
+  reject unknown fields. The verifier also rejects noncanonical decimals
+  and hex that is not lowercase.
+- A stale published epoch still proves absence only as of itself:
+  judging against an old entry yields `NOT_REVOKED_AS_OF` naming that
+  epoch, never plain VALID. What publication adds is detectability: a
+  whole-machine rollback to an epoch below the newest published digest a
+  reader has seen refuses as rollback, and a forked head at a published
+  epoch refuses as equivocation. A reader who has seen no publication
+  and holds no pin gets only the as-of verdict — publication does not
+  manufacture freshness for them.
+- Publication itself is still blocked on archive provisioning (the
+  append-only archive, its signer pin, and its timestamping node): no
+  entry is published yet, and until one is, whole-machine rollback
+  remains detectable only against an independent retained pin.
 
 ## External publication
 
