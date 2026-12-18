@@ -86,9 +86,10 @@ that shape this corpus's statuses:
   a negative or over-u64 `size` is `MALFORMED` at u64 decode in every
   runtime (the bundle parsers already agree); `append:index_mismatch` is
   reserved for in-domain sizes whose append index/path mismatches. Rust
-  already refuses `MALFORMED`; the JS/Python library `verifyCheckpoint`
-  still returns `append:index_mismatch`, so `N13-size-negative` and
-  `N13-size-over-u64` are `pending-js-fix` until those legs align.
+  refuses `MALFORMED`, and since the V8 audit fix the JS and Python
+  library verifiers refuse an out-of-domain size before any tree check
+  (JS `RangeError`, Python plain `ValueError`), so `N13-size-negative` and
+  `N13-size-over-u64` are `locked`.
 
 ## Not run / not locked
 
@@ -125,9 +126,9 @@ node test_checkpoint_v6_differential.js
 The runner regenerates both corpora into a temp directory, asserts the
 pinned SHA-256 values, asserts every locked Layer A verdict/reason code
 in-process and every locked Layer B verdict through the `verify.js` CLI,
-and skips the five `pending-js-fix` fixtures with a loud report (printing
-their current verdicts and the pending count) until the JS fixes PR merges,
-at which point their status must flip to `locked`. Generation signs ~15
+and skips any `pending-js-fix` fixture with a loud report (printing its
+current verdict and the pending count). None is pending now; a new one
+must flip to `locked` when its JS fix merges. Generation signs ~15
 SLH-DSA checkpoints and takes on the order of a minute on a small machine;
 set `OLYMPUS_DIFFERENTIAL_CORPUS_DIR` to a pre-generated directory
 (containing `corpus_a.json` and `corpus_raw/`) to skip regeneration —
@@ -145,9 +146,6 @@ node verifiers/test_vectors/checkpoint_v6_differential/generate_raw_corpus.js [o
 
 ## Follow-ups (not in the corpus PR)
 
-- Flip `pending-js-fix` fixtures to `locked` when the JS fix merges; the
-  runner reports if one starts passing early. Currently pending: the two
-  out-of-domain-size fixtures above (JS and Python library alignment).
 - Python and Rust Layer A harnesses over this same manifest, and a Rust
   Layer C harness, to make the lock three-runtime in CI. The Python
   verifier has merged (#2090) and its CI leg already sets

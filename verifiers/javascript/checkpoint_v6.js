@@ -184,6 +184,26 @@ function treeStep(prefix, run) {
   }
 }
 
+// Keep the size exact (number, BigInt or decimal string): Number(cp.size)
+// rounds a u64 size before the tree checks see it. A size outside the u64
+// domain (negative, or 2^64 and above) is a malformed checkpoint, refused
+// with a RangeError the way the Rust verifier refuses it at u64 decode, never
+// a tree verdict: `append:index_mismatch` and `record:size_too_large` are
+// reserved for in-domain sizes. Any other value is passed through for the
+// tree checks to refuse.
+function exactSize(value) {
+  const size =
+    typeof value === "bigint" ||
+    Number.isInteger(value) ||
+    (typeof value === "string" && /^-?[0-9]+$/.test(value))
+      ? BigInt(value)
+      : value;
+  if (typeof size === "bigint" && (size < 0n || size >= 1n << 64n)) {
+    throw new RangeError(`checkpoint size is not a u64: ${value}`);
+  }
+  return size;
+}
+
 /**
  * Throw unless `appendLeaf` with its path turns `priorRoot` into
  * `snapshotRoot` at index `size - 1`, and the signature verifies under
@@ -198,17 +218,7 @@ function verifyCheckpoint(
   signerKeyId,
   signature,
 ) {
-  // Keep the size exact (number, BigInt or decimal string): Number(cp.size)
-  // rounds a u64 size before the tree checks see it. The append index is
-  // size - 1 in the same exact arithmetic, so an out-of-range size still
-  // fails the shape check as `append:index_mismatch`, matching the other
-  // verifiers, instead of comparing against a rounded index.
-  const size =
-    typeof cp.size === "bigint" ||
-    Number.isInteger(cp.size) ||
-    (typeof cp.size === "string" && /^-?[0-9]+$/.test(cp.size))
-      ? BigInt(cp.size)
-      : cp.size;
+  const size = exactSize(cp.size);
   if (size === 0n) throw new CheckpointV6Error("empty_checkpoint", "checkpoint covers no records");
   const index = typeof size === "bigint" ? size - 1n : size - 1;
   treeStep("append", () =>
@@ -231,6 +241,7 @@ function verifyRecord(
   signerKeyId,
   signature,
 ) {
+  exactSize(cp.size);
   treeStep("record", () =>
     tree.verifyInclusion(recordLeaf, siblings, bits, index, cp.size, cp.snapshotRoot),
   );
