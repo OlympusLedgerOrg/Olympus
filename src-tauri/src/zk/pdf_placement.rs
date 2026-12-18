@@ -406,6 +406,16 @@ impl Budget {
         }
     }
 
+    /// A smaller budget, so a test can reach its limits with a small document.
+    #[cfg(test)]
+    fn with_limits(forms: usize, bytes: usize) -> Self {
+        Self {
+            forms_left: forms,
+            bytes_left: bytes,
+            exhausted: false,
+        }
+    }
+
     /// Charge `n` walked bytes; `false` once the budget is spent.
     fn take_bytes(&mut self, n: usize) -> bool {
         if self.exhausted || n > self.bytes_left {
@@ -428,8 +438,9 @@ impl Budget {
 }
 
 /// What `Do` on an XObject needs to know, parsed once per object id per call.
-/// Without this cache every invocation of a form re-inflated its stream (under a
-/// fresh 16 MiB cap) and re-scanned its dictionary.
+/// Without this cache every invocation of a form re-scanned its dictionary.
+/// A form's content stream is not part of this: it is decoded only once the
+/// recursion guards and the budget admit a walk into it (see [`Ctx::content`]).
 enum XObject {
     Image,
     Form(Rc<Form>),
@@ -444,8 +455,6 @@ struct Form {
     bbox: Option<[f32; 4]>,
     /// The XObject names visible inside the form.
     resources: HashMap<Vec<u8>, u32>,
-    /// The decoded content stream, `None` if it would not decode.
-    content: Option<Vec<u8>>,
 }
 
 /// Everything the walk needs that doesn't change as it recurses.
@@ -454,6 +463,15 @@ struct Ctx<'a> {
     dicts: &'a BTreeMap<u32, &'a [u8]>,
     out: BTreeMap<u32, Vec<Placement>>,
     xobjects: HashMap<u32, XObject>,
+    /// Decoded form content streams, filled only for forms the walk entered.
+    /// `None` records a stream that would not decode, so it is not retried.
+    contents: HashMap<u32, Option<Rc<[u8]>>>,
+    /// Sum of the decoded bytes held in `contents`. Every stream is decoded
+    /// under the walk bytes still left and then walked (and so charged) at
+    /// once, so this never exceeds [`MAX_WALK_BYTES`].
+    retained: usize,
+    /// Longest joined page content built in this call.
+    max_join: usize,
     budget: Budget,
 }
 
@@ -474,6 +492,30 @@ impl Ctx<'_> {
             self.xobjects.insert(id, parsed);
         }
         self.xobjects.get(&id)
+    }
+
+    /// The decoded content stream of form `id`, decoding it on first use.
+    ///
+    /// Only called after the depth and cycle guards and [`Budget::take_form`]
+    /// admitted a walk into the form, so a form the walk never enters is never
+    /// decoded. The decode is capped at the walk bytes still left: the walk
+    /// charges the whole stream straight after, so a longer one could not be
+    /// walked anyway, and the cache can never hold more than the byte budget.
+    fn content(&mut self, id: u32) -> Option<Rc<[u8]>> {
+        if let Some(cached) = self.contents.get(&id) {
+            return cached.clone();
+        }
+        let cap = CONTENT_INFLATE_CAP.min(self.budget.bytes_left as u64);
+        let decoded: Option<Rc<[u8]>> = self
+            .regions
+            .get(&id)
+            .and_then(|span| decoded_stream(span, cap))
+            .map(Rc::from);
+        if let Some(d) = &decoded {
+            self.retained += d.len();
+        }
+        self.contents.insert(id, decoded.clone());
+        decoded
     }
 }
 
@@ -501,7 +543,6 @@ fn parse_xobject(span: &[u8], regions: &BTreeMap<u32, &[u8]>) -> XObject {
                 matrix,
                 bbox,
                 resources,
-                content: decoded_stream(span, CONTENT_INFLATE_CAP),
             }))
         }
         _ => XObject::Other,
@@ -636,15 +677,15 @@ fn paint(id: u32, page: u32, ctm: Matrix, ctx: &mut Ctx, active: &mut HashSet<u3
     if depth >= MAX_FORM_DEPTH || active.contains(&id) {
         return; // too deep, or this form is already on the stack (cycle)
     }
-    let Some(content) = form.content.as_deref() else {
-        return;
-    };
     if !ctx.budget.take_form() {
         return;
     }
+    let Some(content) = ctx.content(id) else {
+        return;
+    };
     active.insert(id);
     walk(
-        content,
+        &content,
         page,
         inner,
         &form.resources,
@@ -679,12 +720,39 @@ pub(crate) fn compute_placements(
     dicts: &BTreeMap<u32, &[u8]>,
     page_of: &HashMap<u32, u32>,
 ) -> BTreeMap<u32, Vec<Placement>> {
+    let (out, stats) = place(regions, dicts, page_of, Budget::new());
+    tracing::debug!(
+        retained_bytes = stats.retained,
+        max_join_bytes = stats.max_join,
+        "pdf placement walk memory"
+    );
+    out
+}
+
+/// Memory the walk held on to, for the tests that bound it.
+#[derive(Debug)]
+struct WalkStats {
+    /// Decoded form content kept in the per-call cache.
+    retained: usize,
+    /// Longest joined page content.
+    max_join: usize,
+}
+
+fn place(
+    regions: &BTreeMap<u32, &[u8]>,
+    dicts: &BTreeMap<u32, &[u8]>,
+    page_of: &HashMap<u32, u32>,
+    budget: Budget,
+) -> (BTreeMap<u32, Vec<Placement>>, WalkStats) {
     let mut ctx = Ctx {
         regions,
         dicts,
         out: BTreeMap::new(),
         xobjects: HashMap::new(),
-        budget: Budget::new(),
+        contents: HashMap::new(),
+        retained: 0,
+        max_join: 0,
+        budget,
     };
 
     for (&page_id, &dict) in dicts {
@@ -716,17 +784,25 @@ pub(crate) fn compute_placements(
         }
 
         // PDF concatenates a page's content streams into one stream; a token can
-        // legally straddle the boundary, so join before walking.
+        // legally straddle the boundary, so join before walking. The walk
+        // charges the joined length, so the join is built only up to the bytes
+        // still left (one reserved per separator): each stream may inflate to
+        // the per-stream cap, and a page can list any number of them.
         let mut content = Vec::new();
         for cid in &content_ids {
+            let left = ctx.budget.bytes_left.saturating_sub(content.len() + 1);
+            if left == 0 {
+                break;
+            }
             if let Some(part) = regions
                 .get(cid)
-                .and_then(|s| decoded_stream(s, CONTENT_INFLATE_CAP))
+                .and_then(|s| decoded_stream(s, CONTENT_INFLATE_CAP.min(left as u64)))
             {
                 content.extend_from_slice(&part);
                 content.push(b'\n');
             }
         }
+        ctx.max_join = ctx.max_join.max(content.len());
         let mut active = HashSet::new();
         walk(
             &content,
@@ -746,7 +822,11 @@ pub(crate) fn compute_placements(
             "pdf placement walk hit its work budget; remaining objects get no placement"
         );
     }
-    ctx.out
+    let stats = WalkStats {
+        retained: ctx.retained,
+        max_join: ctx.max_join,
+    };
+    (ctx.out, stats)
 }
 
 #[cfg(test)]
@@ -1075,6 +1155,148 @@ mod tests {
                 "object {id} should be placed"
             );
         }
+    }
+
+    /// Run the placement walk on `pdf` under `budget`, as `describe_objects`
+    /// would, and return what it placed and the memory it held.
+    fn place_with(
+        pdf: &[u8],
+        budget: super::Budget,
+    ) -> (
+        std::collections::BTreeMap<u32, Vec<super::Placement>>,
+        super::WalkStats,
+    ) {
+        let spans = crate::zk::pdf_objects::extract_object_spans(pdf).expect("parses");
+        let regions: std::collections::BTreeMap<u32, &[u8]> = spans
+            .iter()
+            .map(|s| (s.obj_id, &pdf[s.byte_start..s.byte_end]))
+            .collect();
+        let dicts = regions
+            .iter()
+            .map(|(&id, &r)| (id, crate::zk::pdf_syntax::dict_region(r)))
+            .collect();
+        let page_of = crate::zk::pdf_describe::resolve_pages(&dicts);
+        super::place(&regions, &dicts, &page_of, budget)
+    }
+
+    /// Review finding on the V8 P1 fix: forms the depth guard refuses to enter
+    /// must not be decoded, or a few wrapper forms invoking many distinct large
+    /// leaves pile decoded streams up outside the byte budget. Objects: 1
+    /// catalog, 2 pages, 3 page, 4 page content, 5..=12 eight wrapper forms
+    /// (each paints the next), 13..13+LEAVES leaf forms painted by the last
+    /// wrapper at depth eight.
+    #[test]
+    fn forms_refused_by_the_depth_guard_are_placed_but_never_decoded() {
+        const LEAVES: usize = 20;
+        const LEAF_BYTES: usize = 4096;
+        let wrappers = super::MAX_FORM_DEPTH;
+        let first_leaf = 5 + wrappers;
+        let mut bodies = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /Resources << /XObject << /F 5 0 R >> >> >>"
+                .to_string(),
+            stream_obj("", "/F Do"),
+        ];
+        for level in 0..wrappers - 1 {
+            bodies.push(stream_obj(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 10 10] \
+                     /Resources << /XObject << /F {} 0 R >> >>",
+                    5 + level + 1
+                ),
+                "/F Do",
+            ));
+        }
+        let leaf_names: String = (0..LEAVES)
+            .map(|i| format!("/L{i} {} 0 R ", first_leaf + i))
+            .collect();
+        let leaf_paints: String = (0..LEAVES).map(|i| format!("/L{i} Do\n")).collect();
+        bodies.push(stream_obj(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10] \
+                 /Resources << /XObject << {leaf_names}>> >>"
+            ),
+            &leaf_paints,
+        ));
+        let leaf_content = format!("%{}", "x".repeat(LEAF_BYTES));
+        for _ in 0..LEAVES {
+            bodies.push(stream_obj(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
+                &leaf_content,
+            ));
+        }
+        let refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        let pdf = build_pdf(&refs);
+
+        let (out, stats) = place_with(&pdf, super::Budget::new());
+        for i in 0..LEAVES {
+            let id = u32::try_from(first_leaf + i).unwrap();
+            assert!(
+                out.get(&id).is_some_and(|p| !p.is_empty()),
+                "leaf {id} still gets its /BBox placement"
+            );
+        }
+        assert!(
+            stats.retained < LEAF_BYTES,
+            "only the wrapper streams the walk entered may be decoded, \
+             but {} bytes were kept (one leaf alone is {LEAF_BYTES})",
+            stats.retained
+        );
+    }
+
+    /// Review finding on the V8 P1 fix: a page's content streams were each
+    /// inflated to the per-stream cap and joined before the walk charged
+    /// anything, so a page listing many streams could allocate far past the
+    /// byte budget. The join must stop at the bytes still left.
+    #[test]
+    fn page_content_join_stops_at_the_byte_budget() {
+        const STREAMS: usize = 8;
+        const STREAM_BYTES: usize = 1000;
+        const BUDGET: usize = 2500;
+        let contents: String = (0..STREAMS).map(|i| format!("{} 0 R ", 6 + i)).collect();
+        let mut bodies = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [{contents}] \
+                 /Resources << /XObject << /Im0 4 0 R >> >> >>"
+            ),
+            stream_obj(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /DCTDecode",
+                "",
+            ),
+            stream_obj("", "q 1 0 0 1 0 0 cm /Im0 Do Q"),
+        ];
+        // Object 5 is unused padding so the content streams start at 6.
+        let filler = format!("%{}", "y".repeat(STREAM_BYTES - 1));
+        for _ in 0..STREAMS {
+            bodies.push(stream_obj("", &filler));
+        }
+        let refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        let pdf = build_pdf(&refs);
+
+        let (_, stats) = place_with(&pdf, super::Budget::with_limits(16, BUDGET));
+        assert!(
+            stats.max_join <= BUDGET,
+            "the joined page content ({} bytes) must not outgrow the {BUDGET}-byte \
+             budget; unbounded it is about {} bytes",
+            stats.max_join,
+            STREAMS * STREAM_BYTES
+        );
+        assert!(
+            stats.max_join > 0,
+            "streams that fit the budget are still joined"
+        );
+
+        // With room for everything the join is unchanged.
+        let (_, stats) = place_with(&pdf, super::Budget::new());
+        assert!(
+            stats.max_join >= STREAMS * STREAM_BYTES,
+            "an in-budget page joins every stream, got {}",
+            stats.max_join
+        );
     }
 
     #[test]
