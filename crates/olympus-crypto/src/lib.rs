@@ -60,6 +60,10 @@ pub mod checkpoint_pq;
 #[cfg(feature = "slh-dsa")]
 pub mod sbt_pq;
 
+/// ADR-0052 issuer-signed monotonic revocation epochs over an SMT set root.
+#[cfg(feature = "revocation-anchor")]
+pub mod revocation_epoch;
+
 /// ADR-0033 checkpoint quorum approvals (`OLY:CHECKPOINT:QUORUM:V3`) over a
 /// format-3 checkpoint, signed with SLH-DSA-SHA2-256s (ADR-0048 step 4).
 #[cfg(all(feature = "snapshot-tree", feature = "slh-dsa"))]

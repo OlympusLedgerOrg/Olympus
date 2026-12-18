@@ -40,6 +40,7 @@
     "quorum_domain": "OLY:SBT:QUORUM:V3",
     "single_issuer_domain": "OLY:SBT:PQ:ISSUE:V2",
     "revocation_domain": "OLY:SBT:PQ:REVOKE:V2",
+    "revocation_epoch_domain": "OLY:SBT:REVOCATION-EPOCH:V1",
     "transition_attestation_domain": "OLY:SNAPSHOT:PERSIST:V2",
     "smt_root_attestation_domain": "OLY:SMT:ROOT:V2"
   },

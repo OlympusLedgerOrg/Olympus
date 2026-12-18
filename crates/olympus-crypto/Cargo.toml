@@ -41,6 +41,10 @@ signature-envelope = [ "dep:ed25519-dalek", "dep:serde" ]
 # PQC code. Without it, `verify_hybrid_with_keys` keeps failing closed with
 # `UnsupportedAlgorithm(SlhDsaSha2_256s)`.
 slh-dsa = [ "signature-envelope", "dep:slh-dsa" ]
+# ADR-0052 revocation epochs: SMT set root + SLH-DSA epoch statement.
+# Feature-gated like `sbt_pq` so the canonical WASM / RISC Zero guest
+# (canonical feature only) compile none of it.
+revocation-anchor = [ "smt", "slh-dsa" ]
 # ADR-0041 trust-list types + canonical encoders. Pulls no dependencies, but is
 # feature-gated rather than unconditional so it stays OUT of the RISC Zero
 # canonicalization guest: the guest depends on this crate (feature `canonical`)
@@ -151,3 +155,7 @@ required-features = [ "trust-list" ]
 [dev-dependencies]
 # The vector tests and generators read and write the JSON fixtures. Dev-only.
 serde_json = "1"
+
+[[example]]
+name = "gen_revocation_epoch_vectors"
+required-features = [ "revocation-anchor" ]
