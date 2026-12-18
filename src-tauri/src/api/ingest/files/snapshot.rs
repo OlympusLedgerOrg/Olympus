@@ -5,7 +5,7 @@
 use axum::http::StatusCode;
 
 use crate::api::ingest::*;
-use crate::zk::chunk::chunk_tree_from_bytes;
+use crate::zk::chunk::{chunk_tree_from_bytes, ChunkTree};
 use crate::zk::segment::SegmentManifest;
 use crate::zk::snapshot::{
     record_leaf, snapshot_new_record, LedgerSnapshot, SNAPSHOT_SUITE_BLAKE3,
@@ -20,55 +20,41 @@ use crate::zk::snapshot::{
 /// regardless of bit values. The objid half is derived from the shard.
 const SNAPSHOT_LOCK_CLASSID: i32 = 0x4F4C_5331; // "OLS1" — Olympus Ledger Snapshot v1
 
-/// Compute the BLAKE3 snapshot for a newly-committed file and
-/// UPDATE the just-INSERTed row with the result. Runs inside the caller's
-/// transaction so the INSERT and the snapshot persistence are atomic — a
-/// row never ends up half-written (record present, snapshot columns NULL).
+/// The CPU-heavy half of a record's commitment: the opaque chunk tree and, for
+/// a segmentable document, its segment manifest. [`prepare_commitment`] builds
+/// it before the shard lock is taken (V8 audit), so a slow parse never holds
+/// the lock, a transaction or an async worker.
+pub(super) struct PreparedCommitment {
+    chunk_tree: ChunkTree,
+    segment_manifest: Option<SegmentManifest>,
+}
+
+/// Build a record's [`PreparedCommitment`]. Synchronous CPU work: the ingest
+/// route runs it on the blocking pool through [`super::cpu::run_ingest_parse`].
 ///
-/// The caller MUST have already acquired the per-shard advisory lock
-/// (`acquire_shard_lock`) on the same transaction before calling this so
-/// concurrent commits assign monotonic `snapshot_index` values without
-/// colliding. Different shards never block each other.
-///
-/// Errors are returned as `ApiError` (HTTP 500, or 409 for a shard from the
-/// retired Poseidon lineage). Because the caller has
-/// not yet committed, propagating an error rolls back the INSERT — the
-/// ingest fails atomically rather than leaving an un-provable row behind.
-#[allow(clippy::too_many_arguments)] // cohesive ingest-snapshot inputs; a params struct would only obscure them
-pub(super) async fn build_snapshot_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    blind_secret: Option<&[u8; 32]>,
-    shard_id: &str,
-    content_hash: &str,
-    proof_id: &str,
+/// ADR-0026: commit the **object/segment-level** root for any format we can
+/// segment (traditional-xref PDF, UTF-8 text/Markdown; OOXML in Phase 3) and
+/// persist the per-segment manifest so `/redaction/issue` can rebuild the
+/// 1024-leaf witness from a content_hash. A `detect_format` returning `None`
+/// (opaque binary, ZIP/Office until Phase 3) — OR a detected-but-unparseable
+/// document (a modern cross-reference-stream PDF, whose `extract` errors)
+/// falls back to the chunk root: it ingests fine but is not object-redactable.
+/// The route rejects a missing `blind_secret` with 503 for redaction-capable
+/// inputs before this function. `None` is reserved for the intentional opaque
+/// chunk path, so production cannot silently downgrade a candidate document.
+pub(super) fn prepare_commitment(
     bytes: &[u8],
+    blind_secret: Option<&[u8; 32]>,
     granularity: crate::zk::segment::RedactionGranularity,
-) -> Result<Option<crate::zk::segment::SegmentFormat>, ApiError> {
+    content_hash: &str,
+) -> Result<PreparedCommitment, ApiError> {
     let chunk_tree = chunk_tree_from_bytes(bytes).map_err(|e| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("snapshot: chunk tree for {content_hash}: {e}"),
         )
     })?;
-    let chunk_hashes_json = serde_json::Value::Array(
-        chunk_tree
-            .chunk_hashes_hex
-            .iter()
-            .map(|h| serde_json::Value::String(h.clone()))
-            .collect(),
-    );
-
-    // ADR-0026: commit the **object/segment-level** root for any format we can
-    // segment (traditional-xref PDF, UTF-8 text/Markdown; OOXML in Phase 3) and
-    // persist the per-segment manifest so `/redaction/issue` can rebuild the
-    // 1024-leaf witness from a content_hash. A `detect_format` returning `None`
-    // (opaque binary, ZIP/Office until Phase 3) — OR a detected-but-unparseable
-    // document (a modern cross-reference-stream PDF, whose `extract` errors)
-    // falls back to the chunk root: it ingests fine but is not object-redactable.
-    // The route rejects a missing `blind_secret` with 503 for redaction-capable
-    // inputs before this function. `None` is reserved for the intentional opaque
-    // chunk path, so production cannot silently downgrade a candidate document.
-    let segment_manifest: Option<SegmentManifest> = blind_secret.and_then(|secret| {
+    let segment_manifest = blind_secret.and_then(|secret| {
         match crate::zk::segment::segment_document_with(bytes, secret, granularity) {
             Ok(m) => Some(m),
             Err(e) => {
@@ -81,6 +67,46 @@ pub(super) async fn build_snapshot_in_tx(
             }
         }
     });
+    Ok(PreparedCommitment {
+        chunk_tree,
+        segment_manifest,
+    })
+}
+
+/// Append a newly-committed file to the shard's BLAKE3 snapshot and UPDATE
+/// the just-INSERTed row with the result. Runs inside the caller's
+/// transaction so the INSERT and the snapshot persistence are atomic — a
+/// row never ends up half-written (record present, snapshot columns NULL).
+///
+/// The caller MUST have already acquired the per-shard advisory lock
+/// (`acquire_shard_lock`) on the same transaction before calling this so
+/// concurrent commits assign monotonic `snapshot_index` values without
+/// colliding. Different shards never block each other. The chunk tree and
+/// segment manifest arrive already built in `prepared`.
+///
+/// Errors are returned as `ApiError` (HTTP 500, or 409 for a shard from the
+/// retired Poseidon lineage). Because the caller has
+/// not yet committed, propagating an error rolls back the INSERT — the
+/// ingest fails atomically rather than leaving an un-provable row behind.
+pub(super) async fn build_snapshot_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    prepared: PreparedCommitment,
+    shard_id: &str,
+    content_hash: &str,
+    proof_id: &str,
+) -> Result<Option<crate::zk::segment::SegmentFormat>, ApiError> {
+    let PreparedCommitment {
+        chunk_tree,
+        segment_manifest,
+    } = prepared;
+    let chunk_hashes_json = serde_json::Value::Array(
+        chunk_tree
+            .chunk_hashes_hex
+            .iter()
+            .map(|h| serde_json::Value::String(h.clone()))
+            .collect(),
+    );
+
     // Captured before `segment_manifest` is consumed below. This is what the
     // caller is told they got: the format THIS ingest committed, or `None` when
     // the document could not be segmented and the chunk root stands instead.

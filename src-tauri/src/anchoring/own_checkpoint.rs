@@ -463,9 +463,11 @@ pub async fn build_and_persist_for_shard(
         ));
     }
     let Some(parser_leaves) = load_parser_smt_leaves(&mut tx, &snap.shard_id, &rows).await? else {
-        // Warn: the shard emits no checkpoint until the trees agree, and a
-        // failed parser-SMT write does not resolve on its own.
-        tracing::warn!(
+        // Error, not warn: the shard emits no checkpoint until the trees
+        // agree. The anchor cron's parser-SMT backfill retries a transient
+        // commit failure each tick; a deferral that persists past it is a
+        // conflicting or missing leaf that needs an operator (V8 audit).
+        tracing::error!(
             shard_id = %snap.shard_id,
             tree_size = snap.snapshot_size,
             "checkpoint deferred: parser SMT and snapshot tree cover different records"

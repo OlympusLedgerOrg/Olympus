@@ -33,6 +33,7 @@ function obj(
     baseFont: null,
     typeName: null,
     placements,
+    placementsComplete: true,
   };
 }
 

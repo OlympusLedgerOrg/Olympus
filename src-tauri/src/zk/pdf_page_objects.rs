@@ -91,6 +91,11 @@ pub struct PageObjects {
     pub rotation: u32,
     /// Selectable objects, ascending by object id then by paint order.
     pub objects: Vec<PageObject>,
+    /// `false` when the placement walk stopped before it placed everything (a
+    /// work budget, cap or guard), so an object can be on this page and still
+    /// be missing from `objects`. A caller must then treat absence from this
+    /// list as unknown, not as "not on this page".
+    pub geometry_complete: bool,
 }
 
 /// The `/MediaBox` + `/Rotate` frame of one page, and the mapping from PDF user
@@ -230,7 +235,11 @@ pub(crate) fn page_objects(regions: &BTreeMap<u32, Vec<u8>>, page_num: u32) -> O
     // form XObject can be drawn from several pages), so this reuses that single
     // parse rather than walking content streams a second time.
     let mut objects = Vec::new();
-    for description in describe_regions(&borrowed) {
+    let described = describe_regions(&borrowed);
+    // Completeness is a property of the whole walk, so every description
+    // carries the same flag.
+    let geometry_complete = described.iter().all(|d| d.placements_complete);
+    for description in described {
         for placement in &description.placements {
             // `Placement::page` is 1-based; this listing is 0-based.
             if placement.page != page_num + 1 {
@@ -257,6 +266,7 @@ pub(crate) fn page_objects(regions: &BTreeMap<u32, Vec<u8>>, page_num: u32) -> O
         page_height,
         rotation: frame.rotation,
         objects,
+        geometry_complete,
     })
 }
 
@@ -381,7 +391,11 @@ mod tests {
     /// Builds a two-page PDF whose second page carries `page_extras` (e.g. a
     /// `/Rotate`) and paints image object 6 through a `cm` transform.
     fn two_page_pdf(page_extras: &str) -> Vec<u8> {
-        let content = "q 40 0 0 60 20 30 cm /Im0 Do Q";
+        two_page_pdf_painting(page_extras, "q 40 0 0 60 20 30 cm /Im0 Do Q")
+    }
+
+    /// [`two_page_pdf`] with page 2's content stream given.
+    fn two_page_pdf_painting(page_extras: &str, content: &str) -> Vec<u8> {
         let bodies = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 400] >>".to_owned(),
@@ -421,6 +435,10 @@ mod tests {
 
         let second = page_objects(&regions, 1).expect("page 1 exists");
         assert_eq!(second.page_num, 1);
+        assert!(
+            first.geometry_complete && second.geometry_complete,
+            "nothing stopped the walk, so absence from a page is a real answer"
+        );
         let image = second
             .objects
             .iter()
@@ -484,5 +502,26 @@ mod tests {
         let regions = regions_of(&build_pdf(&bodies));
         assert!(page_objects(&regions, 0).is_none());
         assert!(page_objects(&regions, 1).is_none());
+    }
+
+    /// Review finding on the V8 P1 fix: when the walk stops early, an object
+    /// missing from a page's list may still be on that page. The listing must
+    /// say so, or a caller reads "unknown" as "not here". Nesting `q` past the
+    /// graphics-stack cap stops the walk before the image's `Do`.
+    #[test]
+    fn a_walk_stopped_early_reports_incomplete_geometry() {
+        let deep = format!("{}40 0 0 60 20 30 cm /Im0 Do", "q ".repeat(65));
+        let regions = regions_of(&two_page_pdf_painting("", &deep));
+
+        let page = page_objects(&regions, 1).expect("page 1 exists");
+        assert!(
+            page.objects.iter().all(|o| o.object_id != "6"),
+            "the walk stopped before the image was painted"
+        );
+        assert!(
+            !page.geometry_complete,
+            "the image is on this page but unplaced, so the list must be \
+             flagged incomplete rather than read as complete"
+        );
     }
 }

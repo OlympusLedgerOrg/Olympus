@@ -254,6 +254,13 @@ export interface RedactionObjectDescription {
    * image painted more than once has one entry per paint.
    */
   placements: RedactionPlacement[];
+  /**
+   * `false` when the server's placement walk stopped before it placed
+   * everything (a work budget, cap or guard). `placements` may then be partial
+   * for any object, so an empty hit-test means "unknown", not "nothing there".
+   * The same for every object of one document.
+   */
+  placementsComplete: boolean;
 }
 
 /**

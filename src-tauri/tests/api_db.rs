@@ -45,6 +45,8 @@ mod ingest_json;
 mod ingest_signing_key_registry;
 #[path = "api_db/ledger.rs"]
 mod ledger;
+#[path = "api_db/ledger_insert_only.rs"]
+mod ledger_insert_only;
 #[path = "api_db/monitor.rs"]
 mod monitor;
 #[path = "api_db/public_stats.rs"]

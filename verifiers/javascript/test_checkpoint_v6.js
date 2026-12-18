@@ -147,20 +147,45 @@ expectCode(
     ),
   "append:index_mismatch",
 );
-expectCode(
-  "append size negative is append:index_mismatch",
-  () =>
-    v6.verifyCheckpoint(
-      { ...base, size: -1 },
-      b(v.base.append_leaf),
-      v.base.append_siblings.map(b),
-      v.base.append_bits,
-      b(v.base.trusted_public_key),
-      b(v.base.key_id),
-      b(v.base.signature),
-    ),
-  "append:index_mismatch",
-);
+// Out-of-domain size (corpus N13-size-negative / N13-size-over-u64): a
+// negative size or one of 2^64 and above is malformed, refused with a
+// RangeError before any tree check, never a tree verdict.
+function expectMalformedSize(name, fn) {
+  assert.throws(
+    fn,
+    (e) => e instanceof RangeError && /not a u64/.test(e.message),
+    `${name}: expected RangeError, not a CheckpointV6Error`,
+  );
+  console.log(`PASS  ${name}`);
+}
+const appendWithSize = (size) => () =>
+  v6.verifyCheckpoint(
+    { ...base, size },
+    b(v.base.append_leaf),
+    v.base.append_siblings.map(b),
+    v.base.append_bits,
+    b(v.base.trusted_public_key),
+    b(v.base.key_id),
+    b(v.base.signature),
+  );
+const recordWithSize = (size) => () =>
+  v6.verifyRecord(
+    { ...base, size },
+    b(v.base.record_leaf),
+    v.base.record_siblings.map(b),
+    v.base.record_bits,
+    v.base.record_index,
+    b(v.base.trusted_public_key),
+    b(v.base.key_id),
+    b(v.base.signature),
+  );
+const U64_OVER = "18446744073709551616";
+expectMalformedSize("append size -1 (number) is malformed", appendWithSize(-1));
+expectMalformedSize("append size -1 (string) is malformed", appendWithSize("-1"));
+expectMalformedSize("append size -1 (BigInt) is malformed", appendWithSize(-1n));
+expectMalformedSize("append size 2^64 is malformed", appendWithSize(U64_OVER));
+expectMalformedSize("record size -1 is malformed", recordWithSize("-1"));
+expectMalformedSize("record size 2^64 is malformed", recordWithSize(U64_OVER));
 assert.throws(
   () =>
     v6.verifyCheckpoint(

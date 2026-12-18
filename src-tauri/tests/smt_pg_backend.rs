@@ -21,6 +21,25 @@ use olympus_tauri_lib::smt::{
 use sqlx::PgPool;
 use std::time::Duration;
 
+/// Clear `smt_leaves`, which migration 0083 makes write-once, for a test's
+/// clean slate. The triggers are skipped only inside this statement's own
+/// transaction (`session_replication_role = replica`, which needs the
+/// superuser the fixture connects as); the backend under test runs with them.
+macro_rules! bypass_ledger_triggers {
+    ($pool:expr, $query:expr) => {{
+        let mut tx = sqlx::Acquire::begin($pool).await.expect("begin bypass tx");
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .expect("bypass insert-only triggers");
+        let result = $query.execute(&mut *tx).await;
+        if result.is_ok() {
+            tx.commit().await.expect("commit bypass tx");
+        }
+        result
+    }};
+}
+
 const PARSER_ID: &str = "pgtest-parser";
 const CPV: &str = "v1";
 const MODEL_HASH: &str = "pgtest-model";
@@ -142,9 +161,7 @@ async fn try_boot_embedded() -> anyhow::Result<(PgPool, Option<pg_embed::postgre
 #[tokio::test]
 async fn pg_backend_packed_paths_match_reference_tree() {
     let (pool, _pg) = open_pool().await;
-    sqlx::query("TRUNCATE smt_nodes, smt_leaves")
-        .execute(&pool)
-        .await
+    bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_nodes, smt_leaves"))
         .expect("clean slate");
 
     // ADR-0039: leaf and node stages share the SQL transaction. An explicit
@@ -244,9 +261,7 @@ async fn pg_backend_packed_paths_match_reference_tree() {
         backend.get_leaves(&[immutable_key]).await.unwrap()[&immutable_key],
         original
     );
-    sqlx::query("TRUNCATE smt_nodes, smt_leaves")
-        .execute(&pool)
-        .await
+    bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_nodes, smt_leaves"))
         .expect("clean direct-write probe");
 
     // Build the same multi-shard leaf set two ways.
@@ -323,9 +338,7 @@ async fn pg_backend_packed_paths_match_reference_tree() {
 #[tokio::test]
 async fn pg_over_cap_canopy_persists_deep_nodes() {
     let (pool, _pg) = open_pool().await;
-    sqlx::query("TRUNCATE smt_nodes, smt_leaves")
-        .execute(&pool)
-        .await
+    bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_nodes, smt_leaves"))
         .expect("clean slate");
 
     // > cap leaves sharing a fixed 9-byte prefix (one shard + record[0]); the
@@ -402,9 +415,7 @@ async fn pg_over_cap_canopy_persists_deep_nodes() {
 #[tokio::test]
 async fn pg_canopy_crossing_cap_persists_whole_deep_subtree() {
     let (pool, _pg) = open_pool().await;
-    sqlx::query("TRUNCATE smt_nodes, smt_leaves")
-        .execute(&pool)
-        .await
+    bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_nodes, smt_leaves"))
         .expect("clean slate");
 
     // One canopy (fixed 9-byte prefix); counter below LAZY_DEPTH.
@@ -489,9 +500,7 @@ async fn pg_canopy_crossing_cap_persists_whole_deep_subtree() {
 #[tokio::test]
 async fn pg_migration_0044_prunes_under_cap_keeps_over_cap() {
     let (pool, _pg) = open_pool().await;
-    sqlx::query("TRUNCATE smt_nodes, smt_leaves")
-        .execute(&pool)
-        .await
+    bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_nodes, smt_leaves"))
         .expect("clean slate");
 
     // Two canopies distinguished by their first 9 bytes (byte 8 = record[0]).

@@ -131,7 +131,7 @@ A follow-up should turn the remaining implicit policies into a tested matrix:
 | `/health`, `/public/*`, `/v1/public/*`, `/zk/verify` | public/read-only |
 | `/ingest/*`, `/ledger/ingest/*` | authenticated write/commit scope |
 | `/redaction/*` mutating routes | authenticated redaction/create scope |
-| `/credentials` issue/revoke | credential issue/revoke policy |
+| `POST /credentials`, `POST /credentials/{id}/revoke` | signed envelope (`scope=admin`) plus admin auth when the gate is enabled: the node SLH-DSA-signs on the caller's behalf, so an admin API key alone must not mint or revoke a credential (V8 audit) |
 | Mutating `/admin/*`, `/auth/admin/*`, `/key/admin/*`, and selected federation admin routes (`POST`/`PATCH`/`DELETE`/`PUT`) | signed envelope (`scope=admin`) plus admin role/admin scope or configured operator key when the opt-in gate is enabled |
 | federation Tor routes | peer registry identity plus signed artifact verification |
 

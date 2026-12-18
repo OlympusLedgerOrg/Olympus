@@ -10,8 +10,9 @@ use axum::{
 };
 use uuid::Uuid;
 
+use super::cpu::run_ingest_parse;
 use super::parser_smt::{commit_to_parser_smt, ParserLeafCommit};
-use super::snapshot::{acquire_shard_lock, build_snapshot_in_tx};
+use super::snapshot::{acquire_shard_lock, build_snapshot_in_tx, prepare_commitment};
 use crate::api::ingest::*;
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::{self, AppState};
@@ -507,6 +508,25 @@ pub(in crate::api::ingest) async fn ingest_file(
     // lock is also what serializes snapshot_index assignment across
     // concurrent ingests in the same shard.
     //
+    // V8 audit: build the chunk tree and segment manifest now, on the blocking
+    // pool behind a concurrency cap and deadline, before the transaction and
+    // the shard lock below. A slow parse then holds neither, nor an async
+    // worker. A re-upload of committed bytes builds it too and then discards
+    // it; that costs CPU, never the lock.
+    //
+    // The presence gate above makes the secret `Some` for redactable inputs;
+    // it is copied into a `Zeroizing` buffer for the blocking task.
+    let parse_secret = if redaction_candidate {
+        state::secret_bytes(&state.redaction_blind_secret).map(|s| zeroize::Zeroizing::new(*s))
+    } else {
+        None
+    };
+    let parse_hash = content_hash.clone();
+    let prepared = run_ingest_parse(move || {
+        prepare_commitment(&bytes, parse_secret.as_deref(), granularity, &parse_hash)
+    })
+    .await?;
+
     let mut tx = pool.begin().await.map_err(|e| {
         tracing::error!("ingest_file begin tx: {e}");
         err(StatusCode::INTERNAL_SERVER_ERROR, "Ingest failed.")
@@ -719,21 +739,12 @@ pub(in crate::api::ingest) async fn ingest_file(
     // `CommitResult::redaction_format`, which documents what that means.
     let mut committed_format = None;
     if row.is_new {
-        // The presence gate above makes this `Some` for redactable inputs; keep
-        // the secret inside its `Zeroizing` owner and borrow it only here.
-        let blind_secret = if redaction_candidate {
-            state::secret_bytes(&state.redaction_blind_secret)
-        } else {
-            None
-        };
         committed_format = build_snapshot_in_tx(
             &mut tx,
-            blind_secret,
+            prepared,
             &row.shard_id,
             &row.content_hash,
             &row.proof_id,
-            &bytes,
-            granularity,
         )
         .await?;
     }

@@ -762,8 +762,8 @@
         "verdict": "MALFORMED",
         "code": null
       },
-      "status": "pending-js-fix",
-      "note": "Decided (audit slice 4 Leg D): out-of-domain size is MALFORMED at u64 decode in every runtime, matching the bundle parsers; append:index_mismatch is reserved for in-domain sizes. Rust already refuses MALFORMED; JS/Python library verifyCheckpoint still returns append:index_mismatch and must align (pending-js-fix covers the JS leg; Python likewise)."
+      "status": "locked",
+      "note": "Decided (audit slice 4 Leg D): out-of-domain size is MALFORMED at u64 decode in every runtime, matching the bundle parsers; append:index_mismatch is reserved for in-domain sizes. Rust refuses it at u64 decode; the JS verifyCheckpoint/verifyRecord throw RangeError and the Python verify_checkpoint/verify_record raise a plain ValueError before any tree check."
     },
     {
       "id": "N13-size-over-u64",
@@ -779,8 +779,8 @@
         "verdict": "MALFORMED",
         "code": null
       },
-      "status": "pending-js-fix",
-      "note": "Decided (audit slice 4 Leg D): out-of-domain size is MALFORMED at u64 decode in every runtime, matching the bundle parsers; append:index_mismatch is reserved for in-domain sizes. Rust already refuses MALFORMED; JS/Python library verifyCheckpoint still returns append:index_mismatch and must align (pending-js-fix covers the JS leg; Python likewise)."
+      "status": "locked",
+      "note": "Decided (audit slice 4 Leg D): out-of-domain size is MALFORMED at u64 decode in every runtime, matching the bundle parsers; append:index_mismatch is reserved for in-domain sizes. Rust refuses it at u64 decode; the JS verifyCheckpoint/verifyRecord throw RangeError and the Python verify_checkpoint/verify_record raise a plain ValueError before any tree check."
     },
     {
       "id": "N14-shard-mutated",

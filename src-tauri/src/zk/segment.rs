@@ -213,6 +213,16 @@ pub enum SegmentError {
          produce an invalid Office document"
     )]
     StructuralPart { id: u32, label: String },
+    /// A redacted word's text is also readable where no word leaf covers it,
+    /// such as a `/ActualText` or `/Alt` entry, document metadata or an
+    /// annotation (V8 audit).
+    #[error(
+        "redacted word segment {id} also appears as readable text in object {object} \
+         (for example /ActualText, /Alt, document metadata or an annotation), which \
+         word-level redaction cannot hide; {count} redacted word(s) have such a copy. \
+         Commit the document at object granularity and redact that object instead"
+    )]
+    RedactedTextElsewhere { id: u32, object: u32, count: usize },
 }
 
 // ── structural-object guard (PDF) ─────────────────────────────────────────────

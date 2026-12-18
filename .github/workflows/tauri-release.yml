@@ -120,6 +120,12 @@ jobs:
 
   build:
     needs: preflight
+    # The signing secrets (Windows Authenticode, Apple ID and certificate) live
+    # in the `release` environment, which only `v*` tags may use and which
+    # needs a reviewer, so no branch, PR or other workflow can read them (V8
+    # audit). A manual run from a branch builds unsigned and takes no
+    # environment, because the environment's tag rule would refuse it.
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     permissions:
       contents: read
 

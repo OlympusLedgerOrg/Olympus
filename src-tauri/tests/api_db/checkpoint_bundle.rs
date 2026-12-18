@@ -196,6 +196,26 @@ async fn bundle_returns_409_for_a_pq_signature_from_an_untrusted_key() {
     );
 }
 
+/// Run a statement with migration 0083's insert-only triggers skipped, only
+/// inside its own transaction (`session_replication_role = replica`, which
+/// needs the fixture's superuser), so the CHECK constraints behind the
+/// triggers can still be probed. CHECK constraints are not triggers and stay
+/// in force.
+macro_rules! bypass_ledger_triggers {
+    ($pool:expr, $query:expr) => {{
+        let mut tx = sqlx::Acquire::begin($pool).await.expect("begin bypass tx");
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .expect("bypass insert-only triggers");
+        let result = $query.execute(&mut *tx).await;
+        if result.is_ok() {
+            tx.commit().await.expect("commit bypass tx");
+        }
+        result
+    }};
+}
+
 #[tokio::test]
 async fn format3_rows_must_carry_every_signed_field() {
     let h = common::boot().await;
@@ -220,22 +240,25 @@ async fn format3_rows_must_carry_every_signed_field() {
             "UPDATE own_checkpoints SET blake3_smt_root = NULL WHERE id = $1",
         ),
     ] {
+        // Migration 0083 refuses any UPDATE first; the format-3 CHECK must
+        // still hold behind it, so it is probed with the trigger bypassed.
         let e = sqlx::query(sql)
             .bind(id)
             .execute(&pool)
             .await
+            .expect_err("own_checkpoints is insert-only");
+        assert!(e.to_string().contains("insert-only"), "{column}: {e}");
+        let e = bypass_ledger_triggers!(&pool, sqlx::query(sql).bind(id))
             .expect_err("a NULL signed field must violate the format-3 check");
         assert!(
             e.to_string().contains("own_checkpoints_v2_scope_check"),
             "{column}: {e}"
         );
     }
-    let e = sqlx::query(
+    let e = bypass_ledger_triggers!(&pool, sqlx::query(
         "UPDATE own_checkpoints SET pq_signature = pq_signature - 'signature_hex' WHERE id = $1",
     )
-    .bind(id)
-    .execute(&pool)
-    .await
+    .bind(id))
     .expect_err("a signature object without signature_hex must be refused");
     assert!(
         e.to_string().contains("own_checkpoints_v2_scope_check"),

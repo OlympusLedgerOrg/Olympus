@@ -43,6 +43,13 @@ pub const FEDERATION_STATUS: &str = "/federation/status";
 pub const FEDERATION_IDENTITY_ROTATE: &str = "/federation/identity/rotate";
 pub const FEDERATION_SMT_RECONCILE: &str = "/federation/smt-reconcile";
 
+/// Credential issuance and revocation have the node SLH-DSA-sign on the
+/// caller's behalf, so they are admin mutations like the rest of this table:
+/// an admin API key alone must not be enough to mint or revoke a credential
+/// (V8 audit P2).
+pub const CREDENTIALS: &str = "/credentials";
+pub const CREDENTIAL_REVOKE: &str = "/credentials/{id}/revoke";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignedAdminMutationRoute {
     pub method: &'static str,
@@ -136,6 +143,16 @@ pub const SIGNED_ADMIN_MUTATION_ROUTES: &[SignedAdminMutationRoute] = &[
         path_pattern: FEDERATION_SMT_RECONCILE,
         scope: ADMIN_SCOPE,
     },
+    SignedAdminMutationRoute {
+        method: "POST",
+        path_pattern: CREDENTIALS,
+        scope: ADMIN_SCOPE,
+    },
+    SignedAdminMutationRoute {
+        method: "POST",
+        path_pattern: CREDENTIAL_REVOKE,
+        scope: ADMIN_SCOPE,
+    },
 ];
 
 #[cfg(test)]
@@ -160,6 +177,8 @@ mod tests {
         ("PUT", FEDERATION_PEER_TRUST),
         ("POST", FEDERATION_IDENTITY_ROTATE),
         ("POST", FEDERATION_SMT_RECONCILE),
+        ("POST", CREDENTIALS),
+        ("POST", CREDENTIAL_REVOKE),
     ];
 
     #[test]
@@ -203,7 +222,8 @@ mod tests {
     // consistent against a second hand-written list in this same file — it
     // never looks at the actual router source, so a new admin-scope mutation
     // route wired up in `admin_users.rs`/`shards.rs`/`keys/mod.rs`/
-    // `federation/api.rs` without a matching table entry would pass both.
+    // `federation/api.rs`/`credentials/mod.rs` without a matching table
+    // entry would pass both.
     // This scans those files at compile time (`include_str!`) for
     // `.route(<CONST>, ...)` calls using one of the admin-scope path
     // constants above, extracts which mutating HTTP methods (post/patch/
@@ -213,7 +233,7 @@ mod tests {
     //
     // Deliberately simple line-oriented scanning, not a Rust parser: it only
     // recognises a `.route(` call that opens and closes on one source line.
-    // Every admin-scope route across these five files is single-line today
+    // Every admin-scope route across these six files is single-line today
     // (verified) — a route later wrapped onto multiple lines, or expressed
     // as a literal path string instead of one of these named constants,
     // would silently not be found here rather than false-passing. This is a
@@ -239,6 +259,8 @@ mod tests {
         ("FEDERATION_PEER_TRUST", FEDERATION_PEER_TRUST),
         ("FEDERATION_SMT_RECONCILE", FEDERATION_SMT_RECONCILE),
         ("FEDERATION_IDENTITY_ROTATE", FEDERATION_IDENTITY_ROTATE),
+        ("CREDENTIALS", CREDENTIALS),
+        ("CREDENTIAL_REVOKE", CREDENTIAL_REVOKE),
     ];
 
     /// Single-line `.route(<ident>, <method-chain>)` occurrences in `source`:
@@ -275,6 +297,7 @@ mod tests {
             ("keys/mod.rs", include_str!("keys/mod.rs")),
             ("user_auth/mod.rs", include_str!("user_auth/mod.rs")),
             ("federation/api.rs", include_str!("../federation/api.rs")),
+            ("credentials/mod.rs", include_str!("credentials/mod.rs")),
         ];
 
         let mut discovered: std::collections::HashSet<(&str, &str)> =

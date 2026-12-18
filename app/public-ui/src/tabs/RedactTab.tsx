@@ -155,6 +155,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
             {boxHits !== null && (
               <BoxHitsNotice
                 hits={boxHits}
+                geometryComplete={hook.descriptions.every((d) => d.placementsComplete)}
                 selectedIds={hook.selectedIds}
                 busy={busy}
                 onToggle={hook.toggleId}

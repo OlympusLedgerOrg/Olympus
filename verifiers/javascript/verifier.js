@@ -510,6 +510,82 @@ function verifySmtNonInclusion(proof, expectedRoot) {
   return smtWalkAndCheck(pathBits, siblings, new Uint8Array(SMT_EMPTY_LEAF), expected);
 }
 
+/** Bits of the shard prefix at the top of every SMT key (ADR-0005). */
+const SMT_SHARD_PREFIX_BITS = 64;
+
+/** Fold only the leaf-side 256 - 64 = 192 siblings: the steps below a shard root. */
+function smtFoldToShardRoot(pathBits, siblings, start) {
+  let current = start;
+  for (let i = 0; i < 256 - SMT_SHARD_PREFIX_BITS; i++) {
+    const sib = siblings[i];
+    current =
+      pathBits[255 - i] === 0 ? merkleParentHash(current, sib) : merkleParentHash(sib, current);
+  }
+  return current;
+}
+
+function validSiblings(siblings) {
+  return (
+    Array.isArray(siblings) &&
+    siblings.length === 256 &&
+    siblings.every((sib) => sib instanceof Uint8Array && sib.length === 32)
+  );
+}
+
+/**
+ * Verify an SMT inclusion proof against a signed **shard subtree** root
+ * (a format-3 checkpoint signs that node, not the global root). Mirrors
+ * `olympus_crypto::smt::verify_existence_proof_against_shard_root`: only the
+ * leaf-side 192 siblings are folded. `shardId` must equal the leaf's own
+ * `shardId` and hash to the key's prefix, so a proof cannot be relabelled to
+ * another shard's root. Returns false for any input-validation failure.
+ *
+ * @param {Object} proof - same shape as for {@link verifySmtInclusion}
+ * @param {string} shardId - the shard whose signed root is `shardRoot`
+ * @param {Uint8Array|string} shardRoot - 32 bytes or 64 hex chars
+ * @returns {boolean}
+ */
+function verifySmtInclusionAgainstShardRoot(proof, shardId, shardRoot) {
+  const root = parseExpectedRoot(shardRoot);
+  if (!root || !proof) return false;
+  const { key, valueHash, parserId, canonicalParserVersion, modelHash, siblings } = proof;
+  if (!(key instanceof Uint8Array) || key.length !== 32) return false;
+  if (!(valueHash instanceof Uint8Array) || valueHash.length !== 32) return false;
+  for (const field of [proof.shardId, parserId, canonicalParserVersion, modelHash]) {
+    if (typeof field !== "string" || field === "") return false;
+  }
+  if (proof.shardId !== shardId || !shardIdMatchesKey(shardId, key)) return false;
+  if (!validSiblings(siblings)) return false;
+  const leaf = smtLeafHash(shardId, key, valueHash, parserId, canonicalParserVersion, modelHash);
+  return bytesEqual(smtFoldToShardRoot(keyToPathBits(key), siblings, leaf), root);
+}
+
+/**
+ * Verify an SMT non-inclusion proof against a signed **shard subtree** root.
+ * Mirrors `olympus_crypto::smt::verify_nonexistence_proof_against_shard_root`.
+ * A non-inclusion proof carries no in-leaf shard id, so `shardId` must hash to
+ * the key's 64-bit prefix: that is what keeps an absence proof for one shard
+ * from being shown against another shard's root. Returns false for any
+ * input-validation failure.
+ *
+ * @param {Object} proof - same shape as for {@link verifySmtNonInclusion}
+ * @param {string} shardId
+ * @param {Uint8Array|string} shardRoot - 32 bytes or 64 hex chars
+ * @returns {boolean}
+ */
+function verifySmtNonInclusionAgainstShardRoot(proof, shardId, shardRoot) {
+  const root = parseExpectedRoot(shardRoot);
+  if (!root || !proof) return false;
+  const { key, siblings } = proof;
+  if (!(key instanceof Uint8Array) || key.length !== 32) return false;
+  if (typeof shardId !== "string" || shardId === "" || !shardIdMatchesKey(shardId, key)) {
+    return false;
+  }
+  if (!validSiblings(siblings)) return false;
+  const start = new Uint8Array(SMT_EMPTY_LEAF);
+  return bytesEqual(smtFoldToShardRoot(keyToPathBits(key), siblings, start), root);
+}
+
 /**
  * Get a copy of the SMT empty-leaf sentinel.
  * Returns a new Uint8Array to prevent external mutation of the internal constant.
@@ -767,4 +843,6 @@ module.exports = {
   smtLeafHash,
   verifySmtInclusion,
   verifySmtNonInclusion,
+  verifySmtInclusionAgainstShardRoot,
+  verifySmtNonInclusionAgainstShardRoot,
 };

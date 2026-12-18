@@ -10,8 +10,10 @@
 //!   snapshot build/sign/persist
 //! - [`parser_smt`] — soft parser-bound BLAKE3 SMT commit (ADR-0003/0004)
 
+mod cpu;
 mod parser_smt;
 mod route;
 mod snapshot;
 
+pub use parser_smt::{backfill_pending_smt_commits, BackfillReport, BACKFILL_BATCH};
 pub(super) use route::ingest_file;

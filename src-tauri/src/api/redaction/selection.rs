@@ -33,6 +33,7 @@ use crate::zk::pdf_redaction_warnings::compute_redaction_warnings;
 use crate::zk::pdf_syntax::dict_region;
 use crate::zk::segment::SegmentFormat;
 
+use super::cpu::run_parse;
 use super::manifest::{load_object_manifest, validate_redaction_selection, ManifestSelector};
 use super::redact::perform_redaction;
 use super::staging::{
@@ -145,11 +146,17 @@ pub(crate) async fn get_page_objects(
     .await?;
     require_object_format(manifest.format)?;
 
-    let regions = recover_object_regions(&original, manifest.format)?;
+    // Parsing and the placement walk run on the blocking pool (V8 audit P1).
+    let (format, page_num) = (manifest.format, body.page_num);
+    let (described, page) = run_parse(move || {
+        let regions = recover_object_regions(&original, format)?;
+        let described: HashSet<u32> = regions.keys().copied().collect();
+        Ok((described, page_objects(&regions, page_num)))
+    })
+    .await?;
     // Fail closed on drift, exactly like `/redaction/describe`: the geometry
     // must be computed over the committed object set, never a partial one.
     let committed: HashSet<u32> = manifest.segments.iter().map(|s| s.segment_id).collect();
-    let described: HashSet<u32> = regions.keys().copied().collect();
     if described != committed {
         tracing::error!(
             content_hash = %content_hash,
@@ -162,7 +169,7 @@ pub(crate) async fn get_page_objects(
         ));
     }
 
-    let page = page_objects(&regions, body.page_num).ok_or_else(|| {
+    let page = page.ok_or_else(|| {
         err(
             StatusCode::UNPROCESSABLE_ENTITY,
             "page_num does not exist or has no resolvable page geometry.",
@@ -254,24 +261,29 @@ pub(crate) async fn stage_redaction(
 
     let object_ids = super::staging::canonicalize_object_ids(&manifest, &body.object_ids)
         .map_err(redaction_err)?;
-    let regions = recover_object_regions(&original, manifest.format)?;
-    let page = page_objects(&regions, body.page_num)
-        .ok_or_else(|| redaction_err(RedactionError::InvalidObjectSelection))?;
-    let page_ids: HashSet<&str> = page.objects.iter().map(|o| o.object_id.as_str()).collect();
-    if object_ids.iter().any(|id| !page_ids.contains(id.as_str())) {
-        return Err(redaction_err(RedactionError::InvalidObjectSelection));
-    }
+    // Parsing, the placement walk and the warning scan run on the blocking pool
+    // (V8 audit P1). The document lock above is async, so holding it across
+    // this await is fine.
+    let (format, page_num) = (manifest.format, body.page_num);
+    let selected_ids = object_ids.clone();
+    let warnings = run_parse(move || {
+        let regions = recover_object_regions(&original, format)?;
+        let page = page_objects(&regions, page_num)
+            .ok_or_else(|| redaction_err(RedactionError::InvalidObjectSelection))?;
+        check_page_membership(&page, &selected_ids).map_err(redaction_err)?;
 
-    let borrowed = borrow_regions(&regions);
-    let dicts: BTreeMap<u32, &[u8]> = borrowed
-        .iter()
-        .map(|(&id, &r)| (id, dict_region(r)))
-        .collect();
-    let selected: Vec<u32> = object_ids
-        .iter()
-        .filter_map(|s| s.parse::<u32>().ok())
-        .collect();
-    let warnings = compute_redaction_warnings(&dicts, &borrowed, &selected);
+        let borrowed = borrow_regions(&regions);
+        let dicts: BTreeMap<u32, &[u8]> = borrowed
+            .iter()
+            .map(|(&id, &r)| (id, dict_region(r)))
+            .collect();
+        let selected: Vec<u32> = selected_ids
+            .iter()
+            .filter_map(|s| s.parse::<u32>().ok())
+            .collect();
+        Ok(compute_redaction_warnings(&dicts, &borrowed, &selected))
+    })
+    .await?;
 
     if let Some(blocking) = warnings
         .iter()
@@ -305,6 +317,22 @@ pub(crate) async fn stage_redaction(
         warnings: staged.entry.warnings,
         expires_at: staged.entry.expires_at,
     }))
+}
+
+/// Every selected id must be an object the page lists. When it is not and the
+/// placement walk stopped early, the object may still be on the page, so the
+/// refusal says the geometry is incomplete rather than that the selection is
+/// invalid (the caller can then redact by object id).
+fn check_page_membership(page: &PageObjects, selected: &[String]) -> Result<(), RedactionError> {
+    let page_ids: HashSet<&str> = page.objects.iter().map(|o| o.object_id.as_str()).collect();
+    if selected.iter().all(|id| page_ids.contains(id.as_str())) {
+        return Ok(());
+    }
+    Err(if page.geometry_complete {
+        RedactionError::InvalidObjectSelection
+    } else {
+        RedactionError::PageGeometryIncomplete
+    })
 }
 
 // ── POST /redaction/commit ─────────────────────────────────────────────────
@@ -354,14 +382,6 @@ pub(crate) async fn commit_redaction(
     .await?;
     require_object_format(manifest.format)?;
 
-    let regions = recover_object_regions(&original, manifest.format)?;
-    let dicts: BTreeMap<u32, &[u8]> = borrow_regions(&regions)
-        .iter()
-        .map(|(&id, &r)| (id, dict_region(r)))
-        .collect();
-    let borrowed = borrow_regions(&regions);
-
-    let now = crate::time_compat::now_utc();
     // `prepare_commit` needs the recomputed warnings up front to detect drift
     // and blocking severity; recompute against the *staged* object_ids (not
     // anything from this request) so a digest change only reflects a real
@@ -377,7 +397,24 @@ pub(crate) async fn commit_redaction(
         .iter()
         .filter_map(|s| s.parse::<u32>().ok())
         .collect();
-    let recomputed_warnings = compute_redaction_warnings(&dicts, &borrowed, &selected);
+    // Parsing and the warning scan run on the blocking pool (V8 audit), like
+    // stage above; the document comes back for the redaction itself.
+    let format = manifest.format;
+    let (original, recomputed_warnings) = run_parse(move || {
+        let warnings = {
+            let regions = recover_object_regions(&original, format)?;
+            let borrowed = borrow_regions(&regions);
+            let dicts: BTreeMap<u32, &[u8]> = borrowed
+                .iter()
+                .map(|(&id, &r)| (id, dict_region(r)))
+                .collect();
+            compute_redaction_warnings(&dicts, &borrowed, &selected)
+        };
+        Ok((original, warnings))
+    })
+    .await?;
+
+    let now = crate::time_compat::now_utc();
 
     let entry = state
         .redaction_staging
@@ -399,7 +436,7 @@ pub(crate) async fn commit_redaction(
 
     let response = perform_redaction(
         &state,
-        &original,
+        original,
         &manifest,
         &redacted_set,
         &body.recipient_id,
@@ -425,6 +462,7 @@ fn redaction_err(e: RedactionError) -> ApiError {
         RedactionError::ObjectNotFound { .. }
         | RedactionError::ManifestVersionMismatch { .. }
         | RedactionError::InvalidObjectSelection
+        | RedactionError::PageGeometryIncomplete
         | RedactionError::InvalidObjectGeometry { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         RedactionError::AlreadyRedacted { .. } => StatusCode::CONFLICT,
         RedactionError::StagingNotFound => StatusCode::NOT_FOUND,
@@ -442,4 +480,68 @@ fn redaction_err(e: RedactionError) -> ApiError {
                 .unwrap_or_else(|_| serde_json::json!({ "error": "redaction_error" })),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zk::pdf_page_objects::PageObject;
+
+    fn page(ids: &[&str], geometry_complete: bool) -> PageObjects {
+        PageObjects {
+            page_num: 0,
+            page_width: 100.0,
+            page_height: 100.0,
+            rotation: 0,
+            objects: ids
+                .iter()
+                .map(|id| PageObject {
+                    object_id: (*id).to_string(),
+                    kind: "image",
+                    label: String::new(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                })
+                .collect(),
+            geometry_complete,
+        }
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn listed_objects_pass_whether_or_not_the_walk_finished() {
+        assert_eq!(
+            check_page_membership(&page(&["6"], true), &ids(&["6"])),
+            Ok(())
+        );
+        assert_eq!(
+            check_page_membership(&page(&["6"], false), &ids(&["6"])),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn an_unlisted_object_on_a_complete_page_is_an_invalid_selection() {
+        assert_eq!(
+            check_page_membership(&page(&["6"], true), &ids(&["6", "9"])),
+            Err(RedactionError::InvalidObjectSelection),
+            "the walk placed everything, so 9 is really not on this page"
+        );
+    }
+
+    /// Review finding on the V8 P1 fix: a budget-limited walk must not turn
+    /// "unknown" into "invalid".
+    #[test]
+    fn an_unlisted_object_on_an_incomplete_page_is_undecided_not_invalid() {
+        assert_eq!(
+            check_page_membership(&page(&["6"], false), &ids(&["6", "9"])),
+            Err(RedactionError::PageGeometryIncomplete),
+            "9 may be on this page but unplaced, so the selection is not invalid"
+        );
+    }
 }

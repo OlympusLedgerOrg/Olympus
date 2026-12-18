@@ -309,11 +309,17 @@ pub struct SmtNonInclusionProof {
     pub root_hash: [u8; 32],
 }
 
-/// Verify an SMT inclusion proof. Returns `false` for any input-validation
-/// failure (matches the Python reference's behavior — never panics, never
-/// returns `Err`).
-pub fn verify_smt_inclusion(proof: &SmtInclusionProof) -> bool {
-    if proof.siblings.len() != 256 {
+/// Verify an SMT inclusion proof against `expected_root`, the global root the
+/// caller authenticated independently of the proof (a signed checkpoint, an
+/// anchor). The proof's own `root_hash` must equal it, and the fold must
+/// reach it; a proof is never checked against its own root alone, which
+/// would accept any self-consistent forgery (V8 audit; the JavaScript and
+/// Python verifiers take the same required argument).
+///
+/// Returns `false` for any input-validation failure (matches the Python
+/// reference's behavior — never panics, never returns `Err`).
+pub fn verify_smt_inclusion(proof: &SmtInclusionProof, expected_root: &[u8; 32]) -> bool {
+    if proof.siblings.len() != 256 || &proof.root_hash != expected_root {
         return false;
     }
     if proof.shard_id.is_empty()
@@ -338,7 +344,7 @@ pub fn verify_smt_inclusion(proof: &SmtInclusionProof) -> bool {
         &proof.canonical_parser_version,
         &proof.model_hash,
     );
-    smt_walk_and_check(&path_bits, &proof.siblings, leaf, &proof.root_hash)
+    smt_walk_and_check(&path_bits, &proof.siblings, leaf, expected_root)
 }
 
 /// Bits of the shard prefix at the top of every SMT key (ADR-0005). The node at
@@ -393,19 +399,49 @@ pub fn verify_smt_inclusion_against_shard_root(
     &current == shard_root
 }
 
-/// Verify an SMT non-inclusion proof. Returns `false` for any input-validation
+/// Verify an SMT non-inclusion proof against `expected_root`, with the same
+/// contract as [`verify_smt_inclusion`]: the proof's `root_hash` must equal the
+/// independently authenticated root. Returns `false` for any input-validation
 /// failure.
-pub fn verify_smt_non_inclusion(proof: &SmtNonInclusionProof) -> bool {
-    if proof.siblings.len() != 256 {
+pub fn verify_smt_non_inclusion(proof: &SmtNonInclusionProof, expected_root: &[u8; 32]) -> bool {
+    if proof.siblings.len() != 256 || &proof.root_hash != expected_root {
         return false;
     }
     let path_bits = key_to_path_bits(&proof.key);
-    smt_walk_and_check(
-        &path_bits,
-        &proof.siblings,
-        SMT_EMPTY_LEAF,
-        &proof.root_hash,
-    )
+    smt_walk_and_check(&path_bits, &proof.siblings, SMT_EMPTY_LEAF, expected_root)
+}
+
+/// Verify an SMT non-inclusion proof against a signed **shard subtree** root.
+/// Mirrors `olympus_crypto::smt::verify_nonexistence_proof_against_shard_root`:
+/// only the leaf-side 192 siblings are folded, from the empty leaf.
+///
+/// A non-inclusion proof carries no in-leaf `shard_id`, so `shard_id` must hash
+/// to the key's 64-bit prefix; that is what keeps an absence proof for one
+/// shard from being shown against another shard's root.
+pub fn verify_smt_non_inclusion_against_shard_root(
+    proof: &SmtNonInclusionProof,
+    shard_id: &str,
+    shard_root: &[u8; 32],
+) -> bool {
+    if proof.siblings.len() != 256
+        || shard_id.is_empty()
+        || !shard_id_matches_key(shard_id, &proof.key)
+    {
+        return false;
+    }
+    let path_bits = key_to_path_bits(&proof.key);
+    let mut current = SMT_EMPTY_LEAF;
+    for (i, sib) in proof.siblings[..256 - SMT_SHARD_PREFIX_BITS]
+        .iter()
+        .enumerate()
+    {
+        current = if path_bits[255 - i] == 0 {
+            merkle_parent_hash(&current, sib)
+        } else {
+            merkle_parent_hash(sib, &current)
+        };
+    }
+    &current == shard_root
 }
 
 #[cfg(test)]
@@ -765,7 +801,7 @@ mod tests {
         );
         for (i, vec) in vectors.ssmf_existence_proof.iter().enumerate() {
             assert_eq!(
-                verify_smt_inclusion(&vec.to_proof()),
+                verify_smt_inclusion(&vec.to_proof(), &vec.to_proof().root_hash),
                 vec.expected_valid,
                 "existence vector {i}"
             );
@@ -781,7 +817,7 @@ mod tests {
         );
         for (i, vec) in vectors.ssmf_nonexistence_proof.iter().enumerate() {
             assert_eq!(
-                verify_smt_non_inclusion(&vec.to_proof()),
+                verify_smt_non_inclusion(&vec.to_proof(), &vec.to_proof().root_hash),
                 vec.expected_valid,
                 "non-existence vector {i}"
             );
@@ -792,83 +828,179 @@ mod tests {
     fn negatives_smt_inclusion() {
         let vectors = load_ssmf_vectors();
         let base = vectors.ssmf_existence_proof[0].to_proof();
-        assert!(verify_smt_inclusion(&base), "baseline must verify");
+        let root = base.root_hash;
+        assert!(verify_smt_inclusion(&base, &root), "baseline must verify");
 
         // 1) empty shard_id (ADR-0005)
         let mut p = base.clone();
         p.shard_id = String::new();
-        assert!(!verify_smt_inclusion(&p), "empty shard_id must fail");
+        assert!(!verify_smt_inclusion(&p, &root), "empty shard_id must fail");
 
         // 2) tampered shard_id (ADR-0005): bound into the leaf prefix
         let mut p = base.clone();
         p.shard_id.push('x');
-        assert!(!verify_smt_inclusion(&p), "tampered shard_id must fail");
+        assert!(
+            !verify_smt_inclusion(&p, &root),
+            "tampered shard_id must fail"
+        );
 
         // 3) empty parser_id
         let mut p = base.clone();
         p.parser_id = String::new();
-        assert!(!verify_smt_inclusion(&p), "empty parser_id must fail");
+        assert!(
+            !verify_smt_inclusion(&p, &root),
+            "empty parser_id must fail"
+        );
 
         // 2) empty canonical_parser_version
         let mut p = base.clone();
         p.canonical_parser_version = String::new();
         assert!(
-            !verify_smt_inclusion(&p),
+            !verify_smt_inclusion(&p, &root),
             "empty canonical_parser_version must fail"
         );
 
         // 3) empty model_hash (ADR-0004)
         let mut p = base.clone();
         p.model_hash = String::new();
-        assert!(!verify_smt_inclusion(&p), "empty model_hash must fail");
+        assert!(
+            !verify_smt_inclusion(&p, &root),
+            "empty model_hash must fail"
+        );
 
         // 4) tampered model_hash (ADR-0004): bound into the leaf, so the root no longer reconstructs
         let mut p = base.clone();
         p.model_hash.push('x');
-        assert!(!verify_smt_inclusion(&p), "tampered model_hash must fail");
+        assert!(
+            !verify_smt_inclusion(&p, &root),
+            "tampered model_hash must fail"
+        );
 
         // 5) tampered root (flip one bit in byte 0)
         let mut p = base.clone();
         p.root_hash[0] ^= 0x01;
-        assert!(!verify_smt_inclusion(&p), "tampered root must fail");
+        assert!(!verify_smt_inclusion(&p, &root), "tampered root must fail");
 
         // 6) wrong value_hash
         let mut p = base.clone();
         p.value_hash[31] ^= 0xff;
-        assert!(!verify_smt_inclusion(&p), "wrong value_hash must fail");
+        assert!(
+            !verify_smt_inclusion(&p, &root),
+            "wrong value_hash must fail"
+        );
 
         // 7) wrong number of siblings (255 instead of 256)
         let mut p = base.clone();
         p.siblings.pop();
         assert_eq!(p.siblings.len(), 255);
-        assert!(!verify_smt_inclusion(&p), "255 siblings must fail");
+        assert!(!verify_smt_inclusion(&p, &root), "255 siblings must fail");
 
         // 8) corrupted sibling (flip one bit in siblings[100])
         let mut p = base.clone();
         p.siblings[100][0] ^= 0x01;
-        assert!(!verify_smt_inclusion(&p), "corrupted sibling must fail");
+        assert!(
+            !verify_smt_inclusion(&p, &root),
+            "corrupted sibling must fail"
+        );
+    }
+
+    /// Fold a proof's 256 siblings from `leaf`, the way a forger would to give
+    /// a forged proof a `root_hash` that matches it.
+    fn fold_256(key: &[u8; 32], leaf: [u8; 32], siblings: &[[u8; 32]]) -> [u8; 32] {
+        let bits = key_to_path_bits(key);
+        let mut current = leaf;
+        for (i, sib) in siblings.iter().enumerate() {
+            current = if bits[255 - i] == 0 {
+                merkle_parent_hash(&current, sib)
+            } else {
+                merkle_parent_hash(sib, &current)
+            };
+        }
+        current
+    }
+
+    #[test]
+    fn a_self_consistent_forgery_fails_against_the_pinned_root() {
+        let vectors = load_ssmf_vectors();
+        let genuine = vectors.ssmf_existence_proof[0].to_proof();
+        let pinned = genuine.root_hash;
+
+        // Claim a different value and carry the root that claim folds to.
+        let mut forged = genuine.clone();
+        forged.value_hash = [0x42; 32];
+        forged.root_hash = fold_256(
+            &forged.key,
+            smt_leaf_hash(
+                &forged.shard_id,
+                &forged.key,
+                &forged.value_hash,
+                &forged.parser_id,
+                &forged.canonical_parser_version,
+                &forged.model_hash,
+            ),
+            &forged.siblings,
+        );
+        // Internally consistent: it verifies against the root it carries...
+        assert!(
+            verify_smt_inclusion(&forged, &forged.root_hash),
+            "forged inclusion proof is self-consistent against the root it carries"
+        );
+        // ...and nothing else, so the pinned root refuses it.
+        assert!(
+            !verify_smt_inclusion(&forged, &pinned),
+            "forged inclusion proof must fail against the pinned root"
+        );
+
+        // The same for absence: a non-inclusion proof for a key that is in the tree.
+        let mut absent = SmtNonInclusionProof {
+            key: genuine.key,
+            siblings: genuine.siblings.clone(),
+            root_hash: [0; 32],
+        };
+        absent.root_hash = fold_256(&absent.key, SMT_EMPTY_LEAF, &absent.siblings);
+        assert!(
+            verify_smt_non_inclusion(&absent, &absent.root_hash),
+            "forged non-inclusion proof is self-consistent against the root it carries"
+        );
+        assert!(
+            !verify_smt_non_inclusion(&absent, &pinned),
+            "forged non-inclusion proof must fail against the pinned root"
+        );
     }
 
     #[test]
     fn negatives_smt_non_inclusion() {
         let vectors = load_ssmf_vectors();
         let base = vectors.ssmf_nonexistence_proof[0].to_proof();
-        assert!(verify_smt_non_inclusion(&base), "baseline must verify");
+        let root = base.root_hash;
+        assert!(
+            verify_smt_non_inclusion(&base, &root),
+            "baseline must verify"
+        );
 
         // tampered root
         let mut p = base.clone();
         p.root_hash[0] ^= 0x01;
-        assert!(!verify_smt_non_inclusion(&p), "tampered root must fail");
+        assert!(
+            !verify_smt_non_inclusion(&p, &root),
+            "tampered root must fail"
+        );
 
         // wrong number of siblings
         let mut p = base.clone();
         p.siblings.pop();
-        assert!(!verify_smt_non_inclusion(&p), "255 siblings must fail");
+        assert!(
+            !verify_smt_non_inclusion(&p, &root),
+            "255 siblings must fail"
+        );
 
         // corrupted sibling
         let mut p = base.clone();
         p.siblings[100][0] ^= 0x01;
-        assert!(!verify_smt_non_inclusion(&p), "corrupted sibling must fail");
+        assert!(
+            !verify_smt_non_inclusion(&p, &root),
+            "corrupted sibling must fail"
+        );
     }
 
     /// The `shard_scoped_proof` block of the Python SDK's vector file, which
@@ -929,9 +1061,12 @@ mod tests {
             &shard,
             &shard_a_root
         ));
-        // The full proof still verifies against its own global root, and the
+        // The full proof still verifies against the global root, and the
         // global root is not the signed shard root.
-        assert!(verify_smt_inclusion(&proof));
+        assert!(
+            verify_smt_inclusion(&proof, &proof.root_hash),
+            "shard-scoped inclusion vector must verify against its global root"
+        );
         assert_ne!(proof.root_hash, shard_a_root);
         assert!(!verify_smt_inclusion_against_shard_root(
             &proof,
@@ -972,5 +1107,79 @@ mod tests {
         let mut p = proof.clone();
         p.siblings.pop();
         assert!(!verify_smt_inclusion_against_shard_root(&p, &shard, &root));
+    }
+
+    #[test]
+    fn shard_root_non_inclusion_matches_the_rust_generated_vector() {
+        let all: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../clients/python/tests/vectors.json"
+        )))
+        .expect("vectors.json parses");
+        let v = &all["shard_scoped_proof"];
+        let bytes32 = |value: &serde_json::Value| -> [u8; 32] {
+            let list: Vec<u8> = value
+                .as_array()
+                .expect("byte array")
+                .iter()
+                .map(|b| u8::try_from(b.as_u64().expect("byte")).expect("u8"))
+                .collect();
+            list.try_into().expect("32 bytes")
+        };
+        let hex32 = |value: &serde_json::Value| -> [u8; 32] {
+            let mut out = [0u8; 32];
+            hex::decode_to_slice(value.as_str().expect("hex"), &mut out).expect("hex32");
+            out
+        };
+        let n = &v["nonexistence_proof"];
+        let proof = SmtNonInclusionProof {
+            key: bytes32(&n["key"]),
+            siblings: n["siblings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(bytes32)
+                .collect(),
+            root_hash: bytes32(&n["root_hash"]),
+        };
+        let shard = v["nonexistence_shard_id"].as_str().unwrap();
+        let (shard_a_root, shard_b_root) = (hex32(&v["shard_a_root"]), hex32(&v["shard_b_root"]));
+
+        assert!(
+            verify_smt_non_inclusion_against_shard_root(&proof, shard, &shard_a_root),
+            "the shard's own root must accept the absence proof"
+        );
+        // The global root, another shard's root and another shard's label refuse it.
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&proof, shard, &proof.root_hash),
+            "the global root must refuse a shard-scoped absence proof"
+        );
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&proof, shard, &shard_b_root),
+            "another shard's root must refuse the absence proof"
+        );
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&proof, "shard-b", &shard_a_root),
+            "another shard's label must refuse the absence proof"
+        );
+        // Only the leaf-side 192 siblings are folded.
+        let mut p = proof.clone();
+        p.siblings[191][0] ^= 0x01;
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&p, shard, &shard_a_root),
+            "a corrupted leaf-side sibling (index 191) must fail"
+        );
+        let mut p = proof.clone();
+        p.siblings[192][0] ^= 0x01;
+        assert!(
+            verify_smt_non_inclusion_against_shard_root(&p, shard, &shard_a_root),
+            "a sibling above the shard subtree (index 192) is not folded"
+        );
+        let mut p = proof;
+        p.siblings.pop();
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&p, shard, &shard_a_root),
+            "255 siblings must fail"
+        );
     }
 }

@@ -17,6 +17,9 @@ jobs:
   olympus-commit:
     name: Anchor release artifacts to Olympus
     runs-on: ubuntu-latest
+    # OLYMPUS_API_KEY lives in the `release` environment with the signing
+    # secrets, so only release tags can read it (V8 audit).
+    environment: release
 
     permissions:
       contents: write # required to update release notes

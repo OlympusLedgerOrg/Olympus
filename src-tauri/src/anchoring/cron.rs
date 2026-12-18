@@ -10,6 +10,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use super::{anchor_all, AnchoringConfig, MIN_INTERVAL_SECS};
+use crate::ingest_provenance::IngestProvenance;
 
 /// Retry delay after a tick that produced or reused no checkpoint row
 /// (nothing ingested yet, every shard deferred, or the tick failed).
@@ -46,10 +47,21 @@ const STARTUP_DELAY_SECS: u64 = 30;
 /// per-tick inside `run_once` on `cfg.any_enabled()`, so a build with no anchor
 /// URLs still produces checkpoints locally but makes no outbound network calls.
 ///
+/// Each tick first retries parser-SMT commits that a transient failure left
+/// unfinished (V8 audit, shard checkpoint stall): the producer defers a shard
+/// until its parser SMT covers every snapshot record, so an unretried commit
+/// would stop that shard's checkpoints. `provenance` is the triple a leaf
+/// written by that retry carries.
+///
 /// The task runs until the process exits; there is no graceful shutdown
 /// handle today because the only consumer (`main.rs`) runs the tokio
 /// runtime for the lifetime of the desktop app.
-pub fn spawn(pool: PgPool, cfg: AnchoringConfig, http: Arc<reqwest::Client>) -> JoinHandle<()> {
+pub fn spawn(
+    pool: PgPool,
+    cfg: AnchoringConfig,
+    http: Arc<reqwest::Client>,
+    provenance: IngestProvenance,
+) -> JoinHandle<()> {
     let interval = cfg.interval_secs.max(MIN_INTERVAL_SECS);
     tracing::info!(
         "anchor cron: starting (interval={interval}s, empty_tick_retry={}s, \
@@ -120,7 +132,9 @@ pub fn spawn(pool: PgPool, cfg: AnchoringConfig, http: Arc<reqwest::Client>) -> 
         if elapsed < Duration::from_secs(STARTUP_DELAY_SECS) {
             tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS) - elapsed).await;
         }
+        let mut backfill_after: Option<String> = None;
         loop {
+            backfill_after = backfill_smt_commits(&pool, &provenance, backfill_after).await;
             // A failed tick produced no row, so it takes the short retry
             // like an empty/deferred one rather than burning the interval.
             let produced_row = match run_once(&pool, &cfg, &http, &key).await {
@@ -133,6 +147,49 @@ pub fn spawn(pool: PgPool, cfg: AnchoringConfig, http: Arc<reqwest::Client>) -> 
             tokio::time::sleep(Duration::from_secs(next_delay_secs(interval, produced_row))).await;
         }
     })
+}
+
+/// Retry one batch of unfinished parser-SMT commits and return the cursor for
+/// the next tick. A failure is logged and never stops the tick: the producer
+/// still checkpoints every shard that is not waiting on a commit.
+///
+/// Rows left pending or conflicting are logged at error level with their
+/// shards, because the producer defers those shards' checkpoints until the
+/// rows commit. A pending row is retried next tick; a conflict (the leaf holds
+/// a different `content_hash`) or an unusable row needs an operator.
+async fn backfill_smt_commits(
+    pool: &PgPool,
+    provenance: &IngestProvenance,
+    after: Option<String>,
+) -> Option<String> {
+    let report =
+        match crate::api::ingest::backfill_pending_smt_commits(pool, provenance, after.as_deref())
+            .await
+        {
+            Ok(report) => report,
+            Err(e) => {
+                tracing::warn!("anchor cron: parser-SMT backfill failed: {e}");
+                return None;
+            }
+        };
+    if report.committed > 0 {
+        tracing::info!(
+            "anchor cron: parser-SMT backfill committed {} of {} unfinished row(s)",
+            report.committed,
+            report.scanned,
+        );
+    }
+    if !report.stalled_shards.is_empty() {
+        tracing::error!(
+            "anchor cron: checkpoints stay deferred for shard(s) [{}]: {} parser-SMT \
+             commit(s) still pending, {} conflicting, {} unusable",
+            report.stalled_shards.join(", "),
+            report.pending,
+            report.conflicts,
+            report.unusable,
+        );
+    }
+    report.next_after
 }
 
 /// One tick of the cron.
@@ -222,7 +279,7 @@ mod tests {
         assert!(!cfg.any_enabled(), "default config has no anchor backends");
         let http = super::super::build_http_client(Duration::from_secs(5));
         let pool = sqlx::PgPool::connect_lazy("postgres://invalid/db").unwrap();
-        let handle = spawn(pool, cfg, http);
+        let handle = spawn(pool, cfg, http, IngestProvenance::from_env());
         assert!(!handle.is_finished(), "producer task should be running");
         handle.abort();
     }
