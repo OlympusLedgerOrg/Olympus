@@ -117,6 +117,17 @@ def test_verify_backends_agree(name, bundle, root):
     assert pure.is_valid == (name in ("inclusion", "exclusion"))
 
 
+@pytest.mark.parametrize("name", ["inclusion_bundle", "exclusion_bundle"])
+def test_both_backends_reject_unknown_smt_proof_fields(name):
+    bundle = _copy(VECTORS[name])
+    assert verify(bundle, ROOT) is Verdict.VALID
+    assert native.verify_bundle(json.dumps(bundle), ROOT) == Verdict.VALID.value
+
+    bundle["smt_proof"]["extra"] = 1
+    assert verify(bundle, ROOT) is Verdict.MALFORMED
+    assert native.verify_bundle(json.dumps(bundle), ROOT) == Verdict.MALFORMED.value
+
+
 @pytest.mark.parametrize("bad", ["", "{}", "not json", "[]", '{"kind": "inclusion"}'])
 def test_native_malformed_never_raises(bad):
     assert native.verify_bundle(bad, ROOT) == Verdict.MALFORMED.value

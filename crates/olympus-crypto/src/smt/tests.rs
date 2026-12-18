@@ -5,6 +5,45 @@ fn rk(b: u8) -> [u8; 32] {
 }
 
 #[test]
+fn unknown_fields_are_rejected_on_proof_surfaces() {
+    // Audit L6 (dataset proof surface): existence/non-existence proofs are
+    // deny_unknown_fields. Through the untagged Proof enum the rejection
+    // reason is the generic variant mismatch; the concrete types name the field.
+    // the unmutated JSON is the positive control.
+    let zero = serde_json::json!(vec![0u8; 32]);
+    for (mut value, is_existence) in [
+        (
+            serde_json::json!({
+                "key": zero, "value_hash": zero, "shard_id": "s",
+                "parser_id": "p", "canonical_parser_version": "v1",
+                "model_hash": "none", "siblings": [], "root_hash": zero,
+            }),
+            true,
+        ),
+        (
+            serde_json::json!({"key": zero, "siblings": [], "root_hash": zero}),
+            false,
+        ),
+    ] {
+        let parsed: Proof = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(matches!(parsed, Proof::Existence(_)), is_existence);
+        value["extra"] = serde_json::json!(1);
+        let err = serde_json::from_value::<Proof>(value.clone()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "data did not match any variant of untagged enum Proof"
+        );
+        if is_existence {
+            let err = serde_json::from_value::<ExistenceProof>(value).unwrap_err();
+            assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+        } else {
+            let err = serde_json::from_value::<NonExistenceProof>(value).unwrap_err();
+            assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+        }
+    }
+}
+
+#[test]
 fn shard_prefix_width_constants_are_pinned() {
     assert_eq!(SHARD_PREFIX_BYTES, 8);
     assert_eq!(SHARD_PREFIX_BITS, 64);

@@ -144,6 +144,7 @@ fn empty_hashes() -> &'static [[u8; 32]; SMT_DEPTH + 1] {
 // ── proof types ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExistenceProof {
     /// Full 32-byte tree key (shard prefix ‖ record suffix).
     pub key: [u8; 32],
@@ -160,6 +161,7 @@ pub struct ExistenceProof {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NonExistenceProof {
     pub key: [u8; 32],
     pub siblings: Vec<[u8; 32]>,

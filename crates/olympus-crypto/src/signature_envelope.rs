@@ -121,6 +121,7 @@ pub struct VerifiedSlhDsaEnvelope {
 
 /// Human/auditor-readable suite metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SuiteDescriptor {
     pub suite: SignatureSuite,
     pub algorithms: Vec<SignatureAlgorithm>,
@@ -147,6 +148,7 @@ impl DomainSeparator {
 
 /// One algorithm leg inside an envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignatureComponent {
     pub algorithm: SignatureAlgorithm,
     pub public_key: Vec<u8>,
@@ -155,6 +157,7 @@ pub struct SignatureComponent {
 
 /// Versioned signature sidecar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignatureEnvelopeV3 {
     pub schema: String,
     pub suite: SignatureSuite,
@@ -731,6 +734,35 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected_on_envelope_surfaces() {
+        // Audit L6: envelope, component and suite descriptor are
+        // deny_unknown_fields; the unmutated JSON is the positive control.
+        let sk = SigningKey::from_bytes(&[0x42; 32]);
+        let envelope = SignatureEnvelopeV3::sign_ed25519(domain(), [0x11; 32], &sk);
+        let json = serde_json::to_value(&envelope).unwrap();
+        assert_eq!(
+            serde_json::from_value::<SignatureEnvelopeV3>(json.clone()).unwrap(),
+            envelope
+        );
+        for mutate in [
+            |j: &mut serde_json::Value| j["extra"] = serde_json::json!(1),
+            |j: &mut serde_json::Value| j["signatures"][0]["extra"] = serde_json::json!(1),
+        ] {
+            let mut bad = json.clone();
+            mutate(&mut bad);
+            let err = serde_json::from_value::<SignatureEnvelopeV3>(bad).unwrap_err();
+            assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+        }
+        let mut descriptor = serde_json::to_value(SignatureSuite::Ed25519.descriptor()).unwrap();
+        assert!(serde_json::from_value::<SuiteDescriptor>(descriptor.clone()).is_ok());
+        descriptor["extra"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<SuiteDescriptor>(descriptor)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field `extra`"));
     }
 
     #[test]
