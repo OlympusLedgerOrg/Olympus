@@ -472,6 +472,10 @@ struct Ctx<'a> {
     retained: usize,
     /// Longest joined page content built in this call.
     max_join: usize,
+    /// Set when the walk left something unplaced that a complete walk would
+    /// have placed: a capped decode, the depth guard, the graphics-stack or
+    /// per-object cap. Budget exhaustion is read from `budget` directly.
+    incomplete: bool,
     budget: Budget,
 }
 
@@ -480,6 +484,8 @@ impl Ctx<'_> {
         let slot = self.out.entry(obj_id).or_default();
         if slot.len() < MAX_PLACEMENTS_PER_OBJECT {
             slot.push(p);
+        } else {
+            self.incomplete = true;
         }
     }
 
@@ -513,6 +519,11 @@ impl Ctx<'_> {
             .map(Rc::from);
         if let Some(d) = &decoded {
             self.retained += d.len();
+            // A stream that fills its cap was probably cut, so its tail went
+            // unwalked.
+            if d.len() as u64 >= cap {
+                self.incomplete = true;
+            }
         }
         self.contents.insert(id, decoded.clone());
         decoded
@@ -609,6 +620,7 @@ fn walk(
                 match op {
                     b"q" => {
                         if stack.len() >= MAX_GRAPHICS_STACK {
+                            ctx.incomplete = true;
                             return; // unmodellable nesting — stop, don't drift
                         }
                         stack.push(ctm);
@@ -674,8 +686,12 @@ fn paint(id: u32, page: u32, ctm: Matrix, ctx: &mut Ctx, active: &mut HashSet<u3
         }
     }
 
-    if depth >= MAX_FORM_DEPTH || active.contains(&id) {
-        return; // too deep, or this form is already on the stack (cycle)
+    if active.contains(&id) {
+        return; // a cycle: this form is already on the stack
+    }
+    if depth >= MAX_FORM_DEPTH {
+        ctx.incomplete = true;
+        return; // too deep: whatever this form draws stays unplaced
     }
     if !ctx.budget.take_form() {
         return;
@@ -713,29 +729,37 @@ fn paint(id: u32, page: u32, ctm: Matrix, ctx: &mut Ctx, active: &mut HashSet<u3
 /// gets the placements found so far and a warning in the log, never an
 /// unbounded walk.
 ///
+/// The `bool` is `false` when the walk left something unplaced (the budget ran
+/// out, or a cap or guard stopped it). Every placement returned is still exact,
+/// but the map is then not the whole picture: an empty hit under a box means
+/// "unknown", not "nothing there".
+///
 /// `regions`/`dicts`/`page_of` come from the caller's already-parsed object set,
 /// so this adds no second parse of the document.
 pub(crate) fn compute_placements(
     regions: &BTreeMap<u32, &[u8]>,
     dicts: &BTreeMap<u32, &[u8]>,
     page_of: &HashMap<u32, u32>,
-) -> BTreeMap<u32, Vec<Placement>> {
+) -> (BTreeMap<u32, Vec<Placement>>, bool) {
     let (out, stats) = place(regions, dicts, page_of, Budget::new());
     tracing::debug!(
         retained_bytes = stats.retained,
         max_join_bytes = stats.max_join,
+        complete = stats.complete,
         "pdf placement walk memory"
     );
-    out
+    (out, stats.complete)
 }
 
-/// Memory the walk held on to, for the tests that bound it.
+/// What the walk spent and whether it finished, for the tests that bound it.
 #[derive(Debug)]
 struct WalkStats {
     /// Decoded form content kept in the per-call cache.
     retained: usize,
     /// Longest joined page content.
     max_join: usize,
+    /// Every object the document paints was placed.
+    complete: bool,
 }
 
 fn place(
@@ -752,6 +776,7 @@ fn place(
         contents: HashMap::new(),
         retained: 0,
         max_join: 0,
+        incomplete: false,
         budget,
     };
 
@@ -792,12 +817,14 @@ fn place(
         for cid in &content_ids {
             let left = ctx.budget.bytes_left.saturating_sub(content.len() + 1);
             if left == 0 {
+                ctx.incomplete = true;
                 break;
             }
-            if let Some(part) = regions
-                .get(cid)
-                .and_then(|s| decoded_stream(s, CONTENT_INFLATE_CAP.min(left as u64)))
-            {
+            let cap = CONTENT_INFLATE_CAP.min(left as u64);
+            if let Some(part) = regions.get(cid).and_then(|s| decoded_stream(s, cap)) {
+                if part.len() as u64 >= cap {
+                    ctx.incomplete = true; // probably cut: the tail goes unwalked
+                }
                 content.extend_from_slice(&part);
                 content.push(b'\n');
             }
@@ -825,6 +852,7 @@ fn place(
     let stats = WalkStats {
         retained: ctx.retained,
         max_join: ctx.max_join,
+        complete: !ctx.budget.exhausted && !ctx.incomplete,
     };
     (ctx.out, stats)
 }
@@ -1244,6 +1272,11 @@ mod tests {
              but {} bytes were kept (one leaf alone is {LEAF_BYTES})",
             stats.retained
         );
+        assert!(
+            !stats.complete,
+            "the depth guard left what the leaves draw unwalked, so the walk \
+             must not report its placements as the whole picture"
+        );
     }
 
     /// Review finding on the V8 P1 fix: a page's content streams were each
@@ -1289,6 +1322,11 @@ mod tests {
             stats.max_join > 0,
             "streams that fit the budget are still joined"
         );
+        assert!(
+            !stats.complete,
+            "a page whose content was cut at the budget must be reported \
+             incomplete, or an empty hit-test reads as 'nothing there'"
+        );
 
         // With room for everything the join is unchanged.
         let (_, stats) = place_with(&pdf, super::Budget::new());
@@ -1297,6 +1335,7 @@ mod tests {
             "an in-budget page joins every stream, got {}",
             stats.max_join
         );
+        assert!(stats.complete, "nothing was cut, so the walk is complete");
     }
 
     #[test]

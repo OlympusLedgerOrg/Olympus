@@ -270,13 +270,7 @@ pub(crate) async fn stage_redaction(
         let regions = recover_object_regions(&original, format)?;
         let page = page_objects(&regions, page_num)
             .ok_or_else(|| redaction_err(RedactionError::InvalidObjectSelection))?;
-        let page_ids: HashSet<&str> = page.objects.iter().map(|o| o.object_id.as_str()).collect();
-        if selected_ids
-            .iter()
-            .any(|id| !page_ids.contains(id.as_str()))
-        {
-            return Err(redaction_err(RedactionError::InvalidObjectSelection));
-        }
+        check_page_membership(&page, &selected_ids).map_err(redaction_err)?;
 
         let borrowed = borrow_regions(&regions);
         let dicts: BTreeMap<u32, &[u8]> = borrowed
@@ -323,6 +317,22 @@ pub(crate) async fn stage_redaction(
         warnings: staged.entry.warnings,
         expires_at: staged.entry.expires_at,
     }))
+}
+
+/// Every selected id must be an object the page lists. When it is not and the
+/// placement walk stopped early, the object may still be on the page, so the
+/// refusal says the geometry is incomplete rather than that the selection is
+/// invalid (the caller can then redact by object id).
+fn check_page_membership(page: &PageObjects, selected: &[String]) -> Result<(), RedactionError> {
+    let page_ids: HashSet<&str> = page.objects.iter().map(|o| o.object_id.as_str()).collect();
+    if selected.iter().all(|id| page_ids.contains(id.as_str())) {
+        return Ok(());
+    }
+    Err(if page.geometry_complete {
+        RedactionError::InvalidObjectSelection
+    } else {
+        RedactionError::PageGeometryIncomplete
+    })
 }
 
 // ── POST /redaction/commit ─────────────────────────────────────────────────
@@ -452,6 +462,7 @@ fn redaction_err(e: RedactionError) -> ApiError {
         RedactionError::ObjectNotFound { .. }
         | RedactionError::ManifestVersionMismatch { .. }
         | RedactionError::InvalidObjectSelection
+        | RedactionError::PageGeometryIncomplete
         | RedactionError::InvalidObjectGeometry { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         RedactionError::AlreadyRedacted { .. } => StatusCode::CONFLICT,
         RedactionError::StagingNotFound => StatusCode::NOT_FOUND,
@@ -469,4 +480,68 @@ fn redaction_err(e: RedactionError) -> ApiError {
                 .unwrap_or_else(|_| serde_json::json!({ "error": "redaction_error" })),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zk::pdf_page_objects::PageObject;
+
+    fn page(ids: &[&str], geometry_complete: bool) -> PageObjects {
+        PageObjects {
+            page_num: 0,
+            page_width: 100.0,
+            page_height: 100.0,
+            rotation: 0,
+            objects: ids
+                .iter()
+                .map(|id| PageObject {
+                    object_id: (*id).to_string(),
+                    kind: "image",
+                    label: String::new(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                })
+                .collect(),
+            geometry_complete,
+        }
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn listed_objects_pass_whether_or_not_the_walk_finished() {
+        assert_eq!(
+            check_page_membership(&page(&["6"], true), &ids(&["6"])),
+            Ok(())
+        );
+        assert_eq!(
+            check_page_membership(&page(&["6"], false), &ids(&["6"])),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn an_unlisted_object_on_a_complete_page_is_an_invalid_selection() {
+        assert_eq!(
+            check_page_membership(&page(&["6"], true), &ids(&["6", "9"])),
+            Err(RedactionError::InvalidObjectSelection),
+            "the walk placed everything, so 9 is really not on this page"
+        );
+    }
+
+    /// Review finding on the V8 P1 fix: a budget-limited walk must not turn
+    /// "unknown" into "invalid".
+    #[test]
+    fn an_unlisted_object_on_an_incomplete_page_is_undecided_not_invalid() {
+        assert_eq!(
+            check_page_membership(&page(&["6"], false), &ids(&["6", "9"])),
+            Err(RedactionError::PageGeometryIncomplete),
+            "9 may be on this page but unplaced, so the selection is not invalid"
+        );
+    }
 }

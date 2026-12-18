@@ -175,6 +175,7 @@ describe("useRedactionCreate flow", () => {
           baseFont: null,
           typeName: "Page",
           placements: [],
+          placementsComplete: true,
         },
       ],
       segmentCount: 2,
@@ -268,6 +269,7 @@ describe("useRedactionCreate flow", () => {
           baseFont: null,
           typeName: "Page",
           placements: [],
+          placementsComplete: true,
         },
       ],
       segmentCount: 0,
@@ -574,6 +576,7 @@ describe("useRedactionCreate Tauri path", () => {
               baseFont: null,
               typeName: "XObject",
               placements: [{ page: 1, x: 50, y: 600, w: 200, h: 100 }],
+              placementsComplete: true,
             },
           ],
         };
@@ -639,6 +642,7 @@ describe("useRedactionCreate Tauri path", () => {
           baseFont: null,
           typeName: "XObject",
           placements: [{ page: 1, x: 50, y: 600, w: 200, h: 100 }],
+          placementsComplete: true,
         },
       ],
     };
