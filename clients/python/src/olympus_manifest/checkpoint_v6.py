@@ -206,7 +206,11 @@ def verify_checkpoint(
     openssl: str | Path,
 ) -> None:
     """Raise unless ``append_leaf`` turns ``prior_root`` into ``snapshot_root``
-    at index ``size - 1`` and the signature verifies under ``pinned_public_key``."""
+    at index ``size - 1`` and the signature verifies under ``pinned_public_key``.
+
+    A size outside the u64 domain raises a plain ``ValueError`` (malformed),
+    not a ``CheckpointV6Error``, matching the Rust verifier's u64 decode."""
+    _u64(cp.size)
     if cp.size == 0:
         raise CheckpointV6Error("empty_checkpoint", "checkpoint covers no records")
     _tree_step(
@@ -237,7 +241,9 @@ def verify_record(
     openssl: str | Path,
 ) -> None:
     """Raise unless ``record_leaf`` sits at ``index`` under the signed
-    ``snapshot_root`` and the signature verifies under ``pinned_public_key``."""
+    ``snapshot_root`` and the signature verifies under ``pinned_public_key``.
+    An out-of-u64 size is malformed, as in :func:`verify_checkpoint`."""
+    _u64(cp.size)
     _tree_step(
         "record",
         lambda: snapshot_tree.verify_inclusion(

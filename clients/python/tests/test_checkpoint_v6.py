@@ -125,3 +125,16 @@ def test_shared_case(case):
         with pytest.raises(v6.CheckpointV6Error) as excinfo:
             run(case["kind"], fields, openssl)
         assert excinfo.value.code == case["expect_error"], case["note"]
+
+
+@pytest.mark.parametrize("kind", ["checkpoint", "record"])
+@pytest.mark.parametrize("size", [-1, 1 << 64])
+def test_out_of_domain_size_is_malformed_not_a_tree_verdict(kind, size):
+    # Differential corpus N13-size-negative / N13-size-over-u64: a size outside
+    # the u64 domain is malformed (a plain ValueError, as the Rust verifier
+    # refuses it at u64 decode), never append:index_mismatch or
+    # record:size_too_large, and it is refused before the signature backend.
+    fields = dict(VECTORS["base"], size=size)
+    with pytest.raises(ValueError, match="not a u64") as excinfo:
+        run(kind, fields, NO_OPENSSL)
+    assert not isinstance(excinfo.value, v6.CheckpointV6Error)
