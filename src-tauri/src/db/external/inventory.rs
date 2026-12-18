@@ -248,8 +248,17 @@ use sqlx::postgres::PgConnection;
 /// `bjj_private_dev` columns — 829 inventory rows before, 845 after. Same helper and PostgreSQL
 /// 15.16 package; the 0081 result above, produced the same day, is the
 /// control for this migration set.
+///
+/// Regenerated 2026-12-18 for `0083_ledger_insert_only` (V8 audit, ledger
+/// tables). It adds three trigger functions and six triggers making
+/// `ingest_records`, `smt_leaves` and `own_checkpoints` insert-only (a
+/// one-way snapshot fill on `ingest_records`) — 845 inventory rows before,
+/// 854 after. Run with the same helper query, sqlx migrator and digest on
+/// PostgreSQL 16.15; the control run (0082 applied, 0083 absent) reproduced
+/// the 0082 value `b4d90f9a13c200b152a56ceda07d9606c73fd08030a8880b0b1bd35d67fa00de`
+/// (845 rows) exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "b4d90f9a13c200b152a56ceda07d9606c73fd08030a8880b0b1bd35d67fa00de";
+    "439b48c9f63f709dd687be66c16c3d6674ae18d1c070b5ff549fe0fb23fd090e";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

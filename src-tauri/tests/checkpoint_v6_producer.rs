@@ -30,6 +30,26 @@ use olympus_tauri_lib::anchoring::own_checkpoint::{
 use olympus_tauri_lib::smt::{PersistentSmt, PgBackend};
 use olympus_tauri_lib::zk::snapshot::{record_leaf, snapshot_new_record, SNAPSHOT_SUITE_BLAKE3};
 
+/// Run a statement the ledger's insert-only triggers (migration 0083) refuse:
+/// the test resets and tamper steps below. The triggers are skipped only for
+/// this statement's own transaction (`session_replication_role = replica`,
+/// which needs the superuser the fixture connects as), so the producer under
+/// test still runs with them in force.
+macro_rules! bypass_ledger_triggers {
+    ($pool:expr, $query:expr) => {{
+        let mut tx = sqlx::Acquire::begin($pool).await.expect("begin bypass tx");
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .expect("bypass insert-only triggers");
+        let result = $query.execute(&mut *tx).await;
+        if result.is_ok() {
+            tx.commit().await.expect("commit bypass tx");
+        }
+        result
+    }};
+}
+
 const SHARD: &str = "files";
 
 fn hex64(tag: &str) -> String {
@@ -125,20 +145,18 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
     let (pool, _pg, _shared_db) = open_pool().await;
     // The supplied database is exclusive to this suite and protected by the
     // fixture lock while its tests reset and use the shared SMT tables.
-    sqlx::query("TRUNCATE smt_leaves, smt_nodes CASCADE")
-        .execute(&pool)
-        .await
+    bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_leaves, smt_nodes CASCADE"))
         .expect("clean slate");
-    sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1")
-        .bind(SHARD)
-        .execute(&pool)
-        .await
-        .expect("clean shard checkpoints");
-    sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
-        .bind(SHARD)
-        .execute(&pool)
-        .await
-        .expect("clean shard");
+    bypass_ledger_triggers!(
+        &pool,
+        sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1").bind(SHARD)
+    )
+    .expect("clean shard checkpoints");
+    bypass_ledger_triggers!(
+        &pool,
+        sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1").bind(SHARD)
+    )
+    .expect("clean shard");
     let key = checkpoint_pq_key::checkpoint_signing_key();
     let public_key: [u8; 64] = key.public_key_bytes().try_into().unwrap();
 
@@ -159,10 +177,7 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
         .unwrap()
         .is_none());
     assert_eq!(checkpoint_count(&pool).await, 0);
-    sqlx::query("TRUNCATE smt_leaves, smt_nodes")
-        .execute(&pool)
-        .await
-        .unwrap();
+    bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_leaves, smt_nodes")).unwrap();
     let smt_root = write_smt(&pool, SHARD, &entries).await;
 
     let row = build_and_persist_for_shard(&pool, Some(&key), SHARD)
@@ -232,12 +247,13 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
         .unwrap()
         .unwrap();
     assert_eq!(again.id, row.id);
-    sqlx::query("UPDATE own_checkpoints SET blake3_smt_root = $1 WHERE id = $2")
-        .bind("0".repeat(64))
-        .bind(row.id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    bypass_ledger_triggers!(
+        &pool,
+        sqlx::query("UPDATE own_checkpoints SET blake3_smt_root = $1 WHERE id = $2")
+            .bind("0".repeat(64))
+            .bind(row.id)
+    )
+    .unwrap();
     let err = build_and_persist_for_shard(&pool, Some(&key), SHARD)
         .await
         .expect_err("stale SMT root must not be reused");
@@ -270,16 +286,16 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
     // a concurrent test that needs SMT rows.)
     let idle = ["idle-shard-a", "idle-shard-b"];
     for shard in idle {
-        sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
-            .bind(shard)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1")
-            .bind(shard)
-            .execute(&pool)
-            .await
-            .unwrap();
+        bypass_ledger_triggers!(
+            &pool,
+            sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1").bind(shard)
+        )
+        .unwrap();
+        bypass_ledger_triggers!(
+            &pool,
+            sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1").bind(shard)
+        )
+        .unwrap();
     }
     let mut idle_leaves = Vec::new();
     for shard in idle {
@@ -344,17 +360,10 @@ async fn tampered_provenance_or_node_state_is_not_signed() {
         "DELETE FROM ingest_records WHERE shard_id = $1",
         "DELETE FROM own_checkpoints WHERE shard_id = $1",
     ] {
-        sqlx::query(statement)
-            .bind(SHARD)
-            .execute(&pool)
-            .await
-            .unwrap();
+        bypass_ledger_triggers!(&pool, sqlx::query(statement).bind(SHARD)).unwrap();
     }
     // Reset leaves and their cached paths together for repeat invocations.
-    sqlx::query("TRUNCATE smt_leaves, smt_nodes")
-        .execute(&pool)
-        .await
-        .unwrap();
+    bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_leaves, smt_nodes")).unwrap();
 
     async fn count(pool: &PgPool) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM own_checkpoints WHERE shard_id = $1")
@@ -412,11 +421,7 @@ async fn tampered_provenance_or_node_state_is_not_signed() {
             "UPDATE smt_leaves SET model_hash = 'none' WHERE key = $1",
         ),
     ] {
-        sqlx::query(tamper)
-            .bind(entries[0].0.as_slice())
-            .execute(&pool)
-            .await
-            .unwrap();
+        bypass_ledger_triggers!(&pool, sqlx::query(tamper).bind(entries[0].0.as_slice())).unwrap();
         let err = build_and_persist_for_shard(&pool, Some(&key), SHARD)
             .await
             .expect_err("tampered provenance must not be signed");
@@ -426,11 +431,7 @@ async fn tampered_provenance_or_node_state_is_not_signed() {
             "{column}: {err}"
         );
         assert_eq!(count(&pool).await, 0, "{column}: nothing signed");
-        sqlx::query(restore)
-            .bind(entries[0].0.as_slice())
-            .execute(&pool)
-            .await
-            .unwrap();
+        bypass_ledger_triggers!(&pool, sqlx::query(restore).bind(entries[0].0.as_slice())).unwrap();
     }
 
     // The stored node root altered alone: same refusal.
@@ -468,11 +469,12 @@ async fn tampered_provenance_or_node_state_is_not_signed() {
     // size-4 checkpoint signed. The size-5 checkpoint must be refused.
     extend_records(&pool, SHARD, leaves, 5).await;
     write_smt(&pool, SHARD, &entries[4..5]).await;
-    sqlx::query("UPDATE smt_leaves SET parser_id = 'false-parser' WHERE key = $1")
-        .bind(entries[0].0.as_slice())
-        .execute(&pool)
-        .await
-        .unwrap();
+    bypass_ledger_triggers!(
+        &pool,
+        sqlx::query("UPDATE smt_leaves SET parser_id = 'false-parser' WHERE key = $1")
+            .bind(entries[0].0.as_slice())
+    )
+    .unwrap();
     set_node_root(&pool, &reference_root(&entries, "false-parser")).await;
     let err = build_and_persist_for_shard(&pool, Some(&key), SHARD)
         .await
@@ -485,11 +487,12 @@ async fn tampered_provenance_or_node_state_is_not_signed() {
     assert_eq!(count(&pool).await, 2, "no size-5 checkpoint signed");
 
     // Restored genuine state checkpoints at size 5.
-    sqlx::query("UPDATE smt_leaves SET parser_id = 'test-parser' WHERE key = $1")
-        .bind(entries[0].0.as_slice())
-        .execute(&pool)
-        .await
-        .unwrap();
+    bypass_ledger_triggers!(
+        &pool,
+        sqlx::query("UPDATE smt_leaves SET parser_id = 'test-parser' WHERE key = $1")
+            .bind(entries[0].0.as_slice())
+    )
+    .unwrap();
     set_node_root(&pool, &reference_root(&entries, "test-parser")).await;
     let row = build_and_persist_for_shard(&pool, Some(&key), SHARD)
         .await
@@ -510,11 +513,11 @@ async fn writer_and_producer_agree_on_the_canonical_leaf_set() {
     // A dedicated shard keeps this isolated from the test above.
     const SHARD: &str = "leaf-set-invariant";
     let (pool, _pg, _shared_db) = open_pool().await;
-    sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
-        .bind(SHARD)
-        .execute(&pool)
-        .await
-        .unwrap();
+    bypass_ledger_triggers!(
+        &pool,
+        sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1").bind(SHARD)
+    )
+    .unwrap();
 
     async fn insert(pool: &PgPool, tag: char, index: Option<i64>, committed: bool) {
         let h: String = std::iter::repeat_n(tag, 64).collect();
@@ -567,11 +570,11 @@ async fn writer_and_producer_agree_on_the_canonical_leaf_set() {
         "the next index the writer assigns continues the producer's run"
     );
 
-    sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
-        .bind(SHARD)
-        .execute(&pool)
-        .await
-        .unwrap();
+    bypass_ledger_triggers!(
+        &pool,
+        sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1").bind(SHARD)
+    )
+    .unwrap();
 }
 
 #[tokio::test]
@@ -581,16 +584,16 @@ async fn every_shard_with_uncovered_records_awaits_a_checkpoint() {
     let shards = ["await-ckpt-a", "await-ckpt-b"];
     let (pool, _pg, _shared_db) = open_pool().await;
     for shard in shards {
-        sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
-            .bind(shard)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1")
-            .bind(shard)
-            .execute(&pool)
-            .await
-            .unwrap();
+        bypass_ledger_triggers!(
+            &pool,
+            sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1").bind(shard)
+        )
+        .unwrap();
+        bypass_ledger_triggers!(
+            &pool,
+            sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1").bind(shard)
+        )
+        .unwrap();
         for i in 0..2i64 {
             let h = hex64(&format!("{shard}-{i}"));
             sqlx::query(
@@ -655,16 +658,16 @@ async fn every_shard_with_uncovered_records_awaits_a_checkpoint() {
     assert!(awaiting.iter().any(|s| s == shards[1]), "{awaiting:?}");
 
     for shard in shards {
-        sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1")
-            .bind(shard)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1")
-            .bind(shard)
-            .execute(&pool)
-            .await
-            .unwrap();
+        bypass_ledger_triggers!(
+            &pool,
+            sqlx::query("DELETE FROM ingest_records WHERE shard_id = $1").bind(shard)
+        )
+        .unwrap();
+        bypass_ledger_triggers!(
+            &pool,
+            sqlx::query("DELETE FROM own_checkpoints WHERE shard_id = $1").bind(shard)
+        )
+        .unwrap();
     }
 }
 
@@ -795,12 +798,10 @@ async fn write_witnessed_exports(
         .await
         .unwrap();
     // Exercise the real export and verify_own with neither legacy column set.
-    let cleared = sqlx::query(
+    let cleared = bypass_ledger_triggers!(&pool, sqlx::query(
         "UPDATE own_checkpoints SET ed25519_pubkey_hex = NULL, ed25519_signature_hex = NULL WHERE id = $1",
     )
-    .bind(row.id)
-    .execute(&pool)
-    .await
+    .bind(row.id))
     .unwrap();
     assert_eq!(cleared.rows_affected(), 1);
 
