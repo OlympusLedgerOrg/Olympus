@@ -439,11 +439,7 @@ function archiveDecimal(value, min, max, what) {
 }
 
 function archiveHex(value, bytes, what) {
-  if (
-    typeof value !== "string" ||
-    value.length !== bytes * 2 ||
-    !/^[0-9a-f]+$/.test(value)
-  ) {
+  if (typeof value !== "string" || value.length !== bytes * 2 || !/^[0-9a-f]+$/.test(value)) {
     archiveFail(`revocation_epoch_archive_entry_malformed: ${what}`);
   }
   const out = new Uint8Array(bytes);
@@ -456,7 +452,10 @@ function archiveStatement(wire, what) {
     archiveFail(`revocation_epoch_archive_entry_malformed: ${what}`);
   }
   for (const field of Object.keys(wire)) {
-    if (!EPOCH_FIELDS.includes(field) && !(what === "head" && ["schema", "ancestry"].includes(field))) {
+    if (
+      !EPOCH_FIELDS.includes(field) &&
+      !(what === "head" && ["schema", "ancestry"].includes(field))
+    ) {
       archiveFail(`revocation_epoch_archive_entry_malformed: unknown field ${field}`);
     }
   }
@@ -508,7 +507,15 @@ function revocationEpochPinFromArchiveEntry(trustedKey, entry, anchor = null) {
     if (!bytesEqual(digest, statement.epochDigest)) {
       archiveFail("revocation_epoch_digest_mismatch");
     }
-    if (!verifySbtLeg(trustedKey, statement.keyId, statement.signature, digest, revocationEpochContext)) {
+    if (
+      !verifySbtLeg(
+        trustedKey,
+        statement.keyId,
+        statement.signature,
+        digest,
+        revocationEpochContext,
+      )
+    ) {
       archiveFail("revocation_epoch_signature_invalid");
     }
   }

@@ -164,20 +164,38 @@ const archiveRefusal = (entry, anchor, reason) =>
     () => revocationEpochPinFromArchiveEntry(archiveKey, entry, anchor),
     new RegExp(reason),
   );
-archiveRefusal(archive.adjacent_entry, { epoch: 1n, epochDigest: new Uint8Array(32) },
-  "revocation_epoch_equivocation_at_pin");
-archiveRefusal(archive.gap_entry, { epoch: 0n, epochDigest: new Uint8Array(32) },
-  "revocation_epoch_ancestry_prev_digest_mismatch");
-archiveRefusal({ ...archive.gap_entry, ancestry: [] }, genesisPin,
-  "revocation_epoch_ancestry_not_contiguous");
+archiveRefusal(
+  archive.adjacent_entry,
+  { epoch: 1n, epochDigest: new Uint8Array(32) },
+  "revocation_epoch_equivocation_at_pin",
+);
+archiveRefusal(
+  archive.gap_entry,
+  { epoch: 0n, epochDigest: new Uint8Array(32) },
+  "revocation_epoch_ancestry_prev_digest_mismatch",
+);
+archiveRefusal(
+  { ...archive.gap_entry, ancestry: [] },
+  genesisPin,
+  "revocation_epoch_ancestry_not_contiguous",
+);
 archiveRefusal({ ...archive.adjacent_entry, extra: true }, null, "unknown field");
-archiveRefusal({ ...archive.adjacent_entry, epoch: "01" }, null,
-  "revocation_epoch_archive_entry_malformed");
-archiveRefusal({ ...archive.adjacent_entry, epochDigest: "00".repeat(32) }, null,
-  "revocation_epoch_digest_mismatch");
+archiveRefusal(
+  { ...archive.adjacent_entry, epoch: "01" },
+  null,
+  "revocation_epoch_archive_entry_malformed",
+);
+archiveRefusal(
+  { ...archive.adjacent_entry, epochDigest: "00".repeat(32) },
+  null,
+  "revocation_epoch_digest_mismatch",
+);
 const badSig = archive.adjacent_entry.signature.replace(/^../, (m) => (m === "00" ? "01" : "00"));
-archiveRefusal({ ...archive.adjacent_entry, signature: badSig }, null,
-  "revocation_epoch_signature_invalid");
+archiveRefusal(
+  { ...archive.adjacent_entry, signature: badSig },
+  null,
+  "revocation_epoch_signature_invalid",
+);
 archiveRefusal(
   { ...archive.gap_entry, ancestry: Array(33).fill(archive.gap_entry.ancestry[0]) },
   null,
