@@ -112,7 +112,14 @@ fn read_pin_at(path: &Path) -> Result<Option<RevocationPin>, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a raced-in link itself so the
+        // handle check below refuses it instead of reading its target.
+        options.custom_flags(0x0020_0000);
+    }
+    #[cfg(not(any(unix, windows)))]
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err("revocation pin is not a regular file".to_owned());
@@ -129,6 +136,10 @@ fn read_pin_at(path: &Path) -> Result<Option<RevocationPin>, String> {
     let meta = file
         .metadata()
         .map_err(|e| format!("revocation pin {}: {e}", path.display()))?;
+    #[cfg(windows)]
+    crate::anchoring::safe_file::validate_pin_file(&file).map_err(|e| {
+        format!("revocation pin must be operator-owned and not writable by others: {e}")
+    })?;
     if !meta.is_file() {
         return Err("revocation pin is not a regular file".to_owned());
     }
@@ -779,7 +790,10 @@ impl RevocationView {
     pub(crate) async fn load(pool: &sqlx::PgPool) -> Self {
         let retained = match read_pin() {
             Ok(pin) => pin,
-            Err(_) => return Self::Unanchored("revocation_pin_unreadable"),
+            Err(error) => {
+                tracing::warn!(%error, "revocation pin unreadable; judging unanchored");
+                return Self::Unanchored("revocation_pin_unreadable");
+            }
         };
         let Ok(mut tx) = pool.begin().await else {
             return Self::Unanchored("revocation_epoch_unverified");
@@ -799,11 +813,17 @@ impl RevocationView {
             Ok((None, _)) => return Self::Unanchored(REASON_NO_EPOCH),
             Err(HeadError::Rollback) => return Self::Unanchored(REASON_ROLLBACK),
             Err(HeadError::Equivocation) => return Self::Malformed(REASON_EQUIVOCATION),
-            Err(HeadError::Signature(_)) => return Self::Malformed(REASON_EPOCH_SIGNATURE),
+            Err(HeadError::Signature(error)) => {
+                tracing::warn!(%error, "revocation epoch signature rejected");
+                return Self::Malformed(REASON_EPOCH_SIGNATURE);
+            }
             Err(HeadError::Ancestry) => {
                 return Self::Malformed("revocation_epoch_ancestry_mismatch")
             }
-            Err(HeadError::Other(_)) => return Self::Unanchored("revocation_epoch_unverified"),
+            Err(HeadError::Other(error)) => {
+                tracing::warn!(%error, "revocation epoch head could not be verified");
+                return Self::Unanchored("revocation_epoch_unverified");
+            }
         };
         let Ok((epoch, pin, key_id)) = bound_statement(&row) else {
             return Self::Unanchored("revocation_epoch_unverified");
@@ -817,7 +837,8 @@ impl RevocationView {
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|r| r);
-            if published.is_err() {
+            if let Err(error) = published {
+                tracing::warn!(%error, "revocation pin could not be advanced; judging unanchored");
                 return Self::Unanchored("revocation_pin_unavailable");
             }
         }

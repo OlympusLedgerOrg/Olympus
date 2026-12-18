@@ -421,6 +421,14 @@ pub(crate) fn validate_pin_directory(path: &Path) -> Result<(), SafeOperatorFile
     windows::validate_pin_directory(path)
 }
 
+/// Refuse an opened pin file that is a reparse point, not a regular file,
+/// or writable by principals outside the operator trust boundary. Judged on
+/// the handle the caller reads from, so a path swap cannot change it.
+#[cfg(windows)]
+pub(crate) fn validate_pin_file(file: &std::fs::File) -> Result<(), SafeOperatorFileError> {
+    windows::validate_pin_file(file)
+}
+
 #[cfg(windows)]
 fn secret_parent_guard(
     path: &Path,
@@ -768,6 +776,19 @@ mod windows {
         validate_owner_acl(&open_directory(path, false)?, false)
     }
 
+    pub(super) fn validate_pin_file(file: &std::fs::File) -> Result<(), SafeOperatorFileError> {
+        let info = handle_info(file)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(SafeOperatorFileError::LinkedPath);
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Err(SafeOperatorFileError::NotRegularFile);
+        }
+        // The pin is public (epoch and digest), so others may read it; only
+        // rights that change or replace it are refused, as for its directory.
+        validate_owner_acl(file, false)
+    }
+
     fn validate_owner_acl(
         file: &std::fs::File,
         explicit: bool,
@@ -886,9 +907,9 @@ mod windows {
                 } else {
                     false
                 };
-                // A directory is judged on the rights that can change it or
-                // replace its children; another principal may still read
-                // it. FILE_DELETE_CHILD (0x40) can replace a pin even
+                // A pin directory or pin file is judged on the rights that
+                // can change it or replace its children; another principal
+                // may still read it. FILE_DELETE_CHILD (0x40) can replace a pin even
                 // without delete access on the pin file itself, so it
                 // counts as write permission. A file keeps the strict
                 // secret rule: any grant to another principal fails.

@@ -75,4 +75,38 @@ async fn fresh_revoke_ignores_legacy_import_and_retry_repairs_committed_pin() {
         .await
         .unwrap();
     assert_eq!(count, 2, "only genesis and the committed revocation");
+
+    // Pending pin, then both row markers cleared: the retry must find the
+    // signed record, advance the pin from it, and refuse without signing a
+    // second record or epoch.
+    let cleared = issue(h, &"33".repeat(32)).await;
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let url = common::url(h, &format!("/credentials/{cleared}/revoke"));
+    let response = common::post_json_with_key(&h.client, &url, &h.api_key, &json!({})).await;
+    assert_eq!(response.status(), 503);
+    assert!(std::fs::read_to_string(&pin).unwrap().starts_with("1 "));
+    sqlx::query(
+        "UPDATE key_credentials SET revoked_at = NULL, revoked_pq_signature = NULL WHERE id = $1",
+    )
+    .bind(&cleared)
+    .execute(&db)
+    .await
+    .unwrap();
+    std::fs::remove_dir(&lock).unwrap();
+    let retry = common::post_json_with_key(&h.client, &url, &h.api_key, &json!({})).await;
+    assert_eq!(retry.status(), 409);
+    assert!(std::fs::read_to_string(&pin).unwrap().starts_with("2 "));
+    let epochs: Vec<i64> =
+        sqlx::query_scalar("SELECT epoch FROM sbt_revocation_records WHERE credential_id = $1")
+            .bind(&cleared)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(epochs, [2], "the retry signed no second record");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sbt_revocation_epochs")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(count, 3, "the retry signed no second epoch");
 }
