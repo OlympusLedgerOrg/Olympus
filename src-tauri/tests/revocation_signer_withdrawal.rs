@@ -37,6 +37,9 @@ async fn verify(h: &common::TestHarness, id: &str) -> Value {
 
 type Row = (i64, Vec<u8>, Vec<u8>, i64, i64);
 
+/// The schema's signature length (SLH-DSA-SHA2-256s), checked in SQL.
+const SIGNATURE_LEN: usize = 29_792;
+
 fn statement(row: &Row) -> RevocationEpoch {
     RevocationEpoch {
         epoch: u64::try_from(row.0).unwrap(),
@@ -68,7 +71,8 @@ async fn withdrawn_signer_head_at_pin_is_extended_by_successor_and_forgery_refus
 
     // Re-attribute genesis to a key nobody trusts (the withdrawn signer) and
     // retain its digest, as this node would have pinned it while trusted.
-    // Its signature is not checked again, so any bytes stand in for it.
+    // Its signature is not checked again, so any bytes of the schema's
+    // SLH-DSA-SHA2-256s length stand in for it.
     let withdrawn = [0xAB_u8; 32];
     let genesis = head(&db).await;
     assert_eq!(genesis.0, 0);
@@ -79,7 +83,7 @@ async fn withdrawn_signer_head_at_pin_is_extended_by_successor_and_forgery_refus
     )
     .bind(withdrawn.as_slice())
     .bind(digest.as_slice())
-    .bind(vec![0_u8; 16])
+    .bind(vec![0_u8; SIGNATURE_LEN])
     .execute(&db)
     .await
     .unwrap();
@@ -113,7 +117,8 @@ async fn withdrawn_signer_head_at_pin_is_extended_by_successor_and_forgery_refus
     assert_eq!(after["revocation_epoch"], 1);
 
     // A head past the pin under the withdrawn key is what a stolen key could
-    // forge. Chain it to epoch 1 so that its signer is checked first, which
+    // forge. Chain it to epoch 1 and give it the count the schema requires
+    // (one per epoch); its signer is checked before its record set, which
     // the reason below names.
     let current = head(&db).await;
     let current_digest: Vec<u8> =
@@ -124,6 +129,7 @@ async fn withdrawn_signer_head_at_pin_is_extended_by_successor_and_forgery_refus
     let forged = RevocationEpoch {
         epoch: 2,
         prev_epoch_digest: current_digest.try_into().unwrap(),
+        revoked_count: 2,
         ..statement(&current)
     };
     let forged_digest = revocation_epoch_digest(&forged, &withdrawn);
@@ -135,11 +141,11 @@ async fn withdrawn_signer_head_at_pin_is_extended_by_successor_and_forgery_refus
     )
     .bind(forged.prev_epoch_digest.as_slice())
     .bind(forged.set_root.as_slice())
-    .bind(current.3)
+    .bind(2_i64)
     .bind(forged.issued_at_unix)
     .bind(forged_digest.as_slice())
     .bind(withdrawn.as_slice())
-    .bind(vec![0_u8; 16])
+    .bind(vec![0_u8; SIGNATURE_LEN])
     .execute(&db)
     .await
     .unwrap();

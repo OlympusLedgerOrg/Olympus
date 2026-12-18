@@ -78,12 +78,16 @@ revoked set:
   chained to that head, and later heads verify under the successor with
   digest-only ancestry back to the pin. A head past the pin under a
   withdrawn key is refused as `revocation_epoch_signature_invalid`, so a
-  stolen key cannot extend the log on this node. If the pin trails the
-  head when the key is withdrawn (a revocation committed but its pin
-  update failed), the operator keeps the old key pinned with a closed
-  `revocation_authority` window, which still verifies historically, until
-  a revoke or verify advances the pin, and then removes it. Offline
-  verifiers hold their own pins and are unaffected by this node rule.
+  stolen key cannot extend the log on this node. Operator order: bring
+  the pin up to the head first (any credential verify advances it while
+  the key is still trusted), then withdraw the key. If the key is
+  withdrawn while the pin trails the head (a revocation committed but its
+  pin update failed), the node refuses that head until the operator
+  restores trust in the key, and while it is trusted again it can sign
+  backdated epochs. The append-only and ancestry checks bound what such
+  epochs can do: they can only add revocations, never remove one, so
+  this fails closed. Offline verifiers hold their own pins and are
+  unaffected by this node rule.
 
 ## Alternatives rejected
 
