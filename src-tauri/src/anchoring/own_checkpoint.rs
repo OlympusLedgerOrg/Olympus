@@ -163,6 +163,65 @@ fn hash(s: &str, field: &'static str) -> Result<Hash32, String> {
 }
 
 /// Parse a stored `{"path_elements", "path_indices"}` snapshot path.
+/// The shard's tip as rebuilt and checked by [`fold_and_check_tip`].
+struct FoldedTip {
+    leaves: Vec<Hash32>,
+    root: Hash32,
+    siblings: Vec<Hash32>,
+    bits: Vec<u8>,
+    prior_root: Hash32,
+}
+
+/// Rebuild the snapshot tree from `rows` and check it, the parser-SMT
+/// subtree and prior checkpoints before the tip is signed. CPU-only, so the
+/// caller runs it on the blocking pool.
+fn fold_and_check_tip(
+    shard_id: &str,
+    rows: &[ShardLeaf],
+    stored_root: &str,
+    stored_path: &serde_json::Value,
+    parser_leaves: &[ParserSmtLeaf],
+    smt_root: &[u8; 32],
+    prior_candidates: Vec<Result<OwnCheckpointRow, String>>,
+) -> Result<FoldedTip, String> {
+    let leaves = tree_leaves(rows)?;
+    let n = leaves.len();
+    let (root, siblings, bits) =
+        olympus_crypto::snapshot_tree::compute_path(&leaves, (n - 1) as u64)
+            .map_err(|e| format!("rebuild snapshot tree: {e}"))?;
+    if hex::encode(root) != stored_root
+        || parse_path(stored_path)? != (siblings.clone(), bits.clone())
+    {
+        return Err(
+            "stored snapshot root or path does not match the canonical ordered ledger leaves"
+                .to_owned(),
+        );
+    }
+    let prior_root = olympus_crypto::snapshot_tree::compute_root(&leaves[..n - 1])
+        .map_err(|e| format!("rebuild prior snapshot root: {e}"))?;
+    // Audit M3: never sign the stored depth-64 node hash on trust. Recompute
+    // the shard subtree root from the leaf preimages matched above — key,
+    // value_hash and shard_id against the snapshot rows, plus the full
+    // provenance triple (parser_id, canonical_parser_version, model_hash)
+    // the leaf hash binds — and refuse on any disagreement with the stored
+    // node. Cost is linear in the shard's leaf count: one fold per distinct
+    // internal node below depth 64, at most 192 node hashes per leaf.
+    let recomputed = recompute_shard_subtree_root(shard_id, parser_leaves);
+    ensure_recomputed_smt_root(shard_id, &recomputed, smt_root)?;
+    // A consistent rewrite of provenance *and* the node chain passes the
+    // check above, so also hold the leaves a previous verified checkpoint
+    // already signed to that checkpoint's SMT root (see
+    // `ensure_prior_checkpoint_continuity`).
+    ensure_prior_checkpoint_continuity(shard_id, &leaves, parser_leaves, prior_candidates)?;
+    Ok(FoldedTip {
+        leaves,
+        root,
+        siblings,
+        bits,
+        prior_root,
+    })
+}
+
 pub fn parse_path(v: &serde_json::Value) -> Result<(Vec<Hash32>, Vec<u8>), String> {
     let elements = v
         .get("path_elements")
@@ -403,21 +462,6 @@ pub async fn build_and_persist_for_shard(
             rows.len()
         ));
     }
-    let leaves = tree_leaves(&rows)?;
-    let n = leaves.len();
-    let (root, siblings, bits) =
-        olympus_crypto::snapshot_tree::compute_path(&leaves, (n - 1) as u64)
-            .map_err(|e| format!("rebuild snapshot tree: {e}"))?;
-    if hex::encode(root) != snap.snapshot_root
-        || parse_path(&snap.snapshot_path)? != (siblings.clone(), bits.clone())
-    {
-        return Err(
-            "stored snapshot root or path does not match the canonical ordered ledger leaves"
-                .to_owned(),
-        );
-    }
-    let prior_root = olympus_crypto::snapshot_tree::compute_root(&leaves[..n - 1])
-        .map_err(|e| format!("rebuild prior snapshot root: {e}"))?;
     let Some(parser_leaves) = load_parser_smt_leaves(&mut tx, &snap.shard_id, &rows).await? else {
         // Warn: the shard emits no checkpoint until the trees agree, and a
         // failed parser-SMT write does not resolve on its own.
@@ -435,23 +479,31 @@ pub async fn build_and_persist_for_shard(
         .await
         .map_err(|e| format!("commit snapshot-consistency transaction: {e}"))?;
 
-    // Audit M3: never sign the stored depth-64 node hash on trust. Recompute
-    // the shard subtree root from the leaf preimages matched above — key,
-    // value_hash and shard_id against the snapshot rows, plus the full
-    // provenance triple (parser_id, canonical_parser_version, model_hash)
-    // the leaf hash binds — and refuse on any disagreement with the stored
-    // node. The hashing runs after the read transaction commits (the
-    // checkpoint describes the captured instant either way), so a large
-    // shard does not hold the REPEATABLE READ snapshot open while folding.
-    // Cost is linear in the shard's leaf count: one fold per distinct
-    // internal node below depth 64, at most 192 node hashes per leaf.
-    let recomputed = recompute_shard_subtree_root(&snap.shard_id, &parser_leaves);
-    ensure_recomputed_smt_root(&snap.shard_id, &recomputed, &smt_root)?;
-    // A consistent rewrite of provenance *and* the node chain passes the
-    // check above, so also hold the leaves a previous verified checkpoint
-    // already signed to that checkpoint's SMT root (see
-    // `ensure_prior_checkpoint_continuity`).
-    ensure_prior_checkpoint_continuity(&snap.shard_id, &leaves, &parser_leaves, prior_candidates)?;
+    // Every check below is a fold linear in the shard's size, so they run
+    // together on the blocking pool, after the read transaction commits (the
+    // checkpoint describes the captured instant either way), instead of on a
+    // runtime worker (V8 audit, ledger cost).
+    let shard_id = snap.shard_id.clone();
+    let (stored_root, stored_path) = (snap.snapshot_root.clone(), snap.snapshot_path.clone());
+    let FoldedTip {
+        leaves,
+        root,
+        siblings,
+        bits,
+        prior_root,
+    } = super::fold_lane::fold(move || {
+        fold_and_check_tip(
+            &shard_id,
+            &rows,
+            &stored_root,
+            &stored_path,
+            &parser_leaves,
+            &smt_root,
+            prior_candidates,
+        )
+    })
+    .await??;
+    let n = leaves.len();
 
     // Dedup: an unchanged tip reuses its row. The cron is the sole, serialized
     // producer, so check-then-insert needs no extra locking; the partial
@@ -1379,6 +1431,37 @@ mod tests {
         assert!(tree_leaves(&legacy)
             .unwrap_err()
             .contains("retired Poseidon"));
+    }
+
+    #[test]
+    fn fold_and_check_tip_refuses_a_stored_root_or_path_the_leaves_do_not_rebuild() {
+        let rows = vec![leaf(0, Some(3)), leaf(1, Some(3)), leaf(2, Some(3))];
+        let leaves = tree_leaves(&rows).unwrap();
+        let (root, siblings, bits) =
+            olympus_crypto::snapshot_tree::compute_path(&leaves, 2).unwrap();
+        let path = path_json(&siblings, &bits);
+        let check = |stored_root: &str, stored_path: &serde_json::Value| {
+            fold_and_check_tip(
+                "s",
+                &rows,
+                stored_root,
+                stored_path,
+                &[],
+                &[0; 32],
+                Vec::new(),
+            )
+            .err()
+            .unwrap_or_default()
+        };
+        let mismatch = "does not match the canonical ordered ledger leaves";
+        assert!(check(&hex::encode([7u8; 32]), &path).contains(mismatch));
+        let mut wrong_bits = bits.clone();
+        wrong_bits[0] ^= 1;
+        assert!(check(&hex::encode(root), &path_json(&siblings, &wrong_bits)).contains(mismatch));
+        // Root and path agree, so the fold reaches the SMT check, which the
+        // empty parser leaves cannot satisfy against a zero stored root.
+        let past = check(&hex::encode(root), &path);
+        assert!(past.contains("parser SMT root mismatch"), "{past}");
     }
 
     #[test]

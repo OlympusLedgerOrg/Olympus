@@ -175,12 +175,19 @@ pub(super) async fn build_snapshot_in_tx(
             )
         })?;
 
-    let snap: LedgerSnapshot = snapshot_new_record(&existing_leaves, new_leaf).map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("snapshot: build for {content_hash}: {e}"),
-        )
-    })?;
+    // The rebuild is linear in the shard's size: run it on the blocking pool
+    // so a large shard doesn't hold a runtime worker (V8 audit, ledger cost).
+    // The shard lock stays held, as the new index depends on it.
+    let snap: LedgerSnapshot =
+        crate::anchoring::fold_lane::fold(move || snapshot_new_record(&existing_leaves, new_leaf))
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("snapshot: {e}")))?
+            .map_err(|e| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("snapshot: build for {content_hash}: {e}"),
+                )
+            })?;
 
     let snapshot_path_json = serde_json::json!({
         "path_elements": snap.path_elements_hex,

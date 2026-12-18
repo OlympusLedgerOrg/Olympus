@@ -42,6 +42,7 @@ pub mod api;
 pub mod checkpoint_pq;
 pub mod consistency_serving;
 pub mod cron;
+pub(crate) mod fold_lane;
 pub mod http_limits;
 pub mod ots;
 pub mod ots_bitcoin;
