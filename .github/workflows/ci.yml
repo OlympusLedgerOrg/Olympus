@@ -40,6 +40,7 @@ jobs:
       rust-cli: ${{ steps.filter.outputs.rust-cli }}
       python-client: ${{ steps.filter.outputs.python-client }}
       crypto-fuzz: ${{ steps.filter.outputs.crypto-fuzz }}
+      parser-fuzz: ${{ steps.filter.outputs.parser-fuzz }}
       frontend: ${{ steps.filter.outputs.frontend }}
       deps: ${{ steps.filter.outputs.deps }}
       js-verifier: ${{ steps.filter.outputs.js-verifier }}
@@ -103,6 +104,12 @@ jobs:
               - 'Cargo.lock'
             crypto-fuzz:
               - 'fuzz/**'
+              - 'crates/olympus-crypto/**'
+            # The parser targets compile src-tauri/src/zk/ by path
+            # (fuzz/src/lib.rs), so a parser change must rebuild and re-run them.
+            parser-fuzz:
+              - 'fuzz/**'
+              - 'src-tauri/src/zk/**'
               - 'crates/olympus-crypto/**'
             docs:
               - 'docs/adr/**'
@@ -1554,6 +1561,12 @@ jobs:
         working-directory: fuzz
         run: cargo +nightly-2026-07-20 fuzz run fuzz_smt -- -max_total_time=30
 
+      # The committed seeds in fuzz/corpus/fuzz_signature_envelope/ are a valid
+      # hybrid and a PQ-only envelope, so the run starts inside the verifiers.
+      - name: Fuzz signature envelope (30 s)
+        working-directory: fuzz
+        run: cargo +nightly-2026-07-20 fuzz run fuzz_signature_envelope -- -max_total_time=30
+
       # Nothing linted the canonical-crypto fuzz harness either: it is its own Cargo root, so the
       # workspace fmt/clippy gates never reached it. Nightly is needed to
       # *run* a fuzzer (sanitizer flags), not to lint one — these use the
@@ -1563,6 +1576,83 @@ jobs:
 
       - name: Lint fuzz harness
         run: cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+
+  # ── Document-parser fuzz targets ────────────────────────────────────────────
+  # The segmenters, PDF xref/object parsers and the describe/placement walk
+  # (src-tauri/src/zk/), compiled by path into the root fuzz crate. Both known
+  # parser DoS bugs from the V8 audit are hangs, not crashes, so every run sets
+  # a per-input -timeout: an input that takes longer fails the job and is
+  # uploaded as an artifact. These are smoke runs; depth is fuzz-nightly.yml.
+  cargo-fuzz-parsers:
+    name: Cargo fuzz document parsers (30 s per target)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.parser-fuzz == 'true' || needs.changes.outputs.ci == 'true'
+    permissions:
+      contents: read
+    env:
+      # 10 s per input, 64 KiB inputs. The seeds are a few KiB; the cap leaves
+      # room for mutation to grow nesting and xref chains. Expanded unquoted in
+      # the run steps on purpose: it holds several libFuzzer flags.
+      PARSER_FUZZ_ARGS: -max_total_time=30 -timeout=10 -max_len=65536
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job token in git config while this job runs PR-controlled
+          # code: `cargo fuzz` builds and runs PR-controlled code.
+          persist-credentials: false
+
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly-2026-07-20 --no-self-update
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: fuzz -> fuzz/target
+          key: nightly-root-fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo +nightly-2026-07-20 install cargo-fuzz --version 0.13.2 --locked
+
+      # Small valid PDFs, XML, text and .docx files, so mutation starts inside
+      # each parser instead of at its signature check. Generated, not committed.
+      - name: Generate parser seed corpus
+        run: cargo +nightly-2026-07-20 run --locked --manifest-path fuzz/Cargo.toml --example gen_parser_seeds
+
+      - name: Fuzz PDF segmenters (30 s)
+        working-directory: fuzz
+        run: cargo +nightly-2026-07-20 fuzz run fuzz_pdf_segment -- $PARSER_FUZZ_ARGS
+
+      - name: Fuzz PDF describe and placement walk (30 s)
+        if: ${{ !cancelled() }}
+        working-directory: fuzz
+        run: cargo +nightly-2026-07-20 fuzz run fuzz_pdf_describe -- $PARSER_FUZZ_ARGS
+
+      - name: Fuzz OOXML segmenter (30 s)
+        if: ${{ !cancelled() }}
+        working-directory: fuzz
+        run: cargo +nightly-2026-07-20 fuzz run fuzz_ooxml_segment -- $PARSER_FUZZ_ARGS
+
+      - name: Fuzz XML word segmenter (30 s)
+        if: ${{ !cancelled() }}
+        working-directory: fuzz
+        run: cargo +nightly-2026-07-20 fuzz run fuzz_xml_word -- $PARSER_FUZZ_ARGS
+
+      - name: Fuzz ingest segment dispatch (30 s)
+        if: ${{ !cancelled() }}
+        working-directory: fuzz
+        run: cargo +nightly-2026-07-20 fuzz run fuzz_segment_document -- $PARSER_FUZZ_ARGS
+
+      # The job log names the failing input but does not keep the file.
+      - name: Upload crash and timeout inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-parser-findings
+          path: fuzz/artifacts/
+          retention-days: 30
+          if-no-files-found: ignore
 
   # ── Supply-chain audit (Rust + Node) ────────────────────────────────────────
   supply-chain:

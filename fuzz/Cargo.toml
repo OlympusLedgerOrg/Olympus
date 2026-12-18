@@ -10,6 +10,21 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+# `src/lib.rs` compiles the desktop crate's document parsers by path (see its
+# header for why they are not a dependency on `olympus-desktop`). Its unit
+# tests are the mounted files' own, which run in the desktop crate's suite.
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[features]
+# Mirror `olympus-desktop`'s default features of the same names, so the
+# mounted parser files compile the code a shipped build runs.
+default = [ "textrun-segmenter", "xml-segmenter" ]
+textrun-segmenter = [  ]
+xml-segmenter = [  ]
+
 [dependencies]
 libfuzzer-sys = { version = "0.4", features = [ "arbitrary-derive" ] }
 arbitrary = { version = "1", features = [ "derive" ] }
@@ -17,8 +32,22 @@ olympus-crypto = { path = "../crates/olympus-crypto", features = [
   "smt",
   "signature-envelope",
   "slh-dsa",
+  # The mounted parser modules (src/lib.rs).
+  "container",
+  "redaction-v4",
 ] }
 serde_json = "1"
+# The mounted parser modules' own dependencies, at the versions
+# src-tauri/Cargo.toml requires.
+blake3 = "1"
+flate2 = "1"
+hex = "0.4"
+quick-xml = "0.41"
+serde = { version = "1", features = [ "derive" ] }
+thiserror = "2"
+tracing = "0.1"
+zeroize = "1.8"
+zip = { version = "9", default-features = false, features = [ "deflate" ] }
 
 # libfuzzer needs to unwind on crashes (the workspace excludes this crate, so it
 # does not inherit the release profile's panic = "abort").
@@ -43,5 +72,35 @@ doc = false
 [[bin]]
 name = "fuzz_signature_envelope"
 path = "fuzz_targets/fuzz_signature_envelope.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_pdf_segment"
+path = "fuzz_targets/fuzz_pdf_segment.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_pdf_describe"
+path = "fuzz_targets/fuzz_pdf_describe.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_ooxml_segment"
+path = "fuzz_targets/fuzz_ooxml_segment.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_xml_word"
+path = "fuzz_targets/fuzz_xml_word.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_segment_document"
+path = "fuzz_targets/fuzz_segment_document.rs"
 test = false
 doc = false
