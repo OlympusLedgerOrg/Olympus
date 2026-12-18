@@ -153,7 +153,7 @@ pub(super) async fn revoke_credential(
             .ok_or_else(|| err(StatusCode::NOT_FOUND, "credential not found"))?;
         return reconcile_retry(pool, row, &id).await;
     }
-    super::revocation_epoch::record_revocation_tx(
+    let committed = super::revocation_epoch::record_revocation_tx(
         &mut tx,
         &pq_key,
         &id,
@@ -164,6 +164,7 @@ pub(super) async fn revoke_credential(
     .await
     .map_err(|e| err(StatusCode::CONFLICT, &e))?;
     tx.commit().await.map_err(db_err)?;
+    committed.log_committed_pin();
     super::revocation_epoch::reconcile_pin(pool, None)
         .await
         .map_err(pin_pending)?;
