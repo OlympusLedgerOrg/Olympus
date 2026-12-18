@@ -387,9 +387,9 @@ function parseExpectedRoot(expectedRoot) {
  * @param {Uint8Array} root - 32-byte expected root
  * @returns {boolean}
  */
-function smtWalkAndCheck(pathBits, siblings, start, root) {
+function smtWalkAndCheck(pathBits, siblings, start, root, levels = 256) {
   let current = start;
-  for (let i = 0; i < 256; i++) {
+  for (let i = 0; i < levels; i++) {
     const bit = pathBits[255 - i];
     const sib = siblings[i];
     current = bit === 0 ? merkleParentHash(current, sib) : merkleParentHash(sib, current);
@@ -508,6 +508,65 @@ function verifySmtNonInclusion(proof, expectedRoot) {
   const pathBits = keyToPathBits(key);
   // Use a copy of SMT_EMPTY_LEAF to prevent callers from mutating the constant
   return smtWalkAndCheck(pathBits, siblings, new Uint8Array(SMT_EMPTY_LEAF), expected);
+}
+
+/** 64-bit shard prefix || low 192 bits of recordKey. Mirrors shard_record_key. */
+function shardRecordKey(shardId, recordKey) {
+  if (!(recordKey instanceof Uint8Array) || recordKey.length !== 32) {
+    throw new Error("shardRecordKey: recordKey must be a 32-byte Uint8Array");
+  }
+  const key = new Uint8Array(32);
+  key.set(shardPrefix(shardId), 0);
+  key.set(recordKey.slice(0, 24), 8);
+  return key;
+}
+
+function validSiblings(siblings) {
+  return (
+    Array.isArray(siblings) &&
+    siblings.length === 256 &&
+    siblings.every((sib) => sib instanceof Uint8Array && sib.length === 32)
+  );
+}
+
+/**
+ * Verify an SMT inclusion proof against a shard-subtree root (the node at
+ * depth 64 along the shard prefix — the root shape checkpoints and
+ * revocation epochs sign), folding only the leaf-side 192 siblings.
+ * Mirrors verify_existence_proof_against_shard_root. The shard root is the
+ * caller's pinned anchor; proof.rootHash (global root) is not consulted.
+ */
+function verifySmtInclusionAgainstShardRoot(proof, shardId, shardRoot) {
+  const expected = parseExpectedRoot(shardRoot);
+  if (!expected || !proof) return false;
+  const { key, valueHash, parserId, canonicalParserVersion, modelHash, siblings } = proof;
+  if (proof.shardId !== shardId) return false;
+  if (!(key instanceof Uint8Array) || key.length !== 32) return false;
+  if (!(valueHash instanceof Uint8Array) || valueHash.length !== 32) return false;
+  for (const v of [parserId, canonicalParserVersion, modelHash]) {
+    if (typeof v !== "string" || v === "") return false;
+  }
+  if (!validSiblings(siblings)) return false;
+  if (!shardIdMatchesKey(shardId, key)) return false;
+  const leaf = smtLeafHash(shardId, key, valueHash, parserId, canonicalParserVersion, modelHash);
+  return smtWalkAndCheck(keyToPathBits(key), siblings, leaf, expected, 192);
+}
+
+/** Non-inclusion counterpart; mirrors verify_nonexistence_proof_against_shard_root. */
+function verifySmtNonInclusionAgainstShardRoot(proof, shardId, shardRoot) {
+  const expected = parseExpectedRoot(shardRoot);
+  if (!expected || !proof) return false;
+  const { key, siblings } = proof;
+  if (!(key instanceof Uint8Array) || key.length !== 32) return false;
+  if (!validSiblings(siblings)) return false;
+  if (!shardIdMatchesKey(shardId, key)) return false;
+  return smtWalkAndCheck(
+    keyToPathBits(key),
+    siblings,
+    new Uint8Array(SMT_EMPTY_LEAF),
+    expected,
+    192,
+  );
 }
 
 /**
@@ -767,4 +826,7 @@ module.exports = {
   smtLeafHash,
   verifySmtInclusion,
   verifySmtNonInclusion,
+  shardRecordKey,
+  verifySmtInclusionAgainstShardRoot,
+  verifySmtNonInclusionAgainstShardRoot,
 };

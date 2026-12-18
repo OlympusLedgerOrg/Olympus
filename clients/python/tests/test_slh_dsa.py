@@ -514,3 +514,91 @@ def test_poisoned_environment_cannot_alter_ed25519_verification(monkeypatch, tmp
         verify_ed25519(public_key, flip_first_byte(message), signature, openssl=openssl)
         is clean_invalid
     )
+
+
+def test_revocation_epoch_shared_vector():
+    """ADR-0052: epoch digest + anchored absence/membership folds match the
+    Rust vector unconditionally; judge verdicts need OpenSSL 3.5+."""
+    from olympus_manifest import smt
+    from olympus_manifest.slh_dsa import (
+        REVOCATION_SHARD_ID,
+        SbtRevocationEpoch,
+        SbtRevocationPin,
+        judge_sbt_revocation,
+        sbt_revocation_epoch_message,
+    )
+
+    v = json.loads(
+        VECTOR_PATH.with_name("sbt_revocation_epoch_v1.json").read_text(encoding="utf-8")
+    )
+    key = bytes.fromhex(v["issuer_public_key_hex"])
+    key_id = bytes.fromhex(v["issuer_key_id_hex"])
+
+    def epoch_of(e):
+        return SbtRevocationEpoch(
+            epoch=e["epoch"],
+            prev_epoch_digest=bytes.fromhex(e["prev_epoch_digest_hex"]),
+            set_root=bytes.fromhex(e["set_root_hex"]),
+            revoked_count=e["revoked_count"],
+            issued_at_unix=e["issued_at_unix"],
+        )
+
+    genesis, epoch1 = epoch_of(v["genesis"]), epoch_of(v["epoch1"])
+    assert sbt_revocation_epoch_message(key_id, genesis).hex() == v["genesis"]["digest_hex"]
+    assert sbt_revocation_epoch_message(key_id, epoch1).hex() == v["epoch1"]["digest_hex"]
+    assert epoch1.prev_epoch_digest.hex() == v["genesis"]["digest_hex"]
+
+    def proof_of(p):
+        out = {"kind": p["kind"], "key": bytes.fromhex(p["key_hex"]),
+               "siblings": [bytes.fromhex(s) for s in p["siblings_hex"]],
+               "root_hash": bytes.fromhex(p["root_hash_hex"])}
+        if p["kind"] == "existence":
+            out.update(value_hash=bytes.fromhex(p["value_hash_hex"]),
+                       shard_id=p["shard_id"], parser_id=p["parser_id"],
+                       canonical_parser_version=p["canonical_parser_version"],
+                       model_hash=p["model_hash"])
+        return out
+
+    absence, membership = proof_of(v["absence_proof"]), proof_of(v["membership_proof"])
+    fields = {k: absence[k] for k in absence if k != "kind"}
+    assert smt.verify_nonexistence_against_shard_root(
+        fields, REVOCATION_SHARD_ID, epoch1.set_root
+    )
+    fields = {k: membership[k] for k in membership if k != "kind"}
+    assert smt.verify_existence_against_shard_root(
+        fields, REVOCATION_SHARD_ID, epoch1.set_root
+    )
+
+    openssl = os.environ.get("OLYMPUS_TEST_OPENSSL")
+    if not openssl:
+        pytest.skip("set OLYMPUS_TEST_OPENSSL to the absolute path of OpenSSL 3.5+")
+    live = bytes.fromhex(v["live_commit_id_hex"])
+    revoked = bytes.fromhex(v["revoked_commit_id_hex"])
+    sig1 = bytes.fromhex(v["epoch1"]["signature_hex"])
+    verdict = judge_sbt_revocation(
+        key, key_id, sig1, commit_id=live, epoch=epoch1, pin=None,
+        proof=absence, openssl=openssl,
+    )
+    assert (verdict.verdict, verdict.epoch) == ("NOT_REVOKED_AS_OF", 1)
+    verdict = judge_sbt_revocation(
+        key, key_id, sig1, commit_id=revoked, epoch=epoch1, pin=None,
+        proof=membership, openssl=openssl,
+    )
+    assert verdict.verdict == "REVOKED"
+    pin1 = SbtRevocationPin(1, bytes.fromhex(v["epoch1"]["digest_hex"]))
+    verdict = judge_sbt_revocation(
+        key, key_id, bytes.fromhex(v["genesis"]["signature_hex"]),
+        commit_id=live, epoch=genesis, pin=pin1, proof=absence, openssl=openssl,
+    )
+    assert (verdict.verdict, verdict.reason) == (
+        "UNANCHORED", "revocation_epoch_rollback_below_pin")
+    verdict = judge_sbt_revocation(
+        key, key_id, None, commit_id=live, epoch=None, pin=None,
+        proof=absence, openssl=openssl,
+    )
+    assert verdict.reason == "revocation_epoch_missing"
+    verdict = judge_sbt_revocation(
+        key, key_id, sig1, commit_id=revoked, epoch=epoch1, pin=None,
+        proof=absence, openssl=openssl,
+    )
+    assert verdict.reason == "revocation_proof_for_other_credential"
