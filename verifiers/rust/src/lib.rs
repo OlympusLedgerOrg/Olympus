@@ -941,9 +941,15 @@ mod tests {
             &forged.siblings,
         );
         // Internally consistent: it verifies against the root it carries...
-        assert!(verify_smt_inclusion(&forged, &forged.root_hash));
+        assert!(
+            verify_smt_inclusion(&forged, &forged.root_hash),
+            "forged inclusion proof is self-consistent against the root it carries"
+        );
         // ...and nothing else, so the pinned root refuses it.
-        assert!(!verify_smt_inclusion(&forged, &pinned));
+        assert!(
+            !verify_smt_inclusion(&forged, &pinned),
+            "forged inclusion proof must fail against the pinned root"
+        );
 
         // The same for absence: a non-inclusion proof for a key that is in the tree.
         let mut absent = SmtNonInclusionProof {
@@ -952,8 +958,14 @@ mod tests {
             root_hash: [0; 32],
         };
         absent.root_hash = fold_256(&absent.key, SMT_EMPTY_LEAF, &absent.siblings);
-        assert!(verify_smt_non_inclusion(&absent, &absent.root_hash));
-        assert!(!verify_smt_non_inclusion(&absent, &pinned));
+        assert!(
+            verify_smt_non_inclusion(&absent, &absent.root_hash),
+            "forged non-inclusion proof is self-consistent against the root it carries"
+        );
+        assert!(
+            !verify_smt_non_inclusion(&absent, &pinned),
+            "forged non-inclusion proof must fail against the pinned root"
+        );
     }
 
     #[test]
@@ -1051,7 +1063,10 @@ mod tests {
         ));
         // The full proof still verifies against the global root, and the
         // global root is not the signed shard root.
-        assert!(verify_smt_inclusion(&proof, &proof.root_hash));
+        assert!(
+            verify_smt_inclusion(&proof, &proof.root_hash),
+            "shard-scoped inclusion vector must verify against its global root"
+        );
         assert_ne!(proof.root_hash, shard_a_root);
         assert!(!verify_smt_inclusion_against_shard_root(
             &proof,
@@ -1130,48 +1145,41 @@ mod tests {
         let shard = v["nonexistence_shard_id"].as_str().unwrap();
         let (shard_a_root, shard_b_root) = (hex32(&v["shard_a_root"]), hex32(&v["shard_b_root"]));
 
-        assert!(verify_smt_non_inclusion_against_shard_root(
-            &proof,
-            shard,
-            &shard_a_root
-        ));
+        assert!(
+            verify_smt_non_inclusion_against_shard_root(&proof, shard, &shard_a_root),
+            "the shard's own root must accept the absence proof"
+        );
         // The global root, another shard's root and another shard's label refuse it.
-        assert!(!verify_smt_non_inclusion_against_shard_root(
-            &proof,
-            shard,
-            &proof.root_hash
-        ));
-        assert!(!verify_smt_non_inclusion_against_shard_root(
-            &proof,
-            shard,
-            &shard_b_root
-        ));
-        assert!(!verify_smt_non_inclusion_against_shard_root(
-            &proof,
-            "shard-b",
-            &shard_a_root
-        ));
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&proof, shard, &proof.root_hash),
+            "the global root must refuse a shard-scoped absence proof"
+        );
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&proof, shard, &shard_b_root),
+            "another shard's root must refuse the absence proof"
+        );
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&proof, "shard-b", &shard_a_root),
+            "another shard's label must refuse the absence proof"
+        );
         // Only the leaf-side 192 siblings are folded.
         let mut p = proof.clone();
         p.siblings[191][0] ^= 0x01;
-        assert!(!verify_smt_non_inclusion_against_shard_root(
-            &p,
-            shard,
-            &shard_a_root
-        ));
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&p, shard, &shard_a_root),
+            "a corrupted leaf-side sibling (index 191) must fail"
+        );
         let mut p = proof.clone();
         p.siblings[192][0] ^= 0x01;
-        assert!(verify_smt_non_inclusion_against_shard_root(
-            &p,
-            shard,
-            &shard_a_root
-        ));
+        assert!(
+            verify_smt_non_inclusion_against_shard_root(&p, shard, &shard_a_root),
+            "a sibling above the shard subtree (index 192) is not folded"
+        );
         let mut p = proof;
         p.siblings.pop();
-        assert!(!verify_smt_non_inclusion_against_shard_root(
-            &p,
-            shard,
-            &shard_a_root
-        ));
+        assert!(
+            !verify_smt_non_inclusion_against_shard_root(&p, shard, &shard_a_root),
+            "255 siblings must fail"
+        );
     }
 }
