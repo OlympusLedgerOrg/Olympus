@@ -74,14 +74,16 @@ serde = { version = "1", features = [ "derive" ], optional = true }
 zeroize = { version = "1.8", optional = true }
 # Ed25519 verification/signing for the opt-in signature-envelope module.
 ed25519-dalek = { version = "3", features = [ "rand_core" ], optional = true }
-# RustCrypto SLH-DSA (FIPS 205) for the `slh-dsa` feature. Pinned to an exact
-# version (ADR-0046): this is a pre-1.0 release candidate, so a patch bump
-# could change behaviour. rc.5 depends on the current RustCrypto generation
-# (digest/sha2/sha3 0.11, signature 3, rand_core 0.10) that `ed25519-dalek` 3
-# above already uses; 0.1.0 depends on the previous one (0.10, signature 2.3
-# pre-release, rand_core 0.6). A bump must pass the pinned envelope vectors
-# unchanged. No RNG is used: keys come from caller-held seeds and signing is
-# the deterministic variant (`opt_rand = None`).
+# RustCrypto SLH-DSA (FIPS 205) for the `slh-dsa` feature, which the desktop
+# app always enables. Pinned to an exact version (ADR-0046): the crate is
+# pre-1.0, so a patch release could change behaviour. 0.2.0 depends on the
+# current RustCrypto generation (digest/sha2 0.11, signature 3, rand_core
+# 0.10) that `ed25519-dalek` 3 above already uses. A bump must pass the pinned
+# envelope vectors unchanged. Keys come from caller-held seeds. Checkpoint,
+# trust-approval, SBT, redaction and PQ-only envelope signatures are hedged
+# with a caller-supplied randomizer; the hybrid envelope builder and the
+# key-import probe sign deterministically (`opt_rand = None`). Vetting status:
+# `supply-chain/EXEMPTION_RATIONALE.md`.
 slh-dsa = { version = "=0.2.0", features = [ "zeroize" ], optional = true }
 # Canonical Stored-ZIP writer for OOXML redaction artifacts. Only compiled with
 # the `container` feature; the ADR-0040 canonicalization guest does not enable it,
