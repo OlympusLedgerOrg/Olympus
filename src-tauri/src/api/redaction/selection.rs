@@ -33,6 +33,7 @@ use crate::zk::pdf_redaction_warnings::compute_redaction_warnings;
 use crate::zk::pdf_syntax::dict_region;
 use crate::zk::segment::SegmentFormat;
 
+use super::cpu::run_parse;
 use super::manifest::{load_object_manifest, validate_redaction_selection, ManifestSelector};
 use super::redact::perform_redaction;
 use super::staging::{
@@ -145,11 +146,17 @@ pub(crate) async fn get_page_objects(
     .await?;
     require_object_format(manifest.format)?;
 
-    let regions = recover_object_regions(&original, manifest.format)?;
+    // Parsing and the placement walk run on the blocking pool (V8 audit P1).
+    let (format, page_num) = (manifest.format, body.page_num);
+    let (described, page) = run_parse(move || {
+        let regions = recover_object_regions(&original, format)?;
+        let described: HashSet<u32> = regions.keys().copied().collect();
+        Ok((described, page_objects(&regions, page_num)))
+    })
+    .await?;
     // Fail closed on drift, exactly like `/redaction/describe`: the geometry
     // must be computed over the committed object set, never a partial one.
     let committed: HashSet<u32> = manifest.segments.iter().map(|s| s.segment_id).collect();
-    let described: HashSet<u32> = regions.keys().copied().collect();
     if described != committed {
         tracing::error!(
             content_hash = %content_hash,
@@ -162,7 +169,7 @@ pub(crate) async fn get_page_objects(
         ));
     }
 
-    let page = page_objects(&regions, body.page_num).ok_or_else(|| {
+    let page = page.ok_or_else(|| {
         err(
             StatusCode::UNPROCESSABLE_ENTITY,
             "page_num does not exist or has no resolvable page geometry.",
@@ -254,24 +261,35 @@ pub(crate) async fn stage_redaction(
 
     let object_ids = super::staging::canonicalize_object_ids(&manifest, &body.object_ids)
         .map_err(redaction_err)?;
-    let regions = recover_object_regions(&original, manifest.format)?;
-    let page = page_objects(&regions, body.page_num)
-        .ok_or_else(|| redaction_err(RedactionError::InvalidObjectSelection))?;
-    let page_ids: HashSet<&str> = page.objects.iter().map(|o| o.object_id.as_str()).collect();
-    if object_ids.iter().any(|id| !page_ids.contains(id.as_str())) {
-        return Err(redaction_err(RedactionError::InvalidObjectSelection));
-    }
+    // Parsing, the placement walk and the warning scan run on the blocking pool
+    // (V8 audit P1). The document lock above is async, so holding it across
+    // this await is fine.
+    let (format, page_num) = (manifest.format, body.page_num);
+    let selected_ids = object_ids.clone();
+    let warnings = run_parse(move || {
+        let regions = recover_object_regions(&original, format)?;
+        let page = page_objects(&regions, page_num)
+            .ok_or_else(|| redaction_err(RedactionError::InvalidObjectSelection))?;
+        let page_ids: HashSet<&str> = page.objects.iter().map(|o| o.object_id.as_str()).collect();
+        if selected_ids
+            .iter()
+            .any(|id| !page_ids.contains(id.as_str()))
+        {
+            return Err(redaction_err(RedactionError::InvalidObjectSelection));
+        }
 
-    let borrowed = borrow_regions(&regions);
-    let dicts: BTreeMap<u32, &[u8]> = borrowed
-        .iter()
-        .map(|(&id, &r)| (id, dict_region(r)))
-        .collect();
-    let selected: Vec<u32> = object_ids
-        .iter()
-        .filter_map(|s| s.parse::<u32>().ok())
-        .collect();
-    let warnings = compute_redaction_warnings(&dicts, &borrowed, &selected);
+        let borrowed = borrow_regions(&regions);
+        let dicts: BTreeMap<u32, &[u8]> = borrowed
+            .iter()
+            .map(|(&id, &r)| (id, dict_region(r)))
+            .collect();
+        let selected: Vec<u32> = selected_ids
+            .iter()
+            .filter_map(|s| s.parse::<u32>().ok())
+            .collect();
+        Ok(compute_redaction_warnings(&dicts, &borrowed, &selected))
+    })
+    .await?;
 
     if let Some(blocking) = warnings
         .iter()
