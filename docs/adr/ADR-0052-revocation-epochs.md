@@ -69,6 +69,21 @@ revoked set:
   the latest epoch at or above the pin, not the row columns; half-cleared
   or snapshot-restored state refuses by name. Hard cutover, pre-v1: no
   legacy fallback treats a bare DB row as not-revoked.
+- Signer withdrawal. When the head's signer is no longer trusted for
+  `revocation_authority` (its pin removed after a rotation or compromise),
+  the node still accepts that head if and only if its retained pin names
+  exactly that epoch and digest: the node pinned it only after verifying
+  it under the then-trusted key, and the digest binds every field and the
+  key ID. The node's trusted successor key then signs the next epoch,
+  chained to that head, and later heads verify under the successor with
+  digest-only ancestry back to the pin. A head past the pin under a
+  withdrawn key is refused as `revocation_epoch_signature_invalid`, so a
+  stolen key cannot extend the log on this node. If the pin trails the
+  head when the key is withdrawn (a revocation committed but its pin
+  update failed), the operator keeps the old key pinned with a closed
+  `revocation_authority` window, which still verifies historically, until
+  a revoke or verify advances the pin, and then removes it. Offline
+  verifiers hold their own pins and are unaffected by this node rule.
 
 ## Alternatives rejected
 
@@ -86,6 +101,6 @@ revoked set:
 - Offline verifiers gain an epoch-absence leg (JS/Python mirror PRs) with
   the same verdict vocabulary; a valid old epoch proves absence only as
   of then.
-- Issuer-key compromise is out of scope, as today: pin removal remains
-  the operator rule. Epoch `issued_at` is signer-claimed; verdicts name
+- Issuer-key compromise: pin removal remains the operator rule, and the
+  signer-withdrawal rule above keeps revocation working across it. Epoch `issued_at` is signer-claimed; verdicts name
   epoch and root, not the clock.

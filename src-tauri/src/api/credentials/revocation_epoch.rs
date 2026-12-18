@@ -454,17 +454,26 @@ async fn verified_head_from(
             return Err(HeadError::Equivocation);
         }
     }
-    let public = super::pq::trusted_public_key(&key_id, epoch.issued_at_unix)
-        .ok_or_else(|| HeadError::Signature("untrusted issuer".to_owned()))?;
-    verify_revocation_epoch(
-        &public,
-        &epoch,
-        &SbtPqSignature {
-            key_id,
-            signature: row.signature.clone(),
-        },
-    )
-    .map_err(|e| HeadError::Signature(e.to_string()))?;
+    match super::pq::trusted_public_key(&key_id, epoch.issued_at_unix) {
+        Some(public) => verify_revocation_epoch(
+            &public,
+            &epoch,
+            &SbtPqSignature {
+                key_id,
+                signature: row.signature.clone(),
+            },
+        )
+        .map_err(|e| HeadError::Signature(e.to_string()))?,
+        // The signer is no longer trusted (its pin was withdrawn, e.g. after
+        // a key rotation or compromise). This node pinned this exact head
+        // only after verifying it while the key was trusted, and the
+        // digest equality above binds every field and the key ID, so the
+        // retained pin still authenticates it. A trusted successor can then
+        // chain the next epoch to it. Any head past the pin under a
+        // withdrawn key is refused: that is all a stolen key could forge.
+        None if pin_authenticates(retained, &head) => {}
+        None => return Err(HeadError::Signature("untrusted issuer".to_owned())),
+    }
     verify_record_set(&epoch, &records)?;
 
     if let Some(pin) = retained.filter(|pin| pin.epoch < head.epoch) {
@@ -511,6 +520,12 @@ async fn verified_head_from(
         }
     }
     Ok((Some(row), records))
+}
+
+/// Whether the retained pin names exactly this head (epoch and digest), so
+/// the head is authenticated without its signer's key.
+fn pin_authenticates(retained: Option<&RevocationPin>, head: &RevocationPin) -> bool {
+    retained.is_some_and(|pin| pin.epoch == head.epoch && pin.epoch_digest == head.epoch_digest)
 }
 
 /// Load validated prior state, creating genesis only for a genuinely new log.
@@ -777,7 +792,9 @@ pub(crate) enum RevocationView {
 pub(crate) struct AnchoredView {
     epoch: RevocationEpoch,
     signature: SbtPqSignature,
-    public_key: [u8; 64],
+    /// `None` when the head's signer is no longer trusted and the retained
+    /// pin, which equals the head, is what authenticates it.
+    public_key: Option<[u8; 64]>,
     pin: RevocationPin,
     tree: SparseMerkleTree,
 }
@@ -828,10 +845,13 @@ impl RevocationView {
         let Ok((epoch, pin, key_id)) = bound_statement(&row) else {
             return Self::Unanchored("revocation_epoch_unverified");
         };
-        // verified_head_from already established trust in this key.
-        let Some(public_key) = super::pq::trusted_public_key(&key_id, epoch.issued_at_unix) else {
+        // verified_head_from established trust in this key, or found the
+        // head equal to the retained pin. Re-check rather than assume, so a
+        // trust change between the two reads cannot skip both checks.
+        let public_key = super::pq::trusted_public_key(&key_id, epoch.issued_at_unix);
+        if public_key.is_none() && !pin_authenticates(retained.as_ref(), &pin) {
             return Self::Malformed(REASON_EPOCH_SIGNATURE);
-        };
+        }
         if retained.is_none_or(|p| p.epoch < pin.epoch) {
             let published = tokio::task::spawn_blocking(move || advance_pin_at(&pin_path(), pin))
                 .await
@@ -862,14 +882,39 @@ impl RevocationView {
         match self {
             Self::Unanchored(reason) => RevocationVerdict::Unanchored { reason },
             Self::Malformed(reason) => RevocationVerdict::Malformed { reason },
-            Self::Anchored(view) => olympus_crypto::revocation_epoch::judge_revocation(
-                &view.public_key,
-                commit_id,
-                Some(&view.epoch),
-                Some(&view.signature),
-                Some(&view.pin),
-                Some(&prove_revocation(&view.tree, commit_id)),
-            ),
+            Self::Anchored(view) => match &view.public_key {
+                Some(public_key) => olympus_crypto::revocation_epoch::judge_revocation(
+                    public_key,
+                    commit_id,
+                    Some(&view.epoch),
+                    Some(&view.signature),
+                    Some(&view.pin),
+                    Some(&prove_revocation(&view.tree, commit_id)),
+                ),
+                None => judge_pinned(view, commit_id),
+            },
+        }
+    }
+}
+
+/// Judge against a head the retained pin authenticates (its signer is no
+/// longer trusted). The set was checked against the head's root when the
+/// view loaded; the root is checked again so a mismatch fails closed.
+fn judge_pinned(view: &AnchoredView, commit_id: &[u8; 32]) -> RevocationVerdict {
+    if view
+        .tree
+        .shard_subtree_root(olympus_crypto::revocation_epoch::REVOCATION_SHARD_ID)
+        != view.epoch.set_root
+    {
+        return RevocationVerdict::Malformed {
+            reason: olympus_crypto::revocation_epoch::REASON_PROOF_ROOT,
+        };
+    }
+    let (epoch, set_root) = (view.epoch.epoch, view.epoch.set_root);
+    match prove_revocation(&view.tree, commit_id) {
+        olympus_crypto::smt::Proof::Existence(_) => RevocationVerdict::Revoked { epoch, set_root },
+        olympus_crypto::smt::Proof::NonExistence(_) => {
+            RevocationVerdict::NotRevokedAsOf { epoch, set_root }
         }
     }
 }
@@ -893,6 +938,24 @@ mod tests {
             epoch,
             epoch_digest: [digest; 32],
         }
+    }
+
+    #[test]
+    fn only_the_exact_pinned_head_is_authenticated_without_its_signer() {
+        let head = pin(3, 7);
+        assert!(pin_authenticates(Some(&pin(3, 7)), &head));
+        assert!(
+            !pin_authenticates(None, &head),
+            "no pin authenticates nothing"
+        );
+        assert!(
+            !pin_authenticates(Some(&pin(2, 7)), &head),
+            "a head past the pin needs its signer"
+        );
+        assert!(
+            !pin_authenticates(Some(&pin(3, 8)), &head),
+            "same epoch, other digest is equivocation, not a match"
+        );
     }
 
     #[test]
