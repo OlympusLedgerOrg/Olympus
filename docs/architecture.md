@@ -189,10 +189,10 @@ All routes mount on the embedded Axum server. Authentication is via
 | `/redaction/*` | redaction proofs + links | scope-gated per endpoint |
 | `/zk/verify` | `canonicalization_receipt_inclusion`: fixed-image RISC Zero receipt plus signed BLAKE3 SMT membership; retired Groth16 identifiers answer `410` | `verify` / `read` / `admin` |
 | `/zk/prove` | optional local RISC Zero canonicalization proving; retired Groth16 identifiers answer `410` | `prove` / `admin` |
-| `/credentials` (POST) | issue SBT | `admin` |
+| `/credentials` (POST) | issue SBT | `admin` + signed admin envelope (ADR-0036) |
 | `/credentials` (GET) | list SBTs | `read` / `verify` / `admin` |
 | `/credentials/{id}` (GET) | one SBT with signatures | `read` / `verify` / `admin` |
-| `/credentials/{id}/revoke` | revoke SBT | `admin` |
+| `/credentials/{id}/revoke` | revoke SBT | `admin` + signed admin envelope (ADR-0036) |
 | `/credentials/{id}/verify` | server-side re-verify | `verify` / `read` / `admin` |
 | `/admin/users/*` | mint keys / edit scopes / promote roles | `admin` |
 | `/admin/users` (GET) | list users | `admin` |

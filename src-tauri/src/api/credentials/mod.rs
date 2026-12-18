@@ -133,6 +133,7 @@ pub(crate) use crypto::parse_hex32_lower;
 pub use crypto::{compute_commit_id, compute_commit_id_for_commitment_v2};
 pub(crate) use types::details_expired;
 
+use crate::api::admin_routes::{CREDENTIALS, CREDENTIAL_REVOKE};
 use issue::issue_credential;
 use read::{get_credential, list_credentials};
 use revoke::revoke_credential;
@@ -144,9 +145,9 @@ use verify::{verify_credential, CREDENTIAL_VERIFY_BODY_LIMIT};
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/credentials", post(issue_credential).get(list_credentials))
+        .route(CREDENTIALS, post(issue_credential).get(list_credentials))
         .route("/credentials/{id}", get(get_credential))
-        .route("/credentials/{id}/revoke", post(revoke_credential))
+        .route(CREDENTIAL_REVOKE, post(revoke_credential))
         .route(
             "/credentials/{id}/verify",
             post(verify_credential).layer(DefaultBodyLimit::max(CREDENTIAL_VERIFY_BODY_LIMIT)),
