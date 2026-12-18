@@ -1002,8 +1002,23 @@ mod tests {
             signed_admin_mutation_scope(&Method::POST, "/ingest/files"),
             None
         );
+        // V8 audit P2: issuing and revoking a credential has the node sign, so
+        // both need the operator's signed request, not just an admin key.
         assert_eq!(
             signed_admin_mutation_scope(&Method::POST, "/credentials"),
+            Some("admin")
+        );
+        assert_eq!(
+            signed_admin_mutation_scope(&Method::POST, "/credentials/cred-1/revoke"),
+            Some("admin")
+        );
+        // Reads and the public verify route stay outside the gate.
+        assert_eq!(
+            signed_admin_mutation_scope(&Method::GET, "/credentials"),
+            None
+        );
+        assert_eq!(
+            signed_admin_mutation_scope(&Method::POST, "/credentials/cred-1/verify"),
             None
         );
     }
