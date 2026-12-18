@@ -1667,3 +1667,229 @@ async fn signed_contradiction_of_manual_pin_freezes_without_prior_peer_row() {
         ANCHOR_SIZE as i64
     );
 }
+
+// ---- V8 audit P2: the pins file must not move a stored anchor -------------
+
+/// Store `cp` for `peer` with an explicit acceptance status and anchor stamp,
+/// as acceptance would have left it.
+async fn store_with_status(
+    pool: &PgPool,
+    peer: &TestPeer,
+    cp: &PeerCheckpoint,
+    status: &str,
+    anchor: Option<(i64, &str)>,
+) -> Uuid {
+    let mut tx = pool.begin().await.expect("begin tx");
+    let id = store_peer_checkpoint(
+        &mut tx,
+        peer.id,
+        cp,
+        true,
+        false,
+        status,
+        anchor.map(|(size, _)| size),
+        anchor.map(|(_, root)| root),
+    )
+    .await
+    .expect("store");
+    tx.commit().await.expect("commit");
+    id
+}
+
+async fn stored_anchor(pool: &PgPool, peer: &TestPeer) -> Option<(i64, String)> {
+    olympus_tauri_lib::anchoring::anchor_store::get_anchor(pool, &peer.key_id_hex, "files")
+        .await
+        .expect("anchor lookup")
+        .map(|a| (a.anchor_size, a.anchor_root))
+}
+
+fn pin(
+    peer: &TestPeer,
+    size: i64,
+    root_n: u64,
+) -> olympus_tauri_lib::anchoring::anchor_store::AnchorPin {
+    olympus_tauri_lib::anchoring::anchor_store::AnchorPin {
+        signer_key_id: peer.key_id_hex.clone(),
+        shard: "files".to_owned(),
+        size,
+        root: root(root_n),
+        note: None,
+    }
+}
+
+/// A restart re-reads the pins file. Before the fix it upserted over an anchor
+/// that had advanced on verified proofs, moving it back to the pin, so a fork of
+/// the old anchor could be accepted beside the real branch.
+#[tokio::test]
+async fn pins_file_sets_a_missing_anchor_but_never_moves_a_stored_one() {
+    use olympus_tauri_lib::anchoring::anchor_store::{advance_anchor_tx, apply_anchor_pins};
+    let (pool, _pg) = open_pool().await;
+    let peer = insert_peer(&pool).await;
+
+    // First start: no anchor, the pin sets it.
+    apply_anchor_pins(&pool, &[pin(&peer, 9, 11)])
+        .await
+        .unwrap();
+    assert_eq!(stored_anchor(&pool, &peer).await, Some((9, root(11))));
+
+    // Acceptance advances it on a verified append.
+    let mut tx = pool.begin().await.unwrap();
+    let old = olympus_tauri_lib::anchoring::anchor_store::get_anchor_tx(
+        &mut tx,
+        &peer.key_id_hex,
+        "files",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    advance_anchor_tx(&mut tx, &old, 10, &root(12))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // Restart with the same pins file: the advanced anchor stands.
+    apply_anchor_pins(&pool, &[pin(&peer, 9, 11)])
+        .await
+        .unwrap();
+    assert_eq!(stored_anchor(&pool, &peer).await, Some((10, root(12))));
+
+    // A pins file that disagrees, lower, sideways or higher, is not applied
+    // either; the admin API is the way to re-pin.
+    for (size, root_n) in [(9, 99), (10, 98), (20, 97)] {
+        apply_anchor_pins(&pool, &[pin(&peer, size, root_n)])
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_anchor(&pool, &peer).await,
+            Some((10, root(12))),
+            "pin ({size}, {root_n}) must not move the stored anchor"
+        );
+    }
+}
+
+/// An identical pin over an operator-set anchor is a no-op: re-applying the
+/// file used to rewrite the row (source, `checkpoint_statement_hash`) and add an
+/// audit event when only the source differed.
+#[tokio::test]
+async fn pins_file_does_not_rewrite_an_operator_pinned_anchor() {
+    use olympus_tauri_lib::anchoring::anchor_store::{apply_anchor_pins, set_anchor};
+    let (pool, _pg) = open_pool().await;
+    let peer = insert_peer(&pool).await;
+
+    set_anchor(
+        &pool,
+        &peer.key_id_hex,
+        "files",
+        9,
+        &root(11),
+        "tofu",
+        "test",
+        None,
+    )
+    .await
+    .unwrap();
+    apply_anchor_pins(&pool, &[pin(&peer, 9, 11)])
+        .await
+        .unwrap();
+    let a =
+        olympus_tauri_lib::anchoring::anchor_store::get_anchor(&pool, &peer.key_id_hex, "files")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        a.source, "tofu",
+        "an identical pin is a no-op, source included"
+    );
+    let (events,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM checkpoint_anchor_events
+          WHERE signer_key_id_hex = $1 AND shard_id = 'files'",
+    )
+    .bind(&peer.key_id_hex)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events, 1, "only the operator's pin is in the audit trail");
+}
+
+/// Moving an anchor backwards is an operator action, and it demotes the rows
+/// the old anchor accepted beyond the new one, so nothing from the old branch
+/// stays co-signable beside a fork of the new anchor.
+#[tokio::test]
+async fn admin_repin_backwards_demotes_rows_accepted_beyond_it() {
+    use olympus_tauri_lib::anchoring::anchor_store::set_anchor;
+    let (pool, _pg) = open_pool().await;
+    let peer = insert_peer(&pool).await;
+
+    let at_9 = store_with_status(
+        &pool,
+        &peer,
+        &checkpoint(&peer, 11, 9, 1_700_300_000),
+        "anchored_accepted",
+        Some((9, &root(11))),
+    )
+    .await;
+    let at_10 = store_with_status(
+        &pool,
+        &peer,
+        &checkpoint(&peer, 12, 10, 1_700_300_100),
+        "anchored_accepted",
+        Some((9, &root(11))),
+    )
+    .await;
+    let evidence = store_with_status(
+        &pool,
+        &peer,
+        &checkpoint(&peer, 13, 11, 1_700_300_200),
+        "quarantined_pending_proof",
+        Some((10, &root(12))),
+    )
+    .await;
+    set_anchor(
+        &pool,
+        &peer.key_id_hex,
+        "files",
+        10,
+        &root(12),
+        "pin",
+        "test",
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Back to 9: the size-10 row is no longer vouched for; 9 still is, and a
+    // quarantined row is left alone.
+    set_anchor(
+        &pool,
+        &peer.key_id_hex,
+        "files",
+        9,
+        &root(11),
+        "pin",
+        "admin-api",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(row_status(&pool, at_9).await, "anchored_accepted");
+    assert_eq!(row_status(&pool, at_10).await, "quarantined_unanchored");
+    assert_eq!(
+        row_status(&pool, evidence).await,
+        "quarantined_pending_proof"
+    );
+
+    // Sideways at 9 (another root): the old size-9 row goes too.
+    set_anchor(
+        &pool,
+        &peer.key_id_hex,
+        "files",
+        9,
+        &root(77),
+        "pin",
+        "admin-api",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(row_status(&pool, at_9).await, "quarantined_unanchored");
+}

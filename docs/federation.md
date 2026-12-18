@@ -238,7 +238,13 @@ A signature-verified checkpoint is **anchored only against a pin**.
 Pin an anchor per `(signer key ID, shard)` with the pins file
 (`OLYMPUS_CHECKPOINT_ANCHOR_PINS_FILE`, JSON, fail-closed at startup)
 or `POST /federation/anchors` (admin; `pin`, `tofu`, or `genesis`
-source). Registering a peer does not anchor it. Acceptance states:
+source). Registering a peer does not anchor it. The pins file only
+sets an anchor where none is stored: it is re-read at every start, and
+a stored anchor that has advanced or been re-pinned is kept (a
+disagreeing pin is logged). Moving a stored anchor, backwards
+included, is an admin API re-pin, which returns rows accepted beyond
+the new anchor to `quarantined_unanchored` before promotion re-runs.
+Acceptance states:
 
 - `anchored_accepted` — extends the pinned anchor under a verifying
   consistency proof, or is the contiguous append (`prior_root` equal
