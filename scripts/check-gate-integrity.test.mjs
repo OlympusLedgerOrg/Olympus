@@ -99,6 +99,23 @@ test("every protected gate file is actually protected", () => {
   }
 });
 
+test("directory entries protect every file under them, and only those", () => {
+  const changed = [
+    ".github/workflows/ci.yml",
+    ".github/actions/setup-build-toolchain/action.yml",
+    "supply-chain/config.toml",
+    "deny.toml",
+    ".gitleaks.toml",
+    "cargo-audit-baseline.txt",
+    ".github/dependabot.yml",
+    "docs/supply-chain/notes.md",
+    "src-tauri/deny.toml",
+  ];
+  assert.deepEqual(changedGatePaths(changed), changed.slice(0, 6));
+  const result = evaluateGateIntegrity({ changedFiles: [".github/workflows/ci.yml"] });
+  assert.equal(result.ok, false);
+});
+
 test("path prefixes do not fool exact matching", () => {
   assert.deepEqual(changedGatePaths(["scripts/check-pr-scope.mjs.bak"]), []);
   assert.deepEqual(changedGatePaths(["nested/.github/CODEOWNERS"]), []);

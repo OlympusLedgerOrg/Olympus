@@ -24,9 +24,20 @@ import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
+// An entry ending in `/` protects everything under it. The workflows and
+// local actions are covered whole because five of the six required checks run
+// from a PR's own copy of `ci.yml`: without this, a PR could neuter the job
+// that judges it. The scanner configs, baselines and supply-chain audits are
+// what those jobs read, so loosening them is a gate change too (V8 audit).
 export const GATE_PATHS = [
   ".github/CODEOWNERS",
-  ".github/workflows/pr-scope-drift.yml",
+  ".github/workflows/",
+  ".github/actions/",
+  ".gitleaks.toml",
+  ".gitleaks-baseline.json",
+  "deny.toml",
+  "cargo-audit-baseline.txt",
+  "supply-chain/",
   "scripts/check-gate-integrity.mjs",
   "scripts/check-gate-integrity.test.mjs",
   "scripts/check-pr-scope.mjs",
