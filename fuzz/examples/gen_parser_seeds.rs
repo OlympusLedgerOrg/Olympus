@@ -301,7 +301,16 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:creator>Author Name</dc:creato
             .expect("zip write");
         zw.finish().expect("zip finish");
     }
-    cursor.into_inner()
+    let mut seed = cursor.into_inner();
+    // Exercise nonempty redaction on the initial seed, not just on mutations.
+    // The media part sorts fifth; use the ZIP comment to select just its bit
+    // without changing any entry, CRC, or compression-dependent offset.
+    let comment_len = seed.len() - 2;
+    assert_eq!(&seed[comment_len..], &[0, 0]);
+    seed[comment_len] = 1;
+    let media_selector = 1u8 << 4;
+    seed.push(media_selector.wrapping_sub(olympus_fuzz::selector_for(&seed)));
+    seed
 }
 
 fn ooxml_seeds() -> Vec<(&'static str, Vec<u8>)> {
