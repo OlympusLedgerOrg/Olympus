@@ -120,26 +120,53 @@ pub fn verify_revocation_epoch(
 /// Build the revoked-set tree from `(commit_id, revoke_digest)` records.
 /// Duplicate commit IDs are refused by name: the set is a set, and a
 /// duplicate means the producer's record list is not the one the epoch
-/// count claims.
+/// count claims. Two distinct commit IDs that share the 24 bytes the tree
+/// key keeps would overwrite one leaf, so they are refused too.
 pub fn build_revocation_set(
     records: &[([u8; 32], [u8; 32])],
 ) -> Result<SparseMerkleTree, RevocationSetError> {
-    let mut tree = SparseMerkleTree::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for (commit_id, revoke_digest) in records {
-        if !seen.insert(*commit_id) {
+    let mut set = RevocationSet::default();
+    for record in records {
+        set.insert(record)?;
+    }
+    Ok(set.tree)
+}
+
+/// A revocation-set tree under construction, with the full commit IDs it
+/// holds so a duplicate and a tree-key collision refuse by different names.
+#[derive(Default)]
+struct RevocationSet {
+    tree: SparseMerkleTree,
+    commit_ids: std::collections::BTreeSet<[u8; 32]>,
+}
+
+impl RevocationSet {
+    fn insert(
+        &mut self,
+        (commit_id, revoke_digest): &([u8; 32], [u8; 32]),
+    ) -> Result<(), RevocationSetError> {
+        if self.commit_ids.contains(commit_id) {
             return Err(RevocationSetError::DuplicateCommitId);
         }
-        tree.update(
-            shard_record_key(REVOCATION_SHARD_ID, commit_id),
+        let key = shard_record_key(REVOCATION_SHARD_ID, commit_id);
+        if self.tree.get(&key).is_some() {
+            return Err(RevocationSetError::KeyCollision);
+        }
+        self.commit_ids.insert(*commit_id);
+        self.tree.update(
+            key,
             *revoke_digest,
             REVOCATION_SHARD_ID,
             REVOCATION_LEAF_PARSER_ID,
             REVOCATION_LEAF_PARSER_VERSION,
             REVOCATION_LEAF_MODEL_HASH,
         );
+        Ok(())
     }
-    Ok(tree)
+
+    fn root(&self) -> [u8; 32] {
+        self.tree.shard_subtree_root(REVOCATION_SHARD_ID)
+    }
 }
 
 /// The set root an epoch statement binds for `records`.
@@ -157,12 +184,17 @@ pub fn prove_revocation(tree: &SparseMerkleTree, commit_id: &[u8; 32]) -> Proof 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevocationSetError {
     DuplicateCommitId,
+    /// Two distinct commit IDs map to the same revocation-set tree key.
+    KeyCollision,
 }
 
 impl std::fmt::Display for RevocationSetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::DuplicateCommitId => write!(f, "duplicate commit_id in revocation set"),
+            Self::KeyCollision => {
+                write!(f, "distinct commit_ids share one revocation-set tree key")
+            }
         }
     }
 }
@@ -208,6 +240,7 @@ pub const REASON_PROOF_KEY: &str = "revocation_proof_for_other_credential";
 pub const REASON_PROOF_ROOT: &str = "revocation_proof_root_mismatch";
 pub const REASON_PROOF_SHAPE: &str = "revocation_proof_malformed";
 pub const REASON_COUNT: &str = "revocation_epoch_count_mismatch";
+pub const REASON_NOT_APPEND_ONLY: &str = "revocation_epoch_not_append_only";
 
 /// Judge `commit_id` against a signed epoch and a set proof.
 ///
@@ -312,36 +345,103 @@ fn judge_absence(
 }
 
 /// Check an epoch transition against its predecessor and the record list:
-/// epoch increments by one, prev digest chains, count matches records, and
-/// the set root recomputes from the records (a checkpoint must not sign a
-/// root the DB merely asserts — same rule as slice 3 M3).
+/// epoch increments by one, prev digest chains, the count grows by exactly
+/// one (genesis is the empty set), the records minus the last one rebuild
+/// the predecessor's root, and the full list rebuilds the successor's root
+/// (a checkpoint must not sign a root the DB merely asserts — same rule as
+/// slice 3 M3). `records` is in epoch order, newest last.
 pub fn check_epoch_transition(
     prev: Option<(&RevocationEpoch, &[u8; 32])>, // (epoch, its digest)
     next: &RevocationEpoch,
     records: &[([u8; 32], [u8; 32])],
 ) -> Result<(), &'static str> {
-    match prev {
-        None => {
-            if next.epoch != 0 || next.prev_epoch_digest != GENESIS_PREV_DIGEST {
-                return Err(REASON_ROLLBACK);
-            }
-        }
-        Some((prev_epoch, prev_digest)) => {
-            if next.epoch != prev_epoch.epoch + 1 {
-                return Err(REASON_ROLLBACK);
-            }
-            if &next.prev_epoch_digest != prev_digest {
-                return Err(REASON_EQUIVOCATION);
-            }
-        }
+    let expected = successor_position(prev)?;
+    if next.epoch != expected.epoch {
+        return Err(REASON_ROLLBACK);
     }
-    if next.revoked_count != records.len() as u64 {
+    if next.prev_epoch_digest != expected.prev_epoch_digest {
+        return Err(if prev.is_none() {
+            REASON_ROLLBACK
+        } else {
+            REASON_EQUIVOCATION
+        });
+    }
+    if next.revoked_count != expected.revoked_count {
         return Err(REASON_COUNT);
     }
-    match revocation_set_root(records) {
-        Ok(root) if root == next.set_root => Ok(()),
-        _ => Err(REASON_PROOF_ROOT),
+    if transition_root(prev.map(|(epoch, _)| epoch), records)? != next.set_root {
+        return Err(REASON_PROOF_ROOT);
     }
+    Ok(())
+}
+
+/// Build the successor of `prev` over `records` (in epoch order, newest
+/// last) with one tree build, enforcing the same rules as
+/// [`check_epoch_transition`]. Producers sign what this returns.
+pub fn next_revocation_epoch(
+    prev: Option<(&RevocationEpoch, &[u8; 32])>,
+    records: &[([u8; 32], [u8; 32])],
+    issued_at_unix: i64,
+) -> Result<RevocationEpoch, &'static str> {
+    let mut next = successor_position(prev)?;
+    next.set_root = transition_root(prev.map(|(epoch, _)| epoch), records)?;
+    next.issued_at_unix = issued_at_unix;
+    Ok(next)
+}
+
+/// Epoch number, predecessor digest and count a successor must carry.
+/// `set_root` and `issued_at_unix` are left for the caller.
+fn successor_position(
+    prev: Option<(&RevocationEpoch, &[u8; 32])>,
+) -> Result<RevocationEpoch, &'static str> {
+    let Some((prev_epoch, prev_digest)) = prev else {
+        return Ok(RevocationEpoch {
+            epoch: 0,
+            prev_epoch_digest: GENESIS_PREV_DIGEST,
+            set_root: [0u8; 32],
+            revoked_count: 0,
+            issued_at_unix: 0,
+        });
+    };
+    Ok(RevocationEpoch {
+        epoch: prev_epoch.epoch.checked_add(1).ok_or(REASON_ROLLBACK)?,
+        prev_epoch_digest: *prev_digest,
+        set_root: [0u8; 32],
+        revoked_count: prev_epoch
+            .revoked_count
+            .checked_add(1)
+            .ok_or(REASON_COUNT)?,
+        issued_at_unix: 0,
+    })
+}
+
+/// Rebuild the successor root from `records`, first checking that all but
+/// the newest record rebuild `prev`'s root, so a successor can only append.
+fn transition_root(
+    prev: Option<&RevocationEpoch>,
+    records: &[([u8; 32], [u8; 32])],
+) -> Result<[u8; 32], &'static str> {
+    let expected_len = prev.map_or(Some(0), |epoch| epoch.revoked_count.checked_add(1));
+    if expected_len != Some(records.len() as u64) {
+        return Err(REASON_COUNT);
+    }
+    let mut set = RevocationSet::default();
+    let (prefix, newest) = match prev {
+        None => (records, &[][..]),
+        Some(_) => records.split_at(records.len() - 1),
+    };
+    for record in prefix {
+        set.insert(record).map_err(|_| REASON_PROOF_ROOT)?;
+    }
+    if let Some(prev) = prev {
+        if set.root() != prev.set_root {
+            return Err(REASON_NOT_APPEND_ONLY);
+        }
+    }
+    for record in newest {
+        set.insert(record).map_err(|_| REASON_PROOF_ROOT)?;
+    }
+    Ok(set.root())
 }
 
 /// The genesis epoch for an empty revoked set.
@@ -598,6 +698,153 @@ mod tests {
         assert_eq!(
             build_revocation_set(&[([7u8; 32], [5u8; 32]), ([7u8; 32], [6u8; 32])]).err(),
             Some(RevocationSetError::DuplicateCommitId)
+        );
+    }
+
+    #[test]
+    fn existence_proof_with_foreign_provenance_is_malformed_by_shape() {
+        let (key, public) = authority();
+        let revoked_id = [7u8; 32];
+        let records = [(revoked_id, [5u8; 32])];
+        let epoch = epoch_with(&records, 1, [4u8; 32]);
+        let signed = sign_revocation_epoch(&key, &epoch, &[8u8; 32]).unwrap();
+        let tree = build_revocation_set(&records).unwrap();
+        let Proof::Existence(genuine) = prove_revocation(&tree, &revoked_id) else {
+            panic!("revoked credential must have an existence proof");
+        };
+        // Each provenance field is checked on its own: changing any single
+        // one refuses by shape, never by root or as revoked.
+        let edits: [fn(&mut ExistenceProof); 4] = [
+            |p| p.shard_id = "other-shard".to_owned(),
+            |p| p.parser_id = "other-parser".to_owned(),
+            |p| p.canonical_parser_version = "v2".to_owned(),
+            |p| p.model_hash = "other-model".to_owned(),
+        ];
+        for edit in edits {
+            let mut forged = genuine.clone();
+            edit(&mut forged);
+            assert_eq!(
+                judge_revocation(
+                    &public,
+                    &revoked_id,
+                    Some(&epoch),
+                    Some(&signed),
+                    None,
+                    Some(&Proof::Existence(forged))
+                ),
+                RevocationVerdict::Malformed {
+                    reason: REASON_PROOF_SHAPE
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn genesis_must_be_epoch_zero_over_the_empty_set() {
+        let genesis = genesis_epoch(1_765_000_000);
+        let mut chained = genesis;
+        chained.prev_epoch_digest = [4u8; 32];
+        assert_eq!(
+            check_epoch_transition(None, &chained, &[]),
+            Err(REASON_ROLLBACK)
+        );
+        let mut later = genesis;
+        later.epoch = 1;
+        assert_eq!(
+            check_epoch_transition(None, &later, &[]),
+            Err(REASON_ROLLBACK)
+        );
+        // A genesis epoch over one record, with a root that matches it.
+        let records = [([7u8; 32], [5u8; 32])];
+        let populated = epoch_with(&records, 0, GENESIS_PREV_DIGEST);
+        assert_eq!(
+            check_epoch_transition(None, &populated, &records),
+            Err(REASON_COUNT)
+        );
+    }
+
+    #[test]
+    fn successor_appends_exactly_one_record_to_the_predecessor_set() {
+        let a = ([7u8; 32], [5u8; 32]);
+        let b = ([8u8; 32], [5u8; 32]);
+        let c = ([9u8; 32], [5u8; 32]);
+        let first = epoch_with(&[a], 1, [4u8; 32]);
+        // Same one-record set signed again as epoch 2: no new revocation.
+        let repeat = epoch_with(&[a], 2, [6u8; 32]);
+        assert_eq!(
+            check_epoch_transition(Some((&first, &[6u8; 32])), &repeat, &[a]),
+            Err(REASON_COUNT)
+        );
+        // {a} followed by {b, c}: right count, but a was dropped.
+        let replaced = epoch_with(&[b, c], 2, [6u8; 32]);
+        assert_eq!(
+            check_epoch_transition(Some((&first, &[6u8; 32])), &replaced, &[b, c]),
+            Err(REASON_NOT_APPEND_ONLY)
+        );
+        // Control: {a} followed by {a, b}.
+        let appended = epoch_with(&[a, b], 2, [6u8; 32]);
+        check_epoch_transition(Some((&first, &[6u8; 32])), &appended, &[a, b]).unwrap();
+        // The producer's single-build constructor yields the same statement.
+        assert_eq!(
+            next_revocation_epoch(Some((&first, &[6u8; 32])), &[a, b], appended.issued_at_unix),
+            Ok(appended)
+        );
+        assert_eq!(
+            next_revocation_epoch(Some((&first, &[6u8; 32])), &[b, c], 0),
+            Err(REASON_NOT_APPEND_ONLY)
+        );
+        let genesis = genesis_epoch(1_765_000_000);
+        assert_eq!(next_revocation_epoch(None, &[], 1_765_000_000), Ok(genesis));
+    }
+
+    #[test]
+    fn predecessor_at_the_last_epoch_has_no_successor() {
+        let records = [([7u8; 32], [5u8; 32])];
+        let mut last = epoch_with(&records, u64::MAX, [4u8; 32]);
+        last.revoked_count = 0;
+        let mut wrapped = epoch_with(&records, 0, [6u8; 32]);
+        wrapped.revoked_count = 1;
+        assert_eq!(
+            check_epoch_transition(Some((&last, &[6u8; 32])), &wrapped, &records),
+            Err(REASON_ROLLBACK)
+        );
+        assert_eq!(
+            next_revocation_epoch(Some((&last, &[6u8; 32])), &records, 0),
+            Err(REASON_ROLLBACK)
+        );
+    }
+
+    #[test]
+    fn distinct_commit_ids_sharing_a_tree_key_are_refused() {
+        let mut first = [7u8; 32];
+        let mut second = [7u8; 32];
+        first[31] = 1;
+        second[31] = 2;
+        assert_eq!(
+            shard_record_key(REVOCATION_SHARD_ID, &first),
+            shard_record_key(REVOCATION_SHARD_ID, &second)
+        );
+        assert_eq!(
+            build_revocation_set(&[(first, [5u8; 32]), (second, [6u8; 32])]).err(),
+            Some(RevocationSetError::KeyCollision)
+        );
+        let genesis = genesis_epoch(1_765_000_000);
+        assert_eq!(
+            next_revocation_epoch(Some((&genesis, &[4u8; 32])), &[(first, [5u8; 32])], 0)
+                .map(|epoch| epoch.revoked_count),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn set_errors_name_their_cause() {
+        assert_eq!(
+            RevocationSetError::DuplicateCommitId.to_string(),
+            "duplicate commit_id in revocation set"
+        );
+        assert_eq!(
+            RevocationSetError::KeyCollision.to_string(),
+            "distinct commit_ids share one revocation-set tree key"
         );
     }
 }

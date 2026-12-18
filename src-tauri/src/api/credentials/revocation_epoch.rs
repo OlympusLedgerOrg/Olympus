@@ -11,15 +11,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use olympus_crypto::revocation_epoch::{
-    build_revocation_set, check_epoch_transition, genesis_epoch, prove_revocation,
-    revocation_epoch_digest, sign_revocation_epoch, verify_revocation_epoch, RevocationEpoch,
-    RevocationPin, RevocationVerdict, REVOCATION_SHARD_ID,
+    build_revocation_set, next_revocation_epoch, prove_revocation, revocation_epoch_digest,
+    sign_revocation_epoch, verify_revocation_epoch, RevocationEpoch, RevocationPin,
+    RevocationVerdict, REASON_EPOCH_SIGNATURE, REASON_EQUIVOCATION, REASON_NO_EPOCH,
+    REASON_ROLLBACK,
 };
 use olympus_crypto::sbt_pq::{
     sbt_pq_key_id, sbt_pq_revoke_message, SbtPqSignature, SbtQuorumPolicy,
 };
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
-use olympus_crypto::smt::Proof;
+use olympus_crypto::smt::SparseMerkleTree;
 use rand::RngCore;
 use zeroize::Zeroizing;
 
@@ -88,20 +89,63 @@ pub(crate) fn pin_path() -> PathBuf {
     data_dir.join("keys").join("revocation-epoch.pin")
 }
 
-/// Read the retained pin. A missing file is no pin yet; a corrupt file is
-/// an error — never silently treated as no pin.
+/// Read the retained pin. A missing file (or a missing pin directory) is
+/// no pin yet; a corrupt or unprotected one is an error — never silently
+/// treated as no pin. Reading never creates the directory.
 pub(crate) fn read_pin() -> Result<Option<RevocationPin>, String> {
-    read_pin_at(&pin_path())
+    let path = pin_path();
+    if !validate_pin_parent(&path)? {
+        return Ok(None);
+    }
+    read_pin_at(&path)
 }
 
+/// Open the pin without following a link, then check and read that same
+/// handle: a regular file the operator owns that nobody else can modify.
+/// The caller has already validated the protected parent directory.
 fn read_pin_at(path: &Path) -> Result<Option<RevocationPin>, String> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
     match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
-        Ok(_) => return Err("revocation pin is not a regular file".to_owned()),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err("revocation pin is not a regular file".to_owned());
+        }
+        Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("revocation pin {}: {e}", path.display())),
     }
-    let text = std::fs::read_to_string(path)
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("revocation pin {}: {e}", path.display())),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("revocation pin {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err("revocation pin is not a regular file".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions or side effects.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err(
+                "revocation pin must be operator-owned and not writable by group or others"
+                    .to_owned(),
+            );
+        }
+    }
+    let mut text = String::new();
+    file.take(256)
+        .read_to_string(&mut text)
         .map_err(|e| format!("revocation pin {}: {e}", path.display()))?;
     let mut parts = text.split_whitespace();
     let epoch: u64 = parts
@@ -119,6 +163,36 @@ fn read_pin_at(path: &Path) -> Result<Option<RevocationPin>, String> {
     }))
 }
 
+/// Check the pin's directory without creating it. `Ok(false)` means it does
+/// not exist yet (no pin was ever published); any other state must be a
+/// non-link directory that only the operator can modify.
+fn validate_pin_parent(path: &Path) -> Result<bool, String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or("revocation pin needs a dedicated directory")?;
+    let metadata = match std::fs::symlink_metadata(parent) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("revocation pin dir: {e}")),
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("revocation pin needs a dedicated non-link directory".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions or side effects.
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
+            return Err("revocation pin directory must be operator-owned and not writable by group or others".to_owned());
+        }
+    }
+    #[cfg(windows)]
+    crate::anchoring::safe_file::validate_pin_directory(parent)
+        .map_err(|e| format!("revocation pin needs a protected directory: {e}"))?;
+    Ok(true)
+}
+
 fn pin_directory(path: &Path) -> Result<&Path, String> {
     let parent = path
         .parent()
@@ -134,22 +208,9 @@ fn pin_directory(path: &Path) -> Result<&Path, String> {
     builder
         .create(parent)
         .map_err(|e| format!("revocation pin dir: {e}"))?;
-    let metadata =
-        std::fs::symlink_metadata(parent).map_err(|e| format!("revocation pin dir: {e}"))?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err("revocation pin needs a dedicated non-link directory".to_owned());
+    if !validate_pin_parent(path)? {
+        return Err("revocation pin dir: missing after creation".to_owned());
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid has no preconditions or side effects.
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
-            return Err("revocation pin directory must be operator-owned and not writable by group or others".to_owned());
-        }
-    }
-    #[cfg(windows)]
-    crate::anchoring::safe_file::validate_pin_directory(parent)
-        .map_err(|e| format!("revocation pin needs a protected directory: {e}"))?;
     Ok(parent)
 }
 
@@ -319,28 +380,71 @@ async fn verified_head(
     let path = pin_path();
     pin_directory(&path)?;
     let retained = read_pin_at(&path)?;
+    verified_head_from(tx, retained.as_ref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Why the database head could not be authenticated against the pin.
+#[derive(Debug)]
+enum HeadError {
+    Rollback,
+    Equivocation,
+    Ancestry,
+    Signature(String),
+    Other(String),
+}
+
+impl std::fmt::Display for HeadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rollback => f.write_str(REASON_ROLLBACK),
+            Self::Equivocation => f.write_str(REASON_EQUIVOCATION),
+            Self::Ancestry => f.write_str("revocation_epoch_ancestry_mismatch"),
+            Self::Signature(detail) => write!(f, "{REASON_EPOCH_SIGNATURE}: {detail}"),
+            Self::Other(detail) => f.write_str(detail),
+        }
+    }
+}
+
+impl From<String> for HeadError {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+
+impl From<&str> for HeadError {
+    fn from(detail: &str) -> Self {
+        Self::Other(detail.to_owned())
+    }
+}
+
+async fn verified_head_from(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    retained: Option<&RevocationPin>,
+) -> Result<(Option<EpochRow>, Records), HeadError> {
     let latest = latest_epoch(tx).await?;
     let records = load_records(tx, None).await?;
     let Some(row) = latest else {
         if retained.is_some() {
-            return Err("revocation_epoch_rollback_below_pin".to_owned());
+            return Err(HeadError::Rollback);
         }
         if !records.is_empty() {
-            return Err("revocation records exist without epochs".to_owned());
+            return Err("revocation records exist without epochs".into());
         }
         return Ok((None, records));
     };
     let (epoch, head, key_id) = bound_statement(&row)?;
-    if let Some(pin) = retained.as_ref() {
+    if let Some(pin) = retained {
         if head.epoch < pin.epoch {
-            return Err("revocation_epoch_rollback_below_pin".to_owned());
+            return Err(HeadError::Rollback);
         }
         if head.epoch == pin.epoch && head.epoch_digest != pin.epoch_digest {
-            return Err("revocation_epoch_equivocation_at_pin".to_owned());
+            return Err(HeadError::Equivocation);
         }
     }
     let public = super::pq::trusted_public_key(&key_id, epoch.issued_at_unix)
-        .ok_or("revocation_epoch_signature_invalid: untrusted issuer")?;
+        .ok_or_else(|| HeadError::Signature("untrusted issuer".to_owned()))?;
     verify_revocation_epoch(
         &public,
         &epoch,
@@ -349,10 +453,10 @@ async fn verified_head(
             signature: row.signature.clone(),
         },
     )
-    .map_err(|e| format!("revocation_epoch_signature_invalid: {e}"))?;
+    .map_err(|e| HeadError::Signature(e.to_string()))?;
     verify_record_set(&epoch, &records)?;
 
-    if let Some(pin) = retained.as_ref().filter(|pin| pin.epoch < head.epoch) {
+    if let Some(pin) = retained.filter(|pin| pin.epoch < head.epoch) {
         let floor = i64::try_from(pin.epoch).map_err(|_| "retained epoch range")?;
         // No extra signatures are needed here: the verified head binds its
         // predecessor digest, and each recomputed digest binds the next link.
@@ -372,11 +476,11 @@ async fn verified_head(
         for ancestor in ancestors {
             let (statement, position, _) = bound_statement(&ancestor)?;
             if (position.epoch, position.epoch_digest) != expected {
-                return Err("revocation_epoch_ancestry_mismatch".to_owned());
+                return Err(HeadError::Ancestry);
             }
             if position.epoch == pin.epoch {
                 if position.epoch_digest != pin.epoch_digest {
-                    return Err("revocation_epoch_equivocation_at_pin".to_owned());
+                    return Err(HeadError::Equivocation);
                 }
                 let prefix = load_records(tx, Some(floor)).await?;
                 verify_record_set(&statement, &prefix)?;
@@ -384,7 +488,7 @@ async fn verified_head(
                 // the previously authenticated record set (READ COMMITTED).
                 let authenticated: std::collections::HashSet<_> = records.iter().copied().collect();
                 if prefix.iter().any(|record| !authenticated.contains(record)) {
-                    return Err("revocation_epoch_ancestry_mismatch".to_owned());
+                    return Err(HeadError::Ancestry);
                 }
                 matched = true;
                 break;
@@ -392,7 +496,7 @@ async fn verified_head(
             expected = (position.epoch - 1, statement.prev_epoch_digest);
         }
         if !matched {
-            return Err("revocation_epoch_ancestry_mismatch".to_owned());
+            return Err(HeadError::Ancestry);
         }
     }
     Ok((Some(row), records))
@@ -430,27 +534,18 @@ async fn insert_epoch(
     if super::pq::trusted_public_key(&key_id, issued_at_unix).is_none() {
         return Err("revocation_epoch_signer_not_trusted".to_owned());
     }
-    let tree = build_revocation_set(records).map_err(|e| e.to_string())?;
-    let epoch = match prev {
-        None => {
-            let mut genesis = genesis_epoch(issued_at_unix);
-            genesis.set_root = tree.shard_subtree_root(REVOCATION_SHARD_ID);
-            genesis
-        }
-        Some(prev_row) => RevocationEpoch {
-            epoch: u64::try_from(prev_row.epoch).map_err(|_| "epoch range")? + 1,
-            prev_epoch_digest: to32(&prev_row.epoch_digest, "epoch_digest")?,
-            set_root: tree.shard_subtree_root(REVOCATION_SHARD_ID),
-            revoked_count: records.len() as u64,
-            issued_at_unix,
-        },
-    };
     let prev_pair = match prev {
         None => None,
         Some(row) => Some((row.epoch()?, to32(&row.epoch_digest, "epoch_digest")?)),
     };
-    check_epoch_transition(prev_pair.as_ref().map(|(e, d)| (e, d)), &epoch, records)
-        .map_err(|reason| reason.to_string())?;
+    // One tree build: checks the records extend `prev`'s authenticated set
+    // by exactly the newest record, then derives the successor's root.
+    let epoch = next_revocation_epoch(
+        prev_pair.as_ref().map(|(e, d)| (e, d)),
+        records,
+        issued_at_unix,
+    )
+    .map_err(|reason| reason.to_string())?;
     let signed = sign_epoch(key.clone(), epoch).await?;
     let digest = revocation_epoch_digest(&epoch, &key_id);
     sqlx::query(
@@ -482,6 +577,18 @@ async fn insert_epoch(
     })
 }
 
+/// A pre-ADR-0052 revoked credential row awaiting import:
+/// (id, commit_id hex, revoked_at, V2 revocation signature, quorum columns).
+type PendingRevocation = (
+    String,
+    String,
+    Option<time::PrimitiveDateTime>,
+    Option<sqlx::types::Json<CredentialPqWire>>,
+    Option<i32>,
+    Option<serde_json::Value>,
+    Option<serde_json::Value>,
+);
+
 /// Ensure genesis + import of pre-ADR-0052 revoked rows, inside `tx`.
 /// Imported rows must carry a verifying V2 revocation signature; a row
 /// that does not verify refuses the whole import by name rather than
@@ -494,15 +601,7 @@ async fn ensure_epochs_tx(
     lock_epochs(tx).await?;
     let (mut latest, mut records) = head_or_genesis(tx, key, now_unix).await?;
     // Pre-epoch revoked rows not yet recorded.
-    let pending: Vec<(
-        String,
-        String,
-        Option<time::PrimitiveDateTime>,
-        Option<sqlx::types::Json<CredentialPqWire>>,
-        Option<i32>,
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-    )> = sqlx::query_as(
+    let pending: Vec<PendingRevocation> = sqlx::query_as(
         "SELECT kc.id, kc.commit_id, kc.revoked_at, kc.revoked_pq_signature,
                 kc.quorum_threshold, kc.quorum_pq_roster, kc.quorum_pq_approvals
            FROM key_credentials kc
@@ -653,55 +752,114 @@ pub(crate) async fn record_revocation_tx(
     Ok(epoch_row)
 }
 
-/// Judge one credential against the latest epoch, the retained pin, and a
-/// proof built from records at or before that epoch. The stacked leg 3
-/// verifier and scope resolver call this helper.
+/// The authenticated revocation state, loaded once and reused to judge any
+/// number of credentials (one verify call, one scope lookup).
+pub(crate) enum RevocationView {
+    /// No verdict can be anchored; every credential judges to this.
+    Unanchored(&'static str),
+    /// Authentication of the head failed in a way that proves tampering.
+    Malformed(&'static str),
+    Anchored(Box<AnchoredView>),
+}
+
+/// An authenticated head that extends the retained pin, with its set.
+pub(crate) struct AnchoredView {
+    epoch: RevocationEpoch,
+    signature: SbtPqSignature,
+    public_key: [u8; 64],
+    pin: RevocationPin,
+    tree: SparseMerkleTree,
+}
+
+impl RevocationView {
+    /// Read-only load for the verify and scope paths: no import, no signing,
+    /// no epoch lock. The head must extend the retained pin (same checks
+    /// the producer applies); a newer head is pinned *before* it is used,
+    /// so the floor never trails a verdict this node has already given.
+    pub(crate) async fn load(pool: &sqlx::PgPool) -> Self {
+        let retained = match read_pin() {
+            Ok(pin) => pin,
+            Err(_) => return Self::Unanchored("revocation_pin_unreadable"),
+        };
+        let Ok(mut tx) = pool.begin().await else {
+            return Self::Unanchored("revocation_epoch_unverified");
+        };
+        // One snapshot for head, records and ancestry.
+        if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .is_err()
+        {
+            return Self::Unanchored("revocation_epoch_unverified");
+        }
+        let head = verified_head_from(&mut tx, retained.as_ref()).await;
+        let _ = tx.rollback().await;
+        let (row, records) = match head {
+            Ok((Some(row), records)) => (row, records),
+            Ok((None, _)) => return Self::Unanchored(REASON_NO_EPOCH),
+            Err(HeadError::Rollback) => return Self::Unanchored(REASON_ROLLBACK),
+            Err(HeadError::Equivocation) => return Self::Malformed(REASON_EQUIVOCATION),
+            Err(HeadError::Signature(_)) => return Self::Malformed(REASON_EPOCH_SIGNATURE),
+            Err(HeadError::Ancestry) => {
+                return Self::Malformed("revocation_epoch_ancestry_mismatch")
+            }
+            Err(HeadError::Other(_)) => return Self::Unanchored("revocation_epoch_unverified"),
+        };
+        let Ok((epoch, pin, key_id)) = bound_statement(&row) else {
+            return Self::Unanchored("revocation_epoch_unverified");
+        };
+        // verified_head_from already established trust in this key.
+        let Some(public_key) = super::pq::trusted_public_key(&key_id, epoch.issued_at_unix) else {
+            return Self::Malformed(REASON_EPOCH_SIGNATURE);
+        };
+        if retained.is_none_or(|p| p.epoch < pin.epoch) {
+            let published = tokio::task::spawn_blocking(move || advance_pin_at(&pin_path(), pin))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+            if published.is_err() {
+                return Self::Unanchored("revocation_pin_unavailable");
+            }
+        }
+        let Ok(tree) = build_revocation_set(&records) else {
+            return Self::Unanchored("revocation_epoch_unverified");
+        };
+        Self::Anchored(Box::new(AnchoredView {
+            epoch,
+            signature: SbtPqSignature {
+                key_id,
+                signature: row.signature,
+            },
+            public_key,
+            pin,
+            tree,
+        }))
+    }
+
+    /// Judge one credential against this view.
+    pub(crate) fn judge(&self, commit_id: &[u8; 32]) -> RevocationVerdict {
+        match self {
+            Self::Unanchored(reason) => RevocationVerdict::Unanchored { reason },
+            Self::Malformed(reason) => RevocationVerdict::Malformed { reason },
+            Self::Anchored(view) => olympus_crypto::revocation_epoch::judge_revocation(
+                &view.public_key,
+                commit_id,
+                Some(&view.epoch),
+                Some(&view.signature),
+                Some(&view.pin),
+                Some(&prove_revocation(&view.tree, commit_id)),
+            ),
+        }
+    }
+}
+
+/// Judge one credential: load the authenticated view, then judge against it.
+/// Callers judging several credentials load one view and reuse it.
 pub(crate) async fn judge_credential(
     pool: &sqlx::PgPool,
     commit_id: &[u8; 32],
-) -> Result<RevocationVerdict, String> {
-    let latest: Option<EpochRow> =
-        sqlx::query_as("SELECT * FROM sbt_revocation_epochs ORDER BY epoch DESC LIMIT 1")
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| format!("revocation epochs: {e}"))?;
-    let Some(row) = latest else {
-        return Ok(RevocationVerdict::Unanchored {
-            reason: "revocation_epoch_missing",
-        });
-    };
-    let records: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
-        "SELECT commit_id, revoke_digest FROM sbt_revocation_records WHERE epoch <= $1 ORDER BY epoch",
-    )
-    .bind(row.epoch)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("revocation records: {e}"))?;
-    let records: Vec<([u8; 32], [u8; 32])> = records
-        .iter()
-        .map(|(c, d)| Ok((to32(c, "commit_id")?, to32(d, "revoke_digest")?)))
-        .collect::<Result<_, String>>()?;
-    let tree = build_revocation_set(&records).map_err(|e| e.to_string())?;
-    let proof: Proof = prove_revocation(&tree, commit_id);
-    let epoch = row.epoch()?;
-    let key_id = to32(&row.key_id, "key_id")?;
-    let Some(public_key) = super::pq::trusted_public_key(&key_id, epoch.issued_at_unix) else {
-        return Ok(RevocationVerdict::Malformed {
-            reason: "revocation_epoch_signature_invalid",
-        });
-    };
-    let signature = olympus_crypto::sbt_pq::SbtPqSignature {
-        key_id,
-        signature: row.signature.clone(),
-    };
-    Ok(olympus_crypto::revocation_epoch::judge_revocation(
-        &public_key,
-        commit_id,
-        Some(&epoch),
-        Some(&signature),
-        read_pin()?.as_ref(),
-        Some(&proof),
-    ))
+) -> RevocationVerdict {
+    RevocationView::load(pool).await.judge(commit_id)
 }
 
 #[cfg(all(test, unix))]

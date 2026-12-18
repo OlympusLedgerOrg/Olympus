@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Olympus Contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- 0083_sbt_revocation_epochs.sql (ADR-0052)
+-- 0084_sbt_revocation_epochs.sql (ADR-0052)
 --
 -- Revocation state leaves the credential row. Audit M8 bound quorum policy
 -- into the V2 issue/revoke signatures, but clearing both revoked_at and

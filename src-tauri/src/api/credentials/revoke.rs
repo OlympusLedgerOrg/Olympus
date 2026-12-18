@@ -33,6 +33,19 @@ pub(super) async fn revoke_credential(
     if row.revoked_at.is_some() || row.revoked_pq_signature.is_some() {
         return reconcile_retry(pool, row, &id).await;
     }
+    // Markers cleared after a committed revoke (pin publication failed,
+    // then the row was rolled back): the signed record still exists.
+    // Repair the pin from it instead of signing again, and refuse rather
+    // than return the cleared row as if it were the revocation result.
+    if super::revocation_epoch::reconcile_pin(pool, Some((&id, &row.commit_id)))
+        .await
+        .map_err(pin_pending)?
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "credential is already revoked in the signed revocation log",
+        ));
+    }
 
     let pq_key = state.credential_pq_key.clone().ok_or_else(|| {
         err(

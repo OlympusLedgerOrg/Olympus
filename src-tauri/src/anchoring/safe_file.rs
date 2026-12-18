@@ -563,6 +563,20 @@ mod windows {
     const OWNER_ACCESS: u32 =
         FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE_ACCESS | WRITE_DAC_ACCESS;
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+    /// Rights that can modify a directory or replace its entries. Another
+    /// principal may hold read rights on a pin directory, never these.
+    const DIRECTORY_MODIFY_ACCESS: u32 = 0x0000_0002 // FILE_ADD_FILE
+        | 0x0000_0004 // FILE_ADD_SUBDIRECTORY
+        | 0x0000_0010 // FILE_WRITE_EA
+        | 0x0000_0040 // FILE_DELETE_CHILD
+        | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x0200_0000 // MAXIMUM_ALLOWED
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x4000_0000; // GENERIC_WRITE
+
     /// Data/write/delete/control rights that must never be granted to a
     /// non-trusted principal on a secret file.
     const SENSITIVE_ACCESS: u32 = 0x0000_0001 // FILE_READ_DATA
@@ -872,13 +886,21 @@ mod windows {
                 } else {
                     false
                 };
-                // FILE_DELETE_CHILD (0x40) can replace a pin even without
-                // delete access on the pin file itself. Treat it as write
-                // permission when checking a directory.
-                let sensitive_mask = if !explicit && mask & 0x40 != 0 {
-                    mask | 0x2
-                } else {
+                // A directory is judged on the rights that can change it or
+                // replace its children; another principal may still read
+                // it. FILE_DELETE_CHILD (0x40) can replace a pin even
+                // without delete access on the pin file itself, so it
+                // counts as write permission. A file keeps the strict
+                // secret rule: any grant to another principal fails.
+                let sensitive_mask = if explicit {
                     mask
+                } else {
+                    let modify = mask & DIRECTORY_MODIFY_ACCESS;
+                    if modify & 0x40 != 0 {
+                        modify | 0x2
+                    } else {
+                        modify
+                    }
                 };
                 ace_verdict(header.AceType, sensitive_mask, trusted).map_err(|message| {
                     SafeOperatorFileError::PermissionsTooBroad(message.to_owned())

@@ -149,6 +149,9 @@ pub(super) struct VerifyResponse {
     /// Present iff either revocation column is set; `Some(false)` when
     /// exactly one is set or the signature does not verify.
     revoked_signature_valid: Option<bool>,
+    /// `true` when a revocation column is set or the anchored verdict is
+    /// `REVOKED`. An `UNANCHORED`/`MALFORMED` verdict is not "revoked":
+    /// it is reported in `revocation_verdict` and fails `valid` closed.
     is_revoked: bool,
     /// ADR-0052 anchored revocation verdict: `NOT_REVOKED_AS_OF` /
     /// `REVOKED` naming `revocation_epoch` + `revocation_set_root`, or
@@ -343,24 +346,14 @@ async fn verify_credential_inner(
     //    columns is a rollback to the genuine pre-revocation state,
     //    which no row-local signature can distinguish — that needs an
     //    external monotonic anchor (see the M8 residual note).
-    // ADR-0052: anchored state judges alongside the columns. Ensure
-    // genesis/import when this node holds the authority key; without it
-    // a missing epoch is UNANCHORED and `valid` fails closed.
-    if let Some(key) = state.credential_pq_key.as_ref() {
-        if let Err(e) = super::revocation_epoch::ensure_revocation_epochs(pool, key).await {
-            tracing::warn!("revocation epochs ensure: {e}");
-        }
-    }
+    // ADR-0052: anchored state judges alongside the columns. The verify
+    // path only reads: genesis, legacy import and signing run at startup
+    // and on revoke, never here, so a read cannot stall on the epoch lock.
+    // A missing epoch is UNANCHORED and `valid` fails closed.
     let commit_bytes =
         crate::anchoring::checkpoint_pq::decode_hex::<32>(&row.commit_id, "commit_id")
             .unwrap_or([0u8; 32]);
-    let revocation = super::revocation_epoch::judge_credential(pool, &commit_bytes)
-        .await
-        .unwrap_or(
-            olympus_crypto::revocation_epoch::RevocationVerdict::Unanchored {
-                reason: "revocation_epoch_missing",
-            },
-        );
+    let revocation = super::revocation_epoch::judge_credential(pool, &commit_bytes).await;
     let (revocation_verdict, revocation_epoch, revocation_set_root, revocation_reason) =
         match &revocation {
             olympus_crypto::revocation_epoch::RevocationVerdict::NotRevokedAsOf {
@@ -386,9 +379,16 @@ async fn verify_credential_inner(
         revocation,
         olympus_crypto::revocation_epoch::RevocationVerdict::NotRevokedAsOf { .. }
     );
-    let is_revoked =
-        row.revoked_at.is_some() || row.revoked_pq_signature.is_some() || !anchored_not_revoked;
-    let revoked_signature_valid = is_revoked.then(|| match (row.revoked_at, policy.as_ref()) {
+    // Revoked means revoked: by a row marker or by the signed log. An
+    // UNANCHORED/MALFORMED verdict is "unknown", reported through
+    // `revocation_verdict` and failing `valid`, not reported as revoked.
+    let row_marked = row.revoked_at.is_some() || row.revoked_pq_signature.is_some();
+    let is_revoked = row_marked
+        || matches!(
+            revocation,
+            olympus_crypto::revocation_epoch::RevocationVerdict::Revoked { .. }
+        );
+    let revoked_signature_valid = row_marked.then(|| match (row.revoked_at, policy.as_ref()) {
         (Some(revoked_at), Ok(policy)) => super::pq::verify(
             &row.commit_id,
             Statement::Revoke {
@@ -444,6 +444,7 @@ async fn verify_credential_inner(
     let future_dated = issued_unix > now_unix.saturating_add(super::pq::MAX_FUTURE_SKEW_SECS);
     let valid = !future_dated
         && retired.is_none()
+        && anchored_not_revoked
         && overall_valid(
             commit_id_matches,
             issued_signature_valid,

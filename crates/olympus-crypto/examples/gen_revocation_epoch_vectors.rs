@@ -6,8 +6,13 @@
 //! ```text
 //! cargo run --release -p olympus-crypto --features revocation-anchor \
 //!     --example gen_revocation_epoch_vectors \
-//!     > verifiers/test_vectors/sbt_revocation_epoch_v1.json
+//!     > /tmp/sbt_revocation_epoch_v1.json \
+//!   && mv /tmp/sbt_revocation_epoch_v1.json \
+//!     verifiers/test_vectors/sbt_revocation_epoch_v1.json
 //! ```
+//!
+//! Writing to a temporary file first keeps a failed build or run from
+//! truncating the committed fixture.
 //!
 //! Keys come from fixed FIPS 205 seeds and signatures from a fixed hedging
 //! randomizer, so the output is byte-identical on every run.

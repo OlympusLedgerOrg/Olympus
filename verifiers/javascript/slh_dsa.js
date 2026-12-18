@@ -84,9 +84,31 @@ function lp(bytes) {
   return concatBytes(u32be(bytes.length), bytes);
 }
 
-function i64be(value) {
+// DataView's BigInt setters wrap modulo 2^64, so a value outside the
+// field's range would encode as a different statement. Reject instead:
+// numbers must be safe integers and bigints must fit the field.
+function checkedBigInt(value, min, max, what) {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      throw new RangeError(`${what} must be a safe integer`);
+    }
+  } else if (typeof value !== "bigint") {
+    throw new TypeError(`${what} must be an integer`);
+  }
+  const big = BigInt(value);
+  if (big < min || big > max) {
+    throw new RangeError(`${what} is out of range`);
+  }
+  return big;
+}
+
+const I64_MIN = -(2n ** 63n);
+const I64_MAX = 2n ** 63n - 1n;
+const U64_MAX = 2n ** 64n - 1n;
+
+function i64be(value, what = "timestamp") {
   const out = new Uint8Array(8);
-  new DataView(out.buffer).setBigInt64(0, BigInt(value));
+  new DataView(out.buffer).setBigInt64(0, checkedBigInt(value, I64_MIN, I64_MAX, what));
   return out;
 }
 
@@ -165,7 +187,7 @@ function sbtPqRevokeMessage(keyId, commitId, revokedAtUnix, policy) {
       lp(checkpointSuite),
       keyId,
       commitId,
-      i64be(revokedAtUnix),
+      i64be(revokedAtUnix, "revoked_at_unix"),
       sbtQuorumPolicyTail(policy),
     ),
   );
@@ -300,11 +322,8 @@ const REVOCATION_LEAF_PARSER_VERSION = "v1";
 const REVOCATION_LEAF_MODEL_HASH = "none";
 
 function u64be(value, what) {
-  if (typeof value !== "number" && typeof value !== "bigint") {
-    throw new TypeError(`${what} must be an integer`);
-  }
   const out = new Uint8Array(8);
-  new DataView(out.buffer).setBigUint64(0, BigInt(value));
+  new DataView(out.buffer).setBigUint64(0, checkedBigInt(value, 0n, U64_MAX, what));
   return out;
 }
 
@@ -326,7 +345,7 @@ function sbtRevocationEpochMessage(keyId, epoch) {
       epoch.prevEpochDigest,
       epoch.setRoot,
       u64be(epoch.revokedCount, "revoked_count"),
-      i64be(epoch.issuedAtUnix),
+      i64be(epoch.issuedAtUnix, "issued_at_unix"),
     ),
   );
 }

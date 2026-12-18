@@ -1,9 +1,10 @@
 # ADR-0052: Issuer-signed monotonic revocation epochs
 
-- **Status:** Proposed (2026-12-17); core format implemented, producer/enforcement/mirror legs separate
-  Core is `olympus_crypto::revocation_epoch` (feature `revocation-anchor`);
-  producer, enforcement, and JS/Python mirror legs are separate PRs and are
-  not claimed here.
+- **Status:** Proposed (2026-12-17); implemented: core format, producer, server judgment, JS/Python mirrors
+  Core is `olympus_crypto::revocation_epoch` (feature `revocation-anchor`).
+  The producer (append-only records, signed epochs, retained pin), the
+  server judgment on credential verify and SBT scope resolution, and the
+  JavaScript and Python verifier mirrors land together with it.
 - **Builds on:** ADR-0048 (SLH-DSA credential signatures; V2 issue/revoke
   statements bind quorum policy, audit M8), ADR-0044 (SMT shard-root
   attestation shape), the verdict-anchoring invariant (no VALID without

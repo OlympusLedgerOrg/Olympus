@@ -118,4 +118,24 @@ assert.equal(
   "revocation_epoch_signature_invalid",
 );
 
+// Out-of-range integers refuse rather than wrap into another statement:
+// epoch 2^64 + 1 would otherwise encode as epoch 1.
+assert.throws(
+  () => sbtRevocationEpochMessage(keyId, { ...epoch1, epoch: 2n ** 64n + 1n }),
+  RangeError,
+);
+assert.throws(() => sbtRevocationEpochMessage(keyId, { ...epoch1, revokedCount: -1 }), RangeError);
+assert.throws(
+  () => sbtRevocationEpochMessage(keyId, { ...epoch1, epoch: 2 ** 64 + 1 }),
+  RangeError,
+);
+assert.throws(
+  () => sbtRevocationEpochMessage(keyId, { ...epoch1, issuedAtUnix: 2n ** 63n }),
+  RangeError,
+);
+assert.deepEqual(
+  sbtRevocationEpochMessage(keyId, { ...epoch1, epoch: BigInt(epoch1.epoch) }),
+  hex(v.epoch1.digest_hex),
+);
+
 console.log("revocation epoch: all checks passed");

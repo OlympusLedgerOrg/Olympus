@@ -200,7 +200,7 @@ pub(super) const EXTERNAL_PG_TABLE_GRANTS: &[ExternalPgTableGrant] = &[
         name: "checkpoint_frontiers",
         privileges: &["SELECT", "INSERT"],
     },
-    // ADR-0052 revocation epochs (migration 0083): append-only evidence;
+    // ADR-0052 revocation epochs (migration 0084): append-only evidence;
     // the runtime never updates or deletes a record or epoch.
     ExternalPgTableGrant {
         name: "sbt_revocation_epochs",

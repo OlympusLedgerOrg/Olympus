@@ -372,8 +372,27 @@ async fn revoke_credential_round_trip() {
     assert_eq!(verify.status(), 200);
     let v: Value = verify.json().await.expect("JSON");
     assert_eq!(v["revocation_verdict"], json!("REVOKED"), "{v}");
+    assert_eq!(v["is_revoked"], Value::Bool(true), "{v}");
     assert_eq!(v["valid"], Value::Bool(false), "{v}");
     assert_eq!(v["fresh_acceptance"], Value::Bool(false), "{v}");
+
+    // A revoke retry on the cleared row recovers from the signed record:
+    // it refuses as already revoked and neither signs nor records again.
+    let cleared_retry = common::post_json_with_key(
+        &h.client,
+        &common::url(h, &format!("/credentials/{id}/revoke")),
+        &h.api_key,
+        &json!({}),
+    )
+    .await;
+    assert_eq!(cleared_retry.status(), 409);
+    let epochs: Vec<i64> =
+        sqlx::query_scalar("SELECT epoch FROM sbt_revocation_records WHERE credential_id = $1")
+            .bind(&id)
+            .fetch_all(&db)
+            .await
+            .expect("read committed record");
+    assert_eq!(epochs, [record.0]);
 }
 
 #[tokio::test]

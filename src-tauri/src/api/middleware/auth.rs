@@ -153,6 +153,8 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
     };
 
     let mut out: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut revocation_view: Option<crate::api::credentials::revocation_epoch::RevocationView> =
+        None;
     for r in rows {
         let issued_at_unix = r.issued_at.assume_utc().unix_timestamp();
         let details = r.details.unwrap_or_else(|| serde_json::json!({}));
@@ -198,30 +200,29 @@ pub(crate) async fn resolve_sbt_scopes(pool: &sqlx::PgPool, user_id: &str) -> Ve
         // A revocation signature with no revoked_at (the query filters
         // revoked_at) is still a revoked credential: fail closed rather
         // than grant scopes on a half-cleared revocation (audit M8).
+        if r.revoked_pq_signature.is_some() {
+            tracing::warn!(
+                "resolve_sbt_scopes: revocation signature present without revoked_at on {} — failing closed",
+                r.credential_type
+            );
+            continue;
+        }
         // ADR-0052: anchored absence, not NULL columns. Clearing both
         // revocation columns (or restoring a pre-revocation snapshot)
         // still judges REVOKED/UNANCHORED against the signed epoch and
         // the pin outside the DB; only NOT_REVOKED_AS_OF grants scopes.
-        match crate::api::credentials::revocation_epoch::judge_credential(pool, &recomputed).await {
-            Ok(olympus_crypto::revocation_epoch::RevocationVerdict::NotRevokedAsOf { .. }) => {}
-            Ok(other) => {
-                tracing::warn!(
-                    "resolve_sbt_scopes: revocation verdict {other:?} on {} — failing closed",
-                    r.credential_type
-                );
-                continue;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "resolve_sbt_scopes: revocation judge failed on {}: {e} — failing closed",
-                    r.credential_type
-                );
-                continue;
-            }
+        // One authenticated view serves every candidate in this lookup.
+        if revocation_view.is_none() {
+            revocation_view =
+                Some(crate::api::credentials::revocation_epoch::RevocationView::load(pool).await);
         }
-        if r.revoked_pq_signature.is_some() {
+        let verdict = revocation_view.as_ref().map(|view| view.judge(&recomputed));
+        if !matches!(
+            verdict,
+            Some(olympus_crypto::revocation_epoch::RevocationVerdict::NotRevokedAsOf { .. })
+        ) {
             tracing::warn!(
-                "resolve_sbt_scopes: revocation signature present without revoked_at on {} — failing closed",
+                "resolve_sbt_scopes: revocation verdict {verdict:?} on {} — failing closed",
                 r.credential_type
             );
             continue;
