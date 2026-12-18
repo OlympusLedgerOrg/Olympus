@@ -15,16 +15,27 @@ Quick start::
 """
 
 from .binding import BindingError, bind_manifest
-from .proof import Verdict, record_tree_key, verify, verify_against_manifest
+from .proof import (
+    ProofVerdict,
+    Verdict,
+    record_tree_key,
+    verify,
+    verify_against_manifest,
+    verify_against_manifest_detailed,
+    verify_detailed,
+)
 from .client import OlympusClient, hash_file, scan
 from . import hashing, smt
 
 __all__ = [
     "Verdict",
+    "ProofVerdict",
     "BindingError",
     "bind_manifest",
     "verify",
     "verify_against_manifest",
+    "verify_detailed",
+    "verify_against_manifest_detailed",
     "record_tree_key",
     "OlympusClient",
     "hash_file",
@@ -33,4 +44,4 @@ __all__ = [
     "smt",
 ]
 
-__version__ = "0.11.0"
+__version__ = "0.12.0"

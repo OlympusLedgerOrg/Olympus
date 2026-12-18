@@ -12,24 +12,68 @@ anchor must come from a source the caller authenticated independently of
 the proof (e.g. a pinned checkpoint or manifest root), never from the
 proof's own ``root_hash`` — a proof checked only against its own root is
 self-anchoring and proves nothing.
+
+Proof dicts are parsed strictly (audit L5): exactly the fields the
+Rust ``Proof`` enum serialises, byte fields as JSON byte arrays or
+lowercase hex (never an int aliased to zero bytes, never booleans,
+never hex whitespace/uppercase). Anything else returns ``False``.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from . import hashing
 
+_LOWER_HEX = re.compile(r"[0-9a-f]*")
+
+# The exact field sets the Rust ``Proof`` enum serialises
+# (``olympus_crypto::smt::ExistenceProof`` / ``NonExistenceProof``).
+# A proof dict carrying any other field is not a proof this verifier
+# understands, however well the known fields fold.
+_EXISTENCE_FIELDS = frozenset(
+    {
+        "key",
+        "value_hash",
+        "shard_id",
+        "parser_id",
+        "canonical_parser_version",
+        "model_hash",
+        "siblings",
+        "root_hash",
+    }
+)
+_NONEXISTENCE_FIELDS = frozenset({"key", "siblings", "root_hash"})
+
 
 def _to_bytes(v: Any) -> bytes:
-    """Accept a JSON byte-array (list[int]) or a hex string.
+    """Accept a JSON byte-array (list[int]), lowercase hex, or ``bytes``.
 
-    Raises ``ValueError``/``TypeError`` on malformed input; the public verifiers
-    catch these and return ``False`` so untrusted proofs never crash a caller.
+    Strict about every aliasing ``bytes(v)`` / ``bytes.fromhex(v)``
+    would otherwise allow: an ``int`` is not that many zero bytes, a
+    ``bool`` is not a byte (in a list either), and hex must be
+    lowercase with no whitespace. Raises ``ValueError``/``TypeError``
+    on malformed input; the public verifiers catch these and return
+    ``False`` so untrusted proofs never crash a caller.
     """
+    if isinstance(v, bytes):
+        return v
     if isinstance(v, str):
+        if len(v) % 2 or not _LOWER_HEX.fullmatch(v):
+            raise ValueError("expected even-length lowercase hex")
         return bytes.fromhex(v)
-    return bytes(v)
+    if isinstance(v, list):
+        if any(type(item) is not int or not 0 <= item <= 255 for item in v):
+            raise ValueError("byte array entries must be integers in 0..=255")
+        return bytes(v)
+    raise TypeError(
+        f"expected byte array, lowercase hex, or bytes, got {type(v).__name__}"
+    )
+
+
+def _has_exact_fields(proof: Any, fields: frozenset) -> bool:
+    return isinstance(proof, dict) and set(proof.keys()) == fields
 
 
 def _to_hash32(v: Any) -> bytes:
@@ -63,7 +107,7 @@ def verify_existence(proof: dict, expected_root: bytes) -> bool:
     if not _is_expected_root(expected_root):
         return False
     try:
-        if not isinstance(proof, dict):
+        if not _has_exact_fields(proof, _EXISTENCE_FIELDS):
             return False
         siblings = proof.get("siblings", [])
         if not isinstance(siblings, list) or len(siblings) != hashing.SMT_DEPTH:
@@ -116,7 +160,7 @@ def verify_nonexistence(proof: dict, expected_root: bytes) -> bool:
     if not _is_expected_root(expected_root):
         return False
     try:
-        if not isinstance(proof, dict):
+        if not _has_exact_fields(proof, _NONEXISTENCE_FIELDS):
             return False
         siblings = proof.get("siblings", [])
         if not isinstance(siblings, list) or len(siblings) != hashing.SMT_DEPTH:
@@ -159,7 +203,7 @@ def verify_existence_against_shard_root(
     Returns ``False`` (never raises) on any malformed or missing field.
     """
     try:
-        if not isinstance(proof, dict):
+        if not _has_exact_fields(proof, _EXISTENCE_FIELDS):
             return False
         siblings = proof.get("siblings", [])
         if not isinstance(siblings, list) or len(siblings) != hashing.SMT_DEPTH:
@@ -209,7 +253,7 @@ def verify_nonexistence_against_shard_root(
     Returns ``False`` (never raises) on any malformed or missing field.
     """
     try:
-        if not isinstance(proof, dict):
+        if not _has_exact_fields(proof, _NONEXISTENCE_FIELDS):
             return False
         siblings = proof.get("siblings", [])
         if not isinstance(siblings, list) or len(siblings) != hashing.SMT_DEPTH:
