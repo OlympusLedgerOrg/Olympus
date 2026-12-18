@@ -41,6 +41,7 @@ pub const DIFF_DOMAIN: &[u8] = b"OLY:MANIFEST:DIFF:V2";
 
 /// One record added or removed between two dataset versions.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordRef {
     /// Owning shard.
     pub shard_id: String,
@@ -55,6 +56,7 @@ pub struct RecordRef {
 
 /// The change set between a parent and child dataset version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestDiff {
     /// Dataset both endpoints belong to. Bound into `diff_root`; a diff
     /// artifact without it (pre-V2) fails verification closed.

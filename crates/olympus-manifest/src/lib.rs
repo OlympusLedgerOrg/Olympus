@@ -76,6 +76,7 @@ fn default_version() -> u64 {
 /// they are tamper-evident via the blob's content hash) but are not folded into
 /// the tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DatasetMetadata {
     /// Human-readable dataset name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +117,7 @@ impl Default for DatasetMetadata {
 /// One record in a [`RecordIndex`] (prover-side working set; never committed
 /// inline).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordEntry {
     /// Caller-stable record identifier, unique within its shard.
     pub record_id: String,
@@ -133,6 +135,7 @@ pub struct RecordEntry {
 /// The full record set for one shard. Part of the prover's [`RecordIndex`], not
 /// the committed manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShardRecords {
     /// Shard identifier.
     pub shard_id: String,
@@ -145,6 +148,7 @@ pub struct ShardRecords {
 /// committed only by reference, via the [`DatasetManifest::manifest_root`] it
 /// produces.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordIndex {
     /// Shards, each with its full record list.
     pub shards: Vec<ShardRecords>,
@@ -160,6 +164,7 @@ impl RecordIndex {
 /// A per-shard summary inside the committed manifest document: the shard's SMT
 /// subtree root and record count. Compact — no record list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShardEntry {
     /// Shard identifier.
     pub shard_id: String,
@@ -174,6 +179,7 @@ pub struct ShardEntry {
 
 /// A reference to the parent version in an incremental commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ParentRef {
     /// Parent dataset version number.
     pub version: u64,
@@ -186,6 +192,7 @@ pub struct ParentRef {
 /// a separate [`diff::ManifestDiff`] artifact, committed by reference via
 /// `diff_root`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DiffSummary {
     /// Number of records added relative to the parent.
     pub added: u64,
@@ -201,6 +208,7 @@ pub struct DiffSummary {
 /// its content hash anchors the whole dataset version, and `manifest_root` is
 /// the value any verifier checks record proofs against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DatasetManifest {
     /// Always [`MANIFEST_SCHEMA`].
     pub schema: String,
@@ -298,6 +306,81 @@ mod tests {
         assert_eq!(parsed, m);
         // Content hash is deterministic.
         assert_eq!(m.content_hash().unwrap(), olympus_crypto::hash_bytes(&a));
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected_on_manifest_surfaces() {
+        // Audit L6: every manifest/dataset wire struct is
+        // deny_unknown_fields; an extra field refuses with the field named
+        // instead of being dropped for another reader to interpret. Each
+        // case's positive control is the same JSON without `extra`.
+        fn rejects<T: serde::de::DeserializeOwned>(mut value: serde_json::Value) {
+            assert!(serde_json::from_value::<T>(value.clone()).is_ok());
+            value["extra"] = serde_json::json!(1);
+            let err = match serde_json::from_value::<T>(value) {
+                Ok(_) => panic!("unknown field accepted"),
+                Err(err) => err,
+            };
+            assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+        }
+        let zero32 = serde_json::json!(vec![0u8; 32]);
+        rejects::<DatasetManifest>(serde_json::json!({
+            "schema": MANIFEST_SCHEMA, "dataset_id": "d", "version": 1,
+            "created_at": 0,
+            "metadata": {"parser_id": "p", "canonical_parser_version": "v1", "model_hash": "none"},
+            "shards": [], "manifest_root": "11".repeat(32), "record_count": 0,
+        }));
+        // Nested unknown fields refuse too (metadata, shard entry).
+        let mut nested = serde_json::json!({
+            "schema": MANIFEST_SCHEMA, "dataset_id": "d", "version": 1,
+            "created_at": 0,
+            "metadata": {"parser_id": "p", "canonical_parser_version": "v1", "model_hash": "none", "extra": 1},
+            "shards": [], "manifest_root": "11".repeat(32), "record_count": 0,
+        });
+        assert!(serde_json::from_value::<DatasetManifest>(nested.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field `extra`"));
+        nested["metadata"].as_object_mut().unwrap().remove("extra");
+        nested["shards"] = serde_json::json!([{
+            "shard_id": "s", "shard_root": "00".repeat(32), "record_count": 0, "extra": 1,
+        }]);
+        assert!(serde_json::from_value::<DatasetManifest>(nested)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field `extra`"));
+        rejects::<RecordIndex>(serde_json::json!({"shards": [{
+            "shard_id": "s",
+            "records": [{"record_id": "r", "content_hash": "00".repeat(32)}],
+        }]}));
+        rejects::<crate::diff::ManifestDiff>(serde_json::json!({
+            "dataset_id": "d", "parent_version": 1, "parent_root": "00".repeat(32),
+            "child_version": 2, "child_root": "11".repeat(32),
+            "parent_record_count": 0, "child_record_count": 0,
+            "added": [], "removed": [],
+        }));
+        rejects::<crate::proof::RecordProofBundle>(serde_json::json!({
+            "schema": crate::proof::RECORD_PROOF_SCHEMA, "dataset_id": "d",
+            "version": 1, "manifest_root": "11".repeat(32), "shard_id": "s",
+            "record_id": "r", "record_version": 1, "kind": "exclusion",
+            "smt_proof": {"key": zero32, "siblings": [], "root_hash": zero32},
+        }));
+        rejects::<crate::content::sidecar::Sidecar>(serde_json::json!({
+            "schema": "olympus-dataset-sidecar/v1",
+            "root": {
+                "dataset_id": "d", "version": 1, "p": 0, "item_count": 0,
+                "occurrence_total": 0,
+                "tables": {"extraction": zero32, "profile": zero32, "fp_profile": zero32},
+                "item_root": zero32, "similarity_root": zero32,
+            },
+            "global_root": zero32, "profiles": [], "extraction": [],
+            "sources": [], "partition_roots": [], "rejected_count": 0,
+            "items": [],
+        }));
+        rejects::<crate::content::commit::ItemPreimage>(serde_json::json!({
+            "profile_index": 0, "canonical_len": 0, "content_digest": zero32,
+            "fp_set_root": zero32, "occurrence_count": 1, "meta_root": zero32,
+        }));
     }
 
     #[test]

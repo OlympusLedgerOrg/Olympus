@@ -4,6 +4,13 @@
 //! the router also wires a middleware gate for high-risk admin mutations.
 //! Production requires an ADR-0036 envelope in addition to the existing admin
 //! API-key header; development may opt in explicitly.
+//!
+//! The signed message binds method and path, not the query string
+//! (audit L6). Rather than silently leaving an unsigned channel a handler
+//! could read, signed routes refuse a non-empty query outright: binding
+//! the query into the signed message would be a protocol change for
+//! existing signers, while no signed-admin handler consumes a query, so
+//! refusal is fail-closed and breaks no in-repo producer.
 
 use axum::{
     body::{to_bytes, Body, Bytes},
@@ -150,6 +157,7 @@ where
     type Rejection = SignedRequestRejection;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        reject_unsigned_query(req.uri())?;
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
         let app_state = AppState::from_ref(state);
@@ -203,6 +211,7 @@ pub async fn require_signed_admin_mutation_if_configured(
     if !signed_admin_mutation_enforcement_enabled() {
         return Ok(next.run(req).await);
     }
+    reject_unsigned_query(req.uri())?;
 
     let (mut parts, body) = req.into_parts();
     let body = to_bytes(body, SIGNED_ADMIN_MUTATION_BODY_LIMIT)
@@ -397,7 +406,20 @@ fn route_pattern_matches(pattern: &str, path: &str) -> bool {
     }
 }
 
+/// The query string is not part of the signed message, so a signed route
+/// refuses one instead of letting a handler read unsigned input. An empty
+/// query (`?` with nothing after it) carries no input and is allowed.
+fn reject_unsigned_query(uri: &axum::http::Uri) -> Result<(), SignedRequestRejection> {
+    match uri.query() {
+        None | Some("") => Ok(()),
+        Some(_) => Err(SignedRequestRejection::bad_request(
+            "Signed requests must not carry a query string: it is not covered by the signature.",
+        )),
+    }
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireEnvelope {
     request: WireSignedRequestV1,
     signature: SignatureEnvelopeV3,
@@ -405,6 +427,7 @@ struct WireEnvelope {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireSignedRequestV1 {
     operator_id: String,
     key_id: String,
@@ -710,6 +733,43 @@ mod tests {
             parsed.signature.domain_separator.as_str(),
             REQUEST_V1_DOMAIN_SEPARATOR
         );
+    }
+
+    #[test]
+    fn parse_wire_envelope_rejects_unknown_fields() {
+        // Unknown fields at the envelope or request level refuse as
+        // malformed (400), not silently dropped for another reader.
+        let payload = br#"{"a":1}"#;
+        for mutate in [
+            |body: &mut serde_json::Value| body["extra"] = json!(1),
+            |body: &mut serde_json::Value| body["request"]["extra"] = json!(1),
+        ] {
+            let mut body: serde_json::Value =
+                serde_json::from_slice(&signed_envelope_body("POST", "/ingest/files", payload))
+                    .unwrap();
+            mutate(&mut body);
+            let err = parse_wire_envelope(
+                &serde_json::to_vec(&body).unwrap(),
+                &Method::POST,
+                "/ingest/files",
+            )
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+            assert_eq!(err.detail, "Malformed signed request envelope.");
+        }
+        // Positive control is parse_wire_envelope_accepts_valid_classical_request.
+    }
+
+    #[test]
+    fn unsigned_query_string_is_refused_on_signed_routes() {
+        // The signature binds method+path only; a query would be unsigned
+        // handler input, so it refuses. No query and an empty query pass.
+        for ok in ["/admin/shards", "/admin/shards?"] {
+            reject_unsigned_query(&ok.parse().unwrap()).unwrap();
+        }
+        let err = reject_unsigned_query(&"/admin/shards?force=true".parse().unwrap()).unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(err.detail.contains("query string"), "{}", err.detail);
     }
 
     #[test]

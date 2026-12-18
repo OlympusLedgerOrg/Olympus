@@ -13,6 +13,7 @@ pub const TREE_FORMAT: &str = "olympus-dataset-tree/v1";
 
 /// A canonicalization-profile table entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProfileEntry {
     /// `profile_id`.
     pub id: String,
@@ -41,6 +42,7 @@ pub struct FpProfileEntry {
 
 /// An extraction-profile table entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExtractionEntry {
     /// `extraction_id`.
     pub id: String,
@@ -128,6 +130,7 @@ pub fn extraction_table_bytes(t: &[ExtractionEntry]) -> Result<Vec<u8>> {
 
 /// The three table digests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TableDigests {
     /// `H_xtable(extraction_table)`.
     pub extraction: [u8; 32],
@@ -154,6 +157,7 @@ impl TableDigests {
 
 /// Everything `global_root` binds (§5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GlobalRootInput {
     /// `dataset_id`.
     pub dataset_id: String,
