@@ -42,6 +42,15 @@ pub(crate) struct EpochRow {
 }
 
 impl EpochRow {
+    /// Call only after the transaction which produced this row committed.
+    pub(crate) fn log_committed_pin(&self) {
+        tracing::info!(
+            epoch = self.epoch,
+            epoch_digest = %hex::encode(&self.epoch_digest),
+            "revocation epoch committed"
+        );
+    }
+
     fn pin(&self) -> Result<RevocationPin, String> {
         Ok(RevocationPin {
             epoch: u64::try_from(self.epoch).map_err(|_| "epoch range")?,
@@ -241,6 +250,15 @@ fn private_file_options() -> std::fs::OpenOptions {
 /// Hold the same sidecar lock across comparison, write, and replacement.
 /// Never remove the lock file: its identity must outlive each publication.
 fn advance_pin_at(path: &Path, pin: RevocationPin) -> Result<(), String> {
+    advance_pin_at_checked(path, pin, None)
+}
+
+/// Recovery must not advance a pin which changed after ancestry validation.
+fn advance_pin_at_checked(
+    path: &Path,
+    pin: RevocationPin,
+    expected_base: Option<RevocationPin>,
+) -> Result<(), String> {
     let parent = pin_directory(path)?;
     let mut lock_name = path.as_os_str().to_owned();
     lock_name.push(".lock");
@@ -259,7 +277,11 @@ fn advance_pin_at(path: &Path, pin: RevocationPin) -> Result<(), String> {
     lock.lock()
         .map_err(|e| format!("revocation pin lock: {e}"))?;
 
-    if let Some(existing) = read_pin_at(path)? {
+    let existing = read_pin_at(path)?;
+    if expected_base.is_some_and(|base| !pin_authenticates(existing.as_ref(), &base)) {
+        return Err("revocation recovery: retained pin changed".to_owned());
+    }
+    if let Some(existing) = existing {
         if pin.epoch < existing.epoch {
             return Err("revocation_epoch_rollback_below_pin".to_owned());
         }
@@ -391,7 +413,7 @@ async fn verified_head(
     let path = pin_path();
     pin_directory(&path)?;
     let retained = read_pin_at(&path)?;
-    verified_head_from(tx, retained.as_ref())
+    verified_head_from(tx, retained.as_ref(), None)
         .await
         .map_err(|e| e.to_string())
 }
@@ -433,6 +455,7 @@ impl From<&str> for HeadError {
 async fn verified_head_from(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     retained: Option<&RevocationPin>,
+    recovery: Option<&RevocationPin>,
 ) -> Result<(Option<EpochRow>, Records), HeadError> {
     let latest = latest_epoch(tx).await?;
     let records = load_records(tx, None).await?;
@@ -446,6 +469,9 @@ async fn verified_head_from(
         return Ok((None, records));
     };
     let (epoch, head, key_id) = bound_statement(&row)?;
+    if recovery.is_some() && !pin_authenticates(recovery, &head) {
+        return Err("revocation recovery: evidence does not name the exact database head".into());
+    }
     if let Some(pin) = retained {
         if head.epoch < pin.epoch {
             return Err(HeadError::Rollback);
@@ -470,8 +496,9 @@ async fn verified_head_from(
         // digest equality above binds every field and the key ID, so the
         // retained pin still authenticates it. A trusted successor can then
         // chain the next epoch to it. Any head past the pin under a
-        // withdrawn key is refused: that is all a stolen key could forge.
-        None if pin_authenticates(retained, &head) => {}
+        // withdrawn key is refused, except in explicit startup recovery
+        // with an independently retained digest of that exact head.
+        None if pin_authenticates(retained, &head) || pin_authenticates(recovery, &head) => {}
         None => return Err(HeadError::Signature("untrusted issuer".to_owned())),
     }
     verify_record_set(&epoch, &records)?;
@@ -697,6 +724,80 @@ async fn ensure_epochs_tx(
     Ok(latest)
 }
 
+const RECOVERY_PIN_ENV: &str = "OLYMPUS_REVOCATION_RECOVERY_PIN";
+
+fn parse_recovery_pin(input: &str) -> Result<RevocationPin, String> {
+    let (epoch_text, digest) = input
+        .split_once(':')
+        .ok_or("revocation recovery evidence must be <epoch>:<digest>")?;
+    // Match PostgreSQL's signed epoch range. Require the same canonical
+    // decimal and lowercase hex representations as our recovery runbook.
+    let epoch = epoch_text
+        .parse::<u64>()
+        .ok()
+        .filter(|epoch| *epoch <= i64::MAX as u64 && epoch.to_string() == epoch_text)
+        .ok_or("revocation recovery evidence has an invalid epoch")?;
+    let epoch_digest =
+        crate::anchoring::checkpoint_pq::decode_hex::<32>(digest, "recovery digest")?;
+    Ok(RevocationPin {
+        epoch,
+        epoch_digest,
+    })
+}
+
+/// Startup only. The operator supplies an exact committed-head digest from
+/// evidence kept outside the database; never derive it from the restored DB.
+/// This cannot establish a new trust root or change trust in any signing key.
+pub(crate) async fn recover_pin_if_configured(pool: &sqlx::PgPool) -> Result<(), String> {
+    let value = match std::env::var(RECOVERY_PIN_ENV) {
+        Err(std::env::VarError::NotPresent) => return Ok(()),
+        Err(_) => return Err("revocation recovery evidence is not valid text".to_owned()),
+        Ok(value) => value,
+    };
+    let expected = parse_recovery_pin(&value)?;
+    recover_pin(pool, &pin_path(), expected).await
+}
+
+async fn recover_pin(
+    pool: &sqlx::PgPool,
+    path: &Path,
+    expected: RevocationPin,
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|e| format!("epoch tx: {e}"))?;
+    lock_epochs(&mut tx).await?;
+    if !validate_pin_parent(path)? {
+        return Err("revocation recovery requires the existing retained pin".to_owned());
+    }
+    let retained =
+        read_pin_at(path)?.ok_or("revocation recovery requires the existing retained pin")?;
+    if expected.epoch < retained.epoch
+        || (expected.epoch == retained.epoch && !pin_authenticates(Some(&retained), &expected))
+    {
+        return Err("revocation recovery cannot replace or rewind the retained pin".to_owned());
+    }
+    let (row, _) = verified_head_from(&mut tx, Some(&retained), Some(&expected))
+        .await
+        .map_err(|e| e.to_string())?;
+    if row.is_none() {
+        return Err(REASON_NO_EPOCH.to_owned());
+    }
+    // The query held the same DB lock as all epoch writers. Recheck the
+    // exact prior pin under the filesystem lock before replacing it.
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || advance_pin_at_checked(&path, expected, Some(retained)))
+        .await
+        .map_err(|e| format!("revocation recovery task: {e}"))??;
+    tx.commit()
+        .await
+        .map_err(|e| format!("revocation recovery transaction: {e}"))?;
+    tracing::info!(
+        epoch = expected.epoch,
+        epoch_digest = %hex::encode(expected.epoch_digest),
+        "revocation pin recovered"
+    );
+    Ok(())
+}
+
 /// Legacy import and pin reconciliation used by the separate bootstrap and
 /// verifier paths. Import is never a prerequisite for a fresh revoke.
 pub(crate) async fn ensure_revocation_epochs(
@@ -823,7 +924,7 @@ impl RevocationView {
         {
             return Self::Unanchored("revocation_epoch_unverified");
         }
-        let head = verified_head_from(&mut tx, retained.as_ref()).await;
+        let head = verified_head_from(&mut tx, retained.as_ref(), None).await;
         let _ = tx.rollback().await;
         let (row, records) = match head {
             Ok((Some(row), records)) => (row, records),
@@ -956,6 +1057,142 @@ mod tests {
             !pin_authenticates(Some(&pin(3, 8)), &head),
             "same epoch, other digest is equivocation, not a match"
         );
+    }
+
+    #[test]
+    fn recovery_evidence_and_pin_compare_are_strict() {
+        let digest = "ab".repeat(32);
+        let parsed = parse_recovery_pin(&format!("2:{digest}")).unwrap();
+        assert_eq!(parsed.epoch, 2);
+        assert_eq!(parsed.epoch_digest, [0xab; 32]);
+        assert_eq!(
+            parse_recovery_pin(&format!("02:{digest}")).unwrap_err(),
+            "revocation recovery evidence has an invalid epoch"
+        );
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("epoch.pin");
+        let old = pin(1, 1);
+        advance_pin_at(&path, old).unwrap();
+        advance_pin_at(&path, pin(2, 2)).unwrap();
+        assert_eq!(
+            advance_pin_at_checked(&path, pin(3, 3), Some(old)).unwrap_err(),
+            "revocation recovery: retained pin changed"
+        );
+        assert!(pin_authenticates(
+            read_pin_at(&path).unwrap().as_ref(),
+            &pin(2, 2)
+        ));
+    }
+
+    /// Run against a fresh disposable database. No trust env vars or old
+    /// public key are installed: only the exact digest retained independently.
+    #[tokio::test]
+    #[ignore = "requires a fresh disposable OLYMPUS_TEST_PG_URL"]
+    async fn exact_recovery_evidence_repairs_pin_after_signer_withdrawal() {
+        let url = std::env::var("OLYMPUS_TEST_PG_URL").expect("disposable PostgreSQL URL");
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../../migrations/0084_sbt_revocation_epochs.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("epoch.pin");
+        let old_key = Arc::new(SlhDsaSigningKey::from_seeds(
+            &[41; 32], &[42; 32], &[43; 32],
+        ));
+        let mut tx = pool.begin().await.unwrap();
+        let commit_id = [44; 32];
+        let revoke_digest = [45; 32];
+        let records = [(commit_id, revoke_digest)];
+        let key_id = sbt_pq_key_id(&old_key.public_key_bytes().try_into().unwrap());
+        let genesis = next_revocation_epoch(None, &[], 1).unwrap();
+        let genesis_digest = revocation_epoch_digest(&genesis, &key_id);
+        let next = next_revocation_epoch(Some((&genesis, &genesis_digest)), &records, 2).unwrap();
+        let next_digest = revocation_epoch_digest(&next, &key_id);
+        // Build genuine signed history as it existed before withdrawal,
+        // without adding this test key to the process-global trust store.
+        for (epoch, digest) in [(genesis, genesis_digest), (next, next_digest)] {
+            let signed = sign_epoch(old_key.clone(), epoch).await.unwrap();
+            sqlx::query(
+                "INSERT INTO sbt_revocation_epochs
+                   (epoch, prev_epoch_digest, set_root, revoked_count, issued_at_unix,
+                    epoch_digest, key_id, signature) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+            )
+            .bind(epoch.epoch as i64)
+            .bind(epoch.prev_epoch_digest.as_slice())
+            .bind(epoch.set_root.as_slice())
+            .bind(epoch.revoked_count as i64)
+            .bind(epoch.issued_at_unix)
+            .bind(digest.as_slice())
+            .bind(key_id.as_slice())
+            .bind(signed.signature)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO sbt_revocation_records
+             (commit_id, revoke_digest, credential_id, revoked_at_unix, epoch)
+             VALUES ($1, $2, 'test-credential', 2, 1)",
+        )
+        .bind(commit_id.as_slice())
+        .bind(revoke_digest.as_slice())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let retained = RevocationPin {
+            epoch: 0,
+            epoch_digest: genesis_digest,
+        };
+        let exact_evidence = RevocationPin {
+            epoch: 1,
+            epoch_digest: next_digest,
+        };
+        drop(old_key); // not installed in the node's trust configuration
+        assert_eq!(
+            recover_pin(&pool, &path, exact_evidence).await.unwrap_err(),
+            "revocation recovery requires the existing retained pin"
+        );
+        assert!(!path.exists(), "recovery cannot initialize trust");
+        advance_pin_at(&path, retained).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let Err(HeadError::Signature(reason)) =
+            verified_head_from(&mut tx, Some(&retained), None).await
+        else {
+            panic!(
+                "a newer head cannot be accepted without its withdrawn signer or recovery evidence"
+            );
+        };
+        assert_eq!(reason, "untrusted issuer");
+        tx.rollback().await.unwrap();
+
+        assert_eq!(
+            recover_pin(&pool, &path, pin(exact_evidence.epoch, 0))
+                .await
+                .unwrap_err(),
+            "revocation recovery: evidence does not name the exact database head"
+        );
+        assert!(pin_authenticates(
+            read_pin_at(&path).unwrap().as_ref(),
+            &retained
+        ));
+        recover_pin(&pool, &path, exact_evidence).await.unwrap();
+        assert!(pin_authenticates(
+            read_pin_at(&path).unwrap().as_ref(),
+            &exact_evidence
+        ));
+
+        let mut tx = pool.begin().await.unwrap();
+        let (head, actual_records) = verified_head_from(&mut tx, Some(&exact_evidence), None)
+            .await
+            .unwrap();
+        assert_eq!(head.unwrap().epoch, 1);
+        assert_eq!(actual_records, records);
+        tx.rollback().await.unwrap();
     }
 
     #[test]

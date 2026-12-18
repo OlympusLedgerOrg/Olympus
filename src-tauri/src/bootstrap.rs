@@ -82,6 +82,12 @@ pub async fn run(pool: &PgPool) -> Option<BootstrapResult> {
         }
     };
 
+    if let Err(error) =
+        crate::api::credentials::revocation_epoch::recover_pin_if_configured(pool).await
+    {
+        tracing::warn!(%error, "bootstrap: revocation pin recovery refused");
+    }
+
     let credential_pq_key = resolve_credential_pq_key(dev_seed.as_ref()).await;
     match credential_pq_key.as_deref() {
         Some(pq_key) => {

@@ -70,7 +70,7 @@ revoked set:
   legacy fallback treats a bare DB row as not-revoked.
 - Signer withdrawal. When the head's signer is no longer trusted for
   `revocation_authority` (its pin removed after a rotation or compromise),
-  the node still accepts that head if and only if its retained pin names
+  normal verification still accepts that head only if the retained pin names
   exactly that epoch and digest: the node pinned it only after verifying
   it under the then-trusted key, and the digest binds every field and the
   key ID. The node's trusted successor key then signs the next epoch,
@@ -80,13 +80,34 @@ revoked set:
   stolen key cannot extend the log on this node. Operator order: bring
   the pin up to the head first (any credential verify advances it while
   the key is still trusted), then withdraw the key. If the key is
-  withdrawn while the pin trails the head (a revocation committed but its
-  pin update failed), the node refuses that head until the operator
-  restores trust in the key, and while it is trusted again it can sign
-  backdated epochs. The append-only and ancestry checks bound what such
-  epochs can do: they can only add revocations, never remove one, so
-  this fails closed. Offline verifiers hold their own pins and are
-  unaffected by this node rule.
+  withdrawn while the pin trails the head, use the recovery procedure
+  below; do not restore trust in the old key. Offline verifiers hold their
+  own pins and are unaffected by this node rule.
+
+### Recover a committed head after signer withdrawal
+
+1. Keep the old signer withdrawn and retain the existing
+   `revocation-epoch.pin`. Stop all instances using this database and pin
+   before recovery. Do not edit or replace the pin by hand.
+2. Obtain the exact **committed** head epoch and digest from evidence
+   retained independently of the database under recovery. For example,
+   use a trusted off-host copy of the node's `revocation epoch committed`
+   event captured before withdrawal. The node emits that event after the
+   fresh revocation commits and before trying to publish the pin. Do not use an
+   epoch or digest copied from the database under recovery, or a log whose
+   integrity or pre-withdrawal provenance you cannot establish.
+3. Set `OLYMPUS_REVOCATION_RECOVERY_PIN=<epoch>:<64 lowercase hex digits>`
+   for one startup. It authorizes exactly one head, not a signing key.
+   The node requires the existing pin, the exact recovered head, digest
+   ancestry back to the existing pin, and matching revocation sets. If
+   the pin changes during verification or any check fails, recovery refuses.
+4. Confirm the `revocation pin recovered` log event, then remove the
+   setting. Ordinary verification
+   resumes against the advanced pin; only a trusted successor may extend
+   it. If no independently retained evidence exists (including a crash
+   before a commitment event was retained), leave recovery unset and
+   remain fail-closed. This mechanism cannot reconstruct evidence that
+   was never retained.
 
 ## External publication
 
