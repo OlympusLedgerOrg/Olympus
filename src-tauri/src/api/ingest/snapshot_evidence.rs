@@ -186,6 +186,37 @@ pub(crate) async fn evidence_for_row(
             rows.len()
         )));
     }
+    // The rebuild is linear in the shard's size and this path serves
+    // unauthenticated `/monitor/proof` requests, so it runs on the blocking
+    // pool behind the shared fold cap (V8 audit, ledger cost).
+    let (checkpoint, siblings, bits, server_reports_valid) =
+        crate::anchoring::fold_lane::fold_shared(move || {
+            rebuild_and_verify(rows, size, index, leaf, checkpoint)
+        })
+        .await
+        .map_err(EvidenceError::Database)??;
+    Ok(RecordEvidence {
+        row,
+        original_root,
+        leaf,
+        index,
+        siblings,
+        bits,
+        checkpoint,
+        server_reports_valid,
+    })
+}
+
+/// Rebuild the record's path from the first `size` shard leaves, check it
+/// against the checkpoint's root, and verify it under this node's own key.
+/// CPU-only, so the caller runs it on the blocking pool.
+fn rebuild_and_verify(
+    rows: Vec<own_checkpoint::ShardLeaf>,
+    size: usize,
+    index: u64,
+    leaf: Hash32,
+    checkpoint: OwnCheckpointRow,
+) -> Result<(OwnCheckpointRow, Vec<Hash32>, Vec<u8>, bool), EvidenceError> {
     let leaves = own_checkpoint::tree_leaves(&rows[..size]).map_err(EvidenceError::Invalid)?;
     if leaves[index as usize] != leaf {
         return Err(EvidenceError::Invalid(
@@ -201,16 +232,7 @@ pub(crate) async fn evidence_for_row(
         )));
     }
     let server_reports_valid = verify_under_own_key(&checkpoint, &leaf, &siblings, &bits, index);
-    Ok(RecordEvidence {
-        row,
-        original_root,
-        leaf,
-        index,
-        siblings,
-        bits,
-        checkpoint,
-        server_reports_valid,
-    })
+    Ok((checkpoint, siblings, bits, server_reports_valid))
 }
 
 fn verify_under_own_key(
