@@ -24,6 +24,8 @@
 pub mod bundle_v4;
 /// ADR-0048 step 5: the SLH-DSA-signed V5 bundle.
 pub mod bundle_v5;
+// V8 audit P1: PDF parsing for the redaction routes runs on the blocking pool.
+mod cpu;
 mod describe;
 // ADR-0037: object-based redaction selection, staging, and commit flow
 // (`get_page_objects` / `stage_redaction` / `commit_redaction`).

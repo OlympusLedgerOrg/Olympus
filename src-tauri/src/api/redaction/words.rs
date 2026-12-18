@@ -138,19 +138,24 @@ pub(crate) async fn get_page_words(
 
     #[cfg(feature = "textrun-segmenter")]
     {
-        let mut page = crate::zk::pdf_word_boxes::page_word_boxes(&original, body.page_num)
-            .map_err(|e| {
+        // The word walk parses the page's content streams: blocking-pool work
+        // (V8 audit), like the object-mode routes.
+        let page_num = body.page_num;
+        let mut page = super::cpu::run_parse(move || {
+            crate::zk::pdf_word_boxes::page_word_boxes(&original, page_num).map_err(|e| {
                 err(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     &format!("could not read word geometry: {e}"),
                 )
-            })?
-            .ok_or_else(|| {
-                err(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "page_num does not exist or has no resolvable page geometry.",
-                )
-            })?;
+            })
+        })
+        .await?
+        .ok_or_else(|| {
+            err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "page_num does not exist or has no resolvable page geometry.",
+            )
+        })?;
 
         // Fail closed on an id the manifest does not commit. This walk is a
         // third reader of the segmenter's word order (after `extract` and

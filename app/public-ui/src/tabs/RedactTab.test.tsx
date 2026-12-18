@@ -253,6 +253,7 @@ describe("<RedactTab> (browser path)", () => {
           baseFont: null,
           typeName: "Page",
           placements: [],
+          placementsComplete: true,
         },
         {
           objId: 2,
@@ -267,6 +268,7 @@ describe("<RedactTab> (browser path)", () => {
           baseFont: null,
           typeName: null,
           placements: [{ page: 1, x: 0, y: 0, w: 612, h: 792 }],
+          placementsComplete: true,
         },
         {
           objId: 3,
@@ -281,6 +283,7 @@ describe("<RedactTab> (browser path)", () => {
           baseFont: "Helvetica",
           typeName: null,
           placements: [],
+          placementsComplete: true,
         },
       ],
     });
@@ -601,6 +604,7 @@ describe("RedactTab box selection", () => {
           baseFont: null,
           typeName: "XObject",
           placements: [{ page: 1, x: 50, y: 600, w: 200, h: 100 }],
+          placementsComplete: true,
         },
       ],
       ...over,

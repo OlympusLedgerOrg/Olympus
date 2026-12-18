@@ -287,14 +287,16 @@ pub(crate) fn stream_payload(span: &[u8]) -> Option<&[u8]> {
 ///
 /// Best-effort by design: image filters (`DCTDecode`, `CCITTFaxDecode`,
 /// `JPXDecode`) and multi-filter chains yield `None` rather than a guess.
-/// `cap` bounds the inflated size so a decompression bomb cannot blow memory —
-/// callers pass what they actually need to read.
+/// `cap` bounds the returned size, so a decompression bomb cannot blow memory —
+/// callers pass what they actually need to read. An unfiltered payload is cut
+/// at `cap` too: a page may list the same large stream many times, and a cap
+/// that only bounded inflation would let those copies add up unchecked.
 pub(crate) fn decoded_stream(span: &[u8], cap: u64) -> Option<Vec<u8>> {
     use std::io::Read as _;
 
     let raw = stream_payload(span)?;
     match name_after(dict_region(span), b"/Filter") {
-        None => Some(raw.to_vec()),
+        None => Some(raw[..raw.len().min(usize::try_from(cap).unwrap_or(usize::MAX))].to_vec()),
         Some(f) if f == "FlateDecode" || f == "Fl" => {
             let mut buf = Vec::new();
             flate2::read::ZlibDecoder::new(raw)

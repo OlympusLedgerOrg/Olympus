@@ -85,6 +85,11 @@ pub struct ObjectDescription {
     /// UI then falls back to the object checklist). An image painted more than
     /// once has one entry per paint.
     pub placements: Vec<Placement>,
+    /// `false` when the placement walk stopped before it placed everything (a
+    /// work budget, cap or guard; the same for every object of a document).
+    /// `placements` is then possibly partial, so a hit-test that finds nothing
+    /// under a box means "unknown", not "nothing committed is there".
+    pub placements_complete: bool,
 }
 
 /// Max characters of decoded text returned for a single `pdf-textrun` word.
@@ -382,7 +387,7 @@ pub(crate) fn describe_regions(regions: &BTreeMap<u32, &[u8]>) -> Vec<ObjectDesc
         .collect();
     // Where each object paints (ADR-0029 A.5-2). Computed once for the whole
     // document because a form XObject can be drawn from several pages.
-    let mut placements = compute_placements(regions, &dicts, &page_of);
+    let (mut placements, placements_complete) = compute_placements(regions, &dicts, &page_of);
 
     let mut out = Vec::with_capacity(regions.len());
     for (&obj_id, &span) in regions {
@@ -405,6 +410,7 @@ pub(crate) fn describe_regions(regions: &BTreeMap<u32, &[u8]>) -> Vec<ObjectDesc
             base_font: None,
             type_name: ty.clone(),
             placements: placements.remove(&obj_id).unwrap_or_default(),
+            placements_complete,
         };
 
         match (ty.as_deref(), subtype.as_deref()) {

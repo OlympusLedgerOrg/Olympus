@@ -25,6 +25,7 @@ use crate::zk::segment::apply_redaction_with_spans;
 
 use super::bundle_v4::{V4Error, V4Segment};
 use super::bundle_v5::{self, V5Bundle, V5Error};
+use super::cpu::run_parse;
 use super::manifest::{load_object_manifest, validate_redaction_selection, ManifestSelector};
 use super::types::{
     err, require_redact_scope, ApiError, RedactionRedactRequest, RedactionRedactResponse,
@@ -65,7 +66,7 @@ pub(crate) async fn redact_redaction(
 
     perform_redaction(
         &state,
-        &original,
+        original,
         &manifest,
         &redacted_set,
         &body.recipient_id,
@@ -83,7 +84,7 @@ pub(crate) async fn redact_redaction(
 /// non-total subset of `manifest`'s segments.
 pub(crate) async fn perform_redaction(
     state: &AppState,
-    original: &[u8],
+    original: Vec<u8>,
     manifest: &crate::zk::segment::SegmentManifest,
     redacted_set: &HashSet<u32>,
     recipient_id: &str,
@@ -96,25 +97,35 @@ pub(crate) async fn perform_redaction(
             "OLYMPUS_REDACTION_BLIND_SECRET unavailable — cannot issue object redactions.",
         )
     })?;
-    let signing_key = state.redaction_pq_key.as_deref().ok_or_else(|| {
+    let signing_key = state.redaction_pq_key.as_ref().ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
             "Redaction SLH-DSA signing key unavailable: provision OLYMPUS_REDACTION_PQ_KEY_FILE.",
         )
     })?;
 
-    let (artifact, bundle) = produce_bundle(
-        original,
-        manifest,
-        redacted_set,
-        recipient_id,
-        blind_secret,
-        signing_key,
-    )
-    .map_err(produce_err)?;
+    // Rebuilding the artifact re-parses the document and the bundle is
+    // SLH-DSA-signed: CPU work that runs on the blocking pool (V8 audit).
+    let content_hash = blake3::hash(&original).to_hex();
+    let blind_secret = zeroize::Zeroizing::new(*blind_secret);
+    let signing_key = std::sync::Arc::clone(signing_key);
+    let (task_manifest, task_set) = (manifest.clone(), redacted_set.clone());
+    let task_recipient = recipient_id.to_owned();
+    let (artifact, bundle) = run_parse(move || {
+        produce_bundle(
+            &original,
+            &task_manifest,
+            &task_set,
+            &task_recipient,
+            blind_secret.as_slice(),
+            &signing_key,
+        )
+        .map_err(produce_err)
+    })
+    .await?;
 
     tracing::info!(
-        content_hash = %blake3::hash(original).to_hex(),
+        content_hash = %content_hash,
         recipient_id = %recipient_id.trim(),
         format = %manifest.format.as_tag(),
         segment_count = bundle.segment_count,
@@ -271,8 +282,14 @@ mod tests {
         state.redaction_blind_secret = Some(std::sync::Arc::new(zeroize::Zeroizing::new([2; 32])));
         let original = b"hide this\nkeep this\n";
         let manifest = crate::zk::segment::segment_document(original, &[2; 32]).unwrap();
-        let refusal =
-            perform_redaction(&state, original, &manifest, &HashSet::from([0]), "1").await;
+        let refusal = perform_redaction(
+            &state,
+            original.to_vec(),
+            &manifest,
+            &HashSet::from([0]),
+            "1",
+        )
+        .await;
         let Err((status, body)) = refusal else {
             panic!("redaction must refuse without the dedicated V5 issuer");
         };

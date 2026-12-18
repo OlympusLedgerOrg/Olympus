@@ -90,6 +90,12 @@ pub enum RedactionError {
     ManifestUpdateConflict,
     #[error("invalid object selection")]
     InvalidObjectSelection,
+    /// A selected object was not placed on the page, but the placement walk
+    /// stopped early for this document, so "not on this page" cannot be
+    /// decided. `/redaction/redact` takes object ids and needs no page
+    /// geometry, so it is the way to finish.
+    #[error("page geometry is incomplete for this document; redact by object id instead")]
+    PageGeometryIncomplete,
     #[error("invalid object geometry for {object_id}")]
     InvalidObjectGeometry { object_id: String },
 }
