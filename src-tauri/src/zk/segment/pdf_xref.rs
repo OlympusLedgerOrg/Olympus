@@ -543,6 +543,95 @@ fn undo_png_predictor(data: &[u8], columns: usize) -> Result<Vec<u8>, SegmentErr
     Ok(out)
 }
 
+/// Most cross-reference sections one `/Prev` chain may hold (V8 audit). Each
+/// incremental update adds one section, so real files stay far below this.
+const MAX_XREF_SECTIONS: usize = 1024;
+
+/// Largest cross-reference stream dictionary the walker reads (V8 audit). Real
+/// ones are a few hundred bytes; the cap keeps an unterminated `<<` from
+/// costing a scan to the end of the file on every hop of a `/Prev` chain.
+const MAX_XREF_DICT_BYTES: usize = 64 * 1024;
+
+/// Byte positions of one cross-reference stream object.
+struct XrefStreamFrame {
+    id: u32,
+    generation: u16,
+    /// Dictionary contents, between (and excluding) `<<` and `>>`.
+    dict: (usize, usize),
+    /// Stream payload, exactly `/Length` bytes.
+    payload: (usize, usize),
+    /// First byte after the `endstream` keyword.
+    end: usize,
+}
+
+/// Frame the cross-reference stream object at `off` without searching the
+/// file (V8 audit, xref `/Prev` chain). The old walk looked for `stream` and
+/// `endstream` from each section to the end of the file, so a chain of small
+/// sections sharing one distant stream cost O(file size) per hop and
+/// O(file size²) in all.
+///
+/// Every position is now fixed by the object itself: the `N G obj` header is
+/// at `off`, the dictionary opens right after it and closes within
+/// [`MAX_XREF_DICT_BYTES`], the `stream` keyword follows the dictionary, the
+/// payload is exactly the direct `/Length` bytes (PDF 32000-1 §7.5.8.2 keeps
+/// cross-reference stream dictionary values direct), and `endstream` follows
+/// the payload after optional whitespace. Anything else is malformed, which
+/// routes the document to the chunk fallback.
+fn xref_stream_frame(b: &[u8], off: usize) -> Result<XrefStreamFrame, SegmentError> {
+    let (id, after_id) =
+        read_uint(b, off).ok_or_else(|| malformed("xref stream: no object header"))?;
+    let (generation, after_generation) =
+        read_uint(b, after_id).ok_or_else(|| malformed("xref stream object has no generation"))?;
+    let kw = dict_skip_ws_comments(b, after_generation);
+    if b.get(kw..kw + 3) != Some(b"obj".as_slice()) {
+        return Err(malformed("xref stream: no `obj` keyword"));
+    }
+    let open = dict_skip_ws_comments(b, kw + 3);
+    if b.get(open..open + 2) != Some(b"<<".as_slice()) {
+        return Err(malformed("xref stream: object is not a dictionary"));
+    }
+    let window = &b[..b.len().min(open.saturating_add(MAX_XREF_DICT_BYTES))];
+    let (ds, de) = dict_slice(window, open)
+        .ok_or_else(|| malformed("xref stream: dictionary unterminated or too large"))?;
+    let length = dict_outer_uint(&b[ds..de], b"Length")?
+        .ok_or_else(|| malformed("xref stream: no direct /Length"))?;
+
+    let stream_kw = dict_skip_ws_comments(b, de + 2);
+    if b.get(stream_kw..stream_kw + 6) != Some(b"stream".as_slice()) {
+        return Err(malformed(
+            "xref stream: `stream` does not follow the dictionary",
+        ));
+    }
+    // Skip the single EOL after `stream` (CRLF or LF).
+    let mut payload_start = stream_kw + b"stream".len();
+    if b.get(payload_start) == Some(&b'\r') {
+        payload_start += 1;
+    }
+    if b.get(payload_start) == Some(&b'\n') {
+        payload_start += 1;
+    }
+    let payload_end = payload_start
+        .checked_add(checked_usize(length, "xref stream /Length")?)
+        .filter(|&end| end <= b.len())
+        .ok_or_else(|| malformed("xref stream: /Length runs past the end of the file"))?;
+    let mut endstream = payload_end;
+    while endstream < b.len() && is_ws(b[endstream]) {
+        endstream += 1;
+    }
+    if b.get(endstream..endstream + 9) != Some(b"endstream".as_slice()) {
+        return Err(malformed(
+            "xref stream: `endstream` does not follow the /Length bytes",
+        ));
+    }
+    Ok(XrefStreamFrame {
+        id: checked_u32(id, "xref stream object id")?,
+        generation: checked_u16(generation, "xref stream object generation")?,
+        dict: (ds, de),
+        payload: (payload_start, payload_end),
+        end: endstream + b"endstream".len(),
+    })
+}
+
 /// Parse the cross-reference stream whose indirect object header is at
 /// `header_off`. Records in-use entries; follows `/Prev` (xref streams only).
 /// `remaining` is the shared cumulative inflate budget (audit A1-02): each
@@ -569,24 +658,31 @@ fn parse_xref_stream(
     let entry_cap = MAX_REDACTION_SEGMENTS * 16;
     let mut next = Some(header_off);
     let mut visited: HashSet<usize> = HashSet::new();
+    // Bytes the chain's sections span in total. Sections of a real file are
+    // disjoint, so this never exceeds the file; sections that overlap to
+    // re-read the same bytes run out of it (V8 audit).
+    let mut chain_bytes = 0usize;
 
     while let Some(off) = next {
         if !visited.insert(off) {
             break; // /Prev cycle guard
         }
+        if visited.len() > MAX_XREF_SECTIONS {
+            return Err(malformed(format!(
+                "xref /Prev chain longer than {MAX_XREF_SECTIONS} sections"
+            )));
+        }
         if off >= b.len() {
             return Err(malformed("xref offset past end of file"));
         }
-        // The xref-stream object is structural, not content — record its obj id.
-        if let Some((xn, after_id)) = read_uint(b, off) {
-            let (generation, _) = read_uint(b, after_id)
-                .ok_or_else(|| malformed("xref stream object has no generation"))?;
-            container_ids.insert((
-                checked_u32(xn, "xref stream object id")?,
-                checked_u16(generation, "xref stream object generation")?,
-            ));
+        let frame = xref_stream_frame(b, off)?;
+        chain_bytes = chain_bytes.saturating_add(frame.end - off);
+        if chain_bytes > b.len() {
+            return Err(malformed("xref sections overlap"));
         }
-        let (ds, de) = dict_slice(b, off).ok_or_else(|| malformed("xref stream: no dict"))?;
+        // The xref-stream object is structural, not content — record its obj id.
+        container_ids.insert((frame.id, frame.generation));
+        let (ds, de) = frame.dict;
         let dict = &b[ds..de];
         // Encrypted input cannot be segmented soundly by byte rules: object
         // bodies are ciphertext, so committing/redacting them as plaintext
@@ -615,23 +711,8 @@ fn parse_xref_stream(
             root_ref = dict_outer_ref(dict, b"Root")?;
         }
 
-        // The stream payload: from after `stream` + EOL up to `endstream`.
-        let s_kw = find(&b[de..], b"stream")
-            .ok_or_else(|| malformed("xref stream: no `stream`"))?
-            + de
-            + b"stream".len();
-        // Skip the single EOL after `stream` (CRLF or LF).
-        let mut payload_start = s_kw;
-        if b.get(payload_start) == Some(&b'\r') {
-            payload_start += 1;
-        }
-        if b.get(payload_start) == Some(&b'\n') {
-            payload_start += 1;
-        }
-        let es = find(&b[payload_start..], b"endstream")
-            .ok_or_else(|| malformed("xref stream: no `endstream`"))?
-            + payload_start;
-        let raw = &b[payload_start..es];
+        let (payload_start, payload_end) = frame.payload;
+        let raw = &b[payload_start..payload_end];
         let mut decoded = inflate_within(raw, remaining)?;
         if let Some(pred) = dict_int(dict, b"/Predictor").filter(|&p| p >= 10) {
             let _ = pred;
@@ -1779,12 +1860,145 @@ mod tests {
     #[test]
     fn xref_oversized_w_width_is_rejected() {
         // /W field width > 8 would overflow `row` and OOB-slice; reject it.
-        let obj = b"0 0 obj\n<< /Type /XRef /W [99 1 1] /Size 1 >>\nstream\n\nendstream\nendobj\n";
+        let obj = b"0 0 obj\n<< /Type /XRef /W [99 1 1] /Size 1 /Length 0 >>\nstream\n\nendstream\nendobj\n";
         let mut remaining = MAX_INFLATE;
         assert!(matches!(
             parse_xref_stream(obj, 0, &mut remaining),
             Err(SegmentError::Malformed { .. })
         ));
+    }
+
+    fn malformed_detail(result: Result<XrefStream, SegmentError>) -> String {
+        match result {
+            Err(SegmentError::Malformed { detail, .. }) => detail,
+            Err(other) => panic!("expected Malformed, got {other:?}"),
+            Ok(_) => panic!("expected Malformed, got Ok"),
+        }
+    }
+
+    /// Append cross-reference stream object `id` at the end of `buf` with one
+    /// type-1 row per `(object id, offset)`, and return its offset.
+    fn push_xref_section(
+        buf: &mut Vec<u8>,
+        id: u32,
+        rows: &[(u32, u32)],
+        prev: Option<usize>,
+    ) -> usize {
+        let off = buf.len();
+        let mut data = Vec::new();
+        let mut index = String::new();
+        for &(obj, offset) in rows {
+            data.push(1u8);
+            data.extend_from_slice(&offset.to_be_bytes());
+            data.extend_from_slice(&0u16.to_be_bytes());
+            index.push_str(&format!("{obj} 1 "));
+        }
+        let compressed = zlib(&data);
+        let prev = prev.map(|p| format!(" /Prev {p}")).unwrap_or_default();
+        buf.extend_from_slice(
+            format!(
+                "{id} 0 obj\n<< /Type /XRef /Size {} /W [1 4 2] /Index [{index}] \
+                 /Root 1 0 R{prev} /Length {} /Filter /FlateDecode >>\nstream\n",
+                id + 1,
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        buf.extend_from_slice(&compressed);
+        buf.extend_from_slice(b"\nendstream\nendobj\n");
+        off
+    }
+
+    /// A catalog at offset 9 and `sections` xref streams chained by /Prev.
+    /// Returns the file and the newest section's offset.
+    fn xref_chain(sections: u32) -> (Vec<u8>, usize) {
+        let mut buf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        let mut prev = None;
+        for i in 0..sections {
+            let id = i + 2;
+            let off = buf.len() as u32;
+            let rows: Vec<(u32, u32)> = if i == 0 {
+                vec![(1, 9), (id, off)]
+            } else {
+                vec![(id, off)]
+            };
+            prev = Some(push_xref_section(&mut buf, id, &rows, prev));
+        }
+        (buf, prev.expect("at least one section"))
+    }
+
+    /// V8 audit: an incremental /Prev chain still parses, newest section first.
+    #[test]
+    fn xref_prev_chain_parses_with_newest_entry_first() {
+        let mut buf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        let a = buf.len();
+        push_xref_section(&mut buf, 2, &[(1, 9), (2, a as u32)], None);
+        let b_off = buf.len();
+        push_xref_section(&mut buf, 3, &[(1, 77), (3, b_off as u32)], Some(a));
+        let mut remaining = MAX_INFLATE;
+        let xref = parse_xref_stream(&buf, b_off, &mut remaining).expect("valid chain");
+        assert!(matches!(
+            xref.entries.get(&1),
+            Some(XrefEntry::Direct { offset: 77, .. })
+        ));
+        assert!(xref.container_ids.contains(&(2, 0)));
+        assert!(xref.container_ids.contains(&(3, 0)));
+    }
+
+    /// V8 audit: the chain is capped at MAX_XREF_SECTIONS sections.
+    #[test]
+    fn xref_prev_chain_is_capped() {
+        let (buf, newest) = xref_chain(MAX_XREF_SECTIONS as u32);
+        let mut remaining = MAX_INFLATE;
+        assert!(parse_xref_stream(&buf, newest, &mut remaining).is_ok());
+
+        let (buf, newest) = xref_chain(MAX_XREF_SECTIONS as u32 + 1);
+        let mut remaining = MAX_INFLATE;
+        let detail = malformed_detail(parse_xref_stream(&buf, newest, &mut remaining));
+        assert!(detail.contains("longer than"), "{detail}");
+    }
+
+    /// V8 audit: each section is framed by its own bytes. The old walk searched
+    /// for `stream` and `endstream` to the end of the file, so a chain of small
+    /// dictionaries sharing one distant stream took time quadratic in the file
+    /// size. Each of these shapes is now refused without a search.
+    #[test]
+    fn xref_stream_is_framed_without_searching_the_file() {
+        let cases: [(&[u8], &str); 5] = [
+            (
+                b"7 0 obj\n<< /Type /XRef /Size 1 /W [1 1 1] /Length 3 >>\n%%pad\n\
+                  8 0 obj\nstream\nabc\nendstream\n",
+                "`stream` does not follow",
+            ),
+            (
+                b"7 0 obj\n<< /Type /XRef /Size 1 /W [1 1 1] /Length 5 0 R >>\nstream\nabc\nendstream\n",
+                "integer is malformed",
+            ),
+            (
+                b"7 0 obj\n<< /Type /XRef /Size 1 /W [1 1 1] >>\nstream\nabc\nendstream\n",
+                "no direct /Length",
+            ),
+            (
+                b"7 0 obj\n<< /Type /XRef /Size 1 /W [1 1 1] /Length 999 >>\nstream\nabc\nendstream\n",
+                "past the end",
+            ),
+            (
+                b"7 0 obj\n<< /Type /XRef /Size 1 /W [1 1 1] /Length 1 >>\nstream\nabc\nendstream\n",
+                "`endstream` does not follow",
+            ),
+        ];
+        for (obj, want) in cases {
+            let mut remaining = MAX_INFLATE;
+            let detail = malformed_detail(parse_xref_stream(obj, 0, &mut remaining));
+            assert!(detail.contains(want), "{want:?} not in {detail:?}");
+        }
+
+        // An unterminated dictionary stops at the cap, not the end of the file.
+        let mut obj = b"7 0 obj\n<< /Type /XRef ".to_vec();
+        obj.resize(MAX_XREF_DICT_BYTES * 4, b' ');
+        let mut remaining = MAX_INFLATE;
+        let detail = malformed_detail(parse_xref_stream(&obj, 0, &mut remaining));
+        assert!(detail.contains("too large"), "{detail}");
     }
 
     #[test]
