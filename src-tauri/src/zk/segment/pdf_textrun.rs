@@ -58,6 +58,13 @@
 //!     width means committing an adjustment slot per word at ingest, i.e. a
 //!     versioned format change; see
 //!     `docs/rfcs/0000-width-preserving-redaction.md`.
+//!   * **Copies outside the word leaves are refused, not hidden.** A redacted
+//!     word that is also readable in a `/ActualText` or `/Alt` entry, document
+//!     metadata, an annotation or another object's strings would survive in the
+//!     artifact, so `apply_redaction_with_spans` refuses the redaction (V8
+//!     audit; see `pdf_textrun_leaks.rs`). The person redacting commits at
+//!     object granularity instead, where the object holding the copy can be
+//!     hidden.
 //!   * PDF-string escaping at word boundaries and CID/Type0 fonts are untested.
 //!     A document whose text does not tokenize yields no words, and `extract`
 //!     refuses so the caller falls back to the object scheme.
@@ -80,6 +87,9 @@ use crate::zk::pdf_syntax::dict_region;
 use crate::zk::segment::pdf_xref::{
     extract_root_ref, logical_objects, rebuild_traditional_with_spans,
 };
+#[path = "pdf_textrun_leaks.rs"]
+mod leaks;
+
 use crate::zk::segment::{
     variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_INFLATE, MAX_REDACTION_SEGMENTS,
@@ -924,10 +934,25 @@ impl Segmenter for PdfTextRunSegmenter {
         // placeholder token; record EVERY word's (obj_id, generation, offset
         // within the new object body) — revealed words at their own bytes,
         // redacted words at the placeholder's bytes (`reemit`).
+        let objs = content_objects(&bodies, &mut remaining);
+
+        // Refuse when a redacted word stays readable somewhere no word leaf
+        // covers, such as a marked-content `/ActualText` (V8 audit). The
+        // artifact copies those bytes verbatim, so hiding only the shown glyphs
+        // would hand back the text the redactor meant to remove.
+        let leaks = leaks::redacted_text_leaks(&objs, &bodies, &redacted, &mut remaining);
+        if let Some(first) = leaks.first() {
+            return Err(SegmentError::RedactedTextElsewhere {
+                id: first.segment_id,
+                object: first.object_id,
+                count: leaks.len(),
+            });
+        }
+
         let mut new_bodies = bodies.clone();
         let mut word_pos: BTreeMap<u32, (u32, u16, usize, usize)> = BTreeMap::new();
         let mut gidx = 0u32;
-        for co in content_objects(&bodies, &mut remaining) {
+        for co in objs {
             let base = gidx;
             let local_redacted: HashSet<usize> = (0..co.words.len())
                 .filter(|li| redacted.contains(&(base + *li as u32)))
