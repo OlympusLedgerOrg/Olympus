@@ -84,7 +84,9 @@ Levels are cumulative:
 
 - Level 1 verifies `SHA256SUMS` and works offline.
 - Level 2 also verifies GitHub artifact attestations with `gh`.
-- Level 3 also requires CycloneDX SBOM JSON files and verifies attestations.
+- Level 3 also requires both CycloneDX SBOMs, verifies their provenance as
+  attestation subjects, and verifies each installer's CycloneDX SBOM
+  attestations with predicates matching the downloaded SBOM documents.
 - Level 4 also runs the deployment-specific Olympus commitment check named by
   `OLYMPUS_RELEASE_PROOF_CMD`.
 

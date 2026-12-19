@@ -89,9 +89,60 @@ foreach ($line in Get-Content -LiteralPath $Checksums) {
 Write-Host "level 1 ok: checksums verified"
 
 function Get-ArtifactFiles {
+    # SHA256SUMS is the only staged file that is not itself an attestation
+    # subject. The SBOMs are provenance subjects and must not be excluded.
     $resolved |
-        Where-Object { $_.Path -notmatch '(^|[\\/])(SHA256SUMS|.*\.cdx\.json)$' } |
+        Where-Object { $_.Path -notmatch '(^|[\\/])SHA256SUMS$' } |
         Select-Object -ExpandProperty Path -Unique
+}
+
+function Get-InstallerFiles {
+    Get-ArtifactFiles |
+        Where-Object { $_ -notmatch '(^|[\\/])(RELEASE_ASSETS\.json|.*\.cdx\.json)$' }
+}
+
+function ConvertTo-CanonicalJson {
+    param($Value)
+    if ($null -eq $Value) { return "null" }
+    if ($Value -is [System.Array]) {
+        return "[" + (($Value | ForEach-Object { ConvertTo-CanonicalJson $_ }) -join ",") + "]"
+    }
+    if ($Value -is [pscustomobject]) {
+        $parts = foreach ($property in $Value.PSObject.Properties | Sort-Object Name) {
+            (ConvertTo-Json $property.Name -Compress) + ":" +
+                (ConvertTo-CanonicalJson $property.Value)
+        }
+        return "{" + ($parts -join ",") + "}"
+    }
+    return ConvertTo-Json $Value -Compress
+}
+
+function Verify-SbomAttestations {
+    param([string[]]$SbomFiles)
+    $expected = @{}
+    foreach ($sbomFile in $SbomFiles) {
+        $sbom = Get-Content -LiteralPath $sbomFile -Raw | ConvertFrom-Json
+        $expected[(ConvertTo-CanonicalJson $sbom)] = $sbomFile
+    }
+    foreach ($artifact in Get-InstallerFiles) {
+        # gh defaults to SLSA provenance; CycloneDX needs its predicate type.
+        $json = gh attestation verify $artifact --repo $Repo --cert-identity-regex $CertIdentityRegex @SourceRefArgs --deny-self-hosted-runners --predicate-type "https://cyclonedx.org/bom" --format json
+        if ($LASTEXITCODE -ne 0) {
+            throw "GitHub SBOM attestation verification failed for $artifact"
+        }
+        $predicates = @{}
+        foreach ($entry in @($json | ConvertFrom-Json)) {
+            $predicate = $entry.verificationResult.statement.predicate
+            if ($null -ne $predicate) {
+                $predicates[(ConvertTo-CanonicalJson $predicate)] = $true
+            }
+        }
+        foreach ($canonical in $expected.Keys) {
+            if (-not $predicates.ContainsKey($canonical)) {
+                throw "No verified CycloneDX attestation predicate matches $($expected[$canonical]) for $artifact"
+            }
+        }
+    }
 }
 
 function Verify-Attestations {
@@ -112,15 +163,22 @@ if ([int]$Level -ge 2) {
 }
 
 if ([int]$Level -ge 3) {
-    $sboms = Get-ChildItem -Recurse -File -Filter "*.cdx.json"
-    if ($sboms.Count -eq 0) {
-        throw "Level 3 requires at least one CycloneDX SBOM (*.cdx.json)"
+    $sbomFiles = @()
+    foreach ($sbomName in @("olympus-desktop.cdx.json", "public-ui.cdx.json")) {
+        $sbomPath = Get-ArtifactFiles |
+            Where-Object { [System.IO.Path]::GetFileName($_) -eq $sbomName } |
+            Select-Object -First 1
+        if ([string]::IsNullOrEmpty($sbomPath)) {
+            throw "Level 3 requires the checksummed CycloneDX SBOM $sbomName"
+        }
+        $sbom = Get-Content -LiteralPath $sbomPath -Raw | ConvertFrom-Json
+        if ($sbom.bomFormat -ne "CycloneDX") {
+            throw "Level 3 SBOM is not CycloneDX JSON: $sbomPath"
+        }
+        $sbomFiles += $sbomPath
     }
-    foreach ($sbom in $sboms) {
-        $null = Get-Content -LiteralPath $sbom.FullName -Raw | ConvertFrom-Json
-    }
-    Verify-Attestations
-    Write-Host "level 3 ok: SBOM JSON present and attestations verified"
+    Verify-SbomAttestations $sbomFiles
+    Write-Host "level 3 ok: SBOM provenance and CycloneDX attestations verified"
 }
 
 if ([int]$Level -ge 4) {
