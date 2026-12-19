@@ -264,9 +264,49 @@ function requireU64String(value, name) {
   return BigInt(value);
 }
 
+/**
+ * Refuse values JSON text cannot represent, anywhere in the bundle.
+ *
+ * `parseBundleJson` refuses lone-surrogate escapes and non-finite
+ * numbers before any schema classification, so a superseded bundle
+ * carrying one is MALFORMED, never UNANCHORED by name. A caller who
+ * hands `verifyBundle` an already-parsed object bypasses that text
+ * parser, so the same refusal runs here: the verdict must not depend
+ * on which entry point the bundle arrived through. Cycles and
+ * nesting past the text parser's depth cap are malformed for the
+ * same reason — no JSON text encodes them.
+ */
+function rejectUnrepresentable(value, depth = 0, ancestors = new Set()) {
+  if (depth > 128) malformed("bundle JSON nesting too deep");
+  if (typeof value === "string") {
+    // In Unicode mode a valid pair is one code point outside this range.
+    if (/[\uD800-\uDFFF]/u.test(value)) {
+      malformed("bundle JSON contains a lone-surrogate string escape");
+    }
+    return;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) malformed("bundle JSON number is not finite");
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  if (ancestors.has(value)) malformed("bundle JSON contains a cycle");
+  ancestors.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) rejectUnrepresentable(item, depth + 1, ancestors);
+  } else {
+    for (const [key, item] of Object.entries(value)) {
+      rejectUnrepresentable(key, depth + 1, ancestors);
+      rejectUnrepresentable(item, depth + 1, ancestors);
+    }
+  }
+  ancestors.delete(value);
+}
+
 /** Check the encoding of every field and return the parsed values. */
 function parseBundle(bundle) {
   if (typeof bundle !== "object" || bundle === null) malformed("bundle must be a JSON object");
+  rejectUnrepresentable(bundle);
   const schema = bundle.schema;
   const old = typeof schema === "string" && /^olympus-checkpoint-bundle\/v([1-5])$/.exec(schema);
   if (old) {
