@@ -2,7 +2,7 @@
 # Verify Olympus release artifacts in layered mode:
 #   level 1: local SHA256SUMS only
 #   level 2: GitHub artifact provenance attestations
-#   level 3: SBOM presence/JSON checks plus GitHub attestation verification
+#   level 3: SBOM provenance plus CycloneDX SBOM attestation verification
 #   level 4: caller-provided Olympus commitment check
 #
 # Attestations are pinned to the workflow that signs the channel's builds and
@@ -28,7 +28,7 @@ Usage: scripts/verify-release.sh [--dir DIR] [--repo OWNER/REPO] [--level 1|2|3|
 Levels:
   1  Verify SHA256SUMS locally. This is fully offline.
   2  Also verify GitHub artifact provenance attestations with gh.
-  3  Also require CycloneDX SBOM JSON files and verify attestations with gh.
+  3  Also require both CycloneDX SBOMs and verify their attestations with gh.
   4  Also run OLYMPUS_RELEASE_PROOF_CMD, if configured.
 
 Levels 2 and 3 accept an attestation only when its signing certificate names
@@ -148,6 +148,55 @@ verify_attestations() {
   done < <(artifact_files)
 }
 
+# `gh attestation verify` defaults to the SLSA provenance predicate. The
+# CycloneDX SBOM attestations therefore need an explicit predicate type, and
+# their predicates must be the SBOM documents in this download — not merely
+# some SBOM the workflow once attested for the same installer.
+verify_sbom_attestations() {
+  local sbom_files=("$@")
+  while IFS= read -r artifact; do
+    [ -n "$artifact" ] || continue
+    local attestation_json
+    attestation_json="$(
+      gh attestation verify "$artifact" \
+        --repo "$REPO" \
+        --cert-identity-regex "$CERT_IDENTITY_RE" \
+        ${SOURCE_REF_ARGS[@]+"${SOURCE_REF_ARGS[@]}"} \
+        --deny-self-hosted-runners \
+        --predicate-type "https://cyclonedx.org/bom" \
+        --format json
+    )"
+    printf '%s' "$attestation_json" | node -e '
+      const fs = require("fs");
+      const canonical = (value) => {
+        if (Array.isArray(value)) return value.map(canonical);
+        if (value && typeof value === "object") {
+          return Object.fromEntries(
+            Object.keys(value).sort().map((key) => [key, canonical(value[key])]),
+          );
+        }
+        return value;
+      };
+      const encode = (value) => JSON.stringify(canonical(value));
+      const verified = JSON.parse(fs.readFileSync(0, "utf8"));
+      const predicates = new Set(
+        verified.map((entry) =>
+          encode(entry?.verificationResult?.statement?.predicate),
+        ),
+      );
+      for (const sbomPath of process.argv.slice(1)) {
+        const sbom = JSON.parse(fs.readFileSync(sbomPath, "utf8"));
+        if (!predicates.has(encode(sbom))) {
+          console.error(
+            `no verified CycloneDX attestation predicate matches ${sbomPath}`,
+          );
+          process.exit(1);
+        }
+      }
+    ' "${sbom_files[@]}"
+  done < <(installer_files)
+}
+
 cd "$DIR"
 
 if [ -z "$CHECKSUM_FILE" ]; then
@@ -187,9 +236,16 @@ sha256sum -c "$tmp"
 echo "level 1 ok: checksums verified"
 
 artifact_files() {
+  # SHA256SUMS is the only staged file that is not itself an attestation
+  # subject. In particular, the SBOMs are provenance subjects: excluding
+  # them would let a replaced SBOM pass on the installers' attestations.
   sed -E 's/^[0-9a-fA-F]{64}  //' "$tmp" \
-    | grep -Ev '(^|/)(SHA256SUMS|.*\.cdx\.json)$' \
+    | grep -Ev '(^|/)SHA256SUMS$' \
     | sort -u
+}
+
+installer_files() {
+  artifact_files | grep -Ev '(^|/)(RELEASE_ASSETS\.json|.*\.cdx\.json)$'
 }
 
 if [ "$LEVEL" -ge 2 ]; then
@@ -202,17 +258,24 @@ if [ "$LEVEL" -ge 2 ]; then
 fi
 
 if [ "$LEVEL" -ge 3 ]; then
-  sbom_count="$(find . -type f -name '*.cdx.json' | wc -l | tr -d ' ')"
-  if [ "$sbom_count" = "0" ]; then
-    echo "level 3 requires at least one CycloneDX SBOM (*.cdx.json)" >&2
-    exit 1
-  fi
-  while IFS= read -r sbom; do
-    [ -n "$sbom" ] || continue
-    node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$sbom"
-  done < <(find . -type f -name '*.cdx.json' | sort)
-  verify_attestations
-  echo "level 3 ok: SBOM JSON present and attestations verified"
+  sbom_files=()
+  for sbom_name in olympus-desktop.cdx.json public-ui.cdx.json; do
+    sbom_path="$(artifact_files | grep -E "(^|/)${sbom_name}$" | head -n 1 || true)"
+    if [ -z "$sbom_path" ]; then
+      echo "level 3 requires the checksummed CycloneDX SBOM $sbom_name" >&2
+      exit 1
+    fi
+    node -e '
+      const sbom = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      if (sbom.bomFormat !== "CycloneDX") process.exit(1);
+    ' "$sbom_path" || {
+      echo "level 3 SBOM is not CycloneDX JSON: $sbom_path" >&2
+      exit 1
+    }
+    sbom_files+=("$sbom_path")
+  done
+  verify_sbom_attestations "${sbom_files[@]}"
+  echo "level 3 ok: SBOM provenance and CycloneDX attestations verified"
 fi
 
 if [ "$LEVEL" -ge 4 ]; then
