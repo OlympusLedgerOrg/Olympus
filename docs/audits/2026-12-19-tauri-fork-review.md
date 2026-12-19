@@ -166,7 +166,9 @@ pass `cargo vet` without any audit. (This review read the config; it did not
 run `cargo vet`.) The launch check "`cargo vet` clean, or
 each ignore carries a dated reachability note" is met on paper only.
 
-Fix: add `[policy.<crate>]` entries for the ten fork crates. Either set
+Fix: add `[policy.<crate>]` entries for all eleven packages `Cargo.lock`
+resolves from the fork: the eight Tauri crates, `tao`, `wry`, and `tao-macros`
+(pulled in by the fork's `tao`, not patched directly). Either set
 `audit-as-crates-io = true` and record delta audits from the crates.io base to
 `<version>@git:4be4382de0260ea320d80d911bb113f1dca00eff` that cite this
 review, or set it to `false` with a dated note that points here. Drop the stale
@@ -250,16 +252,31 @@ fork as "~82 commits ahead" (August).
 ## 7. How this was done
 
 ```bash
-git clone --bare --filter=blob:none https://github.com/OlympusLedgerOrg/tauri
-git fetch upstream dev        # tauri-apps/tauri
-git rev-list --left-right --count dev...upstream/dev      # 106  54
-git diff --stat $(git merge-base dev upstream/dev) dev
-git log dev..upstream/dev
-# ports vs upstream releases, ignoring line endings
-diff -ru --strip-trailing-cr wry@wry-v0.58.2 ports/wry
-diff -ru --strip-trailing-cr tao@tao-v0.38.0 ports/tao
-git log wry-v0.56.0..HEAD -- src/webkitgtk      # tauri-apps/wry
-git log tao-v0.36.0..HEAD -- src/platform_impl/linux   # tauri-apps/tao
-# Olympus side
-grep OlympusLedgerOrg/tauri Cargo.toml Cargo.lock deny.toml
+mkdir review && cd review
+
+# The fork, with upstream Tauri added as a second remote
+git clone --bare --filter=blob:none https://github.com/OlympusLedgerOrg/tauri fork.git
+git -C fork.git remote add upstream https://github.com/tauri-apps/tauri
+git -C fork.git fetch --filter=blob:none upstream dev:refs/remotes/upstream/dev
+git -C fork.git rev-list --left-right --count dev...upstream/dev      # 106  54
+MB=$(git -C fork.git merge-base dev upstream/dev)                      # 74ff201f
+git -C fork.git diff --stat "$MB" dev
+git -C fork.git log --format='%h %cs %s' dev..upstream/dev
+git -C fork.git worktree add ../fork-dev dev
+
+# Upstream wry and tao release trees, to compare with ports/
+git clone --bare --filter=blob:none https://github.com/tauri-apps/wry up-wry.git
+git clone --bare --filter=blob:none https://github.com/tauri-apps/tao up-tao.git
+mkdir wry-tag tao-tag
+git -C up-wry.git archive wry-v0.58.2 | tar -x -C wry-tag
+git -C up-tao.git archive tao-v0.38.0 | tar -x -C tao-tag
+diff -ru --strip-trailing-cr wry-tag fork-dev/ports/wry
+diff -ru --strip-trailing-cr tao-tag fork-dev/ports/tao
+
+# Upstream Linux fixes since the versions the ports were forward-ported from
+git -C up-wry.git log --format='%h %cs %s' wry-v0.56.0..HEAD -- src/webkitgtk src/lib.rs
+git -C up-tao.git log --format='%h %cs %s' tao-v0.36.0..HEAD -- src/platform_impl/linux src/platform/unix.rs
+
+# Olympus side, from the repository root
+grep -n 'OlympusLedgerOrg/tauri' Cargo.toml Cargo.lock deny.toml
 ```
