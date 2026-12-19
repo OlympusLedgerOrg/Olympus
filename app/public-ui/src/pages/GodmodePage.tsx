@@ -38,5 +38,5 @@ export default function GodmodePage() {
       </section>
     );
   }
-  return <LiveConsole apiKey={apiKey} />;
+  return <LiveConsole key={apiKey} apiKey={apiKey} />;
 }

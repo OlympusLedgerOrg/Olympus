@@ -43,6 +43,8 @@ const polled = {
   networkMode: "always",
   refetchOnWindowFocus: false,
   retry: false,
+  // Drop readings on leaving the page: the next visitor may be another session.
+  gcTime: 0,
 } as const;
 
 function useNow(stepMs: number): number {
@@ -61,10 +63,15 @@ export interface NodeConsole {
   refresh: () => void;
 }
 
-/** `apiKey` is the signed-in session key; the server decides what it may read. */
+/**
+ * `apiKey` is the signed-in session key; the server decides what it may read.
+ * Remount to change it: readings belong to one mount, so no session sees
+ * another's, and the key itself never enters the query cache.
+ */
 export function useNodeConsole(apiKey: string): NodeConsole {
   const client = useQueryClient();
   const tick = useNow(1_000);
+  const [visit] = useState(() => crypto.randomUUID());
 
   const pulse = useQuery({
     queryKey: PULSE_KEY,
@@ -83,67 +90,72 @@ export function useNodeConsole(apiKey: string): NodeConsole {
 
   const smt = useQuery({
     ...polled,
-    queryKey: [ROOT, "smt"],
+    queryKey: [ROOT, visit, "smt"],
     queryFn: () => getSmtStats(apiKey),
   });
   const shards = useQuery({
     ...polled,
-    queryKey: [ROOT, "shards"],
+    queryKey: [ROOT, visit, "shards"],
     queryFn: () => getShards(apiKey),
   });
   const anchors = useQuery({
     ...polled,
-    queryKey: [ROOT, "anchors"],
+    queryKey: [ROOT, visit, "anchors"],
     queryFn: () => getAnchorReceipts(apiKey),
   });
   const accounts = useQuery({
     ...polled,
-    queryKey: [ROOT, "accounts"],
+    queryKey: [ROOT, visit, "accounts"],
     queryFn: () => getAccountCounts(apiKey),
   });
   const authorities = useQuery({
     ...polled,
-    queryKey: [ROOT, "authorities"],
+    queryKey: [ROOT, visit, "authorities"],
     queryFn: getCheckpointAuthorities,
   });
   const redaction = useQuery({
     ...polled,
-    queryKey: [ROOT, "redaction"],
+    queryKey: [ROOT, visit, "redaction"],
     queryFn: getRedactionIssuer,
   });
   const federation = useQuery({
     ...polled,
-    queryKey: [ROOT, "federation"],
+    queryKey: [ROOT, visit, "federation"],
     queryFn: () => getFederationStatus(apiKey),
   });
   const peers = useQuery({
     ...polled,
-    queryKey: [ROOT, "peers"],
+    queryKey: [ROOT, visit, "peers"],
     queryFn: () => getActivePeers(apiKey),
     // Both routes ship together, so ask only once the first has answered.
     enabled: federation.isSuccess,
-  });
-
-  const shardIds = (shards.data ?? []).slice(0, MAX_SHARDS).map((s) => s.shard_id);
-  const checkpoints = useQueries({
-    queries: shardIds.map((id) => ({
-      ...polled,
-      queryKey: [ROOT, "checkpoint", id],
-      queryFn: () => getLatestCheckpoint(id),
-    })),
   });
 
   // A reading can land between clock ticks; never let it look like the future.
   const now = Math.max(tick, pulse.data?.at(-1)?.at ?? 0);
   const feed = <T>(q: { data: T | undefined; error: unknown; dataUpdatedAt: number }): Feed<T> =>
     toFeed(q, now, REFRESH_MS);
+
+  // From the feed, not the query: a refused read must withdraw shard names too.
+  const shardFeed = feed(shards);
+  const shardIds = ("data" in shardFeed ? shardFeed.data : [])
+    .slice(0, MAX_SHARDS)
+    .map((s) => s.shard_id);
+  const checkpoints = useQueries({
+    queries: shardIds.map((id) => ({
+      ...polled,
+      queryKey: [ROOT, visit, "checkpoint", id],
+      queryFn: () => getLatestCheckpoint(id),
+    })),
+  });
+
   const federationFeed = feed(federation);
 
   return {
     snapshot: {
       pulses: pulse.data ?? [],
       smt: feed(smt),
-      shards: feed(shards),
+      shards: shardFeed,
       checkpoints: Object.fromEntries(shardIds.map((id, i) => [id, feed(checkpoints[i])])),
       anchors: feed(anchors),
       authorities: feed(authorities),

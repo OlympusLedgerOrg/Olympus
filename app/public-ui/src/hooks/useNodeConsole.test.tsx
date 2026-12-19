@@ -35,7 +35,7 @@ function setup() {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  return { urls, ...renderHook(() => useNodeConsole("k"), { wrapper }) };
+  return { urls, client, wrapper, ...renderHook(() => useNodeConsole("k"), { wrapper }) };
 }
 
 afterEach(() => {
@@ -65,5 +65,52 @@ describe("useNodeConsole", () => {
     await waitFor(() => {
       expect(result.current.snapshot.pulses).toHaveLength(2);
     });
+  });
+
+  it("shows a later session nothing an earlier one read", async () => {
+    const { result, client, wrapper, unmount } = setup();
+    await waitFor(() => {
+      expect(result.current.snapshot.accounts).toMatchObject({ state: "ready" });
+      expect(result.current.snapshot.checkpoints).toHaveProperty("files");
+    });
+    unmount();
+
+    // Still unanswered, so anything on screen could only come from the cache.
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    const next = renderHook(() => useNodeConsole("other"), { wrapper });
+    const { smt, shards, anchors, accounts, checkpoints } = next.result.current.snapshot;
+    for (const feed of [smt, shards, anchors, accounts]) expect(feed).toEqual({ state: "loading" });
+    expect(checkpoints).toEqual({});
+    expect(
+      JSON.stringify(
+        client
+          .getQueryCache()
+          .getAll()
+          .map((q) => q.queryKey),
+      ),
+    ).not.toContain("other");
+  });
+
+  it("withdraws admin readings and shard names once the node refuses the key", async () => {
+    const { result } = setup();
+    await waitFor(() => {
+      expect(result.current.snapshot.checkpoints).toHaveProperty("files");
+    });
+    for (const status of [401, 403]) {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(new Response(JSON.stringify({ detail: "refused" }), { status })),
+      );
+      act(() => {
+        result.current.refresh();
+      });
+      await waitFor(() => {
+        const { smt, shards, anchors, accounts, federation, peers } = result.current.snapshot;
+        for (const feed of [smt, shards, anchors, accounts, federation, peers]) {
+          expect(feed).toMatchObject({ state: "missing", kind: "forbidden", status });
+          expect(feed).not.toHaveProperty("data");
+        }
+      });
+      expect(result.current.snapshot.checkpoints).toEqual({});
+    }
   });
 });
