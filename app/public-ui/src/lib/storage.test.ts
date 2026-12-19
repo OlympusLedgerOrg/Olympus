@@ -208,8 +208,7 @@ describe("keychain helpers (Tauri-gated)", () => {
     const s = await import("./storage");
     await s.initApiKeyFromKeychain();
     s.persistApiKeyToKeychain();
-    s.clearStoredApiKeyAndKeychain();
-    await flushMicrotasks();
+    await s.clearStoredApiKeyAndKeychain();
     expect(invoke).not.toHaveBeenCalled();
     vi.doUnmock("@tauri-apps/api/core");
   });
@@ -224,17 +223,43 @@ describe("keychain helpers (Tauri-gated)", () => {
     await s.initApiKeyFromKeychain();
     expect(invoke).toHaveBeenCalledWith("keychain_get", {});
     expect(s.getStoredApiKey()).toBe(VALID); // loaded into memory
-    // persist/clear are fire-and-forget: they `void keychainInvoke(...)` which
-    // dynamically `await import`s the core module, so the invoke lands a few
-    // microtasks later. Flush the queue before asserting.
+    // Persistence is fire-and-forget; the native invoke lands later.
     s.persistApiKeyToKeychain();
     await flushMicrotasks();
     expect(invoke).toHaveBeenCalledWith("keychain_set", { value: VALID });
-    s.clearStoredApiKeyAndKeychain();
-    await flushMicrotasks();
+    await s.clearStoredApiKeyAndKeychain();
     expect(invoke).toHaveBeenCalledWith("keychain_delete", {});
     expect(s.getStoredApiKey()).toBe("");
     delete (globalThis as { window: { __TAURI_INTERNALS__?: unknown } }).window.__TAURI_INTERNALS__;
+    vi.doUnmock("@tauri-apps/api/core");
+  });
+
+  it("queues deletion behind a pending native write and returns deletion errors", async () => {
+    (globalThis as { window: { __TAURI_INTERNALS__?: unknown } }).window.__TAURI_INTERNALS__ = {};
+    let completeWrite!: () => void;
+    const pendingWrite = new Promise<void>((resolve) => {
+      completeWrite = resolve;
+    });
+    const invoke = vi
+      .fn()
+      .mockReturnValueOnce(pendingWrite)
+      .mockRejectedValueOnce(new Error("keychain unavailable"))
+      .mockResolvedValueOnce(undefined);
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke }));
+    const s = await import("./storage");
+    const key = "ab".repeat(32);
+    s.setStoredApiKey(key);
+    s.persistApiKeyToKeychain();
+    const deletion = s.clearStoredApiKeyAndKeychain();
+    expect(s.getStoredApiKey()).toBe("");
+    await flushMicrotasks();
+    expect(invoke.mock.calls).toEqual([["keychain_set", { value: key }]]);
+
+    completeWrite();
+    await expect(deletion).rejects.toThrow("keychain unavailable");
+    expect(invoke.mock.calls[1]).toEqual(["keychain_delete", {}]);
+    await expect(s.clearStoredApiKeyAndKeychain()).resolves.toBeUndefined();
+    expect(invoke.mock.calls[2]).toEqual(["keychain_delete", {}]);
     vi.doUnmock("@tauri-apps/api/core");
   });
 

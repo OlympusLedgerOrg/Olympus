@@ -112,6 +112,7 @@ beforeEach(() => {
   mockedSetStoredApiKey.mockReset();
   mockedSetStoredAdminKey.mockReset();
   mockedClearStoredApiKeyAndKeychain.mockReset();
+  mockedClearStoredApiKeyAndKeychain.mockResolvedValue(undefined);
   mockedClearStoredAdminKey.mockReset();
   stubCrypto();
 });
@@ -402,6 +403,57 @@ describe("<StartupGate>", () => {
     expect(mockedClearStoredApiKeyAndKeychain).toHaveBeenCalled();
     expect(mockedClearStoredAdminKey).toHaveBeenCalled();
     expect(await screen.findByText("FIRST BOOT")).toBeInTheDocument();
+  });
+
+  it("waits for native key deletion before completing desktop reset", async () => {
+    mockedIsTauri.mockReturnValue(true);
+    const saved = JSON.stringify(makeProfile());
+    localStorage.setItem(PROFILE_KEY, saved);
+    let completeDeletion!: () => void;
+    mockedClearStoredApiKeyAndKeychain.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        completeDeletion = resolve;
+      }),
+    );
+    render(
+      <StartupGate>
+        <div>x</div>
+      </StartupGate>,
+    );
+    await screen.findByText("STARTUP LOCK");
+    const reset = screen.getByRole("button", { name: /RESET.*NEW ACCOUNT/i });
+    await userEvent.click(reset);
+    expect(localStorage.getItem(PROFILE_KEY)).toBe(saved);
+    expect(reset).toBeDisabled();
+    expect(screen.queryByText("FIRST BOOT")).not.toBeInTheDocument();
+
+    completeDeletion();
+    expect(await screen.findByText("FIRST BOOT")).toBeInTheDocument();
+    expect(localStorage.getItem(PROFILE_KEY)).toBeNull();
+  });
+
+  it("reports native key deletion failure without resetting the profile and lets the operator retry", async () => {
+    mockedIsTauri.mockReturnValue(true);
+    const saved = JSON.stringify(makeProfile());
+    localStorage.setItem(PROFILE_KEY, saved);
+    mockedClearStoredApiKeyAndKeychain.mockRejectedValueOnce("the OS keychain is unavailable");
+    render(
+      <StartupGate>
+        <div>x</div>
+      </StartupGate>,
+    );
+    await screen.findByText("STARTUP LOCK");
+    const reset = screen.getByRole("button", { name: /RESET.*NEW ACCOUNT/i });
+    await userEvent.click(reset);
+    expect(await screen.findByText(/Could not remove the saved API key/i)).toBeInTheDocument();
+    expect(localStorage.getItem(PROFILE_KEY)).toBe(saved);
+    expect(screen.queryByText("FIRST BOOT")).not.toBeInTheDocument();
+    expect(mockedClearStoredAdminKey).toHaveBeenCalled();
+
+    await userEvent.click(reset);
+    expect(await screen.findByText("FIRST BOOT")).toBeInTheDocument();
+    expect(localStorage.getItem(PROFILE_KEY)).toBeNull();
+    expect(mockedClearStoredApiKeyAndKeychain).toHaveBeenCalledTimes(2);
   });
 
   it("readProfile swallows a corrupt JSON blob and falls back to setup mode", async () => {

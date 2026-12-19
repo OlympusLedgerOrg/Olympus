@@ -190,8 +190,8 @@ export function hasStoredAdminKey(): boolean {
 // API keys are held in-memory only (see the SECURITY MODEL comment above).
 // On a Tauri desktop, the OS keychain provides a *more* secure alternative to
 // localStorage: Windows Credential Manager / macOS Keychain / Linux libsecret
-// are isolated from the webview's JS realm and survive restarts without being
-// readable by arbitrary JS on the same origin.
+// keep credentials out of web storage and survive restarts. Olympus's own
+// webview can still retrieve the API key through its native IPC bridge.
 //
 // These helpers are opt-in and never touch localStorage.  Callers that need
 // startup pre-population should call `initApiKeyFromKeychain()` once in a
@@ -227,6 +227,15 @@ export async function initApiKeyFromKeychain(): Promise<void> {
   }
 }
 
+let pendingKeychainMutation: Promise<unknown> = Promise.resolve();
+
+function queueKeychainMutation(cmd: string, args: Record<string, unknown>): Promise<unknown> {
+  const mutation = pendingKeychainMutation.then(() => keychainInvoke(cmd, args));
+  // A failed operation must not prevent a later write or reset from retrying.
+  pendingKeychainMutation = mutation.catch(() => {});
+  return mutation;
+}
+
 /**
  * Persist the current in-memory API key to the OS keychain (Tauri only).
  * Call after `setStoredApiKey` when durable persistence is wanted.
@@ -235,13 +244,14 @@ export async function initApiKeyFromKeychain(): Promise<void> {
  */
 export function persistApiKeyToKeychain(): void {
   if (!_isTauriEnv || !inMemoryApiKey) return;
-  void keychainInvoke("keychain_set", { value: inMemoryApiKey }).catch(() => {});
+  void queueKeychainMutation("keychain_set", { value: inMemoryApiKey });
 }
 
 /**
- * Remove the stored API key from both in-memory and the OS keychain.
+ * Clear memory immediately, then wait for removal from the OS keychain.
+ * Queue deletion behind earlier writes so they cannot restore the old key.
  */
-export function clearStoredApiKeyAndKeychain(): void {
+export async function clearStoredApiKeyAndKeychain(): Promise<void> {
   inMemoryApiKey = "";
-  void keychainInvoke("keychain_delete", {}).catch(() => {});
+  if (_isTauriEnv) await queueKeychainMutation("keychain_delete", {});
 }

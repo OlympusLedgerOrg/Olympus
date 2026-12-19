@@ -225,8 +225,22 @@ and nothing can re-sign history under the lost key.
 
 ## Key custody and backups
 
-A database backup without key custody is an unverifiable restore. Whatever backs up PostgreSQL
-must be paired with escrow of: the ingest signing key (or the knowledge that it is env-derived in dev), the redaction blind
-secret, and both PQ key files (checkpoint and
-credential) plus any retired PQ predecessors still pinned for historical verification. (A ceremony
-coordinator key no longer needs escrow: nothing verifies what it signed since ADR-0045.) Store them under separate access control from the database backups.
+Pair PostgreSQL backups with separate, access-controlled escrow for the
+active ingest signing key, redaction blind secret, and all three active PQ
+signing keys: checkpoint, credential (also the revocation authority), and
+redaction. The ingest key and blind secret may be database-seed-derived in
+development. The ceremony coordinator key no longer needs escrow because
+nothing verifies its signatures since ADR-0045. Keep the trusted **public**
+key history needed to verify past evidence; retired private keys are not
+required for historical verification.
+
+Preserve the newest protected `revocation-epoch.pin` independently of the
+database backup (see `OLYMPUS_REVOCATION_PIN_FILE` and
+[ADR-0052](adr/ADR-0052-revocation-epochs.md)). When restoring PostgreSQL, do
+not replace that pin with an older copy from the same snapshot. Keep an
+independent off-host copy or trusted head evidence so a whole-machine
+rollback does not erase the only freshness record. If the database is
+older than the retained pin, leave the pin in place and restore a database
+that contains the pinned history. For a head whose signer was withdrawn, use
+the [ADR-0052 recovery procedure](adr/ADR-0052-revocation-epochs.md#recover-a-committed-head-after-signer-withdrawal)
+only with independently retained evidence.
