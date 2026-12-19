@@ -175,7 +175,7 @@ test("level 3 verifies CycloneDX predicates matching both downloaded SBOMs", () 
       assert.equal(flagValue(argv, "--predicate-type"), "https://cyclonedx.org/bom");
       assert.equal(flagValue(argv, "--format"), "json");
       assert.equal(flagValue(argv, "--source-ref"), `refs/tags/${TAG}`);
-      assert.doesNotMatch(argv[2], /RELEASE_ASSETS\.json|\.cdx\.json$/);
+      assert.doesNotMatch(argv[2], /(?:RELEASE_ASSETS\.json|\.cdx\.json)$/);
     }
     assert.throws(
       () =>
