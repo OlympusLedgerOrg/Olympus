@@ -104,22 +104,27 @@ function Get-InstallerFiles {
 function ConvertTo-CanonicalJson {
     param($Value)
     if ($null -eq $Value) { return "null" }
-    if ($Value -is [System.Array]) {
-        return "[" + (($Value | ForEach-Object { ConvertTo-CanonicalJson $_ }) -join ",") + "]"
-    }
-    if ($Value -is [pscustomobject]) {
+    # [pscustomobject] is the [psobject] accelerator, so a PSObject-wrapped
+    # scalar passes that test. Match the concrete PSCustomObject type, and keep
+    # $Value itself for objects: their properties live on the wrapper.
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
         $parts = foreach ($property in $Value.PSObject.Properties | Sort-Object Name) {
             (ConvertTo-Json $property.Name -Compress) + ":" +
                 (ConvertTo-CanonicalJson $property.Value)
         }
         return "{" + ($parts -join ",") + "}"
     }
-    return ConvertTo-Json $Value -Compress
+    $base = if ($Value -is [System.Management.Automation.PSObject]) { $Value.PSObject.BaseObject } else { $Value }
+    if ($base -is [System.Array]) {
+        $items = foreach ($item in $base) { ConvertTo-CanonicalJson $item }
+        return "[" + (@($items) -join ",") + "]"
+    }
+    return ConvertTo-Json $base -Compress
 }
 
 function Verify-SbomAttestations {
     param([string[]]$SbomFiles)
-    $expected = @{}
+    $expected = [hashtable]::new([System.StringComparer]::Ordinal)  # canonical JSON is case-sensitive
     foreach ($sbomFile in $SbomFiles) {
         $sbom = Get-Content -LiteralPath $sbomFile -Raw | ConvertFrom-Json
         $expected[(ConvertTo-CanonicalJson $sbom)] = $sbomFile
@@ -130,7 +135,7 @@ function Verify-SbomAttestations {
         if ($LASTEXITCODE -ne 0) {
             throw "GitHub SBOM attestation verification failed for $artifact"
         }
-        $predicates = @{}
+        $predicates = [hashtable]::new([System.StringComparer]::Ordinal)  # canonical JSON is case-sensitive
         foreach ($entry in @($json | ConvertFrom-Json)) {
             $predicate = $entry.verificationResult.statement.predicate
             if ($null -ne $predicate) {
