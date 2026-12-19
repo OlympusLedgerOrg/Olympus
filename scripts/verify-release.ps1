@@ -134,7 +134,9 @@ function Verify-SbomAttestations {
         $sbom = Get-Content -LiteralPath $sbomFile -Raw | ConvertFrom-Json
         $expected[(ConvertTo-CanonicalJson $sbom)] = $sbomFile
     }
+    $checked = 0
     foreach ($artifact in Get-InstallerFiles) {
+        $checked++
         # gh defaults to SLSA provenance; CycloneDX needs its predicate type.
         $json = gh attestation verify $artifact --repo $Repo --cert-identity-regex $CertIdentityRegex @SourceRefArgs --deny-self-hosted-runners --predicate-type "https://cyclonedx.org/bom" --format json
         if ($LASTEXITCODE -ne 0) {
@@ -152,6 +154,11 @@ function Verify-SbomAttestations {
                 throw "No verified CycloneDX attestation predicate matches $($expected[$canonical]) for $artifact"
             }
         }
+    }
+    # A checksum file that lists no installer would otherwise make the loop a
+    # no-op and let level 3 report success without checking a single predicate.
+    if ($checked -eq 0) {
+        throw "Level 3 checked no installer: $Checksums lists no installer to match against the CycloneDX attestations"
     }
 }
 

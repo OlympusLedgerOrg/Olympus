@@ -88,37 +88,107 @@ test("stages and verifies a complete deterministic release asset set", () => {
   }
 });
 
-// Runs verify-release.sh against a staged release with a stub `gh` that logs
-// one argv entry per line, then returns the logged calls (one per artifact).
-const runVerifyWithFakeGh = (dirs, extraArgs, fakeEnv = {}) => {
-  const bin = path.join(dirs.root, "bin");
+const VERIFY_RELEASE_PS1 = fileURLToPath(new URL("./verify-release.ps1", import.meta.url));
+
+const DEFAULT_PREDICATES = [
+  { metadata: { component: { name: "olympus-desktop" } }, bomFormat: "CycloneDX" },
+  { bomFormat: "CycloneDX", metadata: { component: { name: "public-ui" } } },
+];
+
+// verify-release.ps1 is the Windows verifier, so it is exercised wherever pwsh
+// exists. CI sets OLYMPUS_REQUIRE_PWSH=1 so a runner without pwsh fails the
+// suite instead of silently skipping every PowerShell case.
+const PWSH = (() => {
+  try {
+    execFileSync("pwsh", ["-NoLogo", "-NoProfile", "-Command", "exit 0"], { stdio: "pipe" });
+    return "pwsh";
+  } catch {
+    return null;
+  }
+})();
+const RUNNERS = PWSH ? ["sh", "ps1"] : ["sh"];
+
+test("pwsh is available wherever OLYMPUS_REQUIRE_PWSH=1", () => {
+  if (process.env.OLYMPUS_REQUIRE_PWSH === "1") {
+    assert.ok(PWSH, "OLYMPUS_REQUIRE_PWSH=1 but pwsh is not on PATH");
+  }
+});
+
+// The shell verifier's long options, mapped to the PowerShell parameters.
+const PS1_PARAMS = { "--level": "-Level", "--tag": "-Tag", "--channel": "-Channel" };
+
+// Runs a verifier against a staged release with a stub `gh` that logs one argv
+// entry per line, then returns the logged calls (one per artifact). The stub
+// answers a CycloneDX query with `predicates` as its verified attestations.
+// The PowerShell run gets its own bin directory holding only gh.ps1, so the
+// command resolves the same way on Linux and Windows.
+const runVerifyWithFakeGh = (
+  dirs,
+  extraArgs,
+  { runner = "sh", predicates = DEFAULT_PREDICATES } = {},
+) => {
+  const bin = path.join(dirs.root, `bin-${runner}`);
   const log = path.join(dirs.root, "gh.log");
+  const predicatesFile = path.join(dirs.root, "gh-predicates.json");
   mkdirSync(bin, { recursive: true });
-  const fakeGh = path.join(bin, "gh");
   writeFileSync(
-    fakeGh,
-    `#!/usr/bin/env bash
+    predicatesFile,
+    JSON.stringify(
+      predicates.map((predicate) => ({ verificationResult: { statement: { predicate } } })),
+    ),
+  );
+  if (runner === "sh") {
+    const fakeGh = path.join(bin, "gh");
+    writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env bash
 printf "%s\\0" "$@" >> "$GH_LOG"
 printf "\\n" >> "$GH_LOG"
 for arg in "$@"; do
   if [ "$arg" = "https://cyclonedx.org/bom" ]; then
-    if [ "\${GH_FAKE_OMIT_PUBLIC_UI:-}" = "1" ]; then
-      printf '%s' '[{"verificationResult":{"statement":{"predicate":{"bomFormat":"CycloneDX","metadata":{"component":{"name":"olympus-desktop"}}}}}}]'
-    else
-      printf '%s' '[{"verificationResult":{"statement":{"predicate":{"metadata":{"component":{"name":"olympus-desktop"}},"bomFormat":"CycloneDX"}}}},{"verificationResult":{"statement":{"predicate":{"bomFormat":"CycloneDX","metadata":{"component":{"name":"public-ui"}}}}}}]'
-    fi
+    cat "$GH_FAKE_PREDICATES"
   fi
 done
 `,
-  );
-  chmodSync(fakeGh, 0o755);
+    );
+    chmodSync(fakeGh, 0o755);
+  } else {
+    writeFileSync(
+      path.join(bin, "gh.ps1"),
+      `$line = (($args | ForEach-Object { "$_" + [char]0 }) -join "") + "\`n"
+[System.IO.File]::AppendAllText($env:GH_LOG, $line)
+if ($args -contains "https://cyclonedx.org/bom") {
+    Write-Output ([System.IO.File]::ReadAllText($env:GH_FAKE_PREDICATES))
+}
+exit 0
+`,
+    );
+  }
   rmSync(log, { force: true });
 
-  execFileSync("bash", [VERIFY_RELEASE, "--dir", dirs.output, ...extraArgs], {
+  const [command, args] =
+    runner === "sh"
+      ? ["bash", [VERIFY_RELEASE, "--dir", dirs.output, ...extraArgs]]
+      : [
+          PWSH,
+          [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            VERIFY_RELEASE_PS1,
+            "-Dir",
+            dirs.output,
+            ...extraArgs.map((arg) => PS1_PARAMS[arg] ?? arg),
+          ],
+        ];
+  execFileSync(command, args, {
     env: {
       ...process.env,
       GH_LOG: log,
-      ...fakeEnv,
+      GH_FAKE_PREDICATES: predicatesFile,
       // `path.delimiter`, not a literal ":" — the separator is ";" on Windows,
       // where a ":"-joined value makes the whole PATH unresolvable and the
       // stub `gh` below is never found.
@@ -148,46 +218,134 @@ const PREVIEW_SAN =
 const DISPATCH_SAN =
   "https://github.com/OlympusLedgerOrg/Olympus/.github/workflows/tauri-release.yml@refs/heads/main";
 
-test("level 2 verifies provenance for the manifest and both SBOMs", () => {
-  const dirs = fixture();
-  try {
-    stageFixture(dirs);
-    const calls = runVerifyWithFakeGh(dirs, ["--level", "2"]);
-    const verified = calls.map((argv) => argv[2]);
-    assert.ok(verified.includes("RELEASE_ASSETS.json"));
-    assert.ok(verified.includes("olympus-desktop.cdx.json"));
-    assert.ok(verified.includes("public-ui.cdx.json"));
-    assert.ok(verified.every((name) => !/SHA256SUMS/.test(name)));
-    assert.ok(calls.every((argv) => !argv.includes("--predicate-type")));
-  } finally {
-    rmSync(dirs.root, { recursive: true, force: true });
-  }
-});
-
-test("level 3 verifies CycloneDX predicates matching both downloaded SBOMs", () => {
-  const dirs = fixture();
-  try {
-    stageFixture(dirs);
-    const calls = runVerifyWithFakeGh(dirs, ["--level", "3", "--tag", TAG]);
-    const sbomCalls = calls.filter((argv) => argv.includes("--predicate-type"));
-    assert.ok(sbomCalls.length > 0);
-    for (const argv of sbomCalls) {
-      assert.equal(flagValue(argv, "--predicate-type"), "https://cyclonedx.org/bom");
-      assert.equal(flagValue(argv, "--format"), "json");
-      assert.equal(flagValue(argv, "--source-ref"), `refs/tags/${TAG}`);
-      assert.doesNotMatch(argv[2], /(?:RELEASE_ASSETS\.json|\.cdx\.json)$/);
+for (const runner of RUNNERS) {
+  test(`${runner}: level 2 verifies provenance for the manifest and both SBOMs`, () => {
+    const dirs = fixture();
+    try {
+      stageFixture(dirs);
+      const calls = runVerifyWithFakeGh(dirs, ["--level", "2"], { runner });
+      const verified = calls.map((argv) => path.basename(argv[2]));
+      assert.ok(verified.includes("RELEASE_ASSETS.json"));
+      assert.ok(verified.includes("olympus-desktop.cdx.json"));
+      assert.ok(verified.includes("public-ui.cdx.json"));
+      assert.ok(verified.every((name) => !/SHA256SUMS/.test(name)));
+      assert.ok(calls.every((argv) => !argv.includes("--predicate-type")));
+    } finally {
+      rmSync(dirs.root, { recursive: true, force: true });
     }
-    assert.throws(
-      () =>
-        runVerifyWithFakeGh(dirs, ["--level", "3"], {
-          GH_FAKE_OMIT_PUBLIC_UI: "1",
-        }),
-      /no verified CycloneDX attestation predicate matches public-ui\.cdx\.json/,
-    );
-  } finally {
-    rmSync(dirs.root, { recursive: true, force: true });
-  }
-});
+  });
+
+  test(`${runner}: level 3 verifies CycloneDX predicates matching both downloaded SBOMs`, () => {
+    const dirs = fixture();
+    try {
+      stageFixture(dirs);
+      const calls = runVerifyWithFakeGh(dirs, ["--level", "3", "--tag", TAG], { runner });
+      const sbomCalls = calls.filter((argv) => argv.includes("--predicate-type"));
+      // Every installer in the fixture's matrix is checked, not merely one.
+      const installerCount = [...TARGET_FILES.values()].flat().length;
+      assert.equal(sbomCalls.length, installerCount);
+      for (const argv of sbomCalls) {
+        assert.equal(flagValue(argv, "--predicate-type"), "https://cyclonedx.org/bom");
+        assert.equal(flagValue(argv, "--format"), "json");
+        assert.equal(flagValue(argv, "--source-ref"), `refs/tags/${TAG}`);
+        assert.doesNotMatch(argv[2], /(?:RELEASE_ASSETS\.json|\.cdx\.json)$/);
+      }
+      assert.throws(
+        () =>
+          runVerifyWithFakeGh(dirs, ["--level", "3"], {
+            runner,
+            predicates: [DEFAULT_PREDICATES[0]],
+          }),
+        /no verified CycloneDX attestation predicate matches \S*public-ui\.cdx\.json/i,
+      );
+    } finally {
+      rmSync(dirs.root, { recursive: true, force: true });
+    }
+  });
+
+  // A checksum file that lists only the manifest and the SBOMs passes level 1
+  // and level 2, and used to pass level 3 too, without a single CycloneDX
+  // predicate being checked.
+  test(`${runner}: level 3 refuses a checksum file that lists no installer`, () => {
+    const dirs = fixture();
+    try {
+      stageFixture(dirs);
+      const sums = path.join(dirs.output, "SHA256SUMS");
+      const kept = readFileSync(sums, "utf8")
+        .split("\n")
+        .filter((line) => /(?:RELEASE_ASSETS\.json|\.cdx\.json)$/.test(line));
+      assert.equal(kept.length, 3);
+      writeFileSync(sums, `${kept.join("\n")}\n`);
+      runVerifyWithFakeGh(dirs, ["--level", "2"], { runner });
+      assert.throws(
+        () => runVerifyWithFakeGh(dirs, ["--level", "3"], { runner }),
+        /level 3 checked no installer/i,
+      );
+    } finally {
+      rmSync(dirs.root, { recursive: true, force: true });
+    }
+  });
+
+  // Canonical comparison must keep JSON types, array shape and case: each
+  // predicate below differs from the downloaded public-ui SBOM in one way that
+  // a lossy canonicaliser would erase.
+  test(`${runner}: level 3 compares SBOM predicates without losing shape or case`, () => {
+    const sbom = {
+      bomFormat: "CycloneDX",
+      metadata: { component: { name: "public-ui" } },
+      dependencies: [
+        { ref: "pkg:npm/a@1", dependsOn: ["pkg:npm/b@2"] },
+        { ref: "x", dependsOn: [] },
+      ],
+    };
+    const mismatches = {
+      "singleton array as scalar": {
+        ...sbom,
+        dependencies: [{ ...sbom.dependencies[0], dependsOn: "pkg:npm/b@2" }, sbom.dependencies[1]],
+      },
+      "empty array as null": {
+        ...sbom,
+        dependencies: [sbom.dependencies[0], { ref: "x", dependsOn: null }],
+      },
+      "unequal string in array": {
+        ...sbom,
+        dependencies: [
+          { ...sbom.dependencies[0], dependsOn: ["pkg:npm/c@3"] },
+          sbom.dependencies[1],
+        ],
+      },
+      "different case": { ...sbom, metadata: { component: { name: "PUBLIC-UI" } } },
+    };
+    const dirs = fixture();
+    try {
+      writeFileSync(path.join(dirs.sbom, "public-ui.cdx.json"), `${JSON.stringify(sbom)}\n`);
+      stageFixture(dirs);
+      // Same document, keys reordered: accepted.
+      const reordered = {
+        dependencies: sbom.dependencies.map(({ ref, dependsOn }) => ({ dependsOn, ref })),
+        metadata: sbom.metadata,
+        bomFormat: sbom.bomFormat,
+      };
+      runVerifyWithFakeGh(dirs, ["--level", "3"], {
+        runner,
+        predicates: [DEFAULT_PREDICATES[0], reordered],
+      });
+      for (const [why, predicate] of Object.entries(mismatches)) {
+        assert.throws(
+          () =>
+            runVerifyWithFakeGh(dirs, ["--level", "3"], {
+              runner,
+              predicates: [DEFAULT_PREDICATES[0], predicate],
+            }),
+          /no verified CycloneDX attestation predicate matches \S*public-ui\.cdx\.json/i,
+          `${why} must not match the downloaded SBOM`,
+        );
+      }
+    } finally {
+      rmSync(dirs.root, { recursive: true, force: true });
+    }
+  });
+}
 
 test("release attestations are pinned to tauri-release.yml on a v* tag", () => {
   const dirs = fixture();
