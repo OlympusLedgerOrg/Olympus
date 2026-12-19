@@ -8092,28 +8092,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "softbuffer"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
-dependencies = [
- "bytemuck",
- "js-sys",
- "ndk",
- "objc2",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation",
- "objc2-quartz-core",
- "raw-window-handle",
- "redox_syscall",
- "tracing",
- "wasm-bindgen",
- "web-sys",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "soup3"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8707,7 +8685,7 @@ dependencies = [
 [[package]]
 name = "tao"
 version = "0.38.0"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "async-channel",
  "bitflags 2.13.0",
@@ -8736,7 +8714,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "raw-window-handle",
- "tao-macros 0.1.4 (git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff)",
+ "tao-macros 0.1.4 (git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92)",
  "unicode-segmentation",
  "url",
  "windows 0.61.3",
@@ -8759,7 +8737,7 @@ dependencies = [
 [[package]]
 name = "tao-macros"
 version = "0.1.4"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8800,8 +8778,8 @@ dependencies = [
 
 [[package]]
 name = "tauri"
-version = "2.12.7"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+version = "2.13.1"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "anyhow",
  "bytes",
@@ -8850,8 +8828,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-build"
-version = "2.7.6"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+version = "2.8.1"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -8869,8 +8847,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-codegen"
-version = "2.7.6"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+version = "2.8.1"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "base64 0.23.1",
  "brotli",
@@ -8892,8 +8870,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-macros"
-version = "2.7.6"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+version = "2.8.1"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -8905,8 +8883,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin"
-version = "2.7.4"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+version = "2.8.1"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "anyhow",
  "glob",
@@ -8962,8 +8940,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-runtime"
-version = "2.12.4"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+version = "2.13.1"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "cookie",
  "dpi",
@@ -8986,8 +8964,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-runtime-wry"
-version = "2.12.5"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+version = "2.14.0"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "gtk4",
  "http",
@@ -8997,7 +8975,6 @@ dependencies = [
  "objc2-app-kit",
  "percent-encoding",
  "raw-window-handle",
- "softbuffer",
  "tao",
  "tauri-runtime",
  "tauri-utils",
@@ -9010,8 +8987,8 @@ dependencies = [
 
 [[package]]
 name = "tauri-utils"
-version = "2.10.4"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+version = "2.11.1"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "anyhow",
  "brotli",
@@ -11824,7 +11801,7 @@ checksum = "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4"
 [[package]]
 name = "wry"
 version = "0.58.2"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=4be4382de0260ea320d80d911bb113f1dca00eff#4be4382de0260ea320d80d911bb113f1dca00eff"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
 dependencies = [
  "base64 0.23.1",
  "block2",
