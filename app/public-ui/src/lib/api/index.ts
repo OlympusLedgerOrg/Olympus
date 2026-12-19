@@ -12,5 +12,6 @@ export * from "./core";
 export * from "./verification";
 export * from "./redaction";
 export * from "./monitor";
+export * from "./node";
 
 export type { RedactionBundle, RedactionSegment } from "../redactionBinding";
