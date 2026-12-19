@@ -14,6 +14,8 @@ read_only: true
 ignored_paths:
   - "app/public-ui/src/lib/api/monitor.test.ts"
   - "app/public-ui/src/lib/api/monitor.ts"
+  - "app/public-ui/src/lib/api/node.test.ts"
+  - "app/public-ui/src/lib/api/node.ts"
   - "app/public-ui/src/lib/api/redaction.ts"
   - "app/public-ui/src/lib/api/zk.ts"
   - "app/public-ui/src/lib/blake3.test.ts"
