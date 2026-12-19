@@ -42,7 +42,11 @@ describe("probeNode", () => {
 
   it("reads the 503 body of a failed database as degraded, not down", async () => {
     serve({ "/health": () => json({ status: "error", db: "failed" }, 503) });
-    expect(await probeNode()).toMatchObject({ status: "degraded", uptimeSeconds: null });
+    expect(await probeNode()).toMatchObject({
+      status: "degraded",
+      uptimeSeconds: null,
+      note: "The database failed to start.",
+    });
   });
 
   it("is degraded when health is ok but the counters fail", async () => {
@@ -50,12 +54,20 @@ describe("probeNode", () => {
       "/health": () => json({ status: "ok", db: "ok" }),
       "/v1/public/stats": () => new Response("", { status: 503 }),
     });
-    expect(await probeNode()).toMatchObject({ status: "degraded", uptimeSeconds: null });
+    expect(await probeNode()).toMatchObject({
+      status: "degraded",
+      uptimeSeconds: null,
+      note: "The server answered, but the database did not.",
+    });
   });
 
   it("is down, and does not throw, when nothing answers", async () => {
     serve({});
-    expect(await probeNode()).toMatchObject({ status: "down", latencyMs: null });
+    expect(await probeNode()).toMatchObject({
+      status: "down",
+      latencyMs: null,
+      note: "The server did not answer /health.",
+    });
   });
 });
 

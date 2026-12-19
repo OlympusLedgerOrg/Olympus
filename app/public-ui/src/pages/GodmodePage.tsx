@@ -9,16 +9,16 @@
  */
 import GodmodeConsole from "../components/godmode/GodmodeConsole";
 import { useNodeConsole } from "../hooks/useNodeConsole";
-import { getStoredAdminKey, getStoredApiKey } from "../lib/storage";
+import { getStoredApiKey } from "../lib/storage";
 
 function LiveConsole({ apiKey }: { apiKey: string }) {
-  const { snapshot, now, refreshing, refresh } = useNodeConsole(apiKey);
+  const { snapshot, now, refreshing, canRefresh, refresh } = useNodeConsole(apiKey);
   return (
     <GodmodeConsole
       snapshot={snapshot}
       now={now}
       actions={
-        <button type="button" className="ods-btn-ghost" onClick={refresh} disabled={refreshing}>
+        <button type="button" className="ods-btn-ghost" onClick={refresh} disabled={!canRefresh}>
           {refreshing ? "Refreshing" : "Refresh"}
         </button>
       }
@@ -27,14 +27,17 @@ function LiveConsole({ apiKey }: { apiKey: string }) {
 }
 
 export default function GodmodePage() {
-  // The session key, as AdminUsersPage does: first-operator setup stores the
-  // same key in both slots, and it authenticates as `x-api-key`.
-  const apiKey = getStoredApiKey() || getStoredAdminKey();
+  // Only the session key. The operator recovery key is a different credential
+  // that these routes do not accept, so it is never sent to them.
+  const apiKey = getStoredApiKey();
   if (!apiKey) {
     return (
       <section>
         <h1>GODMODE</h1>
-        <p>No admin session. Sign in as the first operator to see this node.</p>
+        <p>
+          No admin session. Sign in with an admin account to see this node. The operator recovery
+          key does not open this page.
+        </p>
       </section>
     );
   }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /** The path from a ledger record to public evidence, as far as this node can tell. */
-import type { AnchorReceipt, LatestCheckpoint } from "../../lib/api";
+import { RECEIPTS_READ, type AnchorReceipt, type LatestCheckpoint } from "../../lib/api";
 import {
   current,
   currentReceipts,
@@ -59,15 +59,15 @@ function checkpointStage(s: ConsoleSnapshot): Stage {
   if (coverage.waiting > 0) {
     return {
       title,
-      label: `${count(coverage.waiting)} waiting`,
-      note: `${count(coverage.covered)} of ${count(coverage.records)} records are under a signed checkpoint.`,
+      label: `About ${count(coverage.waiting)} waiting`,
+      note: `Checkpoints cover ${count(coverage.covered)} of ${count(coverage.records)} records, counted separately.`,
       tone: "warn",
     };
   }
   return {
     title,
-    label: "All records covered",
-    note: "This node checked its own signatures. Others should check them with a key obtained elsewhere.",
+    label: "No backlog seen",
+    note: "Estimated: records and checkpoint sizes are counted separately. This node checked its own signatures; others should check them with a key obtained elsewhere.",
     tone: "ok",
   };
 }
@@ -75,9 +75,10 @@ function checkpointStage(s: ConsoleSnapshot): Stage {
 function timestampStage(s: ConsoleSnapshot): Stage {
   const title = "External timestamp";
   const receipts = current(s.anchors);
-  const feeds = Object.values(s.checkpoints).map(current);
-  if (!receipts || !current(s.shards) || feeds.includes(undefined)) {
-    return unknown(title, "Receipts or checkpoints have no current reading.");
+  // Every registered shard, not only those read: past the cap the rest are unknown.
+  const feeds = current(s.shards)?.map((x) => current(s.checkpoints[x.shard_id]));
+  if (!receipts || !feeds || feeds.includes(undefined)) {
+    return unknown(title, "Receipts, or some shard's checkpoint, have no current reading.");
   }
   const tips = feeds.filter((c): c is LatestCheckpoint => Boolean(c));
   if (tips.length === 0) {
@@ -94,7 +95,7 @@ function timestampStage(s: ConsoleSnapshot): Stage {
     return {
       title,
       label: "No receipt found",
-      note: "At least one shard's newest checkpoint has no receipt. Timestamp services are optional.",
+      note: `At least one shard's newest checkpoint has none in the latest ${count(RECEIPTS_READ)} receipts. Timestamp services are optional.`,
       tone: "warn",
     };
   }

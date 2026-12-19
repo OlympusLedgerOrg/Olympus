@@ -35,7 +35,7 @@ export default function Heartbeat({ pulses }: { pulses: Pulse[] }) {
 
   return (
     <div className="gm-heartbeat">
-      <h3>Response time, last 15 minutes</h3>
+      <h3>Response time, last {PULSE_LIMIT} probes</h3>
       <div
         className="gm-columns"
         role="img"

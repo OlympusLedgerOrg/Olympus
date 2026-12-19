@@ -123,6 +123,14 @@ describe("toFeed", () => {
     }
   });
 
+  it("keeps a stored refusal in force through a later failure", () => {
+    const data = new ApiError(403, "refused");
+    for (const error of [null, new ApiError(500, "x"), new TypeError("fetch failed")]) {
+      const feed = toFeed<number>({ ...q, data, error }, NOW, 1000);
+      expect(feed).toMatchObject({ state: "missing", kind: "forbidden", status: 403 });
+    }
+  });
+
   it("names why a source has no reading", () => {
     const kind = (error: unknown) => {
       const feed = toFeed({ data: undefined, error, dataUpdatedAt: 0 }, NOW, 1000);
@@ -220,6 +228,7 @@ describe("attention", () => {
       ["restart", { pulses: [pulse(), pulse({ uptimeSeconds: 1 })] }],
       ["no-checkpoint-key", { authorities: missing(503) }],
       ["unread", { authorities: missing(500) }],
+      ["unread", { smt: missing(501, "absent") }],
       ["not-admin", { smt: missing(401, "forbidden"), accounts: missing(403, "forbidden") }],
       ["unpinned-key", { authorities: authorities("local") }],
       ["no-redaction-key", { redaction: ready({ slhDsa: null }) }],

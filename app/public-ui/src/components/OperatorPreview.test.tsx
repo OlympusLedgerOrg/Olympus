@@ -28,7 +28,7 @@ describe("GODMODE operator preview", () => {
     render(<OperatorPreview />);
     expect(screen.getByRole("status")).toHaveTextContent("All systems nominal");
     expect(region("Node health").getByText(/^12d /)).toBeInTheDocument();
-    expect(evidence().getByText("All records covered")).toBeInTheDocument();
+    expect(evidence().getByText("No backlog seen")).toBeInTheDocument();
     expect(evidence().getByText("Verified in Bitcoin")).toBeInTheDocument();
     expect(evidence().getByText("Not tracked here")).toBeInTheDocument();
     expect(evidence().getByText(/does not mean an archive accepted/)).toBeInTheDocument();
@@ -41,7 +41,7 @@ describe("GODMODE operator preview", () => {
       "aria-pressed",
       "true",
     );
-    expect(evidence().getByText("3 waiting")).toBeInTheDocument();
+    expect(evidence().getByText("About 3 waiting")).toBeInTheDocument();
     expect(evidence().getByText("Nothing to timestamp")).toBeInTheDocument();
     expect(region("Shards").getAllByText("No signed checkpoint yet")).toHaveLength(1);
     expect(region("Federation").getByText("Not included in this build.")).toBeInTheDocument();

@@ -106,6 +106,9 @@ export default function GodmodeConsole({
         ) : (
           <p className="gm-note">
             {overall.tone === "ok" ? "Nothing needs attention." : "Waiting for the first readings."}
+            {snapshot.federation.state === "missing" &&
+              snapshot.federation.kind === "absent" &&
+              " Federation is not in this build, so it was not checked."}
           </p>
         )}
       </Panel>

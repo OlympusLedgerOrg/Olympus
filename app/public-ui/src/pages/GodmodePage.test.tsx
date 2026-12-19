@@ -7,7 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildScenario } from "../components/godmode/fixtures";
 import { useNodeConsole } from "../hooks/useNodeConsole";
-import { clearStoredAdminKey, clearStoredApiKey, setStoredApiKey } from "../lib/storage";
+import {
+  clearStoredAdminKey,
+  clearStoredApiKey,
+  setStoredAdminKey,
+  setStoredApiKey,
+} from "../lib/storage";
 import GodmodePage from "./GodmodePage";
 
 vi.mock("../hooks/useNodeConsole", () => ({ useNodeConsole: vi.fn() }));
@@ -34,20 +39,34 @@ describe("<GodmodePage>", () => {
     expect(hook).not.toHaveBeenCalled();
   });
 
+  it("never sends the operator recovery key as a session key", () => {
+    setStoredAdminKey(KEY);
+    show();
+    expect(screen.getByText(/recovery key does not open this page/)).toBeInTheDocument();
+    expect(hook).not.toHaveBeenCalled();
+  });
+
   it("reads the node with the session key and refreshes on request", async () => {
     setStoredApiKey(KEY);
     const refresh = vi.fn();
     const now = Date.now();
-    hook.mockReturnValue({
+    const state = {
       snapshot: buildScenario("healthy", now),
       now,
       refreshing: false,
+      canRefresh: true,
       refresh,
-    });
-    show();
+    };
+    hook.mockReturnValue(state);
+    const { unmount } = show();
     expect(hook).toHaveBeenCalledWith(KEY);
     expect(screen.queryByText("DEMO DATA")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(refresh).toHaveBeenCalledOnce();
+    unmount();
+
+    hook.mockReturnValue({ ...state, canRefresh: false });
+    show();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
   });
 });

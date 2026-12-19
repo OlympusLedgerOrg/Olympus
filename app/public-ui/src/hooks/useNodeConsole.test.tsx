@@ -39,6 +39,7 @@ function setup() {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -112,5 +113,67 @@ describe("useNodeConsole", () => {
       });
       expect(result.current.snapshot.checkpoints).toEqual({});
     }
+
+    // A later failure must not bring back what the refusal withdrew.
+    const failing = vi.fn(() => Promise.resolve(new Response("{}", { status: 500 })));
+    vi.stubGlobal("fetch", failing);
+    act(() => {
+      result.current.refresh();
+    });
+    await waitFor(() => {
+      expect(failing).toHaveBeenCalled();
+      expect(result.current.snapshot.authorities).toMatchObject({ state: "stale" });
+      expect(result.current.refreshing).toBe(false);
+    });
+    const { smt, shards, anchors, accounts, checkpoints } = result.current.snapshot;
+    for (const feed of [smt, shards, anchors, accounts]) {
+      expect(feed).toMatchObject({ state: "missing", kind: "forbidden" });
+    }
+    expect(checkpoints).toEqual({});
+  });
+
+  it("holds a manual refresh until the quota has had time to recover", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date", "setInterval", "clearInterval"] });
+    const { result } = setup();
+    await waitFor(() => {
+      expect(result.current.snapshot.checkpoints.files).toMatchObject({ state: "ready" });
+      expect(result.current.refreshing).toBe(false);
+    });
+    expect(result.current.canRefresh).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(31_000);
+    });
+    await waitFor(() => {
+      expect(result.current.canRefresh).toBe(true);
+    });
+  });
+
+  it("reports refreshing until the last checkpoint has answered", async () => {
+    const { result } = setup();
+    await waitFor(() => {
+      expect(result.current.refreshing).toBe(false);
+      expect(result.current.snapshot.checkpoints.files).toMatchObject({ state: "ready" });
+    });
+    const answer = globalThis.fetch;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.includes("/checkpoints/latest")) await held;
+      return answer(url);
+    });
+    const before = result.current.snapshot.smt;
+    act(() => {
+      result.current.refresh();
+    });
+    await waitFor(() => {
+      expect(result.current.snapshot.smt).not.toEqual(before);
+    });
+    expect(result.current.refreshing).toBe(true);
+    release();
+    await waitFor(() => {
+      expect(result.current.refreshing).toBe(false);
+    });
   });
 });
