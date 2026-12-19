@@ -114,7 +114,12 @@ function ConvertTo-CanonicalJson {
         }
         return "{" + ($parts -join ",") + "}"
     }
-    $base = if ($Value -is [System.Management.Automation.PSObject]) { $Value.PSObject.BaseObject } else { $Value }
+    # Plain assignments only: an if-expression would enumerate an array,
+    # turning @() into $null and a one-element array into its scalar.
+    $base = $Value
+    if ($base -is [System.Management.Automation.PSObject]) {
+        $base = $base.PSObject.BaseObject
+    }
     if ($base -is [System.Array]) {
         $items = foreach ($item in $base) { ConvertTo-CanonicalJson $item }
         return "[" + (@($items) -join ",") + "]"
