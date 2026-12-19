@@ -19,6 +19,20 @@ const ROUTES: Record<string, unknown> = {
   "/redaction/issuer-key": { slhDsa: null },
 };
 
+/** Delays one route until the returned function is called. */
+function hold(path: string): () => void {
+  const answer = globalThis.fetch;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.includes(path)) await held;
+    return answer(url);
+  });
+  return release;
+}
+
 /** Serves ROUTES; anything else gets the server's 501 fallback. */
 function setup() {
   const urls: string[] = [];
@@ -148,21 +162,72 @@ describe("useNodeConsole", () => {
     });
   });
 
+  it("starts the wait when a requested round ends, not when its first read does", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date", "setInterval", "clearInterval"] });
+    const { result } = setup();
+    await waitFor(() => {
+      expect(result.current.snapshot.checkpoints.files).toMatchObject({ state: "ready" });
+      expect(result.current.refreshing).toBe(false);
+    });
+    const release = hold("/checkpoints/latest");
+    const before = result.current.snapshot.smt;
+    act(() => {
+      result.current.refresh();
+    });
+    await waitFor(() => {
+      expect(result.current.snapshot.smt).not.toEqual(before);
+    });
+    act(() => {
+      vi.advanceTimersByTime(35_000);
+    });
+    release();
+    await waitFor(() => {
+      expect(result.current.refreshing).toBe(false);
+    });
+    expect(result.current.canRefresh).toBe(false);
+  });
+
+  it("waits for the heartbeat it asked for, but not for a routine one", async () => {
+    const { result, client } = setup();
+    await waitFor(() => {
+      expect(result.current.snapshot.checkpoints.files).toMatchObject({ state: "ready" });
+      expect(result.current.snapshot.pulses).toHaveLength(1);
+      expect(result.current.refreshing).toBe(false);
+    });
+    const pulse = { queryKey: ["node-pulse"] };
+    let release = hold("/health");
+    act(() => {
+      void client.refetchQueries(pulse);
+    });
+    expect(client.isFetching(pulse)).toBe(1);
+    expect(result.current.refreshing).toBe(false);
+    release();
+    await waitFor(() => {
+      expect(result.current.snapshot.pulses).toHaveLength(2);
+    });
+
+    release = hold("/health");
+    act(() => {
+      result.current.refresh();
+    });
+    await waitFor(() => {
+      expect(client.isFetching()).toBe(1);
+    });
+    expect(client.isFetching(pulse)).toBe(1);
+    expect(result.current.refreshing).toBe(true);
+    release();
+    await waitFor(() => {
+      expect(result.current.refreshing).toBe(false);
+    });
+  });
+
   it("reports refreshing until the last checkpoint has answered", async () => {
     const { result } = setup();
     await waitFor(() => {
       expect(result.current.refreshing).toBe(false);
       expect(result.current.snapshot.checkpoints.files).toMatchObject({ state: "ready" });
     });
-    const answer = globalThis.fetch;
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    vi.stubGlobal("fetch", async (url: string) => {
-      if (url.includes("/checkpoints/latest")) await held;
-      return answer(url);
-    });
+    const release = hold("/checkpoints/latest");
     const before = result.current.snapshot.smt;
     act(() => {
       result.current.refresh();

@@ -87,6 +87,8 @@ export function useNodeConsole(apiKey: string): NodeConsole {
   const client = useQueryClient();
   const tick = useNow(1_000);
   const [visit] = useState(() => crypto.randomUUID());
+  // The refresh the operator asked for, heartbeat included.
+  const [asked, setAsked] = useState({ running: false, endedAt: 0 });
 
   const pulse = useQuery({
     queryKey: PULSE_KEY,
@@ -168,7 +170,7 @@ export function useNodeConsole(apiKey: string): NodeConsole {
     })),
   });
 
-  const refreshing = [
+  const reading = [
     smt,
     shards,
     anchors,
@@ -179,8 +181,11 @@ export function useNodeConsole(apiKey: string): NodeConsole {
     peers,
     ...checkpoints,
   ].some((q) => q.isFetching);
-  // Every round reads this source, whether scheduled or asked for.
-  const lastRound = Math.max(smt.dataUpdatedAt, smt.errorUpdatedAt);
+  // A routine heartbeat is left out: it would flash the button every few seconds.
+  const refreshing = asked.running || reading;
+  // A scheduled round is dated by one source. The sources' timers drift apart, so
+  // dating it by whichever read last could leave no gap to refresh in.
+  const lastRound = Math.max(asked.endedAt, smt.dataUpdatedAt, smt.errorUpdatedAt);
 
   return {
     snapshot: {
@@ -197,12 +202,17 @@ export function useNodeConsole(apiKey: string): NodeConsole {
       peers: federationFeed.state === "missing" ? federationFeed : feed(peers),
     },
     now,
-    // Without the heartbeat, which runs on its own every few seconds.
     refreshing,
     canRefresh: !refreshing && now - lastRound >= REFRESH_GAP_MS,
     refresh: () => {
-      void client.invalidateQueries({ queryKey: [ROOT] });
-      void client.invalidateQueries({ queryKey: PULSE_KEY });
+      setAsked((a) => ({ ...a, running: true }));
+      // Each settles once its reads have, whether they succeeded or not.
+      void Promise.all([
+        client.invalidateQueries({ queryKey: [ROOT] }),
+        client.invalidateQueries({ queryKey: PULSE_KEY }),
+      ]).then(() => {
+        setAsked({ running: false, endedAt: Date.now() });
+      });
     },
   };
 }
