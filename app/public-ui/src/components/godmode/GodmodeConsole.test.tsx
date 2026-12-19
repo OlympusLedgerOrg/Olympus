@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import type { ConsoleSnapshot } from "../../lib/nodeConsole";
+import GodmodeConsole from "./GodmodeConsole";
+import { deriveStages } from "./evidence";
+import { buildScenario } from "./fixtures";
+import { age, bytes, duration, millis, shortHash } from "./format";
+
+const NOW = Date.UTC(2026, 11, 19, 20, 0, 0);
+const base = buildScenario("healthy", NOW);
+
+function show(over: Partial<ConsoleSnapshot>) {
+  return render(
+    <MemoryRouter>
+      <GodmodeConsole snapshot={{ ...base, ...over }} now={NOW} />
+    </MemoryRouter>,
+  );
+}
+const region = (name: string) => within(screen.getByRole("region", { name }));
+const timestamp = (over: Partial<ConsoleSnapshot>) => deriveStages({ ...base, ...over })[2].label;
+
+describe("GodmodeConsole", () => {
+  it("offers no control that could change the node", () => {
+    const { container } = show({});
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(container.querySelectorAll("form, input, select, textarea")).toHaveLength(0);
+  });
+
+  it("shows no totals before the first readings arrive", () => {
+    const loading = { state: "loading" } as const;
+    show({ pulses: [], smt: loading, shards: loading, checkpoints: {}, anchors: loading });
+    expect(screen.getByRole("status")).toHaveTextContent("Status unknown");
+    expect(region("Node health").getByText("Unknown")).toBeInTheDocument();
+    expect(region("State tree").getByText("Reading…")).toBeInTheDocument();
+    expect(region("Attention").queryByText("Nothing needs attention.")).not.toBeInTheDocument();
+  });
+
+  it("explains a refused session instead of showing empty panels", () => {
+    const refused = {
+      state: "missing",
+      kind: "forbidden",
+      status: 403,
+      reason: "HTTP 403: x",
+    } as const;
+    show({ smt: refused, accounts: refused });
+    expect(region("Access").getByText(/needs an admin account/)).toBeInTheDocument();
+    expect(region("Attention").getByText(/not an admin session/)).toBeInTheDocument();
+  });
+
+  it("names a missing checkpoint key", () => {
+    show({
+      authorities: { state: "missing", kind: "failed", status: 503, reason: "HTTP 503: none" },
+    });
+    expect(region("Signing keys").getByText("Not loaded")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Critical");
+  });
+
+  it("says when a shard was not read", () => {
+    show({ checkpoints: { files: base.checkpoints.files } });
+    expect(region("Shards").getAllByText(/^Not read\./)).toHaveLength(1);
+  });
+
+  it("describes a hovered probe, then returns to the summary", () => {
+    const { container } = show({});
+    const slot = container.querySelectorAll(".gm-slot[data-status]")[0];
+    expect(screen.getByText(/90 of 90 probes healthy/)).toBeInTheDocument();
+    fireEvent.pointerEnter(slot);
+    expect(screen.getByText("answered in 3 ms", { selector: "strong" })).toBeInTheDocument();
+    fireEvent.pointerLeave(screen.getByRole("img", { name: /Heartbeat/ }));
+    expect(screen.getByText(/90 of 90 probes healthy/)).toBeInTheDocument();
+  });
+});
+
+describe("timestamp stage", () => {
+  it("is only as strong as the weakest shard", () => {
+    expect(timestamp({})).toBe("Verified in Bitcoin");
+    const rows = "data" in base.anchors ? base.anchors.data : [];
+    const without = (shard: string) =>
+      ({
+        state: "ready",
+        at: NOW,
+        data: rows.filter((r) => r.checkpoint_id !== `sample-${shard}`),
+      }) as const;
+    expect(timestamp({ anchors: without("files") })).toBe("No receipt found");
+    const pending = rows.map((r) => ({ ...r, verified_at: null, metadata: { phase: "pending" } }));
+    expect(timestamp({ anchors: { state: "ready", at: NOW, data: pending } })).toBe(
+      "Receipt stored",
+    );
+  });
+
+  it("is unknown, not missing, when receipts were not read", () => {
+    const failed = { state: "missing", kind: "failed", status: 500, reason: "x" } as const;
+    expect(timestamp({ anchors: failed })).toBe("Unknown now");
+  });
+});
+
+describe("format", () => {
+  it("formats durations, ages, sizes and hashes", () => {
+    expect(duration(59)).toBe("00:00:59");
+    expect(duration(12 * 86_400 + 16_267)).toBe("12d 04:31:07");
+    expect(age(NOW - 59_000, NOW)).toBe("just now");
+    expect(age(NOW - 90 * 60_000, NOW)).toBe("1 h ago");
+    expect(age(NOW - 3 * 86_400_000, NOW)).toBe("3 d ago");
+    expect(bytes(512)).toBe("512 B");
+    expect(bytes(23_300_000)).toBe("22.2 MB");
+    expect(millis(0.4)).toBe("under 1 ms");
+    expect(shortHash("abcdef")).toBe("abcdef");
+    expect(shortHash("0123456789abcdef0123")).toBe("01234567…ef0123");
+  });
+});
