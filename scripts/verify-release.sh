@@ -154,8 +154,10 @@ verify_attestations() {
 # some SBOM the workflow once attested for the same installer.
 verify_sbom_attestations() {
   local sbom_files=("$@")
+  local checked=0
   while IFS= read -r artifact; do
     [ -n "$artifact" ] || continue
+    checked=$((checked + 1))
     local attestation_json
     attestation_json="$(
       gh attestation verify "$artifact" \
@@ -195,6 +197,12 @@ verify_sbom_attestations() {
       }
     ' "${sbom_files[@]}"
   done < <(installer_files)
+  # A checksum file that lists no installer would otherwise make this loop a
+  # no-op and let level 3 report success without checking a single predicate.
+  if [ "$checked" -eq 0 ]; then
+    echo "level 3 checked no installer: $CHECKSUM_FILE lists no installer to match against the CycloneDX attestations" >&2
+    exit 1
+  fi
 }
 
 cd "$DIR"
