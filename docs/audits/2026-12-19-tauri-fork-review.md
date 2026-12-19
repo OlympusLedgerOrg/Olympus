@@ -258,11 +258,14 @@ mkdir review && cd review
 git clone --bare --filter=blob:none https://github.com/OlympusLedgerOrg/tauri fork.git
 git -C fork.git remote add upstream https://github.com/tauri-apps/tauri
 git -C fork.git fetch --filter=blob:none upstream dev:refs/remotes/upstream/dev
-git -C fork.git rev-list --left-right --count dev...upstream/dev      # 106  54
-MB=$(git -C fork.git merge-base dev upstream/dev)                      # 74ff201f
-git -C fork.git diff --stat "$MB" dev
-git -C fork.git log --format='%h %cs %s' dev..upstream/dev
-git -C fork.git worktree add ../fork-dev dev
+# The two commits this review compared (fork pin, upstream dev on 2026-12-18)
+FORK=4be4382de0260ea320d80d911bb113f1dca00eff
+UP=acbafd457c499f61f1dab258b9c25838f2389164
+git -C fork.git rev-list --left-right --count "$FORK...$UP"         # 106  54
+MB=$(git -C fork.git merge-base "$FORK" "$UP")                     # 74ff201f
+git -C fork.git diff --stat "$MB" "$FORK"
+git -C fork.git log --format='%h %cs %s' "$FORK..$UP"
+git -C fork.git worktree add --detach "$PWD/fork-dev" "$FORK"
 
 # Upstream wry and tao release trees, to compare with ports/
 git clone --bare --filter=blob:none https://github.com/tauri-apps/wry up-wry.git
@@ -274,9 +277,11 @@ diff -ru --strip-trailing-cr wry-tag fork-dev/ports/wry
 diff -ru --strip-trailing-cr tao-tag fork-dev/ports/tao
 
 # Upstream Linux fixes since the versions the ports were forward-ported from
-git -C up-wry.git log --format='%h %cs %s' wry-v0.56.0..HEAD -- src/webkitgtk src/lib.rs
-git -C up-tao.git log --format='%h %cs %s' tao-v0.36.0..HEAD -- src/platform_impl/linux src/platform/unix.rs
+# (upstream heads at review time: wry 53c99f5, tao 0157f9a)
+git -C up-wry.git log --format='%h %cs %s' wry-v0.56.0..53c99f5 -- src/webkitgtk src/lib.rs
+git -C up-tao.git log --format='%h %cs %s' tao-v0.36.0..0157f9a -- src/platform_impl/linux src/platform/unix.rs
 
-# Olympus side, from the repository root
+# Olympus side: leave review/ and run from the Olympus repository root
+cd /path/to/Olympus
 grep -n 'OlympusLedgerOrg/tauri' Cargo.toml Cargo.lock deny.toml
 ```
