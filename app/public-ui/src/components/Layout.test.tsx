@@ -83,14 +83,19 @@ describe("<Layout>", () => {
     expect(screen.getByRole("link", { name: /^COMMIT$/i })).toHaveAttribute("href", "/commit");
     expect(screen.queryByRole("link", { name: /^USERS$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^SBTs$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^GODMODE$/i })).not.toBeInTheDocument();
   });
 
-  it("reveals USERS and SBTs links when an admin key is stored", () => {
+  it("reveals USERS, SBTs and GODMODE links when an admin key is stored", () => {
     mockedHasStoredAdminKey.mockReturnValue(true);
     renderLayout("/");
     expect(screen.getByRole("link", { name: /^KEYS$/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^USERS$/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^SBTs$/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^GODMODE$/i })).toHaveAttribute(
+      "href",
+      "/admin/godmode",
+    );
   });
 
   it("highlights the active nav link based on the current route", () => {

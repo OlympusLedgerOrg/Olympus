@@ -1,0 +1,165 @@
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * Polls the node for the operator console.
+ *
+ * Budget: the server allows 60 credentialed requests a minute, shared with the
+ * rest of the app. The heartbeat carries no credential and is free; everything
+ * else refreshes once a minute, with at most `MAX_SHARDS` checkpoint reads.
+ */
+import { useEffect, useState } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  getAccountCounts,
+  getActivePeers,
+  getAnchorReceipts,
+  getCheckpointAuthorities,
+  getFederationStatus,
+  getLatestCheckpoint,
+  getRedactionIssuer,
+  getShards,
+  getSmtStats,
+  probeNode,
+  type Pulse,
+} from "../lib/api";
+import {
+  MAX_SHARDS,
+  PULSE_INTERVAL_MS,
+  PULSE_LIMIT,
+  toFeed,
+  type ConsoleSnapshot,
+  type Feed,
+} from "../lib/nodeConsole";
+
+const REFRESH_MS = 60_000;
+const ROOT = "node-console";
+const PULSE_KEY = ["node-pulse"];
+
+/** Loopback works with no internet, so never let React Query pause for it. */
+const polled = {
+  refetchInterval: REFRESH_MS,
+  staleTime: REFRESH_MS / 2,
+  networkMode: "always",
+  refetchOnWindowFocus: false,
+  retry: false,
+} as const;
+
+function useNow(stepMs: number): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), stepMs);
+    return () => clearInterval(id);
+  }, [stepMs]);
+  return now;
+}
+
+export interface NodeConsole {
+  snapshot: ConsoleSnapshot;
+  now: number;
+  refreshing: boolean;
+  refresh: () => void;
+}
+
+/** `apiKey` is the signed-in session key; the server decides what it may read. */
+export function useNodeConsole(apiKey: string): NodeConsole {
+  const client = useQueryClient();
+  const tick = useNow(1_000);
+
+  const pulse = useQuery({
+    queryKey: PULSE_KEY,
+    // The cache entry is the history, so it survives leaving the page.
+    queryFn: async () => {
+      const next = await probeNode();
+      return [...(client.getQueryData<Pulse[]>(PULSE_KEY) ?? []), next].slice(-PULSE_LIMIT);
+    },
+    refetchInterval: PULSE_INTERVAL_MS,
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: false,
+    networkMode: "always",
+    staleTime: 0,
+    gcTime: Infinity,
+  });
+
+  const smt = useQuery({
+    ...polled,
+    queryKey: [ROOT, "smt"],
+    queryFn: () => getSmtStats(apiKey),
+  });
+  const shards = useQuery({
+    ...polled,
+    queryKey: [ROOT, "shards"],
+    queryFn: () => getShards(apiKey),
+  });
+  const anchors = useQuery({
+    ...polled,
+    queryKey: [ROOT, "anchors"],
+    queryFn: () => getAnchorReceipts(apiKey),
+  });
+  const accounts = useQuery({
+    ...polled,
+    queryKey: [ROOT, "accounts"],
+    queryFn: () => getAccountCounts(apiKey),
+  });
+  const authorities = useQuery({
+    ...polled,
+    queryKey: [ROOT, "authorities"],
+    queryFn: getCheckpointAuthorities,
+  });
+  const redaction = useQuery({
+    ...polled,
+    queryKey: [ROOT, "redaction"],
+    queryFn: getRedactionIssuer,
+  });
+  const federation = useQuery({
+    ...polled,
+    queryKey: [ROOT, "federation"],
+    queryFn: () => getFederationStatus(apiKey),
+  });
+  const peers = useQuery({
+    ...polled,
+    queryKey: [ROOT, "peers"],
+    queryFn: () => getActivePeers(apiKey),
+    // Both routes ship together, so ask only once the first has answered.
+    enabled: federation.isSuccess,
+  });
+
+  const shardIds = (shards.data ?? []).slice(0, MAX_SHARDS).map((s) => s.shard_id);
+  const checkpoints = useQueries({
+    queries: shardIds.map((id) => ({
+      ...polled,
+      queryKey: [ROOT, "checkpoint", id],
+      queryFn: () => getLatestCheckpoint(id),
+    })),
+  });
+
+  // A reading can land between clock ticks; never let it look like the future.
+  const now = Math.max(tick, pulse.data?.at(-1)?.at ?? 0);
+  const feed = <T>(q: { data: T | undefined; error: unknown; dataUpdatedAt: number }): Feed<T> =>
+    toFeed(q, now, REFRESH_MS);
+  const federationFeed = feed(federation);
+
+  return {
+    snapshot: {
+      pulses: pulse.data ?? [],
+      smt: feed(smt),
+      shards: feed(shards),
+      checkpoints: Object.fromEntries(shardIds.map((id, i) => [id, feed(checkpoints[i])])),
+      anchors: feed(anchors),
+      authorities: feed(authorities),
+      redaction: feed(redaction),
+      accounts: feed(accounts),
+      federation: federationFeed,
+      // With no federation answer there was no peer request: same reason.
+      peers: federationFeed.state === "missing" ? federationFeed : feed(peers),
+    },
+    now,
+    refreshing: [smt, shards, anchors, accounts, authorities, redaction, federation].some(
+      (q) => q.isFetching,
+    ),
+    refresh: () => {
+      void client.invalidateQueries({ queryKey: [ROOT] });
+      void client.invalidateQueries({ queryKey: PULSE_KEY });
+    },
+  };
+}

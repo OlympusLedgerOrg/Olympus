@@ -13,6 +13,7 @@ import DatasetPage from "./pages/DatasetPage";
 import AdminPage from "./pages/AdminPage";
 import AdminUsersPage from "./pages/AdminUsersPage";
 import CredentialsPage from "./pages/CredentialsPage";
+import GodmodePage from "./pages/GodmodePage";
 import IngestPage from "./pages/IngestPage";
 
 const queryClient = new QueryClient({
@@ -38,6 +39,7 @@ export default function App() {
                     <Route path="/dataset/:dataset_id" element={<DatasetPage />} />
                     <Route path="/keys" element={<AdminPage />} />
                     <Route path="/admin/users" element={<AdminUsersPage />} />
+                    <Route path="/admin/godmode" element={<GodmodePage />} />
                     <Route path="/credentials" element={<CredentialsPage />} />
                   </Routes>
                 </Layout>
