@@ -108,5 +108,41 @@ def test_refuses_non_strict_manifest_json(blob, reason):
 def test_binds_manifest_with_valid_surrogate_pair_and_float():
     # Positive control for the strictness above: a paired surrogate
     # escape and a finite float are ordinary JSON and still bind.
-    blob = ('{"manifest_root":"' + ROOT + '","x":"\\ud83d\\ude00","y":1.5}').encode()
+    blob = (
+        '{"manifest_root":"' + ROOT + '","dataset_id":"\\ud83d\\ude00","created_at":1.5}'
+    ).encode()
     assert bind_manifest(_proof(blob), blob) == ROOT
+
+
+# ── slice 4 residual: unknown manifest fields ───────────────────────────────
+# The Rust DatasetManifest tree is deny_unknown_fields at every level;
+# an extra field tolerated here would let the committed blob mean one
+# thing to this reader and be refused by the Rust reader. Positive
+# control: test_binds_the_committed_blob above.
+
+_UNKNOWN_FIELD_BLOBS = [
+    ({"dataset_id": "ds", "manifest_root": ROOT, "extra": 1}, 'manifest has unknown field "extra"'),
+    (
+        {"manifest_root": ROOT, "metadata": {"parser_id": "p", "extra": 1}},
+        'manifest.metadata has unknown field "extra"',
+    ),
+    (
+        {"manifest_root": ROOT, "shards": [{"shard_id": "s", "extra": 1}]},
+        'manifest.shards[0] has unknown field "extra"',
+    ),
+    (
+        {"manifest_root": ROOT, "parent": {"version": 1, "extra": 1}},
+        'manifest.parent has unknown field "extra"',
+    ),
+    (
+        {"manifest_root": ROOT, "diff": {"added": 1, "extra": 1}},
+        'manifest.diff has unknown field "extra"',
+    ),
+]
+
+
+@pytest.mark.parametrize("document,reason", _UNKNOWN_FIELD_BLOBS)
+def test_refuses_unknown_manifest_fields(document, reason):
+    blob = json.dumps(document, sort_keys=True).encode()
+    with pytest.raises(BindingError, match=reason.replace("[", "\\[").replace("]", "\\]")):
+        bind_manifest(_proof(blob), blob)

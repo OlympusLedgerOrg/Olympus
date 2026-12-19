@@ -49,7 +49,9 @@ def bind_manifest(proof: Mapping[str, Any], manifest: bytes) -> str:
             f"manifest is not the committed blob: blake3 {actual}, "
             f"evidence contentHash {expected}"
         )
-    document = _parse_manifest_json(manifest)
+    document = parse_strict_json(manifest)
+    if isinstance(document, dict):
+        _reject_unknown_manifest_fields(document)
     root = document.get("manifest_root") if isinstance(document, dict) else None
     if not isinstance(root, str) or not _MANIFEST_ROOT.fullmatch(root):
         raise BindingError(
@@ -58,52 +60,108 @@ def bind_manifest(proof: Mapping[str, Any], manifest: bytes) -> str:
     return root
 
 
-def _parse_manifest_json(manifest: bytes) -> Any:
-    """Parse the committed blob as strict JSON.
+def parse_strict_json(data: bytes | str, label: str = "manifest") -> Any:
+    """Parse evidence JSON strictly; refuse anything ambiguous by name.
 
-    The blob is hash-committed evidence: its bytes must mean one thing
+    The bytes are hash-committed evidence: they must mean one thing
     in every runtime. Duplicate object keys (last-wins in plain
     ``json.loads``; a duplicated ``manifest_root`` is refused by the
     Rust serde parser), the non-JSON constants
     ``NaN``/``Infinity``/``-Infinity``, non-finite float tokens such
     as ``1e999``, and lone-surrogate string escapes are all refused
     with :class:`BindingError` naming the defect, rather than
-    returning a root another reader would not see.
+    returning a value another reader would not see. Bytes must be
+    UTF-8: ``json.loads`` would otherwise auto-detect UTF-16/32,
+    which the Rust serde parser refuses.
     """
+    if isinstance(data, bytes):
+        try:
+            data = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise BindingError(f"{label} is not UTF-8 JSON: {exc}") from exc
 
     def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         obj: dict[str, Any] = {}
         for key, value in pairs:
             if key in obj:
-                raise BindingError(f'manifest JSON has duplicate object key "{key}"')
+                raise BindingError(f'{label} JSON has duplicate object key "{key}"')
             obj[key] = value
         return obj
 
     def no_constant(token: str) -> Any:
-        raise BindingError(f'manifest JSON has non-JSON constant "{token}"')
+        raise BindingError(f'{label} JSON has non-JSON constant "{token}"')
 
     def finite_float(token: str) -> float:
         value = float(token)
         if not math.isfinite(value):
-            raise BindingError(f'manifest JSON number "{token}" is not finite')
+            raise BindingError(f'{label} JSON number "{token}" is not finite')
         return value
 
     try:
         document = json.loads(
-            manifest,
+            data,
             object_pairs_hook=no_duplicates,
             parse_constant=no_constant,
             parse_float=finite_float,
         )
     except BindingError:
         raise
-    except (ValueError, RecursionError) as exc:  # includes UnicodeDecodeError
-        raise BindingError(f"manifest is not JSON: {exc}") from exc
-    _reject_lone_surrogates(document)
+    except (ValueError, RecursionError) as exc:
+        raise BindingError(f"{label} is not JSON: {exc}") from exc
+    _reject_lone_surrogates(document, label)
     return document
 
 
-def _reject_lone_surrogates(document: Any) -> None:
+# The committed manifest document's field sets, mirroring the Rust
+# `DatasetManifest` tree, which is `deny_unknown_fields` at every
+# level. An extra field here would make the blob mean one thing to
+# this reader and be refused by the Rust reader, so it is refused
+# by name rather than silently tolerated.
+_MANIFEST_FIELDS = {
+    "schema",
+    "dataset_id",
+    "version",
+    "created_at",
+    "metadata",
+    "shards",
+    "manifest_root",
+    "record_count",
+    "parent",
+    "diff",
+}
+_METADATA_FIELDS = {
+    "name",
+    "description",
+    "license",
+    "source",
+    "parser_id",
+    "canonical_parser_version",
+    "model_hash",
+}
+_SHARD_FIELDS = {"shard_id", "shard_root", "record_count", "byte_size"}
+_PARENT_FIELDS = {"version", "manifest_root"}
+_DIFF_FIELDS = {"added", "removed", "diff_root"}
+
+
+def _reject_unknown_manifest_fields(document: dict[str, Any]) -> None:
+    def check(obj: Any, allowed: set[str], where: str) -> None:
+        if not isinstance(obj, dict):
+            return
+        for key in obj:
+            if key not in allowed:
+                raise BindingError(f'{where} has unknown field "{key}"')
+
+    check(document, _MANIFEST_FIELDS, "manifest")
+    check(document.get("metadata"), _METADATA_FIELDS, "manifest.metadata")
+    shards = document.get("shards")
+    if isinstance(shards, list):
+        for i, shard in enumerate(shards):
+            check(shard, _SHARD_FIELDS, f"manifest.shards[{i}]")
+    check(document.get("parent"), _PARENT_FIELDS, "manifest.parent")
+    check(document.get("diff"), _DIFF_FIELDS, "manifest.diff")
+
+
+def _reject_lone_surrogates(document: Any, label: str = "manifest") -> None:
     """Refuse lone-surrogate escapes anywhere in keys or string values.
 
     ``json.loads`` keeps a lone ``\\ud800`` as a surrogate code point
@@ -117,7 +175,7 @@ def _reject_lone_surrogates(document: Any) -> None:
         if isinstance(value, str):
             if any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
                 raise BindingError(
-                    "manifest JSON contains a lone-surrogate string escape"
+                    f"{label} JSON contains a lone-surrogate string escape"
                 )
         elif isinstance(value, dict):
             stack.extend(value.keys())
