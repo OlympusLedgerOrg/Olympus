@@ -96,8 +96,9 @@ const DEFAULT_PREDICATES = [
 ];
 
 // verify-release.ps1 is the Windows verifier, so it is exercised wherever pwsh
-// exists. CI sets OLYMPUS_REQUIRE_PWSH=1 so a runner without pwsh fails the
-// suite instead of silently skipping every PowerShell case.
+// exists. GitHub-hosted runners ship pwsh and set CI=true, so in CI (or with
+// OLYMPUS_REQUIRE_PWSH=1) a missing pwsh fails the suite instead of silently
+// skipping every PowerShell case.
 const PWSH = (() => {
   try {
     execFileSync("pwsh", ["-NoLogo", "-NoProfile", "-Command", "exit 0"], { stdio: "pipe" });
@@ -108,9 +109,9 @@ const PWSH = (() => {
 })();
 const RUNNERS = PWSH ? ["sh", "ps1"] : ["sh"];
 
-test("pwsh is available wherever OLYMPUS_REQUIRE_PWSH=1", () => {
-  if (process.env.OLYMPUS_REQUIRE_PWSH === "1") {
-    assert.ok(PWSH, "OLYMPUS_REQUIRE_PWSH=1 but pwsh is not on PATH");
+test("pwsh is available in CI and wherever OLYMPUS_REQUIRE_PWSH=1", () => {
+  if (process.env.CI === "true" || process.env.OLYMPUS_REQUIRE_PWSH === "1") {
+    assert.ok(PWSH, "pwsh is required here but is not on PATH");
   }
 });
 

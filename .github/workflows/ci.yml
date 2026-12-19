@@ -307,10 +307,6 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Run formatting and license-header checks
-        env:
-          # release-assets.test.mjs also runs verify-release.ps1 when pwsh is on
-          # PATH; this makes a missing pwsh fail the suite instead of skipping it.
-          OLYMPUS_REQUIRE_PWSH: "1"
         run: pnpm tooling:check
 
   # ── The same gate on Windows ─────────────────────────────────────────────────
@@ -348,10 +344,6 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Run formatting and license-header checks
-        env:
-          # release-assets.test.mjs also runs verify-release.ps1 when pwsh is on
-          # PATH; this makes a missing pwsh fail the suite instead of skipping it.
-          OLYMPUS_REQUIRE_PWSH: "1"
         run: pnpm tooling:check
 
   # ── Serena MCP handshake ─────────────────────────────────────────────────────
