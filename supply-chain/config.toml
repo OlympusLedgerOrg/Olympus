@@ -10,6 +10,50 @@ audit-as-crates-io = true
 [policy.ppv-lite86]
 audit-as-crates-io = true
 
+[policy.tao]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.tao-macros]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.tauri]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.tauri-build]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.tauri-codegen]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.tauri-macros]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.tauri-plugin]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.tauri-runtime]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.tauri-runtime-wry]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.tauri-utils]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
+[policy.wry]
+audit-as-crates-io = false
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+
 [[exemptions.addchain]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
@@ -4172,14 +4216,6 @@ version = "9.0.1"
 criteria = "safe-to-deploy"
 suggest = false
 
-[[exemptions.tao]]
-version = "0.35.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.tao-macros]]
-version = "0.1.3"
-criteria = "safe-to-deploy"
-
 [[exemptions.tao-macros]]
 version = "0.1.4"
 criteria = "safe-to-deploy"
@@ -5547,10 +5583,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.writeable]]
 version = "0.6.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.wry]]
-version = "0.55.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.wyz]]
