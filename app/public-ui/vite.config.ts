@@ -52,6 +52,9 @@ export default defineConfig(({ mode }) => {
         "/admin": apiTarget,
         "/api": apiTarget,
         "/credentials": apiTarget,
+        "/anchors": apiTarget,
+        "/monitor": apiTarget,
+        "/federation": apiTarget,
       },
     },
   };
