@@ -88,7 +88,8 @@ export function useNodeConsole(apiKey: string): NodeConsole {
   const tick = useNow(1_000);
   const [visit] = useState(() => crypto.randomUUID());
   // The refresh the operator asked for, heartbeat included.
-  const [asked, setAsked] = useState({ running: false, endedAt: 0 });
+  const [asked, setAsked] = useState<"idle" | "reading" | "settling">("idle");
+  const [askedEnd, setAskedEnd] = useState(0);
 
   const pulse = useQuery({
     queryKey: PULSE_KEY,
@@ -170,7 +171,7 @@ export function useNodeConsole(apiKey: string): NodeConsole {
     })),
   });
 
-  const reading = [
+  const round = [
     smt,
     shards,
     anchors,
@@ -180,12 +181,19 @@ export function useNodeConsole(apiKey: string): NodeConsole {
     federation,
     peers,
     ...checkpoints,
-  ].some((q) => q.isFetching);
+  ];
   // A routine heartbeat is left out: it would flash the button every few seconds.
-  const refreshing = asked.running || reading;
+  const reading = round.some((q) => q.isFetching);
+  const refreshing = asked !== "idle" || reading;
+  // A round can start further reads, such as the checkpoint of a shard it just
+  // found, so it ends only when nothing is being read.
+  if (asked === "settling" && !reading) {
+    setAsked("idle");
+    setAskedEnd(Math.max(now, ...round.flatMap((q) => [q.dataUpdatedAt, q.errorUpdatedAt])));
+  }
   // A scheduled round is dated by one source. The sources' timers drift apart, so
   // dating it by whichever read last could leave no gap to refresh in.
-  const lastRound = Math.max(asked.endedAt, smt.dataUpdatedAt, smt.errorUpdatedAt);
+  const lastRound = Math.max(askedEnd, smt.dataUpdatedAt, smt.errorUpdatedAt);
 
   return {
     snapshot: {
@@ -205,13 +213,13 @@ export function useNodeConsole(apiKey: string): NodeConsole {
     refreshing,
     canRefresh: !refreshing && now - lastRound >= REFRESH_GAP_MS,
     refresh: () => {
-      setAsked((a) => ({ ...a, running: true }));
+      setAsked("reading");
       // Each settles once its reads have, whether they succeeded or not.
       void Promise.all([
         client.invalidateQueries({ queryKey: [ROOT] }),
         client.invalidateQueries({ queryKey: PULSE_KEY }),
       ]).then(() => {
-        setAsked({ running: false, endedAt: Date.now() });
+        setAsked("settling");
       });
     },
   };

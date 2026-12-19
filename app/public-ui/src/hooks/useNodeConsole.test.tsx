@@ -187,6 +187,46 @@ describe("useNodeConsole", () => {
     expect(result.current.canRefresh).toBe(false);
   });
 
+  it("counts the checkpoint of a shard found during the round as part of it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date", "setInterval", "clearInterval"] });
+    const { result, client } = setup();
+    await waitFor(() => {
+      expect(result.current.snapshot.checkpoints.files).toMatchObject({ state: "ready" });
+      expect(result.current.refreshing).toBe(false);
+    });
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string) =>
+      url.includes("/admin/shards")
+        ? Promise.resolve(
+            new Response(JSON.stringify([{ shard_id: "files" }, { shard_id: "new" }])),
+          )
+        : answer(url),
+    );
+    const releaseCheckpoint = hold("shard_id=new");
+    const releaseShards = hold("/admin/shards");
+    act(() => {
+      result.current.refresh();
+    });
+    // The shard list answers last, when every other read has settled.
+    await waitFor(() => {
+      expect(client.isFetching()).toBe(1);
+    });
+    releaseShards();
+    await waitFor(() => {
+      expect(result.current.snapshot.checkpoints.new).toEqual({ state: "loading" });
+    });
+    act(() => {
+      vi.advanceTimersByTime(35_000);
+    });
+    expect(result.current.refreshing).toBe(true);
+    releaseCheckpoint();
+    await waitFor(() => {
+      expect(result.current.refreshing).toBe(false);
+    });
+    expect(result.current.snapshot.checkpoints.new).toMatchObject({ state: "ready" });
+    expect(result.current.canRefresh).toBe(false);
+  });
+
   it("waits for the heartbeat it asked for, but not for a routine one", async () => {
     const { result, client } = setup();
     await waitFor(() => {
