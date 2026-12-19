@@ -155,6 +155,50 @@ stale or forked epoch against evidence the node cannot rewrite:
   entry is published yet, and until one is, whole-machine rollback
   remains detectable only against an independent retained pin.
 
+## External publication
+
+Epoch heads are publishable as archive entries so a reader with no
+retained pin — or one whose whole machine rolled back — can detect a
+stale or forked epoch against evidence the node cannot rewrite:
+
+- The entry format is `olympus-revocation-epoch-archive-entry/v1`: the
+  head epoch's signed fields (`epoch`, `prevEpochDigest`, `setRoot`,
+  `revokedCount`, `issuedAtUnix`, `keyId`, `signature`, `epochDigest`;
+  decimals as canonical strings, hex lowercase) plus `ancestry`, the
+  signed intermediate epochs strictly between a reader's pinned anchor
+  and the head, ascending by one epoch each and prev-digest chained,
+  capped at 32. An OpenTimestamps proof over the recomputed head
+  `epochDigest` timestamps the head; it does not replace signature or
+  chain verification.
+- Verification is strict and fail-closed in the offline verifiers:
+  `olympus-verifier verify-revocation-epoch --entry <entry.json>
+  --pq-public-key <pin> [--anchor "<epoch>:<digest>"]` prints the
+  recomputed head digest on success only, and the JavaScript/Python
+  mirrors (`revocationEpochPinFromArchiveEntry` /
+  `revocation_epoch_pin_from_archive_entry`) return the earned
+  `{epoch, epochDigest}` pin for the judge. Every ancestry and head
+  signature verifies under the caller's one pinned key — an ancestry
+  signed under a rotated-out authority refuses, so the reader re-pins at
+  the rotation head first — every stated digest recomputes, a head below
+  the anchor is `revocation_epoch_rollback_below_pin`, a different digest
+  at the anchor epoch is `revocation_epoch_equivocation_at_pin`, and a
+  skipped intermediate is `revocation_epoch_ancestry_not_contiguous`.
+  Duplicate/unknown fields, noncanonical decimals and non-lowercase hex
+  refuse by name; duplicate-key rejection is the Rust CLI's strict text
+  parse, while the mirrors take the parsed object.
+- A stale published epoch still proves absence only as of itself:
+  judging against an old entry yields `NOT_REVOKED_AS_OF` naming that
+  epoch, never plain VALID. What publication adds is detectability: a
+  whole-machine rollback to an epoch below the newest published digest a
+  reader has seen refuses as rollback, and a forked head at a published
+  epoch refuses as equivocation. A reader who has seen no publication
+  and holds no pin gets only the as-of verdict — publication does not
+  manufacture freshness for them.
+- Publication itself is still blocked on archive provisioning (the
+  append-only archive, its signer pin, and its timestamping node): no
+  entry is published yet, and until one is, whole-machine rollback
+  remains detectable only against an independent retained pin.
+
 ## Alternatives rejected
 
 - **Checkpoint-anchored revocation SMT only.** Checkpoint production is

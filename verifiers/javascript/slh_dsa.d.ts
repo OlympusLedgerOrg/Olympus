@@ -150,3 +150,16 @@ export function judgeSbtRevocation(
   setRoot: Uint8Array | null;
   reason: string | null;
 };
+
+/**
+ * Verify one published revocation-epoch archive entry (ADR-0052) under
+ * the caller's pinned key and return the pin it earns for
+ * judgeSbtRevocation. Every ancestry and head signature verifies and
+ * every stated digest recomputes first; throws an Error naming the
+ * refusal reason. Takes the parsed JSON object.
+ */
+export function revocationEpochPinFromArchiveEntry(
+  trustedKey: Uint8Array,
+  entry: object,
+  anchor?: { epoch: number | bigint; epochDigest: Uint8Array } | null,
+): { epoch: bigint; epochDigest: Uint8Array };
