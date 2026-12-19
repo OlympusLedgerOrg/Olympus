@@ -12,47 +12,47 @@ audit-as-crates-io = true
 
 [policy.tao]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.tao-macros]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.tauri]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.tauri-build]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.tauri-codegen]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.tauri-macros]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.tauri-plugin]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.tauri-runtime]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.tauri-runtime-wry]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.tauri-utils]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [policy.wry]
 audit-as-crates-io = false
-notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19). Re-review and update this note whenever the pinned rev moves."
+notes = "Resolved from the OlympusLedgerOrg/tauri fork (git, pinned in Cargo.toml [patch.crates-io]), not crates.io. Reviewed by hand instead of by cargo-vet audit: docs/audits/2026-12-19-tauri-fork-review.md (fork rev 4be4382, 2026-12-19); the current pin ee36dc21 adds only upstream tauri-apps/tauri dev and the three conflict resolutions listed on fork PR #20. Re-review and update this note whenever the pinned rev moves."
 
 [[exemptions.addchain]]
 version = "0.2.1"
