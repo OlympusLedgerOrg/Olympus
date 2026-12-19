@@ -1,14 +1,15 @@
 #[cfg(feature = "federation")]
 use axum::Extension;
 use axum::{
-    extract::DefaultBodyLimit,
-    http::{header, HeaderName, Method, Request, StatusCode},
+    extract::{DefaultBodyLimit, State},
+    http::{header, HeaderMap, HeaderName, Method, Request, StatusCode},
     middleware::{from_fn, from_fn_with_state, Next},
     response::Response,
     routing::get,
     Router,
 };
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -193,6 +194,69 @@ fn is_vite_dev_origin(origin: &[u8]) -> bool {
     origin == b"http://127.0.0.1:5173" || origin == b"http://localhost:5173"
 }
 
+/// The browser origins this server answers: the one list behind both the CORS
+/// headers and [`refuse_cross_site`], so the two cannot disagree.
+#[derive(Clone)]
+struct AllowedOrigins {
+    vite_dev: bool,
+    configured: Arc<[Vec<u8>]>,
+}
+
+impl AllowedOrigins {
+    fn from_env() -> Self {
+        Self {
+            vite_dev: crate::env::is_development(),
+            configured: configured_cors_origins().into(),
+        }
+    }
+
+    fn contains(&self, origin: &[u8]) -> bool {
+        is_tauri_origin(origin)
+            || (self.vite_dev && is_vite_dev_origin(origin))
+            || self.configured.iter().any(|allowed| allowed == origin)
+    }
+}
+
+/// Whether a browser says another site made this request, and that site is not
+/// an allowed origin.
+///
+/// `Sec-Fetch-Site` is set by the browser and page script cannot change it.
+/// `same-site` is refused too: on loopback it means another local port. The
+/// desktop webview is itself cross-site (`tauri.localhost` to `127.0.0.1`), so
+/// an allowed `Origin` passes. Non-browser clients do not send the header and
+/// are unaffected; this is not authentication.
+fn is_foreign_browser_request(headers: &HeaderMap, allowed: &AllowedOrigins) -> bool {
+    let from_elsewhere = headers
+        .get_all("sec-fetch-site")
+        .iter()
+        .any(|site| !matches!(site.as_bytes(), b"same-origin" | b"none"));
+    from_elsewhere
+        && !headers
+            .get(header::ORIGIN)
+            .is_some_and(|origin| allowed.contains(origin.as_bytes()))
+}
+
+/// Refuse requests that other websites make through the operator's browser.
+///
+/// CORS stops a page reading a response, but the request still runs, and a
+/// plain `GET` carries no `Origin` to check. Refusing here also keeps such
+/// requests away from the handlers and the loopback rate-limit budget.
+async fn refuse_cross_site(
+    State(allowed): State<AllowedOrigins>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    if is_foreign_browser_request(req.headers(), &allowed) {
+        // Debug, not warn: the page making the requests controls how many.
+        tracing::debug!("refused a cross-site browser request");
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(axum::body::Body::empty())
+            .expect("static response");
+    }
+    next.run(req).await
+}
+
 /// Defense-in-depth against DNS rebinding: even with CORS in place, reject any
 /// request whose `Host` header is not loopback. CORS keeps browsers honest
 /// about their own Origin, but a remote attacker controlling a DNS name that
@@ -251,19 +315,10 @@ async fn validate_tor_headers(
     Ok(next.run(req).await)
 }
 
-fn cors_layer() -> CorsLayer {
-    let extra_origins = configured_cors_origins();
-    let allow_vite_dev_origins = crate::env::is_development();
+fn cors_layer(allowed: AllowedOrigins) -> CorsLayer {
     CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(move |origin, _| {
-            let s = origin.as_bytes();
-            if is_tauri_origin(s) {
-                return true;
-            }
-            if allow_vite_dev_origins && is_vite_dev_origin(s) {
-                return true;
-            }
-            extra_origins.iter().any(|allowed| allowed.as_slice() == s)
+            allowed.contains(origin.as_bytes())
         }))
         .allow_methods([
             Method::GET,
@@ -281,6 +336,7 @@ fn cors_layer() -> CorsLayer {
 }
 
 fn build_router(state: AppState) -> Router {
+    let allowed_origins = AllowedOrigins::from_env();
     let signed_admin_gate_state = state.clone();
     let preauth_rate_limit_state = state.clone();
 
@@ -345,7 +401,7 @@ fn build_router(state: AppState) -> Router {
         .fallback(handlers::not_implemented)
         .with_state(state)
         .layer(DefaultBodyLimit::max(128 * 1024 * 1024)) // 128 MB
-        .layer(cors_layer())
+        .layer(cors_layer(allowed_origins.clone()))
         .layer(from_fn_with_state(
             signed_admin_gate_state,
             crate::api::middleware::signed_request::require_signed_admin_mutation_if_configured,
@@ -354,6 +410,7 @@ fn build_router(state: AppState) -> Router {
             preauth_rate_limit_state,
             crate::api::middleware::auth::rate_limit_auth_attempts,
         ))
+        .layer(from_fn_with_state(allowed_origins, refuse_cross_site))
         .layer(from_fn(validate_loopback_host))
 }
 
@@ -365,6 +422,8 @@ fn build_router(state: AppState) -> Router {
 /// authority-bound endpoint. Keeps the same loopback-host + body-limit + CORS
 /// layers as the full router; inbound onion streams arrive from 127.0.0.1 with
 /// a loopback `Host` header, so `validate_loopback_host` still passes.
+/// `refuse_cross_site` is left out: this surface is public, and following a
+/// link to it from another site is legitimate.
 #[cfg(feature = "federation")]
 fn build_tor_router(state: AppState) -> Router {
     let preauth_rate_limit_state = state.clone();
@@ -388,7 +447,7 @@ fn build_tor_router(state: AppState) -> Router {
         .fallback(handlers::not_implemented)
         .with_state(state)
         .layer(DefaultBodyLimit::max(128 * 1024 * 1024)) // 128 MB
-        .layer(cors_layer())
+        .layer(cors_layer(AllowedOrigins::from_env()))
         .layer(from_fn(validate_tor_headers))
         .layer(from_fn_with_state(
             preauth_rate_limit_state,
@@ -541,6 +600,89 @@ mod tests {
             }
         }
         panic!("server never responded: {:?}", last);
+    }
+
+    #[test]
+    fn only_allowed_origins_may_call_from_another_site() {
+        let allowed = |vite_dev| AllowedOrigins {
+            vite_dev,
+            configured: vec![b"https://ops.example".to_vec()].into(),
+        };
+        let refused = |vite_dev, pairs: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.append(*name, value.parse().expect("header value"));
+            }
+            is_foreign_browser_request(&headers, &allowed(vite_dev))
+        };
+        const SITE: &str = "sec-fetch-site";
+
+        // Non-browser clients, the same-origin dev proxy, and a typed address.
+        assert!(!refused(false, &[]));
+        assert!(!refused(false, &[(SITE, "same-origin")]));
+        assert!(!refused(false, &[(SITE, "none")]));
+
+        // Another site, another local port, and a value this code does not know.
+        for site in ["cross-site", "same-site", "future-value"] {
+            assert!(refused(true, &[(SITE, site)]), "{site} without Origin");
+            for origin in [
+                "https://evil.example",
+                "null",
+                "http://localhost:9999",
+                "http://127.0.0.1:5173.evil.example",
+            ] {
+                assert!(
+                    refused(true, &[(SITE, site), ("origin", origin)]),
+                    "{site} from {origin}"
+                );
+            }
+            for origin in [
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+                "https://ops.example",
+            ] {
+                assert!(
+                    !refused(false, &[(SITE, site), ("origin", origin)]),
+                    "{site} from {origin}"
+                );
+            }
+        }
+
+        // The Vite origin is trusted in development only.
+        let vite = [(SITE, "cross-site"), ("origin", "http://127.0.0.1:5173")];
+        assert!(!refused(true, &vite));
+        assert!(refused(false, &vite));
+
+        // One safe value cannot hide a foreign one.
+        assert!(refused(false, &[(SITE, "none"), (SITE, "cross-site")]));
+    }
+
+    #[tokio::test]
+    async fn router_refuses_cross_site_requests_but_serves_the_desktop_webview() {
+        // `start` binds before it returns, so the first connection queues.
+        let addr = start(test_state()).await.expect("server should start");
+        let client = reqwest::Client::new();
+        let status = |method: Method, path: &'static str, origin: Option<&'static str>| {
+            let mut request = client
+                .request(method, format!("http://{addr}{path}"))
+                .header("Sec-Fetch-Site", "cross-site");
+            if let Some(origin) = origin {
+                request = request.header("Origin", origin);
+            }
+            async move { request.send().await.expect("response").status() }
+        };
+
+        for path in ["/health", "/v1/public/stats", "/no-such-route"] {
+            assert_eq!(status(Method::GET, path, None).await, 403, "{path}");
+        }
+        let evil = Some("https://evil.example");
+        assert_eq!(status(Method::POST, "/auth/login", evil).await, 403);
+        assert_eq!(status(Method::OPTIONS, "/admin/shards", evil).await, 403);
+
+        let webview = Some("http://tauri.localhost");
+        assert_eq!(status(Method::GET, "/health", webview).await, 200);
+        assert_eq!(status(Method::GET, "/no-such-route", webview).await, 501);
     }
 
     #[tokio::test]

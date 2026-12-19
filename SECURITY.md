@@ -328,11 +328,18 @@ Deploy Olympus behind a reverse proxy (nginx, HAProxy, AWS ALB) configured with:
 
 ### CORS Configuration
 
-The embedded Axum server emits CORS headers only for the origins listed in the
+The embedded Axum server emits CORS headers only for the desktop app's own
+origins, the Vite dev server in development, and the origins listed in the
 `CORS_ORIGINS` environment variable (explicit, comma-separated; **no
-wildcards**). If unset, no cross-origin headers are sent. For browser-based
-clients, set `CORS_ORIGINS` (or terminate CORS at a reverse proxy) rather than
-relaxing the server default.
+wildcards**). For browser-based clients, set `CORS_ORIGINS` rather than relaxing
+the server default.
+
+The main API listener also refuses, with `403`, any request that a browser marks
+(`Sec-Fetch-Site`) as coming from another site or another local port, unless its
+`Origin` is on that same list. This includes following a link from another site
+to an API address. It limits what a web page can do through the operator's
+browser; it does not authenticate anyone, and a program that sends no
+`Sec-Fetch-Site` header is unaffected.
 
 ### API Authentication & Authorization Model
 
