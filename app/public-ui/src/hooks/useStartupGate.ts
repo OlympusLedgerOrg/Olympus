@@ -504,18 +504,31 @@ export function useStartupGate() {
     }
   }
 
-  function resetProfile() {
-    clearStartupProfile();
-    clearStoredApiKeyAndKeychain();
+  async function resetProfile() {
+    if (busy) return;
+    setError(null);
+    setBusy(true);
+    setUnlocked(false);
     clearStoredAdminKey();
+    try {
+      await clearStoredApiKeyAndKeychain();
+    } catch {
+      setError(
+        "Could not remove the saved API key from the OS keychain. Unlock your keychain and retry the reset.",
+      );
+      return;
+    } finally {
+      setBusy(false);
+    }
+
+    clearStartupProfile();
     setProfile(null);
     setEmail("");
     setDisplayName("");
     setPassword("");
     setConfirm("");
     setNewApiKey("");
-    setError(null);
-    setUnlocked(false);
+    setUnlockPassword("");
     setShowKey(false);
     setMode("setup");
   }
