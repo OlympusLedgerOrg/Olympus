@@ -185,30 +185,49 @@ def parse_bundle_json(text: str) -> dict:
         raise _malformed(f"bundle JSON: {e}") from e
     if not isinstance(bundle, dict):
         raise _malformed("bundle must be a JSON object")
-    _reject_lone_surrogates(bundle)
+    _reject_unrepresentable(bundle)
     return bundle
 
 
-def _reject_lone_surrogates(bundle: dict) -> None:
-    """Refuse lone-surrogate escapes anywhere in keys or string values.
+def _reject_unrepresentable(bundle: dict) -> None:
+    """Refuse values JSON text cannot represent, anywhere in the bundle.
 
-    ``json.loads`` keeps a lone ``\\ud800`` as a surrogate code point
-    (a valid pair is combined into one character); serde_json refuses
-    the same bytes, so the bundle is MALFORMED here too.
+    Lone-surrogate escapes in keys or string values (``json.loads``
+    keeps a lone ``\\ud800`` as a surrogate code point; a valid pair is
+    combined into one character) and non-finite floats: serde_json
+    refuses the same bytes, so the bundle is MALFORMED here too.
+    Cycles and nesting past the JS text parser's depth cap are
+    malformed for the same reason — no JSON text encodes them. Runs
+    in :func:`verify_bundle` as well as the text parser, so a caller
+    handing over an already-parsed object cannot reach a superseded
+    UNANCHORED verdict the text path would have refused as MALFORMED.
     """
-    stack = [bundle]
-    while stack:
-        value = stack.pop()
+    def walk(value, depth: int, ancestors: set[int]) -> None:
+        if depth > 128:
+            raise _malformed("bundle JSON nesting too deep")
         if isinstance(value, str):
             if any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
                 raise _malformed(
                     "bundle JSON contains a lone-surrogate string escape"
                 )
-        elif isinstance(value, dict):
-            stack.extend(value.keys())
-            stack.extend(value.values())
-        elif isinstance(value, list):
-            stack.extend(value)
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                raise _malformed("bundle JSON number is not finite")
+        elif isinstance(value, (dict, list)):
+            if id(value) in ancestors:
+                raise _malformed("bundle JSON contains a cycle")
+            ancestors.add(id(value))
+            children = (
+                [*value.keys(), *value.values()]
+                if isinstance(value, dict)
+                else list(value)
+            )
+            for child in children:
+                walk(child, depth + 1, ancestors)
+            ancestors.discard(id(value))
+
+    walk(bundle, 0, set())
+
 
 
 def roster_pin_id(threshold: int, roster) -> str:
@@ -343,6 +362,9 @@ def verify_bundle(
                 "witness_pin must be a non-empty set of "
                 f"{v6.PUBLIC_KEY_LEN}-byte public keys"
             )
+    if not isinstance(bundle, dict):
+        raise _malformed("bundle must be a JSON object")
+    _reject_unrepresentable(bundle)
     schema = bundle.get("schema")
     old = (
         re.fullmatch(r"olympus-checkpoint-bundle/v([1-5])", schema)
