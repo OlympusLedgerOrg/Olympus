@@ -8685,7 +8685,7 @@ dependencies = [
 [[package]]
 name = "tao"
 version = "0.38.0"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "async-channel",
  "bitflags 2.13.0",
@@ -8714,7 +8714,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "raw-window-handle",
- "tao-macros 0.1.4 (git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92)",
+ "tao-macros 0.1.4 (git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576)",
  "unicode-segmentation",
  "url",
  "windows 0.61.3",
@@ -8737,7 +8737,7 @@ dependencies = [
 [[package]]
 name = "tao-macros"
 version = "0.1.4"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8779,7 +8779,7 @@ dependencies = [
 [[package]]
 name = "tauri"
 version = "2.13.1"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "anyhow",
  "bytes",
@@ -8829,7 +8829,7 @@ dependencies = [
 [[package]]
 name = "tauri-build"
 version = "2.8.1"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -8848,7 +8848,7 @@ dependencies = [
 [[package]]
 name = "tauri-codegen"
 version = "2.8.1"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "base64 0.23.1",
  "brotli",
@@ -8871,7 +8871,7 @@ dependencies = [
 [[package]]
 name = "tauri-macros"
 version = "2.8.1"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -8884,7 +8884,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin"
 version = "2.8.1"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "anyhow",
  "glob",
@@ -8941,7 +8941,7 @@ dependencies = [
 [[package]]
 name = "tauri-runtime"
 version = "2.13.1"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "cookie",
  "dpi",
@@ -8965,7 +8965,7 @@ dependencies = [
 [[package]]
 name = "tauri-runtime-wry"
 version = "2.14.0"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "gtk4",
  "http",
@@ -8988,7 +8988,7 @@ dependencies = [
 [[package]]
 name = "tauri-utils"
 version = "2.11.1"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "anyhow",
  "brotli",
@@ -11801,7 +11801,7 @@ checksum = "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4"
 [[package]]
 name = "wry"
 version = "0.58.2"
-source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=db043656a6340542020d198c8f71b04dd3d5fa92#db043656a6340542020d198c8f71b04dd3d5fa92"
+source = "git+https://github.com/OlympusLedgerOrg/tauri.git?rev=ee36dc21e4756b5b599f16e55946ee294b392576#ee36dc21e4756b5b599f16e55946ee294b392576"
 dependencies = [
  "base64 0.23.1",
  "block2",

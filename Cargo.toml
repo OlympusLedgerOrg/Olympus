@@ -56,10 +56,10 @@ resolver = "2"
 # See crates/ppv-lite86-patched/PROVENANCE.md.
 ppv-lite86 = { path = "crates/ppv-lite86-patched" }
 
-# Olympus-pinned Tauri fork. This commit is the upstream sync of 2026-12-19
-# (merge of tauri-apps/tauri dev at edad2989, PR #20 on the fork), which carries
-# the GTK4 / WebKitGTK 6 ports. Keep this pinned to a commit for reproducible
-# builds.
+# Olympus-pinned Tauri fork. This commit is the fork/dev protected-branch merge
+# of 2026-12-19 (upstream sync of tauri-apps/tauri dev at edad2989, PR #20 on the
+# fork), which carries the GTK4 / WebKitGTK 6 ports. Keep this pinned to a commit
+# for reproducible builds.
 #
 # Ownership: OlympusLedgerOrg maintainers own review of this fork pin. Before
 # moving the rev, compare the fork commit against upstream tauri-apps/tauri,
@@ -67,21 +67,21 @@ ppv-lite86 = { path = "crates/ppv-lite86-patched" }
 # Security tracking: monitor upstream Tauri advisories, RustSec, and Dependabot
 # Tauri updates; incorporate upstream security fixes by syncing the fork first,
 # then updating this pinned rev and Cargo.lock in the same PR.
-tauri = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
-tauri-build = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
-tauri-codegen = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
-tauri-macros = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
-tauri-plugin = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
-tauri-runtime = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
-tauri-runtime-wry = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
-tauri-utils = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
+tauri = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
+tauri-build = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
+tauri-codegen = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
+tauri-macros = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
+tauri-plugin = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
+tauri-runtime = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
+tauri-runtime-wry = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
+tauri-utils = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
 # The fork's GTK4 / WebKitGTK 6 ports of tao and wry live under `ports/` in the
 # same repo. The fork redirects them with its own `[patch.crates-io]`, but Cargo
 # ignores a dependency's patch section, and the ports share version numbers with
 # the GTK3 releases on crates.io. Without these two lines Olympus would build the
 # fork's Tauri crates against GTK3 tao/wry. Keep them on the same rev as above.
-tao = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
-wry = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "db043656a6340542020d198c8f71b04dd3d5fa92" }
+tao = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
+wry = { git = "https://github.com/OlympusLedgerOrg/tauri.git", rev = "ee36dc21e4756b5b599f16e55946ee294b392576" }
 
 [profile.release]
 lto = true
