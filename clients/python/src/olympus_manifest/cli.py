@@ -19,6 +19,7 @@ from .checkpoint_bundle import (
     parse_witness_pin_json,
     verify_bundle,
 )
+from .binding import BindingError, parse_strict_json
 from .client import OlympusClient, hash_file, scan
 from .proof import verify_against_manifest
 from .slh_dsa import OpenSSLVerificationError
@@ -44,10 +45,23 @@ def _verify(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    with open(args.proof) as f:
-        bundle = json.load(f)
-    with open(args.manifest) as f:
-        manifest = json.load(f)
+    # Strict parse, never plain json.load: duplicate keys, NaN /
+    # Infinity constants, non-finite floats and lone-surrogate
+    # escapes are MALFORMED (exit 2) naming the defect, exactly as
+    # the bundle and manifest-binding paths refuse them. Last-wins
+    # parsing would verify against whichever value came last while
+    # another runtime refuses the same bytes.
+    try:
+        with open(args.proof, "rb") as f:
+            bundle = parse_strict_json(f.read(), "proof")
+        with open(args.manifest, "rb") as f:
+            manifest = parse_strict_json(f.read(), "manifest")
+    except BindingError as e:
+        print(f"MALFORMED: {e}", file=sys.stderr)
+        return 2
+    if not isinstance(bundle, dict) or not isinstance(manifest, dict):
+        print("MALFORMED: proof and manifest must be JSON objects", file=sys.stderr)
+        return 2
     verdict = verify_against_manifest(bundle, manifest)
     label = str(bundle.get("kind", "?")).upper()
     if not verdict.is_valid:
