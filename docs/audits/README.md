@@ -5,6 +5,7 @@ when the code changes; a later round supersedes an earlier one.
 
 | Report | Date | Scope |
 | --- | --- | --- |
+| [Tauri fork review](2026-12-19-tauri-fork-review.md) | 2026-12-19 | `OlympusLedgerOrg/tauri` at `4be4382` vs upstream; pin check. |
 | [V7 (pre-launch, read-only)](2026-11-22-security-audit-report-v7.md) | 2026-11-22 | Latest pass; static reading of `8e87af0f`. |
 | [V6 ("Fable")](2026-07-26-security-audit-report-v6.md) | Jul–Aug 2026 | Consolidated audit; supersedes V5. |
 | [V6 audit plan](2026-07-26-v6-fable-audit-plan.md) | 2026-07-26 | Plan that produced V6; executed. |
