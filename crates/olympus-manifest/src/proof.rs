@@ -181,7 +181,7 @@ pub fn verify(bundle: &RecordProofBundle, expected_root: &[u8; 32]) -> Result<Ve
             if p.value_hash != stated {
                 return Ok(Verdict::ContentMismatch);
             }
-            if verify_existence_proof(p, Some(expected_root)) {
+            if verify_existence_proof(p, expected_root) {
                 Ok(Verdict::Valid)
             } else {
                 Ok(Verdict::SmtInvalid)
@@ -191,7 +191,7 @@ pub fn verify(bundle: &RecordProofBundle, expected_root: &[u8; 32]) -> Result<Ve
             if p.key != expected_key {
                 return Ok(Verdict::KeyMismatch);
             }
-            if verify_nonexistence_proof(p, Some(expected_root)) {
+            if verify_nonexistence_proof(p, expected_root) {
                 Ok(Verdict::Valid)
             } else {
                 Ok(Verdict::SmtInvalid)

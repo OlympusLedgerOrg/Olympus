@@ -572,7 +572,7 @@ mod tests {
                 let bp = batch.prove(&l.key);
                 assert_eq!(bp, reference.prove(&l.key), "proof mismatch at n={n}");
                 match bp {
-                    Proof::Existence(p) => assert!(verify_existence_proof(&p, Some(&root))),
+                    Proof::Existence(p) => assert!(verify_existence_proof(&p, &root)),
                     _ => panic!("expected existence"),
                 }
             }
@@ -584,7 +584,7 @@ mod tests {
                 assert_eq!(bp, reference.prove(&absent), "nonexist mismatch n={n}");
                 match bp {
                     Proof::NonExistence(p) => {
-                        assert!(verify_nonexistence_proof(&p, Some(&root)))
+                        assert!(verify_nonexistence_proof(&p, &root))
                     }
                     _ => panic!("expected non-existence"),
                 }
@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(batch.prove(&near), reference.prove(&near));
         match batch.prove(&near) {
             Proof::NonExistence(p) => {
-                assert!(verify_nonexistence_proof(&p, Some(&reference.root())))
+                assert!(verify_nonexistence_proof(&p, &reference.root()))
             }
             _ => panic!("expected non-existence"),
         }

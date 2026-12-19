@@ -89,7 +89,7 @@ async fn sqlite_root_proof_and_reopen_match_reference() {
 
     let proof = tree.prove(&updates[17].key).await.unwrap();
     assert_eq!(proof, expected.prove(&updates[17].key));
-    assert!(verify_proof(&proof, Some(&expected_root)));
+    assert!(verify_proof(&proof, &expected_root));
     drop(tree);
     drop(backend);
 
@@ -240,7 +240,7 @@ async fn sqlite_stale_handle_refreshes_proof_inside_read_snapshot() {
     assert_eq!(stale_reader.root().await.unwrap(), expected_root);
     let proof = stale_reader.prove(&second.key).await.unwrap();
     assert_eq!(proof, expected.prove(&second.key));
-    assert!(verify_proof(&proof, Some(&expected_root)));
+    assert!(verify_proof(&proof, &expected_root));
 }
 
 #[tokio::test]
