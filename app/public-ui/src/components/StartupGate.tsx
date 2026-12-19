@@ -324,6 +324,7 @@ export default function StartupGate({ children }: { children: React.ReactNode })
               >
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => {
                     setMode("setup");
                     setError(null);
@@ -343,7 +344,8 @@ export default function StartupGate({ children }: { children: React.ReactNode })
                 <span style={{ color: "rgba(0,255,65,0.2)", fontSize: "0.58rem" }}>·</span>
                 <button
                   type="button"
-                  onClick={resetProfile}
+                  disabled={busy}
+                  onClick={() => void resetProfile()}
                   style={{
                     background: "none",
                     border: "none",
@@ -412,6 +414,7 @@ export default function StartupGate({ children }: { children: React.ReactNode })
               >
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => {
                     setMode("login");
                     setEmail(profile?.email ?? "");
@@ -433,7 +436,8 @@ export default function StartupGate({ children }: { children: React.ReactNode })
                 <span style={{ color: "rgba(0,255,65,0.2)", fontSize: "0.58rem" }}>·</span>
                 <button
                   type="button"
-                  onClick={resetProfile}
+                  disabled={busy}
+                  onClick={() => void resetProfile()}
                   style={{
                     background: "none",
                     border: "none",

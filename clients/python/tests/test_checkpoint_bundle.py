@@ -102,6 +102,35 @@ def test_superseded_schemas_refused_by_name_without_openssl():
             assert "refused by name" in result.lines[0], case["name"]
 
 
+@pytest.mark.parametrize(
+    "extra,reason",
+    [
+        ({"extra": "\ud800"}, "lone-surrogate string escape"),
+        ({"\udc00": None}, "lone-surrogate string escape"),
+        ({"extra": [{"deep": "x\ud800y"}]}, "lone-surrogate string escape"),
+        ({"number": float("inf")}, "number is not finite"),
+        ({"number": float("nan")}, "number is not finite"),
+    ],
+)
+def test_superseded_object_with_unrepresentable_value_is_malformed(extra, reason):
+    # The object entry point classifies like the text parser: a
+    # superseded bundle carrying a value JSON text cannot represent
+    # is MALFORMED, never UNANCHORED by name. Positive control: the
+    # clean superseded fixtures above still return UNANCHORED.
+    pinned = bytes.fromhex(FIXTURES["pq_public_key"])
+    bundle = {"schema": "olympus-checkpoint-bundle/v8", **extra}
+    with pytest.raises(MalformedBundle, match=reason):
+        verify_bundle(bundle, pinned, openssl="/nonexistent/openssl")
+
+
+def test_cyclic_bundle_object_is_malformed():
+    pinned = bytes.fromhex(FIXTURES["pq_public_key"])
+    bundle = {"schema": "olympus-checkpoint-bundle/v8"}
+    bundle["self"] = bundle
+    with pytest.raises(MalformedBundle, match="cycle"):
+        verify_bundle(bundle, pinned, openssl="/nonexistent/openssl")
+
+
 def test_injected_ed25519_block_is_unknown_field_without_openssl():
     pinned = bytes.fromhex(FIXTURES["pq_public_key"])
     bundle = copy.deepcopy(FIXTURES["cases"][0]["bundle"])

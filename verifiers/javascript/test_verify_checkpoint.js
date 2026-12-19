@@ -136,6 +136,32 @@ for (const [schema, reason] of [
 }
 console.log("PASS  superseded v8/v7/v6 refused by name as UNANCHORED");
 
+// The object entry point must classify like the text parser: a
+// superseded bundle carrying a value JSON text cannot represent is
+// MALFORMED, never UNANCHORED by name. Positive control: the clean
+// superseded bundle above still returns UNANCHORED.
+for (const [name, extra, needle] of [
+  ["lone-surrogate value", { extra: "\ud800" }, "lone-surrogate string escape"],
+  ["lone-surrogate key", { ["\udc00"]: null }, "lone-surrogate string escape"],
+  ["nested lone surrogate", { extra: [{ deep: "x\ud800y" }] }, "lone-surrogate string escape"],
+  ["non-finite number", { number: Infinity }, "number is not finite"],
+  ["NaN", { number: NaN }, "number is not finite"],
+]) {
+  assert.throws(
+    () => verifyBundle({ schema: "olympus-checkpoint-bundle/v8", ...extra }, pinned),
+    (e) => e instanceof MalformedBundle && e.message.includes(needle),
+    `superseded bundle with ${name}: expected MalformedBundle mentioning ${needle}`,
+  );
+}
+const cyclic = { schema: "olympus-checkpoint-bundle/v8" };
+cyclic.self = cyclic;
+assert.throws(
+  () => verifyBundle(cyclic, pinned),
+  (e) => e instanceof MalformedBundle && e.message.includes("cycle"),
+  "cyclic bundle object: expected MalformedBundle mentioning cycle",
+);
+console.log("PASS  unrepresentable values are malformed before superseded refusal (object entry)");
+
 function expectRejection(name, tamper, kind, needle, key = pinned) {
   const t = tamper(structuredClone(bundle));
   assert.throws(

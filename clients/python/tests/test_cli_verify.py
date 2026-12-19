@@ -83,6 +83,40 @@ def test_structurally_invalid_is_invalid_even_unpinned(tmp_path, capsys):
     assert "INVALID INCLUSION: key_mismatch" in out
 
 
+@pytest.mark.parametrize(
+    "proof_text,manifest_text,reason",
+    [
+        # Duplicate keys: plain json.load is last-wins; the strict
+        # parser refuses by name in either file.
+        ('{"kind":"inclusion","kind":"exclusion"}', None, 'proof JSON has duplicate object key "kind"'),
+        (None, '{"manifest_root":"' + "ab" * 32 + '","manifest_root":"' + "cd" * 32 + '"}', 'manifest JSON has duplicate object key "manifest_root"'),
+        # Non-JSON constants and non-finite floats.
+        ('{"kind":"inclusion","x":NaN}', None, 'proof JSON has non-JSON constant "NaN"'),
+        (None, '{"manifest_root":"' + "ab" * 32 + '","x":1e999}', "manifest JSON number \"1e999\" is not finite"),
+        # Lone-surrogate escapes.
+        ('{"kind":"inclusion","x":"\\ud800"}', None, "proof JSON contains a lone-surrogate"),
+        # A non-object document is malformed, never a verdict.
+        ("[1,2]", None, "must be JSON objects"),
+    ],
+)
+def test_non_strict_json_is_malformed_exit_2(
+    proof_and_manifest, tmp_path, capsys, proof_text, manifest_text, reason
+):
+    proof, manifest = proof_and_manifest
+    if proof_text is not None:
+        p = tmp_path / "bad-proof.json"
+        p.write_text(proof_text)
+        proof = str(p)
+    if manifest_text is not None:
+        m = tmp_path / "bad-manifest.json"
+        m.write_text(manifest_text)
+        manifest = str(m)
+    code, out, err = _verify(capsys, proof, manifest, "--expected-root", ROOT)
+    assert code == 2
+    assert "MALFORMED" in err and reason in err
+    assert "VALID" not in out and "UNANCHORED" not in out
+
+
 def test_unknown_flag_fails_closed(proof_and_manifest, capsys):
     proof, manifest = proof_and_manifest
     with pytest.raises(SystemExit) as excinfo:
