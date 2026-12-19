@@ -64,6 +64,19 @@ describe("GodmodeConsole", () => {
     expect(region("Shards").getAllByText(/^Not read\./)).toHaveLength(1);
   });
 
+  it("marks a missing checkpoint as last known once its reading is old", () => {
+    const old = { state: "stale", data: null, at: NOW - 1, reason: "x" } as const;
+    show({ checkpoints: { ...base.checkpoints, files: old } });
+    expect(region("Shards").getByText("No signed checkpoint when last read")).toBeInTheDocument();
+    expect(region("Shards").queryByText("No signed checkpoint yet")).not.toBeInTheDocument();
+  });
+
+  it("says federation was not checked when the build lacks it", () => {
+    const absent = { state: "missing", kind: "absent", status: 501, reason: "x" } as const;
+    show({ federation: absent, peers: absent });
+    expect(region("Attention").getByText(/so it was not checked/)).toBeInTheDocument();
+  });
+
   it("describes a hovered probe, then returns to the summary", () => {
     const { container } = show({});
     const slot = container.querySelectorAll(".gm-slot[data-status]")[0];
@@ -90,6 +103,12 @@ describe("timestamp stage", () => {
     expect(timestamp({ anchors: { state: "ready", at: NOW, data: pending } })).toBe(
       "Receipt stored",
     );
+  });
+
+  it("claims nothing while any shard's checkpoint is unread", () => {
+    const { files } = base.checkpoints;
+    expect(timestamp({ checkpoints: { files } })).toBe("Unknown now");
+    expect(timestamp({ checkpoints: {} })).toBe("Unknown now");
   });
 
   it("is unknown, not missing, when receipts were not read", () => {

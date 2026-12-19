@@ -39,7 +39,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   // so a slow probe under-claims rather than mislabelling a preview build.
   const { info: releaseInfo, isPreview } = useReleaseChannel();
   // ⚠ Audit L-UI-5: client-side route gating is UX-only, not a security
-  // boundary. Hiding the USERS/SBTs nav entries before key entry
+  // boundary. Hiding the USERS/SBTs/GODMODE nav entries before key entry
   // is a convenience; a user who pastes an admin-scoped path directly into
   // the address bar will reach the page, and protection comes entirely from
   // the backend's per-route scope check (Axum middleware/auth.rs). Never
@@ -122,6 +122,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 { to: "/keys", label: "KEYS" },
                 ...(canManageKeys ? [{ to: "/admin/users", label: "USERS" }] : []),
                 ...(canManageKeys ? [{ to: "/credentials", label: "SBTs" }] : []),
+                ...(canManageKeys ? [{ to: "/admin/godmode", label: "GODMODE" }] : []),
               ].map(({ to, label }) => {
                 const active = location.pathname === to;
                 return (

@@ -169,8 +169,11 @@ export const getShards = (key: string) => adminGet<ShardRecord[]>("/admin/shards
 export const getFederationStatus = (key: string) =>
   adminGet<FederationStatus>("/federation/status", key);
 
-export async function getAnchorReceipts(key: string, limit = 100): Promise<AnchorReceipt[]> {
-  const path = `/anchors?limit=${limit.toString()}`;
+/** Only the newest receipts are read, so an older one can exist unseen. */
+export const RECEIPTS_READ = 100;
+
+export async function getAnchorReceipts(key: string): Promise<AnchorReceipt[]> {
+  const path = `/anchors?limit=${RECEIPTS_READ.toString()}`;
   return (await adminGet<{ anchors: AnchorReceipt[] }>(path, key)).anchors;
 }
 

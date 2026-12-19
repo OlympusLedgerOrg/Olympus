@@ -103,7 +103,9 @@ export function ShardsPanel({ snapshot, now }: Props) {
                             : feed.state === "loading"
                               ? "Reading…"
                               : tip === null
-                                ? "No signed checkpoint yet"
+                                ? feed.state === "stale"
+                                  ? "No signed checkpoint when last read"
+                                  : "No signed checkpoint yet"
                                 : "Checkpoint could not be read"}
                         </td>
                       )}

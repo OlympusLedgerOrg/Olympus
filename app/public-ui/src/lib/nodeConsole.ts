@@ -47,35 +47,43 @@ export interface ConsoleSnapshot {
 /** Checkpoints are read for this many shards, to stay inside the request limit. */
 export const MAX_SHARDS = 12;
 export const PULSE_INTERVAL_MS = 10_000;
-/** 15 minutes of heartbeat. */
+/** Probes kept: about 15 minutes while the app runs without a break. */
 export const PULSE_LIMIT = 90;
 /** A heartbeat older than this no longer describes the node. */
 export const PULSE_STALE_MS = 3 * PULSE_INTERVAL_MS;
 const OTS_SLOW_MS = 24 * 3_600_000;
 
+export const isRefusal = (e: unknown): e is ApiError =>
+  e instanceof ApiError && (e.status === 401 || e.status === 403);
+
+/**
+ * `data` may itself be a refusal: the poller stores one in place of the reading
+ * it withdraws, so a later failure cannot bring that reading back.
+ */
 export function toFeed<T>(
-  query: { data: T | undefined; error: unknown; dataUpdatedAt: number },
+  query: { data: T | ApiError | undefined; error: unknown; dataUpdatedAt: number },
   now: number,
   intervalMs: number,
 ): Feed<T> {
   const { data, error, dataUpdatedAt: at } = query;
+  const refusal = [error, data].find(isRefusal);
+  if (refusal) {
+    return { state: "missing", kind: "forbidden", status: refusal.status, reason: refusal.message };
+  }
+  const reading = data as T | undefined;
   if (error) {
     const status = error instanceof ApiError ? error.status : null;
     const reason = error instanceof Error ? error.message : String(error);
-    // A refused read also withdraws what an earlier session was allowed to see.
-    if (status === 401 || status === 403) {
-      return { state: "missing", kind: "forbidden", status, reason };
-    }
     // The server's fallback for a route this build does not contain.
     if (status === 501) return { state: "missing", kind: "absent", status, reason };
-    if (data !== undefined) return { state: "stale", data, at, reason };
+    if (reading !== undefined) return { state: "stale", data: reading, at, reason };
     return { state: "missing", kind: status === 429 ? "limited" : "failed", status, reason };
   }
-  if (data === undefined) return { state: "loading" };
+  if (reading === undefined) return { state: "loading" };
   if (now - at > 3 * intervalMs) {
-    return { state: "stale", data, at, reason: "No refresh has completed since then." };
+    return { state: "stale", data: reading, at, reason: "No refresh has completed since then." };
   }
-  return { state: "ready", data, at };
+  return { state: "ready", data: reading, at };
 }
 
 /** The value only when it is current. */
@@ -120,7 +128,9 @@ export function restartsSeen(pulses: Pulse[]): number[] {
 /**
  * Records under a signed checkpoint. Ingest writes one SMT leaf per record and
  * a checkpoint's size is its shard's record count, so the two are comparable,
- * but only when every registered shard was read; otherwise `null`.
+ * but only when every registered shard was read; otherwise `null`. The two come
+ * from separate requests while ingest goes on, so this is an estimate: a newer
+ * checkpoint on one shard can hide an uncovered record on another.
  */
 export function deriveCoverage(
   s: Pick<ConsoleSnapshot, "smt" | "shards" | "checkpoints">,
@@ -257,7 +267,7 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
     add(
       "info",
       "uncovered",
-      `${plural(coverage.waiting, "record")} waiting for a checkpoint`,
+      `About ${plural(coverage.waiting, "record")} waiting for a checkpoint`,
       "Normal between ticks. If it persists past the anchor interval, check the server log for a deferred shard.",
     );
   }
@@ -302,13 +312,19 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
 const hasNoCheckpointKey = ({ authorities: a }: ConsoleSnapshot) =>
   a.state === "missing" && a.status === 503;
 
-/** Failed or old readings. Refusals and routes this build lacks are reported elsewhere. */
+/** Federation is a build feature. Every other route ships in every build. */
+const OPTIONAL = ["federation", "peers"];
+
+/** Failed or old readings. Refusals, and features this build lacks, are reported elsewhere. */
 function unreadSources(s: ConsoleSnapshot): string[] {
   return sources(s)
     .filter(([name]) => name !== "checkpoint keys" || !hasNoCheckpointKey(s))
     .filter(
-      ([, f]) =>
-        f.state === "stale" || (f.state === "missing" && !["absent", "forbidden"].includes(f.kind)),
+      ([name, f]) =>
+        f.state === "stale" ||
+        (f.state === "missing" &&
+          f.kind !== "forbidden" &&
+          !(f.kind === "absent" && OPTIONAL.includes(name))),
     )
     .map(([name]) => name);
 }
