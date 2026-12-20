@@ -20,6 +20,7 @@
 //! instead of re-scanning a stuck prefix or running past the request timeout.
 
 use axum::{
+    body::Bytes,
     extract::{Query, State},
     http::StatusCode,
     Json,
@@ -260,7 +261,13 @@ pub async fn reconcile_smt_committed(
     Ok(report)
 }
 
-#[derive(Debug, Deserialize)]
+/// Reconciliation parameters. Sent as the JSON body, or (unsigned
+/// development calls only) as the query string. The ADR-0036 signed-admin
+/// gate, mandatory in production, refuses any query string because the
+/// signature does not cover it, so the body is the only way a production
+/// operator can name a shard or resume from a cursor (audit V9-A2).
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReconcileQuery {
     #[serde(default)]
     pub shard_id: Option<String>,
@@ -271,12 +278,36 @@ pub struct ReconcileQuery {
     pub after_proof_id: Option<String>,
 }
 
+/// Pick the parameters from the body or the query string, never a mix:
+/// an empty (or whitespace-only) body means "use the query", and a body
+/// alongside a non-empty query is refused rather than merged.
+fn resolve_params(query: ReconcileQuery, body: &[u8]) -> Result<ReconcileQuery, &'static str> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(query);
+    }
+    if query != ReconcileQuery::default() {
+        return Err(
+            "Send reconciliation parameters in the JSON body or the query string, not both.",
+        );
+    }
+    const BAD_BODY: &str =
+        "Body must be a JSON object with only shard_id, after_ts and after_proof_id.";
+    // serde reads a struct from a JSON array too; only an object is accepted.
+    match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(value @ serde_json::Value::Object(_)) => {
+            serde_json::from_value(value).map_err(|_| BAD_BODY)
+        }
+        _ => Err(BAD_BODY),
+    }
+}
+
 /// `POST /federation/smt-reconcile` — admin-only, idempotent, local listener
 /// only (ADR-0031 §4's operator step).
 pub(crate) async fn reconcile_smt_handler(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
     Query(query): Query<ReconcileQuery>,
+    body: Bytes,
 ) -> Result<Json<ReconciliationReport>, ApiError> {
     if !auth.has_admin_authority() {
         return Err(err(
@@ -284,6 +315,8 @@ pub(crate) async fn reconcile_smt_handler(
             "admin role and admin scope required",
         ));
     }
+    let query = resolve_params(query, &body)
+        .map_err(|detail| err(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
     if let Some(shard_id) = &query.shard_id {
         if !sanitize_shard(shard_id) {
             return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid shard_id."));
@@ -329,6 +362,58 @@ mod tests {
             batch_outcome(0, RECONCILE_MAX_BATCHES + 1),
             BatchOutcome::Done
         );
+    }
+
+    #[test]
+    fn parameters_come_from_the_body_or_the_query_never_both() {
+        let from_query = ReconcileQuery {
+            shard_id: Some("files".to_owned()),
+            ..ReconcileQuery::default()
+        };
+        // No body: the query string is used (unsigned development calls).
+        assert_eq!(
+            resolve_params(from_query, b""),
+            Ok(ReconcileQuery {
+                shard_id: Some("files".to_owned()),
+                ..ReconcileQuery::default()
+            })
+        );
+        // Body only: what a signed production call sends, since the
+        // signed-admin gate refuses every query string.
+        assert_eq!(
+            resolve_params(
+                ReconcileQuery::default(),
+                br#"{"after_proof_id":"p1","after_ts":7,"shard_id":"files"}"#
+            ),
+            Ok(ReconcileQuery {
+                shard_id: Some("files".to_owned()),
+                after_ts: Some(7),
+                after_proof_id: Some("p1".to_owned()),
+            })
+        );
+        assert_eq!(
+            resolve_params(ReconcileQuery::default(), b"{}"),
+            Ok(ReconcileQuery::default())
+        );
+        // Both at once is refused, not merged.
+        assert_eq!(
+            resolve_params(
+                ReconcileQuery {
+                    after_ts: Some(7),
+                    ..ReconcileQuery::default()
+                },
+                br#"{"shard_id":"files"}"#
+            ),
+            Err("Send reconciliation parameters in the JSON body or the query string, not both.")
+        );
+        // Unknown fields and non-objects are refused by name.
+        let bad_body =
+            Err("Body must be a JSON object with only shard_id, after_ts and after_proof_id.");
+        assert_eq!(
+            resolve_params(ReconcileQuery::default(), br#"{"shard":"files"}"#),
+            bad_body
+        );
+        assert_eq!(resolve_params(ReconcileQuery::default(), b"[]"), bad_body);
     }
 
     #[test]
