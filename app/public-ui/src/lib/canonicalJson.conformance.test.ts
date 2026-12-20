@@ -70,6 +70,17 @@ describe("canonical-JSON WASM conformance", () => {
     );
   });
 
+  // The same Unicode 17 pin as `unicode_17_tables_are_applied` in
+  // `crates/olympus-crypto/src/canonical.rs`: U+05C8/U+05C9 are combining
+  // marks only from Unicode 18, so a build linking newer NFC tables reorders
+  // and composes these and gives the file a different hash than ingest does.
+  it.each([
+    ['"a\\u05c8\\u0301"', '"a\u05c8\u0301"'],
+    ['{"a\\u0316\\u05c9":1}', '{"a\u0316\u05c9":1}'],
+  ])("applies the Unicode 17 NFC tables to %s", (input, expected) => {
+    expect(new TextDecoder().decode(canonicalizeJson(utf8(input)))).toBe(expected);
+  });
+
   it.each([
     ['{"a":1,"a":2}', /duplicate key/],
     ['{"a":1} x', /trailing data/],

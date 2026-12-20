@@ -7,7 +7,8 @@
 //! parity with the Python and JavaScript implementations.
 //!
 //! Rules:
-//! - NFC normalization on all string keys and values
+//! - NFC normalization on all string keys and values, with the Unicode 17
+//!   tables (`CANONICAL_UNICODE_VERSION`)
 //! - object keys sorted by UTF-16 code-unit order (RFC 8785 §3.2.3)
 //! - compact separators, no insignificant whitespace
 //! - non-ASCII emitted as raw UTF-8
@@ -19,7 +20,28 @@
 
 use std::collections::BTreeMap;
 
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UnicodeNormalization, UNICODE_VERSION};
+
+/// Unicode version whose NFC tables this encoder applies.
+///
+/// NFC is only stable for characters assigned in both versions: a combining
+/// mark that a newer version assigns (U+05C8 and U+05C9 in Unicode 18, say)
+/// gets a nonzero combining class, so `"a\u05c8\u0301"` reorders and composes
+/// under 18 but not under 17. Every build of this encoder (the ingest route,
+/// the RISC Zero guest, the browser WASM) must therefore link the same tables,
+/// or one JSON file has two content hashes.
+pub const CANONICAL_UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0);
+
+// Enforced at compile time, as in `olympus-manifest`'s `content::canon`: a
+// lockfile that resolves `unicode-normalization` to another Unicode version
+// fails to build instead of silently changing canonical bytes. Moving the
+// version is a canonical-JSON format change, never a dependency bump.
+const _: () = assert!(
+    UNICODE_VERSION.0 == CANONICAL_UNICODE_VERSION.0
+        && UNICODE_VERSION.1 == CANONICAL_UNICODE_VERSION.1
+        && UNICODE_VERSION.2 == CANONICAL_UNICODE_VERSION.2,
+    "unicode-normalization implements a different Unicode version than canonical JSON pins"
+);
 
 /// Maximum nesting depth. Must equal the other canonicalizers — PyO3
 /// `src/canonical.rs` and `verifiers/javascript` are both 64 — so a document one
@@ -587,6 +609,22 @@ mod tests {
                 canonicalize_bytes(&input).is_err(),
                 "rejected vector {gid} was accepted"
             );
+        }
+    }
+
+    /// Pins the Unicode 17 tables end to end: U+05C8 is unassigned in 17
+    /// (combining class 0, so nothing reorders or composes) and a combining
+    /// mark in 18. The browser WASM test pins the same bytes, so a build that
+    /// links other tables fails on both sides.
+    #[test]
+    fn unicode_17_tables_are_applied() {
+        assert_eq!(CANONICAL_UNICODE_VERSION, (17, 0, 0));
+        let cases: [(&str, &str); 2] = [
+            ("\"a\\u05c8\\u0301\"", "\"a\u{05c8}\u{0301}\""),
+            ("{\"a\\u0316\\u05c9\":1}", "{\"a\u{0316}\u{05c9}\":1}"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(canonicalize_str(input).unwrap(), expected, "{input}");
         }
     }
 
