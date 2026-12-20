@@ -251,7 +251,7 @@ notes = "AI-assisted complete upstream delta review by Claude, requested by Anth
 who = "Claude Code (AI-assisted delta review, pending owner sign-off)"
 criteria = "safe-to-deploy"
 delta = "0.1.44 -> 0.1.45"
-notes = "Complete upstream delta review. Runtime change folds the callsite Interest::never() check into __macro_support::__is_enabled (same short-circuit, now evaluated in one place) and moves the tracing-to-log level mapping into a #[cfg(feature = \"log\")] helper with identical arms. Adds Instrumented::span_and_inner_pin_mut, a safe pin-project projection. Docs and MSRV move to 1.71; the rest is test-macro fixtures. No unsafe code, new dependencies, build script, or system-capability changes."
+notes = 'Complete upstream delta review. Runtime change folds the callsite Interest::never() check into __macro_support::__is_enabled (same short-circuit, now evaluated in one place) and moves the tracing-to-log level mapping into a #[cfg(feature = "log")] helper with identical arms. Adds Instrumented::span_and_inner_pin_mut, a safe pin-project projection. Docs and MSRV move to 1.71; the rest is test-macro fixtures. No unsafe code, new dependencies, build script, or system-capability changes.'
 
 [[audits.tracing-attributes]]
 who = "Claude Code (AI-assisted delta review, pending owner sign-off)"
