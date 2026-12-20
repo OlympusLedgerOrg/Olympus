@@ -99,17 +99,14 @@ fn empty_subtree_hash_ladder_is_domain_separated() {
 fn verify_rejects_shard_id_not_matching_key() {
     // A proof whose shard_id doesn't hash to the key's prefix must be
     // rejected even though everything else is well-formed (ADR-0005).
-    let mut t = SparseMerkleTree::new();
+    // Both proofs fold to their own root, so the shard/key check is the only
+    // one that can reject the second. Editing `shard_id` on a finished proof
+    // would also change its leaf hash and fail the fold instead.
     let ka = shard_record_key("shard-a", &rk(1));
-    t.update(ka, rk(0xAA), "shard-a", "p", "v1", "m1");
-    let root = t.root();
-    let Proof::Existence(p) = t.prove(&ka) else {
-        panic!("expected existence proof")
-    };
-    assert!(verify_existence_proof(&p, &root));
-    let mut mismatched = p.clone();
-    mismatched.shard_id = "shard-b".to_string();
-    assert!(!verify_existence_proof(&mismatched, &root));
+    let matching = lone_leaf_proof("shard-a", ka, rk(0xAA), "p", "v1", "m1");
+    assert!(verify_existence_proof(&matching, &matching.root_hash));
+    let mismatched = lone_leaf_proof("shard-b", ka, rk(0xAA), "p", "v1", "m1");
+    assert!(!verify_existence_proof(&mismatched, &mismatched.root_hash));
 }
 
 #[test]
@@ -376,6 +373,7 @@ fn verify_proof_dispatches_both_variants() {
     assert!(verify_proof(&existence, &root));
     assert!(verify_proof(&nonexistence, &root));
 
+    // Both proofs verify above, so the wrong root is the only difference.
     let wrong_root = rk(0xFE);
     assert!(!verify_proof(&existence, &wrong_root));
     assert!(!verify_proof(&nonexistence, &wrong_root));
@@ -479,15 +477,39 @@ fn tampering_fails() {
         "m1",
     );
     let root = t.root();
-    let Proof::Existence(mut p) = t.prove(&ka) else {
+    let Proof::Existence(p) = t.prove(&ka) else {
         panic!()
     };
+    assert!(verify_existence_proof(&p, &root));
+
+    // Tampered value: the carried root still matches, so only the fold rejects.
     let mut bad = p.clone();
     bad.value_hash = rk(0xCC);
     assert!(!verify_existence_proof(&bad, &root));
-    assert!(!verify_existence_proof(&p, &rk(0xFF)));
-    p.siblings.pop();
-    assert!(!verify_existence_proof(&p, &root));
+
+    // Wrong expected root, with the carried root changed to agree: only the
+    // fold rejects.
+    let mut relabelled = p.clone();
+    relabelled.root_hash = rk(0xFF);
+    assert!(!verify_existence_proof(&relabelled, &rk(0xFF)));
+    // The same proof under the true root still folds to it, so only the
+    // carried-root comparison rejects.
+    assert!(!verify_existence_proof(&relabelled, &root));
+
+    // One sibling short, with the root recomputed over the 255 that remain:
+    // only the length check rejects.
+    let mut short = p.clone();
+    short.siblings.pop();
+    let leaf = leaf_hash(
+        short.shard_id.as_bytes(),
+        &short.key,
+        &short.value_hash,
+        short.parser_id.as_bytes(),
+        short.canonical_parser_version.as_bytes(),
+        short.model_hash.as_bytes(),
+    );
+    short.root_hash = fold_to_root(&short.key, leaf, &short.siblings);
+    assert!(!verify_existence_proof(&short, &short.root_hash));
 }
 
 #[test]
@@ -506,12 +528,41 @@ fn wrong_length_nonexistence_rejected() {
         panic!()
     };
     assert!(verify_nonexistence_proof(&p, &root));
+    // Root recomputed over the 255 remaining siblings: only the length check
+    // rejects.
     let mut short = p.clone();
     short.siblings.pop();
-    assert!(!verify_nonexistence_proof(&short, &root));
+    short.root_hash = fold_to_root(&short.key, empty_leaf(), &short.siblings);
+    assert!(!verify_nonexistence_proof(&short, &short.root_hash));
+    // The fold ignores a 257th sibling, so again only the length check rejects.
     let mut long = p.clone();
     long.siblings.push([0u8; 32]);
+    assert_eq!(fold_to_root(&long.key, empty_leaf(), &long.siblings), root);
     assert!(!verify_nonexistence_proof(&long, &root));
+}
+
+#[test]
+fn tampered_nonexistence_rejected() {
+    let mut t = SparseMerkleTree::new();
+    t.update(
+        shard_record_key("s", &rk(1)),
+        rk(0xAA),
+        "s",
+        "p",
+        "v1",
+        "m1",
+    );
+    let root = t.root();
+    let Proof::NonExistence(p) = t.prove(&shard_record_key("s", &rk(9))) else {
+        panic!()
+    };
+    assert!(verify_nonexistence_proof(&p, &root));
+    // Carried root changed to agree with a wrong expected root: only the fold
+    // rejects. Under the true root, only the carried-root comparison does.
+    let mut relabelled = p.clone();
+    relabelled.root_hash = rk(0xFF);
+    assert!(!verify_nonexistence_proof(&relabelled, &rk(0xFF)));
+    assert!(!verify_nonexistence_proof(&relabelled, &root));
 }
 
 // ── shard-scoped verification (ADR-0044 proof-serving) ──────────────────────
