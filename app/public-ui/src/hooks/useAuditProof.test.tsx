@@ -210,6 +210,90 @@ describe("useAuditProof with path evidence (ADR-0048 step 4)", () => {
     expect(result.current.existence?.anchorWasSelfReported).toBe(true);
   });
 
+  it("uses an independently supplied pin without fetching the node's authorities", async () => {
+    stubAnchors();
+    const { result } = renderHook(() => useAuditProof());
+    act(() => {
+      result.current.onBundleText(JSON.stringify(witness()));
+      result.current.onCheckpointPinChange(B.trusted_public_key);
+    });
+    await act(async () => {
+      await result.current.audit();
+    });
+    expect(result.current.existence).toMatchObject({
+      valid: true,
+      anchorWasSelfReported: false,
+      verifiedUnder: { publicKeyHex: B.trusted_public_key },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+
+    act(() => result.current.onCheckpointPinChange(""));
+    expect(result.current.stage).toBe("ready");
+    expect(result.current.existence).toBeNull();
+    await act(async () => {
+      await result.current.audit();
+    });
+    expect(result.current.existence).toMatchObject({ valid: true, anchorWasSelfReported: true });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses an invalid or mismatched pin without a self-reported fallback", async () => {
+    stubAnchors();
+    const { result } = renderHook(() => useAuditProof());
+    act(() => {
+      result.current.onBundleText(JSON.stringify(witness()));
+      result.current.onCheckpointPinChange(" ");
+    });
+    await act(async () => {
+      await result.current.audit();
+    });
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/128-character hexadecimal checkpoint public key/);
+    expect(result.current.existence).toBeNull();
+
+    act(() => result.current.onCheckpointPinChange("00".repeat(64)));
+    await act(async () => {
+      await result.current.audit();
+    });
+    expect(result.current.existence).toMatchObject({
+      valid: false,
+      anchorWasSelfReported: false,
+      reason: "no-key-for-signer",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("ignores an in-flight self-reported verdict if the pin changes and is cleared", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    stubAnchors();
+    const anchorsFetch = vi.mocked(fetch).getMockImplementation();
+    vi.mocked(fetch).mockImplementation(async (...args) => {
+      await gate;
+      return anchorsFetch!(...args);
+    });
+    const { result } = renderHook(() => useAuditProof());
+    act(() => result.current.onBundleText(JSON.stringify(witness())));
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.audit();
+    });
+    expect(result.current.stage).toBe("verifying");
+
+    act(() => {
+      result.current.onCheckpointPinChange(B.trusted_public_key);
+      result.current.onCheckpointPinChange("");
+    });
+    await act(async () => {
+      release();
+      await pending;
+    });
+    expect(result.current.stage).toBe("ready");
+    expect(result.current.existence).toBeNull();
+  });
+
   it("rejects a tampered path even when the witness claims serverReportsValid", async () => {
     stubAnchors();
     const tampered = witness();
