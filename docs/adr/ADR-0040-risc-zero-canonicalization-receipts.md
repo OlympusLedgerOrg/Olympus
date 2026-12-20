@@ -87,6 +87,27 @@ guest merely because both guests call a function with the same Rust name.
 
 ### Verifier and prover version
 
+### December 2026 security cutover (RISC Zero 3.2)
+
+[GHSA-2hwm-f3w3-mqh4](https://github.com/risc0/risc0/security/advisories/GHSA-2hwm-f3w3-mqh4)
+affects every receipt type in RISC Zero 3.1.0 and earlier, including the
+succinct receipts used here. The cutover pins all guest, host and offline
+verifier builds to 3.2.0, rv32im/recursion circuits to 4.2.0 and the
+transitive Groth16 wrapper to 3.0.7. The new succinct verifier parameters
+digest is `d6f799c1857ba2e9471f6eaae59ddea2e2763c2cc9489429ae4ef10b073dd5c2`.
+
+Before merging, regenerate the guest with the digest-pinned compiler image
+and cargo-risczero 3.2.0, commit its exact combined ELF/image ID, regenerate
+the measured cycle report and a genuine non-development succinct fixture,
+and require both Rust verifiers and the hosted supply-chain checks to pass.
+The 3.1 receipt fixture is retained solely as negative test data. No
+production fallback to the old parameter or image pin is permitted.
+Holders must re-prove from the original source. Ordinary signed checkpoint,
+SMT and external timestamp verification do not rely on the zkVM receipt;
+this cutover does not alter or re-anchor them.
+
+The following version history describes the earlier 3.1.0 transition.
+
 The guest, the desktop verifier, the offline Rust verifier, and the host-side
 prover tools all pin `risc0-zkvm = "=3.1.0"` (`risc0-circuit-recursion`
 4.1.0). The guest is built by `cargo-risczero 3.1.0` (`risc0-build` 3.0.7) in

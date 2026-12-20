@@ -152,7 +152,7 @@ parking_lot = "0.12"
 # Canonicalization receipts execute the exact Rust JCS/NFC/decimal parser in a
 # RISC Zero guest. `disable-dev-mode` is mandatory: production verification
 # must never honor RISC0_DEV_MODE or fake receipts.
-risc0-zkvm = { version = "=3.1.0", default-features = false, features = [
+risc0-zkvm = { version = "=3.2.0", default-features = false, features = [
   "std",
   "disable-dev-mode",
 ] }

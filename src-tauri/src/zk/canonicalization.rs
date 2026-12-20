@@ -208,13 +208,14 @@ mod tests {
     ///
     /// The digest is a tagged hash over the allowed control root, the inner
     /// control root, and the proof-system/circuit info strings, so it pins the
-    /// 4.1.0 recursion circuit transitively.
+    /// 4.2.0 recursion circuit transitively.
     #[test]
-    fn pinned_succinct_verifier_parameters_match_risc_zero_3_1_0() {
+    fn pinned_succinct_verifier_parameters_match_risc_zero_3_2_0() {
         use risc0_zkvm::sha::Digestible;
 
-        // crate-default `SuccinctReceiptVerifierParameters` digests at the two
-        // pins: 3.1.0 (recursion circuit 4.1.0) and 3.0.5 (4.0.5).
+        // Published 3.2.0 upstream parameter digest, and retired vulnerable pins.
+        const RISC_ZERO_3_2_0: &str =
+            "d6f799c1857ba2e9471f6eaae59ddea2e2763c2cc9489429ae4ef10b073dd5c2";
         const RISC_ZERO_3_1_0: &str =
             "f57f355f816d73b9c94cf5c63baa6c70a45fff10cfe3f298a9c2508dc4a06ae8";
         const RISC_ZERO_3_0_X: &str =
@@ -227,10 +228,35 @@ mod tests {
             .expect("strict verifier context must pin succinct verifier parameters");
         let digest = parameters.digest().to_string();
 
-        assert_eq!(digest, RISC_ZERO_3_1_0);
-        // 3.0.x receipts are rejected by design; the pinned context must not
+        assert_eq!(digest, RISC_ZERO_3_2_0);
+        assert_ne!(digest, RISC_ZERO_3_1_0);
+        // Earlier receipts are rejected by design; the pinned context must not
         // drift back onto the parameter set they were proven under.
         assert_ne!(digest, RISC_ZERO_3_0_X);
+    }
+
+    // GHSA-2hwm-f3w3-mqh4: the genuine receipt from the old circuit
+    // must fail even when checked against its original image identifier.
+    #[test]
+    fn retired_risc_zero_3_1_receipt_is_rejected() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../proofs/zkvm/canonicalization/retired-receipt-3.1.0.json"
+        )))
+        .unwrap();
+        let bytes = BASE64.decode(fixture["receipt"].as_str().unwrap()).unwrap();
+        let receipt: Receipt = serde_json::from_slice(&bytes).unwrap();
+        let image: [u8; 32] = hex::decode(fixture["image_id"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(matches!(&receipt.inner, InnerReceipt::Succinct(_)));
+        let error = receipt
+            .verify_with_context(&strict_verifier_context(), Digest::from(image))
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("f57f355f816d73b9c94cf5c63baa6c70a45fff10cfe3f298a9c2508dc4a06ae8"));
     }
 
     #[test]

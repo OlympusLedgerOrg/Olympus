@@ -37,14 +37,14 @@ jobs:
         env:
           # rzup resolves toolchain releases through api.github.com. Without a
           # token it shares the runner IP's 60-requests/hour unauthenticated
-          # quota and fails with "API rate limit exceeded". rzup 0.5.1 reads
+          # quota and fails with "API rate limit exceeded". rzup 0.6.1 reads
           # GITHUB_TOKEN; the job token is read-only (contents: read).
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cargo install rzup --version 0.5.1 --locked \
+          cargo install rzup --version 0.6.1 --locked \
             --no-default-features --features cli,install
           rzup install rust 1.97.0
-          cargo install cargo-risczero --version 3.1.0 --locked \
+          cargo install cargo-risczero --version 3.2.0 --locked \
             --no-default-features --features docker
 
       - name: Rebuild canonicalization guest
