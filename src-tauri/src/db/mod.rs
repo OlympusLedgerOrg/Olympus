@@ -47,6 +47,35 @@ pub enum DbError {
 /// server-supplied diagnostic.
 pub(crate) fn operator_safe_error(error: &DbError) -> String {
     match error {
+        // Name the failure class, never the inner text: several variants
+        // carry OS/reqwest messages that embed paths or URLs. QA7's
+        // group-writable-ancestor refusal reached the first user as a
+        // bare "lifecycle operation failed" with nothing to act on.
+        DbError::PgEmbed(pg_embed::pg_errors::Error::UnsafePgDirectory(reason)) => {
+            format!("embedded PostgreSQL refused an unsafe directory: {reason}")
+        }
+        DbError::PgEmbed(pg_embed::pg_errors::Error::DownloadFailure(_)) => {
+            "embedded PostgreSQL binaries could not be downloaded (check network access)".to_owned()
+        }
+        DbError::PgEmbed(pg_embed::pg_errors::Error::PgPackageDigestMismatch { .. }) => {
+            "embedded PostgreSQL binaries failed their pinned SHA-256 check".to_owned()
+        }
+        DbError::PgEmbed(pg_embed::pg_errors::Error::UnpinnedPgPackage(_)) => {
+            "no pinned embedded PostgreSQL package exists for this platform".to_owned()
+        }
+        DbError::PgEmbed(pg_embed::pg_errors::Error::PgInitFailure) => {
+            "embedded PostgreSQL cluster initialization (initdb) failed".to_owned()
+        }
+        DbError::PgEmbed(pg_embed::pg_errors::Error::PgStartFailure) => {
+            "embedded PostgreSQL server process exited before becoming ready".to_owned()
+        }
+        DbError::PgEmbed(pg_embed::pg_errors::Error::PgTimedOutError) => {
+            "embedded PostgreSQL operation timed out".to_owned()
+        }
+        DbError::PgEmbed(pg_embed::pg_errors::Error::PgCacheLeaseTimedOut) => {
+            "timed out waiting for another process using the embedded PostgreSQL binaries"
+                .to_owned()
+        }
         DbError::PgEmbed(_) => "embedded PostgreSQL lifecycle operation failed".to_owned(),
         DbError::Sqlx(_) => "embedded PostgreSQL SQL operation failed".to_owned(),
         DbError::Migrate(_) => "embedded PostgreSQL migration failed".to_owned(),
@@ -83,4 +112,35 @@ pub(crate) fn embedded_startup_error_message(error: &DbError) -> String {
          Database paths and sensitive diagnostics are intentionally omitted.",
         operator_safe_error(error)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{embedded_startup_error_message, operator_safe_error, DbError};
+
+    #[test]
+    fn unsafe_directory_reason_is_named_for_the_operator() {
+        let error = DbError::PgEmbed(pg_embed::pg_errors::Error::UnsafePgDirectory(
+            "an ancestor of the database directory is group- or other-writable",
+        ));
+        let message = embedded_startup_error_message(&error);
+        assert!(
+            message.contains("group- or other-writable"),
+            "startup message must name the cause, got: {message}"
+        );
+    }
+
+    #[test]
+    fn download_failure_inner_text_never_reaches_the_operator() {
+        // The reqwest message can embed the download URL; only the
+        // failure class may surface.
+        let marker = "https://example.invalid/secret-token";
+        let error = DbError::PgEmbed(pg_embed::pg_errors::Error::DownloadFailure(
+            marker.to_owned(),
+        ));
+        let safe = operator_safe_error(&error);
+        assert!(safe.contains("could not be downloaded"), "got: {safe}");
+        assert!(!safe.contains(marker));
+        assert!(!safe.contains("secret"));
+    }
 }
