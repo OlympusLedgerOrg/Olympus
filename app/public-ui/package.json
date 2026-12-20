@@ -22,7 +22,7 @@
     "@tanstack/react-query": "^5.108.7",
     "@tauri-apps/api": "^2.13.0",
     "blake3-wasm": "^2.1.5",
-    "framer-motion": "^15.0.2",
+    "framer-motion": "^15.0.3",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
