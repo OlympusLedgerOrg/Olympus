@@ -61,5 +61,7 @@ mod shards;
 mod signing_keys;
 #[path = "api_db/user_auth.rs"]
 mod user_auth;
+#[path = "api_db/user_auth_recovery.rs"]
+mod user_auth_recovery;
 #[path = "api_db/zk_verify.rs"]
 mod zk_verify;
