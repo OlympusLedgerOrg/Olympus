@@ -412,6 +412,10 @@ async fn federation_status(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
 
+    let suspicious_count = equivocation::suspicious_count(pool)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
+
     // Pending-witness rows are visible, never silently stalled: the
     // count names how many anchored checkpoints required mode is
     // holding for a satisfying witness envelope.
@@ -430,6 +434,7 @@ async fn federation_status(
         "total_checkpoints": checkpoint_count.0,
         "equivocation_events": equiv_count,
         "pending_witness_checkpoints": pending_witness_count.0,
+        "suspicious_checkpoints": suspicious_count,
     })))
 }
 
