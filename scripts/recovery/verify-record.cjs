@@ -32,7 +32,12 @@ const checkpoint = {
   blake3SmtRoot: bytes(c.blake3SmtRoot, 32),
 };
 v6.verifyRecord(
-  checkpoint, leaf, proof.recordSiblings.map((s) => bytes(s, 32)),
-  proof.recordBits, BigInt(proof.recordIndex), bytes(publicKeyHex, 64),
-  bytes(c.keyIdHex, 32), bytes(c.signatureHex, v6.SIGNATURE_LEN),
+  checkpoint,
+  leaf,
+  proof.recordSiblings.map((s) => bytes(s, 32)),
+  proof.recordBits,
+  BigInt(proof.recordIndex),
+  bytes(publicKeyHex, 64),
+  bytes(c.keyIdHex, 32),
+  bytes(c.signatureHex, v6.SIGNATURE_LEN),
 );

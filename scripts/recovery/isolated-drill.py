@@ -57,15 +57,19 @@ def request(path, *, key=None, admin=None, body=None, media="application/json"):
 
 def wait_for(fn, seconds):
     started = time.monotonic()
+    last_error = None
     while time.monotonic() - started < seconds:
         try:
             result = fn()
             if result:
                 return result
-        except (OSError, RuntimeError, TimeoutError):
-            pass
+        except (OSError, RuntimeError, TimeoutError) as exc:
+            # The node is still starting; keep polling and report the last
+            # error if it never comes up.
+            last_error = exc
         time.sleep(3)
-    raise RuntimeError("Timed out waiting for " + fn.__name__)
+    detail = f" (last error: {last_error})" if last_error else ""
+    raise RuntimeError("Timed out waiting for " + fn.__name__ + detail)
 
 
 def boot_env(path, key, pin_path, pins_json, admin):
