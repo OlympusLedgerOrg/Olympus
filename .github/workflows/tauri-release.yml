@@ -395,29 +395,41 @@ jobs:
             exit 1
           fi
 
-      - name: Build Tauri app
+      # Two build steps, one per ref kind, so that a manual run sets no APPLE_*
+      # variable at all. Setting them to "" is not "no signing": the Rust
+      # bundler reads APPLE_CERTIFICATE with `var_os`, which returns Some("")
+      # for a set-but-empty variable, so it enters the certificate-import
+      # branch with zero bytes and both macOS legs fail with "failed to import
+      # the signing certificate as a PKCS#12 (.p12) file". tauri-preview.yml
+      # learned this on rc.2; unset is the only true unsigned state.
+      - name: Build Tauri app (v* tag, signed)
+        if: startsWith(github.ref, 'refs/tags/')
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
-          # macOS code-signing + notarization. Gated on tag releases only:
-          # tauri-action attempts a `security import` of APPLE_CERTIFICATE
-          # whenever it's non-empty, which fails (exit 1) when the secret is an
-          # unconfigured placeholder. On workflow_dispatch / branch builds these
-          # resolve to "" so tauri-action skips signing and emits an UNSIGNED
-          # bundle (fine for testing — recipients use right-click→Open or
-          # `xattr -cr <App>`). On a `v*` tag the steps around this one make
-          # signing mandatory: the credential check above refuses a missing
-          # secret, and the verification below refuses a bundle that is not
-          # Developer ID signed by APPLE_TEAM_ID, notarized and stapled.
-          APPLE_ID: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_TEAM_ID || '' }}
-          APPLE_CERTIFICATE: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          # macOS code-signing + notarization. The credential check above
+          # refuses a missing secret, and the verification below refuses a
+          # bundle that is not Developer ID signed by APPLE_TEAM_ID, notarized
+          # and stapled. Non-macOS legs get "", which their bundlers ignore.
+          APPLE_ID: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_CERTIFICATE: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
         with:
           target: ${{ matrix.target }}
           args: >-
             --target ${{ matrix.target }}
-            ${{ matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/tags/') && '--config src-tauri/tauri.windows-signing.conf.json' || '' }}
+            ${{ matrix.os == 'windows-latest' && '--config src-tauri/tauri.windows-signing.conf.json' || '' }}
+
+      # No APPLE_* env here, and its absence is load-bearing (see above). A
+      # manual run from a branch builds UNSIGNED bundles for testing;
+      # recipients use right-click→Open or `xattr -cr <App>`.
+      - name: Build Tauri app (manual run, unsigned)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        with:
+          target: ${{ matrix.target }}
+          args: --target ${{ matrix.target }}
 
       - name: Verify Windows Authenticode signatures and timestamp
         if: matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/tags/')
