@@ -13,6 +13,8 @@ const baseProps: AuditProofTabProps = {
   witness: null,
   existence: null,
   error: null,
+  checkpointPin: "",
+  onCheckpointPinChange: vi.fn(),
   onBundleFile: vi.fn(),
   onBundleText: vi.fn(),
   onAudit: vi.fn(),
@@ -34,6 +36,16 @@ describe("<AuditProofTab>", () => {
   it("shows the bundleName once a file is loaded", () => {
     setup({ stage: "ready", bundleName: "proof-existence.json" });
     expect(screen.getByText("proof-existence.json")).toBeInTheDocument();
+  });
+
+  it("offers an optional independent pin and keeps it editable during verification", () => {
+    const { props } = setup({ stage: "verifying" });
+    const pin = screen.getByRole("textbox", { name: "Checkpoint public key (optional)" });
+    expect(pin).toHaveAccessibleDescription(/marked self-reported/i);
+    expect(pin).toBeEnabled();
+    const value = "ab".repeat(64);
+    fireEvent.change(pin, { target: { value } });
+    expect(props.onCheckpointPinChange).toHaveBeenCalledWith(value);
   });
 
   it("calls onBundleText when the textarea changes", () => {
@@ -102,7 +114,10 @@ describe("<AuditProofTab>", () => {
     expect(screen.queryByText(/PROOF_MATH|CIRCUIT_/)).not.toBeInTheDocument();
   });
 
-  it("renders PATH_VERIFIED_OFFLINE for verified path evidence, naming a self-reported anchor", () => {
+  it.each([
+    [true, "self-reported by this node"],
+    [false, "pinned out-of-band"],
+  ])("labels a valid audit with self-reported=%s as %s", (anchorWasSelfReported, label) => {
     setup({
       stage: "done",
       witness: WITNESS,
@@ -111,13 +126,11 @@ describe("<AuditProofTab>", () => {
         reason: null,
         detail: "ok",
         verifiedUnder: { keyIdHex: "kid", publicKeyHex: "pk" },
-        anchorWasSelfReported: true,
+        anchorWasSelfReported,
         serverReportsValid: true,
       },
     });
-    expect(
-      screen.getByText("✓ PATH_VERIFIED_OFFLINE — anchor self-reported by this node"),
-    ).toBeInTheDocument();
+    expect(screen.getByText(`✓ PATH_VERIFIED_OFFLINE — anchor ${label}`)).toBeInTheDocument();
   });
 
   it("renders PATH_UNVERIFIED with the typed reason, whatever the server reported", () => {
