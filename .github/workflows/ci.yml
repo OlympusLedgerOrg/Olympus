@@ -759,8 +759,6 @@ jobs:
       contents: read
     env:
       OLYMPUS_DIFFERENTIAL_CORPUS_DIR: ${{ github.workspace }}/.differential-corpus
-      # See the python-client job: keep pip's rustc probe from auto-installing.
-      RUSTUP_AUTO_INSTALL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -806,6 +804,11 @@ jobs:
       # needs; the leg skips without it, so fail here if it is missing.
       - name: Python leg
         shell: bash
+        env:
+          # See the python-client job: keep pip's rustc probe from
+          # auto-installing a toolchain. Set here only, so the Rust leg above
+          # can still install the toolchain rust-toolchain.toml pins.
+          RUSTUP_AUTO_INSTALL: "0"
         run: |
           python -m pip install -e "./clients/python[dev]"
           OLYMPUS_TEST_OPENSSL="$(command -v openssl)"
