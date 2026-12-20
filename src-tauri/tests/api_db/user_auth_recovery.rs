@@ -53,6 +53,30 @@ async fn login_status(h: &common::TestHarness, email: &str, password: &str) -> u
     .as_u16()
 }
 
+const BAD_TOKEN: &str = "Invalid or expired recovery token.";
+
+/// Assert a refusal by status AND reason, so a test cannot pass on an
+/// unrelated error that happens to share the status code.
+async fn assert_refused(resp: reqwest::Response, status: u16, reason: &str, why: &str) {
+    assert_eq!(resp.status().as_u16(), status, "{why}");
+    let body: Value = resp.json().await.expect("error JSON");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains(reason),
+        "{why}: expected a refusal naming {reason:?}, got {body}"
+    );
+}
+
+async fn assert_login_refused(h: &common::TestHarness, email: &str, password: &str, why: &str) {
+    let resp = common::post_json_no_auth(
+        &h.client,
+        &common::url(h, "/auth/login"),
+        &json!({ "email": email, "password": password }),
+    )
+    .await;
+    assert_refused(resp, 401, "Invalid email or password.", why).await;
+}
+
 /// Register a user and return `(email, user_id, api_key)`.
 async fn register(h: &common::TestHarness, slug: &str) -> (String, String, String) {
     let email = format!("{}@example.com", common::unique_id(slug));
@@ -117,23 +141,22 @@ async fn complete_resets_the_password_once_and_revokes_old_keys() {
         .to_owned();
 
     assert_eq!(login_status(h, &email, NEW_PW.as_str()).await, 200);
-    assert_eq!(
-        login_status(h, &email, OLD_PW.as_str()).await,
-        401,
-        "the old password is gone"
-    );
+    assert_login_refused(h, &email, OLD_PW.as_str(), "the old password is gone").await;
 
     let whoami = |key: String| async move {
-        common::get_with_key(&h.client, &common::url(h, "/auth/whoami"), &key)
-            .await
-            .status()
-            .as_u16()
+        common::get_with_key(&h.client, &common::url(h, "/auth/whoami"), &key).await
     };
-    assert_eq!(whoami(new_key).await, 200);
+    assert_eq!(whoami(new_key).await.status(), 200);
+    let old = whoami(old_key).await;
     assert_eq!(
-        whoami(old_key).await,
+        old.status(),
         401,
         "revoke_existing_keys defaults to true, so the pre-recovery key stops working"
+    );
+    let old_body: Value = old.json().await.expect("error JSON");
+    assert_eq!(
+        old_body["code"], "AUTH_INVALID",
+        "the old key is refused as revoked, not as missing: {old_body}"
     );
 
     let replay = complete(
@@ -141,7 +164,7 @@ async fn complete_resets_the_password_once_and_revokes_old_keys() {
         json!({ "token": token, "new_password": OLD_PW.as_str() }),
     )
     .await;
-    assert_eq!(replay.status(), 400, "a recovery token is single-use");
+    assert_refused(replay, 400, BAD_TOKEN, "a recovery token is single-use").await;
     assert_eq!(
         login_status(h, &email, NEW_PW.as_str()).await,
         200,
@@ -169,11 +192,13 @@ async fn complete_retires_every_other_outstanding_token() {
         json!({ "token": older, "new_password": OLD_PW.as_str(), "scopes": ["read"] }),
     )
     .await;
-    assert_eq!(
-        stale.status(),
+    assert_refused(
+        stale,
         400,
-        "a token issued before the reset must not reset the new password"
-    );
+        BAD_TOKEN,
+        "a token issued before the reset must not reset the new password",
+    )
+    .await;
     assert_eq!(login_status(h, &email, NEW_PW.as_str()).await, 200);
 }
 
@@ -190,7 +215,13 @@ async fn expired_or_unknown_tokens_are_refused() {
             json!({ "token": token, "new_password": NEW_PW.as_str() }),
         )
         .await;
-        assert_eq!(resp.status(), 400);
+        assert_refused(
+            resp,
+            400,
+            BAD_TOKEN,
+            "an expired or unknown token resets nothing",
+        )
+        .await;
     }
     assert_eq!(
         login_status(h, &email, OLD_PW.as_str()).await,
@@ -211,11 +242,13 @@ async fn a_rejected_request_does_not_burn_the_token() {
         json!({ "token": token, "new_password": NEW_PW.as_str(), "scopes": ["read", "admin"] }),
     )
     .await;
-    assert_eq!(
-        widened.status(),
+    assert_refused(
+        widened,
         403,
-        "a recovered key cannot widen past the account's active scopes"
-    );
+        "Scope(s) not permitted in complete_recovery: admin",
+        "a recovered key cannot widen past the account's active scopes",
+    )
+    .await;
     assert_eq!(
         login_status(h, &email, OLD_PW.as_str()).await,
         200,
