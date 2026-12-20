@@ -60,7 +60,7 @@ async function main() {
   assert.strictEqual(fixture.version, 1);
   assert.strictEqual(
     fixture.image_id,
-    "72ef729b4ab63285a7175b9983b26370480e385569f31d6f09dce2b0628313c0",
+    "055138b1a71159034ff00429da1457d79147fd8210d8b6abd71607141b1c1d9f",
   );
   assert.strictEqual(fixture.journal_hex, CLAIM_HEX);
 

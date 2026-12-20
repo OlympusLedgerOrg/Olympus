@@ -133,7 +133,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 | Ed25519 (ed25519-dalek) | Signed admin requests, dataset headers (the CLI is Ed25519-only), the persistent ingest key, signature-envelope/hybrid suites, Tor onion identity, RFC 3161 CMS algorithm recognition, and historical redaction V4 verification. It does not sign checkpoint evidence (SLH-DSA; bundle v9 has no Ed25519 leg). ML-DSA is not implemented, so Olympus is not PQ-only |
 | SLH-DSA-SHA2-256s (FIPS 205) | The one signature on every checkpoint (ADR-0048 step 4); federation co-signatures and persistence-challenge answers by the same checkpoint key; credential signatures under a separate key (ADR-0048 step 3) |
 | BN254 scalar field (arkworks) | Range checks on decimal field-element encodings that wire formats still carry, such as the redaction `recipient_id`. Baby Jubjub, Pedersen and Poseidon were retired in ADR-0048 step 8, and no code computes them. The persistence-challenge digest still binds a legacy `poseidon_root` decimal string as opaque ASCII |
-| RISC Zero 3.1.0 | Fixed-image canonicalization receipt, composed with a signed BLAKE3 SMT membership proof as `canonicalization_receipt_inclusion` (ADR-0045) |
+| RISC Zero 3.2.0 | Fixed-image canonicalization receipt, composed with a signed BLAKE3 SMT membership proof as `canonicalization_receipt_inclusion` (ADR-0045) |
 | Tor (arti-client 0.49) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
 | RFC 3161 | Accredited TSA receipts on every checkpoint (`anchoring/rfc3161.rs`) |
 | Sigstore Rekor | Append-only public transparency log entry per checkpoint (`anchoring/rekor.rs`) |
