@@ -101,7 +101,8 @@ pub(super) async fn request_recovery(
 /// POST /auth/recovery/complete — consume token, reset password, issue key.
 ///
 /// Locks the token row, validates the full recovery request, and then consumes
-/// the token in the same transaction as the password/key mutations. Invalid
+/// the token, and every other unused token for the account, in the same
+/// transaction as the password/key mutations. Invalid
 /// scope requests and downstream database failures therefore leave the token
 /// reusable, while concurrent completions serialize on `FOR UPDATE`.
 pub(super) async fn complete_recovery(
@@ -199,6 +200,18 @@ pub(super) async fn complete_recovery(
             "Invalid or expired recovery token.",
         ));
     }
+    // Retire every other outstanding token for this account too. A reset
+    // ends the recovery: an older token issued before it (and possibly
+    // seen by whoever prompted the reset) must not reset the new password.
+    sqlx::query(
+        "UPDATE password_recovery_tokens SET used_at = $1 \
+         WHERE user_id = $2::text AND used_at IS NULL",
+    )
+    .bind(now)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
 
     tx.commit().await.map_err(db_err)?;
 
