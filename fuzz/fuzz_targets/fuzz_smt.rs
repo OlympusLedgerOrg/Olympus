@@ -75,7 +75,7 @@ fuzz_target!(|data: &[u8]| {
         match tree.prove(key) {
             Proof::Existence(p) => {
                 assert!(
-                    verify_existence_proof(&p, Some(&root)),
+                    verify_existence_proof(&p, &root),
                     "inserted key must verify"
                 );
             }
@@ -86,10 +86,10 @@ fuzz_target!(|data: &[u8]| {
     // Invariant 4: a probe key's proof (whichever kind) reconstructs the root.
     let probe = shard_record_key(input.probe_shard, &input.probe_key);
     match tree.prove(&probe) {
-        Proof::Existence(p) => assert!(verify_existence_proof(&p, Some(&root))),
+        Proof::Existence(p) => assert!(verify_existence_proof(&p, &root)),
         Proof::NonExistence(p) => {
             assert!(
-                verify_nonexistence_proof(&p, Some(&root)),
+                verify_nonexistence_proof(&p, &root),
                 "absent key must verify"
             );
         }

@@ -342,6 +342,16 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Changed
 
+- **Rust SMT proof verification requires an expected root (breaking).**
+  `olympus_crypto::smt::verify_existence_proof`, `verify_nonexistence_proof`
+  and `verify_proof` (`olympus-crypto` 0.14.0) take `&[u8; 32]` instead of
+  `Option<&[u8; 32]>`, so a proof can no longer be checked against its own
+  `root_hash` by passing `None`. Pass a root authenticated independently of
+  the proof. Hashes, proof formats and the shard-root functions are
+  unchanged. The version bump rebuilds the canonicalization guest, whose
+  image ID moves from `2a3aeef5…b510` to
+  `72ef729b4ab63285a7175b9983b26370480e385569f31d6f09dce2b0628313c0`;
+  receipts for the old image must be re-proven. See ADR-0040.
 - **JS/Python SMT verifiers require a caller-pinned expected root
   (breaking).** `verifySmtInclusion`/`verifySmtNonInclusion`
   (`@olympus/verifier` 0.9.0) now take a required `expectedRoot` (32-byte

@@ -170,10 +170,10 @@ fn bench_size(n: u64) {
     let exist_proof = tree.prove(&tree_key(0));
     let absent_proof = tree.prove(&tree_key(absent_base));
     let verify_exist_ns = time_ns(iters, warmup, |_| {
-        sink ^= verify_proof(&exist_proof, Some(&root)) as u8;
+        sink ^= verify_proof(&exist_proof, &root) as u8;
     });
     let verify_absent_ns = time_ns(iters, warmup, |_| {
-        sink ^= verify_proof(&absent_proof, Some(&root)) as u8;
+        sink ^= verify_proof(&absent_proof, &root) as u8;
     });
     std::hint::black_box(sink);
 

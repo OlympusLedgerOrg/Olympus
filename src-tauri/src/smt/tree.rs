@@ -1263,7 +1263,7 @@ mod tests {
         assert_eq!(proofs.len(), keys.len());
         for p in &proofs {
             assert!(matches!(p, Proof::Existence(_)));
-            assert!(verify_proof(p, Some(&root)));
+            assert!(verify_proof(p, &root));
         }
 
         // Batched proofs equal the reference tree's per-key proofs byte-for-byte.
@@ -1355,7 +1355,7 @@ mod tests {
                     matches!(proof, Proof::Existence(_)),
                     "seed {seed:#x}: live key must exist"
                 );
-                assert!(verify_proof(&proof, Some(&reference.root())));
+                assert!(verify_proof(&proof, &reference.root()));
                 assert_eq!(
                     proof,
                     reference.prove(&key),
@@ -1366,7 +1366,7 @@ mod tests {
             for _ in 0..8 {
                 let k = shard_record_key(shards[(rng.next() as usize) % shards.len()], &rng.rk());
                 let proof = smt.prove(&k).await.unwrap();
-                assert!(verify_proof(&proof, Some(&reference.root())));
+                assert!(verify_proof(&proof, &reference.root()));
                 assert_eq!(
                     proof,
                     reference.prove(&k),
@@ -1385,7 +1385,7 @@ mod tests {
         let absent = shard_record_key("shard-a", &[9u8; 32]);
         let proof = smt.prove(&absent).await.unwrap();
         assert!(matches!(proof, Proof::NonExistence(_)));
-        assert!(verify_proof(&proof, Some(&root)));
+        assert!(verify_proof(&proof, &root));
         assert_eq!(proof, reference(&updates).prove(&absent));
     }
 
@@ -1424,7 +1424,7 @@ mod tests {
         let key = updates[5].key;
         let proof = smt.prove(&key).await.unwrap();
         assert!(matches!(proof, Proof::Existence(_)));
-        assert!(verify_proof(&proof, Some(&root)));
+        assert!(verify_proof(&proof, &root));
         assert_eq!(
             proof,
             reference.prove(&key),
@@ -1435,7 +1435,7 @@ mod tests {
         let absent = shard_record_key("canopy-shard", &canopy_key(200));
         let nproof = smt.prove(&absent).await.unwrap();
         assert!(matches!(nproof, Proof::NonExistence(_)));
-        assert!(verify_proof(&nproof, Some(&root)));
+        assert!(verify_proof(&nproof, &root));
         assert_eq!(
             nproof,
             reference.prove(&absent),
@@ -1481,7 +1481,7 @@ mod tests {
         let key = updates[(n / 2) as usize].key;
         let proof = smt.prove(&key).await.unwrap();
         assert!(matches!(proof, Proof::Existence(_)));
-        assert!(verify_proof(&proof, Some(&root)));
+        assert!(verify_proof(&proof, &root));
         assert_eq!(
             proof,
             reference.prove(&key),
@@ -1492,7 +1492,7 @@ mod tests {
         let absent = shard_record_key("hot-shard", &hot_key(n + 12345));
         let nproof = smt.prove(&absent).await.unwrap();
         assert!(matches!(nproof, Proof::NonExistence(_)));
-        assert!(verify_proof(&nproof, Some(&root)));
+        assert!(verify_proof(&nproof, &root));
         assert_eq!(
             nproof,
             reference.prove(&absent),
@@ -1502,7 +1502,7 @@ mod tests {
         // The cool-shard leaf (a normal canopy) still verifies in the same batch.
         let cool = updates.last().unwrap().key;
         let cproof = smt.prove(&cool).await.unwrap();
-        assert!(verify_proof(&cproof, Some(&root)));
+        assert!(verify_proof(&cproof, &root));
         assert_eq!(
             cproof,
             reference.prove(&cool),
@@ -1538,7 +1538,7 @@ mod tests {
         // Proofs still verify and match the reference (deep region recomputed).
         for u in &updates {
             let proof = smt.prove(&u.key).await.unwrap();
-            assert!(verify_proof(&proof, Some(&root)));
+            assert!(verify_proof(&proof, &root));
             assert_eq!(proof, reference.prove(&u.key), "proof must match reference");
         }
 
@@ -1560,7 +1560,7 @@ mod tests {
         for u in &updates {
             let proof = reopened.prove(&u.key).await.unwrap();
             assert!(matches!(proof, Proof::Existence(_)));
-            assert!(verify_proof(&proof, Some(&reference.root())));
+            assert!(verify_proof(&proof, &reference.root()));
             assert_eq!(
                 proof,
                 reference.prove(&u.key),
@@ -1634,7 +1634,7 @@ mod tests {
             let key = shard_record_key("hot", &hot_key(i));
             let proof = smt.prove(&key).await.unwrap();
             assert!(matches!(proof, Proof::Existence(_)));
-            assert!(verify_proof(&proof, Some(&root)));
+            assert!(verify_proof(&proof, &root));
             assert_eq!(
                 proof,
                 reference.prove(&key),
@@ -1647,7 +1647,7 @@ mod tests {
         let reopened = PersistentSmt::open(smt.into_backend()).await.unwrap();
         let key = shard_record_key("hot", &hot_key(3));
         let proof = reopened.prove(&key).await.unwrap();
-        assert!(verify_proof(&proof, Some(&reference.root())));
+        assert!(verify_proof(&proof, &reference.root()));
         assert_eq!(
             proof,
             reference.prove(&key),
@@ -1767,7 +1767,7 @@ mod tests {
             MAX_PROOF_BATCH_KEYS,
             "one proof per key, positionally aligned"
         );
-        assert!(proofs.iter().all(|p| verify_proof(p, Some(&root))));
+        assert!(proofs.iter().all(|p| verify_proof(p, &root)));
 
         // One over: refused, with the typed error carrying both counts.
         let over_cap: Vec<[u8; 32]> = (0..MAX_PROOF_BATCH_KEYS + 1).map(key_at).collect();
@@ -1810,7 +1810,7 @@ mod tests {
         // The cap must not touch the single-key path that every caller uses.
         let single = smt.prove(&updates[0].key).await.unwrap();
         assert!(matches!(single, Proof::Existence(_)));
-        assert!(verify_proof(&single, Some(&root)));
+        assert!(verify_proof(&single, &root));
 
         // Empty stays a no-op rather than an error.
         assert!(smt.prove_batch(&[]).await.unwrap().is_empty());
