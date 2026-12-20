@@ -99,7 +99,10 @@ index = scan("./dataset", shard_from_subdir=True)
 # (dataset/version metadata + manifest_root) to the node, which stores that
 # committed blob and anchors it. It returns the blob's `content_hash`;
 # `OlympusClient.fetch_proof()` then requests the ledger proof keyed by that
-# content_hash.
+# content_hash using the signed inclusion endpoint (HTTP 503 while a
+# committed record is still awaiting a signed checkpoint). Fetch transports
+# evidence; use the Rust CLI or Audit Proof to authenticate the checkpoint
+# signature with a separately pinned public key.
 client = OlympusClient("https://node.example", api_key="…")  # needs [http]
 resp = client.commit("manifest.json", shard="files")
 proof = client.fetch_proof(resp["content_hash"])

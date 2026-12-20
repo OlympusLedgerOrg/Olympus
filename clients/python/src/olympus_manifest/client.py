@@ -102,10 +102,14 @@ class OlympusClient:
         return resp.json()
 
     def fetch_proof(self, content_hash: str) -> dict:
-        """GET a committed blob's snapshot proof by BLAKE3 content hash."""
+        """GET a committed blob's signed snapshot evidence by BLAKE3 hash.
+
+        A pending checkpoint returns HTTP 503; callers can retry later.
+        Fetch does not authenticate the signature.
+        """
         requests = self._requests()
         resp = requests.get(
-            f"{self.server}/ingest/records/hash/{content_hash}/verify", timeout=60
+            f"{self.server}/ingest/records/hash/{content_hash}/inclusion", timeout=60
         )
         resp.raise_for_status()
         return resp.json()

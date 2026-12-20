@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 Olympus Contributors
+# SPDX-License-Identifier: Apache-2.0
+name: Isolated live client rehearsal
+on:
+  workflow_dispatch:
+  push:
+    branches: [rehearsal/v1-live-clients]
+permissions:
+  contents: read
+jobs:
+  clients:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_BUILD_JOBS: "3"
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.95.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/pg-embed
+          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
+      - name: Install headless binary build dependencies
+        run: |
+          sudo bash scripts/ensure-ubuntu-apt-sources.sh
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev libappindicator3-dev librsvg2-dev libmagic-dev libssl-dev libsqlite3-dev cmake patchelf mold python3-venv
+      - name: Build same-revision node and keygen
+        run: |
+          mkdir -p app/public-ui/dist
+          printf '<!doctype html><title>Headless rehearsal</title>\n' > app/public-ui/dist/index.html
+          cargo build --locked --no-default-features -p olympus-desktop --bin olympus-server --bin olympus-pq-keygen
+      - name: Stage release CLI and install SDK wheel in fresh environment
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/olympus-clients/wheels"
+          cargo build --locked --release --features server --manifest-path clients/cli/Cargo.toml
+          install -m 0755 clients/cli/target/release/olympus "$RUNNER_TEMP/olympus-clients/olympus"
+          python3 -m venv "$RUNNER_TEMP/olympus-clients/venv"
+          python="$RUNNER_TEMP/olympus-clients/venv/bin/python"
+          "$python" -m pip wheel --no-deps ./clients/python -w "$RUNNER_TEMP/olympus-clients/wheels"
+          wheels=("$RUNNER_TEMP/olympus-clients/wheels/"*.whl)
+          [ "${#wheels[@]}" -eq 1 ] && test -f "${wheels[0]}"
+          "$python" -m pip install "${wheels[0]}[http]"
+      - name: Exercise installed clients against disposable headless node
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/olympus-clients/venv/bin/python" "$GITHUB_WORKSPACE/scripts/recovery/live-client-rehearsal.py" "$RUNNER_TEMP/olympus-clients/olympus"
