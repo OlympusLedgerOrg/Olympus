@@ -1,0 +1,114 @@
+name: macOS packaging rehearsal
+
+on:
+  push:
+    branches:
+      - rehearsal/macos-packaging-dec19
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job token in git config while this job runs PR-controlled
+          # code: the desktop build compiles and runs PR-controlled code.
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          # `toolchain` is required when the action is pinned to a SHA (the
+          # `@stable` tag magic that infers it is lost on a commit pin). Without
+          # this the step fails instantly with "'toolchain' is a required input"
+          # on every platform — which is why release bundles never built.
+          toolchain: 1.95.0
+          targets: ${{ matrix.target }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ed67fa35ac944f3a9b33f12c4dd43b6f31a47e20 # v2.83.3
+        with:
+          tool: nextest@0.9.140
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
+        with:
+          workspaces: ". -> target"
+          key: release-preflight
+
+      - name: Invalidate binaries with embedded ceremony data
+        # The downloaded vkeys/manifests must be re-embedded even when the
+        # target cache contains a build from an earlier ceremony.
+        run: cargo clean -p olympus-desktop
+
+      # Intel macOS: pnpm v11 ships no standalone @pnpm/exe build, and the
+      # action's pnpm 11.25 bootstrap then fails the packageManager version
+      # switch with ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE. Install the
+      # packageManager version with npm there (plain Node, no SEA) and keep the
+      # pinned action everywhere else.
+      - name: Install pnpm on Intel macOS (npm, not the standalone bootstrap)
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm_version="$(node -p "require('./package.json').packageManager.replace(/^pnpm@/, '').split('+')[0]")"
+          npm install --global --prefix "${RUNNER_TEMP}/pnpm" "pnpm@${pnpm_version}"
+          echo "${RUNNER_TEMP}/pnpm/bin" >> "${GITHUB_PATH}"
+
+      - name: Install pnpm
+        if: runner.os != 'macOS' || runner.arch != 'X64'
+        # No `version:` — the action reads packageManager (pnpm@11.x) from
+        # package.json. Keeping the version in one place avoids a skew with
+        # that field ("Multiple versions of pnpm specified").
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.19.0"
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Native release-host Rust tests
+        if: runner.os != 'Linux'
+        run: |
+          cargo nextest run --locked --profile ci --workspace --exclude olympus-desktop --all-features
+          cargo nextest run --locked --profile ci -p olympus-desktop --no-default-features --features prover --lib
+          cargo nextest run --locked --profile ci -p olympus-desktop --no-default-features --features prover --test api_admin_users --test api_cors_preflight --test snapshot_cross_crate_parity
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version 2.11.4 --locked
+
+      - name: Generate icons from source SVG
+        run: cargo tauri icon src-tauri/icons/source.svg
+
+      # The required preflight qualifies the source and exact ZK runtime bytes;
+      # the native Windows/macOS legs add host-specific tests before packaging.
+
+      - name: Build Tauri app (manual run, unsigned)
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        with:
+          target: ${{ matrix.target }}
+          args: --target ${{ matrix.target }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: olympus-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
+          if-no-files-found: error
