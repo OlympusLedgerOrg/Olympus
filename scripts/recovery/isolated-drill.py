@@ -22,6 +22,7 @@ BIN = ROOT / "target" / "debug"
 VERIFY = ROOT / "scripts" / "recovery" / "verify-record.cjs"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 API = 16377
+RESTORE_API = 16378
 PG = 16543
 
 
@@ -147,6 +148,7 @@ def copy_cluster(src, dst):
 
 
 def main(work):
+    global API
     os.umask(0o077)
     source, backup, restored = (work / n for n in ("source", "database-backup", "restored"))
     escrow = work / "separate-escrow"
@@ -198,6 +200,9 @@ def main(work):
         print("The synthetic ledger had no revocation pin to exercise.", flush=True)
     print(f"Restored and matched hashes for {len(expected)} files before startup.", flush=True)
 
+    # Use a different HTTP port so the restored node cannot be confused with
+    # its predecessor, and old TCP TIME_WAIT sockets cannot block startup.
+    API = RESTORE_API
     with running(restored, boot_env(restored, restore_key, retained_pin, pins, escrow_admin.read_text())):
         seen = request("/auth/whoami", key=key)
         assert seen["user_id"] == user["user_id"] == auth["user_id"]
