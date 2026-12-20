@@ -64,7 +64,8 @@ export function ShardsPanel({ snapshot, now }: Props) {
                   const tip = feed && "data" in feed ? feed.data : undefined;
                   const stage = tip && newest ? bestReceipt(tip, newest) : undefined;
                   return (
-                    <tr key={shard.shard_id}>
+                    // A stale reading keeps its words but loses its colour (godmode.css).
+                    <tr key={shard.shard_id} data-old={feed?.state === "stale" || undefined}>
                       <th scope="row">
                         {shard.shard_id}
                         {shard.label && <small>{shard.label}</small>}

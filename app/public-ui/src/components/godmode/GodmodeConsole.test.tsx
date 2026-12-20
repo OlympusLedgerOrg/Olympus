@@ -36,7 +36,8 @@ describe("GodmodeConsole", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Status unknown");
     expect(region("Node health").getByText("Unknown")).toBeInTheDocument();
     expect(region("State tree").getByText("Reading…")).toBeInTheDocument();
-    expect(region("Attention").queryByText("Nothing needs attention.")).not.toBeInTheDocument();
+    expect(region("Alerts").getByText("Waiting for the first readings.")).toBeInTheDocument();
+    expect(region("Alerts").queryByText(/nominal/)).not.toBeInTheDocument();
   });
 
   it("explains a refused session instead of showing empty panels", () => {
@@ -74,7 +75,29 @@ describe("GodmodeConsole", () => {
   it("says federation was not checked when the build lacks it", () => {
     const absent = { state: "missing", kind: "absent", status: 501, reason: "x" } as const;
     show({ federation: absent, peers: absent });
-    expect(region("Attention").getByText(/so it was not checked/)).toBeInTheDocument();
+    expect(region("Alerts").getByText(/so it was not checked/)).toBeInTheDocument();
+  });
+
+  it("shows one calm line, not an empty card, when nothing needs attention", () => {
+    show({});
+    expect(region("Alerts").getByText(/^All systems nominal/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Attention" })).not.toBeInTheDocument();
+  });
+
+  it("drops the colour of a shard row whose checkpoint reading is old", () => {
+    const { files } = base.checkpoints;
+    const old = "data" in files ? files.data : null;
+    show({
+      checkpoints: {
+        ...base.checkpoints,
+        files: { state: "stale", data: old, at: 1, reason: "x" },
+      },
+    });
+    const row = region("Shards").getByRole("row", { name: /^files/ });
+    expect(row).toHaveAttribute("data-old");
+    expect(region("Shards").getByRole("row", { name: /^county-records/ })).not.toHaveAttribute(
+      "data-old",
+    );
   });
 
   it("describes a hovered probe, then returns to the summary", () => {
@@ -85,6 +108,40 @@ describe("GodmodeConsole", () => {
     expect(screen.getByText("answered in 3 ms", { selector: "strong" })).toBeInTheDocument();
     fireEvent.pointerLeave(screen.getByRole("img", { name: /Heartbeat/ }));
     expect(screen.getByText(/90 of 90 probes healthy/)).toBeInTheDocument();
+  });
+});
+
+describe("evidence stages", () => {
+  it("keeps commit, checkpoint, timestamp and archive as four named stages", () => {
+    expect(deriveStages(base).map((s) => s.title)).toEqual([
+      "Committed",
+      "Signed checkpoint",
+      "Externally timestamped",
+      "Public archive",
+    ]);
+    show({});
+    const stages = within(
+      screen.getByRole("region", { name: "From record to public evidence" }),
+    ).getAllByRole("listitem");
+    expect(stages.map((li) => li.querySelector("h3")?.textContent)).toEqual([
+      "1Committed",
+      "2Signed checkpoint",
+      "3Externally timestamped",
+      "4Public archive",
+    ]);
+  });
+
+  it("never marks a stage healthy from an unread or old reading", () => {
+    const old = <T,>(feed: { state: string; data?: T }) =>
+      ({ state: "stale", data: (feed as { data: T }).data, at: 1, reason: "x" }) as const;
+    const stale = deriveStages({
+      ...base,
+      smt: old(base.smt),
+      anchors: old(base.anchors),
+      shards: old(base.shards),
+    });
+    for (const stage of stale.slice(0, 3)) expect(stage.tone, stage.title).not.toBe("ok");
+    expect(stale[3].tone).toBe("neutral");
   });
 });
 

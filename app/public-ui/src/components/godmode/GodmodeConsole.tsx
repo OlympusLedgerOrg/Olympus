@@ -7,12 +7,13 @@ import {
   deriveAttention,
   deriveOverall,
   deriveUptime,
+  type Attention,
   type ConsoleSnapshot,
   type Overall,
   type Severity,
 } from "../../lib/nodeConsole";
 import { deriveStages, type Tone } from "./evidence";
-import { age, dateTime, duration } from "./format";
+import { age, count, dateTime, duration } from "./format";
 import Heartbeat from "./Heartbeat";
 import { Panel } from "./Panel";
 import {
@@ -34,8 +35,11 @@ const OVERALL: Record<Overall, { label: string; tone: Tone }> = {
 const SEVERITY: Record<Severity, { label: string; tone: Tone }> = {
   critical: { label: "Critical", tone: "err" },
   warning: { label: "Warning", tone: "warn" },
-  info: { label: "Info", tone: "neutral" },
+  info: { label: "Info", tone: "info" },
 };
+const ATTENTION_ID = "gm-attention";
+
+const plural = (n: number, one: string) => `${count(n)} ${n === 1 ? one : `${one}s`}`;
 
 function UptimeFigure({ snapshot, now }: { snapshot: ConsoleSnapshot; now: number }) {
   const uptime = deriveUptime(snapshot.pulses, now);
@@ -54,6 +58,107 @@ function UptimeFigure({ snapshot, now }: { snapshot: ConsoleSnapshot; now: numbe
   );
 }
 
+function Finding({ item, full }: { item: Attention; full: boolean }) {
+  const { label, tone } = SEVERITY[item.severity];
+  return (
+    <li data-tone={tone}>
+      <span className="ods-pill" data-tone={tone}>
+        {label}
+      </span>
+      <div>
+        <strong>{item.title}</strong>
+        {full ? (
+          <dl className="gm-why">
+            <div>
+              <dt>Why it matters</dt>
+              <dd>{item.detail}</dd>
+            </div>
+            {item.action && (
+              <div>
+                <dt>What to do</dt>
+                <dd>{item.action}</dd>
+              </div>
+            )}
+          </dl>
+        ) : (
+          <>
+            <small>{item.detail}</small>
+            {item.action && (
+              <small className="gm-next">
+                <span>Next:</span> {item.action}
+              </small>
+            )}
+          </>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * Above the uptime chart: critical findings in full, then one line for the
+ * rest. With nothing to report it is a single line, not an empty card.
+ */
+function Alerts({
+  critical,
+  others,
+  overall,
+  note,
+}: {
+  critical: Attention[];
+  others: Attention[];
+  overall: Overall;
+  note: string | null;
+}) {
+  if (critical.length === 0 && others.length === 0) {
+    const { label, tone } =
+      overall === "nominal"
+        ? {
+            label: "All systems nominal: every reading is current and nothing needs attention.",
+            tone: "ok" as const,
+          }
+        : { label: "Waiting for the first readings.", tone: "neutral" as const };
+    return (
+      <section className="gm-alerts" aria-label="Alerts">
+        <p className="gm-calm" data-tone={tone}>
+          <span>
+            {label}
+            {note && <small>{note}</small>}
+          </span>
+        </p>
+      </section>
+    );
+  }
+  const warnings = others.filter((a) => a.severity === "warning").length;
+  const notes = others.length - warnings;
+  const rest = [
+    warnings > 0 ? plural(warnings, "warning") : null,
+    notes > 0 ? plural(notes, "note") : null,
+  ].filter(Boolean);
+  return (
+    <section className="gm-alerts" aria-label="Alerts">
+      {critical.length > 0 && (
+        <ul className="gm-critical">
+          {critical.map((a) => (
+            <Finding key={a.id} item={a} full />
+          ))}
+        </ul>
+      )}
+      {rest.length > 0 && (
+        <p className="gm-more" data-tone={warnings > 0 ? "warn" : "info"}>
+          <span>
+            {critical.length > 0 ? "Also " : ""}
+            {rest.join(" and ")}.{" "}
+            <a href={`#${ATTENTION_ID}`}>
+              {others.length === 1 ? "See it" : "See them"} under Attention.
+            </a>
+          </span>
+        </p>
+      )}
+    </section>
+  );
+}
+
 export default function GodmodeConsole({
   snapshot,
   now,
@@ -63,8 +168,15 @@ export default function GodmodeConsole({
   now: number;
   actions?: ReactNode;
 }) {
-  const overall = OVERALL[deriveOverall(snapshot, now)];
+  const overallState = deriveOverall(snapshot, now);
+  const overall = OVERALL[overallState];
   const attention = deriveAttention(snapshot, now);
+  const critical = attention.filter((a) => a.severity === "critical");
+  const others = attention.filter((a) => a.severity !== "critical");
+  const federationNote =
+    snapshot.federation.state === "missing" && snapshot.federation.kind === "absent"
+      ? "Federation is not in this build, so it was not checked."
+      : null;
   const props = { snapshot, now };
   return (
     <div className="gm">
@@ -83,41 +195,39 @@ export default function GodmodeConsole({
         </div>
       </header>
 
+      <Alerts critical={critical} others={others} overall={overallState} note={federationNote} />
+
       <section className="gm-panel gm-hero" aria-label="Node health">
         <UptimeFigure {...props} />
         <Heartbeat pulses={snapshot.pulses} />
       </section>
 
-      <Panel title="Attention" wide>
-        {attention.length > 0 ? (
-          <ul className="gm-list">
-            {attention.map((a) => (
-              <li key={a.id}>
-                <div>
-                  <strong>{a.title}</strong>
-                  <small>{a.detail}</small>
-                </div>
-                <span className="ods-pill" data-tone={SEVERITY[a.severity].tone}>
-                  {SEVERITY[a.severity].label}
-                </span>
-              </li>
+      {others.length > 0 && (
+        <Panel title="Attention" wide id={ATTENTION_ID}>
+          <ul className="gm-list gm-findings">
+            {others.map((a) => (
+              <Finding key={a.id} item={a} full={false} />
             ))}
           </ul>
-        ) : (
-          <p className="gm-note">
-            {overall.tone === "ok" ? "Nothing needs attention." : "Waiting for the first readings."}
-            {snapshot.federation.state === "missing" &&
-              snapshot.federation.kind === "absent" &&
-              " Federation is not in this build, so it was not checked."}
-          </p>
-        )}
-      </Panel>
+          {federationNote && <p className="gm-note">{federationNote}</p>}
+        </Panel>
+      )}
 
       <Panel title="From record to public evidence" wide>
+        <p className="gm-note">
+          Four separate stages. Each one is checked on its own: a signed checkpoint is not a
+          timestamp, and a timestamp receipt is not an archive accepting the entry.
+        </p>
         <ol className="gm-stages">
-          {deriveStages(snapshot).map((stage) => (
+          {deriveStages(snapshot).map((stage, i) => (
             <li key={stage.title} data-tone={stage.tone}>
-              <h3>{stage.title}</h3>
+              <h3>
+                <span className="gm-step" aria-hidden="true">
+                  {i + 1}
+                </span>
+                {stage.title}
+              </h3>
+              <p className="gm-meaning">{stage.meaning}</p>
               <span className="ods-pill" data-tone={stage.tone}>
                 {stage.label}
               </span>
