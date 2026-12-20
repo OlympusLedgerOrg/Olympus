@@ -739,6 +739,81 @@ jobs:
           npm ci
           npm test
 
+  # ── Checkpoint v6 differential corpus, all three runtimes ─────────────────
+  # One generated corpus (verifiers/test_vectors/checkpoint_v6_differential/),
+  # one expectation record, three verifiers. The JS generator needs the JS
+  # verifier's @noble deps, so this job generates the corpus once, the JS leg
+  # asserts its SHA-256 against the manifest, and the Rust and Python legs run
+  # their Layer A harnesses on the same files. Without this job only the JS leg
+  # ran in CI; Rust and Python were checked once by hand (2026-12-10).
+  checkpoint-differential:
+    name: checkpoint v6 differential (JS + Rust + Python)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: >-
+      needs.changes.outputs.js-verifier == 'true' ||
+      needs.changes.outputs.rust-verifier == 'true' ||
+      needs.changes.outputs.python-client == 'true' ||
+      needs.changes.outputs.ci == 'true'
+    permissions:
+      contents: read
+    env:
+      OLYMPUS_DIFFERENTIAL_CORPUS_DIR: ${{ github.workspace }}/.differential-corpus
+      # See the python-client job: keep pip's rustc probe from auto-installing.
+      RUSTUP_AUTO_INSTALL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.19.0"
+
+      - name: Generate the corpus and run the JS leg (asserts the pinned hashes)
+        working-directory: verifiers/javascript
+        run: |
+          npm ci
+          dir="$OLYMPUS_DIFFERENTIAL_CORPUS_DIR"
+          gen=../test_vectors/checkpoint_v6_differential
+          mkdir -p "$dir"
+          node "$gen/generate_corpus_a.js" "$dir/corpus_a.json"
+          node "$gen/generate_raw_corpus.js" "$dir/corpus_raw"
+          node test_checkpoint_v6_differential.js
+
+      - name: Install Rust stable
+        run: rustup toolchain install stable --no-self-update && rustup default stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
+        with:
+          save-if: false
+          workspaces: verifiers/rust -> target
+
+      - name: Rust leg
+        working-directory: verifiers/rust
+        run: cargo test --locked --test checkpoint_v6_differential -- --nocapture
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: clients/python/pyproject.toml
+
+      # Ubuntu 26.04 supplies OpenSSL 3.5, which the Python SLH-DSA backend
+      # needs; the leg skips without it, so fail here if it is missing.
+      - name: Python leg
+        shell: bash
+        run: |
+          python -m pip install -e "./clients/python[dev]"
+          OLYMPUS_TEST_OPENSSL="$(command -v openssl)"
+          export OLYMPUS_TEST_OPENSSL
+          "$OLYMPUS_TEST_OPENSSL" list -signature-algorithms | grep -qi slh-dsa
+          python -m pytest -q -rs clients/python/tests/test_checkpoint_v6_differential.py | tee pytest.out
+          grep -q "1 passed" pytest.out
+
   # ── Standalone Rust client CLI ──────────────────────────────────────────────
   # clients/cli is its own Cargo workspace, so none of the root --workspace
   # commands discover its unit or integration targets.
