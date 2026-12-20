@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../lib/api", () => ({
   getRecordProof: vi.fn(),
   getMonitorProof: vi.fn(),
+  verifyProofBundle: vi.fn(),
   ApiError: class ApiError extends Error {
     detail = "";
   },
@@ -14,11 +15,28 @@ vi.mock("../lib/audio", () => ({
   playGlitchSound: vi.fn(),
 }));
 
-import { getMonitorProof, getRecordProof } from "../lib/api";
+import { getMonitorProof, getRecordProof, verifyProofBundle } from "../lib/api";
 import RecordDetailPage from "./RecordDetailPage";
 
 const mockedGetRecordProof = vi.mocked(getRecordProof);
 const mockedGetMonitorProof = vi.mocked(getMonitorProof);
+const mockedVerifyProofBundle = vi.mocked(verifyProofBundle);
+
+function serverAnswer(status: "verified" | "pending" | "invalid" | "unknown") {
+  return {
+    proof_id: "pid-1",
+    content_hash: "ch-aaa",
+    status,
+    detail: `server says ${status}`,
+    known_to_server: status !== "unknown",
+    snapshot_root: null,
+    snapshot_index: null,
+    snapshot_size: null,
+    checkpoint_interval_secs: 3600,
+    checkpoint_production_enabled: true,
+    checkpoint_disabled_reason: null,
+  };
+}
 
 function newQueryClient() {
   // Disable retries + caching across tests so each test starts clean.
@@ -59,6 +77,8 @@ const FULL_RECORD = {
 beforeEach(() => {
   mockedGetRecordProof.mockReset();
   mockedGetMonitorProof.mockReset();
+  mockedVerifyProofBundle.mockReset();
+  mockedVerifyProofBundle.mockResolvedValue(serverAnswer("pending") as never);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText: vi.fn().mockResolvedValue(undefined) },
@@ -165,5 +185,49 @@ describe("<RecordDetailPage>", () => {
     expect(
       await screen.findByText(/Path evidence unavailable: no checkpoint covers it yet/),
     ).toBeInTheDocument();
+  });
+  it("asks the server and shows verified only when the server says so", async () => {
+    mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
+    mockedVerifyProofBundle.mockResolvedValue(serverAnswer("verified") as never);
+    renderAt("/record/pid-1");
+    expect(await screen.findByText(/ACCESS_GRANTED/)).toBeInTheDocument();
+    expect(mockedVerifyProofBundle).toHaveBeenCalledWith({
+      proof_id: "pid-1",
+      content_hash: "ch-aaa",
+    });
+    expect(screen.getByText("server says verified")).toBeInTheDocument();
+  });
+
+  it("does not show verified for a record the server reports pending", async () => {
+    mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
+    renderAt("/record/pid-1");
+    expect(await screen.findByText(/COMMITTED_PENDING_CHECKPOINT/)).toBeInTheDocument();
+    expect(await screen.findByText("server says pending")).toBeInTheDocument();
+    expect(screen.queryByText(/ACCESS_GRANTED/)).not.toBeInTheDocument();
+  });
+
+  it("shows the failure card when the server reports invalid", async () => {
+    mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
+    mockedVerifyProofBundle.mockResolvedValue(serverAnswer("invalid") as never);
+    renderAt("/record/pid-1");
+    expect(await screen.findByText(/SECURITY_BREACH_DETECTED/)).toBeInTheDocument();
+    expect(screen.queryByText(/ACCESS_GRANTED/)).not.toBeInTheDocument();
+  });
+
+  it("stays pending and says why when the server check fails", async () => {
+    mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
+    mockedVerifyProofBundle.mockRejectedValue(new Error("502 bad gateway"));
+    renderAt("/record/pid-1");
+    expect(await screen.findByText(/Unavailable: 502 bad gateway/)).toBeInTheDocument();
+    expect(screen.getByText(/COMMITTED_PENDING_CHECKPOINT/)).toBeInTheDocument();
+    expect(screen.queryByText(/ACCESS_GRANTED/)).not.toBeInTheDocument();
+  });
+
+  it("never shows verified while the server check is in flight", async () => {
+    mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
+    mockedVerifyProofBundle.mockReturnValue(new Promise(() => {}));
+    renderAt("/record/pid-1");
+    expect(await screen.findByText("Checking…")).toBeInTheDocument();
+    expect(screen.queryByText(/ACCESS_GRANTED/)).not.toBeInTheDocument();
   });
 });

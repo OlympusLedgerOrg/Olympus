@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ApiError, getMonitorProof, getRecordProof } from "../lib/api";
+import { ApiError, getMonitorProof, getRecordProof, verifyProofBundle } from "../lib/api";
+import { proofVerificationToVerdict } from "../lib/verdictHelpers";
 import { downloadBlob } from "../lib/download";
 import { playGlitchSound } from "../lib/audio";
 import VerdictCard from "../components/VerdictCard";
 import HashDisplay from "../components/HashDisplay";
 import CopyButton from "../components/CopyButton";
-import type { VerdictDetail } from "../lib/types";
+import type { Verdict, VerdictDetail } from "../lib/types";
 
 export default function RecordDetailPage() {
   const { proof_id } = useParams<{ proof_id: string }>();
@@ -17,6 +18,15 @@ export default function RecordDetailPage() {
     queryKey: ["record-proof", proof_id],
     queryFn: () => getRecordProof(proof_id!),
     enabled: !!proof_id,
+  });
+  // The receipt above is unsigned, so it alone never earns a verdict. Ask the
+  // server for its checkpoint status, as the hash flow does; until it answers
+  // (or if it cannot), the card stays "pending", never "verified".
+  const serverCheck = useQuery({
+    queryKey: ["record-verdict", data?.proof_id, data?.content_hash],
+    queryFn: () =>
+      verifyProofBundle({ proof_id: data!.proof_id, content_hash: data!.content_hash }),
+    enabled: !!data,
   });
 
   if (isLoading) {
@@ -73,7 +83,28 @@ export default function RecordDetailPage() {
     );
   }
 
+  const serverVerdict = serverCheck.data ? proofVerificationToVerdict(serverCheck.data) : null;
+  const verdict: Verdict = serverVerdict?.verdict ?? "pending";
+  const serverRows: VerdictDetail[] = serverVerdict
+    ? serverVerdict.details.filter((d) => d.key !== "Content Hash")
+    : [
+        {
+          key: "Server Verdict",
+          value: serverCheck.isError
+            ? `Unavailable: ${
+                serverCheck.error instanceof ApiError
+                  ? serverCheck.error.detail || serverCheck.error.message
+                  : serverCheck.error instanceof Error
+                    ? serverCheck.error.message
+                    : String(serverCheck.error)
+              }`
+            : "Checking…",
+          status: serverCheck.isError ? "err" : "warn",
+        },
+      ];
+
   const details: VerdictDetail[] = [
+    ...serverRows,
     { key: "Proof ID", value: data.proof_id, status: "neutral", copyable: true },
     {
       key: "Record ID",
@@ -178,7 +209,7 @@ export default function RecordDetailPage() {
         <HashDisplay hash={data.content_hash} />
       </div>
 
-      <VerdictCard verdict="verified" details={details} />
+      <VerdictCard verdict={verdict} details={details} />
 
       <div
         style={{
