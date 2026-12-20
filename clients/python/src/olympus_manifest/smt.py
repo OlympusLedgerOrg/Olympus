@@ -235,7 +235,11 @@ def verify_existence_against_shard_root(
             cpv.encode("utf-8"),
             model_hash.encode("utf-8"),
         )
-        leaf_side = [_to_hash32(s) for s in siblings[:_SHARD_FOLD_DEPTH]]
+        # Validate all 256 like the Rust and JS verifiers, though only the
+        # leaf-side 192 are folded: a malformed unused sibling must not
+        # make one SDK accept what the others refuse.
+        all_siblings = [_to_hash32(s) for s in siblings]
+        leaf_side = all_siblings[:_SHARD_FOLD_DEPTH]
         return (
             hashing.fold_to_root(key, start, leaf_side, depth=_SHARD_FOLD_DEPTH)
             == shard_root
@@ -261,7 +265,11 @@ def verify_nonexistence_against_shard_root(
         key = _to_hash32(proof["key"])
         if not hashing.shard_id_matches_key(shard_id, key):
             return False
-        leaf_side = [_to_hash32(s) for s in siblings[:_SHARD_FOLD_DEPTH]]
+        # Validate all 256 like the Rust and JS verifiers, though only the
+        # leaf-side 192 are folded: a malformed unused sibling must not
+        # make one SDK accept what the others refuse.
+        all_siblings = [_to_hash32(s) for s in siblings]
+        leaf_side = all_siblings[:_SHARD_FOLD_DEPTH]
         return (
             hashing.fold_to_root(
                 key, hashing.empty_leaf(), leaf_side, depth=_SHARD_FOLD_DEPTH
