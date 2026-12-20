@@ -6,63 +6,21 @@
 /// held, else the ordinary API key) via `GET /auth/whoami`. Every signed-in
 /// operator sees their scopes — a read-only first user must be able to see
 /// *why* ingest refuses, not just admins.
-import { useEffect, useState } from "react";
-import { apiFetch } from "../lib/api";
 import { getStoredAdminKey, getStoredApiKey } from "../lib/storage";
-
-// Best-effort fetch-error status extraction. The typed ApiError class
-// lives on post-#941 main; this branch was opened before that landed.
-// Once rebased onto main, the caller below can switch to
-// `e instanceof ApiError && e.status === ...`.
-function errStatus(e: unknown): number | null {
-  if (typeof e === "object" && e !== null && "status" in e) {
-    const s = (e as { status: unknown }).status;
-    return typeof s === "number" ? s : null;
-  }
-  // Legacy string-based errors like "HTTP 404: …" — parse the status.
-  if (e instanceof Error) {
-    const m = /^HTTP (\d{3}):/.exec(e.message);
-    if (m) return Number(m[1]);
-  }
-  return null;
-}
-
-type Identity = {
-  user_id?: string;
-  email?: string;
-  role?: string;
-  scopes?: string[];
-  key_fingerprint?: string; // first 12 hex chars of BLAKE3(key)
-};
+import { errStatus, useWhoAmI } from "../hooks/useWhoAmI";
 
 const WhoAmIChip: React.FC = () => {
-  const [identity, setIdentity] = useState<Identity | null>(null);
-  const [missingEndpoint, setMissingEndpoint] = useState(false);
-
-  useEffect(() => {
-    const key = getStoredAdminKey() || getStoredApiKey();
-    if (!key) return;
-    let cancelled = false;
-    void apiFetch<Identity>("/auth/whoami", {
-      headers: { "X-API-Key": key },
-    })
-      .then((r) => {
-        if (!cancelled) setIdentity(r);
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        // The endpoint may not yet exist on the server — render a
-        // "scopes unknown" chip rather than disappearing entirely, so
-        // the operator still gets a hint that a key is configured.
-        const s = errStatus(e);
-        if (s === 404 || s === 501) {
-          setMissingEndpoint(true);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // Shared with Layout's GODMODE entry: with no operator key held (the
+  // normal state after a desktop restart) both read the same answer.
+  const query = useWhoAmI(getStoredAdminKey() ? "admin" : "session");
+  // A refetch the server refused keeps the old data in the cache; show
+  // only a current answer, so the chip and GODMODE never disagree.
+  const identity = query.status === "success" ? query.data : null;
+  // The endpoint may not yet exist on the server — render a "scopes
+  // unknown" chip rather than disappearing entirely, so the operator
+  // still gets a hint that a key is configured.
+  const status = query.isError ? errStatus(query.error) : null;
+  const missingEndpoint = status === 404 || status === 501;
 
   // No session key at all → render nothing (Layout doesn't reserve
   // space for us).

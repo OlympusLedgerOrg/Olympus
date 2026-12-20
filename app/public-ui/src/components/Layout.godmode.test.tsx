@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * GODMODE nav entry against the real key store and the real /auth/whoami
+ * query: only the HTTP call is faked. The desktop restart case is modelled
+ * by the Tauri keychain restoring the session key with no operator key in
+ * memory, which is what hid GODMODE while the chip said admin.
+ */
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SkinProvider } from "../skins/SkinProvider";
+
+const SESSION_KEY = "a".repeat(64);
+const REPLACEMENT_KEY = "b".repeat(64);
+
+// `storage.ts` decides at import time whether it runs inside Tauri.
+vi.hoisted(() => {
+  (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+});
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn((cmd: string) => Promise.resolve(cmd === "keychain_get" ? SESSION_KEY : null)),
+}));
+vi.mock("../lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/api")>()),
+  apiFetch: vi.fn(),
+}));
+vi.mock("./GlyphRain", () => ({ default: () => null }));
+vi.mock("./CrtOverlay", () => ({ default: () => null }));
+vi.mock("./GlitchMentorPopups", () => ({ default: () => null }));
+vi.mock("./SkylineBackdrop", () => ({ default: () => null }));
+vi.mock("./SkinSelector", () => ({ default: () => null }));
+vi.mock("../hooks/useReleaseChannel", () => ({
+  useReleaseChannel: () => ({ info: null, isPreview: false }),
+}));
+
+import { ApiError, apiFetch } from "../lib/api";
+import {
+  clearStoredAdminKey,
+  clearStoredApiKey,
+  initApiKeyFromKeychain,
+  setStoredAdminKey,
+  setStoredApiKey,
+} from "../lib/storage";
+import Layout from "./Layout";
+
+const mockedApiFetch = vi.mocked(apiFetch);
+
+const ADMIN = {
+  user_id: "u-1",
+  role: "admin",
+  scopes: ["read", "verify", "ingest", "commit", "write", "prove", "admin"],
+};
+const READER = { user_id: "u-2", role: "user", scopes: ["read", "verify"] };
+
+/** Answer /auth/whoami per key, the way the server would. */
+function serveWhoami(byKey: Record<string, () => Promise<unknown>>) {
+  mockedApiFetch.mockImplementation((_url, init) => {
+    const key = (init?.headers as Record<string, string>)["X-API-Key"];
+    const answer = byKey[key];
+    return (answer ? answer() : Promise.reject(new ApiError(401, "Unknown key."))) as never;
+  });
+}
+
+function renderLayout() {
+  const client = new QueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/verify"]}>
+        <SkinProvider>
+          <Layout>
+            <div>page</div>
+          </Layout>
+        </SkinProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return client;
+}
+
+const godmode = () => screen.queryByRole("link", { name: /^GODMODE$/ });
+
+beforeEach(() => {
+  mockedApiFetch.mockReset();
+  clearStoredApiKey();
+  clearStoredAdminKey();
+});
+
+describe("<Layout> GODMODE entry", () => {
+  it("shows for a restored admin session with no in-memory operator key", async () => {
+    let answer!: (v: unknown) => void;
+    serveWhoami({ [SESSION_KEY]: () => new Promise((r) => (answer = r)) });
+    await initApiKeyFromKeychain();
+    renderLayout();
+
+    // Unknown until the server answers.
+    expect(godmode()).not.toBeInTheDocument();
+    act(() => answer(ADMIN));
+
+    const link = await screen.findByRole("link", { name: /^GODMODE$/ });
+    expect(link).toHaveAttribute("href", "/admin/godmode");
+    // The operator-key nav entries stay keyed to the operator key.
+    expect(screen.queryByRole("link", { name: /^USERS$/ })).not.toBeInTheDocument();
+    // One /auth/whoami request serves both the chip and the nav entry.
+    expect(screen.getByText(/admin · read/)).toBeInTheDocument();
+    expect(mockedApiFetch).toHaveBeenCalledTimes(1);
+    expect(mockedApiFetch).toHaveBeenCalledWith(
+      "/auth/whoami",
+      expect.objectContaining({ headers: { "X-API-Key": SESSION_KEY } }),
+    );
+  });
+
+  it("stays hidden for a non-admin session", async () => {
+    serveWhoami({ [SESSION_KEY]: () => Promise.resolve(READER) });
+    setStoredApiKey(SESSION_KEY);
+    renderLayout();
+    expect(await screen.findByText(/user · read verify/)).toBeInTheDocument();
+    expect(godmode()).not.toBeInTheDocument();
+  });
+
+  it("stays hidden when the admin scope is held without the admin role", async () => {
+    serveWhoami({ [SESSION_KEY]: () => Promise.resolve({ ...ADMIN, role: "user" }) });
+    setStoredApiKey(SESSION_KEY);
+    renderLayout();
+    expect(await screen.findByText(/user · read/)).toBeInTheDocument();
+    expect(godmode()).not.toBeInTheDocument();
+  });
+
+  it("stays hidden when the server refuses the key", async () => {
+    serveWhoami({});
+    setStoredApiKey(SESSION_KEY);
+    renderLayout();
+    await waitFor(() => expect(mockedApiFetch).toHaveBeenCalled());
+    expect(godmode()).not.toBeInTheDocument();
+  });
+
+  it("disappears when the key is revoked server-side", async () => {
+    const keys: Record<string, () => Promise<unknown>> = {
+      [SESSION_KEY]: () => Promise.resolve(ADMIN),
+    };
+    serveWhoami(keys);
+    setStoredApiKey(SESSION_KEY);
+    const client = renderLayout();
+    expect(await screen.findByRole("link", { name: /^GODMODE$/ })).toBeInTheDocument();
+
+    delete keys[SESSION_KEY]; // now answers 401
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(godmode()).not.toBeInTheDocument());
+  });
+
+  it("disappears at once when the session key is replaced, until the new key is confirmed", async () => {
+    let answer!: (v: unknown) => void;
+    serveWhoami({
+      [SESSION_KEY]: () => Promise.resolve(ADMIN),
+      [REPLACEMENT_KEY]: () => new Promise((r) => (answer = r)),
+    });
+    setStoredApiKey(SESSION_KEY);
+    renderLayout();
+    expect(await screen.findByRole("link", { name: /^GODMODE$/ })).toBeInTheDocument();
+
+    act(() => setStoredApiKey(REPLACEMENT_KEY));
+    // The old key's answer is never shown for the new key.
+    expect(godmode()).not.toBeInTheDocument();
+    act(() => answer(READER));
+    expect(await screen.findByText(/user · read verify/)).toBeInTheDocument();
+    expect(godmode()).not.toBeInTheDocument();
+  });
+
+  it("disappears on sign-out", async () => {
+    serveWhoami({ [SESSION_KEY]: () => Promise.resolve(ADMIN) });
+    setStoredApiKey(SESSION_KEY);
+    renderLayout();
+    expect(await screen.findByRole("link", { name: /^GODMODE$/ })).toBeInTheDocument();
+
+    act(() => clearStoredApiKey());
+    expect(godmode()).not.toBeInTheDocument();
+  });
+
+  it("is not opened by the operator recovery key alone", async () => {
+    serveWhoami({ ["c".repeat(64)]: () => Promise.resolve(ADMIN) });
+    setStoredAdminKey("c".repeat(64));
+    renderLayout();
+    // USERS still follows the operator key; GODMODE never sends it.
+    expect(screen.getByRole("link", { name: /^USERS$/ })).toBeInTheDocument();
+    expect(await screen.findByText(/admin · read/)).toBeInTheDocument();
+    expect(godmode()).not.toBeInTheDocument();
+  });
+});
