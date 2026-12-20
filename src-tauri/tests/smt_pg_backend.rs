@@ -311,7 +311,7 @@ async fn pg_backend_packed_paths_match_reference_tree() {
     let key = updates[7].key;
     let proof = smt2.prove(&key).await.expect("prove existence");
     assert!(matches!(proof, Proof::Existence(_)));
-    assert!(verify_proof(&proof, Some(&reference_root)));
+    assert!(verify_proof(&proof, &reference_root));
     assert_eq!(
         proof,
         reference.prove(&key),
@@ -321,7 +321,7 @@ async fn pg_backend_packed_paths_match_reference_tree() {
     let absent = shard_record_key("pgtest-shard-0", &[0xEE; 32]);
     let nproof = smt2.prove(&absent).await.expect("prove non-existence");
     assert!(matches!(nproof, Proof::NonExistence(_)));
-    assert!(verify_proof(&nproof, Some(&reference_root)));
+    assert!(verify_proof(&nproof, &reference_root));
     assert_eq!(
         nproof,
         reference.prove(&absent),
@@ -396,7 +396,7 @@ async fn pg_over_cap_canopy_persists_deep_nodes() {
     let key = updates[(n / 2) as usize].key;
     let proof = smt2.prove(&key).await.expect("prove");
     assert!(matches!(proof, Proof::Existence(_)));
-    assert!(verify_proof(&proof, Some(&reference_root)));
+    assert!(verify_proof(&proof, &reference_root));
     assert_eq!(
         proof,
         reference.prove(&key),
@@ -485,7 +485,7 @@ async fn pg_canopy_crossing_cap_persists_whole_deep_subtree() {
         let key = hot(i).key;
         let proof = smt2.prove(&key).await.expect("prove");
         assert!(matches!(proof, Proof::Existence(_)), "leaf {i} must exist");
-        assert!(verify_proof(&proof, Some(&reference.root())));
+        assert!(verify_proof(&proof, &reference.root()));
         assert_eq!(
             proof,
             reference.prove(&key),

@@ -1,7 +1,7 @@
 {
   "format": "olympus-canonicalization-cycle-report",
   "version": 1,
-  "image_id": "2a3aeef5974ccf1e090db01f78cd86dbf4b4804e201fe6b5dc4a6bd42101b510",
+  "image_id": "72ef729b4ab63285a7175b9983b26370480e385569f31d6f09dce2b0628313c0",
   "per_case_user_cycle_limit": 1073741824,
   "cases": [
     {
@@ -43,8 +43,8 @@
       "canonical_bytes": 1048576,
       "status": "ok",
       "user_cycles": 546946202,
-      "paging_cycles": 19813914,
-      "reserved_cycles": 16248140,
+      "paging_cycles": 19813927,
+      "reserved_cycles": 16248127,
       "total_cycles": 583008256,
       "error": null
     },
@@ -54,8 +54,8 @@
       "canonical_bytes": 699050,
       "status": "ok",
       "user_cycles": 455303203,
-      "paging_cycles": 16915781,
-      "reserved_cycles": 13533848,
+      "paging_cycles": 16917404,
+      "reserved_cycles": 13532225,
       "total_cycles": 485752832,
       "error": null
     },
@@ -65,8 +65,8 @@
       "canonical_bytes": 1048576,
       "status": "ok",
       "user_cycles": 547707114,
-      "paging_cycles": 20863863,
-      "reserved_cycles": 16534431,
+      "paging_cycles": 20864520,
+      "reserved_cycles": 16533774,
       "total_cycles": 585105408,
       "error": null
     },
@@ -76,8 +76,8 @@
       "canonical_bytes": 1048574,
       "status": "ok",
       "user_cycles": 474332344,
-      "paging_cycles": 19303179,
-      "reserved_cycles": 14137405,
+      "paging_cycles": 19303514,
+      "reserved_cycles": 14137070,
       "total_cycles": 507772928,
       "error": null
     },

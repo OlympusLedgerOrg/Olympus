@@ -435,14 +435,20 @@ fn fold_to_root(key: &[u8; 32], start: [u8; 32], siblings: &[[u8; 32]]) -> [u8; 
 }
 
 /// Verify an existence proof. The 64-bit shard prefix is part of `proof.key`, so
-/// a proof only reconstructs the root for the shard region it belongs to. When
-/// `expected_root` is `Some`, the proof root must equal it first — pass a root
-/// from a signed checkpoint so the proof is anchored to an authenticated root.
-pub fn verify_existence_proof(proof: &ExistenceProof, expected_root: Option<&[u8; 32]>) -> bool {
-    if let Some(r) = expected_root {
-        if &proof.root_hash != r {
-            return false;
-        }
+/// a proof only reconstructs the root for the shard region it belongs to.
+/// Supply a trusted global root obtained independently of the proof, not its
+/// claimed `root_hash`. For a signed shard subtree root, use
+/// [`verify_existence_proof_against_shard_root`] instead.
+///
+/// ```compile_fail,E0061
+/// use olympus_crypto::smt::{verify_existence_proof, ExistenceProof};
+/// fn missing_pin(proof: &ExistenceProof) -> bool {
+///     verify_existence_proof(proof)
+/// }
+/// ```
+pub fn verify_existence_proof(proof: &ExistenceProof, expected_root: &[u8; 32]) -> bool {
+    if &proof.root_hash != expected_root {
+        return false;
     }
     if proof.shard_id.is_empty()
         || proof.parser_id.is_empty()
@@ -466,21 +472,23 @@ pub fn verify_existence_proof(proof: &ExistenceProof, expected_root: Option<&[u8
         proof.canonical_parser_version.as_bytes(),
         proof.model_hash.as_bytes(),
     );
-    fold_to_root(&proof.key, start, &proof.siblings) == proof.root_hash
+    fold_to_root(&proof.key, start, &proof.siblings) == *expected_root
 }
 
 /// Verify a non-existence proof: the leaf at the key position is the
 /// domain-separated empty sentinel and the sibling chain reconstructs the root.
-/// Verifies mathematical consistency only — callers MUST also confirm
-/// `proof.root_hash` is an authenticated root (pass it as `expected_root`).
-pub fn verify_nonexistence_proof(
-    proof: &NonExistenceProof,
-    expected_root: Option<&[u8; 32]>,
-) -> bool {
-    if let Some(r) = expected_root {
-        if &proof.root_hash != r {
-            return false;
-        }
+/// Supply a trusted global root obtained independently of the proof. For a
+/// signed shard subtree root, use [`verify_nonexistence_proof_against_shard_root`].
+///
+/// ```compile_fail,E0061
+/// use olympus_crypto::smt::{verify_nonexistence_proof, NonExistenceProof};
+/// fn missing_pin(proof: &NonExistenceProof) -> bool {
+///     verify_nonexistence_proof(proof)
+/// }
+/// ```
+pub fn verify_nonexistence_proof(proof: &NonExistenceProof, expected_root: &[u8; 32]) -> bool {
+    if &proof.root_hash != expected_root {
+        return false;
     }
     if proof.siblings.len() != SMT_DEPTH {
         return false;
@@ -488,11 +496,18 @@ pub fn verify_nonexistence_proof(
     // Default leaf for a sparse slot is the precomputed, domain-separated empty
     // sentinel — never all-zeros — so an empty slot can't collide with a real
     // zero-valued leaf.
-    fold_to_root(&proof.key, empty_hashes()[0], &proof.siblings) == proof.root_hash
+    fold_to_root(&proof.key, empty_hashes()[0], &proof.siblings) == *expected_root
 }
 
-/// Verify either proof kind.
-pub fn verify_proof(proof: &Proof, expected_root: Option<&[u8; 32]>) -> bool {
+/// Verify either proof kind against an independently trusted global root.
+///
+/// ```compile_fail,E0061
+/// use olympus_crypto::smt::{verify_proof, Proof};
+/// fn missing_pin(proof: &Proof) -> bool {
+///     verify_proof(proof)
+/// }
+/// ```
+pub fn verify_proof(proof: &Proof, expected_root: &[u8; 32]) -> bool {
     match proof {
         Proof::Existence(p) => verify_existence_proof(p, expected_root),
         Proof::NonExistence(p) => verify_nonexistence_proof(p, expected_root),
@@ -502,7 +517,7 @@ pub fn verify_proof(proof: &Proof, expected_root: Option<&[u8; 32]>) -> bool {
 // ── shard-scoped verification (ADR-0044 proof-serving) ──────────────────────
 //
 // `verify_existence_proof`/`verify_nonexistence_proof` above fold all 256
-// siblings and compare against `proof.root_hash` — the tree's **global**
+// siblings and compare against the pinned **global**
 // root. But a format-3 checkpoint's SLH-DSA signature (ADR-0044 binding,
 // `OLY:SMT:ROOT:V2`) covers the **shard subtree** root, the node at depth
 // `SHARD_PREFIX_BITS` (64) along the shard's prefix

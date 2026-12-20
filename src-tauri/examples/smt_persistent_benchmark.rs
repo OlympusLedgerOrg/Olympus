@@ -200,21 +200,21 @@ async fn round_trip<B: NodeBackend>(smt: &mut PersistentSmt<B>, n: u64, iters: u
     // otherwise a broken setup would silently benchmark rejected proofs.
     use olympus_crypto::smt::Proof;
     assert!(
-        matches!(exist_proof, Proof::Existence(_)) && verify_proof(&exist_proof, Some(&root)),
+        matches!(exist_proof, Proof::Existence(_)) && verify_proof(&exist_proof, &root),
         "resident key must produce a verifying existence proof"
     );
     assert!(
-        matches!(absent_proof, Proof::NonExistence(_)) && verify_proof(&absent_proof, Some(&root)),
+        matches!(absent_proof, Proof::NonExistence(_)) && verify_proof(&absent_proof, &root),
         "absent key must produce a verifying non-existence proof"
     );
     let t = Instant::now();
     for _ in 0..iters {
-        sink ^= verify_proof(&exist_proof, Some(&root)) as u8;
+        sink ^= verify_proof(&exist_proof, &root) as u8;
     }
     let verify_exist_ns = t.elapsed().as_nanos() as f64 / iters as f64;
     let t = Instant::now();
     for _ in 0..iters {
-        sink ^= verify_proof(&absent_proof, Some(&root)) as u8;
+        sink ^= verify_proof(&absent_proof, &root) as u8;
     }
     let verify_absent_ns = t.elapsed().as_nanos() as f64 / iters as f64;
     std::hint::black_box(sink);

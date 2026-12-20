@@ -209,9 +209,7 @@ macro_rules! make_herd {
                         let op_start = Instant::now();
                         let proof = smt.prove(&key).await.expect("prove");
                         lat.push(op_start.elapsed().as_nanos() as u64);
-                        if !(matches!(proof, Proof::Existence(_))
-                            && verify_proof(&proof, Some(&root)))
-                        {
+                        if !(matches!(proof, Proof::Existence(_)) && verify_proof(&proof, &root)) {
                             bad += 1;
                         }
                     }
