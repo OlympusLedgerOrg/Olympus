@@ -25,6 +25,13 @@ vi.mock("../hooks/useReleaseChannel", () => ({
   useReleaseChannel: vi.fn(),
 }));
 
+// The GODMODE entry reads the shared /auth/whoami query; stubbed to "not
+// confirmed" here. Layout.godmode.test.tsx drives the real query.
+vi.mock("../hooks/useWhoAmI", () => ({
+  useWhoAmI: vi.fn(() => ({ status: "pending" })),
+  isConfirmedAdmin: vi.fn(() => false),
+}));
+
 import { hasStoredAdminKey } from "../lib/storage";
 import { useReleaseChannel } from "../hooks/useReleaseChannel";
 import Layout from "./Layout";
@@ -80,22 +87,26 @@ describe("<Layout>", () => {
     renderLayout("/");
     expect(screen.getByRole("link", { name: /VERIFY/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^KEYS$/i })).toHaveAttribute("href", "/keys");
-    expect(screen.getByRole("link", { name: /^COMMIT$/i })).toHaveAttribute("href", "/commit");
     expect(screen.queryByRole("link", { name: /^USERS$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^SBTs$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^GODMODE$/i })).not.toBeInTheDocument();
   });
 
-  it("reveals USERS, SBTs and GODMODE links when an admin key is stored", () => {
+  it("reveals USERS and SBTs when an admin key is stored, but not GODMODE by itself", () => {
     mockedHasStoredAdminKey.mockReturnValue(true);
     renderLayout("/");
     expect(screen.getByRole("link", { name: /^KEYS$/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^USERS$/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^SBTs$/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /^GODMODE$/i })).toHaveAttribute(
-      "href",
-      "/admin/godmode",
-    );
+    // GODMODE follows the server-confirmed session key, not the operator key.
+    expect(screen.queryByRole("link", { name: /^GODMODE$/i })).not.toBeInTheDocument();
+  });
+
+  it("has no COMMIT tab in the top bar", () => {
+    mockedHasStoredAdminKey.mockReturnValue(true);
+    renderLayout("/commit");
+    expect(screen.queryByRole("link", { name: /^COMMIT$/i })).not.toBeInTheDocument();
+    expect(document.querySelector('header a[href="/commit"]')).toBeNull();
   });
 
   it("highlights the active nav link based on the current route", () => {
