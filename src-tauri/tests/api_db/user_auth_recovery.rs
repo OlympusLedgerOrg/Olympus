@@ -13,8 +13,12 @@ use crate::common;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
-const OLD_PW: &str = "correct-horse-battery-staple";
-const NEW_PW: &str = "another-long-recovery-passphrase";
+// Random per run rather than string literals: the values only need to be
+// distinct, long enough, and not a hard-coded credential.
+static OLD_PW: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| hex::encode(rand::random::<[u8; 16]>()));
+static NEW_PW: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| hex::encode(rand::random::<[u8; 16]>()));
 
 /// Plant an unused recovery token for `user_id`, valid for `ttl_secs`
 /// (negative for an already-expired one), and return the raw token.
@@ -55,7 +59,7 @@ async fn register(h: &common::TestHarness, slug: &str) -> (String, String, Strin
     let resp = common::post_json_no_auth(
         &h.client,
         &common::url(h, "/auth/register"),
-        &json!({ "email": email, "password": OLD_PW, "name": "default", "scopes": ["read"] }),
+        &json!({ "email": email, "password": OLD_PW.as_str(), "name": "default", "scopes": ["read"] }),
     )
     .await;
     assert_eq!(resp.status(), 201);
@@ -103,7 +107,7 @@ async fn complete_resets_the_password_once_and_revokes_old_keys() {
 
     let resp = complete(
         h,
-        json!({ "token": token, "new_password": NEW_PW, "scopes": ["read"] }),
+        json!({ "token": token, "new_password": NEW_PW.as_str(), "scopes": ["read"] }),
     )
     .await;
     assert_eq!(resp.status(), 201);
@@ -112,9 +116,9 @@ async fn complete_resets_the_password_once_and_revokes_old_keys() {
         .expect("api_key")
         .to_owned();
 
-    assert_eq!(login_status(h, &email, NEW_PW).await, 200);
+    assert_eq!(login_status(h, &email, NEW_PW.as_str()).await, 200);
     assert_eq!(
-        login_status(h, &email, OLD_PW).await,
+        login_status(h, &email, OLD_PW.as_str()).await,
         401,
         "the old password is gone"
     );
@@ -132,10 +136,14 @@ async fn complete_resets_the_password_once_and_revokes_old_keys() {
         "revoke_existing_keys defaults to true, so the pre-recovery key stops working"
     );
 
-    let replay = complete(h, json!({ "token": token, "new_password": OLD_PW })).await;
+    let replay = complete(
+        h,
+        json!({ "token": token, "new_password": OLD_PW.as_str() }),
+    )
+    .await;
     assert_eq!(replay.status(), 400, "a recovery token is single-use");
     assert_eq!(
-        login_status(h, &email, NEW_PW).await,
+        login_status(h, &email, NEW_PW.as_str()).await,
         200,
         "the replay changed nothing"
     );
@@ -151,14 +159,14 @@ async fn complete_retires_every_other_outstanding_token() {
 
     let resp = complete(
         h,
-        json!({ "token": used, "new_password": NEW_PW, "scopes": ["read"] }),
+        json!({ "token": used, "new_password": NEW_PW.as_str(), "scopes": ["read"] }),
     )
     .await;
     assert_eq!(resp.status(), 201);
 
     let stale = complete(
         h,
-        json!({ "token": older, "new_password": OLD_PW, "scopes": ["read"] }),
+        json!({ "token": older, "new_password": OLD_PW.as_str(), "scopes": ["read"] }),
     )
     .await;
     assert_eq!(
@@ -166,7 +174,7 @@ async fn complete_retires_every_other_outstanding_token() {
         400,
         "a token issued before the reset must not reset the new password"
     );
-    assert_eq!(login_status(h, &email, NEW_PW).await, 200);
+    assert_eq!(login_status(h, &email, NEW_PW.as_str()).await, 200);
 }
 
 #[tokio::test]
@@ -177,11 +185,15 @@ async fn expired_or_unknown_tokens_are_refused() {
     let expired = plant_token(&pool, &user_id, -1).await;
 
     for token in [expired, hex::encode([7u8; 32])] {
-        let resp = complete(h, json!({ "token": token, "new_password": NEW_PW })).await;
+        let resp = complete(
+            h,
+            json!({ "token": token, "new_password": NEW_PW.as_str() }),
+        )
+        .await;
         assert_eq!(resp.status(), 400);
     }
     assert_eq!(
-        login_status(h, &email, OLD_PW).await,
+        login_status(h, &email, OLD_PW.as_str()).await,
         200,
         "nothing was reset"
     );
@@ -196,7 +208,7 @@ async fn a_rejected_request_does_not_burn_the_token() {
 
     let widened = complete(
         h,
-        json!({ "token": token, "new_password": NEW_PW, "scopes": ["read", "admin"] }),
+        json!({ "token": token, "new_password": NEW_PW.as_str(), "scopes": ["read", "admin"] }),
     )
     .await;
     assert_eq!(
@@ -205,14 +217,14 @@ async fn a_rejected_request_does_not_burn_the_token() {
         "a recovered key cannot widen past the account's active scopes"
     );
     assert_eq!(
-        login_status(h, &email, OLD_PW).await,
+        login_status(h, &email, OLD_PW.as_str()).await,
         200,
         "the refused request changed nothing"
     );
 
     let ok = complete(
         h,
-        json!({ "token": token, "new_password": NEW_PW, "scopes": ["read"] }),
+        json!({ "token": token, "new_password": NEW_PW.as_str(), "scopes": ["read"] }),
     )
     .await;
     assert_eq!(ok.status(), 201, "the token survives a refused request");
