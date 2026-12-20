@@ -44,21 +44,28 @@ const client = new OlympusClient({
   apiKey: 'test-key',
 });
 
-const result = await client.ingestFile({
+const commit = await client.ingestFile({
   fileBytes: Buffer.from('Important document'),
-  namespace: 'web-demo',
-  id: 'document.txt',
-  generateProof: true,
-  verify: true,
+  fileName: 'document.txt',
 });
+
+// The node's own verdict: verified | pending | invalid | unknown.
+const verdict = await client.verifyContentHash(commit.content_hash);
+
+// Checkpoint-signed evidence to check offline (verifyRecord in
+// checkpoint_v6.js) against a checkpoint key you pinned yourself.
+const evidence = await client.getInclusion(commit.content_hash);
 ```
+
+Every answer from the client is the node's claim. Only the offline check of
+the inclusion evidence under a pinned key removes the need to trust the node.
 
 ## Features
 
 - ✅ BLAKE3 hash verification
 - ✅ Merkle tree root computation
 - ✅ Inclusion proof verification
-- ✅ REST client for ingest/proof retrieval/verification workflows
+- ✅ REST client for the node's ingest and record routes
 - ✅ Works in Node.js and browsers
 - ✅ Zero dependencies (uses Web Crypto API)
 

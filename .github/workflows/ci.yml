@@ -182,6 +182,8 @@ jobs:
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
               # so a vectors-only change must re-run it (parity with rust-verifier).
               - 'verifiers/test_vectors/**'
+              # test_client.js checks client.js routes against the ingest router.
+              - 'src-tauri/src/api/ingest/mod.rs'
             canonical-wasm:
               # Everything that feeds the committed canonical-JSON WASM build:
               # the binding crate, the canonicalizer it wraps, the committed

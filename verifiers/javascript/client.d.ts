@@ -1,30 +1,40 @@
-export interface OlympusCommitResponse {
+/** Answer of `POST /ingest/files`. */
+export interface OlympusCommitResult {
   proof_id: string;
-  artifact_hash: string;
-  namespace: string;
-  id: string;
-  committed_at: string;
-  ledger_entry_hash: string;
-}
-
-export interface OlympusProofBundle {
-  proof_id?: string | null;
+  content_hash: string;
   record_id: string;
   shard_id: string;
+  deduplicated: boolean;
+  redaction_format: string | null;
+  [field: string]: unknown;
+}
+
+/** A stored record (`GET /ingest/records/{proof_id}` and `.../hash/{hash}/verify`). */
+export interface OlympusRecord {
+  proof_id: string;
+  record_id: string;
+  shard_id: string;
+  record_type: string;
   content_hash: string;
-  merkle_root: string;
-  merkle_proof: Record<string, unknown>;
+  original_root: string | null;
   ledger_entry_hash: string;
   timestamp: string;
-  canonicalization: Record<string, unknown>;
-  batch_id?: string | null;
+  batch_id: string | null;
+  canonicalization: Record<string, unknown> | null;
+  issuer: string;
+  /** Unsigned position at ingest; `null` for a Poseidon-era row. */
+  snapshot_root: string | null;
+  snapshot_index: number | null;
+  snapshot_size: number | null;
+  /** Path of the checkpoint-signed evidence route for this record. */
+  evidence: string;
+  original_hash?: string;
+  is_redacted: boolean;
 }
 
 /**
- * Outcome of `POST /ingest/proofs/verify`. The authoritative field is
- * `status`; `merkle_proof_valid` is kept for backwards compatibility and is
- * `null` for `pending` / `unknown` (so a client never reads "false" as
- * "rejected" when no inclusion witness exists yet).
+ * Outcome of `POST /ingest/proofs/verify`. `status` is authoritative:
+ * `pending` and `unknown` are not rejections.
  */
 export type SnapshotVerifyStatus = "verified" | "pending" | "invalid" | "unknown";
 
@@ -37,30 +47,42 @@ export interface OlympusVerificationResponse {
   snapshot_root: string | null;
   snapshot_index: number | null;
   snapshot_size: number | null;
-  merkle_proof_valid: boolean | null;
-  merkle_root: string;
+  checkpoint_interval_secs: number;
+  checkpoint_production_enabled: boolean;
+  checkpoint_disabled_reason: string | null;
 }
 
+/** Thrown for any non-2xx answer; `body` is the parsed error body when JSON. */
+export declare class OlympusApiError extends Error {
+  readonly status: number;
+  readonly path: string;
+  readonly body: unknown;
+}
+
+/**
+ * REST client for a node's ingest and record routes. Every answer is the
+ * node's own claim; verify `getInclusion` evidence offline against a pinned
+ * checkpoint key to trust a record without trusting the node.
+ */
 export declare class OlympusClient {
   constructor(options?: { baseUrl?: string; apiKey?: string; fetchImpl?: typeof fetch });
 
-  commitArtifact(input: {
-    artifactHash: string;
-    namespace: string;
-    id: string;
-  }): Promise<OlympusCommitResponse>;
-
-  getProof(proofId: string): Promise<OlympusProofBundle>;
-  verifyContentHash(contentHash: string): Promise<Record<string, unknown>>;
-  verifyProofBundle(bundle: OlympusProofBundle): Promise<OlympusVerificationResponse>;
-  submitProofBundle(bundle: OlympusProofBundle): Promise<OlympusProofBundle>;
   ingestFile(input: {
     fileBytes: ArrayBuffer | Uint8Array;
-    namespace?: string;
-    id?: string;
-    generateProof?: boolean;
-    verify?: boolean;
-  }): Promise<Record<string, unknown>>;
+    fileName?: string;
+    contentType?: string;
+    shardId?: string;
+    recordId?: string;
+  }): Promise<OlympusCommitResult>;
+
+  getRecord(proofId: string): Promise<OlympusRecord>;
+  getRecordByHash(contentHash: string): Promise<OlympusRecord>;
+  /** Checkpoint-signed evidence; rejects with status 503 while pending. */
+  getInclusion(contentHash: string): Promise<Record<string, unknown>>;
+  verifyContentHash(
+    contentHash: string,
+    options?: { proofId?: string },
+  ): Promise<OlympusVerificationResponse>;
 }
 
 // ---------------------------------------------------------------------------
