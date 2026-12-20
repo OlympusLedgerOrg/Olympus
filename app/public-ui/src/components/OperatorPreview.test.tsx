@@ -48,12 +48,22 @@ describe("GODMODE operator preview", () => {
     expect(region("Signing keys").getByText("Not pinned")).toBeInTheDocument();
   });
 
-  it("puts the most severe finding first", async () => {
+  it("puts the conflicting-checkpoint alert above the uptime chart, with why and what next", async () => {
     render(<OperatorPreview />);
     await choose("Problems");
     expect(screen.getByRole("status")).toHaveTextContent("Critical");
+    const alerts = screen.getByRole("region", { name: "Alerts" });
+    const [critical] = within(alerts).getAllByRole("listitem");
+    expect(critical).toHaveTextContent("Conflicting checkpoints: 1 equivocation event recorded");
+    expect(critical).toHaveTextContent(/Why it matters.*cannot both be true/);
+    expect(critical).toHaveTextContent(/What to do.*Do not rely on that signer/);
+    const health = screen.getByRole("region", { name: "Node health" });
+    expect(alerts.compareDocumentPosition(health) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(alerts).getByText(/Also 5 warnings and 2 notes/)).toBeInTheDocument();
+
     const findings = region("Attention").getAllByRole("listitem");
-    expect(findings[0]).toHaveTextContent("1 equivocation event recorded");
+    expect(findings).toHaveLength(7);
+    expect(findings[0]).toHaveTextContent("Warning");
     expect(findings.at(-1)).toHaveTextContent("Info");
     expect(region("Federation").getByText("Failing")).toBeInTheDocument();
     expect(region("Attention").getByText("Server restarted")).toBeInTheDocument();
@@ -67,5 +77,9 @@ describe("GODMODE operator preview", () => {
     expect(evidence().getAllByText("Unknown now")).toHaveLength(3);
     expect(evidence().queryByText("Verified in Bitcoin")).not.toBeInTheDocument();
     expect(region("State tree").getByText(/Last read 4 min ago/)).toBeInTheDocument();
+    // An old reading may still say "Pinned" or "On", but never in the healthy colour.
+    for (const pill of document.querySelectorAll('.ods-pill[data-tone="ok"]')) {
+      expect(pill.closest(".gm-old, [data-old]"), pill.textContent ?? "").not.toBeNull();
+    }
   });
 });

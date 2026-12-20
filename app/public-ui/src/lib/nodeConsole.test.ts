@@ -240,6 +240,48 @@ describe("attention", () => {
     for (const [id, over] of cases) expect(ids(over), id).toEqual([id]);
   });
 
+  it("says what to do about every critical finding and warning", () => {
+    const old = new Date(NOW - 2 * DAY).toISOString();
+    const federation = ready({
+      enabled: true,
+      onion_address: null,
+      trusted_peers: 1,
+      total_checkpoints: 1,
+      equivocation_events: 1,
+      pending_witness_checkpoints: 2,
+    });
+    const overs: Partial<ConsoleSnapshot>[] = [
+      { pulses: [pulse({ status: "down", uptimeSeconds: null })] },
+      { pulses: [pulse({ status: "degraded", uptimeSeconds: null })] },
+      { pulses: [pulse({ at: NOW - PULSE_STALE_MS - 1 })] },
+      { federation, peers: ready([peer]) },
+      { authorities: missing(503), redaction: ready({ slhDsa: null }) },
+      { authorities: authorities("local"), smt: ready(smt(5, 2)) },
+      { anchors: ready([receipt({ submitted_at: old })]), accounts: missing(500) },
+      { smt: missing(401, "forbidden") },
+    ];
+    const findings = overs.flatMap((over) => deriveAttention(snapshot(over), NOW));
+    const serious = findings.filter((a) => a.severity !== "info");
+    expect(new Set(serious.map((a) => a.id))).toEqual(
+      new Set([
+        "node-down",
+        "node-degraded",
+        "pulse-stale",
+        "equivocation",
+        "pending-witness",
+        "peers-failing",
+        "no-checkpoint-key",
+        "no-redaction-key",
+        "unpinned-key",
+        "deep-nodes",
+        "ots-slow",
+        "unread",
+        "not-admin",
+      ]),
+    );
+    for (const a of serious) expect(a.action, a.id).toMatch(/\w/);
+  });
+
   it("puts equivocation first", () => {
     const federation = ready({
       enabled: true,

@@ -182,7 +182,10 @@ export interface Attention {
   id: string;
   severity: Severity;
   title: string;
+  /** What it means: why it matters. */
   detail: string;
+  /** What the operator can do about it, when there is something to do. */
+  action?: string;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) =>
@@ -191,8 +194,8 @@ const plural = (n: number, one: string, many = `${one}s`) =>
 /** Everything an operator should look at, most severe first. */
 export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
   const out: Attention[] = [];
-  const add = (severity: Severity, id: string, title: string, detail: string) =>
-    out.push({ severity, id, title, detail });
+  const add = (severity: Severity, id: string, title: string, detail: string, action?: string) =>
+    out.push({ severity, id, title, detail, ...(action === undefined ? {} : { action }) });
 
   const pulse = s.pulses.at(-1);
   if (pulse && now - pulse.at > PULSE_STALE_MS) {
@@ -201,11 +204,24 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
       "pulse-stale",
       "Heartbeat stopped",
       "No recent probe, so node status is unknown.",
+      "Keep this page open or reload it. If it stays stopped, check that the Olympus app is running.",
     );
   } else if (pulse?.status === "down") {
-    add("critical", "node-down", "Node is not answering", pulse.note);
+    add(
+      "critical",
+      "node-down",
+      "Node is not answering",
+      `${pulse.note} Nothing can be ingested or verified until it answers.`,
+      "Check that the Olympus app is running, then read its log for the cause.",
+    );
   } else if (pulse?.status === "degraded") {
-    add("critical", "node-degraded", "Database is not answering", pulse.note);
+    add(
+      "critical",
+      "node-degraded",
+      "Database is not answering",
+      `${pulse.note} Reads and ingest that need the database fail until it is back.`,
+      "Read the server log for the embedded database error, then restart the app if it does not recover.",
+    );
   }
   if (restartsSeen(s.pulses).length > 0) {
     add("info", "restart", "Server restarted", "Its uptime went backwards while this was open.");
@@ -216,8 +232,9 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
     add(
       "critical",
       "equivocation",
-      `${plural(federation.equivocation_events, "equivocation event")} recorded`,
-      "A signer published conflicting checkpoints. Review the evidence before trusting it again.",
+      `Conflicting checkpoints: ${plural(federation.equivocation_events, "equivocation event")} recorded`,
+      "A signer published two checkpoints that cannot both be true, so its ledger history can no longer be taken on its word.",
+      "Do not rely on that signer's checkpoints. Review the recorded evidence and contact its operator before trusting it again.",
     );
   }
   if (federation && federation.pending_witness_checkpoints > 0) {
@@ -225,7 +242,8 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
       "warning",
       "pending-witness",
       `${plural(federation.pending_witness_checkpoints, "peer checkpoint")} waiting for witnesses`,
-      "Held in quarantine until enough listed witnesses approve.",
+      "Held in quarantine until enough listed witnesses approve. They are not trusted until then.",
+      "Usually clears on its own. If it persists, check that the listed witnesses are online.",
     );
   }
   const failing = current(s.peers)?.filter(peerFailing) ?? [];
@@ -234,7 +252,8 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
       "warning",
       "peers-failing",
       `${plural(failing.length, "peer")} failing to sync`,
-      failing.map((p) => p.name ?? p.onion_address).join(", "),
+      `${failing.map((p) => p.name ?? p.onion_address).join(", ")}. Their newest checkpoints are not reaching this node.`,
+      "Check that each peer is online and reachable over Tor.",
     );
   }
 
@@ -244,13 +263,15 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
       "no-checkpoint-key",
       "No checkpoint key",
       "Records still ingest, but this node cannot sign or verify checkpoints.",
+      "Set OLYMPUS_CHECKPOINT_PQ_KEY_FILE and restart the node.",
     );
   } else if (current(s.authorities)?.entries.some((e) => e.source === "local")) {
     add(
       "warning",
       "unpinned-key",
       "Checkpoint key is not pinned",
-      "Add it to OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS and publish it out of band, so others can check this node.",
+      "Nobody else can check this node's checkpoints against a key they trust.",
+      "Add it to OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS and publish it out of band.",
     );
   }
   if (current(s.redaction)?.slhDsa === null) {
@@ -259,6 +280,7 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
       "no-redaction-key",
       "No redaction key",
       "This node refuses to issue redactions.",
+      "Set OLYMPUS_REDACTION_PQ_KEY_FILE and restart the node.",
     );
   }
 
@@ -278,6 +300,7 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
       "deep-nodes",
       `${plural(smt.deep_nodes, "deep tree node")} stored`,
       "Expected to be zero. Record keys may be colliding (ADR-0022).",
+      "Look for recent ingests whose record keys are not hashes.",
     );
   }
   const slow = currentReceipts(current(s.anchors) ?? []).filter(
@@ -289,6 +312,7 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
       "ots-slow",
       `${plural(slow.length, "Bitcoin timestamp")} pending for over a day`,
       "Calendars usually confirm within hours.",
+      "Check that this node can reach its OpenTimestamps calendars.",
     );
   }
 
@@ -297,12 +321,19 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
       "warning",
       "not-admin",
       "This session is not an admin session",
-      "Sign in with an admin account to read the rest of this page.",
+      "Admin-only readings on this page are refused.",
+      "Sign in with an admin account.",
     );
   }
   const unread = unreadSources(s);
   if (unread.length > 0) {
-    add("warning", "unread", "Some sources could not be read", unread.join(", "));
+    add(
+      "warning",
+      "unread",
+      "Some sources could not be read",
+      `${unread.join(", ")}. What they show is old or missing.`,
+      "Refresh. If it keeps failing, check the server log.",
+    );
   }
   const rank: Record<Severity, number> = { critical: 0, warning: 1, info: 2 };
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);

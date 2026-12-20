@@ -46,17 +46,20 @@ export function Reading<T>({
 export function Panel({
   title,
   wide = false,
+  id: anchor,
   action,
   children,
 }: {
   title: string;
   wide?: boolean;
+  /** Fragment target, for a link from elsewhere on the page. */
+  id?: string;
   action?: ReactNode;
   children: ReactNode;
 }) {
   const id = useId();
   return (
-    <section className="gm-panel" data-wide={wide || undefined} aria-labelledby={id}>
+    <section className="gm-panel" id={anchor} data-wide={wide || undefined} aria-labelledby={id}>
       <header>
         <h2 id={id}>{title}</h2>
         {action}

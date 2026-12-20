@@ -13,9 +13,12 @@ import {
 } from "../../lib/nodeConsole";
 import { count } from "./format";
 
-export type Tone = "ok" | "warn" | "err" | "neutral";
+/** Every tone is drawn with an icon and a word as well as a colour (godmode.css). */
+export type Tone = "ok" | "warn" | "err" | "info" | "neutral";
 export interface Stage {
   title: string;
+  /** What reaching this stage means, whatever this node can see of it. */
+  meaning: string;
   label: string;
   note: string;
   tone: Tone;
@@ -42,8 +45,16 @@ export function bestReceipt(
   return ranks.length > 0 ? STAGES[Math.max(...ranks)] : null;
 }
 
-const unknown = (title: string, note: string): Stage => ({
+const MEANING = {
+  committed: "Written to this node's ledger.",
+  checkpoint: "This node signed a shard root that covers it.",
+  timestamp: "A timestamp service holds a receipt for that checkpoint.",
+  archive: "An independent archive accepted the entry.",
+} as const;
+
+const unknown = (title: string, meaning: string, note: string): Stage => ({
   title,
+  meaning,
   label: "Unknown now",
   note,
   tone: "warn",
@@ -51,14 +62,22 @@ const unknown = (title: string, note: string): Stage => ({
 
 function checkpointStage(s: ConsoleSnapshot): Stage {
   const title = "Signed checkpoint";
+  const meaning = MEANING.checkpoint;
   const coverage = deriveCoverage(s);
-  if (!coverage) return unknown(title, "Not every shard has a current reading.");
+  if (!coverage) return unknown(title, meaning, "Not every shard has a current reading.");
   if (coverage.records === 0) {
-    return { title, label: "Nothing to sign", note: "The ledger has no records.", tone: "neutral" };
+    return {
+      title,
+      meaning,
+      label: "Nothing to sign",
+      note: "The ledger has no records.",
+      tone: "neutral",
+    };
   }
   if (coverage.waiting > 0) {
     return {
       title,
+      meaning,
       label: `About ${count(coverage.waiting)} waiting`,
       note: `Checkpoints cover ${count(coverage.covered)} of ${count(coverage.records)} records, counted separately.`,
       tone: "warn",
@@ -66,6 +85,7 @@ function checkpointStage(s: ConsoleSnapshot): Stage {
   }
   return {
     title,
+    meaning,
     label: "No backlog seen",
     note: "Estimated: records and checkpoint sizes are counted separately. This node checked its own signatures; others should check them with a key obtained elsewhere.",
     tone: "ok",
@@ -73,17 +93,23 @@ function checkpointStage(s: ConsoleSnapshot): Stage {
 }
 
 function timestampStage(s: ConsoleSnapshot): Stage {
-  const title = "External timestamp";
+  const title = "Externally timestamped";
+  const meaning = MEANING.timestamp;
   const receipts = current(s.anchors);
   // Every registered shard, not only those read: past the cap the rest are unknown.
   const feeds = current(s.shards)?.map((x) => current(s.checkpoints[x.shard_id]));
   if (!receipts || !feeds || feeds.includes(undefined)) {
-    return unknown(title, "Receipts, or some shard's checkpoint, have no current reading.");
+    return unknown(
+      title,
+      meaning,
+      "Receipts, or some shard's checkpoint, have no current reading.",
+    );
   }
   const tips = feeds.filter((c): c is LatestCheckpoint => Boolean(c));
   if (tips.length === 0) {
     return {
       title,
+      meaning,
       label: "Nothing to timestamp",
       note: "No signed checkpoint exists yet.",
       tone: "neutral",
@@ -94,6 +120,7 @@ function timestampStage(s: ConsoleSnapshot): Stage {
   if (stages.includes(null)) {
     return {
       title,
+      meaning,
       label: "No receipt found",
       note: `At least one shard's newest checkpoint has none in the latest ${count(RECEIPTS_READ)} receipts. Timestamp services are optional.`,
       tone: "warn",
@@ -106,7 +133,7 @@ function timestampStage(s: ConsoleSnapshot): Stage {
     attested: "The proof names a Bitcoin block that this node has not checked.",
     verified: "Matched a Bitcoin block header the operator pinned.",
   };
-  return { title, ...RECEIPT_LABEL[weakest], note: notes[weakest] };
+  return { title, meaning, ...RECEIPT_LABEL[weakest], note: notes[weakest] };
 }
 
 export function deriveStages(s: ConsoleSnapshot): Stage[] {
@@ -114,16 +141,18 @@ export function deriveStages(s: ConsoleSnapshot): Stage[] {
   return [
     smt
       ? {
-          title: "Ledger record",
-          label: `${count(smt.leaf_count)} recorded`,
+          title: "Committed",
+          meaning: MEANING.committed,
+          label: `${count(smt.leaf_count)} committed`,
           note: "Committed records cannot be changed or removed.",
           tone: smt.leaf_count > 0 ? "ok" : "neutral",
         }
-      : unknown("Ledger record", "The state tree has no current reading."),
+      : unknown("Committed", MEANING.committed, "The state tree has no current reading."),
     checkpointStage(s),
     timestampStage(s),
     {
       title: "Public archive",
+      meaning: MEANING.archive,
       label: "Not tracked here",
       note: "A valid receipt does not mean an archive accepted the entry.",
       tone: "neutral",

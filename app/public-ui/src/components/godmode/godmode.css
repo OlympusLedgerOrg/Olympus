@@ -4,6 +4,8 @@
 /* Operator console. Colours and shape come from the active skin's tokens. */
 .gm {
   --gm-line: 1px solid var(--border-1);
+  /* Supporting text: timestamps, notes, chart labels. */
+  --gm-muted: var(--fg-2);
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 1rem;
@@ -17,6 +19,7 @@
   grid-column: span 3;
 }
 .gm > .gm-head,
+.gm > .gm-alerts,
 .gm > .gm-hero,
 .gm > [data-wide] {
   grid-column: 1 / -1;
@@ -43,8 +46,8 @@
 .gm small,
 .gm-note,
 .gm-stages p {
-  color: var(--fg-2);
-  font-size: 0.75rem;
+  color: var(--gm-muted);
+  font-size: 0.8rem;
   line-height: 1.5;
 }
 .gm small {
@@ -68,12 +71,85 @@
 }
 .gm .ods-pill {
   flex: none;
-  font-size: 0.68rem;
+  gap: 0.4em;
+  font-size: 0.74rem;
   letter-spacing: 0.02em;
 }
 .gm .ods-pill[data-tone="neutral"] {
   border-color: var(--fg-2);
   color: var(--fg-1);
+}
+.gm .ods-pill[data-tone="info"] {
+  border-color: var(--info);
+  color: var(--info);
+}
+
+/* ── Severity icons: every tone is an icon and a word, never colour alone ── */
+.gm .ods-pill[data-tone]::before,
+.gm-overall::before,
+.gm-calm::before,
+.gm-more::before {
+  flex: none;
+  color: var(--gm-tone);
+  font-family: var(--font-proof);
+  font-weight: 700;
+  line-height: 1;
+}
+.gm [data-tone="ok"] {
+  --gm-icon: "✔";
+}
+.gm [data-tone="warn"] {
+  --gm-icon: "▲";
+}
+.gm [data-tone="err"] {
+  --gm-icon: "✖";
+}
+.gm [data-tone="info"] {
+  --gm-icon: "i";
+}
+.gm [data-tone="neutral"] {
+  --gm-icon: "○";
+}
+.gm .ods-pill[data-tone]::before,
+.gm-overall::before,
+.gm-calm::before,
+.gm-more::before {
+  content: var(--gm-icon);
+}
+/* The word beside the icon is what a screen reader should hear. */
+@supports (content: "x" / "") {
+  .gm .ods-pill[data-tone]::before,
+  .gm-overall::before,
+  .gm-calm::before,
+  .gm-more::before {
+    content: var(--gm-icon) / "";
+  }
+}
+
+/* A reading that is old keeps its words but drops its colour and its tick. */
+.gm-old [data-tone],
+.gm [data-old] [data-tone] {
+  --gm-tone: var(--fg-3);
+  --gm-icon: "?";
+}
+.gm-old .ods-pill[data-tone],
+.gm [data-old] .ods-pill[data-tone] {
+  border-color: var(--fg-3);
+  border-style: dashed;
+  color: var(--fg-2);
+}
+
+/* GLITCH: the glow belongs to the headline and the clock. Supporting text is
+   brighter and flat, so it stays legible under the scanlines. */
+html.skin-glitch .gm {
+  --gm-muted: color-mix(in srgb, var(--terminal-green) 55%, #ffffff);
+}
+.gm :is(p, small, dt, dd, td, th, li, summary, .ods-pill) {
+  text-shadow: none;
+}
+.gm-head h1,
+.gm-uptime .gm-figure {
+  text-shadow: var(--text-glow);
 }
 
 /* ── Header ────────────────────────────────────────────────────────────── */
@@ -91,13 +167,13 @@
   line-height: 1.1;
 }
 .gm-head h1 span {
-  color: var(--fg-2);
+  color: var(--gm-muted);
   font-size: 0.45em;
   font-weight: 400;
   white-space: nowrap;
 }
 .gm-head p {
-  color: var(--fg-2);
+  color: var(--gm-muted);
 }
 .gm-head > div > p {
   margin-top: 0.5rem;
@@ -113,15 +189,10 @@
   align-items: center;
   gap: 0.55rem;
   margin: 0;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--gm-tone);
   color: var(--fg-1);
-  font-size: 0.9rem;
-}
-.gm-overall::before {
-  width: 0.7rem;
-  height: 0.7rem;
-  border-radius: 50%;
-  background: var(--gm-tone);
-  content: "";
+  font-size: 0.95rem;
 }
 .gm [data-tone="ok"] {
   --gm-tone: var(--ok);
@@ -132,12 +203,108 @@
 .gm [data-tone="err"] {
   --gm-tone: var(--danger);
 }
+.gm [data-tone="info"] {
+  --gm-tone: var(--info);
+}
 .gm [data-tone="neutral"] {
   --gm-tone: var(--fg-3);
 }
-.gm-overall[data-tone="neutral"]::before {
-  border: 2px solid var(--fg-2);
-  background: none;
+
+/* ── Alerts, above the uptime chart ────────────────────────────────────── */
+.gm-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.gm .gm-calm,
+.gm .gm-more {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0.55rem 0.9rem;
+  border: var(--gm-line);
+  border-left: 3px solid var(--gm-tone);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font-size: 0.85rem;
+}
+.gm-calm > span,
+.gm-more > span {
+  flex: 1;
+  min-width: 0;
+}
+.gm-calm small {
+  margin-top: 0.2rem;
+}
+.gm-critical {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  list-style: none;
+}
+.gm-critical li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.6rem 1rem;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--gm-tone);
+  border-left-width: 6px;
+  background: color-mix(in srgb, var(--gm-tone) 10%, var(--bg-1));
+}
+.gm-critical li > div {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+.gm-critical strong {
+  display: block;
+  color: var(--fg-1);
+  font-family: var(--font-section);
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.gm-critical .ods-pill {
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.gm-why {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.6rem;
+}
+.gm-why > div {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  gap: 0.2rem 0.8rem;
+}
+.gm-why dt {
+  color: var(--gm-tone);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.gm-why dd {
+  color: var(--fg-1);
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+.gm-list.gm-findings li {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.gm-findings .ods-pill {
+  min-width: 6.2rem;
+}
+.gm-next {
+  margin-top: 0.2rem;
+}
+.gm-next span {
+  color: var(--fg-1);
+  font-weight: 600;
 }
 
 /* ── Panels ────────────────────────────────────────────────────────────── */
@@ -211,16 +378,21 @@
 .gm-slot[data-status="degraded"] > span {
   background: var(--warn);
 }
+/* A missed probe is hatched as well as red, so it reads without colour. */
 .gm-slot[data-status="down"] > span {
-  background: var(--danger);
+  background: repeating-linear-gradient(
+    135deg,
+    var(--danger) 0 3px,
+    color-mix(in srgb, var(--danger) 35%, transparent) 3px 6px
+  );
 }
 .gm-slot:hover > span {
   outline: 1px solid var(--fg-1);
 }
 .gm-heartbeat .gm-readout {
   margin-top: 0.5rem;
-  color: var(--fg-2);
-  font-size: 0.75rem;
+  color: var(--gm-muted);
+  font-size: 0.8rem;
 }
 .gm-readout strong {
   color: var(--fg-1);
@@ -229,7 +401,7 @@
   width: fit-content;
   margin-top: 0.4rem;
   color: var(--link);
-  font-size: 0.75rem;
+  font-size: 0.8rem;
   text-decoration: underline;
   text-underline-offset: 0.25em;
   cursor: pointer;
@@ -270,7 +442,7 @@
   border-top: 1px solid var(--border-2);
 }
 .gm-facts dt {
-  color: var(--fg-2);
+  color: var(--gm-muted);
 }
 .gm-facts dd {
   font-variant-numeric: tabular-nums;
@@ -292,8 +464,8 @@
 }
 .gm thead th {
   border-top: 0;
-  color: var(--fg-2);
-  font-size: 0.75rem;
+  color: var(--gm-muted);
+  font-size: 0.8rem;
   font-weight: 400;
 }
 .gm .gm-num {
@@ -313,8 +485,31 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 0.55rem;
-  padding-top: 0.8rem;
-  border-top: 3px solid var(--gm-tone);
+  padding: 0.8rem 0.9rem 0.9rem;
+  border: 1px solid var(--border-2);
+  border-top: 4px solid var(--gm-tone);
+  background: var(--bg-2);
+}
+.gm-stages h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 1.02rem;
+}
+.gm-step {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 1px solid var(--fg-1);
+  color: var(--fg-1);
+  font-family: var(--font-proof);
+  font-size: 0.85rem;
+}
+.gm-stages .gm-meaning {
+  color: var(--fg-1);
+  font-size: 0.82rem;
 }
 .gm-stages .ods-pill {
   max-width: 100%;
@@ -377,5 +572,14 @@
   .gm-hero,
   .gm-stages {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .gm-why > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gm-list.gm-findings li {
+    flex-wrap: wrap;
+  }
+  .gm-list.gm-findings li > div {
+    flex-basis: 100%;
   }
 }
