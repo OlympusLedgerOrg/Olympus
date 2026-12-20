@@ -56,16 +56,22 @@ export function useWhoAmI(slot: WhoAmISlot = "session"): UseQueryResult<WhoAmI> 
   const version = useSyncExternalStore(subscribeSessionKeys, getSessionKeysVersion);
   return useQuery({
     queryKey: ["auth", "whoami", slot, version],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const key = keyFor(slot);
       // The key changed between keying this query and running it: refuse
       // rather than file the new key's answer under the old generation.
       if (!key || getSessionKeysVersion() !== version) {
         throw new Error("session key changed");
       }
-      return apiFetch<WhoAmI>("/auth/whoami", { headers: { "X-API-Key": key } });
+      // The signal lets React Query cancel this request once the key changes
+      // and no one reads this generation, so a late 401 for the old key never
+      // reaches the cache (where ScopeBanner would show it).
+      return apiFetch<WhoAmI>("/auth/whoami", { headers: { "X-API-Key": key }, signal });
     },
     enabled: Boolean(keyFor(slot)),
+    // The API is on loopback, so the webview's online flag says nothing about
+    // whether it can be reached; never let React Query pause for it.
+    networkMode: "always",
     // A server answer (401 revoked, 403, 404 missing endpoint) is final;
     // retry once only when no server answered at all.
     retry: (failures, error) => errStatus(error) === null && failures < 1,

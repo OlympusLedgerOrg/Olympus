@@ -8,7 +8,7 @@
  * memory, which is what hid GODMODE while the chip said admin.
  */
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SkinProvider } from "../skins/SkinProvider";
@@ -166,6 +166,46 @@ describe("<Layout> GODMODE entry", () => {
     act(() => answer(READER));
     expect(await screen.findByText(/user · read verify/)).toBeInTheDocument();
     expect(godmode()).not.toBeInTheDocument();
+  });
+
+  it("drops a late refusal for a replaced key instead of publishing it", async () => {
+    let refuseOld!: (e: unknown) => void;
+    serveWhoami({
+      [SESSION_KEY]: () => new Promise((_, reject) => (refuseOld = reject)),
+      [REPLACEMENT_KEY]: () => Promise.resolve(ADMIN),
+    });
+    setStoredApiKey(SESSION_KEY);
+    const client = renderLayout();
+    await waitFor(() => expect(mockedApiFetch).toHaveBeenCalledTimes(1));
+    const published: unknown[] = [];
+    client.getQueryCache().subscribe((ev) => {
+      if (ev.type === "updated" && ev.action.type === "error") published.push(ev.action.error);
+    });
+
+    act(() => setStoredApiKey(REPLACEMENT_KEY));
+    expect(await screen.findByRole("link", { name: /^GODMODE$/ })).toBeInTheDocument();
+    // The old key's request was handed an abort signal and is now cancelled.
+    const oldInit = mockedApiFetch.mock.calls[0][1];
+    expect(oldInit?.signal?.aborted).toBe(true);
+    await act(async () => {
+      refuseOld(new ApiError(401, "Unknown key."));
+      await Promise.resolve();
+    });
+    // ScopeBanner listens for exactly this; a 401 here would flash NOT AUTHENTICATED.
+    expect(published.filter((e) => e instanceof ApiError)).toHaveLength(0);
+    expect(godmode()).toBeInTheDocument();
+  });
+
+  it("still asks the loopback server when the webview reports offline", async () => {
+    onlineManager.setOnline(false);
+    try {
+      serveWhoami({ [SESSION_KEY]: () => Promise.resolve(ADMIN) });
+      setStoredApiKey(SESSION_KEY);
+      renderLayout();
+      expect(await screen.findByRole("link", { name: /^GODMODE$/ })).toBeInTheDocument();
+    } finally {
+      onlineManager.setOnline(true);
+    }
   });
 
   it("disappears on sign-out", async () => {
