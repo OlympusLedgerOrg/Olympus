@@ -9,6 +9,7 @@ interface FileDropZoneProps {
   onDrop: (event: React.DragEvent) => void;
   inputRef: React.RefObject<HTMLInputElement | null>;
   onPick: (event: React.ChangeEvent<HTMLInputElement>) => void;
+  onBrowse: () => void;
   onOpenNative: () => void;
   dragDropHint: string | null;
 }
@@ -22,13 +23,14 @@ export function FileDropZone({
   onDrop,
   inputRef,
   onPick,
+  onBrowse,
   onOpenNative,
   dragDropHint,
 }: FileDropZoneProps) {
   return (
     <>
       <div
-        onClick={() => inputRef.current?.click()}
+        onClick={onBrowse}
         onDragEnter={(e) => {
           // Surface the WSL/foreign-drag hint BEFORE the user releases.
           // Windows Explorer drags into webkit2gtk-under-WSLg arrive
@@ -64,7 +66,13 @@ export function FileDropZone({
           transition: "all 0.15s",
         }}
       >
-        <input ref={inputRef} type="file" onChange={onPick} style={{ display: "none" }} />
+        <input
+          ref={inputRef}
+          type="file"
+          onChange={onPick}
+          onClick={(e) => e.stopPropagation()}
+          style={{ display: "none" }}
+        />
         {file ? (
           <div>
             <div style={{ fontSize: "0.85rem", color: "#00ff41", marginBottom: "0.4rem" }}>

@@ -248,6 +248,14 @@ describe("<HomePage>", () => {
     expect(screen.queryByRole("region", { name: /Drop proof evidence/i })).not.toBeInTheDocument();
   });
 
+  it("links to /commit so the ingest page is reachable by clicking", () => {
+    renderHome();
+    // QA7: /commit had no inbound link anywhere; the top bar deliberately
+    // has no COMMIT tab, so the SESSION panel carries the link instead.
+    const link = screen.getByRole("link", { name: /COMMIT_A_FILE/i });
+    expect(link).toHaveAttribute("href", "/commit");
+  });
+
   it("RESET_CONSOLE clears all hooks", async () => {
     mockedGetPublicStats.mockResolvedValue({
       nodes: 0,

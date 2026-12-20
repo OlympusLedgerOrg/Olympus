@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { getPublicStats, type PublicStatsResponse } from "../lib/api";
 import { playGlitchSound } from "../lib/audio";
@@ -288,6 +288,16 @@ export default function HomePage() {
               <span>04</span>
               <strong>Create redaction</strong>
             </div>
+            {/* /commit is deliberately not a top-bar tab, but it must be
+                reachable by clicking: it is the only surface with
+                shard/record/granularity controls (QA7 found it orphaned). */}
+            <Link
+              to="/commit"
+              className="ods-btn"
+              style={{ display: "block", width: "100%", marginTop: "1rem", textAlign: "center" }}
+            >
+              COMMIT_A_FILE
+            </Link>
             <button
               type="button"
               className="ods-btn"
