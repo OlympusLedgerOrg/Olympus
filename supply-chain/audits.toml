@@ -247,6 +247,12 @@ criteria = "safe-to-deploy"
 delta = "1.54.1 -> 1.54.2"
 notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Panic-safety fixes in the runtime: the task harness releases its ref-count and resets JOIN_WAKER through drop guards when a scheduler or join waker panics, a panic payload whose destructor panics aborts instead of unwinding through the harness, a panicking LocalSet waker is caught, and the current_thread scheduler puts its driver back into the core if a waker panics while parked. Unstable io_uring paths drop cancelled operation resources outside the ring lock and leak rather than free buffers the kernel may still use when shutdown fails. No new unsafe blocks or dependencies; the only manifest change drops a nix dev-dependency feature."
 
+[[audits.tracing-subscriber]]
+who = "Claude Code (AI-assisted delta review, pending owner sign-off)"
+criteria = "safe-to-deploy"
+delta = "0.3.23 -> 0.3.24"
+notes = "Complete upstream delta review. EnvFilter skips span bookkeeping when no dynamic directives exist; JSON formatter keys become Cow<str> and record_error now also writes an error.sources array of the Display text of each source error; the RFC 3339 timestamp writer fills a fixed ASCII buffer by hand (safe indexing, from_utf8 checked) with the same output, including years past 9999; Option<Layer> and Vec<Layer> forward on_register_dispatch; a clearer panic message for cloning a closed span. No unsafe code, new dependencies, file, network, or process access."
+
 [[audits.urlpattern]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
