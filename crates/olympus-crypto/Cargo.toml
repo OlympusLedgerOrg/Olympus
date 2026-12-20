@@ -70,9 +70,11 @@ blake3 = "1"
 hex = "0.4"
 thiserror = "2"
 
-# Unicode NFC normalization for canonical JSON (matches src/canonical.rs + the
-# JS/Python reference implementations). Only compiled with the `canonical` feature.
-unicode-normalization = { version = "0.1", optional = true }
+# Unicode NFC normalization for canonical JSON. Exact: the version fixes the
+# Unicode tables, and `canonical` asserts Unicode 17 at compile time, so every
+# lockfile that builds the encoder (root, zkVM guest, browser WASM) must
+# resolve the same release. Only compiled with the `canonical` feature.
+unicode-normalization = { version = "=0.1.25", optional = true }
 # Serde derive for SMT proof and trust-list wire (de)serialization.
 serde = { version = "1", features = [ "derive" ], optional = true }
 zeroize = { version = "1.8", optional = true }
