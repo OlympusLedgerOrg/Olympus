@@ -70,7 +70,7 @@ pinned, committed guest ELF. The verifier also requires that computed value to
 equal the separate committed lowercase-hex `.id` file produced by the pinned
 guest build. It never accepts an image ID supplied alongside a request or
 copied from a receipt. CI deterministically rebuilds both artifacts with RISC
-Zero 3.1.0 in the guest-builder image pinned by registry digest, stages the
+Zero 3.2.0 in the guest-builder image pinned by registry digest, stages the
 combined user-and-kernel program bytes whose image ID RISC Zero reports, and
 byte-compares them with the committed release files. A rebuilt ELF is therefore
 an explicit protocol artifact rather than an ambient local build result.
@@ -86,6 +86,29 @@ the journal/version contract. It does not silently inherit trust from an older
 guest merely because both guests call a function with the same Rust name.
 
 ### Verifier and prover version
+
+### December 2026 security cutover (RISC Zero 3.2)
+
+[GHSA-2hwm-f3w3-mqh4](https://github.com/risc0/risc0/security/advisories/GHSA-2hwm-f3w3-mqh4)
+affects every receipt type in RISC Zero 3.1.0 and earlier, including the
+succinct receipts used here. The cutover pins all guest, host and offline
+verifier builds to 3.2.0, rv32im/recursion circuits to 4.2.0 and the
+transitive Groth16 wrapper to 3.0.7. The new succinct verifier parameters
+digest is `d6f799c1857ba2e9471f6eaae59ddea2e2763c2cc9489429ae4ef10b073dd5c2`.
+
+The rebuilt combined guest image ID is
+`055138b1a71159034ff00429da1457d79147fd8210d8b6abd71607141b1c1d9f`.
+The digest-pinned compiler image and cargo-risczero 3.2.0 reproduce the ELF;
+the deterministic cycle report and genuine non-development succinct fixture
+are regenerated from that guest. Both Rust verifiers and hosted supply-chain
+checks must pass before merging.
+The 3.1 receipt fixture is retained solely as negative test data. No
+production fallback to the old parameter or image pin is permitted.
+Holders must re-prove from the original source. Ordinary signed checkpoint,
+SMT and external timestamp verification do not rely on the zkVM receipt;
+this cutover does not alter or re-anchor them.
+
+The following version history describes the earlier 3.1.0 transition.
 
 The guest, the desktop verifier, the offline Rust verifier, and the host-side
 prover tools all pin `risc0-zkvm = "=3.1.0"` (`risc0-circuit-recursion`
@@ -134,7 +157,7 @@ reports
 `43fba4e75c7ac2b3800c52eb959794bfb9d4dcea00a76592e049359b9dbd0d12`.
 Receipts from earlier images require re-proving.
 
-**Current pin.** Every later `olympus-crypto` version bump rebuilt the guest,
+**Historical pins.** Every later `olympus-crypto` version bump rebuilt the guest,
 because the guest links that crate by path: 0.5.0 (#2117) pinned
 `da539a8c1f9c16704bbd7911c2bb1f7fff6ce75df4b3d745c69d66fbde32e359`, 0.6.0
 (#2122) returned to `43fba4e7…0d12`, 0.8.0 (#2134) pinned `c01fb3d3…8812`,

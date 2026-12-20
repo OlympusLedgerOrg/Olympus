@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 GUEST_MANIFEST="${SCRIPT_DIR}/canonicalization/guest/Cargo.toml"
-# cargo-risczero 3.1.0 appends `.bin` after combining the user ELF with the
+# cargo-risczero 3.2.0 appends `.bin` after combining the user ELF with the
 # pinned zkVM kernel. Its printed ImageID is computed from these combined bytes,
 # so the host must embed this file rather than the intermediate user ELF.
 GUEST_BIN="${SCRIPT_DIR}/canonicalization/guest/target/riscv32im-risc0-zkvm-elf/docker/olympus-canonicalization-guest.bin"
@@ -13,7 +13,7 @@ OUT_ELF="${SCRIPT_DIR}/canonicalization/olympus_canonicalization_guest.elf"
 OUT_IMAGE_ID="${SCRIPT_DIR}/canonicalization/olympus_canonicalization_guest.id"
 PINNED_DOCKER_TAG="r0.1.97.0@sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468"
 
-# risc0-build 3.0.7 (pulled in by cargo-risczero 3.1.0) otherwise resolves the
+# risc0-build 3.0.8 (pulled in by cargo-risczero 3.2.0) otherwise resolves the
 # mutable r0.1.97.0 tag (RISC Zero Rust 1.97.0). Pin the application-program
 # compiler image by registry digest and reject ambient attempts to select a
 # different image.
@@ -34,13 +34,13 @@ export RISC0_BUILD_LOCKED=1
 cd "${ROOT_DIR}"
 
 if ! command -v cargo-risczero >/dev/null 2>&1 && ! cargo risczero --version >/dev/null 2>&1; then
-  echo "cargo-risczero 3.1.0 is required (install with pinned rzup tooling)" >&2
+  echo "cargo-risczero 3.2.0 is required (install with pinned rzup tooling)" >&2
   exit 1
 fi
 
 VERSION="$(cargo risczero --version)"
-if [[ "${VERSION}" != "cargo-risczero 3.1.0" ]]; then
-  echo "cargo-risczero 3.1.0 required, found: ${VERSION}" >&2
+if [[ "${VERSION}" != "cargo-risczero 3.2.0" ]]; then
+  echo "cargo-risczero 3.2.0 required, found: ${VERSION}" >&2
   exit 1
 fi
 
