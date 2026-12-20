@@ -81,7 +81,7 @@ def node(work, name, api, pg, signer, other, mode="evidence", interval="10"):
         "OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD": "2",
         "OLYMPUS_CHECKPOINT_QUORUM_MODE": mode,
         "OLYMPUS_CHECKPOINT_QUORUM_WITNESSES": other[2],
-        "RUST_LOG": "info",
+        "RUST_LOG": "info,olympus_tauri_lib::federation::gossip=debug",
     })
     log = work / (name + ".log")
     with log.open("xb") as file:
@@ -106,7 +106,16 @@ def node(work, name, api, pg, signer, other, mode="evidence", interval="10"):
             }, expected=201)
             key = auth["api_key"]
             assert call(api, "/auth/whoami", key=key)["role"] == "admin"
-            yield key, log
+            try:
+                yield key, log
+            except BaseException:
+                # Report only bounded diagnostics; never print raw logs, URLs,
+                # key bytes, request bodies, or credentials from either node.
+                try:
+                    diagnose(api, key, name, log)
+                except Exception:
+                    print(f"DIAGNOSTIC {name}: API snapshot unavailable", flush=True)
+                raise
         finally:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGTERM)
@@ -118,6 +127,38 @@ def node(work, name, api, pg, signer, other, mode="evidence", interval="10"):
                     raise
             assert not (path / "olympus-pg" / "postmaster.pid").exists()
             require_unbound(pg)
+
+
+def diagnose(port, key, name, log):
+    peers = call(port, "/federation/peers", key=key)
+    for item in peers:
+        error = (item.get("last_pull_error_msg") or "").lower()
+        kinds = [
+            label for label, marker in (
+                ("timeout", "timed out"),
+                ("transport", "http:"),
+                ("status", "peer returned"),
+                ("canonical", "canonical"),
+                ("signature", "signature"),
+                ("body", "read body"),
+            ) if marker in error
+        ]
+        status_code = re.search(r"peer returned ([1-5][0-9]{2})", error)
+        checkpoints = call(port, f"/federation/checkpoints?peer_id={item['id']}&limit=100", key=key)
+        allowed = {"quarantined_unanchored", "quarantined_pending_proof",
+                   "quarantined_pending_witness", "anchored_accepted"}
+        states = [(r["tree_size"], r["acceptance_status"] if r["acceptance_status"] in allowed
+                   else "other") for r in checkpoints]
+        print(f"DIAGNOSTIC {name}: seen={bool(item.get('last_seen_at'))} "
+              f"pull_error={bool(error)} categories={kinds} "
+              f"http_status={status_code[1] if status_code else None} checkpoints={states}", flush=True)
+    contents = log.read_text(errors="replace")
+    markers = ("gossip loop started", "gossip round failed", "skipping outbound checkpoint emission",
+               "process checkpoint from", "push to ", "pull from ", "rendezvous accept failed",
+               "rendezvous accept timed out", "stream accept failed", "stream accept timed out",
+               "failed to connect to local port", "checkpoint quorum collection failed")
+    counts = {m: contents.count(m) for m in markers}
+    print(f"DIAGNOSTIC {name}: log event counts={counts}", flush=True)
 
 
 def onion(log):
@@ -188,6 +229,7 @@ def main(work):
             ap = peer(B, bk, "origin", ao, a)
             append(work, A, ak, 1)
             c1 = wait_for(lambda: latest(A, 1), 200)
+            print("PASS: both Tor services live; independently keyed source checkpoint produced", flush=True)
             wait_for(lambda: rows(B, bk, ap, 1, "quarantined_unanchored"), 300)
             pin(B, bk, a, c1)
             wait_for(lambda: rows(B, bk, ap, 1, "anchored_accepted"), 120)
