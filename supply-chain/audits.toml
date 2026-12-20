@@ -247,6 +247,18 @@ criteria = "safe-to-deploy"
 delta = "1.54.1 -> 1.54.2"
 notes = "AI-assisted complete upstream delta review by Claude, requested by Anthony Smith. Panic-safety fixes in the runtime: the task harness releases its ref-count and resets JOIN_WAKER through drop guards when a scheduler or join waker panics, a panic payload whose destructor panics aborts instead of unwinding through the harness, a panicking LocalSet waker is caught, and the current_thread scheduler puts its driver back into the core if a waker panics while parked. Unstable io_uring paths drop cancelled operation resources outside the ring lock and leak rather than free buffers the kernel may still use when shutdown fails. No new unsafe blocks or dependencies; the only manifest change drops a nix dev-dependency feature."
 
+[[audits.tracing]]
+who = "Claude Code (AI-assisted delta review, pending owner sign-off)"
+criteria = "safe-to-deploy"
+delta = "0.1.44 -> 0.1.45"
+notes = "Complete upstream delta review. Runtime change folds the callsite Interest::never() check into __macro_support::__is_enabled (same short-circuit, now evaluated in one place) and moves the tracing-to-log level mapping into a #[cfg(feature = \"log\")] helper with identical arms. Adds Instrumented::span_and_inner_pin_mut, a safe pin-project projection. Docs and MSRV move to 1.71; the rest is test-macro fixtures. No unsafe code, new dependencies, build script, or system-capability changes."
+
+[[audits.tracing-attributes]]
+who = "Claude Code (AI-assisted delta review, pending owner sign-off)"
+criteria = "safe-to-deploy"
+delta = "0.1.31 -> 0.1.32"
+notes = "Complete upstream delta review. Proc macro fixes the duplicate-argument checks for parent and follows_from (they tested target before), renames syn unsafety to safety, keeps attrs when rewriting impl-Trait return types, adds an allow for clippy::implicit_return in generated code, and carries a parsed FnModifiers field. Moves syn to 3.0.6 and MSRV to 1.71. Generated code gains no new runtime capability; no unsafe code or build script."
+
 [[audits.urlpattern]]
 who = "Anthony Smith <wombatvagina69@gmail.com>"
 criteria = "safe-to-deploy"
