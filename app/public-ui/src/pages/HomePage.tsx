@@ -205,6 +205,8 @@ export default function HomePage() {
                     witness={auditHook.witness}
                     existence={auditHook.existence}
                     error={auditHook.error}
+                    checkpointPin={auditHook.checkpointPin}
+                    onCheckpointPinChange={auditHook.onCheckpointPinChange}
                     onBundleFile={auditHook.onBundleFile}
                     onBundleText={auditHook.onBundleText}
                     onAudit={() => void auditHook.audit()}

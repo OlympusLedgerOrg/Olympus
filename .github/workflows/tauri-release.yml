@@ -16,7 +16,8 @@ permissions:
 jobs:
   preflight:
     name: release tests + ZK artifact preflight
-    runs-on: ubuntu-22.04
+    # The GTK4 Tauri fork requires GTK >= 4.12; Jammy ships GTK 4.6.
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       contents: read
@@ -139,7 +140,8 @@ jobs:
             target: x86_64-apple-darwin
           - os: macos-15
             target: aarch64-apple-darwin
-          - os: ubuntu-22.04
+          # Linux bundles use Noble's GTK and system-library baseline.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
 
     runs-on: ${{ matrix.os }}
@@ -179,7 +181,7 @@ jobs:
           "OPENSSL_STATIC=1" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install cargo-nextest for native release-host tests
-        if: matrix.os != 'ubuntu-22.04'
+        if: runner.os != 'Linux'
         uses: taiki-e/install-action@ed67fa35ac944f3a9b33f12c4dd43b6f31a47e20 # v2.83.3
         with:
           tool: nextest@0.9.140
@@ -225,7 +227,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install Linux system dependencies
-        if: matrix.os == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         # See ci.yml for the apt-hardening rationale (step-level timeout +
         # per-invocation timeout + retry loop).
         timeout-minutes: 10
@@ -256,7 +258,7 @@ jobs:
       # Windows and both macOS architectures execute native tests on the same
       # runner that will package them. Linux already ran the broader preflight.
       - name: Native release-host Rust tests
-        if: matrix.os != 'ubuntu-22.04'
+        if: runner.os != 'Linux'
         run: |
           cargo nextest run --locked --profile ci --workspace --exclude olympus-desktop --all-features
           cargo nextest run --locked --profile ci -p olympus-desktop --no-default-features --features prover --lib
@@ -393,29 +395,41 @@ jobs:
             exit 1
           fi
 
-      - name: Build Tauri app
+      # Two build steps, one per ref kind, so that a manual run sets no APPLE_*
+      # variable at all. Setting them to "" is not "no signing": the Rust
+      # bundler reads APPLE_CERTIFICATE with `var_os`, which returns Some("")
+      # for a set-but-empty variable, so it enters the certificate-import
+      # branch with zero bytes and both macOS legs fail with "failed to import
+      # the signing certificate as a PKCS#12 (.p12) file". tauri-preview.yml
+      # learned this on rc.2; unset is the only true unsigned state.
+      - name: Build Tauri app (v* tag, signed)
+        if: startsWith(github.ref, 'refs/tags/')
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
-          # macOS code-signing + notarization. Gated on tag releases only:
-          # tauri-action attempts a `security import` of APPLE_CERTIFICATE
-          # whenever it's non-empty, which fails (exit 1) when the secret is an
-          # unconfigured placeholder. On workflow_dispatch / branch builds these
-          # resolve to "" so tauri-action skips signing and emits an UNSIGNED
-          # bundle (fine for testing — recipients use right-click→Open or
-          # `xattr -cr <App>`). On a `v*` tag the steps around this one make
-          # signing mandatory: the credential check above refuses a missing
-          # secret, and the verification below refuses a bundle that is not
-          # Developer ID signed by APPLE_TEAM_ID, notarized and stapled.
-          APPLE_ID: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_TEAM_ID || '' }}
-          APPLE_CERTIFICATE: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && startsWith(github.ref, 'refs/tags/') && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          # macOS code-signing + notarization. The credential check above
+          # refuses a missing secret, and the verification below refuses a
+          # bundle that is not Developer ID signed by APPLE_TEAM_ID, notarized
+          # and stapled. Non-macOS legs get "", which their bundlers ignore.
+          APPLE_ID: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_CERTIFICATE: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.os, 'macos-') && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
         with:
           target: ${{ matrix.target }}
           args: >-
             --target ${{ matrix.target }}
-            ${{ matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/tags/') && '--config src-tauri/tauri.windows-signing.conf.json' || '' }}
+            ${{ matrix.os == 'windows-latest' && '--config src-tauri/tauri.windows-signing.conf.json' || '' }}
+
+      # No APPLE_* env here, and its absence is load-bearing (see above). A
+      # manual run from a branch builds UNSIGNED bundles for testing;
+      # recipients use right-click→Open or `xattr -cr <App>`.
+      - name: Build Tauri app (manual run, unsigned)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        with:
+          target: ${{ matrix.target }}
+          args: --target ${{ matrix.target }}
 
       - name: Verify Windows Authenticode signatures and timestamp
         if: matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/tags/')
@@ -491,27 +505,17 @@ jobs:
             target/${{ matrix.target }}/release/bundle/rpm/*.rpm
           if-no-files-found: error
 
-  provenance:
-    name: release checksums + attestations
+  release-sboms:
+    name: generate release SBOMs
     runs-on: ubuntu-latest
     needs: build
-
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
-      artifact-metadata: write
+      contents: read
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Download release artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: olympus-*
-          path: release-assets
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
@@ -549,6 +553,46 @@ jobs:
             any(.metadata.tools.components[]?; .name == "pnpm") and
             (.components | length > 0)
           ' sbom/public-ui.cdx.json >/dev/null
+
+      - name: Upload release SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-sboms
+          path: sbom/
+          if-no-files-found: error
+
+  provenance:
+    name: release checksums + attestations
+    runs-on: ubuntu-latest
+    needs: [build, release-sboms]
+
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: olympus-*
+          path: release-assets
+
+      - name: Download release SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-sboms
+          path: sbom
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.19.0"
 
       - name: Stage and validate the complete release asset set
         env:

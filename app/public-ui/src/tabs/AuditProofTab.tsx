@@ -20,6 +20,8 @@ interface AuditProofTabProps {
   witness: MonitorProofResponse | null;
   existence: RecordExistenceResult | null;
   error: string | null;
+  checkpointPin: string;
+  onCheckpointPinChange: (value: string) => void;
   onBundleFile: (file: File) => void;
   onBundleText: (text: string) => void;
   onAudit: () => void;
@@ -37,6 +39,8 @@ export default function AuditProofTab({
   witness,
   existence,
   error,
+  checkpointPin,
+  onCheckpointPinChange,
   onBundleFile,
   onBundleText,
   onAudit,
@@ -181,6 +185,26 @@ export default function AuditProofTab({
         />
       </details>
 
+      <div style={{ marginTop: "0.75rem", fontSize: "0.75rem" }}>
+        <label htmlFor="audit-checkpoint-pin">Checkpoint public key (optional)</label>
+        <input
+          id="audit-checkpoint-pin"
+          type="text"
+          className="ods-input"
+          value={checkpointPin}
+          onChange={(e) => onCheckpointPinChange(e.target.value)}
+          aria-describedby="audit-checkpoint-pin-help"
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          style={{ width: "100%", marginTop: "0.3rem" }}
+        />
+        <p id="audit-checkpoint-pin-help" style={{ marginTop: "0.3rem" }}>
+          Paste the 128-character hex public key you obtained independently. If left blank, the node
+          supplies the key and the result is marked self-reported.
+        </p>
+      </div>
+
       {error && (
         <p className="ods-error" style={{ marginTop: "0.5rem" }}>
           {error}
@@ -249,7 +273,7 @@ export default function AuditProofTab({
           type="button"
           className="ods-btn-ghost"
           onClick={onReset}
-          disabled={isVerifying || stage === "idle"}
+          disabled={isVerifying || (stage === "idle" && !checkpointPin)}
           style={{ flex: "0 0 8rem" }}
         >
           RESET

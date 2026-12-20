@@ -125,8 +125,41 @@ export function apiKeyProblem(key: string): string | null {
 let inMemoryApiKey = "";
 let inMemoryAdminKey = "";
 
+// ─── Session-key change notifications ───────────────────────────────────────
+// A counter, never the keys, so subscribers (the `/auth/whoami` query behind
+// the header chip and the GODMODE nav entry) learn that a key was set,
+// replaced or cleared and drop any answer the server gave about the old one.
+
+let sessionKeysVersion = 0;
+const sessionKeyListeners = new Set<() => void>();
+
+export function getSessionKeysVersion(): number {
+  return sessionKeysVersion;
+}
+
+export function subscribeSessionKeys(listener: () => void): () => void {
+  sessionKeyListeners.add(listener);
+  return () => {
+    sessionKeyListeners.delete(listener);
+  };
+}
+
+function writeApiKey(next: string): void {
+  if (next === inMemoryApiKey) return;
+  inMemoryApiKey = next;
+  sessionKeysVersion += 1;
+  for (const listener of sessionKeyListeners) listener();
+}
+
+function writeAdminKey(next: string): void {
+  if (next === inMemoryAdminKey) return;
+  inMemoryAdminKey = next;
+  sessionKeysVersion += 1;
+  for (const listener of sessionKeyListeners) listener();
+}
+
 export function clearStoredApiKey(): void {
-  inMemoryApiKey = "";
+  writeApiKey("");
 }
 
 export function getStoredApiKey(): string {
@@ -150,10 +183,10 @@ export function getStoredApiKey(): string {
 export function setStoredApiKey(key: string): void {
   const normalized = normalizeApiKey(key);
   if (apiKeyProblem(normalized)) {
-    inMemoryApiKey = "";
+    writeApiKey("");
     return;
   }
-  inMemoryApiKey = normalized;
+  writeApiKey(normalized);
 }
 
 // ─── Admin key (operator's OLYMPUS_ADMIN_KEY) ───────────────────────────────
@@ -167,15 +200,11 @@ export function getStoredAdminKey(): string {
 
 export function setStoredAdminKey(key: string): void {
   const trimmed = key.trim();
-  if (!trimmed) {
-    inMemoryAdminKey = "";
-    return;
-  }
-  inMemoryAdminKey = trimmed;
+  writeAdminKey(trimmed);
 }
 
 export function clearStoredAdminKey(): void {
-  inMemoryAdminKey = "";
+  writeAdminKey("");
 }
 
 /// "Is the operator authenticated" — true/false without exposing the
@@ -190,8 +219,8 @@ export function hasStoredAdminKey(): boolean {
 // API keys are held in-memory only (see the SECURITY MODEL comment above).
 // On a Tauri desktop, the OS keychain provides a *more* secure alternative to
 // localStorage: Windows Credential Manager / macOS Keychain / Linux libsecret
-// are isolated from the webview's JS realm and survive restarts without being
-// readable by arbitrary JS on the same origin.
+// keep credentials out of web storage and survive restarts. Olympus's own
+// webview can still retrieve the API key through its native IPC bridge.
 //
 // These helpers are opt-in and never touch localStorage.  Callers that need
 // startup pre-population should call `initApiKeyFromKeychain()` once in a
@@ -219,12 +248,21 @@ export async function initApiKeyFromKeychain(): Promise<void> {
     if (val) {
       const normalized = normalizeApiKey(val);
       if (!apiKeyProblem(normalized)) {
-        inMemoryApiKey = normalized;
+        writeApiKey(normalized);
       }
     }
   } catch {
     // Keychain unavailable (e.g. headless CI) — silently ignore.
   }
+}
+
+let pendingKeychainMutation: Promise<unknown> = Promise.resolve();
+
+function queueKeychainMutation(cmd: string, args: Record<string, unknown>): Promise<unknown> {
+  const mutation = pendingKeychainMutation.then(() => keychainInvoke(cmd, args));
+  // A failed operation must not prevent a later write or reset from retrying.
+  pendingKeychainMutation = mutation.catch(() => {});
+  return mutation;
 }
 
 /**
@@ -235,13 +273,14 @@ export async function initApiKeyFromKeychain(): Promise<void> {
  */
 export function persistApiKeyToKeychain(): void {
   if (!_isTauriEnv || !inMemoryApiKey) return;
-  void keychainInvoke("keychain_set", { value: inMemoryApiKey }).catch(() => {});
+  void queueKeychainMutation("keychain_set", { value: inMemoryApiKey });
 }
 
 /**
- * Remove the stored API key from both in-memory and the OS keychain.
+ * Clear memory immediately, then wait for removal from the OS keychain.
+ * Queue deletion behind earlier writes so they cannot restore the old key.
  */
-export function clearStoredApiKeyAndKeychain(): void {
-  inMemoryApiKey = "";
-  void keychainInvoke("keychain_delete", {}).catch(() => {});
+export async function clearStoredApiKeyAndKeychain(): Promise<void> {
+  writeApiKey("");
+  if (_isTauriEnv) await queueKeychainMutation("keychain_delete", {});
 }

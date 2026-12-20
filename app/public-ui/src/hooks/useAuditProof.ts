@@ -142,6 +142,8 @@ const INITIAL: AuditProofState = {
 
 export function useAuditProof() {
   const [state, setState] = useState<AuditProofState>(INITIAL);
+  const [checkpointPin, setCheckpointPin] = useState("");
+  const pinRef = useRef({ value: "" });
   // `audit()` is invoked from a button click; the parsed evidence lives in
   // state for rendering, but we mirror it in a ref so the callback can read
   // the latest value without depending on a stale closure.
@@ -152,9 +154,22 @@ export function useAuditProof() {
   // a late response would otherwise overwrite whatever replaced it.
   const generationRef = useRef(0);
 
+  const onCheckpointPinChange = useCallback((value: string) => {
+    if (value === pinRef.current.value) return;
+    // A change invalidates audits, not an in-flight file read. Object identity
+    // also rejects obsolete results if the user changes the pin and back.
+    pinRef.current = { value };
+    setCheckpointPin(value);
+    if (parsedRef.current) {
+      setState((prev) => ({ ...prev, stage: "ready", error: null, existence: null }));
+    }
+  }, []);
+
   const reset = useCallback(() => {
     generationRef.current += 1;
     parsedRef.current = null;
+    pinRef.current = { value: "" };
+    setCheckpointPin("");
     setState(INITIAL);
   }, []);
 
@@ -207,15 +222,26 @@ export function useAuditProof() {
     const witness = parsedRef.current;
     if (!witness) return;
     const generation = ++generationRef.current;
+    const pin = pinRef.current;
+    const publicKeyHex = pin.value === "" ? undefined : pin.value.trim();
+    if (publicKeyHex !== undefined && !/^[0-9a-f]{128}$/i.test(publicKeyHex)) {
+      setState((prev) => ({
+        ...prev,
+        stage: "error",
+        error: "Enter a 128-character hexadecimal checkpoint public key, or clear the field.",
+        existence: null,
+      }));
+      return;
+    }
     setState((prev) => ({ ...prev, stage: "verifying", error: null, existence: null }));
     // Everything is recomputed here. No server verdict: `serverReportsValid`
     // is never consulted.
     try {
-      const existence = await verifyRecordExistence(witness);
-      if (generation !== generationRef.current) return;
+      const existence = await verifyRecordExistence(witness, { publicKeyHex });
+      if (generation !== generationRef.current || pin !== pinRef.current) return;
       setState((prev) => ({ ...prev, stage: "done", existence }));
     } catch (e) {
-      if (generation !== generationRef.current) return;
+      if (generation !== generationRef.current || pin !== pinRef.current) return;
       setState((prev) => ({
         ...prev,
         stage: "error",
@@ -226,6 +252,8 @@ export function useAuditProof() {
 
   return {
     ...state,
+    checkpointPin,
+    onCheckpointPinChange,
     onBundleFile,
     onBundleText,
     audit,

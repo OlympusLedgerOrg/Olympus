@@ -328,11 +328,18 @@ Deploy Olympus behind a reverse proxy (nginx, HAProxy, AWS ALB) configured with:
 
 ### CORS Configuration
 
-The embedded Axum server emits CORS headers only for the origins listed in the
+The embedded Axum server emits CORS headers only for the desktop app's own
+origins, the Vite dev server in development, and the origins listed in the
 `CORS_ORIGINS` environment variable (explicit, comma-separated; **no
-wildcards**). If unset, no cross-origin headers are sent. For browser-based
-clients, set `CORS_ORIGINS` (or terminate CORS at a reverse proxy) rather than
-relaxing the server default.
+wildcards**). For browser-based clients, set `CORS_ORIGINS` rather than relaxing
+the server default.
+
+The main API listener also refuses, with `403`, any request that a browser marks
+(`Sec-Fetch-Site`) as coming from another site or another local port, unless its
+`Origin` is on that same list. This includes following a link from another site
+to an API address. It limits what a web page can do through the operator's
+browser; it does not authenticate anyone, and a program that sends no
+`Sec-Fetch-Site` header is unaffected.
 
 ### API Authentication & Authorization Model
 
@@ -353,15 +360,14 @@ Go sequencer and its `X-Sequencer-Token` were retired in v0.9.0).
   `/key/admin/generate`, `/key/admin/reload-keys`, and shard registration
   (`POST /admin/shards`); an `admin`-role + `admin`-scope API key is also
   accepted via `require_admin_auth`.
-- **First-boot registration** — on a fresh development database with no
-  `OLYMPUS_ADMIN_KEY`, the first non-system `POST /auth/register` receives the
-  `admin` role and its requested scopes. A transaction advisory lock serializes
-  that decision. Configuring `OLYMPUS_ADMIN_KEY` (required in production)
-  disables this auto-grant: public registration is self-service only, and
-  privileged accounts must be created via the admin-gated
-  `POST /auth/admin/users`. Public HMAC approval headers are not accepted, so a
-  captured registration capability cannot be replayed after account deletion
-  or across installations sharing an operator key.
+- **First-boot registration** — public `POST /auth/register` creates
+  ordinary users only, including on a fresh development database. The
+  desktop's one-time first-operator setup is a separate native-confirmed
+  action, not an HTTP endpoint, and closes once any non-system account
+  exists. Use it before public signup on a new desktop node. On a headless
+  node, provision privileged accounts through the operator-authenticated
+  `POST /auth/admin/users` endpoint. Production requires `OLYMPUS_ADMIN_KEY`.
+  Public registration does not accept HMAC approval headers.
 - **Shard-write authorization** — `POST /ingest/files` calls
   `api::shards::authorize_write` unconditionally (fail-closed): a `shard_id`
   absent or inactive in the `shards` registry is rejected `403`, and a shard

@@ -9,6 +9,7 @@ import WhoAmIChip from "./WhoAmIChip";
 import { useSkin } from "../skins/SkinContext";
 import { hasStoredAdminKey } from "../lib/storage";
 import { useReleaseChannel } from "../hooks/useReleaseChannel";
+import { isConfirmedAdmin, useWhoAmI } from "../hooks/useWhoAmI";
 
 // SkylineBackdrop is the biggest paint surface in the app (parallax,
 // per-cell window grid animations, neon-smiley drop-shadow stack). It
@@ -39,13 +40,20 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   // so a slow probe under-claims rather than mislabelling a preview build.
   const { info: releaseInfo, isPreview } = useReleaseChannel();
   // ⚠ Audit L-UI-5: client-side route gating is UX-only, not a security
-  // boundary. Hiding the USERS/SBTs nav entries before key entry
+  // boundary. Hiding the USERS/SBTs/GODMODE nav entries before key entry
   // is a convenience; a user who pastes an admin-scoped path directly into
   // the address bar will reach the page, and protection comes entirely from
   // the backend's per-route scope check (Axum middleware/auth.rs). Never
   // treat `canManageKeys` as authoritative — if you need to gate behaviour,
   // use the backend's response, not this flag.
   const canManageKeys = hasStoredAdminKey();
+  // GODMODE opens with the session key alone (GodmodePage never sends the
+  // operator recovery key), so it shows once the server has confirmed that
+  // key as admin — the same /auth/whoami answer behind WhoAmIChip. That key
+  // is restored from the OS keychain after a restart, which the in-memory
+  // operator key is not. Hidden while unknown, after the key is cleared or
+  // replaced, and when the server refuses it. Same L-UI-5 caveat as above.
+  const canOpenGodmode = isConfirmedAdmin(useWhoAmI("session"));
 
   return (
     <div
@@ -79,8 +87,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             maxWidth: "1100px",
             margin: "0 auto",
             display: "flex",
+            flexWrap: "wrap",
             justifyContent: "space-between",
             alignItems: "center",
+            gap: "0.75rem",
           }}
         >
           <Link
@@ -114,16 +124,33 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             </span>
           </Link>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "1.25rem" }}>
-            <nav style={{ display: "flex", gap: "1.5rem" }}>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              gap: "0.75rem 1.25rem",
+            }}
+          >
+            <nav
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: "0.5rem 1.5rem",
+              }}
+            >
               {[
                 { to: "/verify", label: "VERIFY" },
-                { to: "/commit", label: "COMMIT" },
                 { to: "/keys", label: "KEYS" },
                 ...(canManageKeys ? [{ to: "/admin/users", label: "USERS" }] : []),
                 ...(canManageKeys ? [{ to: "/credentials", label: "SBTs" }] : []),
+                ...(canOpenGodmode ? [{ to: "/admin/godmode", label: "GODMODE" }] : []),
               ].map(({ to, label }) => {
                 const active = location.pathname === to;
+                // GODMODE is outlined in the danger colour so an admin can
+                // spot it in the bar.
+                const godmode = to === "/admin/godmode";
                 return (
                   <Link
                     key={to}
@@ -132,9 +159,18 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                       fontSize: "0.62rem",
                       letterSpacing: "0.1em",
                       textDecoration: "none",
-                      color: active ? "var(--accent)" : "var(--fg-muted)",
+                      color: active
+                        ? "var(--accent)"
+                        : godmode
+                          ? "var(--danger)"
+                          : "var(--fg-muted)",
                       textShadow: active ? "var(--text-glow)" : "none",
                       transition: "all 0.15s",
+                      ...(godmode && {
+                        border: "1px solid currentColor",
+                        padding: "0.15rem 0.45rem",
+                        fontWeight: 700,
+                      }),
                     }}
                   >
                     {label}

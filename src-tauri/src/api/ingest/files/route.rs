@@ -8,6 +8,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::cpu::run_ingest_parse;
@@ -25,6 +26,11 @@ use crate::state::{self, AppState};
 // `canonicalize_declared_json`), so its committed bytes are the canonical form.
 
 const FILE_MAX_BYTES: usize = 100 * 1024 * 1024; // 100 MB
+
+// Reserve a slot before polling the multipart stream, not just before parsing.
+// The request body and any queued parse still retain the uploaded bytes.
+const MAX_CONCURRENT_BUFFERED_UPLOADS: usize = 2;
+static UPLOAD_SLOTS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_BUFFERED_UPLOADS);
 
 /// Largest upload declared JSON that is canonicalized. The canonicalizer holds
 /// the document as a `Vec<char>` (4 bytes per character), so the 100 MB file
@@ -208,7 +214,16 @@ pub(in crate::api::ingest) async fn ingest_file(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
     _rl: RateLimit,
+    multipart: Multipart,
+) -> Result<(StatusCode, Json<CommitResult>), ApiError> {
+    ingest_file_with_slots(state, auth, multipart, &UPLOAD_SLOTS).await
+}
+
+async fn ingest_file_with_slots(
+    state: AppState,
+    auth: AuthenticatedKey,
     mut multipart: Multipart,
+    slots: &'static Semaphore,
 ) -> Result<(StatusCode, Json<CommitResult>), ApiError> {
     if !auth.has_scope("write") && !auth.has_scope("ingest") && !auth.has_scope("admin") {
         return Err(err(
@@ -216,6 +231,12 @@ pub(in crate::api::ingest) async fn ingest_file(
             "API key lacks required scope (write, ingest, or admin).",
         ));
     }
+    let upload_slot = slots.try_acquire().map_err(|_| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "File upload capacity is full; retry shortly.",
+        )
+    })?;
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut file_declared_json = false;
     let mut shard_id = "files".to_owned();
@@ -522,8 +543,17 @@ pub(in crate::api::ingest) async fn ingest_file(
         None
     };
     let parse_hash = content_hash.clone();
+    // Keep the upload slot with the bytes even if the request times out
+    // while the blocking parser is still running.
     let prepared = run_ingest_parse(move || {
-        prepare_commitment(&bytes, parse_secret.as_deref(), granularity, &parse_hash)
+        let _upload_slot = upload_slot;
+        let upload_bytes = bytes;
+        prepare_commitment(
+            &upload_bytes,
+            parse_secret.as_deref(),
+            granularity,
+            &parse_hash,
+        )
     })
     .await?;
 
@@ -855,6 +885,63 @@ mod tests {
         Multipart::from_request(request, &())
             .await
             .expect("test multipart parses")
+    }
+
+    #[tokio::test]
+    async fn busy_upload_is_rejected_without_polling_its_body() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        static TEST_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let occupied = TEST_SLOTS.try_acquire().expect("fixture occupies the slot");
+        let polls = Arc::new(AtomicUsize::new(0));
+        let body_polls = Arc::clone(&polls);
+        let stream = futures_util::stream::once(async move {
+            body_polls.fetch_add(1, Ordering::Relaxed);
+            Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(b"unused"))
+        });
+        let request = Request::builder()
+            .header(CONTENT_TYPE, "multipart/form-data; boundary=olympus-test")
+            .body(Body::from_stream(stream))
+            .expect("test request builds");
+        let multipart = Multipart::from_request(request, &())
+            .await
+            .expect("test multipart headers parse");
+        let result = super::ingest_file_with_slots(
+            AppState::new(None),
+            ingest_key(),
+            multipart,
+            &TEST_SLOTS,
+        )
+        .await;
+        let (status, Json(body)) = match result {
+            Err(error) => error,
+            Ok(_) => panic!("busy upload must be refused"),
+        };
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["detail"],
+            "File upload capacity is full; retry shortly."
+        );
+        assert_eq!(polls.load(Ordering::Relaxed), 0);
+
+        drop(occupied);
+        let result = super::ingest_file_with_slots(
+            AppState::new(None),
+            ingest_key(),
+            multipart_file(b"\xff").await,
+            &TEST_SLOTS,
+        )
+        .await;
+        let (status, Json(body)) = match result {
+            Err(error) => error,
+            Ok(_) => panic!("the test has no database"),
+        };
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["detail"], "Database unavailable.");
+        assert_eq!(TEST_SLOTS.available_permits(), 1);
     }
 
     #[tokio::test]

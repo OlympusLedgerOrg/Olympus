@@ -49,9 +49,16 @@ export default defineConfig(({ mode }) => {
         "/v1": apiTarget,
         "/zk": apiTarget,
         "/redaction": apiTarget,
-        "/admin": apiTarget,
+        "/admin": {
+          target: apiTarget,
+          // A page, not an API route: let a reload reach the app.
+          bypass: (req) => (req.url?.split("?")[0] === "/admin/godmode" ? "/index.html" : null),
+        },
         "/api": apiTarget,
         "/credentials": apiTarget,
+        "/anchors": apiTarget,
+        "/monitor": apiTarget,
+        "/federation": apiTarget,
       },
     },
   };

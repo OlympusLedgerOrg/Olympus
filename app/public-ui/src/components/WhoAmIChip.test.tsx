@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render as rtlRender, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/api", () => ({
@@ -7,6 +8,8 @@ vi.mock("../lib/api", () => ({
 vi.mock("../lib/storage", () => ({
   getStoredAdminKey: vi.fn(),
   getStoredApiKey: vi.fn(),
+  getSessionKeysVersion: () => 0,
+  subscribeSessionKeys: () => () => {},
 }));
 
 import { apiFetch } from "../lib/api";
@@ -14,6 +17,11 @@ import { getStoredAdminKey, getStoredApiKey } from "../lib/storage";
 import WhoAmIChip from "./WhoAmIChip";
 
 const mockedApiFetch = vi.mocked(apiFetch);
+
+// The chip reads the shared /auth/whoami query, so it needs a client.
+function render(ui: React.ReactElement) {
+  return rtlRender(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>);
+}
 const mockedGetStoredAdminKey = vi.mocked(getStoredAdminKey);
 const mockedGetStoredApiKey = vi.mocked(getStoredApiKey);
 

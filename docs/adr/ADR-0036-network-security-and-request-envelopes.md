@@ -23,6 +23,9 @@ The current backend already has important local-hardening controls:
   rebinding risk;
 - CORS allows fixed Tauri origins plus exact `CORS_ORIGINS` entries and ignores
   wildcard entries;
+- `refuse_cross_site` rejects browser requests whose `Sec-Fetch-Site` names
+  another site or local port, unless their `Origin` is one CORS allows (main
+  listener only; the Tor-facing listener is public);
 - `db::patch_pg_conf` forces embedded PostgreSQL to `listen_addresses =
   '127.0.0.1'`;
 - shared auth extractors reject expired/revoked API keys and ignore
