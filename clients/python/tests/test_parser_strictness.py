@@ -311,3 +311,27 @@ def test_superseded_bundle_clean_bytes_still_unanchored_by_name():
     verdict = verify_bundle(bundle, b"\x00" * 64, openssl="/nonexistent/openssl")
     assert verdict.verdict == "UNANCHORED"
     assert verdict.reason == "superseded_schema_v8"
+
+
+@pytest.mark.parametrize("bad", ["zz" * 32, "ab" * 31, None])
+def test_shard_root_verifiers_validate_unused_upper_siblings(bad):
+    # Only the leaf-side 192 siblings are folded, but the other 64 must still
+    # be 32-byte hashes, as in the Rust and JS verifiers (audit V9-L1).
+    sp = VECTORS["shard_scoped_proof"]
+    shard_a = bytes.fromhex(sp["shard_a_root"])
+    existence = copy.deepcopy(sp["existence_proof"])
+    nonexistence = copy.deepcopy(sp["nonexistence_proof"])
+    existence["siblings"][255] = bad
+    nonexistence["siblings"][200] = bad
+    assert (
+        smt.verify_existence_against_shard_root(
+            existence, sp["existence_shard_id"], shard_a
+        )
+        is False
+    )
+    assert (
+        smt.verify_nonexistence_against_shard_root(
+            nonexistence, sp["nonexistence_shard_id"], shard_a
+        )
+        is False
+    )
