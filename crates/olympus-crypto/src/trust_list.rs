@@ -9,7 +9,7 @@
 //! module (feature `trust-list-wire`), and SLH-DSA approval signatures are
 //! `trust_approval`. The desktop runtime consumes [`TrustRole`] for
 //! role-scoped trusted-issuer resolution (`src-tauri`'s
-//! `api::trusted_issuers`) and persists, reconciles and resolves accepted
+//! `api::credentials::pq`) and persists, reconciles and resolves accepted
 //! transition chains (`src-tauri`'s `trust` module, ADR §3/§4/§6/§9).
 //!
 //! ## Why the encoders live here
