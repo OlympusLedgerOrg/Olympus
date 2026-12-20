@@ -7,8 +7,7 @@
 //! parity with the Python and JavaScript implementations.
 //!
 //! Rules:
-//! - NFC normalization on all string keys and values, with the Unicode 17
-//!   tables (`CANONICAL_UNICODE_VERSION`)
+//! - NFC normalization on all string keys and values
 //! - object keys sorted by UTF-16 code-unit order (RFC 8785 §3.2.3)
 //! - compact separators, no insignificant whitespace
 //! - non-ASCII emitted as raw UTF-8
@@ -20,28 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use unicode_normalization::{UnicodeNormalization, UNICODE_VERSION};
-
-/// Unicode version whose NFC tables this encoder applies.
-///
-/// NFC is only stable for characters assigned in both versions: a combining
-/// mark that a newer version assigns (U+05C8 and U+05C9 in Unicode 18, say)
-/// gets a nonzero combining class, so `"a\u05c8\u0301"` reorders and composes
-/// under 18 but not under 17. Every build of this encoder (the ingest route,
-/// the RISC Zero guest, the browser WASM) must therefore link the same tables,
-/// or one JSON file has two content hashes.
-pub const CANONICAL_UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0);
-
-// Enforced at compile time, as in `olympus-manifest`'s `content::canon`: a
-// lockfile that resolves `unicode-normalization` to another Unicode version
-// fails to build instead of silently changing canonical bytes. Moving the
-// version is a canonical-JSON format change, never a dependency bump.
-const _: () = assert!(
-    UNICODE_VERSION.0 == CANONICAL_UNICODE_VERSION.0
-        && UNICODE_VERSION.1 == CANONICAL_UNICODE_VERSION.1
-        && UNICODE_VERSION.2 == CANONICAL_UNICODE_VERSION.2,
-    "unicode-normalization implements a different Unicode version than canonical JSON pins"
-);
+use unicode_normalization::UnicodeNormalization;
 
 /// Maximum nesting depth. Must equal the other canonicalizers — PyO3
 /// `src/canonical.rs` and `verifiers/javascript` are both 64 — so a document one
@@ -538,6 +516,35 @@ fn format_scientific(digits: &str, adjusted_exponent: i64) -> String {
     let exp_sign = if adjusted_exponent >= 0 { "+" } else { "" };
     format!("{mantissa}e{exp_sign}{adjusted_exponent}")
 }
+
+// ── Unicode version pin ──────────────────────────────────────────────────────
+//
+// Kept below every function on purpose: the RISC Zero guest embeds this
+// file's panic locations (line numbers) in its pinned ELF, so text added above
+// the encoder would move its ImageID.
+
+use unicode_normalization::UNICODE_VERSION;
+
+/// Unicode version whose NFC tables this encoder applies.
+///
+/// NFC is only stable for characters assigned in both versions: a combining
+/// mark that a newer version assigns (U+05C8 and U+05C9 in Unicode 18, say)
+/// gets a nonzero combining class, so `"a\u05c8\u0301"` reorders and composes
+/// under 18 but not under 17. Every build of this encoder (the ingest route,
+/// the RISC Zero guest, the browser WASM) must therefore link the same tables,
+/// or one JSON file has two content hashes.
+pub const CANONICAL_UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0);
+
+// Enforced at compile time, as in `olympus-manifest`'s `content::canon`: a
+// lockfile that resolves `unicode-normalization` to another Unicode version
+// fails to build instead of silently changing canonical bytes. Moving the
+// version is a canonical-JSON format change, never a dependency bump.
+const _: () = assert!(
+    UNICODE_VERSION.0 == CANONICAL_UNICODE_VERSION.0
+        && UNICODE_VERSION.1 == CANONICAL_UNICODE_VERSION.1
+        && UNICODE_VERSION.2 == CANONICAL_UNICODE_VERSION.2,
+    "unicode-normalization implements a different Unicode version than canonical JSON pins"
+);
 
 #[cfg(test)]
 mod tests {
