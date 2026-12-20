@@ -146,11 +146,13 @@ node verifiers/test_vectors/checkpoint_v6_differential/generate_raw_corpus.js [o
 
 ## Follow-ups (not in the corpus PR)
 
-- Python and Rust Layer A harnesses over this same manifest, and a Rust
-  Layer C harness, to make the lock three-runtime in CI. The Python
-  verifier has merged (#2090) and its CI leg already sets
-  `OLYMPUS_TEST_OPENSSL` on Ubuntu 26.04 / OpenSSL 3.5, but no harness
-  consumes this manifest yet, so the three-runtime CI lock is not active.
+- A Rust Layer C harness. Layer A is three-runtime in CI: the
+  `checkpoint-differential` job in `ci.yml` generates the corpus once, runs
+  the JS leg (which asserts the pinned hashes), then
+  `verifiers/rust/tests/checkpoint_v6_differential.rs` and
+  `clients/python/tests/test_checkpoint_v6_differential.py` on the same
+  files. Both read `OLYMPUS_DIFFERENTIAL_CORPUS_DIR` and skip without it
+  (Python also needs `OLYMPUS_TEST_OPENSSL`, OpenSSL 3.5+).
 - Add P8/N31/N32 when #2092 and the ADR-0041 amendment land; replace the
   P5 substitute with a producer-captured bundle; generate a matched
   receipt+evidence pair for a CLI-level P6.

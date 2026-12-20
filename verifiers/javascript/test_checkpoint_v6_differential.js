@@ -11,8 +11,10 @@
 // "pending-js-fix" encode the behaviour expected after the parallel JS
 // fixes PR (duplicate-JSON-key rejection, integer width); they are skipped
 // with a loud report -- never silently -- and must flip to "locked" when
-// that PR merges. Layer C is Rust-only and the Python/Rust Layer A
-// harnesses are follow-ups; see the corpus README.
+// that PR merges. Layer C is Rust-only. The Rust and Python Layer A legs are
+// verifiers/rust/tests/checkpoint_v6_differential.rs and
+// clients/python/tests/test_checkpoint_v6_differential.py; CI's
+// checkpoint-differential job runs all three on one generated corpus.
 //
 // Set OLYMPUS_DIFFERENTIAL_CORPUS_DIR to a pre-generated directory
 // (corpus_a.json + corpus_raw/) to skip regeneration; hashes still assert.
