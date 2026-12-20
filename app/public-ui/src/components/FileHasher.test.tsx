@@ -168,17 +168,22 @@ describe("<FileHasher>", () => {
     expect(screen.getByText((text) => /2\.0 MB/.test(text))).toBeInTheDocument();
   });
 
-  it("Enter and Space on the drop region trigger the hidden file input click", () => {
+  it("Enter on the drop region opens the chooser once; repeats are ignored while it is open", () => {
     render(<FileHasher onHash={vi.fn()} onProgress={vi.fn()} />);
     const region = screen.getByRole("button");
     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
     const clickSpy = vi.spyOn(input, "click");
     fireEvent.keyDown(region, { key: "Enter" });
-    // The keyDown handler + browser default Enter-on-button-role-element
-    // both fire .click(), so each key press registers twice — verify the
-    // pipeline triggers, not the exact count.
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    // QA7: a second activation while the native chooser is open queued
+    // another chooser behind it. The guard must swallow repeats...
     fireEvent.keyDown(region, { key: " " });
-    expect(clickSpy).toHaveBeenCalled();
-    expect(clickSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(region);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    // ...until the chooser closes and window focus returns (cancel path),
+    // after which opening works again.
+    fireEvent.focus(window);
+    fireEvent.click(region);
+    expect(clickSpy).toHaveBeenCalledTimes(2);
   });
 });

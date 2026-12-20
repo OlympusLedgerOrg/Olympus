@@ -43,6 +43,24 @@ export default function IngestPage() {
   const [keySaved, setKeySaved] = useState(false);
   const [dragDropHint, setDragDropHint] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // One picker at a time across both entry points (drop-zone HTML input
+  // and the native OPEN FILE dialog): a second click while a chooser is
+  // open queues another behind it (QA7 stray-chooser friction). Set
+  // synchronously on open; cleared on selection, on native-dialog
+  // completion, and when window focus returns after a cancel.
+  const pickerOpenRef = useRef(false);
+  useEffect(() => {
+    const onFocus = () => {
+      pickerOpenRef.current = false;
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+  const browseFiles = useCallback(() => {
+    if (pickerOpenRef.current) return;
+    pickerOpenRef.current = true;
+    inputRef.current?.click();
+  }, []);
   const keySavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Validate the *normalized* key so a pasted key with leading/trailing
   // whitespace isn't falsely flagged as invalid by the UI gating — save/commit
@@ -130,6 +148,7 @@ export default function IngestPage() {
 
   const onPick = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
+      pickerOpenRef.current = false;
       const f = e.target.files?.[0];
       if (f) void processFile(f);
     },
@@ -144,9 +163,11 @@ export default function IngestPage() {
   /// (browser dev mode).
   const pickViaNativeDialog = useCallback(async () => {
     if (!isTauri()) {
-      inputRef.current?.click();
+      browseFiles();
       return;
     }
+    if (pickerOpenRef.current) return;
+    pickerOpenRef.current = true;
     try {
       const picked = await tauriInvoke<{
         name: string;
@@ -159,8 +180,10 @@ export default function IngestPage() {
     } catch (e) {
       setError(`open file failed: ${String(e)}`);
       setStage("error");
+    } finally {
+      pickerOpenRef.current = false;
     }
-  }, [processFile]);
+  }, [browseFiles, processFile]);
 
   async function commit() {
     if (!file || !hash || !apiKey.trim()) return;
@@ -238,6 +261,7 @@ export default function IngestPage() {
         onDrop={onDrop}
         inputRef={inputRef}
         onPick={onPick}
+        onBrowse={browseFiles}
         onOpenNative={pickViaNativeDialog}
         dragDropHint={dragDropHint}
       />

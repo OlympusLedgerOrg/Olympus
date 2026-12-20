@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -38,6 +39,25 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
   // Set when the file declares JSON that ingest would refuse to canonicalize.
   const [refusal, setRefusal] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // One chooser at a time: the hidden input lives inside the clickable
+  // drop zone, so its synthetic click bubbles back into the zone's
+  // onClick, and a second zone click while the native chooser is open
+  // queues another one behind it (QA7: stray chooser swallowed typing).
+  // The guard is set synchronously on open and cleared when the chooser
+  // closes — change on selection, window focus returning on cancel.
+  const chooserOpenRef = useRef(false);
+  const openChooser = useCallback(() => {
+    if (chooserOpenRef.current) return;
+    chooserOpenRef.current = true;
+    inputRef.current?.click();
+  }, []);
+  useEffect(() => {
+    const onFocus = () => {
+      chooserOpenRef.current = false;
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
 
   const processFile = useCallback(
     async (file: File) => {
@@ -80,6 +100,7 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
 
   const handleChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
+      chooserOpenRef.current = false;
       const file = event.target.files?.[0];
       if (file) void processFile(file);
     },
@@ -94,13 +115,13 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={handleDrop}
-      onClick={() => inputRef.current?.click()}
+      onClick={openChooser}
       role="button"
       tabIndex={0}
       onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          inputRef.current?.click();
+          openChooser();
         }
       }}
       style={{
@@ -119,6 +140,7 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
         type="file"
         style={{ display: "none" }}
         onChange={handleChange}
+        onClick={(event) => event.stopPropagation()}
         aria-label="Select file for BLAKE3 WASM hashing"
       />
       {hashing ? (
