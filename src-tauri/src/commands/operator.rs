@@ -54,6 +54,51 @@ fn native_dialog_helper_error() -> Option<String> {
     None
 }
 
+/// True when the effective locale names a UTF-8 encoding. Precedence
+/// follows POSIX: `LC_ALL` wins over `LC_CTYPE`, which wins over `LANG`;
+/// the first non-empty value decides, and none set means the POSIX/C
+/// locale, which is not UTF-8.
+fn locale_is_utf8(lc_all: Option<&str>, lc_ctype: Option<&str>, lang: Option<&str>) -> bool {
+    let effective = [lc_all, lc_ctype, lang]
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty());
+    effective.is_some_and(|value| {
+        let lower = value.to_ascii_lowercase();
+        lower.contains("utf-8") || lower.contains("utf8")
+    })
+}
+
+/// On Linux the native dialog is zenity/kdialog, which exits non-zero
+/// when an argument is not encodable in the locale charset (QA7: the
+/// em-dash title under the POSIX locale). The dialog plugin reports
+/// that failure through the same `false` as a user pressing Cancel, so
+/// the only honest distinction is a preflight: the title and buttons
+/// are ASCII-only, leaving a non-ASCII account email as the one
+/// argument that can still trip the helper. Refuse by name instead of
+/// letting the UI claim setup was cancelled.
+#[cfg(target_os = "linux")]
+fn native_dialog_locale_error(email: &str) -> Option<String> {
+    if email.is_ascii() {
+        return None;
+    }
+    let lc_all = std::env::var("LC_ALL").ok();
+    let lc_ctype = std::env::var("LC_CTYPE").ok();
+    let lang = std::env::var("LANG").ok();
+    (!locale_is_utf8(lc_all.as_deref(), lc_ctype.as_deref(), lang.as_deref())).then(|| {
+        "first-operator setup cannot open its native confirmation dialog: the account email \
+         contains non-ASCII characters and the system locale is not UTF-8, so zenity/kdialog \
+         would fail before showing it. Set a UTF-8 locale (for example LANG=C.UTF-8), then \
+         retry; setup was not cancelled by you and no account or keys were created"
+            .to_owned()
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_dialog_locale_error(_email: &str) -> Option<String> {
+    None
+}
+
 #[tauri::command]
 pub(crate) async fn create_first_operator(
     app: tauri::AppHandle,
@@ -65,6 +110,9 @@ pub(crate) async fn create_first_operator(
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
     if let Some(error) = native_dialog_helper_error() {
+        return Err(error);
+    }
+    if let Some(error) = native_dialog_locale_error(&email) {
         return Err(error);
     }
     let pool = pool_state
@@ -85,7 +133,7 @@ pub(crate) async fn create_first_operator(
              This is a one-time setup: once any account exists, this path \
              closes permanently."
         ))
-        .title("Olympus — first operator setup")
+        .title("Olympus - first operator setup")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Create operator".to_owned(),
@@ -132,4 +180,33 @@ pub(crate) async fn create_first_operator(
         checkpoint_key_id,
         checkpoint_production_enabled: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::locale_is_utf8;
+
+    #[test]
+    fn posix_locale_is_not_utf8() {
+        assert!(!locale_is_utf8(None, None, None));
+        assert!(!locale_is_utf8(Some(""), Some(""), Some("")));
+        assert!(!locale_is_utf8(None, None, Some("C")));
+        assert!(!locale_is_utf8(None, None, Some("POSIX")));
+        assert!(!locale_is_utf8(None, None, Some("en_US")));
+    }
+
+    #[test]
+    fn utf8_locale_spellings_are_recognised() {
+        assert!(locale_is_utf8(None, None, Some("C.UTF-8")));
+        assert!(locale_is_utf8(None, None, Some("en_US.utf8")));
+        assert!(locale_is_utf8(None, Some("en_GB.UTF-8"), Some("C")));
+    }
+
+    #[test]
+    fn lc_all_wins_over_lang() {
+        // A non-UTF-8 LC_ALL overrides a UTF-8 LANG: the helper would
+        // still fail, so the preflight must not be fooled by LANG.
+        assert!(!locale_is_utf8(Some("C"), None, Some("C.UTF-8")));
+        assert!(locale_is_utf8(Some("C.UTF-8"), None, Some("C")));
+    }
 }

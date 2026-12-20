@@ -215,14 +215,18 @@ fn verify_trusted_os_symlink(path: &Path) -> Result<()> {
     let link_metadata =
         std::fs::symlink_metadata(path).map_err(|error| Error::ReadFileError(error.to_string()))?;
     if !link_metadata.file_type().is_symlink() || link_metadata.uid() != 0 {
-        return Err(Error::InvalidPgPackage);
+        return Err(Error::UnsafePgDirectory(
+            "an ancestor of the database directory is a symlink not owned by root",
+        ));
     }
     let resolved =
         std::fs::canonicalize(path).map_err(|error| Error::ReadFileError(error.to_string()))?;
     let resolved_metadata =
         std::fs::metadata(&resolved).map_err(|error| Error::ReadFileError(error.to_string()))?;
     if !resolved_metadata.is_dir() || resolved_metadata.uid() != 0 {
-        return Err(Error::InvalidPgPackage);
+        return Err(Error::UnsafePgDirectory(
+            "an ancestor symlink of the database directory does not resolve to a root-owned directory",
+        ));
     }
     Ok(())
 }
@@ -290,16 +294,22 @@ fn validate_directory_handle(handle: &File, private: bool, target: bool) -> Resu
         .metadata()
         .map_err(|error| Error::ReadFileError(error.to_string()))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(Error::InvalidPgPackage);
+        return Err(Error::UnsafePgDirectory(
+            "the database directory or one of its ancestors is a symlink or not a directory",
+        ));
     }
     let euid = unsafe { libc::geteuid() };
     if metadata.uid() != euid && metadata.uid() != 0 {
-        return Err(Error::InvalidPgPackage);
+        return Err(Error::UnsafePgDirectory(
+            "the database directory or one of its ancestors is owned by another account",
+        ));
     }
     let mode = metadata.permissions().mode();
     if private {
         if metadata.uid() != euid {
-            return Err(Error::InvalidPgPackage);
+            return Err(Error::UnsafePgDirectory(
+                "the database directory is owned by another account",
+            ));
         }
         // Strip group and other access, keep the owner bits as found, and
         // guarantee the owner can still traverse. Hardening must only ever
@@ -338,7 +348,11 @@ fn validate_directory_handle(handle: &File, private: bool, target: bool) -> Resu
         // other accounts and are acceptable ancestors, but never targets.
         let sticky_root = metadata.uid() == 0 && mode & 0o1000 != 0 && !target;
         if !sticky_root {
-            return Err(Error::InvalidPgPackage);
+            return Err(Error::UnsafePgDirectory(
+                "an ancestor of the database directory is group- or other-writable; \
+                 remove group/other write permission from the app-data directory \
+                 ancestors (for example chmod 755) and retry",
+            ));
         }
     }
     Ok(())
@@ -353,7 +367,9 @@ fn validate_directory_handle(handle: &File, private: bool, _target: bool) -> Res
         .metadata()
         .map_err(|error| Error::ReadFileError(error.to_string()))?;
     if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(Error::InvalidPgPackage);
+        return Err(Error::UnsafePgDirectory(
+            "the database directory or one of its ancestors is a reparse point or not a directory",
+        ));
     }
     if private {
         converge_windows_directory_on_private(handle)?;
@@ -3416,7 +3432,29 @@ mod tests {
         let target = link.join("data");
         assert!(matches!(
             ensure_private_directory(&target),
-            Err(Error::InvalidPgPackage)
+            Err(Error::UnsafePgDirectory(reason)) if reason.contains("symlink not owned by root")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_group_writable_ancestor_is_refused_by_name() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // QA7: an umask-0007 home made every ancestor group-writable and
+        // embedded PostgreSQL refused to start with no named cause. The
+        // refusal must name the permissions problem, not read as a
+        // corrupt package.
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("base");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let target = base.join("data");
+        assert!(matches!(
+            ensure_private_directory(&target),
+            Err(Error::UnsafePgDirectory(reason))
+                if reason.contains("group- or other-writable")
         ));
     }
 

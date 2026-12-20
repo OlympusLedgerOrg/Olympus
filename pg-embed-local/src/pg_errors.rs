@@ -19,6 +19,16 @@ pub enum Error {
     #[error("Invalid PostgreSQL binaries download URL.")]
     InvalidPgUrl,
 
+    /// A database/cache directory or one of its ancestors failed the
+    /// private-directory validation (group/other-writable ancestor,
+    /// unexpected owner, symlink). The reason is a fixed string chosen
+    /// by the validation site: it never contains a path, so callers may
+    /// surface it to the operator verbatim. Distinct from
+    /// [`Error::InvalidPgPackage`], which this used to be reported as,
+    /// so a permissions problem is not misread as a corrupt download.
+    #[error("Unsafe PostgreSQL directory: {0}")]
+    UnsafePgDirectory(&'static str),
+
     /// The downloaded file is not a valid PostgreSQL binaries package.
     ///
     /// Raised when the ZIP archive cannot be opened or does not contain the
