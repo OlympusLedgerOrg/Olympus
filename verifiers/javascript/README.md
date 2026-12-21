@@ -67,7 +67,7 @@ the inclusion evidence under a pinned key removes the need to trust the node.
 - ✅ Inclusion proof verification
 - ✅ REST client for the node's ingest and record routes
 - ✅ Works in Node.js and browsers
-- ✅ Zero dependencies (uses Web Crypto API)
+- ✅ Three runtime dependencies: `@noble/hashes`, `@noble/curves` and `@noble/post-quantum` (SLH-DSA, pinned to an exact version; self-audited by its author, not independently audited)
 
 ## API Reference
 
