@@ -767,7 +767,7 @@ impl Segmenter for PdfTextRunSegmenter {
         // would be ~2^32 comparisons on a PDF built entirely of content objects —
         // reachable *after* the cap check has already passed.
         let by_id: BTreeMap<u32, &ContentObj> = objs.iter().map(|co| (co.obj_id, co)).collect();
-        // Enforce the segment cap on the cheap COUNT before any Poseidon leaf
+        // Enforce the segment cap on the cheap COUNT before any BLAKE3 leaf
         // work, so a crafted PDF can't force millions of hash computations before
         // validation rejects it. The count is now words plus one container leaf
         // per object, since the leaf set is a partition of the artifact.

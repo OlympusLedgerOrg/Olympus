@@ -27,7 +27,7 @@
 //! SCT) — not implemented here; see ADR-0021's "Known limitation".
 //!
 //! The record's own `snapshot_index`/`snapshot_size` (frozen at ingest,
-//! migration 0029) place it in its shard's Poseidon ledger-snapshot tree;
+//! migration 0029) place it in its shard's depth-32 BLAKE3 snapshot tree;
 //! the first `own_checkpoints` row for that shard whose `tree_size` is at
 //! least `snapshot_size` is the first published, signed checkpoint that
 //! could possibly cover it (the tree is append-only, so no earlier
