@@ -28,7 +28,9 @@ use olympus_crypto::checkpoint_pq::CheckpointPqSignature;
 use olympus_crypto::checkpoint_v6::{verify_record, CheckpointV6};
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 use olympus_crypto::snapshot_tree::{leaf_hash, Hash32, SNAPSHOT_DEPTH};
-use olympus_tauri_lib::anchoring::own_checkpoint::{build_and_persist_for_shard, OwnCheckpointRow};
+use olympus_tauri_lib::anchoring::own_checkpoint::{
+    build_and_persist_for_shard, load_signed_prefix, OwnCheckpointRow,
+};
 use reqwest::multipart::{Form, Part};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -416,6 +418,17 @@ async fn proof_serves_an_independently_verifiable_witness() {
     let content_hash = first["content_hash"].as_str().unwrap().to_owned();
     let row = checkpoint_shard(&pool, &shard).await;
     assert_eq!(row.tree_size, 2);
+    // The shard keeps growing after its latest signed checkpoint. The loader
+    // must not stage the unsigned tail in memory and the served witness must
+    // still fold to the older signed size-2 root.
+    ingest_file(h, &shard, &common::unique_id("monitor-unsigned-tail")).await;
+    let prefix = load_signed_prefix(&pool, &shard, row.tree_size)
+        .await
+        .expect("load signed prefix");
+    assert_eq!(
+        prefix.iter().map(|r| r.snapshot_index).collect::<Vec<_>>(),
+        vec![0, 1],
+    );
     // A planted huge row must not shadow the signed checkpoint (PR-6).
     insert_checkpoint(&pool, &shard, 1_000_000, 1_700_000_999).await;
 

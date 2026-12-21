@@ -806,7 +806,7 @@ mod tests {
     }
 
     fn hash() -> String {
-        std::iter::repeat('a').take(64).collect()
+        "a".repeat(64)
     }
 
     fn nonce() -> String {
@@ -903,9 +903,7 @@ mod tests {
             Err(ChallengeRequestError::InvalidNonce)
         );
         // The error text promises ASCII; a multi-byte nonce must not pass.
-        let mut unicode = std::iter::repeat('0')
-            .take(MIN_NONCE_BYTES - 1)
-            .collect::<String>();
+        let mut unicode = "0".repeat(MIN_NONCE_BYTES - 1);
         unicode.push(char::from_u32(0xE9).expect("valid test character"));
         assert_eq!(
             parse_challenge_request(&req(CHALLENGE_VERSION, &hash, "files", &unicode)),

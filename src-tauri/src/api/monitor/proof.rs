@@ -93,7 +93,9 @@ pub(crate) async fn load_existence_witness(
                 StatusCode::NOT_FOUND,
                 "content_hash is not present in the ledger.",
             ),
-            EvidenceError::Pending(detail) => err(StatusCode::SERVICE_UNAVAILABLE, detail),
+            EvidenceError::Pending(detail) | EvidenceError::Busy(detail) => {
+                err(StatusCode::SERVICE_UNAVAILABLE, detail)
+            }
             EvidenceError::Invalid(detail) => {
                 tracing::error!(content_hash = %content_hash, "monitor: get_proof: {detail}");
                 err(
