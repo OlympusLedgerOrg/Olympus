@@ -121,3 +121,84 @@ pub(crate) async fn load_existence_witness(
         anchoring: "unanchored",
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The offline `verify-record` parsers (`verifiers/javascript/verify_record.js`,
+    /// `verifiers/rust/src/record_evidence.rs`) accept exactly these keys and
+    /// refuse anything else, so a field added, renamed or dropped here must
+    /// land in both of them in the same change.
+    #[test]
+    fn evidence_keys_match_the_offline_verifiers() {
+        let response = MonitorProofResponse {
+            content_hash: String::new(),
+            proof_id: String::new(),
+            shard_id: String::new(),
+            original_root: String::new(),
+            record_leaf: String::new(),
+            record_index: String::new(),
+            record_siblings: Vec::new(),
+            record_bits: Vec::new(),
+            checkpoint: CheckpointEvidence {
+                checkpoint_id: String::new(),
+                format_version: String::new(),
+                shard_id: String::new(),
+                snapshot_root: String::new(),
+                size: String::new(),
+                signed_at_unix: String::new(),
+                prior_root: String::new(),
+                blake3_smt_root: String::new(),
+                pq_suite: "",
+                key_id_hex: String::new(),
+                signature_hex: String::new(),
+            },
+            server_reports_valid: false,
+            anchoring: "unanchored",
+        };
+        let value = serde_json::to_value(&response).unwrap();
+        let keys = |v: &serde_json::Value| {
+            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+            k.sort();
+            k
+        };
+        assert_eq!(
+            keys(&value),
+            [
+                "anchoring",
+                "checkpoint",
+                "contentHash",
+                "originalRoot",
+                "proofId",
+                "recordBits",
+                "recordIndex",
+                "recordLeaf",
+                "recordSiblings",
+                "serverReportsValid",
+                "shardId",
+            ]
+        );
+        assert_eq!(
+            keys(&value["checkpoint"]),
+            [
+                "blake3SmtRoot",
+                "checkpointId",
+                "formatVersion",
+                "keyIdHex",
+                "pqSuite",
+                "priorRoot",
+                "shardId",
+                "signatureHex",
+                "signedAtUnix",
+                "size",
+                "snapshotRoot",
+            ]
+        );
+        assert_eq!(
+            crate::anchoring::own_checkpoint::FORMAT_VERSION,
+            3,
+            "the offline verifiers accept formatVersion \"3\" only"
+        );
+    }
+}

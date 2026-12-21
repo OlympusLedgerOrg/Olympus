@@ -24,6 +24,15 @@
  * is malformed, of another schema version, or the arguments are wrong
  * (including a malformed or empty witness pin file: fail closed).
  *
+ *   node verify.js verify-record --evidence <evidence.json> \
+ *       --pq-public-key <128 hex> [--document <file>] \
+ *       [--checkpoint <size>:<64 hex>]
+ *
+ * checks one record's existence evidence (the body of
+ * GET /monitor/proof/{content_hash}); see verify_record.js. Exit 0:
+ * INCLUDED_AS_OF, naming the checkpoint it holds under. Exit 1: INVALID.
+ * Exit 2: malformed evidence or arguments.
+ *
  * A checkpoint carries one signature, SLH-DSA-SHA2-256s over the
  * statement, append-transition and SMT-root digests. Schema v9 is v8
  * minus the `ed25519` block (ADR-0048 step 5 item 2): an optional
@@ -904,9 +913,72 @@ function readBoundedUtf8(path, limit) {
 
 function usage(msg) {
   console.error(
-    `${msg}\nusage: node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128 lowercase hex> [--anchor <size>:<64 lowercase hex>] [--witness-pin <witnesses.json>] [--require-witness]`,
+    `${msg}\nusage: node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128 lowercase hex> [--anchor <size>:<64 lowercase hex>] [--witness-pin <witnesses.json>] [--require-witness]` +
+      `\n       node verify.js verify-record --evidence <evidence.json> --pq-public-key <128 lowercase hex> [--document <file>] [--checkpoint <size>:<64 lowercase hex>]`,
   );
   process.exit(2);
+}
+
+/**
+ * `verify-record`: one record's existence evidence (the body of
+ * GET /monitor/proof/{content_hash}); see verify_record.js. Exits 0 for
+ * INCLUDED_AS_OF, 1 for INVALID, 2 for malformed input or usage.
+ */
+function mainVerifyRecord(argv) {
+  const record = require("./verify_record.js");
+  let evidencePath = null;
+  let key = null;
+  let documentPath = null;
+  let checkpoint = null;
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i] === "--evidence") evidencePath = argv[++i];
+    else if (argv[i] === "--pq-public-key") key = argv[++i];
+    else if (argv[i] === "--document") documentPath = argv[++i];
+    else if (argv[i] === "--checkpoint") checkpoint = argv[++i];
+    else usage(`unknown argument: ${argv[i]}`);
+  }
+  if (!evidencePath) usage("missing --evidence");
+  if (typeof key !== "string" || !/^[0-9a-f]{128}$/.test(key)) {
+    usage("--pq-public-key must be 128 lowercase hexadecimal characters");
+  }
+  let checkpointPin = null;
+  if (checkpoint !== null) {
+    checkpointPin = record.parseCheckpointPin(checkpoint);
+    if (!checkpointPin) usage("--checkpoint must be <size>:<64 lowercase hex>");
+  }
+  let evidence;
+  try {
+    // 1 MiB, the Rust CLI's MAX_EVIDENCE_BYTES.
+    evidence = parseBundleJson(readBoundedUtf8(evidencePath, 1024 * 1024));
+  } catch (e) {
+    console.error(`MALFORMED: cannot read evidence ${evidencePath}: ${e.message}`);
+    process.exit(2);
+  }
+  let document = null;
+  if (documentPath !== null) {
+    try {
+      document = new Uint8Array(fs.readFileSync(documentPath));
+    } catch (e) {
+      usage(`cannot read document ${documentPath}: ${e.message}`);
+    }
+  }
+  try {
+    const result = record.verifyRecordEvidence(evidence, Uint8Array.from(Buffer.from(key, "hex")), {
+      document,
+      checkpointPin,
+    });
+    for (const line of result.lines) console.log(line);
+  } catch (e) {
+    if (e instanceof record.RecordMalformed) {
+      console.error(`MALFORMED: ${e.message}`);
+      process.exit(2);
+    }
+    if (e instanceof record.RecordInvalid) {
+      console.error(`INVALID ${e.message}`);
+      process.exit(1);
+    }
+    throw e;
+  }
 }
 
 /**
@@ -937,6 +1009,7 @@ function readWitnessPin(path) {
 }
 
 function main(argv) {
+  if (argv[0] === "verify-record") return mainVerifyRecord(argv);
   if (argv[0] !== "verify-checkpoint") usage(`unknown subcommand: ${argv[0] || "(none)"}`);
   let bundlePath = null;
   let key = null;
