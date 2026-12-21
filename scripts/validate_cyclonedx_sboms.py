@@ -20,6 +20,7 @@ PYTHON_LICENSES = {
     "CC0-1.0 OR Apache-2.0",
     "MIT",
     "MPL-2.0",
+    "PSF-2.0",  # typing-extensions on the Python 3.9 leg
 }
 
 

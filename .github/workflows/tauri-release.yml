@@ -542,7 +542,7 @@ jobs:
           set -euo pipefail
           mkdir -p sbom
 
-          cargo cyclonedx --format json --manifest-path src-tauri/Cargo.toml
+          cargo cyclonedx --format json --target all --manifest-path src-tauri/Cargo.toml
           mv src-tauri/olympus-desktop.cdx.json sbom/olympus-desktop.cdx.json
 
           pnpm --dir app/public-ui sbom --sbom-format cyclonedx --lockfile-only > sbom/public-ui.cdx.json

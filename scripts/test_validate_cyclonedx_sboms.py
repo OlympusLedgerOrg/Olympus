@@ -37,6 +37,20 @@ class ValidateCycloneDxTests(unittest.TestCase):
     def test_matching_runtime_resolution(self):
         validate_python_resolution(BOM, REPORT)
 
+    def test_python_39_conditional_dependency(self):
+        bom = copy.deepcopy(BOM)
+        report = copy.deepcopy(REPORT)
+        bom["components"].append({
+            "type": "library", "name": "typing-extensions", "version": "4.16.0",
+            "licenses": [{"license": {"id": "PSF-2.0"}}],
+        })
+        report["install"].append({
+            "metadata": {"name": "typing_extensions", "version": "4.16.0",
+                         "license_expression": "PSF-2.0"},
+            "download_info": {"archive_info": {"hashes": {"sha256": "b" * 64}}},
+        })
+        validate_python_resolution(bom, report)
+
     def test_license_and_hash_gates(self):
         for field, value, pattern in [
             ("license", "GPL-3.0-only", "unresolved license"),
