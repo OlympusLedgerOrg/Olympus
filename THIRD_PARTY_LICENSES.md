@@ -51,6 +51,33 @@ dependency ranges must be resolved for the distributed wheel or environment.
   is included under `LICENSES/`. The downloaded Zonky packages and their
   additional bundled libraries require platform-specific inventory.
 
+### Downloaded PostgreSQL runtime archives
+
+The [runtime archive inventory](supply-chain/postgres-runtime.json) records all
+four PostgreSQL 15.16.0 JARs accepted by the downloader, independently hashed
+against the pins in `pg-embed-local/src/pg_fetch.rs`. The inspection includes
+native-library paths and symlink names inside the nested XZ tar archives.
+
+| Platform | Native-library entries | License/notice-named entries (JAR and tar) | Additional library examples |
+|----------|------------------------|--------------------------------------------|-----------------------------|
+| Linux amd64 | 116 | 0 | OpenSSL 1.1, ICU, libxml2 |
+| Windows amd64 | 143 | 0 | OpenSSL 3, ICU, libiconv, libintl, libxml2, zstd |
+| macOS amd64 | 127 | 0 | OpenSSL 3, ICU, libiconv, libintl, Kerberos, lz4 |
+| macOS arm64 | 127 | 0 | OpenSSL 3, ICU, libiconv, libintl, Kerberos, lz4 |
+
+The name search includes LICENSE, COPYING, COPYRIGHT, NOTICE and AUTHORS
+variants. A zero count does not establish that all copyright text is absent.
+Library filenames also do not establish their exact source versions or license
+terms. The additional native library notices, corresponding source and
+redistribution terms (including potential LGPL obligations) need separate
+review. Assess Olympus's runtime acquisition path and any redistribution of the
+archives before offering commercial deployments.
+
+Regenerate the evidence with `python scripts/inventory-postgres-runtime.py
+--fetch` or `--archive-dir <directory>` using the exact Maven-named JARs. CI
+checks that the committed evidence covers all current source pins with
+`python scripts/inventory-postgres-runtime.py --check`.
+
 The [font provenance](app/public-ui/public/fonts/PROVENANCE.md) records the
 shipped font families, their per-file digests and embedded copyright and license
 metadata. [LICENSE-OFL-1.1](LICENSES/LICENSE-OFL-1.1) carries the corresponding

@@ -176,6 +176,8 @@ jobs:
               - '**/pnpm-lock.yaml'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - 'scripts/inventory-postgres-runtime.py'
+              - 'pg-embed-local/src/pg_fetch.rs'
               - 'cargo-audit-baseline.txt'
               - '**/cargo-audit-ignore.txt'
               - 'deny.toml'
@@ -1823,6 +1825,9 @@ jobs:
           # No job token in git config while this job runs PR-controlled
           # code: cargo/npx resolution executes PR-controlled build scripts.
           persist-credentials: false
+
+      - name: Check PostgreSQL runtime archive inventory pins
+        run: python3 scripts/inventory-postgres-runtime.py --check
 
       - name: Install Rust stable
         run: rustup toolchain install stable --no-self-update && rustup default stable
