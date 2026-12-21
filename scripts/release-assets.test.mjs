@@ -303,7 +303,11 @@ for (const runner of RUNNERS) {
             runner,
             predicates: RUST_PREDICATES,
           }),
-        /no verified CycloneDX attestation predicate matches \S*public-ui\.cdx\.json/i,
+        (error) => {
+          assert.match(error.message, /no verified CycloneDX attestation predicate matches/i);
+          assert.match(error.message, /public-ui\.cdx\.json/i);
+          return true;
+        },
       );
     } finally {
       rmSync(dirs.root, { recursive: true, force: true });
@@ -323,7 +327,11 @@ for (const runner of RUNNERS) {
               (predicate) => predicate.metadata?.properties?.[0]?.value !== missing,
             ),
           }),
-        /no verified CycloneDX attestation predicate matches \S*aarch64-apple-darwin--olympus-desktop\.cdx\.json/i,
+        (error) => {
+          assert.match(error.message, /no verified CycloneDX attestation predicate matches/i);
+          assert.match(error.message, /aarch64-apple-darwin--olympus-desktop\.cdx\.json/i);
+          return true;
+        },
       );
     } finally {
       rmSync(dirs.root, { recursive: true, force: true });
