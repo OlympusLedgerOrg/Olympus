@@ -1170,8 +1170,15 @@ jobs:
             fi
           done
 
-      - name: cargo check (federation feature)
-        run: cargo check --locked -p olympus-desktop --no-default-features --features federation
+      # Clippy rather than a bare `cargo check`: the rust-lint job's clippy
+      # never enables `federation`, so this is the only lint of
+      # src-tauri/src/federation/ and its tests. `--all-targets` covers the
+      # test modules too, and nextest below reuses the build.
+      - name: cargo clippy (federation feature)
+        run: >-
+          cargo clippy --locked -p olympus-desktop
+          --no-default-features --features federation
+          --all-targets -- -D warnings
 
       # `federation_equivocation` boots embedded PostgreSQL. The PR #1750 and
       # #1893 runs lost those tests to HTTP 429s from Maven Central, so the
