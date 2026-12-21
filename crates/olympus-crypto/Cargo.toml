@@ -20,7 +20,7 @@ persistence-challenge = [  ]
 canonical = [ "dep:unicode-normalization" ]
 # Sparse Merkle Forest: per-shard 256-height SMT + existence/non-existence proofs.
 smt = [ "dep:serde" ]
-# ADR-0048 step 4: the depth-20 snapshot tree over BLAKE3 (`snapshot_tree`).
+# ADR-0048 step 4: the depth-32 (ADR-0050) snapshot tree over BLAKE3 (`snapshot_tree`).
 # Pulls no dependencies; off by default only to keep it out of the RISC Zero
 # canonicalization guest's pinned ELF/ImageID (see `trust-list` below).
 snapshot-tree = [  ]
