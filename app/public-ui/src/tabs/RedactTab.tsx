@@ -127,7 +127,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
         />
       )}
 
-      {/* ADR-0029 A.5-4: render page 1 and let the operator drag a box instead of
+      {/* ADR-0029 A.5-4: render PDF pages and let the operator drag a box instead of
           guessing object numbers. Both paths now — the desktop path gets its
           bytes from `read_file_for_render`, since pdf.js runs in the webview and
           a second native renderer would mean a second copy of the coordinate
@@ -143,10 +143,14 @@ export default function RedactTab({ hook }: RedactTabProps) {
         supportsRender(hook.manifest.format) && (
           <div style={{ marginTop: "0.85rem" }}>
             <div style={{ marginBottom: "0.35rem", fontSize: "0.8rem", opacity: 0.75 }}>
-              Drag a box over what you want to hide — <strong>page 1 only</strong>; other pages stay
-              checklist-only. Or use the checklist below.
+              Browse every page and drag a box to find committed objects. This file was committed at
+              object level: selecting a page text stream hides the whole page. To select individual
+              words, commit a supported PDF with Word granularity.
             </div>
             <PdfBoxSelect
+              key={hook.contentHash ?? hook.fileName ?? "object-pdf"}
+              busy={busy}
+              onPageChange={() => setBoxSel(null)}
               bytes={hook.documentBytes}
               page={1}
               descriptions={hook.descriptions}
@@ -176,9 +180,10 @@ export default function RedactTab({ hook }: RedactTabProps) {
       {hook.manifest?.format === "pdf-textrun" && hook.documentBytes && hook.contentHash && (
         <div style={{ marginTop: "0.85rem" }}>
           <div style={{ marginBottom: "0.35rem", fontSize: "0.8rem", opacity: 0.75 }}>
-            Click a word on the page to hide it — every page, fit to width.
+            Click individual words or switch to box mode to select several words.
           </div>
           <PdfWordSelect
+            key={JSON.stringify([hook.contentHash, hook.manifest.originalRoot])}
             bytes={hook.documentBytes}
             contentHash={hook.contentHash}
             originalRoot={hook.manifest.originalRoot}

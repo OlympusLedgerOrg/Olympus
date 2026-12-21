@@ -23,7 +23,7 @@
 
 /** The slice of the pdf.js page proxy the preview surfaces use. */
 export interface PdfPageLike {
-  getViewport(params: { scale: number }): { width: number; height: number };
+  getViewport(params: { scale: number; rotation?: number }): { width: number; height: number };
   render(params: {
     canvas: HTMLCanvasElement;
     canvasContext: CanvasRenderingContext2D;

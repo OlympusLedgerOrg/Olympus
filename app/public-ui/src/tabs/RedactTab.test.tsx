@@ -634,11 +634,13 @@ describe("RedactTab box selection", () => {
     expect(screen.queryByTestId("stub-resolve")).toBeNull();
   });
 
-  it("says box selection is page 1 only", () => {
+  it("explains object selection can hide a whole page", () => {
     // A multi-page document renders only page 1; the operator must not read the
     // prompt as whole-document coverage.
     renderWithSkin(<RedactTab hook={withBytes()} />);
-    expect(screen.getByText(/page 1 only/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/selecting a page text stream hides the whole page/i),
+    ).toBeInTheDocument();
   });
 
   it("lists what the box covers and flags a whole-page hit", () => {

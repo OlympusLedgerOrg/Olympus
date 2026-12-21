@@ -17,6 +17,7 @@ vi.mock("pdfjs-dist", () => ({
   getDocument: vi.fn(() => ({
     destroy,
     promise: Promise.resolve({
+      numPages: 2,
       getPage: vi.fn(async () => ({
         getViewport,
         render: renderPage,
@@ -123,6 +124,27 @@ describe("PdfBoxSelect", () => {
     const hits = onResolve.mock.calls[0][0];
     expect(hits.map((h: { objId: number }) => h.objId)).toEqual([2]);
     expect(hits[0].wholePage).toBe(true);
+  });
+
+  it("only proposes objects on the current page", async () => {
+    const onResolve = vi.fn();
+    render(
+      <PdfBoxSelect
+        bytes={new Uint8Array([1])}
+        page={1}
+        onResolve={onResolve}
+        descriptions={[
+          ...DESCRIPTIONS,
+          obj(97, "image", "Page 2 image", [{ page: 2, x: 50, y: 600, w: 200, h: 100 }]),
+        ]}
+      />,
+    );
+    await screen.findByText("Page 1 of 2");
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    await waitFor(() => expect(screen.queryByText("Rendering page 2…")).not.toBeInTheDocument());
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    drag(screen.getByTestId("pdf-box-select"), 90, 150, 200, 250);
+    expect(onResolve).toHaveBeenCalledWith([expect.objectContaining({ objId: 97 })]);
   });
 
   it("selects nothing on a click", async () => {
