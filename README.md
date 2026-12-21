@@ -127,9 +127,9 @@ Olympus is in active development at `v0.10`.
 
 - The desktop app is live, and downloadable as a **preview build** (see [Download](#download) below).
 - The core ledger and cryptographic proof system are live.
-- The remaining pre-launch milestone is a trusted-setup ceremony — a one-time step carried out by several independent parties so that no single one of them, including us, keeps the ability to forge proofs. Production builds are gated on it.
+- The remaining pre-launch milestones are federation, so that several independent nodes cross-check each other's checkpoints and no single operator can rewrite history unnoticed, and an independent third-party security audit. Production builds are gated on them. There is no trusted-setup ceremony: Olympus no longer uses Groth16 ([ADR-0045](docs/adr/ADR-0045-leave-groth16.md)).
 
-This repository is intentionally **pre-v1**. In practice, that means development and review are active, but the system is still gated until the ceremony work is complete. See [`ROADMAP.md`](docs/ROADMAP.md).
+This repository is intentionally **pre-v1**. In practice, that means development and review are active, but the system is still gated until that work is complete. See [`ROADMAP.md`](docs/ROADMAP.md).
 
 ---
 
@@ -139,15 +139,14 @@ Preview builds are available for Windows, macOS, and Linux:
 
 **[Download the latest preview →](https://github.com/OlympusLedgerOrg/Olympus/releases)**
 
-> **Preview builds are not production software.** They are built from a
-> single-contributor development trusted setup, so proofs from them carry no
-> soundness guarantee, and they are unsigned — expect a SmartScreen warning on
+> **Preview builds are not production software.** They have not been through
+> the independent audit, and they are unsigned — expect a SmartScreen warning on
 > Windows and a Gatekeeper block on macOS. The release page has the exact
 > commands. Records committed with a preview build are disposable.
 
 A preview installs as **Olympus Ledger Preview**, with its own data directory,
 so it will not collide with a production build you install later. Production
-builds ship after the multi-party trusted-setup ceremony described above.
+builds ship at v1, after the milestones described above.
 
 Prefer to build it yourself? See [`docs/quickstart.md`](docs/quickstart.md).
 
@@ -192,7 +191,7 @@ Olympus is designed to be audit-friendly, and external review is encouraged.
 | Prior audit rounds | [`V5`](docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md) · archived: [`V1`](docs/audits/archive/SECURITY_AUDIT_REPORT.md), [`V2`](docs/audits/archive/SECURITY_AUDIT_REPORT_V2.md), [`V3`](docs/audits/archive/SECURITY_AUDIT_REPORT_V3.md), [`V4`](docs/audits/archive/SECURITY_AUDIT_REPORT_V4.md) |
 | Reporting a vulnerability | [`SECURITY.md`](SECURITY.md) |
 | Court and evidence workflows | [`docs/court-evidence.md`](docs/court-evidence.md) |
-| ZK circuits and the trusted setup | [`proofs/README.md`](proofs/README.md) |
+| The RISC Zero canonicalization guest | [`proofs/README.md`](proofs/README.md) |
 | Offline verification in Rust and JavaScript | [`verifiers/`](verifiers/) |
 
 ---
