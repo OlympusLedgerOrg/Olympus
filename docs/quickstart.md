@@ -93,11 +93,13 @@ setup.
 ## Dataset manifests (AI training data)
 
 The desktop node is not required to build or verify a dataset manifest. The
-`olympus` CLI is a standalone crate:
+`olympus` CLI is a standalone Cargo workspace. Install from the repository
+root at the exact Olympus revision you trust (the internal protocol crates
+are intentionally unpublished):
 
 ```bash
-cargo install --path clients/cli                         # offline build/prove/verify/diff/link/hash
-cargo install --path clients/cli --features server       # adds commit/fetch
+cargo install --locked --path clients/cli                    # offline build/prove/verify/diff/link/hash
+cargo install --locked --path clients/cli --features server  # adds commit/fetch
 ```
 
 Then follow [`clients/cli/README.md`](../clients/cli/README.md) for the
@@ -105,8 +107,9 @@ build → commit → prove → verify loop. The commitment design is
 [ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md); the regulatory
 crosswalk is [`compliance/eu-ai-act-mapping.md`](compliance/eu-ai-act-mapping.md).
 The content-addressed variant in
-[RFC-0000](rfcs/0000-content-addressed-dataset-commitments.md) is a draft with
-no CLI yet.
+[RFC-0000](rfcs/0000-content-addressed-dataset-commitments.md) is still a
+draft; its `dataset-build` and `dataset-verify` commands are documented in
+the CLI README.
 
 ---
 

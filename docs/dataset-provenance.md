@@ -238,9 +238,9 @@ answer is evidence, not a compliance conclusion.
 The ADR-0027 checks run offline against a two-shard fixture; no node is needed.
 The fixture pins `--created-at`, so the roots and the blob hash are fixed
 values a reader can compare against, not placeholders. Build the client once
-(`cargo build --manifest-path clients/cli/Cargo.toml`, then use
-`clients/cli/target/debug/olympus` or `cargo install --path clients/cli`), and
-run everything below from an empty directory:
+(`cargo build --locked --manifest-path clients/cli/Cargo.toml`, then use
+`clients/cli/target/debug/olympus` or `cargo install --locked --path clients/cli`),
+and run everything below from an empty directory:
 
 ```bash
 mkdir -p data/train data/eval

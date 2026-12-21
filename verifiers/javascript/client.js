@@ -50,7 +50,7 @@ class OlympusClient {
    * @param {{baseUrl?: string, apiKey?: string, fetchImpl?: typeof fetch}} [options]
    */
   constructor(options = {}) {
-    this.baseUrl = (options.baseUrl || "http://127.0.0.1:8000").replace(/\/$/, "");
+    this.baseUrl = (options.baseUrl || "http://127.0.0.1:3737").replace(/\/$/, "");
     this.apiKey = options.apiKey || "";
     this.fetchImpl = options.fetchImpl || globalThis.fetch;
     if (!this.fetchImpl) {

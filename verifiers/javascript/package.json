@@ -5,11 +5,25 @@
   "main": "verifier.js",
   "types": "verifier.d.ts",
   "exports": {
-    ".": "./verifier.js",
-    "./client": "./client.js",
+    ".": {
+      "types": "./verifier.d.ts",
+      "default": "./verifier.js"
+    },
+    "./client": {
+      "types": "./client.d.ts",
+      "default": "./client.js"
+    },
     "./slh-dsa": {
       "types": "./slh_dsa.d.ts",
       "default": "./slh_dsa.js"
+    },
+    "./checkpoint-v6": {
+      "types": "./checkpoint_v6.d.ts",
+      "default": "./checkpoint_v6.js"
+    },
+    "./checkpoint_v6.js": {
+      "types": "./checkpoint_v6.d.ts",
+      "default": "./checkpoint_v6.js"
     }
   },
   "typesVersions": {
@@ -19,11 +33,18 @@
       ],
       "slh-dsa": [
         "slh_dsa.d.ts"
+      ],
+      "checkpoint-v6": [
+        "checkpoint_v6.d.ts"
+      ],
+      "checkpoint_v6.js": [
+        "checkpoint_v6.d.ts"
       ]
     }
   },
   "scripts": {
-    "test": "node test.js && node test_conformance.js && node test_canonical_json.js && node test_canonicalization_claim.js && node test_verify_checkpoint.js && node test_reviewer_samples.js && node test_redaction.js && node test_redaction_v4.js && node test_pq_envelope_vectors.js && node test_slh_dsa.js && node test_sbt_pq.js && node test_redaction_v5.js && node test_snapshot_tree.js && node test_opaque_chunk.js && node test_checkpoint_v6.js && node test_checkpoint_v6_differential.js && node test_checkpoint_quorum_v3.js && node test_revocation_epoch.js && node test_client.js && node test_record_samples.js"
+    "test": "node test.js && node test_conformance.js && node test_canonical_json.js && node test_canonicalization_claim.js && node test_verify_checkpoint.js && node test_reviewer_samples.js && node test_redaction.js && node test_redaction_v4.js && node test_pq_envelope_vectors.js && node test_slh_dsa.js && node test_sbt_pq.js && node test_redaction_v5.js && node test_snapshot_tree.js && node test_opaque_chunk.js && node test_checkpoint_v6.js && node test_checkpoint_v6_differential.js && node test_checkpoint_quorum_v3.js && node test_revocation_epoch.js && node test_client.js && node test_record_samples.js && node test_package.js",
+    "test:package": "node test_package.js"
   },
   "keywords": [
     "olympus",
@@ -41,7 +62,8 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "blake3-wasm": "^2.1.5"
+    "blake3-wasm": "^2.1.5",
+    "typescript": "6.0.3"
   },
   "overrides": {
     "ws": "^8.21.0"
