@@ -240,7 +240,7 @@ ed25519-dalek = { version = "3", features = [ "rand_core" ] }
 # ECDSA-P-256 for verifying Sigstore Rekor's signedEntryTimestamp (audit M-A2).
 # Already in the transitive lock from ethers-core; promoted to a direct dep so
 # the anchoring layer doesn't depend on an unrelated crate's continued use.
-p256 = { version = "0.13", default-features = false, features = [
+p256 = { version = "0.14", default-features = false, features = [
   "std",
   "ecdsa",
   "pem",

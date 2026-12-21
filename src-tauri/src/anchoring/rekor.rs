@@ -536,7 +536,19 @@ mod set_verification_tests {
     use super::*;
     use p256::ecdsa::{signature::Signer, Signature, SigningKey, VerifyingKey};
     use p256::pkcs8::EncodePublicKey;
-    use rand::rngs::OsRng;
+
+    /// A fresh random P-256 key. Built from OS random bytes rather than
+    /// `SigningKey::random`, whose rand_core version differs from the
+    /// one the rest of the crate uses.
+    fn random_key() -> SigningKey {
+        loop {
+            let bytes: [u8; 32] = rand::random();
+            // Rejects zero and values >= the group order; retry those.
+            if let Ok(sk) = SigningKey::from_slice(&bytes) {
+                return sk;
+            }
+        }
+    }
 
     /// Build a Rekor-shaped EntryEnvelope + a SET signature over the
     /// canonical (body, integratedTime, logID, logIndex) JSON, signed
@@ -578,7 +590,7 @@ mod set_verification_tests {
 
     #[test]
     fn verify_set_accepts_valid_signature() {
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = random_key();
         let (envelope, pem) = signed_envelope(&sk);
         assert!(verify_set(&envelope, &pem).is_ok());
     }
@@ -586,9 +598,9 @@ mod set_verification_tests {
     #[test]
     fn verify_set_rejects_signature_under_wrong_key() {
         // Forge a SET with one key, present another's PEM. Must reject.
-        let signing = SigningKey::random(&mut OsRng);
+        let signing = random_key();
         let (envelope, _) = signed_envelope(&signing);
-        let attacker_vk = *SigningKey::random(&mut OsRng).verifying_key();
+        let attacker_vk = *random_key().verifying_key();
         let attacker_pem = attacker_vk
             .to_public_key_pem(spki::der::pem::LineEnding::LF)
             .unwrap();
@@ -603,7 +615,7 @@ mod set_verification_tests {
     fn verify_set_rejects_tampered_integrated_time() {
         // Sign canonical(t=A), then change integrated_time to B before
         // verification. Must reject because the canonical payload changes.
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = random_key();
         let (mut envelope, pem) = signed_envelope(&sk);
         envelope.integrated_time = Some(9_999_999_999);
         assert!(matches!(
@@ -614,7 +626,7 @@ mod set_verification_tests {
 
     #[test]
     fn verify_set_rejects_missing_signature_field() {
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = random_key();
         let (mut envelope, pem) = signed_envelope(&sk);
         envelope.verification = Some(serde_json::json!({}));
         let err = verify_set(&envelope, &pem).expect_err("must reject");
@@ -623,7 +635,7 @@ mod set_verification_tests {
 
     #[test]
     fn verify_set_rejects_missing_body_field() {
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = random_key();
         let (mut envelope, pem) = signed_envelope(&sk);
         envelope.body = None;
         let err = verify_set(&envelope, &pem).expect_err("must reject");
@@ -632,7 +644,7 @@ mod set_verification_tests {
 
     #[test]
     fn verify_set_rejects_malformed_pem() {
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = random_key();
         let (envelope, _) = signed_envelope(&sk);
         let err = verify_set(&envelope, "not a PEM").expect_err("must reject");
         assert!(matches!(err, AnchorError::Parse(ref msg) if msg.contains("pubkey")));
