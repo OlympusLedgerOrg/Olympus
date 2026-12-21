@@ -81,7 +81,9 @@ def node(work, name, api, pg, signer, other, mode="evidence", interval="10"):
         "OLYMPUS_CHECKPOINT_QUORUM_THRESHOLD": "2",
         "OLYMPUS_CHECKPOINT_QUORUM_MODE": mode,
         "OLYMPUS_CHECKPOINT_QUORUM_WITNESSES": other[2],
-        "RUST_LOG": "info,olympus_tauri_lib::federation::gossip=debug",
+        "RUST_LOG": ("info,olympus_tauri_lib::federation::gossip=debug,"
+                     "olympus_tauri_lib::federation::checkpoint_cosign=debug,"
+                     "olympus_tauri_lib::federation::tor=debug"),
     })
     log = work / (name + ".log")
     with log.open("xb") as file:
@@ -156,9 +158,46 @@ def diagnose(port, key, name, log):
     markers = ("gossip loop started", "gossip round failed", "skipping outbound checkpoint emission",
                "process checkpoint from", "push to ", "pull from ", "rendezvous accept failed",
                "rendezvous accept timed out", "stream accept failed", "stream accept timed out",
-               "failed to connect to local port", "checkpoint quorum collection failed")
+               "failed to connect to local port", "checkpoint quorum collection failed",
+               "checkpoint co-sign from ", "checkpoint quorum threshold", "not collecting",
+               "rendezvous stream request timed out", "rendezvous stream reached maximum lifetime",
+               "rendezvous request stream ended", "proxy stream closed")
     counts = {m: contents.count(m) for m in markers}
     print(f"DIAGNOSTIC {name}: log event counts={counts}", flush=True)
+    # Per-peer co-sign errors are intentionally caught by the gossip round.
+    # Classify their bounded suffixes without printing URLs, signatures,
+    # raw messages, or any other potentially sensitive log contents.
+    cosign_errors = {"request_timeout": 0, "body_timeout": 0,
+                     "http_rejection": 0, "transport": 0, "other": 0}
+    codes = {}
+    for line in contents.splitlines():
+        if "checkpoint co-sign request to " not in line:
+            continue
+        lower = line.lower()
+        match = re.search(r"peer returned ([1-5][0-9]{2})", lower)
+        if "timed out reading body" in lower:
+            cosign_errors["body_timeout"] += 1
+        elif "request timed out" in lower:
+            cosign_errors["request_timeout"] += 1
+        elif match:
+            cosign_errors["http_rejection"] += 1
+            codes[match[1]] = codes.get(match[1], 0) + 1
+        elif "http:" in lower:
+            cosign_errors["transport"] += 1
+        else:
+            cosign_errors["other"] += 1
+    print(f"DIAGNOSTIC {name}: co-sign errors={cosign_errors} statuses={codes}", flush=True)
+    try:
+        cp = call(port, "/federation/checkpoint/latest?shard_id=files")
+        ident = call(port, "/federation/identity")
+        envelope = cp.get("witness") or {}
+        approvals = envelope.get("approvals") or []
+        own_present = any(a.get("key_id_hex") == ident.get("pq_key_id_hex") for a in approvals)
+        print(f"DIAGNOSTIC {name}: local checkpoint size={cp['tree_size']} "
+              f"threshold={envelope.get('threshold')} roster_count={len(envelope.get('roster') or [])} "
+              f"approval_count={len(approvals)} own_approval={own_present}", flush=True)
+    except Exception:
+        print(f"DIAGNOSTIC {name}: local witness envelope unavailable", flush=True)
 
 
 def onion(log):
@@ -233,6 +272,8 @@ def main(work):
             wait_for(lambda: rows(B, bk, ap, 1, "quarantined_unanchored"), 300)
             pin(B, bk, a, c1)
             wait_for(lambda: rows(B, bk, ap, 1, "anchored_accepted"), 120)
+            anchor(B, bk, a, c1)
+            print("PASS: real Tor checkpoint transfer and independent anchor; awaiting witness quorum", flush=True)
             c1 = wait_for(lambda: latest(A, 1, {a[1], b[1]}), 300)
             anchor(B, bk, a, c1)
             print("PASS: real Tor gossip, independent pin and two genuine witness approvals", flush=True)
