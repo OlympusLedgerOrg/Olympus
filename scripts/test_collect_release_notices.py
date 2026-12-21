@@ -64,6 +64,66 @@ class NoticeInventoryTests(unittest.TestCase):
             self.assertEqual([item["name"] for item in unresolved], ["missing"])
             self.assertIn("copyright text", (output / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8"))
 
+    TARGET = "x86_64-unknown-linux-gnu"
+
+    def record(self, **changes):
+        return {"ecosystem": "npm", "name": "sample", "version": "1.0.0", "license": "MPL-2.0",
+                "source": "https://example.org/source", "distribution_hashes": [{"alg": "SHA-512", "content": "aa"}],
+                "notices": [{"file": "LICENSE", "sha256": "bb"}], "review": ["first", "second"], **changes}
+
+    def signoff(self, record, review="first", **changes):
+        return {"target": self.TARGET, "package": collector.package_key(record), "review": review,
+                "evidence_sha256": collector.evidence_digest(record), "decision": "Accepted",
+                "reviewer": "Reviewer", "date": "2026-01-02", "reference": "REVIEW-1", **changes}
+
+    def load(self, entries, **changes):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "signoffs.json"
+            path.write_text(json.dumps({"version": 1, "signoffs": entries, **changes}), encoding="utf-8")
+            return collector.load_signoffs(path)
+
+    def test_signoff_clears_only_the_named_item(self):
+        record = self.record()
+        first = self.signoff(record)
+        self.assertEqual(collector.apply_signoffs(self.TARGET, [record], self.load([first])), [])
+        self.assertEqual(collector.open_reviews(record), ["second"])
+        self.assertEqual(record["review"], ["first", "second"])
+        self.assertEqual(record["signed_off"], [{"review": "first", "date": "2026-01-02", "reference": "REVIEW-1"}])
+        collector.apply_signoffs(self.TARGET, [record], self.load([first, self.signoff(record, "second")]))
+        self.assertEqual(collector.open_reviews(record), [])
+
+    def test_changed_evidence_or_target_reopens_the_item(self):
+        signoffs = self.load([self.signoff(self.record())])
+        for changes in ({"version": "1.0.1"}, {"license": "MIT"}, {"source": "https://example.org/other"},
+                        {"distribution_hashes": [{"alg": "SHA-512", "content": "cc"}]},
+                        {"notices": [{"file": "LICENSE", "sha256": "dd"}]}, {"source_sha256": "ee"},
+                        {"graphs": ["olympus-desktop"]}, {"bundled_covered_source": "sources.zip/sample"}):
+            with self.subTest(changes=changes):
+                record = self.record(**changes)
+                stale = collector.apply_signoffs(self.TARGET, [record], signoffs)
+                self.assertEqual(collector.open_reviews(record), ["first", "second"])
+                self.assertEqual(len(stale), 1)
+        record = self.record()
+        collector.apply_signoffs("aarch64-apple-darwin", [record], signoffs)
+        self.assertEqual(collector.open_reviews(record), ["first", "second"])
+
+    def test_malformed_signoffs_are_rejected(self):
+        valid = self.signoff(self.record())
+        for changes, message in (
+            ({"reviewer": " "}, "non-empty"), ({"target": "*"}, "Unknown"),
+            ({"evidence_sha256": "abc"}, "Malformed"), ({"date": "20260102"}, "YYYY-MM-DD"),
+            ({"review": collector.ARCHIVE_MISMATCH}, "integrity"), ({"extra": "x"}, "exactly"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                self.load([{**valid, **changes}])
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            self.load([valid, valid])
+        with self.assertRaisesRegex(ValueError, "version 1"):
+            self.load([], version=2)
+
+    def test_committed_signoff_record_is_valid(self):
+        collector.load_signoffs(collector.SIGNOFFS)
+
 
 if __name__ == "__main__":
     unittest.main()
