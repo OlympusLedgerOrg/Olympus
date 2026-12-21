@@ -130,6 +130,27 @@ export const hasSpdxLicenseHeader = (text) => {
   return false;
 };
 
+// These copies are consumed by Tauri's existing LICENSES/* resource glob.
+// Preserve upstream notices verbatim; permit only checkout line-ending changes.
+const bundledLicenseCopies = [
+  ["LICENSE", "LICENSES/LICENSE-APACHE-2.0"],
+  ["NOTICE", "LICENSES/NOTICE-Olympus"],
+  ["pg-embed-local/LICENSE", "LICENSES/LICENSE-pg-embed-MIT"],
+  ["crates/ppv-lite86-patched/LICENSE-MIT", "LICENSES/LICENSE-ppv-lite86-MIT"],
+];
+
+export const bundledLicenseMismatches = (root) =>
+  bundledLicenseCopies.filter(([source, destination]) => {
+    const original = path.join(root, source);
+    const copy = path.join(root, destination);
+    return (
+      !existsSync(original) ||
+      !existsSync(copy) ||
+      readFileSync(original, "utf8").replace(/\r\n/g, "\n") !==
+        readFileSync(copy, "utf8").replace(/\r\n/g, "\n")
+    );
+  });
+
 const readBaseline = () => {
   if (!existsSync(baselinePath)) {
     return new Set();
@@ -177,6 +198,14 @@ const main = () => {
     writeFileSync(baselinePath, body, "utf8");
     console.log(`Updated .license-header-baseline (${legacyMissing.length} legacy files).`);
     process.exit(0);
+  }
+
+  const mismatchedNotices = bundledLicenseMismatches(repo);
+  if (mismatchedNotices.length > 0) {
+    for (const [source, copy] of mismatchedNotices) {
+      console.error(`Bundled license notice missing or changed: ${copy} (source: ${source})`);
+    }
+    process.exit(1);
   }
 
   const missingWithoutBaseline = missing.filter((file) => !baseline.has(file));
