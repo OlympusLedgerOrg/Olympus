@@ -132,28 +132,3 @@ RUSTSEC-2026-0344  Cargo.lock  proofs/zkvm/canonicalization/host-tools/Cargo.loc
 # >= 0.7.6. Track as a security follow-up.
 RUSTSEC-2026-0387  Cargo.lock
 
-#
-# ── libsqlite3-sys 0.38.2 — bundled SQLite < 3.54.0 page-cache leak ────────
-#
-# RUSTSEC-2026-0459 / CVE-2026-119375 — SQLite before 3.54.0 can return
-# uninitialized page-cache memory when a database is opened together with a
-# sibling `-wal` whose page size differs. Fixed by libsqlite3-sys 0.39.0.
-#
-# pg-embed-local's lockfile already resolves 0.39.0, so it is not listed. The
-# root lockfile still resolves 0.38.2: libsqlite3-sys declares
-# `links = "sqlite3"`, so a graph holds one copy, and rusqlite 0.40.2 (via
-# tor-dirmgr 0.49.0 <- arti-client, optional `federation`) requires ^0.38.1.
-# Cargo resolves optional dependencies into the lockfile, so that pins the copy
-# sqlx-sqlite builds for the default desktop binary too.
-#
-# WARNING: blast radius is NOT zero. The resolved 0.38.2 is the bundled SQLite
-# that ships. Exploitation needs a local db + `-wal` pair written by a less
-# trusted party and then opened by the process; Olympus opens its own
-# application database, but any path that opens a user-supplied SQLite file
-# would expose it. Verify that assumption before shipping such a path.
-#
-# Unblock: `cargo update -p rusqlite` to 0.42 (libsqlite3-sys 0.40.0), which
-# tor-dirmgr 0.49.0's `<0.43.0` bound now allows. It changes the bundled SQLite
-# for the whole app, so it is its own reviewed change with the app's SQLite
-# tests, not part of a Tor bump or of this file.
-RUSTSEC-2026-0459  Cargo.lock
