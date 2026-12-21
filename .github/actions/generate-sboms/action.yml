@@ -32,7 +32,7 @@ runs:
         set -euo pipefail
         mkdir -p "$SBOM_DIR"
 
-        cargo cyclonedx --format json --manifest-path src-tauri/Cargo.toml
+        cargo cyclonedx --format json --target all --manifest-path src-tauri/Cargo.toml
         mv src-tauri/olympus-desktop.cdx.json "$SBOM_DIR/olympus-desktop.cdx.json"
 
         pnpm --dir app/public-ui sbom --sbom-format cyclonedx --lockfile-only \
@@ -45,3 +45,8 @@ runs:
           any(.metadata.tools.components[]?; .name == "pnpm") and
           (.components | length > 0)
         ' "$SBOM_DIR/public-ui.cdx.json" >/dev/null
+
+    - name: Validate release SBOM schemas
+      uses: ./.github/actions/validate-sboms
+      with:
+        directory: ${{ inputs.output-dir }}

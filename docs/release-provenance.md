@@ -12,6 +12,13 @@ Olympus release builds publish layered verification evidence:
 - An optional Olympus release-manifest commitment when `OLYMPUS_API_URL` is
   configured for the release workflow.
 
+The Rust release SBOM includes the default-feature dependency graph across
+all Cargo targets, and the frontend SBOM describes its pnpm lockfile graph.
+Both documents are schema-validated before staging release assets. These are
+union inventories; each installer's attestation binds it to this shared
+evidence. Actual per-platform binary contents, system libraries and third-party
+redistribution obligations require platform-specific inspection.
+
 `RELEASE_ASSETS.json` and `SHA256SUMS` establish consistency between the files
 and metadata in a downloaded release set. If an attacker replaces both files
 together, those checks alone do not establish where the artifacts originated.

@@ -97,6 +97,8 @@ jobs:
               - 'crates/olympus-crypto/**'
             python-client:
               - 'clients/python/**'
+              - 'scripts/validate_cyclonedx_sboms.py'
+              - 'scripts/test_validate_cyclonedx_sboms.py'
               - 'scripts/check-wheel-license-notices.py'
               - 'verifiers/test_vectors/slh_dsa_sha2_256s_vectors.json'
               - 'crates/olympus-manifest/**'
@@ -178,6 +180,7 @@ jobs:
               - '**/cargo-audit-ignore.txt'
               - 'deny.toml'
               - 'supply-chain/**'
+              - 'scripts/validate_cyclonedx_sboms.py'
               - 'scripts/enrich-frontend-sbom*.mjs'
             js-verifier:
               - 'verifiers/javascript/**'
@@ -914,6 +917,37 @@ jobs:
           cache-dependency-path: |
             clients/python/pyproject.toml
             clients/python/native/pyproject.toml
+
+      - name: Generate and validate Python SDK runtime SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_env="$RUNNER_TEMP/sdk-license-env"
+          tool_env="$RUNNER_TEMP/cyclonedx-sdk-tools"
+          mkdir -p sdk-sbom
+          # Install into an empty environment using the CI runner's pip. This
+          # gives us the actual SDK and HTTP extra resolution without adding
+          # pip, the generator or test tools to its runtime inventory.
+          python -m venv --without-pip "$sdk_env"
+          python -m pip --python "$sdk_env/bin/python" install \
+            --report sdk-sbom/runtime-resolution.json "./clients/python[http]"
+          python -m venv "$tool_env"
+          "$tool_env/bin/python" -m pip install --disable-pip-version-check \
+            "cyclonedx-bom==9.0.2" "cyclonedx-python-lib==11.14.0"
+          "$tool_env/bin/python" scripts/test_validate_cyclonedx_sboms.py
+          "$tool_env/bin/python" -m cyclonedx_py environment --gather-license-texts \
+            --validate --spec-version 1.7 --pyproject clients/python/pyproject.toml \
+            --output-file sdk-sbom/olympus-python.cdx.json "$sdk_env/bin/python"
+          "$tool_env/bin/python" scripts/validate_cyclonedx_sboms.py \
+            sdk-sbom/olympus-python.cdx.json --python-report sdk-sbom/runtime-resolution.json
+
+      - name: Upload Python runtime SBOM and resolution evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-python-sdk-${{ matrix.python-version }}
+          path: sdk-sbom/
+          retention-days: 90
+          if-no-files-found: error
 
       - name: Check packaged Python SDK license and notice
         shell: bash
@@ -2084,6 +2118,9 @@ jobs:
               --ignore-npm-errors \
               "$prefix/package.json"
           done
+
+      - name: Validate supply-chain SBOM schemas
+        uses: ./.github/actions/validate-sboms
 
       - name: Upload SBOMs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
