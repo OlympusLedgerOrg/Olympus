@@ -41,7 +41,7 @@ use clap::{Parser, Subcommand};
 
 use olympus_verifier::canonicalization::{self, CanonicalizationError};
 use olympus_verifier::checkpoint_bundle::{self, BundleError, BundleVerdict, WitnessOptions};
-use olympus_verifier::{checkpoint_v6, revocation_epoch, slh_dsa, snapshot_tree};
+use olympus_verifier::{checkpoint_v6, record_evidence, revocation_epoch, slh_dsa, snapshot_tree};
 
 #[derive(Parser)]
 #[command(
@@ -85,6 +85,30 @@ enum Cmd {
         /// and the printed digest still needs an external comparison.
         #[arg(long)]
         anchor: Option<String>,
+    },
+
+    /// Check one record's existence evidence (the body of
+    /// GET /monitor/proof/{content_hash}): optionally that a document is
+    /// the committed bytes, then the record leaf, its path to the
+    /// checkpoint's signed root, the checkpoint's SLH-DSA signature under the
+    /// pinned key, and optionally that the checkpoint is one the caller
+    /// already trusts. Exit 0: INCLUDED_AS_OF; 1: INVALID; 2: malformed.
+    #[command(name = "verify-record")]
+    Record {
+        /// Path to the evidence JSON.
+        #[arg(long)]
+        evidence: PathBuf,
+        /// Pinned SLH-DSA-SHA2-256s checkpoint public key, 128 lowercase hex,
+        /// obtained out of band.
+        #[arg(long)]
+        pq_public_key: String,
+        /// The document whose BLAKE3 must equal the evidence's contentHash.
+        #[arg(long)]
+        document: Option<PathBuf>,
+        /// A checkpoint you already trust, as <size>:<64 lowercase hex root>
+        /// (for example one a VALID checkpoint bundle established).
+        #[arg(long)]
+        checkpoint: Option<String>,
     },
 
     /// Authenticate one /monitor/checkpoints item and print its anchor digest.
@@ -195,6 +219,17 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Cmd::Record {
+            evidence,
+            pq_public_key,
+            document,
+            checkpoint,
+        } => run_verify_record(
+            &evidence,
+            &pq_public_key,
+            document.as_deref(),
+            checkpoint.as_deref(),
+        ),
         Cmd::MonitorCheckpoint {
             entry,
             pq_public_key,
@@ -365,6 +400,53 @@ fn verify_monitor_checkpoint(
         .map_err(|e| format!("consistency verification failed: {}: {e}", e.code()))?;
     }
     Ok(digest)
+}
+
+fn run_verify_record(
+    evidence: &Path,
+    pq_public_key: &str,
+    document: Option<&Path>,
+    checkpoint: Option<&str>,
+) -> ExitCode {
+    let usage = |m: &str| {
+        eprintln!("{m}");
+        ExitCode::from(2)
+    };
+    let key = match monitor_hex::<{ slh_dsa::PUBLIC_KEY_LEN }>(pq_public_key, "--pq-public-key") {
+        Ok(key) => key,
+        Err(_) => return usage("--pq-public-key must be 128 lowercase hexadecimal characters"),
+    };
+    let pin = match checkpoint {
+        None => None,
+        Some(value) => match checkpoint_bundle::parse_anchor_pin(value) {
+            Some(pin) => Some(pin),
+            None => return usage("--checkpoint must be <size>:<64 lowercase hex>"),
+        },
+    };
+    let json = match read_bounded_utf8(evidence, MAX_EVIDENCE_BYTES) {
+        Ok(json) => json,
+        Err(e) => return usage(&format!("MALFORMED: cannot read evidence: {e}")),
+    };
+    let doc = match document.map(std::fs::read).transpose() {
+        Ok(doc) => doc,
+        Err(e) => return usage(&format!("cannot read document: {e}")),
+    };
+    match record_evidence::verify_record_evidence(&json, &key, doc.as_deref(), pin) {
+        Ok(included) => {
+            for line in included.lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e @ record_evidence::RecordError::Malformed(_)) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
