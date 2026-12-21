@@ -576,8 +576,8 @@ describe("<RedactTab> (Tauri path)", () => {
 
   // The hidden browser <input> is not rendered in Tauri mode.
   it("does not render the hidden browser file input in Tauri mode", () => {
-    const { container } = setup();
-    expect(container.querySelector('input[type="file"]')).toBeNull();
+    setup();
+    expect(screen.queryByTestId("redaction-original-picker")).toBeNull();
   });
 });
 
