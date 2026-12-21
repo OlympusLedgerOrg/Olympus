@@ -16,7 +16,8 @@ import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
-const FORMAT = "olympus-release-assets/v1";
+const LEGACY_FORMAT = "olympus-release-assets/v1";
+const FORMAT = "olympus-release-assets/v2";
 const MANIFEST_NAME = "RELEASE_ASSETS.json";
 const CHECKSUMS_NAME = "SHA256SUMS";
 
@@ -51,7 +52,27 @@ const TARGETS = new Map([
   ],
 ]);
 
-const SBOMS = ["olympus-desktop.cdx.json", "public-ui.cdx.json"];
+const LEGACY_SBOMS = ["olympus-desktop.cdx.json", "public-ui.cdx.json"];
+const SBOMS = new Map([
+  ...[...TARGETS.keys()].map((target) => [`${target}--olympus-desktop.cdx.json`, target]),
+  ["public-ui.cdx.json", null],
+]);
+
+const validateTargetSbom = (filename, target) => {
+  const bom = JSON.parse(readFileSync(filename, "utf8"));
+  const expectedName = target === null ? "public-ui" : "olympus-desktop";
+  if (bom.bomFormat !== "CycloneDX" || bom.metadata?.component?.name !== expectedName) {
+    throw new Error(`invalid release SBOM component: ${filename}`);
+  }
+  if (target !== null) {
+    const triples = (bom.metadata.properties ?? []).filter(
+      (property) => property.name === "cdx:rustc:sbom:target:triple",
+    );
+    if (triples.length !== 1 || triples[0].value !== target) {
+      throw new Error(`release SBOM target mismatch: expected ${target} in ${filename}`);
+    }
+  }
+};
 
 const artifactType = (name) => {
   if (name.endsWith(".app.tar.gz")) return "macos-updater";
@@ -246,15 +267,21 @@ export const stageReleaseAssets = ({ input, sbom, output, tag, commit, installer
     }
   }
 
-  for (const name of SBOMS) {
+  for (const [name, target] of SBOMS) {
     safeAssetName(name);
     const source = path.join(sbom, name);
     if (!existsSync(source) || !statSync(source).isFile() || statSync(source).size === 0) {
       throw new Error(`missing or empty release SBOM: ${source}`);
     }
+    validateTargetSbom(source, target);
     const destination = path.join(output, name);
     copyFileSync(source, destination, 0);
-    assets.push(metadataFor(destination, { name, kind: "sbom" }));
+    assets.push(
+      metadataFor(
+        destination,
+        target === null ? { name, kind: "sbom" } : { name, kind: "sbom", target },
+      ),
+    );
   }
 
   assets.sort((left, right) => left.name.localeCompare(right.name));
@@ -279,10 +306,20 @@ export const stageReleaseAssets = ({ input, sbom, output, tag, commit, installer
     "utf8",
   );
 
-  const installerEntries = assets
-    .filter((asset) => asset.kind === "installer")
-    .map((asset) => `${asset.sha256}  ${asset.name}`);
-  writeFileSync(installerChecksums, `${installerEntries.join("\n")}\n`, "utf8");
+  const installers = assets.filter((asset) => asset.kind === "installer");
+  const writeInstallerChecksums = (filename, entries) =>
+    writeFileSync(
+      filename,
+      `${entries.map((asset) => `${asset.sha256}  ${asset.name}`).join("\n")}\n`,
+      "utf8",
+    );
+  writeInstallerChecksums(installerChecksums, installers);
+  for (const target of TARGETS.keys()) {
+    writeInstallerChecksums(
+      `${installerChecksums}.${target}`,
+      installers.filter((asset) => asset.target === target),
+    );
+  }
 
   return manifest;
 };
@@ -296,7 +333,10 @@ const parseManifest = (input, expectedTag, expectedCommit) => {
     throw new Error(`invalid ${MANIFEST_NAME}: ${error.message}`);
   }
 
-  if (manifest.format !== FORMAT) throw new Error(`unsupported release manifest format`);
+  if (manifest.format !== FORMAT && manifest.format !== LEGACY_FORMAT) {
+    throw new Error("unsupported release manifest format");
+  }
+  const expectedSboms = manifest.format === FORMAT ? [...SBOMS.keys()] : LEGACY_SBOMS;
   if (expectedTag && manifest.releaseTag !== expectedTag) {
     throw new Error(
       `release manifest tag mismatch: expected ${expectedTag}, got ${manifest.releaseTag}`,
@@ -334,8 +374,13 @@ const parseManifest = (input, expectedTag, expectedCommit) => {
     if (asset.kind === "installer" && typeof asset.target !== "string") {
       throw new Error(`installer target missing for ${asset.name}`);
     }
-    if (asset.kind === "sbom" && !SBOMS.includes(asset.name)) {
-      throw new Error(`unexpected release SBOM: ${asset.name}`);
+    if (asset.kind === "sbom") {
+      if (!expectedSboms.includes(asset.name)) {
+        throw new Error(`unexpected release SBOM: ${asset.name}`);
+      }
+      if (manifest.format === FORMAT && (asset.target ?? null) !== SBOMS.get(asset.name)) {
+        throw new Error(`release manifest SBOM target mismatch: ${asset.name}`);
+      }
     }
     if (!/^[0-9a-f]{64}$/.test(asset.sha256 ?? "")) {
       throw new Error(`invalid SHA-256 for ${asset.name}`);
@@ -345,7 +390,7 @@ const parseManifest = (input, expectedTag, expectedCommit) => {
     }
   }
 
-  for (const sbomName of SBOMS) {
+  for (const sbomName of expectedSboms) {
     if (!names.has(sbomName)) throw new Error(`release manifest is missing ${sbomName}`);
   }
   validateInstallerCoverage(manifest.assets);
@@ -399,6 +444,9 @@ export const verifyReleaseAssets = ({ input, output, tag, commit }) => {
     }
     if (sha256(file) !== asset.sha256) {
       throw new Error(`release asset digest mismatch: ${asset.name}`);
+    }
+    if (manifest.format === FORMAT && asset.kind === "sbom") {
+      validateTargetSbom(file, SBOMS.get(asset.name));
     }
   }
 

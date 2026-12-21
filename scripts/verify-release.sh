@@ -28,7 +28,7 @@ Usage: scripts/verify-release.sh [--dir DIR] [--repo OWNER/REPO] [--level 1|2|3|
 Levels:
   1  Verify SHA256SUMS locally. This is fully offline.
   2  Also verify GitHub artifact provenance attestations with gh.
-  3  Also require both CycloneDX SBOMs and verify their attestations with gh.
+  3  Also require the release CycloneDX SBOMs and verify their attestations with gh.
   4  Also run OLYMPUS_RELEASE_PROOF_CMD, if configured.
 
 Levels 2 and 3 accept an attestation only when its signing certificate names
@@ -158,6 +158,21 @@ verify_sbom_attestations() {
   while IFS= read -r artifact; do
     [ -n "$artifact" ] || continue
     checked=$((checked + 1))
+    local installer_sboms=("${sbom_files[@]}")
+    if [ "$asset_format" = "olympus-release-assets/v2" ]; then
+      local target="${artifact##*/}"
+      target="${target%%--*}"
+      installer_sboms=()
+      for sbom_file in "${sbom_files[@]}"; do
+        case "${sbom_file##*/}" in
+          "$target--olympus-desktop.cdx.json"|public-ui.cdx.json) installer_sboms+=("$sbom_file") ;;
+        esac
+      done
+      if [ "${#installer_sboms[@]}" -ne 2 ]; then
+        echo "level 3 has no target-specific SBOM for $artifact" >&2
+        exit 1
+      fi
+    fi
     local attestation_json
     attestation_json="$(
       gh attestation verify "$artifact" \
@@ -195,7 +210,7 @@ verify_sbom_attestations() {
           process.exit(1);
         }
       }
-    ' "${sbom_files[@]}"
+    ' "${installer_sboms[@]}"
   done < <(installer_files)
   # A checksum file that lists no installer would otherwise make this loop a
   # no-op and let level 3 report success without checking a single predicate.
@@ -266,18 +281,45 @@ if [ "$LEVEL" -ge 2 ]; then
 fi
 
 if [ "$LEVEL" -ge 3 ]; then
-  sbom_files=()
-  for sbom_name in olympus-desktop.cdx.json public-ui.cdx.json; do
-    sbom_path="$(artifact_files | grep -E "(^|/)${sbom_name}$" | head -n 1 || true)"
-    if [ -z "$sbom_path" ]; then
-      echo "level 3 requires the checksummed CycloneDX SBOM $sbom_name" >&2
-      exit 1
+  # Select the layout from the checksummed, provenance-verified manifest.
+  checked_file() {
+    local matches
+    matches="$(artifact_files | awk -F/ -v name="$1" '$NF == name')"
+    if [ -z "$matches" ] || [ "$(printf '%s\n' "$matches" | wc -l | tr -d ' ')" != "1" ]; then
+      echo "level 3 requires exactly one checksummed $1" >&2
+      return 1
     fi
+    printf '%s\n' "$matches"
+  }
+
+  manifest_path="$(checked_file RELEASE_ASSETS.json)"
+  asset_format="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).format)' "$manifest_path")"
+  case "$asset_format" in
+    olympus-release-assets/v1) sbom_names=(olympus-desktop.cdx.json public-ui.cdx.json) ;;
+    olympus-release-assets/v2)
+      sbom_names=(public-ui.cdx.json)
+      for target in x86_64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+        sbom_names+=("$target--olympus-desktop.cdx.json")
+      done
+      ;;
+    *) echo "unsupported release manifest format: $asset_format" >&2; exit 1 ;;
+  esac
+
+  sbom_files=()
+  for sbom_name in "${sbom_names[@]}"; do
+    sbom_path="$(checked_file "$sbom_name")"
     node -e '
       const sbom = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      const name = process.argv[2];
       if (sbom.bomFormat !== "CycloneDX") process.exit(1);
-    ' "$sbom_path" || {
-      echo "level 3 SBOM is not CycloneDX JSON: $sbom_path" >&2
+      if (name.includes("--")) {
+        const target = name.split("--")[0];
+        const triples = (sbom.metadata?.properties ?? []).filter(p => p.name === "cdx:rustc:sbom:target:triple");
+        if (sbom.metadata?.component?.name !== "olympus-desktop" ||
+            triples.length !== 1 || triples[0].value !== target) process.exit(1);
+      }
+    ' "$sbom_path" "$sbom_name" || {
+      echo "level 3 SBOM is invalid for its target: $sbom_path" >&2
       exit 1
     }
     sbom_files+=("$sbom_path")

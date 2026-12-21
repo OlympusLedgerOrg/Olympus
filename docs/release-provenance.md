@@ -12,12 +12,18 @@ Olympus release builds publish layered verification evidence:
 - An optional Olympus release-manifest commitment when `OLYMPUS_API_URL` is
   configured for the release workflow.
 
-The Rust release SBOM includes the default-feature dependency graph across
-all Cargo targets, and the frontend SBOM describes its pnpm lockfile graph.
-Both documents are schema-validated before staging release assets. These are
-union inventories; each installer's attestation binds it to this shared
-evidence. Actual per-platform binary contents, system libraries and third-party
-redistribution obligations require platform-specific inspection.
+Release manifest format `olympus-release-assets/v2` contains one
+`<target>--olympus-desktop.cdx.json` for each of the four release targets and
+one shared `public-ui.cdx.json`. The Rust inventories cover each target's
+default-feature Cargo dependency graph; the frontend inventory covers the
+pnpm lockfile graph. All five documents are schema-validated before staging.
+The stage and Level 3 verifiers require the Rust SBOM's recorded target triple
+to match its filename and bind each installer to its own target's SBOM and
+the shared frontend SBOM. Platform system libraries, actual linked or bundled
+native files and redistribution obligations still need inspection.
+
+Historical v1 release manifests with the shared Rust SBOM retain their
+original verification path.
 
 `RELEASE_ASSETS.json` and `SHA256SUMS` establish consistency between the files
 and metadata in a downloaded release set. If an attacker replaces both files
@@ -91,7 +97,7 @@ Levels are cumulative:
 
 - Level 1 verifies `SHA256SUMS` and works offline.
 - Level 2 also verifies GitHub artifact attestations with `gh`.
-- Level 3 also requires both CycloneDX SBOMs, verifies their provenance as
+- Level 3 also requires the CycloneDX SBOMs for the manifest's format, verifies their provenance as
   attestation subjects, and verifies each installer's CycloneDX SBOM
   attestations with predicates matching the downloaded SBOM documents. It
   fails if the checksum file lists no installer, rather than reporting success

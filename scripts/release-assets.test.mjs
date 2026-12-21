@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +24,24 @@ const TARGET_FILES = new Map([
   ["x86_64-unknown-linux-gnu", ["olympus.deb", "olympus.AppImage", "olympus.rpm"]],
 ]);
 
+const targetSbom = (target) => ({
+  bomFormat: "CycloneDX",
+  metadata: {
+    component: { name: "olympus-desktop" },
+    properties: [{ name: "cdx:rustc:sbom:target:triple", value: target }],
+  },
+});
+
+const RUST_PREDICATES = [...TARGET_FILES.keys()].map(targetSbom);
+const FRONTEND_PREDICATE = {
+  bomFormat: "CycloneDX",
+  metadata: { component: { name: "public-ui" } },
+};
+const LEGACY_RUST = {
+  bomFormat: "CycloneDX",
+  metadata: { component: { name: "olympus-desktop" } },
+};
+
 const fixture = () => {
   const root = mkdtempSync(path.join(tmpdir(), "olympus-release-assets-"));
   const input = path.join(root, "input");
@@ -39,14 +58,13 @@ const fixture = () => {
       writeFileSync(path.join(bundleDirectory, file), `${target}/${file}\n`);
     }
   }
-  writeFileSync(
-    path.join(sbom, "olympus-desktop.cdx.json"),
-    '{"bomFormat":"CycloneDX","metadata":{"component":{"name":"olympus-desktop"}}}\n',
-  );
-  writeFileSync(
-    path.join(sbom, "public-ui.cdx.json"),
-    '{"bomFormat":"CycloneDX","metadata":{"component":{"name":"public-ui"}}}\n',
-  );
+  for (const target of TARGET_FILES.keys()) {
+    writeFileSync(
+      path.join(sbom, `${target}--olympus-desktop.cdx.json`),
+      JSON.stringify(targetSbom(target)),
+    );
+  }
+  writeFileSync(path.join(sbom, "public-ui.cdx.json"), JSON.stringify(FRONTEND_PREDICATE));
 
   return { root, input, sbom, output };
 };
@@ -75,6 +93,20 @@ test("stages and verifies a complete deterministic release asset set", () => {
 
     assert.equal(result.releaseTag, TAG);
     assert.deepEqual(result, staged);
+    assert.equal(staged.format, "olympus-release-assets/v2");
+    for (const target of TARGET_FILES.keys()) {
+      const installers = staged.assets.filter(
+        (asset) => asset.kind === "installer" && asset.target === target,
+      );
+      const checksums = readFileSync(
+        path.join(dirs.root, `INSTALLER_SHA256SUMS.${target}`),
+        "utf8",
+      );
+      assert.equal(
+        checksums,
+        `${installers.map((asset) => `${asset.sha256}  ${asset.name}`).join("\n")}\n`,
+      );
+    }
     assert.match(
       readFileSync(path.join(dirs.output, "SHA256SUMS"), "utf8"),
       /RELEASE_ASSETS\.json/,
@@ -90,10 +122,7 @@ test("stages and verifies a complete deterministic release asset set", () => {
 
 const VERIFY_RELEASE_PS1 = fileURLToPath(new URL("./verify-release.ps1", import.meta.url));
 
-const DEFAULT_PREDICATES = [
-  { metadata: { component: { name: "olympus-desktop" } }, bomFormat: "CycloneDX" },
-  { bomFormat: "CycloneDX", metadata: { component: { name: "public-ui" } } },
-];
+const DEFAULT_PREDICATES = [...RUST_PREDICATES, FRONTEND_PREDICATE];
 
 // verify-release.ps1 is the Windows verifier, so it is exercised wherever pwsh
 // exists. GitHub-hosted runners ship pwsh and set CI=true, so in CI (or with
@@ -132,12 +161,25 @@ const runVerifyWithFakeGh = (
   const log = path.join(dirs.root, "gh.log");
   const predicatesFile = path.join(dirs.root, "gh-predicates.json");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(
-    predicatesFile,
-    JSON.stringify(
-      predicates.map((predicate) => ({ verificationResult: { statement: { predicate } } })),
-    ),
-  );
+  const writePredicates = (file, values) =>
+    writeFileSync(
+      file,
+      JSON.stringify(
+        values.map((predicate) => ({ verificationResult: { statement: { predicate } } })),
+      ),
+    );
+  writePredicates(predicatesFile, predicates);
+  for (const target of TARGET_FILES.keys()) {
+    writePredicates(
+      `${predicatesFile}.${target}`,
+      predicates.filter((predicate) => {
+        const triple = predicate.metadata?.properties?.find(
+          (property) => property.name === "cdx:rustc:sbom:target:triple",
+        );
+        return !triple || triple.value === target;
+      }),
+    );
+  }
   if (runner === "sh") {
     const fakeGh = path.join(bin, "gh");
     writeFileSync(
@@ -147,7 +189,9 @@ printf "%s\\0" "$@" >> "$GH_LOG"
 printf "\\n" >> "$GH_LOG"
 for arg in "$@"; do
   if [ "$arg" = "https://cyclonedx.org/bom" ]; then
-    cat "$GH_FAKE_PREDICATES"
+    artifact=\${3##*/}
+    target=\${artifact%%--*}
+    cat "$GH_FAKE_PREDICATES.$target"
   fi
 done
 `,
@@ -159,7 +203,8 @@ done
       `$line = (($args | ForEach-Object { "$_" + [char]0 }) -join "") + "\`n"
 [System.IO.File]::AppendAllText($env:GH_LOG, $line)
 if ($args -contains "https://cyclonedx.org/bom") {
-    Write-Output ([System.IO.File]::ReadAllText($env:GH_FAKE_PREDICATES))
+    $target = ([System.IO.Path]::GetFileName($args[2]) -split '--', 2)[0]
+  Write-Output ([System.IO.File]::ReadAllText("$env:GH_FAKE_PREDICATES.$target"))
 }
 exit 0
 `,
@@ -220,14 +265,15 @@ const DISPATCH_SAN =
   "https://github.com/OlympusLedgerOrg/Olympus/.github/workflows/tauri-release.yml@refs/heads/main";
 
 for (const runner of RUNNERS) {
-  test(`${runner}: level 2 verifies provenance for the manifest and both SBOMs`, () => {
+  test(`${runner}: level 2 verifies provenance for the manifest and all SBOMs`, () => {
     const dirs = fixture();
     try {
       stageFixture(dirs);
       const calls = runVerifyWithFakeGh(dirs, ["--level", "2"], { runner });
       const verified = calls.map((argv) => path.basename(argv[2]));
       assert.ok(verified.includes("RELEASE_ASSETS.json"));
-      assert.ok(verified.includes("olympus-desktop.cdx.json"));
+      for (const target of TARGET_FILES.keys())
+        assert.ok(verified.includes(`${target}--olympus-desktop.cdx.json`));
       assert.ok(verified.includes("public-ui.cdx.json"));
       assert.ok(verified.every((name) => !/SHA256SUMS/.test(name)));
       assert.ok(calls.every((argv) => !argv.includes("--predicate-type")));
@@ -236,7 +282,7 @@ for (const runner of RUNNERS) {
     }
   });
 
-  test(`${runner}: level 3 verifies CycloneDX predicates matching both downloaded SBOMs`, () => {
+  test(`${runner}: level 3 verifies target-specific and frontend CycloneDX predicates`, () => {
     const dirs = fixture();
     try {
       stageFixture(dirs);
@@ -255,9 +301,100 @@ for (const runner of RUNNERS) {
         () =>
           runVerifyWithFakeGh(dirs, ["--level", "3"], {
             runner,
-            predicates: [DEFAULT_PREDICATES[0]],
+            predicates: RUST_PREDICATES,
           }),
-        /no verified CycloneDX attestation predicate matches \S*public-ui\.cdx\.json/i,
+        (error) => {
+          assert.match(error.message, /no verified CycloneDX attestation predicate matches/i);
+          assert.match(error.message, /public-ui\.cdx\.json/i);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(dirs.root, { recursive: true, force: true });
+    }
+  });
+
+  test(`${runner}: level 3 rejects a different target's Rust predicate`, () => {
+    const dirs = fixture();
+    try {
+      stageFixture(dirs);
+      const missing = "aarch64-apple-darwin";
+      assert.throws(
+        () =>
+          runVerifyWithFakeGh(dirs, ["--level", "3"], {
+            runner,
+            predicates: DEFAULT_PREDICATES.filter(
+              (predicate) => predicate.metadata?.properties?.[0]?.value !== missing,
+            ),
+          }),
+        (error) => {
+          assert.match(error.message, /no verified CycloneDX attestation predicate matches/i);
+          assert.match(error.message, /aarch64-apple-darwin--olympus-desktop\.cdx\.json/i);
+          return true;
+        },
+      );
+    } finally {
+      rmSync(dirs.root, { recursive: true, force: true });
+    }
+  });
+
+  test(`${runner}: historical v1 two-SBOM releases still verify`, () => {
+    const dirs = fixture();
+    try {
+      const manifest = stageFixture(dirs);
+      const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+      for (const asset of manifest.assets.filter(
+        (asset) => asset.kind === "sbom" && asset.target,
+      )) {
+        rmSync(path.join(dirs.output, asset.name));
+      }
+      manifest.assets = manifest.assets.filter((asset) => asset.kind !== "sbom" || !asset.target);
+      const name = "olympus-desktop.cdx.json";
+      const rustPath = path.join(dirs.output, name);
+      writeFileSync(rustPath, JSON.stringify(LEGACY_RUST));
+      manifest.assets.push({
+        name,
+        kind: "sbom",
+        sha256: digest(rustPath),
+        size: readFileSync(rustPath).length,
+      });
+      manifest.format = "olympus-release-assets/v1";
+      const manifestPath = path.join(dirs.output, "RELEASE_ASSETS.json");
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+      const sums = [
+        ...manifest.assets.map((asset) => `${asset.sha256}  ${asset.name}`),
+        `${digest(manifestPath)}  RELEASE_ASSETS.json`,
+      ];
+      writeFileSync(path.join(dirs.output, "SHA256SUMS"), `${sums.join("\n")}\n`);
+      verifyReleaseAssets({ input: dirs.output, tag: TAG });
+      runVerifyWithFakeGh(dirs, ["--level", "3"], {
+        runner,
+        predicates: [LEGACY_RUST, FRONTEND_PREDICATE],
+      });
+    } finally {
+      rmSync(dirs.root, { recursive: true, force: true });
+    }
+  });
+
+  test(`${runner}: level 3 refuses a manifest without a recognized format`, () => {
+    const dirs = fixture();
+    try {
+      const manifest = stageFixture(dirs);
+      delete manifest.format;
+      const file = path.join(dirs.output, "RELEASE_ASSETS.json");
+      writeFileSync(file, JSON.stringify(manifest));
+      const digest = createHash("sha256").update(readFileSync(file)).digest("hex");
+      const sums = path.join(dirs.output, "SHA256SUMS");
+      writeFileSync(
+        sums,
+        readFileSync(sums, "utf8").replace(
+          /^\w{64}  RELEASE_ASSETS\.json$/m,
+          `${digest}  RELEASE_ASSETS.json`,
+        ),
+      );
+      assert.throws(
+        () => runVerifyWithFakeGh(dirs, ["--level", "3"], { runner }),
+        /unsupported release manifest format/i,
       );
     } finally {
       rmSync(dirs.root, { recursive: true, force: true });
@@ -275,7 +412,7 @@ for (const runner of RUNNERS) {
       const kept = readFileSync(sums, "utf8")
         .split("\n")
         .filter((line) => /(?:RELEASE_ASSETS\.json|\.cdx\.json)$/.test(line));
-      assert.equal(kept.length, 3);
+      assert.equal(kept.length, 6);
       writeFileSync(sums, `${kept.join("\n")}\n`);
       runVerifyWithFakeGh(dirs, ["--level", "2"], { runner });
       assert.throws(
@@ -329,14 +466,14 @@ for (const runner of RUNNERS) {
       };
       runVerifyWithFakeGh(dirs, ["--level", "3"], {
         runner,
-        predicates: [DEFAULT_PREDICATES[0], reordered],
+        predicates: [...RUST_PREDICATES, reordered],
       });
       for (const [why, predicate] of Object.entries(mismatches)) {
         assert.throws(
           () =>
             runVerifyWithFakeGh(dirs, ["--level", "3"], {
               runner,
-              predicates: [DEFAULT_PREDICATES[0], predicate],
+              predicates: [...RUST_PREDICATES, predicate],
             }),
           /no verified CycloneDX attestation predicate matches \S*public-ui\.cdx\.json/i,
           `${why} must not match the downloaded SBOM`,
@@ -403,6 +540,45 @@ test("--tag must belong to the channel being verified", () => {
         (error) => error.status === 2,
       );
     }
+  } finally {
+    rmSync(dirs.root, { recursive: true, force: true });
+  }
+});
+
+test("rejects a Rust SBOM relabelled as another target", () => {
+  const dirs = fixture();
+  try {
+    writeFileSync(
+      path.join(dirs.sbom, "aarch64-apple-darwin--olympus-desktop.cdx.json"),
+      JSON.stringify(targetSbom("x86_64-apple-darwin")),
+    );
+    assert.throws(() => stageFixture(dirs), /release SBOM target mismatch/);
+  } finally {
+    rmSync(dirs.root, { recursive: true, force: true });
+  }
+});
+
+test("rejects a missing target SBOM and a mislabelled SBOM manifest entry", () => {
+  const missing = fixture();
+  try {
+    rmSync(path.join(missing.sbom, "x86_64-pc-windows-msvc--olympus-desktop.cdx.json"));
+    assert.throws(() => stageFixture(missing), /missing or empty release SBOM/);
+  } finally {
+    rmSync(missing.root, { recursive: true, force: true });
+  }
+
+  const dirs = fixture();
+  try {
+    const manifest = stageFixture(dirs);
+    const asset = manifest.assets.find(
+      (entry) => entry.kind === "sbom" && entry.target === "aarch64-apple-darwin",
+    );
+    asset.target = "x86_64-apple-darwin";
+    writeFileSync(path.join(dirs.output, "RELEASE_ASSETS.json"), JSON.stringify(manifest));
+    assert.throws(
+      () => verifyReleaseAssets({ input: dirs.output }),
+      /release manifest SBOM target mismatch/,
+    );
   } finally {
     rmSync(dirs.root, { recursive: true, force: true });
   }
