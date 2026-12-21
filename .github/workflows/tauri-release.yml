@@ -547,6 +547,7 @@ jobs:
 
           pnpm --dir app/public-ui sbom --sbom-format cyclonedx --lockfile-only > sbom/public-ui.cdx.json
           test -s sbom/public-ui.cdx.json
+          node scripts/enrich-frontend-sbom.mjs sbom/public-ui.cdx.json
           jq -e '
             .bomFormat == "CycloneDX" and
             .metadata.component.name == "public-ui" and

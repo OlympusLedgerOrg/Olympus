@@ -177,6 +177,7 @@ jobs:
               - '**/cargo-audit-ignore.txt'
               - 'deny.toml'
               - 'supply-chain/**'
+              - 'scripts/enrich-frontend-sbom*.mjs'
             js-verifier:
               - 'verifiers/javascript/**'
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
@@ -1992,6 +1993,9 @@ jobs:
           done < <(find src-tauri crates pg-embed-local verifiers/rust \
                      -maxdepth 2 -name '*.cdx.json')
 
+      - name: Test frontend SBOM license enrichment
+        run: node --test scripts/enrich-frontend-sbom.test.mjs
+
       - name: Generate Node SBOMs (CycloneDX)
         env:
           # Pin to a known-good release rather than `@latest` so an upstream
@@ -2008,6 +2012,7 @@ jobs:
             --sbom-format cyclonedx \
             --lockfile-only > sbom/public-ui.cdx.json
           test -s sbom/public-ui.cdx.json
+          node scripts/enrich-frontend-sbom.mjs sbom/public-ui.cdx.json
           jq -e '
             .bomFormat == "CycloneDX" and
             .metadata.component.name == "public-ui" and
