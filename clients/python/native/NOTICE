@@ -1,0 +1,10 @@
+Olympus Cryptographic Transparency Ledger
+Copyright 2025-2026 Anthony Smith Jr — Boone, North Carolina
+
+Original Author: Anthony Smith Jr
+Contact: olympusledgerorg@gmail.com
+Repository: https://github.com/OlympusLedgerOrg/Olympus
+
+Optional Rust-backed Python SDK bindings.
+Olympus first-party material is licensed under Apache License 2.0.
+Third-party dependencies retain their applicable licenses and notices.
