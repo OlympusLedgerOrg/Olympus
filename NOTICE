@@ -8,7 +8,7 @@ Repository:      https://github.com/OlympusLedgerOrg/Olympus
 Built to protect journalists, activists, and investigators
 from document tampering and secret redaction.
 
-Every fork of this software must carry this notice.
+Redistributions must preserve applicable attribution under the Apache License.
 
 ================================================================================
 
@@ -26,50 +26,32 @@ limitations under the License.
 
 ================================================================================
 
-This distribution includes the following components:
+This distribution includes the following first-party components:
 
-Protocol Implementation (protocol/)
-  - Cryptographic primitives (BLAKE3, Ed25519)
-  - Merkle tree implementations
-  - Sparse Merkle Tree (SMT) structures
-  - Canonicalization pipeline
-  - Zero-knowledge proof protocols
+Cryptographic and Dataset Libraries (crates/)
+  - BLAKE3 commitments, sparse Merkle trees and snapshot proofs
+  - Ed25519 and SLH-DSA signature support
+  - Canonicalization and dataset manifest tooling
 
-Storage Layer (storage/)
-  - PostgreSQL persistence layer
-  - Protocol state management
-  - Operational state management
+Ledger Node and Desktop Application (src-tauri/, migrations/, app/public-ui/)
+  - Embedded Axum API and PostgreSQL persistence
+  - Ingest, checkpoint, redaction, federation and administration
+  - Tauri desktop application and web interface
 
-API Gateway (api/)
-  - FastAPI-based REST API
-  - Ingestion and verification endpoints
-  - Federation health monitoring
+Canonicalization Proofs (proofs/zkvm/)
+  - RISC Zero canonicalization guest and host tools
 
-Debug UI (ui/)
-  - Developer console
-  - Proof inspection tools
-  - Circuit constraint visualization
+Independent Verification and Client Tools (verifiers/, clients/)
+  - Rust and JavaScript verifiers
+  - Python SDK and native bindings
+  - Dataset manifest CLI and cross-language test vectors
 
-Zero-Knowledge Circuits (proofs/)
-  - Circom circuit definitions
-  - Poseidon hash implementations
-  - Groth16 proving system integration
-
-Schemas (schemas/)
-  - JSON schema definitions
-  - Canonical data formats
-
-Verification Tools (verifiers/)
-  - CLI verification tools
-  - Multi-language verifier implementations (Go, JavaScript, Rust)
-
-Examples and Test Vectors (examples/, test_vectors/)
-  - Reference implementations
-  - Golden test artifacts
-  - Integration examples
+Protocol Documentation and Schemas (docs/, schemas/)
+  - Protocol specifications, schemas and reference documentation
 
 ================================================================================
 
-All components are licensed under Apache License 2.0.
-Every fork, derivative work, and redistribution must preserve this notice
-and credit the original author.
+Olympus first-party components are licensed under Apache License 2.0.
+Preserve applicable attribution notices under Section 4 of that license.
+Bundled and incorporated third-party components retain their applicable
+licenses and notices. See THIRD_PARTY_LICENSES.md and LICENSES/.

@@ -99,6 +99,7 @@ jobs:
               - 'clients/python/**'
               - 'scripts/validate_cyclonedx_sboms.py'
               - 'scripts/test_validate_cyclonedx_sboms.py'
+              - 'scripts/check-wheel-license-notices.py'
               - 'verifiers/test_vectors/slh_dsa_sha2_256s_vectors.json'
               - 'crates/olympus-manifest/**'
               - 'crates/olympus-crypto/**'
@@ -180,6 +181,7 @@ jobs:
               - 'deny.toml'
               - 'supply-chain/**'
               - 'scripts/validate_cyclonedx_sboms.py'
+              - 'scripts/enrich-frontend-sbom*.mjs'
             js-verifier:
               - 'verifiers/javascript/**'
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
@@ -744,6 +746,15 @@ jobs:
           npm ci
           npm test
 
+      - name: Check packaged verifier license and notice
+        working-directory: verifiers/javascript
+        shell: bash
+        run: |
+          npm pack --dry-run --json | jq -e '
+            length == 1 and
+            (.[0].files | any(.path == "LICENSE") and any(.path == "NOTICE"))
+          ' >/dev/null
+
   # ── Checkpoint v6 differential corpus, all three runtimes ─────────────────
   # One generated corpus (verifiers/test_vectors/checkpoint_v6_differential/),
   # one expectation record, three verifiers. The JS generator needs the JS
@@ -938,6 +949,12 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+      - name: Check packaged Python SDK license and notice
+        shell: bash
+        run: |
+          python -m pip wheel --no-deps ./clients/python -w "$RUNNER_TEMP/sdk-wheel"
+          python scripts/check-wheel-license-notices.py clients/python "$RUNNER_TEMP/sdk-wheel/"*.whl
+
       - name: Install client + test dependencies
         run: python -m pip install -e "./clients/python[dev]"
 
@@ -972,6 +989,7 @@ jobs:
         run: |
           python -m pip install "maturin==1.16.0"
           python -m maturin build --locked --release -m clients/python/native/Cargo.toml -o native-dist
+          python scripts/check-wheel-license-notices.py clients/python/native native-dist/*.whl
           python -m pip install native-dist/*.whl
 
       # test_native_parity.py uses importorskip, so an install that silently
@@ -1959,6 +1977,18 @@ jobs:
       - name: cargo deny check (verifier fuzz harness)
         run: cargo deny --all-features --manifest-path verifiers/rust/fuzz/Cargo.toml check bans licenses sources
 
+      # The remaining standalone Cargo roots also contribute distributed
+      # libraries or independently built packages. Check their own lockfiles,
+      # rather than assuming coverage from the primary workspace.
+      - name: cargo deny check (canonicalization WASM licenses + sources)
+        run: cargo deny --locked --all-features --manifest-path crates/olympus-canonical-wasm/Cargo.toml check licenses sources
+
+      - name: cargo deny check (Python native licenses + sources)
+        run: cargo deny --locked --all-features --manifest-path clients/python/native/Cargo.toml check licenses sources
+
+      - name: cargo deny check (vendored pg-embed licenses + sources)
+        run: cargo deny --locked --all-features --manifest-path pg-embed-local/Cargo.toml check licenses sources
+
       - name: Cache cargo-vet binary
         id: cache-cargo-vet
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -1974,11 +2004,9 @@ jobs:
         run: cargo vet --locked
 
       # ── SBOM generation (audit M-4) ──────────────────────────────────────────
-      # SECURITY.md / threat-model.md claim SBOMs are produced; this is where
-      # that claim actually becomes true. We emit CycloneDX SBOMs for every
-      # consumer-facing artifact (Rust workspace, Rust verifier, JS frontend,
-      # JS verifier) and upload them as a single
-      # workflow artifact. Release tooling can pull from the same run.
+      # This CI inventory includes every tracked Cargo root and the union of
+      # its targets and features. Release SBOMs are generated separately;
+      # the union inventory does not assert what is linked into an installer.
       - name: Cache cargo-cyclonedx binary
         id: cache-cyclonedx
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -1999,32 +2027,60 @@ jobs:
 
       - name: Generate Rust SBOMs (CycloneDX)
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           mkdir -p sbom
-          # cargo-cyclonedx writes `<crate-name>.cdx.json` next to each
-          # crate's Cargo.toml. `--override-filename` accepts only a
-          # basename (no path separators) so we let the tool use the
-          # natural per-crate names and gather the files afterwards.
-          # Workspace pass — one SBOM per member crate.
-          cargo cyclonedx --format json --all
-          # verifiers/rust is workspace-excluded, generate separately.
-          (cd verifiers/rust && cargo cyclonedx --format json)
-          # Move every produced .cdx.json into sbom/. Restrict to the
-          # known crate dirs so nothing under target/ leaks in. Use
-          # `mv -n` (no-clobber) and explicitly fail the job if the
-          # destination already exists — workspace crate names are
-          # unique by Cargo enforcement so this is unreachable today,
-          # but a silent overwrite would drop one crate's SBOM if a
-          # future refactor ever broke that invariant. Better to surface
-          # the collision loudly than ship an incomplete SBOM artifact.
-          while IFS= read -r src; do
-            dst="sbom/$(basename "$src")"
+
+          collect_bom() {
+            local src="$1"
+            local dst="sbom/$(basename "$src")"
+            test -s "$src"
             if [ -e "$dst" ]; then
               echo "::error::SBOM filename collision at $dst (sources include $src)" >&2
               exit 1
             fi
-            mv -n "$src" "$dst"
-          done < <(find src-tauri crates pg-embed-local verifiers/rust \
-                     -maxdepth 2 -name '*.cdx.json')
+            jq -e '
+              .bomFormat == "CycloneDX" and
+              (.metadata.component.licenses | length > 0) and
+              (.components | length > 0) and
+              all(.components[]; (.licenses | length > 0))
+            ' "$src" >/dev/null
+            mv "$src" "$dst"
+          }
+
+          collect_directory() {
+            local dir="$1"
+            local generated=("$dir"/*.cdx.json)
+            if [ "${#generated[@]}" -ne 1 ]; then
+              echo "::error::Expected one SBOM in $dir, got ${#generated[@]}" >&2
+              exit 1
+            fi
+            collect_bom "${generated[0]}"
+          }
+
+          # Workspace pass, one SBOM per member. Derive directories from Cargo
+          # so a new member cannot silently disappear from the inventory.
+          cargo cyclonedx --format json --target all --all-features
+          members=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[].manifest_path')
+          while IFS= read -r manifest; do
+            collect_directory "$(dirname "$manifest")"
+          done <<< "$members"
+
+          # Every other tracked lockfile is a standalone Cargo root. Include
+          # the guest, WASM and native SDK artifacts as well as dev-only fuzz
+          # roots, even if the host cannot build their target binaries.
+          while IFS= read -r lock; do
+            [ "$lock" = Cargo.lock ] && continue
+            dir=$(dirname "$lock")
+            cargo cyclonedx --format json --target all --all-features \
+              --manifest-path "$dir/Cargo.toml"
+            collect_directory "$dir"
+          done < <(git ls-files '*Cargo.lock')
+
+          git diff --exit-code -- '*Cargo.lock'
+
+      - name: Test frontend SBOM license enrichment
+        run: node --test scripts/enrich-frontend-sbom.test.mjs
 
       - name: Generate Node SBOMs (CycloneDX)
         env:
@@ -2042,6 +2098,7 @@ jobs:
             --sbom-format cyclonedx \
             --lockfile-only > sbom/public-ui.cdx.json
           test -s sbom/public-ui.cdx.json
+          node scripts/enrich-frontend-sbom.mjs sbom/public-ui.cdx.json
           jq -e '
             .bomFormat == "CycloneDX" and
             .metadata.component.name == "public-ui" and

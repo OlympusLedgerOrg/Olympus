@@ -1,0 +1,57 @@
+Olympus Cryptographic Transparency Ledger
+Copyright 2025-2026 Anthony Smith Jr — Boone, North Carolina
+
+Original Author: Anthony Smith Jr
+Contact:         olympusledgerorg@gmail.com
+Repository:      https://github.com/OlympusLedgerOrg/Olympus
+
+Built to protect journalists, activists, and investigators
+from document tampering and secret redaction.
+
+Redistributions must preserve applicable attribution under the Apache License.
+
+================================================================================
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+================================================================================
+
+This distribution includes the following first-party components:
+
+Cryptographic and Dataset Libraries (crates/)
+  - BLAKE3 commitments, sparse Merkle trees and snapshot proofs
+  - Ed25519 and SLH-DSA signature support
+  - Canonicalization and dataset manifest tooling
+
+Ledger Node and Desktop Application (src-tauri/, migrations/, app/public-ui/)
+  - Embedded Axum API and PostgreSQL persistence
+  - Ingest, checkpoint, redaction, federation and administration
+  - Tauri desktop application and web interface
+
+Canonicalization Proofs (proofs/zkvm/)
+  - RISC Zero canonicalization guest and host tools
+
+Independent Verification and Client Tools (verifiers/, clients/)
+  - Rust and JavaScript verifiers
+  - Python SDK and native bindings
+  - Dataset manifest CLI and cross-language test vectors
+
+Protocol Documentation and Schemas (docs/, schemas/)
+  - Protocol specifications, schemas and reference documentation
+
+================================================================================
+
+Olympus first-party components are licensed under Apache License 2.0.
+Preserve applicable attribution notices under Section 4 of that license.
+Bundled and incorporated third-party components retain their applicable
+licenses and notices. See THIRD_PARTY_LICENSES.md and LICENSES/.

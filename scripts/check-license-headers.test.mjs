@@ -4,13 +4,13 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { hasSpdxLicenseHeader } from "./check-license-headers.mjs";
+import { bundledLicenseMismatches, hasSpdxLicenseHeader } from "./check-license-headers.mjs";
 
 test("accepts valid SPDX license headers", () => {
   const validHeaders = [
@@ -53,5 +53,32 @@ test("--update-baseline keeps only reviewed legacy baseline entries", () => {
     assert.doesNotMatch(baseline, /^new\.js$/m);
   } finally {
     rmSync(tempRepo, { recursive: true, force: true });
+  }
+});
+
+test("bundled notices retain the exact source attribution", () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  assert.deepEqual(bundledLicenseMismatches(root), []);
+
+  const fixture = mkdtempSync(path.join(tmpdir(), "olympus-bundled-notice-"));
+  try {
+    mkdirSync(path.join(fixture, "LICENSES"));
+    writeFileSync(path.join(fixture, "NOTICE"), "Copyright holder\r\n");
+    writeFileSync(path.join(fixture, "LICENSES", "NOTICE-Olympus"), "Copyright holder\n");
+    assert.equal(
+      bundledLicenseMismatches(fixture).some(([source]) => source === "NOTICE"),
+      false,
+    );
+    writeFileSync(path.join(fixture, "LICENSES", "NOTICE-Olympus"), "Changed holder\n");
+    assert.equal(
+      bundledLicenseMismatches(fixture).some(([source]) => source === "NOTICE"),
+      true,
+    );
+    assert.equal(
+      bundledLicenseMismatches(fixture).some(([source]) => source === "LICENSE"),
+      true,
+    );
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
   }
 });
