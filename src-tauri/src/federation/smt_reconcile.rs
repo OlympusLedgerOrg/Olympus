@@ -20,7 +20,7 @@
 //! instead of re-scanning a stuck prefix or running past the request timeout.
 
 use axum::{
-    body::Bytes,
+    body::{to_bytes, Body, Bytes},
     extract::{Query, State},
     http::StatusCode,
     Json,
@@ -47,6 +47,11 @@ const RECONCILE_BATCH: i64 = 500;
 /// past the client's timeout; when it stops a still-full walk the report says
 /// `more: true` so the caller can run the route again from the keyset cursor.
 const RECONCILE_MAX_BATCHES: usize = 8;
+
+/// Largest request body the route reads. The three parameters fit in well
+/// under 1 KiB; the cap stops an admin-scoped caller from making the handler
+/// buffer up to the server-wide limit before the parameters are parsed.
+pub(crate) const RECONCILE_BODY_LIMIT: usize = 4 * 1024;
 
 #[derive(Debug, sqlx::FromRow)]
 struct ReconcileRow {
@@ -301,13 +306,25 @@ fn resolve_params(query: ReconcileQuery, body: &[u8]) -> Result<ReconcileQuery, 
     }
 }
 
+/// Read the request body, refusing more than [`RECONCILE_BODY_LIMIT`] bytes
+/// with `413` instead of buffering up to the server-wide limit.
+async fn read_params_body(body: Body) -> Result<Bytes, ApiError> {
+    to_bytes(body, RECONCILE_BODY_LIMIT).await.map_err(|_| {
+        err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Request body too large for reconciliation parameters.",
+        )
+    })
+}
+
 /// `POST /federation/smt-reconcile` — admin-only, idempotent, local listener
-/// only (ADR-0031 §4's operator step).
+/// only (ADR-0031 §4's operator step). The body is read only after the
+/// admin check, and only up to [`RECONCILE_BODY_LIMIT`].
 pub(crate) async fn reconcile_smt_handler(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
     Query(query): Query<ReconcileQuery>,
-    body: Bytes,
+    body: Body,
 ) -> Result<Json<ReconciliationReport>, ApiError> {
     if !auth.has_admin_authority() {
         return Err(err(
@@ -315,6 +332,7 @@ pub(crate) async fn reconcile_smt_handler(
             "admin role and admin scope required",
         ));
     }
+    let body = read_params_body(body).await?;
     let query = resolve_params(query, &body)
         .map_err(|detail| err(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
     if let Some(shard_id) = &query.shard_id {
@@ -361,6 +379,25 @@ mod tests {
         assert_eq!(
             batch_outcome(0, RECONCILE_MAX_BATCHES + 1),
             BatchOutcome::Done
+        );
+    }
+
+    #[tokio::test]
+    async fn params_body_over_the_limit_is_refused_413() {
+        let fits = vec![b' '; RECONCILE_BODY_LIMIT];
+        let read = read_params_body(Body::from(fits))
+            .await
+            .expect("at the limit");
+        assert_eq!(read.len(), RECONCILE_BODY_LIMIT);
+
+        let over = vec![b' '; RECONCILE_BODY_LIMIT + 1];
+        let (status, Json(detail)) = read_params_body(Body::from(over))
+            .await
+            .expect_err("one byte over the limit");
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            detail["error"],
+            "Request body too large for reconciliation parameters."
         );
     }
 
