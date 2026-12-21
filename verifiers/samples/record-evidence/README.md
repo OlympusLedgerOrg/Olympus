@@ -145,8 +145,12 @@ above.
    curl -fsS "<node URL>/monitor/proof/<content hash>" > evidence.json
    ```
 
-   A `503` means the record is not covered by a checkpoint yet; try again
-   later. A `404` means the node has no record with that content hash.
+   A `503` means the node cannot give evidence for this record now. If
+   the record was committed recently and no checkpoint covers it yet, or
+   the node is busy, try again later. A `503` is also the answer for a
+   record the snapshot tree never covers (a legacy row, or one from the
+   retired Poseidon tree); the response's `detail` says which. A `404`
+   means the node has no record with that content hash.
 
 3. Run command 1 above with your files, and command 4 once you hold a
    checkpoint you trust.

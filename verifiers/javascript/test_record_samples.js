@@ -108,10 +108,12 @@ const invalid = (ev, options, code) =>
     (e) => e instanceof record.RecordInvalid && e.code === code,
     code,
   );
-const malformedCase = (ev, why) =>
+// Each malformed case names the reason it must be refused for, so a case
+// that starts failing for some other reason (an earlier check firing) fails.
+const malformedCase = (ev, reason, why) =>
   assert.throws(
     () => record.verifyRecordEvidence(ev, key),
-    (e) => e instanceof record.RecordMalformed,
+    (e) => e instanceof record.RecordMalformed && reason.test(e.message),
     why,
   );
 
@@ -152,37 +154,41 @@ assert.equal(
 {
   const ev = clone(genuine);
   ev.extra = 1;
-  malformedCase(ev, "unknown top-level field");
+  malformedCase(ev, /^evidence must have exactly the keys /, "unknown top-level field");
 }
 {
   const ev = clone(genuine);
   delete ev.checkpoint.priorRoot;
-  malformedCase(ev, "missing checkpoint field");
+  malformedCase(ev, /^checkpoint must have exactly the keys /, "missing checkpoint field");
 }
 {
   const ev = clone(genuine);
   ev.checkpoint.formatVersion = "2";
-  malformedCase(ev, "legacy checkpoint format");
+  malformedCase(ev, /^checkpoint\.formatVersion must be \"3\"$/, "legacy checkpoint format");
 }
 {
   const ev = clone(genuine);
   ev.checkpoint.shardId = "other";
-  malformedCase(ev, "checkpoint for another shard");
+  malformedCase(ev, /^checkpoint\.shardId must equal shardId$/, "checkpoint for another shard");
 }
 {
   const ev = clone(genuine);
   ev.contentHash = ev.contentHash.toUpperCase();
-  malformedCase(ev, "uppercase hex");
+  malformedCase(ev, /^contentHash must be 64 lowercase hexadecimal/, "uppercase hex");
 }
 {
   const ev = clone(genuine);
   ev.recordIndex = "01";
-  malformedCase(ev, "noncanonical decimal");
+  malformedCase(ev, /^recordIndex must be a canonical decimal/, "noncanonical decimal");
 }
 {
   const ev = clone(genuine);
   ev.recordBits[0] = 2;
-  malformedCase(ev, "direction bit out of range");
+  malformedCase(
+    ev,
+    /^recordBits must be an array of 32 values, each 0 or 1$/,
+    "direction bit out of range",
+  );
 }
 assert.equal(record.parseCheckpointPin("5:" + "A".repeat(64)), null);
 assert.equal(record.parseCheckpointPin(`18446744073709551616:${"0".repeat(64)}`), null);

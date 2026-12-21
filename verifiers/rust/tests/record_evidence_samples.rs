@@ -112,24 +112,34 @@ fn each_check_rejects_for_its_own_reason() {
 #[test]
 fn malformed_evidence_is_refused_before_any_check() {
     let k = key();
-    for (why, json) in [
-        ("unknown field", mutated(|v| v["extra"] = 1.into())),
+    // Each case names the reason it must be refused for, so a case that
+    // starts failing for some other reason (an earlier check firing) fails.
+    for (why, reason, json) in [
+        (
+            "unknown field",
+            "unknown field `extra`",
+            mutated(|v| v["extra"] = 1.into()),
+        ),
         (
             "missing checkpoint field",
+            "missing field `priorRoot`",
             mutated(|v| {
                 v["checkpoint"].as_object_mut().unwrap().remove("priorRoot");
             }),
         ),
         (
             "legacy format",
+            "checkpoint.formatVersion must be \"3\"",
             mutated(|v| v["checkpoint"]["formatVersion"] = "2".into()),
         ),
         (
             "other shard",
+            "checkpoint.shardId must equal shardId",
             mutated(|v| v["checkpoint"]["shardId"] = "other".into()),
         ),
         (
             "uppercase hex",
+            "contentHash must be 64 lowercase hexadecimal",
             mutated(|v| {
                 let up = v["contentHash"].as_str().unwrap().to_uppercase();
                 v["contentHash"] = up.into();
@@ -137,13 +147,23 @@ fn malformed_evidence_is_refused_before_any_check() {
         ),
         (
             "noncanonical decimal",
+            "recordIndex must be a canonical decimal",
             mutated(|v| v["recordIndex"] = "01".into()),
         ),
         (
             "bad direction bit",
+            "recordBits must be an array of 32 values, each 0 or 1",
             mutated(|v| v["recordBits"][0] = 2.into()),
         ),
     ] {
-        assert_eq!(code(&json, &k, None, None), "MALFORMED", "{why}");
+        match verify_record_evidence(&json, &k, None, None) {
+            Err(RecordError::Malformed(m)) => {
+                assert!(
+                    m.contains(reason),
+                    "{why}: refused for {m:?}, expected {reason:?}"
+                );
+            }
+            other => panic!("{why}: expected MALFORMED, got {other:?}"),
+        }
     }
 }
