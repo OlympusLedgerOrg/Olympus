@@ -491,6 +491,12 @@ jobs:
             (Join-Path $env:GITHUB_WORKSPACE "src-tauri\tauri.windows-signing.conf.json") `
             -Force -ErrorAction SilentlyContinue
 
+      - name: Inventory installer contents
+        uses: ./.github/actions/inventory-installer-contents
+        with:
+          target: ${{ matrix.target }}
+          require-complete: ${{ startsWith(github.ref, 'refs/tags/') }}
+
       - name: Upload artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
