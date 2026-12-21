@@ -686,3 +686,23 @@ ssh -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ForwardX11=no \
 ```
 
 These files are demo tooling, not a production deployment.
+
+## Reconcile pending SMT flags
+
+Use `POST /federation/smt-reconcile/v2` on the local admin listener for
+scoped or resumed reconciliation. Sign the exact **v2 path** and a
+canonical JSON object containing optional `shard_id` and the paired
+`after_ts` / `after_proof_id` cursor fields. Both role and admin scope
+are required; the existing signed-admin envelope is mandatory in
+production and preview. The inner payload is limited to 4 KiB.
+
+For a capped walk (`more: true`), use the returned `nextAfter.ts` and
+`nextAfter.proofId` as the next signed cursor, keeping the intended shard
+filter. Do not fall back to the legacy endpoint after a 404 or any
+other rejection: an older node may silently ignore an unversioned
+signed-body filter and reconcile outside the requested shard.
+
+The legacy `POST /federation/smt-reconcile` remains available for
+unsigned development query parameters and unscoped signed calls with
+`{}`. New versions refuse nonempty JSON parameters on that path.
+Neither endpoint is on the public Tor router.

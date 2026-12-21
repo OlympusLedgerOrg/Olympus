@@ -1,6 +1,7 @@
 //! `POST /ingest/files` — the only sanctioned commit ingress (server hashes
 //! the uploaded bytes). Owns the atomic ingest transaction: per-shard advisory
-//! lock, row upsert, Poseidon snapshot build/sign, and the soft parser-bound
+//! lock, row upsert, BLAKE3 snapshot-tree append (unsigned: the anchor cron's
+//! checkpoint signs it later), and the soft parser-bound
 //! SMT commit. Split out of the ingest module.
 //!
 //! Pure code-motion split along the pipeline seams:

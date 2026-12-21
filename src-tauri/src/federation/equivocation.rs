@@ -132,6 +132,17 @@ pub async fn auto_block_identity(
 
 /// Count the peers that have equivocated at least once.
 ///
+/// Only proven equivocation counts. A `quarantined_suspicious` row also
+/// carries `equivocation_detected = true` (the evidence flag), but it is
+/// one validly signed statement below the anchor that matches no stored
+/// history, not a conflict between two statements: an old checkpoint the
+/// peer really signed, replayed by anyone who kept a copy, lands there.
+/// Counting it would let such a replay raise a false "equivocating
+/// signer" alert against an honest peer (audit V9-F1). Rows flagged
+/// before migration 0073 kept the default `quarantined_unanchored`
+/// status, and were only ever flagged for a real conflict, so they still
+/// count. Suspicious rows are reported by [`suspicious_count`].
+///
 /// Counts distinct *peers* rather than distinct `(peer_id, checkpoint_timestamp)`
 /// pairs: detection is now disjunctive (`same timestamp OR same tree_size`,
 /// audit A1-03), so a single height-based fork can flag rows at two different
@@ -145,7 +156,24 @@ pub async fn equivocation_count(pool: &PgPool) -> Result<i64, sqlx::Error> {
              signer_pubkey_x || ':' || signer_pubkey_y,
              peer_id::text
          ))
-         FROM peer_checkpoints WHERE equivocation_detected = true",
+         FROM peer_checkpoints
+         WHERE equivocation_detected = true
+           AND acceptance_status <> 'quarantined_suspicious'",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
+}
+
+/// Count the `quarantined_suspicious` checkpoints: signed statements
+/// below a signer's anchor that match none of its anchored history. Not
+/// equivocation on their own (see [`equivocation_count`]); a second
+/// signed statement at the same size or timestamp turns one into proven
+/// equivocation through [`check_and_flag`].
+pub async fn suspicious_count(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM peer_checkpoints
+          WHERE acceptance_status = 'quarantined_suspicious'",
     )
     .fetch_one(pool)
     .await?;

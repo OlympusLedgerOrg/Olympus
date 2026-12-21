@@ -25,7 +25,8 @@ use crate::anchoring::consistency_serving::{
 };
 use crate::api::admin_routes::{
     FEDERATION_ANCHORS, FEDERATION_CHECKPOINTS, FEDERATION_IDENTITY_ROTATE, FEDERATION_PEER,
-    FEDERATION_PEERS, FEDERATION_PEER_TRUST, FEDERATION_SMT_RECONCILE, FEDERATION_STATUS,
+    FEDERATION_PEERS, FEDERATION_PEER_TRUST, FEDERATION_SMT_RECONCILE, FEDERATION_SMT_RECONCILE_V2,
+    FEDERATION_STATUS,
 };
 use crate::api::middleware::auth::AuthenticatedKey;
 use crate::state::{AppState, RateLimitOrigin};
@@ -412,6 +413,10 @@ async fn federation_status(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
 
+    let suspicious_count = equivocation::suspicious_count(pool)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
+
     // Pending-witness rows are visible, never silently stalled: the
     // count names how many anchored checkpoints required mode is
     // holding for a satisfying witness envelope.
@@ -430,6 +435,7 @@ async fn federation_status(
         "total_checkpoints": checkpoint_count.0,
         "equivocation_events": equiv_count,
         "pending_witness_checkpoints": pending_witness_count.0,
+        "suspicious_checkpoints": suspicious_count,
     })))
 }
 
@@ -587,4 +593,5 @@ pub fn admin_router() -> Router<AppState> {
         .route(FEDERATION_STATUS, get(federation_status))
         .route(FEDERATION_IDENTITY_ROTATE, post(rotate_identity))
         .route(FEDERATION_SMT_RECONCILE, post(reconcile_smt))
+        .route(FEDERATION_SMT_RECONCILE_V2, post(reconcile_smt))
 }
