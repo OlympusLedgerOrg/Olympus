@@ -6,6 +6,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "inventory_installer", Path(__file__).with_name("inventory-installer-contents.py")
@@ -38,6 +39,46 @@ class InstallerInventoryTests(unittest.TestCase):
             path.write_bytes(b"not a tar archive")
             result = inventory.inventory_installer(path, {"NOTICE-Olympus"})
             self.assertIn("Payload inspection failed", result["review"][0])
+
+    def test_dpkg_diversion_notices_are_not_packages(self):
+        listing = ("diversion by libc6 from: /lib64/ld-linux-x86-64.so.2\n"
+                   "diversion by libc6 to: /lib64/ld-linux-x86-64.so.2.usr-is-merged\n"
+                   "local diversion from: /usr/lib/libexample.so\n")
+        self.assertEqual(inventory.dpkg_owners(listing), [])
+        self.assertEqual(
+            inventory.dpkg_owners(listing + "libc6:amd64, libc6:i386: /usr/share/doc/libc6\n"),
+            ["libc6:amd64", "libc6:i386"],
+        )
+
+    def test_linkage_gaps_block_a_complete_inventory(self):
+        library = {"path": "/lib/libc.so.6", "packages": ["libc6:amd64"]}
+        package = {"package": "libc6:amd64", "copyright_files": [{"path": "copyright", "text": "x"}]}
+        complete = {"libraries": [library], "packages": [package]}
+        unowned = {"path": "/lib/x.so", "packages": [], "review": "No owning package found"}
+        missing = {"linkage": "libx.so => not found", "review": "Unresolved library"}
+        failure = inventory.subprocess.SubprocessError("dpkg failed")
+        for outcome, blocks in (
+            (complete, False), (failure, True), ({"libraries": [], "packages": []}, True),
+            ({**complete, "libraries": [library, unowned]}, True),
+            ({**complete, "libraries": [library, missing]}, True),
+            ({**complete, "packages": [{**package, "copyright_files": []}]}, True),
+        ):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / "inventory.json"
+                installer = Path(temporary) / "bundle/deb/Olympus.deb"
+                installer.parent.mkdir(parents=True)
+                installer.touch()
+                arguments = ["inventory", "--target", "x86_64-unknown-linux-gnu", "--require-complete",
+                             "--output", str(output), "--bundle-dir", str(installer.parents[1])]
+                with patch("sys.argv", arguments), \
+                        patch.object(inventory, "inventory_installer", return_value={"file": "Olympus.deb", "review": []}), \
+                        patch.object(inventory, "linux_linkage", side_effect=[outcome]):
+                    if blocks:
+                        with self.assertRaisesRegex(SystemExit, "incomplete"):
+                            inventory.main()
+                    else:
+                        inventory.main()
+                self.assertTrue(output.is_file())
 
 
 if __name__ == "__main__":
