@@ -182,6 +182,9 @@ jobs:
               - 'supply-chain/**'
               - 'scripts/validate_cyclonedx_sboms.py'
               - 'scripts/enrich-frontend-sbom*.mjs'
+              - 'scripts/collect-release-notices.py'
+              - 'scripts/test_collect_release_notices.py'
+              - 'scripts/third-party-notice-sources.json'
             js-verifier:
               - 'verifiers/javascript/**'
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
@@ -2098,6 +2101,9 @@ jobs:
           done < <(git ls-files '*Cargo.lock')
 
           git diff --exit-code -- '*Cargo.lock'
+
+      - name: Test distribution notice inventory
+        run: python3 scripts/test_collect_release_notices.py
 
       - name: Test frontend SBOM license enrichment
         run: node --test scripts/enrich-frontend-sbom.test.mjs

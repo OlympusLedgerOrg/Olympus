@@ -73,6 +73,33 @@ the applicable licenses of those revisions and require review.
 RISC Zero still brings `risc0-groth16` and `ark-groth16` through the current
 dependency graph. This is distinct from the retired first-party circuit stack.
 
+## Generated distribution notice evidence
+
+Each release/preview build target now collects source notices before Tauri
+packaging. The generated resources are:
+
+- `THIRD_PARTY_NOTICES.txt` — exact collected notice text, deduplicated by SHA-256
+  while retaining a package-specific reference.
+- `THIRD_PARTY_NOTICE_INVENTORY.json` — Cargo and installed pnpm identities,
+  declared licenses, pinned source references, notice digests and open review
+  items. It includes the desktop target's normal/build graph, canonicalization
+  guest's lockfile union, WASM target and installed frontend production graph.
+- `THIRD_PARTY_COVERED_SOURCES.zip` — the original Cargo registry source archives
+  for identified MPL/LGPL dependencies, verified against Cargo.lock.
+
+The collector uses source-package notice files first. For crates that omit
+them it can use reviewed URLs and digests in
+[scripts/third-party-notice-sources.json](scripts/third-party-notice-sources.json),
+bound to the published crate's VCS revision. The notice sources include the
+objc2 upstream [licensing discussion](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md),
+which raises Apple SDK-derived redistribution questions. Those remain review
+items, as do missing package notices and embedded native dependency notices.
+
+Tagged production release builds refuse an inventory with open notice-review
+items. Preview and manual builds retain the evidence and include the collected
+files for review. This is a source dependency inventory; actual installer
+payloads and system-library distributions still require inspection.
+
 ## Installer notice coverage
 
 The existing `bundle.resources` glob in [tauri.conf.json](src-tauri/tauri.conf.json)

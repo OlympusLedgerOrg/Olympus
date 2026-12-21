@@ -1,0 +1,42 @@
+name: Collect distribution notice evidence
+description: Collect dependency notices and covered Cargo sources for the selected release target.
+inputs:
+  target:
+    description: Cargo target triple being packaged.
+    required: true
+  require-complete:
+    description: Fail when the notice inventory contains open review items.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Set up Python for notice inventory
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+
+    - name: Generate dependency notice resources
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        REQUIRE_COMPLETE: ${{ inputs.require-complete }}
+      run: |
+        set -euo pipefail
+        python scripts/test_collect_release_notices.py
+        args=(--target "$TARGET" --output-dir LICENSES)
+        if [ "$REQUIRE_COMPLETE" = "true" ]; then
+          args+=(--require-complete)
+        fi
+        python scripts/collect-release-notices.py "${args[@]}"
+
+    - name: Retain distribution notice evidence
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-notices-${{ inputs.target }}
+        path: |
+          LICENSES/THIRD_PARTY_NOTICES.txt
+          LICENSES/THIRD_PARTY_NOTICE_INVENTORY.json
+          LICENSES/THIRD_PARTY_COVERED_SOURCES.zip
+        retention-days: 90
+        if-no-files-found: warn
