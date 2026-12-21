@@ -148,6 +148,28 @@ obligations must be resolved against actual release contents before claiming
 complete distribution compliance. A generic license text alone does not
 supply the package's copyright attribution.
 
+### Actual installer payload evidence
+
+The release and preview build jobs inventory their installer payloads after
+packaging with `scripts/inventory-installer-contents.py`. The per-target
+`installer-inventory-*` CI artifacts contain installer SHA-256 digests, native
+library filenames, notice filenames, and missing or unreadable coverage. The
+MSI inspection reads the Windows Installer File table without installing it.
+The Linux build also records actual build-host dynamic linkage, installed
+package and source-package versions, and available package copyright texts.
+
+Tagged releases require successful payload listings and the expected notice
+filenames. Preview builds retain any inspection gaps for review. Filename
+presence and build-host linkage are limited evidence: review the notice
+contents, covered-source arrangements, native dependency licensing, and
+differences between the build host and the final payload before distribution.
+
+As a historical comparison, the SHA-256-verified `preview-v0.10.0-rc.4`
+Windows MSI (`d4c0479c6ee0ec495a5b0e43a2b488cd812f77a85cc66344891fd3aa2ac04886`)
+contained `LICENSE-OFL-1.1` in its File table and lacked the five additional
+notice filenames that the current source expects. A new build is required to
+validate the current packaging changes.
+
 ## Verification
 
 - Run `cargo deny check licenses` for the applicable Cargo build roots, as in CI.
