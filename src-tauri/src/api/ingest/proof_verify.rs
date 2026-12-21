@@ -170,6 +170,9 @@ pub(super) async fn verify_proof_bundle(
                 None,
             )
         }
+        Err(EvidenceError::Busy(detail)) => {
+            return Err(err(StatusCode::SERVICE_UNAVAILABLE, detail));
+        }
         Err(EvidenceError::Database(e)) => {
             tracing::error!("verify_proof_bundle: {e}");
             return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "Database error."));
