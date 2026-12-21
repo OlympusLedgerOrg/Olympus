@@ -2144,7 +2144,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "sha3 0.12.0",
+ "sha3",
  "strum 0.28.0",
  "syn 3.0.10",
  "unicode-ident",
@@ -5645,7 +5645,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.11.3",
- "sha3 0.10.9",
+ "sha3",
  "signature 3.0.0",
  "spki 0.7.3",
  "spki 0.8.1",
@@ -7910,16 +7910,6 @@ dependencies = [
 
 [[package]]
 name = "sha3"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
-dependencies = [
- "digest 0.10.7",
- "keccak 0.1.6",
-]
-
-[[package]]
-name = "sha3"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
@@ -10070,7 +10060,7 @@ dependencies = [
  "serde",
  "sha1",
  "sha2 0.11.3",
- "sha3 0.12.0",
+ "sha3",
  "shake",
  "signature 3.0.0",
  "subtle",

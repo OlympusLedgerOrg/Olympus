@@ -288,6 +288,38 @@ pub async fn load_shard_leaves(
     .map_err(|e| format!("load snapshot leaves for shard {shard_id}: {e}"))
 }
 
+/// Load only the signed prefix for record evidence, not the shard's unsigned
+/// tail. Keep the same commit predicate as [`load_shard_leaves`]. The index
+/// range uses the existing (shard_id, snapshot_index) index; LIMIT bounds the
+/// result even if corrupt storage contains duplicate indices. An extra row
+/// beyond the expected size is a contradiction, never silently truncated.
+/// Fetch directly from the pool so no connection is held during CPU work.
+pub async fn load_signed_prefix(
+    pool: &PgPool,
+    shard_id: &str,
+    size: i64,
+) -> Result<Vec<ShardLeaf>, String> {
+    if !(1..=olympus_crypto::snapshot_tree::SNAPSHOT_CAPACITY as i64).contains(&size) {
+        return Err("signed prefix size is outside snapshot capacity".into());
+    }
+    sqlx::query_as(
+        "SELECT snapshot_index, snapshot_suite, content_hash, original_root,
+                record_type, record_id, version
+           FROM ingest_records
+          WHERE shard_id = $1
+            AND snapshot_committed = TRUE
+            AND snapshot_index < $2
+            AND original_root IS NOT NULL
+          ORDER BY snapshot_index ASC
+          LIMIT ($2 + 1)",
+    )
+    .bind(shard_id)
+    .bind(size)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("load signed prefix for shard {shard_id}: {e}"))
+}
+
 /// The tree leaves of `rows`, checking that indices run 0, 1, 2, … and that
 /// every row belongs to the BLAKE3 lineage.
 pub fn tree_leaves(rows: &[ShardLeaf]) -> Result<Vec<Hash32>, String> {

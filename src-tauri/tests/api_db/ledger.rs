@@ -124,7 +124,11 @@ async fn simple_ingest_then_verify_reports_unanchored() {
     let commit_id = body["commit_id"].as_str().expect("commit_id").to_owned();
     let doc_hash = body["doc_hash"].as_str().expect("doc_hash").to_owned();
     assert!(commit_id.starts_with("0x"));
-    assert_eq!(doc_hash.len(), 64, "BLAKE3 hex must be 64 chars");
+    assert_eq!(
+        doc_hash,
+        blake3::hash(payload.as_bytes()).to_hex().to_string(),
+        "streaming ingest must store the exact document fingerprint"
+    );
 
     // Verify by commit_id (no auth required — /verify/simple is public).
     let form2 = Form::new().text("commit_id", commit_id.clone());
@@ -142,6 +146,21 @@ async fn simple_ingest_then_verify_reports_unanchored() {
     assert_eq!(vbody["anchored"], false);
     assert_eq!(vbody["commit_id"].as_str(), Some(commit_id.as_str()));
     assert_eq!(vbody["doc_hash"].as_str(), Some(doc_hash.as_str()));
+
+    // Verify by locally computed fingerprint → same unanchored row.
+    let by_hash = h
+        .client
+        .post(common::url(h, "/ledger/verify/simple"))
+        .multipart(Form::new().text("doc_hash", doc_hash.clone()))
+        .send()
+        .await
+        .expect("POST");
+    assert_eq!(by_hash.status(), 200);
+    let by_hash: serde_json::Value = by_hash.json().await.expect("JSON");
+    assert_eq!(by_hash["verdict"], "unanchored");
+    assert_eq!(by_hash["verified"], false);
+    assert_eq!(by_hash["anchored"], false);
+    assert_eq!(by_hash["commit_id"].as_str(), Some(commit_id.as_str()));
 
     // Verify by re-uploading the file → same commit row.
     let form3 = Form::new().part(

@@ -1,6 +1,5 @@
 //! User-friendly document ingestion and verification (`/ledger/ingest/simple`,
-//! `/ledger/verify/simple`) plus the streaming multipart-field helpers they
-//! share. Split out of the ledger module.
+//! `/ledger/verify/simple`). Uses bounded streaming helpers in simple_upload.
 
 use axum::{
     extract::{Multipart, State},
@@ -13,56 +12,10 @@ use super::*;
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::AppState;
 
-/// Multipart file-upload size limit (50 MiB) — matches Python `max_upload_bytes`.
-const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
-
-// ── Multipart helpers ───────────────────────────────────────────────────────
-
-/// Per-field cap for short text parts (request_id / description /
-/// commit_id / doc_hash). Generous enough for any legitimate value,
-/// small enough that buffering it can't cause memory pressure.
-const MAX_TEXT_FIELD_BYTES: usize = 4 * 1024;
-
-/// Stream a multipart field chunk-by-chunk, aborting as soon as the
-/// accumulated size exceeds `cap`. `Field::bytes()` buffers the entire
-/// part *before* any size check, so an oversized part defeats a
-/// post-hoc `len()` guard — count as we read instead.
-async fn read_field_capped(
-    field: &mut axum::extract::multipart::Field<'_>,
-    cap: usize,
-    label: &str,
-) -> Result<Vec<u8>, ApiError> {
-    let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = field
-        .chunk()
-        .await
-        .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("Read error: {e}")))?
-    {
-        if buf.len() + chunk.len() > cap {
-            return Err(err(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                &format!("{label} exceeds the {cap}-byte limit."),
-            ));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
-}
-
-/// Read a capped text field as UTF-8.
-async fn read_text_field_capped(
-    field: &mut axum::extract::multipart::Field<'_>,
-    cap: usize,
-    label: &str,
-) -> Result<String, ApiError> {
-    let bytes = read_field_capped(field, cap, label).await?;
-    String::from_utf8(bytes).map_err(|_| {
-        err(
-            StatusCode::BAD_REQUEST,
-            &format!("{label} is not valid UTF-8."),
-        )
-    })
-}
+use super::simple_upload::{
+    admit_upload, multipart_error, read_file_hash, read_lookup, read_text_field_capped,
+    SimpleLookup, MAX_TEXT_FIELD_BYTES, MAX_UPLOAD_BYTES, SIMPLE_UPLOAD_SLOTS,
+};
 
 /// Strip control characters and cap length before a client-supplied
 /// filename is reflected back in a response body — avoids smuggling
@@ -95,16 +48,13 @@ pub(super) async fn simple_document_ingest(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let mut file_bytes: Option<Vec<u8>> = None;
+    let _upload_slot = admit_upload(&SIMPLE_UPLOAD_SLOTS)?;
+    let mut file: Option<(String, usize)> = None;
     let mut filename = String::from("upload");
     let mut request_id: Option<String> = None;
     let mut description: Option<String> = None;
 
-    while let Some(mut field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("Multipart error: {e}")))?
-    {
+    while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
         // Own the field name before borrowing `field` mutably below.
         let name = field.name().map(|s| s.to_owned());
         match name.as_deref() {
@@ -112,7 +62,7 @@ pub(super) async fn simple_document_ingest(
                 if let Some(n) = field.file_name().map(|s| s.to_owned()) {
                     filename = sanitize_filename(&n);
                 }
-                file_bytes = Some(read_field_capped(&mut field, MAX_UPLOAD_BYTES, "File").await?);
+                file = Some(read_file_hash(&mut field, MAX_UPLOAD_BYTES).await?);
             }
             Some("request_id") => {
                 request_id = Some(
@@ -128,7 +78,7 @@ pub(super) async fn simple_document_ingest(
         }
     }
 
-    let file_bytes = file_bytes.ok_or_else(|| {
+    let (doc_hash, file_len) = file.ok_or_else(|| {
         err(
             StatusCode::UNPROCESSABLE_ENTITY,
             "No file field in request.",
@@ -141,11 +91,8 @@ pub(super) async fn simple_document_ingest(
         step: 1,
         label: "File received".to_owned(),
         status: "ok",
-        detail: format!("Received {} ({} bytes)", filename, file_bytes.len()),
+        detail: format!("Received {} ({} bytes)", filename, file_len),
     });
-
-    // BLAKE3 hash the file.
-    let doc_hash = blake3::hash(&file_bytes).to_hex().to_string();
 
     steps.push(IngestionStep {
         step: 2,
@@ -291,54 +238,51 @@ pub(super) async fn simple_document_ingest(
 pub(super) async fn simple_document_verify(
     State(state): State<AppState>,
     _rl: RateLimit,
+    multipart: Multipart,
+) -> Result<Json<SimpleVerificationResponse>, ApiError> {
+    simple_document_verify_with_slots(state, multipart, &SIMPLE_UPLOAD_SLOTS).await
+}
+
+async fn simple_document_verify_with_slots(
+    state: AppState,
     mut multipart: Multipart,
+    slots: &tokio::sync::Semaphore,
+) -> Result<Json<SimpleVerificationResponse>, ApiError> {
+    // Preserve the loopback fail-fast behavior when the database is down.
+    if state.pool.is_none() {
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Database unavailable.",
+        ));
+    }
+    let _upload_slot = admit_upload(slots)?;
+    let lookup = read_lookup(&mut multipart, true).await?;
+    verify_lookup(&state, lookup).await
+}
+
+/// Onion callers must compute file fingerprints locally. Retain the legacy
+/// identifier lookups, but never hash raw file parts on this surface.
+#[cfg(feature = "federation")]
+pub(super) async fn simple_document_verify_public(
+    State(state): State<AppState>,
+    _rl: RateLimit,
+    mut multipart: Multipart,
+) -> Result<Json<SimpleVerificationResponse>, ApiError> {
+    let lookup = read_lookup(&mut multipart, false).await?;
+    verify_lookup(&state, lookup).await
+}
+
+async fn verify_lookup(
+    state: &AppState,
+    lookup: SimpleLookup,
 ) -> Result<Json<SimpleVerificationResponse>, ApiError> {
     let pool = state
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let mut file_bytes: Option<Vec<u8>> = None;
-    let mut commit_id_param: Option<String> = None;
-    let mut doc_hash_param: Option<String> = None;
-
-    while let Some(mut field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("Multipart error: {e}")))?
-    {
-        let name = field.name().map(|s| s.to_owned());
-        match name.as_deref() {
-            Some("file") => {
-                file_bytes = Some(read_field_capped(&mut field, MAX_UPLOAD_BYTES, "File").await?);
-            }
-            Some("commit_id") => {
-                commit_id_param = Some(
-                    read_text_field_capped(&mut field, MAX_TEXT_FIELD_BYTES, "commit_id").await?,
-                );
-            }
-            Some("doc_hash") => {
-                doc_hash_param = Some(
-                    read_text_field_capped(&mut field, MAX_TEXT_FIELD_BYTES, "doc_hash").await?,
-                );
-            }
-            _ => {}
-        }
-    }
-
-    let row: Option<DocCommitRow> = if let Some(bytes) = file_bytes {
-        let doc_hash = blake3::hash(&bytes).to_hex().to_string();
-        sqlx::query_as::<_, DocCommitRow>(
-            "SELECT id, request_id, doc_hash, commit_id, epoch_timestamp, shard_id,
-                    merkle_root, zk_proof
-             FROM doc_commits WHERE doc_hash = $1 LIMIT 1",
-        )
-        .bind(&doc_hash)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err)?
-    } else if let Some(cid) = &commit_id_param {
-        sqlx::query_as::<_, DocCommitRow>(
+    let row: Option<DocCommitRow> = match lookup {
+        SimpleLookup::CommitId(cid) => sqlx::query_as::<_, DocCommitRow>(
             "SELECT id, request_id, doc_hash, commit_id, epoch_timestamp, shard_id,
                     merkle_root, zk_proof
              FROM doc_commits WHERE commit_id = $1 LIMIT 1",
@@ -346,22 +290,16 @@ pub(super) async fn simple_document_verify(
         .bind(cid)
         .fetch_optional(pool)
         .await
-        .map_err(db_err)?
-    } else if let Some(dh) = &doc_hash_param {
-        sqlx::query_as::<_, DocCommitRow>(
+        .map_err(db_err)?,
+        SimpleLookup::DocHash(hash) => sqlx::query_as::<_, DocCommitRow>(
             "SELECT id, request_id, doc_hash, commit_id, epoch_timestamp, shard_id,
                     merkle_root, zk_proof
              FROM doc_commits WHERE doc_hash = $1 LIMIT 1",
         )
-        .bind(dh)
+        .bind(hash)
         .fetch_optional(pool)
         .await
-        .map_err(db_err)?
-    } else {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Please provide one of: a file to upload, a commit_id, or a doc_hash.",
-        ));
+        .map_err(db_err)?,
     };
 
     Ok(Json(simple_verification_response(row)))
@@ -435,6 +373,52 @@ mod tests {
         assert!(!resp.verified);
         assert!(!resp.anchored);
         assert_eq!(resp.verdict, "not_found");
+    }
+
+    #[tokio::test]
+    async fn busy_local_verify_never_polls_multipart_body() {
+        use axum::{
+            body::{Body, Bytes},
+            extract::FromRequest,
+            http::{header::CONTENT_TYPE, Request},
+        };
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let slots = tokio::sync::Semaphore::new(1);
+        let _occupied = slots.try_acquire().unwrap();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let body_polls = Arc::clone(&polls);
+        let stream = futures_util::stream::once(async move {
+            body_polls.fetch_add(1, Ordering::Relaxed);
+            Ok::<_, std::convert::Infallible>(Bytes::from_static(b"unused"))
+        });
+        let multipart = Multipart::from_request(
+            Request::post("/ledger/verify/simple")
+                .header(CONTENT_TYPE, "multipart/form-data; boundary=bound")
+                .body(Body::from_stream(stream))
+                .unwrap(),
+            &(),
+        )
+        .await
+        .unwrap();
+        // A lazy pool has no network connection. Busy admission must fail
+        // before reading the supplied body or issuing any database query.
+        let state = AppState::new(Some(
+            sqlx::PgPool::connect_lazy("postgres://invalid/db").unwrap(),
+        ));
+        let (status, Json(body)) =
+            match simple_document_verify_with_slots(state, multipart, &slots).await {
+                Err(error) => error,
+                Ok(_) => panic!("busy legacy verify must be refused"),
+            };
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["detail"],
+            "Simple ledger upload capacity is full; retry shortly."
+        );
+        assert_eq!(polls.load(Ordering::Relaxed), 0);
     }
 
     #[test]

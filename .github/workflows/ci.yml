@@ -187,6 +187,9 @@ jobs:
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
               # so a vectors-only change must re-run it (parity with rust-verifier).
               - 'verifiers/test_vectors/**'
+              # test_reviewer_samples.js pins the reviewer walkthrough's files
+              # and documented verdicts.
+              - 'verifiers/samples/**'
               # test_client.js checks client.js routes against the ingest router.
               - 'src-tauri/src/api/ingest/mod.rs'
             canonical-wasm:
@@ -1170,8 +1173,15 @@ jobs:
             fi
           done
 
-      - name: cargo check (federation feature)
-        run: cargo check --locked -p olympus-desktop --no-default-features --features federation
+      # Clippy rather than a bare `cargo check`: the rust-lint job's clippy
+      # never enables `federation`, so this is the only lint of
+      # src-tauri/src/federation/ and its tests. `--all-targets` covers the
+      # test modules too, and nextest below reuses the build.
+      - name: cargo clippy (federation feature)
+        run: >-
+          cargo clippy --locked -p olympus-desktop
+          --no-default-features --features federation
+          --all-targets -- -D warnings
 
       # `federation_equivocation` boots embedded PostgreSQL. The PR #1750 and
       # #1893 runs lost those tests to HTTP 429s from Maven Central, so the
