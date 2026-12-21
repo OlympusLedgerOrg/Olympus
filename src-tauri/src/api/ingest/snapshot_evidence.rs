@@ -109,6 +109,8 @@ pub(crate) enum EvidenceError {
     /// The stored state contradicts itself. Logged; the detail is safe to show.
     Invalid(String),
     Database(String),
+    /// The shared admission budget is exhausted or unavailable. Retry.
+    Busy(&'static str),
 }
 
 /// A record's evidence under a signed checkpoint.
@@ -143,7 +145,6 @@ pub(crate) async fn evidence_for_row(
     pool: &PgPool,
     row: SnapshotRow,
 ) -> Result<RecordEvidence, EvidenceError> {
-    let db = |e: sqlx::Error| EvidenceError::Database(e.to_string());
     let (Some(original_root), Some(index)) = (row.original_root.clone(), row.snapshot_index) else {
         return Err(EvidenceError::Pending(pending_detail(&row.record_type)));
     };
@@ -154,6 +155,13 @@ pub(crate) async fn evidence_for_row(
         .map_err(|_| EvidenceError::Invalid("Stored snapshot_index is negative.".into()))?;
     let leaf = record_leaf(&row.content_hash, &original_root)
         .map_err(|e| EvidenceError::Invalid(format!("Stored record leaf: {e}")))?;
+
+    // Admit before checkpoint signature verification or any shard-sized
+    // allocation. A cancelled request awaiting a running blocking fold
+    // leaves its slot with the worker.
+    let permit = crate::anchoring::fold_lane::acquire_shared_fold()
+        .await
+        .map_err(EvidenceError::Busy)?;
 
     // Verified-only (Phase 3 PR-6): a planted huge-`tree_size` row is
     // skipped and logged instead of shadowing the signed checkpoint that
@@ -174,14 +182,15 @@ pub(crate) async fn evidence_for_row(
         ));
     };
 
-    let mut conn = pool.acquire().await.map_err(db)?;
-    let rows = own_checkpoint::load_shard_leaves(&mut conn, &row.shard_id)
+    let size = usize::try_from(checkpoint.tree_size).map_err(|_| {
+        EvidenceError::Invalid("Checkpoint size does not fit this platform.".into())
+    })?;
+    let rows = own_checkpoint::load_signed_prefix(pool, &row.shard_id, checkpoint.tree_size)
         .await
         .map_err(EvidenceError::Database)?;
-    let size = checkpoint.tree_size as usize;
-    if rows.len() < size {
+    if rows.len() != size {
         return Err(EvidenceError::Invalid(format!(
-            "Checkpoint {} covers {size} records but the shard holds {}.",
+            "Checkpoint {} covers {size} records but the signed prefix holds {}.",
             checkpoint.id,
             rows.len()
         )));
@@ -189,10 +198,8 @@ pub(crate) async fn evidence_for_row(
     // The rebuild is linear in the shard's size and this path serves
     // unauthenticated `/monitor/proof` requests, so it runs on the blocking
     // pool behind the shared fold cap (V8 audit, ledger cost).
-    let (checkpoint, siblings, bits, server_reports_valid) =
-        crate::anchoring::fold_lane::fold_shared(move || {
-            rebuild_and_verify(rows, size, index, leaf, checkpoint)
-        })
+    let (checkpoint, siblings, bits, server_reports_valid) = permit
+        .fold(move || rebuild_and_verify(rows, index, leaf, checkpoint))
         .await
         .map_err(EvidenceError::Database)??;
     Ok(RecordEvidence {
@@ -212,12 +219,11 @@ pub(crate) async fn evidence_for_row(
 /// CPU-only, so the caller runs it on the blocking pool.
 fn rebuild_and_verify(
     rows: Vec<own_checkpoint::ShardLeaf>,
-    size: usize,
     index: u64,
     leaf: Hash32,
     checkpoint: OwnCheckpointRow,
 ) -> Result<(OwnCheckpointRow, Vec<Hash32>, Vec<u8>, bool), EvidenceError> {
-    let leaves = own_checkpoint::tree_leaves(&rows[..size]).map_err(EvidenceError::Invalid)?;
+    let leaves = own_checkpoint::tree_leaves(&rows).map_err(EvidenceError::Invalid)?;
     if leaves[index as usize] != leaf {
         return Err(EvidenceError::Invalid(
             "Stored leaf order disagrees with the record's snapshot_index.".into(),

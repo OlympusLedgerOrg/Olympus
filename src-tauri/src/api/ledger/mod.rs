@@ -29,7 +29,8 @@
 //!
 //! `POST /ledger/ingest/simple` requires a valid API key with one of the
 //! write-side scopes (`ingest`, `write`, `commit`, or `admin`).
-//! `POST /ledger/verify/simple` is public (rate-limited only).
+//! `POST /ledger/verify/simple` is public (rate-limited); raw file uploads
+//! are loopback-only. Onion clients submit `commit_id` or `doc_hash`.
 //!
 //! # Anchoring (audit Slice 6 H1)
 //!
@@ -42,6 +43,7 @@
 //! `verdict: "not_found"` for an absent one. Anchored verification is the
 //! checkpointed `/ingest/files` + monitor-proof path.
 use axum::{
+    extract::DefaultBodyLimit,
     http::StatusCode,
     routing::{get, post},
     Json, Router,
@@ -53,9 +55,15 @@ use crate::state::AppState;
 
 mod read;
 mod simple;
+mod simple_upload;
 
 use read::{get_commit_proof, get_ledger_activity, get_ledger_state, get_shard_state};
+#[cfg(feature = "federation")]
+use simple::simple_document_verify_public;
 use simple::{simple_document_ingest, simple_document_verify};
+use simple_upload::LOCAL_BODY_LIMIT;
+#[cfg(feature = "federation")]
+use simple_upload::PUBLIC_BODY_LIMIT;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const DEFAULT_SHARD: &str = "0x4F3A";
@@ -222,8 +230,14 @@ pub fn router() -> Router<AppState> {
         .route("/ledger/shard/{shard_id}", get(get_shard_state))
         .route("/ledger/proof/{commit_id}", get(get_commit_proof))
         .route("/ledger/activity", get(get_ledger_activity))
-        .route("/ledger/ingest/simple", post(simple_document_ingest))
-        .route("/ledger/verify/simple", post(simple_document_verify))
+        .route(
+            "/ledger/ingest/simple",
+            post(simple_document_ingest).layer(DefaultBodyLimit::max(LOCAL_BODY_LIMIT)),
+        )
+        .route(
+            "/ledger/verify/simple",
+            post(simple_document_verify).layer(DefaultBodyLimit::max(LOCAL_BODY_LIMIT)),
+        )
 }
 
 /// Verify/read-only subset of the ledger surface, safe to expose over the
@@ -244,13 +258,19 @@ pub fn router() -> Router<AppState> {
 /// local — a filename identifies a source about as well as the contents do.
 /// The feed stays on the loopback listener, where it is operator-facing.
 /// Re-adding it here is a privacy regression, not a routing tweak.
+/// The legacy simple-verify route accepts identifier lookups only on Tor;
+/// clients must hash their documents locally. A small total multipart limit
+/// covers framing and prevents repeated or unknown parts from bypassing caps.
 #[cfg(feature = "federation")]
 pub fn public_router() -> Router<AppState> {
     Router::new()
         .route("/ledger/state", get(get_ledger_state))
         .route("/ledger/shard/{shard_id}", get(get_shard_state))
         .route("/ledger/proof/{commit_id}", get(get_commit_proof))
-        .route("/ledger/verify/simple", post(simple_document_verify))
+        .route(
+            "/ledger/verify/simple",
+            post(simple_document_verify_public).layer(DefaultBodyLimit::max(PUBLIC_BODY_LIMIT)),
+        )
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -308,7 +328,8 @@ mod tests {
         // Guards the extractor above: if the body no longer contains any route
         // at all, the assertions pass vacuously and prove nothing.
         assert!(
-            body.contains("/ledger/verify/simple"),
+            body.contains("/ledger/verify/simple")
+                && body.contains("simple_document_verify_public"),
             "public_router body did not parse as expected — the assertions above \
              would pass vacuously. Fix the source scan."
         );
@@ -380,6 +401,38 @@ mod federation_router_tests {
              caller-supplied document filenames (ledger/simple.rs) and must \
              stay on the loopback listener only."
         );
+    }
+
+    #[tokio::test]
+    async fn legacy_verify_rejects_file_on_tor_but_keeps_identifier_route() {
+        let request = |name: &str, value: &str| {
+            let body = format!(
+                "--bound\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n--bound--\r\n"
+            );
+            Request::post("/ledger/verify/simple")
+                .header("content-type", "multipart/form-data; boundary=bound")
+                .body(Body::from(body))
+                .unwrap()
+        };
+        let app = public_router().with_state(AppState::new(None));
+        let raw = app
+            .clone()
+            .oneshot(request("file", "private file"))
+            .await
+            .unwrap();
+        assert_eq!(raw.status(), StatusCode::BAD_REQUEST);
+        for name in ["commit_id", "doc_hash"] {
+            let lookup = app.clone().oneshot(request(name, "abc")).await.unwrap();
+            // Valid identifier reached the lookup and only failed because
+            // this router intentionally has no database.
+            assert_eq!(lookup.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let local = router()
+            .with_state(AppState::new(None))
+            .oneshot(request("file", "private file"))
+            .await
+            .unwrap();
+        assert_eq!(local.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
