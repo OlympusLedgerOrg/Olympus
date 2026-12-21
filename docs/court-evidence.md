@@ -177,13 +177,19 @@ deleted.
 # 1. BLAKE3 canonical digest (matches Olympus's hash on any machine)
 echo -n '<canonical_json_bytes>' | b3sum
 
-# 2. Record existence (ADR-0048 step 4; no Groth16). Fetch the record's
-#    BLAKE3 snapshot path and its covering checkpoint from
-#    GET /monitor/proof/{content_hash} and check them with checkpoint_v6
-#    verify_record (verifiers/rust, clients/python) or verifyRecord
-#    (verifiers/javascript/checkpoint_v6.js) under a checkpoint SLH-DSA key
-#    from an independent channel. There is no standalone CLI for this step
-#    yet.
+# 2. Record existence (ADR-0048 step 4; no Groth16). Save the body of
+#    GET /monitor/proof/{content_hash} (no API key; 503 while no checkpoint
+#    covers the record yet) and check it under a checkpoint SLH-DSA key from
+#    an independent channel. --document checks the file's BLAKE3 against the
+#    content hash; --checkpoint ties the result to a checkpoint you already
+#    trust (for example one step 3 reported VALID). The verdict is
+#    INCLUDED_AS_OF (exit 0) naming that checkpoint, never plain VALID;
+#    INVALID exits 1, malformed input 2. Walkthrough with sample files:
+#    verifiers/samples/record-evidence/. The Rust verifier's
+#    `olympus-verifier verify-record` takes the same arguments.
+(cd verifiers/javascript && node verify.js verify-record \
+    --evidence <evidence.json> --pq-public-key <128-lowercase-hex> \
+    --document <file> [--checkpoint <size>:<64-lowercase-hex-root>])
 
 # 2b. Canonicalization + inclusion (ADR-0045 step 5; no Groth16). This
 #     authenticates the fixed-image RISC Zero receipt and its fixed-width

@@ -38,6 +38,8 @@ pub mod revocation_epoch;
 /// M-of-N count over a pinned roster.
 pub mod checkpoint_quorum_v3;
 
+pub mod record_evidence;
+
 /// Node-hash domain prefix and separator — must match
 /// `crates/olympus-crypto/src/lib.rs` (`NODE_PREFIX`, `SEP`), the authority.
 const NODE_PREFIX: &[u8] = b"OLY:NODE:V1";
