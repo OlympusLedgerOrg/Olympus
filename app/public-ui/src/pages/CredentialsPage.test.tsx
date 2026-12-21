@@ -2,6 +2,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("../lib/download", () => ({
+  downloadBlob: vi.fn(),
+}));
 vi.mock("../lib/api", () => ({
   apiFetch: vi.fn(),
 }));
@@ -14,6 +17,7 @@ vi.mock("../lib/storage", () => ({
 }));
 
 import { apiFetch } from "../lib/api";
+import { downloadBlob } from "../lib/download";
 import { getStoredApiKey, getStoredAdminKey } from "../lib/storage";
 import CredentialsPage from "./CredentialsPage";
 
@@ -37,6 +41,7 @@ const SAMPLE_CRED = {
 
 beforeEach(() => {
   mockedApiFetch.mockReset();
+  vi.mocked(downloadBlob).mockReset();
   mockedGetStoredApiKey.mockReturnValue("");
   mockedGetStoredAdminKey.mockReturnValue("admin-key");
   Object.defineProperty(navigator, "clipboard", {
@@ -299,5 +304,120 @@ describe("<CredentialsPage>", () => {
     mockedApiFetch.mockRejectedValue("plain string failure");
     render(<CredentialsPage />);
     expect(await screen.findByText(/plain string failure/i)).toBeInTheDocument();
+  });
+  const walletCred = {
+    ...SAMPLE_CRED,
+    id: "12345678-1234-4321-abcd-123456789abc",
+    commit_id: "ab".repeat(32),
+  };
+  const walletCheck = {
+    valid: true,
+    fresh_acceptance: true,
+    revocation_verdict: "NOT_REVOKED_AS_OF",
+    is_revoked: false,
+  };
+  const walletPath = `/credentials/${walletCred.id}`;
+
+  it("exports a local wallet draft only after fresh read and verification", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    routeApi([walletCred], {
+      [`GET ${walletPath}`]: () => Promise.resolve(walletCred),
+      [`POST ${walletPath}/verify`]: () => Promise.resolve(walletCheck),
+    });
+    render(<CredentialsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /EXPORT WALLET DRAFT/ }));
+    await waitFor(() => expect(downloadBlob).toHaveBeenCalledTimes(1));
+    expect(mockedApiFetch).toHaveBeenCalledWith(
+      walletPath,
+      expect.objectContaining({ headers: { "X-API-Key": "admin-key" }, cache: "no-store" }),
+    );
+    expect(mockedApiFetch).toHaveBeenCalledWith(
+      `${walletPath}/verify`,
+      expect.objectContaining({ method: "POST", headers: { "X-API-Key": "admin-key" } }),
+    );
+    expect(downloadBlob).toHaveBeenCalledWith(expect.any(Blob), "olympus-wallet-pass-draft.json");
+    const blob = vi.mocked(downloadBlob).mock.calls[0][0];
+    const json = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error("Could not read test download"));
+      reader.readAsText(blob);
+    });
+    expect(JSON.parse(json)).toMatchObject({
+      status: "requires_verification",
+      verification: { qr_payload: null },
+      credential_reference: { id: walletCred.id, commit_id: walletCred.commit_id },
+    });
+    expect(json).not.toContain(walletCred.holder_key);
+    expect(json).not.toContain("admin-key");
+  });
+
+  it("cancellation never requests or exports a wallet draft", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    routeApi([walletCred]);
+    render(<CredentialsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /EXPORT WALLET DRAFT/ }));
+    expect(mockedApiFetch).toHaveBeenCalledTimes(1);
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+
+  it("refuses to export when the node cannot establish fresh acceptance", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    routeApi([walletCred], {
+      [`GET ${walletPath}`]: () => Promise.resolve(walletCred),
+      [`POST ${walletPath}/verify`]: () =>
+        Promise.resolve({ ...walletCheck, fresh_acceptance: false }),
+    });
+    render(<CredentialsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /EXPORT WALLET DRAFT/ }));
+    expect(
+      await screen.findByText(/did not confirm fresh credential acceptance/),
+    ).toBeInTheDocument();
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+
+  it("refuses to export if the credential changed after list retrieval", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    routeApi([walletCred], {
+      [`GET ${walletPath}`]: () => Promise.resolve({ ...walletCred, commit_id: "ef".repeat(32) }),
+    });
+    render(<CredentialsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /EXPORT WALLET DRAFT/ }));
+    expect(await screen.findByText(/credential or session changed/i)).toBeInTheDocument();
+    expect(downloadBlob).not.toHaveBeenCalled();
+    expect(mockedApiFetch.mock.calls).toHaveLength(2);
+  });
+
+  it("does not export after the session changes during verification", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    routeApi([walletCred], {
+      [`GET ${walletPath}`]: () => Promise.resolve(walletCred),
+      [`POST ${walletPath}/verify`]: () => {
+        mockedGetStoredApiKey.mockReturnValue("different-key");
+        return Promise.resolve(walletCheck);
+      },
+    });
+    render(<CredentialsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /EXPORT WALLET DRAFT/ }));
+    expect(await screen.findByText(/session changed/i)).toBeInTheDocument();
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+  it("does not offer a wallet draft for system, private or revoked credentials", async () => {
+    routeApi([
+      { ...walletCred, credential_type: "authority_sbt" },
+      {
+        ...walletCred,
+        id: "12345678-1234-4321-abcd-123456789abd",
+        commitment: { version: 2, hex: "ab".repeat(32) },
+      },
+      {
+        ...walletCred,
+        id: "12345678-1234-4321-abcd-123456789abe",
+        revoked_at: "2026-12-19T00:00:00Z",
+      },
+    ]);
+    render(<CredentialsPage />);
+    await screen.findByText("authority_sbt");
+    expect(screen.queryByRole("button", { name: /EXPORT WALLET DRAFT/ })).not.toBeInTheDocument();
   });
 });
