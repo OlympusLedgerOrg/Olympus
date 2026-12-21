@@ -44,3 +44,8 @@ runs:
           any(.metadata.tools.components[]?; .name == "pnpm") and
           (.components | length > 0)
         ' "$SBOM_DIR/public-ui.cdx.json" >/dev/null
+
+    - name: Validate release SBOM schemas
+      uses: ./.github/actions/validate-sboms
+      with:
+        directory: ${{ inputs.output-dir }}

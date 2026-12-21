@@ -554,6 +554,9 @@ jobs:
             (.components | length > 0)
           ' sbom/public-ui.cdx.json >/dev/null
 
+      - name: Validate release SBOM schemas
+        uses: ./.github/actions/validate-sboms
+
       - name: Upload release SBOMs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
