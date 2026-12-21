@@ -1,6 +1,6 @@
 # Standalone workspace root: the `olympus` client CLI is intentionally NOT a
 # member of the main Olympus workspace (it is a separately-installable,
-# `cargo install`-able artifact with its own release cadence, like
+# source-installable client with its own version, like
 # `verifiers/rust`). The empty `[workspace]` table pins it as its own root so
 # cargo never walks up into the desktop-app workspace.
 [workspace]
@@ -8,6 +8,9 @@
 [package]
 name = "olympus-cli"
 version = "0.3.0"
+# Install from the full Olympus checkout: both protocol path dependencies
+# are intentionally unpublished. Do not advertise a registry package.
+publish = false
 edition = "2021"
 authors = [ "Olympus Contributors" ]
 license = "Apache-2.0"

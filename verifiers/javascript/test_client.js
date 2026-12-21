@@ -111,6 +111,12 @@ async function main() {
     return true;
   });
 
+  // The development server's current default port; no requests go to the
+  // historical Python server port unless the caller explicitly selects it.
+  const defaultCalls = [];
+  await new OlympusClient({ fetchImpl: fakeFetch(defaultCalls) }).getInclusion(HASH);
+  assert.equal(defaultCalls[0].url, `http://127.0.0.1:3737/ingest/records/hash/${HASH}/inclusion`);
+
   console.log("test_client: all checks passed");
 }
 
