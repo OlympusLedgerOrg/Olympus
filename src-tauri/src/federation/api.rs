@@ -25,7 +25,8 @@ use crate::anchoring::consistency_serving::{
 };
 use crate::api::admin_routes::{
     FEDERATION_ANCHORS, FEDERATION_CHECKPOINTS, FEDERATION_IDENTITY_ROTATE, FEDERATION_PEER,
-    FEDERATION_PEERS, FEDERATION_PEER_TRUST, FEDERATION_SMT_RECONCILE, FEDERATION_STATUS,
+    FEDERATION_PEERS, FEDERATION_PEER_TRUST, FEDERATION_SMT_RECONCILE, FEDERATION_SMT_RECONCILE_V2,
+    FEDERATION_STATUS,
 };
 use crate::api::middleware::auth::AuthenticatedKey;
 use crate::state::{AppState, RateLimitOrigin};
@@ -592,4 +593,5 @@ pub fn admin_router() -> Router<AppState> {
         .route(FEDERATION_STATUS, get(federation_status))
         .route(FEDERATION_IDENTITY_ROTATE, post(rotate_identity))
         .route(FEDERATION_SMT_RECONCILE, post(reconcile_smt))
+        .route(FEDERATION_SMT_RECONCILE_V2, post(reconcile_smt))
 }
