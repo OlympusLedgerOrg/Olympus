@@ -20,13 +20,15 @@
 //! instead of re-scanning a stuck prefix or running past the request timeout.
 
 use axum::{
-    extract::{Query, State},
+    body::{to_bytes, Body, Bytes},
+    extract::{Query, Request, State},
     http::StatusCode,
     Json,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
+use crate::api::admin_routes::FEDERATION_SMT_RECONCILE_V2;
 use crate::api::ingest::sanitize_shard;
 use crate::api::middleware::auth::AuthenticatedKey;
 use crate::smt::{PersistentSmt, PgBackend};
@@ -123,7 +125,7 @@ fn batch_outcome(batch_len: usize, batches_done: usize) -> BatchOutcome {
     }
 }
 
-/// Validate the both-or-neither resume pair from the query string.
+/// Validate the both-or-neither resume pair.
 fn parse_cursor(
     after_ts: Option<i64>,
     after_proof_id: Option<String>,
@@ -260,7 +262,11 @@ pub async fn reconcile_smt_committed(
     Ok(report)
 }
 
-#[derive(Debug, Deserialize)]
+/// Reconciliation parameters: legacy development query or v2 signed
+/// JSON body. A versioned path is essential: an old node would otherwise
+/// accept the signed envelope and silently ignore the requested scope.
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReconcileQuery {
     #[serde(default)]
     pub shard_id: Option<String>,
@@ -271,19 +277,88 @@ pub struct ReconcileQuery {
     pub after_proof_id: Option<String>,
 }
 
-/// `POST /federation/smt-reconcile` — admin-only, idempotent, local listener
-/// only (ADR-0031 §4's operator step).
-pub(crate) async fn reconcile_smt_handler(
-    State(state): State<AppState>,
-    auth: AuthenticatedKey,
-    Query(query): Query<ReconcileQuery>,
-) -> Result<Json<ReconciliationReport>, ApiError> {
-    if !auth.has_admin_authority() {
+/// The payload contains just a small shard name and cursor. The signed
+/// middleware separately bounds the envelope; this also protects unsigned
+/// development calls, regardless of the router-wide limit.
+pub(crate) const RECONCILE_BODY_LIMIT: usize = 4 * 1024;
+
+fn json_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+fn empty_object(body: &[u8]) -> bool {
+    body.iter()
+        .copied()
+        .filter(|byte| !json_whitespace(*byte))
+        .eq(b"{}".iter().copied())
+}
+
+/// Old path: query-only or unscoped signed {}. V2: JSON-object-only.
+/// Never let a new scoped payload run against a legacy, body-blind node.
+fn resolve_params(
+    versioned: bool,
+    has_query: bool,
+    query: ReconcileQuery,
+    body: &[u8],
+) -> Result<ReconcileQuery, &'static str> {
+    if !versioned {
+        if body.iter().copied().all(json_whitespace) || (!has_query && empty_object(body)) {
+            return Ok(query);
+        }
+        return Err("Use /federation/smt-reconcile/v2 for JSON reconciliation parameters.");
+    }
+    if has_query || query != ReconcileQuery::default() {
+        return Err("The v2 route accepts JSON body parameters only, not a query string.");
+    }
+    const BAD_BODY: &str =
+        "Body must be a JSON object with only shard_id, after_ts and after_proof_id.";
+    // Serde's struct decoder also accepts arrays. Require an object before
+    // deserializing directly to the closed DTO: a Value intermediate would
+    // collapse duplicate keys (including escaped aliases) before validation.
+    if body.iter().copied().find(|byte| !json_whitespace(*byte)) != Some(b'{') {
+        return Err(BAD_BODY);
+    }
+    serde_json::from_slice::<ReconcileQuery>(body).map_err(|_| BAD_BODY)
+}
+
+/// Authorize the resolved principal before polling any body bytes. The
+/// signed middleware handles its larger envelope independently of this cap.
+async fn read_reconcile_body(is_admin: bool, body: Body) -> Result<Bytes, ApiError> {
+    if !is_admin {
         return Err(err(
             StatusCode::FORBIDDEN,
             "admin role and admin scope required",
         ));
     }
+    to_bytes(body, RECONCILE_BODY_LIMIT).await.map_err(|error| {
+        if std::error::Error::source(&error)
+            .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
+        {
+            err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Request body too large for reconciliation parameters.",
+            )
+        } else {
+            err(
+                StatusCode::BAD_REQUEST,
+                "Could not read reconciliation body.",
+            )
+        }
+    })
+}
+
+/// Both reconciliation routes are admin-only, idempotent, and local-only.
+pub(crate) async fn reconcile_smt_handler(
+    State(state): State<AppState>,
+    auth: AuthenticatedKey,
+    Query(query): Query<ReconcileQuery>,
+    request: Request,
+) -> Result<Json<ReconciliationReport>, ApiError> {
+    let versioned = request.uri().path() == FEDERATION_SMT_RECONCILE_V2;
+    let has_query = request.uri().query().is_some_and(|query| !query.is_empty());
+    let body = read_reconcile_body(auth.has_admin_authority(), request.into_body()).await?;
+    let query = resolve_params(versioned, has_query, query, &body)
+        .map_err(|detail| err(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
     if let Some(shard_id) = &query.shard_id {
         if !sanitize_shard(shard_id) {
             return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid shard_id."));
@@ -328,6 +403,177 @@ mod tests {
         assert_eq!(
             batch_outcome(0, RECONCILE_MAX_BATCHES + 1),
             BatchOutcome::Done
+        );
+    }
+
+    #[test]
+    fn legacy_and_versioned_parameter_contracts_do_not_overlap() {
+        let from_query = ReconcileQuery {
+            shard_id: Some("files".to_owned()),
+            ..ReconcileQuery::default()
+        };
+        assert_eq!(
+            resolve_params(false, true, from_query, b""),
+            Ok(ReconcileQuery {
+                shard_id: Some("files".to_owned()),
+                ..ReconcileQuery::default()
+            })
+        );
+        assert_eq!(
+            resolve_params(false, false, ReconcileQuery::default(), b" { } "),
+            Ok(ReconcileQuery::default())
+        );
+        let scoped_body = br#"{"after_proof_id":"p1","after_ts":7,"shard_id":"files"}"#;
+        // An old unversioned client cannot accidentally perform a scoped
+        // request against the body-blind legacy handler on a new node.
+        assert!(resolve_params(false, false, ReconcileQuery::default(), scoped_body).is_err());
+        assert!(resolve_params(
+            false,
+            false,
+            ReconcileQuery::default(),
+            br#"{"shard_id":null}"#
+        )
+        .is_err());
+        assert_eq!(
+            resolve_params(true, false, ReconcileQuery::default(), scoped_body),
+            Ok(ReconcileQuery {
+                shard_id: Some("files".to_owned()),
+                after_ts: Some(7),
+                after_proof_id: Some("p1".to_owned()),
+            })
+        );
+        assert_eq!(
+            resolve_params(true, false, ReconcileQuery::default(), b"{}"),
+            Ok(ReconcileQuery::default())
+        );
+        assert!(resolve_params(true, true, ReconcileQuery::default(), scoped_body).is_err());
+        assert!(resolve_params(true, false, ReconcileQuery::default(), b"").is_err());
+    }
+
+    #[test]
+    fn v2_rejects_ambiguous_or_malformed_json_before_reconciliation() {
+        for body in [
+            br#"{"shard":"files"}"#.as_slice(),
+            b"[]",
+            b"null",
+            br#"{"shard_id":"first","shard_id":"second"}"#,
+            br#"{"shard_id":null,"shard_id":"files"}"#,
+            br#"{"shard_id":"first","shard_\u0069d":"second"}"#,
+            br#"{"after_ts":1,"after_ts":2}"#,
+            br#"{"after_ts":1.5}"#,
+            br#"{"after_ts":9223372036854775808}"#,
+            br#"{"shard_id":{}}"#,
+            br#"{} {}"#,
+            b"{",
+        ] {
+            assert!(
+                resolve_params(true, false, ReconcileQuery::default(), body).is_err(),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reconcile_authorizes_before_reading_and_bounds_admin_body() {
+        let oversized = vec![b' '; RECONCILE_BODY_LIMIT + 1];
+        assert_eq!(
+            read_reconcile_body(false, Body::from(oversized.clone()))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, Json(detail)) = read_reconcile_body(true, Body::from(oversized))
+            .await
+            .expect_err("one byte over the limit");
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            detail["error"],
+            "Request body too large for reconciliation parameters."
+        );
+        assert_eq!(
+            read_reconcile_body(true, Body::from(vec![b' '; RECONCILE_BODY_LIMIT]))
+                .await
+                .unwrap()
+                .len(),
+            RECONCILE_BODY_LIMIT
+        );
+    }
+
+    #[tokio::test]
+    async fn handler_refuses_bad_inputs_before_any_database_work() {
+        let invoke = |path: &'static str,
+                      query: ReconcileQuery,
+                      body: &'static [u8],
+                      role: &'static str| async move {
+            let auth = AuthenticatedKey {
+                db_id: uuid::Uuid::new_v4(),
+                user_id: uuid::Uuid::new_v4(),
+                legacy_scopes: vec!["admin".into()],
+                scopes: vec!["admin".into()],
+                name: "test-only".into(),
+                user_role: role.into(),
+            };
+            let request = axum::http::Request::builder()
+                .uri(path)
+                .body(Body::from(body))
+                .unwrap();
+            reconcile_smt_handler(State(AppState::new(None)), auth, Query(query), request)
+                .await
+                .unwrap_err()
+                .0
+        };
+        assert_eq!(
+            invoke(
+                FEDERATION_SMT_RECONCILE_V2,
+                ReconcileQuery::default(),
+                b"[]",
+                "user"
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            invoke(
+                FEDERATION_SMT_RECONCILE_V2,
+                ReconcileQuery::default(),
+                b"[]",
+                "admin"
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            invoke(
+                FEDERATION_SMT_RECONCILE_V2,
+                ReconcileQuery::default(),
+                br#"{"after_ts":7}"#,
+                "admin"
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        // A well-formed authorized request reaches the (deliberately absent)
+        // database; no real ledger or PostgreSQL is needed for these controls.
+        assert_eq!(
+            invoke(
+                FEDERATION_SMT_RECONCILE_V2,
+                ReconcileQuery::default(),
+                br#"{"shard_id":"files","after_ts":7,"after_proof_id":"p1"}"#,
+                "admin"
+            )
+            .await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            invoke(
+                crate::api::admin_routes::FEDERATION_SMT_RECONCILE,
+                ReconcileQuery::default(),
+                b"{}",
+                "admin"
+            )
+            .await,
+            StatusCode::SERVICE_UNAVAILABLE
         );
     }
 

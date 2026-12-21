@@ -42,6 +42,7 @@ pub const FEDERATION_CHECKPOINTS: &str = "/federation/checkpoints";
 pub const FEDERATION_STATUS: &str = "/federation/status";
 pub const FEDERATION_IDENTITY_ROTATE: &str = "/federation/identity/rotate";
 pub const FEDERATION_SMT_RECONCILE: &str = "/federation/smt-reconcile";
+pub const FEDERATION_SMT_RECONCILE_V2: &str = "/federation/smt-reconcile/v2";
 
 /// Credential issuance and revocation have the node SLH-DSA-sign on the
 /// caller's behalf, so they are admin mutations like the rest of this table:
@@ -145,6 +146,11 @@ pub const SIGNED_ADMIN_MUTATION_ROUTES: &[SignedAdminMutationRoute] = &[
     },
     SignedAdminMutationRoute {
         method: "POST",
+        path_pattern: FEDERATION_SMT_RECONCILE_V2,
+        scope: ADMIN_SCOPE,
+    },
+    SignedAdminMutationRoute {
+        method: "POST",
         path_pattern: CREDENTIALS,
         scope: ADMIN_SCOPE,
     },
@@ -177,6 +183,7 @@ mod tests {
         ("PUT", FEDERATION_PEER_TRUST),
         ("POST", FEDERATION_IDENTITY_ROTATE),
         ("POST", FEDERATION_SMT_RECONCILE),
+        ("POST", FEDERATION_SMT_RECONCILE_V2),
         ("POST", CREDENTIALS),
         ("POST", CREDENTIAL_REVOKE),
     ];
@@ -258,6 +265,7 @@ mod tests {
         ("FEDERATION_PEER", FEDERATION_PEER),
         ("FEDERATION_PEER_TRUST", FEDERATION_PEER_TRUST),
         ("FEDERATION_SMT_RECONCILE", FEDERATION_SMT_RECONCILE),
+        ("FEDERATION_SMT_RECONCILE_V2", FEDERATION_SMT_RECONCILE_V2),
         ("FEDERATION_IDENTITY_ROTATE", FEDERATION_IDENTITY_ROTATE),
         ("CREDENTIALS", CREDENTIALS),
         ("CREDENTIAL_REVOKE", CREDENTIAL_REVOKE),

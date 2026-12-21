@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Olympus Contributors
+# SPDX-License-Identifier: Apache-2.0
+name: Isolated two-node federation rehearsal
+on:
+  workflow_dispatch:
+  push:
+    branches: [rehearsal/v1-two-node-federation]
+permissions:
+  contents: read
+jobs:
+  federation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_BUILD_JOBS: "3"
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.95.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/pg-embed
+          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
+      - name: Install headless binary build dependencies
+        run: |
+          sudo bash scripts/ensure-ubuntu-apt-sources.sh
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev libappindicator3-dev librsvg2-dev libmagic-dev libssl-dev libsqlite3-dev cmake patchelf mold
+      - name: Build same-revision node and keygen
+        run: |
+          mkdir -p app/public-ui/dist
+          printf '<!doctype html><title>Headless rehearsal</title>\n' > app/public-ui/dist/index.html
+          cargo build --locked --no-default-features --features federation -p olympus-desktop --bin olympus-server --bin olympus-pq-keygen
+      - name: Rehearse two isolated federation nodes and required-mode verification
+        run: python3 scripts/recovery/federation-drill.py

@@ -10,6 +10,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "../lib/api";
 import { getStoredApiKey, getStoredAdminKey } from "../lib/storage";
+import { downloadBlob } from "../lib/download";
+import {
+  canPrepareWalletDraft,
+  prepareWalletPassDraft,
+  type WalletDraftCheck,
+} from "../lib/walletPassDraft";
 
 // Best-effort error message extraction. The typed ApiError class lives on
 // the post-#941 main; until this branch rebases onto it, just stringify.
@@ -103,6 +109,7 @@ const CredentialsPage: React.FC = () => {
   const [filterType, setFilterType] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [walletDraftBusy, setWalletDraftBusy] = useState(false);
 
   const [newHolder, setNewHolder] = useState("");
   const [newType, setNewType] = useState<string>(COMMON_TYPES[0]);
@@ -189,6 +196,57 @@ const CredentialsPage: React.FC = () => {
       void refresh();
     } catch (e) {
       setError(errMsg(e));
+    }
+  };
+
+  const exportWalletDraft = async (selected: Credential) => {
+    if (walletDraftBusy || !canPrepareWalletDraft(selected)) return;
+    if (
+      !window.confirm(
+        "Prepare a local wallet draft? It includes the credential category, expiry, " +
+          "and linkable credential references. No holder details or private opening are included. " +
+          "Keep it private. This is not an installable wallet pass or proof of validity.",
+      )
+    )
+      return;
+    const key = currentApiKey();
+    if (!key) {
+      setError("An admin session is required to prepare a wallet draft.");
+      return;
+    }
+    setWalletDraftBusy(true);
+    setError(null);
+    try {
+      const path = `/credentials/${encodeURIComponent(selected.id)}`;
+      const headers = { "X-API-Key": key };
+      const current = await apiFetch<Credential>(path, { headers, cache: "no-store" });
+      if (
+        current.id !== selected.id ||
+        current.commit_id !== selected.commit_id ||
+        current.credential_type !== selected.credential_type ||
+        current.issued_pq_signature?.key_id_hex !== selected.issued_pq_signature?.key_id_hex ||
+        !canPrepareWalletDraft(current) ||
+        currentApiKey() !== key
+      ) {
+        throw new Error("Credential or session changed. Refresh before preparing a wallet draft.");
+      }
+      const check = await apiFetch<WalletDraftCheck>(`${path}/verify`, {
+        method: "POST",
+        headers,
+        cache: "no-store",
+      });
+      if (currentApiKey() !== key) {
+        throw new Error("Session changed. Sign in and try again.");
+      }
+      const draft = prepareWalletPassDraft(current, check);
+      downloadBlob(
+        new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" }),
+        "olympus-wallet-pass-draft.json",
+      );
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setWalletDraftBusy(false);
     }
   };
 
@@ -539,6 +597,16 @@ const CredentialsPage: React.FC = () => {
               >
                 COPY JSON
               </button>
+              {canPrepareWalletDraft(c) && (
+                <button
+                  type="button"
+                  style={btn("ghost")}
+                  disabled={walletDraftBusy}
+                  onClick={() => void exportWalletDraft(c)}
+                >
+                  {walletDraftBusy ? "PREPARING…" : "EXPORT WALLET DRAFT"}
+                </button>
+              )}
               {!c.revoked_at && (
                 <button type="button" style={btn("danger")} onClick={() => revoke(c.id)}>
                   REVOKE

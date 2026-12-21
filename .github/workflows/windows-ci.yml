@@ -15,9 +15,9 @@ name: Windows CI
 #     DB-free desktop integration targets.
 #   * Does NOT run the pg_embed integration tests: they download PostgreSQL at
 #     runtime and are timing-flaky in CI (notably so on Windows).
-#   * Does NOT enable the `federation` feature: the Tor/arti stack pulls a
-#     bundled rusqlite that fails to LINK on the Windows MSVC host (LNK1181
-#     sqlite3.lib). Federation stays type-checked on Linux in ci.yml.
+#   * Also links the desktop, headless server, and key generator with the
+#     `federation` feature on Windows MSVC. This guards the Arti/bundled SQLite
+#     link path; it does not test live Tor federation.
 #   * Docs-only changes are skipped. Draft PRs still run because Windows-only
 #     dependency and verifier changes must be checked before they are marked
 #     ready for review.
@@ -135,9 +135,15 @@ jobs:
       # (`cargo tauri dev` → --no-default-features --features prover; `prover`
       # is a no-op alias since ADR-0045 removed the Groth16 stack, kept so this
       # invocation stays valid). No ZK artifacts are needed to build or run.
-      # `federation` is intentionally omitted (see header: LNK1181 on MSVC).
       - name: Build olympus-desktop
         run: cargo build --locked -p olympus-desktop --no-default-features --features prover
+
+      # Check executable linking, not just cargo check: the earlier Windows
+      # Arti/SQLite failure was at link time. Keep the ordinary app build above.
+      - name: Link Windows federation executables
+        run: >-
+          cargo build --locked -p olympus-desktop --no-default-features --features federation
+          --bin olympus-server --bin olympus-pq-keygen --bin olympus-desktop
 
       # Pure, DB-free unit tests: cross-impl crypto conformance + the desktop
       # crate's lib unit tests (canonicalization, leaf/SMT hashing, auth scope

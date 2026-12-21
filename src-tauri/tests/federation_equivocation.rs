@@ -1893,3 +1893,100 @@ async fn admin_repin_backwards_demotes_rows_accepted_beyond_it() {
     .unwrap();
     assert_eq!(row_status(&pool, at_9).await, "quarantined_unanchored");
 }
+
+/// Audit V9-F1. A validly signed checkpoint below the anchor that matches
+/// no stored history is quarantined suspicious: an old statement the peer
+/// really signed, replayed by anyone holding a copy, lands exactly there.
+/// It must not count as equivocation in `/federation/status` (the node
+/// console raises a critical "equivocating signer" alert on that count),
+/// and must not block the peer. A second signed statement at the same
+/// size is real equivocation and still counts and blocks.
+#[tokio::test]
+async fn suspicious_replay_is_not_counted_as_equivocation() {
+    use olympus_tauri_lib::federation::equivocation::{equivocation_count, suspicious_count};
+
+    let (pool, _pg) = open_pool().await;
+    let origin = TestSigner::random();
+    let leaves = test_leaves();
+    let peer = insert_signing_peer(&pool, &origin).await;
+    let shard = format!("sus-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    sqlx::query("INSERT INTO shards (shard_id, created_by) VALUES ($1, 'test')")
+        .bind(&shard)
+        .execute(&pool)
+        .await
+        .expect("insert shard");
+    let anchor_root = snapshot_tree::compute_root(&leaves[..ANCHOR_SIZE]).expect("anchor root");
+    sqlx::query(
+        "INSERT INTO checkpoint_anchors
+             (signer_key_id_hex, shard_id, anchor_size, anchor_root, source, pinned_by)
+         VALUES ($1, $2, $3, $4, 'pin', 'test')",
+    )
+    .bind(origin.key_id_hex())
+    .bind(&shard)
+    .bind(ANCHOR_SIZE as i64)
+    .bind(hex::encode(anchor_root))
+    .execute(&pool)
+    .await
+    .expect("pin anchor");
+
+    // Global counts: a shared OLYMPUS_TEST_PG_URL database may hold rows
+    // from other tests, so compare deltas.
+    let equivocators_before = equivocation_count(&pool).await.expect("count");
+    let suspicious_before = suspicious_count(&pool).await.expect("count");
+
+    // An honest earlier checkpoint (size 1, below the size-2 anchor) that
+    // this node never stored.
+    let (old, _) = signed_checkpoint(&origin, &shard, &leaves[..1]);
+    let outcome = verify_and_store(&pool, &federation_config(), &peer, &old)
+        .await
+        .expect("signed checkpoint verifies and stores");
+    assert_eq!(outcome.acceptance_status, "quarantined_suspicious");
+    assert!(!outcome.equivocation_proven);
+    assert!(!outcome.auto_blocked);
+    assert_eq!(
+        equivocation_count(&pool).await.expect("count"),
+        equivocators_before,
+        "one signed statement below the anchor is not equivocation"
+    );
+    assert_eq!(
+        suspicious_count(&pool).await.expect("count"),
+        suspicious_before + 1,
+        "the suspicious row is reported on its own"
+    );
+    assert_ne!(
+        trust_status(&pool, peer.id).await,
+        "blocked",
+        "a suspicious row never blocks the signer"
+    );
+
+    // A conflicting signed statement at the same size is proven: it
+    // counts, demotes the suspicious row, and blocks the signer.
+    let fork_leaf = *blake3::hash(b"forked record").as_bytes();
+    let (fork, _) = signed_checkpoint(&origin, &shard, &[fork_leaf]);
+    let outcome = verify_and_store(&pool, &federation_config(), &peer, &fork)
+        .await
+        .expect("signed fork verifies and stores");
+    assert_eq!(outcome.acceptance_status, "proven_equivocation");
+    assert!(outcome.equivocation_proven);
+    assert!(outcome.auto_blocked);
+    assert_eq!(
+        equivocation_count(&pool).await.expect("count"),
+        equivocators_before + 1,
+        "proven equivocation still counts"
+    );
+    assert_eq!(
+        suspicious_count(&pool).await.expect("count"),
+        suspicious_before,
+        "the suspicious row became proven equivocation"
+    );
+    assert_eq!(trust_status(&pool, peer.id).await, "blocked");
+}
+
+async fn trust_status(pool: &PgPool, peer_id: Uuid) -> String {
+    let (trust,): (String,) = sqlx::query_as("SELECT trust_status FROM peer_nodes WHERE id = $1")
+        .bind(peer_id)
+        .fetch_one(pool)
+        .await
+        .expect("trust status");
+    trust
+}
