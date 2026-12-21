@@ -39,13 +39,13 @@ specific document is in the log is a separate check (see
 
 ## The files
 
-| File                      | What it is                                                                                     |
-| ------------------------- | ---------------------------------------------------------------------------------------------- |
-| `valid-bundle.json`       | A correct bundle: checkpoint of a log with 5 records, extending an earlier one with 4 records. |
-| `tampered-signature.json` | The same bundle with its signature altered.                                                    |
-| `tampered-history.json`   | The same bundle with the proof linking it to the earlier checkpoint altered.                   |
-| `checkpoint-key.txt`      | The node's public key (the test key).                                                          |
-| `anchor.txt`              | The earlier checkpoint you trust, written as `<number of records>:<root>`.                     |
+| File                        | What it is                                                                                     |
+| --------------------------- | ---------------------------------------------------------------------------------------------- |
+| `valid-bundle.json`         | A correct bundle: checkpoint of a log with 5 records, extending an earlier one with 4 records. |
+| `tampered-signature.json`   | The same bundle with its signature altered.                                                    |
+| `tampered-history.json`     | The same bundle with the proof linking it to the earlier checkpoint altered.                   |
+| `checkpoint-public-key.hex` | The node's public key (the test key).                                                          |
+| `anchor.pin`                | The earlier checkpoint you trust, written as `<number of records>:<root>`.                     |
 
 ## Run it
 
@@ -54,8 +54,8 @@ From the repository root:
 ```bash
 cd verifiers/javascript
 npm ci
-KEY=$(cat ../samples/checkpoint-bundle/checkpoint-key.txt)
-ANCHOR=$(cat ../samples/checkpoint-bundle/anchor.txt)
+KEY=$(cat ../samples/checkpoint-bundle/checkpoint-public-key.hex)
+ANCHOR=$(cat ../samples/checkpoint-bundle/anchor.pin)
 ```
 
 ### 1. The correct bundle
@@ -122,8 +122,8 @@ cd verifiers/rust
 cargo build --release --locked --bin olympus-verifier
 ./target/release/olympus-verifier verify-checkpoint \
   --bundle ../samples/checkpoint-bundle/valid-bundle.json \
-  --pq-public-key "$(cat ../samples/checkpoint-bundle/checkpoint-key.txt)" \
-  --anchor "$(cat ../samples/checkpoint-bundle/anchor.txt)"
+  --pq-public-key "$(cat ../samples/checkpoint-bundle/checkpoint-public-key.hex)" \
+  --anchor "$(cat ../samples/checkpoint-bundle/anchor.pin)"
 ```
 
 It should print the same verdict and exit with the same status for each of the

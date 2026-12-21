@@ -43,10 +43,10 @@ for (const [file, c] of Object.entries(SOURCES)) {
   const raw = fs.readFileSync(path.join(SAMPLES, file), "utf8");
   assert.equal(raw, JSON.stringify(c.bundle, null, 2) + "\n", `${file} drifted from its vector`);
 }
-const key = fs.readFileSync(path.join(SAMPLES, "checkpoint-key.txt"), "utf8");
-assert.equal(key, vectors.pq_public_key + "\n", "checkpoint-key.txt drifted");
-const anchor = fs.readFileSync(path.join(SAMPLES, "anchor.txt"), "utf8");
-assert.equal(anchor, VALID_CASE.anchor_pin + "\n", "anchor.txt drifted");
+const key = fs.readFileSync(path.join(SAMPLES, "checkpoint-public-key.hex"), "utf8");
+assert.equal(key, vectors.pq_public_key + "\n", "checkpoint-public-key.hex drifted");
+const anchor = fs.readFileSync(path.join(SAMPLES, "anchor.pin"), "utf8");
+assert.equal(anchor, VALID_CASE.anchor_pin + "\n", "anchor.pin drifted");
 
 // (2) The README's four commands give the verdicts it promises.
 function run(file, withAnchor) {
