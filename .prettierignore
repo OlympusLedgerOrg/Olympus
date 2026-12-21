@@ -37,6 +37,9 @@ app/public-ui/src/wasm/
 **/*vectors*.json
 test_vectors/
 verifiers/test_vectors/
+# Byte-for-byte copies of checkpoint_bundle_v9_vectors.json cases;
+# test_reviewer_samples.js compares them against JSON.stringify(_, null, 2).
+verifiers/samples/**/*.json
 # Ledger-binding fixtures: the signed bundle commits the BLAKE3 of the
 # manifest's exact bytes (regenerate_ledger_binding_fixtures in
 # clients/cli/tests/e2e.rs).
