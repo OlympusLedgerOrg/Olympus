@@ -176,14 +176,14 @@ jobs:
               - '**/pnpm-lock.yaml'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - 'scripts/inventory-postgres-runtime.py'
+              - 'pg-embed-local/src/pg_fetch.rs'
               - 'cargo-audit-baseline.txt'
               - '**/cargo-audit-ignore.txt'
               - 'deny.toml'
               - 'supply-chain/**'
               - 'scripts/validate_cyclonedx_sboms.py'
               - 'scripts/enrich-frontend-sbom*.mjs'
-              - 'scripts/inventory-postgres-runtime.py'
-              - 'pg-embed-local/src/pg_fetch.rs'
             js-verifier:
               - 'verifiers/javascript/**'
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
@@ -1823,6 +1823,9 @@ jobs:
           # code: cargo/npx resolution executes PR-controlled build scripts.
           persist-credentials: false
 
+      - name: Check PostgreSQL runtime archive inventory pins
+        run: python3 scripts/inventory-postgres-runtime.py --check
+
       - name: Install Rust stable
         run: rustup toolchain install stable --no-self-update && rustup default stable
 
@@ -2103,9 +2106,6 @@ jobs:
 
       - name: Test frontend SBOM license enrichment
         run: node --test scripts/enrich-frontend-sbom.test.mjs
-
-      - name: Check PostgreSQL runtime archive inventory pins
-        run: python3 scripts/inventory-postgres-runtime.py --check
 
       - name: Generate Node SBOMs (CycloneDX)
         env:
