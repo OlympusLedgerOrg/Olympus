@@ -187,6 +187,9 @@ jobs:
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
               # so a vectors-only change must re-run it (parity with rust-verifier).
               - 'verifiers/test_vectors/**'
+              # test_reviewer_samples.js pins the reviewer walkthrough's files
+              # and documented verdicts.
+              - 'verifiers/samples/**'
               # test_client.js checks client.js routes against the ingest router.
               - 'src-tauri/src/api/ingest/mod.rs'
             canonical-wasm:

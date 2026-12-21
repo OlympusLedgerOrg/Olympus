@@ -9,6 +9,13 @@ prove that Olympus doesn't lock you into a single ecosystem. The canonical
 implementation now lives in Rust (`crates/olympus-crypto`); the verifiers
 re-derive its outputs independently.
 
+## New here? Start with the sample
+
+[`samples/checkpoint-bundle/`](samples/checkpoint-bundle/) is a five-minute,
+plain-language walkthrough for reviewers who are not developers: one correct
+checkpoint bundle and two altered copies, with the exact commands to run and
+the result each should give.
+
 ## Available Verifiers
 
 - **Rust** (`rust/`) - Maintained reference verifier; conformance is gated in CI.

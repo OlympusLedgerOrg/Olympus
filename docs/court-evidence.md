@@ -214,6 +214,8 @@ cargo run --release -- verify-canonicalization \
 #    evidence: add --witness-pin <witnesses.json> (your own
 #    trusted witness keys) for VALID_WITNESSED, and --require-witness to
 #    make an unsatisfied witness exit 3 instead of plain VALID.
+#    To practise first on a sample bundle (and two altered copies) with
+#    the expected output for each, see verifiers/samples/checkpoint-bundle/.
 cd verifiers/javascript
 node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex> --anchor <size>:<64-lowercase-hex-root>
 
