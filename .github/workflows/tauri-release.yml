@@ -226,6 +226,12 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Collect distribution notice evidence
+        uses: ./.github/actions/collect-release-notices
+        with:
+          target: ${{ matrix.target }}
+          require-complete: ${{ startsWith(github.ref, 'refs/tags/') }}
+
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         # See ci.yml for the apt-hardening rationale (step-level timeout +

@@ -178,3 +178,8 @@ sidecar.json
 .env.*
 !.env.example
 !.env.peer.example
+
+# Per-target license evidence generated before installer packaging.
+/LICENSES/THIRD_PARTY_NOTICES.txt
+/LICENSES/THIRD_PARTY_NOTICE_INVENTORY.json
+/LICENSES/THIRD_PARTY_COVERED_SOURCES.zip
