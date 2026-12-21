@@ -3,6 +3,7 @@
 """Collect target-specific source notices and covered Rust source archives."""
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -21,6 +22,13 @@ NOTICE_PATTERN = re.compile(
 )
 CODE_SUFFIXES = {".rs", ".c", ".h", ".js", ".ts", ".py", ".sh", ".json"}
 FIRST_PARTY = {"olympus-desktop", "olympus-crypto", "olympus-manifest", "olympus-canonical-wasm", "olympus-canonicalization-guest"}
+SIGNOFFS = ROOT / "supply-chain/notice-signoffs.json"
+SIGNOFF_FIELDS = {"target", "package", "review", "evidence_sha256", "decision", "reviewer", "date", "reference"}
+RELEASE_TARGETS = {
+    "x86_64-pc-windows-msvc", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu",
+}
+# An integrity failure needs a corrected source archive, never a sign-off.
+ARCHIVE_MISMATCH = "Covered source archive missing or differs from Cargo.lock"
 NATIVE_COMPANIONS = {
     "@napi-rs/canvas-": "@napi-rs/canvas",
     "@tailwindcss/oxide-": "@tailwindcss/oxide",
@@ -34,6 +42,71 @@ def sha256(data):
 
 def command_json(arguments):
     return json.loads(subprocess.check_output(arguments, cwd=ROOT))
+
+
+def package_key(record):
+    return f"{record['ecosystem']}:{record['name']}@{record['version']}"
+
+
+def evidence_digest(record):
+    """Hash the collected evidence that a sign-off relies on."""
+    fields = ("ecosystem", "name", "version", "license", "source", "source_sha256",
+              "distribution_hashes", "notices", "bundled_covered_source")
+    evidence = {field: record.get(field) for field in fields}
+    evidence["graphs"] = sorted(record.get("graphs", []))
+    return sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def load_signoffs(path):
+    """Read the reviewed sign-off record, rejecting anything malformed."""
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or set(document) != {"version", "signoffs"} or document["version"] != 1:
+        raise ValueError("Notice sign-off record must contain version 1 and a signoffs list")
+    if not isinstance(document["signoffs"], list):
+        raise ValueError("Notice signoffs must be a list")
+    signoffs = {}
+    for entry in document["signoffs"]:
+        if not isinstance(entry, dict) or set(entry) != SIGNOFF_FIELDS:
+            raise ValueError(f"Notice sign-off must contain exactly {sorted(SIGNOFF_FIELDS)}")
+        if any(not isinstance(value, str) or not value.strip() for value in entry.values()):
+            raise ValueError("Notice sign-off fields must be non-empty strings")
+        if entry["target"] not in RELEASE_TARGETS:
+            raise ValueError(f"Unknown notice sign-off target: {entry['target']}")
+        if not re.fullmatch(r"[0-9a-f]{64}", entry["evidence_sha256"]):
+            raise ValueError(f"Malformed notice sign-off digest: {entry['package']}")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", entry["date"]):
+            raise ValueError(f"Notice sign-off date must be YYYY-MM-DD: {entry['package']}")
+        datetime.date.fromisoformat(entry["date"])
+        if entry["review"] == ARCHIVE_MISMATCH:
+            raise ValueError(f"Source archive integrity cannot be signed off: {entry['package']}")
+        identity = tuple(entry[field] for field in ("target", "package", "review", "evidence_sha256"))
+        if identity in signoffs:
+            raise ValueError(f"Duplicate notice sign-off: {entry['package']}")
+        signoffs[identity] = entry
+    return signoffs
+
+
+def apply_signoffs(target, records, signoffs):
+    """Mark exactly matching items as signed off; return sign-offs that match nothing."""
+    used = set()
+    for record in records:
+        if not record["review"]:
+            continue
+        record["evidence_sha256"] = evidence_digest(record)
+        record["signed_off"] = []
+        for review in dict.fromkeys(record["review"]):
+            identity = (target, package_key(record), review, record["evidence_sha256"])
+            if identity in signoffs:
+                used.add(identity)
+                record["signed_off"].append({
+                    "review": review, "date": signoffs[identity]["date"], "reference": signoffs[identity]["reference"],
+                })
+    return [entry for identity, entry in signoffs.items() if identity[0] == target and identity not in used]
+
+
+def open_reviews(record):
+    cleared = {item["review"] for item in record.get("signed_off", [])}
+    return [review for review in record["review"] if review not in cleared]
 
 
 def notice_paths(directory, recursive=True):
@@ -151,7 +224,7 @@ def cargo_records(target, manifest, root_name, cache):
             if checksum and origin and origin.startswith("registry+"):
                 source_archive = directory.parent.parent.parent / "cache" / directory.parent.name / f"{name}-{version}.crate"
                 if not source_archive.is_file() or sha256(source_archive.read_bytes()) != checksum:
-                    review.append("Covered source archive missing or differs from Cargo.lock")
+                    review.append(ARCHIVE_MISMATCH)
                     source_archive = None
             else:
                 review.append("Covered source archive requires collection")
@@ -227,6 +300,7 @@ def npm_records():
 
 
 def collect(target, output):
+    signoffs = load_signoffs(SIGNOFFS)
     output.mkdir(parents=True, exist_ok=True)
     frontend, omitted = npm_records()
     cache = {}
@@ -255,7 +329,7 @@ def collect(target, output):
                    "Cargo normal/build graphs for desktop, guest and canonical WASM, and installed frontend production graph.\n"
                    "See THIRD_PARTY_NOTICE_INVENTORY.json for sources and open review items.\n")
         for record, notices, source_archive in records:
-            key = f"{record['ecosystem']}:{record['name']}@{record['version']}"
+            key = package_key(record)
             record["notices"] = []
             if not record["license"]:
                 record["review"].append("No declared license")
@@ -282,12 +356,17 @@ def collect(target, output):
                 archive.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), data)
                 record["bundled_covered_source"] = f"THIRD_PARTY_COVERED_SOURCES.zip/{name}"
             inventory["packages"].append(record)
+    stale = apply_signoffs(target, inventory["packages"], signoffs)
     inventory_path = output / "THIRD_PARTY_NOTICE_INVENTORY.json"
     inventory_path.write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
-    unresolved = [p for p in inventory["packages"] if p["review"]]
-    print(f"{target}: {len(records)} packages, {len(unresolved)} require review; evidence: {inventory_path}")
+    unresolved = [p for p in inventory["packages"] if open_reviews(p)]
+    signed = sum(len(p.get("signed_off", [])) for p in inventory["packages"])
+    print(f"{target}: {len(records)} packages, {len(unresolved)} require review, "
+          f"{signed} items signed off; evidence: {inventory_path}")
     for record in unresolved:
-        print(f"  {record['ecosystem']}:{record['name']}@{record['version']}: {'; '.join(record['review'])}")
+        print(f"  {package_key(record)}: {'; '.join(open_reviews(record))}")
+    for entry in stale:
+        print(f"  Sign-off matches no current item: {entry['package']}: {entry['review']}")
     return unresolved
 
 
