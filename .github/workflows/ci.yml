@@ -877,7 +877,7 @@ jobs:
       - name: Install locked CLI into an empty prefix
         run: |
           test ! -e "$RUNNER_TEMP/olympus-cli-install"
-          cargo install --locked --debug --path clients/cli --features server \
+          cargo install olympus-cli --version 0.3.0 --locked --debug --path clients/cli --features server \
             --target-dir clients/cli/target --root "$RUNNER_TEMP/olympus-cli-install"
           python3 clients/cli/tests/installed_cli_smoke.py \
             "$RUNNER_TEMP/olympus-cli-install/bin/olympus" --server
