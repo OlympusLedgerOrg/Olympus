@@ -42,7 +42,13 @@ dependency ranges must be resolved for the distributed wheel or environment.
   The packaged copy includes the upstream MIT notice.
 - `src-tauri/vendor/sigstore/trusted_root.json` is a pinned Sigstore trust
   artifact. Its [provenance](src-tauri/vendor/sigstore/PROVENANCE.md) records
-  its origin and digest. Its applicable redistribution terms require review.
+  its origin and digest. The [repository version of the target](https://github.com/sigstore/root-signing/blob/c9bda74ad2221f938f7d2e0295ca3aad2da710a8/targets/trusted_root.json)
+  is byte-identical to the vendored artifact. That exact commit contains the
+  [Apache-2.0 license text](https://github.com/sigstore/root-signing/blob/c9bda74ad2221f938f7d2e0295ca3aad2da710a8/LICENSE),
+  SHA-256 `c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4`,
+  and no separate NOTICE file was identified in its tree. The license text is
+  preserved in the installer resources and its digest is checked in CI.
+  Separately applicable terms for the trust material itself require review.
 - The canonicalization guest ELF and browser WASM are compiled artifacts with
   separate Cargo roots and lockfiles. Review their dependency notices as well
   as the source libraries.
@@ -84,6 +90,7 @@ includes the following files:
 | `NOTICE-Olympus` | Root [NOTICE](NOTICE) |
 | `LICENSE-pg-embed-MIT` | Vendored `pg-embed-local/LICENSE` |
 | `LICENSE-ppv-lite86-MIT` | Vendored `crates/ppv-lite86-patched/LICENSE-MIT` |
+| `LICENSE-sigstore-root-signing-APACHE-2.0` | Sigstore root-signing repository LICENSE, commit `c9bda74ad2221f938f7d2e0295ca3aad2da710a8` |
 | `LICENSE-POSTGRESQL-15.16` | PostgreSQL REL_15_16 COPYRIGHT, commit `78bc85dd4455c302c345c550e0628a1522df108d` |
 | `LICENSE-OFL-1.1` | Font license and embedded font attribution |
 

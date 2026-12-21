@@ -78,6 +78,20 @@ test("bundled notices retain the exact source attribution", () => {
       bundledLicenseMismatches(fixture).some(([source]) => source === "LICENSE"),
       true,
     );
+    const sigstoreNotice = "LICENSES/LICENSE-sigstore-root-signing-APACHE-2.0";
+    writeFileSync(
+      path.join(fixture, sigstoreNotice),
+      readFileSync(path.join(root, sigstoreNotice)),
+    );
+    assert.equal(
+      bundledLicenseMismatches(fixture).some(([, copy]) => copy === sigstoreNotice),
+      false,
+    );
+    writeFileSync(path.join(fixture, sigstoreNotice), "Changed upstream license\n");
+    assert.equal(
+      bundledLicenseMismatches(fixture).some(([, copy]) => copy === sigstoreNotice),
+      true,
+    );
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

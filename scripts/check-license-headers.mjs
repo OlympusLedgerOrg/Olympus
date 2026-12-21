@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -139,8 +140,8 @@ const bundledLicenseCopies = [
   ["crates/ppv-lite86-patched/LICENSE-MIT", "LICENSES/LICENSE-ppv-lite86-MIT"],
 ];
 
-export const bundledLicenseMismatches = (root) =>
-  bundledLicenseCopies.filter(([source, destination]) => {
+export const bundledLicenseMismatches = (root) => {
+  const mismatches = bundledLicenseCopies.filter(([source, destination]) => {
     const original = path.join(root, source);
     const copy = path.join(root, destination);
     return (
@@ -150,6 +151,21 @@ export const bundledLicenseMismatches = (root) =>
         readFileSync(copy, "utf8").replace(/\r\n/g, "\n")
     );
   });
+  const sigstoreNotice = "LICENSES/LICENSE-sigstore-root-signing-APACHE-2.0";
+  const sigstorePath = path.join(root, sigstoreNotice);
+  if (
+    !existsSync(sigstorePath) ||
+    createHash("sha256")
+      .update(readFileSync(sigstorePath, "utf8").replace(/\r\n/g, "\n"))
+      .digest("hex") !== "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  ) {
+    mismatches.push([
+      "sigstore/root-signing@c9bda74ad2221f938f7d2e0295ca3aad2da710a8",
+      sigstoreNotice,
+    ]);
+  }
+  return mismatches;
+};
 
 const readBaseline = () => {
   if (!existsSync(baselinePath)) {
