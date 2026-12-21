@@ -755,7 +755,7 @@ fn check_general_rate_limit(
 /// (the Tor listener proxies to `127.0.0.1`), so all Tor callers share a single
 /// `{origin: Tor, ip: 127.0.0.1}` bucket. This is deliberate and correct for its
 /// primary purpose — bounding *total* anonymous pre-auth CPU (the canonicalize +
-/// Poseidon + BJJ-verify done before a checkpoint is authorized) and, because the
+/// SLH-DSA verify done before a checkpoint is authorized) and, because the
 /// `origin` dimension separates it from `{origin: Local, ...}`, it cannot starve
 /// the local listener. What it does NOT provide is per-peer fairness among Tor
 /// callers: a noisy peer can consume the shared Tor budget. That fairness cannot
