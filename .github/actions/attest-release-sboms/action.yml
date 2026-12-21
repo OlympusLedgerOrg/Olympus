@@ -1,0 +1,30 @@
+name: Attest release SBOMs
+description: Bind each Rust inventory to only its target's installers and the frontend inventory to all installers.
+runs:
+  using: composite
+  steps:
+    - name: Attest Rust SBOM (x86_64-pc-windows-msvc)
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-checksums: INSTALLER_SHA256SUMS.x86_64-pc-windows-msvc
+        sbom-path: sbom/x86_64-pc-windows-msvc--olympus-desktop.cdx.json
+    - name: Attest Rust SBOM (x86_64-apple-darwin)
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-checksums: INSTALLER_SHA256SUMS.x86_64-apple-darwin
+        sbom-path: sbom/x86_64-apple-darwin--olympus-desktop.cdx.json
+    - name: Attest Rust SBOM (aarch64-apple-darwin)
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-checksums: INSTALLER_SHA256SUMS.aarch64-apple-darwin
+        sbom-path: sbom/aarch64-apple-darwin--olympus-desktop.cdx.json
+    - name: Attest Rust SBOM (x86_64-unknown-linux-gnu)
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-checksums: INSTALLER_SHA256SUMS.x86_64-unknown-linux-gnu
+        sbom-path: sbom/x86_64-unknown-linux-gnu--olympus-desktop.cdx.json
+    - name: Attest frontend SBOM
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-checksums: INSTALLER_SHA256SUMS
+        sbom-path: sbom/public-ui.cdx.json

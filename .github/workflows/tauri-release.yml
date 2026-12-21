@@ -534,29 +534,8 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Install cargo-cyclonedx
-        run: cargo install cargo-cyclonedx --locked --version 0.5.9
-
       - name: Generate release SBOMs
-        run: |
-          set -euo pipefail
-          mkdir -p sbom
-
-          cargo cyclonedx --format json --target all --manifest-path src-tauri/Cargo.toml
-          mv src-tauri/olympus-desktop.cdx.json sbom/olympus-desktop.cdx.json
-
-          pnpm --dir app/public-ui sbom --sbom-format cyclonedx --lockfile-only > sbom/public-ui.cdx.json
-          test -s sbom/public-ui.cdx.json
-          node scripts/enrich-frontend-sbom.mjs sbom/public-ui.cdx.json
-          jq -e '
-            .bomFormat == "CycloneDX" and
-            .metadata.component.name == "public-ui" and
-            any(.metadata.tools.components[]?; .name == "pnpm") and
-            (.components | length > 0)
-          ' sbom/public-ui.cdx.json >/dev/null
-
-      - name: Validate release SBOM schemas
-        uses: ./.github/actions/validate-sboms
+        uses: ./.github/actions/generate-sboms
 
       - name: Upload release SBOMs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -705,17 +684,8 @@ jobs:
         with:
           subject-checksums: release-publish/SHA256SUMS
 
-      - name: Attest Rust SBOM for release artifacts
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
-        with:
-          subject-checksums: INSTALLER_SHA256SUMS
-          sbom-path: sbom/olympus-desktop.cdx.json
-
-      - name: Attest frontend SBOM for release artifacts
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
-        with:
-          subject-checksums: INSTALLER_SHA256SUMS
-          sbom-path: sbom/public-ui.cdx.json
+      - name: Attest target Rust and shared frontend SBOMs
+        uses: ./.github/actions/attest-release-sboms
 
       - name: Publish the verified GitHub release
         if: startsWith(github.ref, 'refs/tags/')

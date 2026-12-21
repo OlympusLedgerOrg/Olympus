@@ -369,17 +369,8 @@ jobs:
         with:
           subject-checksums: release-publish/SHA256SUMS
 
-      - name: Attest Rust SBOM for preview artifacts
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
-        with:
-          subject-checksums: INSTALLER_SHA256SUMS
-          sbom-path: sbom/olympus-desktop.cdx.json
-
-      - name: Attest frontend SBOM for preview artifacts
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
-        with:
-          subject-checksums: INSTALLER_SHA256SUMS
-          sbom-path: sbom/public-ui.cdx.json
+      - name: Attest target Rust and shared frontend SBOMs
+        uses: ./.github/actions/attest-release-sboms
 
       - name: Render the preview release body
         if: ${{ startsWith(github.ref, 'refs/tags/preview-v') || inputs.publish }}

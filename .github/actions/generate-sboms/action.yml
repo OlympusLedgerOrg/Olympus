@@ -1,9 +1,8 @@
 name: Generate release SBOMs
 description: |
-  Produce the two CycloneDX SBOMs every Olympus release asset set carries:
-  `sbom/olympus-desktop.cdx.json` (Rust) and `sbom/public-ui.cdx.json`
-  (frontend). Lifted verbatim from `tauri-release.yml`'s provenance job so the
-  release and preview workflows attest the same shapes.
+  Produce one CycloneDX Rust inventory per supported release target and a
+  shared frontend lockfile inventory. Release and preview workflows use the
+  same generation and validation steps.
 
   Assumes Rust, pnpm, and Node are already installed (see
   `.github/actions/setup-build-toolchain`) and that `pnpm install
@@ -32,8 +31,11 @@ runs:
         set -euo pipefail
         mkdir -p "$SBOM_DIR"
 
-        cargo cyclonedx --format json --target all --manifest-path src-tauri/Cargo.toml
-        mv src-tauri/olympus-desktop.cdx.json "$SBOM_DIR/olympus-desktop.cdx.json"
+        for target in x86_64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+          cargo cyclonedx --format json --target "$target" --manifest-path src-tauri/Cargo.toml
+          mv src-tauri/olympus-desktop.cdx.json "$SBOM_DIR/$target--olympus-desktop.cdx.json"
+        done
+        git diff --exit-code -- '*Cargo.lock'
 
         pnpm --dir app/public-ui sbom --sbom-format cyclonedx --lockfile-only \
           > "$SBOM_DIR/public-ui.cdx.json"

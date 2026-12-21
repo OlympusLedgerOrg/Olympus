@@ -128,11 +128,11 @@ function ConvertTo-CanonicalJson {
 }
 
 function Verify-SbomAttestations {
-    param([string[]]$SbomFiles)
-    $expected = [hashtable]::new([System.StringComparer]::Ordinal)  # canonical JSON is case-sensitive
+    param([string[]]$SbomFiles, [string]$AssetFormat)
+    $expected = [hashtable]::new([System.StringComparer]::Ordinal)
     foreach ($sbomFile in $SbomFiles) {
         $sbom = Get-Content -LiteralPath $sbomFile -Raw | ConvertFrom-Json
-        $expected[(ConvertTo-CanonicalJson $sbom)] = $sbomFile
+        $expected[[System.IO.Path]::GetFileName($sbomFile)] = (ConvertTo-CanonicalJson $sbom)
     }
     $checked = 0
     foreach ($artifact in Get-InstallerFiles) {
@@ -149,9 +149,17 @@ function Verify-SbomAttestations {
                 $predicates[(ConvertTo-CanonicalJson $predicate)] = $true
             }
         }
-        foreach ($canonical in $expected.Keys) {
-            if (-not $predicates.ContainsKey($canonical)) {
-                throw "No verified CycloneDX attestation predicate matches $($expected[$canonical]) for $artifact"
+        $required = @($expected.Keys)
+        if ($AssetFormat -ceq "olympus-release-assets/v2") {
+            $target = ([System.IO.Path]::GetFileName($artifact) -split '--', 2)[0]
+            $required = @("$target--olympus-desktop.cdx.json", "public-ui.cdx.json")
+        }
+        foreach ($name in $required) {
+            if (-not $expected.ContainsKey($name)) {
+                throw "Level 3 has no target-specific SBOM for $artifact"
+            }
+            if (-not $predicates.ContainsKey($expected[$name])) {
+                throw "No verified CycloneDX attestation predicate matches $name for $artifact"
             }
         }
     }
@@ -180,21 +188,46 @@ if ([int]$Level -ge 2) {
 }
 
 if ([int]$Level -ge 3) {
-    $sbomFiles = @()
-    foreach ($sbomName in @("olympus-desktop.cdx.json", "public-ui.cdx.json")) {
-        $sbomPath = Get-ArtifactFiles |
-            Where-Object { [System.IO.Path]::GetFileName($_) -eq $sbomName } |
-            Select-Object -First 1
-        if ([string]::IsNullOrEmpty($sbomPath)) {
-            throw "Level 3 requires the checksummed CycloneDX SBOM $sbomName"
+    function Get-CheckedArtifact([string]$Name) {
+        $paths = @(Get-ArtifactFiles | Where-Object { [System.IO.Path]::GetFileName($_) -ceq $Name })
+        if ($paths.Count -ne 1) {
+            throw "Level 3 requires exactly one checksummed $Name"
         }
+        return $paths[0]
+    }
+
+    $manifest = Get-Content -LiteralPath (Get-CheckedArtifact "RELEASE_ASSETS.json") -Raw | ConvertFrom-Json
+    $assetFormat = $manifest.format
+    if ($assetFormat -isnot [string]) {
+        throw "Unsupported release manifest format"
+    }
+    switch -CaseSensitive ($assetFormat) {
+        "olympus-release-assets/v1" { $sbomNames = @("olympus-desktop.cdx.json", "public-ui.cdx.json") }
+        "olympus-release-assets/v2" {
+            $sbomNames = @("public-ui.cdx.json")
+            foreach ($target in @("x86_64-pc-windows-msvc", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu")) {
+                $sbomNames += "$target--olympus-desktop.cdx.json"
+            }
+        }
+        default { throw "Unsupported release manifest format: $assetFormat" }
+    }
+    $sbomFiles = @()
+    foreach ($sbomName in $sbomNames) {
+        $sbomPath = Get-CheckedArtifact $sbomName
         $sbom = Get-Content -LiteralPath $sbomPath -Raw | ConvertFrom-Json
-        if ($sbom.bomFormat -ne "CycloneDX") {
+        if ($sbom.bomFormat -cne "CycloneDX") {
             throw "Level 3 SBOM is not CycloneDX JSON: $sbomPath"
+        }
+        if ($sbomName.Contains("--")) {
+            $target = ($sbomName -split '--', 2)[0]
+            $triples = @($sbom.metadata.properties | Where-Object { $_.name -ceq "cdx:rustc:sbom:target:triple" })
+            if ($sbom.metadata.component.name -cne "olympus-desktop" -or $triples.Count -ne 1 -or $triples[0].value -cne $target) {
+                throw "Level 3 SBOM is invalid for its target: $sbomPath"
+            }
         }
         $sbomFiles += $sbomPath
     }
-    Verify-SbomAttestations $sbomFiles
+    Verify-SbomAttestations $sbomFiles $assetFormat
     Write-Host "level 3 ok: SBOM provenance and CycloneDX attestations verified"
 }
 
