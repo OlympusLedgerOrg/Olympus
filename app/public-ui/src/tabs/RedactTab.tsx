@@ -30,6 +30,7 @@ import { BoxHitsNotice } from "./redact/BoxHitsNotice";
 import { GroupedObjectList } from "./redact/GroupedObjectList";
 import type { RedactHook } from "./redact/hook";
 import { ManifestHeader } from "./redact/ManifestHeader";
+import { CommittedUnitSelect } from "./redact/CommittedUnitSelect";
 import { ObjectChecklist } from "./redact/ObjectChecklist";
 import { OriginalDropZone } from "./redact/OriginalDropZone";
 import { RecipientField } from "./redact/RecipientField";
@@ -69,6 +70,9 @@ export default function RedactTab({ hook }: RedactTabProps) {
   const selectedCount = hook.selectedIds.length;
   // Drives the no-safe-fallback notice below: this format's manifest ids are not
   // interchangeable with the object checklist's.
+  const format = hook.manifest?.format;
+  const unitFormat =
+    format === "text-line" || format === "ooxml-part" || format === "xml-word" ? format : null;
   const isWordCommitment = hook.manifest ? describesWords(hook.manifest.format) : false;
   // Largest object's span — used to scale the proportional size bars.
   const maxByteLength = objects.reduce((m, o) => Math.max(m, o.byteLength), 0);
@@ -196,7 +200,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
 
       {/* Word selector — the PRIMARY selection UI for a `pdf-textrun`
           commitment, not a fallback. */}
-      {hook.manifest && hook.segments && (
+      {hook.manifest && hook.segments && unitFormat === null && (
         <WordSelect
           segments={hook.segments}
           selectedIds={hook.selectedIds}
@@ -232,11 +236,26 @@ export default function RedactTab({ hook }: RedactTabProps) {
         </div>
       )}
 
+      {unitFormat && (unitFormat === "xml-word" ? hook.segments !== null : objects.length > 0) && (
+        <CommittedUnitSelect
+          key={JSON.stringify([hook.contentHash, hook.manifest?.originalRoot, unitFormat])}
+          format={unitFormat}
+          objects={objects}
+          segments={hook.segments}
+          bytes={hook.documentBytes}
+          selectedIds={hook.selectedIds}
+          busy={busy}
+          onToggle={hook.toggleId}
+          onClear={hook.clearSelection}
+        />
+      )}
+
       {hook.manifest &&
         objects.length > 0 &&
         !hook.descriptions &&
         !hook.segments &&
-        !isWordCommitment && (
+        !isWordCommitment &&
+        unitFormat === null && (
           <ObjectChecklist
             objects={objects}
             selectedIds={hook.selectedIds}
@@ -251,7 +270,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
 
       {/* Object checklist — ADR-0029 A2 page/type-grouped, labelled view, shown
           when /redaction/describe enrichment is available (browser path). */}
-      {hook.manifest && objects.length > 0 && pageGroups && (
+      {hook.manifest && objects.length > 0 && pageGroups && unitFormat === null && (
         <GroupedObjectList
           pageGroups={pageGroups}
           descById={descById}
