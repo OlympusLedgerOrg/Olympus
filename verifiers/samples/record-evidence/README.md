@@ -142,9 +142,11 @@ above.
 2. Fetch the evidence from the node. No account is needed:
 
    ```bash
-   curl -fsS "<node URL>/monitor/proof/<content hash>" > evidence.json
+   curl -sS --fail-with-body "<node URL>/monitor/proof/<content hash>" > evidence.json
    ```
 
+   If `curl` reports an HTTP error, `evidence.json` holds the node's error
+   response instead of evidence; `cat evidence.json` shows its `detail`.
    A `503` means the node cannot give evidence for this record now. If
    the record was committed recently and no checkpoint covers it yet, or
    the node is busy, try again later. A `503` is also the answer for a
