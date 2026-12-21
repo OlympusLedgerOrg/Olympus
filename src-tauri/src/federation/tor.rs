@@ -432,8 +432,8 @@ enum ProxyRead {
 /// Copy in both directions while bounding inactivity. Each successful read
 /// resets the idle window; writes have their own budget so a peer that stops
 /// receiving cannot hold a semaphore permit forever.
-async fn proxy_with_idle_timeout(
-    tor_stream: &mut DataStream,
+async fn proxy_with_idle_timeout<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    tor_stream: &mut T,
     tcp: &mut TcpStream,
 ) -> std::io::Result<()> {
     let mut from_tor = [0u8; PROXY_BUFFER_BYTES];
@@ -492,11 +492,17 @@ async fn proxy_with_idle_timeout(
                     })??;
             }
             ProxyRead::Local(Ok(n)) => {
-                timeout(STREAM_WRITE_TIMEOUT, tor_stream.write_all(&from_local[..n]))
-                    .await
-                    .map_err(|_| {
-                        std::io::Error::new(std::io::ErrorKind::TimedOut, "Tor proxy write timeout")
-                    })??;
+                // Arti DataStream buffers partial relay cells until flush.
+                // A keep-alive HTTP connection may never shut down to flush
+                // the final response bytes. Bound both operations together.
+                timeout(STREAM_WRITE_TIMEOUT, async {
+                    tor_stream.write_all(&from_local[..n]).await?;
+                    tor_stream.flush().await
+                })
+                .await
+                .map_err(|_| {
+                    std::io::Error::new(std::io::ErrorKind::TimedOut, "Tor proxy write timeout")
+                })??;
             }
             ProxyRead::Tor(Err(e)) | ProxyRead::Local(Err(e)) => return Err(e),
         }
@@ -512,6 +518,44 @@ mod tests {
     //! paths themselves were read from `tor-hsservice` 0.48/0.49
     //! `src/keys.rs` and `tor-keymgr` 0.49 `src/keystore/arti.rs`.
     use super::{wipe_hidden_service_keys, HS_NICKNAME};
+
+    #[tokio::test]
+    async fn proxy_flushes_buffered_response_before_local_eof() {
+        use super::proxy_with_idle_timeout;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt, BufStream};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::time::{timeout, Duration};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut local, _) = listener.accept().await.unwrap();
+        let (mut peer, bridge) = tokio::io::duplex(128 * 1024);
+        // Like Arti DataStream, this stream buffers short writes. Its write
+        // buffer exceeds the proxy's read chunk size, so the last fragment
+        // cannot bypass buffering.
+        let mut buffered = BufStream::with_capacity(4096, 32768, bridge);
+        let proxy = tokio::spawn(async move {
+            let mut tcp = tcp;
+            proxy_with_idle_timeout(&mut buffered, &mut tcp).await
+        });
+
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 60001\r\nConnection: keep-alive\r\n\r\n".to_vec();
+        response.extend((0..60001).map(|i| (i % 251) as u8));
+        local.write_all(&response).await.unwrap();
+        // Do not close the local connection: the body must arrive while the
+        // HTTP connection stays alive, not only when shutdown flushes it.
+        let mut received = vec![0; response.len()];
+        let result = timeout(Duration::from_secs(2), peer.read_exact(&mut received)).await;
+        proxy.abort();
+        let _ = proxy.await;
+        result
+            .expect("buffered response must arrive before EOF")
+            .unwrap();
+        assert_eq!(received, response);
+    }
 
     #[test]
     fn wipe_returns_zero_when_never_bootstrapped() {
