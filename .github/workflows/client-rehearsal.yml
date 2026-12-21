@@ -54,3 +54,32 @@ jobs:
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/olympus-clients/venv/bin/python" "$GITHUB_WORKSPACE/scripts/recovery/live-client-rehearsal.py" "$RUNNER_TEMP/olympus-clients/olympus"
+
+      # Keep only the exact two successfully rehearsed client artifacts and
+      # public source metadata. Never include the venv, database or key files.
+      - name: Assemble unsigned pre-v1 client rehearsal artifacts
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/olympus-client-rehearsal-artifact"
+          mkdir "$bundle"
+          install -m 0755 "$RUNNER_TEMP/olympus-clients/olympus" "$bundle/olympus"
+          wheels=("$RUNNER_TEMP/olympus-clients/wheels/"*.whl)
+          test "${#wheels[@]}" -eq 1
+          test -f "${wheels[0]}"
+          cp -- "${wheels[0]}" LICENSE NOTICE THIRD_PARTY_LICENSES.md "$bundle/"
+          cp -- clients/cli/Cargo.lock "$bundle/CLI-Cargo.lock"
+          revision=$(git rev-parse HEAD)
+          test "$revision" = "$GITHUB_SHA"
+          printf '%s\n' "$revision" > "$bundle/SOURCE_REVISION"
+          (
+            cd "$bundle"
+            sha256sum -- olympus *.whl LICENSE NOTICE THIRD_PARTY_LICENSES.md CLI-Cargo.lock SOURCE_REVISION > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+      - name: Retain successful unsigned client rehearsal artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: olympus-client-rehearsal-linux-${{ runner.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/olympus-client-rehearsal-artifact/
+          if-no-files-found: error
+          retention-days: 14

@@ -875,6 +875,16 @@ jobs:
       - name: Lint CLI targets
         run: cargo clippy --locked --manifest-path clients/cli/Cargo.toml --all-targets --all-features -- -D warnings
 
+      # Reuse the debug target produced by nextest to keep this smoke cheap.
+      # The isolated live-client rehearsal also stages a release binary.
+      - name: Install locked CLI into an empty prefix
+        run: |
+          test ! -e "$RUNNER_TEMP/olympus-cli-install"
+          cargo install olympus-cli --version 0.3.0 --locked --debug --path clients/cli --features server \
+            --target-dir clients/cli/target --root "$RUNNER_TEMP/olympus-cli-install"
+          python3 clients/cli/tests/installed_cli_smoke.py \
+            "$RUNNER_TEMP/olympus-cli-install/bin/olympus" --server
+
   # ── Python verifier/client SDK ──────────────────────────────────────────────
   # This is a verify-only cross-language client, not a Python service. Test the
   # declared lower Python bound and the current stable line, and keep its

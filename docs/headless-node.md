@@ -6,8 +6,9 @@ record's ledger evidence (`olympus fetch`). Read [`dataset-provenance.md`](datas
 first for what those proofs mean.
 
 > **Status: preview, not a production daemon.** The headless binary is
-> `src-tauri/src/bin/olympus-server.rs`. It refuses `OLYMPUS_ENV=production`
-> by design, and a running node reports itself as pre-v1 (see
+> `src-tauri/src/bin/olympus-server.rs`. It refuses modes that enforce
+> production security gates (including preview and production) by design,
+> and a running node reports itself as pre-v1 (see
 > [Known limits](#known-limits)). Use it for evaluation, development and
 > labs' internal trials. Do not treat data on it as durable.
 
@@ -21,8 +22,9 @@ the desktop app starts, minus the window. Its header comment lists the
 deliberate differences from `main.rs`. The ones that matter to an operator:
 
 - Data dir comes from `OLYMPUS_DATA_DIR` (default `./olympus-data`).
-- It exits with code 2 if `OLYMPUS_ENV` is `production` or `prod` (before
-  opening any database): production deployments use the desktop binary.
+- It exits with code 2 before opening any database whenever the shared
+  environment classifier requires production security gates. Only explicit
+  development (`development` or `dev`) or test mode is supported.
 - The server binds **127.0.0.1 only** and exits if it would bind elsewhere.
   Reach it remotely through an SSH tunnel, not by exposing the port
   (`docker/compose.audit.yml` explains the same constraint).
@@ -94,11 +96,12 @@ First boot took under a minute here, including the PostgreSQL download,
 
 ### Why `OLYMPUS_ENV=development`
 
-Olympus treats an unset or unrecognised `OLYMPUS_ENV` as production-class for
-key handling, but this binary only *refuses* the literal `production`/`prod`.
-Development is what lets the node fall back to keys derived from its
-development seed (below) instead of requiring each one to be provisioned. Set
-it explicitly so the behaviour is not accidental.
+An unset, empty, or unrecognised `OLYMPUS_ENV` resolves to the release
+channel default (production on stable, preview on preview). Both modes
+enforce production security gates, so the headless binary refuses them
+before opening a database. Development explicitly enables keys derived
+from the development seed (below) instead of requiring each one to be
+provisioned. Set it explicitly for evaluation only.
 
 ## Keys on first run
 
@@ -113,9 +116,9 @@ since migration `0082`):
   redaction blinding secret are derived from it when not set explicitly. It
   lives in the database, so it survives restarts with the same data dir and
   is gone with it. Not for anything you want to keep.
-- **Production** has no seed: set `OLYMPUS_INGEST_SIGNING_KEY`,
-  `OLYMPUS_REDACTION_BLIND_SECRET` and `OLYMPUS_ADMIN_KEY` (see
-  `.env.example`), plus the SLH-DSA key files you use.
+- **Production** has no seed and requires explicitly provisioned secrets
+  and signing keys. Setting those variables does not enable production
+  mode in this headless binary; the startup preflight remains unavailable.
 - `OLYMPUS_BJJ_AUTHORITY_KEY` and `OLYMPUS_AUTHORITY_ROTATION` are retired: if
   set, bootstrap logs a warning and ignores them.
 
@@ -235,12 +238,15 @@ this was not tested here.
 ## Known limits
 
 - **Pre-v1.** `/health` reports `stage: pre-v1`, `production_trust_ready:
-  false`, `data_durability: development-disposable`. Preview builds use a
-  single-contributor trusted setup; production is gated on the ceremony
+  false`, `data_durability: development-disposable`. Do not use the node for
+  durable production records. Groth16 and its ceremony are retired
   ([README, Current status](../README.md#current-status)).
-- **Cannot run in production mode.** `OLYMPUS_ENV=production` exits 2. Lifting
-  the ceremony-manifest gate into the library is the maintainers' stated
-  prerequisite (header comment of `olympus-server.rs`).
+- **Cannot run in production or preview mode.** The headless binary exits 2
+  when the environment classifier enforces production security gates.
+  The desktop preflight (secret and credential checks, dev-flag refusal,
+  quorum configuration and canonicalization guest-image checks) must be
+  shared with headless startup before production deployment is supported
+  (header comment of `olympus-server.rs`).
 - **Loopback only**, no TLS, no packaged service unit, no container image meant
   for production.
 - **Key custody is unfinished** (ADR-0043 Proposed). A wrong or missing key can
@@ -261,7 +267,7 @@ are copied from the run (ids shortened where marked).
 - `/zk/*` endpoints.
 - Federation/Tor, anchoring backends (RFC 3161, Rekor, OpenTimestamps).
 - External PostgreSQL; production mode; hard-kill recovery; concurrent clients.
-- Whether the unset-`OLYMPUS_ENV` generated key survives a restart.
+- Whether explicitly derived development keys survive a restart.
 - Fetching and verifying BLAKE3 ledger evidence on a headless node (the
   section above describes the code, not a run).
 - Anything on macOS or Windows.

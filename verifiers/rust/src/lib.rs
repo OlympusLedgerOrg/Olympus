@@ -23,8 +23,9 @@ pub mod slh_dsa;
 /// anchor, with checkpoint and record verification.
 pub mod checkpoint_v6;
 
-/// Checkpoint bundle verdicts (schema v7, legacy v6 UNANCHORED) — anchored
-/// VALID only against the caller's pinned anchor (Phase 3 PR-5).
+/// Checkpoint bundle verdicts (schema v9 only). Superseded v8/v7/v6 are
+/// refused as UNANCHORED without verification; VALID requires the caller's
+/// pinned signing key and consistency anchor (Phase 3 PR-5).
 pub mod checkpoint_bundle;
 
 /// ADR-0052 revocation-epoch archive entries — independent re-derivation

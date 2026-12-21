@@ -6,8 +6,9 @@ of records, commits that root to an Olympus node, and produces / verifies
 record-level **inclusion** and **exclusion** proofs — headless, no desktop app,
 no GUI. Drop it into a data pipeline.
 
-It is a standalone crate, **not** part of the main Olympus workspace (own release
-cadence, like `verifiers/rust`).
+It is a standalone Cargo workspace, **not** part of the main Olympus workspace.
+It ships from the matching Olympus source revision, including its internal
+protocol crates.
 
 **Scope.** This client implements the **ADR-0027** record-ID-keyed manifest
 layer. The content-addressed commitments in
@@ -17,16 +18,78 @@ the `olympus_manifest::content` library (exact P1 core) and the
 
 ## Install / build
 
+The supported distribution is the **full Olympus source checkout**, not a
+crates.io package. Both `olympus-crypto` and `olympus-manifest` are intentionally
+unpublished, so installing the CLI by registry name, packaging just
+`clients/cli` with `cargo package`, or downloading that directory alone cannot
+resolve its protocol dependencies.
+
+Clone the Olympus repository, select the exact trusted commit or release tag
+you intend to use, and run the following from the repository root. Use Rust
+1.95.0 (the version pinned in the repository's `rust-toolchain.toml`) and a
+native C toolchain. No desktop dependencies or running node are needed for
+the installation.
+
 ```bash
-# From this directory:
-cargo build --release                 # offline core: build/prove/verify/diff/link/hash
-cargo build --release --features server   # adds `commit` and `fetch` (HTTP, rustls)
-cargo install --path .                # installs the `olympus` binary
+git clone https://github.com/OlympusLedgerOrg/Olympus.git
+cd Olympus
+# Select your trusted full commit SHA (or an approved release tag).
+git checkout --detach <revision>
+git rev-parse HEAD
+
+# Choose one install variant; the lockfile pins all registry dependencies.
+cargo install --locked --path clients/cli                    # offline core
+cargo install --locked --path clients/cli --features server  # adds commit/fetch
 ```
 
-The offline core has **zero** extra dependencies beyond the Olympus crates. The
-`server` feature pulls a blocking `reqwest` (rustls — no OpenSSL) for talking to
-a node.
+Cargo puts `olympus` (`olympus.exe` on Windows) in the Cargo home `bin`
+directory, normally `~/.cargo/bin` (Windows: `%USERPROFILE%\.cargo\bin`).
+Override the prefix with Cargo's `--root <directory>` if desired. Ensure its
+`bin` directory is on PATH; check the exact installed executable with
+`olympus help`. An existing installation can be replaced deliberately by
+re-running the chosen install with `--force`.
+
+A build without installation is also supported:
+
+```bash
+cargo build --locked --release --manifest-path clients/cli/Cargo.toml
+cargo build --locked --release --features server --manifest-path clients/cli/Cargo.toml
+```
+
+The offline core needs no network **at runtime**; fetching locked build
+dependencies may require a connection. The `server` feature pulls a blocking
+`reqwest` (rustls, no OpenSSL) for talking to a node. CI installs the
+server-enabled CLI into a fresh prefix, then runs it outside the
+checkout with synthetic data (including verification and rejection tests).
+The separate live-client rehearsal stages the release binary and tests HTTP
+against a disposable node.
+A public signed, standalone binary distribution is not provided by these
+source-install checks.
+
+### Unsigned Linux rehearsal downloads
+
+If a successful run of the **Isolated live client rehearsal** workflow is
+available for your exact trusted revision, its Actions run artifacts retain
+the tested Linux CLI binary and Python SDK wheel for 14 days. Choose the
+`olympus-client-rehearsal-linux-<arch>-<sha>` artifact of that run, extract it,
+and verify `SOURCE_REVISION` equals the selected full commit SHA. From the
+extracted directory on Linux:
+
+```bash
+cat SOURCE_REVISION
+sha256sum -c SHA256SUMS
+chmod +x olympus  # Actions ZIP extraction can lose executable permissions
+./olympus help
+```
+
+Stop if the revision or any hash differs. The checksums bind the files to the
+downloaded manifest; they are **not signatures** or independent release
+attestations. The artifact also carries the CLI lockfile, LICENSE, NOTICE and
+the source's third-party license inventory. It is for controlled pre-v1
+rehearsals only, not a signed production release or a complete
+artifact-level redistribution compliance assessment. No registry publication
+or additional dependency installation is implied. If no matching artifact is
+available, use the locked source installation above.
 
 ## The pipeline loop
 
