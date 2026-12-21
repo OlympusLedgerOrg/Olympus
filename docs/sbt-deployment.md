@@ -75,7 +75,7 @@ Credential cutover (audit M8, hard cutover with no legacy fallback):
   scopes at the upgrade.
 - **Finding them.** List credentials (`GET /credentials`, or the
   `/credentials` page) and re-verify each one. A live credential whose
-  issuer signature no longer verifies is a *candidate*, not proof: the
+  issuer signature no longer verifies is a _candidate_, not proof: the
   same result comes from a missing signature or an issuer key that is no
   longer trusted. Confirm each candidate against your own issuance
   records (in SQL, `issued_at` earlier than the deploy time) before
@@ -110,7 +110,7 @@ holding `credential_authority` at `issued_at`; a revocation needs
 Claimed time (audit Slice 3 H2): `issued_at` is signer-claimed, so a
 window checked only there lets a retired or compromised key whose pin is
 retained sign new credentials backdated into its window. Fresh
-acceptance therefore also requires the window to cover *now* and refuses
+acceptance therefore also requires the window to cover _now_ and refuses
 future-dated `issued_at` (300 s clock skew): scope grants and quorum
 acceptance use that rule, and co-signing during issuance additionally
 requires `issued_at` within the last hour. Historical verification
@@ -293,3 +293,39 @@ no longer counts. A node without a credential SLH-DSA key
 logs a warning and mints none, and an existing authority credential
 without an SLH-DSA signature no longer counts: the next boot that has the
 key mints a fresh one beside it.
+
+## Mobile wallet presentation foundation
+
+The SBT page can export a local `olympus-wallet-pass-draft/v1` JSON for
+eligible plaintext press, FOIA, court-observer, and research credentials.
+An operator must explicitly confirm the export; the page re-fetches the
+admin-only credential and asks the node to check fresh acceptance (including
+anchored revocation state) before preparing the draft. Private commitments,
+system authority credentials, unsupported types, missing signatures,
+revoked/expired credentials, and historical-only or unanchored verdicts
+are excluded. No wallet account or third-party request is involved.
+
+The allowlisted projection contains a fixed display label, optional
+expiry, and the credential ID, commitment ID and issuer key ID. These
+references are linkable; keep the draft private. It omits the holder key,
+arbitrary details, issuer display string, signatures, private commitment
+openings, API keys, node URLs and all wallet-provider secrets.
+
+This is **not an installable pass or a signed credential export**. Its
+status is always `requires_verification` and its QR payload is null.
+A fresh node check is only a preparation gate, not a guarantee about a
+later relying party's view. A wallet pass may be copied, and cannot prove
+identity, possession, current validity or non-transferability by itself.
+It must never grant scopes or replace the original credential and a
+trusted freshness/revocation check.
+
+Future Google Wallet, Samsung Wallet and Apple Wallet adapters should
+take a separately authorized, freshly reverified credential reference,
+use provider-specific pass-signing credentials (never the Olympus
+issuer or checkpoint keys), and disclose only reviewed display data.
+A public verification QR requires an explicit privacy-reviewed resolver,
+not the admin-only credential read route or a loopback URL. Add revocation
+and expiry updates and clearly display the last checked state; a saved
+or offline pass must not imply current validity. Vendor onboarding,
+certificates, provider calls, real QR issuance and wallet installation
+are deliberately deferred.
