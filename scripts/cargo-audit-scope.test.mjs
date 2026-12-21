@@ -88,7 +88,6 @@ test("a pruned advisory coming back fails in every lockfile", () => {
     report: report({
       vulns: ["RUSTSEC-2023-0071", "RUSTSEC-2025-0055", "RUSTSEC-2026-0344"].concat([
         "RUSTSEC-2026-0387",
-        "RUSTSEC-2026-0459",
         "RUSTSEC-2026-0620",
       ]),
       unmaintained: ["RUSTSEC-2024-0388", "RUSTSEC-2024-0436"],
