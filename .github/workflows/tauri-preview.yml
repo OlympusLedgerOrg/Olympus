@@ -310,13 +310,49 @@ jobs:
             target/${{ matrix.target }}/release/bundle/rpm/*.rpm
           if-no-files-found: error
 
+  # Separate from `provenance` so SBOM tooling never runs with that job's
+  # publishing and attestation permissions, as in tauri-release.yml.
+  preview-sboms:
+    name: generate preview SBOMs
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup build toolchain
+        uses: ./.github/actions/setup-build-toolchain
+        with:
+          install-linux-deps: "false"
+          cache-key: preview-provenance
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate release SBOMs
+        uses: ./.github/actions/generate-sboms
+
+      # Not `olympus-*`: that pattern collects installers in `provenance`.
+      - name: Upload preview SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-sboms
+          path: sbom/
+          if-no-files-found: error
+
   # ── Provenance + publish ─────────────────────────────────────────────────
   # SBOMs and all three attestations run unconditionally: a provenance project
   # shipping unattested binaries is not acceptable, and the preview channel is
   # the cheapest place to prove the attestation path works before it matters.
   provenance:
     name: preview checksums + attestations
-    needs: [guard, build]
+    needs: [guard, build, preview-sboms]
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -337,17 +373,16 @@ jobs:
           pattern: olympus-*
           path: release-assets
 
-      - name: Setup build toolchain
-        uses: ./.github/actions/setup-build-toolchain
+      - name: Download preview SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          install-linux-deps: "false"
-          cache-key: preview-provenance
+          name: preview-sboms
+          path: sbom
 
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Generate release SBOMs
-        uses: ./.github/actions/generate-sboms
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.19.0"
 
       # Unmodified: the asset contract treats the tag as opaque data and is
       # keyed on target triples, not on channel or signing state (plan §4).
