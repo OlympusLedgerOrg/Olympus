@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Offline tool for ADR-0041 trust-list transition files. It needs no
-//! database and no running server.
+//! Tool for ADR-0041 trust-list transition files. Every command but
+//! `init-genesis` is offline: no database, no running server.
 //!
 //! ```text
 //! olympus-trust inspect --file <transition.json>
 //! olympus-trust sign    --file <transition.json> --key <trust key file> --out <signed.json>
 //! olympus-trust verify  --file <transition.json> [--previous <predecessor.json>] [--allow-local-only]
+//! olympus-trust init-genesis --file <genesis.json> --data-dir <node data dir>
+//!     --confirm-snapshot-digest <hex> --confirm-approval-message <hex>
 //! ```
 //!
 //! * `inspect` prints the snapshot digest and the exact 32-byte message an
@@ -20,6 +22,15 @@
 //!   accepted tip. Production rules apply unless `--allow-local-only`.
 //!   Freshness limits come from `OLYMPUS_TRUST_LIST_MAX_AGE_SECS` and
 //!   `OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS`, as on the node.
+//! * `init-genesis` installs a signed genesis file as the node's first
+//!   accepted snapshot (ADR-0041 §8). Stop the node first: it opens the
+//!   node's embedded database, whose instance lock refuses while the node
+//!   runs. The two `--confirm-*` values are the ones `inspect` prints, and
+//!   both must match. It refuses an external `DATABASE_URL`, where it cannot
+//!   prove exclusive access, and any node that already has an accepted
+//!   chain. The node activates the genesis at its next start once the
+//!   signed `activation_at` has passed. Production rules follow the node's
+//!   `OLYMPUS_ENV`.
 //!
 //! Exit status: 0 success, 1 the file does not verify or cannot be signed,
 //! 2 usage or input error.
@@ -40,13 +51,18 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const USAGE: &str = "usage:
   olympus-trust inspect --file <transition.json>
   olympus-trust sign    --file <transition.json> --key <trust key file> --out <signed.json>
-  olympus-trust verify  --file <transition.json> [--previous <predecessor.json>] [--allow-local-only]";
+  olympus-trust verify  --file <transition.json> [--previous <predecessor.json>] [--allow-local-only]
+  olympus-trust init-genesis --file <genesis.json> --data-dir <node data dir>
+      --confirm-snapshot-digest <hex> --confirm-approval-message <hex>";
 
 struct Args {
     file: Option<PathBuf>,
     key: Option<PathBuf>,
     out: Option<PathBuf>,
     previous: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    confirm_snapshot_digest: Option<PathBuf>,
+    confirm_approval_message: Option<PathBuf>,
     allow_local_only: bool,
 }
 
@@ -56,6 +72,9 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
         key: None,
         out: None,
         previous: None,
+        data_dir: None,
+        confirm_snapshot_digest: None,
+        confirm_approval_message: None,
         allow_local_only: false,
     };
     let mut iter = args.iter();
@@ -65,6 +84,9 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
             Some("--key") => &mut parsed.key,
             Some("--out") => &mut parsed.out,
             Some("--previous") => &mut parsed.previous,
+            Some("--data-dir") => &mut parsed.data_dir,
+            Some("--confirm-snapshot-digest") => &mut parsed.confirm_snapshot_digest,
+            Some("--confirm-approval-message") => &mut parsed.confirm_approval_message,
             Some("--allow-local-only") if !parsed.allow_local_only => {
                 parsed.allow_local_only = true;
                 continue;
@@ -76,7 +98,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
         }
         let value = iter
             .next()
-            .ok_or_else(|| format!("{} requires a path", arg.to_string_lossy()))?;
+            .ok_or_else(|| format!("{} requires a value", arg.to_string_lossy()))?;
         *slot = Some(PathBuf::from(value));
     }
     Ok(parsed)
@@ -225,6 +247,96 @@ fn verify(args: &Args) -> Result<ExitCode, String> {
     }
 }
 
+fn hex32(value: Option<&Path>, flag: &str) -> Result<[u8; 32], String> {
+    let text = value
+        .and_then(Path::to_str)
+        .ok_or_else(|| format!("init-genesis needs {flag}"))?;
+    let mut out = [0u8; 32];
+    if text.len() != 64 || text.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(format!("{flag} must be 64 lowercase hex characters"));
+    }
+    hex::decode_to_slice(text, &mut out)
+        .map_err(|_| format!("{flag} must be 64 lowercase hex characters"))?;
+    Ok(out)
+}
+
+fn init_genesis(args: &Args) -> Result<ExitCode, String> {
+    use olympus_tauri_lib::trust::genesis::{install_genesis, GenesisConfirmation};
+    let path = args.file.as_deref().ok_or("init-genesis needs --file")?;
+    let data_dir = args
+        .data_dir
+        .as_deref()
+        .ok_or("init-genesis needs --data-dir (the node's OLYMPUS_DATA_DIR)")?;
+    if args.allow_local_only {
+        return Err(
+            "--allow-local-only applies to verify only; init-genesis follows \
+                    the node's OLYMPUS_ENV"
+                .to_owned(),
+        );
+    }
+    if std::env::var_os("DATABASE_URL").is_some() {
+        return Err(
+            "DATABASE_URL is set: init-genesis runs only against the embedded \
+                    database, whose instance lock proves no node is using it"
+                .to_owned(),
+        );
+    }
+    let confirmed = GenesisConfirmation {
+        snapshot_digest: hex32(
+            args.confirm_snapshot_digest.as_deref(),
+            "--confirm-snapshot-digest",
+        )?,
+        approval_message: hex32(
+            args.confirm_approval_message.as_deref(),
+            "--confirm-approval-message",
+        )?,
+    };
+    let file = read_file(path)?;
+    // Refuse a wrong confirmation before starting the database.
+    if let Err(e) = olympus_tauri_lib::trust::genesis::check_confirmation(&file, &confirmed) {
+        println!("REFUSED: {e}");
+        return Ok(ExitCode::from(1));
+    }
+    // Never initialise a fresh cluster: a mistyped path must not end with a
+    // genesis installed in a database no node uses.
+    if !data_dir.join("olympus-pg").is_dir() {
+        return Err(format!(
+            "{} holds no node database (no olympus-pg directory); start the node \
+             once to create it, stop it, then run init-genesis",
+            data_dir.display()
+        ));
+    }
+    let is_prod = olympus_tauri_lib::state::enforces_production_gates();
+    let config = TrustFreshnessConfig::from_env();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio runtime: {e}"))?;
+    runtime.block_on(async {
+        let mut db = olympus_tauri_lib::db::init_embedded(data_dir)
+            .await
+            .map_err(|e| format!("embedded database: {e}"))?;
+        let result = install_genesis(&db.pool, &file, &confirmed, now(), &config, is_prod).await;
+        db.pool.close().await;
+        if let Err(e) = db.pg.stop_db().await {
+            eprintln!("warning: embedded postgres did not stop cleanly: {e}");
+        }
+        match result {
+            Ok(link) => {
+                println!("ACCEPTED genesis sequence {}", link.sequence);
+                println!("snapshot_digest: {}", hex::encode(link.digest));
+                println!("activation_at: {}", link.activation_at);
+                println!("The node activates it at its next start once activation_at has passed.");
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(e) => {
+                println!("REFUSED: {e}");
+                Ok(ExitCode::from(1))
+            }
+        }
+    })
+}
+
 fn main() -> ExitCode {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let Some((command, rest)) = argv.split_first() else {
@@ -246,6 +358,7 @@ fn main() -> ExitCode {
         Some("inspect") => inspect(&args),
         Some("sign") => sign(&args),
         Some("verify") => verify(&args),
+        Some("init-genesis") => init_genesis(&args),
         other => Err(format!("unknown command {other:?}")),
     };
     match result {
