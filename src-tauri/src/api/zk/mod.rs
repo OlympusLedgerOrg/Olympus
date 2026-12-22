@@ -42,8 +42,14 @@ use serde::{Deserialize, Serialize};
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::AppState;
 
+/// Receipts checked at the same time, for local and onion callers together.
+const CANONICALIZATION_VERIFY_SLOTS: usize = 2;
+/// How many of those slots anonymous onion callers may hold or wait for. The
+/// rest stay free for this node's own users.
 #[cfg(feature = "federation")]
-const MAX_CONCURRENT_PUBLIC_VERIFICATIONS: usize = 4;
+const MAX_CONCURRENT_PUBLIC_VERIFICATIONS: usize = 1;
+#[cfg(feature = "federation")]
+const _: () = assert!(MAX_CONCURRENT_PUBLIC_VERIFICATIONS < CANONICALIZATION_VERIFY_SLOTS);
 #[cfg(feature = "federation")]
 static PUBLIC_VERIFY_PERMITS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(MAX_CONCURRENT_PUBLIC_VERIFICATIONS);
@@ -63,7 +69,7 @@ const MAX_CANONICALIZATION_RECEIPT_BASE64_BYTES: usize =
 const CANONICALIZATION_VERIFY_QUEUE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(30);
 static CANONICALIZATION_VERIFY_PERMITS: tokio::sync::Semaphore =
-    tokio::sync::Semaphore::const_new(2);
+    tokio::sync::Semaphore::const_new(CANONICALIZATION_VERIFY_SLOTS);
 
 #[cfg(feature = "zkvm-prover")]
 const CANONICALIZATION_PROVE_QUEUE_TIMEOUT: std::time::Duration =

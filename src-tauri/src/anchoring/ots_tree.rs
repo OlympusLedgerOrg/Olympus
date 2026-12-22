@@ -14,6 +14,10 @@ use super::ots_format::{OtsParseError, MAX_RECEIPT_BYTES};
 
 const MAX_DEPTH: usize = 64;
 const MAX_MESSAGE_BYTES: usize = 4096;
+/// Total size of the messages one receipt may expand to. Every step keeps its
+/// own copy of the message, so a 64 KiB receipt could otherwise expand to more
+/// than 100 MiB. Real receipts use a few kilobytes.
+const MAX_EXPANDED_BYTES: usize = 4 * 1024 * 1024;
 const PENDING_TAG: [u8; 8] = [0x83, 0xdf, 0xe3, 0x0d, 0x2e, 0xf9, 0x0c, 0x8e];
 const BITCOIN_TAG: [u8; 8] = [0x05, 0x88, 0x96, 0x0d, 0x73, 0xd7, 0x19, 0x01];
 
@@ -130,7 +134,8 @@ fn parse_tree(bytes: &[u8], initial_msg: &[u8]) -> Result<Timestamp, OtsParseErr
         });
     }
     let mut cursor = Cursor::new(bytes);
-    let tree = parse_timestamp(&mut cursor, initial_msg.to_vec(), 0)?;
+    let mut budget = MAX_EXPANDED_BYTES;
+    let tree = parse_timestamp(&mut cursor, initial_msg.to_vec(), 0, &mut budget)?;
     if !cursor.is_eof() {
         return Err(OtsParseError::Malformed {
             detail: format!("trailing data at offset {}", cursor.pos),
@@ -143,6 +148,7 @@ fn parse_timestamp(
     cursor: &mut Cursor<'_>,
     msg: Vec<u8>,
     depth: usize,
+    budget: &mut usize,
 ) -> Result<Timestamp, OtsParseError> {
     if depth > MAX_DEPTH {
         return Err(OtsParseError::DepthExceeded {
@@ -154,10 +160,10 @@ fn parse_timestamp(
     let mut tag = cursor.read_u8()?;
     while tag == 0xff {
         let item_tag = cursor.read_u8()?;
-        items.push(parse_item(cursor, &msg, item_tag, depth)?);
+        items.push(parse_item(cursor, &msg, item_tag, depth, budget)?);
         tag = cursor.read_u8()?;
     }
-    items.push(parse_item(cursor, &msg, tag, depth)?);
+    items.push(parse_item(cursor, &msg, tag, depth, budget)?);
     Ok(Timestamp { msg, items })
 }
 
@@ -166,6 +172,7 @@ fn parse_item(
     msg: &[u8],
     tag: u8,
     depth: usize,
+    budget: &mut usize,
 ) -> Result<Item, OtsParseError> {
     if tag == 0x00 {
         let tag: [u8; 8] =
@@ -205,7 +212,12 @@ fn parse_item(
         }
     };
     let child_msg = apply_operation(&op, msg)?;
-    let child = parse_timestamp(cursor, child_msg, depth + 1)?;
+    *budget = budget
+        .checked_sub(child_msg.len())
+        .ok_or_else(|| OtsParseError::Malformed {
+            detail: format!("receipt expands to more than {MAX_EXPANDED_BYTES} bytes"),
+        })?;
+    let child = parse_timestamp(cursor, child_msg, depth + 1, budget)?;
     Ok(Item::Operation {
         op,
         child: Box::new(child),
@@ -543,6 +555,37 @@ mod tests {
         write_varint(&mut out, payload.len());
         out.extend_from_slice(&payload);
         out
+    }
+
+    #[test]
+    fn a_small_receipt_cannot_expand_without_bound() {
+        // One long message, then chains of empty appends: two bytes a step,
+        // and each step copies the whole message.
+        let mut receipt = vec![0xf0];
+        write_varint(&mut receipt, MAX_MESSAGE_BYTES - 32);
+        receipt.resize(receipt.len() + MAX_MESSAGE_BYTES - 32, 0x42);
+        let chain = |out: &mut Vec<u8>| {
+            for _ in 0..MAX_DEPTH - 1 {
+                out.extend_from_slice(&[0xf0, 0x00]);
+            }
+            out.push(0x00);
+            out.extend_from_slice(&BITCOIN_TAG);
+            out.extend_from_slice(&[0x01, 0x01]);
+        };
+        let one = {
+            let mut out = receipt.clone();
+            chain(&mut out);
+            out
+        };
+        assert!(parse_tree(&one, &[0; 32]).is_ok(), "control: one chain");
+        for _ in 0..400 {
+            receipt.push(0xff);
+            chain(&mut receipt);
+        }
+        chain(&mut receipt);
+        assert!(receipt.len() <= MAX_RECEIPT_BYTES);
+        let refused = parse_tree(&receipt, &[0; 32]).map(|_| ()).unwrap_err();
+        assert!(refused.to_string().contains("expands to more"), "{refused}");
     }
 
     #[test]
