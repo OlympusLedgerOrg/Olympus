@@ -78,20 +78,18 @@ test("bundled notices retain the exact source attribution", () => {
       bundledLicenseMismatches(fixture).some(([source]) => source === "LICENSE"),
       true,
     );
-    const sigstoreNotice = "LICENSES/LICENSE-sigstore-root-signing-APACHE-2.0";
-    writeFileSync(
-      path.join(fixture, sigstoreNotice),
-      readFileSync(path.join(root, sigstoreNotice)),
-    );
-    assert.equal(
-      bundledLicenseMismatches(fixture).some(([, copy]) => copy === sigstoreNotice),
-      false,
-    );
-    writeFileSync(path.join(fixture, sigstoreNotice), "Changed upstream license\n");
-    assert.equal(
-      bundledLicenseMismatches(fixture).some(([, copy]) => copy === sigstoreNotice),
-      true,
-    );
+    for (const notice of [
+      "LICENSES/LICENSE-sigstore-root-signing-APACHE-2.0",
+      "LICENSES/LICENSE-POSTGRESQL-15.16",
+      "LICENSES/LICENSE-OFL-1.1",
+    ]) {
+      const flagged = () => bundledLicenseMismatches(fixture).some(([, copy]) => copy === notice);
+      assert.equal(flagged(), true, `${notice} missing`);
+      writeFileSync(path.join(fixture, notice), readFileSync(path.join(root, notice)));
+      assert.equal(flagged(), false, `${notice} unchanged`);
+      writeFileSync(path.join(fixture, notice), "Changed upstream license\n");
+      assert.equal(flagged(), true, `${notice} changed`);
+    }
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

@@ -187,6 +187,9 @@ jobs:
               - 'scripts/collect-release-notices.py'
               - 'scripts/test_collect_release_notices.py'
               - 'scripts/third-party-notice-sources.json'
+              - 'scripts/inventory-installer-contents.py'
+              - 'scripts/test_inventory_installer_contents.py'
+              - 'LICENSES/**'
             js-verifier:
               - 'verifiers/javascript/**'
               # The JS conformance suite loads verifiers/test_vectors/vectors.json,
@@ -2109,6 +2112,9 @@ jobs:
 
       - name: Test distribution notice inventory
         run: python3 scripts/test_collect_release_notices.py
+
+      - name: Test installer payload inventory
+        run: python3 scripts/test_inventory_installer_contents.py
 
       - name: Test frontend SBOM license enrichment
         run: node --test scripts/enrich-frontend-sbom.test.mjs

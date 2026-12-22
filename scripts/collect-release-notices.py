@@ -5,12 +5,15 @@
 import argparse
 import datetime
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
 import subprocess
+import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -149,6 +152,23 @@ def reachable_cargo_packages(metadata, root_name):
     return sorted((packages[identity] for identity in visited), key=lambda p: (p["name"], p["version"], p["id"]))
 
 
+def fetch_notice(url):
+    """Download a notice, retrying connection failures and server errors only."""
+    attempt = 1
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                if response.geturl() != url:
+                    raise ValueError(f"Unexpected notice redirect: {url}")
+                return response.read(2 * 1024 * 1024 + 1)
+        except (OSError, http.client.HTTPException) as error:
+            client_error = isinstance(error, urllib.error.HTTPError) and error.code < 500
+            if attempt == 3 or client_error:
+                raise
+            time.sleep(attempt)
+            attempt += 1
+
+
 def pinned_notice(source, cache):
     url = source["url"]
     parsed = urllib.parse.urlparse(url)
@@ -157,10 +177,7 @@ def pinned_notice(source, cache):
     }:
         raise ValueError(f"Unapproved notice source: {url}")
     if url not in cache:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            if response.geturl() != url:
-                raise ValueError(f"Unexpected notice redirect: {url}")
-            cache[url] = response.read(2 * 1024 * 1024 + 1)
+        cache[url] = fetch_notice(url)
     data = cache[url]
     if len(data) > 2 * 1024 * 1024 or sha256(data) != source["sha256"]:
         raise ValueError(f"Pinned notice digest mismatch: {url}")

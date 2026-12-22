@@ -140,6 +140,25 @@ const bundledLicenseCopies = [
   ["crates/ppv-lite86-patched/LICENSE-MIT", "LICENSES/LICENSE-ppv-lite86-MIT"],
 ];
 
+// Upstream texts with no in-repo original to compare against: pin their content.
+const pinnedNotices = [
+  [
+    "sigstore/root-signing@c9bda74ad2221f938f7d2e0295ca3aad2da710a8",
+    "LICENSES/LICENSE-sigstore-root-signing-APACHE-2.0",
+    "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  ],
+  [
+    "postgres/postgres@78bc85dd4455c302c345c550e0628a1522df108d",
+    "LICENSES/LICENSE-POSTGRESQL-15.16",
+    "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd",
+  ],
+  [
+    "SIL Open Font License 1.1",
+    "LICENSES/LICENSE-OFL-1.1",
+    "9983e557098a1b51ab3aae729390b1bdda4e1cfb4d3841f886d8d54a1b658fd0",
+  ],
+];
+
 export const bundledLicenseMismatches = (root) => {
   const mismatches = bundledLicenseCopies.filter(([source, destination]) => {
     const original = path.join(root, source);
@@ -151,18 +170,16 @@ export const bundledLicenseMismatches = (root) => {
         readFileSync(copy, "utf8").replace(/\r\n/g, "\n")
     );
   });
-  const sigstoreNotice = "LICENSES/LICENSE-sigstore-root-signing-APACHE-2.0";
-  const sigstorePath = path.join(root, sigstoreNotice);
-  if (
-    !existsSync(sigstorePath) ||
-    createHash("sha256")
-      .update(readFileSync(sigstorePath, "utf8").replace(/\r\n/g, "\n"))
-      .digest("hex") !== "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
-  ) {
-    mismatches.push([
-      "sigstore/root-signing@c9bda74ad2221f938f7d2e0295ca3aad2da710a8",
-      sigstoreNotice,
-    ]);
+  for (const [source, notice, sha256] of pinnedNotices) {
+    const noticePath = path.join(root, notice);
+    if (
+      !existsSync(noticePath) ||
+      createHash("sha256")
+        .update(readFileSync(noticePath, "utf8").replace(/\r\n/g, "\n"))
+        .digest("hex") !== sha256
+    ) {
+      mismatches.push([source, notice]);
+    }
   }
   return mismatches;
 };
