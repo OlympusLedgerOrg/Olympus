@@ -939,6 +939,20 @@ pub async fn latest_verified_for_shard(
     )
 }
 
+/// Every shard holding a format-3 checkpoint, in shard order.
+pub async fn checkpointed_shards(pool: &PgPool) -> Result<Vec<String>, String> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT shard_id FROM own_checkpoints
+          WHERE format_version = $1 AND checkpoint_scope = $2 AND shard_id IS NOT NULL
+          ORDER BY shard_id",
+    )
+    .bind(FORMAT_VERSION)
+    .bind(super::CHECKPOINT_SCOPE_SHARD)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("query checkpointed shards: {e}"))
+}
+
 /// The verified checkpoint at exactly `tree_size` for one shard, for
 /// consistency-proof serving. Unverifiable rows at that size are skipped;
 /// two *verified* rows signing different roots at one size are own-

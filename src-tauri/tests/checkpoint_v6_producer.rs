@@ -23,10 +23,12 @@ use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 use olympus_crypto::snapshot_tree::{compute_path, compute_root, Hash32};
 use sqlx::PgPool;
 
+use olympus_tauri_lib::anchoring::cron::anchor_idle_tips;
 use olympus_tauri_lib::anchoring::own_checkpoint::{
     build_and_persist_for_shard, build_and_persist_pending, fetch_by_id, load_shard_leaves,
     shards_awaiting_checkpoint, PRE_BLAKE3_REASON,
 };
+use olympus_tauri_lib::anchoring::AnchoringConfig;
 use olympus_tauri_lib::api::ingest::{backfill_pending_smt_commits, BackfillReport};
 use olympus_tauri_lib::ingest_provenance::IngestProvenance;
 use olympus_tauri_lib::smt::{PersistentSmt, PgBackend};
@@ -345,6 +347,59 @@ async fn format3_checkpoint_is_signed_and_verifies_independently() {
         !produced.iter().any(|r| r.shard_id == SHARD),
         "the shard whose stored checkpoint is stale must be skipped, not re-signed"
     );
+
+    // Anchoring enabled only now, after both shards went idle: each newest
+    // checkpoint still gets its receipt, and the tampered "files" row none.
+    let calendar = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/digest"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(vec![0xf0, 0x01]))
+        .mount(&calendar)
+        .await;
+    let cfg = AnchoringConfig {
+        ots_calendars: vec![calendar.uri()],
+        ..AnchoringConfig::default()
+    };
+    let http = reqwest::Client::new();
+    let row_for = |shard: &str| produced.iter().find(|r| r.shard_id == shard).unwrap();
+    let (a, b) = (row_for(idle[0]), row_for(idle[1]));
+
+    // A shard already offered this tick is not offered a second time.
+    anchor_idle_tips(&pool, &cfg, &http, std::slice::from_ref(a))
+        .await
+        .unwrap();
+    assert_eq!(receipt_count(&pool, a.id).await, 0);
+    assert_eq!(receipt_count(&pool, b.id).await, 1);
+
+    anchor_idle_tips(&pool, &cfg, &http, &[]).await.unwrap();
+    assert_eq!(receipt_count(&pool, a.id).await, 1);
+    assert_eq!(receipt_count(&pool, row.id).await, 0);
+    let bodies: Vec<Vec<u8>> = calendar
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.body)
+        .collect();
+    assert!(bodies.contains(&a.anchor_hash.to_vec()));
+    assert!(bodies.contains(&b.anchor_hash.to_vec()));
+
+    // Receipts exist, so another tick sends nothing.
+    anchor_idle_tips(&pool, &cfg, &http, &[]).await.unwrap();
+    assert_eq!(
+        calendar.received_requests().await.unwrap().len(),
+        bodies.len()
+    );
+    assert_eq!(receipt_count(&pool, a.id).await, 1);
+    assert_eq!(receipt_count(&pool, b.id).await, 1);
+}
+
+async fn receipt_count(pool: &PgPool, checkpoint_id: uuid::Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM anchor_receipts WHERE checkpoint_id = $1")
+        .bind(checkpoint_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 /// Audit M3: checkpoint signing recomputes the parser-SMT subtree root from
