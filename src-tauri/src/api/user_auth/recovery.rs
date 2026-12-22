@@ -166,7 +166,7 @@ pub(super) async fn complete_recovery(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
-    if !claimed.is_some_and(|row| row.user_id == user.id) {
+    if claimed.is_none_or(|row| row.user_id != user.id) {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "Invalid or expired recovery token.",

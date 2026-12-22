@@ -615,7 +615,9 @@ async fn guard_last_admin_before_delete(
     // Lock the target account before its keys, including for non-admins.
     // The admin-user set was locked first to preserve the deletion guard's
     // ordering across concurrent deletions.
-    lock_account_keys(tx, target_user_id).await.map_err(db_err)?;
+    lock_account_keys(tx, target_user_id)
+        .await
+        .map_err(db_err)?;
     lock_effective_admin_keys(tx).await.map_err(db_err)?;
 
     // Is the target an admin user with no other admin remaining?
