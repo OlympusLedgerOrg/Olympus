@@ -52,6 +52,7 @@
 
 pub mod config;
 pub mod genesis;
+pub mod import;
 pub mod offline;
 pub mod reconcile;
 pub mod resolver;

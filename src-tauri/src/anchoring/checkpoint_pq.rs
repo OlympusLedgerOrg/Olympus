@@ -641,6 +641,19 @@ fn parse_pins(config: Option<&str>) -> Result<Option<Vec<Pin>>, String> {
         .map(Some)
 }
 
+/// Every pin in a `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` value, parsed and
+/// checked exactly as verification parses it (label = key ID, window order),
+/// for ADR-0041 genesis import. A blank value is an empty set.
+pub(crate) fn parse_pins_for_import(
+    config: &str,
+) -> Result<Vec<([u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], PinWindow)>, String> {
+    Ok(parse_pins(Some(config))?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, key, window)| (key, window))
+        .collect())
+}
+
 /// One checkpoint key this node accepts, as `GET /monitor/checkpoint-authorities`
 /// publishes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
