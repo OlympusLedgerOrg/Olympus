@@ -780,16 +780,33 @@ async fn revoking_a_sibling_requires_the_scopes_of_its_descendants() {
     assert!(is_live(h, &parent).await);
     assert!(is_live(h, &text(&child, "api_key")).await);
 
-    // An operator can still revoke the entire family.
-    let revoked = common::delete_admin(
+    // Once the descendant expires, its scopes no longer block the sibling.
+    // The revocation still stamps it, and keeps unrelated keys alive.
+    let pool = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("connect");
+    let child_id = text(&child, "key_id");
+    sqlx::query("UPDATE api_keys SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1")
+        .bind(&child_id)
+        .execute(&pool)
+        .await
+        .expect("expire child");
+    let revoked = common::delete_with_key(
         &h.client,
-        &common::url(h, &format!("/admin/keys/{parent_id}")),
-        &h.admin_key,
+        &common::url(h, &format!("/auth/keys/{parent_id}")),
+        &caller,
     )
     .await;
-    assert_eq!(revoked.status(), 200);
+    assert_eq!(revoked.status(), 204);
     assert!(!is_live(h, &parent).await);
     assert!(!is_live(h, &text(&child, "api_key")).await);
+    let stamped: bool =
+        sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM api_keys WHERE id = $1")
+            .bind(&child_id)
+            .fetch_one(&pool)
+            .await
+            .expect("child row");
+    assert!(stamped);
     assert!(is_live(h, &caller).await);
 }
 
@@ -833,12 +850,23 @@ async fn self_service_revoke_refuses_the_last_admin_key() {
         &h.client,
         &format!("http://{addr}/auth/keys"),
         &first.api_key,
-        &json!({ "name": "derived-admin", "scopes": ["admin"] }),
+        &json!({ "name": "derived-admin", "scopes": ["read"] }),
     )
     .await;
     assert_eq!(derived.status(), 201);
     let derived: Value = derived.json().await.expect("JSON");
     let derived_key = text(&derived, "api_key");
+    let derived_id = text(&derived, "key_id");
+    // Self-service creation cannot delegate admin. Use the operator route to
+    // grant administrative authority without losing the recorded lineage.
+    let promoted = common::patch_admin_json(
+        &h.client,
+        &format!("http://{addr}/admin/keys/{derived_id}/scopes"),
+        &h.admin_key,
+        &json!({ "scopes": ["read", "admin"] }),
+    )
+    .await;
+    assert_eq!(promoted.status(), 200);
 
     let key_url = format!("http://{addr}/auth/keys/{}", first.key_id);
     let refused = common::delete_with_key(&h.client, &key_url, &first.api_key).await;

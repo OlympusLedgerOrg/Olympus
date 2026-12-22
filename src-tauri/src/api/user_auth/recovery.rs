@@ -107,7 +107,7 @@ pub(super) async fn request_recovery(
 
 /// POST /auth/recovery/complete — consume token, reset password, issue key.
 ///
-/// Locks the token row, validates the full recovery request, and then consumes
+/// Locks the account then the token row, validates the full request, and consumes
 /// the token, and every other unused token for the account, in the same
 /// transaction as the password/key mutations. Invalid
 /// scope requests and downstream database failures therefore leave the token
@@ -128,35 +128,16 @@ pub(super) async fn complete_recovery(
     let new_pw_hash = hash_password(&body.new_password);
     let mut tx = pool.begin().await.map_err(db_err)?;
 
-    // Lock without consuming first. Validation below can still fail, and a
-    // failed request must not burn the caller's single-use recovery token.
-    let claimed = sqlx::query_as::<_, RecoveryTokenRow>(
-        r#"SELECT user_id::uuid
-           FROM password_recovery_tokens
-           WHERE token_hash = $1
-             AND used_at IS NULL
-             AND expires_at > $2
-           FOR UPDATE"#,
+    // Account first, before locking tokens or updating keys: account deletion
+    // also locks the account before deleting its keys and recovery tokens.
+    let user = sqlx::query_as::<_, UserRow>(
+        r#"SELECT u.id::uuid, u.email, u.password_hash, u.role, u.created_at
+           FROM users u JOIN password_recovery_tokens t ON t.user_id = u.id
+           WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > $2
+           FOR UPDATE OF u"#,
     )
     .bind(&token_hash)
     .bind(now)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db_err)?;
-
-    let claimed_user_id = claimed
-        .ok_or_else(|| {
-            err(
-                StatusCode::BAD_REQUEST,
-                "Invalid or expired recovery token.",
-            )
-        })?
-        .user_id;
-
-    let user = sqlx::query_as::<_, UserRow>(
-        "SELECT id::uuid, email, password_hash, role, created_at FROM users WHERE id = $1::text",
-    )
-    .bind(claimed_user_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
@@ -166,6 +147,31 @@ pub(super) async fn complete_recovery(
             "Invalid or expired recovery token.",
         )
     })?;
+
+    // Recheck after acquiring the account lock. A concurrent recovery may
+    // have consumed this token while we were waiting. Validation below can
+    // still fail, and a failed request must not burn a single-use token.
+    let claimed = sqlx::query_as::<_, RecoveryTokenRow>(
+        r#"SELECT user_id::uuid
+           FROM password_recovery_tokens
+           WHERE token_hash = $1
+             AND user_id = $2::text
+             AND used_at IS NULL
+             AND expires_at > $3
+           FOR UPDATE"#,
+    )
+    .bind(&token_hash)
+    .bind(user.id)
+    .bind(naive_utc())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if !claimed.is_some_and(|row| row.user_id == user.id) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid or expired recovery token.",
+        ));
+    }
 
     let allowed_set = active_scopes_for_user(&mut *tx, user.id).await?;
     let allowed_refs: HashSet<&str> = allowed_set.iter().map(String::as_str).collect();

@@ -484,7 +484,9 @@ pub(super) async fn revoke_key(
                  SELECT k.id FROM api_keys k JOIN family f ON k.parent_key_id = f.id
              )
              SELECT k.scopes, k.sbt_holder FROM api_keys k
-             JOIN family f ON f.id = k.id WHERE k.revoked_at IS NULL
+             JOIN family f ON f.id = k.id
+             WHERE k.revoked_at IS NULL
+               AND (k.id = $1::text OR k.expires_at IS NULL OR k.expires_at > NOW())
              FOR UPDATE OF k",
         )
         .bind(key_id)
@@ -610,15 +612,11 @@ async fn guard_last_admin_before_delete(
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
-    sqlx::query(
-        "SELECT k.id FROM api_keys k JOIN users u ON u.id = k.user_id \
-         WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
-           AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') \
-         FOR UPDATE OF k",
-    )
-    .execute(&mut **tx)
-    .await
-    .map_err(db_err)?;
+    // Lock the target account before its keys, including for non-admins.
+    // The admin-user set was locked first to preserve the deletion guard's
+    // ordering across concurrent deletions.
+    lock_account_keys(tx, target_user_id).await.map_err(db_err)?;
+    lock_effective_admin_keys(tx).await.map_err(db_err)?;
 
     // Is the target an admin user with no other admin remaining?
     let last_admin_user: bool = sqlx::query_scalar(
