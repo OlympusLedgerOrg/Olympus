@@ -247,7 +247,8 @@ export function useRedactionCreate() {
       // checklist, which works on the same document.
       const wantsRenderBytes =
         (descriptions !== null && supportsRender(manifest.format)) ||
-        (segments !== null && manifest.format === "pdf-textrun");
+        (segments !== null && manifest.format === "pdf-textrun") ||
+        manifest.format === "text-line";
       if (wantsRenderBytes) {
         try {
           const buf = await tauriInvoke<ArrayBuffer>("read_file_for_render", { path });
@@ -255,7 +256,10 @@ export function useRedactionCreate() {
           // `tauriInvoke` resolves to null outside the webview; this path only
           // runs inside it, but the type is honest so handle it rather than
           // constructing a Uint8Array from null.
-          bytesRef.current = buf ? new Uint8Array(buf) : null;
+          const displayBytes = buf ? new Uint8Array(buf) : null;
+          const matches = displayBytes && (await hashBytes(displayBytes)) === contentHash;
+          if (fileReqId.current !== myReq) return;
+          bytesRef.current = matches ? displayBytes : null;
         } catch {
           bytesRef.current = null; // non-fatal — checklist remains available
         }

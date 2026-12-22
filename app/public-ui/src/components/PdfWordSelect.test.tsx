@@ -197,6 +197,32 @@ describe("PdfWordSelect", () => {
     expect(screen.getByTestId("pdf-word-select-truncated")).toHaveTextContent(/cap/i);
   });
 
+  it("adds only unselected words under a dragged box", async () => {
+    getPageWordsMock.mockResolvedValue(
+      pageWords({
+        words: [
+          { segmentId: 7, text: "ALREADY", x: 100, y: 700, w: 50, h: 12 },
+          { segmentId: 9, text: "ADD", x: 160, y: 700, w: 50, h: 12 },
+          { segmentId: 11, text: "OUTSIDE", x: 400, y: 700, w: 50, h: 12 },
+        ],
+      }),
+    );
+    const { onToggle } = setup({ selectedIds: [7] });
+    await screen.findByRole("button", { name: "Hide word ADD" });
+    fireEvent.click(screen.getByRole("button", { name: "Draw box" }));
+    const overlay = screen.getByTestId("word-box-overlay");
+    vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 306,
+      height: 396,
+    } as DOMRect);
+    fireEvent.pointerDown(overlay, { clientX: 110, clientY: 50, button: 0, pointerId: 1 });
+    fireEvent.pointerMove(overlay, { clientX: 45, clientY: 35, pointerId: 1 });
+    fireEvent.pointerUp(overlay, { clientX: 45, clientY: 35, pointerId: 1 });
+    expect(onToggle).toHaveBeenCalledExactlyOnceWith(9);
+  });
+
   it("asks for the next page with a zero-based page_num", async () => {
     setup();
     await screen.findByRole("button", { name: "Hide word SECRET" });

@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import { useMemo, useRef, useState } from "react";
+import type { ManifestObject, RedactionSegmentDescription } from "../../lib/api";
+import { rectFromDrag, rectsIntersect, type CanvasRect } from "../../lib/redactionHitTest";
+
+const PAGE_SIZE = 100;
+const PREVIEW_CHARS = 256;
+const PREVIEW_LEAD = 60;
+type Point = { x: number; y: number };
+type Unit = { id: number; label: string; text?: string; protected?: boolean };
+type Props = {
+  format: "xml-word" | "text-line" | "ooxml-part";
+  objects: readonly ManifestObject[];
+  segments: readonly RedactionSegmentDescription[] | null;
+  bytes: Uint8Array | null;
+  selectedIds: readonly number[];
+  busy: boolean;
+  onToggle: (id: number) => void;
+  onClear: () => void;
+};
+
+/** A bounded excerpt of `text` that includes the first match for `term`. */
+function previewOf(text: string, term: string): string {
+  const hit = term ? text.toLowerCase().indexOf(term) : 0;
+  const start = hit + term.length > PREVIEW_CHARS ? Math.max(0, hit - PREVIEW_LEAD) : 0;
+  const end = start + PREVIEW_CHARS;
+  return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+}
+
+function unitsOf({
+  format,
+  objects,
+  segments,
+  bytes,
+}: Pick<Props, "format" | "objects" | "segments" | "bytes">): Unit[] {
+  if (format === "xml-word") {
+    return (segments ?? [])
+      .filter((s) => s.redactable)
+      .map((s) => ({
+        id: s.segmentId,
+        label: s.text ?? `Word #${s.segmentId}`,
+      }));
+  }
+  if (format === "ooxml-part") {
+    return objects.map((obj) => ({
+      id: obj.segmentId,
+      label: obj.label ?? `Unknown part #${obj.segmentId}`,
+      protected: !obj.label || /\.(xml|rels)$/i.test(obj.label),
+    }));
+  }
+
+  // Text-line spans tile the exact, hash-matched UTF-8 bytes in ID order.
+  // Decode each block in full so search covers all of it; rows render only a
+  // bounded excerpt, and Markdown is never interpreted as HTML.
+  const ordered = [...objects].sort((a, b) => a.segmentId - b.segmentId);
+  const canDecode =
+    bytes &&
+    ordered.every(
+      (obj, index) =>
+        obj.segmentId === index && Number.isSafeInteger(obj.byteLength) && obj.byteLength > 0,
+    ) &&
+    ordered.reduce((sum, obj) => sum + obj.byteLength, 0) === bytes.length;
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  let offset = 0;
+  return ordered.map((obj) => {
+    const end = offset + obj.byteLength;
+    const text = bytes && canDecode ? decoder.decode(bytes.subarray(offset, end)) : undefined;
+    offset = end;
+    return { id: obj.segmentId, label: obj.label ?? `Line block #${obj.segmentId}`, text };
+  });
+}
+
+function DragUnits({ onSelect }: { onSelect: (ids: number[]) => void }) {
+  const start = useRef<{ point: Point; pointer: number } | null>(null);
+  const [box, setBox] = useState<CanvasRect | null>(null);
+  function pointAt(e: React.PointerEvent<HTMLDivElement>): Point {
+    const bounds = e.currentTarget.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(bounds.width, e.clientX - bounds.left)),
+      y: Math.max(0, Math.min(bounds.height, e.clientY - bounds.top)),
+    };
+  }
+  function clear() {
+    start.current = null;
+    setBox(null);
+  }
+  return (
+    <div
+      className="absolute inset-0 cursor-crosshair touch-none select-none"
+      data-testid="unit-drag-overlay"
+      onPointerDown={(e) => {
+        if (e.button !== 0 || start.current) return;
+        start.current = { point: pointAt(e), pointer: e.pointerId };
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const current = start.current;
+        if (current && current.pointer === e.pointerId) {
+          setBox(rectFromDrag(current.point, pointAt(e)));
+        }
+      }}
+      onPointerUp={(e) => {
+        const current = start.current;
+        if (!current || current.pointer !== e.pointerId) return;
+        const bounds = e.currentTarget.getBoundingClientRect();
+        const region = rectFromDrag(current.point, pointAt(e));
+        clear();
+        if (region.w < 4 || region.h < 4) return;
+        const ids: number[] = [];
+        for (const row of e.currentTarget.parentElement?.querySelectorAll<HTMLElement>(
+          "[data-selectable-unit]",
+        ) ?? []) {
+          const r = row.getBoundingClientRect();
+          if (
+            rectsIntersect(region, {
+              x: r.left - bounds.left,
+              y: r.top - bounds.top,
+              w: r.width,
+              h: r.height,
+            })
+          ) {
+            const id = Number(row.dataset.selectableUnit);
+            if (Number.isSafeInteger(id)) ids.push(id);
+          }
+        }
+        onSelect(ids);
+      }}
+      onPointerCancel={clear}
+      onLostPointerCapture={clear}
+    >
+      {box && (
+        <div
+          className="pointer-events-none absolute border-2 border-blue-500 bg-blue-500/20"
+          style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+        />
+      )}
+    </div>
+  );
+}
+
+export function CommittedUnitSelect(props: Props) {
+  const { format, objects, segments, bytes, selectedIds, busy, onToggle, onClear } = props;
+  const [mode, setMode] = useState<"click" | "box">("click");
+  const [query, setQuery] = useState("");
+  const [requestedPage, setPage] = useState(0);
+  const units = useMemo(
+    () => unitsOf({ format, objects, segments, bytes }),
+    [format, objects, segments, bytes],
+  );
+  const term = query.trim().toLowerCase();
+  const matches = useMemo(
+    () =>
+      units.filter(
+        (u) =>
+          !term || u.label.toLowerCase().includes(term) || u.text?.toLowerCase().includes(term),
+      ),
+    [units, term],
+  );
+  const pageCount = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+  const page = Math.min(requestedPage, pageCount - 1);
+  const selected = new Set(selectedIds);
+  const unit =
+    format === "xml-word" ? "word" : format === "text-line" ? "line block" : "package part";
+  // Without the file's text, search sees only labels; say so rather than let an
+  // empty result read as "this text is not in the file".
+  const labelsOnly = format === "text-line" && units.some((u) => u.text === undefined);
+  const description =
+    format === "xml-word"
+      ? "Select committed XML words. XML markup is not selectable."
+      : format === "text-line"
+        ? "Select whole committed lines or line blocks. Text and Markdown are shown as plain text."
+        : "Select committed package parts, not words on a page. XML and relationship parts are protected.";
+  return (
+    <section className="mt-3" aria-label="Committed redaction units">
+      <p className="mb-2 text-xs">{description}</p>
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          aria-pressed={mode === "click"}
+          disabled={busy}
+          onClick={() => setMode("click")}
+        >
+          Click to select
+        </button>
+        <button
+          type="button"
+          aria-pressed={mode === "box"}
+          disabled={busy}
+          onClick={() => setMode("box")}
+        >
+          Draw box
+        </button>
+        <input
+          type="search"
+          aria-label="Search committed units"
+          value={query}
+          disabled={busy}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setPage(0);
+          }}
+          placeholder={`Search ${unit}s…`}
+        />
+        {selectedIds.length > 0 && (
+          <button type="button" disabled={busy} onClick={onClear}>
+            Clear all ({selectedIds.length})
+          </button>
+        )}
+      </div>
+      <div className="mb-2 flex items-center gap-2 text-xs">
+        <button type="button" disabled={busy || page <= 0} onClick={() => setPage(page - 1)}>
+          Previous group
+        </button>
+        <span aria-live="polite">
+          Group {page + 1} of {pageCount}
+        </span>
+        <button
+          type="button"
+          disabled={busy || page + 1 >= pageCount}
+          onClick={() => setPage(page + 1)}
+        >
+          Next group
+        </button>
+      </div>
+      <div className="relative">
+        <div
+          className="max-h-72 overflow-y-auto rounded border border-slate-500/40"
+          key={`${term}:${page}`}
+        >
+          {matches.length === 0 && (
+            <p className="p-2 text-xs">
+              No matching committed units.
+              {labelsOnly && " The file's text could not be read, so only labels were searched."}
+            </p>
+          )}
+          {matches.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((row) => (
+            <label
+              key={row.id}
+              data-selectable-unit={row.protected ? undefined : row.id}
+              className={`flex items-start gap-2 border-b border-slate-500/30 p-2 text-xs ${selected.has(row.id) ? "bg-red-500/20" : ""}`}
+            >
+              <input
+                type="checkbox"
+                aria-label={`Hide ${row.label}`}
+                checked={selected.has(row.id)}
+                disabled={busy || mode === "box" || row.protected}
+                onChange={() => onToggle(row.id)}
+              />
+              <span className="min-w-0 break-all">
+                {row.label}
+                {row.protected && " (protected)"}
+                {row.text !== undefined && (
+                  <span className="block whitespace-pre-wrap opacity-70">
+                    {previewOf(row.text, term)}
+                  </span>
+                )}
+              </span>
+            </label>
+          ))}
+        </div>
+        {mode === "box" && !busy && matches.length > 0 && (
+          <DragUnits
+            key={`${term}:${page}`}
+            onSelect={(ids) => {
+              for (const id of new Set(ids)) if (!selected.has(id)) onToggle(id);
+            }}
+          />
+        )}
+      </div>
+      {mode === "box" && (
+        <p className="mt-1 text-xs">
+          Drag over rows in view. Switch to click mode to scroll within this group.
+        </p>
+      )}
+    </section>
+  );
+}

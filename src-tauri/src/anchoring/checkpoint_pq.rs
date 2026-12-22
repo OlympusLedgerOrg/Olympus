@@ -54,6 +54,13 @@ pub fn load_signing_key(path: &Path) -> Result<SlhDsaSigningKey, String> {
     load_signing_key_file(path, "checkpoint")
 }
 
+/// Load an offline ADR-0041 trust-list signing key (`olympus-pq-keygen
+/// --purpose trust`) for `olympus-trust sign`. Same file checks as every
+/// other PQ key file; the node itself never loads one.
+pub fn load_trust_signing_key(path: &Path) -> Result<SlhDsaSigningKey, String> {
+    load_signing_key_file(path, "trust")
+}
+
 /// One loaded PQ role's identity, for cross-role distinctness. Holds no
 /// secret material: the file-object identity, a domain-separated
 /// fingerprint of the file bytes, and the public key. The path is
@@ -131,14 +138,15 @@ impl PqRoleRegistry {
 static LOADED_PQ_ROLES: Mutex<Option<PqRoleRegistry>> = Mutex::new(None);
 
 /// The PQ signing roles, each with its own key file and key-ID domain.
-const PQ_PURPOSES: [&str; 3] = ["checkpoint", "credential", "redaction"];
+const PQ_PURPOSES: [&str; 4] = ["checkpoint", "credential", "redaction", "trust"];
 
 fn check_purpose(purpose: &str) -> Result<(), String> {
     if PQ_PURPOSES.contains(&purpose) {
         Ok(())
     } else {
         Err(format!(
-            "purpose must be \"checkpoint\", \"credential\" or \"redaction\", got {purpose:?}"
+            "purpose must be \"checkpoint\", \"credential\", \"redaction\" or \"trust\", \
+             got {purpose:?}"
         ))
     }
 }
@@ -378,10 +386,17 @@ fn generate_signing_key_file_registered(
         .as_slice()
         .try_into()
         .map_err(|_| "generated PQ public key has unexpected length".to_owned())?;
-    let key_id = match purpose {
-        "checkpoint" => olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&public_key_array),
-        "redaction" => olympus_crypto::redaction_v5::redaction_pq_key_id(&public_key_array),
-        _ => olympus_crypto::sbt_pq::sbt_pq_key_id(&public_key_array),
+    // A trust-list signer (ADR-0041) is named by its key itself, not by an
+    // artifact key ID, so it has none.
+    let key_id_hex = match purpose {
+        "checkpoint" => hex::encode(olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(
+            &public_key_array,
+        )),
+        "redaction" => hex::encode(olympus_crypto::redaction_v5::redaction_pq_key_id(
+            &public_key_array,
+        )),
+        "trust" => String::new(),
+        _ => hex::encode(olympus_crypto::sbt_pq::sbt_pq_key_id(&public_key_array)),
     };
     let encoded_bytes: &[u8; SLH_DSA_SHA2_256S_SIGNING_KEY_LEN] = &encoded;
     reject_cross_role_secret(purpose, encoded_bytes)?;
@@ -405,7 +420,7 @@ fn generate_signing_key_file_registered(
             )
         })
     })?;
-    Ok((hex::encode(public_key), hex::encode(key_id)))
+    Ok((hex::encode(public_key), key_id_hex))
 }
 
 /// Sign a v6 checkpoint (ADR-0048) with fresh OS randomness (hedged FIPS 205).

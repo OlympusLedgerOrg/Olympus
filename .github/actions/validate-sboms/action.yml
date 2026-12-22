@@ -15,5 +15,6 @@ runs:
         set -euo pipefail
         tool_env="$(mktemp -d "$RUNNER_TEMP/cyclonedx-validator.XXXXXX")"
         python3 -m venv "$tool_env"
-        "$tool_env/bin/python" -m pip install --disable-pip-version-check "cyclonedx-python-lib[json-validation]==11.14.0"
+        "$tool_env/bin/python" -m pip install --disable-pip-version-check \
+          --require-hashes --only-binary :all: -r .github/actions/validate-sboms/requirements.txt
         "$tool_env/bin/python" scripts/validate_cyclonedx_sboms.py "$SBOM_DIR"

@@ -193,8 +193,9 @@ MSI inspection reads the Windows Installer File table without installing it.
 The Linux build also records actual build-host dynamic linkage, installed
 package and source-package versions, and available package copyright texts.
 
-Tagged releases require successful payload listings and the expected notice
-filenames. Preview builds retain any inspection gaps for review. Filename
+Tagged releases require successful payload listings, the expected notice
+filenames and, on Linux, an owning package and copyright file for every
+dynamically linked library. Preview builds retain any inspection gaps for review. Filename
 presence and build-host linkage are limited evidence: review the notice
 contents, covered-source arrangements, native dependency licensing, and
 differences between the build host and the final payload before distribution.

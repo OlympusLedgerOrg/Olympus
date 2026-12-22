@@ -104,6 +104,27 @@ def inventory_installer(installer, expected):
     return record
 
 
+def dpkg_owners(listing):
+    """Parse `dpkg-query -S` output, ignoring its diversion notices."""
+    return sorted({
+        owner for entry in listing.splitlines()
+        if not entry.startswith(("diversion by ", "local diversion "))
+        for owner in entry.split(": ", 1)[0].split(", ")
+    })
+
+
+def linkage_review(linkage):
+    """List the gaps in the recorded Linux linkage evidence."""
+    if "review" in linkage:
+        return [linkage["review"]]
+    if not linkage["libraries"]:
+        return ["No dynamic libraries recorded"]
+    review = [f"{library['review']}: {library.get('path') or library['linkage']}"
+              for library in linkage["libraries"] if "review" in library]
+    return review + [f"No copyright file found: {package['package']}"
+                     for package in linkage["packages"] if not package["copyright_files"]]
+
+
 def linux_linkage(binary):
     """Record the build host's dynamic library owners and copyright evidence."""
     listing = command(["ldd", str(binary)])
@@ -122,10 +143,13 @@ def linux_linkage(binary):
                 matches = command(["dpkg-query", "-S", str(candidate)], stderr=subprocess.DEVNULL)
             except subprocess.CalledProcessError:
                 continue
-            owners = sorted({owner for entry in matches.splitlines() for owner in entry.split(": ", 1)[0].split(", ")})
+            owners = dpkg_owners(matches)
             if owners:
                 break
-        libraries.append({"path": str(path), "packages": owners})
+        library = {"path": str(path), "packages": owners}
+        if not owners:
+            library["review"] = "No owning package found"
+        libraries.append(library)
         for owner in owners:
             if owner in packages:
                 continue
@@ -158,18 +182,26 @@ def main():
         raise SystemExit(f"No installers found in {bundle}")
     records = [inventory_installer(path, expected) for path in installers]
     report = {"target": args.target, "expected_notice_filenames": sorted(expected), "installers": records}
+    linkage_items = []
     if args.target.endswith("linux-gnu"):
         try:
             report["linux_build_host_linkage"] = linux_linkage(bundle.parent / "olympus-desktop")
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             report["linux_build_host_linkage"] = {"review": f"Dynamic linkage inspection failed: {error}"}
+        linkage_items = linkage_review(report["linux_build_host_linkage"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     open_items = [record for record in records if record["review"]]
     print(f"Inspected {len(records)} installers; {len(open_items)} require review")
     for record in open_items:
         print(f"{record['file']}: {record['review']}")
-    if args.require_complete and open_items:
+    if args.target.endswith("linux-gnu"):
+        linkage = report["linux_build_host_linkage"]
+        print(f"Linux linkage: {len(linkage.get('libraries', []))} libraries, "
+              f"{len(linkage.get('packages', []))} packages; {len(linkage_items)} require review")
+        for item in linkage_items:
+            print(f"  {item}")
+    if args.require_complete and (open_items or linkage_items):
         raise SystemExit("Installer payload inventory is incomplete")
 
 
