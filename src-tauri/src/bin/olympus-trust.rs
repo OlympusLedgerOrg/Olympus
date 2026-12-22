@@ -420,6 +420,16 @@ fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
             json.len()
         ));
     }
+    publish(out, &json, |from, to| std::fs::hard_link(from, to))
+}
+
+/// The publication half of [`write_new`]. `link` is `std::fs::hard_link`
+/// except in tests, which inject a failing link to reach the fallback.
+fn publish(
+    out: &Path,
+    json: &[u8],
+    link: fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
     let exists = || format!("{} already exists; refusing to replace it", out.display());
     if out.symlink_metadata().is_ok() {
         return Err(exists());
@@ -438,13 +448,13 @@ fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
         .create_new(true)
         .open(&staging)
         .map_err(|e| format!("{}: {e}; nothing was written", staging.display()))?;
-    let staged = std::io::Write::write_all(&mut handle, &json).and_then(|()| handle.sync_all());
+    let staged = std::io::Write::write_all(&mut handle, json).and_then(|()| handle.sync_all());
     drop(handle);
     if let Err(e) = staged {
         let _ = std::fs::remove_file(&staging);
         return Err(format!("{}: {e}; nothing was written", out.display()));
     }
-    let linked = std::fs::hard_link(&staging, out);
+    let linked = link(&staging, out);
     // Our staging file is the only thing removed here: it has a fresh
     // random name that nothing else uses.
     let removed = std::fs::remove_file(&staging);
@@ -463,7 +473,7 @@ fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists()),
         // The directory took the staging file but not the link: a
         // filesystem without hard links (FAT, exFAT, some network mounts).
-        Err(_) => write_new_direct(out, &json, &exists),
+        Err(_) => write_new_direct(out, json, &exists),
     }
 }
 
@@ -669,5 +679,69 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::publish;
+    use std::path::Path;
+
+    fn no_links(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this filesystem has no hard links",
+        ))
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn without_hard_links_the_output_is_written_directly_and_never_replaced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("genesis.json");
+        publish(&out, b"first", no_links).expect("fallback publishes");
+        assert_eq!(std::fs::read(&out).expect("read"), b"first");
+        // Only the output: the staging file was removed.
+        assert_eq!(entries(dir.path()), ["genesis.json"]);
+
+        let err = publish(&out, b"second", no_links).expect_err("existing output");
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&out).expect("read"), b"first");
+        assert_eq!(entries(dir.path()), ["genesis.json"]);
+    }
+
+    /// Another process creates `out` after the up-front check and before
+    /// the fallback: the fallback's own `create_new` must refuse it.
+    fn others_file_appears_then_no_links(_: &Path, out: &Path) -> std::io::Result<()> {
+        std::fs::write(out, b"someone else's")?;
+        no_links(out, out)
+    }
+
+    #[test]
+    fn the_fallback_never_replaces_a_file_created_during_the_call() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("genesis.json");
+        let err = publish(&out, b"ours", others_file_appears_then_no_links)
+            .expect_err("a concurrently created output is refused");
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&out).expect("read"), b"someone else's");
+        assert_eq!(entries(dir.path()), ["genesis.json"]);
+    }
+
+    #[test]
+    fn with_hard_links_the_output_is_published_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("genesis.json");
+        publish(&out, b"whole", |from, to| std::fs::hard_link(from, to)).expect("publishes");
+        assert_eq!(std::fs::read(&out).expect("read"), b"whole");
+        assert_eq!(entries(dir.path()), ["genesis.json"]);
     }
 }
