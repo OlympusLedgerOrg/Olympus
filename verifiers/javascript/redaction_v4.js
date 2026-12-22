@@ -15,8 +15,8 @@
 "use strict";
 
 const { blake3 } = require("@noble/hashes/blake3.js");
+const { utf8 } = require("./utf8.js");
 
-const utf8 = (s) => new TextEncoder().encode(s);
 const CONTENT_DOMAIN = utf8("OLY:REDACT:CONTENT:V1");
 const BLIND_CONTEXT = utf8("OLY:REDACT:BLIND:V1");
 const COMMIT_DOMAIN = utf8("OLY:REDACT:COMMIT:V1");

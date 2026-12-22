@@ -34,6 +34,7 @@
  */
 import { blake3 } from "@noble/hashes/blake3.js";
 import { slh_dsa_sha2_256s } from "@noble/post-quantum/slh-dsa.js";
+import { utf8 } from "./bytes";
 
 /** Snapshot tree depth (ADR-0050). */
 export const SNAPSHOT_DEPTH = 32;
@@ -44,7 +45,6 @@ export const PQ_SUITE = "slh-dsa-sha2-256s";
 export const PUBLIC_KEY_LEN = 64;
 export const SIGNATURE_LEN = 29_792;
 
-const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
 const LEAF_DOMAIN = utf8("OLY:SNAP:LEAF:V1");
 const NODE_DOMAIN = utf8("OLY:SNAP:NODE:V1");
 const EMPTY_DOMAIN = utf8("OLY:SNAP:EMPTY:V1");

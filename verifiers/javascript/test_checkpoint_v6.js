@@ -34,6 +34,14 @@ function checkpointOf(f) {
   };
 }
 
+// `TextEncoder` would write a lone surrogate as U+FFFD, so two different shard
+// names would share one signed digest.
+{
+  const h = new Uint8Array(32);
+  assert.throws(() => v6.transitionMessage("\ud800", h, h, 1), /lone surrogate/);
+  assert.throws(() => v6.smtRootMessage("\ud800", h, 1, h), /lone surrogate/);
+}
+
 // The base digests, the signed message and the anchor.
 const base = checkpointOf(v.base);
 const d = v6.digests(base);

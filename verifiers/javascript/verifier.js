@@ -9,6 +9,7 @@
 
 // Use @noble/hashes for BLAKE3 (production) or fallback to simple implementation
 const { blake3 } = require("@noble/hashes/blake3.js");
+const { utf8 } = require("./utf8.js");
 
 /**
  * Compute BLAKE3 hash of data
@@ -302,7 +303,6 @@ function smtLeafHash(shardId, key, valueHash, parserId, canonicalParserVersion, 
       throw new Error(`smtLeafHash: ${name} must be a non-empty string`);
     }
   }
-  const enc = new TextEncoder();
   const u32be = (n) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
   const out = [];
   const pushLp = (bytes) => {
@@ -312,17 +312,17 @@ function smtLeafHash(shardId, key, valueHash, parserId, canonicalParserVersion, 
 
   // ADR-0005 structured prefix.
   out.push(0x01); // marker
-  out.push(...enc.encode("OLY")); // namespace
+  out.push(...utf8("OLY")); // namespace
   out.push(0x01); // object type = LEAF
   out.push(0x01); // version = V1
-  pushLp(enc.encode(shardId));
+  pushLp(utf8(shardId));
   // Count-framed body.
   out.push(0x05);
   pushLp(key);
   out.push(...valueHash);
-  pushLp(enc.encode(parserId));
-  pushLp(enc.encode(canonicalParserVersion));
-  pushLp(enc.encode(modelHash));
+  pushLp(utf8(parserId));
+  pushLp(utf8(canonicalParserVersion));
+  pushLp(utf8(modelHash));
   return computeBlake3(new Uint8Array(out));
 }
 
@@ -461,9 +461,8 @@ function verifySmtInclusion(proof, expectedRoot) {
  * @returns {Uint8Array} 8 bytes
  */
 function shardPrefix(shardId) {
-  const enc = new TextEncoder();
-  const tag = enc.encode("OLY:SHARD-PREFIX:V1");
-  const sid = enc.encode(shardId);
+  const tag = utf8("OLY:SHARD-PREFIX:V1");
+  const sid = utf8(shardId);
   const buf = new Uint8Array(tag.length + sid.length);
   buf.set(tag, 0);
   buf.set(sid, tag.length);
@@ -654,6 +653,11 @@ const SMT_EMPTY_LEAF_HEX = toHex(SMT_EMPTY_LEAF);
  * canonicalization and for the safe-integer fixtures in the conformance suite,
  * which the cross-language test pins byte-for-byte. Closing the gap fully
  * requires porting the exact-decimal token-stream algorithm into JS (tracked).
+ *
+ * **⚠ NFC FOLLOWS THE RUNTIME'S UNICODE VERSION.** The Rust encoder pins
+ * Unicode 17 tables; ``String.prototype.normalize`` uses whatever this runtime
+ * ships (``process.versions.unicode`` in Node.js). The two can differ for text
+ * with a combining character that only one of the versions assigns.
  *
  * **Known behavioral difference from the Python encoder:**
  * The Python ``canonical_json_encode()`` function rejects native Python

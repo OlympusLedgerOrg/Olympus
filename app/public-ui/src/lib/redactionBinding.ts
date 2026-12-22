@@ -45,6 +45,7 @@
 import { blake3 } from "@noble/hashes/blake3.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { slh_dsa_sha2_256s } from "@noble/post-quantum/slh-dsa.js";
+import { utf8 } from "./bytes";
 
 // ── Domain tags (mirror olympus_crypto::redaction_v4) ────────────────────────
 const NULLIFIER_V1_PREFIX = "OLY:REDACTION:NULLIFIER:V1";
@@ -126,8 +127,6 @@ const REJECTED_FORMATS = new Map<string, string>();
 // pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL.
 const PDF_WS = new Set([0x20, 0x09, 0x0d, 0x0a, 0x0c, 0x00]);
 
-const TEXT_ENCODER = new TextEncoder();
-
 // ── byte helpers ─────────────────────────────────────────────────────────────
 export function isU32(n: number): boolean {
   return Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
@@ -177,8 +176,8 @@ function concatBytes(...parts: Uint8Array[]): Uint8Array {
 
 function ascii(s: string): Uint8Array {
   // Domain tags and decimal strings are ASCII; OOXML labels use the same helper
-  // intentionally because TextEncoder produces their canonical UTF-8 bytes.
-  return TEXT_ENCODER.encode(s);
+  // intentionally because it produces their canonical UTF-8 bytes.
+  return utf8(s);
 }
 
 /** Destruction token written over a redacted `xml-word` word. Must equal

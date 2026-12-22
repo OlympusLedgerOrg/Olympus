@@ -16,10 +16,10 @@
 "use strict";
 
 const { blake3 } = require("@noble/hashes/blake3.js");
+const { utf8 } = require("./utf8.js");
 
 const SNAPSHOT_DEPTH = 32; // ADR-0050; capacity 2^32 is still an exact Number
 const SNAPSHOT_CAPACITY = 2 ** SNAPSHOT_DEPTH;
-const utf8 = (s) => new TextEncoder().encode(s);
 const LEAF_DOMAIN = utf8("OLY:SNAP:LEAF:V1");
 const NODE_DOMAIN = utf8("OLY:SNAP:NODE:V1");
 const EMPTY_DOMAIN = utf8("OLY:SNAP:EMPTY:V1");
