@@ -44,7 +44,13 @@
 //! enabled, warns prominently and is prohibited for the production ceremony.
 //! Those are the CLI's job (`olympus-trust import-pins`); an accepted
 //! genesis makes a second import useless because `init-genesis` refuses any
-//! node with an accepted chain.
+//! node with an accepted chain. The production refusal is not origin
+//! provenance: an imported file is an ordinary V2 genesis file, and nothing
+//! at acceptance can tell it from one written by hand.
+//!
+//! Importing does not move live trust. Until ADR-0041 step 6, verification
+//! still reads the pin variables, so an imported genesis governs only
+//! reconciliation and activation, and the pins must stay configured.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -682,8 +688,31 @@ mod tests {
             import_pins(&credential_only, Some(&twice), None).unwrap_err(),
             PinImportError::RepeatedLabel {
                 variable: "OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS",
+                label: label.clone(),
+            }
+        );
+
+        // The same label spelt with JSON escapes is the same key once
+        // decoded, so it is a repeat too; on its own it imports.
+        let escaped: String = label
+            .chars()
+            .map(|c| format!("\\u{:04x}", c as u32))
+            .collect();
+        let alone = format!(r#"{{"{escaped}": "{pk}"}}"#);
+        assert!(import_pins(&credential_only, Some(&alone), None).is_ok());
+        let spelt_twice = format!(r#"{{"{label}": "{pk}", "{escaped}": "{pk}"}}"#);
+        assert_eq!(
+            import_pins(&credential_only, Some(&spelt_twice), None).unwrap_err(),
+            PinImportError::RepeatedLabel {
+                variable: "OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS",
                 label,
             }
+        );
+
+        // Blank values still mean "no pins", not a parse error.
+        assert_eq!(
+            import_pins(&credential_only, Some(""), Some(" \n")).unwrap_err(),
+            PinImportError::NoPins
         );
     }
 

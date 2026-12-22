@@ -4,9 +4,10 @@
 //! Regression tests for the `olympus-trust` binary that need no database:
 //! `inspect` shows the genesis approval policy an operator confirms, and
 //! `init-genesis` refuses a data directory with no initialised cluster
-//! without creating one; `import-pins` is opt-in, non-production, writes
-//! the pinned key as a bounded genesis issuer, never replaces a file and
-//! never writes one the CLI could not read back.
+//! without creating one; `import-pins` is opt-in, non-production, warns
+//! that pins keep granting trust until step 6, and writes the pinned key as
+//! a bounded genesis issuer; neither `import-pins` nor `sign` replaces a
+//! file or writes one the CLI could not read back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -253,7 +254,24 @@ fn import_pins_writes_an_unsigned_genesis_with_the_bounded_issuer() {
 
     let run = olympus_trust_in(Some("test"), &args);
     assert!(run.status.success(), "{run:?}");
-    assert!(String::from_utf8_lossy(&run.stderr).contains("WARNING: ADR-0041 compatibility import"));
+    // The warning must not overstate what accepting the genesis changes:
+    // the pins still govern verification until step 6, removing them early
+    // breaks verification, cosign policy is separate, and the production
+    // refusal is not provenance a signer can check.
+    let warning = String::from_utf8_lossy(&run.stderr);
+    for phrase in [
+        "WARNING: ADR-0041 compatibility import",
+        "it does NOT yet narrow the pin variables",
+        "still verify against OLYMPUS_*_PQ_TRUSTED_KEYS",
+        "removing\nthe pins before then can make existing credentials and checkpoints fail",
+        "cosign_credential_types is separate local co-signing policy",
+        "carries no proof of its origin",
+    ] {
+        assert!(
+            warning.contains(phrase),
+            "warning lacks {phrase:?}: {warning}"
+        );
+    }
     let stdout = String::from_utf8_lossy(&run.stdout);
     // A plain-hex pin holds all three credential roles; the template
     // activates only credential_authority.
@@ -342,4 +360,119 @@ fn import_pins_refuses_an_output_the_cli_could_not_read_back() {
         "refusal must name the size cap: {stderr}"
     );
     assert!(!out.exists(), "an oversized output is never created");
+}
+
+/// A `trust` signing key file, written by the real `olympus-pq-keygen`.
+fn trust_key_file(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("trust.key");
+    let run = Command::new(env!("CARGO_BIN_EXE_olympus-pq-keygen"))
+        .args([
+            "--purpose".as_ref(),
+            "trust".as_ref(),
+            "--out".as_ref(),
+            path.as_os_str(),
+        ])
+        .output()
+        .expect("run olympus-pq-keygen");
+    assert!(run.status.success(), "{run:?}");
+    path
+}
+
+/// A valid genesis file padded with extra issuers until its pretty JSON is
+/// within one approval's growth (~60 KB) of the cap, but still readable.
+fn near_cap_genesis(dir: &Path) -> (std::path::PathBuf, usize) {
+    let mut file = genesis_file();
+    let template = file.snapshot.entries[0].clone();
+    let encoded = |file: &TrustTransitionFileV2| {
+        serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
+            .expect("encode")
+            .len()
+    };
+    let mut i: u32 = 0;
+    while encoded(&file) < MAX_FILE_BYTES - 40_000 {
+        // Add issuers in batches; each one is a few hundred bytes.
+        for _ in 0..16 {
+            let mut pk = [0u8; TRUST_PQ_PUBLIC_KEY_LEN];
+            pk[..4].copy_from_slice(&i.to_be_bytes());
+            pk[4] = 0x5A;
+            i += 1;
+            file.snapshot.entries.push(TrustedIssuerEntry {
+                pubkey: PqPubKey::slh_dsa_sha2_256s(pk),
+                ..template.clone()
+            });
+        }
+    }
+    let size = encoded(&file);
+    assert!(
+        size < MAX_FILE_BYTES,
+        "the padded file must stay readable ({size})"
+    );
+    (write_file(dir, &file), size)
+}
+
+#[test]
+fn sign_refuses_an_output_past_the_cap_and_never_replaces_a_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let key = trust_key_file(dir.path());
+    let (genesis, size) = near_cap_genesis(dir.path());
+    let sign_to = |out: &Path| {
+        olympus_trust(&[
+            "sign".as_ref(),
+            "--file".as_ref(),
+            genesis.as_os_str(),
+            "--key".as_ref(),
+            key.as_os_str(),
+            "--out".as_ref(),
+            out.as_os_str(),
+        ])
+    };
+
+    // The input reads, but one approval pushes the output past the cap:
+    // refused before anything is created.
+    let out = dir.path().join("signed.json");
+    let run = sign_to(&out);
+    assert_eq!(run.status.code(), Some(2), "input {size} bytes: {run:?}");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("olympus-trust reads; nothing was written"),
+        "refusal must name the size cap: {stderr}"
+    );
+    assert!(!out.exists(), "an oversized signed file is never created");
+
+    // An existing output is refused by name and left untouched, even when
+    // the signed file would have fit.
+    let small = dir.path().join("small");
+    std::fs::create_dir(&small).expect("mkdir");
+    let small_genesis = write_file(&small, &genesis_file());
+    let existing = small.join("signed.json");
+    std::fs::write(&existing, b"operator's file").expect("write existing");
+    let run = olympus_trust(&[
+        "sign".as_ref(),
+        "--file".as_ref(),
+        small_genesis.as_os_str(),
+        "--key".as_ref(),
+        key.as_os_str(),
+        "--out".as_ref(),
+        existing.as_os_str(),
+    ]);
+    assert_eq!(run.status.code(), Some(2), "{run:?}");
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("already exists; refusing to replace it"),
+        "{run:?}"
+    );
+    assert_eq!(std::fs::read(&existing).expect("read"), b"operator's file");
+
+    // Control: the same small file signs to a fresh path.
+    let fresh = small.join("fresh.json");
+    let run = olympus_trust(&[
+        "sign".as_ref(),
+        "--file".as_ref(),
+        small_genesis.as_os_str(),
+        "--key".as_ref(),
+        key.as_os_str(),
+        "--out".as_ref(),
+        fresh.as_os_str(),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    assert!(fresh.exists());
 }

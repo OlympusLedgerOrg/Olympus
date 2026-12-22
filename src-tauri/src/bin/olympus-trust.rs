@@ -22,7 +22,9 @@
 //!   genesis `approval_message` binds the snapshot digest, the full snapshot
 //!   body and this policy (ADR-0041 §8), so confirming it confirms all three.
 //! * `sign` adds one approval with a `trust` key file from
-//!   `olympus-pq-keygen --purpose trust`. It never overwrites a file.
+//!   `olympus-pq-keygen --purpose trust`. It never overwrites a file, and
+//!   refuses (creating nothing) when the signed file would exceed the
+//!   4 MiB every command here reads.
 //! * `verify` runs the node's staging checks against the predecessor
 //!   snapshot you supply (another transition file). It proves the file is a
 //!   valid successor of that snapshot, not that the snapshot is a node's
@@ -46,7 +48,13 @@
 //!   clamped to the snapshot's lifetime; `trust::import` documents every
 //!   rule. ADR-0041 §8 makes this compatibility import opt-in, loud and
 //!   non-production: it needs `--compatibility-import`, warns on stderr, and
-//!   refuses when the node's production gates are on.
+//!   refuses when the node's production gates are on. That refusal is this
+//!   process's own check, not cryptographic provenance: the file it writes is
+//!   an ordinary V2 genesis file, indistinguishable from one written by hand,
+//!   so `init-genesis` cannot refuse it for its origin. Keeping imported
+//!   files out of the production ceremony is the signers' procedure. The
+//!   warning also says that accepting the genesis does not yet narrow the
+//!   pin variables (ADR-0041 step 6).
 //!
 //! Exit status: 0 success, 1 the file does not verify or cannot be signed,
 //! 2 usage or input error.
@@ -247,15 +255,9 @@ fn sign(args: &Args) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         }
     };
-    let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(&signed))
-        .map_err(|e| e.to_string())?;
-    // create_new: never replace an existing file, signed or not.
-    let mut handle = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(out)
-        .map_err(|e| format!("{}: {e}", out.display()))?;
-    std::io::Write::write_all(&mut handle, &json).map_err(|e| format!("{}: {e}", out.display()))?;
+    // Never replaces an existing file, signed or not, and never writes one
+    // that the next `sign`, `verify` or `init-genesis` could not read.
+    write_new(out, &signed)?;
     let (_, message) = approval_message(&signed).map_err(|e| e.to_string())?;
     println!("approved message {}", hex::encode(message));
     println!("approvals_present: {}", signed.approvals.len());
@@ -391,9 +393,18 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
     })
 }
 
-/// Write `file` to `out`, never replacing an existing file. A file larger
-/// than [`MAX_FILE_BYTES`] is refused before anything is created, because
-/// `inspect`, `sign` and `verify` could not read it back.
+/// Write `file` to `out`, never replacing an existing file. Used by `sign`
+/// and `import-pins`.
+///
+/// * A file larger than [`MAX_FILE_BYTES`] is refused before anything is
+///   created, because `inspect`, `sign`, `verify` and `init-genesis` could
+///   not read it back. Each approval adds about 60 KB, so a file near the
+///   cap may refuse a later `sign`; that refusal also creates nothing.
+/// * `create_new` makes the no-clobber check and the creation one step, so
+///   an existing file (even one created concurrently) is never touched.
+/// * If writing fails after creation, the file this call created is removed
+///   so no truncated transition file is left to inspect or sign; nothing
+///   else is removed.
 fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
         .map_err(|e| e.to_string())?;
@@ -414,7 +425,15 @@ fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
             }
             _ => format!("{}: {e}", out.display()),
         })?;
-    std::io::Write::write_all(&mut handle, &json).map_err(|e| format!("{}: {e}", out.display()))
+    let written = std::io::Write::write_all(&mut handle, &json).and_then(|()| handle.sync_all());
+    drop(handle);
+    written.map_err(|e| {
+        let cleanup = match std::fs::remove_file(out) {
+            Ok(()) => "the partial file was removed".to_owned(),
+            Err(rm) => format!("removing the partial file also failed ({rm}); delete it"),
+        };
+        format!("{}: {e}; {cleanup}", out.display())
+    })
 }
 
 fn import_pins(args: &Args) -> Result<ExitCode, String> {
@@ -452,10 +471,17 @@ fn import_pins(args: &Args) -> Result<ExitCode, String> {
     eprintln!(
         "WARNING: ADR-0041 compatibility import. Legacy pins become genesis issuers;\n\
          review every entry below. Trust before the snapshot's issued_at is NOT\n\
-         carried over. Accepting this genesis does NOT yet narrow the pin variables:\n\
-         until ADR-0041 step 6 switches verification to the snapshot, credentials and\n\
-         checkpoints still verify against OLYMPUS_*_PQ_TRUSTED_KEYS (and this node's\n\
-         own keys), so a role or window left out here is still granted by its pin."
+         carried over. Accepting this genesis governs trust-list reconciliation and\n\
+         activation only; it does NOT yet narrow the pin variables. Until ADR-0041\n\
+         step 6 switches verification to the snapshot, credentials and checkpoints\n\
+         still verify against OLYMPUS_*_PQ_TRUSTED_KEYS (and this node's own keys):\n\
+         a role or window left out here is still granted by its pin, and removing\n\
+         the pins before then can make existing credentials and checkpoints fail\n\
+         to verify. cosign_credential_types is separate local co-signing policy and\n\
+         stays in the environment.\n\
+         The production refusal is enforced by this command only: the file it\n\
+         writes carries no proof of its origin, so signers must know where a\n\
+         genesis file came from before approving it."
     );
     let imported = match import_pins(&template, credential.as_deref(), checkpoint.as_deref()) {
         Ok(imported) => imported,
