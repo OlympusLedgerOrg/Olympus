@@ -155,6 +155,34 @@ obligations must be resolved against actual release contents before claiming
 complete distribution compliance. A generic license text alone does not
 supply the package's copyright attribution.
 
+### Recording a reviewed notice item
+
+`supply-chain/notice-signoffs.json` records decisions on open items in
+`THIRD_PARTY_NOTICE_INVENTORY.json`. A tagged release build fails while any item
+has no matching sign-off. Each entry has exactly these fields:
+
+| Field | Value |
+|-------|-------|
+| `target` | Release target triple the decision covers |
+| `package` | `ecosystem:name@version`, for example `npm:sample@1.0.0` |
+| `review` | The open item's text, copied exactly from the inventory |
+| `evidence_sha256` | The package's `evidence_sha256` from that target's inventory |
+| `decision` | Short public statement of the outcome |
+| `reviewer` | Who made the decision |
+| `date` | Decision date, `YYYY-MM-DD` |
+| `reference` | Pointer to the review record |
+
+The digest covers the declared license, source, package hashes, collected
+notices, dependency graphs and bundled source name. A change to any of them
+reopens the item. A source archive that is missing or fails its checksum cannot
+be signed off. The inventory keeps the original item and adds the decision's
+date and reference; it ships in the installer.
+
+This file is public: keep privileged legal advice out of it and use `reference`
+to point to it. The collector checks that an entry matches, not that the
+decision is legally sound. Changes under `supply-chain/` require an owner's
+approving review under the gate-integrity check.
+
 ### Actual installer payload evidence
 
 The release and preview build jobs inventory their installer payloads after

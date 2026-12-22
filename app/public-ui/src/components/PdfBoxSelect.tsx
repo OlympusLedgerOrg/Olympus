@@ -23,7 +23,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { loadPdfDocument, type LoadedPdf } from "../lib/pdfDocument";
+import { loadPdfDocument, type LoadedPdf, type PdfDocumentLike } from "../lib/pdfDocument";
 import {
   objectsUnderBox,
   rectFromDrag,
@@ -41,6 +41,8 @@ export interface PdfBoxSelectProps {
   bytes: Uint8Array;
   /** 1-based page to render. */
   page: number;
+  busy?: boolean;
+  onPageChange?: () => void;
   /** Descriptions from `POST /redaction/describe`, carrying `placements[]`. */
   descriptions: readonly RedactionObjectDescription[];
   /** Called when a drag resolves to one or more objects, smallest-area first. */
@@ -52,7 +54,21 @@ type LoadState =
   | { status: "ready"; pageBox: PageBox }
   | { status: "error"; message: string };
 
-export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSelectProps) {
+export function PdfBoxSelect({
+  bytes,
+  page: initialPage,
+  descriptions,
+  onResolve,
+  busy = false,
+  onPageChange,
+}: PdfBoxSelectProps) {
+  const [page, setPage] = useState(initialPage);
+  const [document, setDocument] = useState<{ bytes: Uint8Array; doc: PdfDocumentLike } | null>(
+    null,
+  );
+  const doc = document?.bytes === bytes ? document.doc : null;
+  const pageCount = doc?.numPages ?? 0;
+  const [loadedPage, setLoadedPage] = useState(0);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   /**
@@ -79,10 +95,31 @@ export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSel
           return;
         }
 
-        const pdfPage = await loaded.doc.getPage(page);
+        setDocument({ bytes, doc: loaded.doc });
+      } catch (e) {
+        if (!cancelled)
+          setLoad({ status: "error", message: e instanceof Error ? e.message : String(e) });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      loaded?.destroy();
+    };
+  }, [bytes]);
+
+  useEffect(() => {
+    if (!doc) return;
+    let cancelled = false;
+    let renderTask: { cancel(): void } | null = null;
+
+    (async () => {
+      try {
+        const pdfPage = await doc.getPage(page);
         if (cancelled) return;
 
-        const viewport = pdfPage.getViewport({ scale: RENDER_SCALE });
+        // Object placements use unrotated PDF user space.
+        const viewport = pdfPage.getViewport({ scale: RENDER_SCALE, rotation: 0 });
         const canvas = canvasRef.current;
         if (!canvas) {
           // Without a canvas there is nothing to draw on and no retry; failing
@@ -100,12 +137,15 @@ export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSel
           setLoad({ status: "error", message: "canvas 2d context unavailable" });
           return;
         }
-        await pdfPage.render({ canvas, canvasContext: ctx, viewport }).promise;
+        const task = pdfPage.render({ canvas, canvasContext: ctx, viewport });
+        renderTask = task;
+        await task.promise;
         if (cancelled) return;
 
         // `page.view` is the page box in PDF user space — the same space the
         // placements are in, including a non-zero origin.
         const view = pdfPage.view;
+        setLoadedPage(page);
         setLoad({
           status: "ready",
           pageBox: [view[0], view[1], view[2], view[3]] as PageBox,
@@ -122,9 +162,9 @@ export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSel
 
     return () => {
       cancelled = true;
-      loaded?.destroy();
+      renderTask?.cancel?.();
     };
-  }, [bytes, page]);
+  }, [doc, page]);
 
   /**
    * Pointer position in **canvas backing-store pixels** — the space
@@ -153,7 +193,7 @@ export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSel
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (load.status !== "ready") return;
+      if (!doc || busy || loadedPage !== page || load.status !== "ready") return;
       const p = pointAt(e);
       const pCss = cssPointAt(e);
       e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -164,7 +204,7 @@ export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSel
         boxCss: { ...pCss, w: 0, h: 0 },
       });
     },
-    [load.status, pointAt, cssPointAt],
+    [doc, busy, loadedPage, page, load.status, pointAt, cssPointAt],
   );
 
   const onPointerMove = useCallback(
@@ -181,47 +221,79 @@ export function PdfBoxSelect({ bytes, page, descriptions, onResolve }: PdfBoxSel
 
   const onPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!drag || load.status !== "ready") return;
+      if (!doc || !drag || busy || loadedPage !== page || load.status !== "ready") return;
       const box = rectFromDrag(drag.from, pointAt(e));
       setDrag(null);
       onResolve(objectsUnderBox(box, page, descriptions, load.pageBox, RENDER_SCALE));
     },
-    [drag, load, onResolve, page, descriptions, pointAt],
+    [doc, drag, busy, loadedPage, load, onResolve, page, descriptions, pointAt],
   );
 
-  if (load.status === "error") {
-    return (
-      <div role="alert" className="text-sm text-red-600">
-        Could not render this page for box selection ({load.message}). The object checklist below
-        still works.
-      </div>
-    );
+  function goTo(next: number) {
+    setDrag(null);
+    setLoad({ status: "loading" });
+    setPage(next);
+    onPageChange?.();
   }
 
   return (
-    <div
-      data-testid="pdf-box-select"
-      className="relative inline-block touch-none select-none"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-    >
-      <canvas ref={canvasRef} className="block max-w-full" />
-      {drag && drag.boxCss.w > 0 && drag.boxCss.h > 0 && (
-        <div
-          data-testid="pdf-box-select-rect"
-          className="pointer-events-none absolute border-2 border-blue-500 bg-blue-500/20"
-          style={{
-            left: drag.boxCss.x,
-            top: drag.boxCss.y,
-            width: drag.boxCss.w,
-            height: drag.boxCss.h,
-          }}
-        />
+    <div>
+      {pageCount > 0 && (
+        <div className="mb-2 flex items-center gap-2 text-xs">
+          <button
+            type="button"
+            aria-label="Previous page"
+            disabled={busy || page <= 1}
+            onClick={() => goTo(page - 1)}
+            className="rounded border px-2 disabled:opacity-40"
+          >
+            ‹ Prev
+          </button>
+          <span aria-live="polite">
+            Page {page} of {pageCount}
+          </span>
+          <button
+            type="button"
+            aria-label="Next page"
+            disabled={busy || page >= pageCount}
+            onClick={() => goTo(page + 1)}
+            className="rounded border px-2 disabled:opacity-40"
+          >
+            Next ›
+          </button>
+        </div>
       )}
-      {load.status === "loading" && (
-        <div className="text-sm text-slate-500">Rendering page {page}…</div>
+      {load.status === "error" && (
+        <div role="alert" className="text-sm text-red-600">
+          Could not render this page for box selection ({load.message}). The object checklist below
+          still works.
+        </div>
       )}
+      <div
+        data-testid="pdf-box-select"
+        className="relative inline-block touch-none select-none"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={() => setDrag(null)}
+      >
+        <canvas key={page} ref={canvasRef} className="block max-w-full" />
+        {drag && drag.boxCss.w > 0 && drag.boxCss.h > 0 && (
+          <div
+            data-testid="pdf-box-select-rect"
+            className="pointer-events-none absolute border-2 border-blue-500 bg-blue-500/20"
+            style={{
+              left: drag.boxCss.x,
+              top: drag.boxCss.y,
+              width: drag.boxCss.w,
+              height: drag.boxCss.h,
+            }}
+          />
+        )}
+        {load.status === "loading" && (
+          <div className="text-sm text-slate-500">Rendering page {page}…</div>
+        )}
+      </div>
     </div>
   );
 }

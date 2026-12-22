@@ -16,7 +16,9 @@
 //!   [`store`]);
 //! * **step 5** — the snapshot-backed [`resolver::SnapshotTrustResolver`]
 //!   (ADR-0041 §9's resolver contract over format-2 keys), including the continuous
-//!   decision-time max-age check (security invariant 18);
+//!   decision-time max-age check (security invariant 18), and amendment 1's
+//!   step A3 lookup `issuer_for_key_id` for artifacts that name a signer only
+//!   by key ID;
 //! * **step 11 (subset)** — startup freshness, rollback, coverage,
 //!   policy-profile, and equivocation checks ([`store`]'s validation +
 //!   [`reconcile`]);
@@ -57,7 +59,7 @@ pub mod store;
 
 pub use config::{FreshnessLimit, TrustFreshnessConfig};
 pub use reconcile::{reconcile_at_startup, TrustReconcileOutcome};
-pub use resolver::SnapshotTrustResolver;
+pub use resolver::{KeyIdClass, SnapshotTrustResolver};
 pub use store::{
     accept_candidate, activate_transition, load_accepted_chain, stage_candidate,
     validate_transition_offline, AcceptedChain, AcceptedLink, OfflineValidation, StagedCandidate,
