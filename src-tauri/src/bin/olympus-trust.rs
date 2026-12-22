@@ -400,11 +400,16 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
 ///   created, because `inspect`, `sign`, `verify` and `init-genesis` could
 ///   not read it back. Each approval adds about 60 KB, so a file near the
 ///   cap may refuse a later `sign`; that refusal also creates nothing.
-/// * The complete file is written and synced under a fresh random name in
-///   the same directory, then published with `hard_link`, which fails if
-///   `out` exists. So `out` only ever appears whole, an existing file (even
-///   one created concurrently) is never touched, and the only file this
-///   function ever removes is its own staging file, never `out`.
+/// * The complete file is written and synced under a short fresh random
+///   name in the same directory, then published with `hard_link`, which
+///   fails if `out` exists. So `out` only ever appears whole, and an
+///   existing file (even one created concurrently) is never touched.
+/// * Where the directory takes the staging file but not the link (a
+///   filesystem without hard links), it falls back to `create_new` on
+///   `out` itself: still never a replacement, but the file is visible while
+///   it is written, and a failed write removes it only if `out` is still
+///   this call's file (same device and inode; elsewhere it is left and
+///   reported).
 fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
         .map_err(|e| e.to_string())?;
@@ -419,31 +424,31 @@ fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
     if out.symlink_metadata().is_ok() {
         return Err(exists());
     }
-    let name = out
-        .file_name()
-        .ok_or_else(|| format!("{} names no file", out.display()))?;
     let mut nonce = [0u8; 8];
     rand::rngs::OsRng
         .try_fill_bytes(&mut nonce)
         .map_err(|e| format!("staging name randomness: {e}"))?;
-    let staging = out.with_file_name(format!(
-        ".{}.{}.tmp",
-        name.to_string_lossy(),
-        hex::encode(nonce)
-    ));
-    let staged = std::fs::OpenOptions::new()
+    // A fixed short name, so an output name near the filesystem's limit
+    // still leaves room for its staging file.
+    let staging = out.with_file_name(format!(".olympus-trust.{}.tmp", hex::encode(nonce)));
+    // Creation is checked apart from writing: a staging path this call did
+    // not create (a nonce collision) is never removed.
+    let mut handle = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&staging)
-        .and_then(|mut handle| {
-            std::io::Write::write_all(&mut handle, &json)?;
-            handle.sync_all()
-        });
-    let published = staged.and_then(|()| std::fs::hard_link(&staging, out));
-    // Our staging file is the only thing ever removed: it has a fresh
+        .map_err(|e| format!("{}: {e}; nothing was written", staging.display()))?;
+    let staged = std::io::Write::write_all(&mut handle, &json).and_then(|()| handle.sync_all());
+    drop(handle);
+    if let Err(e) = staged {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!("{}: {e}; nothing was written", out.display()));
+    }
+    let linked = std::fs::hard_link(&staging, out);
+    // Our staging file is the only thing removed here: it has a fresh
     // random name that nothing else uses.
     let removed = std::fs::remove_file(&staging);
-    match published {
+    match linked {
         Ok(()) => {
             if let Err(e) = removed {
                 eprintln!(
@@ -452,11 +457,78 @@ fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
                     staging.display()
                 );
             }
+            sync_parent(out);
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists()),
-        Err(e) => Err(format!("{}: {e}; nothing was written", out.display())),
+        // The directory took the staging file but not the link: a
+        // filesystem without hard links (FAT, exFAT, some network mounts).
+        Err(_) => write_new_direct(out, &json, &exists),
     }
+}
+
+/// Fallback for a filesystem without hard links. `create_new` still
+/// refuses an existing `out`, but the file is visible while it is written,
+/// so a failed write is removed only if `out` is still this call's file.
+fn write_new_direct(out: &Path, json: &[u8], exists: &dyn Fn() -> String) -> Result<(), String> {
+    let mut handle = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+    {
+        Ok(handle) => handle,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(exists()),
+        Err(e) => return Err(format!("{}: {e}; nothing was written", out.display())),
+    };
+    let Err(e) = std::io::Write::write_all(&mut handle, json).and_then(|()| handle.sync_all())
+    else {
+        sync_parent(out);
+        return Ok(());
+    };
+    if still_ours(&handle, out) && std::fs::remove_file(out).is_ok() {
+        Err(format!(
+            "{}: {e}; the partial file was removed",
+            out.display()
+        ))
+    } else {
+        Err(format!(
+            "{}: {e}; a partial file may remain there and must be deleted by hand",
+            out.display()
+        ))
+    }
+}
+
+/// Persist the new directory entry, so a crash after success cannot lose
+/// the output's name. Best effort: a failure is reported, not fatal, since
+/// the file itself is already synced.
+fn sync_parent(out: &Path) {
+    #[cfg(unix)]
+    {
+        let dir = match out.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+            eprintln!("warning: could not sync directory {}: {e}", dir.display());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = out;
+}
+
+#[cfg(unix)]
+fn still_ours(handle: &std::fs::File, out: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (handle.metadata(), out.symlink_metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn still_ours(_handle: &std::fs::File, _out: &Path) -> bool {
+    // No portable identity check here: leave the file and say so.
+    false
 }
 
 fn import_pins(args: &Args) -> Result<ExitCode, String> {

@@ -475,4 +475,25 @@ fn sign_refuses_an_output_past_the_cap_and_never_replaces_a_file() {
     ]);
     assert!(run.status.success(), "{run:?}");
     assert!(fresh.exists());
+
+    // An output name of 250 bytes, near the usual 255-byte limit, still
+    // signs: the staging name does not grow with the output name.
+    let long = small.join(format!("{}.json", "s".repeat(245)));
+    let run = olympus_trust(&[
+        "sign".as_ref(),
+        "--file".as_ref(),
+        small_genesis.as_os_str(),
+        "--key".as_ref(),
+        key.as_os_str(),
+        "--out".as_ref(),
+        long.as_os_str(),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    assert!(long.exists());
+    let left: Vec<_> = std::fs::read_dir(&small)
+        .expect("read dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "staging files left: {left:?}");
 }
