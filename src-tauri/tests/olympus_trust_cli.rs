@@ -4,8 +4,9 @@
 //! Regression tests for the `olympus-trust` binary that need no database:
 //! `inspect` shows the genesis approval policy an operator confirms, and
 //! `init-genesis` refuses a data directory with no initialised cluster
-//! without creating one; `import-pins` is opt-in, non-production, and
-//! writes the pinned key as a bounded genesis issuer.
+//! without creating one; `import-pins` is opt-in, non-production, writes
+//! the pinned key as a bounded genesis issuer, never replaces a file and
+//! never writes one the CLI could not read back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -282,7 +283,63 @@ fn import_pins_writes_an_unsigned_genesis_with_the_bounded_issuer() {
     // The template's own entry is kept.
     assert!(imported.snapshot.entries.iter().any(|e| e.pubkey == key(1)));
 
-    // Never replaces an existing file.
+    // Never replaces an existing file: the refusal says why, and the first
+    // output is left byte-for-byte as it was.
+    let written = std::fs::read(&out).expect("read output");
     let again = olympus_trust_in(Some("test"), &args);
     assert_eq!(again.status.code(), Some(2), "{again:?}");
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(
+        stderr.contains("already exists; refusing to replace it"),
+        "refusal must name the existing output: {stderr}"
+    );
+    assert_eq!(std::fs::read(&out).expect("reread output"), written);
+}
+
+/// The CLI's file-size cap (`MAX_FILE_BYTES` in `bin/olympus-trust.rs`).
+const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+#[test]
+fn import_pins_refuses_an_output_the_cli_could_not_read_back() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let template = write_file(dir.path(), &genesis_file());
+    // Many distinct bare pins: compact enough to read, but each becomes an
+    // issuer object several times its size in the pretty-printed output.
+    let mut pins = serde_json::Map::new();
+    for i in 0..18_000u32 {
+        let mut pk = [0u8; TRUST_PQ_PUBLIC_KEY_LEN];
+        pk[..4].copy_from_slice(&i.to_be_bytes());
+        pk[4] = 0xA5;
+        let label = hex::encode(olympus_crypto::sbt_pq::sbt_pq_key_id(&pk));
+        pins.insert(label, serde_json::Value::String(hex::encode(pk)));
+    }
+    let pins_json = serde_json::Value::Object(pins).to_string();
+    assert!(
+        pins_json.len() < MAX_FILE_BYTES,
+        "the input itself must be readable"
+    );
+    let pins = dir.path().join("credential-pins.json");
+    std::fs::write(&pins, pins_json).expect("write pin file");
+    let out = dir.path().join("imported.json");
+
+    let run = olympus_trust_in(
+        Some("test"),
+        &[
+            "import-pins".as_ref(),
+            "--template".as_ref(),
+            template.as_os_str(),
+            "--credential-pins".as_ref(),
+            pins.as_os_str(),
+            "--out".as_ref(),
+            out.as_os_str(),
+            "--compatibility-import".as_ref(),
+        ],
+    );
+    assert_eq!(run.status.code(), Some(2), "{run:?}");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("olympus-trust reads; nothing was written"),
+        "refusal must name the size cap: {stderr}"
+    );
+    assert!(!out.exists(), "an oversized output is never created");
 }

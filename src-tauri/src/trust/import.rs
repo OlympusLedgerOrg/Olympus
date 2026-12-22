@@ -31,9 +31,13 @@
 //!   node's local co-signing policy, not trust, and a snapshot has no field
 //!   for it; the report names every pin that carries it.
 //! * **No silent merge.** A key that appears twice (in both pin sets, or
-//!   already in the template) is refused for the operator to resolve.
-//! * **Template is an unsigned genesis file**, since imported entries change
-//!   the snapshot every approval signs. The result must pass snapshot
+//!   already in the template) is refused for the operator to resolve, and so
+//!   is a label repeated inside one pin variable, which the map-based pin
+//!   parsers would otherwise collapse to its last value without a report.
+//! * **Template is an unsigned genesis file** (kind genesis, sequence 1, no
+//!   previous snapshot digest, no approvals), since imported entries change
+//!   the snapshot every approval signs, and installation refuses any other
+//!   genesis shape. The result must pass snapshot
 //!   validation; freshness is checked later by `verify` and staging.
 //!
 //! ADR-0041 §8 also requires that compatibility import is explicitly
@@ -109,6 +113,14 @@ pub enum PinImportError {
     #[error("the template is a {0} file; pin import needs an unsigned genesis file")]
     NotGenesis(&'static str),
     #[error(
+        "the template's snapshot is sequence {sequence}{predecessor}; a genesis snapshot is \
+         sequence 1 with no previous snapshot digest"
+    )]
+    NotGenesisSnapshot {
+        sequence: u64,
+        predecessor: &'static str,
+    },
+    #[error(
         "the template carries {0} approval(s); imported entries change the snapshot they sign, \
          so start from an unsigned template"
     )]
@@ -119,6 +131,14 @@ pub enum PinImportError {
     InvalidPins {
         variable: &'static str,
         reason: String,
+    },
+    #[error(
+        "pin {label} appears more than once in {variable}; only the last would be read, \
+         so resolve the duplicate before importing"
+    )]
+    RepeatedLabel {
+        variable: &'static str,
+        label: String,
     },
     #[error(
         "public key {key_id} ({variable}) is already in the template or the other pin set; \
@@ -143,7 +163,49 @@ struct LegacyPin {
     cosign_credential_types: Vec<String>,
 }
 
+/// The first label that occurs twice at the top level of a pin variable's
+/// JSON object. Both pin parsers read into a map, where a repeated label
+/// silently keeps only its last value; verification reads them the same way,
+/// but an import must not drop a window or role set without a report. Input
+/// that is not a JSON object is left for the real parser to refuse.
+fn repeated_label(config: &str) -> Option<String> {
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+    struct FirstRepeat;
+    impl<'de> Visitor<'de> for FirstRepeat {
+        type Value = Option<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object of pins")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut seen = BTreeSet::new();
+            let mut repeat = None;
+            while let Some(label) = map.next_key::<String>()? {
+                map.next_value::<IgnoredAny>()?;
+                if repeat.is_none() && !seen.insert(label.clone()) {
+                    repeat = Some(label);
+                }
+            }
+            Ok(repeat)
+        }
+    }
+    serde_json::Deserializer::from_str(config)
+        .deserialize_map(FirstRepeat)
+        .ok()
+        .flatten()
+}
+
+fn refuse_repeated_label(config: &str, source: PinSource) -> Result<(), PinImportError> {
+    match repeated_label(config) {
+        Some(label) => Err(PinImportError::RepeatedLabel {
+            variable: source.variable(),
+            label,
+        }),
+        None => Ok(()),
+    }
+}
+
 fn credential_pins(config: &str) -> Result<Vec<LegacyPin>, PinImportError> {
+    refuse_repeated_label(config, PinSource::Credential)?;
     let pins = crate::api::credentials::pq::parse_pins_for_import(config).map_err(|reason| {
         PinImportError::InvalidPins {
             variable: PinSource::Credential.variable(),
@@ -165,6 +227,7 @@ fn credential_pins(config: &str) -> Result<Vec<LegacyPin>, PinImportError> {
 }
 
 fn checkpoint_pins(config: &str) -> Result<Vec<LegacyPin>, PinImportError> {
+    refuse_repeated_label(config, PinSource::Checkpoint)?;
     let pins =
         crate::anchoring::checkpoint_pq::parse_pins_for_import(config).map_err(|reason| {
             PinImportError::InvalidPins {
@@ -215,6 +278,16 @@ pub fn import_pins(
 ) -> Result<PinImport, PinImportError> {
     if template.kind != TrustTransitionKind::Genesis {
         return Err(PinImportError::NotGenesis(template.kind.wire_tag()));
+    }
+    if template.snapshot.sequence != 1 || template.snapshot.previous_snapshot_digest.is_some() {
+        return Err(PinImportError::NotGenesisSnapshot {
+            sequence: template.snapshot.sequence,
+            predecessor: if template.snapshot.previous_snapshot_digest.is_some() {
+                " with a previous snapshot digest"
+            } else {
+                ""
+            },
+        });
     }
     if !template.approvals.is_empty() {
         return Err(PinImportError::TemplateSigned(template.approvals.len()));
@@ -578,6 +651,75 @@ mod tests {
         assert_eq!(
             import_pins(&both, Some("  "), None).unwrap_err(),
             PinImportError::NoPins
+        );
+    }
+
+    #[test]
+    fn a_label_repeated_inside_one_pin_variable_is_refused() {
+        let k = [12u8; 64];
+        let checkpoint_only = template(&[TrustRole::CheckpointAuthority]);
+        let (label, pk) = (checkpoint_label(&k), hex::encode(k));
+        // Each value alone imports; the second narrows the window. A map
+        // parse keeps only the second, so the first would vanish unreported.
+        let once = format!(r#"{{"{label}": "{pk}"}}"#);
+        assert!(import_pins(&checkpoint_only, None, Some(&once)).is_ok());
+        let twice = format!(
+            r#"{{"{label}": "{pk}", "{label}": {{"public_key": "{pk}", "valid_until": {}}}}}"#,
+            ISSUED + 10
+        );
+        assert_eq!(
+            import_pins(&checkpoint_only, None, Some(&twice)).unwrap_err(),
+            PinImportError::RepeatedLabel {
+                variable: "OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS",
+                label: label.clone(),
+            }
+        );
+
+        let credential_only = template(&[TrustRole::CredentialAuthority]);
+        let label = credential_label(&k);
+        let twice = format!(r#"{{"{label}": "{pk}", "{label}": "{pk}"}}"#);
+        assert_eq!(
+            import_pins(&credential_only, Some(&twice), None).unwrap_err(),
+            PinImportError::RepeatedLabel {
+                variable: "OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS",
+                label,
+            }
+        );
+    }
+
+    #[test]
+    fn a_template_that_is_not_the_genesis_snapshot_is_refused() {
+        let k = [13u8; 64];
+        let pins = serde_json::json!({ credential_label(&k): hex::encode(k) }).to_string();
+        let genesis = template(&[TrustRole::CredentialAuthority]);
+        assert!(import_pins(&genesis, Some(&pins), None).is_ok());
+
+        // Kind genesis but a later sequence: snapshot validation allows the
+        // pair, installation does not, so the import must refuse it.
+        let mut later = genesis.clone();
+        later.snapshot.sequence = 2;
+        later.snapshot.previous_snapshot_digest = Some([7; 32]);
+        assert_eq!(
+            import_pins(&later, Some(&pins), None).unwrap_err(),
+            PinImportError::NotGenesisSnapshot {
+                sequence: 2,
+                predecessor: " with a previous snapshot digest",
+            }
+        );
+        let mut orphan = genesis.clone();
+        orphan.snapshot.previous_snapshot_digest = Some([7; 32]);
+        assert!(matches!(
+            import_pins(&orphan, Some(&pins), None).unwrap_err(),
+            PinImportError::NotGenesisSnapshot { sequence: 1, .. }
+        ));
+        let mut unlinked = genesis;
+        unlinked.snapshot.sequence = 3;
+        assert_eq!(
+            import_pins(&unlinked, Some(&pins), None).unwrap_err(),
+            PinImportError::NotGenesisSnapshot {
+                sequence: 3,
+                predecessor: "",
+            }
         );
     }
 }

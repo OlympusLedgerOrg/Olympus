@@ -391,15 +391,29 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
     })
 }
 
-/// Write `file` to `out`, never replacing an existing file.
+/// Write `file` to `out`, never replacing an existing file. A file larger
+/// than [`MAX_FILE_BYTES`] is refused before anything is created, because
+/// `inspect`, `sign` and `verify` could not read it back.
 fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
         .map_err(|e| e.to_string())?;
+    if json.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!(
+            "the output would be {} bytes, more than the {MAX_FILE_BYTES} bytes \
+             olympus-trust reads; nothing was written",
+            json.len()
+        ));
+    }
     let mut handle = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(out)
-        .map_err(|e| format!("{}: {e}", out.display()))?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                format!("{} already exists; refusing to replace it", out.display())
+            }
+            _ => format!("{}: {e}", out.display()),
+        })?;
     std::io::Write::write_all(&mut handle, &json).map_err(|e| format!("{}: {e}", out.display()))
 }
 
@@ -437,9 +451,11 @@ fn import_pins(args: &Args) -> Result<ExitCode, String> {
 
     eprintln!(
         "WARNING: ADR-0041 compatibility import. Legacy pins become genesis issuers;\n\
-         review every entry below. Trust before the snapshot's issued_at is NOT \n\
-         carried over, and once this genesis is accepted the pin variables no longer\n\
-         grant trust (cosign_credential_types excepted)."
+         review every entry below. Trust before the snapshot's issued_at is NOT\n\
+         carried over. Accepting this genesis does NOT yet narrow the pin variables:\n\
+         until ADR-0041 step 6 switches verification to the snapshot, credentials and\n\
+         checkpoints still verify against OLYMPUS_*_PQ_TRUSTED_KEYS (and this node's\n\
+         own keys), so a role or window left out here is still granted by its pin."
     );
     let imported = match import_pins(&template, credential.as_deref(), checkpoint.as_deref()) {
         Ok(imported) => imported,
