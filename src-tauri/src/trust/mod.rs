@@ -48,8 +48,11 @@
 //! `olympus-trust init-genesis` against it. Until then, startup
 //! reconciliation is a deliberate no-op: it logs at `info` and changes
 //! nothing. Once an accepted genesis exists, the snapshot chain is
-//! authoritative, and from then on a reconciliation failure is fatal in
-//! production (`exit(2)`), like the other production startup gates.
+//! authoritative for reconciliation and activation, and from then on a
+//! reconciliation failure is fatal in production (`exit(2)`), like the
+//! other production startup gates. Verification does not consult it yet:
+//! credentials and checkpoints still verify against the static
+//! `OLYMPUS_*_PQ_TRUSTED_KEYS` pins until the consumer switchover (step 6).
 
 pub mod config;
 pub mod genesis;
