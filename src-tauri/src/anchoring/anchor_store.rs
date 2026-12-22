@@ -39,7 +39,7 @@ use super::own_checkpoint::{load_shard_leaves, tree_leaves};
 /// no config pins; present but malformed = startup fails closed.
 pub const ANCHOR_PINS_FILE_ENV: &str = "OLYMPUS_CHECKPOINT_ANCHOR_PINS_FILE";
 
-const MAX_PINS_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_PINS_FILE_BYTES: usize = 1024 * 1024;
 
 /// One entry of the pins file: `{signer_key_id, shard, size, root}`.
 #[derive(Debug, Clone, Deserialize)]
@@ -148,19 +148,19 @@ pub fn load_anchor_pins_from_env() -> Result<Option<Vec<AnchorPin>>, String> {
     let Some(path) = std::env::var_os(ANCHOR_PINS_FILE_ENV) else {
         return Ok(None);
     };
-    let meta =
-        std::fs::metadata(&path).map_err(|e| format!("{ANCHOR_PINS_FILE_ENV}={path:?}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("{ANCHOR_PINS_FILE_ENV}={path:?} is not a file"));
-    }
-    if meta.len() > MAX_PINS_FILE_BYTES {
-        return Err(format!(
-            "{ANCHOR_PINS_FILE_ENV}={path:?} exceeds {MAX_PINS_FILE_BYTES} bytes"
-        ));
-    }
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("{ANCHOR_PINS_FILE_ENV}={path:?}: {e}"))?;
-    parse_anchor_pins(&text).map(Some)
+    read_anchor_pins(std::path::Path::new(&path))
+        .map(Some)
+        .map_err(|e| format!("{ANCHOR_PINS_FILE_ENV}={path:?}: {e}"))
+}
+
+/// Read a pins file. The path must name the file itself, not a link: the pins
+/// decide which history this node accepts, like the other operator trust files
+/// that go through [`super::safe_file`].
+fn read_anchor_pins(path: &std::path::Path) -> Result<Vec<AnchorPin>, String> {
+    let bytes = super::safe_file::read_bounded_regular_file(path, MAX_PINS_FILE_BYTES)
+        .map_err(|e| e.to_string())?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    parse_anchor_pins(text)
 }
 
 /// Preflight form: `Some(reason)` when the pins configuration is
@@ -991,6 +991,25 @@ mod tests {
     fn assert_err_contains<T: std::fmt::Debug>(r: Result<T, String>, reason: &str) {
         let e = r.expect_err("expected a refusal");
         assert!(e.contains(reason), "refused for {e:?}, expected {reason:?}");
+    }
+
+    #[test]
+    fn a_pins_file_is_read_only_through_its_own_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("pins.json");
+        std::fs::write(&file, "[]").unwrap();
+        assert_eq!(read_anchor_pins(&file).unwrap().len(), 0);
+
+        std::fs::write(&file, vec![b' '; MAX_PINS_FILE_BYTES + 1]).unwrap();
+        assert!(read_anchor_pins(&file).is_err(), "too large");
+        assert!(read_anchor_pins(directory.path()).is_err(), "a directory");
+        #[cfg(unix)]
+        {
+            std::fs::write(&file, "[]").unwrap();
+            let link = directory.path().join("link.json");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_err_contains(read_anchor_pins(&link), "link");
+        }
     }
 
     #[test]
