@@ -22,7 +22,9 @@
 //!     member locally trusted, threshold at or above this node's
 //!     configured minimum for the shard — no Sybil padding, no lowered
 //!     `M`). Only then, under the shared signing semaphore and the
-//!     requester's rate budget, does it return its own approval.
+//!     requester's rate budget, does it return its own approval. A repeat
+//!     of a request it already approved is answered with that approval and
+//!     costs no budget, because anyone on the roster can replay one.
 //!     Without this gate a peer would approve any checkpoint a requester cared
 //!     to ask about.
 //!
@@ -39,6 +41,7 @@
 //! requester's signature.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use axum::{extract::State, http::StatusCode, Json};
@@ -47,16 +50,16 @@ use hyper::body::Bytes;
 use hyper::{Method, Request};
 use olympus_crypto::checkpoint_pq::{checkpoint_pq_key_id, CheckpointPqSignature};
 use olympus_crypto::checkpoint_quorum::{
-    count_checkpoint_quorum_v3_approvals_unanchored, CheckpointPqPublicKey,
-    CHECKPOINT_QUORUM_V3_MAX_ROSTER,
+    checkpoint_quorum_v3_message, count_checkpoint_quorum_v3_approvals_unanchored,
+    CheckpointPqPublicKey, CHECKPOINT_QUORUM_V3_MAX_ROSTER,
 };
 use olympus_crypto::checkpoint_v6::CheckpointV6;
 use serde::{Deserialize, Serialize};
 
 use super::checkpoint::PeerCheckpoint;
 use super::cosign_policy::{
-    acquire_cosign_signing_permit, check_cosign_rate, check_cosign_roster_policy, refusal_response,
-    threshold_floor,
+    approval_statement, check_cosign_roster_policy, refusal_response, sign_within_budget,
+    threshold_floor, ApprovalCache,
 };
 use super::peer::PeerNode;
 use crate::anchoring::checkpoint_pq::{self, decode_hex, CheckpointPqWire};
@@ -347,29 +350,61 @@ pub async fn checkpoint_cosign(
 
     // 6. Approve with this node's checkpoint key, under the
     //    requester's rate budget and the shared signing semaphore:
-    //    signing is the expensive direction.
-    check_cosign_rate("checkpoint", &req.checkpoint.pq_signature.key_id_hex).map_err(
-        |refusal| {
-            refusal_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "checkpoint",
-                &pin.roster,
-                refusal,
+    //    signing is the expensive direction. Every roster member has seen
+    //    this request and can send it again, so the newest checkpoint of a
+    //    shard is signed once and answered from the cache after that. An
+    //    older one has its own budget: replaying a shard's history must not
+    //    use up what the origin needs for its next checkpoint.
+    let statement =
+        checkpoint_quorum_v3_message(&checkpoint, &origin_key_id, pin.threshold, &pin.roster)
+            .map_err(|e| err(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    let roster = pin.roster.clone();
+    let requester_id = req.checkpoint.pq_signature.key_id_hex.clone();
+    let sign = sign_approval(signer, checkpoint, origin_key_id, pin);
+    let approval = if is_newest_anchored(pool, &req.checkpoint).await? {
+        approvals()
+            .get_or_sign(
+                approval_statement(&local, &statement),
+                sign_within_budget("checkpoint", requester_id, sign),
             )
-        },
-    )?;
-    let _permit = acquire_cosign_signing_permit().await.map_err(|refusal| {
-        refusal_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "checkpoint",
-            &pin.roster,
-            refusal,
-        )
+            .await
+    } else {
+        sign_within_budget("checkpoint-superseded", requester_id, sign).await
+    }
+    .map_err(|failure| {
+        failure.response("checkpoint", &roster, StatusCode::INTERNAL_SERVER_ERROR)
     })?;
-    let approval = sign_approval(signer, checkpoint, origin_key_id, pin)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
     Ok(Json(wire(&approval)))
+}
+
+/// Approvals this node signed for the newest checkpoint of each shard.
+fn approvals() -> &'static ApprovalCache<CheckpointPqSignature> {
+    static APPROVALS: OnceLock<ApprovalCache<CheckpointPqSignature>> = OnceLock::new();
+    APPROVALS.get_or_init(ApprovalCache::new)
+}
+
+/// Whether no larger checkpoint of `cp`'s signer and shard is anchored here.
+async fn is_newest_anchored(pool: &sqlx::PgPool, cp: &PeerCheckpoint) -> Result<bool, ApiError> {
+    let (tree_size, _) = cp
+        .db_size_and_time()
+        .map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
+    let (superseded,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(
+             SELECT 1 FROM peer_checkpoints
+              WHERE signer_key_id_hex = $1
+                AND shard_id = $2
+                AND tree_size > $3
+                AND verified = TRUE
+                AND acceptance_status = 'anchored_accepted'
+         )",
+    )
+    .bind(&cp.pq_signature.key_id_hex)
+    .bind(&cp.shard_id)
+    .bind(tree_size)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB: {e}")))?;
+    Ok(!superseded)
 }
 
 /// The pinned checkpoint key of the trusted, active peer whose key ID is

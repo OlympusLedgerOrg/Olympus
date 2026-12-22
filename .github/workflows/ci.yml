@@ -1222,12 +1222,12 @@ jobs:
 
       # Step cap: these tests boot embedded PostgreSQL. Normally 11-15 min,
       # build included.
-      - name: Federation unit + equivocation tests
+      - name: Federation unit, equivocation and co-sign tests
         timeout-minutes: 40
         run: >-
           cargo nextest run --locked --profile ci -p olympus-desktop
           --no-default-features --features federation
-          --lib --test federation_equivocation
+          --lib --test federation_equivocation --test federation_cosign_api
 
       # The federation door of this `api_db` test is compiled only with
       # `federation`, which the embedded-PostgreSQL jobs do not enable, so
