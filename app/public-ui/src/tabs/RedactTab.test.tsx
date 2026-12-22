@@ -634,11 +634,13 @@ describe("RedactTab box selection", () => {
     expect(screen.queryByTestId("stub-resolve")).toBeNull();
   });
 
-  it("says box selection is page 1 only", () => {
+  it("explains object selection can hide a whole page", () => {
     // A multi-page document renders only page 1; the operator must not read the
     // prompt as whole-document coverage.
     renderWithSkin(<RedactTab hook={withBytes()} />);
-    expect(screen.getByText(/page 1 only/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/selecting a page text stream hides the whole page/i),
+    ).toBeInTheDocument();
   });
 
   it("lists what the box covers and flags a whole-page hit", () => {
@@ -703,7 +705,7 @@ describe("<RedactTab> word commitments (ADR-0029 B-3)", () => {
     expect(screen.queryByText(/OBJECTS — check to hide/)).not.toBeInTheDocument();
   });
 
-  it("renders the same word selector for an xml-word commitment (RFC-0002)", () => {
+  it("renders selectable word units for an xml-word commitment (RFC-0002)", () => {
     // `describesWords` must route XML words to the searchable word list too, or
     // the tab offers the plain checklist for ids that mix words with the
     // skeleton — rows the redact call can only reject.
@@ -711,7 +713,7 @@ describe("<RedactTab> word commitments (ADR-0029 B-3)", () => {
       manifest: manifest([0, 1], "xml-word"),
       segments: wordSegments,
     });
-    expect(screen.getByTestId("word-select")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Committed redaction units" })).toBeInTheDocument();
     expect(screen.getByText("CONFIDENTIAL")).toBeInTheDocument();
     expect(screen.queryByText(/OBJECTS — check to hide/)).not.toBeInTheDocument();
   });
@@ -749,8 +751,8 @@ describe("<RedactTab> word commitments (ADR-0029 B-3)", () => {
       documentBytes: new Uint8Array([1, 2, 3]),
     });
     expect(screen.queryByTestId("stub-pdf-word-select")).toBeNull();
-    // The searchable list is still the whole affordance.
-    expect(screen.getByTestId("word-select")).toBeInTheDocument();
+    // XML uses a unit list rather than pretending it has PDF page geometry.
+    expect(screen.getByRole("region", { name: "Committed redaction units" })).toBeInTheDocument();
   });
 
   it("hides the word boxes when the bytes are not in hand", () => {

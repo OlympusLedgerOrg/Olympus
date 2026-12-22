@@ -30,6 +30,7 @@ import { BoxHitsNotice } from "./redact/BoxHitsNotice";
 import { GroupedObjectList } from "./redact/GroupedObjectList";
 import type { RedactHook } from "./redact/hook";
 import { ManifestHeader } from "./redact/ManifestHeader";
+import { CommittedUnitSelect } from "./redact/CommittedUnitSelect";
 import { ObjectChecklist } from "./redact/ObjectChecklist";
 import { OriginalDropZone } from "./redact/OriginalDropZone";
 import { RecipientField } from "./redact/RecipientField";
@@ -69,6 +70,9 @@ export default function RedactTab({ hook }: RedactTabProps) {
   const selectedCount = hook.selectedIds.length;
   // Drives the no-safe-fallback notice below: this format's manifest ids are not
   // interchangeable with the object checklist's.
+  const format = hook.manifest?.format;
+  const unitFormat =
+    format === "text-line" || format === "ooxml-part" || format === "xml-word" ? format : null;
   const isWordCommitment = hook.manifest ? describesWords(hook.manifest.format) : false;
   // Largest object's span — used to scale the proportional size bars.
   const maxByteLength = objects.reduce((m, o) => Math.max(m, o.byteLength), 0);
@@ -127,7 +131,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
         />
       )}
 
-      {/* ADR-0029 A.5-4: render page 1 and let the operator drag a box instead of
+      {/* ADR-0029 A.5-4: render PDF pages and let the operator drag a box instead of
           guessing object numbers. Both paths now — the desktop path gets its
           bytes from `read_file_for_render`, since pdf.js runs in the webview and
           a second native renderer would mean a second copy of the coordinate
@@ -143,10 +147,14 @@ export default function RedactTab({ hook }: RedactTabProps) {
         supportsRender(hook.manifest.format) && (
           <div style={{ marginTop: "0.85rem" }}>
             <div style={{ marginBottom: "0.35rem", fontSize: "0.8rem", opacity: 0.75 }}>
-              Drag a box over what you want to hide — <strong>page 1 only</strong>; other pages stay
-              checklist-only. Or use the checklist below.
+              Browse every page and drag a box to find committed objects. This file was committed at
+              object level: selecting a page text stream hides the whole page. To select individual
+              words, commit a supported PDF with Word granularity.
             </div>
             <PdfBoxSelect
+              key={hook.contentHash ?? hook.fileName ?? "object-pdf"}
+              busy={busy}
+              onPageChange={() => setBoxSel(null)}
               bytes={hook.documentBytes}
               page={1}
               descriptions={hook.descriptions}
@@ -176,9 +184,10 @@ export default function RedactTab({ hook }: RedactTabProps) {
       {hook.manifest?.format === "pdf-textrun" && hook.documentBytes && hook.contentHash && (
         <div style={{ marginTop: "0.85rem" }}>
           <div style={{ marginBottom: "0.35rem", fontSize: "0.8rem", opacity: 0.75 }}>
-            Click a word on the page to hide it — every page, fit to width.
+            Click individual words or switch to box mode to select several words.
           </div>
           <PdfWordSelect
+            key={JSON.stringify([hook.contentHash, hook.manifest.originalRoot])}
             bytes={hook.documentBytes}
             contentHash={hook.contentHash}
             originalRoot={hook.manifest.originalRoot}
@@ -191,7 +200,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
 
       {/* Word selector — the PRIMARY selection UI for a `pdf-textrun`
           commitment, not a fallback. */}
-      {hook.manifest && hook.segments && (
+      {hook.manifest && hook.segments && unitFormat === null && (
         <WordSelect
           segments={hook.segments}
           selectedIds={hook.selectedIds}
@@ -227,11 +236,26 @@ export default function RedactTab({ hook }: RedactTabProps) {
         </div>
       )}
 
+      {unitFormat && (unitFormat === "xml-word" ? hook.segments !== null : objects.length > 0) && (
+        <CommittedUnitSelect
+          key={JSON.stringify([hook.contentHash, hook.manifest?.originalRoot, unitFormat])}
+          format={unitFormat}
+          objects={objects}
+          segments={hook.segments}
+          bytes={hook.documentBytes}
+          selectedIds={hook.selectedIds}
+          busy={busy}
+          onToggle={hook.toggleId}
+          onClear={hook.clearSelection}
+        />
+      )}
+
       {hook.manifest &&
         objects.length > 0 &&
         !hook.descriptions &&
         !hook.segments &&
-        !isWordCommitment && (
+        !isWordCommitment &&
+        unitFormat === null && (
           <ObjectChecklist
             objects={objects}
             selectedIds={hook.selectedIds}
@@ -246,7 +270,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
 
       {/* Object checklist — ADR-0029 A2 page/type-grouped, labelled view, shown
           when /redaction/describe enrichment is available (browser path). */}
-      {hook.manifest && objects.length > 0 && pageGroups && (
+      {hook.manifest && objects.length > 0 && pageGroups && unitFormat === null && (
         <GroupedObjectList
           pageGroups={pageGroups}
           descById={descById}

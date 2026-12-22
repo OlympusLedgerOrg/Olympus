@@ -17,14 +17,45 @@
 //! pass a cryptographically signed artifact timestamp there, but never an
 //! unsigned one.
 //!
+//! Artifacts that name their signer only by key ID (checkpoints, SBTs) are
+//! resolved with [`SnapshotTrustResolver::issuer_for_key_id`] (ADR-0041
+//! amendment 1, A1.4): the caller verifies with the matched entry's key and
+//! never with a key the artifact carries.
+//!
 //! No consumer resolves trust through this type yet; switchover is a later
 //! PR (see the module docs on [`super`]).
 
 use std::sync::Arc;
 
-use olympus_crypto::trust_list::{PqPubKey, TrustListSnapshotV2, TrustRole, TrustedIssuerEntry};
+use olympus_crypto::checkpoint_pq::checkpoint_pq_key_id;
+use olympus_crypto::sbt_pq::sbt_pq_key_id;
+use olympus_crypto::trust_list::{
+    PqPubKey, TrustListSnapshotV2, TrustRole, TrustedIssuerEntry, TRUST_PQ_PUBLIC_KEY_LEN,
+    TRUST_PQ_SUITE,
+};
 
 use super::config::{snapshot_freshness_violation, TrustFreshnessConfig};
+
+/// The artifact class whose key-ID domain names a signer (ADR-0041 A1.1).
+/// A closed set, so a caller cannot ask the resolver to hash keys under an
+/// arbitrary domain.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyIdClass {
+    /// `BLAKE3("OLY:SBT:PQ:KEY:V1" || pk)`: credential issuers, revokers and
+    /// quorum roster members.
+    Credential,
+    /// `BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || pk)`: checkpoint signers.
+    Checkpoint,
+}
+
+impl KeyIdClass {
+    fn key_id(self, public_key: &[u8; TRUST_PQ_PUBLIC_KEY_LEN]) -> [u8; 32] {
+        match self {
+            Self::Credential => sbt_pq_key_id(public_key),
+            Self::Checkpoint => checkpoint_pq_key_id(public_key),
+        }
+    }
+}
 
 /// Shared wall-clock source. Injectable so staleness transitions are
 /// testable without real waiting; production uses the system clock.
@@ -132,6 +163,30 @@ impl SnapshotTrustResolver {
                 entry.roles.contains(&role) && entry.valid_from <= at && at < entry.valid_until
             })
             .collect()
+    }
+
+    /// The entry granting `role` at `at` whose key has `key_id` under
+    /// `class` (ADR-0041 A1.4), or `None`. The same freshness, active-role
+    /// and validity-window gates as [`Self::active_issuers_for`] apply. The
+    /// key ID is recomputed from each entry's own key, so the returned
+    /// entry's `pubkey` is the only key a consumer may verify with.
+    pub fn issuer_for_key_id(
+        &self,
+        class: KeyIdClass,
+        key_id: &[u8; 32],
+        role: TrustRole,
+        at: i64,
+    ) -> Option<&TrustedIssuerEntry<PqPubKey>> {
+        self.active_issuers_for(role, at).into_iter().find(|entry| {
+            // Parsing already rejects other suites and lengths; checked again
+            // here so a malformed entry can never match.
+            let Ok(public_key) =
+                <&[u8; TRUST_PQ_PUBLIC_KEY_LEN]>::try_from(entry.pubkey.public_key.as_slice())
+            else {
+                return false;
+            };
+            entry.pubkey.suite == TRUST_PQ_SUITE && class.key_id(public_key) == *key_id
+        })
     }
 
     /// The snapshot's protocol sequence.
@@ -270,6 +325,101 @@ mod tests {
         // function of the clock, holding no latched state).
         NOW.store(150_000, Ordering::SeqCst);
         assert!(resolver.issuer_is_active_for(&key(1), role, 101_000));
+    }
+
+    fn raw(seed: u8) -> [u8; TRUST_PQ_PUBLIC_KEY_LEN] {
+        key(seed).public_key.try_into().unwrap()
+    }
+
+    #[test]
+    fn issuer_for_key_id_matches_only_its_class_role_and_window() {
+        static NOW: AtomicI64 = AtomicI64::new(101_000);
+        let resolver = resolver_at(&NOW, Some(50_000));
+        let role = TrustRole::CredentialAuthority;
+        let credential_id = sbt_pq_key_id(&raw(1));
+        let checkpoint_id = checkpoint_pq_key_id(&raw(1));
+        assert_ne!(credential_id, checkpoint_id);
+
+        let found = resolver
+            .issuer_for_key_id(KeyIdClass::Credential, &credential_id, role, 101_000)
+            .expect("the credential key ID names key(1)");
+        assert_eq!(found.pubkey, key(1));
+
+        // The same key under the other class's domain is a different ID.
+        assert!(resolver
+            .issuer_for_key_id(KeyIdClass::Credential, &checkpoint_id, role, 101_000)
+            .is_none());
+        assert!(resolver
+            .issuer_for_key_id(KeyIdClass::Checkpoint, &credential_id, role, 101_000)
+            .is_none());
+        // Unknown key, outside the window, and a granted-but-inactive role.
+        assert!(resolver
+            .issuer_for_key_id(
+                KeyIdClass::Credential,
+                &sbt_pq_key_id(&raw(9)),
+                role,
+                101_000
+            )
+            .is_none());
+        assert!(resolver
+            .issuer_for_key_id(KeyIdClass::Credential, &credential_id, role, 180_000)
+            .is_none());
+        assert!(resolver
+            .issuer_for_key_id(
+                KeyIdClass::Credential,
+                &credential_id,
+                TrustRole::RealmAuthority,
+                101_000
+            )
+            .is_none());
+        // A routine policy signer is not an issuer.
+        assert!(resolver
+            .issuer_for_key_id(
+                KeyIdClass::Credential,
+                &sbt_pq_key_id(&raw(10)),
+                role,
+                101_000
+            )
+            .is_none());
+
+        // Stale snapshot: fails closed like every other decision.
+        NOW.store(150_001, Ordering::SeqCst);
+        assert!(resolver
+            .issuer_for_key_id(KeyIdClass::Credential, &credential_id, role, 101_000)
+            .is_none());
+    }
+
+    #[test]
+    fn issuer_for_key_id_resolves_checkpoint_key_ids() {
+        static NOW: AtomicI64 = AtomicI64::new(101_000);
+        let role = TrustRole::CheckpointAuthority;
+        let mut snap = snapshot();
+        snap.active_roles.insert(role);
+        snap.entries[0].roles.insert(role);
+        snap.rotation_policies.insert(
+            role,
+            snap.rotation_policies[&TrustRole::CredentialAuthority].clone(),
+        );
+        snap.recovery_keys.insert(role, key(201));
+        let digest = snapshot_digest_v2(&snap);
+        let resolver = SnapshotTrustResolver::with_clock(
+            snap,
+            digest,
+            TrustFreshnessConfig {
+                max_age: FreshnessLimit::Unset,
+                max_lifetime: FreshnessLimit::Unset,
+            },
+            Arc::new(|| NOW.load(Ordering::SeqCst)),
+        );
+        let found = resolver
+            .issuer_for_key_id(
+                KeyIdClass::Checkpoint,
+                &checkpoint_pq_key_id(&raw(1)),
+                role,
+                101_000,
+            )
+            .expect("checkpoint key ID names key(1)");
+        assert_eq!(found.pubkey, key(1));
     }
 
     #[test]

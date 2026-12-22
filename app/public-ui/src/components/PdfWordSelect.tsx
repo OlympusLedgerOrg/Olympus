@@ -30,11 +30,12 @@
  * and no commitment logic in TypeScript.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { getPageWords, type RedactionPageWords } from "../lib/api";
 import { bytesToBase64 } from "../lib/bytes";
 import { loadPdfDocument, type LoadedPdf, type PdfDocumentLike } from "../lib/pdfDocument";
+import { rectFromDrag, rectsIntersect, type CanvasRect } from "../lib/redactionHitTest";
 import { getStoredApiKey } from "../lib/storage";
 
 /** Width used before the container is measured (and in jsdom, which has no
@@ -70,6 +71,89 @@ function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+type Point = { x: number; y: number };
+
+function wordRect(word: RedactionPageWords["words"][number], data: RedactionPageWords): CanvasRect {
+  return {
+    x: word.x / data.pageWidth,
+    y: (data.pageHeight - word.y - word.h) / data.pageHeight,
+    w: word.w / data.pageWidth,
+    h: word.h / data.pageHeight,
+  };
+}
+
+function WordBoxOverlay({
+  data,
+  onSelect,
+}: {
+  data: RedactionPageWords;
+  onSelect: (ids: number[]) => void;
+}) {
+  const start = useRef<{ point: Point; pointer: number } | null>(null);
+  const [box, setBox] = useState<CanvasRect | null>(null);
+  function pointAt(e: React.PointerEvent<HTMLDivElement>): Point | null {
+    const bounds = e.currentTarget.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return null;
+    const clamp = (n: number) => Math.min(1, Math.max(0, n));
+    return {
+      x: clamp((e.clientX - bounds.left) / bounds.width),
+      y: clamp((e.clientY - bounds.top) / bounds.height),
+    };
+  }
+  function clear() {
+    start.current = null;
+    setBox(null);
+  }
+  return (
+    <div
+      className="absolute inset-0 cursor-crosshair touch-none"
+      data-testid="word-box-overlay"
+      onPointerDown={(e) => {
+        if (start.current || e.button !== 0) return;
+        const point = pointAt(e);
+        if (!point) return;
+        start.current = { point, pointer: e.pointerId };
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const point = pointAt(e);
+        if (point && start.current?.pointer === e.pointerId && start.current) {
+          setBox(rectFromDrag(start.current.point, point));
+        }
+      }}
+      onPointerUp={(e) => {
+        const current = start.current;
+        if (!current || current.pointer !== e.pointerId) return;
+        const point = pointAt(e);
+        clear();
+        if (!point) return;
+        const region = rectFromDrag(current.point, point);
+        const bounds = e.currentTarget.getBoundingClientRect();
+        if (region.w * bounds.width < 4 || region.h * bounds.height < 4) return;
+        onSelect(
+          data.words
+            .filter((word) => rectsIntersect(region, wordRect(word, data)))
+            .map((word) => word.segmentId),
+        );
+      }}
+      onPointerCancel={clear}
+      onLostPointerCapture={clear}
+    >
+      {box && (
+        <div
+          className="pointer-events-none absolute border-2 border-blue-500 bg-blue-500/20"
+          style={{
+            left: `${box.x * 100}%`,
+            top: `${box.y * 100}%`,
+            width: `${box.w * 100}%`,
+            height: `${box.h * 100}%`,
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 export function PdfWordSelect({
   bytes,
   contentHash,
@@ -84,6 +168,8 @@ export function PdfWordSelect({
   const [docState, setDocState] = useState<DocState>({ status: "loading", forBytes: bytes });
   const [rawPage, setRawPage] = useState(1);
   const [words, setWords] = useState<WordsState>({ status: "idle" });
+  const [mode, setMode] = useState<"click" | "box">("click");
+  const [drawnPage, setDrawnPage] = useState<{ bytes: Uint8Array; page: number } | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
 
   // ── Load the document once per file (worker torn down on change/unmount) ──
@@ -119,7 +205,7 @@ export function PdfWordSelect({
 
   // ── Render the current page, fit to the container width (no zoom) ─────────
   useEffect(() => {
-    if (docState.status !== "ready") return;
+    if (docState.status !== "ready" || docState.forBytes !== bytes) return;
     let cancelled = false;
     // pdf.js refuses a second render on a canvas while the first is in flight
     // ("Cannot use the same canvas during multiple render() operations"). The
@@ -154,6 +240,7 @@ export function PdfWordSelect({
         await renderTask.promise;
         if (cancelled) return;
         setRenderError(null);
+        setDrawnPage({ bytes, page });
       } catch (e) {
         // A cancelled task rejects; that is the expected way to stop a stale
         // render, not a failure to report.
@@ -167,7 +254,7 @@ export function PdfWordSelect({
       cancelled = true;
       task?.cancel();
     };
-  }, [docState, page]);
+  }, [bytes, docState, page]);
 
   // ── Fetch this page's word boxes (0-based page_num on the wire) ───────────
   const originalBase64 = useMemo(() => bytesToBase64(bytes), [bytes]);
@@ -188,6 +275,9 @@ export function PdfWordSelect({
           getStoredApiKey() || undefined,
           selector,
         );
+        if (data.pageNum !== page - 1 || data.contentHash !== contentHash) {
+          throw new Error("word geometry does not match this document and page");
+        }
         if (!cancelled) setWords({ status: "ready", page, data });
       } catch (e) {
         if (!cancelled) setWords({ status: "error", page, message: messageOf(e) });
@@ -205,13 +295,23 @@ export function PdfWordSelect({
 
   // Boxes are placed as fractions of the page extent, so they ride the canvas
   // at any size without a measurement. Both extents must be usable first.
-  const placeable = data !== null && data.pageWidth > 0 && data.pageHeight > 0;
+  const placeable =
+    data !== null &&
+    drawnPage?.page === page &&
+    drawnPage.bytes === bytes &&
+    Number.isFinite(data.pageWidth) &&
+    data.pageWidth > 0 &&
+    Number.isFinite(data.pageHeight) &&
+    data.pageHeight > 0;
 
-  const goPrev = useCallback(() => setRawPage((p) => Math.max(1, p - 1)), []);
-  const goNext = useCallback(
-    () => setRawPage((p) => (totalPages > 0 ? Math.min(totalPages, p + 1) : p + 1)),
-    [totalPages],
-  );
+  const goPrev = () => goTo(page - 1);
+  const goNext = () => goTo(page + 1);
+  function goTo(next: number) {
+    setDrawnPage(null);
+    setRenderError(null);
+    setWords({ status: "idle" });
+    setRawPage(next);
+  }
 
   if (docState.status === "error") {
     return (
@@ -241,20 +341,38 @@ export function PdfWordSelect({
         <button
           type="button"
           onClick={goNext}
-          disabled={busy || (totalPages > 0 && page >= totalPages)}
+          disabled={busy || totalPages === 0 || page >= totalPages}
           aria-label="Next page"
           className="rounded border border-slate-500/40 px-2 py-0.5 disabled:opacity-40"
         >
           Next ›
         </button>
-        <span className="opacity-60">Click a word to hide it. Fit to width.</span>
+        <button
+          type="button"
+          aria-pressed={mode === "click"}
+          disabled={busy}
+          onClick={() => setMode("click")}
+          className="rounded border px-2 aria-pressed:border-blue-500"
+        >
+          Click words
+        </button>
+        <button
+          type="button"
+          aria-pressed={mode === "box"}
+          disabled={busy}
+          onClick={() => setMode("box")}
+          className="rounded border px-2 aria-pressed:border-blue-500"
+        >
+          Draw box
+        </button>
       </div>
 
       <div ref={wrapRef} className="relative inline-block w-full select-none">
-        <canvas ref={canvasRef} className="block w-full" />
+        <canvas key={page} ref={canvasRef} className="block w-full" />
         {data && placeable && (
           <div className="absolute inset-0">
             {data.words.map((word) => {
+              const rect = wordRect(word, data);
               const selected = selectedSet.has(word.segmentId);
               const label = word.text ?? `#${word.segmentId.toString()}`;
               return (
@@ -266,24 +384,33 @@ export function PdfWordSelect({
                   aria-label={`${selected ? "Show" : "Hide"} word ${label}`}
                   title={label}
                   onClick={() => {
-                    if (!busy) onToggle(word.segmentId);
+                    if (!busy && mode === "click") onToggle(word.segmentId);
                   }}
-                  disabled={busy}
+                  disabled={busy || mode === "box"}
                   className={
                     selected
                       ? "absolute rounded-sm border border-red-600 bg-red-500/40"
                       : "absolute rounded-sm border border-dashed border-blue-400/40 bg-blue-400/10 hover:bg-blue-400/25"
                   }
                   style={{
-                    left: `${(word.x / data.pageWidth) * 100}%`,
-                    top: `${((data.pageHeight - word.y - word.h) / data.pageHeight) * 100}%`,
-                    width: `${(word.w / data.pageWidth) * 100}%`,
-                    height: `${(word.h / data.pageHeight) * 100}%`,
+                    left: `${rect.x * 100}%`,
+                    top: `${rect.y * 100}%`,
+                    width: `${rect.w * 100}%`,
+                    height: `${rect.h * 100}%`,
                   }}
                 />
               );
             })}
           </div>
+        )}
+        {mode === "box" && data && placeable && !busy && (
+          <WordBoxOverlay
+            key={page}
+            data={data}
+            onSelect={(ids) => {
+              for (const id of new Set(ids)) if (!selectedSet.has(id)) onToggle(id);
+            }}
+          />
         )}
       </div>
 
