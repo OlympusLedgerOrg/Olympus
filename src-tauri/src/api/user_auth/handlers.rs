@@ -10,8 +10,11 @@ use axum::{
 };
 use uuid::Uuid;
 
+use crate::api::admin_users::{
+    revoke_key_unless_last_admin, KeyRevocation, LAST_ADMIN_KEY_REFUSAL,
+};
 use crate::api::middleware::auth::{
-    require_admin_auth, AuthenticatedKey, RateLimit, RegistrationRateLimit,
+    require_admin_auth, resolve_sbt_scopes, AuthenticatedKey, RateLimit, RegistrationRateLimit,
 };
 use crate::state::AppState;
 
@@ -386,6 +389,11 @@ pub(super) async fn list_keys(
 }
 
 /// DELETE /auth/keys/{key_id} — revoke one of the caller's keys.
+///
+/// A key may always revoke itself. Revoking a sibling requires every scope the
+/// sibling carries: otherwise a leaked read-only key could switch off the
+/// account's ingest or admin keys. The last effective-admin key is refused on
+/// this route exactly as on `DELETE /admin/keys/{key_id}`.
 pub(super) async fn revoke_key(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
@@ -397,8 +405,8 @@ pub(super) async fn revoke_key(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
-    let row = sqlx::query_as::<_, ApiKeyRow>(
-        "SELECT id::uuid, user_id::uuid, name, scopes, expires_at, created_at, revoked_at
+    let (scopes, revoked, sbt_holder) = sqlx::query_as::<_, (String, bool, bool)>(
+        "SELECT scopes, revoked_at IS NOT NULL, sbt_holder
          FROM api_keys WHERE id = $1::text AND user_id = $2::text",
     )
     .bind(key_id)
@@ -408,18 +416,38 @@ pub(super) async fn revoke_key(
     .map_err(db_err)?
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Key not found."))?;
 
-    if row.revoked_at.is_some() {
+    if revoked {
         return Err(err(StatusCode::CONFLICT, "Key already revoked."));
     }
 
-    sqlx::query("UPDATE api_keys SET revoked_at = $1 WHERE id = $2::text")
-        .bind(naive_utc())
-        .bind(key_id)
-        .execute(pool)
-        .await
-        .map_err(db_err)?;
+    if key_id != auth.db_id {
+        let mut needed: Vec<String> = serde_json::from_str(&scopes).map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Key has invalid scope data.",
+            )
+        })?;
+        // An SBT-holder key also acts with its account's credential scopes,
+        // which are not stored on the row.
+        if sbt_holder {
+            needed.extend(resolve_sbt_scopes(pool, &auth.user_id.to_string()).await);
+        }
+        if !needed.iter().all(|scope| auth.scopes.contains(scope)) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "This key cannot revoke a key that has scopes it lacks.",
+            ));
+        }
+    }
 
-    Ok(StatusCode::NO_CONTENT)
+    match revoke_key_unless_last_admin(pool, &key_id.to_string())
+        .await
+        .map_err(db_err)?
+    {
+        KeyRevocation::Revoked => Ok(StatusCode::NO_CONTENT),
+        KeyRevocation::NotFound => Err(err(StatusCode::NOT_FOUND, "Key not found.")),
+        KeyRevocation::LastAdminKey => Err(err(StatusCode::CONFLICT, LAST_ADMIN_KEY_REFUSAL)),
+    }
 }
 
 /// DELETE /auth/me — delete own account + all keys (email + password, no key required).

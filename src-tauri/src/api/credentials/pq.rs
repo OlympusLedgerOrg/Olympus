@@ -411,6 +411,33 @@ fn parse_pins(config: Option<&str>) -> Result<Vec<TrustedKey>, String> {
         .collect()
 }
 
+/// One pin of `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, for ADR-0041 genesis
+/// import. Windows are inclusive at both ends, as the pin file defines them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CredentialPinForImport {
+    pub public_key: SbtPqPublicKey,
+    pub roles: Vec<TrustRole>,
+    pub valid_from: Option<i64>,
+    pub valid_until: Option<i64>,
+    pub cosign_credential_types: Vec<String>,
+}
+
+/// Every pin in a `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` value, parsed and
+/// checked exactly as verification parses it (label = key ID, credential
+/// roles only, window order). A blank value is an empty set.
+pub(crate) fn parse_pins_for_import(config: &str) -> Result<Vec<CredentialPinForImport>, String> {
+    Ok(parse_pins(Some(config))?
+        .into_iter()
+        .map(|key| CredentialPinForImport {
+            public_key: key.public_key,
+            roles: key.roles,
+            valid_from: key.valid_from,
+            valid_until: key.valid_until,
+            cosign_credential_types: key.cosign_credential_types,
+        })
+        .collect())
+}
+
 /// Every trusted credential key: this node's own, then the pins. A pin for
 /// this node's own key replaces the unrestricted local entry, so an operator
 /// can narrow it.

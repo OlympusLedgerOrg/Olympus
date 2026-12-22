@@ -90,6 +90,20 @@ pub struct TestHarness {
 }
 
 static HARNESS: OnceLock<Result<TestHarness, String>> = OnceLock::new();
+
+/// The harness administrator's password, random per test process so no
+/// password is written into the tests. Tests that sign in as that
+/// administrator read it from here.
+static HARNESS_ADMIN_PASSWORD: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| hex::encode(rand::random::<[u8; 16]>()));
+
+/// Email address of the administrator [`boot`] provisions.
+pub const HARNESS_ADMIN_EMAIL: &str = "harness-operator@example.test";
+
+/// Password of the administrator [`boot`] provisions.
+pub fn harness_admin_password() -> &'static str {
+    &HARNESS_ADMIN_PASSWORD
+}
 static HARNESS_POSTGRES_PROCESS: OnceLock<pg_embed::process::PostgresProcess> = OnceLock::new();
 static HARNESS_DATA_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
@@ -319,8 +333,8 @@ async fn init() -> Booted {
         &format!("http://{addr}/auth/admin/users"),
         admin_key,
         &serde_json::json!({
-            "email": "harness-operator@example.test",
-            "password": "test-only-strong-passphrase",
+            "email": HARNESS_ADMIN_EMAIL,
+            "password": harness_admin_password(),
             "name": "integration test operator",
             "role": "admin",
             "scopes": ["admin", "read", "write", "verify", "prove", "ingest", "commit"],
