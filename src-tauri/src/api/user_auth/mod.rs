@@ -14,6 +14,7 @@
 //! DELETE /auth/admin/users/{user_id}  — admin: delete any user + their keys
 //! POST   /auth/recovery/request       — issue a single-use password-recovery token
 //! POST   /auth/recovery/complete      — consume token, reset password, issue new key
+//! POST   /auth/recovery/admin-key     — break-glass: replace a lost or expired admin key
 //!
 //! # Password hashing
 //!
@@ -44,7 +45,8 @@ use axum::{
 
 use crate::api::admin_routes::{
     AUTH_ADMIN_USER, AUTH_ADMIN_USERS, AUTH_KEY, AUTH_KEYS, AUTH_LOGIN, AUTH_ME,
-    AUTH_RECOVERY_COMPLETE, AUTH_RECOVERY_REQUEST, AUTH_REGISTER, AUTH_REISSUE_KEY, AUTH_WHOAMI,
+    AUTH_RECOVERY_ADMIN_KEY, AUTH_RECOVERY_COMPLETE, AUTH_RECOVERY_REQUEST, AUTH_REGISTER,
+    AUTH_REISSUE_KEY, AUTH_WHOAMI,
 };
 use crate::state::AppState;
 
@@ -61,10 +63,10 @@ mod tests;
 // in the repo needs its imports changed.
 pub use handlers::{create_first_operator, FIRST_OPERATOR_SCOPES};
 pub use types::{
-    AdminRegisterRequest, AdminRegisterResponse, DeleteAccountRequest, KeyCreateRequest,
-    KeyCreateResponse, KeyInfo, LoginRequest, LoginResponse, RecoveryCompleteRequest,
-    RecoveryRequest, RecoveryRequestResponse, RegisterRequest, RegisterResponse, ReissueKeyRequest,
-    WhoAmIResponse,
+    AdminKeyRecoveryRequest, AdminRegisterRequest, AdminRegisterResponse, DeleteAccountRequest,
+    KeyCreateRequest, KeyCreateResponse, KeyInfo, LoginRequest, LoginResponse,
+    RecoveryCompleteRequest, RecoveryRequest, RecoveryRequestResponse, RegisterRequest,
+    RegisterResponse, ReissueKeyRequest, WhoAmIResponse,
 };
 
 // ── Router ────────────────────────────────────────────────────────────────────
@@ -85,4 +87,5 @@ pub fn router() -> Router<AppState> {
         .route(AUTH_ADMIN_USER, delete(handlers::admin_delete_user))
         .route(AUTH_RECOVERY_REQUEST, post(recovery::request_recovery))
         .route(AUTH_RECOVERY_COMPLETE, post(recovery::complete_recovery))
+        .route(AUTH_RECOVERY_ADMIN_KEY, post(recovery::recover_admin_key))
 }

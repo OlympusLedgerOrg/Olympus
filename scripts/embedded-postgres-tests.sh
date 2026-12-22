@@ -11,6 +11,7 @@ EMBEDDED_POSTGRES_TESTS=(
     federation_equivocation
     trust_transitions
     restricted_role_ingest
+    admin_key_recovery
     db_init_embedded
 )
 readonly EMBEDDED_POSTGRES_TESTS

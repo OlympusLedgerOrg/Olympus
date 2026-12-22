@@ -26,6 +26,10 @@ pub const AUTH_ADMIN_USERS: &str = "/auth/admin/users";
 pub const AUTH_ADMIN_USER: &str = "/auth/admin/users/{user_id}";
 pub const AUTH_RECOVERY_REQUEST: &str = "/auth/recovery/request";
 pub const AUTH_RECOVERY_COMPLETE: &str = "/auth/recovery/complete";
+/// Break-glass admin key replacement. Deliberately absent from
+/// [`SIGNED_ADMIN_MUTATION_ROUTES`], like [`KEY_OPERATOR_ENROLL`]: its caller
+/// has lost the identity that would sign. It demands two secrets instead.
+pub const AUTH_RECOVERY_ADMIN_KEY: &str = "/auth/recovery/admin-key";
 
 pub const KEY_ADMIN_GENERATE: &str = "/key/admin/generate";
 pub const KEY_ADMIN_RELOAD_KEYS: &str = "/key/admin/reload-keys";
