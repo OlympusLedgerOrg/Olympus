@@ -370,15 +370,27 @@ async fn update_key_scopes(
 
 // ── DELETE /admin/keys/{key_id} ─────────────────────────────────────────────
 
-async fn revoke_key(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    _rl: RateLimit,
-    Path(key_id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    require_admin_auth(&state, &headers).await?;
-    let pool = db_or_503(&state)?;
+/// What [`revoke_key_unless_last_admin`] did with the key.
+pub(crate) enum KeyRevocation {
+    Revoked,
+    NotFound,
+    /// Refused: the key is the only effective-admin key left.
+    LastAdminKey,
+}
 
+pub(crate) const LAST_ADMIN_KEY_REFUSAL: &str =
+    "cannot revoke the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)";
+
+/// Revoke a key, unless that would leave no effective-admin key.
+///
+/// The single implementation behind both revoke routes, `DELETE
+/// /admin/keys/{key_id}` and the self-service `DELETE /auth/keys/{key_id}`, so
+/// the last-admin guard cannot be skipped by choosing the other one. It does
+/// not authorize the caller: each route does that first.
+pub(crate) async fn revoke_key_unless_last_admin(
+    pool: &sqlx::PgPool,
+    key_id: &str,
+) -> Result<KeyRevocation, sqlx::Error> {
     // Soft-revoke: the auth extractors gate on `revoked_at IS NULL`, so
     // stamping the column immediately drops the key's access while
     // preserving the row for audit (which key existed, its scopes, when
@@ -393,7 +405,7 @@ async fn revoke_key(
     // `update_user_role`, the FOR UPDATE lock prevents two concurrent revokes
     // from each seeing the other as "another admin key exists" under READ
     // COMMITTED and both committing to zero.
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "SELECT k.id FROM api_keys k JOIN users u ON u.id = k.user_id \
          WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
@@ -401,8 +413,7 @@ async fn revoke_key(
          FOR UPDATE OF k",
     )
     .execute(&mut *tx)
-    .await
-    .map_err(db_err)?;
+    .await?;
     let revoked = sqlx::query(
         "UPDATE api_keys SET revoked_at = NOW() \
          WHERE id = $1 \
@@ -415,29 +426,47 @@ async fn revoke_key(
                              AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') AND k.id <> $1) \
            )",
     )
-    .bind(&key_id)
+    .bind(key_id)
     .execute(&mut *tx)
-    .await
-    .map_err(db_err)?;
+    .await?;
     if revoked.rows_affected() == 0 {
         // Zero rows: either the key doesn't exist, or the guard blocked
         // revoking the last effective-admin key. Disambiguate. The tx rolls
         // back on return — no mutation either way.
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_keys WHERE id = $1)")
-                .bind(&key_id)
+                .bind(key_id)
                 .fetch_one(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        if exists {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "cannot revoke the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)",
-            ));
-        }
-        return Err(err(StatusCode::NOT_FOUND, "key not found"));
+                .await?;
+        return Ok(if exists {
+            KeyRevocation::LastAdminKey
+        } else {
+            KeyRevocation::NotFound
+        });
     }
-    tx.commit().await.map_err(db_err)?;
+    tx.commit().await?;
+    Ok(KeyRevocation::Revoked)
+}
+
+async fn revoke_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    _rl: RateLimit,
+    Path(key_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin_auth(&state, &headers).await?;
+    let pool = db_or_503(&state)?;
+
+    match revoke_key_unless_last_admin(pool, &key_id)
+        .await
+        .map_err(db_err)?
+    {
+        KeyRevocation::Revoked => {}
+        KeyRevocation::NotFound => return Err(err(StatusCode::NOT_FOUND, "key not found")),
+        KeyRevocation::LastAdminKey => {
+            return Err(err(StatusCode::CONFLICT, LAST_ADMIN_KEY_REFUSAL))
+        }
+    }
     Ok(Json(json!({ "revoked": true, "key_id": key_id })))
 }
 
