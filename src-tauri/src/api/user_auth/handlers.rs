@@ -10,8 +10,11 @@ use axum::{
 };
 use uuid::Uuid;
 
+use crate::api::admin_users::{
+    lock_effective_admin_keys, revoke_key_unless_last_admin, KeyRevocation, LAST_ADMIN_KEY_REFUSAL,
+};
 use crate::api::middleware::auth::{
-    require_admin_auth, AuthenticatedKey, RateLimit, RegistrationRateLimit,
+    require_admin_auth, resolve_sbt_scopes, AuthenticatedKey, RateLimit, RegistrationRateLimit,
 };
 use crate::state::AppState;
 
@@ -19,9 +22,8 @@ use super::crypto::{dummy_hash_ref, verify_password};
 use super::helpers::naive_utc;
 use super::helpers::{
     active_scopes_for_user, create_user_with_key, db_err, err, insert_api_key, key_info,
-    lock_account_keys, normalize_email, public_registration_scopes,
-    public_write_registration_enabled, revoke_key_and_descendants, validate_scopes, ApiError,
-    VALID_SCOPES,
+    lock_account_keys, normalize_email, public_registration_scopes, public_write_registration_enabled,
+    validate_scopes, ApiError, VALID_SCOPES,
 };
 use super::types::{
     default_expiry, parse_expires, AdminRegisterRequest, AdminRegisterResponse, ApiKeyRow,
@@ -434,8 +436,11 @@ pub(super) async fn list_keys(
         .map(Json)
 }
 
-/// DELETE /auth/keys/{key_id} — revoke one of the caller's keys, and every key
-/// that was created with it.
+/// DELETE /auth/keys/{key_id} — revoke one of the caller's keys and its family.
+///
+/// A key may revoke itself (subject to the last-admin guard). Revoking a
+/// sibling requires every scope of every live key that would be revoked,
+/// including descendants whose scopes may differ from their parent's.
 pub(super) async fn revoke_key(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
@@ -446,13 +451,18 @@ pub(super) async fn revoke_key(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-
+    let user_id = auth.user_id.to_string();
+    // Resolve the account's credential scopes before holding a pooled
+    // transaction; the resolver needs its own connection.
+    let sbt_scopes = if key_id != auth.db_id {
+        resolve_sbt_scopes(pool, &user_id).await
+    } else {
+        Vec::new()
+    };
     let mut tx = pool.begin().await.map_err(db_err)?;
-    lock_account_keys(&mut tx, &auth.user_id.to_string())
-        .await
-        .map_err(db_err)?;
-    let row = sqlx::query_as::<_, ApiKeyRow>(
-        "SELECT id::uuid, user_id::uuid, name, scopes, expires_at, created_at, revoked_at
+    lock_account_keys(&mut tx, &user_id).await.map_err(db_err)?;
+    let revoked: bool = sqlx::query_scalar(
+        "SELECT revoked_at IS NOT NULL
          FROM api_keys WHERE id = $1::text AND user_id = $2::text",
     )
     .bind(key_id)
@@ -461,17 +471,57 @@ pub(super) async fn revoke_key(
     .await
     .map_err(db_err)?
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Key not found."))?;
-
-    if row.revoked_at.is_some() {
+    if revoked {
         return Err(err(StatusCode::CONFLICT, "Key already revoked."));
     }
+    lock_effective_admin_keys(&mut tx).await.map_err(db_err)?;
 
-    revoke_key_and_descendants(&mut tx, &key_id.to_string(), naive_utc())
+    if key_id != auth.db_id {
+        let family = sqlx::query_as::<_, (String, bool)>(
+            "WITH RECURSIVE family AS (
+                 SELECT id FROM api_keys WHERE id = $1::text
+                 UNION
+                 SELECT k.id FROM api_keys k JOIN family f ON k.parent_key_id = f.id
+             )
+             SELECT k.scopes, k.sbt_holder FROM api_keys k
+             JOIN family f ON f.id = k.id WHERE k.revoked_at IS NULL
+             FOR UPDATE OF k",
+        )
+        .bind(key_id)
+        .fetch_all(&mut *tx)
         .await
         .map_err(db_err)?;
-    tx.commit().await.map_err(db_err)?;
+        for (scopes, sbt_holder) in family {
+            let mut needed: Vec<String> = serde_json::from_str(&scopes).map_err(|_| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Key has invalid scope data.",
+                )
+            })?;
+            // SBT-holder keys also act with their account's credential scopes.
+            if sbt_holder {
+                needed.extend(sbt_scopes.iter().cloned());
+            }
+            if !needed.iter().all(|scope| auth.scopes.contains(scope)) {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "This key cannot revoke a key that has scopes it lacks.",
+                ));
+            }
+        }
+    }
 
-    Ok(StatusCode::NO_CONTENT)
+    match revoke_key_unless_last_admin(&mut tx, &key_id.to_string())
+        .await
+        .map_err(db_err)?
+    {
+        KeyRevocation::Revoked(_) => {
+            tx.commit().await.map_err(db_err)?;
+            Ok(StatusCode::NO_CONTENT)
+        }
+        KeyRevocation::NotFound => Err(err(StatusCode::NOT_FOUND, "Key not found.")),
+        KeyRevocation::LastAdminKey => Err(err(StatusCode::CONFLICT, LAST_ADMIN_KEY_REFUSAL)),
+    }
 }
 
 /// DELETE /auth/me — delete own account + all keys (email + password, no key required).

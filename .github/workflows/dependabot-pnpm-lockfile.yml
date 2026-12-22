@@ -7,9 +7,13 @@ name: Dependabot pnpm lockfile
 # lockfile, and pushes it back to the PR branch.
 #
 # pull_request_target runs in the base repo context with write access,
-# which is required to push to the PR head. The `actor == dependabot[bot]`
-# guard plus the `--lockfile-only` install (which does not execute install
-# scripts) keeps this safe against arbitrary PR contents.
+# which is required to push to the PR head, so nothing from the PR may run
+# here. `--ignore-scripts` does not cover that: any pnpm command run in the PR
+# checkout, even `pnpm store path`, loads the checkout's `.pnpmfile.cjs` or
+# `.pnpmfile.mjs`, or whatever file `pnpm-workspace.yaml` names. pnpm therefore
+# runs in a tree made from the base commit, which receives only the PR's
+# manifests and lockfile. scripts/dependabot-workflows.test.mjs runs the
+# refresh step below against a hostile branch.
 
 on:
   pull_request_target:
@@ -58,10 +62,25 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.19.0"
-          cache: pnpm
+          # No `cache: pnpm`: it runs pnpm in the PR checkout.
 
       - name: Refresh pnpm lockfile
-        run: pnpm install --lockfile-only --ignore-scripts
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # Stay on the pnpm installed above, whatever the PR's manifest asks for.
+          PNPM_CONFIG_PM_ON_FAIL: ignore
+        run: |
+          trusted="$RUNNER_TEMP/trusted"
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git worktree add --detach "$trusted" "$BASE_SHA"
+          for file in package.json app/public-ui/package.json pnpm-lock.yaml; do
+            git show "HEAD:$file" > "$trusted/$file"
+          done
+          # Not `--ignore-pnpmfile`: the lockfile records the base pnpmfile's
+          # checksum, and CI's frozen install refuses a lockfile without it.
+          (cd "$trusted" && pnpm install --lockfile-only --ignore-scripts)
+          rm -f pnpm-lock.yaml
+          cp "$trusted/pnpm-lock.yaml" pnpm-lock.yaml
 
       - name: Commit and push if lockfile changed
         env:

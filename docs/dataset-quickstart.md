@@ -75,7 +75,7 @@ olympus verify --proof proof_in.json --manifest manifest.json \
 ```
 
 ```text
-VALID INCLUSION: train/iris.csv is committed in dataset 'demo-seaborn' v1 (anchored root f81856ac978aee295ce570520d61fbb6b4e92777e0b3dd138a127c2672e891e5)
+VALID INCLUSION: train/iris.csv is committed in anchored root f81856ac978aee295ce570520d61fbb6b4e92777e0b3dd138a127c2672e891e5 (manifest file claims dataset 'demo-seaborn' v1, not authenticated)
 ```
 
 `--expected-root` is the `manifest_root` from step 3, pinned out of band (in a
@@ -94,7 +94,7 @@ olympus verify --proof proof_out.json --manifest manifest.json \
 ```
 
 ```text
-VALID EXCLUSION: train/titanic.csv is absent from dataset 'demo-seaborn' v1 (anchored root f81856ac978aee295ce570520d61fbb6b4e92777e0b3dd138a127c2672e891e5)
+VALID EXCLUSION: train/titanic.csv is absent from anchored root f81856ac978aee295ce570520d61fbb6b4e92777e0b3dd138a127c2672e891e5 (manifest file claims dataset 'demo-seaborn' v1, not authenticated)
 ```
 
 This proves the record id `train/titanic.csv` is absent from shard `train`. The
@@ -201,8 +201,9 @@ CLI does not expose them, so with the CLI you pair the proofs yourself.
 `olympus verify` checks the proof against the manifest file you give it, but
 that file is unauthenticated: `VALID` (exit 0) additionally requires
 `--expected-root <64hex>` to match its `manifest_root` exactly, and the
-verdict names the full anchored root, dataset and version. Without a pin the
-result is `UNANCHORED` (exit 3); a mismatched pin is `INVALID …: RootMismatch`
+verdict names the full anchored root. The pin does not cover the dataset name
+or version, so the verdict prints those as what the file claims. Without a pin
+the result is `UNANCHORED` (exit 3); a mismatched pin is `INVALID …: RootMismatch`
 (exit 1). In a real audit, pin the root from the anchored manifest copy (its
 hash is committed to the ledger), not from the party being audited — a
 self-consistent proof+manifest pair from that party is exactly the

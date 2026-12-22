@@ -683,3 +683,200 @@ async fn whoami_returns_callers_own_identity_and_scopes() {
     let anon = common::get_with_key(&h.client, &common::url(h, "/auth/whoami"), "bogus").await;
     assert_eq!(anon.status(), 401, "whoami requires a valid key");
 }
+
+/// Mint a key for `user_id` through the operator route; `(key_id, raw_key)`.
+async fn mint(h: &common::TestHarness, user_id: &str, scopes: Value) -> (String, String) {
+    let resp = common::post_admin_json(
+        &h.client,
+        &common::url(h, &format!("/admin/users/{user_id}/keys")),
+        &h.admin_key,
+        &json!({ "name": "revoke-scope", "scopes": scopes }),
+    )
+    .await;
+    assert_eq!(resp.status(), 200, "mint key");
+    let body: Value = resp.json().await.expect("JSON");
+    (
+        body["key_id"].as_str().expect("key_id").to_owned(),
+        body["raw_key"].as_str().expect("raw_key").to_owned(),
+    )
+}
+
+/// A key must hold every scope of a sibling key it revokes; it may always
+/// revoke itself. Before this rule a leaked read-only key could switch off the
+/// account's ingest or admin keys.
+#[tokio::test]
+async fn revoking_a_sibling_key_needs_every_scope_it_carries() {
+    let h = common::boot().await;
+    let (user_id, read_verify) = common::register_user(h, "revoke-scope").await;
+    let (ingest_id, ingest) = mint(h, &user_id, json!(["read", "ingest"])).await;
+    let (admin_id, admin) = mint(h, &user_id, json!(["read", "ingest", "admin"])).await;
+    let promote = common::patch_admin_json(
+        &h.client,
+        &common::url(h, &format!("/admin/users/{user_id}/role")),
+        &h.admin_key,
+        &json!({ "role": "admin" }),
+    )
+    .await;
+    assert_eq!(promote.status(), 200);
+
+    let revoke = |caller: String, target: String| async move {
+        let url = common::url(h, &format!("/auth/keys/{target}"));
+        common::delete_with_key(&h.client, &url, &caller).await
+    };
+    for (caller, target, still_live, why) in [
+        (&read_verify, &ingest_id, &ingest, "read key, ingest key"),
+        (&read_verify, &admin_id, &admin, "read key, admin key"),
+        (&ingest, &admin_id, &admin, "ingest key, admin key"),
+    ] {
+        let resp = revoke(caller.clone(), target.clone()).await;
+        assert_eq!(resp.status(), 403, "{why}");
+        let body: Value = resp.json().await.expect("JSON");
+        assert_eq!(
+            body["detail"], "This key cannot revoke a key that has scopes it lacks.",
+            "{why}"
+        );
+        let probe =
+            common::get_with_key(&h.client, &common::url(h, "/auth/whoami"), still_live).await;
+        assert_eq!(probe.status(), 200, "{why}: the target must stay live");
+    }
+
+    // The broader key revokes the narrower one, and a key revokes itself. The
+    // harness administrator keeps another admin key live throughout.
+    assert_eq!(revoke(admin.clone(), ingest_id).await.status(), 204);
+    assert_eq!(revoke(admin.clone(), admin_id).await.status(), 204);
+    let probe = common::get_with_key(&h.client, &common::url(h, "/auth/whoami"), &admin).await;
+    assert_eq!(probe.status(), 401, "a self-revoked key is dead");
+}
+
+/// A narrowed sibling must not be a way to revoke a higher-scope descendant.
+#[tokio::test]
+async fn revoking_a_sibling_requires_the_scopes_of_its_descendants() {
+    let h = common::boot().await;
+    let (user_id, caller) = common::register_user(h, "revoke-family-scope").await;
+    let (parent_id, parent) = mint(h, &user_id, json!(["read", "ingest"])).await;
+    let (status, child) = create_key(
+        h,
+        &parent,
+        json!({ "name": "derived", "scopes": ["ingest"] }),
+    )
+    .await;
+    assert_eq!(status, 201, "{child}");
+
+    let narrowed = common::patch_admin_json(
+        &h.client,
+        &common::url(h, &format!("/admin/keys/{parent_id}/scopes")),
+        &h.admin_key,
+        &json!({ "scopes": ["read"] }),
+    )
+    .await;
+    assert_eq!(narrowed.status(), 200);
+    let resp = common::delete_with_key(
+        &h.client,
+        &common::url(h, &format!("/auth/keys/{parent_id}")),
+        &caller,
+    )
+    .await;
+    assert_eq!(resp.status(), 403);
+    assert!(is_live(h, &parent).await);
+    assert!(is_live(h, &text(&child, "api_key")).await);
+
+    // An operator can still revoke the entire family.
+    let revoked = common::delete_admin(
+        &h.client,
+        &common::url(h, &format!("/admin/keys/{parent_id}")),
+        &h.admin_key,
+    )
+    .await;
+    assert_eq!(revoked.status(), 200);
+    assert!(!is_live(h, &parent).await);
+    assert!(!is_live(h, &text(&child, "api_key")).await);
+    assert!(is_live(h, &caller).await);
+}
+
+/// The self-service route must refuse the last effective-admin key exactly as
+/// `DELETE /admin/keys/{key_id}` does. The shared harness database always holds
+/// other admin keys, so this runs a second server on a database of its own,
+/// where only the first operator's family has admin keys.
+#[tokio::test]
+async fn self_service_revoke_refuses_the_last_admin_key() {
+    use olympus_tauri_lib::{api::user_auth::create_first_operator, server, state::AppState};
+
+    let h = common::boot().await;
+    let shared = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("connect");
+    let name = common::unique_id("last_admin").replace('-', "_");
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&shared)
+        .await
+        .expect("create database");
+    let mut db_url = url::Url::parse(&h.database_url).expect("database URL");
+    db_url.set_path(&name);
+    let pool = sqlx::PgPool::connect(db_url.as_str())
+        .await
+        .expect("connect to own database");
+    sqlx::migrate!("../migrations")
+        .run(&pool)
+        .await
+        .expect("migrations");
+    let password = hex::encode(rand::random::<[u8; 16]>());
+    let first = create_first_operator(&pool, "only-admin@example.test", &password, "first")
+        .await
+        .expect("first operator");
+    let addr = server::start(AppState::new(Some(pool.clone())))
+        .await
+        .expect("second server");
+
+    // A derived admin key is not an independent recovery path: revoking
+    // its parent would revoke both.
+    let derived = common::post_json_with_key(
+        &h.client,
+        &format!("http://{addr}/auth/keys"),
+        &first.api_key,
+        &json!({ "name": "derived-admin", "scopes": ["admin"] }),
+    )
+    .await;
+    assert_eq!(derived.status(), 201);
+    let derived: Value = derived.json().await.expect("JSON");
+    let derived_key = text(&derived, "api_key");
+
+    let key_url = format!("http://{addr}/auth/keys/{}", first.key_id);
+    let refused = common::delete_with_key(&h.client, &key_url, &first.api_key).await;
+    assert_eq!(refused.status(), 409);
+    let body: Value = refused.json().await.expect("JSON");
+    assert_eq!(
+        body["detail"],
+        "cannot revoke the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)"
+    );
+    let admin_url = format!("http://{addr}/admin/users");
+    let probe = common::get_with_key(&h.client, &admin_url, &first.api_key).await;
+    assert_eq!(
+        probe.status(),
+        200,
+        "the refused key must keep admin access"
+    );
+
+    let child_probe = common::get_with_key(&h.client, &admin_url, &derived_key).await;
+    assert_eq!(child_probe.status(), 200, "the refused child must stay live");
+
+    // Positive control: once a second administrator has an admin key the same
+    // request succeeds, so the refusal above was the last-admin guard and
+    // nothing else.
+    let second = common::post_admin_json(
+        &h.client,
+        &format!("http://{addr}/auth/admin/users"),
+        &h.admin_key,
+        &json!({
+            "email": "second-admin@example.test",
+            "password": password,
+            "role": "admin",
+            "scopes": ["admin"],
+        }),
+    )
+    .await;
+    assert_eq!(second.status(), 201);
+    let allowed = common::delete_with_key(&h.client, &key_url, &first.api_key).await;
+    assert_eq!(allowed.status(), 204);
+    let child_probe = common::get_with_key(&h.client, &admin_url, &derived_key).await;
+    assert_eq!(child_probe.status(), 401, "the child must be revoked too");
+}

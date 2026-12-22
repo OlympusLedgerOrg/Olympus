@@ -7,8 +7,8 @@
  * canonicalized first (ADR-0045 step 5), so its ledger hash is BLAKE3 over the
  * canonical form and two encodings of one JSON value share one record.
  *
- * A verified redaction upload (one whose `original_hash` resolves to a
- * committed record in the shard) is never canonicalized, so a redacted JSON
+ * An upload that claims to redact a committed record (its `original_hash`
+ * resolves to one in the shard) is never canonicalized, so a redacted JSON
  * file is recorded under its raw hash; an unresolvable `original_hash` is
  * refused, and the size cap applies regardless of the label. That is why
  * the raw hash is always returned for declared JSON, and why JSON that

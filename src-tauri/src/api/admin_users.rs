@@ -371,51 +371,49 @@ async fn update_key_scopes(
 
 // ── DELETE /admin/keys/{key_id} ─────────────────────────────────────────────
 
-async fn revoke_key(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    _rl: RateLimit,
-    Path(key_id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    require_admin_auth(&state, &headers).await?;
-    let pool = db_or_503(&state)?;
+/// What [`revoke_key_unless_last_admin`] did with the key.
+pub(crate) enum KeyRevocation {
+    Revoked(u64),
+    NotFound,
+    /// Refused: the family contains the last effective-admin key.
+    LastAdminKey,
+}
 
-    // Soft-revoke: the auth extractors gate on `revoked_at IS NULL`, so
-    // stamping the column immediately drops the key's access while
-    // preserving the row for audit (which key existed, its scopes, when
-    // it was revoked). A hard DELETE would erase that history.
-    //
-    // Last-admin guard (effective-admin-key predicate; see the note above
-    // `update_key_scopes`): refuse to revoke
-    // the sole remaining effective-admin key, which would strip all DB-backed
-    // admin access. Serialized in a transaction that locks the effective-admin-
-    // key set FOR UPDATE first, then conditionally updates — the row revokes
-    // unless it's the last effective-admin key and no OTHER one remains. As in
-    // `update_user_role`, the FOR UPDATE lock prevents two concurrent revokes
-    // from each seeing the other as "another admin key exists" under READ
-    // COMMITTED and both committing to zero.
-    //
-    // Keys created with this key are revoked with it, so the guard counts the
-    // whole family: another admin key only helps if it survives.
-    let mut tx = pool.begin().await.map_err(db_err)?;
-    let owner: Option<String> = sqlx::query_scalar("SELECT user_id FROM api_keys WHERE id = $1")
-        .bind(&key_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    let owner = owner.ok_or_else(|| err(StatusCode::NOT_FOUND, "key not found"))?;
-    // Account row before key rows, the order the self-service and delete paths
-    // use, so these transactions cannot deadlock.
-    lock_account_keys(&mut tx, &owner).await.map_err(db_err)?;
+pub(crate) const LAST_ADMIN_KEY_REFUSAL: &str =
+    "cannot revoke the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)";
+
+/// Lock the effective-admin set before checking or changing a key family.
+/// Both revoke routes take the account lock first, then this lock.
+pub(crate) async fn lock_effective_admin_keys(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "SELECT k.id FROM api_keys k JOIN users u ON u.id = k.user_id \
          WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
            AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') \
          FOR UPDATE OF k",
     )
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err)?;
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Revoke a key and its descendants unless the family contains the last
+/// effective-admin key. Shared by both revoke routes. The caller authorizes
+/// the operation and takes the account and effective-admin locks, in that
+/// order, in the same transaction before calling this helper.
+pub(crate) async fn revoke_key_unless_last_admin(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key_id: &str,
+) -> Result<KeyRevocation, sqlx::Error> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_keys WHERE id = $1)")
+        .bind(key_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    if !exists {
+        return Ok(KeyRevocation::NotFound);
+    }
+    // Another admin key only helps if it survives this family revocation.
     let removes_last_admin_key: bool = sqlx::query_scalar(
         "WITH RECURSIVE family AS ( \
              SELECT id FROM api_keys WHERE id = $1 \
@@ -429,25 +427,49 @@ async fn revoke_key(
          SELECT EXISTS (SELECT 1 FROM admin_keys WHERE id IN (SELECT id FROM family)) \
             AND NOT EXISTS (SELECT 1 FROM admin_keys WHERE id NOT IN (SELECT id FROM family))",
     )
-    .bind(&key_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
+    .bind(key_id)
+    .fetch_one(&mut **tx)
+    .await?;
     if removes_last_admin_key {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "cannot revoke the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)",
-        ));
+        return Ok(KeyRevocation::LastAdminKey);
     }
     let revoked_keys =
-        revoke_key_and_descendants(&mut tx, &key_id, crate::time_compat::now_naive_utc())
-            .await
-            .map_err(db_err)?;
+        revoke_key_and_descendants(tx, key_id, crate::time_compat::now_naive_utc()).await?;
+    Ok(KeyRevocation::Revoked(revoked_keys))
+}
+
+async fn revoke_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    _rl: RateLimit,
+    Path(key_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin_auth(&state, &headers).await?;
+    let pool = db_or_503(&state)?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let owner: Option<String> = sqlx::query_scalar("SELECT user_id FROM api_keys WHERE id = $1")
+        .bind(&key_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let owner = owner.ok_or_else(|| err(StatusCode::NOT_FOUND, "key not found"))?;
+    lock_account_keys(&mut tx, &owner).await.map_err(db_err)?;
+    lock_effective_admin_keys(&mut tx).await.map_err(db_err)?;
+
+    let revoked_keys = match revoke_key_unless_last_admin(&mut tx, &key_id)
+        .await
+        .map_err(db_err)?
+    {
+        KeyRevocation::Revoked(count) => count,
+        KeyRevocation::NotFound => return Err(err(StatusCode::NOT_FOUND, "key not found")),
+        KeyRevocation::LastAdminKey => {
+            return Err(err(StatusCode::CONFLICT, LAST_ADMIN_KEY_REFUSAL));
+        }
+    };
     tx.commit().await.map_err(db_err)?;
     Ok(Json(json!({
         "revoked": true,
         "key_id": key_id,
-        // This key, plus the live keys that were created with it.
         "revoked_keys": revoked_keys,
     })))
 }

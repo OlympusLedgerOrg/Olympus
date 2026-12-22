@@ -108,3 +108,49 @@ async fn declared_json_that_does_not_parse_is_422() {
         "{body}"
     );
 }
+
+/// Naming a real record as the original proves nothing about the upload, so
+/// the receipt must not call it a redaction.
+#[tokio::test]
+async fn an_unrelated_file_is_not_reported_as_a_redaction() {
+    let h = common::boot().await;
+    let original = upload(
+        h,
+        Part::text(format!("genuine record {}", uuid::Uuid::new_v4())),
+    )
+    .await;
+    assert_eq!(original.status(), 201);
+    let original: Value = original.json().await.expect("JSON");
+    let original_hash = original["content_hash"].as_str().expect("hash").to_owned();
+
+    let claimed = h
+        .client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(
+            Form::new()
+                .part(
+                    "file",
+                    Part::text(format!("something else {}", uuid::Uuid::new_v4())),
+                )
+                .text("original_hash", original_hash.clone()),
+        )
+        .send()
+        .await
+        .expect("POST /ingest/files");
+    assert_eq!(claimed.status(), 201);
+    let claimed: Value = claimed.json().await.expect("JSON");
+    let hash = claimed["content_hash"].as_str().expect("hash");
+    let receipt: Value = common::get_with_key(
+        &h.client,
+        &common::url(h, &format!("/ingest/records/hash/{hash}/verify")),
+        &h.api_key,
+    )
+    .await
+    .json()
+    .await
+    .expect("JSON");
+    assert_eq!(receipt["is_redacted"], false, "{receipt}");
+    assert_eq!(receipt["original_hash"], original_hash);
+    assert_eq!(receipt["original_hash_verified"], false, "{receipt}");
+}

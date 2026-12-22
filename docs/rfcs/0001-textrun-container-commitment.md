@@ -186,9 +186,14 @@ is reused rather than reimplemented.
 internal whitespace structure, so **the whole string's content is one word**.
 
 Its destruction token cannot be `REDACTED_WORD_TOKEN` — that is not valid hex.
-Redacting a hex-string word replaces its content with a run of ASCII `0` of the
-**same length**, which is valid hex, length-preserving (no reflow), and
-unambiguously destroyed.
+Redacting a hex-string word replaces its content with 16 ASCII `0` digits, which
+is valid hex and unambiguously destroyed. The length is fixed so that it does not
+show how long the hidden text was (ADR-0034).
+
+> **Amended 2026-12-22.** The run used to copy the original length, which
+> contradicted ADR-0034. Only the producer changed: a verifier accepts any
+> non-empty run of `0`, and the skeleton leaf never covered a word's length, so
+> artifacts issued before the change still verify.
 
 ### Segment ordering and keying
 

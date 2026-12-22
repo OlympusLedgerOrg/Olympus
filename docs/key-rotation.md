@@ -110,6 +110,37 @@ restart, so coordinate with anyone holding the old key. The comparison is consta
 key is never persisted, so no database or keychain step exists. ADR-0036 signed-request
 enforcement is a separate factor and is unaffected.
 
+## Recovering a lost or expired admin key
+
+The first operator's API key expires 90 days after setup unless it is replaced. Replace it while it
+still works: `POST /admin/users/{user_id}/keys` mints another admin key, and wherever signed admin
+requests are required (always in production) that call needs an
+[ADR-0036](adr/ADR-0036-network-security-and-request-envelopes.md) envelope. `POST /auth/keys` and
+`POST /auth/reissue-key` never grant `admin`.
+
+If the admin API key has expired or is lost, or the operator signing key bound to it is lost, use
+the break-glass route. It needs two secrets: `OLYMPUS_ADMIN_KEY` and the password of an account
+whose role is `admin`. Neither is enough alone.
+
+```bash
+# recover.json: {"email":"you@example.org","password":"your account password"}
+curl -sS -X POST http://127.0.0.1:3737/auth/recovery/admin-key \
+  -H "x-admin-key: $OLYMPUS_ADMIN_KEY" -H 'content-type: application/json' \
+  -d @recover.json
+```
+
+1. Save `api_key` from the response; it is shown once and expires after 90 days. Delete
+   `recover.json`.
+2. Generate a **new** Ed25519 key and enroll it with the recovered API key at
+   `POST /key/operator/enroll`. A public key that was enrolled before is refused with `409`. Until
+   this step is done, the recovered key cannot make a signed admin request.
+3. If the old key was lost rather than expired, revoke it: recovery leaves existing keys alone, so
+   it stays valid until you do. With the recovered key, find its ID at `GET /auth/keys` and call
+   `DELETE /auth/keys/{key_id}`. Neither call needs a signed request.
+
+Recovery cannot help if the admin account's password is also lost, or if no account has the `admin`
+role: production has no other route for either case.
+
 ## Avoid rotating `OLYMPUS_REDACTION_BLIND_SECRET`
 
 This value is a deterministic salt, not a signing key: the per-object redaction blinding (BLAKE3 hiding leaves, ADR-0048; Pedersen commitments are retired) for

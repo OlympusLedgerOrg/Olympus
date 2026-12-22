@@ -9,8 +9,10 @@ EMBEDDED_POSTGRES_TESTS=(
     smt_pg_backend
     checkpoint_v6_producer
     federation_equivocation
+    federation_cosign_api
     trust_transitions
     restricted_role_ingest
+    admin_key_recovery
     db_init_embedded
 )
 readonly EMBEDDED_POSTGRES_TESTS

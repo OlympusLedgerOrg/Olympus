@@ -59,6 +59,11 @@ the contract OOXML and modern PDF already satisfy.
 | **modern PDF (xref-stream)** | **unchanged** — already rebuilds with a `null` object body (ADR-0028) | ✅ |
 | **OOXML** | **strip / empty** the redacted part's payload in the canonical Stored-ZIP re-emit (entry name survives, payload → 0 bytes) | ✅ (0 bytes reveals nothing about original size) |
 
+The word formats added later follow the same rule: a hidden `pdf-textrun` word
+becomes `REDACTED`, or 16 `0` digits inside a hex string (RFC-0001, amended
+2026-12-22; the run used to copy the word's length), and a hidden `xml-word` word
+becomes one constant token (RFC-0002).
+
 For structured formats the "fixed token" is the format's own null, not five
 spaces: PDF → the `null` object token; OOXML → an emptied entry. Never attempt an
 in-place byte fill of a compressed/offset-indexed container.

@@ -36,9 +36,13 @@ jobs:
               github.rest.pulls.listReviews,
               { owner, repo, pull_number, per_page: 100 }
             );
+            // Anyone with a GitHub account can submit an approving review on a
+            // public repository, so count only people who belong to this one.
+            const insiders = ["OWNER", "MEMBER", "COLLABORATOR"];
             const latestByUser = new Map();
             for (const review of reviews) {
               if (review.user?.type !== "User") continue;
+              if (!insiders.includes(review.author_association)) continue;
               if (!["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)) continue;
               const previous = latestByUser.get(review.user.login);
               if (!previous || review.id > previous.id) {
@@ -50,5 +54,5 @@ jobs:
               (review) => review.state === "APPROVED" && review.commit_id === headSha
             );
             if (!approved) {
-              core.setFailed("Dependabot PR requires a current-head human approval with no later superseding review.");
+              core.setFailed("Dependabot PR requires a current-head approval from a repository member with no later superseding review.");
             }

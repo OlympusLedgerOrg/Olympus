@@ -3,11 +3,23 @@
  * boundary that the naive `String.fromCharCode(...all)` would blow up on.
  */
 import { describe, expect, it } from "vitest";
-import { bytesToBase64, base64ToBytes } from "./bytes";
+import { bytesToBase64, base64ToBytes, utf8 } from "./bytes";
 
 function roundTrip(bytes: Uint8Array) {
   return base64ToBytes(bytesToBase64(bytes));
 }
+
+describe("utf8", () => {
+  it("encodes text, including paired surrogates", () => {
+    expect(Array.from(utf8("é😀"))).toEqual([0xc3, 0xa9, 0xf0, 0x9f, 0x98, 0x80]);
+  });
+
+  it("refuses a lone surrogate, which TextEncoder would write as U+FFFD", () => {
+    for (const text of ["\ud800", "a\udc00b", "\ud83d"]) {
+      expect(() => utf8(text)).toThrow(/lone surrogate/);
+    }
+  });
+});
 
 describe("bytes base64", () => {
   it("round-trips an empty buffer", () => {

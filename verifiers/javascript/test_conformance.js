@@ -428,6 +428,18 @@ function testSmtNegatives(vectors) {
     p.shardId = `${p.shardId}x`;
     assert(verifySmtInclusion(p, pinnedExist) === false, "tampered shard_id must fail");
   }
+  // Text with a lone surrogate has no UTF-8 form. `TextEncoder` would write it
+  // as U+FFFD, so it would share a leaf with a different string.
+  for (const field of ["shardId", "parserId", "canonicalParserVersion", "modelHash"]) {
+    const p = { ...buildInclusionProof(baseExist), [field]: "\ud800" };
+    let reason = "accepted";
+    try {
+      verifySmtInclusion(p, pinnedExist);
+    } catch (error) {
+      reason = error.message;
+    }
+    assert(/lone surrogate/.test(reason), `${field}: ${reason}`);
+  }
   // 3) empty parser_id
   {
     const p = buildInclusionProof(baseExist);

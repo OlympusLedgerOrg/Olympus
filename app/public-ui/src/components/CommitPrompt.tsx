@@ -57,7 +57,7 @@ export default function CommitPrompt({
             marginBottom: "0.3rem",
           }}
         >
-          ORIGINAL_HASH (optional — link as redaction)
+          ORIGINAL_HASH (optional — claim this is a redaction of it)
         </label>
         <input
           type="text"
@@ -88,7 +88,7 @@ export default function CommitPrompt({
               letterSpacing: "0.08em",
             }}
           >
-            REDACTION_MODE — this file will be linked as a redacted version of the original
+            REDACTION_MODE — recorded as your claim; the server does not compare the two files
           </div>
         )}
       </div>

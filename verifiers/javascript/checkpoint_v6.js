@@ -26,8 +26,8 @@
 const { blake3 } = require("@noble/hashes/blake3.js");
 const { slh_dsa_sha2_256s } = require("@noble/post-quantum/slh-dsa.js");
 const tree = require("./snapshot_tree.js");
+const { utf8 } = require("./utf8.js");
 
-const utf8 = (s) => new TextEncoder().encode(s);
 const TRANSITION_DOMAIN_V2 = utf8("OLY:SNAPSHOT:PERSIST:V2");
 const SMT_ROOT_DOMAIN_V2 = utf8("OLY:SMT:ROOT:V2");
 const ANCHOR_DOMAIN_V3 = utf8("OLY:CHECKPOINT_ANCHOR:V3");

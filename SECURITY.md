@@ -261,6 +261,14 @@ The legacy password-based `POST /auth/reissue-key` endpoint remains available
 for users who know their current password. It is also scope-capped and does not
 reset passwords or revoke existing keys.
 
+None of these routes grants `admin`. An administrator whose key expired or was
+lost uses `POST /auth/recovery/admin-key`, which requires both
+`OLYMPUS_ADMIN_KEY` (in `x-admin-key`) and the password of an account whose
+current role is `admin`. It is exempt from the ADR-0036 signed-request gate,
+because its caller has lost the identity that would sign, but the key it issues
+is not: it must be enrolled before it can make a signed admin request. See the
+[runbook](docs/key-rotation.md#recovering-a-lost-or-expired-admin-key).
+
 ### Request Size Limits
 
 Deploy Olympus behind a reverse proxy (nginx, HAProxy, AWS ALB) configured with:

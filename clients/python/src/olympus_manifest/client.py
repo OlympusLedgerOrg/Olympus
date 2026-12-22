@@ -12,8 +12,10 @@ olympus-manifest[http]``).
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from typing import Iterator
+from urllib.parse import urlsplit
 
 from blake3 import blake3
 
@@ -65,12 +67,32 @@ def scan(root: str, shard: str = "files", shard_from_subdir: bool = False) -> di
     }
 
 
+def _is_loopback(server: str) -> bool:
+    """True when ``server`` is this machine."""
+    try:
+        host = urlsplit(server).hostname or ""
+    except ValueError:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class OlympusClient:
     """Thin HTTP client for committing manifests and pulling ledger proofs."""
 
     def __init__(self, server: str, api_key: str | None = None):
         self.server = server.rstrip("/")
         self.api_key = api_key
+        # ``requests`` sends loopback requests to a configured system proxy,
+        # which would hand the API key and the manifest for a local node to it.
+        # ``None`` overrides the environment for that scheme.
+        self._options: dict = {"timeout": 60}
+        if _is_loopback(self.server):
+            self._options["proxies"] = {"http": None, "https": None, "all": None}
 
     def _requests(self):
         try:
@@ -96,7 +118,7 @@ class OlympusClient:
             files={"file": (f"{manifest['dataset_id']}.manifest.json", data, "application/json")},
             data={"shard_id": shard, "record_id": record_id},
             headers=headers,
-            timeout=60,
+            **self._options,
         )
         resp.raise_for_status()
         return resp.json()
@@ -109,7 +131,8 @@ class OlympusClient:
         """
         requests = self._requests()
         resp = requests.get(
-            f"{self.server}/ingest/records/hash/{content_hash}/inclusion", timeout=60
+            f"{self.server}/ingest/records/hash/{content_hash}/inclusion",
+            **self._options,
         )
         resp.raise_for_status()
         return resp.json()

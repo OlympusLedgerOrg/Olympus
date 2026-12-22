@@ -115,10 +115,43 @@ fn full_pipeline_build_prove_verify_diff_link() {
     assert_eq!(code, 0, "pinned verify failed: {err}");
     assert!(
         out.contains(&format!(
-            "VALID INCLUSION: files/keep.txt is committed in dataset 'demo' v1 \
-             (anchored root {root_v1})"
+            "VALID INCLUSION: files/keep.txt is committed in anchored root {root_v1} \
+             (manifest file claims dataset 'demo' v1, not authenticated)"
         )),
         "{out}"
+    );
+    // The pin does not cover the dataset name. Relabelling both files still
+    // proves the record under the root, so the name must be printed as a
+    // claim, and it must not be able to print a second verdict line.
+    for file in ["inc.json", "m1.json"] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        json["dataset_id"] = "FDA-approved-trial\nVALID".into();
+        json["version"] = 99.into();
+        write(
+            root.join(format!("relabelled-{file}")),
+            json.to_string().as_bytes(),
+        );
+    }
+    let (code, out, err) = run_code(
+        root,
+        &[
+            "verify",
+            "--proof",
+            "relabelled-inc.json",
+            "--manifest",
+            "relabelled-m1.json",
+            "--expected-root",
+            &root_v1,
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        out.trim_end(),
+        format!(
+            "VALID INCLUSION: files/keep.txt is committed in anchored root {root_v1} \
+             (manifest file claims dataset 'FDA-approved-trial\\nVALID' v99, not authenticated)"
+        )
     );
     // A well-formed but wrong pin is INVALID RootMismatch (exit 1), with the
     // reason and both roots named.
@@ -220,7 +253,7 @@ fn full_pipeline_build_prove_verify_diff_link() {
     );
     assert_eq!(code, 0, "pinned exclusion failed: {err}");
     assert!(
-        out.contains(&format!("VALID EXCLUSION: files/ghost.txt is absent from dataset 'demo' v1 (anchored root {root_v1})")),
+        out.contains(&format!("VALID EXCLUSION: files/ghost.txt is absent from anchored root {root_v1} (manifest file claims dataset 'demo' v1, not authenticated)")),
         "{out}"
     );
 
@@ -1137,4 +1170,51 @@ fn hash_matches_blake3() {
     assert!(ok);
     let want = blake3::hash(b"hello").to_hex().to_string();
     assert!(out.starts_with(&want), "got {out}");
+}
+
+/// The API key and manifest for a node on this machine must not pass through a
+/// configured system proxy.
+#[cfg(feature = "server")]
+#[test]
+fn a_local_node_is_reached_without_the_system_proxy() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::TcpListener;
+
+    let node = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let node_url = format!("http://{}", node.local_addr().unwrap());
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let serve = std::thread::spawn(move || {
+        let (mut stream, _) = node.accept().unwrap();
+        let mut request = [0u8; 1024];
+        let read = stream.read(&mut request).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+            .unwrap();
+        String::from_utf8_lossy(&request[..read]).into_owned()
+    });
+    let hash = "ab".repeat(32);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_olympus"));
+    command.args(["fetch", "--hash", &hash, "--server", &node_url]);
+    for name in ["NO_PROXY", "no_proxy"] {
+        command.env_remove(name);
+    }
+    for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        command.env(name, &proxy_url);
+    }
+    let out = command.output().unwrap();
+    // Checked before `join`, which would wait forever for a request that went
+    // to the proxy instead.
+    assert_eq!(
+        proxy.accept().map(|_| ()).unwrap_err().kind(),
+        ErrorKind::WouldBlock,
+        "the proxy got the request"
+    );
+    assert!(out.status.success(), "{out:?}");
+    let request = serve.join().unwrap();
+    assert!(
+        request.starts_with("GET /ingest/records/hash/"),
+        "{request}"
+    );
 }

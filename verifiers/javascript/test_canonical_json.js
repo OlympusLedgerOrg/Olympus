@@ -481,6 +481,35 @@ function testStrictRejection() {
 }
 
 // ---------------------------------------------------------------------------
+// Unicode version
+// ---------------------------------------------------------------------------
+
+/**
+ * The Rust encoder pins Unicode 17, this one uses the runtime's version. Each
+ * `nfc` is what the Rust encoder emits, so both strings match only on a
+ * Unicode 17 runtime. On any other one a mismatch is the documented limit (see
+ * `canonicalJsonEncode`), and finding none means these strings stopped telling
+ * the versions apart.
+ */
+function testUnicodeVersion() {
+  const version = process.versions.unicode;
+  const pinned = Number.parseInt(version, 10) === 17;
+  const differing = [
+    ["a\u1add\u0301", "\u00e1\u1add", "U+1ADD, a combining mark from Unicode 17 on"],
+    ["a\u05c8\u0301", "a\u05c8\u0301", "U+05C8, unassigned until Unicode 18"],
+  ].filter(([text, nfc]) => canonicalJsonEncode(text) !== JSON.stringify(nfc));
+  if ((differing.length === 0) !== pinned) {
+    const labels = differing.map(([, , label]) => label).join("; ") || "none";
+    throw new Error(`Unicode ${version} runtime, strings that differ from Rust: ${labels}`);
+  }
+  console.log(
+    pinned
+      ? "  ✓ runtime normalizes with the pinned Unicode version"
+      : `  ✓ Unicode ${version} runtime differs from the pinned 17, as documented`,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Run all tests
 // ---------------------------------------------------------------------------
 
@@ -490,6 +519,7 @@ function run() {
   testFloatRejection();
   testStrictRejection();
   testCanonicalJsonRoundTrip();
+  testUnicodeVersion();
   console.log("\n✓ All canonical JSON conformance tests passed!");
 }
 
