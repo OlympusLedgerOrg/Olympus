@@ -154,7 +154,8 @@ def reachable_cargo_packages(metadata, root_name):
 
 def fetch_notice(url):
     """Download a notice, retrying connection failures and server errors only."""
-    for attempt in range(1, 4):
+    attempt = 1
+    while True:
         try:
             with urllib.request.urlopen(url, timeout=30) as response:
                 if response.geturl() != url:
@@ -165,6 +166,7 @@ def fetch_notice(url):
             if attempt == 3 or client_error:
                 raise
             time.sleep(attempt)
+            attempt += 1
 
 
 def pinned_notice(source, cache):
