@@ -353,11 +353,13 @@ fn import_pins_refuses_an_output_the_cli_could_not_read_back() {
             "--compatibility-import".as_ref(),
         ],
     );
-    assert_eq!(run.status.code(), Some(2), "{run:?}");
-    let stderr = String::from_utf8_lossy(&run.stderr);
+    // Refused before writing: a file over the cap unsigned is over it with
+    // its approvals too.
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
-        stderr.contains("olympus-trust reads; nothing was written"),
-        "refusal must name the size cap: {stderr}"
+        stdout.contains("olympus-trust reads; nothing was written"),
+        "refusal must name the size cap: {stdout}"
     );
     assert!(!out.exists(), "an oversized output is never created");
 }
@@ -408,6 +410,38 @@ fn near_cap_genesis(dir: &Path) -> (std::path::PathBuf, usize) {
         "the padded file must stay readable ({size})"
     );
     (write_file(dir, &file), size)
+}
+
+#[test]
+fn import_pins_refuses_a_genesis_that_could_not_hold_its_approvals() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Readable unsigned, but its two required approvals (~60 KB each)
+    // would take it past the cap, so the last signer could never write it.
+    let (template, size) = near_cap_genesis(dir.path());
+    assert!(size + 2 * 59_584 > MAX_FILE_BYTES);
+    let pins = credential_pin_file(dir.path(), [7; TRUST_PQ_PUBLIC_KEY_LEN]);
+    let out = dir.path().join("imported.json");
+
+    let run = olympus_trust_in(
+        Some("test"),
+        &[
+            "import-pins".as_ref(),
+            "--template".as_ref(),
+            template.as_os_str(),
+            "--credential-pins".as_ref(),
+            pins.as_os_str(),
+            "--out".as_ref(),
+            out.as_os_str(),
+            "--compatibility-import".as_ref(),
+        ],
+    );
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("REFUSED: with its 2 required approvals"),
+        "refusal must name the approvals: {stdout}"
+    );
+    assert!(!out.exists(), "nothing is written");
 }
 
 #[test]

@@ -393,6 +393,35 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
     })
 }
 
+/// The bytes `write_new` writes for `file`.
+fn to_json(file: &TrustTransitionFileV2) -> Result<Vec<u8>, String> {
+    serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
+        .map_err(|e| e.to_string())
+}
+
+/// The size `file` would have once it carries its genesis policy's
+/// threshold of approvals, or `None` without a genesis policy. Each stand-in
+/// approval is a policy signer with a zero signature of the real length.
+/// Signers and signatures have fixed lengths and are hex-encoded, so the
+/// size does not depend on which signers approve or on the signature bytes.
+fn size_at_threshold(file: &TrustTransitionFileV2) -> Result<Option<(u16, usize)>, String> {
+    use olympus_crypto::trust_list::{TrustApprovalV2, TRUST_PQ_SIGNATURE_LEN};
+    let Some(policy) = &file.genesis_approval_policy else {
+        return Ok(None);
+    };
+    let mut full = file.clone();
+    full.approvals = policy
+        .signers
+        .iter()
+        .take(usize::from(policy.threshold))
+        .map(|signer| TrustApprovalV2 {
+            signer: signer.clone(),
+            signature: vec![0; TRUST_PQ_SIGNATURE_LEN],
+        })
+        .collect();
+    Ok(Some((policy.threshold, to_json(&full)?.len())))
+}
+
 /// Write `file` to `out`, never replacing an existing file. Used by `sign`
 /// and `import-pins`.
 ///
@@ -400,6 +429,8 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
 ///   created, because `inspect`, `sign`, `verify` and `init-genesis` could
 ///   not read it back. Each approval adds about 60 KB, so a file near the
 ///   cap may refuse a later `sign`; that refusal also creates nothing.
+///   `import-pins` refuses earlier, before writing, if the genesis could not
+///   hold its policy's threshold of approvals under the cap.
 /// * The complete file is written and synced inside a private staging
 ///   directory, `.olympus-trust.<16 hex>/` next to `out` (mode `0700`, file
 ///   `0600` on Unix), then published with `hard_link`, which fails if `out`
@@ -410,7 +441,8 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
 ///   fails and removes nothing.
 /// * Where the directory takes the staging file but not the link (a
 ///   filesystem without hard links), it falls back to `create_new` on
-///   `out` itself: still never a replacement, but the file is visible while
+///   `out` itself (mode `0600` on Unix, as on the hard-link path): still
+///   never a replacement, but the file is visible while
 ///   it is written, and a failed write leaves it in place and names it:
 ///   std has no atomic check-and-unlink, so removing it could delete a file
 ///   another process put there.
@@ -423,8 +455,7 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
 /// a published `out` that is not the file this call wrote (device and
 /// inode) is reported as an error and left in place, never removed.
 fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
-    let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
-        .map_err(|e| e.to_string())?;
+    let json = to_json(file)?;
     if json.len() as u64 > MAX_FILE_BYTES {
         return Err(format!(
             "the output would be {} bytes, more than the {MAX_FILE_BYTES} bytes \
@@ -547,11 +578,12 @@ fn same_file(_handle: &std::fs::File, _out: &Path) -> bool {
 /// refuses an existing `out`, but the file is visible while it is written,
 /// so a failed write leaves a partial file, which is reported, not removed.
 fn write_new_direct(out: &Path, json: &[u8], exists: &dyn Fn() -> String) -> Result<(), String> {
-    let mut handle = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(out)
-    {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Same mode as the staged file the hard-link path publishes.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut handle = match options.open(out) {
         Ok(handle) => handle,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(exists()),
         Err(e) => return Err(format!("{}: {e}; nothing was written", out.display())),
@@ -681,6 +713,19 @@ fn import_pins(args: &Args) -> Result<ExitCode, String> {
                 pin.cosign_credential_types.join(","),
                 pin.source.variable()
             );
+        }
+    }
+    // Refuse here, not at the last signer: a file that is readable now but
+    // cannot hold its threshold of approvals under the cap could never
+    // reach `init-genesis`.
+    if let Some((threshold, size)) = size_at_threshold(&imported.file)? {
+        if size as u64 > MAX_FILE_BYTES {
+            println!(
+                "REFUSED: with its {threshold} required approvals the genesis file \
+                 would be {size} bytes, more than the {MAX_FILE_BYTES} bytes \
+                 olympus-trust reads; nothing was written"
+            );
+            return Ok(ExitCode::from(1));
         }
     }
     write_new(out, &imported.file)?;
@@ -830,6 +875,14 @@ mod tests {
         let out = dir.path().join("genesis.json");
         publish(&out, b"ours", NONCE, inspect).expect("publishes");
         assert_eq!(entries(dir.path()), ["genesis.json"]);
+        // The fallback creates `out` itself, with the same mode.
+        let direct = dir.path().join("direct.json");
+        publish(&direct, b"ours", NONCE, no_links).expect("fallback publishes");
+        let mode = std::fs::metadata(&direct)
+            .expect("stat")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
