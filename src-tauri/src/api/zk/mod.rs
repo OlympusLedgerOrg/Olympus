@@ -24,8 +24,8 @@
 //!
 //! Step 4 holds for a JSON record because `/ingest/files` commits the
 //! canonical form of an upload declared JSON, so its `value_hash` is
-//! `BLAKE3(canonical bytes)`. Verified redaction uploads (those whose
-//! `original_hash` resolves to a committed record in the shard) are exempt:
+//! `BLAKE3(canonical bytes)`. Uploads that claim to be redactions (those
+//! whose `original_hash` resolves to a committed record in the shard) are exempt:
 //! they commit their bytes as produced, so a
 //! matching canonicalization receipt is not guaranteed for a redacted record.
 

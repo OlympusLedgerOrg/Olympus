@@ -77,7 +77,11 @@ export interface RecordReceipt {
   snapshot_index: number | null;
   snapshot_size: number | null;
   evidence: string;
+  /** The record the uploader says this file redacts. A claim, not a check. */
   original_hash?: string;
+  /** Present with `original_hash`; always `false`, because ingest compares nothing. */
+  original_hash_verified?: boolean;
+  /** Whether the node verified a redaction. No ingest path does, so always `false`. */
   is_redacted: boolean;
 }
 
