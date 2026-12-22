@@ -400,16 +400,28 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
 ///   created, because `inspect`, `sign`, `verify` and `init-genesis` could
 ///   not read it back. Each approval adds about 60 KB, so a file near the
 ///   cap may refuse a later `sign`; that refusal also creates nothing.
-/// * The complete file is written and synced under a short fresh random
-///   name in the same directory, then published with `hard_link`, which
-///   fails if `out` exists. So `out` only ever appears whole, and an
-///   existing file (even one created concurrently) is never touched.
+/// * The complete file is written and synced inside a private staging
+///   directory, `.olympus-trust.<16 hex>/` next to `out` (mode `0700`, file
+///   `0600` on Unix), then published with `hard_link`, which fails if `out`
+///   exists. So `out` only ever appears whole, and an existing file (even
+///   one created concurrently) is never touched.
+/// * Ownership is tracked: only a directory and file this call created are
+///   removed. If the staging directory's name is already taken, the call
+///   fails and removes nothing.
 /// * Where the directory takes the staging file but not the link (a
 ///   filesystem without hard links), it falls back to `create_new` on
 ///   `out` itself: still never a replacement, but the file is visible while
 ///   it is written, and a failed write leaves it in place and names it:
 ///   std has no atomic check-and-unlink, so removing it could delete a file
 ///   another process put there.
+///
+/// **Trust boundary: `out`'s directory must be writable only by the
+/// operator.** std works on paths, not directory handles, so a process
+/// that can write that directory can rename the staging directory or swap
+/// `out` between steps; the private modes and random name stop other
+/// users reaching the staging file, not a writer of the parent. On Unix,
+/// a published `out` that is not the file this call wrote (device and
+/// inode) is reported as an error and left in place, never removed.
 fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
         .map_err(|e| e.to_string())?;
@@ -420,52 +432,90 @@ fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
             json.len()
         ));
     }
-    publish(out, &json, |from, to| std::fs::hard_link(from, to))
+    let mut nonce = [0u8; 8];
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|e| format!("staging name randomness: {e}"))?;
+    publish(out, &json, nonce, |from, to| std::fs::hard_link(from, to))
 }
 
-/// The publication half of [`write_new`]. `link` is `std::fs::hard_link`
-/// except in tests, which inject a failing link to reach the fallback.
+/// The publication half of [`write_new`]. The nonce and `link` are
+/// parameters so tests can force a staging-name collision and a filesystem
+/// without hard links.
 fn publish(
     out: &Path,
     json: &[u8],
+    nonce: [u8; 8],
     link: fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
     let exists = || format!("{} already exists; refusing to replace it", out.display());
     if out.symlink_metadata().is_ok() {
         return Err(exists());
     }
-    let mut nonce = [0u8; 8];
-    rand::rngs::OsRng
-        .try_fill_bytes(&mut nonce)
-        .map_err(|e| format!("staging name randomness: {e}"))?;
+    let parent = match out.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     // A fixed short name, so an output name near the filesystem's limit
-    // still leaves room for its staging file.
-    let staging = out.with_file_name(format!(".olympus-trust.{}.tmp", hex::encode(nonce)));
-    // Creation is checked apart from writing: a staging path this call did
-    // not create (a nonce collision) is never removed.
-    let mut handle = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staging)
-        .map_err(|e| format!("{}: {e}; nothing was written", staging.display()))?;
-    let staged = std::io::Write::write_all(&mut handle, json).and_then(|()| handle.sync_all());
-    drop(handle);
-    if let Err(e) = staged {
-        let _ = std::fs::remove_file(&staging);
-        return Err(format!("{}: {e}; nothing was written", out.display()));
+    // still leaves room for it.
+    let staging_dir = parent.join(format!(".olympus-trust.{}", hex::encode(nonce)));
+    let mut dir_builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir_builder.mode(0o700);
     }
-    let linked = link(&staging, out);
-    // Our staging file is the only thing removed here: it has a fresh
-    // random name that nothing else uses.
-    let removed = std::fs::remove_file(&staging);
-    match linked {
+    // Ownership starts here: a name already taken is someone else's and is
+    // never removed.
+    dir_builder.create(&staging_dir).map_err(|e| {
+        format!(
+            "staging directory {}: {e}; nothing was written or removed",
+            staging_dir.display()
+        )
+    })?;
+    let staging = staging_dir.join("output.tmp");
+    let result = stage_and_link(out, json, &staging, link, &exists);
+    // Only this call's own staging file and directory are removed: the
+    // directory was created above, and the file inside it by this call.
+    let _ = std::fs::remove_file(&staging);
+    if let Err(e) = std::fs::remove_dir(&staging_dir) {
+        eprintln!(
+            "warning: staging directory {} was not removed: {e}",
+            staging_dir.display()
+        );
+    }
+    result
+}
+
+fn stage_and_link(
+    out: &Path,
+    json: &[u8],
+    staging: &Path,
+    link: fn(&Path, &Path) -> std::io::Result<()>,
+    exists: &dyn Fn() -> String,
+) -> Result<(), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut handle = options
+        .open(staging)
+        .map_err(|e| format!("{}: {e}; nothing was written", staging.display()))?;
+    std::io::Write::write_all(&mut handle, json)
+        .and_then(|()| handle.sync_all())
+        .map_err(|e| format!("{}: {e}; nothing was written", out.display()))?;
+    match link(staging, out) {
         Ok(()) => {
-            if let Err(e) = removed {
-                eprintln!(
-                    "warning: {} was written, but its staging file {} was not removed: {e}",
-                    out.display(),
-                    staging.display()
-                );
+            if !same_file(&handle, out) {
+                return Err(format!(
+                    "{} is not the file this call wrote: its directory changed during \
+                     the write; it was left in place, check it and the directory's \
+                     permissions",
+                    out.display()
+                ));
             }
             sync_parent(out);
             Ok(())
@@ -473,8 +523,24 @@ fn publish(
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists()),
         // The directory took the staging file but not the link: a
         // filesystem without hard links (FAT, exFAT, some network mounts).
-        Err(_) => write_new_direct(out, json, &exists),
+        Err(_) => write_new_direct(out, json, exists),
     }
+}
+
+/// Whether `out` is the file behind `handle` (device and inode). Only a
+/// check after the fact: a mismatch is reported, never acted on.
+#[cfg(unix)]
+fn same_file(handle: &std::fs::File, out: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (handle.metadata(), out.symlink_metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_handle: &std::fs::File, _out: &Path) -> bool {
+    true
 }
 
 /// Fallback for a filesystem without hard links. `create_new` still
@@ -668,6 +734,12 @@ mod tests {
     use super::publish;
     use std::path::Path;
 
+    const NONCE: [u8; 8] = [0x5a; 8];
+
+    fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::hard_link(from, to)
+    }
+
     fn no_links(_: &Path, _: &Path) -> std::io::Result<()> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -688,12 +760,12 @@ mod tests {
     fn without_hard_links_the_output_is_written_directly_and_never_replaced() {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("genesis.json");
-        publish(&out, b"first", no_links).expect("fallback publishes");
+        publish(&out, b"first", NONCE, no_links).expect("fallback publishes");
         assert_eq!(std::fs::read(&out).expect("read"), b"first");
         // Only the output: the staging file was removed.
         assert_eq!(entries(dir.path()), ["genesis.json"]);
 
-        let err = publish(&out, b"second", no_links).expect_err("existing output");
+        let err = publish(&out, b"second", NONCE, no_links).expect_err("existing output");
         assert!(err.contains("already exists"), "{err}");
         assert_eq!(std::fs::read(&out).expect("read"), b"first");
         assert_eq!(entries(dir.path()), ["genesis.json"]);
@@ -710,7 +782,7 @@ mod tests {
     fn the_fallback_never_replaces_a_file_created_during_the_call() {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("genesis.json");
-        let err = publish(&out, b"ours", others_file_appears_then_no_links)
+        let err = publish(&out, b"ours", NONCE, others_file_appears_then_no_links)
             .expect_err("a concurrently created output is refused");
         assert!(err.contains("already exists"), "{err}");
         assert_eq!(std::fs::read(&out).expect("read"), b"someone else's");
@@ -718,10 +790,53 @@ mod tests {
     }
 
     #[test]
+    fn a_taken_staging_name_fails_and_leaves_its_contents_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("genesis.json");
+        // Someone else's directory already holds this call's staging name,
+        // with a file where the staging file would go.
+        let taken = dir
+            .path()
+            .join(format!(".olympus-trust.{}", hex::encode(NONCE)));
+        std::fs::create_dir(&taken).expect("mkdir");
+        std::fs::write(taken.join("output.tmp"), b"not ours").expect("write");
+
+        let err = publish(&out, b"ours", NONCE, hard_link).expect_err("name taken");
+        assert!(err.contains("nothing was written or removed"), "{err}");
+        assert_eq!(
+            std::fs::read(taken.join("output.tmp")).expect("still there"),
+            b"not ours"
+        );
+        assert!(!out.exists(), "no output on a refused call");
+
+        // Control: a free name publishes, and leaves only the output.
+        std::fs::remove_dir_all(&taken).expect("clean");
+        publish(&out, b"ours", NONCE, hard_link).expect("publishes");
+        assert_eq!(std::fs::read(&out).expect("read"), b"ours");
+        assert_eq!(entries(dir.path()), ["genesis.json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_staging_directory_and_file_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        fn inspect(from: &Path, to: &Path) -> std::io::Result<()> {
+            let dir = from.parent().expect("staging dir");
+            assert_eq!(std::fs::metadata(dir)?.permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(from)?.permissions().mode() & 0o777, 0o600);
+            std::fs::hard_link(from, to)
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("genesis.json");
+        publish(&out, b"ours", NONCE, inspect).expect("publishes");
+        assert_eq!(entries(dir.path()), ["genesis.json"]);
+    }
+
+    #[test]
     fn with_hard_links_the_output_is_published_whole() {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("genesis.json");
-        publish(&out, b"whole", |from, to| std::fs::hard_link(from, to)).expect("publishes");
+        publish(&out, b"whole", NONCE, hard_link).expect("publishes");
         assert_eq!(std::fs::read(&out).expect("read"), b"whole");
         assert_eq!(entries(dir.path()), ["genesis.json"]);
     }

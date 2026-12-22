@@ -493,7 +493,11 @@ fn sign_refuses_an_output_past_the_cap_and_never_replaces_a_file() {
     let left: Vec<_> = std::fs::read_dir(&small)
         .expect("read dir")
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".olympus-trust.")
+        })
         .collect();
     assert!(left.is_empty(), "staging files left: {left:?}");
 }
