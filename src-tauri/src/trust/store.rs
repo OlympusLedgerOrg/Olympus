@@ -972,6 +972,57 @@ async fn load_accepted_chain_conn(
     Ok(AcceptedChain { links })
 }
 
+/// What [`validate_transition_offline`] established.
+#[derive(Debug, Clone)]
+pub struct OfflineValidation {
+    /// The candidate's recomputed snapshot digest.
+    pub digest: [u8; 32],
+    /// The policies or recovery key the approvals were counted against.
+    pub authorization: serde_json::Value,
+    /// The approval counts, as a staged candidate row would record them.
+    pub verification: serde_json::Value,
+}
+
+/// Run the staging validation ([`stage_candidate`]'s checks) without a
+/// database, treating `previous` as the accepted tip. For offline review
+/// (`olympus-trust verify`): it proves the file is a valid successor **of
+/// the snapshot the caller supplied**, not that that snapshot is this node's
+/// accepted tip. Acceptance re-validates against the real chain.
+pub fn validate_transition_offline(
+    previous: Option<&TrustListSnapshotV2>,
+    file: &TrustTransitionFileV2,
+    now: i64,
+    config: &TrustFreshnessConfig,
+    is_prod: bool,
+) -> Result<OfflineValidation, TrustTransitionError> {
+    let tip = match previous {
+        None => None,
+        Some(snapshot) => {
+            snapshot.validate(config.max_lifetime.seconds())?;
+            Some(AcceptedLink {
+                candidate_id: Uuid::nil(),
+                kind: if snapshot.sequence == 1 {
+                    TrustTransitionKind::Genesis
+                } else {
+                    TrustTransitionKind::Rotation
+                },
+                sequence: snapshot.sequence,
+                digest: snapshot_digest_v2(snapshot),
+                previous_digest: snapshot.previous_snapshot_digest,
+                activation_at: snapshot.activation_at,
+                snapshot: snapshot.clone(),
+                activated: false,
+            })
+        }
+    };
+    let validated = validate_transition(tip.as_ref(), file, now, config, is_prod)?;
+    Ok(OfflineValidation {
+        digest: validated.digest,
+        authorization: validated.authorization_json,
+        verification: validated.verification_json,
+    })
+}
+
 // ── Staging ───────────────────────────────────────────────────────────────
 
 /// Validate a signed transition file and persist it as one immutable Staged
