@@ -8,7 +8,7 @@ mod process_identity;
 // this module tree — unused on the lib target by construction.
 #[allow(unused_imports)]
 pub(crate) use embedded::confirm_and_disarm_embedded_postgres_reaper;
-pub use embedded::{init_embedded, pg_port, reap_embedded_pg, EmbeddedDb};
+pub use embedded::{init_embedded, open_existing_embedded, pg_port, reap_embedded_pg, EmbeddedDb};
 pub use external::connect_external;
 
 pub(crate) const MIGRATION_DATABASE_URL_ENV: &str = "OLYMPUS_DATABASE_MIGRATION_URL";
@@ -40,6 +40,8 @@ pub enum DbError {
     InstanceLocked(String),
     #[error("refused unsafe embedded PostgreSQL cleanup: {0}")]
     UnsafeProcessCleanup(String),
+    #[error("{0} holds no initialised PostgreSQL cluster")]
+    NoExistingCluster(String),
 }
 
 /// Return an operator-facing database failure description that cannot contain a
@@ -97,6 +99,9 @@ pub(crate) fn operator_safe_error(error: &DbError) -> String {
         }
         DbError::UnsafeProcessCleanup(_) => {
             "embedded PostgreSQL process cleanup was refused".to_owned()
+        }
+        DbError::NoExistingCluster(_) => {
+            "no initialised embedded PostgreSQL cluster exists".to_owned()
         }
     }
 }

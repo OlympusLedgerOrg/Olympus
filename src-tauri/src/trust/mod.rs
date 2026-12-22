@@ -29,25 +29,34 @@
 //!   while the process is running becomes Active on the next restart, not
 //!   mid-flight. That scheduler is a later PR.
 //!
+//! * **step 7 (genesis boundary)** — [`genesis::install_genesis`], run by
+//!   `olympus-trust init-genesis` against the embedded database. Importing
+//!   the legacy static pins as genesis material is a later PR.
 //! * **step 14 (offline half)** — [`offline`] and the `olympus-trust`
 //!   binary's `inspect`, `sign` and `verify`, which need no database.
 //!
-//! **Not implemented here** (later PRs): the database-side genesis, stage,
-//! accept and recovery commands (steps 7, 9, 14), consumer switchover onto the resolver (step 6),
+//! **Not implemented here** (later PRs): the database-side stage, accept
+//! and recovery commands (steps 9, 14), legacy pin import (step 7), consumer switchover onto the resolver (step 6),
 //! bootstrap-key removal after genesis (step 10), purpose-typed
 //! `ActiveSigners` + signer-activation records (step 13), and operational
 //! docs/exercises (steps 15–17).
 //!
-//! # Behavior until genesis exists
+//! # Behavior before and after genesis
 //!
-//! Because the genesis CLI has not landed, **no production database can
-//! contain an accepted genesis yet**, and startup reconciliation is a
-//! deliberate no-op in that state: it logs at `info` and changes nothing.
-//! Only once an accepted genesis exists does the snapshot chain become
-//! authoritative — from then on a reconciliation failure is fatal in
-//! production (`exit(2)`), like the other production startup gates.
+//! A database holds an accepted genesis only after an operator has run
+//! `olympus-trust init-genesis` against it. Until then, startup
+//! reconciliation is a deliberate no-op: it logs at `info` and changes
+//! nothing. Once an accepted genesis exists, the snapshot chain is
+//! authoritative for reconciliation and activation, and from then on a
+//! reconciliation failure is fatal in production (`exit(2)`), like the
+//! other production startup gates. Verification does not consult it yet:
+//! credentials and checkpoints still verify against the static
+//! `OLYMPUS_*_PQ_TRUSTED_KEYS` pins, or against this node's own loaded
+//! credential or checkpoint key when the key ID matches, until the consumer
+//! switchover (step 6).
 
 pub mod config;
+pub mod genesis;
 pub mod offline;
 pub mod reconcile;
 pub mod resolver;
