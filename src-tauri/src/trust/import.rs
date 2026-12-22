@@ -42,11 +42,13 @@
 //!
 //! ADR-0041 §8 also requires that compatibility import is explicitly
 //! enabled, warns prominently and is prohibited for the production ceremony.
-//! Those are the CLI's job (`olympus-trust import-pins`); an accepted
-//! genesis makes a second import useless because `init-genesis` refuses any
-//! node with an accepted chain. The production refusal is not origin
-//! provenance: an imported file is an ordinary V2 genesis file, and nothing
-//! at acceptance can tell it from one written by hand.
+//! Those are the job of the CLI command that calls this, added in a
+//! separate PR; until it lands, nothing calls [`import_pins`] outside
+//! tests. An accepted genesis makes a second import useless because
+//! `init-genesis` refuses any node with an accepted chain. A production
+//! refusal there would not be origin provenance: an imported file is an
+//! ordinary V2 genesis file, and nothing at acceptance can tell it from one
+//! written by hand.
 //!
 //! Importing does not move live trust. Until ADR-0041 step 6, verification
 //! still reads the pin variables, so an imported genesis governs only
