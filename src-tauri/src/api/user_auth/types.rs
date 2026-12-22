@@ -113,6 +113,12 @@ pub struct DeleteAccountRequest {
 }
 
 #[derive(Deserialize)]
+pub struct AdminKeyRecoveryRequest {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Deserialize)]
 pub struct RecoveryRequest {
     pub email: String,
 }

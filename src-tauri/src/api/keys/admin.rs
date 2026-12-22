@@ -16,7 +16,7 @@ use super::common::{db_err, err, ApiError, GenerateKeyRequest, GenerateKeyRespon
 
 // ── Helper: admin key guard ───────────────────────────────────────────────────
 
-pub(super) fn require_admin_key(headers: &axum::http::HeaderMap) -> Result<(), ApiError> {
+pub(crate) fn require_admin_key(headers: &axum::http::HeaderMap) -> Result<(), ApiError> {
     let admin_key = std::env::var("OLYMPUS_ADMIN_KEY").unwrap_or_default();
     if admin_key.is_empty() {
         return Err(err(

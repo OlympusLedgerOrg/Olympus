@@ -1,21 +1,28 @@
-//! Password-recovery route handlers: token issue + token consumption.
+//! Recovery route handlers: password-recovery token issue and consumption, and
+//! the break-glass admin key replacement.
 
 use std::collections::HashSet;
 
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    Json,
+};
 use uuid::Uuid;
 
+use crate::api::keys::require_admin_key;
 use crate::api::middleware::auth::{blake3_key_hash, RegistrationRateLimit};
 use crate::state::AppState;
 
-use super::crypto::{check_password_len, hash_password};
+use super::crypto::{check_password_len, dummy_hash_ref, hash_password, verify_password};
+use super::handlers::FIRST_OPERATOR_SCOPES;
 use super::helpers::{
     active_scopes_for_user, db_err, err, insert_api_key, naive_utc, normalize_email,
     validate_scopes, ApiError,
 };
 use super::types::{
-    default_expiry, parse_expires, KeyCreateResponse, RecoveryCompleteRequest, RecoveryRequest,
-    RecoveryRequestResponse, RecoveryTokenRow, UserRow,
+    default_expiry, parse_expires, AdminKeyRecoveryRequest, KeyCreateResponse,
+    RecoveryCompleteRequest, RecoveryRequest, RecoveryRequestResponse, RecoveryTokenRow, UserRow,
 };
 
 /// POST /auth/recovery/request — issue a single-use password-recovery token.
@@ -221,6 +228,91 @@ pub(super) async fn complete_recovery(
             api_key: raw,
             key_id,
             name: "recovered".to_owned(),
+            scopes,
+            expires_at: crate::time_compat::secs_z(expires),
+        }),
+    ))
+}
+
+/// POST /auth/recovery/admin-key — break-glass replacement for an admin key.
+///
+/// The way back for an administrator whose API key expired or was lost, or
+/// whose operator signing key was lost. In production every other route to an
+/// admin key needs an ADR-0036 signed request, and that needs a live admin key
+/// bound to a signing key the operator still holds.
+///
+/// This route is therefore exempt from the signed-request gate, like operator
+/// enrollment, and demands two independent secrets instead: the node's
+/// `OLYMPUS_ADMIN_KEY` in `x-admin-key`, and the password of an account whose
+/// current role is `admin`. Neither is enough alone. It cannot promote an
+/// account or reset a password.
+///
+/// The new key does not bypass the gate either: it must be enrolled at
+/// `POST /key/operator/enroll` before it can sign an admin mutation. Existing
+/// keys are left alone; the recovered administrator can revoke them.
+pub(super) async fn recover_admin_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    _rl: RegistrationRateLimit,
+    Json(body): Json<AdminKeyRecoveryRequest>,
+) -> Result<(StatusCode, Json<KeyCreateResponse>), ApiError> {
+    // First, so a caller without the operator secret learns nothing about any
+    // password and cannot spend a scrypt evaluation.
+    require_admin_key(&headers)?;
+    let pool = state
+        .pool
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
+
+    let user_opt = sqlx::query_as::<_, UserRow>(
+        "SELECT id::uuid, email, password_hash, created_at FROM users WHERE email = $1",
+    )
+    .bind(normalize_email(&body.email))
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    let stored = user_opt
+        .as_ref()
+        .map(|u| u.password_hash.as_str())
+        .unwrap_or_else(|| dummy_hash_ref());
+    let password_ok = verify_password(&body.password, stored);
+    let Some(user) = user_opt.filter(|_| password_ok) else {
+        tracing::warn!("admin key recovery refused: wrong email or password");
+        return Err(err(StatusCode::UNAUTHORIZED, "Invalid email or password."));
+    };
+
+    let scopes: Vec<String> = FIRST_OPERATOR_SCOPES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let expires = parse_expires(&default_expiry())?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    // Lock the row so a concurrent demotion cannot land between this check and
+    // the insert and leave an `admin` scope on a demoted account's key.
+    let role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM users WHERE id = $1::text FOR UPDATE")
+            .bind(user.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    if role.as_deref() != Some("admin") {
+        tracing::warn!(user_id = %user.id, "admin key recovery refused: not an administrator");
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "This account is not an administrator.",
+        ));
+    }
+    let name = "admin-recovery";
+    let (raw, key_id) = insert_api_key(&mut *tx, user.id, name, &scopes, expires).await?;
+    tx.commit().await.map_err(db_err)?;
+    tracing::warn!(user_id = %user.id, key_id = %key_id, "admin key recovery issued a new admin key");
+
+    Ok((
+        StatusCode::CREATED,
+        Json(KeyCreateResponse {
+            api_key: raw,
+            key_id,
+            name: name.to_owned(),
             scopes,
             expires_at: crate::time_compat::secs_z(expires),
         }),

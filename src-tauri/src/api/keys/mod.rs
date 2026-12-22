@@ -45,6 +45,7 @@ use crate::api::admin_routes::{
 };
 use crate::state::AppState;
 
+pub(crate) use admin::require_admin_key;
 use admin::{admin_generate_key, admin_reload_keys};
 #[cfg(feature = "dev-signing-route")]
 use signing::dev_generate_signing_key;
