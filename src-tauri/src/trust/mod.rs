@@ -51,7 +51,9 @@
 //! reconciliation failure is fatal in production (`exit(2)`), like the
 //! other production startup gates. Verification does not consult it yet:
 //! credentials and checkpoints still verify against the static
-//! `OLYMPUS_*_PQ_TRUSTED_KEYS` pins until the consumer switchover (step 6).
+//! `OLYMPUS_*_PQ_TRUSTED_KEYS` pins, or against this node's own loaded
+//! credential or checkpoint key when the key ID matches, until the consumer
+//! switchover (step 6).
 
 pub mod config;
 pub mod genesis;
