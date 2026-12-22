@@ -25,8 +25,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 
 /// The administrator `common::boot` provisions.
-const ADMIN_EMAIL: &str = "harness-operator@example.test";
-const ADMIN_PW: &str = "test-only-strong-passphrase";
+const ADMIN_EMAIL: &str = common::HARNESS_ADMIN_EMAIL;
 const ROUTE: &str = "/auth/recovery/admin-key";
 
 /// Boot, then turn the gate on. The harness provisions its administrator
@@ -106,6 +105,7 @@ fn signed_body(
 #[tokio::test]
 async fn an_expired_admin_key_is_recoverable_with_the_signed_gate_on() {
     let (h, pool) = boot_gated().await;
+    let admin_pw = common::harness_admin_password();
     sqlx::query(
         "UPDATE api_keys SET expires_at = NOW() - INTERVAL '1 day'
           WHERE revoked_at IS NULL AND jsonb_exists(scopes::jsonb, 'admin')",
@@ -133,7 +133,7 @@ async fn an_expired_admin_key_is_recoverable_with_the_signed_gate_on() {
         (400, &json!("SIGNED_REQUEST_REJECTED"))
     );
 
-    let (status, body) = json_of(recover(h, Some(&h.admin_key), ADMIN_EMAIL, ADMIN_PW).await).await;
+    let (status, body) = json_of(recover(h, Some(&h.admin_key), ADMIN_EMAIL, admin_pw).await).await;
     assert_eq!(status, 201, "{body}");
     let key = body["api_key"].as_str().expect("api_key").to_owned();
     let key_id = body["key_id"].as_str().expect("key_id").to_owned();
@@ -186,7 +186,7 @@ async fn an_expired_admin_key_is_recoverable_with_the_signed_gate_on() {
 
     // A *lost* key is still live in the database, so recovery must not depend
     // on there being no live admin key: that key is live right now.
-    let again = recover(h, Some(&h.admin_key), ADMIN_EMAIL, ADMIN_PW).await;
+    let again = recover(h, Some(&h.admin_key), ADMIN_EMAIL, admin_pw).await;
     assert_eq!(
         again.status(),
         201,
@@ -201,6 +201,8 @@ async fn admin_key_recovery_needs_both_secrets_and_an_admin_account() {
     let (h, pool) = boot_gated().await;
     let email = format!("{}@example.test", common::unique_id("plain"));
     let password = hex::encode(rand::random::<[u8; 16]>());
+    let admin_pw = common::harness_admin_password();
+    let wrong_pw = hex::encode(rand::random::<[u8; 16]>());
     let registered = common::post_json_no_auth(
         &h.client,
         &common::url(h, "/auth/register"),
@@ -212,12 +214,12 @@ async fn admin_key_recovery_needs_both_secrets_and_an_admin_account() {
     let ok = Some(h.admin_key.as_str());
     let (bad_op, bad_login) = ("Invalid admin key.", "Invalid email or password.");
     for (why, operator_key, email, password, status, detail) in [
-        ("no operator key", None, ADMIN_EMAIL, ADMIN_PW, 401, bad_op),
+        ("no operator key", None, ADMIN_EMAIL, admin_pw, 401, bad_op),
         (
             "wrong operator key",
             Some("wrong"),
             ADMIN_EMAIL,
-            ADMIN_PW,
+            admin_pw,
             401,
             bad_op,
         ),
@@ -225,23 +227,16 @@ async fn admin_key_recovery_needs_both_secrets_and_an_admin_account() {
             "empty operator key",
             Some(""),
             ADMIN_EMAIL,
-            ADMIN_PW,
+            admin_pw,
             401,
             bad_op,
         ),
-        (
-            "wrong password",
-            ok,
-            ADMIN_EMAIL,
-            "wrong-password-entirely",
-            401,
-            bad_login,
-        ),
+        ("wrong password", ok, ADMIN_EMAIL, &wrong_pw, 401, bad_login),
         (
             "unknown account",
             ok,
             "nobody@example.test",
-            ADMIN_PW,
+            admin_pw,
             401,
             bad_login,
         ),
