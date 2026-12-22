@@ -1263,7 +1263,9 @@ function validateRedactedBytes(
   }
   if (format === "pdf-textrun") {
     // Per-syntax destruction token: a hex operand cannot hold `REDACTED` (not
-    // valid hex), so it becomes a same-length ASCII-`0` run instead.
+    // valid hex), so it becomes a run of ASCII `0`. The producer's run has a
+    // fixed length; older artifacts copied the original word's, so any non-empty
+    // run is accepted.
     if (kind === "word-literal") {
       if (!bytesEqual(slice, REDACTED_WORD_TOKEN)) {
         throw new Error("redacted word bytes not destroyed");

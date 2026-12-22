@@ -31,9 +31,11 @@ Checked against `6f122ba8`, with PR #2174 open (not merged).
 - Content-stream word extraction accepts no filter or a single Flate filter.
   Other filters and filter chains are skipped; the object leaves still cover
   the bytes.
-- Font `ToUnicode` tables and CMaps are not decoded. A hex string is one word;
-  literal strings split on ASCII whitespace. Non-Latin word text can be missing
-  from the word list.
+- Font `ToUnicode` tables are read only to look for copies of a hidden word
+  elsewhere in the PDF. A hidden word whose font does not say which letters it
+  shows is refused. Word cutting and the word list do not use those tables: a hex
+  string is one word, literal strings split on ASCII whitespace, and non-Latin
+  word text can be missing from the list.
 - `MAX_REDACTION_SEGMENTS` is `2^16` in the producer, both offline verifiers and
   the frontend. A PDF past it falls back to the PDF object scheme. XML falls
   back to `text-line`; text groups lines into blocks. OOXML has its own
@@ -66,7 +68,7 @@ Checked against `6f122ba8`, with PR #2174 open (not merged).
 | Encrypted PDFs | `/Encrypt` is rejected by both PDF readers. | **Do not add without an ADR.** The commitment is over the ciphertext; hiding plaintext words means decrypting, changing the artifact and changing record identity. Password handling is a new secret surface. | Keep the fail-closed path. Offer "decrypt outside Olympus, then ingest" as the workflow. |
 | Hybrid PDFs | The classic reader rejects `/XRefStm`; the modern reader requires `startxref` to point at an `/XRef` stream. Both fail, then chunk fallback. | **Add.** This is a parser gap, not a crypto change. The object set must match the modern reader. | One PR: read the classic trailer, follow `/XRefStm`, merge the two entry views without letting a stale entry shadow a newer one, and keep ObjStm/XRef containers excluded. Test against a real hybrid fixture. Size M. |
 | DOCX/XLSX/PPTX text | Text parts are protected because emptying an XML part breaks the package. Only non-XML parts can be redacted. | **Add later as a new format** (`ooxml-word` or similar). Reuse the RFC-0002 pattern: words plus a skeleton over the markup, then rewrite valid XML inside the ZIP. | RFC + producer + both verifier arms + vectors. Do this once PR #2174 has merged. Size L. Until then, name the limitation in the UI instead of letting a user select a protected part and fail at commit. |
-| Non-ASCII text and CMaps | Font `ToUnicode` tables are not read. Hex operands are coarse. Type0/CID is untested. | **Split into two stages.** (a) Display-only `ToUnicode` decoding for the word list: no leaf change. (b) CMap-aware word splitting: a new format version, because it changes the leaf set. | Stage (a): decode only for `text` in `describe`; roots stay byte-identical. Stage (b) needs an RFC and verifier parity. Size M then L. |
+| Non-ASCII text and CMaps | Font `ToUnicode` tables are read only by the copy check, not for the word list or word cutting. Hex operands are coarse. | **Split into two stages.** (a) Display-only `ToUnicode` decoding for the word list: no leaf change. (b) CMap-aware word splitting: a new format version, because it changes the leaf set. | Stage (a): decode only for `text` in `describe`; roots stay byte-identical. Stage (b) needs an RFC and verifier parity. Size M then L. |
 | Multi-filter streams | Only no filter or a single Flate filter is decoded for words. | **Add.** Producer-only: decode the supported filters, then re-emit the content uncompressed. The verifier already sees the canonical uncompressed artifact, so no verifier change. | One PR: `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, and Flate, including chains, under the existing cumulative inflate budget. Reject unknown filters. Size M. |
 | Word drag-box UI | Engine is on `main` (PR #2140), with `TJ` grouping (PR #2171). PR #2174, still open, narrows each box to one segment id. | **Addressed. Do not build a second engine.** | Review rotation coverage in the merged engine and finish PR #2174. |
 | Width-preserving redaction | A hidden word becomes a fixed token; the line reflows. RFC-0000 is still Draft. | **Blocked on RFC-0000.** A `TJ` adjustment inserted at redaction time lands inside a committed skeleton run and breaks the leaf. | New `pdf-textrun2` format with a committed width slot per word, plus a threat-model amendment. Not a small fix. Size L. |

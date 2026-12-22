@@ -131,7 +131,11 @@ the format it used to get.
 
 ## Limits
 
-- Attribute values are bound but not redactable.
+- Attribute values are bound but not redactable. If a hidden word also appears in
+  an attribute value, comment, CDATA section, processing instruction or entity
+  declaration, the producer refuses the redaction: the skeleton leaf binds those
+  bytes, so the copy would stay readable. This is a producer check. A verifier
+  cannot make it, because it never sees the hidden word.
 - Words are whitespace-delimited; punctuation stays attached.
 - Documents without an `<?xml` declaration stay on `text-line`.
 - Over `MAX_REDACTION_SEGMENTS` (65,536: words + 1) the document falls back to

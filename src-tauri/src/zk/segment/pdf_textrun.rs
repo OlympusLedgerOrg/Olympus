@@ -27,8 +27,8 @@
 //! Hex `<...>` operands are word sources too, as of the same RFC. They used to be
 //! skipped, which made them an uncommitted text channel: a producer could re-show
 //! "redacted" text through `<48656c6c6f> Tj` that no leaf covered and no span
-//! inspected. Their destruction token is a same-length run of ASCII `0` — valid
-//! hex, no reflow.
+//! inspected. Their destruction token is a fixed run of ASCII `0`
+//! ([`REDACTED_HEX_TOKEN`]), which is valid hex.
 //!
 //! Ids are two ranges: words `0..W-1`, containers `W..N-1`. The redactable set is
 //! therefore a contiguous prefix, so the not-redactable guard is a bound check
@@ -62,11 +62,13 @@
 //!     word that is also readable in a `/ActualText` or `/Alt` entry, document
 //!     metadata, an annotation or another object's strings would survive in the
 //!     artifact, so `apply_redaction_with_spans` refuses the redaction (V8
-//!     audit; see `pdf_textrun_leaks.rs`). The person redacting commits at
-//!     object granularity instead, where the object holding the copy can be
-//!     hidden.
-//!   * PDF-string escaping at word boundaries and CID/Type0 fonts are untested.
-//!     A document whose text does not tokenize yields no words, and `extract`
+//!     audit; see `pdf_textrun_leaks.rs`). A word whose font does not say which
+//!     letters it shows is refused too, because no such copy could be ruled
+//!     out. The person redacting commits at object granularity instead, where
+//!     the object holding the copy can be hidden.
+//!   * PDF-string escaping at word boundaries is untested, and words are cut
+//!     from raw operand bytes: a font's `/ToUnicode` map is used to look for
+//!     copies, never to split words. A document whose text does not tokenize yields no words, and `extract`
 //!     refuses so the caller falls back to the object scheme.
 //!   * **Run-block grouping for the segment cap** (ADR-0029 B-4) is still open:
 //!     a document whose words plus containers exceed [`MAX_REDACTION_SEGMENTS`]
@@ -87,6 +89,8 @@ use crate::zk::pdf_syntax::dict_region;
 use crate::zk::segment::pdf_xref::{
     extract_root_ref, logical_objects, rebuild_traditional_with_spans,
 };
+#[path = "pdf_textrun_fonts.rs"]
+mod fonts;
 #[path = "pdf_textrun_leaks.rs"]
 mod leaks;
 
@@ -141,9 +145,18 @@ pub(crate) enum WordKind {
 /// One text-show operand: its byte range and the string syntax it came from.
 type WordRange = (usize, usize, WordKind);
 
-/// One operand group: the show strings in stream order, and whether a `TJ`
-/// array terminated it (so its strings are array pieces).
-type ShowStringGroup = (Vec<WordRange>, bool);
+/// One operand group: the show strings of one show operator, in stream order.
+struct ShowStringGroup {
+    strings: Vec<WordRange>,
+    /// A `TJ` array terminated the group, so its strings are array pieces.
+    is_tj: bool,
+    /// The font resource name in force (the bytes after `/`), or `None` when
+    /// this stream has not set one. Read by the copy check only.
+    font: Option<(usize, usize)>,
+    /// Nothing moved the pen since the previous group, so the two read as one
+    /// line of text. Read by the copy check only.
+    continues: bool,
+}
 
 /// Byte ranges of string operands that are **text-show** strings, in stream
 /// order, with the syntax each came from. A string is a show string iff the
@@ -159,6 +172,10 @@ fn show_string_groups(b: &[u8]) -> Vec<ShowStringGroup> {
     let mut groups = Vec::new();
     let mut pending: Vec<(usize, usize, WordKind, bool)> = Vec::new();
     let mut array_depth = 0usize;
+    let mut name: Option<(usize, usize)> = None;
+    let mut font: Option<(usize, usize)> = None;
+    let mut saved_fonts: Vec<Option<(usize, usize)>> = Vec::new();
+    let mut continues = false;
     let mut i = 0usize;
     while i < b.len() {
         let c = b[i];
@@ -205,18 +222,27 @@ fn show_string_groups(b: &[u8]) -> Vec<ShowStringGroup> {
         } else if c == b'/' {
             // name — skip to next ws/delimiter
             i += 1;
+            let s = i;
             while i < b.len()
                 && !is_ws(b[i])
                 && !matches!(b[i], b'(' | b'<' | b'[' | b']' | b'/' | b'{' | b'}' | b'%')
             {
                 i += 1;
             }
+            name = Some((s, i));
         } else if matches!(c, b'{' | b'}' | b')' | b'>') {
             i += 1; // stray delimiter — operand-group neutral
         } else if c == b'\'' || c == b'"' {
-            // single-char show operators
+            // single-char show operators; both start a new line
+            continues = false;
             for r in pending.drain(..) {
-                groups.push((vec![(r.0, r.1, r.2)], false));
+                groups.push(ShowStringGroup {
+                    strings: vec![(r.0, r.1, r.2)],
+                    is_tj: false,
+                    font,
+                    continues,
+                });
+                continues = true;
             }
             i += 1;
         } else if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.') {
@@ -244,15 +270,40 @@ fn show_string_groups(b: &[u8]) -> Vec<ShowStringGroup> {
                         // A string outside the array is not a TJ piece; keep it
                         // separate so display grouping cannot join across the
                         // array boundary.
-                        groups.push((vec![(r.0, r.1, r.2)], false));
+                        groups.push(ShowStringGroup {
+                            strings: vec![(r.0, r.1, r.2)],
+                            is_tj: false,
+                            font,
+                            continues,
+                        });
+                        continues = true;
                     }
                 }
                 if !array_group.is_empty() {
-                    groups.push((array_group, true));
+                    groups.push(ShowStringGroup {
+                        strings: array_group,
+                        is_tj: true,
+                        font,
+                        continues,
+                    });
+                    continues = true;
                 }
             } else {
                 pending.clear(); // any other operator ends the group without showing
+                match op {
+                    b"Tf" => font = name,
+                    b"q" => saved_fonts.push(font),
+                    b"Q" => font = saved_fonts.pop().flatten(),
+                    _ => {}
+                }
+                if matches!(
+                    op,
+                    b"Td" | b"TD" | b"Tm" | b"T*" | b"BT" | b"ET" | b"cm" | b"q" | b"Q"
+                ) {
+                    continues = false;
+                }
             }
+            name = None;
         } else {
             i += 1; // anything else — advance
         }
@@ -336,7 +387,7 @@ fn join_gap_is_safe(content: &[u8], from: usize, to: usize) -> bool {
 /// whole range with one `REDACTED` token inside one literal string.
 pub(crate) fn display_word_groups(content: &[u8]) -> Vec<Vec<(usize, usize, WordKind)>> {
     let mut out: Vec<Vec<(usize, usize, WordKind)>> = Vec::new();
-    for (strings, is_tj) in show_string_groups(content) {
+    for ShowStringGroup { strings, is_tj, .. } in show_string_groups(content) {
         let mut previous_ended_a_word = false;
         let mut previous_word_end = 0usize;
         let mut previous_kind = WordKind::Literal;
@@ -389,18 +440,23 @@ fn grouped_word_ranges(groups: &[Vec<(usize, usize, WordKind)>]) -> Vec<(usize, 
         .collect()
 }
 
-/// The bytes that replace a redacted word of `kind`, given its original length.
+/// The bytes that replace a redacted word of `kind`.
 ///
-/// A literal word becomes the fixed [`REDACTED_WORD_TOKEN`]. A hex word cannot —
-/// `REDACTED` is not valid hex — so it becomes a run of ASCII `0` of the **same
-/// length**: valid hex, length-preserving (no reflow), and unambiguously
-/// destroyed. Both verifiers check the redacted span holds exactly this.
-pub(crate) fn destruction_token(kind: WordKind, original_len: usize) -> Vec<u8> {
+/// Both tokens have a fixed length, so neither shows how long the hidden word
+/// was (ADR-0034). A hex word cannot become [`REDACTED_WORD_TOKEN`], which is not
+/// valid hex, so it becomes [`REDACTED_HEX_TOKEN`]. The verifiers accept any
+/// non-empty run of `0` there: artifacts issued when the run copied the original
+/// length still verify.
+pub(crate) fn destruction_token(kind: WordKind) -> &'static [u8] {
     match kind {
-        WordKind::Literal => REDACTED_WORD_TOKEN.to_vec(),
-        WordKind::Hex => vec![b'0'; original_len],
+        WordKind::Literal => REDACTED_WORD_TOKEN,
+        WordKind::Hex => REDACTED_HEX_TOKEN,
     }
 }
+
+/// Replaces a redacted hex word: whole characters for fonts that use one-, two-
+/// or four-byte codes.
+pub(crate) const REDACTED_HEX_TOKEN: &[u8] = b"0000000000000000";
 
 /// Fixed placeholder written into the literal string in place of a redacted
 /// word's bytes. Plain ASCII letters only — never `(`, `)`, or `\` — so it can
@@ -441,7 +497,7 @@ const _: () = {
 };
 
 /// Deterministic re-emit: copy `content` verbatim, REPLACING the bytes of any
-/// word whose index is in `redacted` with [`REDACTED_WORD_TOKEN`]. Returns the
+/// word whose index is in `redacted` with its [`destruction_token`]. Returns the
 /// new content and, per word (in the same order as `words`), its
 /// `(offset, len)` span in the output — the token's span for a redacted word,
 /// the word's own (byte-identical) span for a revealed one. Revealed words'
@@ -459,9 +515,9 @@ pub(crate) fn reemit(
     for (i, &(s, e, kind)) in words.iter().enumerate() {
         out.extend_from_slice(&content[cur..s]); // verbatim structure before the word
         if redacted.contains(&i) {
-            let token = destruction_token(kind, e - s);
+            let token = destruction_token(kind);
             spans.push((out.len(), token.len()));
-            out.extend_from_slice(&token);
+            out.extend_from_slice(token);
         } else {
             spans.push((out.len(), e - s));
             out.extend_from_slice(&content[s..e]);
@@ -940,12 +996,20 @@ impl Segmenter for PdfTextRunSegmenter {
         // covers, such as a marked-content `/ActualText` (V8 audit). The
         // artifact copies those bytes verbatim, so hiding only the shown glyphs
         // would hand back the text the redactor meant to remove.
-        let leaks = leaks::redacted_text_leaks(&objs, &bodies, &redacted, &mut remaining);
-        if let Some(first) = leaks.first() {
+        let found = leaks::redacted_text_leaks(&objs, &bodies, &redacted, &mut remaining);
+        if let Some(first) = found.copies.first() {
             return Err(SegmentError::RedactedTextElsewhere {
                 id: first.segment_id,
                 object: first.object_id,
-                count: leaks.len(),
+                count: found.copies.len(),
+            });
+        }
+        // A word whose font does not say which letters it shows cannot be
+        // checked, so hiding it might leave a copy nobody was told about.
+        if let Some(&id) = found.unreadable.first() {
+            return Err(SegmentError::RedactedTextUnreadable {
+                id,
+                count: found.unreadable.len(),
             });
         }
 
@@ -1961,14 +2025,35 @@ mod tests {
         );
         assert_eq!(&c[words[0].0..words[0].1], b"48656c6c6f");
 
-        // Its destruction token must stay valid hex AND the same length, so the
-        // string cannot reflow and cannot become unparseable.
+        // Its destruction token must stay valid hex, so the string cannot become
+        // unparseable.
         let redacted: HashSet<usize> = [0usize].into_iter().collect();
         let (art, spans) = reemit(c, &words, &redacted);
         let (off, len) = spans[0];
-        assert_eq!(&art[off..off + len], b"0000000000");
-        assert_eq!(len, 10, "length-preserving: no reflow");
+        assert_eq!(&art[off..off + len], REDACTED_HEX_TOKEN);
         assert!(!art.windows(10).any(|w| w == b"48656c6c6f"));
+    }
+
+    #[test]
+    fn redacted_hex_words_do_not_show_their_length() {
+        // ADR-0034: a guess such as "Smith" must not be confirmable by counting.
+        // Everything else in the two documents is the same, so nothing in the
+        // artifact may differ, stream length included.
+        let redact = |hex: &str| {
+            let content = format!("BT /F1 12 Tf 72 720 Td <{hex}> Tj (shown) Tj ET");
+            let pdf = build_text_pdf(content.as_bytes());
+            let manifest = PdfTextRunSegmenter.extract(&pdf, SECRET).unwrap();
+            PdfTextRunSegmenter
+                .apply_redaction_with_spans(&pdf, &manifest, &[0])
+                .unwrap()
+        };
+        let short = redact("536d697468");
+        assert_eq!(short, redact("416c6578616e647261205061706164616b6973"));
+        let token = REDACTED_HEX_TOKEN;
+        assert!(
+            short.0.windows(token.len()).any(|w| w == token),
+            "control: the word was there"
+        );
     }
 
     #[test]

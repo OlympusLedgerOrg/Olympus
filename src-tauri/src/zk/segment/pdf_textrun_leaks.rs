@@ -18,19 +18,43 @@
 //! finds one. The fix for the person redacting is to commit the document at
 //! object granularity, where the object holding the copy can be hidden.
 //!
-//! Matching is by whole tokens, case-insensitive, on decoded text (PDF string
-//! escapes, hex strings, UTF-16BE and UTF-8 text strings). A redacted word with
-//! fewer than two letters or digits is not checked: it would match almost any
-//! document, and one character discloses little. Copies in other *word*
-//! segments are not leaks; the redactor sees and chooses those.
+//! **The needle is the text a reader sees.** Show strings are read through their
+//! font (`pdf_textrun_fonts.rs`), because a composite font shows glyph numbers
+//! that match nothing until its `/ToUnicode` map turns them into letters. The
+//! raw bytes are checked as text too. A visual word can span several committed
+//! words (a kerned `TJ` array of hex pieces); if any of them is redacted, the
+//! whole visual word is looked up. A redacted word whose font does not say which
+//! letters it shows is reported in [`RedactedText::unreadable`], and the
+//! segmenter refuses it: "no copy found" would not be true of a word nobody
+//! could read.
 //!
-//! Not covered: page thumbnails and images (pixels), embedded files and other
-//! binary streams, which are not text this check can read. A stream that does
-//! not decode within the shared inflate budget is skipped.
+//! Matching starts and ends at token edges in the copy and ignores case, accents
+//! and the spaces between tokens, so `JaneSmith` (a run whose word gaps are only
+//! kerning) matches `Jane Smith`. Copies are read from PDF string escapes, hex
+//! strings, and UTF-16BE and UTF-8 text strings. A word with fewer than two
+//! letters or digits is not checked: it would match almost any document, and one
+//! character discloses little. Neighbouring redacted single letters are checked
+//! together. Copies in other *word* segments are not leaks; the redactor sees and
+//! chooses those.
+//!
+//! Not covered:
+//!   * page thumbnails and images (pixels), embedded files, scripts and other
+//!     binary streams, and PDF names, which are not text this check reads;
+//!   * a stream that does not decode within the shared inflate budget;
+//!   * a copy run together with other letters (`JaneSmithCV`), or a word whose
+//!     pieces are placed one by one and are longer than one letter;
+//!   * a font set by an `/ExtGState` instead of `Tf`;
+//!   * a one-byte font with no `/ToUnicode` whose codes are neither Latin-1 nor
+//!     named in `/Differences`: its bytes are read as Latin-1.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use super::{decode_content_stream, find, is_ws, scan_literal_string, ContentObj, WordKind};
+use super::fonts::{FontTable, Read};
+use super::{
+    decode_content_stream, find, is_ws, scan_literal_string, show_string_groups, ContentObj,
+    WordKind,
+};
+use crate::zk::segment::text_copies::{tokens, CopyIndex};
 
 /// A redacted word whose text also appears outside the word leaves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +64,19 @@ pub(crate) struct TextLeak {
     /// The object holding a readable copy.
     pub(crate) object_id: u32,
 }
+
+/// What the check found for a set of redacted words.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct RedactedText {
+    /// Redacted words with a readable copy, in segment order.
+    pub(crate) copies: Vec<TextLeak>,
+    /// Redacted words whose text could not be read, in segment order.
+    pub(crate) unreadable: Vec<u32>,
+}
+
+/// A `TJ` adjustment at or below this (in thousandths of an em) is a word gap.
+/// Kerning stays well under it and a space is about 200 to 330 wide.
+const WORD_GAP: f32 = -160.0;
 
 /// Content ranges (delimiters excluded) of every PDF string in `b`, literal
 /// `( … )` and hex `< … >`, including strings inside dictionaries. Comments are
@@ -80,24 +117,25 @@ fn pdf_strings(b: &[u8]) -> Vec<(usize, usize, WordKind)> {
     out
 }
 
-/// The bytes a PDF string's content stands for (ISO 32000-1 §7.3.4).
-fn decode_string(content: &[u8], kind: WordKind) -> Vec<u8> {
+/// The bytes a PDF string's content stands for (ISO 32000-1 §7.3.4), each with
+/// the offset in `content` it came from.
+fn decode_string_at(content: &[u8], kind: WordKind) -> Vec<(u8, usize)> {
     let mut out = Vec::with_capacity(content.len());
     match kind {
         WordKind::Literal => {
             let mut i = 0usize;
             while i < content.len() {
                 if content[i] != b'\\' || i + 1 >= content.len() {
-                    out.push(content[i]);
+                    out.push((content[i], i));
                     i += 1;
                     continue;
                 }
                 match content[i + 1] {
-                    b'n' => out.push(b'\n'),
-                    b'r' => out.push(b'\r'),
-                    b't' => out.push(b'\t'),
-                    b'b' => out.push(0x08),
-                    b'f' => out.push(0x0c),
+                    b'n' => out.push((b'\n', i)),
+                    b'r' => out.push((b'\r', i)),
+                    b't' => out.push((b'\t', i)),
+                    b'b' => out.push((0x08, i)),
+                    b'f' => out.push((0x0c, i)),
                     b'0'..=b'7' => {
                         let mut val: u32 = 0;
                         let mut j = i + 1;
@@ -106,7 +144,7 @@ fn decode_string(content: &[u8], kind: WordKind) -> Vec<u8> {
                             val = val * 8 + u32::from(content[j] - b'0');
                             j += 1;
                         }
-                        out.push(val as u8);
+                        out.push((val as u8, i));
                         i = j;
                         continue;
                     }
@@ -120,23 +158,37 @@ fn decode_string(content: &[u8], kind: WordKind) -> Vec<u8> {
                         continue;
                     }
                     b'\n' => {}
-                    c => out.push(c),
+                    c => out.push((c, i)),
                 }
                 i += 2;
             }
         }
         WordKind::Hex => {
-            let digits: Vec<u8> = content.iter().copied().filter(|b| !is_ws(*b)).collect();
+            let digits: Vec<(usize, u8)> = content
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, b)| !is_ws(*b))
+                .collect();
             for pair in digits.chunks(2) {
-                let hi = (pair[0] as char).to_digit(16);
-                let lo = pair.get(1).map_or(Some(0), |&b| (b as char).to_digit(16));
+                let hi = (pair[0].1 as char).to_digit(16);
+                let lo = pair
+                    .get(1)
+                    .map_or(Some(0), |&(_, b)| (b as char).to_digit(16));
                 if let (Some(hi), Some(lo)) = (hi, lo) {
-                    out.push((hi * 16 + lo) as u8);
+                    out.push(((hi * 16 + lo) as u8, pair[0].0));
                 }
             }
         }
     }
     out
+}
+
+fn decode_string(content: &[u8], kind: WordKind) -> Vec<u8> {
+    decode_string_at(content, kind)
+        .into_iter()
+        .map(|(b, _)| b)
+        .collect()
 }
 
 /// Text of a decoded PDF text string: UTF-16BE or UTF-8 when it carries the
@@ -156,29 +208,11 @@ fn text_of(raw: &[u8]) -> String {
     }
 }
 
-/// Lower-cased runs of letters and digits.
-fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(str::to_lowercase)
-}
-
-/// Tokens of all readable text outside the word leaves, with the object each
-/// came from.
+/// Readable text outside the word leaves, by the object it came from.
 #[derive(Default)]
-struct Haystack {
-    tokens: Vec<String>,
-    owner: Vec<u32>,
-}
+struct Haystack(CopyIndex);
 
 impl Haystack {
-    fn add(&mut self, object_id: u32, text: &str) {
-        for t in tokens(text) {
-            self.tokens.push(t);
-            self.owner.push(object_id);
-        }
-    }
-
     fn add_strings(&mut self, object_id: u32, b: &[u8], skip: &[(usize, usize, WordKind)]) {
         // `skip` (the word ranges) is in stream order and non-overlapping, so a
         // single forward pointer finds the strings that hold a word.
@@ -190,12 +224,263 @@ impl Haystack {
             if w < skip.len() && skip[w].0 < e {
                 continue; // a show string: its words are the word leaves
             }
-            self.add(object_id, &text_of(&decode_string(&b[s..e], kind)));
+            self.0
+                .add(object_id, &text_of(&decode_string(&b[s..e], kind)));
         }
     }
 }
 
-/// Every redacted word whose text also appears where no word leaf covers it.
+/// One character of the shown text, or the gap a `TJ` adjustment leaves.
+#[derive(Clone, Copy)]
+enum Shown {
+    Char {
+        /// `None` when the font does not say which character this is.
+        text: Option<char>,
+        /// The committed word the character belongs to.
+        segment: Option<u32>,
+    },
+    Gap,
+}
+
+/// Total of the `TJ` adjustments between two show strings, given the bytes from
+/// the end of one to the start of the next. When the strings belong to
+/// different operators, only the numbers inside each one's array count.
+fn adjustment(between: &[u8]) -> f32 {
+    let close = between.iter().position(|&b| b == b']');
+    let open = between
+        .iter()
+        .rposition(|&b| b == b'[')
+        .filter(|&open| close.is_none_or(|close| open > close));
+    // Two strings of one array have only numbers between them.
+    let parts = if between.iter().any(u8::is_ascii_alphabetic) {
+        [
+            close.map_or(&[][..], |close| &between[..close]),
+            open.map_or(&[][..], |open| &between[open + 1..]),
+        ]
+    } else {
+        [between, &[][..]]
+    };
+    parts
+        .iter()
+        .flat_map(|part| part.split(|&b| is_ws(b)))
+        .filter_map(|n| std::str::from_utf8(n).ok()?.parse::<f32>().ok())
+        .sum()
+}
+
+/// The redacted words as text to look for.
+#[derive(Default)]
+struct Needles {
+    texts: crate::zk::segment::text_copies::Needles,
+    unreadable: BTreeSet<u32>,
+}
+
+/// Collects the visual words of one content object in one reading.
+struct WordReader<'a> {
+    redacted: &'a HashSet<u32>,
+    needles: &'a mut Needles,
+    word: Vec<(Option<char>, Option<u32>)>,
+    /// Neighbouring redacted words of one letter each, joined.
+    letters: Vec<Option<char>>,
+    letter_segments: BTreeSet<u32>,
+}
+
+impl WordReader<'_> {
+    fn read(&mut self, shown: &[Shown], gaps_are_spaces: bool) {
+        for item in shown {
+            match *item {
+                Shown::Gap if gaps_are_spaces => self.end_word(),
+                Shown::Gap => {}
+                Shown::Char { text, .. } if text.is_some_and(char::is_whitespace) => {
+                    self.end_word();
+                }
+                Shown::Char { text, segment } => self.word.push((text, segment)),
+            }
+        }
+        self.end_word();
+    }
+
+    fn end_word(&mut self) {
+        let word = std::mem::take(&mut self.word);
+        if word.is_empty() {
+            return;
+        }
+        let segments: BTreeSet<u32> = word
+            .iter()
+            .filter_map(|&(_, segment)| segment)
+            .filter(|segment| self.redacted.contains(segment))
+            .collect();
+        let shown: String = word.iter().filter_map(|&(c, _)| c).collect();
+        let text = tokens(&shown).concat();
+        let unknown = word.iter().filter(|(c, _)| c.is_none()).count();
+        let letters = text.chars().count() + unknown;
+        if segments.is_empty() || letters != 1 {
+            self.end_letters();
+        }
+        if segments.is_empty() {
+            return;
+        }
+        if letters < 2 {
+            self.letters.extend(text.chars().map(Some));
+            self.letters.extend((0..unknown).map(|_| None));
+            self.letter_segments.extend(&segments);
+        } else if unknown > 0 {
+            self.needles.unreadable.extend(&segments);
+        } else {
+            self.add_fragments(&word);
+            self.needles.texts.entry(text).or_default().extend(segments);
+        }
+    }
+
+    /// Also look for each redacted piece of a longer visual word by itself, in
+    /// case the pieces are words set close together. Short pieces are kerning
+    /// fragments (`in` + `formation`) and would match unrelated text.
+    fn add_fragments(&mut self, word: &[(Option<char>, Option<u32>)]) {
+        for piece in word.chunk_by(|a, b| a.1 == b.1) {
+            let Some(segment) = piece[0].1.filter(|s| self.redacted.contains(s)) else {
+                continue;
+            };
+            let shown: String = piece.iter().filter_map(|&(c, _)| c).collect();
+            let text = tokens(&shown).concat();
+            if piece.len() < word.len() && text.chars().count() >= 4 {
+                self.needles.texts.entry(text).or_default().insert(segment);
+            }
+        }
+    }
+
+    fn end_letters(&mut self) {
+        let letters = std::mem::take(&mut self.letters);
+        let segments = std::mem::take(&mut self.letter_segments);
+        if letters.len() < 2 {
+            return;
+        }
+        match letters.into_iter().collect::<Option<String>>() {
+            Some(text) => self.needles.texts.entry(text).or_default().extend(segments),
+            None => self.needles.unreadable.extend(segments),
+        }
+    }
+}
+
+/// Add the redacted words of `co`, whose first word is segment `base`.
+fn collect_needles(
+    co: &ContentObj,
+    base: u32,
+    redacted: &HashSet<u32>,
+    fonts: &mut FontTable<'_>,
+    remaining: &mut usize,
+    needles: &mut Needles,
+) {
+    let segment_at = |offset: usize| {
+        let next = co.words.partition_point(|&(start, _, _)| start <= offset);
+        let index = next.checked_sub(1)?;
+        (offset < co.words[index].1).then_some(base + index as u32)
+    };
+    let is_redacted = |&(start, end, _): &(usize, usize, WordKind)| {
+        let first = co.words.partition_point(|&(_, e, _)| e <= start);
+        co.words[first..]
+            .iter()
+            .take_while(|w| w.0 < end)
+            .enumerate()
+            .any(|(k, _)| redacted.contains(&(base + (first + k) as u32)))
+    };
+
+    // Split the object into lines: groups the pen did not move between.
+    let groups = show_string_groups(&co.content);
+
+    // `readings[k]` is the k-th way to read the text, and `raw` its bytes as
+    // one-byte text.
+    let mut readings: Vec<Vec<Shown>> = vec![Vec::new()];
+    let mut raw: Vec<Shown> = Vec::new();
+    for line in groups.chunk_by(|_, next| next.continues) {
+        if !line.iter().any(|g| g.strings.iter().any(&is_redacted)) {
+            // Nothing to look up, but it separates the lines around it.
+            for reading in readings.iter_mut().chain([&mut raw]) {
+                reading.extend([REVEALED, LINE_END]);
+            }
+            continue;
+        }
+        let mut line_readings: Vec<Vec<Vec<Shown>>> = Vec::new();
+        let mut previous_end: Option<usize> = None;
+        for group in line {
+            let name = group.font.map(|(s, e)| &co.content[s..e]);
+            for &(start, end, kind) in &group.strings {
+                let (from, to) = (start + 1, end.saturating_sub(1));
+                let gap = previous_end
+                    .is_some_and(|prev| adjustment(&co.content[prev..start]) <= WORD_GAP);
+                previous_end = Some(end);
+                let bytes: Vec<(u8, usize)> = match co.content.get(from..to) {
+                    Some(content) => decode_string_at(content, kind)
+                        .into_iter()
+                        .map(|(b, at)| (b, from + at))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let shown = |read: &[Read]| {
+                    let chars = read.iter().map(|&(text, at)| Shown::Char {
+                        text,
+                        segment: segment_at(at),
+                    });
+                    gap.then_some(Shown::Gap)
+                        .into_iter()
+                        .chain(chars)
+                        .collect::<Vec<_>>()
+                };
+                let as_text: Vec<Read> = bytes
+                    .iter()
+                    .map(|&(b, at)| (Some(char::from(b)), at))
+                    .collect();
+                let text = fonts.readings(co.obj_id, name, &bytes, remaining);
+                if text.one_byte_codes {
+                    raw.extend(shown(&as_text));
+                }
+                line_readings.push(text.readings.iter().map(|read| shown(read)).collect());
+            }
+        }
+        // A line is read with one font choice at a time. Strings with fewer
+        // choices repeat their last one.
+        let choices = line_readings.iter().map(Vec::len).max().unwrap_or(0);
+        if readings.len() < choices {
+            readings.resize(choices, Vec::new());
+        }
+        for (k, reading) in readings.iter_mut().enumerate() {
+            for options in &line_readings {
+                if let Some(option) = options.get(k.min(options.len().saturating_sub(1))) {
+                    reading.extend_from_slice(option);
+                }
+            }
+            reading.push(LINE_END);
+        }
+        raw.push(LINE_END);
+    }
+    readings.push(raw);
+    for reading in &readings {
+        for gaps_are_spaces in [true, false] {
+            let mut reader = WordReader {
+                redacted,
+                needles,
+                word: Vec::new(),
+                letters: Vec::new(),
+                letter_segments: BTreeSet::new(),
+            };
+            reader.read(reading, gaps_are_spaces);
+            reader.end_letters();
+        }
+    }
+}
+
+/// Ends a word whether or not gaps count as spaces.
+const LINE_END: Shown = Shown::Char {
+    text: Some('\n'),
+    segment: None,
+};
+
+/// Stands for a line with no redacted word.
+const REVEALED: Shown = Shown::Char {
+    text: Some('.'),
+    segment: None,
+};
+
+/// Every redacted word whose text also appears where no word leaf covers it, and
+/// every one whose text could not be read.
 ///
 /// `objs` are the document's word-bearing content objects in segment order
 /// (word ids are assigned from them), `bodies` every logical object, and
@@ -205,9 +490,9 @@ pub(crate) fn redacted_text_leaks(
     bodies: &BTreeMap<u32, (u16, Vec<u8>)>,
     redacted: &HashSet<u32>,
     remaining: &mut usize,
-) -> Vec<TextLeak> {
+) -> RedactedText {
     if redacted.is_empty() {
-        return Vec::new();
+        return RedactedText::default();
     }
     let mut hay = Haystack::default();
     let content_ids: HashSet<u32> = objs.iter().map(|co| co.obj_id).collect();
@@ -229,7 +514,7 @@ pub(crate) fn redacted_text_leaks(
         if is_xmp || is_form {
             if let Some(data) = decode_content_stream(body, remaining) {
                 if is_xmp {
-                    hay.add(obj_id, &String::from_utf8_lossy(&data));
+                    hay.0.add(obj_id, &String::from_utf8_lossy(&data));
                 } else {
                     hay.add_strings(obj_id, &data, &[]);
                 }
@@ -237,45 +522,30 @@ pub(crate) fn redacted_text_leaks(
         }
     }
 
-    let mut at: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, t) in hay.tokens.iter().enumerate() {
-        at.entry(t.as_str()).or_default().push(i);
+    if hay.0.is_empty() {
+        return RedactedText::default(); // no text anywhere that could be a copy
     }
 
-    let mut leaks = Vec::new();
-    let mut id = 0u32;
+    let mut needles = Needles::default();
+    let mut fonts = FontTable::new(bodies);
+    let mut base = 0u32;
     for co in objs {
-        for group in &co.pieces {
-            let this = id;
-            id += 1;
-            if !redacted.contains(&this) {
-                continue;
-            }
-            let raw: Vec<u8> = group
-                .iter()
-                .flat_map(|&(s, e, kind)| decode_string(&co.content[s..e], kind))
-                .collect();
-            let needle: Vec<String> = tokens(&text_of(&raw)).collect();
-            if needle.iter().map(|t| t.chars().count()).sum::<usize>() < 2 {
-                continue;
-            }
-            let found = at.get(needle[0].as_str()).and_then(|starts| {
-                starts.iter().copied().find(|&p| {
-                    needle
-                        .iter()
-                        .enumerate()
-                        .all(|(k, t)| hay.tokens.get(p + k) == Some(t))
-                })
-            });
-            if let Some(p) = found {
-                leaks.push(TextLeak {
-                    segment_id: this,
-                    object_id: hay.owner[p],
-                });
-            }
-        }
+        collect_needles(co, base, redacted, &mut fonts, remaining, &mut needles);
+        base += co.words.len() as u32;
     }
-    leaks
+
+    RedactedText {
+        copies: hay
+            .0
+            .find(&needles.texts)
+            .into_iter()
+            .map(|(segment_id, object_id)| TextLeak {
+                segment_id,
+                object_id,
+            })
+            .collect(),
+        unreadable: needles.unreadable.into_iter().collect(),
+    }
 }
 
 #[cfg(test)]
@@ -297,10 +567,18 @@ mod tests {
     /// one page with `/Contents 4 0 R`, then `content` as object 4 and `extra`
     /// as objects 5 onward. The xref stream is the last object.
     fn pdf(content: &[u8], extra: &[Vec<u8>]) -> Vec<u8> {
+        pdf_with_resources("", "", content, extra)
+    }
+
+    /// [`pdf`] with extra entries in the `/Pages` node and the page.
+    fn pdf_with_resources(pages: &str, page: &str, content: &[u8], extra: &[Vec<u8>]) -> Vec<u8> {
         let mut bodies: Vec<Vec<u8>> = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
+            format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {pages} >>").into_bytes(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {page} >>"
+            )
+            .into_bytes(),
             stream("", content),
         ];
         bodies.extend(extra.iter().cloned());
@@ -339,6 +617,12 @@ mod tests {
     }
 
     fn leaks(pdf: &[u8], redact: &[u32]) -> Vec<TextLeak> {
+        let found = check(pdf, redact);
+        assert_eq!(found.unreadable, Vec::<u32>::new());
+        found.copies
+    }
+
+    fn check(pdf: &[u8], redact: &[u32]) -> RedactedText {
         let bodies = crate::zk::segment::pdf_xref::logical_objects(pdf).unwrap();
         let mut remaining = MAX_INFLATE;
         let objs = content_objects(&bodies, &mut remaining);
@@ -467,5 +751,229 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(7, 8), (14, 16), (29, 30)]
         );
+    }
+
+    const FONT_RESOURCES: &str = "/Resources << /Font << /F1 5 0 R >> >>";
+
+    /// A composite font as word processors embed it (object 5) and its
+    /// `/ToUnicode` map (object 6): codes are glyph numbers, 29 below ASCII.
+    fn glyph_font() -> Vec<Vec<u8>> {
+        vec![
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Calibri /Encoding /Identity-H \
+              /ToUnicode 6 0 R >>"
+                .to_vec(),
+            stream(
+                "",
+                b"1 begincodespacerange <0000> <FFFF> endcodespacerange \
+                  1 beginbfrange <0003> <005F> <0020> endbfrange",
+            ),
+        ]
+    }
+
+    /// `text` as a hex string of [`glyph_font`] codes.
+    fn glyphs(text: &str) -> String {
+        let codes: String = text.bytes().map(|b| format!("{:04X}", b - 29)).collect();
+        format!("<{codes}>")
+    }
+
+    /// A page showing `content` in [`glyph_font`], then `extra` from object 7.
+    fn glyph_pdf(content: &str, extra: &[Vec<u8>]) -> Vec<u8> {
+        let mut objects = glyph_font();
+        objects.extend(extra.iter().cloned());
+        let content = format!("BT /F1 12 Tf {content} ET");
+        pdf_with_resources("", FONT_RESOURCES, content.as_bytes(), &objects)
+    }
+
+    fn info(title: &str) -> Vec<u8> {
+        format!("<< /Title ({title}) >>").into_bytes()
+    }
+
+    #[test]
+    fn glyph_words_are_matched_by_the_text_they_show() {
+        let content = format!("{} Tj {} Tj", glyphs("Smith"), glyphs("public"));
+        let doc = glyph_pdf(&content, &[info("Report for smith")]);
+        assert_eq!(
+            leaks(&doc, &[0]),
+            vec![TextLeak {
+                segment_id: 0,
+                object_id: 7
+            }]
+        );
+        assert!(leaks(&doc, &[1]).is_empty(), "public has no copy");
+    }
+
+    #[test]
+    fn a_sentence_shown_as_one_glyph_string_is_checked_word_by_word() {
+        let content = format!("{} Tj", glyphs("Paid to Jane Smith today"));
+        for (title, found) in [("smith invoice", 1), ("Annual report", 0)] {
+            let doc = glyph_pdf(&content, &[info(title)]);
+            assert_eq!(leaks(&doc, &[0]).len(), found, "{title}");
+        }
+    }
+
+    #[test]
+    fn glyph_copies_are_found_in_every_readable_place() {
+        let smith = glyphs("Smith");
+        let xmp = stream(
+            "/Type /Metadata /Subtype /XML",
+            b"<dc:title>Smith</dc:title>",
+        );
+        let outline = b"<< /Title <FEFF0053006D006900740068> /Parent 8 0 R >>".to_vec();
+        let note = b"<< /Type /Annot /Subtype /Text /Contents (ask Smith) >>".to_vec();
+        for (place, extra) in [("XMP", xmp), ("outline", outline), ("annotation", note)] {
+            let doc = glyph_pdf(&format!("{smith} Tj"), &[extra]);
+            assert_eq!(leaks(&doc, &[0]).len(), 1, "{place}");
+        }
+        let marked = format!("/Span << /ActualText (Smith) >> BDC {smith} Tj EMC");
+        assert_eq!(leaks(&glyph_pdf(&marked, &[]), &[0]).len(), 1, "ActualText");
+    }
+
+    #[test]
+    fn a_kerned_word_is_checked_whole_even_when_one_piece_is_redacted() {
+        let content = format!("[{} 18 {}] TJ", glyphs("S"), glyphs("mith"));
+        let doc = glyph_pdf(&content, &[info("Smith")]);
+        assert_eq!(leaks(&doc, &[0, 1]).len(), 2);
+        assert_eq!(leaks(&doc, &[1]).len(), 1, "the rest is still readable");
+
+        // The same pieces split over two operators with nothing in between.
+        let content = format!("{} Tj 0 g {} Tj", glyphs("S"), glyphs("mith"));
+        assert_eq!(leaks(&glyph_pdf(&content, &[info("Smith")]), &[1]).len(), 1);
+    }
+
+    #[test]
+    fn wide_kerning_is_a_word_gap() {
+        let content = format!("[{} -250 {}] TJ", glyphs("Jane"), glyphs("Doe"));
+        for title in ["Doe", "Jane Doe", "JaneDoe"] {
+            let doc = glyph_pdf(&content, &[info(title)]);
+            assert!(!leaks(&doc, &[0, 1]).is_empty(), "{title}");
+        }
+        // A kerning fragment is not a word of its own.
+        let content = format!("[{} -12 {}] TJ", glyphs("in"), glyphs("formation"));
+        let doc = glyph_pdf(&content, &[info("Report in full")]);
+        assert!(leaks(&doc, &[0, 1]).is_empty());
+    }
+
+    #[test]
+    fn letters_placed_one_by_one_are_checked_together() {
+        let content: String = "Smith"
+            .chars()
+            .map(|c| format!("7 0 Td {} Tj ", glyphs(&c.to_string())))
+            .collect();
+        let doc = glyph_pdf(&content, &[info("Smith")]);
+        assert_eq!(leaks(&doc, &[0, 1, 2, 3, 4]).len(), 5);
+        assert!(leaks(&doc, &[0]).is_empty(), "one letter discloses little");
+    }
+
+    #[test]
+    fn a_word_that_cannot_be_read_is_refused() {
+        // Glyph numbers with no `/ToUnicode`: nothing says which letters.
+        let font = b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H >>".to_vec();
+        let content = format!("BT /F1 12 Tf {} Tj (x) Tj ET", glyphs("Smith"));
+        let doc = pdf_with_resources(
+            "",
+            FONT_RESOURCES,
+            content.as_bytes(),
+            &[font.clone(), info("Smith")],
+        );
+        let found = check(&doc, &[0]);
+        assert_eq!((found.copies, found.unreadable), (vec![], vec![0]));
+
+        let m = PdfTextRunSegmenter.extract(&doc, SECRET).unwrap();
+        assert!(matches!(
+            PdfTextRunSegmenter.apply_redaction_with_spans(&doc, &m, &[0]),
+            Err(SegmentError::RedactedTextUnreadable { id: 0, count: 1 })
+        ));
+
+        // With no other text in the document there is nothing it could match.
+        let doc = pdf_with_resources("", FONT_RESOURCES, content.as_bytes(), &[font]);
+        assert_eq!(check(&doc, &[0]), RedactedText::default());
+    }
+
+    #[test]
+    fn a_glyph_word_with_no_copy_still_redacts() {
+        let content = format!("{} Tj {} Tj", glyphs("Smith"), glyphs("public"));
+        let doc = glyph_pdf(&content, &[info("Annual report")]);
+        let m = PdfTextRunSegmenter.extract(&doc, SECRET).unwrap();
+        let (artifact, _) = PdfTextRunSegmenter
+            .apply_redaction_with_spans(&doc, &m, &[0])
+            .unwrap();
+        let hidden = glyphs("Smith");
+        let hidden = hidden.trim_matches(['<', '>']).as_bytes();
+        assert!(find(&doc, hidden).is_some());
+        assert!(find(&artifact, hidden).is_none());
+    }
+
+    #[test]
+    fn fonts_are_found_wherever_the_document_defines_them() {
+        let smith = glyphs("Smith");
+        let mut objects = glyph_font();
+        objects.push(info("Smith"));
+
+        // Inherited from the page tree.
+        let content = format!("BT /F1 12 Tf {smith} Tj ET");
+        let doc = pdf_with_resources(FONT_RESOURCES, "", content.as_bytes(), &objects);
+        assert_eq!(leaks(&doc, &[0]).len(), 1, "inherited");
+
+        // Not set in this stream, so every map in the document is tried.
+        let content = format!("BT {smith} Tj ET");
+        let doc = pdf_with_resources("", FONT_RESOURCES, content.as_bytes(), &objects);
+        assert_eq!(leaks(&doc, &[0]).len(), 1, "no Tf");
+
+        // A form XObject has its own resources.
+        objects.push(stream(
+            "/Type /XObject /Subtype /Form /Resources << /Font << /G 5 0 R >> >>",
+            format!("BT /G 9 Tf {smith} Tj ET").as_bytes(),
+        ));
+        let doc = pdf(b"/X Do", &objects);
+        assert_eq!(leaks(&doc, &[0]).len(), 1, "form XObject");
+    }
+
+    #[test]
+    fn restoring_the_graphics_state_restores_the_font() {
+        // F2 has no text map. The word after `Q` is shown in F1 again.
+        let mut objects = glyph_font();
+        objects.push(info("Smith"));
+        objects.push(b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H >>".to_vec());
+        let content = format!(
+            "BT /F1 12 Tf q /F2 9 Tf {} Tj Q {} Tj ET",
+            glyphs("Jones"),
+            glyphs("Smith")
+        );
+        let doc = pdf_with_resources(
+            "",
+            "/Resources << /Font << /F1 5 0 R /F2 8 0 R >> >>",
+            content.as_bytes(),
+            &objects,
+        );
+        let found = check(&doc, &[0, 1]);
+        assert_eq!(found.unreadable, vec![0]);
+        assert_eq!(found.copies.len(), 1);
+        assert_eq!(found.copies[0].segment_id, 1);
+    }
+
+    #[test]
+    fn two_byte_codes_in_a_literal_string_are_read_across_word_leaves() {
+        // White-space bytes inside the codes cut this into several segments.
+        let content = "(\\0006\\000P\\000L\\000W\\000K) Tj";
+        let doc = glyph_pdf(content, &[info("Smith")]);
+        let all: Vec<u32> = (0..content_words(&doc)).collect();
+        assert!(!leaks(&doc, &all).is_empty());
+    }
+
+    fn content_words(pdf: &[u8]) -> u32 {
+        let bodies = crate::zk::segment::pdf_xref::logical_objects(pdf).unwrap();
+        let mut remaining = MAX_INFLATE;
+        content_objects(&bodies, &mut remaining)
+            .iter()
+            .map(|co| co.words.len() as u32)
+            .sum()
+    }
+
+    #[test]
+    fn adjustments_count_only_inside_their_arrays() {
+        assert_eq!(adjustment(b" -120.5 "), -120.5);
+        assert_eq!(adjustment(b" -200] TJ 0 g 12 0 Td [ -30 "), -230.0);
+        assert_eq!(adjustment(b" Tj -200 0 0 rg "), 0.0);
+        assert_eq!(adjustment(b" Tj [-180 "), -180.0);
     }
 }
