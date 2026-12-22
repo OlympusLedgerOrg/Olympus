@@ -407,9 +407,9 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
 /// * Where the directory takes the staging file but not the link (a
 ///   filesystem without hard links), it falls back to `create_new` on
 ///   `out` itself: still never a replacement, but the file is visible while
-///   it is written, and a failed write removes it only if `out` is still
-///   this call's file (same device and inode; elsewhere it is left and
-///   reported).
+///   it is written, and a failed write leaves it in place and names it:
+///   std has no atomic check-and-unlink, so removing it could delete a file
+///   another process put there.
 fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
         .map_err(|e| e.to_string())?;
@@ -479,7 +479,7 @@ fn publish(
 
 /// Fallback for a filesystem without hard links. `create_new` still
 /// refuses an existing `out`, but the file is visible while it is written,
-/// so a failed write is removed only if `out` is still this call's file.
+/// so a failed write leaves a partial file, which is reported, not removed.
 fn write_new_direct(out: &Path, json: &[u8], exists: &dyn Fn() -> String) -> Result<(), String> {
     let mut handle = match std::fs::OpenOptions::new()
         .write(true)
@@ -495,17 +495,13 @@ fn write_new_direct(out: &Path, json: &[u8], exists: &dyn Fn() -> String) -> Res
         sync_parent(out);
         return Ok(());
     };
-    if still_ours(&handle, out) && std::fs::remove_file(out).is_ok() {
-        Err(format!(
-            "{}: {e}; the partial file was removed",
-            out.display()
-        ))
-    } else {
-        Err(format!(
-            "{}: {e}; a partial file may remain there and must be deleted by hand",
-            out.display()
-        ))
-    }
+    // Never removed: between any identity check and the unlink, another
+    // process could put its own file at `out`, and std has no atomic
+    // check-and-unlink. Leaving a partial file and naming it is the safe side.
+    Err(format!(
+        "{}: {e}; a partial file was left there and must be deleted by hand",
+        out.display()
+    ))
 }
 
 /// Persist the new directory entry, so a crash after success cannot lose
@@ -524,21 +520,6 @@ fn sync_parent(out: &Path) {
     }
     #[cfg(not(unix))]
     let _ = out;
-}
-
-#[cfg(unix)]
-fn still_ours(handle: &std::fs::File, out: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (handle.metadata(), out.symlink_metadata()) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
-}
-
-#[cfg(not(unix))]
-fn still_ours(_handle: &std::fs::File, _out: &Path) -> bool {
-    // No portable identity check here: leave the file and say so.
-    false
 }
 
 fn import_pins(args: &Args) -> Result<ExitCode, String> {
