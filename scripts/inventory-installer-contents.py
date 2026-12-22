@@ -81,7 +81,8 @@ def read_payload(installer):
     """Return the method, payload names, and notice digests (None if contents are not readable here)."""
     if installer.name.endswith(".app.tar.gz"):
         with tarfile.open(installer, "r:gz") as archive:
-            return "tar member paths", *tar_payload(archive)
+            names, contents = tar_payload(archive)
+            return "tar member paths", names, contents
     if installer.suffix == ".deb":
         with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(installer)], stdout=subprocess.PIPE) as process:
             with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
@@ -106,14 +107,16 @@ def read_payload(installer):
     if installer.suffix == ".AppImage":
         with tempfile.TemporaryDirectory(prefix="olympus-appimage-") as temporary:
             command([str(installer), "--appimage-extract"], cwd=temporary)
-            return "AppImage extracted member paths", *directory_payload(Path(temporary) / "squashfs-root")
+            names, contents = directory_payload(Path(temporary) / "squashfs-root")
+            return "AppImage extracted member paths", names, contents
     if installer.suffix == ".dmg":
         with tempfile.TemporaryDirectory(prefix="olympus-dmg-") as temporary:
             mountpoint = Path(temporary) / "volume"
             mountpoint.mkdir()
             command(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", str(mountpoint), str(installer)])
             try:
-                return "read-only DMG member paths", *directory_payload(mountpoint)
+                names, contents = directory_payload(mountpoint)
+                return "read-only DMG member paths", names, contents
             finally:
                 command(["hdiutil", "detach", str(mountpoint)])
     raise ValueError(f"Unsupported installer format: {installer.name}")
