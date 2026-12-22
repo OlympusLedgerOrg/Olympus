@@ -111,4 +111,23 @@ describe("committed selection units", () => {
     expect(screen.getByText("é")).toBeInTheDocument();
     expect(screen.getByText("last")).toBeInTheDocument();
   });
+
+  it("finds and shows text anywhere in a long line, not only its start", () => {
+    const line = `${"a".repeat(300)} SecretName ${"b".repeat(400)}\n`;
+    const bytes = new TextEncoder().encode(line);
+    setup("text-line", {
+      bytes,
+      objects: [{ segmentId: 0, label: "line 1", byteLength: bytes.length }],
+    });
+    expect(screen.queryByText(/SecretName/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "secretname" } });
+    expect(screen.getByRole("checkbox", { name: "Hide line 1" })).toBeInTheDocument();
+    expect(screen.getByText(/SecretName/).textContent!.length).toBeLessThan(300);
+  });
+
+  it("says an empty search covered only labels when the file text is unavailable", () => {
+    setup("text-line", { bytes: null });
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "last" } });
+    expect(screen.getByText(/only labels were searched/)).toBeInTheDocument();
+  });
 });

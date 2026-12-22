@@ -79,7 +79,9 @@ async function renderReady(onResolve = vi.fn()) {
       onResolve={onResolve}
     />,
   );
+  // Drags are ignored until the render finishes, not merely starts.
   await waitFor(() => expect(renderPage).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByText(/^Rendering page/)).not.toBeInTheDocument());
   return { onResolve, surface: screen.getByTestId("pdf-box-select") };
 }
 
