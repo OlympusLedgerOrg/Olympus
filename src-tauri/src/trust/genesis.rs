@@ -12,8 +12,11 @@
 //! 2. *Exclusive database access* — the caller's job: the CLI opens the
 //!    embedded cluster through `db::init_embedded`, whose instance lock
 //!    refuses while a node holds the same data directory.
-//! 3. *Absence of any prior Accepted state* — checked here before staging,
-//!    and again by staging and by acceptance under the trust advisory lock.
+//! 3. *Absence of any prior Accepted state* — checked here before staging
+//!    and by staging's advisory validation, both without a lock; the
+//!    authoritative check is acceptance, which re-validates under the trust
+//!    advisory lock (`begin_locked`) and refuses a genesis once any link is
+//!    accepted.
 //! 4. *Operator confirmation* — the caller passes the snapshot digest and the
 //!    genesis approval message the operator compared out of band (as printed
 //!    by `olympus-trust inspect`). Both are recomputed here and must match
