@@ -61,16 +61,17 @@ class NoticeInventoryTests(unittest.TestCase):
         def status(code):
             return urllib.error.HTTPError(url, code, "status", {}, None)
 
-        for outcomes, calls, error in (
+        for outcomes, calls, error_code in (
             ([urllib.error.URLError("reset"), status(503), response], 3, None),
-            ([status(503)] * 3, 3, urllib.error.HTTPError),
-            ([status(404)], 1, urllib.error.HTTPError),
+            ([status(503)] * 3, 3, 503),
+            ([status(404)], 1, 404),
         ):
             with patch.object(collector.urllib.request, "urlopen", side_effect=outcomes) as urlopen, \
                     patch.object(collector.time, "sleep"):
-                if error:
-                    with self.assertRaises(error):
+                if error_code:
+                    with self.assertRaises(urllib.error.HTTPError) as raised:
                         collector.fetch_notice(url)
+                    self.assertEqual(raised.exception.code, error_code)
                 else:
                     self.assertEqual(collector.fetch_notice(url), b"text")
                 self.assertEqual(urlopen.call_count, calls)
