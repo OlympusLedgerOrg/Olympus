@@ -172,6 +172,16 @@ updates:
     labels:
       - "dependencies"
       - "security"
+  - package-ecosystem: "pip"
+    directory: "/.github/actions/validate-sboms"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    reviewers:
+      - "OlympusLedgerOrg"
+    labels:
+      - "dependencies"
+      - "security"
   - package-ecosystem: "npm"
     directory: "/"
     schedule:

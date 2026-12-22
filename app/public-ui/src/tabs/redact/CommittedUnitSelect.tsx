@@ -5,8 +5,10 @@ import type { ManifestObject, RedactionSegmentDescription } from "../../lib/api"
 import { rectFromDrag, rectsIntersect, type CanvasRect } from "../../lib/redactionHitTest";
 
 const PAGE_SIZE = 100;
+const PREVIEW_CHARS = 256;
+const PREVIEW_LEAD = 60;
 type Point = { x: number; y: number };
-type Unit = { id: number; label: string; preview?: string; protected?: boolean };
+type Unit = { id: number; label: string; text?: string; protected?: boolean };
 type Props = {
   format: "xml-word" | "text-line" | "ooxml-part";
   objects: readonly ManifestObject[];
@@ -17,6 +19,14 @@ type Props = {
   onToggle: (id: number) => void;
   onClear: () => void;
 };
+
+/** A bounded excerpt of `text` that includes the first match for `term`. */
+function previewOf(text: string, term: string): string {
+  const hit = term ? text.toLowerCase().indexOf(term) : 0;
+  const start = hit + term.length > PREVIEW_CHARS ? Math.max(0, hit - PREVIEW_LEAD) : 0;
+  const end = start + PREVIEW_CHARS;
+  return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+}
 
 function unitsOf({
   format,
@@ -41,9 +51,10 @@ function unitsOf({
   }
 
   // Text-line spans tile the exact, hash-matched UTF-8 bytes in ID order.
-  // Decode a bounded snippet per row and never interpret Markdown as HTML.
+  // Decode each block in full so search covers all of it; rows render only a
+  // bounded excerpt, and Markdown is never interpreted as HTML.
   const ordered = [...objects].sort((a, b) => a.segmentId - b.segmentId);
-  const canPreview =
+  const canDecode =
     bytes &&
     ordered.every(
       (obj, index) =>
@@ -54,13 +65,9 @@ function unitsOf({
   let offset = 0;
   return ordered.map((obj) => {
     const end = offset + obj.byteLength;
-    const limit = Math.min(end, offset + 256);
-    const preview =
-      bytes && canPreview
-        ? decoder.decode(bytes.subarray(offset, limit)) + (limit < end ? "…" : "")
-        : undefined;
+    const text = bytes && canDecode ? decoder.decode(bytes.subarray(offset, end)) : undefined;
     offset = end;
-    return { id: obj.segmentId, label: obj.label ?? `Line block #${obj.segmentId}`, preview };
+    return { id: obj.segmentId, label: obj.label ?? `Line block #${obj.segmentId}`, text };
   });
 }
 
@@ -146,7 +153,7 @@ export function CommittedUnitSelect(props: Props) {
     () =>
       units.filter(
         (u) =>
-          !term || u.label.toLowerCase().includes(term) || u.preview?.toLowerCase().includes(term),
+          !term || u.label.toLowerCase().includes(term) || u.text?.toLowerCase().includes(term),
       ),
     [units, term],
   );
@@ -155,6 +162,9 @@ export function CommittedUnitSelect(props: Props) {
   const selected = new Set(selectedIds);
   const unit =
     format === "xml-word" ? "word" : format === "text-line" ? "line block" : "package part";
+  // Without the file's text, search sees only labels; say so rather than let an
+  // empty result read as "this text is not in the file".
+  const labelsOnly = format === "text-line" && units.some((u) => u.text === undefined);
   const description =
     format === "xml-word"
       ? "Select committed XML words. XML markup is not selectable."
@@ -218,7 +228,12 @@ export function CommittedUnitSelect(props: Props) {
           className="max-h-72 overflow-y-auto rounded border border-slate-500/40"
           key={`${term}:${page}`}
         >
-          {matches.length === 0 && <p className="p-2 text-xs">No matching committed units.</p>}
+          {matches.length === 0 && (
+            <p className="p-2 text-xs">
+              No matching committed units.
+              {labelsOnly && " The file's text could not be read, so only labels were searched."}
+            </p>
+          )}
           {matches.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((row) => (
             <label
               key={row.id}
@@ -235,8 +250,10 @@ export function CommittedUnitSelect(props: Props) {
               <span className="min-w-0 break-all">
                 {row.label}
                 {row.protected && " (protected)"}
-                {row.preview !== undefined && (
-                  <span className="block whitespace-pre-wrap opacity-70">{row.preview}</span>
+                {row.text !== undefined && (
+                  <span className="block whitespace-pre-wrap opacity-70">
+                    {previewOf(row.text, term)}
+                  </span>
                 )}
               </span>
             </label>

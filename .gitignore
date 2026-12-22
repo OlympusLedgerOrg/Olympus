@@ -118,6 +118,8 @@ build-log.txt
 # (The repo-root `cargo-audit-baseline.txt` predates the `*.txt` rule and stays
 # tracked because .gitignore does not apply to already-tracked files.)
 !**/cargo-audit-ignore.txt
+# Hash-pinned SBOM validator environment, installed by CI with --require-hashes.
+!.github/actions/validate-sboms/requirements.txt
 .aider*
 # Runtime log files
 *.log
