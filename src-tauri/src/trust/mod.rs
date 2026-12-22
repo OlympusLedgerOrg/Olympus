@@ -41,13 +41,13 @@
 //! `ActiveSigners` + signer-activation records (step 13), and operational
 //! docs/exercises (steps 15–17).
 //!
-//! # Behavior until genesis exists
+//! # Behavior before and after genesis
 //!
-//! Because the genesis CLI has not landed, **no production database can
-//! contain an accepted genesis yet**, and startup reconciliation is a
-//! deliberate no-op in that state: it logs at `info` and changes nothing.
-//! Only once an accepted genesis exists does the snapshot chain become
-//! authoritative — from then on a reconciliation failure is fatal in
+//! A database holds an accepted genesis only after an operator has run
+//! `olympus-trust init-genesis` against it. Until then, startup
+//! reconciliation is a deliberate no-op: it logs at `info` and changes
+//! nothing. Once an accepted genesis exists, the snapshot chain is
+//! authoritative, and from then on a reconciliation failure is fatal in
 //! production (`exit(2)`), like the other production startup gates.
 
 pub mod config;
