@@ -57,7 +57,7 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@noble/curves": "^2.5.0",
-    "@noble/hashes": "^2.5.0",
+    "@noble/hashes": "^2.5.1",
     "@noble/post-quantum": "0.8.0"
   },
   "devDependencies": {
