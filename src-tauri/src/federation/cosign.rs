@@ -15,7 +15,8 @@
 //!     federation-authority pin or this node, threshold at or above this
 //!     node's configured minimum — no Sybil padding, no lowered `M`).
 //!     Only then, under the shared signing semaphore and the requester's
-//!     rate budget, does it return its own approval.
+//!     rate budget, does it return its own approval. A repeat of a request
+//!     it already approved gets the same approval and costs no budget.
 //!
 //!   * [`collect_cosignatures`] — the issuing-node client. It sends its own
 //!     approval as the authentication token, then asks each trusted peer to
@@ -27,18 +28,19 @@
 //! NO API key — it is peer-facing and authenticated cryptographically.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use axum::{extract::State, http::StatusCode, Json};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper::{Method, Request};
-use olympus_crypto::sbt_pq::SbtPqPublicKey;
+use olympus_crypto::sbt_pq::{sbt_quorum_v3_message, SbtPqPublicKey};
 use serde::{Deserialize, Serialize};
 
 use super::cosign_policy::{
-    acquire_cosign_signing_permit, check_cosign_rate, check_cosign_roster_policy, refusal_response,
-    threshold_floor,
+    approval_statement, check_cosign_roster_policy, refusal_response, sign_within_budget,
+    threshold_floor, ApprovalCache,
 };
 use crate::api::credentials::pq::{self, CredentialPqWire};
 use crate::api::credentials::{compute_commit_id, compute_commit_id_for_commitment_v2};
@@ -245,27 +247,32 @@ pub async fn cosign_credential(
     .map_err(|refusal| refusal_response(StatusCode::FORBIDDEN, "credential", &roster, refusal))?;
 
     // 5. Sign under the requester's rate budget and the shared signing
-    //    semaphore: signing is the expensive direction.
-    check_cosign_rate("credential", &req.requester_approval.key_id_hex).map_err(|refusal| {
-        refusal_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "credential",
-            &roster,
-            refusal,
-        )
-    })?;
-    let _permit = acquire_cosign_signing_permit().await.map_err(|refusal| {
-        refusal_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "credential",
-            &roster,
-            refusal,
-        )
-    })?;
-    let approval = pq::sign_quorum_v3(pq_key, commit_id, req.quorum_threshold, roster)
-        .await
+    //    semaphore: signing is the expensive direction. Every peer asked for
+    //    this approval holds the same request and can send it again, so a
+    //    repeat gets the approval already made and costs no budget.
+    let statement = sbt_quorum_v3_message(&commit_id, req.quorum_threshold, &roster)
         .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("SLH-DSA quorum: {e}")))?;
+    let threshold = req.quorum_threshold;
+    let signed_roster = roster.clone();
+    let sign = async move {
+        pq::sign_quorum_v3(pq_key, commit_id, threshold, signed_roster)
+            .await
+            .map_err(|e| format!("SLH-DSA quorum: {e}"))
+    };
+    let approval = approvals()
+        .get_or_sign(
+            approval_statement(&own_key, &statement),
+            sign_within_budget("credential", req.requester_approval.key_id_hex, sign),
+        )
+        .await
+        .map_err(|failure| failure.response("credential", &roster, StatusCode::BAD_REQUEST))?;
     Ok(Json(CosignResponse { approval }))
+}
+
+/// Approvals this node signed for peers' credentials.
+fn approvals() -> &'static ApprovalCache<CredentialPqWire> {
+    static APPROVALS: OnceLock<ApprovalCache<CredentialPqWire>> = OnceLock::new();
+    APPROVALS.get_or_init(ApprovalCache::new)
 }
 
 /// Collect V3 approvals from trusted peers over Tor.

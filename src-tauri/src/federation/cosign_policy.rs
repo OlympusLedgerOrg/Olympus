@@ -29,10 +29,21 @@
 //! signature. What co-signing endorses is then well-defined: this
 //! statement, under this roster the responder also trusts, at at least
 //! this threshold.
+//!
+//! A co-sign request is authenticated by the requester's signature, and
+//! every roster member receives the same one, so anyone who has seen a
+//! request can send it again. The budget therefore counts signatures,
+//! not requests: [`ApprovalCache`] keeps each approval this node signed
+//! and answers a repeat from it, so a replay cannot spend the budget the
+//! requester needs for its next statement. Every policy check still runs
+//! on a repeat before the cached approval is returned.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::future::Future;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use tokio::sync::OnceCell;
 
 /// Concurrent co-sign signatures across both doors. Signing is
 /// CPU-bound and slow; two in flight bounds the signing load a peer
@@ -48,6 +59,10 @@ const COSIGN_SIGNING_QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 /// far above collection cadence and far below signing saturation.
 const COSIGN_RATE_LIMIT_PER_MINUTE: usize = 20;
 const COSIGN_RATE_WINDOW: Duration = Duration::from_secs(60);
+/// Approvals kept per door. Each is about 60 KB as hex, so a full cache
+/// holds about 15 MB. Far more statements than peers co-sign at once; an
+/// evicted one costs one more signature if it is asked for again.
+const APPROVAL_CACHE_CAPACITY: usize = 256;
 
 /// A policy refusal: a stable reason code for the wire and a human
 /// detail naming the offending member or bound.
@@ -181,10 +196,7 @@ fn rate_buckets() -> &'static RateBuckets {
 /// Charge one co-sign signature against `requester`'s budget on
 /// `door`. Called only after the requester is authenticated, so bucket
 /// keys are trusted key IDs, never attacker-chosen strings.
-pub(crate) fn check_cosign_rate(
-    door: &str,
-    requester_key_id_hex: &str,
-) -> Result<(), CosignRefusal> {
+fn check_cosign_rate(door: &str, requester_key_id_hex: &str) -> Result<(), CosignRefusal> {
     check_cosign_rate_at(
         rate_buckets(),
         door,
@@ -223,10 +235,156 @@ fn check_cosign_rate_at(
     Ok(())
 }
 
+/// Why no approval was produced after every policy check passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CosignFailure {
+    /// The requester's budget is spent: `429`.
+    RateLimited(CosignRefusal),
+    /// No signing permit in time: `503`.
+    Busy(CosignRefusal),
+    /// The signature itself failed.
+    Signing(String),
+}
+
+impl CosignFailure {
+    /// The wire error. A signing failure is reported with `signing_status`.
+    pub(crate) fn response(
+        self,
+        door: &str,
+        roster: &[[u8; 64]],
+        signing_status: axum::http::StatusCode,
+    ) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+        use axum::http::StatusCode;
+        match self {
+            Self::RateLimited(refusal) => {
+                refusal_response(StatusCode::TOO_MANY_REQUESTS, door, roster, refusal)
+            }
+            Self::Busy(refusal) => {
+                refusal_response(StatusCode::SERVICE_UNAVAILABLE, door, roster, refusal)
+            }
+            Self::Signing(detail) => (
+                signing_status,
+                axum::Json(serde_json::json!({ "error": detail })),
+            ),
+        }
+    }
+}
+
+/// Run `sign` under `requester`'s budget on `door` and the shared signing
+/// semaphore.
+pub(crate) async fn sign_within_budget<T>(
+    door: &'static str,
+    requester_key_id_hex: String,
+    sign: impl Future<Output = Result<T, String>>,
+) -> Result<T, CosignFailure> {
+    check_cosign_rate(door, &requester_key_id_hex).map_err(CosignFailure::RateLimited)?;
+    let _permit = acquire_cosign_signing_permit()
+        .await
+        .map_err(CosignFailure::Busy)?;
+    sign.await.map_err(CosignFailure::Signing)
+}
+
+/// Approvals this node has signed, by the statement each covers.
+///
+/// Requests for one statement share one signature, including requests that
+/// arrive while it is being made.
+pub(crate) struct ApprovalCache<T> {
+    capacity: usize,
+    slots: Mutex<ApprovalSlots<T>>,
+}
+
+struct ApprovalSlots<T> {
+    by_statement: HashMap<[u8; 32], Arc<OnceCell<T>>>,
+    /// Insertion order, oldest first, for eviction.
+    order: VecDeque<[u8; 32]>,
+}
+
+impl<T: Clone + Send + Sync + 'static> ApprovalCache<T> {
+    pub(crate) fn new() -> Self {
+        Self::with_capacity(APPROVAL_CACHE_CAPACITY)
+    }
+
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            capacity,
+            slots: Mutex::new(ApprovalSlots {
+                by_statement: HashMap::new(),
+                order: VecDeque::new(),
+            }),
+        }
+    }
+
+    /// The approval of `statement`, made by `sign` if this node has none.
+    ///
+    /// `statement` must bind the signing key and every signed field. `sign`
+    /// charges the rate budget and holds the signing permit, so a cached
+    /// answer costs neither. It runs in its own task: a requester that hangs
+    /// up after the charge still leaves the approval behind for the next
+    /// request, instead of making this node sign again.
+    pub(crate) async fn get_or_sign<F>(
+        &'static self,
+        statement: [u8; 32],
+        sign: F,
+    ) -> Result<T, CosignFailure>
+    where
+        F: Future<Output = Result<T, CosignFailure>> + Send + 'static,
+    {
+        let slot = self.slot(statement);
+        tokio::spawn(async move {
+            let result = slot.get_or_try_init(|| sign).await.cloned();
+            if result.is_err() {
+                self.forget_empty(&statement, &slot);
+            }
+            result
+        })
+        .await
+        .map_err(|e| CosignFailure::Signing(format!("approval task: {e}")))?
+    }
+
+    fn slot(&self, statement: [u8; 32]) -> Arc<OnceCell<T>> {
+        let mut slots = self.slots.lock().expect("approval cache poisoned");
+        if let Some(slot) = slots.by_statement.get(&statement) {
+            return Arc::clone(slot);
+        }
+        while slots.order.len() >= self.capacity {
+            if let Some(oldest) = slots.order.pop_front() {
+                slots.by_statement.remove(&oldest);
+            }
+        }
+        let slot = Arc::new(OnceCell::new());
+        slots.by_statement.insert(statement, Arc::clone(&slot));
+        slots.order.push_back(statement);
+        slot
+    }
+
+    /// Drop a slot whose signature failed, so refused requests cannot push
+    /// real approvals out of the cache.
+    fn forget_empty(&self, statement: &[u8; 32], slot: &Arc<OnceCell<T>>) {
+        let mut slots = self.slots.lock().expect("approval cache poisoned");
+        let same = slots
+            .by_statement
+            .get(statement)
+            .is_some_and(|held| Arc::ptr_eq(held, slot) && !held.initialized());
+        if same {
+            slots.by_statement.remove(statement);
+            slots.order.retain(|s| s != statement);
+        }
+    }
+}
+
+/// Cache key for an approval of `message` by `signer`.
+pub(crate) fn approval_statement(signer: &[u8; 64], message: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"OLY:COSIGN:APPROVAL-CACHE:V1");
+    hasher.update(signer);
+    hasher.update(message);
+    *hasher.finalize().as_bytes()
+}
+
 /// Acquire a signing permit, queueing up to the timeout. The permit is
 /// held across the blocking sign so the bound is on signatures in
 /// flight, not on requests admitted.
-pub(crate) async fn acquire_cosign_signing_permit(
+async fn acquire_cosign_signing_permit(
 ) -> Result<tokio::sync::SemaphorePermit<'static>, CosignRefusal> {
     acquire_permit(&COSIGN_SIGNING_PERMITS, COSIGN_SIGNING_QUEUE_TIMEOUT).await
 }
@@ -400,6 +558,79 @@ mod tests {
             Duration::from_secs(60)
         )
         .is_ok());
+    }
+
+    fn leaked_cache(capacity: usize) -> &'static ApprovalCache<u32> {
+        Box::leak(Box::new(ApprovalCache::with_capacity(capacity)))
+    }
+
+    #[tokio::test]
+    async fn a_repeated_statement_is_signed_once() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SIGNED: AtomicU32 = AtomicU32::new(0);
+        let cache = leaked_cache(8);
+        let sign = || async {
+            tokio::task::yield_now().await;
+            Ok(SIGNED.fetch_add(1, Ordering::SeqCst))
+        };
+        // Two at the same time, then one later, then another statement.
+        let (a, b) = tokio::join!(
+            cache.get_or_sign([1; 32], sign()),
+            cache.get_or_sign([1; 32], sign())
+        );
+        assert_eq!((a, b), (Ok(0), Ok(0)));
+        assert_eq!(cache.get_or_sign([1; 32], sign()).await, Ok(0));
+        assert_eq!(cache.get_or_sign([2; 32], sign()).await, Ok(1));
+    }
+
+    #[tokio::test]
+    async fn a_requester_that_hangs_up_still_leaves_the_approval() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SIGNED: AtomicU32 = AtomicU32::new(0);
+        let cache = leaked_cache(8);
+        let (started, mut signing) = tokio::sync::mpsc::channel::<()>(1);
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::clone(&release);
+        let request = tokio::spawn(cache.get_or_sign([1; 32], async move {
+            started.send(()).await.expect("test is listening");
+            gate.notified().await;
+            Ok(SIGNED.fetch_add(1, Ordering::SeqCst))
+        }));
+        signing.recv().await.expect("signing began");
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        release.notify_one();
+        let again = cache.get_or_sign([1; 32], async {
+            Ok(100 + SIGNED.fetch_add(1, Ordering::SeqCst))
+        });
+        assert_eq!(again.await, Ok(0), "the first signature is reused");
+        assert_eq!(SIGNED.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn failures_are_not_cached_and_old_approvals_are_evicted() {
+        let cache = leaked_cache(2);
+        let refused = CosignFailure::RateLimited(CosignRefusal::new("x", String::new()));
+        let failed = refused.clone();
+        assert_eq!(
+            cache.get_or_sign([1; 32], async { Err(failed) }).await,
+            Err(refused)
+        );
+        assert!(cache.slots.lock().unwrap().order.is_empty());
+        for n in 1..=3u8 {
+            let made = cache.get_or_sign([n; 32], async move { Ok(u32::from(n)) });
+            assert_eq!(made.await, Ok(u32::from(n)));
+        }
+        let slots = cache.slots.lock().unwrap();
+        assert_eq!(slots.order, [[2; 32], [3; 32]]);
+        assert_eq!(slots.by_statement.len(), 2);
+    }
+
+    #[test]
+    fn the_cache_key_binds_the_signer_and_the_message() {
+        let base = approval_statement(&[1; 64], &[2; 32]);
+        assert_ne!(base, approval_statement(&[3; 64], &[2; 32]));
+        assert_ne!(base, approval_statement(&[1; 64], &[3; 32]));
     }
 
     #[tokio::test]

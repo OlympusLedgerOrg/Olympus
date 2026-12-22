@@ -488,6 +488,11 @@ a frozen anchor stops cosigning until an operator re-pins
 (`anchor_frozen`), and signing runs under a per-requester rate budget
 (20/min) and a shared two-permit signing semaphore with a 10-second
 queue (`503` when full), because signing is the expensive direction.
+Requests are not authenticated, so anyone who holds an origin's
+checkpoint can send it again. A repeated request is therefore answered
+with the approval already made and spends none of that origin's budget,
+and requests for a checkpoint the origin has since replaced draw on a
+separate budget.
 Refusals carry a stable `reason` code beside `error` and are logged
 with the roster hash; a refusal never yields a partial signature.
 What co-signing endorses is then well-defined: this checkpoint, under
@@ -625,7 +630,8 @@ See the dedicated doc for the design and threat model:
   members refused by key ID, roster capped at 10 before any key is
   decoded), `M` must not be below the responder's
   `OLYMPUS_FEDERATION_QUORUM_THRESHOLD`, and signing shares the
-  per-requester rate budget and signing semaphore. Refusals carry a
+  per-requester rate budget and signing semaphore. A repeated request is
+  answered with the approval already made and spends no budget. Refusals carry a
   stable `reason` code.
 - The roster, threshold and approvals are stored on the credential row
   (`quorum_pq_roster`, `quorum_threshold`, `quorum_pq_approvals`). `POST

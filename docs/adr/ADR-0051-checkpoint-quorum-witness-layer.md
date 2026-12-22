@@ -114,7 +114,10 @@ not be below the responder's configured threshold
 roster with Sybil keys or lower the threshold this node endorses. A
 frozen anchor stops cosigning until an operator re-pins
 (`anchor_frozen`). Signing runs under a per-requester rate budget and
-a shared two-permit semaphore; refusals carry stable reason codes,
+a shared two-permit semaphore. A repeated request is answered with the
+approval already made, and a checkpoint its origin has replaced draws on
+a separate budget, so replaying an origin's requests cannot spend the
+budget it needs for its newest checkpoint; refusals carry stable reason codes,
 are logged with the roster hash, and never yield a partial signature.
 The checkpoint door additionally approves only a checkpoint this node
 already stored as `anchored_accepted` from that signer, equal in every
