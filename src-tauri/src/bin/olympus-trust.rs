@@ -10,6 +10,8 @@
 //! olympus-trust verify  --file <transition.json> [--previous <predecessor.json>] [--allow-local-only]
 //! olympus-trust init-genesis --file <genesis.json> --data-dir <node data dir>
 //!     --confirm-snapshot-digest <hex> --confirm-approval-message <hex>
+//! olympus-trust import-pins --template <genesis.json> --out <genesis.json>
+//!     [--credential-pins <file>] [--checkpoint-pins <file>] --compatibility-import
 //! ```
 //!
 //! * `inspect` prints the snapshot digest and the exact 32-byte message an
@@ -20,7 +22,9 @@
 //!   genesis `approval_message` binds the snapshot digest, the full snapshot
 //!   body and this policy (ADR-0041 §8), so confirming it confirms all three.
 //! * `sign` adds one approval with a `trust` key file from
-//!   `olympus-pq-keygen --purpose trust`. It never overwrites a file.
+//!   `olympus-pq-keygen --purpose trust`. It never overwrites a file, and
+//!   refuses (creating nothing) when the signed file would exceed the
+//!   4 MiB every command here reads.
 //! * `verify` runs the node's staging checks against the predecessor
 //!   snapshot you supply (another transition file). It proves the file is a
 //!   valid successor of that snapshot, not that the snapshot is a node's
@@ -37,6 +41,20 @@
 //!   `initdb`), and any node that already has an accepted chain. The node activates the genesis at its next start once the
 //!   signed `activation_at` has passed. Production rules follow the node's
 //!   `OLYMPUS_ENV`.
+//! * `import-pins` turns the legacy `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` /
+//!   `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` pins (each file holds one
+//!   variable's JSON value) into issuer entries of an unsigned genesis
+//!   template, writing a new unsigned genesis file to sign. Windows are
+//!   clamped to the snapshot's lifetime; `trust::import` documents every
+//!   rule. ADR-0041 §8 makes this compatibility import opt-in, loud and
+//!   non-production: it needs `--compatibility-import`, warns on stderr, and
+//!   refuses when the node's production gates are on. That refusal is this
+//!   process's own check, not cryptographic provenance: the file it writes is
+//!   an ordinary V2 genesis file, indistinguishable from one written by hand,
+//!   so `init-genesis` cannot refuse it for its origin. Keeping imported
+//!   files out of the production ceremony is the signers' procedure. The
+//!   warning also says that accepting the genesis does not yet narrow the
+//!   pin variables (ADR-0041 step 6).
 //!
 //! Exit status: 0 success, 1 the file does not verify or cannot be signed,
 //! 2 usage or input error.
@@ -59,7 +77,9 @@ const USAGE: &str = "usage:
   olympus-trust sign    --file <transition.json> --key <trust key file> --out <signed.json>
   olympus-trust verify  --file <transition.json> [--previous <predecessor.json>] [--allow-local-only]
   olympus-trust init-genesis --file <genesis.json> --data-dir <node data dir>
-      --confirm-snapshot-digest <hex> --confirm-approval-message <hex>";
+      --confirm-snapshot-digest <hex> --confirm-approval-message <hex>
+  olympus-trust import-pins --template <genesis.json> --out <genesis.json>
+      [--credential-pins <file>] [--checkpoint-pins <file>] --compatibility-import";
 
 struct Args {
     file: Option<PathBuf>,
@@ -69,7 +89,11 @@ struct Args {
     data_dir: Option<PathBuf>,
     confirm_snapshot_digest: Option<PathBuf>,
     confirm_approval_message: Option<PathBuf>,
+    template: Option<PathBuf>,
+    credential_pins: Option<PathBuf>,
+    checkpoint_pins: Option<PathBuf>,
     allow_local_only: bool,
+    compatibility_import: bool,
 }
 
 fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
@@ -81,7 +105,11 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
         data_dir: None,
         confirm_snapshot_digest: None,
         confirm_approval_message: None,
+        template: None,
+        credential_pins: None,
+        checkpoint_pins: None,
         allow_local_only: false,
+        compatibility_import: false,
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -93,8 +121,15 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
             Some("--data-dir") => &mut parsed.data_dir,
             Some("--confirm-snapshot-digest") => &mut parsed.confirm_snapshot_digest,
             Some("--confirm-approval-message") => &mut parsed.confirm_approval_message,
+            Some("--template") => &mut parsed.template,
+            Some("--credential-pins") => &mut parsed.credential_pins,
+            Some("--checkpoint-pins") => &mut parsed.checkpoint_pins,
             Some("--allow-local-only") if !parsed.allow_local_only => {
                 parsed.allow_local_only = true;
+                continue;
+            }
+            Some("--compatibility-import") if !parsed.compatibility_import => {
+                parsed.compatibility_import = true;
                 continue;
             }
             other => return Err(format!("unknown or repeated argument {other:?}")),
@@ -110,7 +145,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
     Ok(parsed)
 }
 
-fn read_file(path: &Path) -> Result<TrustTransitionFileV2, String> {
+fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
@@ -122,6 +157,11 @@ fn read_file(path: &Path) -> Result<TrustTransitionFileV2, String> {
             path.display()
         ));
     }
+    Ok(bytes)
+}
+
+fn read_file(path: &Path) -> Result<TrustTransitionFileV2, String> {
+    let bytes = read_bytes(path)?;
     let wire: TrustTransitionFileWireV2 =
         serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     wire.try_into_file()
@@ -215,15 +255,9 @@ fn sign(args: &Args) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(1));
         }
     };
-    let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(&signed))
-        .map_err(|e| e.to_string())?;
-    // create_new: never replace an existing file, signed or not.
-    let mut handle = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(out)
-        .map_err(|e| format!("{}: {e}", out.display()))?;
-    std::io::Write::write_all(&mut handle, &json).map_err(|e| format!("{}: {e}", out.display()))?;
+    // Never replaces an existing file, signed or not, and never writes one
+    // that the next `sign`, `verify` or `init-genesis` could not read.
+    write_new(out, &signed)?;
     let (_, message) = approval_message(&signed).map_err(|e| e.to_string())?;
     println!("approved message {}", hex::encode(message));
     println!("approvals_present: {}", signed.approvals.len());
@@ -359,6 +393,179 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
     })
 }
 
+/// Write `file` to `out`, never replacing an existing file. Used by `sign`
+/// and `import-pins`.
+///
+/// * A file larger than [`MAX_FILE_BYTES`] is refused before anything is
+///   created, because `inspect`, `sign`, `verify` and `init-genesis` could
+///   not read it back. Each approval adds about 60 KB, so a file near the
+///   cap may refuse a later `sign`; that refusal also creates nothing.
+/// * The complete file is written and synced under a fresh random name in
+///   the same directory, then published with `hard_link`, which fails if
+///   `out` exists. So `out` only ever appears whole, an existing file (even
+///   one created concurrently) is never touched, and the only file this
+///   function ever removes is its own staging file, never `out`.
+fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
+        .map_err(|e| e.to_string())?;
+    if json.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!(
+            "the output would be {} bytes, more than the {MAX_FILE_BYTES} bytes \
+             olympus-trust reads; nothing was written",
+            json.len()
+        ));
+    }
+    let exists = || format!("{} already exists; refusing to replace it", out.display());
+    if out.symlink_metadata().is_ok() {
+        return Err(exists());
+    }
+    let name = out
+        .file_name()
+        .ok_or_else(|| format!("{} names no file", out.display()))?;
+    let mut nonce = [0u8; 8];
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|e| format!("staging name randomness: {e}"))?;
+    let staging = out.with_file_name(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        hex::encode(nonce)
+    ));
+    let staged = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .and_then(|mut handle| {
+            std::io::Write::write_all(&mut handle, &json)?;
+            handle.sync_all()
+        });
+    let published = staged.and_then(|()| std::fs::hard_link(&staging, out));
+    // Our staging file is the only thing ever removed: it has a fresh
+    // random name that nothing else uses.
+    let removed = std::fs::remove_file(&staging);
+    match published {
+        Ok(()) => {
+            if let Err(e) = removed {
+                eprintln!(
+                    "warning: {} was written, but its staging file {} was not removed: {e}",
+                    out.display(),
+                    staging.display()
+                );
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists()),
+        Err(e) => Err(format!("{}: {e}; nothing was written", out.display())),
+    }
+}
+
+fn import_pins(args: &Args) -> Result<ExitCode, String> {
+    use olympus_tauri_lib::trust::import::{import_pins, PinOutcome};
+    let (Some(template), Some(out)) = (args.template.as_deref(), args.out.as_deref()) else {
+        return Err("import-pins needs --template and --out".to_owned());
+    };
+    if !args.compatibility_import {
+        return Err(
+            "import-pins is ADR-0041 compatibility import and must be enabled \
+             explicitly with --compatibility-import"
+                .to_owned(),
+        );
+    }
+    if olympus_tauri_lib::state::enforces_production_gates() {
+        return Err(
+            "compatibility import is prohibited in production (ADR-0041 §8); \
+             write the production genesis issuer entries directly"
+                .to_owned(),
+        );
+    }
+    if args.credential_pins.is_none() && args.checkpoint_pins.is_none() {
+        return Err("import-pins needs --credential-pins and/or --checkpoint-pins".to_owned());
+    }
+    let pins = |path: Option<&Path>| -> Result<Option<String>, String> {
+        path.map(|p| {
+            String::from_utf8(read_bytes(p)?).map_err(|_| format!("{}: not UTF-8", p.display()))
+        })
+        .transpose()
+    };
+    let credential = pins(args.credential_pins.as_deref())?;
+    let checkpoint = pins(args.checkpoint_pins.as_deref())?;
+    let template = read_file(template)?;
+
+    eprintln!(
+        "WARNING: ADR-0041 compatibility import. Legacy pins become genesis issuers;\n\
+         review every entry below. Trust before the snapshot's issued_at is NOT\n\
+         carried over. Accepting this genesis governs trust-list reconciliation and\n\
+         activation only; it does NOT yet narrow the pin variables. Until ADR-0041\n\
+         step 6 switches verification to the snapshot, credentials and checkpoints\n\
+         still verify against OLYMPUS_*_PQ_TRUSTED_KEYS (and this node's own keys):\n\
+         a role or window left out here is still granted by its pin, and removing\n\
+         the pins before then can make existing credentials and checkpoints fail\n\
+         to verify. cosign_credential_types is separate local co-signing policy and\n\
+         stays in the environment.\n\
+         The production refusal is enforced by this command only: the file it\n\
+         writes carries no proof of its origin, so signers must know where a\n\
+         genesis file came from before approving it."
+    );
+    let imported = match import_pins(&template, credential.as_deref(), checkpoint.as_deref()) {
+        Ok(imported) => imported,
+        Err(e) => {
+            println!("REFUSED: {e}");
+            return Ok(ExitCode::from(1));
+        }
+    };
+    for pin in &imported.report {
+        let roles = |set: &std::collections::BTreeSet<_>| {
+            set.iter()
+                .map(|r: &olympus_crypto::trust_list::TrustRole| r.wire_tag())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let what = match &pin.outcome {
+            PinOutcome::Imported {
+                valid_from,
+                valid_until,
+                clamped_start,
+                clamped_end,
+            } => format!(
+                "imported roles {} valid [{valid_from}, {valid_until}){}{}",
+                roles(&pin.roles),
+                if *clamped_start { " start-clamped" } else { "" },
+                if *clamped_end { " end-clamped" } else { "" },
+            ),
+            PinOutcome::DroppedOutsideLifetime => {
+                "DROPPED: window outside the snapshot lifetime".to_owned()
+            }
+            PinOutcome::DroppedNoActiveRole => {
+                "DROPPED: none of its roles is active in the template".to_owned()
+            }
+        };
+        println!("{} {}: {what}", pin.source.variable(), pin.key_id);
+        if !pin.inactive_roles.is_empty() {
+            println!(
+                "  not imported (role inactive): {}",
+                roles(&pin.inactive_roles)
+            );
+        }
+        if !pin.cosign_credential_types.is_empty() {
+            println!(
+                "  cosign_credential_types {} stay in {} (local co-signing policy)",
+                pin.cosign_credential_types.join(","),
+                pin.source.variable()
+            );
+        }
+    }
+    write_new(out, &imported.file)?;
+    println!(
+        "snapshot_digest: {}",
+        hex::encode(snapshot_digest_v2(&imported.file.snapshot))
+    );
+    println!(
+        "wrote {} (unsigned; next: olympus-trust inspect)",
+        out.display()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let Some((command, rest)) = argv.split_first() else {
@@ -381,6 +588,7 @@ fn main() -> ExitCode {
         Some("sign") => sign(&args),
         Some("verify") => verify(&args),
         Some("init-genesis") => init_genesis(&args),
+        Some("import-pins") => import_pins(&args),
         other => Err(format!("unknown command {other:?}")),
     };
     match result {
