@@ -844,3 +844,108 @@ async fn redacting_a_page_word_hides_only_that_word() {
         "only the clicked word may be redacted"
     );
 }
+
+/// Commit `text` to `shard` as a text-line document and return its hash.
+async fn ingest_lines(h: &common::TestHarness, shard: &str, text: &str) -> String {
+    let response = h
+        .client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(
+            Form::new()
+                .part(
+                    "file",
+                    Part::bytes(text.as_bytes().to_vec()).file_name("lines.txt"),
+                )
+                .text("shard_id", shard.to_owned()),
+        )
+        .send()
+        .await
+        .expect("POST /ingest/files");
+    assert_eq!(response.status(), 201, "ingest to {shard}");
+    let body: Value = response.json().await.expect("ingest JSON");
+    body["content_hash"]
+        .as_str()
+        .expect("content_hash")
+        .to_owned()
+}
+
+/// `GET /redaction/manifest/{hash}` with an optional shard: status and detail.
+async fn manifest(h: &common::TestHarness, hash: &str, shard: Option<&str>) -> (u16, String) {
+    let query = shard.map_or_else(String::new, |shard| format!("?shard_id={shard}"));
+    let response = common::get_with_key(
+        &h.client,
+        &common::url(h, &format!("/redaction/manifest/{hash}{query}")),
+        &h.api_key,
+    )
+    .await;
+    let status = response.status().as_u16();
+    let body: Value = response.json().await.expect("JSON");
+    (
+        status,
+        body["detail"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// One document committed to two shards has two manifests. Without a selector
+/// the node must ask which one, not pick.
+#[tokio::test]
+async fn an_ambiguous_manifest_is_refused() {
+    let h = common::boot().await;
+    let shard = common::unique_id("second-home");
+    let registered = common::post_admin_json(
+        &h.client,
+        &common::url(h, "/admin/shards"),
+        &h.admin_key,
+        &json!({ "shard_id": shard }),
+    )
+    .await;
+    assert_eq!(registered.status(), 201);
+
+    let text = format!("{shard}\nsecond line\nthird line\n");
+    let hash = ingest_lines(h, "files", &text).await;
+    assert_eq!(manifest(h, &hash, None).await.0, 200, "control: one home");
+    assert_eq!(ingest_lines(h, &shard, &text).await, hash);
+
+    let (status, detail) = manifest(h, &hash, None).await;
+    assert_eq!(status, 409, "{detail}");
+    for shard in ["files", &shard] {
+        let (status, detail) = manifest(h, &hash, Some(shard)).await;
+        assert_eq!(status, 200, "{shard}: {detail}");
+    }
+}
+
+/// A manifest row is not evidence by itself: it is served only when the ledger
+/// committed a record with the same document, shard and root.
+#[tokio::test]
+async fn a_manifest_without_a_ledger_record_is_refused() {
+    let h = common::boot().await;
+    let planted = common::unique_id("planted");
+    let hash = ingest_lines(h, "files", &format!("{planted}\nsecond line\n")).await;
+    let pool = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("connect");
+    // The same well-formed manifest, under a shard that has no such record.
+    let copied = sqlx::query(
+        "INSERT INTO redaction_segment_manifests
+             (content_hash, shard_id, format, original_root, tree_depth, max_leaves, segments)
+         SELECT content_hash, $2, format, original_root, tree_depth, max_leaves, segments
+           FROM redaction_segment_manifests
+          WHERE content_hash = $1 AND shard_id = 'files'",
+    )
+    .bind(&hash)
+    .bind(&planted)
+    .execute(&pool)
+    .await
+    .expect("plant a manifest");
+    assert_eq!(copied.rows_affected(), 1);
+
+    let (status, _) = manifest(h, &hash, Some("files")).await;
+    assert_eq!(status, 200, "control: the committed one is served");
+    let (status, detail) = manifest(h, &hash, Some(&planted)).await;
+    assert_eq!(status, 500);
+    assert_eq!(
+        detail,
+        "redaction manifest has no snapshot-committed ingest anchor."
+    );
+}

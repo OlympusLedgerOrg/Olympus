@@ -809,3 +809,26 @@ async fn set_checkpoint_quorum_threshold_sets_then_clears() {
         "explicit null must clear the override back to the env default"
     );
 }
+
+/// Deactivating a shard stops writes to it, for an admin-scoped key too.
+#[tokio::test]
+async fn ingest_to_a_deactivated_shard_is_403() {
+    let h = common::boot().await;
+    let shard = common::unique_id("deactivated-shard");
+    register_open_shard(h, &shard).await;
+    let before = ingest_file(h, &h.api_key, &shard, &format!("before {shard}")).await;
+    assert_eq!(before.status(), 201, "control: the active shard accepts");
+
+    let pool = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("connect");
+    sqlx::query("UPDATE shards SET active = FALSE WHERE shard_id = $1")
+        .bind(&shard)
+        .execute(&pool)
+        .await
+        .expect("deactivate");
+    let after = ingest_file(h, &h.api_key, &shard, &format!("after {shard}")).await;
+    assert_eq!(after.status(), 403);
+    let body: serde_json::Value = after.json().await.expect("JSON");
+    assert_eq!(body["detail"], "shard_id is deactivated.");
+}

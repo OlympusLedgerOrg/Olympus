@@ -552,6 +552,40 @@ mod tests {
         assert_eq!(AnchorKind::Ots.as_str(), "ots");
     }
 
+    /// Audit L-02: a redirect would send the node to a target nobody
+    /// validated, which can be a service inside its own network.
+    #[tokio::test]
+    async fn the_anchor_client_does_not_follow_redirects() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let internal = MockServer::start().await;
+        Mock::given(path("/metadata"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&internal)
+            .await;
+        let anchor = MockServer::start().await;
+        let elsewhere = format!("{}/metadata", internal.uri());
+        for verb in ["GET", "POST"] {
+            Mock::given(method(verb))
+                .respond_with(
+                    ResponseTemplate::new(307).insert_header("location", elsewhere.as_str()),
+                )
+                .mount(&anchor)
+                .await;
+        }
+        let client = build_http_client(std::time::Duration::from_secs(5));
+        for request in [
+            client.get(anchor.uri()),
+            client.post(anchor.uri()).body("digest"),
+        ] {
+            let response = request.send().await.expect("the redirect itself");
+            assert_eq!(response.status(), 307);
+        }
+        // `internal` checks on drop that nothing reached it.
+    }
+
     #[test]
     fn config_from_env_disabled_by_default() {
         // Sanity check: with no env vars (assume CI runs without them
