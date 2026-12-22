@@ -410,7 +410,7 @@ jobs:
       # learned this on rc.2; unset is the only true unsigned state.
       - name: Build Tauri app (v* tag, signed)
         if: startsWith(github.ref, 'refs/tags/')
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           # macOS code-signing + notarization. The credential check above
           # refuses a missing secret, and the verification below refuses a
@@ -432,7 +432,7 @@ jobs:
       # recipients use right-click→Open or `xattr -cr <App>`.
       - name: Build Tauri app (manual run, unsigned)
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         with:
           target: ${{ matrix.target }}
           args: --target ${{ matrix.target }}
