@@ -30,13 +30,14 @@
 //!   mid-flight. That scheduler is a later PR.
 //!
 //! * **step 7 (genesis boundary)** — [`genesis::install_genesis`], run by
-//!   `olympus-trust init-genesis` against the embedded database. Importing
-//!   the legacy static pins as genesis material is a later PR.
+//!   `olympus-trust init-genesis` against the embedded database, and
+//!   [`import::import_pins`], which turns the legacy static pins into
+//!   genesis issuer entries.
 //! * **step 14 (offline half)** — [`offline`] and the `olympus-trust`
 //!   binary's `inspect`, `sign` and `verify`, which need no database.
 //!
 //! **Not implemented here** (later PRs): the database-side stage, accept
-//! and recovery commands (steps 9, 14), legacy pin import (step 7), consumer switchover onto the resolver (step 6),
+//! and recovery commands (steps 9, 14), consumer switchover onto the resolver (step 6),
 //! bootstrap-key removal after genesis (step 10), purpose-typed
 //! `ActiveSigners` + signer-activation records (step 13), and operational
 //! docs/exercises (steps 15–17).
