@@ -121,8 +121,14 @@ test("the lockfile refresh runs none of the pull request's code", { skip: !POSIX
       packageManager,
       "start this test with `pnpm dependabot-workflows:test`",
     );
-    const git = (cwd, ...args) =>
-      run("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], cwd);
+    // Not `git -c`: CodeQL would read it as a `bash -c` through `run`.
+    const identity = {
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.invalid",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.invalid",
+    };
+    const git = (cwd, ...args) => run("git", args, cwd, identity);
     const write = (file, contents) => {
       mkdirSync(path.dirname(path.join(origin, file)), { recursive: true });
       writeFileSync(path.join(origin, file), contents);
