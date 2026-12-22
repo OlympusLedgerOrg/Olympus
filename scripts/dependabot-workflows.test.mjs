@@ -170,7 +170,10 @@ test("the lockfile refresh runs none of the pull request's code", { skip: !POSIX
     git(origin, "commit", "--quiet", "--message", "bump");
 
     git(temp, "clone", "--quiet", "--depth=1", `file://${origin}`, checkout);
-    run("bash", ["-e", "-c", step.run], checkout, {
+    // From a file, as the runner does it.
+    const script = path.join(runner, "refresh.sh");
+    writeFileSync(script, step.run);
+    run("bash", ["-e", script], checkout, {
       BASE_SHA: base,
       RUNNER_TEMP: runner,
       PNPM_CONFIG_PM_ON_FAIL: step.env.PNPM_CONFIG_PM_ON_FAIL,
