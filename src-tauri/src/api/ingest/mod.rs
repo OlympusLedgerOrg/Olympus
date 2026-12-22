@@ -183,8 +183,16 @@ pub struct RecordProofResponse {
     /// whatever the record's state: the route answers `503` while no
     /// checkpoint covers it and refuses a Poseidon-era row by name.
     pub evidence: String,
+    /// The record the uploader says this file is a redaction of. Ingest
+    /// checked only that the named record exists in the shard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_hash: Option<String>,
+    /// Present with `original_hash`, and always `false`: this node has not
+    /// compared the two files. A signed redaction bundle is what proves it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_hash_verified: Option<bool>,
+    /// Whether this node verified the record to be a redaction. No ingest path
+    /// does, so it is always `false`; a claim is `original_hash`.
     pub is_redacted: bool,
 }
 
@@ -266,7 +274,6 @@ fn row_to_proof_response(row: &IngestRow) -> RecordProofResponse {
     // Only a BLAKE3 row's snapshot fields mean anything to a current reader;
     // a Poseidon-era row's columns hold a retired tree's values.
     let blake3 = row.snapshot_suite == Some(crate::zk::snapshot::SNAPSHOT_SUITE_BLAKE3);
-    let is_redacted = row.record_type == "redaction" || row.original_hash.is_some();
 
     RecordProofResponse {
         proof_id: row.proof_id.clone(),
@@ -291,7 +298,8 @@ fn row_to_proof_response(row: &IngestRow) -> RecordProofResponse {
             .and_then(|v| u64::try_from(v).ok()),
         evidence: format!("/ingest/records/hash/{}/inclusion", row.content_hash),
         original_hash: row.original_hash.clone(),
-        is_redacted,
+        original_hash_verified: row.original_hash.is_some().then_some(false),
+        is_redacted: false,
     }
 }
 
@@ -519,20 +527,16 @@ mod tests {
     }
 
     #[test]
-    fn row_to_proof_response_redaction_by_type() {
-        let mut row = sample_row();
-        row.record_type = "redaction".into();
-        assert!(row_to_proof_response(&row).is_redacted);
-    }
-
-    #[test]
-    fn row_to_proof_response_redaction_by_original_hash() {
-        // A "file" row carrying an original_hash is still a redaction.
-        let mut row = sample_row();
-        row.original_hash = Some("cd".repeat(32));
-        let resp = row_to_proof_response(&row);
-        assert!(resp.is_redacted);
-        assert_eq!(resp.original_hash, Some("cd".repeat(32)));
+    fn a_claimed_original_is_reported_as_a_claim() {
+        for record_type in ["redaction", "file"] {
+            let mut row = sample_row();
+            row.record_type = record_type.into();
+            row.original_hash = Some("cd".repeat(32));
+            let resp = serde_json::to_value(row_to_proof_response(&row)).unwrap();
+            assert_eq!(resp["original_hash"], "cd".repeat(32), "{record_type}");
+            assert_eq!(resp["original_hash_verified"], false, "{record_type}");
+            assert_eq!(resp["is_redacted"], false, "{record_type}");
+        }
     }
 
     #[test]

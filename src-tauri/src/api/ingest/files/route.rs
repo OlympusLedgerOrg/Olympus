@@ -78,19 +78,19 @@ fn declares_json(content_type: Option<&str>, file_name: Option<&str>) -> bool {
 /// than committed raw: committing it raw would give a JSON-named record a hash
 /// no canonicalization proof can ever match.
 ///
-/// A *verified* redaction is never canonicalized, whatever it declares: it
-/// is a byte-level derivative of an already-committed original, zero-filled
-/// in place by a `Segmenter`, so it must commit exactly as produced and is
-/// generally no longer valid JSON. "Verified" is load-bearing (audit Slice 6
-/// M1): the caller must first resolve `original_hash` to an existing
-/// committed record in the same shard — an unverified 64-hex label must not
-/// suppress canonicalization, the size cap, or invalid-JSON refusal. The
-/// 16 MiB cap applies to declared JSON regardless of the label: it is a
-/// resource bound, not a format choice.
+/// `keep_raw_bytes` is set for an upload that claims to be a redaction of a
+/// committed record. A real one is a byte-level derivative, zero-filled in
+/// place by a `Segmenter`, so it must commit exactly as produced and is
+/// generally no longer valid JSON. The caller must first resolve the claimed
+/// `original_hash` to a committed record in the same shard (audit Slice 6
+/// M1). That shows the original exists, not that this file came from it, so
+/// receipts report it as a claim (see `row_to_proof_response`). The 16 MiB cap
+/// applies to declared JSON regardless: it is a resource bound, not a format
+/// choice.
 fn canonicalize_declared_json(
     bytes: Vec<u8>,
     declared_json: bool,
-    verified_redaction: bool,
+    keep_raw_bytes: bool,
 ) -> Result<(Vec<u8>, Option<String>), ApiError> {
     if declared_json && bytes.len() > JSON_CANONICALIZE_MAX_BYTES {
         return Err(err(
@@ -98,7 +98,7 @@ fn canonicalize_declared_json(
             "JSON upload exceeds the 16 MiB canonicalization limit.",
         ));
     }
-    if !declared_json || verified_redaction {
+    if !declared_json || keep_raw_bytes {
         return Ok((bytes, None));
     }
     let canonical = olympus_crypto::canonical::canonicalize_bytes(&bytes).map_err(|e| {
@@ -424,8 +424,10 @@ async fn ingest_file_with_slots(
     // canonicalization exemption only by resolving to an existing committed
     // record in the same shard. A fake 64-hex value previously suppressed
     // canonicalization, the 16 MiB cap and invalid-JSON refusal, and minted
-    // a `redaction` record pointing at nothing.
-    let verified_redaction = match &original_hash_opt {
+    // a `redaction` record pointing at nothing. Nothing here compares the two
+    // files, so the label stays the uploader's claim: only a signed redaction
+    // bundle, checked offline, shows that one came from the other.
+    let claims_original = match &original_hash_opt {
         None => false,
         Some(original_hash) => {
             let exists: bool = sqlx::query_scalar(
@@ -453,7 +455,7 @@ async fn ingest_file_with_slots(
     // Before every hash and redaction check below: from here on `bytes` is
     // what the record commits.
     let (bytes, canonicalization) =
-        canonicalize_declared_json(bytes, file_declared_json, verified_redaction)?;
+        canonicalize_declared_json(bytes, file_declared_json, claims_original)?;
 
     // A redactable input must never silently fall back to a chunk-only commitment
     // merely because production key material is missing. Opaque inputs remain
@@ -1061,9 +1063,9 @@ mod tests {
     }
 
     #[test]
-    fn verified_redaction_commits_raw_but_cap_applies_regardless_of_label() {
-        // Slice 6 M1: only a verified redaction (original resolved by the
-        // caller) may commit declared JSON raw/invalid; the cap is a
+    fn claimed_redaction_commits_raw_but_cap_applies_regardless_of_label() {
+        // Slice 6 M1: only a claimed redaction whose original the caller
+        // resolved may commit declared JSON raw/invalid; the cap is a
         // resource bound and applies even then.
         let invalid = b"{\"a\":1".to_vec();
         let (committed, meta) =

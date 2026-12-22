@@ -106,20 +106,23 @@ describe("<ProofResultPanel>", () => {
     expect(screen.getByText(VALID_HASH)).toBeInTheDocument();
   });
 
-  it("shows the ORIGINAL_HASH row + REDACTED_DOCUMENT badge when is_redacted is true", () => {
+  it("presents a claimed original as a claim, not as a verified redaction", () => {
     render(
       <ProofResultPanel
         verdict={makeVerdict({
           raw: {
             ...BASE_RAW,
-            is_redacted: true,
+            record_type: "redaction",
             original_hash: "aa".repeat(32),
+            original_hash_verified: false,
           },
         })}
       />,
     );
-    expect(screen.getByText(/REDACTED_DOCUMENT/)).toBeInTheDocument();
-    expect(screen.getByText("ORIGINAL_HASH")).toBeInTheDocument();
+    expect(screen.getByText(/REDACTION_CLAIMED.*NOT_VERIFIED/)).toBeInTheDocument();
+    expect(screen.getByText("CLAIMED_ORIGINAL_HASH (NOT VERIFIED)")).toBeInTheDocument();
+    expect(screen.getByText("redaction (claimed)")).toBeInTheDocument();
+    expect(screen.queryByText(/REDACTED_DOCUMENT/)).not.toBeInTheDocument();
   });
 
   it("shows INVALID for a failed verdict and UNKNOWN otherwise", () => {

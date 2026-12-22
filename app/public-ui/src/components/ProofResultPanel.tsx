@@ -16,7 +16,6 @@ type VerificationResult = {
   snapshot_root?: string;
   snapshot_index?: number | null;
   snapshot_size?: number | null;
-  is_redacted?: boolean;
   original_hash?: string;
   record_type?: string;
   checkpoint_interval_secs?: number;
@@ -30,13 +29,16 @@ type ResultRow = {
   copyable?: boolean;
 };
 
+/** The uploader named the original; nobody compared the two files. */
+const CLAIMED_ORIGINAL_LABEL = "CLAIMED_ORIGINAL_HASH (NOT VERIFIED)";
+
 const COPYABLE_FIELDS = new Set([
   "CONTENT_HASH_BLAKE3",
   "PROOF_ID",
   "RECORD_ID",
   "SNAPSHOT_ROOT_AT_INGEST",
   "LEDGER_ENTRY_HASH",
-  "ORIGINAL_HASH",
+  CLAIMED_ORIGINAL_LABEL,
 ]);
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -83,7 +85,6 @@ function normalizeResult(verdict: VerdictState): VerificationResult {
     snapshot_root: asString(raw.snapshot_root),
     snapshot_index: typeof raw.snapshot_index === "number" ? raw.snapshot_index : null,
     snapshot_size: typeof raw.snapshot_size === "number" ? raw.snapshot_size : null,
-    is_redacted: raw.is_redacted === true,
     original_hash: asString(raw.original_hash),
     record_type: asString(raw.record_type),
     checkpoint_interval_secs:
@@ -274,7 +275,11 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
     { label: "CONTENT_HASH_BLAKE3", value: result.content_hash, copyable: true },
     { label: "PROOF_ID", value: result.proof_id, copyable: true },
     { label: "RECORD_ID", value: result.record_id, copyable: true },
-    { label: "RECORD_TYPE", value: result.record_type ?? "file" },
+    {
+      label: "RECORD_TYPE",
+      value:
+        result.record_type === "redaction" ? "redaction (claimed)" : (result.record_type ?? "file"),
+    },
     { label: "SHARD_ID", value: result.shard_id ?? "files" },
     { label: "SNAPSHOT_ROOT_AT_INGEST", value: result.snapshot_root, copyable: true },
     ...(result.snapshot_index != null && result.snapshot_size != null
@@ -288,7 +293,7 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
     { label: "LEDGER_ENTRY_HASH", value: result.ledger_entry_hash, copyable: true },
     { label: "COMMITTED", value: committedAt },
     ...(result.original_hash
-      ? [{ label: "ORIGINAL_HASH", value: result.original_hash, copyable: true }]
+      ? [{ label: CLAIMED_ORIGINAL_LABEL, value: result.original_hash, copyable: true }]
       : []),
   ];
 
@@ -308,7 +313,7 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
             {cfg.badge}
           </div>
 
-          {result.is_redacted && (
+          {result.original_hash && (
             <div
               className="proof-valid-badge"
               style={{
@@ -319,7 +324,7 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
               }}
             >
               <span style={{ background: "#a855f7" }} />
-              REDACTED_DOCUMENT
+              REDACTION_CLAIMED // NOT_VERIFIED
             </div>
           )}
 
