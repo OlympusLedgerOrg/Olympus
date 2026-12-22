@@ -4,6 +4,13 @@
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 use std::sync::Arc;
 
+// `common` and `checkpoint_pq_key` both load this file, because some test
+// binaries include only one of them.
+#[cfg(windows)]
+#[path = "owner_only_acl.rs"]
+#[allow(clippy::duplicate_mod)]
+mod owner_only_acl;
+
 // A public test fixture derived from three 32-byte seeds filled with 7.
 pub(crate) fn checkpoint_signing_key() -> Arc<SlhDsaSigningKey> {
     let bytes = hex::decode("0707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707074869ea27fd42842bc5d1de568bd07f86555d6c04e203b81462b72c60f78613ab").unwrap();
@@ -20,6 +27,8 @@ pub(crate) fn checkpoint_signing_key() -> Arc<SlhDsaSigningKey> {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .expect("chmod test key");
     }
+    #[cfg(windows)]
+    owner_only_acl::restrict_to_current_user(&path);
     Arc::new(
         olympus_tauri_lib::anchoring::checkpoint_pq::load_signing_key(&path)
             .expect("load the persisted test key"),

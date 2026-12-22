@@ -35,6 +35,7 @@ import { ObjectChecklist } from "./redact/ObjectChecklist";
 import { OriginalDropZone } from "./redact/OriginalDropZone";
 import { RecipientField } from "./redact/RecipientField";
 import { RedactProgress } from "./redact/RedactProgress";
+import { SharingExport } from "./redact/SharingExport";
 import { RedactResult } from "./redact/RedactResult";
 import { accent, purple } from "./redact/theme";
 import { useRedactFileInput } from "./redact/useRedactFileInput";
@@ -312,6 +313,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
       {!isTauri() && (
         <input
           ref={fileRef}
+          data-testid="redaction-original-picker"
           type="file"
           style={{ display: "none" }}
           onChange={(e) => {
@@ -342,6 +344,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
           RESET
         </button>
       </div>
+      <SharingExport />
     </div>
   );
 }

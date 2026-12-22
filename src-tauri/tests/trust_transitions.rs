@@ -298,6 +298,68 @@ async fn genesis_stage_accept_reconcile_and_resolve() {
     }
 }
 
+/// ADR-0041 §8 genesis boundary: a wrong confirmation writes nothing, the
+/// right one installs the genesis as accepted-not-active, and a second run
+/// is refused because accepted state now exists.
+#[tokio::test]
+async fn init_genesis_requires_confirmation_and_runs_once() {
+    use olympus_tauri_lib::trust::genesis::{
+        genesis_confirmation_values, install_genesis, GenesisInstallError,
+    };
+    let _guard = TRUST_DB_LOCK.lock().await;
+    let (pool, _pg) = open_pool().await;
+    clean_slate(&pool).await;
+    let config = dev_config();
+    let file = genesis_file();
+    let confirmed = genesis_confirmation_values(&file).expect("genesis file");
+
+    let mut wrong = confirmed.clone();
+    wrong.approval_message[0] ^= 1;
+    let err = install_genesis(&pool, &file, &wrong, now(), &config, false)
+        .await
+        .expect_err("a wrong confirmation must refuse");
+    assert!(
+        matches!(err, GenesisInstallError::ApprovalMessageMismatch { .. }),
+        "{err:?}"
+    );
+    let candidates: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trust_transition_candidates")
+        .fetch_one(&pool)
+        .await
+        .expect("count candidates");
+    assert_eq!(candidates, 0, "a refused confirmation must stage nothing");
+
+    let link = install_genesis(&pool, &file, &confirmed, now(), &config, false)
+        .await
+        .expect("install genesis");
+    assert_eq!(link.sequence, 1);
+    assert_eq!(link.digest, confirmed.snapshot_digest);
+    assert!(!link.activated, "genesis is activated by startup, not here");
+    let chain = load_accepted_chain(&pool).await.expect("load chain");
+    assert_eq!(chain.links.len(), 1);
+
+    // A differently-built genesis, correctly confirmed, still cannot follow.
+    let other = genesis_file_with(|s| s.expires_at -= 1);
+    let other_confirmed = genesis_confirmation_values(&other).expect("genesis file");
+    let err = install_genesis(&pool, &other, &other_confirmed, now(), &config, false)
+        .await
+        .expect_err("genesis runs once");
+    assert!(
+        matches!(
+            err,
+            GenesisInstallError::AlreadyInitialized { tip_sequence: 1 }
+        ),
+        "{err:?}"
+    );
+
+    // Startup activates it as it does any accepted link.
+    match reconcile_at_startup(&pool, &config, now(), false).await {
+        Ok(TrustReconcileOutcome::ChainActive { activated_now, .. }) => {
+            assert_eq!(activated_now, 1)
+        }
+        other => panic!("expected ChainActive, got {:?}", other.err()),
+    }
+}
+
 #[tokio::test]
 async fn staged_candidates_do_not_reserve_the_slot_and_acceptance_is_atomic() {
     let _guard = TRUST_DB_LOCK.lock().await;

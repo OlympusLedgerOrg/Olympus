@@ -533,6 +533,7 @@ pub(crate) async fn save_text_to_disk(
     app: tauri::AppHandle,
     content: String,
     filename_hint: String,
+    new_file_only: Option<bool>,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<std::path::PathBuf>>();
@@ -545,8 +546,19 @@ pub(crate) async fn save_text_to_disk(
         });
     match rx.await.ok().flatten() {
         Some(p) => {
-            std::fs::write(&p, content.as_bytes())
-                .map_err(|e| format!("write {}: {e}", p.display()))?;
+            if new_file_only.unwrap_or(false) {
+                use std::io::Write;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&p)
+                    .map_err(|e| format!("create {}: {e}", p.display()))?;
+                file.write_all(content.as_bytes())
+                    .map_err(|e| format!("write {}: {e}", p.display()))?;
+            } else {
+                std::fs::write(&p, content.as_bytes())
+                    .map_err(|e| format!("write {}: {e}", p.display()))?;
+            }
             Ok(Some(p.to_string_lossy().into_owned()))
         }
         None => Ok(None),

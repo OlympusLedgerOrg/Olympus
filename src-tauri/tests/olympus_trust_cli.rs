@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Regression tests for the `olympus-trust` binary that need no database:
+//! `inspect` shows the genesis approval policy an operator confirms, and
+//! `init-genesis` refuses a data directory with no initialised cluster
+//! without creating one.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::{Command, Output};
+
+use olympus_crypto::trust_list::{
+    genesis_approval_message_v2, snapshot_digest_v2, GenesisApprovalPolicy, PqPubKey,
+    RotationPolicy, RotationPolicyProfile, TrustListSnapshotV2, TrustRole, TrustTransitionKind,
+    TrustedIssuerEntry, TRUST_PQ_PUBLIC_KEY_LEN, TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+};
+use olympus_crypto::trust_wire_v2::{TrustTransitionFileV2, TrustTransitionFileWireV2};
+
+/// A well-formed key. These tests never verify a signature, so the bytes
+/// need not be a real SLH-DSA public key.
+fn key(byte: u8) -> PqPubKey {
+    PqPubKey::slh_dsa_sha2_256s([byte; TRUST_PQ_PUBLIC_KEY_LEN])
+}
+
+/// An unsigned genesis file: `inspect` and the confirmation checks do not
+/// need approvals.
+fn genesis_file() -> TrustTransitionFileV2 {
+    let role = TrustRole::CredentialAuthority;
+    let issued_at = 1_800_000_000;
+    let snapshot = TrustListSnapshotV2 {
+        format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+        sequence: 1,
+        issued_at,
+        expires_at: issued_at + 90_000,
+        activation_at: issued_at + 500,
+        previous_snapshot_digest: None,
+        active_roles: BTreeSet::from([role]),
+        entries: vec![TrustedIssuerEntry {
+            pubkey: key(1),
+            roles: BTreeSet::from([role]),
+            valid_from: issued_at + 100,
+            valid_until: issued_at + 80_000,
+        }],
+        rotation_policies: BTreeMap::from([(
+            role,
+            RotationPolicy {
+                profile: RotationPolicyProfile::Production,
+                signers: vec![key(10), key(11)],
+                threshold: 2,
+            },
+        )]),
+        recovery_keys: BTreeMap::from([(role, key(200))]),
+    };
+    TrustTransitionFileV2 {
+        kind: TrustTransitionKind::Genesis,
+        snapshot,
+        approvals: Vec::new(),
+        recovery: None,
+        genesis_approval_policy: Some(GenesisApprovalPolicy {
+            profile: RotationPolicyProfile::Production,
+            signers: vec![key(20), key(21)],
+            threshold: 2,
+        }),
+    }
+}
+
+fn write_file(dir: &Path, file: &TrustTransitionFileV2) -> std::path::PathBuf {
+    let path = dir.join("genesis.json");
+    let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
+        .expect("encode genesis file");
+    std::fs::write(&path, json).expect("write genesis file");
+    path
+}
+
+fn olympus_trust(args: &[&std::ffi::OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_olympus-trust"))
+        .args(args)
+        .env_remove("DATABASE_URL")
+        .output()
+        .expect("run olympus-trust")
+}
+
+#[test]
+fn inspect_prints_the_genesis_approval_policy_with_the_confirmation_values() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = genesis_file();
+    let path = write_file(dir.path(), &file);
+
+    let out = olympus_trust(&["inspect".as_ref(), "--file".as_ref(), path.as_os_str()]);
+    assert!(out.status.success(), "inspect failed: {out:?}");
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 output");
+    let lines: Vec<&str> = stdout.lines().collect();
+
+    let policy = file
+        .genesis_approval_policy
+        .as_ref()
+        .expect("genesis policy");
+    let digest = hex::encode(snapshot_digest_v2(&file.snapshot));
+    let message = hex::encode(genesis_approval_message_v2(&file.snapshot, policy));
+    assert!(lines.contains(&format!("snapshot_digest: {digest}").as_str()));
+    assert!(lines.contains(&format!("approval_message: {message}").as_str()));
+
+    // The policy block, in order: header, profile, threshold, signer count,
+    // then one line per signer with its full key.
+    let start = lines
+        .iter()
+        .position(|l| *l == "genesis_approval_policy:")
+        .expect("policy block present");
+    let mut want = vec![
+        "  profile: production".to_owned(),
+        "  threshold: 2".to_owned(),
+        "  signers: 2".to_owned(),
+    ];
+    for signer in &policy.signers {
+        want.push(format!(
+            "    {} {}",
+            signer.suite,
+            hex::encode(&signer.public_key)
+        ));
+    }
+    assert_eq!(&lines[start + 1..start + 1 + want.len()], want.as_slice());
+    // The rotation signers are not the genesis signers: the block must not
+    // show the wrong authorization set.
+    let rotation_key = hex::encode(&key(10).public_key);
+    assert!(
+        !lines[start..start + 1 + want.len()]
+            .iter()
+            .any(|l| l.contains(&rotation_key)),
+        "policy block must list the genesis signers, not the rotation signers"
+    );
+    assert!(stdout.contains("there is no separate policy digest"));
+}
+
+#[test]
+fn init_genesis_refuses_an_empty_cluster_directory_without_creating_state() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = genesis_file();
+    let path = write_file(dir.path(), &file);
+    let data_dir = dir.path().join("node");
+    let cluster = data_dir.join("olympus-pg");
+    std::fs::create_dir_all(&cluster).expect("empty olympus-pg");
+
+    // Correct confirmation values, so the refusal is the cluster check and
+    // not a confirmation mismatch.
+    let policy = file
+        .genesis_approval_policy
+        .as_ref()
+        .expect("genesis policy");
+    let digest = hex::encode(snapshot_digest_v2(&file.snapshot));
+    let message = hex::encode(genesis_approval_message_v2(&file.snapshot, policy));
+    let out = olympus_trust(&[
+        "init-genesis".as_ref(),
+        "--file".as_ref(),
+        path.as_os_str(),
+        "--data-dir".as_ref(),
+        data_dir.as_os_str(),
+        "--confirm-snapshot-digest".as_ref(),
+        digest.as_ref(),
+        "--confirm-approval-message".as_ref(),
+        message.as_ref(),
+    ]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "usage refusal expected: {out:?}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no initialised node database"),
+        "refusal must name the missing cluster: {stderr}"
+    );
+    // Nothing was created: no initdb output in olympus-pg, and nothing
+    // else (lock file, credential file) in the data directory.
+    assert_eq!(std::fs::read_dir(&cluster).expect("list").count(), 0);
+    let entries: Vec<_> = std::fs::read_dir(&data_dir)
+        .expect("list")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(entries, vec![std::ffi::OsString::from("olympus-pg")]);
+}

@@ -37,6 +37,8 @@ ignored_paths:
   - "app/public-ui/src/lib/redactionGeometry.vectors.json"
   - "app/public-ui/src/lib/redactionHitTest.test.ts"
   - "app/public-ui/src/lib/redactionHitTest.ts"
+  - "app/public-ui/src/lib/sharingCopy.test.ts"
+  - "app/public-ui/src/lib/sharingCopy.ts"
   - "app/public-ui/src/lib/walletPassDraft.test.ts"
   - "app/public-ui/src/lib/walletPassDraft.ts"
   - "clients/python/native/"

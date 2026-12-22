@@ -136,6 +136,33 @@ fn patch_pg_conf(data_dir: &Path) -> std::io::Result<()> {
 /// Warm launches still start the existing cluster, connect the pool, and run
 /// pending migrations on port 5433.
 pub async fn init_embedded(app_data_dir: &Path) -> Result<EmbeddedDb, DbError> {
+    open_embedded(app_data_dir, ClusterPolicy::CreateIfMissing).await
+}
+
+/// Like [`init_embedded`], but never creates a cluster: refuses with
+/// [`DbError::NoExistingCluster`] unless `app_data_dir/olympus-pg` already
+/// holds an initialised cluster (a regular `PG_VERSION` file).
+///
+/// The check runs after the instance lock is held and before anything else
+/// touches the directory, so no credential file, cache download or `initdb`
+/// can happen on refusal. Used by operator tools such as
+/// `olympus-trust init-genesis`, where a mistyped or empty data directory
+/// must not end with state written to a database no node uses.
+pub async fn open_existing_embedded(app_data_dir: &Path) -> Result<EmbeddedDb, DbError> {
+    open_embedded(app_data_dir, ClusterPolicy::RequireExisting).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClusterPolicy {
+    CreateIfMissing,
+    RequireExisting,
+}
+
+fn cluster_is_initialised(data_dir: &Path) -> bool {
+    std::fs::symlink_metadata(data_dir.join("PG_VERSION")).is_ok_and(|m| m.file_type().is_file())
+}
+
+async fn open_embedded(app_data_dir: &Path, policy: ClusterPolicy) -> Result<EmbeddedDb, DbError> {
     let data_dir = app_data_dir.join("olympus-pg");
 
     dbg_log(app_data_dir, "=== init_embedded start ===");
@@ -149,6 +176,11 @@ pub async fn init_embedded(app_data_dir: &Path) -> Result<EmbeddedDb, DbError> {
             return Err(error);
         }
     };
+    // Under the lock, before any other access: nothing has been armed, so
+    // refusing here needs no reaping and leaves the directory untouched.
+    if policy == ClusterPolicy::RequireExisting && !cluster_is_initialised(&data_dir) {
+        return Err(DbError::NoExistingCluster(data_dir.display().to_string()));
+    }
     match try_init_embedded(app_data_dir, &data_dir, instance_lock).await {
         Ok(db) => Ok(db),
         Err(err) => {
@@ -816,6 +848,28 @@ mod tests {
             2
         );
         assert_managed_pg_settings_are_last(&config);
+    }
+
+    #[tokio::test]
+    async fn open_existing_refuses_an_uninitialised_cluster_directory() {
+        let app_data = tempfile::tempdir().expect("temp app-data dir");
+        let data_dir = app_data.path().join("olympus-pg");
+        std::fs::create_dir(&data_dir).expect("empty olympus-pg");
+
+        let refused = open_existing_embedded(app_data.path()).await;
+        assert!(
+            matches!(&refused, Err(DbError::NoExistingCluster(path)) if path.ends_with("olympus-pg")),
+            "an empty olympus-pg must be refused as having no cluster"
+        );
+        // Nothing was initialised: no initdb output, no credential file.
+        assert_eq!(std::fs::read_dir(&data_dir).expect("list").count(), 0);
+        assert!(read_embedded_password(app_data.path())
+            .expect("read credential")
+            .is_none());
+
+        // A PG_VERSION that is not a regular file is not a cluster either.
+        std::fs::create_dir(data_dir.join("PG_VERSION")).expect("directory PG_VERSION");
+        assert!(!cluster_is_initialised(&data_dir));
     }
 
     #[test]
