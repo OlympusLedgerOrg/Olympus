@@ -80,6 +80,8 @@ pub(crate) fn is_delim(b: u8) -> bool {
 }
 
 /// The index of the first byte at or after `i` that is not whitespace.
+// Only the text-run segmenter (`pdf_word_boxes`, `pdf_textrun_fonts`) reads this.
+#[cfg(feature = "textrun-segmenter")]
 pub(crate) fn skip_ws(b: &[u8], mut i: usize) -> usize {
     while i < b.len() && is_ws(b[i]) {
         i += 1;
@@ -89,6 +91,8 @@ pub(crate) fn skip_ws(b: &[u8], mut i: usize) -> usize {
 
 /// The bytes after the first **whole** occurrence of `key` at dictionary depth
 /// one. The delimiter check keeps `/W` from matching `/Widths` or `/W2`.
+// Only the text-run segmenter (`pdf_word_boxes`, `pdf_textrun_fonts`) reads this.
+#[cfg(feature = "textrun-segmenter")]
 pub(crate) fn value_after<'a>(region: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     let mut from = 0usize;
     loop {
@@ -106,6 +110,8 @@ pub(crate) fn value_after<'a>(region: &'a [u8], key: &[u8]) -> Option<&'a [u8]> 
 }
 
 /// The `<< … >>` region starting at `i`, if one starts there.
+// Only the text-run segmenter (`pdf_word_boxes`, `pdf_textrun_fonts`) reads this.
+#[cfg(feature = "textrun-segmenter")]
 pub(crate) fn balanced_dict(b: &[u8], i: usize) -> Option<&[u8]> {
     if b.get(i..i + 2)? != b"<<" {
         return None;
