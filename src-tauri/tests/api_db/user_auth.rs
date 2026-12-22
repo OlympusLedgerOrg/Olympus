@@ -664,17 +664,22 @@ async fn self_service_revoke_refuses_the_last_admin_key() {
         "the refused key must keep admin access"
     );
 
-    // Positive control: with a second admin key the same request succeeds, so
-    // the refusal above was the last-admin guard and nothing else.
-    let mint_url = format!("http://{addr}/admin/users/{}/keys", first.user_id);
+    // Positive control: once a second administrator has an admin key the same
+    // request succeeds, so the refusal above was the last-admin guard and
+    // nothing else.
     let second = common::post_admin_json(
         &h.client,
-        &mint_url,
+        &format!("http://{addr}/auth/admin/users"),
         &h.admin_key,
-        &json!({ "name": "second", "scopes": ["admin"] }),
+        &json!({
+            "email": "second-admin@example.test",
+            "password": password,
+            "role": "admin",
+            "scopes": ["admin"],
+        }),
     )
     .await;
-    assert_eq!(second.status(), 200);
+    assert_eq!(second.status(), 201);
     let allowed = common::delete_with_key(&h.client, &key_url, &first.api_key).await;
     assert_eq!(allowed.status(), 204);
 }
