@@ -141,6 +141,12 @@ administrator account, configure an independently generated
 unchanged. The optional public-write registration setting in explicit
 development or test mode does not permit the `admin` scope.
 
+In production this endpoint also requires a signed request from an administrator
+who already exists
+([ADR-0036](adr/ADR-0036-network-security-and-request-envelopes.md)), so
+`OLYMPUS_ADMIN_KEY` alone cannot create the first one. Create it with the desktop
+app's one-time first-operator setup, before any other account exists.
+
 **Before upgrading:** If you used the automatically derived system key for
 admin operations, configure a distinct operator key or verify that your
 existing human administrator can sign in independently. The old system key
@@ -173,9 +179,12 @@ fresh randomness that is wiped once the key exists (ADR-0048 step 6), so
 nothing can re-derive it.
 
 Mint a replacement through an account that still has
-`admin` scope (`POST /admin/users/{user_id}/keys`), or set `OLYMPUS_ADMIN_KEY` and
-use the `x-admin-key` operator path — that env gate exists precisely so losing
-every database-backed admin key is recoverable. Re-bootstrapping is **not** the
+`admin` scope (`POST /admin/users/{user_id}/keys`), or, in development, set
+`OLYMPUS_ADMIN_KEY` and use the `x-admin-key` operator path on the same endpoint. In
+production that header alone mints nothing; an administrator who has lost their
+own key gets a new one through
+[admin key recovery](key-rotation.md#recovering-a-lost-or-expired-admin-key), which
+needs `OLYMPUS_ADMIN_KEY` and their password. Re-bootstrapping is **not** the
 answer for any database holding real records: the ledger is append-only, and
 dropping it destroys committed records and every proof that referenced them.
 Deleting the data directory and letting bootstrap run again is only appropriate

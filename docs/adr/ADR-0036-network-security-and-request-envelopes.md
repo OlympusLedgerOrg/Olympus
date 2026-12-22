@@ -119,6 +119,21 @@ JSON object. The decoded bytes must already be JCS canonical JSON and
 `body_hash` is `BLAKE3(payload_canonical_bytes)`. That avoids hashing a
 parser-dependent reserialization of the request body.
 
+### Admin key recovery (added 2026-12-22)
+
+`POST /auth/recovery/admin-key` is the second deliberate exemption from the
+signed-admin middleware. Step 3 needs an unexpired API key bound to a signing key
+the operator still holds, so an administrator who lost either one could not sign
+the request that would replace it, and `OLYMPUS_ADMIN_KEY` alone does not pass
+the gate.
+
+The route demands two independent secrets instead: `OLYMPUS_ADMIN_KEY` and the
+password of an account whose current role is `admin`. It does not depend on the
+absence of a live admin key, because a lost key is still live in the database.
+It issues one API key with the default 90-day lifetime. That key gives no signing
+identity: it must be enrolled as above before it can pass the gate. The route
+cannot promote an account or reset a password.
+
 ## Scope Matrix Direction
 
 Existing route handlers already use `AuthenticatedKey`, `require_admin_auth`,
