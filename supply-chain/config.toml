@@ -2901,11 +2901,11 @@ version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.openssl]]
-version = "0.10.82"
+version = "0.10.83"
 criteria = "safe-to-deploy"
 
 [[exemptions.openssl-macros]]
-version = "0.1.1"
+version = "0.1.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.openssl-probe]]
@@ -2913,7 +2913,7 @@ version = "0.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.openssl-sys]]
-version = "0.9.118"
+version = "0.9.119"
 criteria = "safe-to-deploy"
 
 [[exemptions.option-ext]]
