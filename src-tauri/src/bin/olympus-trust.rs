@@ -463,20 +463,22 @@ fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
             json.len()
         ));
     }
-    let mut nonce = [0u8; 8];
+    // Random directory-name suffix, not key material: it only keeps
+    // concurrent runs from picking the same staging directory.
+    let mut suffix = [0u8; 8];
     rand::rngs::OsRng
-        .try_fill_bytes(&mut nonce)
+        .try_fill_bytes(&mut suffix)
         .map_err(|e| format!("staging name randomness: {e}"))?;
-    publish(out, &json, nonce, |from, to| std::fs::hard_link(from, to))
+    publish(out, &json, suffix, |from, to| std::fs::hard_link(from, to))
 }
 
-/// The publication half of [`write_new`]. The nonce and `link` are
+/// The publication half of [`write_new`]. The name suffix and `link` are
 /// parameters so tests can force a staging-name collision and a filesystem
 /// without hard links.
 fn publish(
     out: &Path,
     json: &[u8],
-    nonce: [u8; 8],
+    suffix: [u8; 8],
     link: fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
     let exists = || format!("{} already exists; refusing to replace it", out.display());
@@ -489,7 +491,7 @@ fn publish(
     };
     // A fixed short name, so an output name near the filesystem's limit
     // still leaves room for it.
-    let staging_dir = parent.join(format!(".olympus-trust.{}", hex::encode(nonce)));
+    let staging_dir = parent.join(format!(".olympus-trust.{}", hex::encode(suffix)));
     let mut dir_builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -779,7 +781,7 @@ mod tests {
     use super::publish;
     use std::path::Path;
 
-    const NONCE: [u8; 8] = [0x5a; 8];
+    const SUFFIX: [u8; 8] = [0x5a; 8];
 
     fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::hard_link(from, to)
@@ -805,12 +807,12 @@ mod tests {
     fn without_hard_links_the_output_is_written_directly_and_never_replaced() {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("genesis.json");
-        publish(&out, b"first", NONCE, no_links).expect("fallback publishes");
+        publish(&out, b"first", SUFFIX, no_links).expect("fallback publishes");
         assert_eq!(std::fs::read(&out).expect("read"), b"first");
         // Only the output: the staging file was removed.
         assert_eq!(entries(dir.path()), ["genesis.json"]);
 
-        let err = publish(&out, b"second", NONCE, no_links).expect_err("existing output");
+        let err = publish(&out, b"second", SUFFIX, no_links).expect_err("existing output");
         assert!(err.contains("already exists"), "{err}");
         assert_eq!(std::fs::read(&out).expect("read"), b"first");
         assert_eq!(entries(dir.path()), ["genesis.json"]);
@@ -827,7 +829,7 @@ mod tests {
     fn the_fallback_never_replaces_a_file_created_during_the_call() {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("genesis.json");
-        let err = publish(&out, b"ours", NONCE, others_file_appears_then_no_links)
+        let err = publish(&out, b"ours", SUFFIX, others_file_appears_then_no_links)
             .expect_err("a concurrently created output is refused");
         assert!(err.contains("already exists"), "{err}");
         assert_eq!(std::fs::read(&out).expect("read"), b"someone else's");
@@ -842,11 +844,11 @@ mod tests {
         // with a file where the staging file would go.
         let taken = dir
             .path()
-            .join(format!(".olympus-trust.{}", hex::encode(NONCE)));
+            .join(format!(".olympus-trust.{}", hex::encode(SUFFIX)));
         std::fs::create_dir(&taken).expect("mkdir");
         std::fs::write(taken.join("output.tmp"), b"not ours").expect("write");
 
-        let err = publish(&out, b"ours", NONCE, hard_link).expect_err("name taken");
+        let err = publish(&out, b"ours", SUFFIX, hard_link).expect_err("name taken");
         assert!(err.contains("nothing was written or removed"), "{err}");
         assert_eq!(
             std::fs::read(taken.join("output.tmp")).expect("still there"),
@@ -856,7 +858,7 @@ mod tests {
 
         // Control: a free name publishes, and leaves only the output.
         std::fs::remove_dir_all(&taken).expect("clean");
-        publish(&out, b"ours", NONCE, hard_link).expect("publishes");
+        publish(&out, b"ours", SUFFIX, hard_link).expect("publishes");
         assert_eq!(std::fs::read(&out).expect("read"), b"ours");
         assert_eq!(entries(dir.path()), ["genesis.json"]);
     }
@@ -873,11 +875,11 @@ mod tests {
         }
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("genesis.json");
-        publish(&out, b"ours", NONCE, inspect).expect("publishes");
+        publish(&out, b"ours", SUFFIX, inspect).expect("publishes");
         assert_eq!(entries(dir.path()), ["genesis.json"]);
         // The fallback creates `out` itself, with the same mode.
         let direct = dir.path().join("direct.json");
-        publish(&direct, b"ours", NONCE, no_links).expect("fallback publishes");
+        publish(&direct, b"ours", SUFFIX, no_links).expect("fallback publishes");
         let mode = std::fs::metadata(&direct)
             .expect("stat")
             .permissions()
@@ -889,7 +891,7 @@ mod tests {
     fn with_hard_links_the_output_is_published_whole() {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("genesis.json");
-        publish(&out, b"whole", NONCE, hard_link).expect("publishes");
+        publish(&out, b"whole", SUFFIX, hard_link).expect("publishes");
         assert_eq!(std::fs::read(&out).expect("read"), b"whole");
         assert_eq!(entries(dir.path()), ["genesis.json"]);
     }
