@@ -13,7 +13,12 @@
 //! ```
 //!
 //! * `inspect` prints the snapshot digest and the exact 32-byte message an
-//!   approval signs, for the operator to compare before anyone signs.
+//!   approval signs, for the operator to compare before anyone signs. For a
+//!   genesis file it also prints the genesis approval policy (profile,
+//!   threshold and every signer key), so the operator can review the
+//!   authorization set itself. There is no separate policy digest: the
+//!   genesis `approval_message` binds the snapshot digest, the full snapshot
+//!   body and this policy (ADR-0041 §8), so confirming it confirms all three.
 //! * `sign` adds one approval with a `trust` key file from
 //!   `olympus-pq-keygen --purpose trust`. It never overwrites a file.
 //! * `verify` runs the node's staging checks against the predecessor
@@ -27,8 +32,9 @@
 //!   node's embedded database, whose instance lock refuses while the node
 //!   runs. The two `--confirm-*` values are the ones `inspect` prints, and
 //!   both must match. It refuses an external `DATABASE_URL`, where it cannot
-//!   prove exclusive access, and any node that already has an accepted
-//!   chain. The node activates the genesis at its next start once the
+//!   prove exclusive access, a data directory holding no initialised
+//!   cluster (checked again under the instance lock; it never runs
+//!   `initdb`), and any node that already has an accepted chain. The node activates the genesis at its next start once the
 //!   signed `activation_at` has passed. Production rules follow the node's
 //!   `OLYMPUS_ENV`.
 //!
@@ -171,6 +177,19 @@ fn inspect(args: &Args) -> Result<ExitCode, String> {
         String::from_utf8_lossy(kind.context())
     );
     println!("approval_message: {}", hex::encode(message));
+    if let Some(policy) = &file.genesis_approval_policy {
+        println!("genesis_approval_policy:");
+        println!("  profile: {}", policy.profile.wire_tag());
+        println!("  threshold: {}", policy.threshold);
+        println!("  signers: {}", policy.signers.len());
+        for signer in &policy.signers {
+            println!("    {} {}", signer.suite, hex::encode(&signer.public_key));
+        }
+        println!(
+            "note: approval_message binds snapshot_digest, the snapshot body and \
+             this policy; there is no separate policy digest"
+        );
+    }
     println!("approvals_present: {}", file.approvals.len());
     Ok(ExitCode::SUCCESS)
 }
@@ -298,11 +317,14 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     // Never initialise a fresh cluster: a mistyped path must not end with a
-    // genesis installed in a database no node uses.
-    if !data_dir.join("olympus-pg").is_dir() {
+    // genesis installed in a database no node uses. This early check gives a
+    // clear message; `open_existing_embedded` repeats it under the instance
+    // lock, which is the check that counts.
+    let cluster = data_dir.join("olympus-pg");
+    if !std::fs::symlink_metadata(cluster.join("PG_VERSION")).is_ok_and(|m| m.is_file()) {
         return Err(format!(
-            "{} holds no node database (no olympus-pg directory); start the node \
-             once to create it, stop it, then run init-genesis",
+            "{} holds no initialised node database (no olympus-pg/PG_VERSION); \
+             start the node once to create it, stop it, then run init-genesis",
             data_dir.display()
         ));
     }
@@ -313,7 +335,7 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
         .build()
         .map_err(|e| format!("tokio runtime: {e}"))?;
     runtime.block_on(async {
-        let mut db = olympus_tauri_lib::db::init_embedded(data_dir)
+        let mut db = olympus_tauri_lib::db::open_existing_embedded(data_dir)
             .await
             .map_err(|e| format!("embedded database: {e}"))?;
         let result = install_genesis(&db.pool, &file, &confirmed, now(), &config, is_prod).await;
