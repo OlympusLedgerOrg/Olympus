@@ -27,6 +27,13 @@ for (const c of v.root_statement_cases) {
   const got = tree.rootStatement(c.shard_id, b(c.snapshot_root), c.size, c.signed_at_unix);
   assert.strictEqual(hx(got), c.statement);
 }
+{
+  // `TextEncoder` would write a lone surrogate as U+FFFD, so two different
+  // shard names would share one signed statement.
+  const h = new Uint8Array(32);
+  assert.throws(() => tree.rootStatement("\ud800", h, 1, 0), /lone surrogate/);
+  assert.throws(() => tree.consistencyDigest("\ud800", 1, h, 1, h, []), /lone surrogate/);
+}
 
 let paths = 0;
 for (const t of v.trees) {

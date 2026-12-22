@@ -12,9 +12,9 @@
 "use strict";
 
 const { blake3 } = require("@noble/hashes/blake3.js");
+const { utf8 } = require("./utf8.js");
 
 const OPAQUE_CHUNK_COUNT = 16;
-const utf8 = (s) => new TextEncoder().encode(s);
 const LEAF_DOMAIN = utf8("OLY:CHUNK:LEAF:V1");
 const ROOT_DOMAIN = utf8("OLY:CHUNK:ROOT:V1");
 

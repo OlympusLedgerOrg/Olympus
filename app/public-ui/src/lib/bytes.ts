@@ -11,6 +11,21 @@
 // `String.fromCharCode.apply` while keeping the loop count low.
 const CHUNK = 0x8000;
 
+const TEXT_ENCODER = new TextEncoder();
+
+/**
+ * UTF-8 bytes of text that goes into a hash.
+ *
+ * `TextEncoder` writes a lone surrogate as U+FFFD, so two different strings
+ * would hash alike. Rust cannot encode such text at all; refuse it here too.
+ */
+export function utf8(text: string): Uint8Array {
+  if (/\p{Surrogate}/u.test(text)) {
+    throw new TypeError("text to hash contains a lone surrogate");
+  }
+  return TEXT_ENCODER.encode(text);
+}
+
 /** Encode raw bytes to a standard (RFC 4648) base64 string. */
 export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
