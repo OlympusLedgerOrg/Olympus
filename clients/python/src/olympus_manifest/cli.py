@@ -69,7 +69,9 @@ def _verify(args: argparse.Namespace) -> int:
         return 1
     rel = "is committed in" if bundle.get("kind") == "inclusion" else "is absent from"
     record = f"{bundle.get('shard_id')}/{bundle.get('record_id')}"
-    dataset = f"dataset '{manifest.get('dataset_id')}' v{manifest.get('version')}"
+    # `!r` escapes control characters: the name is the file's own text and must
+    # not be able to print a verdict line of its own.
+    dataset = f"dataset {manifest.get('dataset_id')!r} v{manifest.get('version')!r}"
     manifest_root = manifest.get("manifest_root")
     if pin is None:
         print(
@@ -84,7 +86,12 @@ def _verify(args: argparse.Namespace) -> int:
             f"manifest_root {manifest_root} for {dataset})"
         )
         return 1
-    print(f"VALID {label}: {record} {rel} {dataset} (anchored root {pin})")
+    # The pin authenticates the root and nothing else in the manifest file, so
+    # the dataset name and version are printed as what that file claims.
+    print(
+        f"VALID {label}: {record} {rel} anchored root {pin} "
+        f"(manifest file claims {dataset}, not authenticated)"
+    )
     return 0
 
 

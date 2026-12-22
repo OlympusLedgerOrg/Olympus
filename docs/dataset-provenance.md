@@ -214,8 +214,11 @@ answer is evidence, not a compliance conclusion.
    `bind_manifest(proof, blob)` and raises `BindingError` on a mismatch.
 2. Read `manifest_root` from that authenticated blob.
 3. Verify the `RecordProofBundle` against that root. The proof re-derives the
-   key from `(shard_id, record_id, version)` and folds the SMT path, so a proof
-   cannot be relabelled to another record or dataset version. Take `record_id`
+   key from `(shard_id, record_id, record_version)` and folds the SMT path, so
+   a proof cannot be relabelled to another record. It does not cover the
+   dataset name or version: those are trustworthy only because step 1
+   authenticated the manifest blob they are read from, and `olympus verify
+   --proof`, which skips step 1, prints them as unauthenticated. Take `record_id`
    from the index, not from the file name: `olympus build` uses the POSIX path
    relative to `--data`, so with `--shard-from-subdir` the shard name is part of
    the id (`train/doc-1.txt`, not `doc-1.txt`).
@@ -280,12 +283,12 @@ the id it found, or the shard that holds it:
 olympus prove --manifest m1.json --index i1.json --shard train \
   --record train/doc-1.txt --out p_in.json
 olympus verify --proof p_in.json --manifest m1.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee
-# VALID INCLUSION: train/doc-1.txt is committed in dataset 'acme-corpus' v1 (anchored root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee)
+# VALID INCLUSION: train/doc-1.txt is committed in anchored root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee (manifest file claims dataset 'acme-corpus' v1, not authenticated)
 
 olympus prove --manifest m1.json --index i1.json --shard train \
   --record train/doc-9.txt --out p_ex.json
 olympus verify --proof p_ex.json --manifest m1.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee
-# VALID EXCLUSION: train/doc-9.txt is absent from dataset 'acme-corpus' v1 (anchored root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee)
+# VALID EXCLUSION: train/doc-9.txt is absent from anchored root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee (manifest file claims dataset 'acme-corpus' v1, not authenticated)
 
 # a basename is refused, not answered with an exclusion proof
 olympus prove --manifest m1.json --index i1.json --shard train --record doc-1.txt
@@ -356,7 +359,7 @@ olympus build --data ./data --dataset-id acme-corpus --version 1 \
 #   manifest blob: m1c.json  (sha = blake3:9cf4e678ce0922f29c04890b6eae5da6065aebd025d0aed8db654e6fcb3b2383)
 
 olympus verify --proof p_in.json --manifest m1c.json --expected-root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee
-# VALID INCLUSION: … (anchored root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee)
+# VALID INCLUSION: … is committed in anchored root c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee (…)
 ```
 
 That pair is the concrete form of "blob-bound, not leaf-bound": the proof

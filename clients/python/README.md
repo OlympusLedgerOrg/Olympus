@@ -124,8 +124,9 @@ olympus-py commit --manifest manifest.json --server https://node.example  # [htt
 ```
 
 Record-proof `verify` mirrors the Rust CLI: `VALID` (exit 0, naming the full
-root, dataset and version) requires `--expected-root <64hex>` pinned out of
-band, because the supplied manifest is unauthenticated. Without a pin a
+root) requires `--expected-root <64hex>` pinned out of band, because the
+supplied manifest is unauthenticated. The pin does not cover the dataset name
+and version, so they are printed as what the file claims. Without a pin a
 structurally consistent proof is `UNANCHORED` (exit 3); a wrong pin is
 `INVALID …: root_mismatch` (exit 1).
 

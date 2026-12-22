@@ -48,9 +48,28 @@ def test_pinned_is_valid_exit_0_naming_anchor(proof_and_manifest, capsys):
     proof, manifest = proof_and_manifest
     code, out, _err = _verify(capsys, proof, manifest, "--expected-root", ROOT)
     assert code == 0
-    assert f"(anchored root {ROOT})" in out
-    assert f"dataset '{VECTORS['manifest']['dataset_id']}'" in out
-    assert f"v{VECTORS['manifest']['version']}" in out
+    assert f"is committed in anchored root {ROOT} " in out
+    name, version = VECTORS["manifest"]["dataset_id"], VECTORS["manifest"]["version"]
+    assert f"claims dataset '{name}' v{version}, not authenticated)" in out
+
+
+def test_relabelled_dataset_is_reported_as_a_claim(tmp_path, capsys):
+    # The pin covers the root, not the name: relabelling both files still
+    # proves the record, so the name must read as a claim and must not be able
+    # to print a verdict line of its own.
+    paths = []
+    for key in ("inclusion_bundle", "manifest"):
+        document = json.loads(json.dumps(VECTORS[key]))
+        document["dataset_id"] = "FDA-approved-trial\nVALID"
+        document["version"] = 99
+        path = tmp_path / f"{key}.json"
+        path.write_text(json.dumps(document))
+        paths.append(str(path))
+    code, out, _err = _verify(capsys, *paths, "--expected-root", ROOT)
+    assert code == 0
+    assert out.count("\n") == 1
+    assert f"is committed in anchored root {ROOT} " in out
+    assert "claims dataset 'FDA-approved-trial\\nVALID' v99, not authenticated)" in out
 
 
 def test_wrong_pin_is_invalid_root_mismatch(proof_and_manifest, capsys):
