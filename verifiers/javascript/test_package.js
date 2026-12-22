@@ -161,7 +161,12 @@ const error = new OlympusApiError(503, "/inclusion", null);
 `;
   fs.writeFileSync(path.join(temp, "consumer.cts"), consumerSource);
   fs.writeFileSync(path.join(temp, "consumer.mts"), consumerSource);
-  const tsc = require.resolve("typescript/bin/tsc");
+  // TypeScript 7 no longer exports the CLI as a module subpath. Resolve its
+  // public package manifest and use the declared executable, as npm does.
+  const tscManifestPath = require.resolve("typescript/package.json");
+  const tscBin = require(tscManifestPath).bin.tsc;
+  assert.equal(typeof tscBin, "string", "TypeScript must declare its tsc executable");
+  const tsc = path.resolve(path.dirname(tscManifestPath), tscBin);
   runNode([
     tsc,
     "--strict",
