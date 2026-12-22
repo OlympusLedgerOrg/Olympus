@@ -44,6 +44,31 @@ describe("sharing copy", () => {
     ).toThrow("1 MiB");
   });
 
+  it("refuses documents renamed to a text extension", () => {
+    for (const content of [
+      "%PDF-1.7\n1 0 obj",
+      "leading bytes\n%PDF-1.4\n",
+      "{\\rtf1\\ansi hello}",
+      '\uFEFF<?xml version="1.0"?><a>hello</a>',
+      "\n <!DOCTYPE note><note>hello</note>",
+      '<!-- note --><svg xmlns="http://www.w3.org/2000/svg"/>',
+      '<w:document xmlns:w="urn:example">hello</w:document>',
+    ]) {
+      for (const name of ["x.txt", "x.md"]) {
+        expect(() => prepareSharingCopy(bytes(content), name, "secret")).toThrow("renamed");
+      }
+    }
+  });
+
+  it("still accepts Markdown that uses HTML or shows XML in an example", () => {
+    for (const content of [
+      '<p align="center">Title</p>\n',
+      '# Example\n\n```xml\n<?xml version="1.0"?>\n```\n',
+    ]) {
+      expect(prepareSharingCopy(bytes(content), "x.md", "secret").output).toBe(content);
+    }
+  });
+
   it("requires a bounded phrase list and refuses to export empty output", () => {
     expect(() => prepareSharingCopy(bytes("hello"), "x.txt", " ")).toThrow("1 to 16");
     expect(() => prepareSharingCopy(bytes("hello"), "x.txt", "hello")).toThrow("No shareable text");

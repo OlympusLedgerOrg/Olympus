@@ -12,6 +12,18 @@ export function sharingTextKind(name: string): "text" | "markdown" | null {
 
 const fold = (value: string) => value.normalize("NFC").toLowerCase().normalize("NFC");
 
+/** Recognizes text-encoded PDF, RTF and XML files that were renamed to a text extension. */
+function hasDocumentSignature(text: string): boolean {
+  // PDF readers accept a header anywhere in the first 1024 bytes.
+  const head = text.slice(0, 1024);
+  const start = head.trimStart();
+  return (
+    /%PDF-\d/.test(head) ||
+    start.startsWith("{\\rtf") ||
+    (start.startsWith("<") && /<\?xml\s|<!doctype\s|\sxmlns(?::[\w.-]+)?\s*=/i.test(start))
+  );
+}
+
 /** A bounded text-only filter, not a guarantee against encodings or undisclosed secrets. */
 export function prepareSharingCopy(bytes: Uint8Array, name: string, terms: string) {
   const kind = sharingTextKind(name);
@@ -24,6 +36,9 @@ export function prepareSharingCopy(bytes: Uint8Array, name: string, terms: strin
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw new Error("This file is not valid UTF-8. No sharing copy was created.");
+  }
+  if (hasDocumentSignature(text)) {
+    throw new Error("This looks like a renamed PDF, RTF or XML file. No sharing copy was created.");
   }
   // Reject non-text control bytes, rather than interpreting a binary file as text.
   for (let i = 0; i < text.length; i++) {
