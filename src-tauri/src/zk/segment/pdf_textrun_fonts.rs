@@ -21,8 +21,9 @@ use std::rc::Rc;
 
 use super::{decode_content_stream, is_ws};
 use crate::zk::pdf_placement::{dict_value, MAX_PARENT_DEPTH};
-use crate::zk::pdf_syntax::{dict_region, find, is_delim, name_after, refs_after};
-use crate::zk::pdf_word_boxes::{balanced_dict, skip_ws, value_after};
+use crate::zk::pdf_syntax::{
+    balanced_dict, dict_region, find, is_delim, name_after, refs_after, skip_ws, value_after,
+};
 
 /// One character read from a show string: the text (`None` when the code has no
 /// known text) and the source offset of the code's first byte.

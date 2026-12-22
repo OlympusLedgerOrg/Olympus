@@ -79,6 +79,76 @@ pub(crate) fn is_delim(b: u8) -> bool {
     is_ws(b) || matches!(b, b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'%')
 }
 
+/// The index of the first byte at or after `i` that is not whitespace.
+pub(crate) fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && is_ws(b[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// The bytes after the first **whole** occurrence of `key` at dictionary depth
+/// one. The delimiter check keeps `/W` from matching `/Widths` or `/W2`.
+pub(crate) fn value_after<'a>(region: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let mut from = 0usize;
+    loop {
+        let at = from + find_top_level(&region[from..], key)?;
+        let after = at + key.len();
+        let whole = match region.get(after) {
+            None => true,
+            Some(&b) => is_ws(b) || is_delim(b),
+        };
+        if whole {
+            return Some(&region[after..]);
+        }
+        from = after;
+    }
+}
+
+/// The `<< … >>` region starting at `i`, if one starts there.
+pub(crate) fn balanced_dict(b: &[u8], i: usize) -> Option<&[u8]> {
+    if b.get(i..i + 2)? != b"<<" {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut j = i;
+    while j < b.len() {
+        match b[j] {
+            b'(' => {
+                j += 1;
+                let mut d = 1u32;
+                while j < b.len() && d > 0 {
+                    match b[j] {
+                        b'\\' => j += 2,
+                        b'(' => {
+                            d += 1;
+                            j += 1;
+                        }
+                        b')' => {
+                            d -= 1;
+                            j += 1;
+                        }
+                        _ => j += 1,
+                    }
+                }
+            }
+            b'<' if b.get(j + 1) == Some(&b'<') => {
+                depth += 1;
+                j += 2;
+            }
+            b'>' if b.get(j + 1) == Some(&b'>') => {
+                depth -= 1;
+                j += 2;
+                if depth == 0 {
+                    return Some(&b[i..j]);
+                }
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
 /// The dictionary region of an object span: everything up to the `stream`
 /// keyword (so a content stream's payload is excluded from key lookups), else
 /// the whole span.

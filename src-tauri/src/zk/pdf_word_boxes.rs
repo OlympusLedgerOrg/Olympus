@@ -54,8 +54,8 @@ use crate::zk::pdf_describe::resolve_pages;
 use crate::zk::pdf_page_objects::{page_frames, PageFrame};
 use crate::zk::pdf_placement::{dict_value, Placement, MAX_PARENT_DEPTH};
 use crate::zk::pdf_syntax::{
-    decoded_stream, dict_region, find, find_top_level, int_after, is_delim, is_ws, name_after,
-    reals_after, refs_after,
+    balanced_dict, decoded_stream, dict_region, find, int_after, is_delim, is_ws, name_after,
+    reals_after, refs_after, skip_ws, value_after,
 };
 use crate::zk::segment::pdf_textrun::{content_objects, word_group_text, WordKind};
 use crate::zk::segment::pdf_xref::logical_objects;
@@ -657,13 +657,6 @@ fn starts_with_at(b: &[u8], i: usize, prefix: &[u8]) -> bool {
     b.get(i..).is_some_and(|rest| rest.starts_with(prefix))
 }
 
-pub(crate) fn skip_ws(b: &[u8], mut i: usize) -> usize {
-    while i < b.len() && is_ws(b[i]) {
-        i += 1;
-    }
-    i
-}
-
 /// Read `<hex>` at `i` as a big-endian code: `(value, code bytes, next index)`.
 fn read_hex_code(b: &[u8], i: usize) -> Option<(u32, usize, usize)> {
     if b.get(i) != Some(&b'<') {
@@ -693,24 +686,6 @@ fn read_decimal(b: &[u8], i: usize) -> Option<(u32, usize)> {
         j += 1;
     }
     (j > i).then_some((value, j))
-}
-
-/// The bytes after the first **whole** occurrence of `key` at dictionary depth
-/// one. The delimiter check keeps `/W` from matching `/Widths` or `/W2`.
-pub(crate) fn value_after<'a>(region: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    let mut from = 0usize;
-    loop {
-        let at = from + find_top_level(&region[from..], key)?;
-        let after = at + key.len();
-        let whole = match region.get(after) {
-            None => true,
-            Some(&b) => is_ws(b) || is_delim(b),
-        };
-        if whole {
-            return Some(&region[after..]);
-        }
-        from = after;
-    }
 }
 
 /// Read a signed real scalar immediately after `key` — `/DW 1000`, `/DW 500.5`.
@@ -822,50 +797,6 @@ fn descendant_dict<'a>(dict: &'a [u8], dicts: &BTreeMap<u32, &'a [u8]>) -> Optio
         return None;
     }
     balanced_dict(after, skip_ws(after, i + 1))
-}
-
-/// The `<< … >>` region starting at `i`, if one starts there.
-pub(crate) fn balanced_dict(b: &[u8], i: usize) -> Option<&[u8]> {
-    if b.get(i..i + 2)? != b"<<" {
-        return None;
-    }
-    let mut depth = 0i32;
-    let mut j = i;
-    while j < b.len() {
-        match b[j] {
-            b'(' => {
-                j += 1;
-                let mut d = 1u32;
-                while j < b.len() && d > 0 {
-                    match b[j] {
-                        b'\\' => j += 2,
-                        b'(' => {
-                            d += 1;
-                            j += 1;
-                        }
-                        b')' => {
-                            d -= 1;
-                            j += 1;
-                        }
-                        _ => j += 1,
-                    }
-                }
-            }
-            b'<' if b.get(j + 1) == Some(&b'<') => {
-                depth += 1;
-                j += 2;
-            }
-            b'>' if b.get(j + 1) == Some(&b'>') => {
-                depth -= 1;
-                j += 2;
-                if depth == 0 {
-                    return Some(&b[i..j]);
-                }
-            }
-            _ => j += 1,
-        }
-    }
-    None
 }
 
 /// `name → object id` pairs at the top level of a resource dictionary.
