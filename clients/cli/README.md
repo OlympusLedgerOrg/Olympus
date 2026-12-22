@@ -116,7 +116,7 @@ olympus prove --manifest manifest.json --index index.json \
 #    manifest copy (obtained out of band, not from the prover).
 olympus verify --proof proof.json --manifest manifest.json \
     --expected-root <64-hex manifest_root>
-#  -> VALID INCLUSION: train/doc-00042.txt is committed in dataset 'acme-corpus' v1 (anchored root <full root>)
+#  -> VALID INCLUSION: train/doc-00042.txt is committed in anchored root <full root> (manifest file claims dataset 'acme-corpus' v1, not authenticated)
 ```
 
 > `record_id` is the POSIX path relative to `--data` (`train/doc-00042.txt`), not
@@ -130,8 +130,9 @@ olympus verify --proof proof.json --manifest manifest.json \
 
 > **Verdicts name their anchor.** The manifest file given to `verify` is
 > unauthenticated, so `VALID` (exit 0) requires `--expected-root <64hex>`
-> pinned out of band and names the full root, dataset and version. Without a
-> pin, a structurally consistent proof is `UNANCHORED` (exit 3); a pin that
+> pinned out of band and names the full root. The dataset name and version come
+> from the manifest file, which the pin does not cover, so they are printed as
+> what that file claims. Without a pin, a structurally consistent proof is `UNANCHORED` (exit 3); a pin that
 > differs from the manifest root is `INVALID …: RootMismatch` (exit 1), as is
 > any structural failure. A malformed pin and unknown flags fail closed.
 

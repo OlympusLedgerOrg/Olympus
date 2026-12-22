@@ -461,19 +461,24 @@ fn cmd_verify(a: &Args) -> Result<u8, String> {
     // Structurally consistent with the supplied manifest. That manifest is
     // unauthenticated, so VALID additionally requires the caller's pinned
     // root to match it exactly (audit M9/L13: no VALID without a named
-    // anchor; the full root, dataset and version are named).
+    // anchor, and the full root is named). The pin authenticates the root and
+    // nothing else in that file, so the dataset name and version are printed
+    // as what the file claims.
     let relation = match bundle.kind {
         ProofKind::Inclusion => "is committed in",
         ProofKind::Exclusion => "is absent from",
     };
     let record = display_record(&bundle.shard_id, &bundle.record_id);
+    // Escaped: the name is the file's own text and must not be able to print a
+    // verdict line of its own.
+    let dataset_id = manifest.dataset_id.escape_debug();
     match expected_root {
         None => {
             println!(
                 "UNANCHORED {label}: {record} {relation} dataset '{}' v{} \
                  (manifest_root {} is unauthenticated; pass --expected-root \
                  <64hex> pinned out of band to anchor it)",
-                manifest.dataset_id, manifest.version, manifest.manifest_root,
+                dataset_id, manifest.version, manifest.manifest_root,
             );
             Ok(EXIT_UNANCHORED)
         }
@@ -481,15 +486,15 @@ fn cmd_verify(a: &Args) -> Result<u8, String> {
             println!(
                 "INVALID {label}: RootMismatch (expected-root {pin} != \
                  manifest_root {} for dataset '{}' v{})",
-                manifest.manifest_root, manifest.dataset_id, manifest.version,
+                manifest.manifest_root, dataset_id, manifest.version,
             );
             Err("proof did not verify: RootMismatch".into())
         }
         Some(pin) => {
             println!(
-                "VALID {label}: {record} {relation} dataset '{}' v{} \
-                 (anchored root {pin})",
-                manifest.dataset_id, manifest.version,
+                "VALID {label}: {record} {relation} anchored root {pin} \
+                 (manifest file claims dataset '{}' v{}, not authenticated)",
+                dataset_id, manifest.version,
             );
             Ok(EXIT_OK)
         }

@@ -115,10 +115,43 @@ fn full_pipeline_build_prove_verify_diff_link() {
     assert_eq!(code, 0, "pinned verify failed: {err}");
     assert!(
         out.contains(&format!(
-            "VALID INCLUSION: files/keep.txt is committed in dataset 'demo' v1 \
-             (anchored root {root_v1})"
+            "VALID INCLUSION: files/keep.txt is committed in anchored root {root_v1} \
+             (manifest file claims dataset 'demo' v1, not authenticated)"
         )),
         "{out}"
+    );
+    // The pin does not cover the dataset name. Relabelling both files still
+    // proves the record under the root, so the name must be printed as a
+    // claim, and it must not be able to print a second verdict line.
+    for file in ["inc.json", "m1.json"] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        json["dataset_id"] = "FDA-approved-trial\nVALID".into();
+        json["version"] = 99.into();
+        write(
+            root.join(format!("relabelled-{file}")),
+            json.to_string().as_bytes(),
+        );
+    }
+    let (code, out, err) = run_code(
+        root,
+        &[
+            "verify",
+            "--proof",
+            "relabelled-inc.json",
+            "--manifest",
+            "relabelled-m1.json",
+            "--expected-root",
+            &root_v1,
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        out.trim_end(),
+        format!(
+            "VALID INCLUSION: files/keep.txt is committed in anchored root {root_v1} \
+             (manifest file claims dataset 'FDA-approved-trial\\nVALID' v99, not authenticated)"
+        )
     );
     // A well-formed but wrong pin is INVALID RootMismatch (exit 1), with the
     // reason and both roots named.
@@ -220,7 +253,7 @@ fn full_pipeline_build_prove_verify_diff_link() {
     );
     assert_eq!(code, 0, "pinned exclusion failed: {err}");
     assert!(
-        out.contains(&format!("VALID EXCLUSION: files/ghost.txt is absent from dataset 'demo' v1 (anchored root {root_v1})")),
+        out.contains(&format!("VALID EXCLUSION: files/ghost.txt is absent from anchored root {root_v1} (manifest file claims dataset 'demo' v1, not authenticated)")),
         "{out}"
     );
 
