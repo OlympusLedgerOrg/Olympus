@@ -4,7 +4,8 @@
 //! Regression tests for the `olympus-trust` binary that need no database:
 //! `inspect` shows the genesis approval policy an operator confirms, and
 //! `init-genesis` refuses a data directory with no initialised cluster
-//! without creating one.
+//! without creating one; `import-pins` is opt-in, non-production, and
+//! writes the pinned key as a bounded genesis issuer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -74,11 +75,18 @@ fn write_file(dir: &Path, file: &TrustTransitionFileV2) -> std::path::PathBuf {
 }
 
 fn olympus_trust(args: &[&std::ffi::OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_olympus-trust"))
-        .args(args)
-        .env_remove("DATABASE_URL")
-        .output()
-        .expect("run olympus-trust")
+    olympus_trust_in(None, args)
+}
+
+/// Run with `OLYMPUS_ENV` set to `env` (or removed for `None`).
+fn olympus_trust_in(env: Option<&str>, args: &[&std::ffi::OsStr]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_olympus-trust"));
+    command.args(args).env_remove("DATABASE_URL");
+    match env {
+        Some(env) => command.env("OLYMPUS_ENV", env),
+        None => command.env_remove("OLYMPUS_ENV"),
+    };
+    command.output().expect("run olympus-trust")
 }
 
 #[test]
@@ -179,4 +187,102 @@ fn init_genesis_refuses_an_empty_cluster_directory_without_creating_state() {
         .map(|e| e.expect("entry").file_name())
         .collect();
     assert_eq!(entries, vec![std::ffi::OsString::from("olympus-pg")]);
+}
+
+/// A credential pin file (the JSON value of
+/// `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`) pinning `pk` with no window.
+fn credential_pin_file(dir: &Path, pk: [u8; TRUST_PQ_PUBLIC_KEY_LEN]) -> std::path::PathBuf {
+    let path = dir.join("credential-pins.json");
+    let label = hex::encode(olympus_crypto::sbt_pq::sbt_pq_key_id(&pk));
+    std::fs::write(
+        &path,
+        serde_json::json!({ label: hex::encode(pk) }).to_string(),
+    )
+    .expect("write pin file");
+    path
+}
+
+#[test]
+fn import_pins_must_be_enabled_explicitly_and_is_refused_in_production() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let template = write_file(dir.path(), &genesis_file());
+    let pins = credential_pin_file(dir.path(), [7; TRUST_PQ_PUBLIC_KEY_LEN]);
+    let out = dir.path().join("imported.json");
+    let base = [
+        "import-pins".as_ref(),
+        "--template".as_ref(),
+        template.as_os_str(),
+        "--credential-pins".as_ref(),
+        pins.as_os_str(),
+        "--out".as_ref(),
+        out.as_os_str(),
+    ];
+
+    let run = olympus_trust_in(Some("test"), &base);
+    assert_eq!(run.status.code(), Some(2), "{run:?}");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("--compatibility-import"));
+
+    let mut enabled = base.to_vec();
+    enabled.push("--compatibility-import".as_ref());
+    let run = olympus_trust_in(Some("production"), &enabled);
+    assert_eq!(run.status.code(), Some(2), "{run:?}");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("prohibited in production"));
+
+    assert!(!out.exists(), "a refused import writes nothing");
+}
+
+#[test]
+fn import_pins_writes_an_unsigned_genesis_with_the_bounded_issuer() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = genesis_file();
+    let template = write_file(dir.path(), &file);
+    let pinned = [7; TRUST_PQ_PUBLIC_KEY_LEN];
+    let pins = credential_pin_file(dir.path(), pinned);
+    let out = dir.path().join("imported.json");
+    let args = [
+        "import-pins".as_ref(),
+        "--template".as_ref(),
+        template.as_os_str(),
+        "--credential-pins".as_ref(),
+        pins.as_os_str(),
+        "--out".as_ref(),
+        out.as_os_str(),
+        "--compatibility-import".as_ref(),
+    ];
+
+    let run = olympus_trust_in(Some("test"), &args);
+    assert!(run.status.success(), "{run:?}");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("WARNING: ADR-0041 compatibility import"));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    // A plain-hex pin holds all three credential roles; the template
+    // activates only credential_authority.
+    assert!(
+        stdout.contains("not imported (role inactive): revocation_authority,federation_authority")
+    );
+
+    let wire: TrustTransitionFileWireV2 =
+        serde_json::from_slice(&std::fs::read(&out).expect("read output")).expect("parse output");
+    let imported = wire.try_into_file().expect("valid file");
+    assert!(imported.approvals.is_empty(), "the output is unsigned");
+    let entry = imported
+        .snapshot
+        .entries
+        .iter()
+        .find(|e| e.pubkey == key(7))
+        .expect("imported issuer");
+    // An open-ended pin is bounded by the snapshot lifetime.
+    assert_eq!(
+        (entry.valid_from, entry.valid_until),
+        (file.snapshot.issued_at, file.snapshot.expires_at)
+    );
+    assert_eq!(
+        entry.roles,
+        BTreeSet::from([TrustRole::CredentialAuthority])
+    );
+    // The template's own entry is kept.
+    assert!(imported.snapshot.entries.iter().any(|e| e.pubkey == key(1)));
+
+    // Never replaces an existing file.
+    let again = olympus_trust_in(Some("test"), &args);
+    assert_eq!(again.status.code(), Some(2), "{again:?}");
 }
