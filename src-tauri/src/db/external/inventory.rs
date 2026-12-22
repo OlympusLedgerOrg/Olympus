@@ -263,8 +263,16 @@ use sqlx::postgres::PgConnection;
 /// epoch index. PostgreSQL 15.16 with the app migrator produced 889 rows.
 /// Removing only the new tables in a rolled-back control transaction
 /// reproduced the 0083 inventory digest above exactly (854 rows).
+///
+/// Regenerated 2026-12-22 for `0085_api_key_lineage`, which adds
+/// `api_keys.parent_key_id` with its self-referencing foreign key and partial
+/// index — 889 inventory rows before, 892 after. Run with the documented
+/// helper against the verified PostgreSQL 15.16 package; the control run
+/// (0084 applied, 0085 absent) reproduced the 0084 value
+/// `a3bbbe2a6b2fb2ff89be736d7417a2def48a8e91f5054c09e15cd426ecae58ab`
+/// (889 rows) exactly.
 const EXTERNAL_PG_SEMANTIC_INVENTORY_BLAKE3: &str =
-    "a3bbbe2a6b2fb2ff89be736d7417a2def48a8e91f5054c09e15cd426ecae58ab";
+    "9e6afdc78bb80d4f77a37f2fbaeb0372a6531369adb011e2552c3a19c4e16c8a";
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(super) struct ExternalPgTrustedBoundaryProbe {

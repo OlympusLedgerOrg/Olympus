@@ -118,3 +118,46 @@ fn first_operator_scopes_are_exactly_the_grantable_set() {
     valid.sort();
     assert_eq!(granted, valid);
 }
+
+/// `DELETE /auth/me` checks a password without a key, so it must stop guesses
+/// as early as login does, from the same budget.
+#[tokio::test]
+async fn account_deletion_spends_the_login_budget() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+
+    // No database: the limiter runs first, and an admitted request gets 503.
+    let mut state = crate::state::AppState::new(None);
+    let limit = 3;
+    state.reg_rate_limiter = std::sync::Arc::new(governor::RateLimiter::keyed(
+        governor::Quota::per_minute(std::num::NonZeroU32::new(limit).expect("nonzero")),
+    ));
+    let app = super::router().with_state(state);
+    let send = |method: &'static str, path: &'static str| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"email":"a@example.com","password":"guess"}"#,
+            ))
+            .expect("request");
+        let app = app.clone();
+        async move { app.oneshot(request).await.expect("response").status() }
+    };
+    for _ in 0..limit {
+        assert_eq!(
+            send("DELETE", "/auth/me").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    assert_eq!(
+        send("DELETE", "/auth/me").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        send("POST", "/auth/login").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}

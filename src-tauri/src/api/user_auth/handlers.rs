@@ -11,7 +11,7 @@ use axum::{
 use uuid::Uuid;
 
 use crate::api::admin_users::{
-    revoke_key_unless_last_admin, KeyRevocation, LAST_ADMIN_KEY_REFUSAL,
+    lock_effective_admin_keys, revoke_key_unless_last_admin, KeyRevocation, LAST_ADMIN_KEY_REFUSAL,
 };
 use crate::api::middleware::auth::{
     require_admin_auth, resolve_sbt_scopes, AuthenticatedKey, RateLimit, RegistrationRateLimit,
@@ -22,8 +22,8 @@ use super::crypto::{dummy_hash_ref, verify_password};
 use super::helpers::naive_utc;
 use super::helpers::{
     active_scopes_for_user, create_user_with_key, db_err, err, insert_api_key, key_info,
-    normalize_email, public_registration_scopes, public_write_registration_enabled,
-    validate_scopes, ApiError, VALID_SCOPES,
+    lock_account_keys, normalize_email, public_registration_scopes,
+    public_write_registration_enabled, validate_scopes, ApiError, VALID_SCOPES,
 };
 use super::types::{
     default_expiry, parse_expires, AdminRegisterRequest, AdminRegisterResponse, ApiKeyRow,
@@ -309,7 +309,7 @@ pub(super) async fn reissue_key(
     let allowed_refs: HashSet<&str> = allowed_set.iter().map(String::as_str).collect();
     let scopes = validate_scopes(&body.scopes, &allowed_refs, "reissue_key")?;
     let expires = parse_expires(&default_expiry())?;
-    let (raw, key_id) = insert_api_key(pool, user.id, "reissued", &scopes, expires).await?;
+    let (raw, key_id) = insert_api_key(pool, user.id, "reissued", &scopes, expires, None).await?;
 
     Ok((
         StatusCode::CREATED,
@@ -324,6 +324,11 @@ pub(super) async fn reissue_key(
 }
 
 /// POST /auth/keys — issue additional key for authenticated user.
+///
+/// The new key belongs to the key that asked for it: it cannot expire later
+/// than that key, and revoking that key revokes it too. Otherwise a leaked key
+/// could give itself a successor that outlives its own revocation. To replace
+/// a key independently, use `POST /auth/reissue-key` with the password.
 pub(super) async fn create_key(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
@@ -341,8 +346,51 @@ pub(super) async fn create_key(
     // child key survive credential revocation.
     let caller_allowed: HashSet<&str> = auth.mintable_scope_set();
     let scopes = validate_scopes(&body.scopes, &caller_allowed, "create_key")?;
-    let expires = parse_expires(&body.expires_at)?;
-    let (raw, key_id) = insert_api_key(pool, auth.user_id, &body.name, &scopes, expires).await?;
+    let requested = body.expires_at.as_deref().map(parse_expires).transpose()?;
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    lock_account_keys(&mut tx, &auth.user_id.to_string())
+        .await
+        .map_err(db_err)?;
+    // Read the creating key again under the lock: it may have been revoked
+    // since this request was authenticated.
+    let creator = sqlx::query_as::<_, ApiKeyRow>(
+        "SELECT id::uuid, user_id::uuid, name, scopes, expires_at, created_at, revoked_at
+         FROM api_keys WHERE id = $1::text AND revoked_at IS NULL",
+    )
+    .bind(auth.db_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Invalid or expired API key."))?;
+    let creator_expiry = creator.expires_at.map(crate::time_compat::naive_utc);
+    let expires = match (requested, creator_expiry) {
+        (Some(requested), Some(limit)) if requested > limit => {
+            return Err(err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &format!(
+                    "expires_at is later than the expiry of the key making this request ({}). \
+                     Use POST /auth/reissue-key to get a longer-lived key.",
+                    crate::time_compat::secs_z(limit)
+                ),
+            ));
+        }
+        (Some(requested), _) => requested,
+        (None, limit) => {
+            let default = parse_expires(&default_expiry())?;
+            limit.map_or(default, |limit| limit.min(default))
+        }
+    };
+    let (raw, key_id) = insert_api_key(
+        &mut *tx,
+        auth.user_id,
+        &body.name,
+        &scopes,
+        expires,
+        Some(auth.db_id),
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
 
     Ok((
         StatusCode::CREATED,
@@ -388,12 +436,11 @@ pub(super) async fn list_keys(
         .map(Json)
 }
 
-/// DELETE /auth/keys/{key_id} — revoke one of the caller's keys.
+/// DELETE /auth/keys/{key_id} — revoke one of the caller's keys and its family.
 ///
-/// A key may always revoke itself. Revoking a sibling requires every scope the
-/// sibling carries: otherwise a leaked read-only key could switch off the
-/// account's ingest or admin keys. The last effective-admin key is refused on
-/// this route exactly as on `DELETE /admin/keys/{key_id}`.
+/// A key may revoke itself (subject to the last-admin guard). Revoking a
+/// sibling requires every scope of every live key that would be revoked,
+/// including descendants whose scopes may differ from their parent's.
 pub(super) async fn revoke_key(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
@@ -404,56 +451,88 @@ pub(super) async fn revoke_key(
         .pool
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
-
-    let (scopes, revoked, sbt_holder) = sqlx::query_as::<_, (String, bool, bool)>(
-        "SELECT scopes, revoked_at IS NOT NULL, sbt_holder
+    let user_id = auth.user_id.to_string();
+    // Resolve the account's credential scopes before holding a pooled
+    // transaction; the resolver needs its own connection.
+    let sbt_scopes = if key_id != auth.db_id {
+        resolve_sbt_scopes(pool, &user_id).await
+    } else {
+        Vec::new()
+    };
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    lock_account_keys(&mut tx, &user_id).await.map_err(db_err)?;
+    let revoked: bool = sqlx::query_scalar(
+        "SELECT revoked_at IS NOT NULL
          FROM api_keys WHERE id = $1::text AND user_id = $2::text",
     )
     .bind(key_id)
     .bind(auth.user_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Key not found."))?;
-
     if revoked {
         return Err(err(StatusCode::CONFLICT, "Key already revoked."));
     }
+    lock_effective_admin_keys(&mut tx).await.map_err(db_err)?;
 
     if key_id != auth.db_id {
-        let mut needed: Vec<String> = serde_json::from_str(&scopes).map_err(|_| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Key has invalid scope data.",
-            )
-        })?;
-        // An SBT-holder key also acts with its account's credential scopes,
-        // which are not stored on the row.
-        if sbt_holder {
-            needed.extend(resolve_sbt_scopes(pool, &auth.user_id.to_string()).await);
-        }
-        if !needed.iter().all(|scope| auth.scopes.contains(scope)) {
-            return Err(err(
-                StatusCode::FORBIDDEN,
-                "This key cannot revoke a key that has scopes it lacks.",
-            ));
+        let family = sqlx::query_as::<_, (String, bool)>(
+            "WITH RECURSIVE family AS (
+                 SELECT id FROM api_keys WHERE id = $1::text
+                 UNION
+                 SELECT k.id FROM api_keys k JOIN family f ON k.parent_key_id = f.id
+             )
+             SELECT k.scopes, k.sbt_holder FROM api_keys k
+             JOIN family f ON f.id = k.id
+             WHERE k.revoked_at IS NULL
+               AND (k.id = $1::text OR k.expires_at IS NULL OR k.expires_at > NOW())
+             FOR UPDATE OF k",
+        )
+        .bind(key_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        for (scopes, sbt_holder) in family {
+            let mut needed: Vec<String> = serde_json::from_str(&scopes).map_err(|_| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Key has invalid scope data.",
+                )
+            })?;
+            // SBT-holder keys also act with their account's credential scopes.
+            if sbt_holder {
+                needed.extend(sbt_scopes.iter().cloned());
+            }
+            if !needed.iter().all(|scope| auth.scopes.contains(scope)) {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "This key cannot revoke a key that has scopes it lacks.",
+                ));
+            }
         }
     }
 
-    match revoke_key_unless_last_admin(pool, &key_id.to_string())
+    match revoke_key_unless_last_admin(&mut tx, &key_id.to_string())
         .await
         .map_err(db_err)?
     {
-        KeyRevocation::Revoked => Ok(StatusCode::NO_CONTENT),
+        KeyRevocation::Revoked(_) => {
+            tx.commit().await.map_err(db_err)?;
+            Ok(StatusCode::NO_CONTENT)
+        }
         KeyRevocation::NotFound => Err(err(StatusCode::NOT_FOUND, "Key not found.")),
         KeyRevocation::LastAdminKey => Err(err(StatusCode::CONFLICT, LAST_ADMIN_KEY_REFUSAL)),
     }
 }
 
 /// DELETE /auth/me — delete own account + all keys (email + password, no key required).
+///
+/// It checks a password without a key, so it spends the same strict budget as
+/// login: a looser limit here would be the cheaper place to guess.
 pub(super) async fn delete_own_account(
     State(state): State<AppState>,
-    _rl: RateLimit,
+    _rl: RegistrationRateLimit,
     Json(body): Json<DeleteAccountRequest>,
 ) -> Result<StatusCode, ApiError> {
     let pool = state
@@ -533,15 +612,13 @@ async fn guard_last_admin_before_delete(
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
-    sqlx::query(
-        "SELECT k.id FROM api_keys k JOIN users u ON u.id = k.user_id \
-         WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
-           AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') \
-         FOR UPDATE OF k",
-    )
-    .execute(&mut **tx)
-    .await
-    .map_err(db_err)?;
+    // Lock the target account before its keys, including for non-admins.
+    // The admin-user set was locked first to preserve the deletion guard's
+    // ordering across concurrent deletions.
+    lock_account_keys(tx, target_user_id)
+        .await
+        .map_err(db_err)?;
+    lock_effective_admin_keys(tx).await.map_err(db_err)?;
 
     // Is the target an admin user with no other admin remaining?
     let last_admin_user: bool = sqlx::query_scalar(

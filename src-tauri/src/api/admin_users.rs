@@ -36,6 +36,7 @@ use crate::api::admin_routes::{
     ADMIN_KEY, ADMIN_KEY_SCOPES, ADMIN_USERS, ADMIN_USER_KEYS, ADMIN_USER_ROLE,
 };
 use crate::api::middleware::auth::{blake3_key_hash, generate_api_key, RateLimit, API_KEY_EPOCH};
+use crate::api::user_auth::{lock_account_keys, revoke_key_and_descendants};
 use crate::state::AppState;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -372,80 +373,69 @@ async fn update_key_scopes(
 
 /// What [`revoke_key_unless_last_admin`] did with the key.
 pub(crate) enum KeyRevocation {
-    Revoked,
+    Revoked(u64),
     NotFound,
-    /// Refused: the key is the only effective-admin key left.
+    /// Refused: the family contains the last effective-admin key.
     LastAdminKey,
 }
 
 pub(crate) const LAST_ADMIN_KEY_REFUSAL: &str =
     "cannot revoke the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)";
 
-/// Revoke a key, unless that would leave no effective-admin key.
-///
-/// The single implementation behind both revoke routes, `DELETE
-/// /admin/keys/{key_id}` and the self-service `DELETE /auth/keys/{key_id}`, so
-/// the last-admin guard cannot be skipped by choosing the other one. It does
-/// not authorize the caller: each route does that first.
-pub(crate) async fn revoke_key_unless_last_admin(
-    pool: &sqlx::PgPool,
-    key_id: &str,
-) -> Result<KeyRevocation, sqlx::Error> {
-    // Soft-revoke: the auth extractors gate on `revoked_at IS NULL`, so
-    // stamping the column immediately drops the key's access while
-    // preserving the row for audit (which key existed, its scopes, when
-    // it was revoked). A hard DELETE would erase that history.
-    //
-    // Last-admin guard (effective-admin-key predicate; see the note above
-    // `update_key_scopes`): refuse to revoke
-    // the sole remaining effective-admin key, which would strip all DB-backed
-    // admin access. Serialized in a transaction that locks the effective-admin-
-    // key set FOR UPDATE first, then conditionally updates — the row revokes
-    // unless it's the last effective-admin key and no OTHER one remains. As in
-    // `update_user_role`, the FOR UPDATE lock prevents two concurrent revokes
-    // from each seeing the other as "another admin key exists" under READ
-    // COMMITTED and both committing to zero.
-    let mut tx = pool.begin().await?;
+/// Lock the effective-admin set before checking or changing a key family.
+/// Both revoke routes take the account lock first, then this lock.
+pub(crate) async fn lock_effective_admin_keys(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "SELECT k.id FROM api_keys k JOIN users u ON u.id = k.user_id \
          WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
            AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') \
          FOR UPDATE OF k",
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    let revoked = sqlx::query(
-        "UPDATE api_keys SET revoked_at = NOW() \
-         WHERE id = $1 \
-           AND ( \
-                NOT EXISTS (SELECT 1 FROM api_keys k JOIN users u ON u.id = k.user_id \
-                            WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
-                              AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') AND k.id = $1) \
-                OR EXISTS (SELECT 1 FROM api_keys k JOIN users u ON u.id = k.user_id \
-                           WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
-                             AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') AND k.id <> $1) \
-           )",
+    Ok(())
+}
+
+/// Revoke a key and its descendants unless the family contains the last
+/// effective-admin key. Shared by both revoke routes. The caller authorizes
+/// the operation and takes the account and effective-admin locks, in that
+/// order, in the same transaction before calling this helper.
+pub(crate) async fn revoke_key_unless_last_admin(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key_id: &str,
+) -> Result<KeyRevocation, sqlx::Error> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_keys WHERE id = $1)")
+        .bind(key_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    if !exists {
+        return Ok(KeyRevocation::NotFound);
+    }
+    // Another admin key only helps if it survives this family revocation.
+    let removes_last_admin_key: bool = sqlx::query_scalar(
+        "WITH RECURSIVE family AS ( \
+             SELECT id FROM api_keys WHERE id = $1 \
+             UNION \
+             SELECT k.id FROM api_keys k JOIN family f ON k.parent_key_id = f.id \
+         ), admin_keys AS ( \
+             SELECT k.id FROM api_keys k JOIN users u ON u.id = k.user_id \
+             WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
+               AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') \
+         ) \
+         SELECT EXISTS (SELECT 1 FROM admin_keys WHERE id IN (SELECT id FROM family)) \
+            AND NOT EXISTS (SELECT 1 FROM admin_keys WHERE id NOT IN (SELECT id FROM family))",
     )
     .bind(key_id)
-    .execute(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
-    if revoked.rows_affected() == 0 {
-        // Zero rows: either the key doesn't exist, or the guard blocked
-        // revoking the last effective-admin key. Disambiguate. The tx rolls
-        // back on return — no mutation either way.
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_keys WHERE id = $1)")
-                .bind(key_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        return Ok(if exists {
-            KeyRevocation::LastAdminKey
-        } else {
-            KeyRevocation::NotFound
-        });
+    if removes_last_admin_key {
+        return Ok(KeyRevocation::LastAdminKey);
     }
-    tx.commit().await?;
-    Ok(KeyRevocation::Revoked)
+    let revoked_keys =
+        revoke_key_and_descendants(tx, key_id, crate::time_compat::now_naive_utc()).await?;
+    Ok(KeyRevocation::Revoked(revoked_keys))
 }
 
 async fn revoke_key(
@@ -456,18 +446,32 @@ async fn revoke_key(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_admin_auth(&state, &headers).await?;
     let pool = db_or_503(&state)?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let owner: Option<String> = sqlx::query_scalar("SELECT user_id FROM api_keys WHERE id = $1")
+        .bind(&key_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let owner = owner.ok_or_else(|| err(StatusCode::NOT_FOUND, "key not found"))?;
+    lock_account_keys(&mut tx, &owner).await.map_err(db_err)?;
+    lock_effective_admin_keys(&mut tx).await.map_err(db_err)?;
 
-    match revoke_key_unless_last_admin(pool, &key_id)
+    let revoked_keys = match revoke_key_unless_last_admin(&mut tx, &key_id)
         .await
         .map_err(db_err)?
     {
-        KeyRevocation::Revoked => {}
+        KeyRevocation::Revoked(count) => count,
         KeyRevocation::NotFound => return Err(err(StatusCode::NOT_FOUND, "key not found")),
         KeyRevocation::LastAdminKey => {
-            return Err(err(StatusCode::CONFLICT, LAST_ADMIN_KEY_REFUSAL))
+            return Err(err(StatusCode::CONFLICT, LAST_ADMIN_KEY_REFUSAL));
         }
-    }
-    Ok(Json(json!({ "revoked": true, "key_id": key_id })))
+    };
+    tx.commit().await.map_err(db_err)?;
+    Ok(Json(json!({
+        "revoked": true,
+        "key_id": key_id,
+        "revoked_keys": revoked_keys,
+    })))
 }
 
 // ── PATCH /admin/users/{user_id}/role ───────────────────────────────────────
