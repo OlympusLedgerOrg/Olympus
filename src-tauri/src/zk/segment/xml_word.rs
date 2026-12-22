@@ -33,6 +33,14 @@
 //! in this version: the skeleton binds them (they cannot change) but they are
 //! not redactable. XML entity references are left as bytes, never expanded.
 //!
+//! **Copies in markup are refused, not hidden.** The artifact keeps the markup
+//! byte for byte, so a redacted word that is also in an attribute value, a
+//! comment, a CDATA section, a processing instruction or an entity declaration
+//! would stay readable. [`markup_copies`] looks for it and the redaction is
+//! refused, naming the line. Not looked at: element and attribute names, `xmlns`
+//! declarations and the XML declaration, which name the format and not the
+//! content, and a copy run together with other letters (`JaneSmithCV`).
+//!
 //! **Limits, all quality not soundness.** A redacted word becomes the 8-byte
 //! token, so following text on the line shifts (no width preservation). A
 //! document without an `<?xml` declaration is left to `text-line`. A document
@@ -40,12 +48,13 @@
 //! refused here and falls back to `text-line` at the dispatch layer — run-block
 //! grouping (ADR-0029 B-4) is not implemented for this format yet.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use olympus_crypto::length_prefixed as lp;
 use olympus_crypto::redaction_v4::leaf_for_segment;
 
 use crate::zk::pdf_describe::{SegmentDescription, WORD_TEXT_CHARS};
+use crate::zk::segment::text_copies::{tokens, CopyIndex, Needles};
 use crate::zk::segment::{
     variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_REDACTION_SEGMENTS,
@@ -203,6 +212,206 @@ fn count_lines(slice: &[u8], line: &mut usize) {
     *line += slice.iter().filter(|&&b| b == b'\n').count();
 }
 
+/// Text with its character references and the five predefined entities decoded.
+/// `None` when it uses an entity the document has to declare.
+fn decode_entities(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        // A bare `&` is not well-formed XML; keep it as a character.
+        let Some((name, after)) = rest.split_once(';').filter(|(n, _)| is_reference(n)) else {
+            out.push('&');
+            continue;
+        };
+        let code = name.strip_prefix('#').map(|n| match n.strip_prefix('x') {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => n.parse(),
+        });
+        match (code, name) {
+            (Some(code), _) => out.push(
+                code.ok()
+                    .and_then(char::from_u32)
+                    .unwrap_or(char::REPLACEMENT_CHARACTER),
+            ),
+            (None, "amp") => out.push('&'),
+            (None, "lt") => out.push('<'),
+            (None, "gt") => out.push('>'),
+            (None, "quot") => out.push('"'),
+            (None, "apos") => out.push('\''),
+            (None, _) => return None,
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Whether the text between `&` and `;` is a reference: no space or markup.
+fn is_reference(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(|c: char| c.is_whitespace() || matches!(c, '&' | '<' | '"' | '\''))
+}
+
+/// The readable text inside one markup construct: attribute values, the bodies of
+/// comments, CDATA sections and processing instructions, and the quoted strings
+/// and comments of a DOCTYPE's internal subset.
+fn markup_text(construct: &str) -> Vec<&str> {
+    let body = |open: &str, close: &str| {
+        construct
+            .strip_prefix(open)
+            .map(|rest| rest.strip_suffix(close).unwrap_or(rest))
+    };
+    if let Some(text) = body("<!--", "-->").or_else(|| body("<![CDATA[", "]]>")) {
+        return vec![text];
+    }
+    if let Some(text) = body("<?", "?>") {
+        let (target, data) = text.split_once(is_xml_ws_char).unwrap_or((text, ""));
+        return if target == "xml" { vec![] } else { vec![data] };
+    }
+    if construct.starts_with("<!") {
+        // The external id before `[` names the format; the subset holds content.
+        return construct
+            .split_once('[')
+            .map(|(_, subset)| quoted_and_comments(subset))
+            .unwrap_or_default();
+    }
+    attribute_values(construct)
+}
+
+fn is_xml_ws_char(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+fn quoted_and_comments(subset: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = subset;
+    while let Some(at) = rest.find(['"', '\'', '<']) {
+        rest = &rest[at..];
+        let (open, close) = if rest.starts_with("<!--") {
+            (4, "-->")
+        } else if rest.starts_with('<') {
+            rest = &rest[1..];
+            continue;
+        } else {
+            (1, &rest[..1])
+        };
+        let text = &rest[open..];
+        let end = text.find(close).unwrap_or(text.len());
+        out.push(&text[..end]);
+        rest = text.get(end + close.len()..).unwrap_or("");
+    }
+    out
+}
+
+/// The values of a start tag's attributes, except `xmlns` declarations.
+fn attribute_values(tag: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = tag;
+    while let Some(at) = rest.find(['"', '\'']) {
+        let name = rest[..at].trim_end_matches(|c| c == '=' || is_xml_ws_char(c));
+        let name = name.rsplit(is_xml_ws_char).next().unwrap_or(name);
+        let text = &rest[at + 1..];
+        let end = text.find(&rest[at..=at]).unwrap_or(text.len());
+        if name != "xmlns" && !name.starts_with("xmlns:") {
+            out.push(&text[..end]);
+        }
+        rest = text.get(end + 1..).unwrap_or("");
+    }
+    out
+}
+
+/// Redacted word → the line of the first markup construct that repeats it.
+///
+/// `words` are the committed word ranges in order. A word split by inline markup
+/// (`<b>S</b>mith`) is looked up whole as well as in its pieces, and a redacted
+/// word that uses a declared entity (`&who;`) counts as repeated: its text is in
+/// the declaration.
+fn markup_copies(
+    bytes: &[u8],
+    words: &[(usize, usize)],
+    redacted: &HashSet<u32>,
+) -> Result<BTreeMap<u32, u32>, SegmentError> {
+    let malformed = || SegmentError::Malformed {
+        format: "xml-word",
+        detail: "invalid UTF-8 or unterminated markup".to_owned(),
+    };
+    let text = std::str::from_utf8(bytes).map_err(|_| malformed())?;
+    let slice = |start: usize, end: usize| text.get(start..end).ok_or_else(malformed);
+
+    let mut index = CopyIndex::default();
+    let mut found = BTreeMap::new();
+    let mut needles = Needles::new();
+    let mut add = |text: &str, ids: &[u32]| {
+        let needle = tokens(text).concat();
+        if needle.chars().count() >= 2 {
+            needles.entry(needle).or_default().extend(ids);
+        }
+    };
+
+    // Walk the gaps between words, where all markup is. `joined` is the text of
+    // the words since the last white space.
+    let mut joined = String::new();
+    let mut pieces = 0usize;
+    let mut joined_ids: Vec<u32> = Vec::new();
+    let mut line = 1usize;
+    let mut at = 0usize;
+    for id in 0..=words.len() {
+        let (start, end) = words.get(id).copied().unwrap_or((bytes.len(), bytes.len()));
+        while at < start {
+            if bytes[at] == b'<' {
+                let first_line = u32::try_from(line).unwrap_or(u32::MAX);
+                let next = skip_markup(bytes, at, &mut line).ok_or_else(malformed)?;
+                for text in markup_text(slice(at, next)?) {
+                    index.add(
+                        first_line,
+                        &decode_entities(text).unwrap_or_else(|| text.into()),
+                    );
+                }
+                at = next;
+            } else {
+                // White space, or the byte-order mark.
+                line += usize::from(bytes[at] == b'\n');
+                if pieces > 1 {
+                    add(&joined, &joined_ids);
+                }
+                (joined, joined_ids, pieces) = (String::new(), Vec::new(), 0);
+                at += 1;
+            }
+        }
+        let Some(id) = u32::try_from(id).ok().filter(|_| start < end) else {
+            break;
+        };
+        let word = slice(start, end)?;
+        let is_redacted = redacted.contains(&id);
+        match decode_entities(word) {
+            Some(shown) => {
+                if is_redacted {
+                    add(&shown, &[id]);
+                }
+                joined.push_str(&shown);
+            }
+            None if is_redacted => {
+                found.insert(id, u32::try_from(line).unwrap_or(u32::MAX));
+            }
+            None => {}
+        }
+        if is_redacted {
+            joined_ids.push(id);
+        }
+        pieces += 1;
+        at = end;
+    }
+    if pieces > 1 {
+        add(&joined, &joined_ids);
+    }
+    for (id, line) in index.find(&needles) {
+        found.entry(id).or_insert(line);
+    }
+    Ok(found)
+}
+
 /// `skeleton_preimage = lp(run_0) || … || lp(run_K)` over the runs **between**
 /// word spans (RFC-0001's framing, applied to the whole document). `K = W`, so
 /// there are `W + 1` runs; the elision count is pinned structurally by the run
@@ -331,6 +540,27 @@ impl XmlWordSegmenter {
             }
         }
 
+        let words: Vec<(usize, usize)> = manifest.segments[..n - 1]
+            .iter()
+            .map(|seg| {
+                let start = usize::try_from(seg.byte_offset).ok()?;
+                let end = start.checked_add(usize::try_from(seg.byte_length).ok()?)?;
+                (end <= bytes.len()).then_some((start, end))
+            })
+            .zip(0u32..)
+            .map(|(range, id)| range.ok_or(SegmentError::OutOfBounds(id)))
+            .collect::<Result<_, _>>()?;
+        if !redacted.is_empty() {
+            let copies = markup_copies(bytes, &words, &redacted)?;
+            if let Some((&id, &line)) = copies.first_key_value() {
+                return Err(SegmentError::RedactedTextInMarkup {
+                    id,
+                    line,
+                    count: copies.len(),
+                });
+            }
+        }
+
         let mut out = Vec::with_capacity(bytes.len());
         let mut pos = 0usize;
         let mut spans = vec![
@@ -342,11 +572,7 @@ impl XmlWordSegmenter {
             n
         ];
         for seg in &manifest.segments[..n - 1] {
-            let start = seg.byte_offset as usize;
-            let end = start
-                .checked_add(seg.byte_length as usize)
-                .filter(|&e| e <= bytes.len())
-                .ok_or(SegmentError::OutOfBounds(seg.segment_id))?;
+            let (start, end) = words[seg.segment_id as usize];
             if start < pos {
                 return Err(SegmentError::OutOfBounds(seg.segment_id));
             }
@@ -677,6 +903,60 @@ mod tests {
             !out.windows(4).any(|w| w == b"HIDE"),
             "hidden plaintext must not survive"
         );
+    }
+
+    /// Redact `ids` of `doc`, returning the refused word, its line and the count.
+    fn refused(doc: &str, ids: &[u32]) -> Option<(u32, u32, usize)> {
+        let m = XmlWordSegmenter.extract(doc.as_bytes(), SECRET).unwrap();
+        match XmlWordSegmenter.apply_redaction_with_spans(doc.as_bytes(), &m, ids) {
+            Ok(_) => None,
+            Err(SegmentError::RedactedTextInMarkup { id, line, count }) => Some((id, line, count)),
+            Err(e) => panic!("{doc}: {e}"),
+        }
+    }
+
+    #[test]
+    fn a_copy_in_markup_refuses_the_redaction() {
+        for (place, markup) in [
+            ("attribute", "<p by=\"smith\"/>"),
+            ("single-quoted attribute", "<p by = 'J. Smith' id='1'/>"),
+            ("character reference", "<p by='&#83;mi&#x74;h'/>"),
+            ("comment", "<!-- ask Smith -->"),
+            ("CDATA", "<![CDATA[<Smith>]]>"),
+            ("processing instruction", "<?print for Smith?>"),
+        ] {
+            let doc = format!("<?xml version=\"1.0\"?>\n<r>{markup}\n<a>Smith</a> paid</r>");
+            assert_eq!(refused(&doc, &[0]), Some((0, 2, 1)), "{place}");
+            assert_eq!(refused(&doc, &[1]), None, "{place}: `paid` has no copy");
+        }
+        let doc = "<!DOCTYPE r [\n<!ENTITY a \"Smith\"><!-- Jones -->]><r>Smith Jones</r>";
+        assert_eq!(refused(doc, &[0, 1]), Some((0, 1, 2)), "internal subset");
+    }
+
+    #[test]
+    fn a_word_using_a_declared_entity_is_refused() {
+        let doc = "<!DOCTYPE r [<!ENTITY who \"Jane\">]>\n<r>&who; paid R&amp;D</r>";
+        assert_eq!(refused(doc, &[0]), Some((0, 2, 1)));
+        assert_eq!(refused(doc, &[1, 2]), None);
+    }
+
+    #[test]
+    fn a_word_split_by_inline_markup_is_checked_whole() {
+        let doc = "<r t='Smith'><b>S</b>mith <i>paid</i></r>";
+        assert_eq!(refused(doc, &[1]), Some((1, 1, 1)));
+        assert_eq!(refused(doc, &[2]), None);
+        // Adjacent elements hold separate words: each is checked by itself too.
+        let doc = "<r t='Li'><first>Bo</first><last>Li</last></r>";
+        assert_eq!(refused(doc, &[1]), Some((1, 1, 1)));
+    }
+
+    #[test]
+    fn names_of_the_format_are_not_copies() {
+        let doc = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+                   <!DOCTYPE note PUBLIC \"-//X//DTD\" \"note.dtd\">\
+                   <note xmlns=\"urn:x\" xmlns:v=\"urn:v\" lang=\"en\">\
+                   note 1.0 urn:x v lang DTD</note>";
+        assert_eq!(refused(doc, &[0, 1, 2, 3, 4, 5]), None);
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub mod pdf_textrun;
 pub mod pdf_xref;
 #[path = "segment/text.rs"]
 pub mod text;
+#[cfg(any(feature = "textrun-segmenter", feature = "xml-segmenter"))]
+#[path = "segment/text_copies.rs"]
+mod text_copies;
 /// RFC-0002 XML word-run segmentation: one leaf per word in character data plus
 /// one skeleton leaf over the whole document with the word spans elided.
 #[cfg(feature = "xml-segmenter")]
@@ -223,6 +226,25 @@ pub enum SegmentError {
          Commit the document at object granularity and redact that object instead"
     )]
     RedactedTextElsewhere { id: u32, object: u32, count: usize },
+    /// A redacted word's font does not say which letters its codes stand for, so
+    /// the check for readable copies cannot be made.
+    #[error(
+        "redacted word segment {id} uses a font with no usable text mapping \
+         (/ToUnicode), so Olympus cannot tell whether its text also appears elsewhere \
+         in the document; {count} redacted word(s) are affected. Commit the document \
+         at object granularity and redact whole objects instead"
+    )]
+    RedactedTextUnreadable { id: u32, count: usize },
+    /// A redacted XML word is also readable in markup, which the skeleton leaf
+    /// binds and no word leaf can hide.
+    #[error(
+        "redacted word segment {id} also appears in the markup on line {line} (an \
+         attribute value, comment, CDATA section, processing instruction or entity \
+         declaration), which word-level redaction cannot hide; {count} redacted \
+         word(s) have such a copy. Remove the copy from the document and commit the \
+         edited document instead"
+    )]
+    RedactedTextInMarkup { id: u32, line: u32, count: usize },
 }
 
 // ── structural-object guard (PDF) ─────────────────────────────────────────────

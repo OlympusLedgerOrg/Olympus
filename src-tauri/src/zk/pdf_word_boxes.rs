@@ -657,7 +657,7 @@ fn starts_with_at(b: &[u8], i: usize, prefix: &[u8]) -> bool {
     b.get(i..).is_some_and(|rest| rest.starts_with(prefix))
 }
 
-fn skip_ws(b: &[u8], mut i: usize) -> usize {
+pub(crate) fn skip_ws(b: &[u8], mut i: usize) -> usize {
     while i < b.len() && is_ws(b[i]) {
         i += 1;
     }
@@ -697,7 +697,7 @@ fn read_decimal(b: &[u8], i: usize) -> Option<(u32, usize)> {
 
 /// The bytes after the first **whole** occurrence of `key` at dictionary depth
 /// one. The delimiter check keeps `/W` from matching `/Widths` or `/W2`.
-fn value_after<'a>(region: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn value_after<'a>(region: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     let mut from = 0usize;
     loop {
         let at = from + find_top_level(&region[from..], key)?;
@@ -825,7 +825,7 @@ fn descendant_dict<'a>(dict: &'a [u8], dicts: &BTreeMap<u32, &'a [u8]>) -> Optio
 }
 
 /// The `<< … >>` region starting at `i`, if one starts there.
-fn balanced_dict(b: &[u8], i: usize) -> Option<&[u8]> {
+pub(crate) fn balanced_dict(b: &[u8], i: usize) -> Option<&[u8]> {
     if b.get(i..i + 2)? != b"<<" {
         return None;
     }

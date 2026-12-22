@@ -1490,8 +1490,9 @@ fn validate_redacted_bytes(
     match format {
         "pdf-textrun" => match kind {
             // Per-syntax destruction token. A hex operand cannot hold `REDACTED`
-            // — that is not valid hex — so it is overwritten with a same-length
-            // ASCII-`0` run instead: still valid hex, and no reflow.
+            // — that is not valid hex — so it is overwritten with a run of ASCII
+            // `0`. The producer's run has a fixed length; older artifacts copied
+            // the original word's, so any non-empty run is accepted.
             Some(TextRunKind::WordLiteral) => {
                 if slice == REDACTED_WORD_TOKEN {
                     Ok(())
