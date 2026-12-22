@@ -56,52 +56,75 @@ def directory_entries(directory):
     return [path.relative_to(directory).as_posix() for path in directory.rglob("*") if not path.is_dir() or path.is_symlink()]
 
 
-def payload_names(installer):
+def tar_payload(archive):
+    """Return member names and the digests of regular files named like required notices."""
+    names, contents = [], {}
+    for entry in archive:
+        if entry.isdir():
+            continue
+        names.append(entry.name)
+        name = PurePosixPath(entry.name).name
+        if entry.isreg() and name in REQUIRED_NOTICES:
+            contents.setdefault(name, set()).add(hashlib.file_digest(archive.extractfile(entry), "sha256").hexdigest())
+    return names, contents
+
+
+def directory_payload(directory):
+    contents = {}
+    for path in directory.rglob("*"):
+        if path.name in REQUIRED_NOTICES and path.is_file() and not path.is_symlink():
+            contents.setdefault(path.name, set()).add(hashlib.sha256(path.read_bytes()).hexdigest())
+    return directory_entries(directory), contents
+
+
+def read_payload(installer):
+    """Return the method, payload names, and notice digests (None if contents are not readable here)."""
     if installer.name.endswith(".app.tar.gz"):
         with tarfile.open(installer, "r:gz") as archive:
-            return "tar member paths", [entry.name for entry in archive if not entry.isdir()]
+            return "tar member paths", *tar_payload(archive)
     if installer.suffix == ".deb":
         with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(installer)], stdout=subprocess.PIPE) as process:
             with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
-                names = [entry.name for entry in archive if not entry.isdir()]
+                names, contents = tar_payload(archive)
             if process.wait(timeout=180):
                 raise ValueError("dpkg-deb could not read installer data")
-        return "Debian data tar member paths", names
+        return "Debian data tar member paths", names, contents
     if installer.suffix == ".rpm":
-        return "RPM file manifest", command(["rpm", "-qpl", str(installer)]).splitlines()
+        return "RPM file manifest", command(["rpm", "-qpl", str(installer)]).splitlines(), None
     if installer.suffix == ".msi":
         environment = {**os.environ, "OLYMPUS_INVENTORY_MSI": str(installer)}
         result = command(["pwsh", "-NoProfile", "-NonInteractive", "-Command", MSI_FILES], env=environment)
-        return "MSI File table filenames", json.loads(result)
+        return "MSI File table filenames", json.loads(result), None
     if installer.suffix == ".exe":
         seven_zip = shutil.which("7z") or Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "7-Zip/7z.exe"
         listing = command([str(seven_zip), "l", "-slt", str(installer)])
         _, separator, entries = listing.partition("----------")
         if not separator:
             raise ValueError("7-Zip did not produce a payload listing")
-        return "NSIS archive member paths", [line[7:] for line in entries.splitlines() if line.startswith("Path = ")]
+        names = [line[7:] for line in entries.splitlines() if line.startswith("Path = ")]
+        return "NSIS archive member paths", names, None
     if installer.suffix == ".AppImage":
         with tempfile.TemporaryDirectory(prefix="olympus-appimage-") as temporary:
             command([str(installer), "--appimage-extract"], cwd=temporary)
-            return "AppImage extracted member paths", directory_entries(Path(temporary) / "squashfs-root")
+            return "AppImage extracted member paths", *directory_payload(Path(temporary) / "squashfs-root")
     if installer.suffix == ".dmg":
         with tempfile.TemporaryDirectory(prefix="olympus-dmg-") as temporary:
             mountpoint = Path(temporary) / "volume"
             mountpoint.mkdir()
             command(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", str(mountpoint), str(installer)])
             try:
-                return "read-only DMG member paths", directory_entries(mountpoint)
+                return "read-only DMG member paths", *directory_payload(mountpoint)
             finally:
                 command(["hdiutil", "detach", str(mountpoint)])
     raise ValueError(f"Unsupported installer format: {installer.name}")
 
 
-def inventory_installer(installer, expected):
+def inventory_installer(installer, expected, source_digests):
     with installer.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     record = {"file": installer.name, "sha256": digest, "review": []}
     try:
-        method, names = payload_names(installer)
+        method, names, contents = read_payload(installer)
         if not names:
             raise ValueError("Installer payload listing was empty")
         paths = sorted({name.replace("\\", "/") for name in names})
@@ -115,6 +138,15 @@ def inventory_installer(installer, expected):
         })
         if record["missing_expected_notice_filenames"]:
             record["review"].append("Expected notice resources missing from payload listing")
+        if contents is None:
+            record["notice_content"] = "unverified: this format is checked by filename only"
+        else:
+            altered = sorted(name for name in REQUIRED_NOTICES & expected & basenames
+                             if source_digests.get(name) not in contents.get(name, set()))
+            record["notice_content"] = "differs from source" if altered else "matches source"
+            record["altered_notice_filenames"] = altered
+            if altered:
+                record["review"].append("Notice contents differ from the source files, or are not regular files")
     except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
         record["review"].append(f"Payload inspection failed: {error}")
     return record
@@ -196,7 +228,9 @@ def main():
     ))
     if not installers:
         raise SystemExit(f"No installers found in {bundle}")
-    records = [inventory_installer(path, expected) for path in installers]
+    source_digests = {name: hashlib.sha256((ROOT / "LICENSES" / name).read_bytes()).hexdigest()
+                      for name in REQUIRED_NOTICES if (ROOT / "LICENSES" / name).is_file()}
+    records = [inventory_installer(path, expected, source_digests) for path in installers]
     report = {"target": args.target, "expected_notice_filenames": sorted(expected), "installers": records}
     linkage_items = []
     if args.target.endswith("linux-gnu"):
@@ -209,6 +243,8 @@ def main():
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     open_items = [record for record in records if record["review"]]
     print(f"Inspected {len(records)} installers; {len(open_items)} require review")
+    for record in records:
+        print(f"{record['file']}: notice contents {record.get('notice_content', 'not inspected')}")
     for record in open_items:
         print(f"{record['file']}: {record['review']}")
     if args.target.endswith("linux-gnu"):

@@ -75,6 +75,21 @@ class NoticeInventoryTests(unittest.TestCase):
                     self.assertEqual(collector.fetch_notice(url), b"text")
                 self.assertEqual(urlopen.call_count, calls)
 
+    def test_redirects_and_digest_mismatches_are_not_retried(self):
+        url = "https://raw.githubusercontent.com/example/example/commit/LICENSE"
+        source = {"url": url, "sha256": hashlib.sha256(b"expected").hexdigest()}
+        for final_url, error in ((f"{url}-moved", "Unexpected notice redirect"), (url, "digest mismatch")):
+            response = MagicMock()
+            response.__enter__.return_value = response
+            response.geturl.return_value = final_url
+            response.read.return_value = b"changed"
+            with patch.object(collector.urllib.request, "urlopen", return_value=response) as urlopen, \
+                    patch.object(collector.time, "sleep") as sleep:
+                with self.assertRaisesRegex(ValueError, error):
+                    collector.pinned_notice(source, {})
+            self.assertEqual(urlopen.call_count, 1)
+            sleep.assert_not_called()
+
     def test_report_preserves_notice_text_and_marks_missing_coverage(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)
