@@ -4,8 +4,9 @@ import importlib.util
 import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 spec = importlib.util.spec_from_file_location(
     "collect_release_notices", Path(__file__).with_name("collect-release-notices.py")
@@ -49,6 +50,30 @@ class NoticeInventoryTests(unittest.TestCase):
             collector.pinned_notice(source, {url: b"changed"})
         with self.assertRaisesRegex(ValueError, "Unapproved notice source"):
             collector.pinned_notice({"url": "https://example.org/LICENSE", "sha256": source["sha256"]}, {})
+
+    def test_notice_download_retries_only_transient_failures(self):
+        url = "https://raw.githubusercontent.com/example/example/commit/LICENSE"
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.geturl.return_value = url
+        response.read.return_value = b"text"
+
+        def status(code):
+            return urllib.error.HTTPError(url, code, "status", {}, None)
+
+        for outcomes, calls, error in (
+            ([urllib.error.URLError("reset"), status(503), response], 3, None),
+            ([status(503)] * 3, 3, urllib.error.HTTPError),
+            ([status(404)], 1, urllib.error.HTTPError),
+        ):
+            with patch.object(collector.urllib.request, "urlopen", side_effect=outcomes) as urlopen, \
+                    patch.object(collector.time, "sleep"):
+                if error:
+                    with self.assertRaises(error):
+                        collector.fetch_notice(url)
+                else:
+                    self.assertEqual(collector.fetch_notice(url), b"text")
+                self.assertEqual(urlopen.call_count, calls)
 
     def test_report_preserves_notice_text_and_marks_missing_coverage(self):
         with tempfile.TemporaryDirectory() as temporary:

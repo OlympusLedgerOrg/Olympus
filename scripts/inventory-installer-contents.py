@@ -16,6 +16,22 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 NOTICE_NAME = re.compile(r"^(?:(?:licen[cs]e|copying|copyright|notice)(?:$|[._-])|third_party_)", re.I)
 NATIVE_NAME = re.compile(r"(?:\.dll|\.dylib|\.node|\.so(?:\.[0-9]+)*)$", re.I)
+# Listed rather than read from LICENSES/, so a file lost from the source is
+# reported missing instead of silently no longer being expected.
+GENERATED_NOTICES = frozenset({
+    "THIRD_PARTY_COVERED_SOURCES.zip",
+    "THIRD_PARTY_NOTICES.txt",
+    "THIRD_PARTY_NOTICE_INVENTORY.json",
+})
+REQUIRED_NOTICES = GENERATED_NOTICES | {
+    "LICENSE-APACHE-2.0",
+    "LICENSE-OFL-1.1",
+    "LICENSE-POSTGRESQL-15.16",
+    "LICENSE-pg-embed-MIT",
+    "LICENSE-ppv-lite86-MIT",
+    "LICENSE-sigstore-root-signing-APACHE-2.0",
+    "NOTICE-Olympus",
+}
 MSI_FILES = r"""
 $ErrorActionPreference = 'Stop'
 $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -174,7 +190,7 @@ def main():
     parser.add_argument("--require-complete", action="store_true")
     args = parser.parse_args()
     bundle = args.bundle_dir or ROOT / "target" / args.target / "release/bundle"
-    expected = {file.name for file in (ROOT / "LICENSES").iterdir() if file.is_file()}
+    expected = REQUIRED_NOTICES | {file.name for file in (ROOT / "LICENSES").iterdir() if file.is_file()}
     installers = sorted(path.resolve() for path in bundle.glob("*/*") if path.is_file() and (
         path.name.endswith(".app.tar.gz") or path.suffix in {".exe", ".msi", ".deb", ".rpm", ".AppImage", ".dmg"}
     ))

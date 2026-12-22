@@ -40,6 +40,11 @@ class InstallerInventoryTests(unittest.TestCase):
             result = inventory.inventory_installer(path, {"NOTICE-Olympus"})
             self.assertIn("Payload inspection failed", result["review"][0])
 
+    def test_required_notices_match_the_committed_files(self):
+        listing = inventory.command(["git", "ls-files", "LICENSES"], cwd=inventory.ROOT)
+        committed = {Path(name).name for name in listing.splitlines()}
+        self.assertEqual(inventory.REQUIRED_NOTICES - inventory.GENERATED_NOTICES, committed)
+
     def test_dpkg_diversion_notices_are_not_packages(self):
         listing = ("diversion by libc6 from: /lib64/ld-linux-x86-64.so.2\n"
                    "diversion by libc6 to: /lib64/ld-linux-x86-64.so.2.usr-is-merged\n"
