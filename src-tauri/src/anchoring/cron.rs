@@ -9,18 +9,20 @@ use std::time::Duration;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
+use super::own_checkpoint::OwnCheckpointRow;
 use super::{anchor_all, AnchoringConfig, MIN_INTERVAL_SECS};
 use crate::ingest_provenance::IngestProvenance;
 
 /// Retry delay after a tick that produced or reused no checkpoint row
 /// (nothing ingested yet, every shard deferred, or the tick failed).
-/// Such a tick submits nothing to third parties, so retrying at this
-/// bound cannot trip their rate limits — but sleeping the full interval
+/// Such a tick only submits idle-shard checkpoints that still lack a
+/// receipt ([`anchor_idle_tips`]); each is claimed once and a failure backs
+/// off in its claim, so retrying at this bound does not resubmit them every
+/// minute — but sleeping the full interval
 /// would strand a record ingested just after an empty first tick (the
 /// QA4 first-user failure: provisioning, empty tick, then an hour's wait
 /// for the first checkpoint). Once a tick produces or reuses a row, the
-/// full configured interval applies again, so external anchor
-/// submissions stay at most one batch per interval.
+/// full configured interval applies again.
 const EMPTY_TICK_RETRY_SECS: u64 = 60;
 
 /// Delay before the next tick. A tick that produced or reused at least
@@ -201,7 +203,8 @@ async fn backfill_smt_commits(
 /// `own_checkpoints` row (BLAKE3 snapshot root, SLH-DSA signature and
 /// `OLY:CHECKPOINT_ANCHOR:V3` anchor digest) and feeds it to `anchor_all`
 /// with a real `checkpoint_id` so the receipt joins back to a persisted
-/// checkpoint.
+/// checkpoint. Idle shards' newest checkpoints are then offered too, see
+/// [`anchor_idle_tips`].
 ///
 /// Returns `Ok(true)` when the tick produced or reused at least one
 /// checkpoint row, `Ok(false)` on a graceful no-op ("no ingest records
@@ -219,20 +222,59 @@ async fn run_once(
     // shard that defers or fails is logged and does not block the others.
     let rows = super::own_checkpoint::build_and_persist_pending(pool, Some(pq_key)).await?;
     if rows.is_empty() {
-        tracing::debug!("anchor cron: no checkpoint-ready snapshot; skipping tick");
-        return Ok(false);
+        tracing::debug!("anchor cron: no checkpoint-ready snapshot this tick");
     }
-    for row in rows {
-        anchor_row(pool, cfg, http, &row).await;
+    for row in &rows {
+        anchor_row(pool, cfg, http, row).await;
     }
-    Ok(true)
+    if let Err(e) = anchor_idle_tips(pool, cfg, http, &rows).await {
+        tracing::warn!("anchor cron: idle-shard anchoring failed: {e}");
+    }
+    Ok(!rows.is_empty())
+}
+
+/// Offer the newest verified checkpoint of every shard not in `offered` to
+/// the configured backends.
+///
+/// The producer returns only shards with new records plus the most recently
+/// ingested one, so without this an idle shard's checkpoint never got a
+/// receipt if anchoring was enabled, or its submission failed, after the
+/// shard stopped growing. The claim in `anchor_all` makes it idempotent: a
+/// checkpoint with a receipt is not submitted again, and a failed submission
+/// waits out its backoff. A no-op when no backend is configured.
+pub async fn anchor_idle_tips(
+    pool: &PgPool,
+    cfg: &AnchoringConfig,
+    http: &reqwest::Client,
+    offered: &[OwnCheckpointRow],
+) -> Result<(), String> {
+    if !cfg.any_enabled() {
+        return Ok(());
+    }
+    for shard in super::own_checkpoint::checkpointed_shards(pool).await? {
+        if offered.iter().any(|row| row.shard_id == shard) {
+            continue;
+        }
+        match super::own_checkpoint::latest_verified_for_shard(
+            pool,
+            super::CHECKPOINT_SCOPE_SHARD,
+            &shard,
+        )
+        .await
+        {
+            Ok(Some(row)) => anchor_row(pool, cfg, http, &row).await,
+            Ok(None) => {}
+            Err(e) => tracing::warn!(shard_id = %shard, "idle shard not anchored: {e}"),
+        }
+    }
+    Ok(())
 }
 
 async fn anchor_row(
     pool: &PgPool,
     cfg: &AnchoringConfig,
     http: &reqwest::Client,
-    row: &super::own_checkpoint::OwnCheckpointRow,
+    row: &OwnCheckpointRow,
 ) {
     // The own_checkpoints row is now persisted regardless of anchor config.
     // External submission to third-party backends is the opt-in part: only

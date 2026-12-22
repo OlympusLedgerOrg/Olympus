@@ -29,6 +29,20 @@ const _: () = assert!(
     "the display-only render cap must stay strictly below the commit/redact IPC cap"
 );
 
+/// Start a POST to this app's own embedded server.
+///
+/// Every command that calls the server goes through here. `no_proxy()` is
+/// load-bearing: reqwest otherwise applies `HTTP_PROXY` and the operating
+/// system's proxy settings to `127.0.0.1` too, which hands the document and the
+/// API key to the proxy in clear text.
+fn loopback_post(port: u16, path: &str) -> Result<reqwest::RequestBuilder, String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("HTTP client setup failed: {e}"))?;
+    Ok(client.post(format!("http://127.0.0.1:{port}{path}")))
+}
+
 /// Proxy a file commit through Tauri IPC so the webview avoids cross-origin /
 /// mixed-content restrictions.  The frontend sends the file bytes + metadata;
 /// we POST them to the local Axum server from the native side.
@@ -64,7 +78,6 @@ pub(crate) async fn commit_file(
         ));
     }
     let port = api_state.ready_port()?;
-    let url = format!("http://127.0.0.1:{port}/ingest/files");
 
     let file_part = reqwest::multipart::Part::bytes(file_bytes)
         .file_name(file_name)
@@ -83,8 +96,7 @@ pub(crate) async fn commit_file(
         }
     }
 
-    let resp = reqwest::Client::new()
-        .post(&url)
+    let resp = loopback_post(port, "/ingest/files")?
         .header("X-API-Key", &api_key)
         .multipart(form)
         .send()
@@ -314,9 +326,7 @@ pub(crate) async fn describe_by_path(
     drop(bytes); // free before the round-trip; the base64 copy is what we send
 
     let port = api_state.ready_port()?;
-    let url = format!("http://127.0.0.1:{port}/redaction/describe");
-
-    let mut req = reqwest::Client::new().post(&url);
+    let mut req = loopback_post(port, "/redaction/describe")?;
     if let Some(key) = api_key.as_deref().filter(|k| !k.is_empty()) {
         req = req.header("X-API-Key", key);
     }
@@ -408,9 +418,7 @@ pub(crate) async fn redact_by_path(
     drop(bytes); // free before the network round-trip
 
     let port = api_state.ready_port()?;
-    let url = format!("http://127.0.0.1:{port}/redaction/redact");
-
-    let mut req = reqwest::Client::new().post(&url);
+    let mut req = loopback_post(port, "/redaction/redact")?;
     if let Some(key) = api_key.as_deref().filter(|k| !k.is_empty()) {
         req = req.header("X-API-Key", key);
     }
@@ -533,6 +541,7 @@ pub(crate) async fn save_text_to_disk(
     app: tauri::AppHandle,
     content: String,
     filename_hint: String,
+    new_file_only: Option<bool>,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<std::path::PathBuf>>();
@@ -545,8 +554,19 @@ pub(crate) async fn save_text_to_disk(
         });
     match rx.await.ok().flatten() {
         Some(p) => {
-            std::fs::write(&p, content.as_bytes())
-                .map_err(|e| format!("write {}: {e}", p.display()))?;
+            if new_file_only.unwrap_or(false) {
+                use std::io::Write;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&p)
+                    .map_err(|e| format!("create {}: {e}", p.display()))?;
+                file.write_all(content.as_bytes())
+                    .map_err(|e| format!("write {}: {e}", p.display()))?;
+            } else {
+                std::fs::write(&p, content.as_bytes())
+                    .map_err(|e| format!("write {}: {e}", p.display()))?;
+            }
             Ok(Some(p.to_string_lossy().into_owned()))
         }
         None => Ok(None),
@@ -644,6 +664,92 @@ pub(crate) async fn open_file_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PROXY_CHILD_PORT: &str = "OLYMPUS_TEST_LOOPBACK_PORT";
+
+    /// With a system proxy configured, a command's request must still go
+    /// straight to the embedded server: it carries the document and the API key
+    /// in clear text.
+    ///
+    /// The proxy is set only in a child process running this same test, because
+    /// `HTTP_PROXY` is process-wide and would redirect other tests' requests.
+    #[tokio::test]
+    async fn loopback_requests_bypass_a_configured_proxy() {
+        if let Ok(port) = std::env::var(PROXY_CHILD_PORT) {
+            let port: u16 = port.parse().expect("child port");
+            loopback_post(port, "/ingest/files")
+                .expect("client")
+                .header("X-API-Key", "test-key")
+                .body("document")
+                .send()
+                .await
+                .expect("loopback request");
+            // Control: the proxy settings really apply in this process, so the
+            // request above avoided the proxy rather than never having one.
+            reqwest::Client::new()
+                .post(format!("http://127.0.0.1:{port}/control"))
+                .send()
+                .await
+                .expect("control request");
+            return;
+        }
+
+        let server = wiremock::MockServer::start().await;
+        let proxy = wiremock::MockServer::start().await;
+        let exe = std::env::current_exe().expect("test binary");
+        let port = server.address().port().to_string();
+        let proxy_uri = proxy.uri();
+        let child = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "commands::files::tests::loopback_requests_bypass_a_configured_proxy",
+                    "--nocapture",
+                ])
+                .env(PROXY_CHILD_PORT, port)
+                .env("HTTP_PROXY", &proxy_uri)
+                .env("http_proxy", &proxy_uri)
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                .output()
+                .expect("run child test")
+        })
+        .await
+        .expect("child task");
+        assert!(
+            child.status.success(),
+            "child failed: {}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+
+        let paths = |requests: Option<Vec<wiremock::Request>>| -> Vec<String> {
+            requests
+                .expect("request recording")
+                .iter()
+                .map(|r| r.url.path().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            paths(proxy.received_requests().await),
+            ["/control"],
+            "only the control request may reach the proxy"
+        );
+        assert_eq!(paths(server.received_requests().await), ["/ingest/files"]);
+    }
+
+    /// A command that built its own client would skip the proxy bypass, and the
+    /// test above could not see it.
+    #[test]
+    fn commands_build_no_http_client_of_their_own() {
+        let (production, _) = include_str!("files.rs")
+            .split_once("mod tests {")
+            .expect("tests module marker");
+        assert_eq!(
+            production.matches("reqwest::Client").count(),
+            1,
+            "use `loopback_post` for requests to the embedded server"
+        );
+    }
 
     #[test]
     fn read_file_capped_honours_the_caller_supplied_limit() {

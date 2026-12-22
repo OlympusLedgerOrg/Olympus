@@ -195,8 +195,12 @@ package and source-package versions, and available package copyright texts.
 
 Tagged releases require successful payload listings, the expected notice
 filenames and, on Linux, an owning package and copyright file for every
-dynamically linked library. Preview builds retain any inspection gaps for review. Filename
-presence and build-host linkage are limited evidence: review the notice
+dynamically linked library. In `.app.tar.gz`, `.deb`, `.AppImage` and `.dmg`
+payloads, each required notice must also be a regular file whose SHA-256 matches
+the source or generated file. MSI, NSIS and RPM payloads are checked by filename
+only, and the inventory labels their notice contents as unverified. Preview
+builds retain any inspection gaps for review. These checks and build-host
+linkage are limited evidence: review the notice
 contents, covered-source arrangements, native dependency licensing, and
 differences between the build host and the final payload before distribution.
 

@@ -64,6 +64,13 @@ use olympus_tauri_lib::bootstrap;
 use olympus_tauri_lib::server;
 use olympus_tauri_lib::state::{self, AppState};
 
+// `common` and `checkpoint_pq_key` both load this file, because some test
+// binaries include only one of them.
+#[cfg(windows)]
+#[path = "owner_only_acl.rs"]
+#[allow(clippy::duplicate_mod)]
+mod owner_only_acl;
+
 /// Everything a test needs to reach the shared server. Plain, `Send +
 /// Sync` data only — the pool and the `PgEmbed` handle deliberately live
 /// on the dedicated server thread (see module docs), never here.
@@ -258,10 +265,15 @@ async fn init() -> Booted {
     let data_root = make_data_root();
     // Each binary owns a different database/log and therefore needs its
     // own retained epoch pin, never an operator pin or shared cwd default.
-    std::env::set_var(
-        "OLYMPUS_REVOCATION_PIN_FILE",
-        data_root.join("revocation-keys").join("epoch.pin"),
-    );
+    let pin_dir = data_root.join("revocation-keys");
+    // On Windows the server would create this directory with whatever ACL
+    // `%TEMP%` passes down, then refuse it if others may write there.
+    #[cfg(windows)]
+    {
+        std::fs::create_dir(&pin_dir).expect("create revocation pin directory");
+        owner_only_acl::restrict_to_current_user(&pin_dir);
+    }
+    std::env::set_var("OLYMPUS_REVOCATION_PIN_FILE", pin_dir.join("epoch.pin"));
     let pg_port = pick_free_port();
     let pg = start_embedded_pg(&data_root, pg_port).await;
     let database_url = pg.full_db_uri("olympus");

@@ -26,7 +26,7 @@ class InstallerInventoryTests(unittest.TestCase):
                     entry.size = 1
                     archive.addfile(entry, io.BytesIO(b"a"))
             expected = {"LICENSE-APACHE-2.0", "NOTICE-Olympus"}
-            result = inventory.inventory_installer(path, expected)
+            result = inventory.inventory_installer(path, expected, {})
             self.assertEqual(result["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
             self.assertEqual(result["notice_files"], ["Olympus.app/Contents/Resources/LICENSE-APACHE-2.0"])
             self.assertEqual(result["native_libraries"], ["Olympus.app/Contents/Frameworks/libtest.dylib"])
@@ -37,8 +37,45 @@ class InstallerInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "Olympus.app.tar.gz"
             path.write_bytes(b"not a tar archive")
-            result = inventory.inventory_installer(path, {"NOTICE-Olympus"})
+            result = inventory.inventory_installer(path, {"NOTICE-Olympus"}, {})
             self.assertIn("Payload inspection failed", result["review"][0])
+
+    def test_same_named_notices_must_match_the_source_contents(self):
+        name = "NOTICE-Olympus"
+        source = {name: hashlib.sha256(b"notice").hexdigest()}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "Olympus.app.tar.gz"
+            for content, altered in ((b"notice", []), (b"changed", [name]), (b"", [name]), (None, [name])):
+                with self.subTest(content=content):
+                    with tarfile.open(path, "w:gz") as archive:
+                        entry = tarfile.TarInfo(f"Olympus.app/Contents/Resources/{name}")
+                        if content is None:
+                            entry.type, entry.linkname = tarfile.SYMTYPE, "elsewhere"
+                        else:
+                            entry.size = len(content)
+                        archive.addfile(entry, io.BytesIO(content or b""))
+                    result = inventory.inventory_installer(path, {name}, source)
+                    self.assertEqual(result["altered_notice_filenames"], altered)
+                    self.assertEqual(result["missing_expected_notice_filenames"], [])
+                    self.assertEqual(bool(result["review"]), bool(altered))
+            directory = Path(temporary) / "mounted"
+            directory.mkdir()
+            (directory / name).write_bytes(b"notice")
+            self.assertEqual(inventory.directory_payload(directory), ([name], {name: {source[name]}}))
+
+    def test_unreadable_formats_are_labelled_filename_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "Olympus.rpm"
+            path.write_bytes(b"rpm")
+            with patch.object(inventory, "command", return_value="/usr/lib/NOTICE-Olympus\n"):
+                result = inventory.inventory_installer(path, {"NOTICE-Olympus"}, {})
+            self.assertIn("filename only", result["notice_content"])
+            self.assertEqual(result["review"], [])
+
+    def test_required_notices_match_the_committed_files(self):
+        listing = inventory.command(["git", "ls-files", "LICENSES"], cwd=inventory.ROOT)
+        committed = {Path(name).name for name in listing.splitlines()}
+        self.assertEqual(inventory.REQUIRED_NOTICES - inventory.GENERATED_NOTICES, committed)
 
     def test_dpkg_diversion_notices_are_not_packages(self):
         listing = ("diversion by libc6 from: /lib64/ld-linux-x86-64.so.2\n"
