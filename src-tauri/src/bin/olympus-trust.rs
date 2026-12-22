@@ -400,11 +400,11 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
 ///   created, because `inspect`, `sign`, `verify` and `init-genesis` could
 ///   not read it back. Each approval adds about 60 KB, so a file near the
 ///   cap may refuse a later `sign`; that refusal also creates nothing.
-/// * `create_new` makes the no-clobber check and the creation one step, so
-///   an existing file (even one created concurrently) is never touched.
-/// * If writing fails after creation, the file this call created is removed
-///   so no truncated transition file is left to inspect or sign; nothing
-///   else is removed.
+/// * The complete file is written and synced under a fresh random name in
+///   the same directory, then published with `hard_link`, which fails if
+///   `out` exists. So `out` only ever appears whole, an existing file (even
+///   one created concurrently) is never touched, and the only file this
+///   function ever removes is its own staging file, never `out`.
 fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
         .map_err(|e| e.to_string())?;
@@ -415,25 +415,48 @@ fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
             json.len()
         ));
     }
-    let mut handle = std::fs::OpenOptions::new()
+    let exists = || format!("{} already exists; refusing to replace it", out.display());
+    if out.symlink_metadata().is_ok() {
+        return Err(exists());
+    }
+    let name = out
+        .file_name()
+        .ok_or_else(|| format!("{} names no file", out.display()))?;
+    let mut nonce = [0u8; 8];
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|e| format!("staging name randomness: {e}"))?;
+    let staging = out.with_file_name(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        hex::encode(nonce)
+    ));
+    let staged = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(out)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => {
-                format!("{} already exists; refusing to replace it", out.display())
+        .open(&staging)
+        .and_then(|mut handle| {
+            std::io::Write::write_all(&mut handle, &json)?;
+            handle.sync_all()
+        });
+    let published = staged.and_then(|()| std::fs::hard_link(&staging, out));
+    // Our staging file is the only thing ever removed: it has a fresh
+    // random name that nothing else uses.
+    let removed = std::fs::remove_file(&staging);
+    match published {
+        Ok(()) => {
+            if let Err(e) = removed {
+                eprintln!(
+                    "warning: {} was written, but its staging file {} was not removed: {e}",
+                    out.display(),
+                    staging.display()
+                );
             }
-            _ => format!("{}: {e}", out.display()),
-        })?;
-    let written = std::io::Write::write_all(&mut handle, &json).and_then(|()| handle.sync_all());
-    drop(handle);
-    written.map_err(|e| {
-        let cleanup = match std::fs::remove_file(out) {
-            Ok(()) => "the partial file was removed".to_owned(),
-            Err(rm) => format!("removing the partial file also failed ({rm}); delete it"),
-        };
-        format!("{}: {e}; {cleanup}", out.display())
-    })
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists()),
+        Err(e) => Err(format!("{}: {e}; nothing was written", out.display())),
+    }
 }
 
 fn import_pins(args: &Args) -> Result<ExitCode, String> {
