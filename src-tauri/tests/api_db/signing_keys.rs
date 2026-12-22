@@ -274,3 +274,36 @@ async fn register_list_revoke_round_trip() {
         "listing must reflect the revocation; got {revoked:#?}"
     );
 }
+
+/// A user may register keys only for the purposes on the list. The node
+/// stores its own issuer keys in the same table under other purposes, so
+/// accepting one of those would publish a user's key as the node's.
+#[tokio::test]
+async fn register_rejects_a_purpose_off_the_list() {
+    let h = common::boot().await;
+    for purpose in ["ingest_signing", "redaction_blind_secret", "Dataset"] {
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&rand::random());
+        let pk_hex = hex::encode(signing_key.verifying_key().to_bytes());
+        let register = |purpose: &'static str| {
+            let body = json!({
+                "public_key": pk_hex,
+                "label": "purpose-check",
+                "purpose": purpose,
+                "proof_signature": possession_proof(&signing_key, &pk_hex, "purpose-check", purpose),
+            });
+            async move {
+                common::post_json_with_key(
+                    &h.client,
+                    &common::url(h, "/key/signing"),
+                    &h.api_key,
+                    &body,
+                )
+                .await
+                .status()
+            }
+        };
+        assert_eq!(register(purpose).await, 422, "{purpose}");
+        // The same key and a valid proof: only the purpose was wrong.
+        assert_eq!(register("dataset").await, 201, "control for {purpose}");
+    }
+}
