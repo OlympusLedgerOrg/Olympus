@@ -1138,3 +1138,50 @@ fn hash_matches_blake3() {
     let want = blake3::hash(b"hello").to_hex().to_string();
     assert!(out.starts_with(&want), "got {out}");
 }
+
+/// The API key and manifest for a node on this machine must not pass through a
+/// configured system proxy.
+#[cfg(feature = "server")]
+#[test]
+fn a_local_node_is_reached_without_the_system_proxy() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::TcpListener;
+
+    let node = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let node_url = format!("http://{}", node.local_addr().unwrap());
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let serve = std::thread::spawn(move || {
+        let (mut stream, _) = node.accept().unwrap();
+        let mut request = [0u8; 1024];
+        let read = stream.read(&mut request).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+            .unwrap();
+        String::from_utf8_lossy(&request[..read]).into_owned()
+    });
+    let hash = "ab".repeat(32);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_olympus"));
+    command.args(["fetch", "--hash", &hash, "--server", &node_url]);
+    for name in ["NO_PROXY", "no_proxy"] {
+        command.env_remove(name);
+    }
+    for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        command.env(name, &proxy_url);
+    }
+    let out = command.output().unwrap();
+    // Checked before `join`, which would wait forever for a request that went
+    // to the proxy instead.
+    assert_eq!(
+        proxy.accept().map(|_| ()).unwrap_err().kind(),
+        ErrorKind::WouldBlock,
+        "the proxy got the request"
+    );
+    assert!(out.status.success(), "{out:?}");
+    let request = serve.join().unwrap();
+    assert!(
+        request.starts_with("GET /ingest/records/hash/"),
+        "{request}"
+    );
+}

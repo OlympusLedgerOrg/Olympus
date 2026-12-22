@@ -19,11 +19,31 @@ fn base_url(a: &Args) -> Result<String, String> {
     Ok(a.req("server")?.trim_end_matches('/').to_string())
 }
 
-fn client() -> Result<reqwest::blocking::Client, String> {
+/// True when `server` is this machine.
+fn is_loopback(server: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(server) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn client(server: &str) -> Result<reqwest::blocking::Client, String> {
     // Bounded timeouts so a stalled node can't hang a pipeline indefinitely.
-    reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(120));
+    // reqwest sends loopback requests to a configured system proxy, which would
+    // hand the API key and the manifest for a local node to that proxy.
+    if is_loopback(server) {
+        builder = builder.no_proxy();
+    }
+    builder
         .build()
         .map_err(|e| format!("building HTTP client: {e}"))
 }
@@ -51,7 +71,7 @@ pub fn commit(a: &Args) -> Result<bool, String> {
         .text("shard_id", shard.clone())
         .text("record_id", record_id.clone());
 
-    let mut req = client()?
+    let mut req = client(&server)?
         .post(format!("{server}/ingest/files"))
         .multipart(form);
     if let Some(key) = a.opt("api-key") {
@@ -78,7 +98,7 @@ pub fn commit(a: &Args) -> Result<bool, String> {
 pub fn fetch(a: &Args) -> Result<bool, String> {
     let server = base_url(a)?;
     let hash = a.req("hash")?;
-    let resp = client()?
+    let resp = client(&server)?
         .get(format!("{server}/ingest/records/hash/{hash}/inclusion"))
         .send()
         .map_err(|e| format!("GET evidence: {e}"))?;
@@ -94,4 +114,34 @@ pub fn fetch(a: &Args) -> Result<bool, String> {
         println!("{body}");
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback;
+
+    #[test]
+    fn only_this_machine_is_loopback() {
+        for local in [
+            "http://localhost:3000",
+            "http://LOCALHOST",
+            "http://node.localhost",
+            "http://127.0.0.1:3000",
+            "http://127.9.9.9",
+            "http://[::1]:3000",
+        ] {
+            assert!(is_loopback(local), "{local}");
+        }
+        for remote in [
+            "https://node.example",
+            "http://localhost.example",
+            "http://notlocalhost",
+            "http://127.0.0.1.example",
+            "http://user@10.0.0.1",
+            "http://localhost@node.example",
+            "not a url",
+        ] {
+            assert!(!is_loopback(remote), "{remote}");
+        }
+    }
 }
