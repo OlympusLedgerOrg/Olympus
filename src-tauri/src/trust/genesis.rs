@@ -10,8 +10,10 @@
 //! 1. *Explicit CLI invocation* — only `olympus-trust init-genesis` calls
 //!    [`install_genesis`]; neither server binary does.
 //! 2. *Exclusive database access* — the caller's job: the CLI opens the
-//!    embedded cluster through `db::init_embedded`, whose instance lock
-//!    refuses while a node holds the same data directory.
+//!    embedded cluster through `db::open_existing_embedded`, whose instance
+//!    lock refuses while a node holds the same data directory, and which
+//!    refuses a directory holding no initialised cluster rather than
+//!    creating one.
 //! 3. *Absence of any prior Accepted state* — checked here before staging
 //!    and by staging's advisory validation, both without a lock; the
 //!    authoritative check is acceptance, which re-validates under the trust
