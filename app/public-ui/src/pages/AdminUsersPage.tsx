@@ -429,7 +429,12 @@ const UserCard: React.FC<{
   };
 
   const revokeKey = async (key_id: string) => {
-    if (!window.confirm(`Revoke key ${key_id}?\n\nThis is immediate and irreversible.`)) return;
+    if (
+      !window.confirm(
+        `Revoke key ${key_id}?\n\nThis also revokes every key that was created with it. It is immediate and irreversible.`,
+      )
+    )
+      return;
     setBusy(true);
     setActionError(null);
     try {

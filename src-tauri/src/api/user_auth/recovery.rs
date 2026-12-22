@@ -183,7 +183,8 @@ pub(super) async fn complete_recovery(
         .map_err(db_err)?;
 
     let expires = parse_expires(&default_expiry())?;
-    let (raw, key_id) = insert_api_key(&mut *tx, user.id, "recovered", &scopes, expires).await?;
+    let (raw, key_id) =
+        insert_api_key(&mut *tx, user.id, "recovered", &scopes, expires, None).await?;
 
     let consumed = sqlx::query(
         "UPDATE password_recovery_tokens SET used_at = $1 \

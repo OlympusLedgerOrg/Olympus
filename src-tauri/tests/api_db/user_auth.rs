@@ -340,6 +340,140 @@ async fn list_then_revoke_key_round_trip() {
     );
 }
 
+/// `POST /auth/keys` as `api_key`: the status and body.
+async fn create_key(h: &common::TestHarness, api_key: &str, body: Value) -> (u16, Value) {
+    let resp =
+        common::post_json_with_key(&h.client, &common::url(h, "/auth/keys"), api_key, &body).await;
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+fn text(body: &Value, field: &str) -> String {
+    body[field]
+        .as_str()
+        .unwrap_or_else(|| panic!("{field} in {body}"))
+        .to_owned()
+}
+
+/// Whether `api_key` still authenticates.
+async fn is_live(h: &common::TestHarness, api_key: &str) -> bool {
+    let status = common::get_with_key(&h.client, &common::url(h, "/auth/keys"), api_key)
+        .await
+        .status();
+    assert!(status == 200 || status == 401, "unexpected {status}");
+    status == 200
+}
+
+/// Revoking a leaked key must also stop the keys it was used to create,
+/// however many steps away, and nothing else on the account.
+#[tokio::test]
+async fn revoking_a_key_revokes_the_keys_it_created() {
+    let h = common::boot().await;
+    let e = email("key-family");
+    let reg: Value = register(h, &e, json!(["read"]))
+        .await
+        .json()
+        .await
+        .expect("JSON");
+    let leaked = text(&reg, "api_key");
+    let scopes = json!({ "name": "derived", "scopes": ["read"] });
+    let (status, child) = create_key(h, &leaked, scopes.clone()).await;
+    assert_eq!(status, 201, "{child}");
+    let (status, grandchild) = create_key(h, &text(&child, "api_key"), scopes.clone()).await;
+    assert_eq!(status, 201, "{grandchild}");
+    // The owner's way out: a key obtained with the password.
+    let reissued: Value = common::post_json_no_auth(
+        &h.client,
+        &common::url(h, "/auth/reissue-key"),
+        &json!({ "email": e, "password": PW, "scopes": ["read"] }),
+    )
+    .await
+    .json()
+    .await
+    .expect("JSON");
+    let owner = text(&reissued, "api_key");
+
+    // The middle key goes first, so the walk must pass through a key that is
+    // already revoked on its way to the grandchild.
+    let (status, late) = create_key(h, &text(&child, "api_key"), scopes).await;
+    assert_eq!(status, 201, "{late}");
+    let pool = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("connect");
+    sqlx::query("UPDATE api_keys SET revoked_at = NOW() WHERE id = $1")
+        .bind(text(&child, "key_id"))
+        .execute(&pool)
+        .await
+        .expect("revoke only the middle key");
+    assert!(is_live(h, &text(&grandchild, "api_key")).await);
+
+    let revoke = common::delete_with_key(
+        &h.client,
+        &common::url(h, &format!("/auth/keys/{}", text(&reg, "key_id"))),
+        &owner,
+    )
+    .await;
+    assert_eq!(revoke.status(), 204);
+    for (name, key) in [
+        ("leaked", &leaked),
+        ("child", &text(&child, "api_key")),
+        ("grandchild", &text(&grandchild, "api_key")),
+        ("second grandchild", &text(&late, "api_key")),
+    ] {
+        assert!(!is_live(h, key).await, "the {name} key still works");
+    }
+    assert!(is_live(h, &owner).await, "an unrelated key was revoked");
+}
+
+/// A key cannot create one that outlives it.
+#[tokio::test]
+async fn a_created_key_never_outlives_its_creator() {
+    let h = common::boot().await;
+    let reg: Value = register(h, &email("key-expiry"), json!(["read"]))
+        .await
+        .json()
+        .await
+        .expect("JSON");
+    let creator = text(&reg, "api_key");
+    let pool = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("connect");
+    // Two days left, whatever today is.
+    sqlx::query("UPDATE api_keys SET expires_at = NOW() + INTERVAL '2 days' WHERE id = $1")
+        .bind(text(&reg, "key_id"))
+        .execute(&pool)
+        .await
+        .expect("shorten the creator");
+
+    for later in ["9999-12-31T23:59:59Z", "2099-01-01T00:00:00Z"] {
+        let (status, body) = create_key(
+            h,
+            &creator,
+            json!({ "name": "long", "scopes": ["read"], "expires_at": later }),
+        )
+        .await;
+        assert_eq!(status, 422, "{later}: {body}");
+    }
+
+    let (status, child) = create_key(
+        h,
+        &creator,
+        json!({ "name": "default", "scopes": ["read"] }),
+    )
+    .await;
+    assert_eq!(status, 201, "{child}");
+    let same: bool = sqlx::query_scalar(
+        "SELECT c.expires_at = p.expires_at AND c.parent_key_id = p.id
+           FROM api_keys c, api_keys p WHERE c.id = $1 AND p.id = $2",
+    )
+    .bind(text(&child, "key_id"))
+    .bind(text(&reg, "key_id"))
+    .fetch_one(&pool)
+    .await
+    .expect("both keys");
+    assert!(same, "an omitted expiry stops at the creator's");
+}
+
 /// Regression for #1140 + the gate consolidation: `DELETE
 /// /auth/admin/users/{id}` must honour the dual-path admin gate, i.e.
 /// accept an `admin`-role + `admin`-scope API key (via `x-api-key`), not

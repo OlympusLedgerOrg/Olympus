@@ -36,6 +36,7 @@ use crate::api::admin_routes::{
     ADMIN_KEY, ADMIN_KEY_SCOPES, ADMIN_USERS, ADMIN_USER_KEYS, ADMIN_USER_ROLE,
 };
 use crate::api::middleware::auth::{blake3_key_hash, generate_api_key, RateLimit, API_KEY_EPOCH};
+use crate::api::user_auth::{lock_account_keys, revoke_key_and_descendants};
 use crate::state::AppState;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -393,7 +394,19 @@ async fn revoke_key(
     // `update_user_role`, the FOR UPDATE lock prevents two concurrent revokes
     // from each seeing the other as "another admin key exists" under READ
     // COMMITTED and both committing to zero.
+    //
+    // Keys created with this key are revoked with it, so the guard counts the
+    // whole family: another admin key only helps if it survives.
     let mut tx = pool.begin().await.map_err(db_err)?;
+    let owner: Option<String> = sqlx::query_scalar("SELECT user_id FROM api_keys WHERE id = $1")
+        .bind(&key_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let owner = owner.ok_or_else(|| err(StatusCode::NOT_FOUND, "key not found"))?;
+    // Account row before key rows, the order the self-service and delete paths
+    // use, so these transactions cannot deadlock.
+    lock_account_keys(&mut tx, &owner).await.map_err(db_err)?;
     sqlx::query(
         "SELECT k.id FROM api_keys k JOIN users u ON u.id = k.user_id \
          WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
@@ -403,42 +416,40 @@ async fn revoke_key(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
-    let revoked = sqlx::query(
-        "UPDATE api_keys SET revoked_at = NOW() \
-         WHERE id = $1 \
-           AND ( \
-                NOT EXISTS (SELECT 1 FROM api_keys k JOIN users u ON u.id = k.user_id \
-                            WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
-                              AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') AND k.id = $1) \
-                OR EXISTS (SELECT 1 FROM api_keys k JOIN users u ON u.id = k.user_id \
-                           WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
-                             AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') AND k.id <> $1) \
-           )",
+    let removes_last_admin_key: bool = sqlx::query_scalar(
+        "WITH RECURSIVE family AS ( \
+             SELECT id FROM api_keys WHERE id = $1 \
+             UNION \
+             SELECT k.id FROM api_keys k JOIN family f ON k.parent_key_id = f.id \
+         ), admin_keys AS ( \
+             SELECT k.id FROM api_keys k JOIN users u ON u.id = k.user_id \
+             WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
+               AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') \
+         ) \
+         SELECT EXISTS (SELECT 1 FROM admin_keys WHERE id IN (SELECT id FROM family)) \
+            AND NOT EXISTS (SELECT 1 FROM admin_keys WHERE id NOT IN (SELECT id FROM family))",
     )
     .bind(&key_id)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
-    if revoked.rows_affected() == 0 {
-        // Zero rows: either the key doesn't exist, or the guard blocked
-        // revoking the last effective-admin key. Disambiguate. The tx rolls
-        // back on return — no mutation either way.
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_keys WHERE id = $1)")
-                .bind(&key_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        if exists {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "cannot revoke the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)",
-            ));
-        }
-        return Err(err(StatusCode::NOT_FOUND, "key not found"));
+    if removes_last_admin_key {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "cannot revoke the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)",
+        ));
     }
+    let revoked_keys =
+        revoke_key_and_descendants(&mut tx, &key_id, crate::time_compat::now_naive_utc())
+            .await
+            .map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
-    Ok(Json(json!({ "revoked": true, "key_id": key_id })))
+    Ok(Json(json!({
+        "revoked": true,
+        "key_id": key_id,
+        // This key, plus the live keys that were created with it.
+        "revoked_keys": revoked_keys,
+    })))
 }
 
 // ── PATCH /admin/users/{user_id}/role ───────────────────────────────────────

@@ -94,8 +94,9 @@ pub struct KeyCreateRequest {
     pub name: String,
     #[serde(default = "key_default_scopes")]
     pub scopes: Vec<String>,
-    #[serde(default = "default_expiry")]
-    pub expires_at: String,
+    /// Omitted: [`default_expiry`], shortened to the creating key's own expiry.
+    #[serde(default)]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Deserialize)]

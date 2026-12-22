@@ -34,8 +34,8 @@ pub(super) const KEY_DEFAULT_SCOPES: &[&str] = &["ingest", "verify"];
 ///
 /// Long-lived keys remain available: clients that explicitly want a
 /// far-future expiry can still POST `expires_at: "2099-01-01T00:00:00Z"`
-/// — the validation path at `parse_expires` accepts any well-formed
-/// ISO-8601 datetime in the future.
+/// at registration. A key created by another key (`POST /auth/keys`) can
+/// never outlive the key that created it.
 pub(super) const DEFAULT_EXPIRY_DAYS: i64 = 90;
 
 // A known scope is not necessarily grantable through public registration.
@@ -256,7 +256,8 @@ pub(super) async fn create_user_with_key(
         }
     })?;
 
-    let (raw_key, key_id) = insert_api_key(&mut *conn, user_id, name, scopes, expires_at).await?;
+    let (raw_key, key_id) =
+        insert_api_key(&mut *conn, user_id, name, scopes, expires_at, None).await?;
     Ok((user_id, key_id, raw_key))
 }
 
@@ -265,12 +266,16 @@ pub(super) async fn create_user_with_key(
 /// Generic over the executor so it works against both a pooled connection
 /// (`&PgPool`) for the standalone key-issue paths and a transaction
 /// connection (`&mut PgConnection`) inside `create_user_with_key`.
+/// Insert a new key. `parent` is the key that authenticated the request, or
+/// `None` when a password, a recovery token or an operator did; revoking the
+/// parent revokes this key too ([`revoke_key_and_descendants`]).
 pub(super) async fn insert_api_key<'e, E>(
     executor: E,
     user_id: Uuid,
     name: &str,
     scopes: &[String],
     expires_at: PrimitiveDateTime,
+    parent: Option<Uuid>,
 ) -> Result<(String, Uuid), ApiError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
@@ -282,8 +287,9 @@ where
     let scopes_json = serde_json::to_string(scopes).expect("Vec<String> always serialises");
 
     sqlx::query(
-        "INSERT INTO api_keys (id, user_id, key_hash, name, scopes, expires_at, created_at)
-         VALUES ($1::text, $2::text, $3, $4, $5, $6, $7)",
+        "INSERT INTO api_keys
+             (id, user_id, key_hash, name, scopes, expires_at, created_at, parent_key_id)
+         VALUES ($1::text, $2::text, $3, $4, $5, $6, $7, $8::text)",
     )
     .bind(key_id)
     .bind(user_id)
@@ -292,11 +298,56 @@ where
     .bind(&scopes_json)
     .bind(expires_at)
     .bind(now)
+    .bind(parent)
     .execute(executor)
     .await
     .map_err(db_err)?;
 
     Ok((raw, key_id))
+}
+
+/// Serialise key creation and revocation for one account.
+///
+/// Both take this row lock first, so a key being created by a parent that is
+/// being revoked is either committed before the revocation looks for
+/// descendants, or sees the parent revoked and is refused.
+pub(crate) async fn lock_account_keys(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+}
+
+/// Revoke `key_id` and every key created from it, directly or through another
+/// key. Call [`lock_account_keys`] first, in the same transaction.
+///
+/// The walk passes through keys that are already revoked, so a live key below
+/// one is still found. Returns how many keys this call revoked.
+pub(crate) async fn revoke_key_and_descendants(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key_id: &str,
+    now: PrimitiveDateTime,
+) -> Result<u64, sqlx::Error> {
+    // `UNION`, not `UNION ALL`: it also stops on a cycle, which only a direct
+    // database edit could create.
+    sqlx::query(
+        "WITH RECURSIVE family AS (
+             SELECT id FROM api_keys WHERE id = $1
+             UNION
+             SELECT k.id FROM api_keys k JOIN family f ON k.parent_key_id = f.id
+         )
+         UPDATE api_keys SET revoked_at = $2
+          WHERE id IN (SELECT id FROM family) AND revoked_at IS NULL",
+    )
+    .bind(key_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map(|done| done.rows_affected())
 }
 
 pub(super) fn key_info(row: &ApiKeyRow) -> Result<KeyInfo, ApiError> {

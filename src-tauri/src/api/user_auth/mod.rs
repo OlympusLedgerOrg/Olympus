@@ -57,6 +57,9 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+// Key revocation is shared with the operator route in `api::admin_users`.
+pub(crate) use helpers::{lock_account_keys, revoke_key_and_descendants};
+
 // Re-export the previously-public surface at the same paths so no other file
 // in the repo needs its imports changed.
 pub use handlers::{create_first_operator, FIRST_OPERATOR_SCOPES};

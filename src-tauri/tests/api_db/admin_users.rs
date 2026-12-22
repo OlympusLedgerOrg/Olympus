@@ -128,6 +128,46 @@ async fn mint_key_for_user_then_revoke_round_trip() {
     assert_eq!(after.status(), 401, "revoked key must 401 on next request");
 }
 
+/// The operator's revocation reaches the keys a leaked key created, and says
+/// how many it stopped.
+#[tokio::test]
+async fn operator_revocation_reaches_created_keys() {
+    let h = common::boot().await;
+    let (_, parent) = common::register_user(h, "admin-key-family").await;
+    let created = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/auth/keys"),
+        &parent,
+        &json!({ "name": "derived", "scopes": ["read"] }),
+    )
+    .await;
+    assert_eq!(created.status(), 201);
+    let created: Value = created.json().await.expect("JSON");
+    let child = created["api_key"].as_str().expect("api_key").to_owned();
+    let pool = sqlx::PgPool::connect(&h.database_url)
+        .await
+        .expect("connect");
+    let parent_id: String = sqlx::query_scalar("SELECT parent_key_id FROM api_keys WHERE id = $1")
+        .bind(created["key_id"].as_str().expect("key_id"))
+        .fetch_one(&pool)
+        .await
+        .expect("the child records its parent");
+
+    let revoke = common::delete_admin(
+        &h.client,
+        &common::url(h, &format!("/admin/keys/{parent_id}")),
+        &h.admin_key,
+    )
+    .await;
+    assert_eq!(revoke.status(), 200);
+    let body: Value = revoke.json().await.expect("JSON");
+    assert_eq!(body["revoked_keys"], 2, "{body}");
+    for key in [&parent, &child] {
+        let probe = common::get_with_key(&h.client, &common::url(h, "/auth/keys"), key).await;
+        assert_eq!(probe.status(), 401);
+    }
+}
+
 #[tokio::test]
 async fn update_key_scopes_rejects_unknown() {
     let h = common::boot().await;

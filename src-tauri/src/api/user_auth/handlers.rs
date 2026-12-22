@@ -19,8 +19,9 @@ use super::crypto::{dummy_hash_ref, verify_password};
 use super::helpers::naive_utc;
 use super::helpers::{
     active_scopes_for_user, create_user_with_key, db_err, err, insert_api_key, key_info,
-    normalize_email, public_registration_scopes, public_write_registration_enabled,
-    validate_scopes, ApiError, VALID_SCOPES,
+    lock_account_keys, normalize_email, public_registration_scopes,
+    public_write_registration_enabled, revoke_key_and_descendants, validate_scopes, ApiError,
+    VALID_SCOPES,
 };
 use super::types::{
     default_expiry, parse_expires, AdminRegisterRequest, AdminRegisterResponse, ApiKeyRow,
@@ -306,7 +307,7 @@ pub(super) async fn reissue_key(
     let allowed_refs: HashSet<&str> = allowed_set.iter().map(String::as_str).collect();
     let scopes = validate_scopes(&body.scopes, &allowed_refs, "reissue_key")?;
     let expires = parse_expires(&default_expiry())?;
-    let (raw, key_id) = insert_api_key(pool, user.id, "reissued", &scopes, expires).await?;
+    let (raw, key_id) = insert_api_key(pool, user.id, "reissued", &scopes, expires, None).await?;
 
     Ok((
         StatusCode::CREATED,
@@ -321,6 +322,11 @@ pub(super) async fn reissue_key(
 }
 
 /// POST /auth/keys — issue additional key for authenticated user.
+///
+/// The new key belongs to the key that asked for it: it cannot expire later
+/// than that key, and revoking that key revokes it too. Otherwise a leaked key
+/// could give itself a successor that outlives its own revocation. To replace
+/// a key independently, use `POST /auth/reissue-key` with the password.
 pub(super) async fn create_key(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
@@ -338,8 +344,51 @@ pub(super) async fn create_key(
     // child key survive credential revocation.
     let caller_allowed: HashSet<&str> = auth.mintable_scope_set();
     let scopes = validate_scopes(&body.scopes, &caller_allowed, "create_key")?;
-    let expires = parse_expires(&body.expires_at)?;
-    let (raw, key_id) = insert_api_key(pool, auth.user_id, &body.name, &scopes, expires).await?;
+    let requested = body.expires_at.as_deref().map(parse_expires).transpose()?;
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    lock_account_keys(&mut tx, &auth.user_id.to_string())
+        .await
+        .map_err(db_err)?;
+    // Read the creating key again under the lock: it may have been revoked
+    // since this request was authenticated.
+    let creator = sqlx::query_as::<_, ApiKeyRow>(
+        "SELECT id::uuid, user_id::uuid, name, scopes, expires_at, created_at, revoked_at
+         FROM api_keys WHERE id = $1::text AND revoked_at IS NULL",
+    )
+    .bind(auth.db_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Invalid or expired API key."))?;
+    let creator_expiry = creator.expires_at.map(crate::time_compat::naive_utc);
+    let expires = match (requested, creator_expiry) {
+        (Some(requested), Some(limit)) if requested > limit => {
+            return Err(err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &format!(
+                    "expires_at is later than the expiry of the key making this request ({}). \
+                     Use POST /auth/reissue-key to get a longer-lived key.",
+                    crate::time_compat::secs_z(limit)
+                ),
+            ));
+        }
+        (Some(requested), _) => requested,
+        (None, limit) => {
+            let default = parse_expires(&default_expiry())?;
+            limit.map_or(default, |limit| limit.min(default))
+        }
+    };
+    let (raw, key_id) = insert_api_key(
+        &mut *tx,
+        auth.user_id,
+        &body.name,
+        &scopes,
+        expires,
+        Some(auth.db_id),
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
 
     Ok((
         StatusCode::CREATED,
@@ -385,7 +434,8 @@ pub(super) async fn list_keys(
         .map(Json)
 }
 
-/// DELETE /auth/keys/{key_id} — revoke one of the caller's keys.
+/// DELETE /auth/keys/{key_id} — revoke one of the caller's keys, and every key
+/// that was created with it.
 pub(super) async fn revoke_key(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
@@ -397,13 +447,17 @@ pub(super) async fn revoke_key(
         .as_ref()
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable."))?;
 
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    lock_account_keys(&mut tx, &auth.user_id.to_string())
+        .await
+        .map_err(db_err)?;
     let row = sqlx::query_as::<_, ApiKeyRow>(
         "SELECT id::uuid, user_id::uuid, name, scopes, expires_at, created_at, revoked_at
          FROM api_keys WHERE id = $1::text AND user_id = $2::text",
     )
     .bind(key_id)
     .bind(auth.user_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Key not found."))?;
@@ -412,20 +466,21 @@ pub(super) async fn revoke_key(
         return Err(err(StatusCode::CONFLICT, "Key already revoked."));
     }
 
-    sqlx::query("UPDATE api_keys SET revoked_at = $1 WHERE id = $2::text")
-        .bind(naive_utc())
-        .bind(key_id)
-        .execute(pool)
+    revoke_key_and_descendants(&mut tx, &key_id.to_string(), naive_utc())
         .await
         .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
 
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// DELETE /auth/me — delete own account + all keys (email + password, no key required).
+///
+/// It checks a password without a key, so it spends the same strict budget as
+/// login: a looser limit here would be the cheaper place to guess.
 pub(super) async fn delete_own_account(
     State(state): State<AppState>,
-    _rl: RateLimit,
+    _rl: RegistrationRateLimit,
     Json(body): Json<DeleteAccountRequest>,
 ) -> Result<StatusCode, ApiError> {
     let pool = state
