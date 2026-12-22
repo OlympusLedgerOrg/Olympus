@@ -857,7 +857,11 @@ async fn self_service_revoke_refuses_the_last_admin_key() {
     );
 
     let child_probe = common::get_with_key(&h.client, &admin_url, &derived_key).await;
-    assert_eq!(child_probe.status(), 200, "the refused child must stay live");
+    assert_eq!(
+        child_probe.status(),
+        200,
+        "the refused child must stay live"
+    );
 
     // Positive control: once a second administrator has an admin key the same
     // request succeeds, so the refusal above was the last-admin guard and

@@ -22,8 +22,8 @@ use super::crypto::{dummy_hash_ref, verify_password};
 use super::helpers::naive_utc;
 use super::helpers::{
     active_scopes_for_user, create_user_with_key, db_err, err, insert_api_key, key_info,
-    lock_account_keys, normalize_email, public_registration_scopes, public_write_registration_enabled,
-    validate_scopes, ApiError, VALID_SCOPES,
+    lock_account_keys, normalize_email, public_registration_scopes,
+    public_write_registration_enabled, validate_scopes, ApiError, VALID_SCOPES,
 };
 use super::types::{
     default_expiry, parse_expires, AdminRegisterRequest, AdminRegisterResponse, ApiKeyRow,

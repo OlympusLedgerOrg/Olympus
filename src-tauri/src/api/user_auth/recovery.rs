@@ -304,8 +304,7 @@ pub(super) async fn recover_admin_key(
         ));
     }
     let name = "admin-recovery";
-    let (raw, key_id) =
-        insert_api_key(&mut *tx, user.id, name, &scopes, expires, None).await?;
+    let (raw, key_id) = insert_api_key(&mut *tx, user.id, name, &scopes, expires, None).await?;
     tx.commit().await.map_err(db_err)?;
     tracing::warn!(user_id = %user.id, key_id = %key_id, "admin key recovery issued a new admin key");
 
