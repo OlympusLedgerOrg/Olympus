@@ -669,10 +669,17 @@ mod tests {
         // parse keeps only the second, so the first would vanish unreported.
         let once = format!(r#"{{"{label}": "{pk}"}}"#);
         assert!(import_pins(&checkpoint_only, None, Some(&once)).is_ok());
-        let twice = format!(
-            r#"{{"{label}": "{pk}", "{label}": {{"public_key": "{pk}", "valid_until": {}}}}}"#,
-            ISSUED + 10
+        let windowed = format!(
+            r#"{{"public_key": "{pk}", "valid_until": {}}}"#,
+            ISSUED + 1_000
         );
+        assert!(import_pins(
+            &checkpoint_only,
+            None,
+            Some(&format!(r#"{{"{label}": {windowed}}}"#))
+        )
+        .is_ok());
+        let twice = format!(r#"{{"{label}": "{pk}", "{label}": {windowed}}}"#);
         assert_eq!(
             import_pins(&checkpoint_only, None, Some(&twice)).unwrap_err(),
             PinImportError::RepeatedLabel {
