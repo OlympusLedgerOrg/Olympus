@@ -25,7 +25,7 @@ export default function CopyButton({ text }: CopyButtonProps) {
         background: "transparent",
         border: "none",
         cursor: "pointer",
-        color: copied ? "#00FF41" : "rgba(0,255,65,0.3)",
+        color: copied ? "var(--accent)" : "var(--fg-3)",
         transition: "color 0.15s",
         padding: "0.1rem",
         display: "inline-flex",

@@ -16,10 +16,10 @@ export default function StatCards({ cards, onRefetch }: StatCardsProps) {
     <div className="stats-grid">
       {cards.map((s) => (
         <button key={s.label} type="button" className="stat-card ods-card" onClick={onRefetch}>
-          <div className="ods-accent" style={{ fontSize: "1.1rem" }}>
+          <div className="stat-label">{s.label}</div>
+          <div className="stat-value ods-accent">
             {s.raw ? String(s.value) : <AnimatedNumber value={Number(s.value)} />}
           </div>
-          <div className="stat-label">{s.label}</div>
         </button>
       ))}
     </div>

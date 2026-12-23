@@ -51,25 +51,6 @@ export default function HashTab({
           ⚠ {wasmError}
         </p>
       )}
-      <div className="ods-field" style={{ marginBottom: "1rem" }}>
-        <label htmlFor="hash-api-key" className="ods-label">
-          API key <span className="ods-muted">(required — verify scope)</span>
-        </label>
-        <input
-          id="hash-api-key"
-          type="password"
-          value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
-          placeholder="paste your API key..."
-          autoComplete="off"
-          spellCheck={false}
-          className="ods-input"
-          aria-describedby="hash-api-key-hint"
-        />
-        <div className="ods-hint" id="hash-api-key-hint">
-          Held in memory only — cleared on reload.
-        </div>
-      </div>
       {onFile && onFileHash && onFileProgress && (
         <div style={{ marginBottom: "1rem" }}>
           <FileHasher
@@ -125,7 +106,7 @@ export default function HashTab({
           onKeyDown={(event) => {
             if (event.key === "Enter") onSubmit(hashInput);
           }}
-          placeholder="ENTER_BLAKE3_HASH or drop/select a file above..."
+          placeholder="or paste a 64-character BLAKE3 hash"
           maxLength={64}
           spellCheck={false}
           autoComplete="off"
@@ -164,6 +145,25 @@ export default function HashTab({
           {hashError}
         </p>
       )}
+      <div className="ods-field" style={{ marginTop: "1.25rem" }}>
+        <label htmlFor="hash-api-key" className="ods-label">
+          API key <span className="ods-muted">(required — verify scope)</span>
+        </label>
+        <input
+          id="hash-api-key"
+          type="password"
+          value={apiKey}
+          onChange={(e) => setApiKey(e.target.value)}
+          placeholder="paste your API key..."
+          autoComplete="off"
+          spellCheck={false}
+          className="ods-input"
+          aria-describedby="hash-api-key-hint"
+        />
+        <div className="ods-hint" id="hash-api-key-hint">
+          Held in memory only — cleared on reload.
+        </div>
+      </div>
     </div>
   );
 }
