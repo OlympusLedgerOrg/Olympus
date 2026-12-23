@@ -35,7 +35,7 @@ use olympus_crypto::trust_list::{
     TRUST_PQ_SUITE,
 };
 
-use super::config::{snapshot_freshness_violation, TrustFreshnessConfig};
+use super::config::{snapshot_freshness_violation, FreshnessViolation, TrustFreshnessConfig};
 
 /// The artifact class whose key-ID domain names a signer (ADR-0041 A1.1).
 /// A closed set, so a caller cannot ask the resolver to hash keys under an
@@ -220,6 +220,13 @@ impl SnapshotTrustResolver {
     /// The snapshot's canonical digest, as the chain loader verified it.
     pub fn snapshot_digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    /// Why the snapshot fails the §4 freshness bounds at `now`, or `None`
+    /// while it is fresh. Every decision method applies the same check at the
+    /// wall clock; this lets the activation scheduler report staleness.
+    pub fn freshness_violation_at(&self, now: i64) -> Option<FreshnessViolation> {
+        snapshot_freshness_violation(&self.snapshot, now, &self.config)
     }
 }
 

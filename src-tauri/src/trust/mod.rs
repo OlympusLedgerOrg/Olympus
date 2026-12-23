@@ -22,12 +22,11 @@
 //! * **step 11 (subset)** — startup freshness, rollback, coverage,
 //!   policy-profile, and equivocation checks ([`store`]'s validation +
 //!   [`reconcile`]);
-//! * **step 12 (startup half only)** — [`reconcile::reconcile_at_startup`]
-//!   atomically promotes contiguous Accepted snapshots whose signed
-//!   `activation_at` has been reached. There is **no mid-run activation
-//!   scheduler yet**: an accepted successor whose activation time arrives
-//!   while the process is running becomes Active on the next restart, not
-//!   mid-flight. That scheduler is a later PR.
+//! * **step 12** — [`reconcile::reconcile_at_startup`] atomically promotes
+//!   contiguous Accepted snapshots whose signed `activation_at` has been
+//!   reached, and [`scheduler`] keeps doing so every
+//!   [`scheduler::POLL_SECS`] while the process runs, publishing each new
+//!   Active snapshot to [`runtime`].
 //!
 //! * **step 7 (genesis boundary)** — [`genesis::install_genesis`], run by
 //!   `olympus-trust init-genesis` against the embedded database, and
@@ -71,6 +70,7 @@ pub mod offline;
 pub mod reconcile;
 pub mod resolver;
 pub mod runtime;
+pub mod scheduler;
 pub mod store;
 
 pub use config::{FreshnessLimit, TrustFreshnessConfig};

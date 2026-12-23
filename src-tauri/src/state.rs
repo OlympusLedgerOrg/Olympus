@@ -98,13 +98,12 @@ pub struct AppState {
     /// `api::redaction::pq::resolve_signing_key`. Signs V5 bundles; `None`
     /// refuses issuance with 503 on both redaction routes.
     pub redaction_pq_key: Option<Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
-    /// ADR-0041 role-separated trust resolver over the current Active
-    /// trust-list snapshot. `Some` only when startup reconciliation found an
-    /// accepted snapshot chain and promoted it to a fresh Active snapshot.
-    /// **No verification site consults this yet**: switchover onto the
-    /// resolver is a later PR (and no accepted chain can exist before the
-    /// genesis CLI lands). Populated here so the reconciled state is carried
-    /// once, not re-derived per future consumer.
+    /// ADR-0041 role-separated trust resolver over the Active trust-list
+    /// snapshot that startup reconciliation established. `Some` only when it
+    /// found an accepted chain and promoted it to a fresh Active snapshot;
+    /// startup uses that to decide whether to run the activation scheduler.
+    /// It is **not** updated when the scheduler activates a successor, so
+    /// verification sites read [`crate::trust::runtime::active`] instead.
     pub trust_resolver: Option<std::sync::Arc<crate::trust::SnapshotTrustResolver>>,
     /// Ed25519 ingest signing key, resolved once at startup by
     /// [`resolve_ingest_signing_key`]. Development can derive a stable fallback

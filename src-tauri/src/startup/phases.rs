@@ -314,6 +314,17 @@ pub(crate) async fn run_server_bringup(
         }
     }
 
+    // ADR-0041 step 12: keep activating due trust-list successors while the
+    // process runs. Only once startup reconciliation produced an Active
+    // snapshot; with no accepted genesis there is nothing to activate.
+    let _trust_scheduler = match (&app_state.pool, &app_state.trust_resolver) {
+        (Some(pool), Some(_)) => Some(crate::trust::scheduler::spawn(
+            pool.clone(),
+            crate::env::enforces_production_gates(),
+        )),
+        _ => None,
+    };
+
     // Audit H-A1: spawn the periodic anchor cron BEFORE
     // moving app_state into server::start. The cron clones
     // only the fields it needs (pool, anchoring cfg, http

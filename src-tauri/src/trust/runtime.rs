@@ -19,8 +19,9 @@
 //! after a failed reconciliation it trusts nobody, as it does under a stale
 //! snapshot, so a restart never brings the pins back.
 //!
-//! A lock rather than a `OnceLock`, so the activation scheduler (step 12)
-//! can replace the snapshot mid-run.
+//! A lock rather than a `OnceLock`, because the activation scheduler
+//! ([`super::scheduler`], step 12) replaces the snapshot mid-run when a
+//! successor becomes Active.
 
 use std::sync::{Arc, PoisonError, RwLock};
 
