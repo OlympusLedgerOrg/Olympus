@@ -194,6 +194,90 @@ async fn an_expired_admin_key_is_recoverable_with_the_signed_gate_on() {
     );
 }
 
+/// A lost key is still live, and revoking a sibling with equal scopes needs no
+/// signed request. If recovery left the lost key working, whoever holds it
+/// could revoke the replacement before the administrator revoked the lost key.
+#[tokio::test]
+async fn recovery_revokes_every_other_key_of_the_account() {
+    let (h, pool) = boot_gated().await;
+    let password = hex::encode(rand::random::<[u8; 16]>());
+    let register = |slug: &'static str| {
+        let email = format!("{}@example.test", common::unique_id(slug));
+        let body =
+            json!({ "email": email, "password": password, "name": slug, "scopes": ["read"] });
+        async move {
+            let url = common::url(h, "/auth/register");
+            let (status, body) =
+                json_of(common::post_json_no_auth(&h.client, &url, &body).await).await;
+            assert_eq!(status, 201, "{body}");
+            (email, body["api_key"].as_str().expect("api_key").to_owned())
+        }
+    };
+    let (email, lost) = register("lost").await;
+    let (_, bystander) = register("bystander").await;
+
+    let keys = common::url(h, "/auth/keys");
+    let child =
+        common::post_json_with_key(&h.client, &keys, &lost, &json!({ "scopes": ["read"] })).await;
+    let (status, child) = json_of(child).await;
+    assert_eq!(status, 201, "{child}");
+    let child = child["api_key"].as_str().expect("api_key").to_owned();
+
+    // Make the account an administrator whose lost key has every scope the
+    // replacement will have. The gate is on, so this goes through the database.
+    sqlx::query("UPDATE users SET role = 'admin' WHERE email = $1")
+        .bind(&email)
+        .execute(&pool)
+        .await
+        .expect("promote");
+    sqlx::query(
+        r#"UPDATE api_keys SET scopes = '["read","verify","ingest","commit","write","prove","admin"]'
+            WHERE name = 'lost' AND user_id = (SELECT id FROM users WHERE email = $1)"#,
+    )
+    .bind(&email)
+    .execute(&pool)
+    .await
+    .expect("widen the lost key");
+
+    let users = common::url(h, "/admin/users");
+    let wrong = hex::encode(rand::random::<[u8; 16]>());
+    let refused = recover(h, Some(&h.admin_key), &email, &wrong).await;
+    assert_eq!(refused.status(), 401);
+    let probe = common::get_with_key(&h.client, &users, &lost).await;
+    assert_eq!(
+        probe.status(),
+        200,
+        "a refused recovery must revoke nothing"
+    );
+
+    let (status, body) = json_of(recover(h, Some(&h.admin_key), &email, &password).await).await;
+    assert_eq!(status, 201, "{body}");
+    let replacement = body["api_key"].as_str().expect("api_key");
+    let replacement_id = body["key_id"].as_str().expect("key_id");
+
+    let attack = common::delete_with_key(
+        &h.client,
+        &common::url(h, &format!("/auth/keys/{replacement_id}")),
+        &lost,
+    )
+    .await;
+    assert_eq!(
+        attack.status(),
+        401,
+        "the lost key must not revoke its replacement"
+    );
+    let probe = common::get_with_key(&h.client, &users, replacement).await;
+    assert_eq!(probe.status(), 200, "the replacement must keep working");
+    for (who, key, expected) in [
+        ("the lost key", &lost, 401),
+        ("a key the lost key created", &child, 401),
+        ("another account's key", &bystander, 200),
+    ] {
+        let probe = common::get_with_key(&h.client, &keys, key).await;
+        assert_eq!(probe.status(), expected, "{who}");
+    }
+}
+
 /// Both secrets are required, the account must be an administrator, and a
 /// refusal writes no key.
 #[tokio::test]
