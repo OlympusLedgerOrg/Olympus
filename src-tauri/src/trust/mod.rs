@@ -36,9 +36,15 @@
 //! * **step 14 (offline half)** — [`offline`] and the `olympus-trust`
 //!   binary's `inspect`, `sign` and `verify`, which need no database.
 //!
+//! * **step 6 (credentials)** — [`runtime`] holds the Active snapshot for
+//!   verification sites; credential issuers, revokers and quorum rosters
+//!   resolve through it once a genesis is accepted. Checkpoint verification
+//!   still reads its pins (a later PR).
+//!
 //! **Not implemented here** (later PRs): the database-side stage, accept
-//! and recovery commands (steps 9, 14), consumer switchover onto the resolver (step 6),
-//! bootstrap-key removal after genesis (step 10), purpose-typed
+//! and recovery commands (steps 9, 14), checkpoint switchover onto the
+//! resolver (rest of step 6), the startup half of bootstrap-key removal
+//! after genesis (step 10), purpose-typed
 //! `ActiveSigners` + signer-activation records (step 13), and operational
 //! docs/exercises (steps 15–17).
 //!
@@ -50,11 +56,14 @@
 //! nothing. Once an accepted genesis exists, the snapshot chain is
 //! authoritative for reconciliation and activation, and from then on a
 //! reconciliation failure is fatal in production (`exit(2)`), like the
-//! other production startup gates. Verification does not consult it yet:
-//! credentials and checkpoints still verify against the static
-//! `OLYMPUS_*_PQ_TRUSTED_KEYS` pins, or against this node's own loaded
-//! credential or checkpoint key when the key ID matches, until the consumer
-//! switchover (step 6).
+//! other production startup gates. Credential verification then trusts the
+//! Active snapshot alone ([`runtime`]): `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`
+//! no longer adds keys (it still lists `cosign_credential_types`, which is
+//! local co-signing policy), and this node's own credential key counts only
+//! if the snapshot lists it. Before genesis, credentials verify against the
+//! pins and this node's own key, as before. Checkpoints still verify against
+//! `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` or this node's own checkpoint key in
+//! both cases until their switchover.
 
 pub mod config;
 pub mod genesis;
@@ -62,6 +71,7 @@ pub mod import;
 pub mod offline;
 pub mod reconcile;
 pub mod resolver;
+pub mod runtime;
 pub mod store;
 
 pub use config::{FreshnessLimit, TrustFreshnessConfig};
