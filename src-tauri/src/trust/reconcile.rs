@@ -44,8 +44,7 @@ pub enum TrustReconcileOutcome {
     NoAcceptedGenesis,
     /// An accepted chain exists and reconciled to a fresh Active snapshot.
     ChainActive {
-        /// Resolver over the Active snapshot (not yet consumed by any
-        /// verification site — consumer switchover is a later PR).
+        /// Resolver over the Active snapshot.
         resolver: SnapshotTrustResolver,
         /// How many transitions this reconciliation activated.
         activated_now: usize,
@@ -64,7 +63,8 @@ pub enum TrustReconcileOutcome {
 /// * `Ok(None)` — no accepted genesis; the env-pinned trust list continues
 ///   unchanged (logged at `info`).
 /// * `Ok(Some(resolver))` — accepted chain reconciled to a fresh Active
-///   snapshot (logged at `info` with sequence/digest).
+///   snapshot (logged at `info` with sequence/digest), also published to
+///   [`super::runtime`] for the verification sites.
 /// * `Err(_)` — accepted state exists but no fresh Active snapshot could be
 ///   established; production callers must treat this as fatal (`exit(2)`).
 pub async fn startup_trust_resolver(
@@ -98,7 +98,9 @@ pub async fn startup_trust_resolver(
                 activated_now,
                 pending_successors,
             );
-            Ok(Some(std::sync::Arc::new(resolver)))
+            let resolver = std::sync::Arc::new(resolver);
+            super::runtime::install(std::sync::Arc::clone(&resolver));
+            Ok(Some(resolver))
         }
     }
 }

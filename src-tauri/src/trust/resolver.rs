@@ -22,8 +22,9 @@
 //! amendment 1, A1.4): the caller verifies with the matched entry's key and
 //! never with a key the artifact carries.
 //!
-//! No consumer resolves trust through this type yet; switchover is a later
-//! PR (see the module docs on [`super`]).
+//! Credential verification resolves through this type once a genesis is
+//! accepted ([`super::runtime`]); checkpoint switchover is a later PR (see
+//! the module docs on [`super`]).
 
 use std::sync::Arc;
 
@@ -187,6 +188,13 @@ impl SnapshotTrustResolver {
             };
             entry.pubkey.suite == TRUST_PQ_SUITE && class.key_id(public_key) == *key_id
         })
+    }
+
+    /// Every entry's key, whatever its roles, window or the snapshot's
+    /// freshness. Grants nothing: a consumer that enumerates keys must still
+    /// ask [`Self::issuer_is_active_for`] before trusting one.
+    pub fn entry_keys(&self) -> impl Iterator<Item = &PqPubKey> {
+        self.snapshot.entries.iter().map(|entry| &entry.pubkey)
     }
 
     /// The snapshot's protocol sequence.

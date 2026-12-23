@@ -33,7 +33,8 @@ fn validate_quorum_params(threshold: usize, n: usize) -> Result<(), String> {
         return Err(format!(
             "quorum credentials require a multi-member roster (N >= 2), but only {n} SLH-DSA \
              key(s) hold the federation_authority role. Pin at least one peer's credential key \
-             in {}, or issue a non-quorum credential.",
+             in {} (after an ADR-0041 genesis: grant it the role in the trust list), or issue a \
+             non-quorum credential.",
             pq::TRUSTED_KEYS_ENV
         ));
     }
@@ -48,7 +49,8 @@ fn validate_quorum_params(threshold: usize, n: usize) -> Result<(), String> {
     if n > SBT_QUORUM_V3_MAX_ROSTER {
         return Err(format!(
             "quorum roster has {n} members, over the maximum of {SBT_QUORUM_V3_MAX_ROSTER}; \
-             narrow the federation_authority pins in {}",
+             narrow the federation_authority pins in {} (after an ADR-0041 genesis: the trust \
+             list's federation_authority entries)",
             pq::TRUSTED_KEYS_ENV
         ));
     }

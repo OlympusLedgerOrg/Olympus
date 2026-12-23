@@ -17,9 +17,17 @@
 //! "cosign_credential_types"}` that limits the ADR-0041 roles and the window
 //! and lists the credential types this node will co-sign at that key's
 //! request (none by default). A label that is not its key's ID is a
-//! configuration error. This is the static pinned key set ADR-0048 allows
-//! until ADR-0041's trust list carries post-quantum keys (amendment 1). This
-//! node's own key is always trusted for every credential role.
+//! configuration error. This node's own key is trusted for every credential
+//! role.
+//!
+//! That is the trust source only until this node accepts an ADR-0041
+//! genesis (step 6, §8). Once one is accepted, the Active trust-list
+//! snapshot ([`crate::trust::runtime`]) is the only source: a key is trusted
+//! for a role at a time only if the snapshot grants it, through
+//! [`SnapshotTrustResolver::issuer_is_active_for`], and a stale snapshot
+//! trusts nobody. The pins then add no keys, and this node's own key counts
+//! only if the snapshot lists it. The pins still supply
+//! `cosign_credential_types`, which is local co-signing policy, not trust.
 //!
 //! Claimed time (audit Slice 3 H2, split adopted 2026-12-12): a validity
 //! window checked only at signer-claimed `issued_at` lets a retired or
@@ -42,9 +50,10 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use olympus_crypto::trust_list::TrustRole;
+use olympus_crypto::trust_list::{PqPubKey, TrustRole, TRUST_PQ_SUITE};
 
 use crate::anchoring::checkpoint_pq::decode_hex;
+use crate::trust::SnapshotTrustResolver;
 
 /// Path to the persistent 128-byte FIPS 205 credential signing key.
 pub(crate) const KEY_FILE_ENV: &str = "OLYMPUS_CREDENTIAL_PQ_KEY_FILE";
@@ -267,42 +276,131 @@ const CREDENTIAL_ROLES: [TrustRole; 3] = [
     TrustRole::FederationAuthority,
 ];
 
+/// Where credential trust comes from (ADR-0041 step 6, §8).
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    /// `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`. Without a snapshot: the trusted
+    /// keys, with this node's own. With one: only `cosign_credential_types`,
+    /// which is local co-signing policy.
+    pins: Option<&'a str>,
+    /// The Active snapshot, once a genesis is accepted: the only source of
+    /// trust.
+    snapshot: Option<&'a Arc<SnapshotTrustResolver>>,
+}
+
+impl<'a> Source<'a> {
+    /// No accepted genesis: the pins and this node's own key.
+    #[cfg(test)]
+    fn pins(pins: Option<&'a str>) -> Self {
+        Self {
+            pins,
+            snapshot: None,
+        }
+    }
+}
+
+/// The owned inputs of a [`Source`], read once per decision.
+struct TrustConfig {
+    pins: Option<String>,
+    snapshot: Option<Arc<SnapshotTrustResolver>>,
+}
+
+impl TrustConfig {
+    fn load() -> Result<Self, String> {
+        Ok(Self {
+            pins: pin_config()?,
+            snapshot: crate::trust::runtime::active(),
+        })
+    }
+
+    fn source(&self) -> Source<'_> {
+        Source {
+            pins: self.pins.as_deref(),
+            snapshot: self.snapshot.as_ref(),
+        }
+    }
+}
+
 /// One trusted credential key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct TrustedKey {
     public_key: SbtPqPublicKey,
-    roles: Vec<TrustRole>,
-    valid_from: Option<i64>,
-    valid_until: Option<i64>,
-    /// Credential types this node co-signs when this key requests a quorum.
-    cosign_credential_types: Vec<String>,
+    grant: Grant,
+}
+
+/// What decides whether a [`TrustedKey`] holds a role at a time.
+#[derive(Clone, Debug)]
+enum Grant {
+    /// A pin, or this node's own key before genesis. The window is
+    /// inclusive at both ends, as the pin file defines it.
+    Pinned {
+        roles: Vec<TrustRole>,
+        valid_from: Option<i64>,
+        valid_until: Option<i64>,
+    },
+    /// An entry of the Active snapshot: the resolver decides, with its
+    /// active-role, window (`valid_from <= at < valid_until`) and
+    /// continuous freshness checks.
+    Snapshot(Arc<SnapshotTrustResolver>),
 }
 
 impl TrustedKey {
     fn local(public_key: SbtPqPublicKey) -> Self {
         Self {
             public_key,
-            roles: CREDENTIAL_ROLES.to_vec(),
-            valid_from: None,
-            valid_until: None,
-            cosign_credential_types: Vec::new(),
+            grant: Grant::Pinned {
+                roles: CREDENTIAL_ROLES.to_vec(),
+                valid_from: None,
+                valid_until: None,
+            },
+        }
+    }
+
+    fn pinned(pin: CredentialPinForImport) -> Self {
+        Self {
+            public_key: pin.public_key,
+            grant: Grant::Pinned {
+                roles: pin.roles,
+                valid_from: pin.valid_from,
+                valid_until: pin.valid_until,
+            },
         }
     }
 
     /// `Ok` when this key holds `role` at `at` (Unix seconds).
     fn authorizes(&self, role: TrustRole, at: i64) -> Result<(), String> {
-        if !self.roles.contains(&role) {
-            return Err(format!(
-                "credential key does not hold the {} role",
-                role.wire_tag()
-            ));
+        match &self.grant {
+            Grant::Pinned {
+                roles,
+                valid_from,
+                valid_until,
+            } => {
+                if !roles.contains(&role) {
+                    return Err(format!(
+                        "credential key does not hold the {} role",
+                        role.wire_tag()
+                    ));
+                }
+                if valid_from.is_some_and(|from| at < from)
+                    || valid_until.is_some_and(|until| at > until)
+                {
+                    return Err("credential key is outside its validity window".to_owned());
+                }
+                Ok(())
+            }
+            Grant::Snapshot(resolver) => {
+                let pubkey = PqPubKey::slh_dsa_sha2_256s(self.public_key);
+                if resolver.issuer_is_active_for(&pubkey, role, at) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "the trust-list snapshot does not grant this credential key the {} \
+                         role at {at} (role, validity window or snapshot freshness)",
+                        role.wire_tag()
+                    ))
+                }
+            }
         }
-        if self.valid_from.is_some_and(|from| at < from)
-            || self.valid_until.is_some_and(|until| at > until)
-        {
-            return Err("credential key is outside its validity window".to_owned());
-        }
-        Ok(())
     }
 
     /// Fresh acceptance (Slice 3 H2): `role` at the claimed time *and* at
@@ -350,7 +448,7 @@ struct ScopedPin {
 
 /// Parse the pin set. Every entry is checked, so one bad entry rejects the
 /// whole configuration rather than silently dropping a key.
-fn parse_pins(config: Option<&str>) -> Result<Vec<TrustedKey>, String> {
+fn parse_pins(config: Option<&str>) -> Result<Vec<CredentialPinForImport>, String> {
     let Some(config) = config.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -400,7 +498,7 @@ fn parse_pins(config: Option<&str>) -> Result<Vec<TrustedKey>, String> {
                     "{TRUSTED_KEYS_ENV}: label {label} is not the key ID of its public key"
                 ));
             }
-            Ok(TrustedKey {
+            Ok(CredentialPinForImport {
                 public_key,
                 roles,
                 valid_from,
@@ -426,51 +524,71 @@ pub(crate) struct CredentialPinForImport {
 /// checked exactly as verification parses it (label = key ID, credential
 /// roles only, window order). A blank value is an empty set.
 pub(crate) fn parse_pins_for_import(config: &str) -> Result<Vec<CredentialPinForImport>, String> {
-    Ok(parse_pins(Some(config))?
-        .into_iter()
-        .map(|key| CredentialPinForImport {
-            public_key: key.public_key,
-            roles: key.roles,
-            valid_from: key.valid_from,
-            valid_until: key.valid_until,
-            cosign_credential_types: key.cosign_credential_types,
-        })
-        .collect())
+    parse_pins(Some(config))
 }
 
-/// Every trusted credential key: this node's own, then the pins. A pin for
-/// this node's own key replaces the unrestricted local entry, so an operator
-/// can narrow it.
-fn trusted_keys(config: Option<&str>) -> Result<Vec<TrustedKey>, String> {
-    let pins = parse_pins(config)?;
-    let mut keys = Vec::with_capacity(pins.len() + 1);
-    if let Some(local) = LOCAL_KEY.get() {
-        if !pins.iter().any(|pin| pin.public_key == *local) {
-            keys.push(TrustedKey::local(*local));
+/// Every candidate credential key. Before genesis: this node's own, then the
+/// pins; a pin for this node's own key replaces the unrestricted local
+/// entry, so an operator can narrow it. After genesis: every key the Active
+/// snapshot lists, each authorized only by the snapshot, and nothing else.
+fn trusted_keys(source: Source<'_>) -> Result<Vec<TrustedKey>, String> {
+    match source.snapshot {
+        None => {
+            let pins = parse_pins(source.pins)?;
+            let mut keys = Vec::with_capacity(pins.len() + 1);
+            if let Some(local) = LOCAL_KEY.get() {
+                if !pins.iter().any(|pin| pin.public_key == *local) {
+                    keys.push(TrustedKey::local(*local));
+                }
+            }
+            keys.extend(pins.into_iter().map(TrustedKey::pinned));
+            Ok(keys)
         }
+        Some(resolver) => Ok(resolver
+            .entry_keys()
+            .filter(|key| key.suite == TRUST_PQ_SUITE)
+            .filter_map(|key| SbtPqPublicKey::try_from(key.public_key.as_slice()).ok())
+            .map(|public_key| TrustedKey {
+                public_key,
+                grant: Grant::Snapshot(Arc::clone(resolver)),
+            })
+            .collect()),
     }
-    keys.extend(pins);
-    Ok(keys)
+}
+
+/// The `cosign_credential_types` the pins list for `public_key`: local
+/// co-signing policy, read from the pins before and after genesis. A key
+/// with no pin lists none.
+#[cfg(any(feature = "federation", test))]
+fn cosign_credential_types(
+    source: Source<'_>,
+    public_key: &SbtPqPublicKey,
+) -> Result<Vec<String>, String> {
+    Ok(parse_pins(source.pins)?
+        .into_iter()
+        .find(|pin| pin.public_key == *public_key)
+        .map(|pin| pin.cosign_credential_types)
+        .unwrap_or_default())
 }
 
 /// Resolve the trusted key named by `key_id` and check it holds `role` at
 /// `at`. The key always comes from configuration, never from the credential.
 fn trusted_key(
-    config: Option<&str>,
+    source: Source<'_>,
     key_id: &[u8; 32],
     role: TrustRole,
     at: i64,
 ) -> Result<SbtPqPublicKey, String> {
-    trusted_entry(config, key_id, role, at).map(|key| key.public_key)
+    trusted_entry(source, key_id, role, at).map(|key| key.public_key)
 }
 
 fn trusted_entry(
-    config: Option<&str>,
+    source: Source<'_>,
     key_id: &[u8; 32],
     role: TrustRole,
     at: i64,
 ) -> Result<TrustedKey, String> {
-    let key = trusted_keys(config)?
+    let key = trusted_keys(source)?
         .into_iter()
         .find(|key| sbt_pq::sbt_pq_key_id(&key.public_key) == *key_id)
         .ok_or_else(|| "no trusted SLH-DSA key has this credential's key ID".to_owned())?;
@@ -482,13 +600,13 @@ fn trusted_entry(
 /// window must cover the claimed time and now, and the claimed time must
 /// not be future-dated.
 fn trusted_entry_fresh(
-    config: Option<&str>,
+    source: Source<'_>,
     key_id: &[u8; 32],
     role: TrustRole,
     claimed_unix: i64,
     now_unix: i64,
 ) -> Result<TrustedKey, String> {
-    let key = trusted_keys(config)?
+    let key = trusted_keys(source)?
         .into_iter()
         .find(|key| sbt_pq::sbt_pq_key_id(&key.public_key) == *key_id)
         .ok_or_else(|| "no trusted SLH-DSA key has this credential's key ID".to_owned())?;
@@ -511,8 +629,8 @@ pub(crate) fn may_request_cosign(
     issued_at_unix: i64,
     now_unix: i64,
 ) -> Result<(), String> {
-    may_request_cosign_with_config(
-        pin_config()?.as_deref(),
+    may_request_cosign_with_source(
+        TrustConfig::load()?.source(),
         requester_approval,
         credential_type,
         issued_at_unix,
@@ -521,8 +639,8 @@ pub(crate) fn may_request_cosign(
 }
 
 #[cfg(any(feature = "federation", test))]
-fn may_request_cosign_with_config(
-    config: Option<&str>,
+fn may_request_cosign_with_source(
+    source: Source<'_>,
     requester_approval: &CredentialPqWire,
     credential_type: &str,
     issued_at_unix: i64,
@@ -537,15 +655,14 @@ fn may_request_cosign_with_config(
     }
     let signed = requester_approval.decode()?;
     let key = trusted_entry_fresh(
-        config,
+        source,
         &signed.key_id,
         TrustRole::CredentialAuthority,
         issued_at_unix,
         now_unix,
     )
     .map_err(|e| format!("requester is not trusted: {e}"))?;
-    if !key
-        .cosign_credential_types
+    if !cosign_credential_types(source, &key.public_key)?
         .iter()
         .any(|allowed| allowed == credential_type)
     {
@@ -579,8 +696,9 @@ pub(crate) fn verify(
     statement: Statement,
     wire: Option<&CredentialPqWire>,
 ) -> bool {
-    match verify_with_config(
-        pin_config().as_ref().map(Option::as_deref),
+    let config = TrustConfig::load();
+    match verify_with_source(
+        config.as_ref().map(TrustConfig::source),
         commit_id_hex,
         statement,
         wire,
@@ -597,14 +715,8 @@ pub(crate) fn verify(
 /// (ADR-0052 epoch signer). Key comes from configuration/local key, never
 /// from the epoch row.
 pub(crate) fn trusted_public_key(key_id: &[u8; 32], at: i64) -> Option<SbtPqPublicKey> {
-    let config = pin_config().ok()?;
-    trusted_key(
-        config.as_deref(),
-        key_id,
-        TrustRole::RevocationAuthority,
-        at,
-    )
-    .ok()
+    let config = TrustConfig::load().ok()?;
+    trusted_key(config.source(), key_id, TrustRole::RevocationAuthority, at).ok()
 }
 
 /// Whether the issuer signature's key ID names a key trusted for
@@ -614,9 +726,9 @@ pub(crate) fn key_trusted_to_issue(wire: Option<&CredentialPqWire>, issued_at_un
     let Some(signed) = wire.and_then(|wire| wire.decode().ok()) else {
         return false;
     };
-    pin_config().is_ok_and(|config| {
+    TrustConfig::load().is_ok_and(|config| {
         trusted_key(
-            config.as_deref(),
+            config.source(),
             &signed.key_id,
             TrustRole::CredentialAuthority,
             issued_at_unix,
@@ -638,13 +750,13 @@ pub(crate) fn verify_fresh_issue(
     wire: Option<&CredentialPqWire>,
 ) -> bool {
     let result = (|| -> Result<(), String> {
-        let config = pin_config()?;
+        let config = TrustConfig::load()?;
         let signed = wire
             .ok_or("credential has no SLH-DSA signature")?
             .decode()?;
         let commit_id = decode_hex::<32>(commit_id_hex, "credential commit_id")?;
         let key = trusted_entry_fresh(
-            config.as_deref(),
+            config.source(),
             &signed.key_id,
             TrustRole::CredentialAuthority,
             issued_at_unix,
@@ -670,9 +782,9 @@ pub(crate) fn key_window_covers_now(wire: Option<&CredentialPqWire>, now_unix: i
     let Some(signed) = wire.and_then(|wire| wire.decode().ok()) else {
         return false;
     };
-    pin_config().is_ok_and(|config| {
+    TrustConfig::load().is_ok_and(|config| {
         trusted_key(
-            config.as_deref(),
+            config.source(),
             &signed.key_id,
             TrustRole::CredentialAuthority,
             now_unix,
@@ -681,13 +793,13 @@ pub(crate) fn key_window_covers_now(wire: Option<&CredentialPqWire>, now_unix: i
     })
 }
 
-fn verify_with_config(
-    config: Result<Option<&str>, &String>,
+fn verify_with_source(
+    source: Result<Source<'_>, &String>,
     commit_id_hex: &str,
     statement: Statement,
     wire: Option<&CredentialPqWire>,
 ) -> Result<(), String> {
-    let config = config.map_err(Clone::clone)?;
+    let source = source.map_err(Clone::clone)?;
     let signed = wire
         .ok_or("credential has no SLH-DSA signature")?
         .decode()?;
@@ -698,7 +810,7 @@ fn verify_with_config(
             policy,
         } => {
             let key = trusted_key(
-                config,
+                source,
                 &signed.key_id,
                 TrustRole::CredentialAuthority,
                 issued_at_unix,
@@ -710,7 +822,7 @@ fn verify_with_config(
             policy,
         } => {
             let key = trusted_key(
-                config,
+                source,
                 &signed.key_id,
                 TrustRole::RevocationAuthority,
                 revoked_at_unix,
@@ -724,16 +836,17 @@ fn verify_with_config(
 // ── OLY:SBT:QUORUM:V3 (ADR-0048 Quorum approvals) ─────────────────────────
 
 /// The roster for a new quorum credential: every key trusted for
-/// `FederationAuthority` now, this node's own included, sorted and deduped.
+/// `FederationAuthority` now, sorted and deduped. Before genesis this node's
+/// own key is included; after genesis only if the snapshot grants it.
 pub(crate) fn federation_roster(now: i64) -> Result<Vec<SbtPqPublicKey>, String> {
-    federation_roster_with_config(pin_config()?.as_deref(), now)
+    federation_roster_with_source(TrustConfig::load()?.source(), now)
 }
 
-fn federation_roster_with_config(
-    config: Option<&str>,
+fn federation_roster_with_source(
+    source: Source<'_>,
     now: i64,
 ) -> Result<Vec<SbtPqPublicKey>, String> {
-    let mut roster: Vec<SbtPqPublicKey> = trusted_keys(config)?
+    let mut roster: Vec<SbtPqPublicKey> = trusted_keys(source)?
         .into_iter()
         .filter(|key| key.authorizes(TrustRole::FederationAuthority, now).is_ok())
         .map(|key| key.public_key)
@@ -803,7 +916,7 @@ pub(crate) fn approval_verifies(
     }
     // A single-approval collection check, not a credential verdict: the
     // unanchored count is the right surface here. Acceptance goes through
-    // verify_quorum_v3_with_config below, which requires the anchor.
+    // verify_quorum_v3_with_source below, which requires the anchor.
     match sbt_pq::count_sbt_quorum_v3_approvals_unanchored(commit_id, threshold, roster, &[signed])
     {
         Ok(count) if count.valid_approvals == 1 => Ok(()),
@@ -894,9 +1007,9 @@ fn verify_quorum_v3_at(
     approvals: Option<&serde_json::Value>,
     fresh_now_unix: Option<i64>,
 ) -> QuorumV3Status {
-    let config = pin_config();
-    let config = match &config {
-        Ok(config) => config.as_deref(),
+    let config = TrustConfig::load();
+    let source = match &config {
+        Ok(config) => config.source(),
         Err(e) => {
             tracing::debug!("credential quorum: {e}");
             return QuorumV3Status {
@@ -909,8 +1022,8 @@ fn verify_quorum_v3_at(
             };
         }
     };
-    verify_quorum_v3_with_config(
-        config,
+    verify_quorum_v3_with_source(
+        source,
         commit_id_hex,
         issued_at_unix,
         threshold,
@@ -920,8 +1033,8 @@ fn verify_quorum_v3_at(
     )
 }
 
-fn verify_quorum_v3_with_config(
-    config: Option<&str>,
+fn verify_quorum_v3_with_source(
+    source: Source<'_>,
     commit_id_hex: &str,
     issued_at_unix: i64,
     threshold: i32,
@@ -955,9 +1068,9 @@ fn verify_quorum_v3_with_config(
     }
     // The trusted-issuer set: every key holding CredentialAuthority at
     // issuance — and, for fresh acceptance, now as well (Slice 3 H2) —
-    // resolved from configuration, never from the row. A pin
-    // configuration that does not parse trusts nobody.
-    let trusted_issuers: Vec<SbtPqPublicKey> = trusted_keys(config)
+    // resolved from the trust source, never from the row. A pin
+    // configuration that does not parse, or a stale snapshot, trusts nobody.
+    let trusted_issuers: Vec<SbtPqPublicKey> = trusted_keys(source)
         .map(|keys| {
             keys.into_iter()
                 .filter(|key| match fresh_now_unix {
@@ -1092,7 +1205,12 @@ mod tests {
         statement: Statement,
         wire: Option<&CredentialPqWire>,
     ) -> Result<(), String> {
-        verify_with_config(Ok(config), &hex::encode(COMMIT_ID), statement, wire)
+        verify_with_source(
+            Ok(Source::pins(config)),
+            &hex::encode(COMMIT_ID),
+            statement,
+            wire,
+        )
     }
 
     #[test]
@@ -1139,7 +1257,7 @@ mod tests {
         let (_, issued, _) = fixture();
         let err = String::from("must be valid UTF-8");
         let unreadable =
-            verify_with_config(Err(&err), &hex::encode(COMMIT_ID), issue(), Some(issued))
+            verify_with_source(Err(&err), &hex::encode(COMMIT_ID), issue(), Some(issued))
                 .unwrap_err();
         assert_eq!(unreadable, err);
     }
@@ -1196,16 +1314,16 @@ mod tests {
             )
         };
         let press = pin(r#""press_credential""#);
-        may_request_cosign_with_config(
-            Some(&press),
+        may_request_cosign_with_source(
+            Source::pins(Some(&press)),
             remote_issued,
             "press_credential",
             ISSUED_AT,
             ISSUED_AT,
         )
         .unwrap();
-        let err = may_request_cosign_with_config(
-            Some(&press),
+        let err = may_request_cosign_with_source(
+            Source::pins(Some(&press)),
             remote_issued,
             "authority_sbt",
             ISSUED_AT,
@@ -1218,8 +1336,8 @@ mod tests {
         );
         // A bare pin trusts the key but lists no types.
         let bare = format!(r#"{{"{}":"{}"}}"#, key_id_hex(remote), hex::encode(remote));
-        let err = may_request_cosign_with_config(
-            Some(&bare),
+        let err = may_request_cosign_with_source(
+            Source::pins(Some(&bare)),
             remote_issued,
             "press_credential",
             ISSUED_AT,
@@ -1228,8 +1346,8 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("not authorised to co-sign"), "{err}");
         // An unpinned key is not trusted at all.
-        let err = may_request_cosign_with_config(
-            None,
+        let err = may_request_cosign_with_source(
+            Source::pins(None),
             remote_issued,
             "press_credential",
             ISSUED_AT,
@@ -1249,8 +1367,13 @@ mod tests {
         }
         let flipped = check(None, issue(), Some(&tampered)).unwrap_err();
         assert!(flipped.contains("verification failed"), "{flipped}");
-        let wrong_commit =
-            verify_with_config(Ok(None), &hex::encode([8; 32]), issue(), Some(issued)).unwrap_err();
+        let wrong_commit = verify_with_source(
+            Ok(Source::pins(None)),
+            &hex::encode([8; 32]),
+            issue(),
+            Some(issued),
+        )
+        .unwrap_err();
         assert!(
             wrong_commit.contains("verification failed"),
             "{wrong_commit}"
@@ -1284,8 +1407,8 @@ mod tests {
         roster: &[SbtPqPublicKey],
         approvals: &[&CredentialPqWire],
     ) -> QuorumV3Status {
-        verify_quorum_v3_with_config(
-            None,
+        verify_quorum_v3_with_source(
+            Source::pins(None),
             &hex::encode(COMMIT_ID),
             ISSUED_AT,
             threshold,
@@ -1328,8 +1451,8 @@ mod tests {
         assert_eq!(lowered.rejection, Some(V3_OUT_OF_BOUNDS));
 
         // Missing columns.
-        let missing = verify_quorum_v3_with_config(
-            None,
+        let missing = verify_quorum_v3_with_source(
+            Source::pins(None),
             &hex::encode(COMMIT_ID),
             ISSUED_AT,
             2,
@@ -1351,8 +1474,8 @@ mod tests {
             key_id_hex(&local),
             hex::encode(local)
         );
-        let status = verify_quorum_v3_with_config(
-            Some(&pins),
+        let status = verify_quorum_v3_with_source(
+            Source::pins(Some(&pins)),
             &hex::encode(COMMIT_ID),
             ISSUED_AT,
             2,
@@ -1384,7 +1507,7 @@ mod tests {
         // co-signing both refuse, each naming why.
         let signed = remote_issued.decode().unwrap();
         let err = trusted_entry_fresh(
-            Some(&pin),
+            Source::pins(Some(&pin)),
             &signed.key_id,
             TrustRole::CredentialAuthority,
             ISSUED_AT,
@@ -1392,8 +1515,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("does not cover now"), "{err}");
-        let err = may_request_cosign_with_config(
-            Some(&pin),
+        let err = may_request_cosign_with_source(
+            Source::pins(Some(&pin)),
             remote_issued,
             "press_credential",
             ISSUED_AT,
@@ -1414,7 +1537,7 @@ mod tests {
         let signed = remote_issued.decode().unwrap();
         // Within skew: fresh acceptance passes.
         trusted_entry_fresh(
-            Some(&pin),
+            Source::pins(Some(&pin)),
             &signed.key_id,
             TrustRole::CredentialAuthority,
             ISSUED_AT,
@@ -1423,7 +1546,7 @@ mod tests {
         .unwrap();
         // Beyond skew: future-dated, refused by name.
         let err = trusted_entry_fresh(
-            Some(&pin),
+            Source::pins(Some(&pin)),
             &signed.key_id,
             TrustRole::CredentialAuthority,
             ISSUED_AT,
@@ -1433,8 +1556,8 @@ mod tests {
         assert!(err.contains("in the future"), "{err}");
         // Quorum fresh acceptance refuses a future issued_at outright.
         let (roster, issuer, peer) = quorum_fixture();
-        let status = verify_quorum_v3_with_config(
-            None,
+        let status = verify_quorum_v3_with_source(
+            Source::pins(None),
             &hex::encode(COMMIT_ID),
             ISSUED_AT,
             2,
@@ -1531,8 +1654,8 @@ mod tests {
         let approvals = serde_json::to_value([issuer, peer]).unwrap();
         let roster_json = roster_to_json(roster);
         // Historical: anchored at claimed time.
-        let historical = verify_quorum_v3_with_config(
-            Some(&pins),
+        let historical = verify_quorum_v3_with_source(
+            Source::pins(Some(&pins)),
             &hex::encode(COMMIT_ID),
             ISSUED_AT,
             2,
@@ -1542,8 +1665,8 @@ mod tests {
         );
         assert!(historical.accepts(), "{historical:?}");
         // Fresh: approvals still count, nothing anchors — refused.
-        let fresh = verify_quorum_v3_with_config(
-            Some(&pins),
+        let fresh = verify_quorum_v3_with_source(
+            Source::pins(Some(&pins)),
             &hex::encode(COMMIT_ID),
             ISSUED_AT,
             2,
@@ -1560,7 +1683,7 @@ mod tests {
         let (local, _, _) = fixture();
         let (remote, _) = remote_fixture();
         assert_eq!(
-            federation_roster_with_config(None, 0).unwrap(),
+            federation_roster_with_source(Source::pins(None), 0).unwrap(),
             vec![*local]
         );
         let pins = format!(
@@ -1571,12 +1694,12 @@ mod tests {
         let mut both = vec![*local, *remote];
         both.sort();
         assert_eq!(
-            federation_roster_with_config(Some(&pins), 100).unwrap(),
+            federation_roster_with_source(Source::pins(Some(&pins)), 100).unwrap(),
             both
         );
         // Past its window the peer drops off the roster.
         assert_eq!(
-            federation_roster_with_config(Some(&pins), 101).unwrap(),
+            federation_roster_with_source(Source::pins(Some(&pins)), 101).unwrap(),
             vec![*local]
         );
     }
@@ -1616,5 +1739,211 @@ mod tests {
             approval_verifies(&COMMIT_ID, 2, roster, &garbled),
             Err("approval is not a well-formed SLH-DSA signature")
         );
+    }
+
+    // ── After genesis: the Active snapshot is the only trust source ──────
+
+    /// A resolver over a snapshot whose credential roles are all active,
+    /// listing `entries` as (key, roles, valid_from, valid_until), with the
+    /// wall clock fixed at `now`. Lifetime [0, 1_000).
+    fn snapshot_resolver(
+        entries: &[(SbtPqPublicKey, &[TrustRole], i64, i64)],
+        now: i64,
+    ) -> Arc<SnapshotTrustResolver> {
+        use olympus_crypto::trust_list::{
+            snapshot_digest_v2, TrustListSnapshotV2, TrustedIssuerEntry,
+            TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+        let snapshot = TrustListSnapshotV2 {
+            format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+            sequence: 1,
+            issued_at: 0,
+            expires_at: 1_000,
+            activation_at: 0,
+            previous_snapshot_digest: None,
+            active_roles: BTreeSet::from(CREDENTIAL_ROLES),
+            entries: entries
+                .iter()
+                .map(|(key, roles, valid_from, valid_until)| TrustedIssuerEntry {
+                    pubkey: PqPubKey::slh_dsa_sha2_256s(*key),
+                    roles: roles.iter().copied().collect(),
+                    valid_from: *valid_from,
+                    valid_until: *valid_until,
+                })
+                .collect(),
+            rotation_policies: BTreeMap::new(),
+            recovery_keys: BTreeMap::new(),
+        };
+        let digest = snapshot_digest_v2(&snapshot);
+        Arc::new(SnapshotTrustResolver::with_clock(
+            snapshot,
+            digest,
+            crate::trust::TrustFreshnessConfig {
+                max_age: crate::trust::FreshnessLimit::Unset,
+                max_lifetime: crate::trust::FreshnessLimit::Unset,
+            },
+            Arc::new(move || now),
+        ))
+    }
+
+    fn after_genesis<'a>(
+        pins: Option<&'a str>,
+        resolver: &'a Arc<SnapshotTrustResolver>,
+    ) -> Source<'a> {
+        Source {
+            pins,
+            snapshot: Some(resolver),
+        }
+    }
+
+    fn check_after_genesis(
+        pins: Option<&str>,
+        resolver: &Arc<SnapshotTrustResolver>,
+        statement: Statement,
+        wire: &CredentialPqWire,
+    ) -> Result<(), String> {
+        verify_with_source(
+            Ok(after_genesis(pins, resolver)),
+            &hex::encode(COMMIT_ID),
+            statement,
+            Some(wire),
+        )
+    }
+
+    #[test]
+    fn after_genesis_pins_and_the_own_key_add_no_trust() {
+        let (local, issued, _) = fixture();
+        let (remote, remote_issued) = remote_fixture();
+        let bare =
+            |key: &SbtPqPublicKey| format!(r#"{{"{}":"{}"}}"#, key_id_hex(key), hex::encode(key));
+        // The snapshot lists only another key.
+        let resolver = snapshot_resolver(&[([9; 64], &CREDENTIAL_ROLES, 0, 1_000)], 60);
+
+        // This node's own key: trusted before genesis without a pin ...
+        check(None, issue(), Some(issued)).unwrap();
+        // ... and not after, pinned or not.
+        let err = check_after_genesis(None, &resolver, issue(), issued).unwrap_err();
+        assert!(err.contains("no trusted SLH-DSA key"), "{err}");
+        let err = check_after_genesis(Some(&bare(local)), &resolver, issue(), issued).unwrap_err();
+        assert!(err.contains("no trusted SLH-DSA key"), "{err}");
+
+        // A pinned remote key: trusted before genesis, not after.
+        check(Some(&bare(remote)), issue(), Some(remote_issued)).unwrap();
+        let err = check_after_genesis(Some(&bare(remote)), &resolver, issue(), remote_issued)
+            .unwrap_err();
+        assert!(err.contains("no trusted SLH-DSA key"), "{err}");
+
+        // Listed by the snapshot, the own key verifies again.
+        let listed =
+            snapshot_resolver(&[(*local, &[TrustRole::CredentialAuthority], 0, 1_000)], 60);
+        check_after_genesis(None, &listed, issue(), issued).unwrap();
+    }
+
+    #[test]
+    fn after_genesis_the_snapshot_decides_role_window_and_freshness() {
+        let (local, issued, revoked) = fixture();
+        let issuer_only =
+            snapshot_resolver(&[(*local, &[TrustRole::CredentialAuthority], 0, 1_000)], 60);
+        check_after_genesis(None, &issuer_only, issue(), issued).unwrap();
+        // A bare pin would grant every role; the snapshot grants only one.
+        let err = check_after_genesis(None, &issuer_only, revoke_at(99), revoked).unwrap_err();
+        assert!(err.contains("does not grant"), "{err}");
+
+        // The window ends before its `valid_until` (exclusive, as the
+        // snapshot defines it): revoked at 99 needs a window past 99.
+        let revoker = |valid_until| {
+            snapshot_resolver(
+                &[(*local, &[TrustRole::RevocationAuthority], 0, valid_until)],
+                60,
+            )
+        };
+        check_after_genesis(None, &revoker(100), revoke_at(99), revoked).unwrap();
+        let err = check_after_genesis(None, &revoker(99), revoke_at(99), revoked).unwrap_err();
+        assert!(err.contains("does not grant"), "{err}");
+
+        // An expired snapshot trusts nobody, and never falls back to pins.
+        let pinned = format!(r#"{{"{}":"{}"}}"#, key_id_hex(local), hex::encode(local));
+        let expired = snapshot_resolver(
+            &[(*local, &[TrustRole::CredentialAuthority], 0, 1_000)],
+            1_000,
+        );
+        let err = check_after_genesis(Some(&pinned), &expired, issue(), issued).unwrap_err();
+        assert!(err.contains("does not grant"), "{err}");
+    }
+
+    #[test]
+    fn after_genesis_cosign_needs_the_snapshot_grant_and_a_pinned_type() {
+        fixture();
+        let (remote, remote_issued) = remote_fixture();
+        let press = format!(
+            r#"{{"{}":{{"public_key":"{}","roles":["credential_authority"],"cosign_credential_types":["press_credential"]}}}}"#,
+            key_id_hex(remote),
+            hex::encode(remote)
+        );
+        let granted = snapshot_resolver(
+            &[(*remote, &[TrustRole::CredentialAuthority], 0, 1_000)],
+            ISSUED_AT,
+        );
+        let cosign = |pins: Option<&str>, resolver| {
+            may_request_cosign_with_source(
+                after_genesis(pins, resolver),
+                remote_issued,
+                "press_credential",
+                ISSUED_AT,
+                ISSUED_AT,
+            )
+        };
+        cosign(Some(&press), &granted).unwrap();
+        // The type list is still the pin's: no pin, no co-signing.
+        let err = cosign(None, &granted).unwrap_err();
+        assert!(err.contains("not authorised to co-sign"), "{err}");
+        // The pin alone no longer makes the requester trusted.
+        let absent = snapshot_resolver(&[], ISSUED_AT);
+        let err = cosign(Some(&press), &absent).unwrap_err();
+        assert!(err.contains("requester is not trusted"), "{err}");
+    }
+
+    #[test]
+    fn after_genesis_the_federation_roster_is_the_snapshots() {
+        let (local, _, _) = fixture();
+        let member = [9; 64];
+        let resolver = snapshot_resolver(
+            &[
+                (*local, &[TrustRole::CredentialAuthority], 0, 1_000),
+                (member, &[TrustRole::FederationAuthority], 0, 1_000),
+            ],
+            60,
+        );
+        // Before genesis the own key is a roster member; after, only the
+        // snapshot's FederationAuthority keys are.
+        assert_eq!(
+            federation_roster_with_source(Source::pins(None), 60).unwrap(),
+            vec![*local]
+        );
+        assert_eq!(
+            federation_roster_with_source(after_genesis(None, &resolver), 60).unwrap(),
+            vec![member]
+        );
+    }
+
+    #[test]
+    fn a_loaded_snapshot_becomes_the_source() {
+        let resolver = snapshot_resolver(&[], 60);
+        let before = TrustConfig {
+            pins: Some("{}".to_owned()),
+            snapshot: None,
+        };
+        assert!(before.source().snapshot.is_none());
+        assert_eq!(before.source().pins, Some("{}"));
+        let after = TrustConfig {
+            pins: Some("{}".to_owned()),
+            snapshot: Some(Arc::clone(&resolver)),
+        };
+        assert!(after
+            .source()
+            .snapshot
+            .is_some_and(|active| Arc::ptr_eq(active, &resolver)));
+        assert_eq!(after.source().pins, Some("{}"));
     }
 }
