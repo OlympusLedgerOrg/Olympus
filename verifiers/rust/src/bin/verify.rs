@@ -156,7 +156,7 @@ struct CheckpointHistoryArgs {
 }
 
 fn parse_position(text: &str) -> Result<Position, String> {
-    Position::parse(text).ok_or_else(|| "expected <shard>:<size>:<64 lowercase hex root>".into())
+    Position::parse(text).map_err(str::to_owned)
 }
 
 #[derive(Parser)]

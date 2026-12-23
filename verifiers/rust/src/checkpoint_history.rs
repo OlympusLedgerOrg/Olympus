@@ -32,11 +32,17 @@ pub struct Position {
 impl Position {
     /// A shard name may hold colons itself, so the size and root split off from
     /// the right.
-    pub fn parse(text: &str) -> Option<Self> {
-        let (rest, _root) = text.rsplit_once(':')?;
-        let (shard, _size) = rest.rsplit_once(':')?;
-        let pin = parse_anchor_pin(text.get(shard.len() + 1..)?)?;
-        (!shard.is_empty()).then(|| Self {
+    pub fn parse(text: &str) -> Result<Self, &'static str> {
+        let (shard, _size) = text
+            .rsplit_once(':')
+            .and_then(|(rest, _root)| rest.rsplit_once(':'))
+            .ok_or("expected <shard>:<size>:<root>")?;
+        if shard.is_empty() {
+            return Err("the shard is empty");
+        }
+        let pin = parse_anchor_pin(&text[shard.len() + 1..])
+            .ok_or("the size is not a plain decimal, or the root is not 64 lowercase hex")?;
+        Ok(Self {
             shard: shard.to_owned(),
             size: pin.size,
             root: pin.root,

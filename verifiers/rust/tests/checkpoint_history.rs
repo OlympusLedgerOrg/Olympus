@@ -222,12 +222,14 @@ fn a_position_splits_from_the_right() {
     let root = "ab".repeat(32);
     let position = Position::parse(&format!("org:files:7:{root}")).unwrap();
     assert_eq!((position.shard.as_str(), position.size), ("org:files", 7));
-    for bad in [
-        format!("7:{root}"),
-        format!(":7:{root}"),
-        format!("files:07:{root}"),
+    let malformed = "the size is not a plain decimal, or the root is not 64 lowercase hex";
+    for (bad, reason) in [
+        (format!("7:{root}"), "expected <shard>:<size>:<root>"),
+        (format!(":7:{root}"), "the shard is empty"),
+        (format!("files:07:{root}"), malformed),
+        (format!("files:7:{}", root.to_uppercase()), malformed),
     ] {
-        assert_eq!(Position::parse(&bad), None, "{bad}");
+        assert_eq!(Position::parse(&bad), Err(reason), "{bad}");
     }
 }
 
