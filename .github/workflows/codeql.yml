@@ -18,7 +18,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/ci-optional-scope.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   analyze:
+    needs: scope
+    if: >-
+      always() && (
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule' ||
+        github.event_name == 'push' ||
+        (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files >= 3000)) ||
+        needs.scope.result != 'success' ||
+        needs.scope.outputs.codeql != 'false'
+      )
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
     permissions:
