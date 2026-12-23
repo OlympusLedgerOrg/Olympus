@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 
 use super::ots_format::{OtsParseError, MAX_RECEIPT_BYTES};
 
-const MAX_DEPTH: usize = 64;
+/// Operations allowed on one path, the same limit as the OpenTimestamps
+/// reference client. A real path goes through a calendar's tree, a Bitcoin
+/// transaction and its block's Merkle tree, which takes 70 to 90 of them.
+const MAX_DEPTH: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 4096;
 /// Total size of the messages one receipt may expand to. Every step keeps its
 /// own copy of the message, so a 64 KiB receipt could otherwise expand to more
@@ -578,7 +581,7 @@ mod tests {
             out
         };
         assert!(parse_tree(&one, &[0; 32]).is_ok(), "control: one chain");
-        for _ in 0..400 {
+        for _ in 0..8 {
             receipt.push(0xff);
             chain(&mut receipt);
         }
@@ -615,6 +618,94 @@ mod tests {
         assert!(matches!(
             merge_calendar_upgrade(&pending, &initial, url, &pending),
             Err(OtsParseError::MissingBitcoinAttestation) | Err(OtsParseError::UrlNotFound { .. })
+        ));
+    }
+
+    /// Receipts of the first two checkpoints in the public
+    /// `OlympusLedgerOrg/olympus-checkpoints` archive, exactly as published:
+    /// (detached proof, calendar whose upgrade it holds, height, Merkle root).
+    const ARCHIVED: [(&str, &str, u64, &str); 2] = [
+        (
+            include_str!("test_fixtures/ots_archived_checkpoint_1.hex"),
+            "https://btc.calendar.catallaxy.com",
+            980_847,
+            "1be6bb274dfaa7f6e5f64370cd976889cb4d4b40407431a663bce504346440f9",
+        ),
+        (
+            include_str!("test_fixtures/ots_archived_checkpoint_2.hex"),
+            "https://alice.btc.calendar.opentimestamps.org",
+            980_866,
+            "d6a1da8440840068b03f248e4755b86983ccda581957d7c32a04f6583c160764",
+        ),
+    ];
+
+    /// Splits a detached proof into the digest it stamps and the bare
+    /// Timestamp tree, which is the form the node stores.
+    fn archived(hex_text: &str) -> ([u8; 32], Vec<u8>) {
+        let compact: String = hex_text.split_ascii_whitespace().collect();
+        let bytes = hex::decode(compact).unwrap();
+        // 31 magic bytes, version 1, the SHA-256 tag, then the digest.
+        assert_eq!(bytes[31..33], [0x01, 0x08]);
+        (bytes[33..65].try_into().unwrap(), bytes[65..].to_vec())
+    }
+
+    /// Undoes an upgrade: takes everything but attestations off the node that is
+    /// pending at `url`, which is what the calendar's response had added.
+    fn take_upgrade(node: &mut Timestamp, url: &[u8]) -> Option<Timestamp> {
+        let pending_here = node.items.iter().any(|item| {
+            matches!(item, Item::Attestation { tag, payload }
+                if *tag == PENDING_TAG && pending_url(payload).unwrap() == url)
+        });
+        if pending_here {
+            let (attestations, items) = std::mem::take(&mut node.items)
+                .into_iter()
+                .partition(|item| matches!(item, Item::Attestation { .. }));
+            node.items = attestations;
+            let msg = node.msg.clone();
+            return Some(Timestamp { msg, items });
+        }
+        node.items.iter_mut().find_map(|item| match item {
+            Item::Operation { child, .. } => take_upgrade(child, url),
+            Item::Attestation { .. } => None,
+        })
+    }
+
+    #[test]
+    fn real_bitcoin_receipts_parse_and_upgrade() {
+        for (hex_text, url, height, merkle_root) in ARCHIVED {
+            let (digest, receipt) = archived(hex_text);
+            let expected = BitcoinAttestation {
+                block_height: height,
+                merkle_root: hex::decode(merkle_root).unwrap().try_into().unwrap(),
+            };
+            let found = require_bitcoin_after(&receipt, &digest, &digest).unwrap();
+            assert_eq!(found, expected);
+
+            // The same receipt as the upgrade cron meets it: a pending receipt
+            // and, later, the calendar's answer.
+            let mut tree = parse_tree(&receipt, &digest).unwrap();
+            let upgrade = take_upgrade(&mut tree, url.as_bytes()).unwrap();
+            let (mut pending, mut response) = (Vec::new(), Vec::new());
+            serialize_timestamp(&tree, &mut pending).unwrap();
+            serialize_timestamp(&upgrade, &mut response).unwrap();
+            let (_, merged) = merge_calendar_upgrade(&pending, &digest, url, &response).unwrap();
+            assert_eq!(merged, expected);
+        }
+    }
+
+    #[test]
+    fn a_receipt_past_the_depth_limit_is_refused() {
+        let chain = |steps: usize| {
+            let mut out = [0xf0, 0x00].repeat(steps);
+            out.push(0x00);
+            out.extend_from_slice(&BITCOIN_TAG);
+            out.extend_from_slice(&[0x01, 0x01]);
+            out
+        };
+        assert!(parse_tree(&chain(MAX_DEPTH), &[0; 32]).is_ok());
+        assert!(matches!(
+            parse_tree(&chain(MAX_DEPTH + 1), &[0; 32]),
+            Err(OtsParseError::DepthExceeded { max: MAX_DEPTH, .. })
         ));
     }
 }
