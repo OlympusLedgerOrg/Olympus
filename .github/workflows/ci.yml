@@ -11,8 +11,10 @@ on:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Each main push has its own diff. Never cancel an earlier scoped run
+  # because a later, unrelated merge may not select its tests.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 # CI-only, not a behaviour change: `line-tables-only` debuginfo keeps file:line
 # in panic backtraces but shrinks dev/test builds (pg-embed-local's test build:
@@ -54,7 +56,7 @@ jobs:
       tooling: ${{ steps.filter.outputs.tooling }}
       # A manual dispatch is an explicit request for the complete suite, even
       # when the most recent commit touched only docs.
-      ci: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ci == 'true' }}
+      ci: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files >= 3000))) && 'true' || steps.filter.outputs.ci }}
     steps:
       # The one checkout in this file that deliberately keeps its credentials.
       # Every other job strips them because it builds or runs PR-controlled
@@ -67,6 +69,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
+          predicate-quantifier: some-with-excludes
           filters: |
             rust-app:
               - 'src-tauri/**'
@@ -91,9 +94,25 @@ jobs:
               # or wrappers should fail CI before contributors hit them.
               - '.githooks/**'
               - 'scripts/**'
+              # Standalone gate/metadata tests run through tooling:check;
+              # they do not build the desktop or exercise a Rust entry point.
+              - '!scripts/check_adr_index.mjs'
+              - '!scripts/check-pr-scope.test.mjs'
+              - '!scripts/check-gate-integrity.test.mjs'
+              - '!scripts/check-merge-group-scope.test.mjs'
+              - '!scripts/check-ci-path-filters.test.mjs'
+              # The desktop's producer/verifier round trip uses the offline
+              # verifier as a dev path dependency (src-tauri/Cargo.toml).
+              - 'verifiers/rust/Cargo.toml'
+              - 'verifiers/rust/src/**'
+              - '!verifiers/rust/src/bin/**'
+              - 'proofs/zkvm/canonicalization/**'
+              - 'rust-toolchain.toml'
             rust-verifier:
               - 'verifiers/rust/**'
               - 'verifiers/test_vectors/**'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
             rust-cli:
               - 'clients/cli/**'
               - 'crates/olympus-manifest/**'
@@ -163,6 +182,7 @@ jobs:
               - '**/*.yml'
             frontend:
               - 'app/public-ui/**'
+              - 'verifiers/test_vectors/**'
               - '.pnpmfile.cjs'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'

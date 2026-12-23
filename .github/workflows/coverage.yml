@@ -8,28 +8,12 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    # Skip the ~10-minute rust coverage rebuild on commits that touch
-    # only docs / licenses / top-level metadata. `paths-ignore` is the
-    # safe form: if ANY changed path falls outside the ignore set the
-    # workflow still runs, so a mixed code+docs commit isn't skipped.
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "LICENSE*"
-      - ".gitignore"
-      - ".editorconfig"
   pull_request:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "LICENSE*"
-      - ".gitignore"
-      - ".editorconfig"
 
 concurrency:
-  group: coverage-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: coverage-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # CI-only: `line-tables-only` debuginfo keeps file:line in panic backtraces
 # while shrinking dev/test builds and their rust-cache entries (rationale at
@@ -56,15 +40,25 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
+          predicate-quantifier: some-with-excludes
           filters: |
             rust:
               - 'Cargo.toml'
               - 'Cargo.lock'
-              - '**/Cargo.toml'
-              - '**/Cargo.lock'
               - 'src-tauri/**'
               - 'crates/**'
               - 'proofs/**'
+              - 'pg-embed-local/**'
+              - 'migrations/**'
+              - 'verifiers/rust/src/**'
+              - '!verifiers/rust/src/bin/**'
+              - 'verifiers/rust/Cargo.toml'
+              - 'context.json'
+              - 'verifiers/test_vectors/**'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.config/nextest.toml'
+              - '.github/actions/**'
               - '.github/workflows/coverage.yml'
             frontend:
               - '.pnpmfile.cjs'
@@ -72,12 +66,20 @@ jobs:
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
               - 'app/public-ui/**'
+              - 'verifiers/test_vectors/**'
+              - '.github/actions/**'
               - '.github/workflows/coverage.yml'
 
   rust-coverage:
     name: rust coverage (workspace)
     needs: changes
-    if: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true' }}
+    if: >-
+      always() && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files >= 3000)) ||
+        needs.changes.result != 'success' ||
+        needs.changes.outputs.rust != 'false'
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -270,7 +272,13 @@ jobs:
   frontend-coverage:
     name: frontend coverage (vitest)
     needs: changes
-    if: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true' }}
+    if: >-
+      always() && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files >= 3000)) ||
+        needs.changes.result != 'success' ||
+        needs.changes.outputs.frontend != 'false'
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: read

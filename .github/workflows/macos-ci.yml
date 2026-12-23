@@ -10,7 +10,7 @@ name: macOS CI
 #
 # Cost control (each macOS leg is a ~45-min cold compile of arkworks + tauri +
 # sqlx; rust-cache only helps warm runs):
-#   * Docs-only changes are skipped via `paths-ignore` below.
+#   * Known unrelated changes skip native desktop builds.
 #   * Draft PRs are skipped via the `setup` job's `if` guard.
 #   * Pull requests build a SINGLE arch (arm64 / Apple Silicon) — see the
 #     `setup` job, which emits a one-entry matrix for `pull_request` and the
@@ -20,26 +20,15 @@ name: macOS CI
 #     reduced PR matrix does not block merges.
 
 on:
-  # Run on pushes to main and on pull requests. Push is scoped to `main` (like
-  # ci.yml / codeql.yml / coverage.yml) so branch work is covered once via the
-  # PR event and main pushes once via push — the concurrency group below can't
-  # dedupe a push and its PR because they carry different `github.ref`s.
   push:
     branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
-  # Key on the PR head branch when present (`head_ref`) and the pushed ref
-  # otherwise, so a push and its PR collapse into one group and don't run twice.
-  group: macos-ci-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  group: macos-ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least-privilege GITHUB_TOKEN: this workflow only resolves a matrix + checks out
 # and builds/tests PR-controlled code (pnpm/cargo), so it needs read access to
@@ -56,12 +45,26 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
+  scope:
+    uses: ./.github/workflows/ci-optional-scope.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   # Resolve the build matrix and gate drafts. Cheap (~seconds on ubuntu) so it
   # adds no meaningful latency. Pull requests get one arch; everything else gets
   # both. Draft PRs skip here, which cascades to `macos` via `needs`.
   setup:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    needs: scope
+    if: >-
+      always() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files >= 3000)) ||
+        needs.scope.result != 'success' ||
+        needs.scope.outputs.desktop != 'false'
+      )
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
