@@ -15,6 +15,7 @@ EMBEDDED_POSTGRES_TESTS=(
     ots_claims
     restricted_role_ingest
     admin_key_recovery
+    ingest_identity_race
     db_init_embedded
 )
 readonly EMBEDDED_POSTGRES_TESTS
