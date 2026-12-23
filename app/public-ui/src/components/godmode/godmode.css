@@ -205,6 +205,15 @@ html.skin-glitch .gm {
   font-family: var(--font-proof);
   font-size: 0.8rem;
 }
+.gm-title > .gm-summary {
+  color: var(--fg-1);
+  font-family: inherit;
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+.gm-summary > span {
+  color: var(--gm-tone);
+}
 .gm-stats {
   display: flex;
   flex: 1 1 auto;
@@ -346,19 +355,6 @@ html.skin-glitch .gm {
 }
 .gm .gm-kicker a {
   color: inherit;
-}
-.gm .gm-cta {
-  flex: none;
-  padding: 0.75rem 1.2rem;
-  border-radius: var(--radius-md);
-  background: var(--gm-tone);
-  color: var(--accent-contrast);
-  font-size: 0.95rem;
-  font-weight: 600;
-  text-decoration: none;
-}
-.gm .gm-cta:hover {
-  filter: brightness(1.12);
 }
 .gm-banner-note {
   flex: 0 1 17rem;

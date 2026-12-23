@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY } from "../../lib/api";
 import type { ConsoleSnapshot } from "../../lib/nodeConsole";
 import GodmodeConsole from "./GodmodeConsole";
-import { deriveProgress, deriveStages } from "./evidence";
+import { deriveProgress, deriveStages, deriveSummary } from "./evidence";
 import { buildScenario } from "./fixtures";
 import { age, bytes, duration, elapsed, millis, shortHash } from "./format";
 import { axisTicks, probeStats } from "./probes";
@@ -144,16 +144,15 @@ describe("GodmodeConsole", () => {
     expect(screen.queryByRole("region", { name: "Attention" })).not.toBeInTheDocument();
   });
 
-  it("makes the only finding the banner, linked to its evidence and not repeated", () => {
-    const { container } = show(buildScenario("slow", NOW));
+  it("makes the only finding the banner, with no action it cannot perform", () => {
+    show(buildScenario("slow", NOW));
     const alerts = region("Alerts");
     expect(alerts.getByText("3 Bitcoin timestamps pending for over a day")).toBeInTheDocument();
     expect(alerts.getByText(/so it was not checked/)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Attention" })).not.toBeInTheDocument();
-    const href = alerts.getByRole("link", { name: /Go to calendars/ }).getAttribute("href");
-    expect(container.querySelector(href ?? "")).toBe(
-      screen.getByRole("region", { name: "Timestamps" }),
-    );
+    // Nothing here can test a calendar, so the banner must not offer to.
+    expect(alerts.queryByRole("link")).not.toBeInTheDocument();
+    expect(alerts.queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("lists the findings the banner does not show, once each", () => {
@@ -250,6 +249,48 @@ describe("evidence stages", () => {
     });
     for (const stage of stale.slice(0, 3)) expect(stage.tone, stage.title).not.toBe("ok");
     expect(stale[3].tone).toBe("neutral");
+  });
+});
+
+describe("status sentence", () => {
+  const slow = buildScenario("slow", NOW);
+  const say = (s: ConsoleSnapshot) => {
+    const { ledger, bitcoin } = deriveSummary(s);
+    return [ledger, bitcoin].filter(Boolean).join(" ");
+  };
+
+  it("says a pending Bitcoin timestamp is pending, though another receipt is stored", () => {
+    show(slow);
+    expect(
+      screen.getByText(/^Your record is committed and signed\./, { selector: "p" }),
+    ).toHaveTextContent("Bitcoin timestamp still pending.");
+  });
+
+  it("claims less about signing across several shards", () => {
+    expect(say(base)).toBe(
+      "Your 1,284 records are committed, with no signing backlog seen. Bitcoin timestamp verified.",
+    );
+  });
+
+  it("does not say signed while records wait, and says nothing of Bitcoin then", () => {
+    expect(say(buildScenario("pending", NOW))).toBe(
+      "Your 3 records are committed. About 3 are not signed yet.",
+    );
+  });
+
+  it("says a reading is missing instead of guessing", () => {
+    expect(say(buildScenario("offline", NOW))).toBe("The ledger has no current reading.");
+    expect(say({ ...slow, checkpoints: {} })).toContain("every record is unknown");
+    const failed = { state: "missing", kind: "failed", status: 500, reason: "x" } as const;
+    expect(say({ ...slow, anchors: failed })).toContain("Timestamp status unknown.");
+  });
+
+  it("does not credit Bitcoin with another service's receipt", () => {
+    const rows = "data" in slow.anchors ? slow.anchors.data : [];
+    const only = (kind: string) =>
+      ({ state: "ready", at: NOW, data: rows.filter((r) => r.anchor_kind === kind) }) as const;
+    expect(say({ ...slow, anchors: only("rfc3161") })).toContain("none is from Bitcoin");
+    expect(say({ ...slow, anchors: only("nothing") })).toContain("No timestamp receipt found.");
   });
 });
 

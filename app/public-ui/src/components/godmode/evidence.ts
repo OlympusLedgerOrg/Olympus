@@ -12,7 +12,7 @@ import {
   type ConsoleSnapshot,
   type ReceiptStage,
 } from "../../lib/nodeConsole";
-import { age, count, elapsed } from "./format";
+import { age, count, elapsed, plural } from "./format";
 
 /** Every tone is drawn with an icon and a word as well as a colour (godmode.css). */
 export type Tone = "ok" | "warn" | "err" | "info" | "neutral";
@@ -137,6 +137,79 @@ function timestampStage(s: ConsoleSnapshot): Stage {
     verified: "Matched a Bitcoin block header the operator pinned.",
   };
   return { title, meaning, ...RECEIPT_LABEL[weakest], note: notes[weakest] };
+}
+
+export interface Summary {
+  /** What is committed and signed. */
+  ledger: string;
+  /** What Bitcoin says about it; absent when nothing is signed yet. */
+  bitcoin?: string;
+  tone: Tone;
+}
+
+/** How far the newest checkpoint of the least advanced shard has got in Bitcoin. */
+function bitcoinStage(s: ConsoleSnapshot): ReceiptStage | "none" | null {
+  const receipts = current(s.anchors);
+  const tips = current(s.shards)
+    ?.map((x) => current(s.checkpoints[x.shard_id]))
+    .filter((c) => c !== null);
+  if (!receipts || !tips || tips.length === 0) return null;
+  const newest = currentReceipts(receipts);
+  // Only OpenTimestamps receipts reach Bitcoin, so a stronger-looking receipt
+  // from another service must not hide a pending one.
+  const order = ["none", "stored", "pending", "attested", "verified"] as const;
+  let weakest = order.length - 1;
+  for (const tip of tips) {
+    if (!tip) return null;
+    const own = newest.filter((r) => r.checkpoint_id === tip.checkpointId);
+    const calendars = own.filter((r) => r.anchor_kind === "ots");
+    const stage = own.length === 0 ? "none" : strongest(calendars.length > 0 ? calendars : own);
+    weakest = Math.min(weakest, order.indexOf(stage));
+  }
+  return order[weakest];
+}
+
+/** The whole page in one or two sentences, from current readings only. */
+export function deriveSummary(s: ConsoleSnapshot): Summary {
+  const smt = current(s.smt);
+  if (!smt) return { ledger: "The ledger has no current reading.", tone: "warn" };
+  const n = smt.leaf_count;
+  if (n === 0) return { ledger: "No record is committed yet.", tone: "neutral" };
+  const [your, are] = n === 1 ? ["Your record", "is"] : [`Your ${plural(n, "record")}`, "are"];
+  const coverage = deriveCoverage(s);
+  if (!coverage) {
+    return {
+      ledger: `${your} ${are} committed. Whether a checkpoint covers every record is unknown.`,
+      tone: "warn",
+    };
+  }
+  if (coverage.waiting > 0) {
+    return {
+      ledger:
+        n === 1
+          ? "Your record is committed, but not signed yet."
+          : `${your} ${are} committed. About ${count(coverage.waiting)} ${coverage.waiting === 1 ? "is" : "are"} not signed yet.`,
+      tone: "warn",
+    };
+  }
+  // Across shards the count is an estimate (see deriveCoverage), so it claims less.
+  const ledger =
+    current(s.shards)?.length === 1
+      ? `${your} ${are} committed and signed.`
+      : `${your} ${are} committed, with no signing backlog seen.`;
+  const stage = bitcoinStage(s);
+  const bitcoin: Record<ReceiptStage | "none", string> = {
+    none: "No timestamp receipt found.",
+    stored: "A timestamp receipt is stored, but none is from Bitcoin.",
+    pending: "Bitcoin timestamp still pending.",
+    attested: "The Bitcoin proof names a block this node has not checked.",
+    verified: "Bitcoin timestamp verified.",
+  };
+  return {
+    ledger,
+    bitcoin: stage ? bitcoin[stage] : "Timestamp status unknown.",
+    tone: stage === "verified" ? "ok" : "warn",
+  };
 }
 
 /** Submission time of the longest-waiting Bitcoin timestamp, or `null` when none waits. */

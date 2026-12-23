@@ -18,7 +18,6 @@ import {
 import { RECEIPT_LABEL, bestReceipt, oldestPending, strongest, type Tone } from "./evidence";
 import { age, bytes, count, elapsed, plural, shortHash } from "./format";
 import { Facts, Panel, Reading } from "./Panel";
-import { TIMESTAMPS_ID } from "./anchors";
 
 interface Props {
   snapshot: ConsoleSnapshot;
@@ -274,7 +273,7 @@ export function TimestampsPanel({ snapshot, now }: Props) {
   const services = new Set(receipts.map((r) => r.target)).size;
   const pending = oldestPending(receipts);
   return (
-    <Panel title="Timestamps" size="middle" id={TIMESTAMPS_ID}>
+    <Panel title="Timestamps" size="middle">
       <Reading feed={feed} now={now}>
         {() =>
           receipts.length === 0 ? (

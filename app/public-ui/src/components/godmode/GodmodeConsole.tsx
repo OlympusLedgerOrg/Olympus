@@ -13,8 +13,7 @@ import {
   type Overall,
   type Severity,
 } from "../../lib/nodeConsole";
-import { ATTENTION_ID, TIMESTAMPS_ID } from "./anchors";
-import { deriveProgress, deriveStages, type Tone } from "./evidence";
+import { deriveProgress, deriveStages, deriveSummary, type Tone } from "./evidence";
 import { age, count, dateTime, duration, millis, plural, shortHash } from "./format";
 import Heartbeat from "./Heartbeat";
 import { Panel } from "./Panel";
@@ -36,14 +35,11 @@ const OVERALL: Record<Overall, { label: string; tone: Tone }> = {
   critical: { label: "Critical", tone: "err" },
   unknown: { label: "Status unknown", tone: "neutral" },
 };
+const ATTENTION_ID = "gm-attention";
 const SEVERITY: Record<Severity, { label: string; tone: Tone }> = {
   critical: { label: "Critical", tone: "err" },
   warning: { label: "Warning", tone: "warn" },
   info: { label: "Info", tone: "info" },
-};
-/** Where a finding's evidence is on this page. The console only links; it never acts. */
-const EVIDENCE: Record<string, { href: string; label: string }> = {
-  "ots-slow": { href: `#${TIMESTAMPS_ID}`, label: "Go to calendars" },
 };
 
 /** One headline figure. A missing or old reading says so in place of the figure's note. */
@@ -175,7 +171,6 @@ function Finding({ item, full }: { item: Attention; full: boolean }) {
 
 /** The most severe finding when none is critical. */
 function Banner({ item, rest, note }: { item: Attention; rest: number; note: string | null }) {
-  const link = EVIDENCE[item.id];
   const { label, tone } = SEVERITY[item.severity];
   return (
     <div className="gm-banner" data-tone={tone}>
@@ -198,11 +193,6 @@ function Banner({ item, rest, note }: { item: Attention; rest: number; note: str
           </p>
         )}
       </div>
-      {link && (
-        <a className="gm-cta" href={link.href}>
-          {link.label} <span aria-hidden="true">→</span>
-        </a>
-      )}
       {note && <p className="gm-banner-note">{note}</p>}
     </div>
   );
@@ -299,6 +289,7 @@ export default function GodmodeConsole({
   const listed = critical.length > 0 ? others : others.slice(1);
   const manyShards = "data" in snapshot.shards && snapshot.shards.data.length > 1;
   const progress = deriveProgress(snapshot, now);
+  const summary = deriveSummary(snapshot);
   const props = { snapshot, now };
   return (
     <div className="gm">
@@ -308,6 +299,9 @@ export default function GodmodeConsole({
             GODMODE <span>{"// OPERATOR"}</span>
           </h1>
           <p>Live view of this node. Read only: nothing here changes the ledger, keys or peers.</p>
+          <p className="gm-summary" data-tone={summary.tone}>
+            {summary.ledger} {summary.bitcoin && <span>{summary.bitcoin}</span>}
+          </p>
         </div>
         <HealthStats {...props} />
         <div className="gm-actions">
