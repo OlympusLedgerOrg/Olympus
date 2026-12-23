@@ -14,6 +14,7 @@ EMBEDDED_POSTGRES_TESTS=(
     checkpoint_trust_transition
     restricted_role_ingest
     admin_key_recovery
+    ingest_identity_race
     db_init_embedded
 )
 readonly EMBEDDED_POSTGRES_TESTS
