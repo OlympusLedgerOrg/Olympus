@@ -13,6 +13,38 @@ import { pathToFileURL } from "node:url";
 const SHA = /^[0-9a-f]{40}$/;
 const LOGIN = /^[A-Za-z0-9-]+$/;
 const BOT_AUTHORS = new Set(["dependabot[bot]", "github-actions[bot]"]);
+export const needsDeclaredScope = (author) => !BOT_AUTHORS.has(author);
+
+// Bounded pagination. Never interpret a first page or a partial response as
+// the whole queue. Re-read the relevant prefix after checking its PRs.
+export function collectQueue(fetchPage) {
+  let cursor = null;
+  let total = null;
+  const nodes = [];
+  const cursors = new Set();
+  do {
+    const page = fetchPage(cursor);
+    assert.ok(page && Array.isArray(page.nodes), "missing queue page");
+    assert.ok(Number.isSafeInteger(page.totalCount) && page.totalCount >= 0, "invalid queue count");
+    assert.ok(page.totalCount <= 500, "queue exceeds supported 500-entry audit bound");
+    if (total === null) total = page.totalCount;
+    assert.equal(page.totalCount, total, "queue count changed during pagination");
+    assert.ok(page.nodes.length <= 100, "invalid queue page size");
+    assert.ok(typeof page.pageInfo?.hasNextPage === "boolean", "missing queue page info");
+    nodes.push(...page.nodes);
+    assert.ok(nodes.length <= total, "queue count mismatch");
+    if (!page.pageInfo.hasNextPage) {
+      assert.equal(nodes.length, total, "incomplete queue membership");
+      return { nodes, totalCount: total, pageInfo: { hasNextPage: false } };
+    }
+    cursor = page.pageInfo.endCursor;
+    assert.ok(
+      page.nodes.length && typeof cursor === "string" && cursor && !cursors.has(cursor),
+      "invalid or repeated queue cursor",
+    );
+    cursors.add(cursor);
+  } while (true);
+}
 
 export function selectGroupEntries(group, queue) {
   assert.equal(group.base_ref, "refs/heads/main", "unexpected queue target");
@@ -24,24 +56,44 @@ export function selectGroupEntries(group, queue) {
   assert.ok(ref, "unexpected queue ref");
   assert.ok(queue && queue.pageInfo?.hasNextPage === false, "incomplete queue membership");
   assert.ok(Array.isArray(queue.nodes) && queue.nodes.length > 0, "empty queue");
+  assert.equal(queue.nodes.length, queue.totalCount, "incomplete queue membership");
   const entries = [...queue.nodes].sort((a, b) => a.position - b.position);
   assert.ok(entries[0].position === 0 || entries[0].position === 1, "invalid queue start");
-  const last = entries.findIndex((entry) => entry.pullRequest?.number === Number(ref[1]));
-  assert.ok(last >= 0, "exact merge group is not present in queue");
-  const prefix = entries.slice(0, last + 1);
   const seen = new Set();
-  for (const [index, entry] of prefix.entries()) {
+  for (const [index, entry] of entries.entries()) {
     assert.equal(entry.position, entries[0].position + index, "queue position gap or duplicate");
     const pr = entry.pullRequest;
     assert.ok(pr && Number.isSafeInteger(pr.number) && pr.number > 0, "invalid PR number");
     assert.ok(!seen.has(pr.number), "duplicate PR");
     seen.add(pr.number);
+  }
+  const last = entries.findIndex((entry) => entry.pullRequest.number === Number(ref[1]));
+  assert.ok(last >= 0, "exact merge group is not present in queue");
+  const prefix = entries.slice(0, last + 1);
+  assert.equal(
+    prefix.at(-1).headCommit?.oid,
+    group.head_sha,
+    "queue entry does not identify exact merge-group SHA",
+  );
+  assert.equal(
+    prefix[0].baseCommit?.oid,
+    group.base_sha,
+    "queue base does not identify exact group base",
+  );
+  for (const entry of prefix) {
+    const pr = entry.pullRequest;
     assert.equal(pr.state, "OPEN", "queue contains a non-open PR");
     assert.equal(pr.baseRefName, "main", "wrong PR target");
     assert.equal(pr.isDraft, false, "queue contains a draft");
     assert.match(pr.headRefOid, SHA, "invalid PR head SHA");
+    assert.match(entry.headCommit.oid, SHA, "missing generated queue head");
+    assert.match(entry.baseCommit.oid, SHA, "missing generated queue base");
   }
-  return prefix.map((entry) => entry.pullRequest);
+  return prefix.map((entry) => ({
+    ...entry.pullRequest,
+    queueHead: entry.headCommit.oid,
+    queueBase: entry.baseCommit.oid,
+  }));
 }
 
 const run = (file, args) =>
@@ -57,39 +109,99 @@ function assertGroupRef(group) {
 
 function readQueue(repository) {
   const [owner, name] = repository.split("/");
-  const query = `query($owner:String!, $name:String!) {
+  const query = `query($owner:String!, $name:String!, $after:String) {
     repository(owner:$owner,name:$name) {
-      mergeQueue(branch:"main") { entries(first:100) {
-        pageInfo { hasNextPage }
-        nodes { position pullRequest {
+      mergeQueue(branch:"main") { entries(first:100,after:$after) {
+        totalCount pageInfo { hasNextPage endCursor }
+        nodes { position baseCommit { oid } headCommit { oid } pullRequest {
           number state isDraft baseRefName headRefOid
         } }
       } }
     }
   }`;
-  const result = gh(
-    "graphql",
-    "-f",
-    "query=" + query,
-    "-f",
-    "owner=" + owner,
-    "-f",
-    "name=" + name,
-  );
-  assert.ok(!result.errors, "queue query failed");
-  return result.data?.repository?.mergeQueue?.entries;
+  return collectQueue((cursor) => {
+    const args = ["graphql", "-f", "query=" + query, "-f", "owner=" + owner, "-f", "name=" + name];
+    if (cursor !== null) args.push("-f", "after=" + cursor);
+    const result = gh(...args);
+    assert.ok(!result.errors, "queue query failed");
+    return result.data?.repository?.mergeQueue?.entries;
+  });
 }
 
-function checkPr(repository, base, pr, checkers, dir) {
-  const detail = gh(`repos/${repository}/pulls/${pr.number}`);
+// Fetch only Git objects; do not check out or execute the generated tree.
+// Each earlier queue head must be an ancestor of the next one, and the
+// final entry must be the exact SHA that GitHub requested a check for.
+function assertGeneratedChain(group, prefix) {
+  const ref = "refs/remotes/queue/checked";
+  git("fetch", "--no-tags", "origin", `+${group.head_ref}:${ref}`);
+  assert.equal(git("rev-parse", ref).trim(), group.head_sha, "group ref moved during fetch");
+  verifyGeneratedChain(group, prefix, (ancestor, descendant) => {
+    try {
+      git("merge-base", "--is-ancestor", ancestor, descendant);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function verifyGeneratedChain(group, prefix, isAncestor) {
+  let predecessor = group.base_sha;
+  for (const entry of prefix) {
+    assert.ok(
+      isAncestor(predecessor, entry.queueHead) && isAncestor(entry.queueBase, entry.queueHead),
+      "queue membership does not match generated commit ancestry",
+    );
+    predecessor = entry.queueHead;
+  }
+  assert.equal(predecessor, group.head_sha, "wrong generated group tip");
+}
+
+export function prSnapshot(detail, pr) {
+  assert.equal(detail.number, pr.number, "wrong PR response");
   assert.equal(detail.head.sha, pr.headRefOid, "PR head moved during queue verification");
   assert.equal(detail.base.ref, "main", "PR target changed");
   assert.equal(detail.state, "open", "PR closed during queue verification");
   assert.equal(detail.draft, false, "PR became draft");
-  if (BOT_AUTHORS.has(detail.user.login)) {
-    console.log(`PR #${pr.number}: existing bot scope exemption`);
-    return;
+  assert.ok(
+    typeof detail.user?.login === "string" && detail.user.login.length,
+    "missing PR author",
+  );
+  assert.ok(detail.body === null || typeof detail.body === "string", "invalid PR body");
+  assert.ok(
+    Array.isArray(detail.labels) && detail.labels.every((label) => typeof label.name === "string"),
+    "invalid PR labels",
+  );
+  return {
+    author: detail.user.login,
+    body: detail.body,
+    labels: detail.labels.map((label) => label.name).sort(),
+    head: detail.head.sha,
+  };
+}
+
+function readApprovingOwners(repository, pr, author) {
+  const pages = gh(`repos/${repository}/pulls/${pr.number}/reviews`, "--paginate", "--slurp");
+  assert.ok(Array.isArray(pages) && pages.every(Array.isArray), "incomplete reviews");
+  const owners = new Set();
+  for (const review of pages.flat()) {
+    const login = review.user?.login;
+    if (
+      review.state !== "APPROVED" ||
+      review.commit_id !== pr.headRefOid ||
+      login === author ||
+      !LOGIN.test(login ?? "")
+    )
+      continue;
+    const permission = gh(`repos/${repository}/collaborators/${login}/permission`).permission;
+    if (permission === "admin") owners.add(login);
   }
+  return [...owners].sort();
+}
+
+function checkPr(repository, base, pr, checkers, dir) {
+  const detail = gh(`repos/${repository}/pulls/${pr.number}`);
+  const snapshot = prSnapshot(detail, pr);
   // Use exact commit identity, not the potentially moved PR merge ref.
   const ref = `refs/remotes/pr/queue-${pr.number}`;
   git("fetch", "--no-tags", "origin", `+refs/pull/${pr.number}/head:${ref}`);
@@ -106,51 +218,38 @@ function checkPr(repository, base, pr, checkers, dir) {
     changed,
     "--list-touched",
   ]);
-  const owners = [];
-  if (touched.trim()) {
-    const pages = gh(`repos/${repository}/pulls/${pr.number}/reviews`, "--paginate", "--slurp");
-    assert.ok(Array.isArray(pages) && pages.every(Array.isArray), "incomplete reviews");
-    for (const review of pages.flat()) {
-      const login = review.user?.login;
-      if (
-        review.state !== "APPROVED" ||
-        review.commit_id !== pr.headRefOid ||
-        !LOGIN.test(login ?? "")
-      )
-        continue;
-      const permission = gh(`repos/${repository}/collaborators/${login}/permission`).permission;
-      if (permission === "admin") owners.push(login);
-    }
-  }
+  const owners = touched.trim() ? readApprovingOwners(repository, pr, snapshot.author) : [];
   writeFileSync(approvals, JSON.stringify(owners));
-  for (const [checker, args] of [
-    [checkers.integrity, ["--changed-files-file", changed, "--owner-approvals-file", approvals]],
-    [
-      checkers.scope,
-      [
+  console.log(
+    run(process.execPath, [
+      checkers.integrity,
+      "--changed-files-file",
+      changed,
+      "--owner-approvals-file",
+      approvals,
+      "--summary-file",
+      process.env.GITHUB_STEP_SUMMARY,
+    ]),
+  );
+  if (!needsDeclaredScope(snapshot.author)) {
+    console.log(`PR #${pr.number}: existing bot declared-scope exemption; gate integrity checked`);
+  } else {
+    console.log(
+      run(process.execPath, [
+        checkers.scope,
         "--body-file",
         body,
         "--changed-files-file",
         changed,
         "--labels-json",
-        JSON.stringify(detail.labels.map((label) => label.name)),
+        JSON.stringify(snapshot.labels),
         "--require-scope",
-      ],
-    ],
-  ]) {
-    console.log(
-      run(process.execPath, [checker, ...args, "--summary-file", process.env.GITHUB_STEP_SUMMARY]),
+        "--summary-file",
+        process.env.GITHUB_STEP_SUMMARY,
+      ]),
     );
   }
-  // An edit/label change after the first read cannot silently reuse the result.
-  const after = gh(`repos/${repository}/pulls/${pr.number}`);
-  assert.equal(after.head.sha, detail.head.sha, "PR head changed");
-  assert.equal(after.body, detail.body, "PR scope changed");
-  assert.deepEqual(
-    after.labels.map((label) => label.name).sort(),
-    detail.labels.map((label) => label.name).sort(),
-    "PR labels changed",
-  );
+  return { pr, snapshot, touched: Boolean(touched.trim()), owners };
 }
 
 function main() {
@@ -165,6 +264,7 @@ function main() {
   assert.equal(git("rev-parse", "HEAD").trim(), group.base_sha, "checkout is not trusted base");
   const prefix = selectGroupEntries(group, readQueue(repository));
   assertGroupRef(group);
+  assertGeneratedChain(group, prefix);
   const dir = mkdtempSync(path.join(tmpdir(), "merge-group-scope-"));
   const checkers = {
     integrity: path.join(dir, "check-gate-integrity.mjs"),
@@ -176,7 +276,24 @@ function main() {
     git("show", `${group.base_sha}:scripts/check-gate-integrity.mjs`),
   );
   writeFileSync(checkers.scope, git("show", `${group.base_sha}:scripts/check-pr-scope.mjs`));
-  for (const pr of prefix) checkPr(repository, group.base_sha, pr, checkers, dir);
+  const checked = prefix.map((pr) => checkPr(repository, group.base_sha, pr, checkers, dir));
+  // Recheck every member only after all members have been evaluated. A
+  // withdrawn scope override or lost owner approval must not pass on a stale
+  // earlier observation.
+  for (const { pr, snapshot, touched, owners } of checked) {
+    assert.deepEqual(
+      prSnapshot(gh(`repos/${repository}/pulls/${pr.number}`), pr),
+      snapshot,
+      "PR scope, author or labels changed",
+    );
+    if (touched) {
+      assert.deepEqual(
+        readApprovingOwners(repository, pr, snapshot.author),
+        owners,
+        "gate approvals changed",
+      );
+    }
+  }
   assert.deepEqual(
     selectGroupEntries(group, readQueue(repository)),
     prefix,

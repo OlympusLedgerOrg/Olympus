@@ -56,13 +56,8 @@ jobs:
   scope-drift:
     name: declared scope vs changed files
     runs-on: ubuntu-latest
-    # Bot-authored dependency PRs have generated bodies and no declared scope;
-    # their scope is already constrained by the bot's own configuration, so
-    # requiring a Scope block from them would only produce noise.
-    if: >-
-      github.event_name == 'merge_group' ||
-      (github.event.pull_request.user.login != 'dependabot[bot]' &&
-      github.event.pull_request.user.login != 'github-actions[bot]')
+    # Bot-authored PRs may omit a Scope block, but gate integrity is never
+    # exempt: otherwise a bot PR could alter the merge-group gate itself.
     steps:
       - name: Check out the base commit (never the PR head)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,6 +145,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
           if [ -s "$RUNNER_TEMP/gate-touched.txt" ]; then
@@ -160,6 +156,7 @@ jobs:
               | sort -u)
             owners=''
             for user in $approvers; do
+              [ "$user" != "$PR_AUTHOR" ] || continue
               case "$user" in (*[!A-Za-z0-9-]*) continue;; esac
               permission=$(gh api "repos/$REPO/collaborators/$user/permission" \
                 --jq '.permission' 2>/dev/null || true)
@@ -177,7 +174,10 @@ jobs:
             --summary-file "$GITHUB_STEP_SUMMARY"
 
       - name: Check the diff against the declared scope
-        if: github.event_name == 'pull_request_target'
+        if: >-
+          github.event_name == 'pull_request_target' &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.event.pull_request.user.login != 'github-actions[bot]'
         env:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
