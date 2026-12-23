@@ -124,6 +124,18 @@ pub(super) async fn issue_credential(
 
     let issued_at_unix = crate::time_compat::unix_now();
 
+    // Sign only under a key the trust source lets issue now. After an
+    // ADR-0041 genesis that is the Active snapshot, and this node's own key
+    // counts only if it is listed: without this check the row would be
+    // stored and acknowledged, then refused by verification and scope
+    // grants.
+    let own_public_key: olympus_crypto::sbt_pq::SbtPqPublicKey = pq_key
+        .public_key_bytes()
+        .try_into()
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "SLH-DSA key"))?;
+    super::pq::may_issue_with(&own_public_key, issued_at_unix)
+        .map_err(|e| err(StatusCode::SERVICE_UNAVAILABLE, &e))?;
+
     // Signed expiry (details.expires_at). The param is injected into
     // `details` BEFORE canonicalization so the expiry is bound into
     // commit_id; a bare column would be alterable post-issuance without

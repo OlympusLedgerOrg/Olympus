@@ -51,12 +51,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use olympus_crypto::length_prefixed as lp;
-use olympus_crypto::redaction_v4::leaf_for_segment;
 
 use crate::zk::pdf_describe::{SegmentDescription, WORD_TEXT_CHARS};
 use crate::zk::segment::text_copies::{tokens, CopyIndex, Needles};
 use crate::zk::segment::{
-    variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
+    variable_depth_fold_root, variable_geometry, BlindInput, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_REDACTION_SEGMENTS,
 };
 
@@ -605,7 +604,11 @@ impl Segmenter for XmlWordSegmenter {
         SegmentFormat::XmlWord
     }
 
-    fn extract(&self, bytes: &[u8], blind_secret: &[u8]) -> Result<SegmentManifest, SegmentError> {
+    fn extract(
+        &self,
+        bytes: &[u8],
+        blind: BlindInput<'_>,
+    ) -> Result<SegmentManifest, SegmentError> {
         // Blinding is keyed by the ORIGINAL file's content hash (ADR-0026), so
         // re-ingesting the same bytes under the same secret reproduces the root.
         let content_hash = blake3::hash(bytes);
@@ -621,11 +624,11 @@ impl Segmenter for XmlWordSegmenter {
         let mut leaves: Vec<[u8; 32]> = Vec::with_capacity(n);
         for (idx, &(start, end, line)) in words.iter().enumerate() {
             let segment_id = idx as u32;
-            let leaf = leaf_for_segment(
+            let leaf = blind.leaf(
+                self.format(),
+                content_hash.as_bytes(),
                 segment_id,
                 &bytes[start..end],
-                blind_secret,
-                content_hash.as_bytes(),
             );
             leaves.push(leaf);
             segments.push(Segment {
@@ -644,11 +647,11 @@ impl Segmenter for XmlWordSegmenter {
         // inside the same elided span.
         let skeleton_id = words.len() as u32;
         let preimage = skeleton_preimage(bytes, &words);
-        let skeleton_leaf = leaf_for_segment(
+        let skeleton_leaf = blind.leaf(
+            self.format(),
+            content_hash.as_bytes(),
             skeleton_id,
             &preimage,
-            blind_secret,
-            content_hash.as_bytes(),
         );
         leaves.push(skeleton_leaf);
         segments.push(Segment {
@@ -664,6 +667,7 @@ impl Segmenter for XmlWordSegmenter {
         let (tree_depth, max_leaves) = variable_geometry(n);
         Ok(SegmentManifest {
             format: SegmentFormat::XmlWord,
+            shard_id: blind.shard_id.to_owned(),
             segments,
             original_root_hex: hex::encode(root),
             tree_depth,
@@ -694,7 +698,10 @@ impl Segmenter for XmlWordSegmenter {
 mod tests {
     use super::*;
 
-    const SECRET: &[u8] = &[0x5au8; 32];
+    const SECRET: BlindInput<'static> = BlindInput {
+        secret: &[0x5au8; 32],
+        shard_id: "test-shard",
+    };
 
     fn words(doc: &[u8]) -> Vec<(usize, usize)> {
         scan_word_spans(doc)
@@ -881,7 +888,13 @@ mod tests {
             .unwrap()
             .original_root_hex;
         let other_secret = XmlWordSegmenter
-            .extract(doc, &[0xCDu8; 32])
+            .extract(
+                doc,
+                BlindInput {
+                    secret: &[0xCDu8; 32],
+                    ..SECRET
+                },
+            )
             .unwrap()
             .original_root_hex;
         let other_doc = XmlWordSegmenter
@@ -988,11 +1001,11 @@ mod tests {
         let artifact_words = scan_word_spans(&artifact).expect("artifact still parses");
         assert_eq!(artifact_words.len(), n - 1, "the token is a word too");
         let preimage = skeleton_preimage(&artifact, &artifact_words);
-        let recomputed = leaf_for_segment(
+        let recomputed = SECRET.leaf(
+            SegmentFormat::XmlWord,
+            blake3::hash(doc).as_bytes(),
             (n - 1) as u32,
             &preimage,
-            SECRET,
-            blake3::hash(doc).as_bytes(),
         );
         assert_eq!(
             hex::encode(recomputed),
@@ -1008,11 +1021,11 @@ mod tests {
         // (that would make the redaction reveal the token as if it were content).
         let doc = b"<r>alpha beta</r>";
         let m = XmlWordSegmenter.extract(doc, SECRET).unwrap();
-        let token_leaf = leaf_for_segment(
+        let token_leaf = SECRET.leaf(
+            SegmentFormat::XmlWord,
+            blake3::hash(doc).as_bytes(),
             0u32,
             REDACTED_XML_WORD,
-            SECRET,
-            blake3::hash(doc).as_bytes(),
         );
         assert_ne!(m.segments[0].leaf_hex, hex::encode(token_leaf));
     }

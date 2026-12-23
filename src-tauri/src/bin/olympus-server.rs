@@ -133,6 +133,42 @@ async fn main() {
         std::process::exit(2);
     }
 
+    // ADR-0041 startup trust-chain reconciliation — mirrors main.rs's
+    // `reconcile_trust_chain_or_exit` (that helper lives in the bin-only
+    // `startup` module, so the match is inlined here over the same lib
+    // function). No accepted genesis (every deployment until the genesis CLI
+    // lands) logs at info and leaves the env-pinned trust list
+    // (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`) untouched. With accepted state present, a reconciliation failure is
+    // fatal under the production classifier (`state::is_production`, which
+    // this binary's literal `OLYMPUS_ENV=production` refusal above does not
+    // fully cover — e.g. `staging` classifies as production) and a
+    // tracing::error! + env-pin fallback in dev. It runs before bootstrap,
+    // which verifies and signs revocation epochs and the system SBT under the
+    // credential trust source; it reads only the database and the
+    // environment, nothing bootstrap creates.
+    let trust_resolver = if let Some(ref pool) = pool {
+        let is_prod = state::enforces_production_gates();
+        match olympus_tauri_lib::trust::reconcile::startup_trust_resolver(pool, is_prod).await {
+            Ok(resolver) => resolver,
+            Err(reason) => {
+                if is_prod {
+                    eprintln!(
+                        "[olympus-server] FATAL: accepted ADR-0041 trust state exists but \
+                         no fresh Active trust snapshot could be established — {reason}"
+                    );
+                    std::process::exit(2);
+                }
+                tracing::error!(
+                    "trust: reconciliation failed ({reason}); continuing on the env-pinned \
+                     trust list (dev mode only)"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     // ── Bootstrap: system user, API key, development seed, SBT ───────────────
     let bootstrap_result = match pool.as_ref() {
         Some(p) => bootstrap::run(p).await,
@@ -219,37 +255,7 @@ async fn main() {
         eprintln!("[olympus-server] WARNING: bootstrap did not run (no DB pool); auth will 503.");
     }
 
-    // ADR-0041 startup trust-chain reconciliation — mirrors main.rs's
-    // `reconcile_trust_chain_or_exit` (that helper lives in the bin-only
-    // `startup` module, so the match is inlined here over the same lib
-    // function). No accepted genesis (every deployment until the genesis CLI
-    // lands) logs at info and leaves the env-pinned trust list
-    // (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`) untouched. With accepted state present, a reconciliation failure is
-    // fatal under the production classifier (`state::is_production`, which
-    // this binary's literal `OLYMPUS_ENV=production` refusal above does not
-    // fully cover — e.g. `staging` classifies as production) and a
-    // tracing::error! + env-pin fallback in dev.
-    if let Some(ref pool) = app_state.pool {
-        let is_prod = state::enforces_production_gates();
-        app_state.trust_resolver =
-            match olympus_tauri_lib::trust::reconcile::startup_trust_resolver(pool, is_prod).await {
-                Ok(resolver) => resolver,
-                Err(reason) => {
-                    if is_prod {
-                        eprintln!(
-                            "[olympus-server] FATAL: accepted ADR-0041 trust state exists but \
-                             no fresh Active trust snapshot could be established — {reason}"
-                        );
-                        std::process::exit(2);
-                    }
-                    tracing::error!(
-                        "trust: reconciliation failed ({reason}); continuing on the env-pinned \
-                         trust list (dev mode only)"
-                    );
-                    None
-                }
-            };
-    }
+    app_state.trust_resolver = trust_resolver;
 
     // Phase 3 PR-1: apply anchor pins + frontier backfill before crons.
     if let Some(ref pool) = app_state.pool {

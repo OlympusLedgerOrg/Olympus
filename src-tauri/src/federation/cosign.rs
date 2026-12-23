@@ -227,15 +227,25 @@ pub async fn cosign_credential(
     }
 
     // 4. Responder policy, same shape as the checkpoint door: sign only
-    //    a roster of federation-authority pins (plus this node) at at
-    //    least this node's configured threshold. The trusted set is
-    //    local configuration at the credential's issuance time, never
-    //    anything the requester supplied.
-    let mut trusted: BTreeSet<SbtPqPublicKey> = pq::federation_roster(req.issued_at_unix)
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?
-        .into_iter()
-        .collect();
-    trusted.insert(own_key);
+    //    a roster of federation-authority keys at at least this node's
+    //    configured threshold. The trusted set is the credential trust
+    //    source at the credential's issuance time, never anything the
+    //    requester supplied: the pins plus this node before an ADR-0041
+    //    genesis; after it, the snapshot's federation_authority keys, and
+    //    this node only if the snapshot lists it (checked here, before a new
+    //    or cached approval is returned).
+    let trusted: BTreeSet<SbtPqPublicKey> =
+        pq::cosign_responder_roster(&own_key, req.issued_at_unix)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?
+            .into_iter()
+            .collect();
+    if !trusted.contains(&own_key) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "this node's SLH-DSA credential key does not hold the federation_authority role \
+             at the credential's issuance time",
+        ));
+    }
     check_cosign_roster_policy(
         &roster,
         &trusted,

@@ -16,7 +16,6 @@ use std::collections::HashSet;
 use axum::{extract::State, http::StatusCode, Json};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-use olympus_crypto::redaction_v4::derive_blinding;
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
@@ -225,7 +224,9 @@ pub fn build_redaction_artifact(
         let (blinding_hex, leaf_hex) = if redacted {
             (None, Some(seg.leaf_hex.clone()))
         } else {
-            let blinding = derive_blinding(blind_secret, content_hash_raw, id);
+            // Bound to the manifest's format and shard, exactly as the
+            // segmenter derived it at ingest (deep audit A3-P1-1).
+            let blinding = manifest.blinding(blind_secret, content_hash_raw, id);
             (Some(hex::encode(*blinding)), None)
         };
         segments.push(V4Segment {
@@ -281,7 +282,14 @@ mod tests {
         state.ingest_signing_key = Some(std::sync::Arc::new(zeroize::Zeroizing::new([1; 32])));
         state.redaction_blind_secret = Some(std::sync::Arc::new(zeroize::Zeroizing::new([2; 32])));
         let original = b"hide this\nkeep this\n";
-        let manifest = crate::zk::segment::segment_document(original, &[2; 32]).unwrap();
+        let manifest = crate::zk::segment::segment_document(
+            original,
+            crate::zk::segment::BlindInput {
+                secret: &[2; 32],
+                shard_id: "files",
+            },
+        )
+        .unwrap();
         let refusal = perform_redaction(
             &state,
             original.to_vec(),

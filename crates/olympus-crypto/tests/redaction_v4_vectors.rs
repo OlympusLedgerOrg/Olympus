@@ -9,11 +9,11 @@
 
 use olympus_crypto::redaction_v4::{
     commitment, content_digest, derive_blinding, fold_root, leaf, redaction_nullifier,
-    revealed_leaf, signing_message_v4, table_hash_v4, tree_depth, Hash32, RedactionTableEntryV4,
-    MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS, REDACTION_BUNDLE_V4_PREFIX,
-    REDACTION_NULLIFIER_V1_PREFIX, REDACTION_TABLE_V4_PREFIX, REDACT_BLIND_CONTEXT,
-    REDACT_COMMIT_DOMAIN, REDACT_CONTENT_DOMAIN, REDACT_LEAF_DOMAIN, REDACT_NODE_DOMAIN,
-    REDACT_ROOT_DOMAIN,
+    revealed_leaf, signing_message_v4, table_hash_v4, tree_depth, BlindingScope, Hash32,
+    RedactionTableEntryV4, MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS,
+    REDACTION_BUNDLE_V4_PREFIX, REDACTION_NULLIFIER_V1_PREFIX, REDACTION_TABLE_V4_PREFIX,
+    REDACT_BLIND_CONTEXT, REDACT_COMMIT_DOMAIN, REDACT_CONTENT_DOMAIN, REDACT_LEAF_DOMAIN,
+    REDACT_NODE_DOMAIN, REDACT_ROOT_DOMAIN,
 };
 use serde_json::Value;
 
@@ -59,12 +59,17 @@ fn openings_reproduce() {
     let v = vectors();
     let secret = hex_bytes(&v["blind_secret"]);
     let doc = hex_bytes(&v["content_hash"]);
+    let scope = BlindingScope {
+        format_tag: v["blinding_format"].as_str().unwrap(),
+        shard_id: v["shard_id"].as_str().unwrap(),
+        content_hash: &doc,
+    };
     for o in v["openings"].as_array().unwrap() {
         let id = o["segment_id"].as_u64().unwrap() as u32;
         let body = hex_bytes(&o["bytes_hex"]);
         let content = content_digest(id, &body);
         assert_eq!(content, h32(&o["content"]), "content {id}");
-        let blinding = derive_blinding(&secret, &doc, id);
+        let blinding = derive_blinding(&secret, &scope, id);
         assert_eq!(*blinding, h32(&o["blinding"]), "blinding {id}");
         let c = commitment(&content, &blinding);
         assert_eq!(c, h32(&o["commitment"]), "commitment {id}");

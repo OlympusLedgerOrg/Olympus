@@ -14,7 +14,7 @@
 
 use olympus_crypto::length_prefixed;
 use olympus_crypto::redaction_v4::{
-    fold_root, leaf_for_segment, table_hash_v4, RedactionTableEntryV4,
+    fold_root, leaf_for_segment, table_hash_v4, BlindingScope, RedactionTableEntryV4,
 };
 use olympus_crypto::redaction_v5::{
     redaction_pq_digest, redaction_pq_key_id, sign_redaction_v5, signing_message_v5,
@@ -44,11 +44,16 @@ fn main() {
     // A three-line document with the middle line redacted.
     let content_hash = *blake3::hash(b"olympus redaction_v5 example document").as_bytes();
     let blind_secret = [0x21; 32];
+    let scope = BlindingScope {
+        format_tag: FORMAT,
+        shard_id: "files",
+        content_hash: &content_hash,
+    };
     let lines: [&[u8]; 3] = [b"Dear Ms. Example,", b"Account 0000-0000", b"Regards"];
     let leaves: Vec<[u8; 32]> = lines
         .iter()
         .enumerate()
-        .map(|(i, line)| leaf_for_segment(i as u32, line, &blind_secret, &content_hash))
+        .map(|(i, line)| leaf_for_segment(i as u32, line, &blind_secret, &scope))
         .collect();
     let root = fold_root(&leaves).expect("2..=65536 segments");
     let original_root_hex = hex::encode(root);
@@ -57,7 +62,7 @@ fn main() {
         .map(|i| {
             hex::encode(*olympus_crypto::redaction_v4::derive_blinding(
                 &blind_secret,
-                &content_hash,
+                &scope,
                 i,
             ))
         })

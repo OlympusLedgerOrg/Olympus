@@ -29,11 +29,13 @@ use std::collections::HashSet;
 
 use ed25519_dalek::SigningKey;
 use olympus_tauri_lib::api::redaction::{bundle_v4, redact::build_redaction_artifact};
-use olympus_tauri_lib::zk::segment::{xml_word, SegmentManifest, Segmenter};
+use olympus_tauri_lib::zk::segment::{xml_word, BlindInput, SegmentManifest, Segmenter};
 use serde_json::{json, Value};
 
 /// Fixed blind secret — test-only, never a production value.
 const SECRET: [u8; 32] = [0x5a; 32];
+/// The shard the fixture manifests are blinded for.
+const SHARD_ID: &str = "files";
 /// Fixed deterministic Ed25519 issuer seed — its verifying key is emitted so the
 /// verifiers check signatures. NOT a production key.
 const ED25519_SEED: [u8; 32] = [0x37; 32];
@@ -182,7 +184,15 @@ fn main() {
             None => (Vec::new(), None),
         };
 
-        let manifest = xml_word::XmlWordSegmenter.extract(bytes, &SECRET).ok();
+        let manifest = xml_word::XmlWordSegmenter
+            .extract(
+                bytes,
+                BlindInput {
+                    secret: &SECRET,
+                    shard_id: SHARD_ID,
+                },
+            )
+            .ok();
         let manifest_json = manifest.as_ref().map(|m| {
             json!({
                 "original_root": m.original_root_hex,

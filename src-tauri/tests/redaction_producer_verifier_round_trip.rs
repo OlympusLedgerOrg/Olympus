@@ -39,7 +39,7 @@ use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 
 use olympus_tauri_lib::api::redaction::bundle_v5::V5Bundle;
 use olympus_tauri_lib::api::redaction::redact::produce_bundle;
-use olympus_tauri_lib::zk::segment::{segment_document, SegmentManifest};
+use olympus_tauri_lib::zk::segment::{segment_document, BlindInput, SegmentManifest};
 
 use olympus_verifier::redaction::{
     verify_bundle_v5, Bundle, BundleVersion, PqIssuerSignature, RejectReason, Segment,
@@ -96,7 +96,14 @@ fn to_verifier_bundle(v5: &V5Bundle, artifact: &[u8]) -> Bundle {
 
 /// Run the whole shipping producer path over `original`, hiding `redacted_ids`.
 fn produce(original: &[u8], redacted_ids: &[u32]) -> (SegmentManifest, Vec<u8>, V5Bundle) {
-    let manifest = segment_document(original, BLIND_SECRET).expect("segmentation");
+    let manifest = segment_document(
+        original,
+        BlindInput {
+            secret: BLIND_SECRET,
+            shard_id: "files",
+        },
+    )
+    .expect("segmentation");
     let redacted: HashSet<u32> = redacted_ids.iter().copied().collect();
     let (artifact, bundle) = produce_bundle(
         original,

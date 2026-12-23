@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 use olympus_crypto::redaction_v4::{
     commitment, content_digest, derive_blinding, fold_root, leaf, leaf_for_segment, node,
-    redaction_nullifier, signing_message_v4, table_hash_v4, tree_depth, Hash32,
+    redaction_nullifier, signing_message_v4, table_hash_v4, tree_depth, BlindingScope, Hash32,
     RedactionTableEntryV4, MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS, PAD_LEAF,
     REDACTION_BUNDLE_V4_PREFIX, REDACTION_NULLIFIER_V1_PREFIX, REDACTION_TABLE_V4_PREFIX,
     REDACT_BLIND_CONTEXT, REDACT_COMMIT_DOMAIN, REDACT_CONTENT_DOMAIN, REDACT_LEAF_DOMAIN,
@@ -34,6 +34,13 @@ const BLIND_SECRET: [u8; 32] = [0x5a; 32];
 const CONTENT_HASH: [u8; 32] = [0x11; 32];
 const RECIPIENT_ID: &str = "12345";
 const FORMAT: &str = "text-line";
+const SHARD_ID: &str = "files";
+/// The blinding scope every fixture segment is committed under.
+const SCOPE: BlindingScope<'static> = BlindingScope {
+    format_tag: FORMAT,
+    shard_id: SHARD_ID,
+    content_hash: &CONTENT_HASH,
+};
 
 /// `len` deterministic bytes: BLAKE3's extendable output over `label`.
 fn bytes(label: &str, len: usize) -> Vec<u8> {
@@ -51,13 +58,10 @@ fn text(domain: &[u8]) -> String {
 
 fn opening(segment_id: u32, body: &[u8]) -> Value {
     let content = content_digest(segment_id, body);
-    let blinding = derive_blinding(&BLIND_SECRET, &CONTENT_HASH, segment_id);
+    let blinding = derive_blinding(&BLIND_SECRET, &SCOPE, segment_id);
     let c = commitment(&content, &blinding);
     let l = leaf(&c);
-    assert_eq!(
-        l,
-        leaf_for_segment(segment_id, body, &BLIND_SECRET, &CONTENT_HASH)
-    );
+    assert_eq!(l, leaf_for_segment(segment_id, body, &BLIND_SECRET, &SCOPE));
     json!({
         "segment_id": segment_id,
         "bytes_hex": hex::encode(body),
@@ -130,7 +134,7 @@ fn bundle(note: &str, hidden: &[usize]) -> Value {
     let leaves: Vec<Hash32> = ids
         .iter()
         .zip(&bodies)
-        .map(|(id, b)| leaf_for_segment(*id, b, &BLIND_SECRET, &CONTENT_HASH))
+        .map(|(id, b)| leaf_for_segment(*id, b, &BLIND_SECRET, &SCOPE))
         .collect();
     let root = fold_root(&leaves).unwrap();
     let root_hex = hex::encode(root);
@@ -144,7 +148,7 @@ fn bundle(note: &str, hidden: &[usize]) -> Value {
         let value = if redacted {
             hex::encode(leaves[i])
         } else {
-            hex::encode(*derive_blinding(&BLIND_SECRET, &CONTENT_HASH, *id))
+            hex::encode(*derive_blinding(&BLIND_SECRET, &SCOPE, *id))
         };
         rows.push((*id, redacted, offset, len));
         values.push(value);
@@ -236,7 +240,7 @@ fn main() {
     let out = json!({
         "description": "ADR-0048 step 7 BLAKE3 redaction commitment and V4 bundle encoders \
                         (olympus_crypto::redaction_v4). content = BLAKE3(content_domain || lp(u32be(segment_id)) || lp(bytes)); \
-                        blinding = BLAKE3.keyed(BLAKE3.derive_key(blind_context, blind_secret), lp(content_hash) || lp(u32be(segment_id))); \
+                        blinding = BLAKE3.keyed(BLAKE3.derive_key(blind_context, blind_secret), lp(blinding_format) || lp(shard_id) || lp(content_hash) || lp(u32be(segment_id))); \
                         C = BLAKE3(commit_domain || lp(content) || lp(blinding)); leaf = BLAKE3(leaf_domain || C); \
                         node = BLAKE3(node_domain || left || right). The fold pads to 2^ceil(log2 N) with 32 zero bytes, \
                         2 <= N <= 65536, and root = BLAKE3(root_domain || u32be(N) || top node). \
@@ -262,6 +266,8 @@ fn main() {
         "max_segments": MAX_REDACTION_SEGMENTS,
         "blind_secret": hex::encode(BLIND_SECRET),
         "content_hash": hex::encode(CONTENT_HASH),
+        "blinding_format": FORMAT,
+        "shard_id": SHARD_ID,
         "openings": openings,
         "folds": folds,
         "count_forgeries": count_forgeries(),
