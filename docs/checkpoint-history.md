@@ -67,8 +67,18 @@ under other names.
 
 ### Checking it
 
-Take the signer's public key from the operator, never from the archive. Read the
-entries in order, and refuse the history at the first one that fails:
+Take the signer's public key from the operator, never from the archive. For
+`OlympusLedgerOrg/olympus-checkpoints` it is:
+
+```text
+public key  8f2bb904d15708600f95ac2e6f6c59b3cf9b5d0359ddb74344d3fafc6def042d129006dea5592b6d282a8acb4564420d78570de19d6d122c0ef8324d1666e5d7
+key ID      85b1f984876c8f56cc3588540e706b67b91c92890d448e41e3374fdd2fe143d3
+```
+
+The same GitHub organization controls this page and that archive. If you need more
+than that, confirm the key with the operator another way, and keep your own copy.
+
+Read the entries in order, and refuse the history at the first one that fails:
 
 1. The signature verifies under that key, and the append path leads from
    `priorRoot` to `snapshotRoot`.
@@ -139,6 +149,9 @@ header states its own target, and the easiest one allowed costs a laptop minutes
 to meet: the header in the sample was made that way. What makes a file worth
 trusting is where it comes from. The strongest source is the reader's own Bitcoin
 node. A headers file that arrives with the evidence is worth nothing.
+
+[`scripts/export_bitcoin_headers.py`](../scripts/export_bitcoin_headers.py) writes
+this file from a Bitcoin Core node.
 
 ### Checking a receipt
 
