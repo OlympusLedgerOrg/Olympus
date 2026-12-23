@@ -1,7 +1,7 @@
 # ADR-0041: Role-separated trust-list rotation, quorum enforcement, and signer activation
 
 - **Status:** Proposed (2026-07-21)
-- **Amendments:** [Amendment 1](#amendment-1-post-quantum-only-keys-2026-12-10), post-quantum-only keys, accepted by the owner 2026-12-10.
+- **Amendments:** [Amendment 1](#amendment-1-post-quantum-only-keys-2026-12-10), post-quantum-only keys, accepted by the owner 2026-12-10. [Amendment 2](#amendment-2-past-issuer-windows-2026-12-23), past issuer windows, chosen by the owner 2026-12-23.
 - **Decision owners:** Olympus maintainers
 - **Security boundary:** BJJ authority acceptance and local signing-key activation
 - **Builds on:**
@@ -107,6 +107,8 @@ A valid snapshot must satisfy all of the following:
 snapshot.issued_at <= issuer.valid_from < issuer.valid_until
 issuer.valid_until <= snapshot.expires_at
 ```
+
+  Amendment 2 keeps the first bound for genesis only. A successor's issuer may start before the successor's `issued_at`, but only over history its predecessor already granted.
 
 - For every role in `active_roles`, at least one issuer contains that role and satisfies `issuer.valid_from <= snapshot.activation_at < issuer.valid_until`.
 - Every role in `active_roles` has exactly one rotation policy and one recovery key.
@@ -747,3 +749,28 @@ Required validation adds:
 - a recovery that changes another role's key, rejected by the projection check;
 - a pin whose label is not its key's ID, rejected at import;
 - an accepted V1 snapshot, rejected at startup.
+
+## Amendment 2: past issuer windows (2026-12-23)
+
+- **Status:** Chosen by the owner, 2026-12-23. It is implemented in `TrustListSnapshot::validate` and `TrustListSnapshot::check_history_carried_forward`, both in `crates/olympus-crypto/src/trust_list.rs`. The node runs the second check when it accepts a rotation or recovery and when it reloads its accepted chain at startup.
+- **Found by:** review of implementation step 6. Once credentials and checkpoints verify under the Active snapshot, an artifact signed at time `t` needs an entry whose window covers `t`.
+
+### Problem
+
+§1 required every issuer to satisfy `snapshot.issued_at <= valid_from`. Under that rule, the current Active snapshot cannot cover any time before it was issued. After genesis, and again after every renewal that §4's maximum age forces, every checkpoint and credential signed before the newest issuance would stop verifying. That includes bundle export, record evidence, monitor serving, credential scope grants, and the continuity check a node runs before it signs its next checkpoint. Retired keys could not be kept either, though keeping retired keys is how static pins preserve history.
+
+### Decision
+
+1. **Genesis cannot reach back.** A genesis issuer still satisfies `snapshot.issued_at <= valid_from`. Trust from before genesis is not imported (the pre-v1 database is wiped).
+2. **A successor may keep past windows.** A non-genesis issuer needs only `valid_from < valid_until <= snapshot.expires_at`. A retired key stays listed with a window that closed before the successor was issued, exactly as a retained closed-window pin did.
+3. **History is carried forward, never created.** For each successor entry with `valid_from < successor.issued_at`, the stretch before that issuance, `[valid_from, min(valid_until, successor.issued_at))`, must lie inside the predecessor's window for the same key, and the entry's roles must be a subset of the roles the predecessor gave that key. Otherwise the transition is refused (`HistoryNotCarriedForward`), whatever approvals it carries. By induction from rule 1, no snapshot grants a key for any time before some snapshot first listed it. A rotation quorum therefore cannot back-date a new key or role to vouch for artifacts signed earlier.
+4. **Dropping a key revokes its history.** A successor that omits a key, or shortens its past window, makes the artifacts that key signed in the dropped stretch unverifiable under the new snapshot. That is the response to compromise. It matches the existing rule that an operator removes a compromised pin.
+
+### Consequences
+
+- An operator renewing a snapshot must copy each still-trusted key's window forward unchanged, or shorten it on purpose.
+- A key keeps one window per snapshot (§1's duplicate rule). A successor cannot give an existing key a new role going forward while that key's window reaches into the past, because the new role would apply to the past too. To grant a new role, list a new key.
+- Freshness is unchanged: every decision still requires the current Active snapshot to be fresh.
+- Fresh credential acceptance still requires the window to cover the decision time, so a retired entry grants no new scopes.
+- A checkpoint verifies at its own signed timestamp. A retired key that is still listed can therefore verify a checkpoint dated inside its old window, as a retained pin could. That is why a compromised key must be dropped (rule 4), not merely retired.
+- The snapshot encoding, the digest and the approval messages are unchanged. Snapshots valid under the old rule stay valid.

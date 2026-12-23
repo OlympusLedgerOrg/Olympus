@@ -436,6 +436,10 @@ fn check_successor_shape(
             candidate: next.activation_at,
         });
     }
+    // A successor may keep the past windows that let old artifacts verify,
+    // but may not grant anything the predecessor did not (ADR-0041
+    // Amendment 2).
+    next.check_history_carried_forward(&tip.snapshot)?;
     Ok(())
 }
 
@@ -866,6 +870,9 @@ async fn load_accepted_chain_conn(
                 if snapshot.activation_at < prev.activation_at {
                     return Err(TrustTransitionError::ChainActivationOrderViolation { sequence });
                 }
+                snapshot
+                    .check_history_carried_forward(&prev.snapshot)
+                    .map_err(TrustTransitionError::SnapshotInvalid)?;
                 if row.activated && !prev.activated {
                     return Err(TrustTransitionError::ChainActivationGap { sequence });
                 }

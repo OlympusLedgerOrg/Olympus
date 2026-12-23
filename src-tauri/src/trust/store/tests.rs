@@ -659,6 +659,36 @@ fn envelope_only_rotation_requires_every_prior_active_policy() {
     ));
 }
 
+#[test]
+fn a_renewal_keeps_past_windows_but_cannot_back_date_a_key() {
+    // ADR-0041 Amendment 2: the genesis key's window opened before the
+    // renewal was issued. Keeping it is what lets that key's old artifacts
+    // verify under the renewal.
+    let tip = genesis_link();
+    let kept = rotation_file_on(&tip, |s| {
+        s.entries = tip.snapshot.entries.clone();
+        assert!(s.entries[0].valid_from < s.issued_at);
+    });
+    assert!(
+        validate_transition(Some(&tip), &kept, NOW, &dev_config(), false).is_ok(),
+        "a renewal carrying the predecessor's window forward must pass"
+    );
+
+    // The same past window under a key the genesis never listed would let
+    // that key vouch for history it did not sign: refused, by name, even
+    // with the full rotation quorum.
+    let back_dated = rotation_file_on(&tip, |s| {
+        s.entries = tip.snapshot.entries.clone();
+        s.entries[0].pubkey = trust_key_for(&[2u8; 32]);
+    });
+    assert!(matches!(
+        validate_transition(Some(&tip), &back_dated, NOW, &dev_config(), false),
+        Err(TrustTransitionError::SnapshotInvalid(
+            TrustListError::HistoryNotCarriedForward
+        ))
+    ));
+}
+
 // ── Stored rows: format 2 only (ADR-0041 amendment 1, A1.7) ─────────────
 
 fn candidate_row(file: &TrustTransitionFileV2, snapshot_json: serde_json::Value) -> CandidateRow {
