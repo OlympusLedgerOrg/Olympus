@@ -1,0 +1,55 @@
+name: Optional CI scope
+
+on:
+  workflow_call:
+    outputs:
+      desktop:
+        description: Desktop build may be required
+        value: ${{ jobs.changes.outputs.desktop }}
+      codeql:
+        description: CodeQL analysis may be required
+        value: ${{ jobs.changes.outputs.codeql }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    # Manual and scheduled runs have no incremental diff: callers run full.
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    outputs:
+      desktop: ${{ steps.filter.outputs.desktop }}
+      codeql: ${{ steps.filter.outputs.codeql }}
+    steps:
+      # Only the pinned filter executes; no candidate code is run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        id: filter
+        with:
+          # A file matches only if it satisfies ALL predicates; unknown
+          # paths, dotfiles, mixed changes and deletions select full builds.
+          predicate-quantifier: every
+          filters: |
+            desktop:
+              - '**'
+              - '!**/*.md'
+              # Standalone verifier leaf targets/lockfile: the workspace
+              # tests link the verifier library, not these examples/tests.
+              - '!verifiers/rust/src/bin/**'
+              - '!verifiers/rust/tests/**'
+              - '!verifiers/rust/examples/**'
+              - '!verifiers/rust/benches/**'
+              - '!verifiers/rust/fuzz/**'
+              - '!verifiers/rust/Cargo.lock'
+              - '!verifiers/samples/**'
+              - '!clients/cli/**'
+              - '!scripts/check_adr_index.mjs'
+              - '!scripts/check-pr-scope.test.mjs'
+              - '!scripts/check-gate-integrity.test.mjs'
+              - '!scripts/check-merge-group-scope.test.mjs'
+              - '!scripts/check-ci-path-filters.test.mjs'
+            codeql:
+              - '**'
+              - '!**/*.md'

@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - "app/public-ui/**"
+      - "verifiers/test_vectors/**"
       - ".pnpmfile.cjs"
       - "package.json"
       - "pnpm-lock.yaml"
