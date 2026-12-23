@@ -10,6 +10,9 @@ pruning keeps every header.
 
 The file is only as trustworthy as the node it came from: anyone who takes it
 from you trusts your node.
+
+A new file is readable only by you. If Olympus runs as another user, give that
+user read access once; later exports to the same file keep its permissions.
 """
 import argparse
 import hashlib
@@ -17,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,7 +95,8 @@ def write(manifest, out):
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
-        os.chmod(scratch, 0o644)
+        if out.exists():
+            shutil.copymode(out, scratch)
         os.replace(scratch, out)
     except BaseException:
         os.unlink(scratch)

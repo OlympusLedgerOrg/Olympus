@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -95,6 +96,16 @@ class ExportTests(unittest.TestCase):
             exporter.write(exporter.export(exporter.node([sys.executable, str(fake)]), entry["height"]), out)
             self.assertEqual(json.loads(out.read_text())["headers"], [entry])
             self.assertEqual(sorted(p.name for p in Path(folder).iterdir()), ["fake_cli.py", "headers.json"])
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such permission bits")
+    def test_new_file_is_private_and_a_replaced_one_keeps_its_permissions(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder) / "headers.json"
+            exporter.write({}, out)
+            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+            out.chmod(0o640)
+            exporter.write({}, out)
+            self.assertEqual(out.stat().st_mode & 0o777, 0o640)
 
     def test_names_a_missing_bitcoin_cli(self):
         self.refused("not found; pass its path", exporter.node(["no-such-bitcoin-cli"]), 1)
