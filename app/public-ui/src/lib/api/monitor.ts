@@ -58,7 +58,10 @@ export interface CheckpointAuthorityEntry {
   keyIdHex: string;
   /** SLH-DSA-SHA2-256s public key, 64 bytes as lowercase hex. */
   publicKeyHex: string;
-  /** `"pinned"` by the operator, or `"local"`: the node's own unpinned key. */
+  /**
+   * `"pinned"` by the operator, `"local"`: the node's own unpinned key, or
+   * `"trust_list"`: granted by the node's Active trust list.
+   */
   source: string;
   /** Earliest checkpoint time accepted, Unix seconds, inclusive. `null` = unbounded. */
   validFrom: number | null;
@@ -151,7 +154,10 @@ export function getMonitorProof(contentHash: string): Promise<MonitorProofRespon
   });
 }
 
-/** Fetch this node's self-reported checkpoint keys. */
+/** `code` of the 503 above when the node's trust list, not a missing key, leaves it none. */
+export const TRUST_LIST_GRANTS_NO_KEY = "TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY";
+
+/** Fetch this node's self-reported checkpoint keys. 503 when it accepts none. */
 export function getCheckpointAuthorities(): Promise<CheckpointAuthoritiesResponse> {
   return apiFetch<CheckpointAuthoritiesResponse>("/monitor/checkpoint-authorities", {
     cache: "no-store",

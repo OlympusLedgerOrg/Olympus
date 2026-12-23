@@ -6,6 +6,7 @@ import {
   MAX_SHARDS,
   current,
   currentReceipts,
+  hasNoCheckpointTrust,
   parseUtc,
   peerFailing,
   receiptStage,
@@ -160,19 +161,34 @@ export function TimestampsPanel({ snapshot, now }: Props) {
   );
 }
 
+/** Sources that make a checkpoint key trusted; any other is the node's own unpinned key. */
+const KEY_SOURCE: Record<string, string | undefined> = {
+  pinned: "Pinned",
+  trust_list: "Trust list",
+};
+
 export function KeysPanel({ snapshot, now }: Props) {
   return (
     <Panel title="Signing keys">
       {snapshot.authorities.state === "missing" && snapshot.authorities.status === 503 ? (
-        <Facts rows={[["Checkpoint key", <Pill tone="err">Not loaded</Pill>]]} />
+        <Facts
+          rows={[
+            [
+              "Checkpoint key",
+              <Pill tone="err">
+                {hasNoCheckpointTrust(snapshot) ? "Not trusted" : "Not loaded"}
+              </Pill>,
+            ],
+          ]}
+        />
       ) : (
         <Reading feed={snapshot.authorities} now={now}>
           {({ entries }) => (
             <Facts
               rows={entries.map((k) => [
                 `Checkpoint key ${shortHash(k.keyIdHex)}`,
-                <Pill tone={k.source === "pinned" ? "ok" : "warn"}>
-                  {k.source === "pinned" ? "Pinned" : "Not pinned"}
+                <Pill tone={KEY_SOURCE[k.source] ? "ok" : "warn"}>
+                  {KEY_SOURCE[k.source] ?? "Not pinned"}
                 </Pill>,
               ])}
             />

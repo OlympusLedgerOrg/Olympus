@@ -9,6 +9,7 @@
  */
 import {
   ApiError,
+  TRUST_LIST_GRANTS_NO_KEY,
   type AccountCounts,
   type AnchorReceipt,
   type CheckpointAuthoritiesResponse,
@@ -28,7 +29,7 @@ export type Feed<T> =
   | { state: "loading" }
   | { state: "ready"; data: T; at: number }
   | { state: "stale"; data: T; at: number; reason: string }
-  | { state: "missing"; kind: Missing; status: number | null; reason: string };
+  | { state: "missing"; kind: Missing; status: number | null; reason: string; code?: string };
 
 export interface ConsoleSnapshot {
   pulses: Pulse[];
@@ -77,7 +78,8 @@ export function toFeed<T>(
     // The server's fallback for a route this build does not contain.
     if (status === 501) return { state: "missing", kind: "absent", status, reason };
     if (reading !== undefined) return { state: "stale", data: reading, at, reason };
-    return { state: "missing", kind: status === 429 ? "limited" : "failed", status, reason };
+    const code = error instanceof ApiError ? error.code : undefined;
+    return { state: "missing", kind: status === 429 ? "limited" : "failed", status, reason, code };
   }
   if (reading === undefined) return { state: "loading" };
   if (now - at > 3 * intervalMs) {
@@ -257,7 +259,15 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
     );
   }
 
-  if (hasNoCheckpointKey(s)) {
+  if (hasNoCheckpointTrust(s)) {
+    add(
+      "critical",
+      "no-checkpoint-trust",
+      "No trusted checkpoint key",
+      "The trust list is stale or grants no checkpoint key, so this node signs and verifies no checkpoints. Loading or pinning a key does not change that.",
+      "Activate a current trust list that grants this node's checkpoint key, then restart the node.",
+    );
+  } else if (hasNoCheckpointKey(s)) {
     add(
       "critical",
       "no-checkpoint-key",
@@ -339,7 +349,11 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
 }
 
-/** The route answers 503 only when the node holds no checkpoint key at all. */
+/** The node's trust list decides, and leaves it no checkpoint key. */
+export const hasNoCheckpointTrust = ({ authorities: a }: ConsoleSnapshot) =>
+  a.state === "missing" && a.status === 503 && a.code === TRUST_LIST_GRANTS_NO_KEY;
+
+/** The route answers 503 only when the node accepts no checkpoint key at all. */
 const hasNoCheckpointKey = ({ authorities: a }: ConsoleSnapshot) =>
   a.state === "missing" && a.status === 503;
 

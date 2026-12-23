@@ -18,7 +18,8 @@
 //! ADR-0041 genesis: every pin in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`, then
 //! the locally loaded checkpoint key when no pin names it. After genesis:
 //! the Active trust-list snapshot's `checkpoint_authority` entries alone
-//! (`"source": "trust_list"`), and none while the snapshot is stale.
+//! (`"source": "trust_list"`), and none while the snapshot is stale or when
+//! startup could not reconcile the accepted trust list.
 //!
 //! # Trust note: a key served by the audited node is a convenience
 //!
@@ -117,12 +118,31 @@ fn entry_of(key: &AcceptedCheckpointKey) -> CheckpointAuthorityEntry {
     }
 }
 
-fn response_of(keys: &[AcceptedCheckpointKey]) -> Result<CheckpointAuthoritiesResponse, ApiError> {
+/// The `code` of the `503` a node answers when a trust list decides and
+/// grants no key: lost trust, which loading or pinning a key does not fix.
+pub const TRUST_LIST_GRANTS_NO_KEY: &str = "TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY";
+
+fn response_of(
+    keys: &[AcceptedCheckpointKey],
+    trust_list_decides: bool,
+) -> Result<CheckpointAuthoritiesResponse, ApiError> {
     if keys.is_empty() {
-        return Err(err(
+        let (code, detail) = if trust_list_decides {
+            (
+                TRUST_LIST_GRANTS_NO_KEY,
+                "This node's trust list is stale or grants no checkpoint key: it can verify no \
+                 checkpoint. Obtain the checkpoint key out-of-band.",
+            )
+        } else {
+            (
+                "NO_CHECKPOINT_KEY",
+                "No checkpoint key is pinned or loaded on this node: it can verify no \
+                 checkpoint. Obtain the checkpoint key out-of-band.",
+            )
+        };
+        return Err((
             StatusCode::SERVICE_UNAVAILABLE,
-            "No checkpoint key is pinned or loaded on this node, or granted by its fresh \
-             trust list: it can verify no checkpoint. Obtain the checkpoint key out-of-band.",
+            Json(serde_json::json!({ "detail": detail, "code": code })),
         ));
     }
     Ok(CheckpointAuthoritiesResponse {
@@ -135,7 +155,8 @@ fn response_of(keys: &[AcceptedCheckpointKey]) -> Result<CheckpointAuthoritiesRe
 
 /// Serve the checkpoint keys this node accepts. `503` when it has none (it
 /// can verify no checkpoint, so an empty `200` would read as "no anchor
-/// needed"), `500` when the pin configuration is malformed.
+/// needed"), with a `code` that tells a missing key from a trust list that
+/// grants none; `500` when the pin configuration is malformed.
 pub async fn get_checkpoint_authorities(
     State(_state): State<AppState>,
 ) -> Result<Json<CheckpointAuthoritiesResponse>, ApiError> {
@@ -146,7 +167,8 @@ pub async fn get_checkpoint_authorities(
             "The checkpoint key pin configuration is invalid.",
         )
     })?;
-    response_of(&keys).map(Json)
+    let trust_list_decides = !matches!(crate::trust::runtime::active_unless_failed(), Ok(None));
+    response_of(&keys, trust_list_decides).map(Json)
 }
 
 #[cfg(test)]
@@ -176,8 +198,15 @@ mod tests {
 
     #[test]
     fn an_empty_key_set_fails_closed() {
-        let (status, _) = response_of(&[]).expect_err("no key must be a 503");
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        for (trust_list_decides, code) in [
+            (false, "NO_CHECKPOINT_KEY"),
+            (true, TRUST_LIST_GRANTS_NO_KEY),
+        ] {
+            let (status, body) =
+                response_of(&[], trust_list_decides).expect_err("no key must be a 503");
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["code"], code);
+        }
     }
 
     /// The key ID is computed independently here from the public key, so a
@@ -187,7 +216,7 @@ mod tests {
     fn entries_carry_key_id_key_source_and_window() {
         let local = key(0x0c, KeySource::Local, None, None);
         let listed = key(0x0d, KeySource::TrustList, Some(100), Some(199));
-        let body = response_of(&[pinned(0x0a, Some(5), Some(9)), local, listed]).unwrap();
+        let body = response_of(&[pinned(0x0a, Some(5), Some(9)), local, listed], false).unwrap();
         assert_eq!(body.suite, "slh-dsa-sha2-256s");
         assert_eq!(body.window_bounds, "inclusive");
         assert!(body.self_reported);
@@ -220,7 +249,7 @@ mod tests {
     /// The field set is public material only; a new field has to pass here.
     #[test]
     fn response_field_set_is_pinned() {
-        let body = response_of(&[pinned(0x0a, None, None)]).unwrap();
+        let body = response_of(&[pinned(0x0a, None, None)], false).unwrap();
         let json = serde_json::to_value(&body).unwrap();
         let mut keys: Vec<&str> = json
             .as_object()

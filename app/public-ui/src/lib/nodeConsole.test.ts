@@ -131,6 +131,11 @@ describe("toFeed", () => {
     }
   });
 
+  it("carries the server's code for a refused reading", () => {
+    const error = Object.assign(new ApiError(503, "x"), { code: "WHY" });
+    expect(toFeed({ ...q, data: undefined, error }, NOW, 1000)).toMatchObject({ code: "WHY" });
+  });
+
   it("names why a source has no reading", () => {
     const kind = (error: unknown) => {
       const feed = toFeed({ data: undefined, error, dataUpdatedAt: 0 }, NOW, 1000);
@@ -227,6 +232,10 @@ describe("attention", () => {
       ["node-degraded", { pulses: [pulse({ status: "degraded", uptimeSeconds: null })] }],
       ["restart", { pulses: [pulse(), pulse({ uptimeSeconds: 1 })] }],
       ["no-checkpoint-key", { authorities: missing(503) }],
+      [
+        "no-checkpoint-trust",
+        { authorities: { ...missing(503), code: "TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY" } },
+      ],
       ["unread", { authorities: missing(500) }],
       ["unread", { smt: missing(501, "absent") }],
       ["not-admin", { smt: missing(401, "forbidden"), accounts: missing(403, "forbidden") }],

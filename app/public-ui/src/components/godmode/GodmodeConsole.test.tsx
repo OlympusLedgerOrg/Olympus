@@ -60,6 +60,30 @@ describe("GodmodeConsole", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Critical");
   });
 
+  it("tells a trust list that grants no key from a missing key", () => {
+    show({
+      authorities: {
+        state: "missing",
+        kind: "failed",
+        status: 503,
+        reason: "HTTP 503: stale",
+        code: "TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY",
+      },
+    });
+    expect(region("Signing keys").getByText("Not trusted")).toBeInTheDocument();
+    expect(region("Signing keys").queryByText("Not loaded")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Critical");
+  });
+
+  it("shows a key the trust list grants as trusted", () => {
+    if (base.authorities.state !== "ready") throw new Error("fixture");
+    const { data } = base.authorities;
+    const entries = data.entries.map((e) => ({ ...e, source: "trust_list" }));
+    show({ authorities: { ...base.authorities, data: { ...data, entries } } });
+    expect(region("Signing keys").getByText("Trust list")).toBeInTheDocument();
+    expect(region("Signing keys").queryByText("Not pinned")).not.toBeInTheDocument();
+  });
+
   it("says when a shard was not read", () => {
     show({ checkpoints: { files: base.checkpoints.files } });
     expect(region("Shards").getAllByText(/^Not read\./)).toHaveLength(1);
