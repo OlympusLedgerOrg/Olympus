@@ -124,16 +124,8 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
           openChooser();
         }
       }}
-      style={{
-        border: `1px solid ${dragging ? "#00FF41" : "rgba(0,255,65,0.25)"}`,
-        borderRadius: 6,
-        padding: "1.75rem",
-        textAlign: "center",
-        cursor: "pointer",
-        background: dragging ? "rgba(0,255,65,0.08)" : "rgba(0,20,0,0.4)",
-        transition: "all 0.15s",
-        clipPath: "polygon(0 0, 97% 0, 100% 3%, 100% 100%, 3% 100%, 0 97%)",
-      }}
+      className="drop-zone"
+      data-dragging={dragging || undefined}
     >
       <input
         ref={inputRef}
@@ -145,56 +137,40 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
       />
       {hashing ? (
         <>
-          <p style={{ color: "#00FF41", fontSize: "0.85rem", margin: 0 }}>
-            HASHING: <span style={{ fontFamily: "var(--font-terminal)" }}>{fileName}</span>
+          <p className="drop-title">
+            HASHING: <code>{fileName}</code>
           </p>
-          <div className="progress-track" style={{ marginTop: "0.85rem" }}>
+          <div className="progress-track">
             <div className="progress-fill" style={{ width: `${progress}%` }} />
           </div>
         </>
       ) : fileName ? (
         <>
-          <p
-            style={{
-              color: "rgba(0,255,65,0.72)",
-              fontSize: "0.85rem",
-              margin: "0 0 0.25rem",
-            }}
-          >
-            <span style={{ fontFamily: "var(--font-terminal)" }}>{fileName}</span>
+          <p className="drop-title">
+            <code>{fileName}</code>
           </p>
-          <p
-            style={{
-              color: "rgba(0,255,65,0.38)",
-              fontSize: "0.68rem",
-              margin: 0,
-            }}
-          >
-            {fileSize !== null ? formatBytes(fileSize) : "FILE"} // drop another file or click to
+          <p className="drop-note">
+            {fileSize !== null ? `${formatBytes(fileSize)} · ` : ""}drop another file or click to
             change
           </p>
         </>
       ) : (
         <>
-          <p
-            style={{
-              color: "rgba(0,255,65,0.7)",
-              fontSize: "0.85rem",
-              margin: "0 0 0.3rem",
-            }}
-          >
-            DROP_FILE_HERE or click to browse
+          <svg className="drop-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M14 3H7a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7zM14 3v4h4M12 17v-6m-2.5 2.5L12 11l2.5 2.5" />
+          </svg>
+          <p className="drop-title">
+            Drop a file here <span>to prove it</span>
           </p>
-          <p style={{ color: "rgba(0,255,65,0.35)", fontSize: "0.7rem", margin: 0 }}>
-            Hashed locally with BLAKE3 WASM. File bytes stay in this browser.
+          <p className="drop-note">
+            It is hashed on this device with BLAKE3, and only the hash is sent to check it. The file
+            itself stays here unless you commit it.
           </p>
+          <p className="drop-browse">or browse files</p>
         </>
       )}
       {rawHash && !hashing && (
-        <p
-          style={{ color: "rgba(0,255,65,0.45)", fontSize: "0.65rem", margin: "0.5rem 0 0" }}
-          data-testid="canonical-json-note"
-        >
+        <p className="drop-note" data-testid="canonical-json-note">
           JSON: hashed in Olympus canonical form, as ingest commits it. Raw-bytes BLAKE3:{" "}
           <span style={{ fontFamily: "var(--font-terminal)", wordBreak: "break-all" }}>
             {rawHash}
@@ -202,17 +178,12 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
         </p>
       )}
       {refusal && !hashing && (
-        <p
-          style={{ color: "rgba(255,200,0,0.75)", fontSize: "0.65rem", margin: "0.5rem 0 0" }}
-          data-testid="json-refusal-note"
-        >
+        <p className="drop-note" data-testid="json-refusal-note">
           JSON that ingest will not canonicalize ({refusal}), so a plain commit is refused. The hash
           shown is over the raw bytes, which is how a redaction upload of it is recorded.
         </p>
       )}
-      {error && (
-        <p style={{ color: "#ff0055", fontSize: "0.85rem", margin: "0.5rem 0 0" }}>{error}</p>
-      )}
+      {error && <p className="ods-error">{error}</p>}
     </div>
   );
 }

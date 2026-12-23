@@ -28,8 +28,7 @@ afterEach(() => {
 describe("<RecentVerifications>", () => {
   it("renders the empty-state when there are no entries", () => {
     render(<RecentVerifications />);
-    expect(screen.getByText(/EMPTY/)).toBeInTheDocument();
-    expect(screen.getByText(/No verification logs/)).toBeInTheDocument();
+    expect(screen.getByText(/No checks saved/)).toBeInTheDocument();
     // No CLEAR button when there's nothing to clear
     expect(screen.queryByRole("button", { name: /CLEAR/i })).not.toBeInTheDocument();
   });
@@ -47,20 +46,38 @@ describe("<RecentVerifications>", () => {
   });
 
   it("renders the verdict tag for each row", () => {
-    addRecentVerification(entry({ verdict: "verified", hash: "a".repeat(64), timestamp: 1 }));
+    addRecentVerification(
+      entry({ verdict: "verified", anchor: "9".repeat(64), hash: "a".repeat(64), timestamp: 1 }),
+    );
     addRecentVerification(entry({ verdict: "failed", hash: "b".repeat(64), timestamp: 2 }));
     addRecentVerification(entry({ verdict: "unknown", hash: "c".repeat(64), timestamp: 3 }));
     render(<RecentVerifications />);
-    expect(screen.getByText("[VERIFIED]")).toBeInTheDocument();
-    expect(screen.getByText("[FAILED]")).toBeInTheDocument();
-    expect(screen.getByText("[UNKNOWN]")).toBeInTheDocument();
+    expect(screen.getByText("VALID")).toBeInTheDocument();
+    expect(screen.getByText(/checkpoint 99999999…999999/)).toBeInTheDocument();
+    expect(screen.getByText("INVALID")).toBeInTheDocument();
+    expect(screen.getByText("NOT FOUND")).toBeInTheDocument();
+  });
+
+  it("never says VALID for an entry saved without its anchor, and says why", () => {
+    addRecentVerification(entry());
+    render(<RecentVerifications />);
+    expect(screen.queryByText("VALID")).not.toBeInTheDocument();
+    expect(screen.getByText("CHECK AGAIN")).toBeInTheDocument();
+    expect(screen.getByText(/checkpoint not saved/)).toBeInTheDocument();
+  });
+
+  it("shows a pending entry as unanchored, not valid", () => {
+    addRecentVerification(entry({ verdict: "pending" }));
+    render(<RecentVerifications />);
+    expect(screen.getByText("UNANCHORED")).toBeInTheDocument();
+    expect(screen.getByText(/no signed checkpoint then/)).toBeInTheDocument();
   });
 
   it("CLEAR wipes the list and removes the button", async () => {
     addRecentVerification(entry());
     render(<RecentVerifications />);
     await userEvent.click(screen.getByRole("button", { name: /CLEAR/i }));
-    expect(screen.getByText(/No verification logs/)).toBeInTheDocument();
+    expect(screen.getByText(/No checks saved/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /CLEAR/i })).not.toBeInTheDocument();
   });
 
@@ -78,7 +95,7 @@ describe("<RecentVerifications>", () => {
 
   it("refreshes on a real cross-tab 'storage' event (another tab wrote an entry)", () => {
     render(<RecentVerifications />);
-    expect(screen.getByText(/No verification logs/)).toBeInTheDocument();
+    expect(screen.getByText(/No checks saved/)).toBeInTheDocument();
 
     // Simulate another browser tab: write straight to localStorage (bypassing
     // addRecentVerification's in-tab dispatch) and then fire a "storage"
@@ -94,20 +111,20 @@ describe("<RecentVerifications>", () => {
       window.dispatchEvent(new Event("storage"));
     });
 
-    expect(screen.queryByText(/No verification logs/)).not.toBeInTheDocument();
-    expect(screen.getByText("[VERIFIED]")).toBeInTheDocument();
+    expect(screen.queryByText(/No checks saved/)).not.toBeInTheDocument();
+    expect(screen.getByText("CHECK AGAIN")).toBeInTheDocument();
   });
 
   it("refreshes on an in-tab update (addRecentVerification dispatches 'storage')", () => {
     render(<RecentVerifications />);
-    expect(screen.getByText(/No verification logs/)).toBeInTheDocument();
+    expect(screen.getByText(/No checks saved/)).toBeInTheDocument();
     // addRecentVerification both writes to localStorage AND dispatches a
     // same-tab "storage" event (the browser only fires StorageEvent for OTHER
     // tabs, so the helper self-notifies). The component listens to both.
     act(() => {
       addRecentVerification(entry({ hash: "f".repeat(64) }));
     });
-    expect(screen.queryByText(/No verification logs/)).not.toBeInTheDocument();
-    expect(screen.getByText("[VERIFIED]")).toBeInTheDocument();
+    expect(screen.queryByText(/No checks saved/)).not.toBeInTheDocument();
+    expect(screen.getByText("CHECK AGAIN")).toBeInTheDocument();
   });
 });

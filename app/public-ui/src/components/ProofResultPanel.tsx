@@ -1,5 +1,6 @@
 import { useState } from "react";
-import type { Verdict, VerdictState } from "../lib/types";
+import type { VerdictState } from "../lib/types";
+import { anchorOf, describeVerdict, type VerdictWord } from "../lib/verdictCopy";
 import CopyButton from "./CopyButton";
 import { ApiError, getCheckpointBundle, getMonitorProof, isTauri, tauriInvoke } from "../lib/api";
 import { downloadBlob } from "../lib/download";
@@ -37,6 +38,7 @@ const COPYABLE_FIELDS = new Set([
   "PROOF_ID",
   "RECORD_ID",
   "SNAPSHOT_ROOT_AT_INGEST",
+  "ANCHOR (SIGNED CHECKPOINT ROOT)",
   "LEDGER_ENTRY_HASH",
   CLAIMED_ORIGINAL_LABEL,
 ]);
@@ -97,46 +99,12 @@ function normalizeResult(verdict: VerdictState): VerificationResult {
   };
 }
 
-function statusConfig(verdict: Verdict) {
-  if (verdict === "verified") {
-    return {
-      mode: "granted",
-      icon: "✓",
-      title: ">>> ACCESS_GRANTED",
-      subtitle:
-        "The server verified this record's path under its covering checkpoint and that checkpoint's SLH-DSA signature. Download the path evidence to check it yourself.",
-      badge: "CRYPTOGRAPHICALLY_VALID",
-    } as const;
-  }
-  if (verdict === "failed") {
-    return {
-      mode: "denied",
-      icon: "✗",
-      title: ">>> ACCESS_DENIED",
-      subtitle:
-        "Record was found, but its stored evidence contradicts its checkpoint or the checkpoint signature failed.",
-      badge: "PROOF_FAILED",
-    } as const;
-  }
-  if (verdict === "pending") {
-    return {
-      mode: "pending",
-      icon: "◷",
-      title: ">>> COMMITTED_PENDING_CHECKPOINT",
-      subtitle:
-        "This record is committed in the ledger. No signed checkpoint covers it yet, so there is no checkpoint-signed proof to verify — check again after the next checkpoint.",
-      badge: "COMMITTED_AWAITING_CHECKPOINT",
-    } as const;
-  }
-  return {
-    mode: "pending",
-    icon: "?",
-    title: ">>> NOT_IN_LEDGER",
-    subtitle:
-      "No record with this hash exists in the ledger. If you just committed it, check the hash; a committed record reports COMMITTED_PENDING_CHECKPOINT instead.",
-    badge: "UNKNOWN_HASH",
-  } as const;
-}
+const ICON: Record<VerdictWord, string> = {
+  VALID: "✓",
+  UNANCHORED: "◷",
+  INVALID: "✗",
+  "NOT FOUND": "?",
+};
 
 function copyText(value?: string) {
   if (!value) return;
@@ -159,21 +127,16 @@ async function saveJson(filename: string, payload: string): Promise<string | nul
 
 export default function ProofResultPanel({ verdict }: { verdict: VerdictState }) {
   const result = normalizeResult(verdict);
-  const baseCfg = statusConfig(verdict.verdict);
-  const checkpointDisabled =
-    verdict.verdict === "pending" && result.checkpoint_production_enabled === false;
-  const cfg = checkpointDisabled
-    ? {
-        ...baseCfg,
-        subtitle: `CHECKPOINT PRODUCTION DISABLED — this record is committed but will stay pending until checkpoint production is provisioned. ${result.checkpoint_disabled_reason ?? ""}`,
-        badge: "CHECKPOINTING_DISABLED",
-      }
-    : verdict.verdict === "pending" && result.checkpoint_interval_secs
-      ? {
-          ...baseCfg,
-          subtitle: `${baseCfg.subtitle} Next checkpoint attempt within ~${Math.max(1, Math.round(result.checkpoint_interval_secs / 60))} min; publication can take longer.`,
-        }
-      : baseCfg;
+  const copy = describeVerdict(verdict);
+  // Only an anchored VALID is drawn as a pass, whatever the raw verdict says.
+  const mode = copy.word === "VALID" ? "granted" : copy.word === "INVALID" ? "denied" : "pending";
+  const isPending = verdict.verdict === "pending";
+  const checkpointNote =
+    isPending && result.checkpoint_production_enabled === false
+      ? `This node is not producing checkpoints, so the record stays unsigned until that is set up. ${result.checkpoint_disabled_reason ?? ""}`
+      : isPending && result.checkpoint_interval_secs
+        ? `Next checkpoint attempt within ~${Math.max(1, Math.round(result.checkpoint_interval_secs / 60))} min; publication can take longer.`
+        : null;
   const committedAt = result.committed_at ?? result.timestamp;
   const [evidenceStage, setEvidenceStage] = useState<"idle" | "loading" | "error">("idle");
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
@@ -281,7 +244,12 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
         result.record_type === "redaction" ? "redaction (claimed)" : (result.record_type ?? "file"),
     },
     { label: "SHARD_ID", value: result.shard_id ?? "files" },
-    { label: "SNAPSHOT_ROOT_AT_INGEST", value: result.snapshot_root, copyable: true },
+    {
+      // After a check this is the covering checkpoint's root; before one, the ingest-time root.
+      label: anchorOf(verdict) ? "ANCHOR (SIGNED CHECKPOINT ROOT)" : "SNAPSHOT_ROOT_AT_INGEST",
+      value: result.snapshot_root,
+      copyable: true,
+    },
     ...(result.snapshot_index != null && result.snapshot_size != null
       ? [
           {
@@ -298,20 +266,20 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
   ];
 
   return (
-    <section className="proof-result-panel" data-verdict={cfg.mode}>
+    <section className="proof-result-panel" data-verdict={mode} aria-label="Verdict">
       <div className="proof-result-scanlines" aria-hidden="true" />
       <div className="proof-result-grid">
         <div className="proof-result-main">
-          <p className="proof-kicker">BOOT_ART // GODMODE_BUILD</p>
-          <h2>
-            <span>{cfg.icon}</span> {cfg.title}
-          </h2>
-          <p className="proof-subtitle">{cfg.subtitle}</p>
-
-          <div className="proof-valid-badge">
-            <span />
-            {cfg.badge}
+          <div className="proof-headline">
+            <h2>
+              <span aria-hidden="true">{ICON[copy.word]}</span> {copy.headline}
+            </h2>
+            <p className="proof-valid-badge">
+              <strong>{copy.word}</strong> {copy.basis}
+            </p>
           </div>
+          <p className="proof-subtitle">{copy.meaning}</p>
+          {checkpointNote && <p className="proof-subtitle">{checkpointNote}</p>}
 
           {result.original_hash && (
             <div
@@ -323,29 +291,31 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
                 background: "rgba(168,85,247,0.06)",
               }}
             >
-              <span style={{ background: "#a855f7" }} />
               REDACTION_CLAIMED // NOT_VERIFIED
             </div>
           )}
 
-          <div className="proof-fields">
-            {rows.map((row) => (
-              <div className="proof-field" key={row.label}>
-                <div className="proof-field-label">{row.label}</div>
-                <div className="proof-field-value">
-                  <code>{row.value ?? "-"}</code>
-                  {row.copyable && row.value && COPYABLE_FIELDS.has(row.label) ? (
-                    <CopyButton text={row.value} />
-                  ) : null}
+          <details className="proof-details">
+            <summary>Technical details</summary>
+            <div className="proof-fields">
+              {rows.map((row) => (
+                <div className="proof-field" key={row.label}>
+                  <div className="proof-field-label">{row.label}</div>
+                  <div className="proof-field-value">
+                    <code>{row.value ?? "-"}</code>
+                    {row.copyable && row.value && COPYABLE_FIELDS.has(row.label) ? (
+                      <CopyButton text={row.value} />
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
 
-            <div className="proof-field proof-field-inline">
-              <div className="proof-field-label">SERVER_STATUS</div>
-              <span className="proof-merkle-badge">{serverStatus}</span>
+              <div className="proof-field proof-field-inline">
+                <div className="proof-field-label">SERVER_STATUS</div>
+                <span className="proof-merkle-badge">{serverStatus}</span>
+              </div>
             </div>
-          </div>
+          </details>
 
           <div className="proof-result-actions">
             <button type="button" onClick={() => copyText(receiptJson)}>
