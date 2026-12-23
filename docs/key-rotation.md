@@ -120,7 +120,8 @@ requests are required (always in production) that call needs an
 
 If the admin API key has expired or is lost, or the operator signing key bound to it is lost, use
 the break-glass route. It needs two secrets: `OLYMPUS_ADMIN_KEY` and the password of an account
-whose role is `admin`. Neither is enough alone.
+whose role is `admin`. Neither is enough alone. It also revokes every other API key of that account,
+so that a lost key cannot be used to revoke its replacement.
 
 ```bash
 # recover.json: {"email":"you@example.org","password":"your account password"}
@@ -134,9 +135,9 @@ curl -sS -X POST http://127.0.0.1:3737/auth/recovery/admin-key \
 2. Generate a **new** Ed25519 key and enroll it with the recovered API key at
    `POST /key/operator/enroll`. A public key that was enrolled before is refused with `409`. Until
    this step is done, the recovered key cannot make a signed admin request.
-3. If the old key was lost rather than expired, revoke it: recovery leaves existing keys alone, so
-   it stays valid until you do. With the recovered key, find its ID at `GET /auth/keys` and call
-   `DELETE /auth/keys/{key_id}`. Neither call needs a signed request.
+3. Replace the key in anything else that used one of this account's old keys, such as a script or a
+   service: those keys stopped working too. Create new ones at `POST /auth/reissue-key`. A key made at
+   `POST /auth/keys` would work too, but it expires and is revoked with the recovered key.
 
 Recovery cannot help if the admin account's password is also lost, or if no account has the `admin`
 role: production has no other route for either case.
