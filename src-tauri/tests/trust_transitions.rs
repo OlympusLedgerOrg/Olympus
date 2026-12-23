@@ -863,7 +863,8 @@ async fn a_failed_startup_reconciliation_is_not_pre_genesis_for_checkpoints() {
         matches!(err, TrustTransitionError::NoFreshActiveSnapshot { .. }),
         "{err}"
     );
-    assert!(runtime::active_unless_failed().is_err());
+    let refused = runtime::active_unless_failed().unwrap_err();
+    assert!(refused.contains("could not be reconciled"), "{refused}");
     // Credential verification keeps its documented development fallback.
     assert!(runtime::active().is_none());
 }

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! A shard's checkpoints across trust-list renewals (ADR-0041 step 6 and
-//! Amendment 2).
+//! A shard's checkpoints across trust-list renewals (ADR-0041 step 6).
 //!
 //! One test, in its own binary: installing a snapshot changes checkpoint
 //! trust for the whole process. It drives the real producer and the served
@@ -181,7 +180,13 @@ async fn a_renewal_that_carries_a_retired_key_forward_keeps_its_checkpoints() {
     // Dropping the key later revokes its history, without stranding a shard
     // that has a checkpoint under the new one.
     activate(3, renewed, &[new_grant]);
-    assert_eq!(get(h, &bundle).await.0, 409);
+    let (status, body) = get(h, &bundle).await;
+    assert_eq!(status, 409, "{body}");
+    let detail = body["detail"].as_str().unwrap();
+    assert!(
+        detail.contains(&old_id) && detail.contains("does not grant"),
+        "{detail}"
+    );
     ingest(h, &shard).await;
     let fourth = sign(&pool, &new, &shard).await.unwrap();
     assert_eq!(fourth.tree_size, third.tree_size + 1);
