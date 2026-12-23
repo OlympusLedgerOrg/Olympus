@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { VerdictState } from "../lib/types";
 import { anchorOf, describeVerdict, type VerdictWord } from "../lib/verdictCopy";
 import CopyButton from "./CopyButton";
+import "../styles/motion.css";
 import { ApiError, getCheckpointBundle, getMonitorProof, isTauri, tauriInvoke } from "../lib/api";
 import { downloadBlob } from "../lib/download";
 
@@ -266,13 +267,21 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
   ];
 
   return (
-    <section className="proof-result-panel" data-verdict={mode} aria-label="Verdict">
+    <section
+      className="proof-result-panel"
+      data-verdict={mode}
+      data-word={copy.word}
+      aria-label="Verdict"
+    >
       <div className="proof-result-scanlines" aria-hidden="true" />
       <div className="proof-result-grid">
         <div className="proof-result-main">
           <div className="proof-headline">
             <h2>
-              <span aria-hidden="true">{ICON[copy.word]}</span> {copy.headline}
+              <span className="verdict-seal" aria-hidden="true">
+                {ICON[copy.word]}
+              </span>
+              <span>{copy.headline}</span>
             </h2>
             <p className="proof-valid-badge">
               <strong>{copy.word}</strong> {copy.basis}
