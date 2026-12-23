@@ -408,11 +408,11 @@ async fn add_admin(h: &common::TestHarness, own: &OwnServer, slug: &str, scopes:
     body["user_id"].as_str().expect("user_id").to_owned()
 }
 
-/// `PATCH /admin/users/{account}/role` to `user` on `own`.
-async fn demote(h: &common::TestHarness, own: &OwnServer, account: &str) -> (u16, Value) {
+/// `PATCH /admin/users/{target}/role` to `user` on `own`.
+async fn demote(h: &common::TestHarness, own: &OwnServer, target: &str) -> (u16, Value) {
     let resp = common::patch_admin_json(
         &h.client,
-        &format!("{}/admin/users/{account}/role", own.base),
+        &format!("{}/admin/users/{target}/role", own.base),
         &h.admin_key,
         &json!({ "role": "user" }),
     )
@@ -421,7 +421,7 @@ async fn demote(h: &common::TestHarness, own: &OwnServer, account: &str) -> (u16
     (status, resp.json().await.expect("JSON"))
 }
 
-const NO_OTHER_ADMIN_KEY: &str = "cannot demote the only administrator with a working admin-scoped key; mint one for another administrator first";
+const NO_OTHER_ADMIN_KEY: &str = "cannot demote the only administrator with a working admin-scoped key; another administrator needs one first (enrolled, if signed admin requests are required)";
 
 /// Counting administrators is not enough. Another one may have no key that
 /// works, and demoting the one that does would leave no admin key at all.
@@ -464,6 +464,23 @@ async fn demotion_must_leave_a_working_admin_key() {
     assert_eq!(probe.status(), 403, "the demotion took effect");
 }
 
+/// Return once a session on `own`'s database waits for a lock, or after 10 s.
+async fn wait_until_blocked(own: &OwnServer) {
+    for _ in 0..100 {
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(&own.pool)
+        .await
+        .expect("activity");
+        if blocked {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// A demotion has to wait for a revocation that is already under way, and then
 /// see its result. Otherwise each could rely on the key the other removes.
 #[tokio::test]
@@ -480,24 +497,53 @@ async fn demotion_waits_for_a_revocation_in_progress() {
         .await
         .expect("revoke");
     let finish = async {
-        // Commit once the demotion is blocked, or after 10 s if it never is.
-        for _ in 0..100 {
-            let blocked: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-                  WHERE datname = current_database() AND wait_event_type = 'Lock')",
-            )
-            .fetch_one(&own.pool)
-            .await
-            .expect("activity");
-            if blocked {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        wait_until_blocked(&own).await;
         revocation.commit().await.expect("commit");
     };
     let ((status, body), ()) = tokio::join!(demote(h, &own, &own.admin), finish);
     assert_eq!((status, &body["detail"]), (409, &json!(NO_OTHER_ADMIN_KEY)));
+}
+
+/// A key that expires while the demotion waits for its locks is expired when
+/// the demotion decides, although it was live when the transaction began.
+#[tokio::test]
+async fn demotion_judges_expiry_after_waiting_for_its_locks() {
+    let h = common::boot().await;
+    let own = own_server(h, "demote_expiry").await;
+    let other = add_admin(h, &own, "other", json!(["admin"])).await;
+
+    // Demote the first administrator while `expiring`'s key runs out mid-wait.
+    let demote_while_expiring = |expiring: String| {
+        let own = &own;
+        async move {
+            let mut holder = own.pool.begin().await.expect("begin");
+            sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+                .bind(&own.admin)
+                .execute(&mut *holder)
+                .await
+                .expect("hold the account lock");
+            let finish = async {
+                wait_until_blocked(own).await;
+                sqlx::query(
+                    "UPDATE api_keys SET expires_at = clock_timestamp() WHERE user_id = $1",
+                )
+                .bind(&expiring)
+                .execute(&own.pool)
+                .await
+                .expect("expire");
+                holder.commit().await.expect("release");
+            };
+            tokio::join!(demote(h, own, &own.admin), finish).0
+        }
+    };
+
+    // The other administrator's key runs out: this one's is the last.
+    let (status, body) = demote_while_expiring(other).await;
+    assert_eq!((status, &body["detail"]), (409, &json!(NO_OTHER_ADMIN_KEY)));
+
+    // This one's runs out too: no admin key is left to protect.
+    let (status, body) = demote_while_expiring(own.admin.clone()).await;
+    assert_eq!(status, 200, "{body}");
 }
 
 #[tokio::test]

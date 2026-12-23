@@ -850,8 +850,8 @@ pub(crate) async fn own_server(h: &common::TestHarness, slug: &str) -> OwnServer
     let first = create_first_operator(&pool, "only-admin@example.test", &password, "first")
         .await
         .expect("first operator");
-    // Read back rather than taken from `first`: CodeQL treats that field as
-    // private data and flags every test URL built from it.
+    // Read back rather than taken from `first.user_id`: CodeQL's cleartext
+    // rule goes by names, and flags a test URL built from that one.
     let admin = sqlx::query_scalar("SELECT id FROM users WHERE role = 'admin'")
         .fetch_one(&pool)
         .await

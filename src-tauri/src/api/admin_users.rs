@@ -252,8 +252,9 @@ struct UpdateScopesRequest {
 
 // Last-admin guard — the *effective-admin key* predicate.
 //
-// Throughout `update_key_scopes`, `lock_effective_admin_keys`,
-// `holds_every_admin_key` and `revoke_key_unless_last_admin`, the SQL predicate
+// Throughout `update_key_scopes`, `lock_effective_admin_keys` and
+// `revoke_key_unless_last_admin` (and in `holds_every_admin_key`, which reads
+// the clock later than `NOW()`), the SQL predicate
 //
 //   k.revoked_at IS NULL
 //   AND (k.expires_at IS NULL OR k.expires_at > NOW())
@@ -401,6 +402,11 @@ pub(crate) async fn lock_effective_admin_keys(
 /// Whether `user_id` holds every effective-admin key there is, and at least
 /// one. Taking that account's admin rights away would then leave none. The
 /// caller takes the account and effective-admin locks, in that order, first.
+///
+/// Expiry is judged at `statement_timestamp()`, not `NOW()`, which is when the
+/// transaction began: a key can expire while the caller waits for those locks.
+/// A key not yet enrolled for ADR-0036 signed requests counts, because its
+/// holder can enroll it without anyone else's help.
 pub(crate) async fn holds_every_admin_key(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: &str,
@@ -408,7 +414,8 @@ pub(crate) async fn holds_every_admin_key(
     sqlx::query_scalar(
         "SELECT COALESCE(bool_and(k.user_id = $1), FALSE) \
          FROM api_keys k JOIN users u ON u.id = k.user_id \
-         WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
+         WHERE k.revoked_at IS NULL \
+           AND (k.expires_at IS NULL OR k.expires_at > statement_timestamp()) \
            AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin')",
     )
     .bind(user_id)
@@ -589,7 +596,7 @@ async fn update_user_role(
     if removes_last_admin_key {
         return Err(err(
             StatusCode::CONFLICT,
-            "cannot demote the only administrator with a working admin-scoped key; mint one for another administrator first",
+            "cannot demote the only administrator with a working admin-scoped key; another administrator needs one first (enrolled, if signed admin requests are required)",
         ));
     }
 
