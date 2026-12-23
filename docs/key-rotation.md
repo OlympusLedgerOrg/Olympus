@@ -240,10 +240,16 @@ regenerated and re-pinned — there is no silent acceptance.
 
 **Rotation:** generate a successor file, pin its public key alongside the
 old one with a validity window, switch the env path, restart, then bound
-the old pin's window where consumers enforce it. **Compromise:** stop using
+the old pin's window where consumers enforce it. After an ADR-0041 genesis the
+trust list replaces the checkpoint and credential pins: grant the successor in
+the next renewal and carry the old key's window forward, closed at the switch,
+so what it signed still verifies. A later list cannot restore a window that a
+renewal left out ([court-evidence.md §6.1](court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation)).
+**Compromise:** stop using
 the compromised signer, switch its configured file to the successor, and
 restart. Publish an out-of-band notice and remove the compromised pin from
-every trust store that must reject its signatures. The persistence-challenge
+every trust store that must reject its signatures; in a trust list, drop the
+key from the next renewal instead of closing its window. The persistence-challenge
 path checks `valid_until` against the checkpoint time, but snapshot-evidence
 verification resolves the pin by key ID without checking that cutoff.
 Setting a cutoff alone does not revoke the pin for those readers; removing

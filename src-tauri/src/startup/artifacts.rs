@@ -260,7 +260,8 @@ fn is_hex_32(value: &str) -> bool {
 /// ADR-0041 startup trust-chain reconciliation. An error while
 /// accepted trust state exists is fatal under `OLYMPUS_ENV=production`
 /// (`exit(2)` before the server starts serving) and a `tracing::error!` +
-/// legacy-trust-path fallback in dev. The no-accepted-genesis case — every
+/// legacy-trust-path fallback in dev, for credentials only (checkpoints then
+/// verify under no key). The no-accepted-genesis case — every
 /// deployment until the genesis CLI lands — logs at `info` inside
 /// [`crate::trust::reconcile::startup_trust_resolver`] and changes nothing.
 pub(crate) async fn reconcile_trust_chain_or_exit(
@@ -280,7 +281,7 @@ pub(crate) async fn reconcile_trust_chain_or_exit(
             }
             tracing::error!(
                 "trust: reconciliation failed ({reason}); continuing on the env-pinned \
-                 trust list (dev mode only)"
+                 credential trust list, with no checkpoint key trusted (dev mode only)"
             );
             None
         }

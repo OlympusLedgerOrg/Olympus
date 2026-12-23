@@ -743,7 +743,9 @@ pub(crate) async fn persistence_challenge(
 }
 
 /// Trust stage (ADR-0031 §4): the checkpoint's SLH-DSA signature verifies,
-/// and its key is pinned with a window covering the checkpoint's timestamp.
+/// and its key is trusted (pinned before genesis, granted by the Active
+/// trust-list snapshot after) with a window covering the checkpoint's
+/// timestamp.
 fn attestation_trust(checkpoint: &own_checkpoint::OwnCheckpointRow) -> AttestationTrust {
     if let Err(e) = checkpoint.verify_own() {
         tracing::warn!("persistence-challenge: {e}");
@@ -756,11 +758,11 @@ fn attestation_trust(checkpoint: &own_checkpoint::OwnCheckpointRow) -> Attestati
             return AttestationTrust::Untrusted;
         }
     };
-    match anchoring::checkpoint_pq::pinned_in_window(&key_id, checkpoint.checkpoint_timestamp) {
+    match anchoring::checkpoint_pq::trusted_in_window(&key_id, checkpoint.checkpoint_timestamp) {
         Ok(true) => AttestationTrust::Trusted,
         Ok(false) => {
             tracing::debug!(
-                "persistence-challenge: checkpoint {} key {} is not pinned in window",
+                "persistence-challenge: checkpoint {} key {} is not trusted in window",
                 checkpoint.id,
                 hex::encode(key_id)
             );

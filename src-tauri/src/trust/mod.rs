@@ -36,14 +36,12 @@
 //! * **step 14 (offline half)** — [`offline`] and the `olympus-trust`
 //!   binary's `inspect`, `sign` and `verify`, which need no database.
 //!
-//! * **step 6 (credentials)** — [`runtime`] holds the Active snapshot for
-//!   verification sites; credential issuers, revokers and quorum rosters
-//!   resolve through it once a genesis is accepted. Checkpoint verification
-//!   still reads its pins (a later PR).
+//! * **step 6** — [`runtime`] holds the Active snapshot for verification
+//!   sites; credential issuers, revokers and quorum rosters, and checkpoint
+//!   keys, resolve through it once a genesis is accepted.
 //!
 //! **Not implemented here** (later PRs): the database-side stage, accept
-//! and recovery commands (steps 9, 14), checkpoint switchover onto the
-//! resolver (rest of step 6), the startup half of bootstrap-key removal
+//! and recovery commands (steps 9, 14), the startup half of bootstrap-key removal
 //! after genesis (step 10), purpose-typed
 //! `ActiveSigners` + signer-activation records (step 13), and operational
 //! docs/exercises (steps 15–17).
@@ -60,10 +58,11 @@
 //! Active snapshot alone ([`runtime`]): `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`
 //! no longer adds keys (it still lists `cosign_credential_types`, which is
 //! local co-signing policy), and this node's own credential key counts only
-//! if the snapshot lists it. Before genesis, credentials verify against the
-//! pins and this node's own key, as before. Checkpoints still verify against
-//! `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` or this node's own checkpoint key in
-//! both cases until their switchover.
+//! if the snapshot lists it. Checkpoints likewise verify only under a
+//! `checkpoint_authority` entry whose window covers the checkpoint's signed
+//! timestamp: `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` and this node's own
+//! checkpoint key add nothing. Before genesis, both verify against their
+//! pins and this node's own keys, as before.
 
 pub mod config;
 pub mod genesis;

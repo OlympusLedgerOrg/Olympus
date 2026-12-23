@@ -142,7 +142,7 @@ async fn main() {
     // fatal under the production classifier (`state::is_production`, which
     // this binary's literal `OLYMPUS_ENV=production` refusal above does not
     // fully cover — e.g. `staging` classifies as production) and a
-    // tracing::error! + env-pin fallback in dev. It runs before bootstrap,
+    // tracing::error! + env-pin fallback in dev, for credentials only. It runs before bootstrap,
     // which verifies and signs revocation epochs and the system SBT under the
     // credential trust source; it reads only the database and the
     // environment, nothing bootstrap creates.
@@ -160,7 +160,7 @@ async fn main() {
                 }
                 tracing::error!(
                     "trust: reconciliation failed ({reason}); continuing on the env-pinned \
-                     trust list (dev mode only)"
+                     credential trust list, with no checkpoint key trusted (dev mode only)"
                 );
                 None
             }
