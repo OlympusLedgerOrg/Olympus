@@ -443,8 +443,10 @@ pub async fn claim_upgraded_unverified(
         .collect())
 }
 
-/// Finish a non-successful OTS attempt and rotate the row behind other ready
-/// receipts. Error text is bounded before persistence.
+/// Finish a non-successful OTS upgrade or Bitcoin-header verification attempt
+/// and rotate the row behind other ready receipts. Both pending and upgraded
+/// receipts can be claimed by the two stages; verified evidence cannot retry.
+/// Error text is bounded before persistence.
 pub async fn schedule_ots_retry(
     pool: &PgPool,
     id: Uuid,
@@ -464,7 +466,8 @@ pub async fn schedule_ots_retry(
                 ots_last_upgrade_error = $2
           WHERE id = $3
             AND anchor_kind = 'ots'
-            AND (metadata->>'phase' IS NULL OR metadata->>'phase' = 'pending')
+            AND (metadata->>'phase' IS NULL OR metadata->>'phase' IN ('pending', 'upgraded'))
+            AND metadata->>'bitcoin_attestation_verified' IS DISTINCT FROM 'true'
             AND ots_upgrade_lease_token = $4",
     )
     .bind(retry_after_secs.max(1))
