@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! A shard's checkpoints across trust-list renewals (ADR-0041 step 6).
+//! A shard's checkpoints across trust-list renewals (ADR-0041 step 6 and
+//! Amendment 2).
 //!
 //! One test, in its own binary: installing a snapshot changes checkpoint
 //! trust for the whole process. It drives the real producer and the served
@@ -82,17 +83,21 @@ async fn get(h: &common::TestHarness, path: &str) -> (u16, Value) {
 /// A checkpoint grant: the key and its window, end exclusive.
 type Grant<'a> = (&'a SlhDsaSigningKey, i64, i64);
 
-/// Make a snapshot issued at `issued_at` with exactly these grants the
-/// process's Active one.
-fn activate(sequence: u64, issued_at: i64, grants: &[Grant]) {
+/// A trust list issued at `issued_at` with exactly these grants: the first
+/// one, or the successor of `prev`.
+fn trust_list(
+    prev: Option<&TrustListSnapshotV2>,
+    issued_at: i64,
+    grants: &[Grant],
+) -> TrustListSnapshotV2 {
     let role = TrustRole::CheckpointAuthority;
-    let snapshot = TrustListSnapshotV2 {
+    TrustListSnapshotV2 {
         format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
-        sequence,
+        sequence: prev.map_or(1, |prev| prev.sequence + 1),
         issued_at,
         expires_at: issued_at + 3_600,
         activation_at: issued_at,
-        previous_snapshot_digest: (sequence > 1).then_some([0; 32]),
+        previous_snapshot_digest: prev.map(snapshot_digest_v2),
         active_roles: BTreeSet::from([role]),
         entries: grants
             .iter()
@@ -105,14 +110,24 @@ fn activate(sequence: u64, issued_at: i64, grants: &[Grant]) {
             .collect(),
         rotation_policies: BTreeMap::new(),
         recovery_keys: BTreeMap::new(),
-    };
-    let digest = snapshot_digest_v2(&snapshot);
+    }
+}
+
+/// Make `next` the process's Active list, once Amendment 2's rule admits its
+/// windows after `prev`, as the node requires before it accepts a renewal.
+fn activate(prev: Option<&TrustListSnapshotV2>, next: &TrustListSnapshotV2) {
+    if let Some(prev) = prev {
+        next.check_history_carried_forward(prev)
+            .expect("a renewal the node would accept");
+    }
     let bounds = TrustFreshnessConfig {
         max_age: FreshnessLimit::Unset,
         max_lifetime: FreshnessLimit::Unset,
     };
     runtime::install(Arc::new(SnapshotTrustResolver::new(
-        snapshot, digest, bounds,
+        next.clone(),
+        snapshot_digest_v2(next),
+        bounds,
     )));
 }
 
@@ -136,7 +151,8 @@ async fn a_renewal_that_carries_a_retired_key_forward_keeps_its_checkpoints() {
 
     // Two checkpoints under the first list, which grants the old key.
     let genesis = unix_now();
-    activate(1, genesis, &[(&old, genesis, genesis + 3_600)]);
+    let list_1 = trust_list(None, genesis, &[(&old, genesis, genesis + 3_600)]);
+    activate(None, &list_1);
     ingest(h, &shard).await;
     let first = sign(&pool, &old, &shard).await.unwrap();
     ingest(h, &shard).await;
@@ -149,13 +165,20 @@ async fn a_renewal_that_carries_a_retired_key_forward_keeps_its_checkpoints() {
     // verifies under nothing, so even the granted key may not extend it.
     let renewed = unix_now();
     let new_grant = (new.as_ref(), renewed, renewed + 3_600);
-    activate(2, renewed, &[new_grant]);
+    let omits_old = trust_list(Some(&list_1), renewed, &[new_grant]);
+    activate(Some(&list_1), &omits_old);
     ingest(h, &shard).await;
     let stranded = sign(&pool, &new, &shard).await.unwrap_err();
     assert!(stranded.contains("no anchor verified"), "{stranded}");
+    // No later list can undo that: it may not restore the omitted window.
+    let carried = [(old.as_ref(), genesis, renewed), new_grant];
+    trust_list(Some(&omits_old), renewed, &carried)
+        .check_history_carried_forward(&omits_old)
+        .expect_err("the predecessor no longer grants the old key");
 
     // One that keeps the old key's window, closed at the renewal, does not.
-    activate(2, renewed, &[(&old, genesis, renewed), new_grant]);
+    let list_2 = trust_list(Some(&list_1), renewed, &carried);
+    activate(Some(&list_1), &list_2);
     let refused = sign(&pool, &old, &shard).await.unwrap_err();
     assert!(refused.contains("does not grant"), "{refused}");
     let third = sign(&pool, &new, &shard).await.unwrap();
@@ -179,7 +202,8 @@ async fn a_renewal_that_carries_a_retired_key_forward_keeps_its_checkpoints() {
 
     // Dropping the key later revokes its history, without stranding a shard
     // that has a checkpoint under the new one.
-    activate(3, renewed, &[new_grant]);
+    let list_3 = trust_list(Some(&list_2), renewed, &[new_grant]);
+    activate(Some(&list_2), &list_3);
     let (status, body) = get(h, &bundle).await;
     assert_eq!(status, 409, "{body}");
     let detail = body["detail"].as_str().unwrap();
