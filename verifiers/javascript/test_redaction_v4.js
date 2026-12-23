@@ -37,6 +37,11 @@ for (const f of v.folds) {
   assert.strictEqual(r.treeDepth(f.n), f.depth, `depth ${f.n}`);
   assert.strictEqual(hx(r.foldRoot(f.leaves.map(bytes))), f.root, `root ${f.n}`);
 }
+// C1-P3-4: the root binds N, so a leaf set for one count never folds to another's root.
+assert.strictEqual(v.count_forgeries.length, 2);
+for (const f of v.count_forgeries) {
+  assert.notStrictEqual(hx(r.foldRoot(f.leaves.map(bytes))), f.anchored_root, f.note);
+}
 assert.throws(() => r.foldRoot([]), { name: "RangeError", message: /need at least 2/ });
 assert.throws(() => r.foldRoot([new Uint8Array(32)]), {
   name: "RangeError",
