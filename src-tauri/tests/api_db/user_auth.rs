@@ -814,15 +814,25 @@ async fn revoking_a_sibling_requires_the_scopes_of_its_descendants() {
 /// `DELETE /admin/keys/{key_id}` does. The shared harness database always holds
 /// other admin keys, so this runs a second server on a database of its own,
 /// where only the first operator's family has admin keys.
-#[tokio::test]
-async fn self_service_revoke_refuses_the_last_admin_key() {
+/// A second server on a database of its own, for tests that need to know every
+/// administrator there is. The shared database has the harness administrator.
+pub(crate) struct OwnServer {
+    pub(crate) pool: sqlx::PgPool,
+    pub(crate) base: String,
+    pub(crate) password: String,
+    /// The only administrator and the only admin key.
+    pub(crate) user_id: String,
+    pub(crate) key_id: String,
+    pub(crate) api_key: String,
+}
+
+pub(crate) async fn own_server(h: &common::TestHarness, slug: &str) -> OwnServer {
     use olympus_tauri_lib::{api::user_auth::create_first_operator, server, state::AppState};
 
-    let h = common::boot().await;
     let shared = sqlx::PgPool::connect(&h.database_url)
         .await
         .expect("connect");
-    let name = common::unique_id("last_admin").replace('-', "_");
+    let name = common::unique_id(slug).replace('-', "_");
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
         .execute(&shared)
         .await
@@ -843,13 +853,33 @@ async fn self_service_revoke_refuses_the_last_admin_key() {
     let addr = server::start(AppState::new(Some(pool.clone())))
         .await
         .expect("second server");
+    OwnServer {
+        pool,
+        base: format!("http://{addr}"),
+        password,
+        user_id: first.user_id.to_string(),
+        key_id: first.key_id.to_string(),
+        api_key: first.api_key,
+    }
+}
+
+#[tokio::test]
+async fn self_service_revoke_refuses_the_last_admin_key() {
+    let h = common::boot().await;
+    let OwnServer {
+        base,
+        password,
+        key_id,
+        api_key,
+        ..
+    } = own_server(h, "last_admin").await;
 
     // A derived admin key is not an independent recovery path: revoking
     // its parent would revoke both.
     let derived = common::post_json_with_key(
         &h.client,
-        &format!("http://{addr}/auth/keys"),
-        &first.api_key,
+        &format!("{base}/auth/keys"),
+        &api_key,
         &json!({ "name": "derived-admin", "scopes": ["read"] }),
     )
     .await;
@@ -861,23 +891,23 @@ async fn self_service_revoke_refuses_the_last_admin_key() {
     // grant administrative authority without losing the recorded lineage.
     let promoted = common::patch_admin_json(
         &h.client,
-        &format!("http://{addr}/admin/keys/{derived_id}/scopes"),
+        &format!("{base}/admin/keys/{derived_id}/scopes"),
         &h.admin_key,
         &json!({ "scopes": ["read", "admin"] }),
     )
     .await;
     assert_eq!(promoted.status(), 200);
 
-    let key_url = format!("http://{addr}/auth/keys/{}", first.key_id);
-    let refused = common::delete_with_key(&h.client, &key_url, &first.api_key).await;
+    let key_url = format!("{base}/auth/keys/{key_id}");
+    let refused = common::delete_with_key(&h.client, &key_url, &api_key).await;
     assert_eq!(refused.status(), 409);
     let body: Value = refused.json().await.expect("JSON");
     assert_eq!(
         body["detail"],
         "cannot revoke the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)"
     );
-    let admin_url = format!("http://{addr}/admin/users");
-    let probe = common::get_with_key(&h.client, &admin_url, &first.api_key).await;
+    let admin_url = format!("{base}/admin/users");
+    let probe = common::get_with_key(&h.client, &admin_url, &api_key).await;
     assert_eq!(
         probe.status(),
         200,
@@ -896,7 +926,7 @@ async fn self_service_revoke_refuses_the_last_admin_key() {
     // nothing else.
     let second = common::post_admin_json(
         &h.client,
-        &format!("http://{addr}/auth/admin/users"),
+        &format!("{base}/auth/admin/users"),
         &h.admin_key,
         &json!({
             "email": "second-admin@example.test",
@@ -907,8 +937,52 @@ async fn self_service_revoke_refuses_the_last_admin_key() {
     )
     .await;
     assert_eq!(second.status(), 201);
-    let allowed = common::delete_with_key(&h.client, &key_url, &first.api_key).await;
+    let allowed = common::delete_with_key(&h.client, &key_url, &api_key).await;
     assert_eq!(allowed.status(), 204);
     let child_probe = common::get_with_key(&h.client, &admin_url, &derived_key).await;
     assert_eq!(child_probe.status(), 401, "the child must be revoked too");
+}
+
+/// Revoking a key also revokes the keys it created, and an administrator may
+/// have widened one of those. The scope rule then has to hold for a key that
+/// revokes itself too, or a read-only key could switch off an admin key.
+#[tokio::test]
+async fn a_key_cannot_revoke_itself_to_reach_a_stronger_key_it_created() {
+    let h = common::boot().await;
+    let registered: Value = register(h, &email("weak-parent"), json!(["read"]))
+        .await
+        .json()
+        .await
+        .expect("JSON");
+    let (weak, weak_id) = (text(&registered, "api_key"), text(&registered, "key_id"));
+    let (status, child) = create_key(h, &weak, json!({ "scopes": ["read"] })).await;
+    assert_eq!(status, 201, "{child}");
+    let (strong, strong_id) = (text(&child, "api_key"), text(&child, "key_id"));
+    let set_scopes = |scopes: Value| {
+        let url = common::url(h, &format!("/admin/keys/{strong_id}/scopes"));
+        async move {
+            let body = json!({ "scopes": scopes });
+            let resp = common::patch_admin_json(&h.client, &url, &h.admin_key, &body).await;
+            assert_eq!(resp.status(), 200);
+        }
+    };
+    set_scopes(json!(["read", "ingest"])).await;
+
+    let own_url = common::url(h, &format!("/auth/keys/{weak_id}"));
+    let refused = common::delete_with_key(&h.client, &own_url, &weak).await;
+    assert_eq!(refused.status(), 403);
+    let body: Value = refused.json().await.expect("JSON");
+    assert_eq!(
+        body["detail"],
+        "This key cannot revoke itself: that would also revoke a key it created that has scopes it lacks."
+    );
+    assert!(is_live(h, &strong).await, "the stronger key must survive");
+    assert!(is_live(h, &weak).await, "a refusal revokes nothing");
+
+    // Positive control: with the scopes equal again the same request succeeds
+    // and still takes the created key with it.
+    set_scopes(json!(["read"])).await;
+    let allowed = common::delete_with_key(&h.client, &own_url, &weak).await;
+    assert_eq!(allowed.status(), 204);
+    assert!(!is_live(h, &strong).await, "the created key goes too");
 }

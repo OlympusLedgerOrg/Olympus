@@ -9,6 +9,7 @@
 //! "admin users CRUD" subset previously covered by `test_auth.py`.
 
 use crate::common;
+use crate::user_auth::{own_server, OwnServer};
 
 use serde_json::{json, Value};
 
@@ -259,16 +260,9 @@ async fn update_user_role_rejects_unknown_role() {
 /// The last-admin guard must NOT over-block a normal demotion: once two admins
 /// exist, either can be demoted (200).
 ///
-/// Note on coverage: the complementary "demoting the *global* sole admin is
-/// refused (409)" branch is deliberately NOT integration-tested here. `boot()`
-/// shares ONE database across every test in this binary (OnceLock harness), and
-/// "first non-system user becomes admin" is a global condition — so the number
-/// of admin rows depends on test execution order and can never be pinned to
-/// exactly one. That branch is enforced in SQL (the `EXISTS (… id <> $2)`
-/// predicate under a `FOR UPDATE` lock) and exercised by unit-level reasoning;
-/// an order-dependent 409 assertion here would be flaky (it was — it passed
-/// locally when this test happened to run first and failed in CI when it ran
-/// after other admin-creating tests).
+/// The refusals need a known number of administrators, which this shared
+/// database cannot give, so they run on a database of their own: see
+/// `demotion_must_leave_a_working_admin_key`.
 #[tokio::test]
 async fn update_user_role_allows_demotion_when_another_admin_exists() {
     let h = common::boot().await;
@@ -393,6 +387,117 @@ async fn update_user_role_allows_demotion_when_another_admin_exists() {
         json!(["read", "write"]),
         "demotion must remove only admin and preserve scope order"
     );
+}
+
+/// Create an administrator on `own` whose only key has `scopes`. Returns its ID.
+async fn add_admin(h: &common::TestHarness, own: &OwnServer, slug: &str, scopes: Value) -> String {
+    let created = common::post_admin_json(
+        &h.client,
+        &format!("{}/auth/admin/users", own.base),
+        &h.admin_key,
+        &json!({
+            "email": format!("{slug}@example.test"),
+            "password": own.password,
+            "role": "admin",
+            "scopes": scopes,
+        }),
+    )
+    .await;
+    assert_eq!(created.status(), 201);
+    let body: Value = created.json().await.expect("JSON");
+    body["user_id"].as_str().expect("user_id").to_owned()
+}
+
+/// `PATCH /admin/users/{user_id}/role` to `user` on `own`.
+async fn demote(h: &common::TestHarness, own: &OwnServer, user_id: &str) -> (u16, Value) {
+    let resp = common::patch_admin_json(
+        &h.client,
+        &format!("{}/admin/users/{user_id}/role", own.base),
+        &h.admin_key,
+        &json!({ "role": "user" }),
+    )
+    .await;
+    let status = resp.status().as_u16();
+    (status, resp.json().await.expect("JSON"))
+}
+
+const NO_OTHER_ADMIN_KEY: &str = "cannot demote the only administrator with a working admin-scoped key; mint one for another administrator first";
+
+/// Counting administrators is not enough. Another one may have no key that
+/// works, and demoting the one that does would leave no admin key at all.
+#[tokio::test]
+async fn demotion_must_leave_a_working_admin_key() {
+    let h = common::boot().await;
+    let own = own_server(h, "demote_last").await;
+
+    let (status, body) = demote(h, &own, &own.user_id).await;
+    assert_eq!(status, 409, "the only administrator");
+    assert_eq!(
+        body["detail"],
+        "cannot demote the last remaining admin (UI recovery would require OLYMPUS_ADMIN_KEY)"
+    );
+
+    // A second administrator, but no second admin key.
+    let keyless = add_admin(h, &own, "keyless", json!(["read"])).await;
+    let (status, body) = demote(h, &own, &own.user_id).await;
+    assert_eq!((status, &body["detail"]), (409, &json!(NO_OTHER_ADMIN_KEY)));
+    let admin_url = format!("{}/admin/users", own.base);
+    let probe = common::get_with_key(&h.client, &admin_url, &own.api_key).await;
+    assert_eq!(probe.status(), 200, "the refused demotion changes nothing");
+
+    // An expired admin key does not count either.
+    let expired = add_admin(h, &own, "expired", json!(["admin"])).await;
+    sqlx::query("UPDATE api_keys SET expires_at = NOW() - INTERVAL '1 day' WHERE user_id = $1")
+        .bind(&expired)
+        .execute(&own.pool)
+        .await
+        .expect("expire");
+    let (status, body) = demote(h, &own, &own.user_id).await;
+    assert_eq!((status, &body["detail"]), (409, &json!(NO_OTHER_ADMIN_KEY)));
+
+    // The guard must not over-block: an administrator without an admin key can
+    // go, and so can this one once another working admin key exists.
+    assert_eq!(demote(h, &own, &keyless).await.0, 200);
+    add_admin(h, &own, "working", json!(["admin"])).await;
+    assert_eq!(demote(h, &own, &own.user_id).await.0, 200);
+    let probe = common::get_with_key(&h.client, &admin_url, &own.api_key).await;
+    assert_eq!(probe.status(), 403, "the demotion took effect");
+}
+
+/// A demotion has to wait for a revocation that is already under way, and then
+/// see its result. Otherwise each could rely on the key the other removes.
+#[tokio::test]
+async fn demotion_waits_for_a_revocation_in_progress() {
+    let h = common::boot().await;
+    let own = own_server(h, "demote_race").await;
+    let other = add_admin(h, &own, "other", json!(["admin"])).await;
+
+    // Stand in for a revoke route that has not committed yet.
+    let mut revocation = own.pool.begin().await.expect("begin");
+    sqlx::query("UPDATE api_keys SET revoked_at = NOW() WHERE user_id = $1")
+        .bind(&other)
+        .execute(&mut *revocation)
+        .await
+        .expect("revoke");
+    let finish = async {
+        // Commit once the demotion is blocked, or after 10 s if it never is.
+        for _ in 0..100 {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(&own.pool)
+            .await
+            .expect("activity");
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        revocation.commit().await.expect("commit");
+    };
+    let ((status, body), ()) = tokio::join!(demote(h, &own, &own.user_id), finish);
+    assert_eq!((status, &body["detail"]), (409, &json!(NO_OTHER_ADMIN_KEY)));
 }
 
 #[tokio::test]
