@@ -35,8 +35,10 @@ afterEach(() => {
 describe("<FileHasher>", () => {
   it("renders the empty-state prompt by default", () => {
     render(<FileHasher onHash={vi.fn()} onProgress={vi.fn()} />);
-    expect(screen.getByText(/DROP_FILE_HERE/i)).toBeInTheDocument();
-    expect(screen.getByText(/BLAKE3 WASM/)).toBeInTheDocument();
+    expect(screen.getByText(/Drop a file here/)).toBeInTheDocument();
+    expect(screen.getByText(/browse files/)).toBeInTheDocument();
+    // Dropping sends the hash at once, so the copy must not say nothing is sent.
+    expect(screen.getByText(/only the hash is sent/)).toBeInTheDocument();
   });
 
   it("hashes a dropped file and emits the hex to onHash + 0% start to onProgress", async () => {

@@ -2,7 +2,6 @@ import type { Tab } from "../lib/types";
 
 type Command = {
   id: Tab;
-  code: string;
   title: string;
   description: string;
   hotkey: string;
@@ -11,15 +10,13 @@ type Command = {
 const COMMANDS: Command[] = [
   {
     id: "hash",
-    code: "VERIFY",
-    title: "Verify hash or file",
+    title: "Verify",
     description:
       "Paste a BLAKE3 hash, or drop a file to hash it locally. Verification sends only the hash.",
     hotkey: "01",
   },
   {
     id: "audit",
-    code: "AUDIT",
     title: "Audit path evidence",
     description:
       "Drop a record's path evidence. This browser checks it against the signed snapshot root — no file needed.",
@@ -27,7 +24,6 @@ const COMMANDS: Command[] = [
   },
   {
     id: "redaction",
-    code: "AUDIT_R",
     title: "Audit a redaction",
     description:
       "Drop the redacted file plus its redaction proof. The proof binds the redaction to the original commit.",
@@ -35,7 +31,6 @@ const COMMANDS: Command[] = [
   },
   {
     id: "redact",
-    code: "REDACT",
     title: "Create a redaction",
     description:
       "Load a committed document, blank byte ranges, and issue a redaction proof + redacted file to send.",
@@ -51,7 +46,7 @@ export default function CommandDeck({
   onSelect: (tab: Tab) => void;
 }) {
   return (
-    <section className="command-deck" aria-label="Verification command deck">
+    <section className="command-deck" aria-label="What do you want to do?">
       {COMMANDS.map((command) => {
         const active = activeTab === command.id;
         return (
@@ -63,7 +58,6 @@ export default function CommandDeck({
             aria-pressed={active}
           >
             <span className="command-hotkey">{command.hotkey}</span>
-            <span className="command-code">{command.code}</span>
             <strong>{command.title}</strong>
             <span>{command.description}</span>
           </button>

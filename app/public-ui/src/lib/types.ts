@@ -179,6 +179,8 @@ export interface RecentVerificationEntry {
   type: "hash" | "file" | "proof";
   verdict: Verdict;
   timestamp: number;
+  /** Root of the checkpoint a `verified` entry rests on. Absent on older entries. */
+  anchor?: string;
 }
 
 /** Shape of the shared verdictResult state. */
@@ -186,6 +188,8 @@ export interface VerdictState {
   verdict: Verdict;
   details: VerdictDetail[];
   displayHash?: string;
+  /** Whether the user gave a file or a bare hash; only the wording depends on it. */
+  source?: "hash" | "file";
   /** Raw API response used by proof result panels and receipt export. */
   raw?: unknown;
 }

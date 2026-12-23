@@ -120,7 +120,12 @@ describe("useHashVerification", () => {
       ),
     );
     expect(mockedAddRecent).toHaveBeenCalledWith(
-      expect.objectContaining({ hash: VALID_HASH, type: "hash", verdict: "verified" }),
+      expect.objectContaining({
+        hash: VALID_HASH,
+        type: "hash",
+        verdict: "verified",
+        anchor: PROOF_RESP_VERIFIED.snapshot_root,
+      }),
     );
   });
 

@@ -45,7 +45,6 @@ app/public-ui/src/components/StartupGate.test.tsx
 app/public-ui/src/components/StartupGate.tsx
 app/public-ui/src/components/StatCards.test.tsx
 app/public-ui/src/components/StatCards.tsx
-app/public-ui/src/components/TiltContainer.tsx
 app/public-ui/src/components/VerdictCard.test.tsx
 app/public-ui/src/components/VerdictCard.tsx
 app/public-ui/src/components/WhoAmIChip.test.tsx

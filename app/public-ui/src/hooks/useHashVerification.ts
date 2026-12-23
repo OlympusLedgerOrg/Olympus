@@ -55,7 +55,8 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
       if (!isCurrent()) return;
 
       const baseline = hashVerificationToVerdict(data);
-      setVerdictResult({ ...baseline, displayHash: data.content_hash, raw: data });
+      const source = pendingSourceRef.current;
+      setVerdictResult({ ...baseline, source, displayHash: data.content_hash, raw: data });
 
       try {
         const snapshot = await verifyProofBundle({
@@ -66,6 +67,7 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
         const upgraded = proofVerificationToVerdict(snapshot);
         setVerdictResult({
           ...upgraded,
+          source,
           // Merge GET metadata details after the snapshot status so the
           // status line stays prominent at the top.
           details: [...upgraded.details, ...baseline.details],
@@ -80,6 +82,9 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
           type: pendingSourceRef.current,
           verdict: upgraded.verdict,
           timestamp: Date.now(),
+          ...(upgraded.verdict === "verified" && snapshot.snapshot_root
+            ? { anchor: snapshot.snapshot_root }
+            : {}),
         });
       } catch {
         // Snapshot endpoint failed (network, 5xx, etc.) — fall back to the
@@ -117,6 +122,7 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
         setVerdictResult({
           verdict: "unknown",
           details: [{ key: "Queried Hash", value: qHash, status: "warn", copyable: true }],
+          source: pendingSourceRef.current,
           displayHash: qHash || undefined,
         });
         addRecentVerification({
