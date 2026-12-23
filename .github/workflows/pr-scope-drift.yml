@@ -40,30 +40,30 @@ on:
     # state when it was opened.
     types: [opened, reopened, edited, synchronize, labeled, unlabeled]
 
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
+
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: pr-scope-drift-${{ github.event.pull_request.number }}
+  group: pr-scope-drift-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   scope-drift:
     name: declared scope vs changed files
     runs-on: ubuntu-latest
-    # Bot-authored dependency PRs have generated bodies and no declared scope;
-    # their scope is already constrained by the bot's own configuration, so
-    # requiring a Scope block from them would only produce noise.
-    if: >-
-      github.event.pull_request.user.login != 'dependabot[bot]' &&
-      github.event.pull_request.user.login != 'github-actions[bot]'
+    # Bot-authored PRs may omit a Scope block, but gate integrity is never
+    # exempt: otherwise a bot PR could alter the merge-group gate itself.
     steps:
       - name: Check out the base commit (never the PR head)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Base content, because `pull_request_target` must not run PR code.
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
           # Full history so both PR endpoints resolve for the three-dot diff.
           fetch-depth: 0
 
@@ -73,6 +73,7 @@ jobs:
 
       # The checker imports only `node:` builtins, so there is no install step.
       - name: Collect the PR body and changed files
+        if: github.event_name == 'pull_request_target'
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -108,6 +109,7 @@ jobs:
       # the base branch's checker against the PR diff and lists the gate files
       # it touched, so the next step knows whether it needs an owner approval.
       - name: List the gate's own files touched by this PR
+        if: github.event_name == 'pull_request_target'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -137,21 +139,30 @@ jobs:
       # admin review is an authority statement. A review submitted before the
       # latest push is stale and does not count.
       - name: Require an owner's approval for a gate change
+        if: github.event_name == 'pull_request_target'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
           if [ -s "$RUNNER_TEMP/gate-touched.txt" ]; then
             case "$PR_NUMBER" in (*[!0-9]*|'') echo "::error::malformed PR number"; exit 1;; esac
             case "$HEAD_SHA" in (*[!0-9a-f]*|'') echo "::error::malformed head sha"; exit 1;; esac
-            approvers=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews" \
-              --jq '.[] | select(.state == "APPROVED") | select(.commit_id == "'"$HEAD_SHA"'") | .user.login' \
+            # Keep each reviewer's latest decisive review across all pages, so
+            # a later CHANGES_REQUESTED or DISMISSED withdraws an approval.
+            approvers=$(gh api --paginate --slurp "repos/$REPO/pulls/$PR_NUMBER/reviews" \
+              | jq -r --arg head "$HEAD_SHA" '
+                  add // [] | map(select(.user.login != null
+                    and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")))
+                  | group_by(.user.login) | map(max_by(.id))
+                  | .[] | select(.state == "APPROVED" and .commit_id == $head) | .user.login' \
               | sort -u)
             owners=''
             for user in $approvers; do
+              [ "$user" != "$PR_AUTHOR" ] || continue
               case "$user" in (*[!A-Za-z0-9-]*) continue;; esac
               permission=$(gh api "repos/$REPO/collaborators/$user/permission" \
                 --jq '.permission' 2>/dev/null || true)
@@ -169,6 +180,10 @@ jobs:
             --summary-file "$GITHUB_STEP_SUMMARY"
 
       - name: Check the diff against the declared scope
+        if: >-
+          github.event_name == 'pull_request_target' &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.event.pull_request.user.login != 'github-actions[bot]'
         env:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -187,3 +202,19 @@ jobs:
             --labels-json "$PR_LABELS" \
             --summary-file "$GITHUB_STEP_SUMMARY" \
             --require-scope
+
+      # The queue event has no pull_request payload. Resolve the exact queue
+      # prefix from GitHub, and run the same gate against every member's diff
+      # using scripts from the trusted base. Missing or changing membership
+      # fails closed. Do not check out the merge-group head in this job.
+      - name: Recheck the merge group's declared scopes
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          case "$BASE_SHA" in (*[!0-9a-f]*|'') exit 1;; esac
+          git show "${BASE_SHA}:scripts/check-merge-group-scope.mjs" \
+            > "$RUNNER_TEMP/check-merge-group-scope.mjs"
+          node "$RUNNER_TEMP/check-merge-group-scope.mjs"

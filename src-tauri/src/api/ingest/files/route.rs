@@ -581,12 +581,18 @@ async fn ingest_file_with_slots(
     // only hit the conflict post-commit — exactly the durable-signed-row-behind-409
     // this guard exists to prevent.
     //
-    // The check is authoritative and fail-closed: it probes BOTH the SMT (which
-    // holds successfully-committed leaves, i.e., `smt_committed = TRUE`) AND the
-    // `ingest_records` table (which catches durable records with `smt_committed = FALSE`
-    // — soft failures that left the row behind but never made it into the SMT).
-    // Without the table check, a prior soft-fail row would bypass the SMT probe and
-    // then conflict post-durability, emitting a 409 after sign/commit.
+    // The check is authoritative and fail-closed: it probes BOTH `ingest_records`
+    // (durable rows with `smt_committed = FALSE`, whose leaf is still pending) and
+    // the SMT (committed leaves). Without the table check, a prior soft-fail row
+    // would bypass the SMT probe and then conflict post-durability, emitting a 409
+    // after sign/commit.
+    //
+    // The order matters. An earlier upload commits its leaf and then its flag
+    // outside the shard lock, so it can finish while this request is between the
+    // two reads. The flag only turns TRUE once the leaf is durable, so a row the
+    // table check no longer sees as pending is a leaf the later SMT probe does
+    // see. Probing the SMT first would miss that upload in both places and leave
+    // a second durable row for the identity, which stops the shard's checkpoints.
     let new_vh = hex::decode(&content_hash)
         .ok()
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
@@ -599,30 +605,8 @@ async fn ingest_file_with_slots(
     let rk = olympus_crypto::record_key(record_type, &record_id, version as u64);
     let identity_key = olympus_crypto::smt::shard_record_key(&shard_id, &rk);
 
-    // Check 1: probe the parser-bound SMT for a committed leaf at this identity.
-    let probe = crate::smt::PersistentSmt::open_deferred(crate::smt::PgBackend::new(pool.clone()));
-    let smt_leaf = probe.get(&identity_key).await.map_err(|e| {
-        tracing::error!("ingest_file identity pre-check SMT probe failed: {e}");
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Identity pre-check failed (SMT probe error).",
-        )
-    })?;
-    if let Some(existing) = smt_leaf {
-        if existing != new_vh {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "Record identity already committed with different content; the \
-                 ledger is insert-only and refuses to overwrite a committed key \
-                 (ADR-0031).",
-            ));
-        }
-    }
-
-    // Check 2: probe `ingest_records` for a durable row at this identity with
-    // `smt_committed = FALSE` (a soft parser-SMT failure that left a row behind
-    // but never made it into the SMT). Without this check, the SMT probe above
-    // would miss it and we'd sign/commit before hitting the post-commit conflict.
+    // Check 1: probe `ingest_records` for a durable row at this identity whose
+    // parser-SMT leaf is still pending.
     #[derive(sqlx::FromRow)]
     struct ExistingRecord {
         content_hash: String,
@@ -654,6 +638,26 @@ async fn ingest_file_with_slots(
     })?;
     if let Some(existing) = table_row {
         if existing.content_hash != content_hash {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "Record identity already committed with different content; the \
+                 ledger is insert-only and refuses to overwrite a committed key \
+                 (ADR-0031).",
+            ));
+        }
+    }
+
+    // Check 2: probe the parser-bound SMT for a committed leaf at this identity.
+    let probe = crate::smt::PersistentSmt::open_deferred(crate::smt::PgBackend::new(pool.clone()));
+    let smt_leaf = probe.get(&identity_key).await.map_err(|e| {
+        tracing::error!("ingest_file identity pre-check SMT probe failed: {e}");
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Identity pre-check failed (SMT probe error).",
+        )
+    })?;
+    if let Some(existing) = smt_leaf {
+        if existing != new_vh {
             return Err(err(
                 StatusCode::CONFLICT,
                 "Record identity already committed with different content; the \
