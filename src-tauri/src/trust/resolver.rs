@@ -22,9 +22,9 @@
 //! amendment 1, A1.4): the caller verifies with the matched entry's key and
 //! never with a key the artifact carries.
 //!
-//! Credential verification resolves through this type once a genesis is
-//! accepted ([`super::runtime`]); checkpoint switchover is a later PR (see
-//! the module docs on [`super`]).
+//! Credential and checkpoint verification resolve through this type once a
+//! genesis is accepted ([`super::runtime`]; see the module docs on
+//! [`super`]).
 
 use std::sync::Arc;
 
@@ -188,6 +188,21 @@ impl SnapshotTrustResolver {
             };
             entry.pubkey.suite == TRUST_PQ_SUITE && class.key_id(public_key) == *key_id
         })
+    }
+
+    /// Every entry granting `role`, whatever its window: what a consumer
+    /// publishes as the keys it can verify under (a key whose window has
+    /// closed still verifies what it signed inside it). Empty when `role` is
+    /// not active or the snapshot is stale (fail closed).
+    pub fn issuers_granted(&self, role: TrustRole) -> Vec<&TrustedIssuerEntry<PqPubKey>> {
+        if !self.fresh_now() || !self.snapshot.active_roles.contains(&role) {
+            return Vec::new();
+        }
+        self.snapshot
+            .entries
+            .iter()
+            .filter(|entry| entry.roles.contains(&role))
+            .collect()
     }
 
     /// Every entry's key, whatever its roles, window or the snapshot's
@@ -438,5 +453,29 @@ mod tests {
         assert!(resolver.issuer_is_active_for(&key(1), role, 101_000));
         NOW.store(200_000, Ordering::SeqCst);
         assert!(!resolver.issuer_is_active_for(&key(1), role, 101_000));
+    }
+
+    #[test]
+    fn issuers_granted_lists_every_window_of_an_active_role_while_fresh() {
+        static NOW: AtomicI64 = AtomicI64::new(150_000);
+        let resolver = resolver_at(&NOW, None);
+        let role = TrustRole::CredentialAuthority;
+        // Outside the entry's window, but still listed: a closed window
+        // still verifies what was signed inside it.
+        assert!(resolver.active_issuers_for(role, 190_000).is_empty());
+        let granted = resolver.issuers_granted(role);
+        assert_eq!(granted.len(), 1);
+        assert_eq!(granted[0].pubkey, key(1));
+        // Granted on the entry but not active: nothing.
+        assert!(resolver
+            .issuers_granted(TrustRole::RealmAuthority)
+            .is_empty());
+        // Not granted on any entry: nothing.
+        assert!(resolver
+            .issuers_granted(TrustRole::CheckpointAuthority)
+            .is_empty());
+        // Stale: nothing.
+        NOW.store(200_000, Ordering::SeqCst);
+        assert!(resolver.issuers_granted(role).is_empty());
     }
 }

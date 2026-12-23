@@ -10,9 +10,12 @@ use olympus_crypto::signature_envelope::{
     SlhDsaSigningKey, SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN, SLH_DSA_SHA2_256S_SIGNATURE_LEN,
     SLH_DSA_SHA2_256S_SIGNING_KEY_LEN,
 };
+use olympus_crypto::trust_list::TrustRole;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
+
+use crate::trust::{KeyIdClass, SnapshotTrustResolver};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -654,21 +657,68 @@ pub(crate) fn parse_pins_for_import(
         .collect())
 }
 
+/// Where an accepted checkpoint key comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeySource {
+    /// `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`, before genesis.
+    Pinned,
+    /// The locally loaded key, unpinned, before genesis. No window.
+    Local,
+    /// A `checkpoint_authority` entry of the Active trust-list snapshot,
+    /// after genesis (ADR-0041 step 6).
+    TrustList,
+}
+
 /// One checkpoint key this node accepts, as `GET /monitor/checkpoint-authorities`
 /// publishes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AcceptedCheckpointKey {
     pub public_key: [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN],
-    /// `None` for the locally loaded key, which carries no window.
-    pub window: Option<PinWindow>,
+    pub source: KeySource,
+    /// Both ends inclusive. A trust-list window, which ends before its
+    /// `valid_until`, is served with `valid_until - 1`.
+    pub window: PinWindow,
 }
 
-/// Every checkpoint key [`trusted_key_for_own`] can resolve: each operator
-/// pin (in key ID order, with its window), then the locally loaded key when
-/// no pin already names it. Malformed pin configuration is an error, exactly
-/// as it is for verification.
+/// Every checkpoint key [`trusted_checkpoint_key`] can resolve. Before
+/// genesis: each operator pin (in key ID order, with its window), then the
+/// locally loaded key when no pin already names it; malformed pin
+/// configuration is an error, exactly as it is for verification. After
+/// genesis: the Active snapshot's `checkpoint_authority` entries alone, with
+/// their windows, and none while the snapshot is stale.
 pub(crate) fn accepted_keys() -> Result<Vec<AcceptedCheckpointKey>, String> {
-    accepted_keys_with_config(pin_config()?.as_deref(), LOCAL_PUBLIC_KEY.get())
+    accepted_keys_from(crate::trust::runtime::active().as_deref(), pin_config)
+}
+
+fn accepted_keys_from(
+    snapshot: Option<&SnapshotTrustResolver>,
+    pins: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Vec<AcceptedCheckpointKey>, String> {
+    match snapshot {
+        Some(resolver) => Ok(accepted_keys_from_snapshot(resolver)),
+        None => accepted_keys_with_config(pins()?.as_deref(), LOCAL_PUBLIC_KEY.get()),
+    }
+}
+
+fn accepted_keys_from_snapshot(resolver: &SnapshotTrustResolver) -> Vec<AcceptedCheckpointKey> {
+    resolver
+        .issuers_granted(TrustRole::CheckpointAuthority)
+        .into_iter()
+        .filter_map(|entry| {
+            let public_key = <[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]>::try_from(
+                entry.pubkey.public_key.as_slice(),
+            )
+            .ok()?;
+            Some(AcceptedCheckpointKey {
+                public_key,
+                source: KeySource::TrustList,
+                window: PinWindow {
+                    valid_from: Some(entry.valid_from),
+                    valid_until: Some(entry.valid_until.saturating_sub(1)),
+                },
+            })
+        })
+        .collect()
 }
 
 fn accepted_keys_with_config(
@@ -680,14 +730,16 @@ fn accepted_keys_with_config(
         .into_iter()
         .map(|(_, public_key, window)| AcceptedCheckpointKey {
             public_key,
-            window: Some(window),
+            source: KeySource::Pinned,
+            window,
         })
         .collect();
     if let Some(local) = local {
         if !keys.iter().any(|k| k.public_key == *local) {
             keys.push(AcceptedCheckpointKey {
                 public_key: *local,
-                window: None,
+                source: KeySource::Local,
+                window: PinWindow::default(),
             });
         }
     }
@@ -716,15 +768,67 @@ fn lookup_pin_by_key_id(config: Option<&str>, key_id: &[u8; 32]) -> Result<PinLo
         ))
 }
 
-/// The trusted public key for a v6 checkpoint this node produced itself.
+/// The trusted public key for a v6 checkpoint this node produced itself,
+/// signed at `signed_at` (its `checkpoint_timestamp`). Never the key the row
+/// names: the key is resolved by key ID from the trust source.
 ///
-/// A matching pin wins. Without one, the locally loaded key is used only when
-/// `key_id` is its ID, so this never becomes "trust the key the row names".
+/// Before genesis: a matching pin wins (its window is not consulted here).
+/// Without one, the locally loaded key is used only when `key_id` is its ID.
 /// Malformed pin configuration fails on both paths.
-pub(crate) fn trusted_key_for_own(
+///
+/// After genesis (ADR-0041 step 6, §8): only a `checkpoint_authority` entry
+/// of the Active snapshot whose window covers `signed_at`, and only while
+/// the snapshot is fresh. The pins and the local key add nothing.
+pub(crate) fn trusted_checkpoint_key(
     key_id: &[u8; 32],
+    signed_at: i64,
 ) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
-    trusted_key_for_own_with_config(pin_config()?.as_deref(), LOCAL_PUBLIC_KEY.get(), key_id)
+    trusted_checkpoint_key_from(
+        crate::trust::runtime::active().as_deref(),
+        pin_config,
+        LOCAL_PUBLIC_KEY.get(),
+        key_id,
+        signed_at,
+    )
+}
+
+fn trusted_checkpoint_key_from(
+    snapshot: Option<&SnapshotTrustResolver>,
+    pins: impl FnOnce() -> Result<Option<String>, String>,
+    local: Option<&[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]>,
+    key_id: &[u8; 32],
+    signed_at: i64,
+) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
+    match snapshot {
+        Some(resolver) => snapshot_checkpoint_key(resolver, key_id, signed_at),
+        None => trusted_key_for_own_with_config(pins()?.as_deref(), local, key_id),
+    }
+}
+
+fn snapshot_checkpoint_key(
+    resolver: &SnapshotTrustResolver,
+    key_id: &[u8; 32],
+    signed_at: i64,
+) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
+    resolver
+        .issuer_for_key_id(
+            KeyIdClass::Checkpoint,
+            key_id,
+            TrustRole::CheckpointAuthority,
+            signed_at,
+        )
+        .and_then(|entry| {
+            <[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]>::try_from(entry.pubkey.public_key.as_slice())
+                .ok()
+        })
+        .ok_or_else(|| {
+            format!(
+                "the trust-list snapshot does not grant checkpoint PQ key {} the \
+                 checkpoint_authority role at {signed_at} (role, validity window or snapshot \
+                 freshness)",
+                hex::encode(key_id)
+            )
+        })
 }
 
 fn trusted_key_for_own_with_config(
@@ -747,13 +851,34 @@ fn trusted_key_for_own_with_config(
     }
 }
 
-/// Whether `key_id` is pinned in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` with a
-/// validity window covering `at` (ADR-0031 §4's "trusted, in-window" key).
-/// The locally loaded key does not count: an unpinned key is not one a third
-/// party has been told to accept. Malformed configuration is an error.
+/// Whether `key_id` is trusted with a validity window covering `at`
+/// (ADR-0031 §4's "trusted, in-window" key). Before genesis: pinned in
+/// `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`; the locally loaded key does not
+/// count, because an unpinned key is not one a third party has been told to
+/// accept, and malformed configuration is an error. After genesis: granted
+/// `checkpoint_authority` at `at` by the fresh Active snapshot, which is what
+/// third parties are told to accept.
 #[cfg(feature = "federation")]
-pub(crate) fn pinned_in_window(key_id: &[u8; 32], at: i64) -> Result<bool, String> {
-    pinned_in_window_with_config(pin_config()?.as_deref(), key_id, at)
+pub(crate) fn trusted_in_window(key_id: &[u8; 32], at: i64) -> Result<bool, String> {
+    trusted_in_window_from(
+        crate::trust::runtime::active().as_deref(),
+        pin_config,
+        key_id,
+        at,
+    )
+}
+
+#[cfg(feature = "federation")]
+fn trusted_in_window_from(
+    snapshot: Option<&SnapshotTrustResolver>,
+    pins: impl FnOnce() -> Result<Option<String>, String>,
+    key_id: &[u8; 32],
+    at: i64,
+) -> Result<bool, String> {
+    match snapshot {
+        Some(resolver) => Ok(snapshot_checkpoint_key(resolver, key_id, at).is_ok()),
+        None => pinned_in_window_with_config(pins()?.as_deref(), key_id, at),
+    }
 }
 
 #[cfg(feature = "federation")]
@@ -948,14 +1073,16 @@ mod tests {
         let mut pins = vec![
             AcceptedCheckpointKey {
                 public_key: a,
-                window: Some(PinWindow::default()),
+                source: KeySource::Pinned,
+                window: PinWindow::default(),
             },
             AcceptedCheckpointKey {
                 public_key: b,
-                window: Some(PinWindow {
+                source: KeySource::Pinned,
+                window: PinWindow {
                     valid_from: Some(5),
                     valid_until: Some(9),
-                }),
+                },
             },
         ];
         pins.sort_by_key(|k| label(&k.public_key));
@@ -964,7 +1091,8 @@ mod tests {
         let mut expected = pins.clone();
         expected.push(AcceptedCheckpointKey {
             public_key: local,
-            window: None,
+            source: KeySource::Local,
+            window: PinWindow::default(),
         });
         assert_eq!(with_local, expected);
 
@@ -978,7 +1106,8 @@ mod tests {
             accepted_keys_with_config(None, Some(&local)).unwrap(),
             vec![AcceptedCheckpointKey {
                 public_key: local,
-                window: None,
+                source: KeySource::Local,
+                window: PinWindow::default(),
             }]
         );
         let mislabelled = format!(r#"{{"{}":"{}"}}"#, label(&b), hex::encode(a));
@@ -1201,5 +1330,175 @@ mod tests {
             &[("ingest signing", Zeroizing::new([8_u8; 32]))],
         )
         .expect("unrelated secret passes");
+    }
+
+    // ── After genesis: the Active snapshot is the only trust source ──────
+
+    /// A fresh-at-`now` resolver over a snapshot (lifetime [0, 1_000))
+    /// whose `checkpoint_authority` and `credential_authority` roles are
+    /// active, listing `entries` as
+    /// (key, roles, valid_from, valid_until).
+    fn snapshot_resolver(
+        entries: &[(
+            [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN],
+            &[TrustRole],
+            i64,
+            i64,
+        )],
+        now: i64,
+    ) -> SnapshotTrustResolver {
+        use olympus_crypto::trust_list::{
+            snapshot_digest_v2, PqPubKey, TrustListSnapshotV2, TrustedIssuerEntry,
+            TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+        let snapshot = TrustListSnapshotV2 {
+            format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+            sequence: 1,
+            issued_at: 0,
+            expires_at: 1_000,
+            activation_at: 0,
+            previous_snapshot_digest: None,
+            // Another role is active too, so a test can show it never leaks
+            // into checkpoint trust.
+            active_roles: BTreeSet::from([
+                TrustRole::CheckpointAuthority,
+                TrustRole::CredentialAuthority,
+            ]),
+            entries: entries
+                .iter()
+                .map(|(key, roles, valid_from, valid_until)| TrustedIssuerEntry {
+                    pubkey: PqPubKey::slh_dsa_sha2_256s(*key),
+                    roles: roles.iter().copied().collect(),
+                    valid_from: *valid_from,
+                    valid_until: *valid_until,
+                })
+                .collect(),
+            rotation_policies: BTreeMap::new(),
+            recovery_keys: BTreeMap::new(),
+        };
+        let digest = snapshot_digest_v2(&snapshot);
+        SnapshotTrustResolver::with_clock(
+            snapshot,
+            digest,
+            crate::trust::TrustFreshnessConfig {
+                max_age: crate::trust::FreshnessLimit::Unset,
+                max_lifetime: crate::trust::FreshnessLimit::Unset,
+            },
+            std::sync::Arc::new(move || now),
+        )
+    }
+
+    const CHECKPOINT: &[TrustRole] = &[TrustRole::CheckpointAuthority];
+
+    /// The pin source after genesis: reading it at all is the bug.
+    fn unread_pins() -> Result<Option<String>, String> {
+        panic!("the pins were read after genesis")
+    }
+
+    #[test]
+    fn after_genesis_checkpoint_keys_resolve_only_through_the_snapshot() {
+        let listed = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let local = [0x0c; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let resolver = snapshot_resolver(&[(listed, CHECKPOINT, 100, 200)], 50);
+        let resolve = |key: &[u8; 64], at| {
+            trusted_checkpoint_key_from(
+                Some(&resolver),
+                unread_pins,
+                Some(&local),
+                &key_id(key),
+                at,
+            )
+        };
+
+        // Before genesis, the local key resolves by its ID (pins unset).
+        assert_eq!(
+            trusted_checkpoint_key_from(None, || Ok(None), Some(&local), &key_id(&local), 0)
+                .unwrap(),
+            local
+        );
+        // After genesis, only a listed key inside its window: the end is
+        // exclusive, as the snapshot defines it.
+        assert_eq!(resolve(&listed, 100).unwrap(), listed);
+        assert_eq!(resolve(&listed, 199).unwrap(), listed);
+        for at in [99, 200] {
+            let e = resolve(&listed, at).unwrap_err();
+            assert!(e.contains("does not grant"), "{at}: {e}");
+        }
+        // The local key is not listed, so it no longer verifies.
+        let e = resolve(&local, 150).unwrap_err();
+        assert!(e.contains("does not grant"), "{e}");
+    }
+
+    #[test]
+    fn after_genesis_the_role_and_freshness_gate_checkpoint_keys() {
+        let key = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        // Listed, but for another role only.
+        let other_role =
+            snapshot_resolver(&[(key, &[TrustRole::CredentialAuthority], 0, 1_000)], 50);
+        let e =
+            trusted_checkpoint_key_from(Some(&other_role), unread_pins, None, &key_id(&key), 50)
+                .unwrap_err();
+        assert!(e.contains("does not grant"), "{e}");
+        // An expired snapshot trusts nobody, and never falls back to pins.
+        let expired = snapshot_resolver(&[(key, CHECKPOINT, 0, 1_000)], 1_000);
+        let e = trusted_checkpoint_key_from(Some(&expired), unread_pins, None, &key_id(&key), 50)
+            .unwrap_err();
+        assert!(e.contains("does not grant"), "{e}");
+        assert_eq!(
+            accepted_keys_from(Some(&expired), unread_pins).unwrap(),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn after_genesis_accepted_keys_are_the_snapshots_with_inclusive_windows() {
+        let a = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let b = [0x0b; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let resolver = snapshot_resolver(
+            &[
+                (a, CHECKPOINT, 100, 200),
+                // Its window has closed, but it still verifies what it
+                // signed inside it, so it is still published.
+                (b, CHECKPOINT, 0, 40),
+                ([0x0e; 64], &[TrustRole::CredentialAuthority], 0, 1_000),
+            ],
+            50,
+        );
+        assert_eq!(
+            accepted_keys_from(Some(&resolver), unread_pins).unwrap(),
+            vec![
+                AcceptedCheckpointKey {
+                    public_key: a,
+                    source: KeySource::TrustList,
+                    window: PinWindow {
+                        valid_from: Some(100),
+                        valid_until: Some(199),
+                    },
+                },
+                AcceptedCheckpointKey {
+                    public_key: b,
+                    source: KeySource::TrustList,
+                    window: PinWindow {
+                        valid_from: Some(0),
+                        valid_until: Some(39),
+                    },
+                },
+            ]
+        );
+    }
+
+    #[cfg(feature = "federation")]
+    #[test]
+    fn after_genesis_persistence_trust_is_the_snapshot_grant() {
+        let key = [0x0a; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+        let resolver = snapshot_resolver(&[(key, CHECKPOINT, 100, 200)], 50);
+        let at =
+            |t| trusted_in_window_from(Some(&resolver), unread_pins, &key_id(&key), t).unwrap();
+        assert!(!at(99) && at(100) && at(199) && !at(200));
+        // Before genesis: the pin decides.
+        let pinned = format!(r#"{{"{}":"{}"}}"#, label(&key), hex::encode(key));
+        assert!(!trusted_in_window_from(None, || Ok(None), &key_id(&key), 150).unwrap());
+        assert!(trusted_in_window_from(None, || Ok(Some(pinned)), &key_id(&key), 150).unwrap());
     }
 }

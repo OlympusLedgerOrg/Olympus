@@ -14,9 +14,11 @@
 //! browser can pre-fill the anchor instead of asking for 128 hex characters.
 //!
 //! The set is exactly what the proof endpoint's `serverReportsValid` can
-//! resolve (`anchoring::checkpoint_pq::trusted_key_for_own`): every pin in
-//! `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`, then the locally loaded checkpoint
-//! key when no pin names it.
+//! resolve (`anchoring::checkpoint_pq::trusted_checkpoint_key`). Before an
+//! ADR-0041 genesis: every pin in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`, then
+//! the locally loaded checkpoint key when no pin names it. After genesis:
+//! the Active trust-list snapshot's `checkpoint_authority` entries alone
+//! (`"source": "trust_list"`), and none while the snapshot is stale.
 //!
 //! # Trust note: a key served by the audited node is a convenience
 //!
@@ -28,10 +30,12 @@
 //!
 //! # Windows
 //!
-//! A pin may carry an inclusive `valid_from`/`valid_until` window. Record
-//! evidence resolves the key by key ID alone, as this node does; only the
-//! persistence challenge reads the window (ADR-0031 §4). It is served so an
-//! auditor can apply it, and `windowBounds` states the convention on the wire.
+//! A pin may carry an inclusive `valid_from`/`valid_until` window. Before
+//! genesis, record evidence resolves the key by key ID alone, as this node
+//! does; only the persistence challenge reads the window (ADR-0031 §4).
+//! After genesis every verification applies the trust-list window, which
+//! ends before its `valid_until`; it is served as the inclusive
+//! `valid_until - 1`, so `windowBounds` stays one convention on the wire.
 //! The local key carries no window and is marked `"source": "local"`: it is
 //! the key this node signs with, not one an operator has told third parties
 //! to accept.
@@ -48,7 +52,7 @@ use serde::Serialize;
 
 use olympus_crypto::checkpoint_pq::{checkpoint_pq_key_id, CHECKPOINT_PQ_SUITE};
 
-use crate::anchoring::checkpoint_pq::{accepted_keys, AcceptedCheckpointKey};
+use crate::anchoring::checkpoint_pq::{accepted_keys, AcceptedCheckpointKey, KeySource};
 use crate::state::AppState;
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -71,8 +75,9 @@ pub struct CheckpointAuthorityEntry {
     pub key_id_hex: String,
     /// The SLH-DSA-SHA2-256s public key, 64 bytes as lowercase hex.
     pub public_key_hex: String,
-    /// `"pinned"` (from `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`) or `"local"`
-    /// (the key this node signs with, not pinned).
+    /// `"pinned"` (from `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`), `"local"`
+    /// (the key this node signs with, not pinned), or `"trust_list"` (a
+    /// `checkpoint_authority` entry of the Active trust-list snapshot).
     pub source: &'static str,
     /// Earliest checkpoint time (Unix seconds, inclusive) the pin covers.
     /// `null` = no lower bound.
@@ -92,23 +97,23 @@ pub struct CheckpointAuthoritiesResponse {
     pub window_bounds: &'static str,
     /// Always `true`: these keys are reported by the node being audited.
     pub self_reported: bool,
-    /// Pins in key ID order, then the unpinned local key. Never empty: an
-    /// empty set is a `503`, not a `200`.
+    /// Pins in key ID order, then the unpinned local key; or the trust-list
+    /// entries in snapshot order. Never empty: an empty set is a `503`, not
+    /// a `200`.
     pub entries: Vec<CheckpointAuthorityEntry>,
 }
 
 fn entry_of(key: &AcceptedCheckpointKey) -> CheckpointAuthorityEntry {
-    let window = key.window.unwrap_or_default();
     CheckpointAuthorityEntry {
         key_id_hex: hex::encode(checkpoint_pq_key_id(&key.public_key)),
         public_key_hex: hex::encode(key.public_key),
-        source: if key.window.is_some() {
-            "pinned"
-        } else {
-            "local"
+        source: match key.source {
+            KeySource::Pinned => "pinned",
+            KeySource::Local => "local",
+            KeySource::TrustList => "trust_list",
         },
-        valid_from: window.valid_from,
-        valid_until: window.valid_until,
+        valid_from: key.window.valid_from,
+        valid_until: key.window.valid_until,
     }
 }
 
@@ -116,8 +121,8 @@ fn response_of(keys: &[AcceptedCheckpointKey]) -> Result<CheckpointAuthoritiesRe
     if keys.is_empty() {
         return Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "No checkpoint key is pinned or loaded on this node: it can verify no \
-             checkpoint. Obtain the checkpoint key out-of-band.",
+            "No checkpoint key is pinned or loaded on this node, or granted by its fresh \
+             trust list: it can verify no checkpoint. Obtain the checkpoint key out-of-band.",
         ));
     }
     Ok(CheckpointAuthoritiesResponse {
@@ -149,14 +154,24 @@ mod tests {
     use super::*;
     use crate::anchoring::checkpoint_pq::PinWindow;
 
-    fn pinned(byte: u8, from: Option<i64>, until: Option<i64>) -> AcceptedCheckpointKey {
+    fn key(
+        byte: u8,
+        source: KeySource,
+        from: Option<i64>,
+        until: Option<i64>,
+    ) -> AcceptedCheckpointKey {
         AcceptedCheckpointKey {
             public_key: [byte; 64],
-            window: Some(PinWindow {
+            source,
+            window: PinWindow {
                 valid_from: from,
                 valid_until: until,
-            }),
+            },
         }
+    }
+
+    fn pinned(byte: u8, from: Option<i64>, until: Option<i64>) -> AcceptedCheckpointKey {
+        key(byte, KeySource::Pinned, from, until)
     }
 
     #[test]
@@ -170,15 +185,13 @@ mod tests {
     /// fails; the window and source reach the wire unchanged.
     #[test]
     fn entries_carry_key_id_key_source_and_window() {
-        let local = AcceptedCheckpointKey {
-            public_key: [0x0c; 64],
-            window: None,
-        };
-        let body = response_of(&[pinned(0x0a, Some(5), Some(9)), local]).unwrap();
+        let local = key(0x0c, KeySource::Local, None, None);
+        let listed = key(0x0d, KeySource::TrustList, Some(100), Some(199));
+        let body = response_of(&[pinned(0x0a, Some(5), Some(9)), local, listed]).unwrap();
         assert_eq!(body.suite, "slh-dsa-sha2-256s");
         assert_eq!(body.window_bounds, "inclusive");
         assert!(body.self_reported);
-        assert_eq!(body.entries.len(), 2);
+        assert_eq!(body.entries.len(), 3);
 
         let pin = &body.entries[0];
         let expected_id = blake3::Hasher::new()
@@ -194,6 +207,14 @@ mod tests {
         assert_eq!(local.public_key_hex, "0c".repeat(64));
         assert_eq!(local.source, "local");
         assert_eq!((local.valid_from, local.valid_until), (None, None));
+
+        let listed = &body.entries[2];
+        assert_eq!(listed.public_key_hex, "0d".repeat(64));
+        assert_eq!(listed.source, "trust_list");
+        assert_eq!(
+            (listed.valid_from, listed.valid_until),
+            (Some(100), Some(199))
+        );
     }
 
     /// The field set is public material only; a new field has to pass here.
