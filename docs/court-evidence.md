@@ -393,10 +393,12 @@ carried in v9 bundles. A format-3 row stores its SLH-DSA signature and names its
 signer only by key ID; export resolves the public key from a pin in
 `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` with that key ID, else from this
 node's own loaded key when the ID matches, and verifies the row before
-serving it. The key is never read from the row. The producer refuses
-(409 Conflict) a row whose key resolves nowhere, a row that fails
-verification, and a format 1/2 (Poseidon-era) row, which it names as
-predating the BLAKE3 snapshot tree.
+serving it. Once the node has accepted an ADR-0041 trust list, neither
+counts: the key must hold `checkpoint_authority` in the Active list, with
+a window covering the checkpoint's timestamp. The key is never read from
+the row. The producer refuses (409 Conflict) a row whose key resolves
+nowhere, a row that fails verification, and a format 1/2 (Poseidon-era)
+row, which it names as predating the BLAKE3 snapshot tree.
 
 Consequence for rotation:
 
@@ -410,9 +412,16 @@ Consequence for rotation:
   only while the retired key stays pinned in
   `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` (labelled by its key ID). Pin
   it before switching keys. A validity window on the pin bounds the
-  persistence challenge's `proven` answer and nothing else. Escrowing
-  the old private key remains prudent, but export needs only the
-  public key.
+  persistence challenge's `proven` answer and nothing else. Once the
+  node has accepted an ADR-0041 trust list, the pin does not keep them
+  exportable: every renewal must carry the retired key's closed window
+  forward (ADR-0041 Amendment 2). If one omits it, that key's checkpoints
+  no longer export, and a shard whose retained checkpoints all used that
+  key can no longer be checkpointed. A later list cannot undo this,
+  because it may only carry forward what its predecessor granted. No list
+  covers checkpoints from before the first one, so export those before
+  accepting it. Escrowing the old private key remains prudent, but export
+  needs only the public key.
 - Rotating the Ed25519 ingest signing key does not affect checkpoint
   bundles: no Ed25519 key signs checkpoint evidence in v9, and the
   ingest key is never an anchor fallback. There is still **no in-band

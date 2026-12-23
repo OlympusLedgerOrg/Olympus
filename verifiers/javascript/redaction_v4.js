@@ -10,8 +10,11 @@
 //   C        = BLAKE3("OLY:REDACT:COMMIT:V1" || lp(content) || lp(blinding))
 //   leaf     = BLAKE3("OLY:REDACT:LEAF:V1" || C)
 //   node     = BLAKE3("OLY:REDACT:NODE:V1" || left || right)
+//   root     = BLAKE3("OLY:REDACT:ROOT:V1" || u32be(N) || top)
 //
-// The fold pads to 2^ceil(log2 N) with 32 zero bytes, for 2 <= N <= 65536.
+// The fold pads to 2^ceil(log2 N) with 32 zero bytes, for 2 <= N <= 65536, and
+// the root binds N over the top node, so a zero pad leaf cannot pose as an
+// extra hidden segment, nor parent nodes as a shallower tree's leaves.
 "use strict";
 
 const { blake3 } = require("@noble/hashes/blake3.js");
@@ -22,6 +25,7 @@ const BLIND_CONTEXT = utf8("OLY:REDACT:BLIND:V2");
 const COMMIT_DOMAIN = utf8("OLY:REDACT:COMMIT:V1");
 const LEAF_DOMAIN = utf8("OLY:REDACT:LEAF:V1");
 const NODE_DOMAIN = utf8("OLY:REDACT:NODE:V1");
+const ROOT_DOMAIN = utf8("OLY:REDACT:ROOT:V1");
 const TABLE_DOMAIN = utf8("OLY:REDACTION:TABLE:V4");
 const BUNDLE_DOMAIN = utf8("OLY:REDACTION_BUNDLE:V4");
 const BUNDLE_V5_DOMAIN = utf8("OLY:REDACTION_BUNDLE:V5");
@@ -107,7 +111,7 @@ function foldRoot(leaves) {
     for (let i = 0; i < level.length; i += 2) next.push(node(level[i], level[i + 1]));
     level = next;
   }
-  return level[0];
+  return blake3(concat(ROOT_DOMAIN, u32be(n), level[0]));
 }
 
 // rows: [{ segmentId, redacted, artifactOffset, artifactLength, label (bytes), valueHex }]
@@ -173,6 +177,7 @@ module.exports = {
     commit: "OLY:REDACT:COMMIT:V1",
     leaf: "OLY:REDACT:LEAF:V1",
     node: "OLY:REDACT:NODE:V1",
+    root: "OLY:REDACT:ROOT:V1",
     table: "OLY:REDACTION:TABLE:V4",
     bundle: "OLY:REDACTION_BUNDLE:V4",
     nullifier: "OLY:REDACTION:NULLIFIER:V1",

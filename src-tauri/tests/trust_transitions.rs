@@ -829,6 +829,46 @@ async fn continuous_max_age_fails_an_already_active_snapshot_at_reconciliation()
     }
 }
 
+/// A development node that keeps running after startup could not establish a
+/// fresh Active snapshot must not look "before genesis" to checkpoint
+/// verification, which would bring its pins back. The only test here that
+/// reads the process-wide runtime state.
+#[tokio::test]
+async fn a_failed_startup_reconciliation_is_not_pre_genesis_for_checkpoints() {
+    use olympus_tauri_lib::trust::{reconcile::startup_trust_resolver, runtime};
+
+    let _guard = TRUST_DB_LOCK.lock().await;
+    let (pool, _pg) = open_pool().await;
+    clean_slate(&pool).await;
+    let config = dev_config();
+
+    assert!(startup_trust_resolver(&pool, false)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(runtime::active_unless_failed().unwrap().is_none());
+
+    // Accepted, but its signed activation time is still ahead.
+    let file = genesis_file_with(|snapshot| snapshot.activation_at = now() + 10_000);
+    let g = stage_candidate(&pool, &file, now(), &config, false)
+        .await
+        .expect("stage genesis");
+    accept_candidate(&pool, g.candidate_id, now(), &config, false)
+        .await
+        .expect("accept genesis");
+    let err = startup_trust_resolver(&pool, false)
+        .await
+        .expect_err("no snapshot is Active yet");
+    assert!(
+        matches!(err, TrustTransitionError::NoFreshActiveSnapshot { .. }),
+        "{err}"
+    );
+    let refused = runtime::active_unless_failed().unwrap_err();
+    assert!(refused.contains("could not be reconciled"), "{refused}");
+    // Credential verification keeps its documented development fallback.
+    assert!(runtime::active().is_none());
+}
+
 #[tokio::test]
 async fn accepted_chain_reconstructs_equal_to_what_was_accepted() {
     let _guard = TRUST_DB_LOCK.lock().await;

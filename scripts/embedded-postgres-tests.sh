@@ -11,8 +11,11 @@ EMBEDDED_POSTGRES_TESTS=(
     federation_equivocation
     federation_cosign_api
     trust_transitions
+    checkpoint_trust_transition
+    ots_claims
     restricted_role_ingest
     admin_key_recovery
+    ingest_identity_race
     db_init_embedded
 )
 readonly EMBEDDED_POSTGRES_TESTS

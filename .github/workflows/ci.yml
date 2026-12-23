@@ -6,6 +6,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -1042,10 +1045,27 @@ jobs:
     name: rustfmt + clippy
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true'
+    # Required checks must fail, not skip green, when scope detection fails.
+    if: >-
+      always() && (
+        needs.changes.result != 'success' ||
+        (needs.changes.outputs.rust-app != 'true' && needs.changes.outputs.rust-app != 'false') ||
+        (needs.changes.outputs.ci != 'true' && needs.changes.outputs.ci != 'false') ||
+        needs.changes.outputs.rust-app == 'true' ||
+        needs.changes.outputs.ci == 'true'
+      )
     permissions:
       contents: read
     steps:
+      - name: Reject failed or missing change detection
+        if: >-
+          needs.changes.result != 'success' ||
+          (needs.changes.outputs.rust-app != 'true' && needs.changes.outputs.rust-app != 'false') ||
+          (needs.changes.outputs.ci != 'true' && needs.changes.outputs.ci != 'false')
+        run: |
+          echo "::error::Required check cannot skip with failed or missing change detection"
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Don't leave the job token in git config while running PR-controlled
@@ -1819,10 +1839,27 @@ jobs:
     name: supply-chain (sbom + audit)
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.deps == 'true' || needs.changes.outputs.ci == 'true'
+    # Required checks must fail, not skip green, when scope detection fails.
+    if: >-
+      always() && (
+        needs.changes.result != 'success' ||
+        (needs.changes.outputs.deps != 'true' && needs.changes.outputs.deps != 'false') ||
+        (needs.changes.outputs.ci != 'true' && needs.changes.outputs.ci != 'false') ||
+        needs.changes.outputs.deps == 'true' ||
+        needs.changes.outputs.ci == 'true'
+      )
     permissions:
       contents: read
     steps:
+      - name: Reject failed or missing change detection
+        if: >-
+          needs.changes.result != 'success' ||
+          (needs.changes.outputs.deps != 'true' && needs.changes.outputs.deps != 'false') ||
+          (needs.changes.outputs.ci != 'true' && needs.changes.outputs.ci != 'false')
+        run: |
+          echo "::error::Required check cannot skip with failed or missing change detection"
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job token in git config while this job runs PR-controlled
@@ -2172,8 +2209,16 @@ jobs:
     name: tauri desktop unit tests
     runs-on: ubuntu-latest
     needs: [changes, pg-embed-warm]
-    # `!cancelled()` so a failed `pg-embed-warm` cannot skip this job.
-    if: ${{ !cancelled() && (needs.changes.outputs.rust-app == 'true' || needs.changes.outputs.ci == 'true') }}
+    # A failed dependency must not skip this required job.
+    # Required checks must fail, not skip green, when scope detection fails.
+    if: >-
+      always() && (
+        needs.changes.result != 'success' ||
+        (needs.changes.outputs.rust-app != 'true' && needs.changes.outputs.rust-app != 'false') ||
+        (needs.changes.outputs.ci != 'true' && needs.changes.outputs.ci != 'false') ||
+        needs.changes.outputs.rust-app == 'true' ||
+        needs.changes.outputs.ci == 'true'
+      )
     # CI build-speed only, not a behavior change: `mold` slashes the link of
     # the fat per-test-file binaries. Job-wide, not per step, because a step
     # with different RUSTFLAGS rebuilds every dependency (and the cache keeps
@@ -2185,6 +2230,15 @@ jobs:
       contents: read
 
     steps:
+      - name: Reject failed or missing change detection
+        if: >-
+          needs.changes.result != 'success' ||
+          (needs.changes.outputs.rust-app != 'true' && needs.changes.outputs.rust-app != 'false') ||
+          (needs.changes.outputs.ci != 'true' && needs.changes.outputs.ci != 'false')
+        run: |
+          echo "::error::Required check cannot skip with failed or missing change detection"
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job token in git config while this job runs PR-controlled
@@ -2464,11 +2518,28 @@ jobs:
     name: frontend type-check + build
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' || needs.changes.outputs.ci == 'true'
+    # Required checks must fail, not skip green, when scope detection fails.
+    if: >-
+      always() && (
+        needs.changes.result != 'success' ||
+        (needs.changes.outputs.frontend != 'true' && needs.changes.outputs.frontend != 'false') ||
+        (needs.changes.outputs.ci != 'true' && needs.changes.outputs.ci != 'false') ||
+        needs.changes.outputs.frontend == 'true' ||
+        needs.changes.outputs.ci == 'true'
+      )
     permissions:
       contents: read
 
     steps:
+      - name: Reject failed or missing change detection
+        if: >-
+          needs.changes.result != 'success' ||
+          (needs.changes.outputs.frontend != 'true' && needs.changes.outputs.frontend != 'false') ||
+          (needs.changes.outputs.ci != 'true' && needs.changes.outputs.ci != 'false')
+        run: |
+          echo "::error::Required check cannot skip with failed or missing change detection"
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # No job token in git config while this job runs PR-controlled

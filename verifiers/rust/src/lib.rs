@@ -40,6 +40,9 @@ pub mod checkpoint_quorum_v3;
 
 pub mod record_evidence;
 
+/// One checkpoint as the monitor serves it and the public archive stores it.
+pub mod monitor_checkpoint;
+
 /// Node-hash domain prefix and separator — must match
 /// `crates/olympus-crypto/src/lib.rs` (`NODE_PREFIX`, `SEP`), the authority.
 const NODE_PREFIX: &[u8] = b"OLY:NODE:V1";

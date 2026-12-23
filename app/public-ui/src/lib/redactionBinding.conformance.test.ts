@@ -90,6 +90,7 @@ interface V4Vectors {
   domains: Record<string, string>;
   bundles: V4SharedBundle[];
   folds: Array<{ n: number; leaves: string[]; root: string }>;
+  count_forgeries: Array<{ note: string; anchored_root: string; leaves: string[] }>;
   openings: Array<{ segment_id: number; bytes_hex: string; blinding: string; leaf: string }>;
 }
 
@@ -571,6 +572,7 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
       "commit",
       "leaf",
       "node",
+      "root",
       "bundle",
       "table",
       "nullifier",
@@ -586,6 +588,13 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
     }
     for (const f of v4d.folds) {
       expect(bytesToHex(v4FoldRoot(f.leaves.map(hexToBytes)))).toBe(f.root);
+    }
+  });
+
+  it("never folds a leaf set for one segment count to another's root (C1-P3-4)", () => {
+    expect(v4d.count_forgeries).toHaveLength(2);
+    for (const f of v4d.count_forgeries) {
+      expect(bytesToHex(v4FoldRoot(f.leaves.map(hexToBytes))), f.note).not.toBe(f.anchored_root);
     }
   });
 
