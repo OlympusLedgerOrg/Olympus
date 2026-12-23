@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { load as loadYaml } from "js-yaml";
 import {
   collectQueue,
   needsDeclaredScope,
@@ -177,20 +178,25 @@ test("all six rule contexts remain named and required path-detection failures ca
   );
   assert.match(ci, /merge_group:\s+types: \[checks_requested\]\s+branches: \[main\]/);
   assert.match(scope, /merge_group:\s+types: \[checks_requested\]\s+branches: \[main\]/);
+  const { jobs } = loadYaml(ci);
   for (const [id, name] of [
     ["rust-lint", "rustfmt + clippy"],
     ["tauri-unit", "tauri desktop unit tests"],
     ["frontend-build", "frontend type-check + build"],
     ["supply-chain", "supply-chain (sbom + audit)"],
   ]) {
-    const start = ci.indexOf("  " + id + ":\n");
-    assert.notEqual(start, -1);
-    const chunk = ci.slice(start, ci.indexOf("      - uses: actions/checkout", start));
-    assert.ok(chunk.includes("name: " + name));
-    assert.ok(chunk.includes("always()"));
-    assert.ok(chunk.includes("needs.changes.result != 'success'"));
-    assert.ok(chunk.includes("Reject failed or missing change detection"));
-    assert.ok(chunk.includes("exit 1"));
+    // Assert on the parsed job, so a comment or another key holding the same
+    // text cannot satisfy the guard.
+    const job = jobs[id];
+    assert.ok(job, id);
+    assert.equal(job.name, name);
+    assert.equal(typeof job.if, "string", id);
+    assert.match(job.if, /^always\(\) && \(/, id);
+    assert.ok(job.if.includes("needs.changes.result != 'success'"), id);
+    const [reject] = job.steps;
+    assert.equal(reject.name, "Reject failed or missing change detection", id);
+    assert.ok(reject.if.includes("needs.changes.result != 'success'"), id);
+    assert.match(reject.run, /^exit 1$/m, id);
   }
   assert.ok(ci.includes("name: secret scan (gitleaks)"));
   assert.ok(scope.includes("name: declared scope vs changed files"));
