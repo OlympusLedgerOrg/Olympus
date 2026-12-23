@@ -13,7 +13,7 @@ use olympus_crypto::redaction_v4::{
     RedactionTableEntryV4, MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS,
     REDACTION_BUNDLE_V4_PREFIX, REDACTION_NULLIFIER_V1_PREFIX, REDACTION_TABLE_V4_PREFIX,
     REDACT_BLIND_CONTEXT, REDACT_COMMIT_DOMAIN, REDACT_CONTENT_DOMAIN, REDACT_LEAF_DOMAIN,
-    REDACT_NODE_DOMAIN,
+    REDACT_NODE_DOMAIN, REDACT_ROOT_DOMAIN,
 };
 use serde_json::Value;
 
@@ -43,6 +43,7 @@ fn domains_and_bounds_match() {
         ("commit", REDACT_COMMIT_DOMAIN),
         ("leaf", REDACT_LEAF_DOMAIN),
         ("node", REDACT_NODE_DOMAIN),
+        ("root", REDACT_ROOT_DOMAIN),
         ("table", REDACTION_TABLE_V4_PREFIX),
         ("bundle", REDACTION_BUNDLE_V4_PREFIX),
         ("nullifier", REDACTION_NULLIFIER_V1_PREFIX),
@@ -85,6 +86,23 @@ fn folds_reproduce() {
         assert_eq!(leaves.len(), n);
         assert_eq!(f["depth"], tree_depth(n), "depth {n}");
         assert_eq!(fold_root(&leaves).unwrap(), h32(&f["root"]), "root {n}");
+    }
+}
+
+/// C1-P3-4: a leaf set for one segment count never folds to another's root.
+#[test]
+fn count_forgeries_do_not_reproduce_the_anchored_root() {
+    let v = vectors();
+    let cases = v["count_forgeries"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    for f in cases {
+        let leaves: Vec<Hash32> = f["leaves"].as_array().unwrap().iter().map(h32).collect();
+        assert_ne!(
+            fold_root(&leaves).unwrap(),
+            h32(&f["anchored_root"]),
+            "{}",
+            f["note"]
+        );
     }
 }
 

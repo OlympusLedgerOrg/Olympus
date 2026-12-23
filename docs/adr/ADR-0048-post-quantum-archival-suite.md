@@ -254,7 +254,14 @@ segment ordering, signed table, and the variable-depth fold rules.
 C    = BLAKE3("OLY:REDACT:COMMIT:V1" || lp(content) || lp(blinding))
 leaf = BLAKE3("OLY:REDACT:LEAF:V1" || C)
 node = BLAKE3("OLY:REDACT:NODE:V1" || left || right)
+root = BLAKE3("OLY:REDACT:ROOT:V1" || u32be(N) || top)
 ```
+
+The fold pads `N` leaves to a power of two with 32 zero bytes, and the root
+binds `N` over the top node. Signing `N` alone does not stop the issuer
+signing a bundle that claims a zero pad leaf as an extra hidden segment, or
+parent nodes as the leaves of a shallower tree, under the same anchored root
+(deep audit C1-P3-4); binding `N` into the root does.
 
 Hidden inputs rely on pseudorandom blinding, secret custody and keeping
 hidden openings out of exported bundles. Binding relies on collision
