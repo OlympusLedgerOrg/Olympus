@@ -29,10 +29,11 @@ use olympus_crypto::trust_list::{
     TRUST_PQ_PUBLIC_KEY_LEN, TRUST_SNAPSHOT_FORMAT_VERSION_V2,
 };
 use olympus_crypto::trust_wire_v2::{TrustApprovalWireV2, TrustTransitionFileV2};
+use olympus_tauri_lib::trust::scheduler::{tick, TickOutcome};
 use olympus_tauri_lib::trust::{
     accept_candidate, activate_transition, load_accepted_chain, reconcile_at_startup,
-    stage_candidate, FreshnessLimit, TrustFreshnessConfig, TrustReconcileOutcome,
-    TrustTransitionError,
+    stage_candidate, FreshnessLimit, SnapshotTrustResolver, TrustFreshnessConfig,
+    TrustReconcileOutcome, TrustTransitionError,
 };
 
 // ── Fixtures ─────────────────────────────────────────────────────────────
@@ -778,6 +779,126 @@ async fn activation_is_ordered_and_reconciliation_resumes_across_restarts() {
     .await
     .expect_err("double activation");
     assert!(matches!(err, TrustTransitionError::AlreadyActivated { .. }));
+}
+
+#[tokio::test]
+async fn the_scheduler_activates_a_successor_mid_run_and_never_moves_back() {
+    let _guard = TRUST_DB_LOCK.lock().await;
+    let (pool, _pg) = open_pool().await;
+    clean_slate(&pool).await;
+    let config = dev_config();
+
+    let genesis = genesis_file();
+    let g = stage_candidate(&pool, &genesis, now(), &config, false)
+        .await
+        .expect("stage genesis");
+    accept_candidate(&pool, g.candidate_id, now(), &config, false)
+        .await
+        .expect("accept genesis");
+    let Ok(TrustReconcileOutcome::ChainActive {
+        resolver: served1, ..
+    }) = reconcile_at_startup(&pool, &config, now(), false).await
+    else {
+        panic!("expected genesis Active after startup");
+    };
+    assert_eq!(served1.snapshot_sequence(), 1);
+
+    // Nothing is due: the pass leaves the served snapshot alone.
+    let outcome = tick(&pool, &config, now(), false, Some(&served1))
+        .await
+        .expect("idle pass");
+    assert!(matches!(outcome, TickOutcome::Unchanged), "got {outcome:?}");
+
+    // Accept a successor while the process runs, with a future activation.
+    let activation2 = now() + 50_000;
+    let rotation2 = rotation_file(1, g.next_snapshot_digest, |s| {
+        s.activation_at = activation2;
+        s.expires_at = activation2 + 40_000;
+        s.entries[0].valid_until = activation2 + 30_000;
+    });
+    let r2 = stage_candidate(&pool, &rotation2, now(), &config, false)
+        .await
+        .expect("stage rotation 2");
+    accept_candidate(&pool, r2.candidate_id, now(), &config, false)
+        .await
+        .expect("accept rotation 2");
+
+    // Before its signed activation_at, the pass refuses to activate it.
+    let outcome = tick(&pool, &config, activation2 - 1, false, Some(&served1))
+        .await
+        .expect("pass before activation");
+    assert!(
+        matches!(outcome, TickOutcome::Unchanged),
+        "activated before its signed activation_at: {outcome:?}"
+    );
+
+    // Once it is due, one pass activates it and hands back its resolver,
+    // with no restart.
+    let TickOutcome::Advanced {
+        resolver: served2,
+        activated_now,
+    } = tick(&pool, &config, activation2, false, Some(&served1))
+        .await
+        .expect("pass at activation")
+    else {
+        panic!("the due successor was not activated");
+    };
+    assert_eq!(activated_now, 1);
+    assert_eq!(served2.snapshot_sequence(), 2);
+    assert_eq!(served2.snapshot_digest(), r2.next_snapshot_digest);
+
+    // The next pass serves the same snapshot.
+    let outcome = tick(&pool, &config, activation2 + 1, false, Some(&served2))
+        .await
+        .expect("pass after activation");
+    assert!(matches!(outcome, TickOutcome::Unchanged), "got {outcome:?}");
+
+    // Accept rotation 3, due later.
+    let activation3 = activation2 + 1_000;
+    let rotation3 = rotation_file(2, r2.next_snapshot_digest, |s| {
+        s.activation_at = activation3;
+        s.expires_at = activation3 + 40_000;
+        s.entries[0].valid_until = activation3 + 30_000;
+    });
+    let r3 = stage_candidate(&pool, &rotation3, activation2 + 1, &config, false)
+        .await
+        .expect("stage rotation 3");
+    accept_candidate(&pool, r3.candidate_id, activation2 + 1, &config, false)
+        .await
+        .expect("accept rotation 3");
+
+    // A process serving a newer snapshot than the database's Active one (as
+    // after restoring the database from a backup) is never moved back.
+    let ahead = SnapshotTrustResolver::new(
+        rotation3.snapshot.clone(),
+        r3.next_snapshot_digest,
+        config.clone(),
+    );
+    let outcome = tick(&pool, &config, activation3 - 1, false, Some(&ahead))
+        .await
+        .expect("pass while ahead of the database");
+    assert!(
+        matches!(outcome, TickOutcome::Unchanged),
+        "moved back from sequence 3 to the database's 2: {outcome:?}"
+    );
+
+    activate_transition(&pool, r3.candidate_id, activation3, &config, false)
+        .await
+        .expect("another writer activates rotation 3");
+
+    // A process still serving sequence 2 adopts the successor that another
+    // writer activated, though this pass activated nothing itself.
+    let TickOutcome::Advanced {
+        resolver,
+        activated_now,
+    } = tick(&pool, &config, activation3, false, Some(&served2))
+        .await
+        .expect("pass behind another writer")
+    else {
+        panic!("a successor activated by another writer was not adopted");
+    };
+    assert_eq!(activated_now, 0);
+    assert_eq!(resolver.snapshot_sequence(), 3);
 }
 
 #[tokio::test]

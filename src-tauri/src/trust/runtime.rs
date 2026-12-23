@@ -16,8 +16,9 @@
 //! whose reconciliation failed (production exits instead). Consumers then
 //! keep the static pins and this node's own key.
 //!
-//! A lock rather than a `OnceLock`, so the activation scheduler (step 12)
-//! can replace the snapshot mid-run.
+//! A lock rather than a `OnceLock`, because the activation scheduler
+//! ([`super::scheduler`], step 12) replaces the snapshot mid-run when a
+//! successor becomes Active.
 
 use std::sync::{Arc, PoisonError, RwLock};
 

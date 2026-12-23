@@ -265,6 +265,17 @@ async fn main() {
         }
     }
 
+    // ── Trust-list activation scheduler (mirror main.rs) ─────────────────────
+    // ADR-0041 step 12: activate due successors while the process runs, once
+    // startup reconciliation produced an Active snapshot.
+    let _trust_scheduler = match (&app_state.pool, &app_state.trust_resolver) {
+        (Some(pool), Some(_)) => Some(olympus_tauri_lib::trust::scheduler::spawn(
+            pool.clone(),
+            state::enforces_production_gates(),
+        )),
+        _ => None,
+    };
+
     // ── Anchor crons (mirror main.rs) ────────────────────────────────────────
     // The anchor cron is the canonical own_checkpoint producer (red-team
     // CR-5/CR-7); outbound submission to OLYMPUS_ANCHOR_* is gated per-tick on

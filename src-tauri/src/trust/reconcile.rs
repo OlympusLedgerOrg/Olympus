@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Startup reconciliation of the accepted trust chain (ADR-0041 §3/§4,
-//! startup half of implementation-plan step 12).
+//! startup half of implementation-plan step 12; [`super::scheduler`] is the
+//! mid-run half).
 //!
 //! On boot, before any trust-dependent service is exposed:
 //!
@@ -20,9 +21,10 @@
 //!    caller escalates (production: `exit(2)`; dev: `tracing::error!` +
 //!    env-pinned trust, `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`).
 //!
-//! There is deliberately **no mid-run scheduler** in this increment: an
-//! `activation_at` that arrives while the process is up takes effect on the
-//! next restart. The empty-chain case returns
+//! Step 2 is [`activate_due_successors`], which the mid-run activation
+//! scheduler ([`super::scheduler`]) also runs, so a successor whose
+//! `activation_at` arrives while the process is up is activated under the
+//! same rules as at startup. The empty-chain case returns
 //! [`TrustReconcileOutcome::NoAcceptedGenesis`] and changes nothing — the
 //! env-pinned SLH-DSA trust list (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`)
 //! stays authoritative until the genesis CLI
@@ -132,49 +134,7 @@ pub async fn reconcile_at_startup(
         }
     }
 
-    // Activate eligible successors strictly in sequence order, one atomic
-    // activation per snapshot. Each `activate_transition` re-loads and
-    // re-verifies the chain under the advisory lock, so this loop is safe
-    // against concurrent writers.
-    let mut activated_now = 0usize;
-    loop {
-        let chain = load_accepted_chain(pool).await?;
-        let next_index = chain.active_len();
-        let Some(link) = chain.links.get(next_index) else {
-            break; // whole chain active
-        };
-        match activate_transition(pool, link.candidate_id, now, config, is_prod).await {
-            Ok(()) => activated_now += 1,
-            // Not yet eligible, or eligible but disqualified in a way that is
-            // specific to THIS successor rather than to the chain itself:
-            // stop walking, but do not fail the node. `trust_accepted_transitions`
-            // is append-only with `UNIQUE(next_sequence)` (migration 0063), so
-            // an already-accepted successor can never be re-slotted — treating
-            // any of these as a hard error would permanently brick every future
-            // boot on a predecessor that is otherwise fine, which is strictly
-            // worse than just not advancing:
-            //   - `ActivationTimeNotReached` / `SnapshotNotFresh` — the
-            //     successor just hasn't come due, or has aged out; both can
-            //     still resolve on a later boot as wall-clock advances.
-            //   - `LocalOnlyPolicyInProduction` — the successor was accepted
-            //     under a laxer environment (e.g. staged in dev) and is
-            //     disqualified only now that this boot is production; it says
-            //     nothing about the predecessor already Active.
-            //   - `SnapshotInvalid` (`TrustListError::LifetimeTooLong`, the
-            //     only variant reachable here — every other `validate()` check
-            //     already passed at accept time and cannot un-pass against
-            //     immutable stored bytes) — an operator tightened
-            //     `OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS` after this successor
-            //     was accepted; again a fact about this row, not the chain.
-            // Whether the resulting Active snapshot itself is acceptable is
-            // judged below, independently of why the walk stopped.
-            Err(TrustTransitionError::ActivationTimeNotReached { .. })
-            | Err(TrustTransitionError::SnapshotNotFresh(_))
-            | Err(TrustTransitionError::LocalOnlyPolicyInProduction { .. })
-            | Err(TrustTransitionError::SnapshotInvalid(_)) => break,
-            Err(other) => return Err(other),
-        }
-    }
+    let activated_now = activate_due_successors(pool, config, now, is_prod).await?;
 
     let chain = load_accepted_chain(pool).await?;
     let pending_successors = chain.links.len() - chain.active_len();
@@ -211,4 +171,62 @@ pub async fn reconcile_at_startup(
             })
         }
     }
+}
+
+/// Activate every Accepted successor that is due, strictly in sequence order,
+/// one atomic activation per snapshot (ADR-0041 §3), and return how many were
+/// activated. Each [`activate_transition`] re-loads and re-verifies the chain
+/// under the advisory lock, so the walk is safe against concurrent writers.
+///
+/// The walk stops, without an error, at the first successor that is not
+/// eligible yet or is disqualified by a fact about that successor alone (see
+/// the comments below). An error means the chain itself no longer verifies.
+/// Shared by startup reconciliation and the mid-run scheduler.
+pub(crate) async fn activate_due_successors(
+    pool: &PgPool,
+    config: &TrustFreshnessConfig,
+    now: i64,
+    is_prod: bool,
+) -> Result<usize, TrustTransitionError> {
+    let mut activated_now = 0usize;
+    loop {
+        let chain = load_accepted_chain(pool).await?;
+        let next_index = chain.active_len();
+        let Some(link) = chain.links.get(next_index) else {
+            break; // whole chain active
+        };
+        match activate_transition(pool, link.candidate_id, now, config, is_prod).await {
+            Ok(()) => activated_now += 1,
+            // Not yet eligible, or eligible but disqualified in a way that is
+            // specific to THIS successor rather than to the chain itself:
+            // stop walking, but do not fail the node. `trust_accepted_transitions`
+            // is append-only with `UNIQUE(next_sequence)` (migration 0063), so
+            // an already-accepted successor can never be re-slotted — treating
+            // any of these as a hard error would permanently brick every future
+            // boot on a predecessor that is otherwise fine, which is strictly
+            // worse than just not advancing:
+            //   - `ActivationTimeNotReached` / `SnapshotNotFresh` — the
+            //     successor just hasn't come due, or has aged out; both can
+            //     still resolve on a later boot as wall-clock advances.
+            //   - `LocalOnlyPolicyInProduction` — the successor was accepted
+            //     under a laxer environment (e.g. staged in dev) and is
+            //     disqualified only now that this boot is production; it says
+            //     nothing about the predecessor already Active.
+            //   - `SnapshotInvalid` (`TrustListError::LifetimeTooLong`, the
+            //     only variant reachable here — every other `validate()` check
+            //     already passed at accept time and cannot un-pass against
+            //     immutable stored bytes) — an operator tightened
+            //     `OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS` after this successor
+            //     was accepted; again a fact about this row, not the chain.
+            // Whether the resulting Active snapshot itself is acceptable is
+            // the caller's judgement, independent of why the walk stopped.
+            Err(TrustTransitionError::ActivationTimeNotReached { .. })
+            | Err(TrustTransitionError::SnapshotNotFresh(_))
+            | Err(TrustTransitionError::LocalOnlyPolicyInProduction { .. })
+            | Err(TrustTransitionError::SnapshotInvalid(_)) => break,
+            Err(other) => return Err(other),
+        }
+    }
+
+    Ok(activated_now)
 }
