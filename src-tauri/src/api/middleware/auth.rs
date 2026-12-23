@@ -788,12 +788,20 @@ pub(crate) async fn rate_limit_auth_attempts(
 /// Forwarding headers are caller-controlled and are never consulted. Tests and
 /// other in-process callers without connection metadata fall back to loopback,
 /// matching the server's loopback-only binding.
+///
+/// Every loopback address counts as `127.0.0.1`. A local process can connect
+/// from any address in `127.0.0.0/8`, so keeping them apart would give it a
+/// fresh budget of password guesses per address. The cost is that all local
+/// programs share one budget.
 pub(crate) fn client_ip(parts: &Parts) -> IpAddr {
+    const LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
     parts
         .extensions
         .get::<ConnectInfo<std::net::SocketAddr>>()
-        .map(|ConnectInfo(addr)| addr.ip())
-        .unwrap_or_else(|| IpAddr::from([127, 0, 0, 1]))
+        // `to_canonical` unwraps `::ffff:127.x.x.x`, which `is_loopback` misses.
+        .map(|ConnectInfo(addr)| addr.ip().to_canonical())
+        .filter(|ip| !ip.is_loopback())
+        .unwrap_or(LOOPBACK)
 }
 
 fn rate_limit_key(parts: &Parts) -> RateLimitKey {
