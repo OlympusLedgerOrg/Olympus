@@ -52,6 +52,14 @@ export const CHECKPOINT_FORMAT_VERSION = "3";
  */
 export const WINDOW_BOUNDS_INCLUSIVE = "inclusive";
 
+/**
+ * The `code` of the `503` from `GET /monitor/checkpoint-authorities` when the
+ * node's trust list decides checkpoint trust and grants no key — usually a
+ * stale Active snapshot. Unlike `NO_CHECKPOINT_KEY`, loading or pinning a key
+ * does not fix it.
+ */
+export const TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY = "TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY";
+
 /** One checkpoint key from `GET /monitor/checkpoint-authorities`. */
 export interface CheckpointAuthorityEntry {
   /** `BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || publicKey)`, lowercase hex. */
@@ -60,7 +68,8 @@ export interface CheckpointAuthorityEntry {
   publicKeyHex: string;
   /**
    * `"pinned"` by the operator, `"local"`: the node's own unpinned key, or
-   * `"trust_list"`: granted by the node's Active trust list.
+   * `"trust_list"`: a `checkpoint_authority` entry of the Active trust-list
+   * snapshot (after an ADR-0041 genesis), whose window is that entry's.
    */
   source: string;
   /** Earliest checkpoint time accepted, Unix seconds, inclusive. `null` = unbounded. */
@@ -154,10 +163,7 @@ export function getMonitorProof(contentHash: string): Promise<MonitorProofRespon
   });
 }
 
-/** `code` of the 503 above when the node's trust list, not a missing key, leaves it none. */
-export const TRUST_LIST_GRANTS_NO_KEY = "TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY";
-
-/** Fetch this node's self-reported checkpoint keys. 503 when it accepts none. */
+/** Fetch this node's self-reported checkpoint keys. */
 export function getCheckpointAuthorities(): Promise<CheckpointAuthoritiesResponse> {
   return apiFetch<CheckpointAuthoritiesResponse>("/monitor/checkpoint-authorities", {
     cache: "no-store",

@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from "vitest";
-import { ApiError, type AnchorReceipt, type LatestCheckpoint, type Pulse } from "./api";
+import {
+  ApiError,
+  TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY,
+  type AnchorReceipt,
+  type LatestCheckpoint,
+  type Pulse,
+} from "./api";
 import {
   PULSE_STALE_MS,
   currentReceipts,
@@ -73,6 +79,10 @@ const authorities = (source: string) =>
     selfReported: true,
     entries: [{ keyIdHex: "aa", publicKeyHex: "bb", source, validFrom: null, validUntil: null }],
   });
+const trustListStale = {
+  ...missing(503),
+  code: TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY,
+} as const;
 const peer = {
   id: "p",
   name: "relay",
@@ -111,6 +121,17 @@ describe("toFeed", () => {
     expect(toFeed(q, NOW + 3001, 1000).state).toBe("stale");
   });
 
+  it("carries the server's error code, with or without an old reading", () => {
+    const error = Object.assign(new ApiError(503, "x"), {
+      code: TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY,
+    });
+    for (const data of [7, undefined]) {
+      expect(toFeed({ ...q, data, error }, NOW, 1000)).toMatchObject({
+        code: TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY,
+      });
+    }
+  });
+
   it("keeps old data as stale after a failed refresh, but withdraws it on refusal", () => {
     expect(toFeed({ ...q, error: new ApiError(500, "x") }, NOW, 1000)).toMatchObject({
       state: "stale",
@@ -129,11 +150,6 @@ describe("toFeed", () => {
       const feed = toFeed<number>({ ...q, data, error }, NOW, 1000);
       expect(feed).toMatchObject({ state: "missing", kind: "forbidden", status: 403 });
     }
-  });
-
-  it("carries the server's code for a refused reading", () => {
-    const error = Object.assign(new ApiError(503, "x"), { code: "WHY" });
-    expect(toFeed({ ...q, data: undefined, error }, NOW, 1000)).toMatchObject({ code: "WHY" });
   });
 
   it("names why a source has no reading", () => {
@@ -232,10 +248,7 @@ describe("attention", () => {
       ["node-degraded", { pulses: [pulse({ status: "degraded", uptimeSeconds: null })] }],
       ["restart", { pulses: [pulse(), pulse({ uptimeSeconds: 1 })] }],
       ["no-checkpoint-key", { authorities: missing(503) }],
-      [
-        "no-checkpoint-trust",
-        { authorities: { ...missing(503), code: "TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY" } },
-      ],
+      ["trust-list-stale", { authorities: trustListStale }],
       ["unread", { authorities: missing(500) }],
       ["unread", { smt: missing(501, "absent") }],
       ["not-admin", { smt: missing(401, "forbidden"), accounts: missing(403, "forbidden") }],
@@ -247,6 +260,10 @@ describe("attention", () => {
       ["peers-failing", { peers: ready([peer]) }],
     ];
     for (const [id, over] of cases) expect(ids(over), id).toEqual([id]);
+  });
+
+  it("expects no pin for a key the trust list authorizes", () => {
+    expect(ids({ authorities: authorities("trust_list") })).toEqual([]);
   });
 
   it("says what to do about every critical finding and warning", () => {
@@ -265,6 +282,7 @@ describe("attention", () => {
       { pulses: [pulse({ at: NOW - PULSE_STALE_MS - 1 })] },
       { federation, peers: ready([peer]) },
       { authorities: missing(503), redaction: ready({ slhDsa: null }) },
+      { authorities: trustListStale },
       { authorities: authorities("local"), smt: ready(smt(5, 2)) },
       { anchors: ready([receipt({ submitted_at: old })]), accounts: missing(500) },
       { smt: missing(401, "forbidden") },
@@ -280,6 +298,7 @@ describe("attention", () => {
         "pending-witness",
         "peers-failing",
         "no-checkpoint-key",
+        "trust-list-stale",
         "no-redaction-key",
         "unpinned-key",
         "deep-nodes",

@@ -9,9 +9,9 @@
  */
 import {
   ApiError,
-  TRUST_LIST_GRANTS_NO_KEY,
   type AccountCounts,
   type AnchorReceipt,
+  TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY,
   type CheckpointAuthoritiesResponse,
   type FederationStatus,
   type LatestCheckpoint,
@@ -28,7 +28,7 @@ export type Missing = "forbidden" | "absent" | "limited" | "failed";
 export type Feed<T> =
   | { state: "loading" }
   | { state: "ready"; data: T; at: number }
-  | { state: "stale"; data: T; at: number; reason: string }
+  | { state: "stale"; data: T; at: number; reason: string; code?: string }
   | { state: "missing"; kind: Missing; status: number | null; reason: string; code?: string };
 
 export interface ConsoleSnapshot {
@@ -75,10 +75,11 @@ export function toFeed<T>(
   if (error) {
     const status = error instanceof ApiError ? error.status : null;
     const reason = error instanceof Error ? error.message : String(error);
-    // The server's fallback for a route this build does not contain.
-    if (status === 501) return { state: "missing", kind: "absent", status, reason };
-    if (reading !== undefined) return { state: "stale", data: reading, at, reason };
+    // The server's machine-readable reason, when it sent one.
     const code = error instanceof ApiError ? error.code : undefined;
+    // The server's fallback for a route this build does not contain.
+    if (status === 501) return { state: "missing", kind: "absent", status, reason, code };
+    if (reading !== undefined) return { state: "stale", data: reading, at, reason, code };
     return { state: "missing", kind: status === 429 ? "limited" : "failed", status, reason, code };
   }
   if (reading === undefined) return { state: "loading" };
@@ -259,13 +260,13 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
     );
   }
 
-  if (hasNoCheckpointTrust(s)) {
+  if (trustListGrantsNoKey(s.authorities)) {
     add(
       "critical",
-      "no-checkpoint-trust",
-      "No trusted checkpoint key",
-      "The trust list is stale or grants no checkpoint key, so this node signs and verifies no checkpoints. Loading or pinning a key does not change that.",
-      "Activate a current trust list that grants this node's checkpoint key, then restart the node.",
+      "trust-list-stale",
+      "Checkpoint trust list is stale",
+      "This node's trust list is stale or grants no checkpoint key, so it can verify no checkpoint, even with its signing key loaded.",
+      "Accept a current trust-list snapshot that lists this node's checkpoint key. Loading or pinning a key does not fix this.",
     );
   } else if (hasNoCheckpointKey(s)) {
     add(
@@ -349,13 +350,18 @@ export function deriveAttention(s: ConsoleSnapshot, now: number): Attention[] {
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
 }
 
-/** The node's trust list decides, and leaves it no checkpoint key. */
-export const hasNoCheckpointTrust = ({ authorities: a }: ConsoleSnapshot) =>
-  a.state === "missing" && a.status === 503 && a.code === TRUST_LIST_GRANTS_NO_KEY;
+/**
+ * The route's 503 when the node's trust list decides checkpoint trust and
+ * grants no key (ADR-0041 step 6): usually a stale Active snapshot. Old
+ * entries no longer describe what the node accepts, so a stale reading
+ * carrying this code counts too.
+ */
+export const trustListGrantsNoKey = (a: Feed<CheckpointAuthoritiesResponse>): boolean =>
+  (a.state === "missing" || a.state === "stale") && a.code === TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY;
 
-/** The route answers 503 only when the node accepts no checkpoint key at all. */
+/** The route's other 503: no checkpoint key is pinned or loaded on this node. */
 const hasNoCheckpointKey = ({ authorities: a }: ConsoleSnapshot) =>
-  a.state === "missing" && a.status === 503;
+  a.state === "missing" && a.status === 503 && !trustListGrantsNoKey(a);
 
 /** Federation is a build feature. Every other route ships in every build. */
 const OPTIONAL = ["federation", "peers"];
@@ -363,7 +369,11 @@ const OPTIONAL = ["federation", "peers"];
 /** Failed or old readings. Refusals, and features this build lacks, are reported elsewhere. */
 function unreadSources(s: ConsoleSnapshot): string[] {
   return sources(s)
-    .filter(([name]) => name !== "checkpoint keys" || !hasNoCheckpointKey(s))
+    .filter(
+      ([name]) =>
+        name !== "checkpoint keys" ||
+        !(hasNoCheckpointKey(s) || trustListGrantsNoKey(s.authorities)),
+    )
     .filter(
       ([name, f]) =>
         f.state === "stale" ||
