@@ -252,8 +252,9 @@ struct UpdateScopesRequest {
 
 // Last-admin guard — the *effective-admin key* predicate.
 //
-// Throughout `update_key_scopes` / `revoke_key` (and the delete guard in
-// `user_auth::handlers`), the SQL predicate
+// Throughout `update_key_scopes`, `lock_effective_admin_keys` and
+// `revoke_key_unless_last_admin` (and in `holds_every_admin_key`, which reads
+// the clock later than `NOW()`), the SQL predicate
 //
 //   k.revoked_at IS NULL
 //   AND (k.expires_at IS NULL OR k.expires_at > NOW())
@@ -398,6 +399,30 @@ pub(crate) async fn lock_effective_admin_keys(
     Ok(())
 }
 
+/// Whether `user_id` holds every effective-admin key there is, and at least
+/// one. Taking that account's admin rights away would then leave none. The
+/// caller takes the account and effective-admin locks, in that order, first.
+///
+/// Expiry is judged at `statement_timestamp()`, not `NOW()`, which is when the
+/// transaction began: a key can expire while the caller waits for those locks.
+/// A key not yet enrolled for ADR-0036 signed requests counts, because its
+/// holder can enroll it without anyone else's help.
+pub(crate) async fn holds_every_admin_key(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(bool_and(k.user_id = $1), FALSE) \
+         FROM api_keys k JOIN users u ON u.id = k.user_id \
+         WHERE k.revoked_at IS NULL \
+           AND (k.expires_at IS NULL OR k.expires_at > statement_timestamp()) \
+           AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin')",
+    )
+    .bind(user_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 /// Revoke a key and its descendants unless the family contains the last
 /// effective-admin key. Shared by both revoke routes. The caller authorizes
 /// the operation and takes the account and effective-admin locks, in that
@@ -515,11 +540,24 @@ async fn update_user_role(
     // "another admin exists" and both commit, leaving zero admins. Locking the
     // admin set forces the second demotion to block until the first commits and
     // then re-evaluate against the post-commit state.
+    //
+    // A remaining admin *account* is not enough: it may hold no working admin
+    // key. So a demotion also locks the effective-admin keys and must leave one.
+    // Lock order matches account deletion: admin users, target account, keys.
     let mut tx = pool.begin().await.map_err(db_err)?;
     sqlx::query("SELECT id FROM users WHERE role = 'admin' FOR UPDATE")
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
+    let removes_last_admin_key = if body.role == "admin" {
+        false
+    } else {
+        lock_account_keys(&mut tx, &user_id).await.map_err(db_err)?;
+        lock_effective_admin_keys(&mut tx).await.map_err(db_err)?;
+        holds_every_admin_key(&mut tx, &user_id)
+            .await
+            .map_err(db_err)?
+    };
     // With the admin set locked, the row updates unless it would remove the last
     // admin: allowed when promoting ($1 = 'admin'), when the target is NOT
     // currently an admin (so a demotion can't reduce the admin count), or when
@@ -552,6 +590,14 @@ async fn update_user_role(
             ));
         }
         return Err(err(StatusCode::NOT_FOUND, "user not found"));
+    }
+    // Checked after the last-admin-account refusal above, which is the more
+    // specific answer. Returning drops the tx, so the role is unchanged.
+    if removes_last_admin_key {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "cannot demote the only administrator with a working admin-scoped key; another administrator needs one first (enrolled, if signed admin requests are required)",
+        ));
     }
 
     // Role demotion and capability cleanup are one atomic decision. Runtime

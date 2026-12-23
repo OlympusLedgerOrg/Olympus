@@ -11,7 +11,8 @@ use axum::{
 use uuid::Uuid;
 
 use crate::api::admin_users::{
-    lock_effective_admin_keys, revoke_key_unless_last_admin, KeyRevocation, LAST_ADMIN_KEY_REFUSAL,
+    holds_every_admin_key, lock_effective_admin_keys, revoke_key_unless_last_admin, KeyRevocation,
+    LAST_ADMIN_KEY_REFUSAL,
 };
 use crate::api::middleware::auth::{
     require_admin_auth, resolve_sbt_scopes, AuthenticatedKey, RateLimit, RegistrationRateLimit,
@@ -438,9 +439,10 @@ pub(super) async fn list_keys(
 
 /// DELETE /auth/keys/{key_id} — revoke one of the caller's keys and its family.
 ///
-/// A key may revoke itself (subject to the last-admin guard). Revoking a
-/// sibling requires every scope of every live key that would be revoked,
-/// including descendants whose scopes may differ from their parent's.
+/// The caller needs every scope of every other live key that would be revoked,
+/// including descendants, whose scopes an administrator may have widened. So a
+/// key may revoke itself unless that would also revoke a stronger key it
+/// created. The last-admin guard applies in every case.
 pub(super) async fn revoke_key(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
@@ -454,11 +456,7 @@ pub(super) async fn revoke_key(
     let user_id = auth.user_id.to_string();
     // Resolve the account's credential scopes before holding a pooled
     // transaction; the resolver needs its own connection.
-    let sbt_scopes = if key_id != auth.db_id {
-        resolve_sbt_scopes(pool, &user_id).await
-    } else {
-        Vec::new()
-    };
+    let sbt_scopes = resolve_sbt_scopes(pool, &user_id).await;
     let mut tx = pool.begin().await.map_err(db_err)?;
     lock_account_keys(&mut tx, &user_id).await.map_err(db_err)?;
     let revoked: bool = sqlx::query_scalar(
@@ -476,40 +474,42 @@ pub(super) async fn revoke_key(
     }
     lock_effective_admin_keys(&mut tx).await.map_err(db_err)?;
 
-    if key_id != auth.db_id {
-        let family = sqlx::query_as::<_, (String, bool)>(
-            "WITH RECURSIVE family AS (
-                 SELECT id FROM api_keys WHERE id = $1::text
-                 UNION
-                 SELECT k.id FROM api_keys k JOIN family f ON k.parent_key_id = f.id
-             )
-             SELECT k.scopes, k.sbt_holder FROM api_keys k
-             JOIN family f ON f.id = k.id
-             WHERE k.revoked_at IS NULL
-               AND (k.id = $1::text OR k.expires_at IS NULL OR k.expires_at > NOW())
-             FOR UPDATE OF k",
-        )
-        .bind(key_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        for (scopes, sbt_holder) in family {
-            let mut needed: Vec<String> = serde_json::from_str(&scopes).map_err(|_| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Key has invalid scope data.",
-                )
-            })?;
-            // SBT-holder keys also act with their account's credential scopes.
-            if sbt_holder {
-                needed.extend(sbt_scopes.iter().cloned());
-            }
-            if !needed.iter().all(|scope| auth.scopes.contains(scope)) {
-                return Err(err(
-                    StatusCode::FORBIDDEN,
-                    "This key cannot revoke a key that has scopes it lacks.",
-                ));
-            }
+    // The caller's own row is left out: a key never lacks its own scopes.
+    let others = sqlx::query_as::<_, (String, bool)>(
+        "WITH RECURSIVE family AS (
+             SELECT id FROM api_keys WHERE id = $1::text
+             UNION
+             SELECT k.id FROM api_keys k JOIN family f ON k.parent_key_id = f.id
+         )
+         SELECT k.scopes, k.sbt_holder FROM api_keys k
+         JOIN family f ON f.id = k.id
+         WHERE k.revoked_at IS NULL AND k.id <> $2::text
+           AND (k.id = $1::text OR k.expires_at IS NULL OR k.expires_at > NOW())
+         FOR UPDATE OF k",
+    )
+    .bind(key_id)
+    .bind(auth.db_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    for (scopes, sbt_holder) in others {
+        let mut needed: Vec<String> = serde_json::from_str(&scopes).map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Key has invalid scope data.",
+            )
+        })?;
+        // SBT-holder keys also act with their account's credential scopes.
+        if sbt_holder {
+            needed.extend(sbt_scopes.iter().cloned());
+        }
+        if !needed.iter().all(|scope| auth.scopes.contains(scope)) {
+            let detail = if key_id == auth.db_id {
+                "This key cannot revoke itself: that would also revoke a key it created that has scopes it lacks."
+            } else {
+                "This key cannot revoke a key that has scopes it lacks."
+            };
+            return Err(err(StatusCode::FORBIDDEN, detail));
         }
     }
 
@@ -604,10 +604,7 @@ async fn guard_last_admin_before_delete(
     target_user_id: &str,
 ) -> Result<(), ApiError> {
     // Lock the admin user set + the effective-admin-key set so the checks below
-    // are serialized against concurrent demotions/revokes/deletes. The
-    // effective-admin-key predicate (active key + role='admin' owner + 'admin'
-    // in the JSON scopes) is spelled out inline as a `&'static str` — the repo
-    // forbids dynamic SQL strings (see `admin_users.rs` for the rationale).
+    // are serialized against concurrent demotions/revokes/deletes.
     sqlx::query("SELECT id FROM users WHERE role = 'admin' FOR UPDATE")
         .execute(&mut **tx)
         .await
@@ -637,21 +634,10 @@ async fn guard_last_admin_before_delete(
     }
 
     // Would deleting this user's keys strip the last effective-admin key?
-    let removes_last_admin_key: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM api_keys k JOIN users u ON u.id = k.user_id \
-                       WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
-                         AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') \
-                         AND k.user_id = $1::text) \
-             AND NOT EXISTS(SELECT 1 FROM api_keys k JOIN users u ON u.id = k.user_id \
-                            WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW()) \
-                              AND u.role = 'admin' AND jsonb_exists(k.scopes::jsonb, 'admin') \
-                              AND k.user_id <> $1::text)",
-    )
-    .bind(target_user_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db_err)?;
-    if removes_last_admin_key {
+    if holds_every_admin_key(tx, target_user_id)
+        .await
+        .map_err(db_err)?
+    {
         return Err(err(
             StatusCode::CONFLICT,
             "cannot delete the last admin-scoped key (UI recovery would require OLYMPUS_ADMIN_KEY)",
