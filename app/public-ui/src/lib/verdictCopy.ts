@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The verdict in plain words. The verdict-anchoring invariant (ADR-0049) holds
+ * The verdict in plain words. The verdict-anchoring invariant (ADR-0052) holds
  * here too: VALID is never said without naming the checkpoint it rests on, and
  * a result that names none is UNANCHORED.
  */
