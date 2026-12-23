@@ -534,7 +534,9 @@ answer carries. Without a loaded checkpoint key the route answers `503`.
 `proven` needs the latest checkpoint to verify **and** its key to be pinned
 in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` with a window covering the
 checkpoint's timestamp. An unpinned key, including this node's own, answers
-`pending` / `untrusted_attestation`.
+`pending` / `untrusted_attestation`. Once this node has accepted an ADR-0041
+trust list, the pins no longer count here: the Active list must grant the key
+`checkpoint_authority` at the checkpoint's timestamp.
 
 ### Consistency proof serving (Phase 3 PR-2)
 

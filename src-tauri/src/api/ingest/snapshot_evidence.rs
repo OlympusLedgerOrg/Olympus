@@ -251,7 +251,10 @@ fn verify_under_own_key(
     let result = (|| -> Result<(), String> {
         let cp = checkpoint.checkpoint()?;
         let sig = checkpoint.pq_signature.decode()?;
-        let key = crate::anchoring::checkpoint_pq::trusted_key_for_own(&sig.key_id)?;
+        let key = crate::anchoring::checkpoint_pq::trusted_checkpoint_key(
+            &sig.key_id,
+            checkpoint.checkpoint_timestamp,
+        )?;
         olympus_crypto::checkpoint_v6::verify_record(&cp, leaf, siblings, bits, index, &key, &sig)
             .map_err(|e| e.code())
     })();

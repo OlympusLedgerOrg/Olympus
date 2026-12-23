@@ -18,7 +18,8 @@
 //! 3. Judge the resulting Active snapshot against the continuous §4
 //!    freshness conditions. No fresh Active snapshot ⇒ a typed error the
 //!    caller escalates (production: `exit(2)`; dev: `tracing::error!` +
-//!    env-pinned trust, `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`).
+//!    env-pinned credential trust, `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`,
+//!    while checkpoints verify under no key).
 //!
 //! There is deliberately **no mid-run scheduler** in this increment: an
 //! `activation_at` that arrives while the process is up takes effect on the
@@ -67,6 +68,8 @@ pub enum TrustReconcileOutcome {
 ///   [`super::runtime`] for the verification sites.
 /// * `Err(_)` — accepted state exists but no fresh Active snapshot could be
 ///   established; production callers must treat this as fatal (`exit(2)`).
+///   Recorded in [`super::runtime`], so that checkpoint verification in a
+///   development node that keeps running trusts nobody.
 pub async fn startup_trust_resolver(
     pool: &PgPool,
     is_prod: bool,
@@ -76,7 +79,10 @@ pub async fn startup_trust_resolver(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    match reconcile_at_startup(pool, &config, now, is_prod).await? {
+    let outcome = reconcile_at_startup(pool, &config, now, is_prod)
+        .await
+        .inspect_err(|_| super::runtime::mark_failed())?;
+    match outcome {
         TrustReconcileOutcome::NoAcceptedGenesis => {
             tracing::info!(
                 "trust: no accepted trust-list genesis exists; no trust-list \

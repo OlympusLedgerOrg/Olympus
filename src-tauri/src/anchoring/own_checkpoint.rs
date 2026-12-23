@@ -131,13 +131,18 @@ impl OwnCheckpointRow {
     }
 
     /// Verify the append path and the signature of a checkpoint this node
-    /// produced, under the operator's pin or, failing that, the locally loaded
-    /// key (see [`super::checkpoint_pq::trusted_key_for_own`]). Also checks
-    /// that the stored anchor hash is the one the signature implies.
+    /// produced, under the key the trust source grants at its timestamp:
+    /// the operator's pin or the locally loaded key before genesis, the
+    /// Active trust-list snapshot after (see
+    /// [`super::checkpoint_pq::trusted_checkpoint_key`]). Also checks that
+    /// the stored anchor hash is the one the signature implies.
     pub fn verify_own(&self) -> Result<(), String> {
         let checkpoint = self.checkpoint()?;
         let signature = self.pq_signature.decode()?;
-        let key = super::checkpoint_pq::trusted_key_for_own(&signature.key_id)?;
+        let key = super::checkpoint_pq::trusted_checkpoint_key(
+            &signature.key_id,
+            self.checkpoint_timestamp,
+        )?;
         let (leaf, siblings, bits) = self.append_witness()?;
         olympus_crypto::checkpoint_v6::verify_checkpoint(
             &checkpoint,
