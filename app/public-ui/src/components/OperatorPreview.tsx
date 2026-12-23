@@ -10,6 +10,7 @@ import { buildScenario, type Scenario } from "./godmode/fixtures";
 const CHOICES: readonly [Scenario, string][] = [
   ["healthy", "Healthy"],
   ["pending", "New node"],
+  ["slow", "Slow timestamps"],
   ["attention", "Problems"],
   ["offline", "Offline"],
 ];

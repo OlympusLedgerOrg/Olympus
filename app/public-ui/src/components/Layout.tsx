@@ -55,6 +55,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   // replaced, and when the server refuses it. Same L-UI-5 caveat as above.
   const canOpenGodmode = isConfirmedAdmin(useWhoAmI("session"));
 
+  // The operator console is a dashboard; every other page is a reading column.
+  const contentWidth = location.pathname === "/admin/godmode" ? "110rem" : "1100px";
+
   return (
     <div
       className="ods-page"
@@ -84,7 +87,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       >
         <div
           style={{
-            maxWidth: "1100px",
+            maxWidth: contentWidth,
             margin: "0 auto",
             display: "flex",
             flexWrap: "wrap",
@@ -210,7 +213,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       >
         <div
           style={{
-            maxWidth: "1100px",
+            maxWidth: contentWidth,
             margin: "0 auto",
             padding: "0.55rem 1.75rem",
             fontFamily: "var(--font-ui-cyber)",
@@ -241,7 +244,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       {/* Main */}
       <main
         style={{
-          maxWidth: "1100px",
+          maxWidth: contentWidth,
           margin: "0 auto",
           padding: "3rem 1.75rem 5rem",
           position: "relative",

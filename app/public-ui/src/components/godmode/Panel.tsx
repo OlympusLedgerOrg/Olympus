@@ -45,13 +45,14 @@ export function Reading<T>({
 
 export function Panel({
   title,
-  wide = false,
+  size,
   id: anchor,
   action,
   children,
 }: {
   title: string;
-  wide?: boolean;
+  /** Its place in the console grid (godmode.css). Unset inside the side column. */
+  size?: "full" | "main" | "side" | "chart" | "middle" | "half";
   /** Fragment target, for a link from elsewhere on the page. */
   id?: string;
   action?: ReactNode;
@@ -59,7 +60,7 @@ export function Panel({
 }) {
   const id = useId();
   return (
-    <section className="gm-panel" id={anchor} data-wide={wide || undefined} aria-labelledby={id}>
+    <section className="gm-panel" id={anchor} data-size={size} aria-labelledby={id}>
       <header>
         <h2 id={id}>{title}</h2>
         {action}

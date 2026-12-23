@@ -7,9 +7,10 @@ import { describe, expect, it } from "vitest";
 import { TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY } from "../../lib/api";
 import type { ConsoleSnapshot } from "../../lib/nodeConsole";
 import GodmodeConsole from "./GodmodeConsole";
-import { deriveStages } from "./evidence";
+import { deriveProgress, deriveStages } from "./evidence";
 import { buildScenario } from "./fixtures";
-import { age, bytes, duration, millis, shortHash } from "./format";
+import { age, bytes, duration, elapsed, millis, shortHash } from "./format";
+import { axisTicks, probeStats } from "./probes";
 
 const NOW = Date.UTC(2026, 11, 19, 20, 0, 0);
 const base = buildScenario("healthy", NOW);
@@ -50,7 +51,7 @@ describe("GodmodeConsole", () => {
     } as const;
     show({ smt: refused, accounts: refused });
     expect(region("Access").getByText(/needs an admin account/)).toBeInTheDocument();
-    expect(region("Attention").getByText(/not an admin session/)).toBeInTheDocument();
+    expect(region("Alerts").getByText(/not an admin session/)).toBeInTheDocument();
   });
 
   it("names a missing checkpoint key", () => {
@@ -143,6 +144,54 @@ describe("GodmodeConsole", () => {
     expect(screen.queryByRole("region", { name: "Attention" })).not.toBeInTheDocument();
   });
 
+  it("makes the only finding the banner, linked to its evidence and not repeated", () => {
+    const { container } = show(buildScenario("slow", NOW));
+    const alerts = region("Alerts");
+    expect(alerts.getByText("3 Bitcoin timestamps pending for over a day")).toBeInTheDocument();
+    expect(alerts.getByText(/so it was not checked/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Attention" })).not.toBeInTheDocument();
+    const href = alerts.getByRole("link", { name: /Go to calendars/ }).getAttribute("href");
+    expect(container.querySelector(href ?? "")).toBe(
+      screen.getByRole("region", { name: "Timestamps" }),
+    );
+  });
+
+  it("lists the findings the banner does not show, once each", () => {
+    const { container } = show({
+      ...buildScenario("slow", NOW),
+      redaction: { state: "ready", at: NOW, data: { slhDsa: null } },
+    });
+    expect(region("Alerts").getByText("No redaction key")).toBeInTheDocument();
+    const link = region("Alerts").getByRole("link", { name: "1 more finding under Attention" });
+    expect(container.querySelector(link.getAttribute("href") ?? "")).not.toBeNull();
+    expect(region("Attention").getAllByRole("listitem")).toHaveLength(1);
+    expect(region("Attention").queryByText("No redaction key")).not.toBeInTheDocument();
+  });
+
+  it("shows a node's only shard as a card", () => {
+    show(buildScenario("slow", NOW));
+    expect(region("Shard").getByText("files")).toBeInTheDocument();
+    expect(region("Shard").getByText("Signed 2 d ago")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Shards" })).not.toBeInTheDocument();
+  });
+
+  it("measures the longest Bitcoin wait against the 24 h warning", () => {
+    show(buildScenario("slow", NOW));
+    expect(
+      region("Timestamps").getByText("1 d 04 h, 4 h 00 min past the 24 h mark"),
+    ).toBeInTheDocument();
+    expect(region("Timestamps").getByText("1 checkpoint · 4 services")).toBeInTheDocument();
+  });
+
+  it("marks the headline figures as old when the state tree reading is", () => {
+    const data = "data" in base.smt ? base.smt.data : null;
+    if (!data) throw new Error("fixture");
+    show({ smt: { state: "stale", data, at: NOW - 240_000, reason: "x" } });
+    const notes = region("Node health").getAllByText("Last read 4 min ago");
+    expect(notes).toHaveLength(2);
+    for (const note of notes) expect(note.closest("[data-old]")).not.toBeNull();
+  });
+
   it("drops the colour of a shard row whose checkpoint reading is old", () => {
     const { files } = base.checkpoints;
     const old = "data" in files ? files.data : null;
@@ -204,6 +253,47 @@ describe("evidence stages", () => {
   });
 });
 
+describe("stage progress", () => {
+  const line = (over: Partial<ConsoleSnapshot>, i: number) =>
+    deriveProgress({ ...base, ...over }, NOW)[i];
+
+  it("reports measured figures and never an archive time", () => {
+    const slow = deriveProgress(buildScenario("slow", NOW), NOW);
+    expect(slow.map((p) => p.value)).toEqual(["1", "2 d ago", "1 d 04 h", "—"]);
+    expect(slow.map((p) => p.tone)).toEqual(["ok", "ok", "warn", "neutral"]);
+  });
+
+  it("is unknown, not old, when a reading is not current", () => {
+    const failed = { state: "missing", kind: "failed", status: 500, reason: "x" } as const;
+    expect(line({ smt: failed }, 0).value).toBe("Unknown");
+    expect(line({ checkpoints: {} }, 1).value).toBe("Unknown");
+    expect(line({ anchors: failed }, 2).value).toBe("Unknown");
+  });
+});
+
+describe("probe statistics", () => {
+  const probe = (latencyMs: number | null) => ({
+    ...base.pulses[0],
+    latencyMs,
+    status: latencyMs === null ? ("down" as const) : ("up" as const),
+  });
+
+  it("counts missed probes as unhealthy but gives them no response time", () => {
+    const times = Array.from({ length: 20 }, (_, i) => probe(i + 1));
+    expect(probeStats([...times, probe(null)])).toEqual({
+      healthy: 20,
+      times: { median: 11, p95: 19, slowest: 20 },
+    });
+    expect(probeStats([probe(null)])).toEqual({ healthy: 0, times: null });
+  });
+
+  it("scales the axis to a round number at or above the slowest probe", () => {
+    expect(axisTicks(0)).toEqual([0, 5, 10, 15, 20]);
+    expect(axisTicks(41)).toEqual([0, 20, 40, 60, 80]);
+    expect(axisTicks(90_000).at(-1)).toBeGreaterThanOrEqual(90_000);
+  });
+});
+
 describe("timestamp stage", () => {
   it("is only as strong as the weakest shard", () => {
     expect(timestamp({})).toBe("Verified in Bitcoin");
@@ -240,6 +330,10 @@ describe("format", () => {
     expect(age(NOW - 59_000, NOW)).toBe("just now");
     expect(age(NOW - 90 * 60_000, NOW)).toBe("1 h ago");
     expect(age(NOW - 3 * 86_400_000, NOW)).toBe("3 d ago");
+    expect(elapsed(30_000)).toBe("under 1 min");
+    expect(elapsed(59 * 60_000)).toBe("59 min");
+    expect(elapsed(4 * 3_600_000)).toBe("4 h 00 min");
+    expect(elapsed(28 * 3_600_000)).toBe("1 d 04 h");
     expect(bytes(512)).toBe("512 B");
     expect(bytes(23_300_000)).toBe("22.2 MB");
     expect(millis(0.4)).toBe("under 1 ms");

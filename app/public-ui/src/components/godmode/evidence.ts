@@ -7,11 +7,12 @@ import {
   current,
   currentReceipts,
   deriveCoverage,
+  parseUtc,
   receiptStage,
   type ConsoleSnapshot,
   type ReceiptStage,
 } from "../../lib/nodeConsole";
-import { count } from "./format";
+import { age, count, elapsed } from "./format";
 
 /** Every tone is drawn with an icon and a word as well as a colour (godmode.css). */
 export type Tone = "ok" | "warn" | "err" | "info" | "neutral";
@@ -39,11 +40,13 @@ export function bestReceipt(
   checkpoint: LatestCheckpoint,
   receipts: AnchorReceipt[],
 ): ReceiptStage | null {
-  const ranks = receipts
-    .filter((r) => r.checkpoint_id === checkpoint.checkpointId)
-    .map((r) => STAGES.indexOf(receiptStage(r)));
-  return ranks.length > 0 ? STAGES[Math.max(...ranks)] : null;
+  const own = receipts.filter((r) => r.checkpoint_id === checkpoint.checkpointId);
+  return own.length > 0 ? strongest(own) : null;
 }
+
+/** The strongest claim among at least one receipt. */
+export const strongest = (receipts: AnchorReceipt[]): ReceiptStage =>
+  STAGES[Math.max(...receipts.map((r) => STAGES.indexOf(receiptStage(r))))];
 
 const MEANING = {
   committed: "Written to this node's ledger.",
@@ -134,6 +137,96 @@ function timestampStage(s: ConsoleSnapshot): Stage {
     verified: "Matched a Bitcoin block header the operator pinned.",
   };
   return { title, meaning, ...RECEIPT_LABEL[weakest], note: notes[weakest] };
+}
+
+/** Submission time of the longest-waiting Bitcoin timestamp, or `null` when none waits. */
+export function oldestPending(receipts: AnchorReceipt[]): number | null {
+  const times = currentReceipts(receipts)
+    .filter((r) => receiptStage(r) === "pending")
+    .map((r) => parseUtc(r.submitted_at));
+  return times.length > 0 ? Math.min(...times) : null;
+}
+
+/** The line under each stage: the one measured figure this node has for it. */
+export interface Progress {
+  label: string;
+  value: string;
+  status: string;
+  tone: Tone;
+}
+
+/** Same order as `deriveStages`. Nothing here estimates a duration the node did not record. */
+export function deriveProgress(s: ConsoleSnapshot, now: number): Progress[] {
+  const unread = (label: string): Progress => ({
+    label,
+    value: "Unknown",
+    status: "no current reading",
+    tone: "warn",
+  });
+  const none = (label: string, status: string): Progress => ({
+    label,
+    value: "—",
+    status,
+    tone: "neutral",
+  });
+
+  const smt = current(s.smt);
+  const feeds = current(s.shards)?.map((x) => current(s.checkpoints[x.shard_id]));
+  const receipts = current(s.anchors);
+
+  let signed: Progress;
+  if (!feeds || feeds.includes(undefined)) {
+    signed = unread("Newest signed");
+  } else {
+    const times = feeds.flatMap((c) => (c ? Number(c.signedAtUnix) * 1000 : []));
+    signed =
+      times.length > 0
+        ? {
+            label: "Newest signed",
+            value: age(Math.max(...times), now),
+            status: "signed",
+            tone: "ok",
+          }
+        : none("Newest signed", "none yet");
+  }
+
+  let stamped: Progress;
+  if (!receipts) {
+    stamped = unread("Newest receipt");
+  } else {
+    const pending = oldestPending(receipts);
+    if (pending !== null) {
+      stamped = {
+        label: "Longest wait",
+        value: elapsed(now - pending),
+        status: "pending in Bitcoin",
+        tone: "warn",
+      };
+    } else if (receipts.length > 0) {
+      stamped = {
+        label: "Newest receipt",
+        value: age(Math.max(...receipts.map((r) => parseUtc(r.submitted_at))), now),
+        status: "none pending",
+        tone: "neutral",
+      };
+    } else {
+      stamped = none("Newest receipt", "none yet");
+    }
+  }
+
+  return [
+    smt
+      ? {
+          label: "Records",
+          value: count(smt.leaf_count),
+          status: smt.leaf_count > 0 ? "written" : "none yet",
+          tone: smt.leaf_count > 0 ? "ok" : "neutral",
+        }
+      : unread("Records"),
+    signed,
+    stamped,
+    none("Elapsed", "not tracked"),
+  ];
 }
 
 export function deriveStages(s: ConsoleSnapshot): Stage[] {

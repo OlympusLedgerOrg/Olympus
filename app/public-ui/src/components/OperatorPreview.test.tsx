@@ -20,7 +20,8 @@ describe("GODMODE operator preview", () => {
     vi.stubGlobal("fetch", fetch);
     render(<OperatorPreview />);
     expect(screen.getByText("DEMO DATA")).toBeInTheDocument();
-    for (const name of ["New node", "Problems", "Offline", "Healthy"]) await choose(name);
+    for (const name of ["New node", "Slow timestamps", "Problems", "Offline", "Healthy"])
+      await choose(name);
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -43,12 +44,12 @@ describe("GODMODE operator preview", () => {
     );
     expect(evidence().getByText("About 3 waiting")).toBeInTheDocument();
     expect(evidence().getByText("Nothing to timestamp")).toBeInTheDocument();
-    expect(region("Shards").getAllByText("No signed checkpoint yet")).toHaveLength(1);
+    expect(region("Shard").getAllByText("No signed checkpoint yet")).toHaveLength(1);
     expect(region("Federation").getByText("Not included in this build.")).toBeInTheDocument();
     expect(region("Signing keys").getByText("Not pinned")).toBeInTheDocument();
   });
 
-  it("puts the conflicting-checkpoint alert above the uptime chart, with why and what next", async () => {
+  it("puts the conflicting-checkpoint alert above the probe chart, with why and what next", async () => {
     render(<OperatorPreview />);
     await choose("Problems");
     expect(screen.getByRole("status")).toHaveTextContent("Critical");
@@ -57,8 +58,8 @@ describe("GODMODE operator preview", () => {
     expect(critical).toHaveTextContent("Conflicting checkpoints: 1 equivocation event recorded");
     expect(critical).toHaveTextContent(/Why it matters.*cannot both be true/);
     expect(critical).toHaveTextContent(/What to do.*Do not rely on that signer/);
-    const health = screen.getByRole("region", { name: "Node health" });
-    expect(alerts.compareDocumentPosition(health) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const chart = screen.getByRole("region", { name: "Response time, last 90 probes" });
+    expect(alerts.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(alerts).getByText(/Also 5 warnings and 2 notes/)).toBeInTheDocument();
 
     const findings = region("Attention").getAllByRole("listitem");
