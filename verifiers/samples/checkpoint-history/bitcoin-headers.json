@@ -1,0 +1,11 @@
+{
+  "headers": [
+    {
+      "block_hash_hex": "00000000d7f4a4443fcc35b3ea47e233cde329a2b82aba5812ba439afeee0051",
+      "header_hex": "0100000000000000000000000000000000000000000000000000000000000000000000003af2b8ef3cfc631338c4636bc4b5b57e04d77eb15d090a11e0182b311804894a4040286bffff001d5c7d9599",
+      "height": 100
+    }
+  ],
+  "network": "bitcoin-mainnet",
+  "schema_version": 1
+}
