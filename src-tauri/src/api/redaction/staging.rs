@@ -498,6 +498,7 @@ mod tests {
         let (tree_depth, max_leaves) = variable_geometry(ids.len());
         SegmentManifest {
             format: SegmentFormat::PdfObject,
+            shard_id: "files".to_owned(),
             segments: ids
                 .iter()
                 .enumerate()

@@ -35,13 +35,12 @@ use std::io::{Cursor, Read};
 
 use olympus_crypto::container::ooxml as container_ooxml;
 use olympus_crypto::length_prefixed as lp;
-use olympus_crypto::redaction_v4::leaf_for_segment;
 #[cfg(test)]
-use olympus_crypto::redaction_v4::{commitment, content_digest, derive_blinding, leaf as v4_leaf};
+use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
 use zeroize::Zeroizing;
 
 use crate::zk::segment::{
-    variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
+    variable_depth_fold_root, variable_geometry, BlindInput, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_INFLATE,
 };
 
@@ -354,7 +353,11 @@ impl Segmenter for OoxmlSegmenter {
         SegmentFormat::OoxmlPart
     }
 
-    fn extract(&self, bytes: &[u8], blind_secret: &[u8]) -> Result<SegmentManifest, SegmentError> {
+    fn extract(
+        &self,
+        bytes: &[u8],
+        blind: BlindInput<'_>,
+    ) -> Result<SegmentManifest, SegmentError> {
         let content_hash = blake3::hash(bytes);
         let parts = read_parts(bytes)?;
         if parts.is_empty() {
@@ -373,11 +376,11 @@ impl Segmenter for OoxmlSegmenter {
             let segment_id = idx as u32;
             let seg_id: u32 = segment_id;
             let content_bytes = Zeroizing::new(part_content_bytes(name, payload));
-            let leaf_fr = leaf_for_segment(
+            let leaf_fr = blind.leaf(
+                self.format(),
+                content_hash.as_bytes(),
                 seg_id,
                 &content_bytes,
-                blind_secret,
-                content_hash.as_bytes(),
             );
             leaves.push(leaf_fr);
             segments.push(Segment {
@@ -400,6 +403,7 @@ impl Segmenter for OoxmlSegmenter {
         let (tree_depth, max_leaves) = variable_geometry(segments.len());
         Ok(SegmentManifest {
             format: SegmentFormat::OoxmlPart,
+            shard_id: blind.shard_id.to_owned(),
             segments,
             original_root_hex: hex::encode(root),
             tree_depth,
@@ -455,7 +459,10 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    const SECRET: &[u8] = &[0x5au8; 32];
+    const SECRET: BlindInput<'static> = BlindInput {
+        secret: &[0x5au8; 32],
+        shard_id: "test-shard",
+    };
 
     /// Build a deflate-compressed package (mimics a real `.docx`) so `read_parts`
     /// exercises decompression. Parts are written in the given (unsorted) order.
@@ -551,7 +558,13 @@ mod tests {
             .unwrap()
             .original_root_hex;
         let other_secret = OoxmlSegmenter
-            .extract(&sample_docx(), &[0xCDu8; 32])
+            .extract(
+                &sample_docx(),
+                BlindInput {
+                    secret: &[0xCDu8; 32],
+                    ..SECRET
+                },
+            )
             .unwrap()
             .original_root_hex;
         let edited = build_pkg(&[
@@ -605,7 +618,8 @@ mod tests {
             // Revealed parts recompute their committed leaf from the artifact.
             let seg_id: u32 = seg.segment_id;
             let content = content_digest(seg_id, &part_content_bytes(name, payload));
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let blinding =
+                *SECRET.blinding(SegmentFormat::OoxmlPart, content_hash.as_bytes(), seg_id);
             let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(leaf, seg.leaf_hex, "revealed part leaf recomputes");
         }
@@ -683,7 +697,8 @@ mod tests {
             let seg_id: u32 = seg.segment_id;
             // ooxml-part content_bytes = lp(label) || payload.
             let content = content_digest(seg_id, &part_content_bytes(name, payload));
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let blinding =
+                *SECRET.blinding(SegmentFormat::OoxmlPart, content_hash.as_bytes(), seg_id);
             let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,

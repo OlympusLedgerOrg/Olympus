@@ -360,6 +360,9 @@ pub(crate) async fn load_object_manifest(
 
     let manifest = SegmentManifest {
         format,
+        // The shard the row is committed to: every leaf's blinding is bound to
+        // it, so the producer re-derives revealed blindings under this shard.
+        shard_id: row.shard_id,
         segments,
         original_root_hex: row.original_root,
         tree_depth: row.tree_depth as u8,
@@ -508,7 +511,13 @@ mod tests {
         use crate::zk::segment::{xml_word, Segmenter};
         let doc = b"<?xml version=\"1.0\"?>\n<r>alpha beta</r>\n";
         let manifest = xml_word::XmlWordSegmenter
-            .extract(doc, &[0x5au8; 32])
+            .extract(
+                doc,
+                crate::zk::segment::BlindInput {
+                    secret: &[0x5au8; 32],
+                    shard_id: "test-shard",
+                },
+            )
             .expect("xml-word manifest");
         let skeleton = manifest.segments.last().expect("skeleton row").segment_id;
 

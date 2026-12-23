@@ -21,12 +21,11 @@ use std::io::Read;
 use olympus_crypto::container::pdf as container_pdf;
 use olympus_crypto::container::pdf::EmittedObject;
 
-use olympus_crypto::redaction_v4::leaf_for_segment;
 #[cfg(test)]
-use olympus_crypto::redaction_v4::{commitment, content_digest, derive_blinding, leaf as v4_leaf};
+use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
 
 use crate::zk::segment::{
-    variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
+    variable_depth_fold_root, variable_geometry, BlindInput, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_INFLATE, MAX_REDACTION_SEGMENTS,
 };
 
@@ -1208,7 +1207,11 @@ impl Segmenter for ModernPdfSegmenter {
         SegmentFormat::PdfXrefStream
     }
 
-    fn extract(&self, bytes: &[u8], blind_secret: &[u8]) -> Result<SegmentManifest, SegmentError> {
+    fn extract(
+        &self,
+        bytes: &[u8],
+        blind: BlindInput<'_>,
+    ) -> Result<SegmentManifest, SegmentError> {
         let content_hash = blake3::hash(bytes);
         let bodies = logical_objects(bytes)?;
         if bodies.len() > MAX_REDACTION_SEGMENTS {
@@ -1221,7 +1224,7 @@ impl Segmenter for ModernPdfSegmenter {
         let mut leaves = Vec::with_capacity(bodies.len());
         for (&obj_id, (generation, body)) in &bodies {
             let seg_id: u32 = obj_id;
-            let leaf_fr = leaf_for_segment(seg_id, body, blind_secret, content_hash.as_bytes());
+            let leaf_fr = blind.leaf(self.format(), content_hash.as_bytes(), seg_id, body);
             leaves.push(leaf_fr);
             segments.push(Segment {
                 segment_id: obj_id,
@@ -1239,6 +1242,7 @@ impl Segmenter for ModernPdfSegmenter {
         let (tree_depth, max_leaves) = variable_geometry(segments.len());
         Ok(SegmentManifest {
             format: SegmentFormat::PdfXrefStream,
+            shard_id: blind.shard_id.to_owned(),
             segments,
             original_root_hex: hex::encode(root),
             tree_depth,
@@ -1299,7 +1303,10 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    const SECRET: &[u8] = &[0x5au8; 32];
+    const SECRET: BlindInput<'static> = BlindInput {
+        secret: &[0x5au8; 32],
+        shard_id: "test-shard",
+    };
 
     fn zlib(data: &[u8]) -> Vec<u8> {
         let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -1665,7 +1672,11 @@ mod tests {
                 continue;
             }
             let content = content_digest(seg_id, body);
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let blinding = *SECRET.blinding(
+                SegmentFormat::PdfXrefStream,
+                content_hash.as_bytes(),
+                seg_id,
+            );
             let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
@@ -1702,7 +1713,11 @@ mod tests {
             }
             let seg_id: u32 = seg.segment_id;
             let content = content_digest(seg_id, inner);
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let blinding = *SECRET.blinding(
+                SegmentFormat::PdfXrefStream,
+                content_hash.as_bytes(),
+                seg_id,
+            );
             let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,

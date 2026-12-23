@@ -37,12 +37,14 @@ use ed25519_dalek::SigningKey;
 
 use olympus_tauri_lib::api::redaction::{bundle_v4, redact::build_redaction_artifact};
 use olympus_tauri_lib::zk::segment::pdf_textrun::PdfTextRunSegmenter;
-use olympus_tauri_lib::zk::segment::{SegmentManifest, Segmenter};
+use olympus_tauri_lib::zk::segment::{BlindInput, SegmentManifest, Segmenter};
 
 /// Same fixed seeds the sibling generator uses, so a verifier can load both files
 /// under one issuer key.
 const ED25519_SEED: [u8; 32] = [0x42; 32];
 const BLIND_SECRET: [u8; 32] = [0x5a; 32];
+/// The shard the fixture manifests are blinded for.
+const SHARD_ID: &str = "files";
 const RECIPIENT_ID: &str = "55556";
 /// The hex show-string operand's content in the fixture below. Named so the hex
 /// word can be located by length rather than by position.
@@ -167,7 +169,13 @@ fn main() {
         b"BT /F1 10 Tf 72 640 Td (second stream words) Tj ET",
     );
     let manifest = PdfTextRunSegmenter
-        .extract(&source, &BLIND_SECRET)
+        .extract(
+            &source,
+            BlindInput {
+                secret: &BLIND_SECRET,
+                shard_id: SHARD_ID,
+            },
+        )
         .expect("the fixture segments at word granularity");
 
     let word_count = manifest

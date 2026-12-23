@@ -45,6 +45,7 @@ pub(super) struct PreparedCommitment {
 pub(super) fn prepare_commitment(
     bytes: &[u8],
     blind_secret: Option<&[u8; 32]>,
+    shard_id: &str,
     granularity: crate::zk::segment::RedactionGranularity,
     content_hash: &str,
 ) -> Result<PreparedCommitment, ApiError> {
@@ -55,7 +56,10 @@ pub(super) fn prepare_commitment(
         )
     })?;
     let segment_manifest = blind_secret.and_then(|secret| {
-        match crate::zk::segment::segment_document_with(bytes, secret, granularity) {
+        // The manifest's blindings are bound to the shard it will be committed
+        // to, so one document in two shards shares none (deep audit A3-P1-1).
+        let blind = crate::zk::segment::BlindInput { secret, shard_id };
+        match crate::zk::segment::segment_document_with(bytes, blind, granularity) {
             Ok(m) => Some(m),
             Err(e) => {
                 tracing::info!(
@@ -260,6 +264,14 @@ pub(super) async fn build_snapshot_in_tx(
     // `obj_id` JSON key is the generic segment id (kept for schema back-compat);
     // `label` is the producer-facing line range (null for PDF).
     if let Some(m) = segment_manifest {
+        // The leaves were blinded for one shard; persisting them under another
+        // would leave revealed blindings the producer cannot reproduce.
+        if m.shard_id != shard_id {
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "snapshot: redaction manifest was blinded for a different shard",
+            ));
+        }
         let segments = serde_json::Value::Array(
             m.segments
                 .iter()

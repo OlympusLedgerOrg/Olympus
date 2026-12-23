@@ -11,16 +11,29 @@
 //!
 //! ```text
 //! content  = BLAKE3("OLY:REDACT:CONTENT:V1" || lp(segment_id) || lp(bytes))
-//! key      = BLAKE3.derive_key("OLY:REDACT:BLIND:V1", blind_secret)
-//! blinding = BLAKE3.keyed(key, lp(content_hash) || lp(segment_id))
+//! key      = BLAKE3.derive_key("OLY:REDACT:BLIND:V2", blind_secret)
+//! blinding = BLAKE3.keyed(key, lp(format) || lp(shard_id) || lp(content_hash) || lp(segment_id))
 //! C        = BLAKE3("OLY:REDACT:COMMIT:V1" || lp(content) || lp(blinding))
 //! leaf     = BLAKE3("OLY:REDACT:LEAF:V1" || C)
 //! node     = BLAKE3("OLY:REDACT:NODE:V1" || left || right)
 //! ```
 //!
 //! `segment_id` is the segment's `u32` id as four big-endian bytes, and
-//! `content_hash` is the document's raw 32-byte content hash. `lp(x)` is a
-//! four-byte big-endian length followed by `x` ([`crate::length_prefixed`]).
+//! `content_hash` is the document's raw 32-byte content hash. `format` is the
+//! manifest's UTF-8 format tag (`pdf-object`, `pdf-textrun`, ...) and
+//! `shard_id` the UTF-8 shard the manifest is committed to; together with
+//! `content_hash` they are the [`BlindingScope`]. `lp(x)` is a four-byte
+//! big-endian length followed by `x` ([`crate::length_prefixed`]).
+//!
+//! The blinding binds the whole scope, not only the document, because segment
+//! ids are reused across segmentations: object 5 of a PDF and word 5 of the
+//! same PDF share an id. When the blinding keyed only on `(content_hash,
+//! segment_id)`, committing one PDF at two granularities gave both segments the
+//! same blinding, so a bundle revealing one published the blinding that hides
+//! the other, and the hidden segment could be guessed offline (deep audit
+//! A3-P1-1). With the format and shard in the input, two manifests of one
+//! document share no blinding unless they share format and shard, and
+//! ingest keeps one manifest per `(content_hash, shard_id)`.
 //!
 //! The fold pads the `N` leaves to the next power of two with 32 zero bytes
 //! and folds pairs with the node hash, for `2 <= N <= 65,536`. A BLAKE3 leaf is
@@ -39,8 +52,10 @@ use crate::length_prefixed as lp;
 
 /// Content-digest domain.
 pub const REDACT_CONTENT_DOMAIN: &[u8] = b"OLY:REDACT:CONTENT:V1";
-/// BLAKE3 `derive_key` context for the per-deployment blinding key.
-pub const REDACT_BLIND_CONTEXT: &str = "OLY:REDACT:BLIND:V1";
+/// BLAKE3 `derive_key` context for the per-deployment blinding key. `V2`
+/// added the format and shard to the blinding input (deep audit A3-P1-1); the
+/// `V1` derivation is retired and nothing derives under it.
+pub const REDACT_BLIND_CONTEXT: &str = "OLY:REDACT:BLIND:V2";
 /// Commitment domain.
 pub const REDACT_COMMIT_DOMAIN: &[u8] = b"OLY:REDACT:COMMIT:V1";
 /// Leaf domain.
@@ -84,18 +99,33 @@ pub fn content_digest(segment_id: u32, segment_bytes: &[u8]) -> Hash32 {
     *h.finalize().as_bytes()
 }
 
-/// The keyed-BLAKE3 blinding for one segment of one document.
+/// What one manifest's blindings are bound to: the segmentation format, the
+/// shard, and the document. Two manifests derive the same blinding for a
+/// segment id only when all three match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlindingScope<'a> {
+    /// The manifest's format tag, e.g. `pdf-object` or `pdf-textrun`.
+    pub format_tag: &'a str,
+    /// The shard the manifest is committed to.
+    pub shard_id: &'a str,
+    /// The document's raw 32-byte content hash.
+    pub content_hash: &'a [u8],
+}
+
+/// The keyed-BLAKE3 blinding for one segment of one manifest.
 ///
 /// The returned value is secret while the segment is hidden; a revealed
 /// segment publishes it in its bundle.
 pub fn derive_blinding(
     blind_secret: &[u8],
-    content_hash: &[u8],
+    scope: &BlindingScope<'_>,
     segment_id: u32,
 ) -> Zeroizing<Hash32> {
     let key = Zeroizing::new(blake3::derive_key(REDACT_BLIND_CONTEXT, blind_secret));
     let mut h = blake3::Hasher::new_keyed(&key);
-    h.update(&lp(content_hash));
+    h.update(&lp(scope.format_tag.as_bytes()));
+    h.update(&lp(scope.shard_id.as_bytes()));
+    h.update(&lp(scope.content_hash));
     h.update(&lp(&segment_id.to_be_bytes()));
     Zeroizing::new(*h.finalize().as_bytes())
 }
@@ -132,9 +162,9 @@ pub fn leaf_for_segment(
     segment_id: u32,
     segment_bytes: &[u8],
     blind_secret: &[u8],
-    content_hash: &[u8],
+    scope: &BlindingScope<'_>,
 ) -> Hash32 {
-    let blinding = derive_blinding(blind_secret, content_hash, segment_id);
+    let blinding = derive_blinding(blind_secret, scope, segment_id);
     revealed_leaf(segment_id, segment_bytes, &blinding)
 }
 
@@ -294,12 +324,21 @@ mod tests {
 
         let secret = [0x5a; 32];
         let doc = [0x11; 32];
+        let scope = BlindingScope {
+            format_tag: "text-line",
+            shard_id: "files",
+            content_hash: &doc,
+        };
         let key = blake3::derive_key(REDACT_BLIND_CONTEXT, &secret);
         let mut expect = Vec::new();
+        expect.extend_from_slice(&[0, 0, 0, 9]);
+        expect.extend_from_slice(b"text-line");
+        expect.extend_from_slice(&[0, 0, 0, 5]);
+        expect.extend_from_slice(b"files");
         expect.extend_from_slice(&[0, 0, 0, 32]);
         expect.extend_from_slice(&doc);
         expect.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 7]);
-        let blinding = derive_blinding(&secret, &doc, id);
+        let blinding = derive_blinding(&secret, &scope, id);
         assert_eq!(*blinding, *blake3::keyed_hash(&key, &expect).as_bytes());
 
         let c = commitment(&content, &blinding);
@@ -314,19 +353,106 @@ mod tests {
             ])
         );
         assert_eq!(leaf(&c), by_hand(&[REDACT_LEAF_DOMAIN, &c]));
-        assert_eq!(leaf_for_segment(id, bytes, &secret, &doc), leaf(&c));
+        assert_eq!(leaf_for_segment(id, bytes, &secret, &scope), leaf(&c));
         assert_eq!(
             node(&content, &c),
             by_hand(&[REDACT_NODE_DOMAIN, &content, &c])
         );
     }
 
+    fn scope<'a>(format_tag: &'a str, shard_id: &'a str, doc: &'a [u8]) -> BlindingScope<'a> {
+        BlindingScope {
+            format_tag,
+            shard_id,
+            content_hash: doc,
+        }
+    }
+
     #[test]
-    fn blinding_binds_secret_document_and_segment() {
-        let base = derive_blinding(&[1; 32], &[2; 32], 3);
-        assert_ne!(*base, *derive_blinding(&[9; 32], &[2; 32], 3));
-        assert_ne!(*base, *derive_blinding(&[1; 32], &[9; 32], 3));
-        assert_ne!(*base, *derive_blinding(&[1; 32], &[2; 32], 4));
+    fn blinding_binds_secret_format_shard_document_and_segment() {
+        let base = derive_blinding(&[1; 32], &scope("pdf-object", "a", &[2; 32]), 3);
+        for (what, other) in [
+            (
+                "secret",
+                derive_blinding(&[9; 32], &scope("pdf-object", "a", &[2; 32]), 3),
+            ),
+            (
+                "format",
+                derive_blinding(&[1; 32], &scope("pdf-textrun", "a", &[2; 32]), 3),
+            ),
+            (
+                "shard",
+                derive_blinding(&[1; 32], &scope("pdf-object", "b", &[2; 32]), 3),
+            ),
+            (
+                "document",
+                derive_blinding(&[1; 32], &scope("pdf-object", "a", &[9; 32]), 3),
+            ),
+            (
+                "segment",
+                derive_blinding(&[1; 32], &scope("pdf-object", "a", &[2; 32]), 4),
+            ),
+        ] {
+            assert_ne!(
+                *base, *other,
+                "changing the {what} must change the blinding"
+            );
+        }
+    }
+
+    #[test]
+    fn format_and_shard_are_framed_so_bytes_cannot_move_between_them() {
+        // Without the length prefixes, ("pdf-objecta", "") and ("pdf-object",
+        // "a") would hash the same bytes.
+        let doc = [2; 32];
+        assert_ne!(
+            *derive_blinding(&[1; 32], &scope("pdf-objecta", "", &doc), 3),
+            *derive_blinding(&[1; 32], &scope("pdf-object", "a", &doc), 3)
+        );
+    }
+
+    /// Deep audit A3-P1-1. One document committed twice, once per object and
+    /// once per word, in two shards. Segment 5 is a whole object in one
+    /// manifest and the word "Smith" in the other. A bundle from the first
+    /// manifest reveals segment 5 and publishes its blinding; a bundle from the
+    /// second hides segment 5 and publishes its leaf. The holder of both tries
+    /// candidate words against the hidden leaf with the published blinding.
+    /// Before the fix both segments had the same blinding, and the guess
+    /// "Smith" reproduced the hidden leaf.
+    #[test]
+    fn a_revealed_blinding_from_one_segmentation_does_not_open_another() {
+        let secret = [0x5a; 32];
+        let doc = [0x11; 32];
+        let id = 5;
+        let object_scope = scope("pdf-object", "shard-a", &doc);
+        let word_scope = scope("pdf-textrun", "shard-b", &doc);
+
+        let published = derive_blinding(&secret, &object_scope, id);
+        let hidden_leaf = leaf_for_segment(id, b"Smith", &secret, &word_scope);
+
+        let guesses: [&[u8]; 4] = [b"Jones", b"Smith", b"Brown", b"Taylor"];
+        let recovered = guesses
+            .iter()
+            .find(|g| revealed_leaf(id, g, &published) == hidden_leaf);
+        assert_eq!(recovered, None, "the hidden word was recovered offline");
+
+        // The guess works with the hidden segment's own blinding, so the
+        // check above fails for the right reason: the blindings differ.
+        let own = derive_blinding(&secret, &word_scope, id);
+        assert_eq!(revealed_leaf(id, b"Smith", &own), hidden_leaf);
+
+        // Only a change of format, or only a change of shard, is enough.
+        for other in [
+            scope("pdf-textrun", "shard-a", &doc),
+            scope("pdf-object", "shard-b", &doc),
+        ] {
+            let blinding = derive_blinding(&secret, &other, id);
+            assert_ne!(*blinding, *published);
+            assert_ne!(
+                revealed_leaf(id, b"Smith", &published),
+                leaf_for_segment(id, b"Smith", &secret, &other)
+            );
+        }
     }
 
     #[test]

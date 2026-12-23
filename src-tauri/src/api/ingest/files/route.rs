@@ -545,6 +545,7 @@ async fn ingest_file_with_slots(
         None
     };
     let parse_hash = content_hash.clone();
+    let parse_shard = shard_id.clone();
     // Keep the upload slot with the bytes even if the request times out
     // while the blocking parser is still running.
     let prepared = run_ingest_parse(move || {
@@ -553,6 +554,7 @@ async fn ingest_file_with_slots(
         prepare_commitment(
             &upload_bytes,
             parse_secret.as_deref(),
+            &parse_shard,
             granularity,
             &parse_hash,
         )

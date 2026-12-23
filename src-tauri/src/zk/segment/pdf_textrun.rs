@@ -82,8 +82,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use olympus_crypto::redaction_v4::leaf_for_segment;
-
 use crate::zk::pdf_describe::{resolve_pages, SegmentDescription, WORD_TEXT_CHARS};
 use crate::zk::pdf_syntax::dict_region;
 use crate::zk::segment::pdf_xref::{
@@ -95,7 +93,7 @@ mod fonts;
 mod leaks;
 
 use crate::zk::segment::{
-    variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
+    variable_depth_fold_root, variable_geometry, BlindInput, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_INFLATE, MAX_REDACTION_SEGMENTS,
 };
 
@@ -810,7 +808,11 @@ impl Segmenter for PdfTextRunSegmenter {
         SegmentFormat::PdfTextRun
     }
 
-    fn extract(&self, bytes: &[u8], blind_secret: &[u8]) -> Result<SegmentManifest, SegmentError> {
+    fn extract(
+        &self,
+        bytes: &[u8],
+        blind: BlindInput<'_>,
+    ) -> Result<SegmentManifest, SegmentError> {
         let bodies = logical_objects(bytes)?;
         let content_hash = blake3::hash(bytes);
         // One cumulative inflate budget for every content stream in this document
@@ -856,11 +858,11 @@ impl Segmenter for PdfTextRunSegmenter {
         for co in &objs {
             for &(s, e, _kind) in &co.words {
                 let seg_id: u32 = gidx;
-                let leaf = leaf_for_segment(
+                let leaf = blind.leaf(
+                    self.format(),
+                    content_hash.as_bytes(),
                     seg_id,
                     &co.content[s..e],
-                    blind_secret,
-                    content_hash.as_bytes(),
                 );
                 leaves.push(leaf);
                 segments.push(Segment {
@@ -892,7 +894,7 @@ impl Segmenter for PdfTextRunSegmenter {
                 None => body.clone(),
             };
             let seg_id: u32 = gidx;
-            let leaf = leaf_for_segment(seg_id, &preimage, blind_secret, content_hash.as_bytes());
+            let leaf = blind.leaf(self.format(), content_hash.as_bytes(), seg_id, &preimage);
             leaves.push(leaf);
             segments.push(Segment {
                 segment_id: gidx,
@@ -913,6 +915,7 @@ impl Segmenter for PdfTextRunSegmenter {
         let (tree_depth, max_leaves) = variable_geometry(segments.len());
         Ok(SegmentManifest {
             format: SegmentFormat::PdfTextRun,
+            shard_id: blind.shard_id.to_owned(),
             segments,
             original_root_hex: hex::encode(root),
             tree_depth,
@@ -1305,11 +1308,12 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use olympus_crypto::redaction_v4::{
-        commitment, content_digest, derive_blinding, leaf as v4_leaf,
-    };
+    use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
 
-    const SECRET: &[u8] = &[0x5au8; 32];
+    const SECRET: BlindInput<'static> = BlindInput {
+        secret: &[0x5au8; 32],
+        shard_id: "test-shard",
+    };
 
     fn words_of<'a>(content: &'a [u8], ranges: &[(usize, usize, WordKind)]) -> Vec<&'a [u8]> {
         ranges.iter().map(|&(s, e, _)| &content[s..e]).collect()
@@ -1388,7 +1392,7 @@ mod tests {
         let leaf = |i: usize, bytes: &[u8]| {
             let id = i as u32;
             let content = content_digest(id, bytes);
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), id);
+            let blinding = *SECRET.blinding(SegmentFormat::PdfTextRun, content_hash.as_bytes(), id);
             v4_leaf(&commitment(&content, &blinding))
         };
         // INGEST: commit each word's real leaf.
@@ -1472,7 +1476,7 @@ mod tests {
         let leaf = |i: usize, b: &[u8]| {
             let id = i as u32;
             let c = content_digest(id, b);
-            let bl = *derive_blinding(SECRET, content_hash.as_bytes(), id);
+            let bl = *SECRET.blinding(SegmentFormat::PdfTextRun, content_hash.as_bytes(), id);
             v4_leaf(&commitment(&c, &bl))
         };
         for (i, &(s, e, _)) in words.iter().enumerate() {
@@ -1627,7 +1631,8 @@ mod tests {
             let word = &artifact[s..e];
             let seg_id: u32 = seg.segment_id;
             let content = content_digest(seg_id, word);
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let blinding =
+                *SECRET.blinding(SegmentFormat::PdfTextRun, content_hash.as_bytes(), seg_id);
             let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
@@ -1690,7 +1695,8 @@ mod tests {
 
             let seg_id: u32 = seg.segment_id;
             let content = content_digest(seg_id, &preimage);
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let blinding =
+                *SECRET.blinding(SegmentFormat::PdfTextRun, content_hash.as_bytes(), seg_id);
             let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
@@ -1767,7 +1773,7 @@ mod tests {
             let preimage = skeleton_preimage(body, &elided).unwrap();
             let seg_id: u32 = skeleton_seg.segment_id;
             let c = content_digest(seg_id, &preimage);
-            let bl = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let bl = *SECRET.blinding(SegmentFormat::PdfTextRun, content_hash.as_bytes(), seg_id);
             hex::encode(v4_leaf(&commitment(&c, &bl)))
         };
 
@@ -2164,5 +2170,75 @@ mod tests {
         // build_text_pdf is a modern (xref-stream) PDF, so the fallback is the
         // modern object segmenter.
         assert_eq!(m.format, SegmentFormat::PdfXrefStream);
+    }
+
+    /// Deep audit A3-P1-1, through the shipping segmenters and the producer's
+    /// blinding derivation. One PDF is ingested twice: by object into one
+    /// shard, by word into another. Segment 1 is object 1 in the first manifest
+    /// and the word "Smith" in the second. A bundle revealing object 1
+    /// publishes `object.blinding(.., 1)`; a bundle hiding word 1 publishes
+    /// its leaf. Whoever holds both tries candidate words against that leaf.
+    /// Before the fix both manifests derived the same blinding for id 1 and
+    /// the guess "Smith" reproduced the hidden leaf.
+    #[test]
+    fn one_pdf_at_two_granularities_shares_no_blinding() {
+        use crate::zk::segment::{segment_document_with, RedactionGranularity};
+        use olympus_crypto::redaction_v4::revealed_leaf;
+
+        let pdf = build_text_pdf(b"BT /F1 12 Tf 72 720 Td (Dear Smith hello) Tj ET");
+        let content_hash = blake3::hash(&pdf);
+        let object = segment_document_with(
+            &pdf,
+            BlindInput {
+                shard_id: "shard-a",
+                ..SECRET
+            },
+            RedactionGranularity::Object,
+        )
+        .unwrap();
+        let word = segment_document_with(
+            &pdf,
+            BlindInput {
+                shard_id: "shard-b",
+                ..SECRET
+            },
+            RedactionGranularity::Word,
+        )
+        .unwrap();
+        assert_eq!(object.format, SegmentFormat::PdfXrefStream);
+        assert_eq!(word.format, SegmentFormat::PdfTextRun);
+
+        let id = 1;
+        let leaf_of = |m: &SegmentManifest| {
+            let seg = m.segments.iter().find(|s| s.segment_id == id).unwrap();
+            <[u8; 32]>::try_from(hex::decode(&seg.leaf_hex).unwrap().as_slice()).unwrap()
+        };
+        let hidden_leaf = leaf_of(&word);
+        assert!(object.segments.iter().any(|s| s.segment_id == id));
+
+        // Fixture check: word 1 is "Smith", provable with its own blinding.
+        let own = word.blinding(SECRET.secret, content_hash.as_bytes(), id);
+        assert_eq!(revealed_leaf(id, b"Smith", &own), hidden_leaf);
+
+        let published = object.blinding(SECRET.secret, content_hash.as_bytes(), id);
+        let guesses: [&[u8]; 4] = [b"Jones", b"Smith", b"Brown", b"Taylor"];
+        let recovered = guesses
+            .iter()
+            .find(|g| revealed_leaf(id, g, &published) == hidden_leaf);
+        assert_eq!(recovered, None, "the hidden word was recovered offline");
+        assert_ne!(*published, *own, "object 1 and word 1 share a blinding");
+
+        // The same holds within one shard: the format alone separates them.
+        let same_shard = segment_document_with(
+            &pdf,
+            BlindInput {
+                shard_id: "shard-a",
+                ..SECRET
+            },
+            RedactionGranularity::Word,
+        )
+        .unwrap();
+        let same_shard_leaf = leaf_of(&same_shard);
+        assert_ne!(revealed_leaf(id, b"Smith", &published), same_shard_leaf);
     }
 }

@@ -6,9 +6,10 @@
 //! ADR-0048 step 7), and folds the leaves into the ADR-0030 variable-depth
 //! BLAKE3 Merkle commitment the V4 signed-Merkle bundle proves over. The root
 //! replaces the 16-chunk root as the ledger leaf. Per-object blinding is derived
-//! deterministically from a server `blind_secret` + the original file's content
-//! hash + obj-id, so a redacted object's content cannot be brute-forced from the
-//! pinned root, yet re-ingesting the same file reproduces the same root.
+//! deterministically from a server `blind_secret` + the format tag + the shard +
+//! the original file's content hash + obj-id, so a redacted object's content
+//! cannot be brute-forced from the pinned root, yet re-ingesting the same file
+//! into the same shard reproduces the same root.
 //!
 //! Redaction is a **width-hiding rebuild** (ADR-0034): the file is re-emitted
 //! with every revealed object copied **byte-for-byte verbatim** (its full
@@ -31,9 +32,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use olympus_crypto::container::pdf as container_pdf;
 use olympus_crypto::container::pdf::EmittedObject;
-use olympus_crypto::redaction_v4::leaf_for_segment;
 #[cfg(test)]
-use olympus_crypto::redaction_v4::{commitment, content_digest, derive_blinding, leaf as v4_leaf};
+use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
 use thiserror::Error;
 
 use crate::zk::segment::{variable_depth_fold_root, variable_geometry, MAX_REDACTION_SEGMENTS};
@@ -821,7 +821,7 @@ pub fn extract_object_spans(pdf_bytes: &[u8]) -> Result<Vec<ObjectSpan>, PdfObje
 
 pub fn extract_objects(
     pdf_bytes: &[u8],
-    blind_secret: &[u8],
+    blind: BlindInput<'_>,
 ) -> Result<PdfObjectManifest, PdfObjectError> {
     // The per-object blinding is derived from the ORIGINAL file's content hash
     // (ADR-0026): it is pinned at ingest and re-derivable, so re-ingesting the
@@ -842,11 +842,11 @@ pub fn extract_objects(
         // Hiding leaf (ADR-0048 step 7): a BLAKE3 commitment with a
         // deterministic per-object blinding so a redacted object's content can't
         // be brute-forced from the pinned root. `segment_id` = obj_id.
-        let leaf = leaf_for_segment(
+        let leaf = blind.leaf(
+            SegmentFormat::PdfObject,
+            content_hash.as_bytes(),
             obj_id,
             &pdf_bytes[start..end],
-            blind_secret,
-            content_hash.as_bytes(),
         );
         objects.push((
             PdfObject {
@@ -1045,7 +1045,7 @@ pub fn apply_redaction(
 // format-agnostic `SegmentManifest` the generalised producer consumes.
 
 use crate::zk::segment::{
-    Segment, SegmentError, SegmentFormat, SegmentManifest, SegmentSpan, Segmenter,
+    BlindInput, Segment, SegmentError, SegmentFormat, SegmentManifest, SegmentSpan, Segmenter,
 };
 
 impl From<PdfObjectError> for SegmentError {
@@ -1072,8 +1072,11 @@ impl From<PdfObjectError> for SegmentError {
     }
 }
 
-impl From<PdfObjectManifest> for SegmentManifest {
-    fn from(m: PdfObjectManifest) -> Self {
+impl PdfObjectManifest {
+    /// The format-agnostic manifest, committed to `shard_id` (the shard whose
+    /// [`BlindInput`] built this manifest's leaves).
+    pub fn into_segment_manifest(self, shard_id: &str) -> SegmentManifest {
+        let m = self;
         let segments = m
             .objects
             .into_iter()
@@ -1088,6 +1091,7 @@ impl From<PdfObjectManifest> for SegmentManifest {
             .collect();
         SegmentManifest {
             format: SegmentFormat::PdfObject,
+            shard_id: shard_id.to_owned(),
             segments,
             original_root_hex: m.original_root_hex,
             tree_depth: m.tree_depth,
@@ -1130,8 +1134,12 @@ impl Segmenter for PdfSegmenter {
         SegmentFormat::PdfObject
     }
 
-    fn extract(&self, bytes: &[u8], blind_secret: &[u8]) -> Result<SegmentManifest, SegmentError> {
-        Ok(extract_objects(bytes, blind_secret)?.into())
+    fn extract(
+        &self,
+        bytes: &[u8],
+        blind: BlindInput<'_>,
+    ) -> Result<SegmentManifest, SegmentError> {
+        Ok(extract_objects(bytes, blind)?.into_segment_manifest(blind.shard_id))
     }
 
     /// The structural-object guard (no nulling Catalog/Pages/Page) is enforced
@@ -1196,7 +1204,10 @@ mod tests {
     use super::*;
 
     /// Fixed server blinding secret for deterministic test vectors.
-    const TEST_BLIND_SECRET: &[u8] = &[0x5au8; 32];
+    const TEST_BLIND_SECRET: BlindInput<'static> = BlindInput {
+        secret: &[0x5au8; 32],
+        shard_id: "test-shard",
+    };
 
     /// A deeply nested trailer value is REJECTED, not a stack overflow. Before
     /// the depth cap `skip_pdf_value` spent one frame per `[`, so this input
@@ -1478,7 +1489,9 @@ mod tests {
             format!("trailer\n<< /Size 3 /Root 1 7 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
         );
 
-        let generic: SegmentManifest = extract_objects(&pdf, TEST_BLIND_SECRET).unwrap().into();
+        let generic: SegmentManifest = extract_objects(&pdf, TEST_BLIND_SECRET)
+            .unwrap()
+            .into_segment_manifest(TEST_BLIND_SECRET.shard_id);
         assert_eq!(
             generic
                 .segments
@@ -1673,7 +1686,11 @@ mod tests {
         let recompute = |id: u32, bytes: &[u8]| {
             let seg_id: u32 = id;
             let content = content_digest(seg_id, bytes);
-            let blinding = *derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), seg_id);
+            let blinding = *TEST_BLIND_SECRET.blinding(
+                SegmentFormat::PdfObject,
+                content_hash.as_bytes(),
+                seg_id,
+            );
             hex::encode(v4_leaf(&commitment(&content, &blinding)))
         };
 
@@ -1721,7 +1738,9 @@ mod tests {
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
             "<< /Type /Annot /Subtype /Widget /Contents (classified) >>",
         ]);
-        let seg: SegmentManifest = extract_objects(&pdf, TEST_BLIND_SECRET).unwrap().into();
+        let seg: SegmentManifest = extract_objects(&pdf, TEST_BLIND_SECRET)
+            .unwrap()
+            .into_segment_manifest(TEST_BLIND_SECRET.shard_id);
         let content_hash = blake3::hash(&pdf);
         let (artifact, spans) = PdfSegmenter
             .apply_redaction_with_spans(&pdf, &seg, &[4])
@@ -1743,7 +1762,11 @@ mod tests {
             let seg_id: u32 = s.segment_id;
             // pdf-object content_bytes = the full untrimmed object span.
             let content = content_digest(seg_id, &artifact[st..en]);
-            let blinding = *derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), seg_id);
+            let blinding = *TEST_BLIND_SECRET.blinding(
+                SegmentFormat::PdfObject,
+                content_hash.as_bytes(),
+                seg_id,
+            );
             let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, s.leaf_hex,
@@ -1768,7 +1791,9 @@ mod tests {
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
             "<< /Type /Annot /Subtype /Widget /Contents (classified) >>",
         ]);
-        let seg: SegmentManifest = extract_objects(&pdf, TEST_BLIND_SECRET).unwrap().into();
+        let seg: SegmentManifest = extract_objects(&pdf, TEST_BLIND_SECRET)
+            .unwrap()
+            .into_segment_manifest(TEST_BLIND_SECRET.shard_id);
         let content_hash = blake3::hash(&pdf);
         let (artifact, spans) = PdfSegmenter
             .apply_redaction_with_spans(&pdf, &seg, &[4])
@@ -1777,7 +1802,11 @@ mod tests {
         let mut leaves = Vec::with_capacity(seg.segments.len());
         for s in &seg.segments {
             let seg_id: u32 = s.segment_id;
-            let blinding = *derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), seg_id);
+            let blinding = *TEST_BLIND_SECRET.blinding(
+                SegmentFormat::PdfObject,
+                content_hash.as_bytes(),
+                seg_id,
+            );
             let bytes: Vec<u8> = if s.segment_id == 4 {
                 // Redacted: the committed leaf (bundle `leaf_hex`) recomputes from
                 // the ORIGINAL object bytes — gone from the artifact by design.
@@ -1863,7 +1892,11 @@ mod tests {
             );
             let seg_id: u32 = o.obj_id;
             let content = content_digest(seg_id, &pdf[s..e]);
-            let blinding = *derive_blinding(TEST_BLIND_SECRET, content_hash.as_bytes(), seg_id);
+            let blinding = *TEST_BLIND_SECRET.blinding(
+                SegmentFormat::PdfObject,
+                content_hash.as_bytes(),
+                seg_id,
+            );
             let leaf = v4_leaf(&commitment(&content, &blinding));
             assert_eq!(hex::encode(leaf), o.leaf_hex, "object {} leaf", o.obj_id);
         }

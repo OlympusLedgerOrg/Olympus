@@ -18,6 +18,7 @@ fn manifest(ids: &[u32]) -> SegmentManifest {
     let (tree_depth, max_leaves) = variable_geometry(ids.len());
     SegmentManifest {
         format: SegmentFormat::PdfObject,
+        shard_id: "files".to_owned(),
         segments: ids.iter().map(|&i| seg(i)).collect(),
         original_root_hex: "00".repeat(32),
         tree_depth,

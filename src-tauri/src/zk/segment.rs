@@ -19,14 +19,20 @@
 //! step 7):
 //! ```text
 //! content_i = BLAKE3("OLY:REDACT:CONTENT:V1" || lp(u32be(id_i)) || lp(segment_bytes_i))
-//! b_i       = BLAKE3_keyed(derive_key("OLY:REDACT:BLIND:V1", secret), lp(content_hash) || lp(u32be(id_i)))
+//! b_i       = BLAKE3_keyed(derive_key("OLY:REDACT:BLIND:V2", secret),
+//!                          lp(format) || lp(shard_id) || lp(content_hash) || lp(u32be(id_i)))
 //! C_i       = BLAKE3("OLY:REDACT:COMMIT:V1" || lp(content_i) || lp(b_i))
 //! leaf_i    = BLAKE3("OLY:REDACT:LEAF:V1" || C_i)
 //! ```
 //! `id_i` is the segment's `segment_id`: for PDF the indirect-object number,
 //! for text the block index. The length-prefix framing (ADR-0005) means
 //! part-name / line-index / obj-id keys cannot collide by boundary shifting.
+//! The blinding is bound to the manifest's format and shard as well as the
+//! document ([`BlindInput`]), because ids repeat across segmentations of one
+//! document: object 5 and word 5 must never share a blinding (deep audit
+//! A3-P1-1).
 
+use olympus_crypto::redaction_v4::{derive_blinding, leaf_for_segment, BlindingScope};
 use thiserror::Error;
 
 #[path = "segment/ooxml.rs"]
@@ -155,6 +161,10 @@ pub struct Segment {
 #[derive(Debug, Clone)]
 pub struct SegmentManifest {
     pub format: SegmentFormat,
+    /// The shard this manifest is committed to. Every leaf's blinding is bound
+    /// to it, so the producer must derive revealed blindings with the same
+    /// shard ([`SegmentManifest::blinding`]).
+    pub shard_id: String,
     /// In commitment order (PDF: obj-id ascending; text: block index ascending).
     /// `segment_id`s are strictly ascending and unique.
     pub segments: Vec<Segment>,
@@ -798,6 +808,63 @@ pub struct SegmentSpan {
     pub artifact_length: u64,
 }
 
+/// What a segmenter needs to blind its leaves: the deployment's redaction
+/// blind secret and the shard the manifest will be committed to. The segmenter
+/// adds its own format tag and the document's content hash, so every blinding
+/// is bound to the whole [`BlindingScope`] (deep audit A3-P1-1).
+#[derive(Clone, Copy)]
+pub struct BlindInput<'a> {
+    pub secret: &'a [u8],
+    pub shard_id: &'a str,
+}
+
+impl std::fmt::Debug for BlindInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlindInput")
+            .field("secret", &"<redacted>")
+            .field("shard_id", &self.shard_id)
+            .finish()
+    }
+}
+
+impl BlindInput<'_> {
+    /// The blinding scope for one manifest of `format` over the document whose
+    /// raw content hash is `content_hash`.
+    pub fn scope<'s>(&'s self, format: SegmentFormat, content_hash: &'s [u8]) -> BlindingScope<'s> {
+        BlindingScope {
+            format_tag: format.as_tag(),
+            shard_id: self.shard_id,
+            content_hash,
+        }
+    }
+
+    /// The hiding leaf of segment `segment_id` with bytes `segment_bytes`.
+    pub fn leaf(
+        &self,
+        format: SegmentFormat,
+        content_hash: &[u8],
+        segment_id: u32,
+        segment_bytes: &[u8],
+    ) -> [u8; 32] {
+        leaf_for_segment(
+            segment_id,
+            segment_bytes,
+            self.secret,
+            &self.scope(format, content_hash),
+        )
+    }
+
+    /// The blinding of segment `segment_id`, secret while the segment is hidden.
+    pub fn blinding(
+        &self,
+        format: SegmentFormat,
+        content_hash: &[u8],
+        segment_id: u32,
+    ) -> zeroize::Zeroizing<[u8; 32]> {
+        derive_blinding(self.secret, &self.scope(format, content_hash), segment_id)
+    }
+}
+
 /// The format-specific operations the redaction producer needs. One impl per
 /// supported format; the rest of the pipeline is format-agnostic.
 pub trait Segmenter {
@@ -805,9 +872,10 @@ pub trait Segmenter {
     fn format(&self) -> SegmentFormat;
 
     /// Parse `bytes` into ordered segments, compute each hiding leaf from
-    /// `blind_secret`, and fold the commitment root. Pure byte ops — no
-    /// renderer, no native lib (ADR-0026 §Security).
-    fn extract(&self, bytes: &[u8], blind_secret: &[u8]) -> Result<SegmentManifest, SegmentError>;
+    /// `blind` under this segmenter's own format tag, and fold the commitment
+    /// root. Pure byte ops — no renderer, no native lib (ADR-0026 §Security).
+    fn extract(&self, bytes: &[u8], blind: BlindInput<'_>)
+        -> Result<SegmentManifest, SegmentError>;
 
     /// Produce a redacted artifact with `redacted_ids` removed/zeroed, keeping
     /// every non-redacted segment's committed leaf reproducible (PDF/text: the
@@ -982,9 +1050,9 @@ pub fn segmenter_for(format: SegmentFormat) -> Option<Box<dyn Segmenter>> {
 /// word-level segmentation.
 pub fn segment_document(
     bytes: &[u8],
-    blind_secret: &[u8],
+    blind: BlindInput<'_>,
 ) -> Result<SegmentManifest, SegmentError> {
-    segment_document_with(bytes, blind_secret, RedactionGranularity::default())
+    segment_document_with(bytes, blind, RedactionGranularity::default())
 }
 
 /// Segment a document for the **ingest** commitment: detect the format and run
@@ -1016,31 +1084,29 @@ pub fn segment_document(
 /// commitment.
 pub fn segment_document_with(
     bytes: &[u8],
-    blind_secret: &[u8],
+    blind: BlindInput<'_>,
     granularity: RedactionGranularity,
 ) -> Result<SegmentManifest, SegmentError> {
     match detect_format(bytes) {
-        Some(SegmentFormat::PdfObject) => pdf_segment(bytes, blind_secret, granularity),
+        Some(SegmentFormat::PdfObject) => pdf_segment(bytes, blind, granularity),
         #[cfg(feature = "xml-segmenter")]
-        Some(SegmentFormat::XmlWord) => {
-            match xml_word::XmlWordSegmenter.extract(bytes, blind_secret) {
-                Ok(manifest) => Ok(manifest),
-                Err(xml_err) => {
-                    if std::str::from_utf8(bytes).is_ok() && !bytes.is_empty() {
-                        tracing::info!(
-                            error = %xml_err,
-                            "xml-word extraction failed; committing the document as text-line"
-                        );
-                        text::TextSegmenter.extract(bytes, blind_secret)
-                    } else {
-                        Err(xml_err)
-                    }
+        Some(SegmentFormat::XmlWord) => match xml_word::XmlWordSegmenter.extract(bytes, blind) {
+            Ok(manifest) => Ok(manifest),
+            Err(xml_err) => {
+                if std::str::from_utf8(bytes).is_ok() && !bytes.is_empty() {
+                    tracing::info!(
+                        error = %xml_err,
+                        "xml-word extraction failed; committing the document as text-line"
+                    );
+                    text::TextSegmenter.extract(bytes, blind)
+                } else {
+                    Err(xml_err)
                 }
             }
-        }
+        },
         Some(other) => segmenter_for(other)
             .expect("detected format always has a segmenter")
-            .extract(bytes, blind_secret),
+            .extract(bytes, blind),
         None => Err(SegmentError::Unsupported("unknown")),
     }
 }
@@ -1065,20 +1131,20 @@ pub fn segment_document_with(
 /// operator's expectation was not met either way.
 fn pdf_segment(
     bytes: &[u8],
-    blind_secret: &[u8],
+    blind: BlindInput<'_>,
     granularity: RedactionGranularity,
 ) -> Result<SegmentManifest, SegmentError> {
     let object = || {
         crate::zk::pdf_objects::PdfSegmenter
-            .extract(bytes, blind_secret)
-            .or_else(|_| pdf_xref::ModernPdfSegmenter.extract(bytes, blind_secret))
+            .extract(bytes, blind)
+            .or_else(|_| pdf_xref::ModernPdfSegmenter.extract(bytes, blind))
     };
     match granularity {
         RedactionGranularity::Object => object(),
         RedactionGranularity::Word => {
             #[cfg(feature = "textrun-segmenter")]
             {
-                match pdf_textrun::PdfTextRunSegmenter.extract(bytes, blind_secret) {
+                match pdf_textrun::PdfTextRunSegmenter.extract(bytes, blind) {
                     Ok(manifest) => Ok(manifest),
                     Err(word_error) => {
                         tracing::info!(
@@ -1129,6 +1195,22 @@ pub fn apply_redaction_with_spans(
 // ── Shared Merkle math (format-agnostic) ──────────────────────────────────────
 
 impl SegmentManifest {
+    /// The blinding of segment `segment_id`, derived under this manifest's
+    /// format and shard. The producer publishes it for a revealed segment, so
+    /// it must reproduce the blinding the segmenter used for that leaf.
+    pub fn blinding(
+        &self,
+        blind_secret: &[u8],
+        content_hash: &[u8],
+        segment_id: u32,
+    ) -> zeroize::Zeroizing<[u8; 32]> {
+        BlindInput {
+            secret: blind_secret,
+            shard_id: &self.shard_id,
+        }
+        .blinding(self.format, content_hash, segment_id)
+    }
+
     /// Decode the `leaf_hex` of every segment into the `N` **real** leaves (no
     /// padding) in commitment order. Each leaf is a raw 32-byte BLAKE3 output
     /// (ADR-0048 step 7), so a persisted `leaf_hex` that does not decode to
@@ -1190,6 +1272,11 @@ pub(crate) fn variable_depth_fold_root(leaves: &[[u8; 32]]) -> Result<[u8; 32], 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_BLIND: BlindInput<'static> = BlindInput {
+        secret: &[0x5au8; 32],
+        shard_id: "test-shard",
+    };
 
     /// Alternating `[<<[<<…` nesting is capped, not a stack overflow — and the
     /// cap REFUSES the object rather than reporting "no /Type". Reporting absence
@@ -1380,14 +1467,14 @@ mod tests {
         // has no word to hide must not be demoted below the `text-line` format
         // it got before the XML segmenter existed.
         let doc = b"<?xml version=\"1.0\"?>\n<r>\n</r>\n";
-        let m = segment_document(doc, &[0x5au8; 32]).unwrap();
+        let m = segment_document(doc, TEST_BLIND).unwrap();
         assert_eq!(m.format, SegmentFormat::TextLine);
         assert!(m.recompute_root().is_ok());
 
         // A document with a word still takes the XML word path.
         let word_doc = b"<?xml version=\"1.0\"?>\n<r>hidden</r>\n";
         assert_eq!(
-            segment_document(word_doc, &[0x5au8; 32]).unwrap().format,
+            segment_document(word_doc, TEST_BLIND).unwrap().format,
             SegmentFormat::XmlWord
         );
     }
@@ -1398,7 +1485,7 @@ mod tests {
         // leaves must fold (ADR-0030 §1 variable-depth) to its committed root.
         // This is the V3 producer's F-RD-2 cross-check, for a NON-PDF format.
         let doc = b"alpha line\nbeta line\ngamma line\ndelta line\n";
-        let m = text::TextSegmenter.extract(doc, &[0x5au8; 32]).unwrap();
+        let m = text::TextSegmenter.extract(doc, TEST_BLIND).unwrap();
         assert_eq!(
             m.recompute_root().unwrap(),
             m.original_root_hex,
@@ -1434,6 +1521,7 @@ mod tests {
         let (depth, max_leaves) = variable_geometry(2);
         let m = SegmentManifest {
             format: SegmentFormat::TextLine,
+            shard_id: TEST_BLIND.shard_id.to_owned(),
             segments: vec![
                 leaf_segment(0, "ab".repeat(40)), // 40 bytes
                 leaf_segment(1, "00".repeat(32)),

@@ -21,12 +21,11 @@
 //! `segment_id` as 4 big-endian bytes, so the producer's generic revealed-
 //! blinding re-derivation works without a format branch.
 
-use olympus_crypto::redaction_v4::leaf_for_segment;
 #[cfg(test)]
-use olympus_crypto::redaction_v4::{commitment, content_digest, derive_blinding, leaf as v4_leaf};
+use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
 
 use crate::zk::segment::{
-    variable_depth_fold_root, variable_geometry, Segment, SegmentError, SegmentFormat,
+    variable_depth_fold_root, variable_geometry, BlindInput, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_REDACTION_SEGMENTS,
 };
 
@@ -133,7 +132,11 @@ impl Segmenter for TextSegmenter {
         SegmentFormat::TextLine
     }
 
-    fn extract(&self, bytes: &[u8], blind_secret: &[u8]) -> Result<SegmentManifest, SegmentError> {
+    fn extract(
+        &self,
+        bytes: &[u8],
+        blind: BlindInput<'_>,
+    ) -> Result<SegmentManifest, SegmentError> {
         if std::str::from_utf8(bytes).is_err() {
             return Err(SegmentError::Unsupported("text-line"));
         }
@@ -157,11 +160,11 @@ impl Segmenter for TextSegmenter {
             let segment_id = block_idx as u32;
             let seg_id: u32 = segment_id;
 
-            let leaf_fr = leaf_for_segment(
+            let leaf_fr = blind.leaf(
+                self.format(),
+                content_hash.as_bytes(),
                 seg_id,
                 &bytes[start..end],
-                blind_secret,
-                content_hash.as_bytes(),
             );
 
             // 0-based line range → 1-based inclusive label for the producer UI.
@@ -200,6 +203,7 @@ impl Segmenter for TextSegmenter {
         let (tree_depth, max_leaves) = variable_geometry(segments.len());
         Ok(SegmentManifest {
             format: SegmentFormat::TextLine,
+            shard_id: blind.shard_id.to_owned(),
             segments,
             original_root_hex: hex::encode(root),
             tree_depth,
@@ -234,7 +238,10 @@ impl Segmenter for TextSegmenter {
 mod tests {
     use super::*;
 
-    const SECRET: &[u8] = &[0x5au8; 32];
+    const SECRET: BlindInput<'static> = BlindInput {
+        secret: &[0x5au8; 32],
+        shard_id: "test-shard",
+    };
 
     #[test]
     fn line_spans_tile_the_file_exactly() {
@@ -281,7 +288,13 @@ mod tests {
             .unwrap()
             .original_root_hex;
         let other_secret = TextSegmenter
-            .extract(doc, &[0xCDu8; 32])
+            .extract(
+                doc,
+                BlindInput {
+                    secret: &[0xCDu8; 32],
+                    ..SECRET
+                },
+            )
             .unwrap()
             .original_root_hex;
         let other_doc = TextSegmenter
@@ -383,7 +396,8 @@ mod tests {
             let s = span.artifact_offset as usize;
             let e = s + span.artifact_length as usize;
             let content = content_digest(seg_id, &redacted[s..e]);
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let blinding =
+                *SECRET.blinding(SegmentFormat::TextLine, content_hash.as_bytes(), seg_id);
             let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(leaf, seg.leaf_hex, "revealed leaf recomputes from artifact");
         }
@@ -430,7 +444,8 @@ mod tests {
             let seg_id: u32 = seg.segment_id;
             // text-line content_bytes = the raw slice.
             let content = content_digest(seg_id, &artifact[s..e]);
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let blinding =
+                *SECRET.blinding(SegmentFormat::TextLine, content_hash.as_bytes(), seg_id);
             let leaf = hex::encode(v4_leaf(&commitment(&content, &blinding)));
             assert_eq!(
                 leaf, seg.leaf_hex,
@@ -465,7 +480,8 @@ mod tests {
         let mut leaves = Vec::with_capacity(m.segments.len());
         for (seg, span) in m.segments.iter().zip(&spans) {
             let seg_id: u32 = seg.segment_id;
-            let blinding = *derive_blinding(SECRET, content_hash.as_bytes(), seg_id);
+            let blinding =
+                *SECRET.blinding(SegmentFormat::TextLine, content_hash.as_bytes(), seg_id);
             let content = if seg.segment_id == 1 {
                 // Redacted: the artifact no longer holds its bytes, so recompute
                 // the committed leaf from the ORIGINAL block (the value the bundle

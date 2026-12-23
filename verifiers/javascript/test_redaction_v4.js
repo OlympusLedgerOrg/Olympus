@@ -22,10 +22,11 @@ assert.strictEqual(v.max_segments, r.MAX_SEGMENTS);
 
 const secret = bytes(v.blind_secret);
 const doc = bytes(v.content_hash);
+const scope = { formatTag: v.blinding_format, shardId: v.shard_id, contentHash: doc };
 for (const o of v.openings) {
   const content = r.contentDigest(o.segment_id, bytes(o.bytes_hex));
   assert.strictEqual(hx(content), o.content, `content ${o.segment_id}`);
-  const blinding = r.deriveBlinding(secret, doc, o.segment_id);
+  const blinding = r.deriveBlinding(secret, scope, o.segment_id);
   assert.strictEqual(hx(blinding), o.blinding, `blinding ${o.segment_id}`);
   const c = r.commitment(content, blinding);
   assert.strictEqual(hx(c), o.commitment, `commitment ${o.segment_id}`);
