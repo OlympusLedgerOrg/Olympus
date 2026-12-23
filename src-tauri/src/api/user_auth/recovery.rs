@@ -10,6 +10,7 @@ use axum::{
 };
 use uuid::Uuid;
 
+use crate::api::admin_users::lock_effective_admin_keys;
 use crate::api::keys::require_admin_key;
 use crate::api::middleware::auth::{blake3_key_hash, RegistrationRateLimit};
 use crate::state::AppState;
@@ -255,8 +256,12 @@ pub(super) async fn complete_recovery(
 /// account or reset a password.
 ///
 /// The new key does not bypass the gate either: it must be enrolled at
-/// `POST /key/operator/enroll` before it can sign an admin mutation. Existing
-/// keys are left alone; the recovered administrator can revoke them.
+/// `POST /key/operator/enroll` before it can sign an admin mutation.
+///
+/// Every other key of the account is revoked in the same transaction. A lost
+/// key is still live, and whoever holds it could otherwise revoke the
+/// replacement first: revoking a sibling with equal scopes needs no signed
+/// request.
 pub(super) async fn recover_admin_key(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -309,10 +314,26 @@ pub(super) async fn recover_admin_key(
             "This account is not an administrator.",
         ));
     }
+    // Account lock above, then this one: the order both revoke routes use.
+    lock_effective_admin_keys(&mut tx).await.map_err(db_err)?;
+    let revoked_keys = sqlx::query(
+        "UPDATE api_keys SET revoked_at = $1 WHERE user_id = $2::text AND revoked_at IS NULL",
+    )
+    .bind(naive_utc())
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
     let name = "admin-recovery";
     let (raw, key_id) = insert_api_key(&mut *tx, user.id, name, &scopes, expires, None).await?;
     tx.commit().await.map_err(db_err)?;
-    tracing::warn!(user_id = %user.id, key_id = %key_id, "admin key recovery issued a new admin key");
+    tracing::warn!(
+        user_id = %user.id,
+        key_id = %key_id,
+        revoked_keys,
+        "admin key recovery issued a new admin key and revoked the account's other keys"
+    );
 
     Ok((
         StatusCode::CREATED,
