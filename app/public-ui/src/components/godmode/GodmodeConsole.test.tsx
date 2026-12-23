@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY } from "../../lib/api";
 import type { ConsoleSnapshot } from "../../lib/nodeConsole";
 import GodmodeConsole from "./GodmodeConsole";
-import { deriveProgress, deriveStages, deriveSummary } from "./evidence";
+import { deriveFlow, deriveProgress, deriveStages, deriveSummary } from "./evidence";
 import { buildScenario } from "./fixtures";
 import { age, bytes, duration, elapsed, millis, shortHash } from "./format";
 import { axisTicks, probeStats } from "./probes";
@@ -291,6 +291,61 @@ describe("status sentence", () => {
       ({ state: "ready", at: NOW, data: rows.filter((r) => r.anchor_kind === kind) }) as const;
     expect(say({ ...slow, anchors: only("rfc3161") })).toContain("none is from Bitcoin");
     expect(say({ ...slow, anchors: only("nothing") })).toContain("No timestamp receipt found.");
+  });
+});
+
+describe("pipeline light", () => {
+  const slow = buildScenario("slow", NOW);
+  const failed = { state: "missing", kind: "failed", status: 500, reason: "x" } as const;
+
+  it("stalls at the timestamp while Bitcoin is pending, and never lights the archive", () => {
+    expect(deriveFlow(slow)).toEqual(["pass", "pass", "stall", undefined]);
+    expect(deriveFlow(base)).toEqual(["pass", "pass", "pass", undefined]);
+  });
+
+  it("stalls at the checkpoint while records wait for one", () => {
+    expect(deriveFlow(buildScenario("pending", NOW))).toEqual([
+      "pass",
+      "stall",
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("does not show an unread or missing timestamp as pending", () => {
+    expect(deriveFlow({ ...slow, anchors: failed })[2]).toBeUndefined();
+    expect(deriveFlow({ ...slow, anchors: { state: "ready", at: NOW, data: [] } })[2]).toBe(
+      undefined,
+    );
+    expect(deriveFlow({ ...slow, checkpoints: {} })[1]).toBeUndefined();
+    expect(deriveFlow({ ...slow, smt: failed })).toEqual(Array(4).fill(undefined));
+  });
+});
+
+describe("checkpoint heartbeat", () => {
+  const slow = buildScenario("slow", NOW);
+  const page = (s: ConsoleSnapshot) => (
+    <MemoryRouter>
+      <GodmodeConsole snapshot={s} now={NOW} />
+    </MemoryRouter>
+  );
+  const { files } = slow.checkpoints;
+  const tip = "data" in files ? files.data : null;
+
+  it("starts again only for a new checkpoint", () => {
+    const { container, rerender } = render(page(slow));
+    const first = container.querySelector(".gm-beat");
+    expect(first).not.toBeNull();
+    rerender(page({ ...slow, checkpoints: { files: { state: "ready", at: NOW, data: tip } } }));
+    expect(container.querySelector(".gm-beat")).toBe(first);
+    const next = tip && { ...tip, checkpointId: "sample-next" };
+    rerender(page({ ...slow, checkpoints: { files: { state: "ready", at: NOW, data: next } } }));
+    expect(container.querySelector(".gm-beat")).not.toBe(first);
+  });
+
+  it("does not beat when nothing is signed", () => {
+    const { container } = render(page(buildScenario("pending", NOW)));
+    expect(container.querySelector(".gm-beat")).toBeNull();
   });
 });
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /** The operator console. Renders a snapshot; performs no request and no action. */
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import {
   PULSE_LIMIT,
   deriveAttention,
@@ -13,7 +13,7 @@ import {
   type Overall,
   type Severity,
 } from "../../lib/nodeConsole";
-import { deriveProgress, deriveStages, deriveSummary, type Tone } from "./evidence";
+import { deriveFlow, deriveProgress, deriveStages, deriveSummary, type Tone } from "./evidence";
 import { age, count, dateTime, duration, millis, plural, shortHash } from "./format";
 import Heartbeat from "./Heartbeat";
 import { Panel } from "./Panel";
@@ -28,6 +28,7 @@ import {
   TimestampsPanel,
 } from "./panels";
 import "./godmode.css";
+import "../../styles/motion.css";
 
 const OVERALL: Record<Overall, { label: string; tone: Tone }> = {
   nominal: { label: "All systems nominal", tone: "ok" },
@@ -289,6 +290,7 @@ export default function GodmodeConsole({
   const listed = critical.length > 0 ? others : others.slice(1);
   const manyShards = "data" in snapshot.shards && snapshot.shards.data.length > 1;
   const progress = deriveProgress(snapshot, now);
+  const flow = deriveFlow(snapshot);
   const summary = deriveSummary(snapshot);
   const props = { snapshot, now };
   return (
@@ -332,7 +334,7 @@ export default function GodmodeConsole({
         </p>
         <ol className="gm-stages">
           {deriveStages(snapshot).map((stage, i) => (
-            <li key={stage.title}>
+            <li key={stage.title} data-flow={flow[i]} style={{ "--stage": i } as CSSProperties}>
               <div className="gm-stage" data-tone={stage.tone}>
                 <h3>
                   <span className="gm-step" aria-hidden="true">
@@ -348,7 +350,9 @@ export default function GodmodeConsole({
               </div>
               {/* The rail marks the stage's state; its length measures nothing. */}
               <div className="gm-progress" data-tone={progress[i].tone}>
-                <span className="gm-rail" aria-hidden="true" />
+                <span className="gm-rail" aria-hidden="true">
+                  <span />
+                </span>
                 <span>{progress[i].label}</span>
                 <strong>{progress[i].value}</strong>
                 <span className="gm-progress-status">{progress[i].status}</span>

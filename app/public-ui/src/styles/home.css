@@ -173,8 +173,34 @@ html.skin-basic .home .proof-field {
   line-height: 1.25;
   text-shadow: none;
 }
-.home .proof-result-main h2 span {
+.home .proof-result-main h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+.home .verdict-seal {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
   color: var(--accent);
+  font-size: 1.4rem;
+}
+/* The ring the stamp sends out; invisible at rest. */
+.home .verdict-seal::after {
+  position: absolute;
+  inset: -2px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  content: "";
+  opacity: 0;
+}
+.home [data-word="UNANCHORED"] .verdict-seal {
+  border-style: dashed;
 }
 .home .proof-valid-badge {
   margin: 0;
