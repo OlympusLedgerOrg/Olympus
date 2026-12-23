@@ -114,6 +114,7 @@ fn main() {
             keychain_get,
             keychain_set,
             keychain_delete,
+            local_ai_rank,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start Olympus desktop");

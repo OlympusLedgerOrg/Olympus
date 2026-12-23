@@ -583,3 +583,25 @@ html.skin-glitch .gm {
     flex-basis: 100%;
   }
 }
+
+.gm-local-ai {
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+  border: var(--gm-line);
+  padding: 0.8rem;
+}
+.gm-local-ai input,
+.gm-local-ai select,
+.gm-local-ai textarea {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  color: var(--fg-1);
+  background: var(--bg-1);
+  border: var(--gm-line);
+  padding: 0.5rem;
+}
+.gm-local-ai textarea {
+  resize: vertical;
+}

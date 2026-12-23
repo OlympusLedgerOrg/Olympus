@@ -8,6 +8,8 @@
  * reading is gated by the server, and a refused one renders as refused.
  */
 import GodmodeConsole from "../components/godmode/GodmodeConsole";
+import LocalAiPanel from "../components/godmode/LocalAiPanel";
+import { isTauri } from "../lib/api";
 import { useNodeConsole } from "../hooks/useNodeConsole";
 import { getStoredApiKey } from "../lib/storage";
 
@@ -17,6 +19,7 @@ function LiveConsole({ apiKey }: { apiKey: string }) {
     <GodmodeConsole
       snapshot={snapshot}
       now={now}
+      localTools={isTauri() ? <LocalAiPanel /> : undefined}
       actions={
         <button type="button" className="ods-btn-ghost" onClick={refresh} disabled={!canRefresh}>
           {refreshing ? "Refreshing" : "Refresh"}

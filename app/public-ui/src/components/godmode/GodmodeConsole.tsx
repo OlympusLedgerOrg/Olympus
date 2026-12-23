@@ -163,10 +163,13 @@ export default function GodmodeConsole({
   snapshot,
   now,
   actions,
+  localTools,
 }: {
   snapshot: ConsoleSnapshot;
   now: number;
   actions?: ReactNode;
+  /** Owner-controlled local tools; this console itself performs no requests. */
+  localTools?: ReactNode;
 }) {
   const overallState = deriveOverall(snapshot, now);
   const overall = OVERALL[overallState];
@@ -237,6 +240,7 @@ export default function GodmodeConsole({
         </ol>
       </Panel>
 
+      {localTools}
       <ShardsPanel {...props} />
       <TimestampsPanel {...props} />
       <KeysPanel {...props} />
