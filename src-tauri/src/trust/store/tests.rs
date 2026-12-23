@@ -198,6 +198,18 @@ fn recovery_file_on(
     reason: RecoveryReason,
     signer: &[u8; 32],
 ) -> TrustTransitionFileV2 {
+    recovery_file_with(tip, role, reason, signer, |_| {})
+}
+
+/// [`recovery_file_on`], with `mutate` applied to the snapshot before it is
+/// signed.
+fn recovery_file_with(
+    tip: &AcceptedLink,
+    role: TrustRole,
+    reason: RecoveryReason,
+    signer: &[u8; 32],
+    mutate: impl FnOnce(&mut TrustListSnapshotV2),
+) -> TrustTransitionFileV2 {
     let mut snapshot = tip.snapshot.clone();
     snapshot.sequence = tip.sequence + 1;
     snapshot.previous_snapshot_digest = Some(tip.digest);
@@ -210,6 +222,7 @@ fn recovery_file_on(
             threshold: 2,
         },
     );
+    mutate(&mut snapshot);
     let digest = snapshot_digest_v2(&snapshot);
     let approval = approve_recovery(
         signer,
@@ -657,6 +670,101 @@ fn envelope_only_rotation_requires_every_prior_active_policy() {
             required: 2
         })
     ));
+}
+
+#[test]
+fn a_renewal_keeps_past_windows_but_cannot_back_date_a_key() {
+    // ADR-0041 Amendment 2: the genesis key's window opened before the
+    // renewal was issued. Keeping it is what lets that key's old artifacts
+    // verify under the renewal.
+    let tip = genesis_link();
+    let kept = rotation_file_on(&tip, |s| {
+        s.entries = tip.snapshot.entries.clone();
+        assert!(s.entries[0].valid_from < s.issued_at);
+    });
+    assert!(
+        validate_transition(Some(&tip), &kept, NOW, &dev_config(), false).is_ok(),
+        "a renewal carrying the predecessor's window forward must pass"
+    );
+
+    // The same past window under a key the genesis never listed would let
+    // that key vouch for history it did not sign: refused, by name, even
+    // with the full rotation quorum.
+    let back_dated = rotation_file_on(&tip, |s| {
+        s.entries = tip.snapshot.entries.clone();
+        s.entries[0].pubkey = trust_key_for(&[2u8; 32]);
+    });
+    assert!(matches!(
+        validate_transition(Some(&tip), &back_dated, NOW, &dev_config(), false),
+        Err(TrustTransitionError::HistoryNotCarriedForward(_))
+    ));
+}
+
+#[test]
+fn a_recovery_may_renew_only_the_role_it_recovers() {
+    let role = TrustRole::CredentialAuthority;
+    // Re-issue 200 s later: the genesis entry's window (opened at
+    // issued_at + 100) now reaches back before the recovery's issuance.
+    let reissue = |s: &mut TrustListSnapshotV2| s.issued_at += 200;
+
+    // Recovering the only active role may keep that role's past window.
+    let tip = genesis_link();
+    let own = recovery_file_with(
+        &tip,
+        role,
+        RecoveryReason::QuorumCompromise,
+        &RECOVERY,
+        reissue,
+    );
+    assert!(own.snapshot.entries[0].valid_from < own.snapshot.issued_at);
+    assert!(
+        validate_transition(Some(&tip), &own, NOW, &dev_config(), false).is_ok(),
+        "the recovered role's own history may carry forward"
+    );
+
+    // With a second active role on the same key, the same re-issue would
+    // renew revocation_authority on credential_authority's recovery key.
+    let mut two_roles = tip.snapshot.clone();
+    let other = TrustRole::RevocationAuthority;
+    two_roles.entries[0].roles.insert(other);
+    two_roles.active_roles.insert(other);
+    let policy = two_roles.rotation_policies[&role].clone();
+    two_roles.rotation_policies.insert(other, policy);
+    two_roles
+        .recovery_keys
+        .insert(other, trust_key_for(&[201u8; 32]));
+    two_roles
+        .validate(None)
+        .expect("two-role tip is well formed");
+    let two_tip = AcceptedLink {
+        digest: snapshot_digest_v2(&two_roles),
+        snapshot: two_roles,
+        ..genesis_link()
+    };
+    let renews_other = recovery_file_with(
+        &two_tip,
+        role,
+        RecoveryReason::QuorumCompromise,
+        &RECOVERY,
+        reissue,
+    );
+    assert!(matches!(
+        validate_transition(Some(&two_tip), &renews_other, NOW, &dev_config(), false),
+        Err(TrustTransitionError::RecoveryRenewsUnrelatedRole {
+            recovering: "credential_authority",
+            unrelated: "revocation_authority",
+        })
+    ));
+
+    // Without the re-issue, nothing reaches back, so it is not refused for that.
+    let same_issue = recovery_file_on(&two_tip, role, RecoveryReason::QuorumCompromise, &RECOVERY);
+    assert!(
+        !matches!(
+            validate_transition(Some(&two_tip), &same_issue, NOW, &dev_config(), false),
+            Err(TrustTransitionError::RecoveryRenewsUnrelatedRole { .. })
+        ),
+        "a recovery that renews nothing is not refused for renewing"
+    );
 }
 
 // ── Stored rows: format 2 only (ADR-0041 amendment 1, A1.7) ─────────────

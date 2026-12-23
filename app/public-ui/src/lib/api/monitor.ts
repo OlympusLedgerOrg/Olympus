@@ -52,13 +52,25 @@ export const CHECKPOINT_FORMAT_VERSION = "3";
  */
 export const WINDOW_BOUNDS_INCLUSIVE = "inclusive";
 
+/**
+ * The `code` of the `503` from `GET /monitor/checkpoint-authorities` when the
+ * node's trust list decides checkpoint trust and grants no key — usually a
+ * stale Active snapshot. Unlike `NO_CHECKPOINT_KEY`, loading or pinning a key
+ * does not fix it.
+ */
+export const TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY = "TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY";
+
 /** One checkpoint key from `GET /monitor/checkpoint-authorities`. */
 export interface CheckpointAuthorityEntry {
   /** `BLAKE3("OLY:CHECKPOINT:PQ:KEY:V1" || publicKey)`, lowercase hex. */
   keyIdHex: string;
   /** SLH-DSA-SHA2-256s public key, 64 bytes as lowercase hex. */
   publicKeyHex: string;
-  /** `"pinned"` by the operator, or `"local"`: the node's own unpinned key. */
+  /**
+   * `"pinned"` by the operator, `"local"`: the node's own unpinned key, or
+   * `"trust_list"`: a `checkpoint_authority` entry of the Active trust-list
+   * snapshot (after an ADR-0041 genesis), whose window is that entry's.
+   */
   source: string;
   /** Earliest checkpoint time accepted, Unix seconds, inclusive. `null` = unbounded. */
   validFrom: number | null;
