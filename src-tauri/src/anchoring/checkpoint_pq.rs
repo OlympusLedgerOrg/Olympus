@@ -685,9 +685,13 @@ pub(crate) struct AcceptedCheckpointKey {
 /// locally loaded key when no pin already names it; malformed pin
 /// configuration is an error, exactly as it is for verification. After
 /// genesis: the Active snapshot's `checkpoint_authority` entries alone, with
-/// their windows, and none while the snapshot is stale.
+/// their windows, and none while the snapshot is stale or after a failed
+/// startup reconciliation.
 pub(crate) fn accepted_keys() -> Result<Vec<AcceptedCheckpointKey>, String> {
-    accepted_keys_from(crate::trust::runtime::active().as_deref(), pin_config)
+    match crate::trust::runtime::active_unless_failed() {
+        Ok(snapshot) => accepted_keys_from(snapshot.as_deref(), pin_config),
+        Err(_) => Ok(Vec::new()),
+    }
 }
 
 fn accepted_keys_from(
@@ -778,13 +782,14 @@ fn lookup_pin_by_key_id(config: Option<&str>, key_id: &[u8; 32]) -> Result<PinLo
 ///
 /// After genesis (ADR-0041 step 6, §8): only a `checkpoint_authority` entry
 /// of the Active snapshot whose window covers `signed_at`, and only while
-/// the snapshot is fresh. The pins and the local key add nothing.
+/// the snapshot is fresh. The pins and the local key add nothing, and a
+/// failed startup reconciliation is an error, never "before genesis".
 pub(crate) fn trusted_checkpoint_key(
     key_id: &[u8; 32],
     signed_at: i64,
 ) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
     trusted_checkpoint_key_from(
-        crate::trust::runtime::active().as_deref(),
+        crate::trust::runtime::active_unless_failed()?.as_deref(),
         pin_config,
         LOCAL_PUBLIC_KEY.get(),
         key_id,
@@ -861,7 +866,7 @@ fn trusted_key_for_own_with_config(
 #[cfg(feature = "federation")]
 pub(crate) fn trusted_in_window(key_id: &[u8; 32], at: i64) -> Result<bool, String> {
     trusted_in_window_from(
-        crate::trust::runtime::active().as_deref(),
+        crate::trust::runtime::active_unless_failed()?.as_deref(),
         pin_config,
         key_id,
         at,
