@@ -5,8 +5,8 @@
 // independent port of `olympus_crypto::redaction_v4`.
 //
 //   content  = BLAKE3("OLY:REDACT:CONTENT:V1" || lp(u32be(segment_id)) || lp(bytes))
-//   key      = BLAKE3.derive_key("OLY:REDACT:BLIND:V1", blind_secret)
-//   blinding = BLAKE3.keyed(key, lp(content_hash) || lp(u32be(segment_id)))
+//   key      = BLAKE3.derive_key("OLY:REDACT:BLIND:V2", blind_secret)
+//   blinding = BLAKE3.keyed(key, lp(format) || lp(shard_id) || lp(content_hash) || lp(u32be(segment_id)))
 //   C        = BLAKE3("OLY:REDACT:COMMIT:V1" || lp(content) || lp(blinding))
 //   leaf     = BLAKE3("OLY:REDACT:LEAF:V1" || C)
 //   node     = BLAKE3("OLY:REDACT:NODE:V1" || left || right)
@@ -18,7 +18,7 @@ const { blake3 } = require("@noble/hashes/blake3.js");
 const { utf8 } = require("./utf8.js");
 
 const CONTENT_DOMAIN = utf8("OLY:REDACT:CONTENT:V1");
-const BLIND_CONTEXT = utf8("OLY:REDACT:BLIND:V1");
+const BLIND_CONTEXT = utf8("OLY:REDACT:BLIND:V2");
 const COMMIT_DOMAIN = utf8("OLY:REDACT:COMMIT:V1");
 const LEAF_DOMAIN = utf8("OLY:REDACT:LEAF:V1");
 const NODE_DOMAIN = utf8("OLY:REDACT:NODE:V1");
@@ -58,10 +58,22 @@ function contentDigest(segmentId, bytes) {
   return blake3(concat(CONTENT_DOMAIN, lp(u32be(segmentId)), lp(bytes)));
 }
 
-function deriveBlinding(blindSecret, contentHash, segmentId) {
+// `scope` is `{ formatTag, shardId, contentHash }`: the manifest's format tag
+// and shard (UTF-8 strings) and the document's raw 32-byte content hash. A
+// verifier never derives a blinding; this port exists to pin the producer's
+// derivation against the shared vectors.
+function deriveBlinding(blindSecret, scope, segmentId) {
   const key = blake3(blindSecret, { context: BLIND_CONTEXT });
   try {
-    return blake3(concat(lp(contentHash), lp(u32be(segmentId))), { key });
+    return blake3(
+      concat(
+        lp(utf8(scope.formatTag)),
+        lp(utf8(scope.shardId)),
+        lp(scope.contentHash),
+        lp(u32be(segmentId)),
+      ),
+      { key },
+    );
   } finally {
     key.fill(0);
   }
@@ -157,7 +169,7 @@ module.exports = {
   MAX_SEGMENTS,
   DOMAINS: {
     content: "OLY:REDACT:CONTENT:V1",
-    blind_context: "OLY:REDACT:BLIND:V1",
+    blind_context: "OLY:REDACT:BLIND:V2",
     commit: "OLY:REDACT:COMMIT:V1",
     leaf: "OLY:REDACT:LEAF:V1",
     node: "OLY:REDACT:NODE:V1",

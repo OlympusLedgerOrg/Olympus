@@ -38,9 +38,12 @@ pub mod zk {
     pub mod segment;
 }
 
-/// Fixed blinding secret for the fuzz targets. The secret only keys the hiding
-/// leaves; the parsers' control flow never depends on its value.
-pub const FUZZ_BLIND_SECRET: &[u8] = b"olympus-fuzz-blind-secret-32-byt";
+/// Fixed blinding secret and shard for the fuzz targets. They only key the
+/// hiding leaves; the parsers' control flow never depends on their values.
+pub const FUZZ_BLIND_SECRET: zk::segment::BlindInput<'static> = zk::segment::BlindInput {
+    secret: b"olympus-fuzz-blind-secret-32-byt",
+    shard_id: "fuzz",
+};
 
 /// Pick the segments to redact from one selector byte: segment `i` (counting
 /// from 0 in manifest order) is redacted when bit `i % 8` of `selector` is set,

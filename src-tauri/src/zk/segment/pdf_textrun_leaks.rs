@@ -552,9 +552,12 @@ pub(crate) fn redacted_text_leaks(
 mod tests {
     use super::super::{content_objects, PdfTextRunSegmenter};
     use super::*;
-    use crate::zk::segment::{SegmentError, Segmenter, MAX_INFLATE};
+    use crate::zk::segment::{BlindInput, SegmentError, Segmenter, MAX_INFLATE};
 
-    const SECRET: &[u8] = &[0x5au8; 32];
+    const SECRET: BlindInput<'static> = BlindInput {
+        secret: &[0x5au8; 32],
+        shard_id: "test-shard",
+    };
 
     fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
         let mut b = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();

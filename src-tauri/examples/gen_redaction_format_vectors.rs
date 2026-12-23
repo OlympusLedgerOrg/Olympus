@@ -25,11 +25,13 @@ use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};
 
 use olympus_tauri_lib::api::redaction::{bundle_v4, redact::build_redaction_artifact};
-use olympus_tauri_lib::zk::segment::segment_document;
+use olympus_tauri_lib::zk::segment::{segment_document, BlindInput};
 
 /// The textrun generator's seeds, so one issuer key covers both files.
 const ED25519_SEED: [u8; 32] = [0x42; 32];
 const BLIND_SECRET: [u8; 32] = [0x5a; 32];
+/// The shard the fixture manifests are blinded for.
+const SHARD_ID: &str = "files";
 const RECIPIENT_ID: &str = "55556";
 
 const SAMPLE_TEXT: &[u8] = b"public header line\nsecret middle line\npublic footer line\n";
@@ -130,7 +132,14 @@ fn docx() -> Vec<u8> {
 /// Segment `source` with the shipping dispatcher, check it picked `format`,
 /// hide `redacted_ids` and sign the V4 bundle with its artifact attached.
 fn case(format: &str, source: &[u8], redacted_ids: &[u32]) -> Value {
-    let manifest = segment_document(source, &BLIND_SECRET).expect("segmentation");
+    let manifest = segment_document(
+        source,
+        BlindInput {
+            secret: &BLIND_SECRET,
+            shard_id: SHARD_ID,
+        },
+    )
+    .expect("segmentation");
     assert_eq!(
         manifest.format.as_tag(),
         format,
