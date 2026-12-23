@@ -43,6 +43,9 @@ pub mod record_evidence;
 /// One checkpoint as the monitor serves it and the public archive stores it.
 pub mod monitor_checkpoint;
 
+/// OpenTimestamps receipts checked against Bitcoin headers the caller trusts.
+pub mod bitcoin_time;
+
 /// Node-hash domain prefix and separator — must match
 /// `crates/olympus-crypto/src/lib.rs` (`NODE_PREFIX`, `SEP`), the authority.
 const NODE_PREFIX: &[u8] = b"OLY:NODE:V1";
