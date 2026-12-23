@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Export Bitcoin block headers from your own Bitcoin Core node.
 
-Writes the trusted headers file that Olympus reads through
-OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS.
+Writes the trusted headers file that a node reads through
+OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS and `olympus-verifier
+verify-checkpoint-history` takes as --btc-headers.
 Run it on the machine where Bitcoin Core runs. A pruned node works, because
 pruning keeps every header.
 
