@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use num_bigint::BigUint;
 use risc0_zkvm::sha::rust_crypto::{Digest as _, Sha256};
 
-/// Largest receipt the archive accepts.
+/// Largest receipt the archive accepts (`check_archive.py` in `olympus-checkpoints`).
 pub const MAX_RECEIPT_BYTES: usize = 1024 * 1024;
 /// Largest headers file, as in the node.
 pub const MAX_HEADERS_BYTES: usize = 16 * 1024 * 1024;
