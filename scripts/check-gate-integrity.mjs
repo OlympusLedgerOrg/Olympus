@@ -42,6 +42,8 @@ export const GATE_PATHS = [
   "scripts/check-gate-integrity.test.mjs",
   "scripts/check-pr-scope.mjs",
   "scripts/check-pr-scope.test.mjs",
+  "scripts/check-merge-group-scope.mjs",
+  "scripts/check-merge-group-scope.test.mjs",
   "tools/agent-policy/policy.json",
 ];
 
