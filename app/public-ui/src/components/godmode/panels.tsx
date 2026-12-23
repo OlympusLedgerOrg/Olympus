@@ -9,6 +9,7 @@ import {
   parseUtc,
   peerFailing,
   receiptStage,
+  trustListGrantsNoKey,
   type ConsoleSnapshot,
 } from "../../lib/nodeConsole";
 import { RECEIPT_LABEL, bestReceipt, type Tone } from "./evidence";
@@ -160,21 +161,41 @@ export function TimestampsPanel({ snapshot, now }: Props) {
   );
 }
 
+/**
+ * How a checkpoint key's source reads. A `trust_list` key is authorized by
+ * the Active trust-list snapshot, so no pin is expected; anything
+ * unrecognised reads as unpinned.
+ */
+function keySource(source: string): { label: string; tone: Tone } {
+  if (source === "pinned") return { label: "Pinned", tone: "ok" };
+  if (source === "trust_list") return { label: "Trust list", tone: "ok" };
+  return { label: "Not pinned", tone: "warn" };
+}
+
 export function KeysPanel({ snapshot, now }: Props) {
   return (
     <Panel title="Signing keys">
-      {snapshot.authorities.state === "missing" && snapshot.authorities.status === 503 ? (
+      {trustListGrantsNoKey(snapshot.authorities) ? (
+        <>
+          <Facts rows={[["Checkpoint key", <Pill tone="err">Trust list stale</Pill>]]} />
+          <p className="gm-note" data-tone="warn">
+            The trust list grants no checkpoint key, so no checkpoint verifies. Loading or pinning a
+            key does not fix this.
+          </p>
+        </>
+      ) : snapshot.authorities.state === "missing" && snapshot.authorities.status === 503 ? (
         <Facts rows={[["Checkpoint key", <Pill tone="err">Not loaded</Pill>]]} />
       ) : (
         <Reading feed={snapshot.authorities} now={now}>
           {({ entries }) => (
             <Facts
-              rows={entries.map((k) => [
-                `Checkpoint key ${shortHash(k.keyIdHex)}`,
-                <Pill tone={k.source === "pinned" ? "ok" : "warn"}>
-                  {k.source === "pinned" ? "Pinned" : "Not pinned"}
-                </Pill>,
-              ])}
+              rows={entries.map((k) => {
+                const { label, tone } = keySource(k.source);
+                return [
+                  `Checkpoint key ${shortHash(k.keyIdHex)}`,
+                  <Pill tone={tone}>{label}</Pill>,
+                ];
+              })}
             />
           )}
         </Reading>

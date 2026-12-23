@@ -4,6 +4,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import { TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY } from "../../lib/api";
 import type { ConsoleSnapshot } from "../../lib/nodeConsole";
 import GodmodeConsole from "./GodmodeConsole";
 import { deriveStages } from "./evidence";
@@ -58,6 +59,64 @@ describe("GodmodeConsole", () => {
     });
     expect(region("Signing keys").getByText("Not loaded")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Critical");
+  });
+
+  it("tells a stale trust list from a missing checkpoint key", () => {
+    const stale = {
+      state: "missing",
+      kind: "failed",
+      status: 503,
+      reason: "HTTP 503: This node's trust list is stale or grants no checkpoint key",
+      code: TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY,
+    } as const;
+    show({ authorities: stale });
+    expect(region("Signing keys").getByText("Trust list stale")).toBeInTheDocument();
+    expect(region("Signing keys").queryByText("Not loaded")).not.toBeInTheDocument();
+    expect(screen.getByText(/Checkpoint trust list is stale/)).toBeInTheDocument();
+    expect(screen.queryByText(/^No checkpoint key/)).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Critical");
+  });
+
+  it("never shows old keys once the trust list stops granting them", () => {
+    const { authorities } = base;
+    if (authorities.state !== "ready") throw new Error("fixture");
+    show({
+      authorities: {
+        state: "stale",
+        data: authorities.data,
+        at: NOW - 60_000,
+        reason: "HTTP 503: stale",
+        code: TRUST_LIST_GRANTS_NO_CHECKPOINT_KEY,
+      },
+    });
+    expect(region("Signing keys").getByText("Trust list stale")).toBeInTheDocument();
+    expect(region("Signing keys").queryByText("Pinned")).not.toBeInTheDocument();
+  });
+
+  it("labels a trust-list key as authorized by the trust list, with no pin warning", () => {
+    show({
+      authorities: {
+        state: "ready",
+        at: NOW,
+        data: {
+          suite: "slh-dsa-sha2-256s",
+          windowBounds: "inclusive",
+          selfReported: true,
+          entries: [
+            {
+              keyIdHex: "ab".repeat(32),
+              publicKeyHex: "cd".repeat(64),
+              source: "trust_list",
+              validFrom: 100,
+              validUntil: 199,
+            },
+          ],
+        },
+      },
+    });
+    expect(region("Signing keys").getByText("Trust list")).toBeInTheDocument();
+    expect(region("Signing keys").queryByText("Not pinned")).not.toBeInTheDocument();
+    expect(screen.queryByText("Checkpoint key is not pinned")).not.toBeInTheDocument();
   });
 
   it("says when a shard was not read", () => {
