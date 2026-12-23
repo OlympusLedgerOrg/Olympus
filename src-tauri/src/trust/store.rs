@@ -65,9 +65,9 @@ use olympus_crypto::trust_approval::{
     count_trust_rotation_approvals_v2, TrustApprovalCount,
 };
 use olympus_crypto::trust_list::{
-    project_role_v2, snapshot_digest_v2, PqKeyError, PqPubKey, RotationPolicy,
-    RotationPolicyProfile, TrustApprovalV2, TrustListError, TrustListSnapshotV2, TrustRole,
-    TrustTransitionKind,
+    project_role_v2, snapshot_digest_v2, HistoryNotCarriedForward, PqKeyError, PqPubKey,
+    RotationPolicy, RotationPolicyProfile, TrustApprovalV2, TrustListError, TrustListSnapshotV2,
+    TrustRole, TrustTransitionKind,
 };
 use olympus_crypto::trust_wire_v2::{
     PqPubKeyWire, ThresholdPolicyWireV2, TrustApprovalWireV2, TrustSnapshotWireV2,
@@ -92,6 +92,8 @@ pub enum TrustTransitionError {
     // ── candidate / wire integrity ────────────────────────────────────────
     #[error("snapshot validation failed: {0}")]
     SnapshotInvalid(#[from] TrustListError),
+    #[error("{0} (ADR-0041 Amendment 2)")]
+    HistoryNotCarriedForward(#[from] HistoryNotCarriedForward),
     #[error("stored transition JSON failed to decode: {0}")]
     WireInvalid(#[from] TrustWireV2Error),
     #[error(
@@ -193,6 +195,15 @@ pub enum TrustTransitionError {
     RecoveryScopeViolation {
         recovering: &'static str,
         modified: &'static str,
+    },
+    #[error(
+        "recovery for role {recovering} keeps an issuer window for role {unrelated} \
+         that starts before the recovery snapshot's issuance; a role's recovery key \
+         cannot renew another role's trust (ADR-0041 Amendment 2)"
+    )]
+    RecoveryRenewsUnrelatedRole {
+        recovering: &'static str,
+        unrelated: &'static str,
     },
 
     // ── acceptance / activation lifecycle ─────────────────────────────────
@@ -392,6 +403,27 @@ fn required_rotation_policies<'prev>(
     Ok(required)
 }
 
+/// The first active role other than `recovering` that an entry of `next`
+/// grants from before `next.issued_at` (ADR-0041 Amendment 2).
+///
+/// A recovery is authorized by one role's recovery key and may change only
+/// that role (§7). Re-issuing the snapshot also renews every role's
+/// freshness, which before Amendment 2 was bounded: no window could start
+/// before the new issuance, so unchanged unrelated windows capped how far
+/// `issued_at` could move. Past windows remove that cap, so a recovery may
+/// keep a past window only for the role it recovers; renewing the others
+/// takes a rotation under their own policies.
+fn recovery_renewed_unrelated_role(
+    next: &TrustListSnapshotV2,
+    recovering: TrustRole,
+) -> Option<TrustRole> {
+    next.entries
+        .iter()
+        .filter(|entry| entry.valid_from < next.issued_at)
+        .flat_map(|entry| entry.roles.intersection(&next.active_roles).copied())
+        .find(|role| *role != recovering)
+}
+
 /// Successor-shape checks shared by rotation and recovery (ADR-0041 §1/§3/§4).
 fn check_successor_shape(
     tip: &AcceptedLink,
@@ -436,6 +468,10 @@ fn check_successor_shape(
             candidate: next.activation_at,
         });
     }
+    // A successor may keep the past windows that let old artifacts verify,
+    // but may not grant anything the predecessor did not (ADR-0041
+    // Amendment 2).
+    next.check_history_carried_forward(&tip.snapshot)?;
     Ok(())
 }
 
@@ -576,6 +612,12 @@ fn validate_transition(
                         modified: unrelated.wire_tag(),
                     });
                 }
+            }
+            if let Some(unrelated) = recovery_renewed_unrelated_role(snapshot, role) {
+                return Err(TrustTransitionError::RecoveryRenewsUnrelatedRole {
+                    recovering: role.wire_tag(),
+                    unrelated: unrelated.wire_tag(),
+                });
             }
             let pinned = tip.snapshot.recovery_keys.get(&role).ok_or(
                 TrustTransitionError::RecoveryKeyNotPinned {
@@ -866,6 +908,7 @@ async fn load_accepted_chain_conn(
                 if snapshot.activation_at < prev.activation_at {
                     return Err(TrustTransitionError::ChainActivationOrderViolation { sequence });
                 }
+                snapshot.check_history_carried_forward(&prev.snapshot)?;
                 if row.activated && !prev.activated {
                     return Err(TrustTransitionError::ChainActivationGap { sequence });
                 }
@@ -934,6 +977,13 @@ async fn load_accepted_chain_conn(
                             unrelated.wire_tag()
                         )));
                     }
+                }
+                if let Some(unrelated) = recovery_renewed_unrelated_role(&snapshot, role) {
+                    return Err(auth_error(format!(
+                        "recovery for {} renewed unrelated role {} through a past window",
+                        role.wire_tag(),
+                        unrelated.wire_tag()
+                    )));
                 }
                 let pinned = prev
                     .snapshot

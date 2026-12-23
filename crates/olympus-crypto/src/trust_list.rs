@@ -394,6 +394,18 @@ pub struct TrustListSnapshot<K = PqPubKey> {
 /// A format-2 snapshot over post-quantum keys (ADR-0041 amendment 1, A1.2).
 pub type TrustListSnapshotV2 = TrustListSnapshot<PqPubKey>;
 
+/// A successor entry's window starts before the successor was issued, but
+/// the predecessor did not already grant that key those active roles over
+/// that stretch of history. Past coverage may only be carried forward or cut
+/// back, never created (ADR-0041 Amendment 2). Its own type rather than a
+/// [`TrustListError`] variant, so the existing enum stays as it was.
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[error(
+    "issuer window reaches back before the snapshot's issuance, but the predecessor \
+     did not already grant that key those active roles over that history"
+)]
+pub struct HistoryNotCarriedForward;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TrustListError {
     #[error("unsupported snapshot format_version {0} for this key type")]
@@ -411,7 +423,8 @@ pub enum TrustListError {
     #[error("issuer role set must be non-empty")]
     IssuerWithoutRoles,
     #[error(
-        "issuer validity must satisfy snapshot.issued_at <= valid_from < valid_until <= snapshot.expires_at"
+        "issuer validity must satisfy valid_from < valid_until <= snapshot.expires_at, \
+         and a genesis issuer must also start at or after snapshot.issued_at"
     )]
     IssuerWindowOutOfBounds,
     #[error("duplicate issuer public key with conflicting non-role metadata is ambiguous")]
@@ -437,6 +450,60 @@ pub enum TrustListError {
 }
 
 impl<K: TrustKey> TrustListSnapshot<K> {
+    /// Check that every window of `self` reaching back before
+    /// `self.issued_at` was already granted by `prev`, its predecessor
+    /// (ADR-0041 Amendment 2).
+    ///
+    /// For each entry whose `valid_from` is earlier than `self.issued_at`,
+    /// the part of its window before that issuance, `[valid_from,
+    /// min(valid_until, issued_at))`, must lie inside the predecessor's
+    /// window for the same key. Its *effective* roles, those also in
+    /// `self.active_roles`, must be among the roles the predecessor
+    /// effectively granted that key, those also in `prev.active_roles`. A
+    /// listed role that is not active grants nothing (ADR-0041 §1), so a
+    /// staged role is not history: activating it later cannot reach back.
+    /// Carrying a staged role forward while it stays inactive is fine.
+    ///
+    /// A successor can therefore keep or shorten history and drop keys, but
+    /// never add a key, a role or a stretch of time to the past. By
+    /// induction from genesis, which may not reach back at all, no snapshot
+    /// grants a key for any time before some snapshot first granted it.
+    pub fn check_history_carried_forward(
+        &self,
+        prev: &Self,
+    ) -> Result<(), HistoryNotCarriedForward> {
+        // A validated snapshot gives each key one window; duplicate rows
+        // for a key only split its roles.
+        let mut prior: BTreeMap<&K, (i64, i64, BTreeSet<TrustRole>)> = BTreeMap::new();
+        for entry in &prev.entries {
+            let slot = prior
+                .entry(&entry.pubkey)
+                .or_insert_with(|| (entry.valid_from, entry.valid_until, BTreeSet::new()));
+            slot.2
+                .extend(entry.roles.intersection(&prev.active_roles).copied());
+        }
+        for entry in &self.entries {
+            if entry.valid_from >= self.issued_at {
+                continue;
+            }
+            let past_end = entry.valid_until.min(self.issued_at);
+            let carried = prior
+                .get(&entry.pubkey)
+                .is_some_and(|(from, until, granted)| {
+                    *from <= entry.valid_from
+                        && past_end <= *until
+                        && entry
+                            .roles
+                            .intersection(&self.active_roles)
+                            .all(|role| granted.contains(role))
+                });
+            if !carried {
+                return Err(HistoryNotCarriedForward);
+            }
+        }
+        Ok(())
+    }
+
     /// Validate every machine-checkable snapshot invariant from ADR-0041 §1–2.
     ///
     /// `max_lifetime_secs` is the operator's
@@ -487,7 +554,13 @@ impl<K: TrustKey> TrustListSnapshot<K> {
             if entry.roles.is_empty() {
                 return Err(TrustListError::IssuerWithoutRoles);
             }
-            if !(self.issued_at <= entry.valid_from
+            // Only genesis is bound to start at its own issuance: a successor
+            // may keep a key's past window so that artifacts it signed then
+            // still verify (ADR-0041 Amendment 2). Whether that past window
+            // was really granted before is a predecessor check:
+            // `check_history_carried_forward`.
+            let starts_ok = self.sequence > 1 || self.issued_at <= entry.valid_from;
+            if !(starts_ok
                 && entry.valid_from < entry.valid_until
                 && entry.valid_until <= self.expires_at)
             {
@@ -1518,13 +1591,6 @@ mod tests {
         assert_eq!(s.validate(None), Err(TrustListError::IssuerWithoutRoles));
 
         let mut s = snapshot();
-        s.entries[0].valid_from = s.issued_at - 1;
-        assert_eq!(
-            s.validate(None),
-            Err(TrustListError::IssuerWindowOutOfBounds)
-        );
-
-        let mut s = snapshot();
         s.entries[0].valid_until = s.expires_at + 1;
         assert_eq!(
             s.validate(None),
@@ -1537,6 +1603,146 @@ mod tests {
             s.validate(None),
             Err(TrustListError::IssuerWindowOutOfBounds)
         );
+    }
+
+    /// A renewal of `snapshot()` issued after the genesis window opened,
+    /// keeping the genesis entry's window as it was.
+    fn renewal() -> TrustListSnapshotV2 {
+        let genesis = snapshot();
+        let mut next = snapshot();
+        next.sequence = 2;
+        next.previous_snapshot_digest = Some(snapshot_digest_v2(&genesis));
+        next.issued_at = 1_700_050_000;
+        next.activation_at = 1_700_050_000;
+        next.expires_at = 1_700_140_000;
+        next
+    }
+
+    #[test]
+    fn only_genesis_must_start_at_its_own_issuance() {
+        // Genesis may not reach back: there is no earlier history to carry.
+        let mut genesis = snapshot();
+        genesis.entries[0].valid_from = genesis.issued_at - 1;
+        assert_eq!(
+            genesis.validate(None),
+            Err(TrustListError::IssuerWindowOutOfBounds)
+        );
+
+        // A successor may keep a window that opened before it was issued.
+        let next = renewal();
+        assert!(next.entries[0].valid_from < next.issued_at);
+        assert_eq!(next.validate(None), Ok(()));
+        assert_eq!(next.check_history_carried_forward(&snapshot()), Ok(()));
+
+        // A retired key stays listed with a window closed before issuance.
+        let mut retired = renewal();
+        retired.entries[0].valid_until = retired.issued_at - 1;
+        retired.entries.push(TrustedIssuerEntry {
+            pubkey: key(2),
+            roles: roles(&[TrustRole::CredentialAuthority]),
+            valid_from: retired.issued_at,
+            valid_until: retired.expires_at,
+        });
+        assert_eq!(retired.validate(None), Ok(()));
+        assert_eq!(retired.check_history_carried_forward(&snapshot()), Ok(()));
+    }
+
+    #[test]
+    fn a_successor_cannot_create_history() {
+        let genesis = snapshot();
+        let check = |next: &TrustListSnapshotV2| {
+            assert_eq!(
+                next.validate(None),
+                Ok(()),
+                "the snapshot alone is well formed"
+            );
+            next.check_history_carried_forward(&genesis)
+        };
+
+        // A key the predecessor never listed cannot appear in the past.
+        let mut new_key = renewal();
+        new_key.entries[0].pubkey = key(3);
+        assert_eq!(check(&new_key), Err(HistoryNotCarriedForward));
+
+        // Nor can a known key's past window open earlier...
+        let mut earlier = renewal();
+        earlier.entries[0].valid_from = genesis.entries[0].valid_from - 1;
+        assert_eq!(check(&earlier), Err(HistoryNotCarriedForward));
+
+        // ...or reopen after the predecessor closed it...
+        let mut closed = genesis.clone();
+        closed.entries[0].valid_until = 1_700_040_000;
+        closed.entries.push(TrustedIssuerEntry {
+            pubkey: key(2),
+            roles: roles(&[TrustRole::CredentialAuthority]),
+            valid_from: closed.issued_at,
+            valid_until: closed.expires_at,
+        });
+        let mut reopened = renewal();
+        reopened.entries.push(closed.entries[1].clone());
+        reopened.entries[1].valid_until = reopened.expires_at;
+        assert_eq!(reopened.validate(None), Ok(()));
+        assert_eq!(
+            reopened.check_history_carried_forward(&closed),
+            Err(HistoryNotCarriedForward),
+            "key(1) was closed at 1_700_040_000; the renewal extends its past to 1_700_050_000"
+        );
+
+        // ...or gain an active role it did not hold.
+        let mut new_role = renewal();
+        let other = TrustRole::RevocationAuthority;
+        new_role.entries[0].roles.insert(other);
+        new_role.active_roles.insert(other);
+        let policy = new_role.rotation_policies[&TrustRole::CredentialAuthority].clone();
+        new_role.rotation_policies.insert(other, policy);
+        new_role.recovery_keys.insert(other, key(201));
+        assert_eq!(check(&new_role), Err(HistoryNotCarriedForward));
+        // Listing it without activating it grants nothing, so it is not history.
+        let mut listed_only = renewal();
+        listed_only.entries[0].roles.insert(other);
+        assert_eq!(check(&listed_only), Ok(()));
+
+        // A role the predecessor only staged (listed but not active)
+        // granted nothing, so activating it cannot reach back...
+        let mut staged = genesis.clone();
+        staged.entries[0]
+            .roles
+            .insert(TrustRole::RevocationAuthority);
+        staged.rotation_policies.insert(
+            TrustRole::RevocationAuthority,
+            staged.rotation_policies[&TrustRole::CredentialAuthority].clone(),
+        );
+        staged
+            .recovery_keys
+            .insert(TrustRole::RevocationAuthority, key(201));
+        assert_eq!(staged.validate(None), Ok(()));
+        let mut activated = renewal();
+        activated.entries[0].roles = staged.entries[0].roles.clone();
+        activated
+            .active_roles
+            .insert(TrustRole::RevocationAuthority);
+        activated.rotation_policies = staged.rotation_policies.clone();
+        activated.recovery_keys = staged.recovery_keys.clone();
+        assert_eq!(activated.validate(None), Ok(()));
+        assert_eq!(
+            activated.check_history_carried_forward(&staged),
+            Err(HistoryNotCarriedForward),
+            "revocation_authority was only staged, so its past is not history"
+        );
+        // ...while carrying it forward still staged is fine.
+        let mut still_staged = activated.clone();
+        still_staged
+            .active_roles
+            .remove(&TrustRole::RevocationAuthority);
+        assert_eq!(still_staged.validate(None), Ok(()));
+        assert_eq!(still_staged.check_history_carried_forward(&staged), Ok(()));
+
+        // A window that starts at the successor's issuance is not history,
+        // so a brand-new key there is fine.
+        let mut fresh = renewal();
+        fresh.entries[0].pubkey = key(3);
+        fresh.entries[0].valid_from = fresh.issued_at;
+        assert_eq!(check(&fresh), Ok(()));
     }
 
     #[test]
