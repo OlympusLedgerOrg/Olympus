@@ -4,8 +4,8 @@
     {
       "format": "text-line",
       "note": "segments 1 and 3 hidden",
-      "nullifier": "2216e6e964e9c144fe4fec3f1b696b0444e60edabb1d690e6913b774e329cc65",
-      "original_root": "a5e052f9592e06d6232ccb6978ff2820c1a4cd6f50a23d63ba2da92a10d0a9dd",
+      "nullifier": "766b9ac0c64cb55baf41c6e6607c6f5375b47aea061ff8afd9ce5acf606b7b93",
+      "original_root": "13982ef51cdb9f3f01087185a7300daf63753b73be06ad4d845036803bdc0f42",
       "recipient_id": "12345",
       "segments": [
         {
@@ -52,14 +52,14 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000406135653035326639353932653036643632333263636236393738666632383230633161346364366635306132336436336261326461393261313064306139646400000009746578742d6c696e6500000005000000053132333435aca35b882130e601a29d97e435787aa1b6e7375636db84724298b708f181130a",
+      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403133393832656635316364623966336630313038373138356137333030646166363337353362373362653036616434643834353033363830336264633066343200000009746578742d6c696e6500000005000000053132333435aca35b882130e601a29d97e435787aa1b6e7375636db84724298b708f181130a",
       "table_hash": "aca35b882130e601a29d97e435787aa1b6e7375636db84724298b708f181130a"
     },
     {
       "format": "text-line",
       "note": "every segment hidden",
-      "nullifier": "a2763ef0d647cfd364cc9e66e7d75a85c5bed880e00088a42be542c6f55d2f69",
-      "original_root": "a5e052f9592e06d6232ccb6978ff2820c1a4cd6f50a23d63ba2da92a10d0a9dd",
+      "nullifier": "58c39514c8bba29f5ee7cbd5653d5d0af1fc285480474d6a4376d700bc2cebfe",
+      "original_root": "13982ef51cdb9f3f01087185a7300daf63753b73be06ad4d845036803bdc0f42",
       "recipient_id": "12345",
       "segments": [
         {
@@ -103,14 +103,14 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000406135653035326639353932653036643632333263636236393738666632383230633161346364366635306132336436336261326461393261313064306139646400000009746578742d6c696e6500000005000000053132333435ac6178e46bb1964251c1b224654562df81f7b6fc587f6c89dd228afa8d90af6c",
+      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403133393832656635316364623966336630313038373138356137333030646166363337353362373362653036616434643834353033363830336264633066343200000009746578742d6c696e6500000005000000053132333435ac6178e46bb1964251c1b224654562df81f7b6fc587f6c89dd228afa8d90af6c",
       "table_hash": "ac6178e46bb1964251c1b224654562df81f7b6fc587f6c89dd228afa8d90af6c"
     },
     {
       "format": "text-line",
       "note": "every segment revealed",
-      "nullifier": "64422ceb6e6455fe30221a9fa36ddc0ee1ce681e314af5b823049eb3182a3e57",
-      "original_root": "a5e052f9592e06d6232ccb6978ff2820c1a4cd6f50a23d63ba2da92a10d0a9dd",
+      "nullifier": "6d341d1ef644b03f8c0e11b69c8a8de2434693d9bc0388ca93d3169e75563401",
+      "original_root": "13982ef51cdb9f3f01087185a7300daf63753b73be06ad4d845036803bdc0f42",
       "recipient_id": "12345",
       "segments": [
         {
@@ -159,12 +159,34 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000406135653035326639353932653036643632333263636236393738666632383230633161346364366635306132336436336261326461393261313064306139646400000009746578742d6c696e650000000500000005313233343543b82da7769706da5e4c3e12994c73214e32fd2e0f50d3eba2340ed5087d282d",
+      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403133393832656635316364623966336630313038373138356137333030646166363337353362373362653036616434643834353033363830336264633066343200000009746578742d6c696e650000000500000005313233343543b82da7769706da5e4c3e12994c73214e32fd2e0f50d3eba2340ed5087d282d",
       "table_hash": "43b82da7769706da5e4c3e12994c73214e32fd2e0f50d3eba2340ed5087d282d"
     }
   ],
   "content_hash": "1111111111111111111111111111111111111111111111111111111111111111",
-  "description": "ADR-0048 step 7 BLAKE3 redaction commitment and V4 bundle encoders (olympus_crypto::redaction_v4). content = BLAKE3(content_domain || lp(u32be(segment_id)) || lp(bytes)); blinding = BLAKE3.keyed(BLAKE3.derive_key(blind_context, blind_secret), lp(content_hash) || lp(u32be(segment_id))); C = BLAKE3(commit_domain || lp(content) || lp(blinding)); leaf = BLAKE3(leaf_domain || C); node = BLAKE3(node_domain || left || right). The fold pads to 2^ceil(log2 N) with 32 zero bytes, 2 <= N <= 65536. A revealed row carries bytes and blinding, a hidden row its leaf; a verifier recomputes every revealed leaf and folds to original_root. table_hash = BLAKE3(table_domain || per row u32be(id) || u8(redacted) || u64be(offset) || u64be(length) || lp(label) || lp(value_hex)), where value_hex is the blinding (revealed) or leaf (hidden). signing_message = bundle_domain || lp(original_root_hex) || lp(format) || u32be(count) || lp(recipient_id) || table_hash. nullifier = BLAKE3(nullifier_domain || root || table_hash || lp(recipient_id)). lp is a u32be length prefix.",
+  "count_forgeries": [
+    {
+      "anchored_root": "29260f505533c382b116469a38288813a2746916ed2543a4aeba87f58fc09262",
+      "expect": "root_mismatch",
+      "leaves": [
+        "a2da9ed6e01c8ee347df4e296a2be8132ea818220952571eb3ddbf966e2e136e",
+        "42fa23c36cf7994bd2858a7b287cb4d8d64bab22b397a0309d1d94631984e04b",
+        "eb7eb8e5ac85afe78a34723cda68ebf7d458fb64ba6eed881b29f9d145d60463",
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "note": "a zero pad leaf posing as a 4th hidden segment of a 3-segment root"
+    },
+    {
+      "anchored_root": "e004759743ce88a55d5e6137677a6b8b5c32a120e1ab676b5cef5065ff96fe61",
+      "expect": "root_mismatch",
+      "leaves": [
+        "ccb24d97dde90823522901f29e1751300453963b5b1223ed6b578dbcff8b2513",
+        "c81c1b9ac8768d5c5989af4a1cfe215fea9bd47a49f1647205aa646be9b25d9d"
+      ],
+      "note": "two parent nodes posing as a 2-segment document under a 4-segment root"
+    }
+  ],
+  "description": "ADR-0048 step 7 BLAKE3 redaction commitment and V4 bundle encoders (olympus_crypto::redaction_v4). content = BLAKE3(content_domain || lp(u32be(segment_id)) || lp(bytes)); blinding = BLAKE3.keyed(BLAKE3.derive_key(blind_context, blind_secret), lp(content_hash) || lp(u32be(segment_id))); C = BLAKE3(commit_domain || lp(content) || lp(blinding)); leaf = BLAKE3(leaf_domain || C); node = BLAKE3(node_domain || left || right). The fold pads to 2^ceil(log2 N) with 32 zero bytes, 2 <= N <= 65536, and root = BLAKE3(root_domain || u32be(N) || top node). count_forgeries are leaf sets that must not fold to their anchored_root. A revealed row carries bytes and blinding, a hidden row its leaf; a verifier recomputes every revealed leaf and folds to original_root. table_hash = BLAKE3(table_domain || per row u32be(id) || u8(redacted) || u64be(offset) || u64be(length) || lp(label) || lp(value_hex)), where value_hex is the blinding (revealed) or leaf (hidden). signing_message = bundle_domain || lp(original_root_hex) || lp(format) || u32be(count) || lp(recipient_id) || table_hash. nullifier = BLAKE3(nullifier_domain || root || table_hash || lp(recipient_id)). lp is a u32be length prefix.",
   "domains": {
     "blind_context": "OLY:REDACT:BLIND:V1",
     "bundle": "OLY:REDACTION_BUNDLE:V4",
@@ -173,6 +195,7 @@
     "leaf": "OLY:REDACT:LEAF:V1",
     "node": "OLY:REDACT:NODE:V1",
     "nullifier": "OLY:REDACTION:NULLIFIER:V1",
+    "root": "OLY:REDACT:ROOT:V1",
     "table": "OLY:REDACTION:TABLE:V4"
   },
   "folds": [
@@ -183,7 +206,7 @@
         "42fa23c36cf7994bd2858a7b287cb4d8d64bab22b397a0309d1d94631984e04b"
       ],
       "n": 2,
-      "root": "ccb24d97dde90823522901f29e1751300453963b5b1223ed6b578dbcff8b2513"
+      "root": "dff2bd4c1f882867e2fa7d4ccaed765e28a24442435426805e00e4763b966132"
     },
     {
       "depth": 2,
@@ -193,7 +216,7 @@
         "eb7eb8e5ac85afe78a34723cda68ebf7d458fb64ba6eed881b29f9d145d60463"
       ],
       "n": 3,
-      "root": "f231a9b324d22548c258b94cbaddb57222f523295883ac3074a96412ed0c1789"
+      "root": "29260f505533c382b116469a38288813a2746916ed2543a4aeba87f58fc09262"
     },
     {
       "depth": 2,
@@ -204,7 +227,7 @@
         "65fb7096f00f58a7fd591d784fd6b7e8fd7da4285194b9c4741af13516c2e7bc"
       ],
       "n": 4,
-      "root": "503b269071458fde378a4270a32014b171e5a67c31b36905dabc0853b451b047"
+      "root": "e004759743ce88a55d5e6137677a6b8b5c32a120e1ab676b5cef5065ff96fe61"
     },
     {
       "depth": 3,
@@ -216,7 +239,7 @@
         "35cec5ad7102449eadbd837a3fa47d39a53b0cff7d9b4962b945d0582d9dda39"
       ],
       "n": 5,
-      "root": "e4ff4fb00a2f9e5b25919e3c6fcf6ab321528b204bbe1cd947082acf06a0bbe4"
+      "root": "eab8e69d69f1748e2260d85de9355338df1f8b5b3adcd3adb585ff135cd3f490"
     },
     {
       "depth": 3,
@@ -231,7 +254,7 @@
         "31bbe32ef575a4e143488890f8a1f362a8ab346c2f7cadb1bfd6498cdcb0b52b"
       ],
       "n": 8,
-      "root": "046aa35d1a30864b0b1ee304e04f2a02cd745034a972870c2ce3bb74ae246057"
+      "root": "c39557a558bd7d6e3a4a7967daa72f3972cfb35a69d196dae4615284a32ea628"
     },
     {
       "depth": 4,
@@ -247,7 +270,7 @@
         "138a5aaf566e92d0d3a9923de68d0d7d4aa971e9b44f557436356f4e73051509"
       ],
       "n": 9,
-      "root": "41993a2e5087d85233b018e116097262d66d9a71af05734424be3349beb557bb"
+      "root": "f1502fa5090d7a234b2d5112b044e9fd8d022f66ea4c8452820efad61c15eb8a"
     }
   ],
   "generator": "cargo run -p olympus-crypto --example gen_redaction_v4_vectors --features redaction-v4",
@@ -258,8 +281,8 @@
       "expect": "root_mismatch",
       "format": "text-line",
       "note": "tampered: segment 0 bytes changed after signing",
-      "nullifier": "2216e6e964e9c144fe4fec3f1b696b0444e60edabb1d690e6913b774e329cc65",
-      "original_root": "a5e052f9592e06d6232ccb6978ff2820c1a4cd6f50a23d63ba2da92a10d0a9dd",
+      "nullifier": "766b9ac0c64cb55baf41c6e6607c6f5375b47aea061ff8afd9ce5acf606b7b93",
+      "original_root": "13982ef51cdb9f3f01087185a7300daf63753b73be06ad4d845036803bdc0f42",
       "recipient_id": "12345",
       "segments": [
         {
@@ -306,15 +329,15 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000406135653035326639353932653036643632333263636236393738666632383230633161346364366635306132336436336261326461393261313064306139646400000009746578742d6c696e6500000005000000053132333435aca35b882130e601a29d97e435787aa1b6e7375636db84724298b708f181130a",
+      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403133393832656635316364623966336630313038373138356137333030646166363337353362373362653036616434643834353033363830336264633066343200000009746578742d6c696e6500000005000000053132333435aca35b882130e601a29d97e435787aa1b6e7375636db84724298b708f181130a",
       "table_hash": "aca35b882130e601a29d97e435787aa1b6e7375636db84724298b708f181130a"
     },
     {
       "expect": "root_mismatch",
       "format": "text-line",
       "note": "tampered: segment 2 blinding changed",
-      "nullifier": "2216e6e964e9c144fe4fec3f1b696b0444e60edabb1d690e6913b774e329cc65",
-      "original_root": "a5e052f9592e06d6232ccb6978ff2820c1a4cd6f50a23d63ba2da92a10d0a9dd",
+      "nullifier": "766b9ac0c64cb55baf41c6e6607c6f5375b47aea061ff8afd9ce5acf606b7b93",
+      "original_root": "13982ef51cdb9f3f01087185a7300daf63753b73be06ad4d845036803bdc0f42",
       "recipient_id": "12345",
       "segments": [
         {
@@ -361,7 +384,7 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000406135653035326639353932653036643632333263636236393738666632383230633161346364366635306132336436336261326461393261313064306139646400000009746578742d6c696e6500000005000000053132333435aca35b882130e601a29d97e435787aa1b6e7375636db84724298b708f181130a",
+      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403133393832656635316364623966336630313038373138356137333030646166363337353362373362653036616434643834353033363830336264633066343200000009746578742d6c696e6500000005000000053132333435aca35b882130e601a29d97e435787aa1b6e7375636db84724298b708f181130a",
       "table_hash": "aca35b882130e601a29d97e435787aa1b6e7375636db84724298b708f181130a"
     }
   ],

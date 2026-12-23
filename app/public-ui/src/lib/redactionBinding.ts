@@ -14,7 +14,8 @@
  *   - per-segment optional-field + canonical-form REJECTS (hard reject any
  *     non-canonical leaf_hex / blinding_hex / recipient_id / original_root),
  *   - per-format revealed-leaf reconstruction + the variable-depth BLAKE3 fold
- *     (pad 32 zero bytes to 2^ceil(log2 N)) == original_root,
+ *     (pad 32 zero bytes to 2^ceil(log2 N), then bind N over the top node
+ *     under `OLY:REDACT:ROOT:V1`) == original_root,
  *   - recompute table_hash + the signing payload, verify the issuer signature,
  *     recompute + check the nullifier.
  *
@@ -56,6 +57,7 @@ const V4_CONTENT_DOMAIN = "OLY:REDACT:CONTENT:V1";
 const V4_COMMIT_DOMAIN = "OLY:REDACT:COMMIT:V1";
 const V4_LEAF_DOMAIN = "OLY:REDACT:LEAF:V1";
 const V4_NODE_DOMAIN = "OLY:REDACT:NODE:V1";
+const V4_ROOT_DOMAIN = "OLY:REDACT:ROOT:V1";
 const BUNDLE_V4_PREFIX = "OLY:REDACTION_BUNDLE:V4";
 const TABLE_V4_PREFIX = "OLY:REDACTION:TABLE:V4";
 
@@ -82,6 +84,7 @@ export const DOMAIN_TAGS_V4 = {
   commit: V4_COMMIT_DOMAIN,
   leaf: V4_LEAF_DOMAIN,
   node: V4_NODE_DOMAIN,
+  root: V4_ROOT_DOMAIN,
   bundle: BUNDLE_V4_PREFIX,
   table: TABLE_V4_PREFIX,
   nullifier: NULLIFIER_V1_PREFIX,
@@ -247,7 +250,10 @@ export function v4RevealedLeaf(
   return blake3(concatBytes(ascii(V4_LEAF_DOMAIN), commitment));
 }
 
-/** V4 fold: pad to 2^ceil(log2 N) with 32 zero bytes, `BLAKE3(NODE || l || r)`. */
+/**
+ * V4 fold: pad to 2^ceil(log2 N) with 32 zero bytes, `BLAKE3(NODE || l || r)`,
+ * then `BLAKE3(ROOT || u32be(N) || top)`, so the root commits to the count.
+ */
 export function v4FoldRoot(leaves: Uint8Array[]): Uint8Array {
   const n = leaves.length;
   if (n < 2 || BigInt(n) > MAX_REDACTION_SEGMENTS) throw new Error("N out of [2, 2^16]: " + n);
@@ -262,7 +268,7 @@ export function v4FoldRoot(leaves: Uint8Array[]): Uint8Array {
     }
     level = next;
   }
-  return level[0];
+  return blake3(concatBytes(ascii(V4_ROOT_DOMAIN), u32be(n), level[0]));
 }
 
 /**

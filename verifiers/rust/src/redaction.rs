@@ -9,7 +9,8 @@
 //!   2. per-format revealed-leaf reconstruction (slice + the §3 `content_bytes`
 //!      rule per format),
 //!   3. the variable-depth fold (pad 32 zero bytes to `2^⌈log2 N⌉`, fold with
-//!      `OLY:REDACT:NODE:V1`) == `original_root`,
+//!      `OLY:REDACT:NODE:V1`, then bind `N` over the top node with
+//!      `OLY:REDACT:ROOT:V1`) == `original_root`,
 //!   4. recompute `table_hash` + the signing payload, verify the issuer
 //!      signature, recompute + check the `nullifier`,
 //!   plus the canonical-form REJECT rules (no reduction — a non-canonical
@@ -49,6 +50,7 @@ const V4_CONTENT_DOMAIN: &[u8] = b"OLY:REDACT:CONTENT:V1";
 const V4_COMMIT_DOMAIN: &[u8] = b"OLY:REDACT:COMMIT:V1";
 const V4_LEAF_DOMAIN: &[u8] = b"OLY:REDACT:LEAF:V1";
 const V4_NODE_DOMAIN: &[u8] = b"OLY:REDACT:NODE:V1";
+const V4_ROOT_DOMAIN: &[u8] = b"OLY:REDACT:ROOT:V1";
 const BUNDLE_V4_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V4";
 const TABLE_V4_PREFIX: &[u8] = b"OLY:REDACTION:TABLE:V4";
 
@@ -286,11 +288,15 @@ fn v4_revealed_leaf(segment_id: u32, content_bytes: &[u8], blinding: &[u8; 32]) 
 }
 
 /// V4 variable-depth fold: pad 32 zero bytes to `2^⌈log2 N⌉`, fold with
-/// `BLAKE3(NODE || left || right)`.
+/// `BLAKE3(NODE || left || right)`, then return
+/// `BLAKE3(ROOT || u32be(N) || top)`. Binding `N` is what stops a zero pad
+/// leaf posing as an extra hidden segment, or parent nodes posing as the
+/// leaves of a shallower tree (C1-P3-4).
 fn v4_fold(leaves: &[[u8; 32]]) -> Result<[u8; 32], RejectReason> {
     if leaves.len() < 2 {
         return Err(RejectReason("fold requires >= 2 leaves"));
     }
+    let n = u32::try_from(leaves.len()).map_err(|_| RejectReason("N out of [2, 2^16]"))?;
     let mut level = leaves.to_vec();
     level.resize(leaves.len().next_power_of_two(), [0u8; 32]);
     while level.len() > 1 {
@@ -306,7 +312,12 @@ fn v4_fold(leaves: &[[u8; 32]]) -> Result<[u8; 32], RejectReason> {
             })
             .collect();
     }
-    Ok(level[0])
+    Ok(*blake3::Hasher::new()
+        .update(V4_ROOT_DOMAIN)
+        .update(&n.to_be_bytes())
+        .update(&level[0])
+        .finalize()
+        .as_bytes())
 }
 
 /// `content_bytes` for a revealed leaf, per the ADR-0030 §3 per-format table.
@@ -2377,6 +2388,34 @@ mod tests {
         artifact[revealed.artifact_offset as usize] ^= 0x01;
         b.artifact_hex = Some(hex::encode(artifact));
         assert_eq!(verify(&c, &b, true), reject("fold != original_root"));
+    }
+
+    /// C1-P3-4 / V2-P3-2: a 3-segment document pads its fold with one zero
+    /// leaf, so before the fold root bound the segment count, an issuer could
+    /// append a fake "[REDACTED]" line whose leaf is that zero pad, sign
+    /// `segment_count = 4`, and the bundle verified under the real anchored
+    /// `original_root`, claiming a hidden segment the document never had.
+    #[test]
+    fn a_fake_redacted_line_cannot_ride_on_the_zero_pad() {
+        let (c, mut b) = text_bundle();
+        assert_eq!(b.segments.len(), 3, "the attack needs a non-power-of-two N");
+        let mut artifact = hex::decode(b.artifact_hex.as_deref().unwrap()).unwrap();
+        let offset = artifact.len() as u64;
+        artifact.extend_from_slice(REDACTION_TEXT_TOKEN);
+        b.artifact_hex = Some(hex::encode(artifact));
+        b.segments.push(Segment {
+            segment_id: 3,
+            redacted: true,
+            artifact_offset: offset,
+            artifact_length: REDACTION_TEXT_TOKEN.len() as u64,
+            label: None,
+            blinding_decimal: None,
+            blinding_hex: None,
+            leaf_hex: Some(hex::encode([0u8; 32])),
+        });
+        b.segment_count = 4;
+        resign(&mut b);
+        must_reject(&c, &b, "fake padded segment", "fold != original_root");
     }
 
     #[test]

@@ -16,6 +16,7 @@
 //! C        = BLAKE3("OLY:REDACT:COMMIT:V1" || lp(content) || lp(blinding))
 //! leaf     = BLAKE3("OLY:REDACT:LEAF:V1" || C)
 //! node     = BLAKE3("OLY:REDACT:NODE:V1" || left || right)
+//! root     = BLAKE3("OLY:REDACT:ROOT:V1" || u32be(N) || top)
 //! ```
 //!
 //! `segment_id` is the segment's `u32` id as four big-endian bytes, and
@@ -23,9 +24,14 @@
 //! four-byte big-endian length followed by `x` ([`crate::length_prefixed`]).
 //!
 //! The fold pads the `N` leaves to the next power of two with 32 zero bytes
-//! and folds pairs with the node hash, for `2 <= N <= 65,536`. A BLAKE3 leaf is
-//! never all zeros in practice, and the leaf and node domains are disjoint, so
-//! a leaf cannot stand in for a node.
+//! and folds pairs with the node hash, for `2 <= N <= 65,536`; `top` is the
+//! last node standing. The root then commits to `N` itself, because the pad
+//! and the tree shape alone do not: without it, three leaves fold to the same
+//! value as those three plus a zero "pad" leaf, and four redacted leaves fold
+//! to the same value as two "leaves" that are really their parent nodes. A
+//! verifier is handed redacted leaves as opaque hashes, so neither forgery is
+//! caught by the leaf and node domains; binding `N` into the root is what
+//! stops a bundle claiming a segment count other than the one anchored.
 //!
 //! Security (ADR-0048 *Redaction and credential commitments*): hiding rests on
 //! the blinding being pseudorandom, on custody of `blind_secret`, and on hidden
@@ -47,6 +53,8 @@ pub const REDACT_COMMIT_DOMAIN: &[u8] = b"OLY:REDACT:COMMIT:V1";
 pub const REDACT_LEAF_DOMAIN: &[u8] = b"OLY:REDACT:LEAF:V1";
 /// Fold node domain.
 pub const REDACT_NODE_DOMAIN: &[u8] = b"OLY:REDACT:NODE:V1";
+/// Fold root domain: binds the segment count over the top node.
+pub const REDACT_ROOT_DOMAIN: &[u8] = b"OLY:REDACT:ROOT:V1";
 /// Signed V4 bundle payload domain.
 pub const REDACTION_BUNDLE_V4_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V4";
 /// V4 segment-table digest domain.
@@ -152,8 +160,19 @@ pub fn tree_depth(n: usize) -> u8 {
     n.next_power_of_two().trailing_zeros() as u8
 }
 
+/// `BLAKE3("OLY:REDACT:ROOT:V1" || u32be(segment_count) || top)`: the fold
+/// root, committing to the segment count as well as the top node.
+pub fn root(segment_count: u32, top: &Hash32) -> Hash32 {
+    let mut h = blake3::Hasher::new();
+    h.update(REDACT_ROOT_DOMAIN);
+    h.update(&segment_count.to_be_bytes());
+    h.update(top);
+    *h.finalize().as_bytes()
+}
+
 /// The variable-depth fold: pad the `N` leaves (in ascending `segment_id`
-/// order) to `2^⌈log2 N⌉` with [`PAD_LEAF`] and fold pairs with [`node`].
+/// order) to `2^⌈log2 N⌉` with [`PAD_LEAF`], fold pairs with [`node`], and
+/// bind `N` over the top node with [`root`].
 pub fn fold_root(leaves: &[Hash32]) -> Result<Hash32, RedactionFoldError> {
     let n = leaves.len();
     if n < MIN_REDACTION_SEGMENTS {
@@ -174,7 +193,8 @@ pub fn fold_root(leaves: &[Hash32]) -> Result<Hash32, RedactionFoldError> {
     while level.len() > 1 {
         level = level.chunks(2).map(|p| node(&p[0], &p[1])).collect();
     }
-    Ok(level[0])
+    // `n <= MAX_REDACTION_SEGMENTS` (2^16), checked above, so it fits a u32.
+    Ok(root(n as u32, &level[0]))
 }
 
 /// One row of the V4 signed segment table. `value_hex` is the segment's
@@ -332,20 +352,66 @@ mod tests {
     #[test]
     fn fold_pads_with_zero_leaves_to_a_power_of_two() {
         let l = |b: u8| [b; 32];
-        assert_eq!(fold_root(&[l(1), l(2)]).unwrap(), node(&l(1), &l(2)));
+        assert_eq!(
+            fold_root(&[l(1), l(2)]).unwrap(),
+            root(2, &node(&l(1), &l(2)))
+        );
         assert_eq!(
             fold_root(&[l(1), l(2), l(3)]).unwrap(),
-            node(&node(&l(1), &l(2)), &node(&l(3), &PAD_LEAF))
+            root(3, &node(&node(&l(1), &l(2)), &node(&l(3), &PAD_LEAF)))
         );
         let four = [l(1), l(2), l(3), l(4)];
         assert_eq!(
             fold_root(&four).unwrap(),
-            node(&node(&l(1), &l(2)), &node(&l(3), &l(4)))
+            root(4, &node(&node(&l(1), &l(2)), &node(&l(3), &l(4))))
         );
         assert_eq!(tree_depth(2), 1);
         assert_eq!(tree_depth(3), 2);
         assert_eq!(tree_depth(1024), 10);
         assert_eq!(tree_depth(1025), 11);
+    }
+
+    #[test]
+    fn root_layout_is_domain_count_then_top_node() {
+        let top = [7u8; 32];
+        let mut want = REDACT_ROOT_DOMAIN.to_vec();
+        want.extend_from_slice(&5u32.to_be_bytes());
+        want.extend_from_slice(&top);
+        assert_eq!(root(5, &top), *blake3::hash(&want).as_bytes());
+    }
+
+    // C1-P3-4 / V2-P3-2: before the count was bound, each pair below folded
+    // to one root, so an issuer could sign a bundle under the anchored root
+    // that claimed a segment count other than the document's.
+    #[test]
+    fn a_zero_pad_leaf_cannot_pose_as_an_extra_hidden_segment() {
+        let leaves = [
+            leaf_for_segment(1, b"alpha", &[1; 32], &[2; 32]),
+            leaf_for_segment(2, b"beta", &[1; 32], &[2; 32]),
+            leaf_for_segment(3, b"gamma", &[1; 32], &[2; 32]),
+        ];
+        let anchored = fold_root(&leaves).unwrap();
+        let mut padded = leaves.to_vec();
+        padded.push(PAD_LEAF);
+        assert_ne!(
+            fold_root(&padded).unwrap(),
+            anchored,
+            "a 4th all-zero 'redacted' leaf reproduced the 3-segment root"
+        );
+    }
+
+    #[test]
+    fn parent_nodes_cannot_pose_as_a_shallower_all_redacted_tree() {
+        let leaves: Vec<Hash32> = (1..=4u32)
+            .map(|id| leaf_for_segment(id, &[id as u8; 8], &[1; 32], &[2; 32]))
+            .collect();
+        let anchored = fold_root(&leaves).unwrap();
+        let parents = [node(&leaves[0], &leaves[1]), node(&leaves[2], &leaves[3])];
+        assert_ne!(
+            fold_root(&parents).unwrap(),
+            anchored,
+            "two parent nodes posed as a 2-segment document under the 4-segment root"
+        );
     }
 
     #[test]
@@ -427,12 +493,13 @@ mod tests {
 
     #[test]
     fn domains_are_distinct() {
-        let all: [&[u8]; 8] = [
+        let all: [&[u8]; 9] = [
             REDACT_CONTENT_DOMAIN,
             REDACT_BLIND_CONTEXT.as_bytes(),
             REDACT_COMMIT_DOMAIN,
             REDACT_LEAF_DOMAIN,
             REDACT_NODE_DOMAIN,
+            REDACT_ROOT_DOMAIN,
             REDACTION_BUNDLE_V4_PREFIX,
             REDACTION_TABLE_V4_PREFIX,
             REDACTION_NULLIFIER_V1_PREFIX,

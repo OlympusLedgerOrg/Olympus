@@ -1169,8 +1169,9 @@ impl SegmentManifest {
 /// (ADR-0030 §1 shape, ADR-0048 step 7 hashes).
 ///
 /// Pads the `N` real leaves (already in ascending `segment_id` order) up to
-/// `2^⌈log2 N⌉` with 32 zero bytes and folds pairs with
-/// `BLAKE3("OLY:REDACT:NODE:V1" || left || right)`; see
+/// `2^⌈log2 N⌉` with 32 zero bytes, folds pairs with
+/// `BLAKE3("OLY:REDACT:NODE:V1" || left || right)`, and binds `N` over the top
+/// node with `BLAKE3("OLY:REDACT:ROOT:V1" || u32be(N) || top)`; see
 /// [`olympus_crypto::redaction_v4::fold_root`].
 ///
 /// Rejects `N < 2` ([`SegmentError::TooFewSegments`] → chunk fallback) and
@@ -1526,11 +1527,11 @@ mod tests {
 
     #[test]
     fn variable_depth_fold_n2_is_single_node() {
-        use olympus_crypto::redaction_v4::node;
+        use olympus_crypto::redaction_v4::{node, root};
         let leaves = [[5u8; 32], [6u8; 32]];
         assert_eq!(
             variable_depth_fold_root(&leaves).unwrap(),
-            node(&[5u8; 32], &[6u8; 32])
+            root(2, &node(&[5u8; 32], &[6u8; 32]))
         );
     }
 
@@ -1538,11 +1539,14 @@ mod tests {
     fn variable_depth_fold_pads_non_power_of_two_with_zero_bytes() {
         // N=3 → width 4, padded with one all-zero leaf; two node levels. Pins the
         // pad value (NOT the OLY:EMPTY-LEAF sentinel) and the fold shape.
-        use olympus_crypto::redaction_v4::node;
+        use olympus_crypto::redaction_v4::{node, root};
         let leaves = [[7u8; 32], [8u8; 32], [9u8; 32]];
         let l0 = node(&[7u8; 32], &[8u8; 32]);
         let l1 = node(&[9u8; 32], &[0u8; 32]);
-        assert_eq!(variable_depth_fold_root(&leaves).unwrap(), node(&l0, &l1));
+        assert_eq!(
+            variable_depth_fold_root(&leaves).unwrap(),
+            root(3, &node(&l0, &l1))
+        );
     }
 
     #[test]
@@ -1550,7 +1554,7 @@ mod tests {
         // N == 1024 is an exact power of two → depth 10, no padding. Pin the
         // result against an independent level-by-level recomputation of the same
         // fold over exactly the 1024 leaves.
-        use olympus_crypto::redaction_v4::node;
+        use olympus_crypto::redaction_v4::{node, root};
         let leaves: Vec<[u8; 32]> = (0..1024u32)
             .map(|i| {
                 let mut l = [0u8; 32];
@@ -1562,7 +1566,10 @@ mod tests {
         while level.len() > 1 {
             level = level.chunks(2).map(|p| node(&p[0], &p[1])).collect();
         }
-        assert_eq!(variable_depth_fold_root(&leaves).unwrap(), level[0]);
+        assert_eq!(
+            variable_depth_fold_root(&leaves).unwrap(),
+            root(1024, &level[0])
+        );
         assert_eq!(variable_geometry(1024), (10, 1024));
     }
 

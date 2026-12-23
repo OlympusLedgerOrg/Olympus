@@ -8,7 +8,9 @@
 //! Run: `cargo run -p olympus-crypto --example gen_redaction_v4_vectors --features redaction-v4`
 //!
 //! It pins segment openings (content, blinding, commitment, leaf), the
-//! variable-depth fold with its zero padding, and whole bundles with revealed
+//! variable-depth fold with its zero padding and count-bound root, the
+//! leaf sets that must not reproduce another count's root, and whole bundles
+//! with revealed
 //! and hidden segments down to the signed payload and nullifier. Inputs derive
 //! from fixed labels, so two runs write an identical file. The bundle
 //! signature is not pinned here: it belongs to the signing suite, not the
@@ -18,12 +20,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use olympus_crypto::redaction_v4::{
-    commitment, content_digest, derive_blinding, fold_root, leaf, leaf_for_segment,
+    commitment, content_digest, derive_blinding, fold_root, leaf, leaf_for_segment, node,
     redaction_nullifier, signing_message_v4, table_hash_v4, tree_depth, Hash32,
-    RedactionTableEntryV4, MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS,
+    RedactionTableEntryV4, MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS, PAD_LEAF,
     REDACTION_BUNDLE_V4_PREFIX, REDACTION_NULLIFIER_V1_PREFIX, REDACTION_TABLE_V4_PREFIX,
     REDACT_BLIND_CONTEXT, REDACT_COMMIT_DOMAIN, REDACT_CONTENT_DOMAIN, REDACT_LEAF_DOMAIN,
-    REDACT_NODE_DOMAIN,
+    REDACT_NODE_DOMAIN, REDACT_ROOT_DOMAIN,
 };
 use serde_json::{json, Value};
 
@@ -67,19 +69,55 @@ fn opening(segment_id: u32, body: &[u8]) -> Value {
 }
 
 fn fold_case(n: usize) -> Value {
-    let leaves: Vec<Hash32> = (0..n)
-        .map(|i| {
-            let mut l = [0u8; 32];
-            l.copy_from_slice(&bytes(&format!("fold-leaf-{i}"), 32));
-            l
-        })
-        .collect();
+    let leaves = fold_leaves(n);
     json!({
         "n": n,
         "depth": tree_depth(n),
         "leaves": leaves.iter().map(hex::encode).collect::<Vec<_>>(),
         "root": hex::encode(fold_root(&leaves).unwrap()),
     })
+}
+
+fn fold_leaves(n: usize) -> Vec<Hash32> {
+    (0..n)
+        .map(|i| {
+            let mut l = [0u8; 32];
+            l.copy_from_slice(&bytes(&format!("fold-leaf-{i}"), 32));
+            l
+        })
+        .collect()
+}
+
+/// C1-P3-4: leaf sets that folded to another segment count's root before the
+/// root bound the count. A verifier must not match them to `anchored_root`.
+fn count_forgeries() -> Vec<Value> {
+    let three = fold_leaves(3);
+    let mut padded = three.clone();
+    padded.push(PAD_LEAF);
+    let four = fold_leaves(4);
+    let parents = vec![node(&four[0], &four[1]), node(&four[2], &four[3])];
+    [
+        (
+            "a zero pad leaf posing as a 4th hidden segment of a 3-segment root",
+            three,
+            padded,
+        ),
+        (
+            "two parent nodes posing as a 2-segment document under a 4-segment root",
+            four,
+            parents,
+        ),
+    ]
+    .into_iter()
+    .map(|(note, genuine, forged)| {
+        json!({
+            "note": note,
+            "anchored_root": hex::encode(fold_root(&genuine).unwrap()),
+            "leaves": forged.iter().map(hex::encode).collect::<Vec<_>>(),
+            "expect": "root_mismatch",
+        })
+    })
+    .collect()
 }
 
 /// A five-segment document; `hidden` lists the segment positions to redact.
@@ -201,7 +239,8 @@ fn main() {
                         blinding = BLAKE3.keyed(BLAKE3.derive_key(blind_context, blind_secret), lp(content_hash) || lp(u32be(segment_id))); \
                         C = BLAKE3(commit_domain || lp(content) || lp(blinding)); leaf = BLAKE3(leaf_domain || C); \
                         node = BLAKE3(node_domain || left || right). The fold pads to 2^ceil(log2 N) with 32 zero bytes, \
-                        2 <= N <= 65536. A revealed row carries bytes and blinding, a hidden row its leaf; \
+                        2 <= N <= 65536, and root = BLAKE3(root_domain || u32be(N) || top node). \
+                        count_forgeries are leaf sets that must not fold to their anchored_root. A revealed row carries bytes and blinding, a hidden row its leaf; \
                         a verifier recomputes every revealed leaf and folds to original_root. \
                         table_hash = BLAKE3(table_domain || per row u32be(id) || u8(redacted) || u64be(offset) || u64be(length) || lp(label) || lp(value_hex)), \
                         where value_hex is the blinding (revealed) or leaf (hidden). \
@@ -214,6 +253,7 @@ fn main() {
             "commit": text(REDACT_COMMIT_DOMAIN),
             "leaf": text(REDACT_LEAF_DOMAIN),
             "node": text(REDACT_NODE_DOMAIN),
+            "root": text(REDACT_ROOT_DOMAIN),
             "table": text(REDACTION_TABLE_V4_PREFIX),
             "bundle": text(REDACTION_BUNDLE_V4_PREFIX),
             "nullifier": text(REDACTION_NULLIFIER_V1_PREFIX),
@@ -224,6 +264,7 @@ fn main() {
         "content_hash": hex::encode(CONTENT_HASH),
         "openings": openings,
         "folds": folds,
+        "count_forgeries": count_forgeries(),
         "bundles": [
             bundle("segments 1 and 3 hidden", &[1, 3]),
             bundle("every segment hidden", &[0, 1, 2, 3, 4]),
