@@ -161,3 +161,49 @@ async fn account_deletion_spends_the_login_budget() {
         StatusCode::TOO_MANY_REQUESTS
     );
 }
+
+/// A local process can pick any source address in 127.0.0.0/8, so a bucket per
+/// address would hand it a fresh allowance of password guesses each time.
+#[tokio::test]
+async fn changing_loopback_address_does_not_refill_the_login_budget() {
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use std::net::SocketAddr;
+    use tower::ServiceExt as _;
+
+    // No database: the limiter runs first, and an admitted request gets 503.
+    let mut state = crate::state::AppState::new(None);
+    state.reg_rate_limiter = std::sync::Arc::new(governor::RateLimiter::keyed(
+        governor::Quota::per_minute(std::num::NonZeroU32::new(3).expect("nonzero")),
+    ));
+    let app = super::router().with_state(state);
+    let mut statuses = Vec::new();
+    for source in [
+        "127.0.0.1:1001",
+        "127.0.0.2:1002",
+        "127.9.8.7:1003",
+        "127.0.0.3:1004",
+        "[::1]:1005",
+        "[::ffff:127.0.0.4]:1006",
+    ] {
+        let source: SocketAddr = source.parse().expect("source address");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/auth/login")
+            .header("content-type", "application/json")
+            .extension(ConnectInfo(source))
+            .body(Body::from(
+                r#"{"email":"a@example.com","password":"guess"}"#,
+            ))
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("response");
+        statuses.push(response.status());
+    }
+    let admitted = StatusCode::SERVICE_UNAVAILABLE;
+    let limited = StatusCode::TOO_MANY_REQUESTS;
+    assert_eq!(
+        statuses,
+        [admitted, admitted, admitted, limited, limited, limited]
+    );
+}
