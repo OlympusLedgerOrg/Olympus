@@ -902,6 +902,68 @@ async fn the_scheduler_activates_a_successor_mid_run_and_never_moves_back() {
 }
 
 #[tokio::test]
+async fn a_production_scheduler_refuses_a_local_only_snapshot_another_writer_activated() {
+    let _guard = TRUST_DB_LOCK.lock().await;
+    let (pool, _pg) = open_pool().await;
+    clean_slate(&pool).await;
+    let config = dev_config();
+
+    let genesis = genesis_file();
+    let g = stage_candidate(&pool, &genesis, now(), &config, false)
+        .await
+        .expect("stage genesis");
+    accept_candidate(&pool, g.candidate_id, now(), &config, false)
+        .await
+        .expect("accept genesis");
+    let Ok(TrustReconcileOutcome::ChainActive {
+        resolver: served1, ..
+    }) = reconcile_at_startup(&pool, &config, now(), false).await
+    else {
+        panic!("expected genesis Active after startup");
+    };
+
+    // A non-production writer accepts and activates a successor whose active
+    // role is governed by a local_only policy.
+    let rotation2 = rotation_file(1, g.next_snapshot_digest, |s| {
+        for policy in s.rotation_policies.values_mut() {
+            policy.profile = RotationPolicyProfile::LocalOnly;
+        }
+    });
+    let r2 = stage_candidate(&pool, &rotation2, now(), &config, false)
+        .await
+        .expect("stage local_only rotation 2");
+    accept_candidate(&pool, r2.candidate_id, now(), &config, false)
+        .await
+        .expect("accept local_only rotation 2");
+    activate_transition(&pool, r2.candidate_id, now(), &config, false)
+        .await
+        .expect("non-production writer activates rotation 2");
+
+    // A production node keeps serving genesis rather than adopt it.
+    let err = tick(&pool, &config, now(), true, Some(&served1))
+        .await
+        .expect_err("production adopted a local_only snapshot");
+    assert!(
+        matches!(
+            err,
+            TrustTransitionError::LocalOnlyPolicyInProduction {
+                role: "credential_authority"
+            }
+        ),
+        "expected LocalOnlyPolicyInProduction, got {err}"
+    );
+
+    // A non-production node adopts it.
+    let outcome = tick(&pool, &config, now(), false, Some(&served1))
+        .await
+        .expect("non-production pass");
+    assert!(
+        matches!(&outcome, TickOutcome::Advanced { resolver, .. } if resolver.snapshot_sequence() == 2),
+        "got {outcome:?}"
+    );
+}
+
+#[tokio::test]
 async fn continuous_max_age_fails_an_already_active_snapshot_at_reconciliation() {
     let _guard = TRUST_DB_LOCK.lock().await;
     let (pool, _pg) = open_pool().await;

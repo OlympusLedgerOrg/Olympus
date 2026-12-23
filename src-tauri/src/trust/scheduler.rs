@@ -20,9 +20,11 @@
 //! activated in the same database.
 //!
 //! **Failure handling.** If the chain stops verifying mid-run (a gap,
-//! equivocation, or authorization that no longer verifies), the task logs at
-//! `error` and keeps serving the snapshot it last verified; it never adopts
-//! the state that failed. Startup makes the same failure fatal in production,
+//! equivocation, or authorization that no longer verifies), or a production
+//! node finds a newer Active snapshot that another writer activated with an
+//! active role under a `local_only` policy, the task logs at `error` and
+//! keeps serving the snapshot it last verified; it never adopts the state
+//! that failed. Startup makes the same failure fatal in production,
 //! so the next restart fails closed. The served snapshot keeps its own
 //! fail-closed guard: once it is stale under the §4 bounds the resolver
 //! refuses every decision, and this task logs that once per stale snapshot.
@@ -39,7 +41,7 @@ use tokio::task::JoinHandle;
 use super::config::TrustFreshnessConfig;
 use super::reconcile::activate_due_successors;
 use super::resolver::SnapshotTrustResolver;
-use super::store::{load_accepted_chain, TrustTransitionError};
+use super::store::{load_accepted_chain, local_only_active_role, TrustTransitionError};
 
 /// How often the scheduler looks for a due successor. A successor becomes
 /// Active at most this long after its signed `activation_at`.
@@ -64,8 +66,9 @@ pub enum TickOutcome {
 /// One scheduler pass at decision time `now`, given the snapshot this process
 /// currently serves.
 ///
-/// Errors mean the accepted chain no longer verifies; the caller keeps the
-/// served snapshot. A result is [`TickOutcome::Advanced`] only when the
+/// Errors mean the accepted chain no longer verifies, or, in production, that
+/// its newer Active snapshot has an active role under a `local_only` policy;
+/// either way the caller keeps the served snapshot. A result is [`TickOutcome::Advanced`] only when the
 /// verified chain's Active sequence is greater than `served`'s, so the served
 /// snapshot never moves backwards.
 pub async fn tick(
@@ -83,6 +86,16 @@ pub async fn tick(
     let served_sequence = served.map(SnapshotTrustResolver::snapshot_sequence);
     if served_sequence.is_some_and(|sequence| active.snapshot.sequence <= sequence) {
         return Ok(TickOutcome::Unchanged);
+    }
+    // ADR-0041 §2: production refuses an Active snapshot whose active role is
+    // governed by a local_only policy. `activate_transition` checks this when
+    // this node activates, but a successor another writer activated under
+    // non-production rules reaches this point unchecked, as it would at
+    // startup, where reconciliation applies the same refusal.
+    if is_prod {
+        if let Some(role) = local_only_active_role(&active.snapshot) {
+            return Err(TrustTransitionError::LocalOnlyPolicyInProduction { role });
+        }
     }
     Ok(TickOutcome::Advanced {
         resolver: SnapshotTrustResolver::new(
