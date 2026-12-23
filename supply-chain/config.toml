@@ -2522,7 +2522,7 @@ version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.lzma-rust2]]
-version = "0.25.0"
+version = "0.26.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.mach2]]
@@ -5770,7 +5770,7 @@ version = "9.8.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.zip]]
-version = "9.9.0"
+version = "9.10.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zlib-rs]]
