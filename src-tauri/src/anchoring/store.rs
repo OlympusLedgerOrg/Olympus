@@ -363,8 +363,8 @@ pub async fn claim_pending_ots(pool: &PgPool, limit: i64) -> Result<Vec<PendingO
            FROM ready
           WHERE receipt.id = ready.id
          RETURNING receipt.id, receipt.target, receipt.receipt_blob,
-                   receipt.anchored_hash, receipt.ots_upgrade_lease_token,
-                   receipt.ots_upgrade_attempts",
+                   receipt.anchored_hash, receipt.ots_upgrade_lease_token AS lease_token,
+                   receipt.ots_upgrade_attempts AS upgrade_attempts",
     )
     .bind(limit)
     .fetch_all(pool)
@@ -424,8 +424,8 @@ pub async fn claim_upgraded_unverified(
            FROM ready
           WHERE receipt.id = ready.id
          RETURNING receipt.id, receipt.target, receipt.receipt_blob,
-                   receipt.anchored_hash, receipt.ots_upgrade_lease_token,
-                   receipt.ots_upgrade_attempts",
+                   receipt.anchored_hash, receipt.ots_upgrade_lease_token AS lease_token,
+                   receipt.ots_upgrade_attempts AS upgrade_attempts",
     )
     .bind(limit)
     .fetch_all(pool)
