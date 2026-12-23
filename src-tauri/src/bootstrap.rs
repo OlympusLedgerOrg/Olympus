@@ -605,6 +605,7 @@ async fn ensure_system_sbt(
     .fetch_all(pool)
     .await?;
     let own_public_key = pq_key.public_key_bytes();
+    let now_unix = crate::time_compat::unix_now();
     let exists = existing.iter().any(|row| {
         let Ok(policy) = crate::api::credentials::pq::policy_from_columns(
             row.quorum_threshold,
@@ -640,12 +641,40 @@ async fn ensure_system_sbt(
         else {
             return false;
         };
+        // Signed by this node's key, and accepted by the same check scope
+        // grants apply now: after an ADR-0041 genesis an SBT signed outside
+        // the key's trust-list window grants nothing, so it is not reused.
         olympus_crypto::sbt_pq::verify_sbt_issue(&own_public_key, &recomputed, &policy, &signed)
             .is_ok()
+            && crate::api::credentials::pq::verify_fresh_issue(
+                &row.commit_id,
+                issued_at_unix,
+                now_unix,
+                &policy,
+                row.issued_pq_signature
+                    .clone()
+                    .and_then(|raw| serde_json::from_value(raw).ok())
+                    .as_ref(),
+            )
     });
 
     if exists {
         tracing::info!("bootstrap: authority SBT already exists");
+        return Ok(());
+    }
+
+    // Mint only under a key the trust source lets issue now: an SBT signed
+    // by a key the Active snapshot does not list would grant no scopes.
+    let mint_key: olympus_crypto::sbt_pq::SbtPqPublicKey = own_public_key
+        .as_slice()
+        .try_into()
+        .map_err(|_| sqlx::Error::Protocol("SLH-DSA credential public key length".to_owned()))?;
+    if let Err(reason) = crate::api::credentials::pq::may_issue_with(&mint_key, now_unix) {
+        tracing::warn!(
+            "bootstrap: not minting the authority SBT ({reason}); the system account holds \
+             no authority scopes until the trust source grants this node's credential key \
+             credential_authority"
+        );
         return Ok(());
     }
 

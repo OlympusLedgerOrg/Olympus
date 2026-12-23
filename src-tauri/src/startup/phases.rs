@@ -172,6 +172,20 @@ pub(crate) async fn run_server_bringup(
     // the retained pin, whose path lives under the app data directory.
     crate::anchoring::provisioning::set_desktop_app_data_dir(app_data_dir.clone());
 
+    // ADR-0041 startup reconciliation (fatal in production, logged in dev),
+    // before bootstrap: once a genesis is accepted, the Active snapshot it
+    // publishes is the only credential trust source (step 6), and bootstrap
+    // verifies and signs revocation epochs and the system SBT under it.
+    // Without an accepted genesis this logs at info and the env pins stay in
+    // force. With one, a reconciliation failure is exit(2) in production and
+    // tracing::error! + env-pin fallback in dev. It reads only the database
+    // and the environment, nothing bootstrap creates.
+    let trust_resolver = if let Some(ref p) = pool {
+        reconcile_trust_chain_or_exit(p, crate::env::enforces_production_gates()).await
+    } else {
+        None
+    };
+
     // Bootstrap: ensure system user, API key, development seed (development
     // and test only) and SBT exist.
     let bootstrap_result = if let Some(ref p) = pool {
@@ -287,16 +301,7 @@ pub(crate) async fn run_server_bringup(
             });
         }
     }
-    // ADR-0041 startup reconciliation (fatal in production, logged in dev). No accepted trust genesis exists on any deployment
-    // until the genesis CLI lands (a later PR), so the expected path today
-    // is the NoAcceptedGenesis info log with the env-pinned trust list
-    // (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`) untouched. Once accepted state exists, the snapshot chain is
-    // authoritative: a reconciliation failure is exit(2) in production and
-    // tracing::error! + env-pin fallback in dev.
-    if let Some(ref pool) = app_state.pool {
-        app_state.trust_resolver =
-            reconcile_trust_chain_or_exit(pool, crate::env::enforces_production_gates()).await;
-    }
+    app_state.trust_resolver = trust_resolver;
 
     // Phase 3 PR-1: apply anchor pins and backfill own-checkpoint
     // frontiers before the anchor cron or gossip can run. A pins

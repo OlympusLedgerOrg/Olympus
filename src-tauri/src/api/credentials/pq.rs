@@ -719,6 +719,32 @@ pub(crate) fn trusted_public_key(key_id: &[u8; 32], at: i64) -> Option<SbtPqPubl
     trusted_key(config.source(), key_id, TrustRole::RevocationAuthority, at).ok()
 }
 
+/// `Ok` when this node may sign a new credential with `public_key` at
+/// `now_unix`: the trust source grants the key `CredentialAuthority` with the
+/// same fresh-acceptance check scope grants apply ([`verify_fresh_issue`]).
+/// Producers check this before signing, so a credential its own consumers
+/// would refuse (after genesis, a key the snapshot does not list) is never
+/// minted and acknowledged.
+pub(crate) fn may_issue_with(public_key: &SbtPqPublicKey, now_unix: i64) -> Result<(), String> {
+    may_issue_with_source(TrustConfig::load()?.source(), public_key, now_unix)
+}
+
+fn may_issue_with_source(
+    source: Source<'_>,
+    public_key: &SbtPqPublicKey,
+    now_unix: i64,
+) -> Result<(), String> {
+    trusted_entry_fresh(
+        source,
+        &sbt_pq::sbt_pq_key_id(public_key),
+        TrustRole::CredentialAuthority,
+        now_unix,
+        now_unix,
+    )
+    .map(|_| ())
+    .map_err(|e| format!("this node's credential key may not issue: {e}"))
+}
+
 /// Whether the issuer signature's key ID names a key trusted for
 /// `CredentialAuthority` at `issued_at_unix`. Trust only: the signature itself
 /// is checked by [`verify`].
@@ -853,6 +879,33 @@ fn federation_roster_with_source(
         .collect();
     roster.sort();
     roster.dedup();
+    Ok(roster)
+}
+
+/// The keys this node, answering a co-sign request, accepts on a quorum
+/// roster at `at`: the [`federation_roster`], plus its own key
+/// (`own_key`) before genesis. After genesis its own key is included only
+/// if the snapshot grants it `FederationAuthority`, so a node the trust list
+/// does not make a federation member never approves.
+#[cfg(feature = "federation")]
+pub(crate) fn cosign_responder_roster(
+    own_key: &SbtPqPublicKey,
+    at: i64,
+) -> Result<Vec<SbtPqPublicKey>, String> {
+    cosign_responder_roster_with_source(TrustConfig::load()?.source(), own_key, at)
+}
+
+#[cfg(any(feature = "federation", test))]
+fn cosign_responder_roster_with_source(
+    source: Source<'_>,
+    own_key: &SbtPqPublicKey,
+    at: i64,
+) -> Result<Vec<SbtPqPublicKey>, String> {
+    let mut roster = federation_roster_with_source(source, at)?;
+    if source.snapshot.is_none() && !roster.contains(own_key) {
+        roster.push(*own_key);
+        roster.sort();
+    }
     Ok(roster)
 }
 
@@ -1945,5 +1998,60 @@ mod tests {
             .snapshot
             .is_some_and(|active| Arc::ptr_eq(active, &resolver)));
         assert_eq!(after.source().pins, Some("{}"));
+    }
+
+    #[test]
+    fn issuing_needs_a_fresh_credential_authority_grant_for_the_signing_key() {
+        let (local, _, _) = fixture();
+        // Before genesis the local key issues.
+        may_issue_with_source(Source::pins(None), local, 60).unwrap();
+        // After genesis an unlisted local key does not ...
+        let unlisted = snapshot_resolver(&[([9; 64], &CREDENTIAL_ROLES, 0, 1_000)], 60);
+        let e = may_issue_with_source(after_genesis(None, &unlisted), local, 60).unwrap_err();
+        assert!(e.contains("may not issue"), "{e}");
+        // ... nor one listed for another role, or outside its window now.
+        let revoker =
+            snapshot_resolver(&[(*local, &[TrustRole::RevocationAuthority], 0, 1_000)], 60);
+        assert!(may_issue_with_source(after_genesis(None, &revoker), local, 60).is_err());
+        let closed = snapshot_resolver(&[(*local, &[TrustRole::CredentialAuthority], 0, 60)], 60);
+        assert!(may_issue_with_source(after_genesis(None, &closed), local, 60).is_err());
+        // Listed for the role with the window covering now: it issues.
+        let issuer =
+            snapshot_resolver(&[(*local, &[TrustRole::CredentialAuthority], 0, 1_000)], 60);
+        may_issue_with_source(after_genesis(None, &issuer), local, 60).unwrap();
+    }
+
+    #[test]
+    fn the_cosign_responder_counts_itself_only_if_the_snapshot_lists_it() {
+        let (local, _, _) = fixture();
+        let member = [9; 64];
+        let own = [8; 64];
+        // Before genesis the responder's own key is always on its roster,
+        // even unpinned.
+        let before = cosign_responder_roster_with_source(Source::pins(None), &own, 60).unwrap();
+        assert!(
+            before.contains(&own) && before.contains(local),
+            "{before:?}"
+        );
+        // After genesis it is not, unless the snapshot grants it the role.
+        let without =
+            snapshot_resolver(&[(member, &[TrustRole::FederationAuthority], 0, 1_000)], 60);
+        assert_eq!(
+            cosign_responder_roster_with_source(after_genesis(None, &without), &own, 60).unwrap(),
+            vec![member]
+        );
+        let with = snapshot_resolver(
+            &[
+                (member, &[TrustRole::FederationAuthority], 0, 1_000),
+                (own, &[TrustRole::FederationAuthority], 0, 1_000),
+            ],
+            60,
+        );
+        let mut expected = vec![member, own];
+        expected.sort();
+        assert_eq!(
+            cosign_responder_roster_with_source(after_genesis(None, &with), &own, 60).unwrap(),
+            expected
+        );
     }
 }
