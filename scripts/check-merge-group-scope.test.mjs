@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { load as loadYaml } from "js-yaml";
 import {
   collectQueue,
+  currentHeadApprovers,
   needsDeclaredScope,
   verifyGeneratedChain,
   prSnapshot,
@@ -140,6 +141,51 @@ test("PR snapshot refuses malformed or moved PR data and reflects scope or label
   assert.throws(() => prSnapshot({ ...detail, head: { sha: sha("e") } }, pr), /head moved/);
   assert.throws(() => prSnapshot({ ...detail, labels: null }, pr), /invalid PR labels/);
   assert.throws(() => prSnapshot({ ...detail, draft: true }, pr), /became draft/);
+});
+
+test("a later changes-requested or dismissed review withdraws an exact-head approval", () => {
+  const head = sha("d");
+  const review = (id, login, state, commit = head) => ({
+    id,
+    user: { login },
+    state,
+    commit_id: commit,
+  });
+  assert.deepEqual(
+    currentHeadApprovers(
+      [
+        review(1, "owner-a", "APPROVED"),
+        review(2, "owner-a", "CHANGES_REQUESTED"),
+        review(3, "owner-b", "APPROVED"),
+        review(4, "owner-b", "DISMISSED"),
+        review(5, "owner-c", "APPROVED"),
+        review(6, "owner-c", "COMMENTED"),
+        review(7, "owner-d", "CHANGES_REQUESTED"),
+        review(8, "owner-d", "APPROVED"),
+        review(9, "owner-e", "APPROVED", sha("e")),
+        review(10, "author", "APPROVED"),
+        review(11, "bad login", "APPROVED"),
+      ],
+      head,
+      "author",
+    ),
+    ["owner-c", "owner-d"],
+  );
+  // Order by review id, not by array position across pages.
+  assert.deepEqual(
+    currentHeadApprovers(
+      [review(2, "owner-a", "CHANGES_REQUESTED"), review(1, "owner-a", "APPROVED")],
+      head,
+      "author",
+    ),
+    [],
+  );
+  const scope = readFileSync(
+    new URL("../.github/workflows/pr-scope-drift.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(scope, /--paginate --slurp "repos\/\$REPO\/pulls\/\$PR_NUMBER\/reviews"/);
+  assert.match(scope, /group_by\(\.user\.login\) \| map\(max_by\(\.id\)\)/);
 });
 
 test("the generated prefix must have actual commit ancestry", () => {

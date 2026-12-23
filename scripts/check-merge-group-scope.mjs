@@ -180,23 +180,39 @@ export function prSnapshot(detail, pr) {
   };
 }
 
+const DECISIVE = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+
+/**
+ * Logins whose latest decisive review approves the exact head. A later
+ * CHANGES_REQUESTED or DISMISSED review withdraws an earlier approval;
+ * COMMENTED reviews are ignored. Mirrors dependabot-review-gate.yml.
+ */
+export function currentHeadApprovers(reviews, head, author) {
+  const latest = new Map();
+  for (const review of reviews) {
+    const login = review.user?.login;
+    if (!DECISIVE.has(review.state) || typeof login !== "string") continue;
+    const previous = latest.get(login);
+    if (!previous || review.id > previous.id) latest.set(login, review);
+  }
+  return [...latest.values()]
+    .filter(
+      (review) =>
+        review.state === "APPROVED" &&
+        review.commit_id === head &&
+        review.user.login !== author &&
+        LOGIN.test(review.user.login),
+    )
+    .map((review) => review.user.login)
+    .sort();
+}
+
 function readApprovingOwners(repository, pr, author) {
   const pages = gh(`repos/${repository}/pulls/${pr.number}/reviews`, "--paginate", "--slurp");
   assert.ok(Array.isArray(pages) && pages.every(Array.isArray), "incomplete reviews");
-  const owners = new Set();
-  for (const review of pages.flat()) {
-    const login = review.user?.login;
-    if (
-      review.state !== "APPROVED" ||
-      review.commit_id !== pr.headRefOid ||
-      login === author ||
-      !LOGIN.test(login ?? "")
-    )
-      continue;
-    const permission = gh(`repos/${repository}/collaborators/${login}/permission`).permission;
-    if (permission === "admin") owners.add(login);
-  }
-  return [...owners].sort();
+  return currentHeadApprovers(pages.flat(), pr.headRefOid, author).filter(
+    (login) => gh(`repos/${repository}/collaborators/${login}/permission`).permission === "admin",
+  );
 }
 
 function checkPr(repository, base, pr, checkers, dir) {
