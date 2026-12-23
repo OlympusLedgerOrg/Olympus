@@ -3,7 +3,8 @@
 
 /**
  * The shareable proof card: a picture of a verdict, never stronger than it.
- * It carries no link and no QR code, because there is no public verify page.
+ * It carries no link and no QR code: the verify page runs on the user's own
+ * machine, so nobody they send the picture to could open it.
  */
 import type { AnchorReceipt, MonitorProofResponse } from "./api";
 import { currentReceipts, parseUtc, receiptStage, type ReceiptStage } from "./nodeConsole";
