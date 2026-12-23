@@ -492,6 +492,7 @@ fn publish(
     // A fixed short name, so an output name near the filesystem's limit
     // still leaves room for it.
     let staging_dir = parent.join(format!(".olympus-trust.{}", hex::encode(suffix)));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut dir_builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
