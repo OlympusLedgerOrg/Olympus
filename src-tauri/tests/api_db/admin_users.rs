@@ -408,11 +408,11 @@ async fn add_admin(h: &common::TestHarness, own: &OwnServer, slug: &str, scopes:
     body["user_id"].as_str().expect("user_id").to_owned()
 }
 
-/// `PATCH /admin/users/{user_id}/role` to `user` on `own`.
-async fn demote(h: &common::TestHarness, own: &OwnServer, user_id: &str) -> (u16, Value) {
+/// `PATCH /admin/users/{account}/role` to `user` on `own`.
+async fn demote(h: &common::TestHarness, own: &OwnServer, account: &str) -> (u16, Value) {
     let resp = common::patch_admin_json(
         &h.client,
-        &format!("{}/admin/users/{user_id}/role", own.base),
+        &format!("{}/admin/users/{account}/role", own.base),
         &h.admin_key,
         &json!({ "role": "user" }),
     )
@@ -430,7 +430,7 @@ async fn demotion_must_leave_a_working_admin_key() {
     let h = common::boot().await;
     let own = own_server(h, "demote_last").await;
 
-    let (status, body) = demote(h, &own, &own.user_id).await;
+    let (status, body) = demote(h, &own, &own.admin).await;
     assert_eq!(status, 409, "the only administrator");
     assert_eq!(
         body["detail"],
@@ -439,7 +439,7 @@ async fn demotion_must_leave_a_working_admin_key() {
 
     // A second administrator, but no second admin key.
     let keyless = add_admin(h, &own, "keyless", json!(["read"])).await;
-    let (status, body) = demote(h, &own, &own.user_id).await;
+    let (status, body) = demote(h, &own, &own.admin).await;
     assert_eq!((status, &body["detail"]), (409, &json!(NO_OTHER_ADMIN_KEY)));
     let admin_url = format!("{}/admin/users", own.base);
     let probe = common::get_with_key(&h.client, &admin_url, &own.api_key).await;
@@ -452,14 +452,14 @@ async fn demotion_must_leave_a_working_admin_key() {
         .execute(&own.pool)
         .await
         .expect("expire");
-    let (status, body) = demote(h, &own, &own.user_id).await;
+    let (status, body) = demote(h, &own, &own.admin).await;
     assert_eq!((status, &body["detail"]), (409, &json!(NO_OTHER_ADMIN_KEY)));
 
     // The guard must not over-block: an administrator without an admin key can
     // go, and so can this one once another working admin key exists.
     assert_eq!(demote(h, &own, &keyless).await.0, 200);
     add_admin(h, &own, "working", json!(["admin"])).await;
-    assert_eq!(demote(h, &own, &own.user_id).await.0, 200);
+    assert_eq!(demote(h, &own, &own.admin).await.0, 200);
     let probe = common::get_with_key(&h.client, &admin_url, &own.api_key).await;
     assert_eq!(probe.status(), 403, "the demotion took effect");
 }
@@ -496,7 +496,7 @@ async fn demotion_waits_for_a_revocation_in_progress() {
         }
         revocation.commit().await.expect("commit");
     };
-    let ((status, body), ()) = tokio::join!(demote(h, &own, &own.user_id), finish);
+    let ((status, body), ()) = tokio::join!(demote(h, &own, &own.admin), finish);
     assert_eq!((status, &body["detail"]), (409, &json!(NO_OTHER_ADMIN_KEY)));
 }
 

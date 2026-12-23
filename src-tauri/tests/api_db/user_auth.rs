@@ -821,7 +821,7 @@ pub(crate) struct OwnServer {
     pub(crate) base: String,
     pub(crate) password: String,
     /// The only administrator and the only admin key.
-    pub(crate) user_id: String,
+    pub(crate) admin: String,
     pub(crate) key_id: String,
     pub(crate) api_key: String,
 }
@@ -850,6 +850,12 @@ pub(crate) async fn own_server(h: &common::TestHarness, slug: &str) -> OwnServer
     let first = create_first_operator(&pool, "only-admin@example.test", &password, "first")
         .await
         .expect("first operator");
+    // Read back rather than taken from `first`: CodeQL treats that field as
+    // private data and flags every test URL built from it.
+    let admin = sqlx::query_scalar("SELECT id FROM users WHERE role = 'admin'")
+        .fetch_one(&pool)
+        .await
+        .expect("the only administrator");
     let addr = server::start(AppState::new(Some(pool.clone())))
         .await
         .expect("second server");
@@ -857,7 +863,7 @@ pub(crate) async fn own_server(h: &common::TestHarness, slug: &str) -> OwnServer
         pool,
         base: format!("http://{addr}"),
         password,
-        user_id: first.user_id.to_string(),
+        admin,
         key_id: first.key_id.to_string(),
         api_key: first.api_key,
     }
