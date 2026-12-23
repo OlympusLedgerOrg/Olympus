@@ -39,8 +39,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use olympus_verifier::bitcoin_time::{TimeVerdict, TrustedHeaders, MAX_HEADERS_BYTES};
 use olympus_verifier::canonicalization::{self, CanonicalizationError};
 use olympus_verifier::checkpoint_bundle::{self, BundleError, BundleVerdict, WitnessOptions};
+use olympus_verifier::checkpoint_history::{self, Entry, Lookup, Position};
 use olympus_verifier::monitor_checkpoint::{monitor_hex, verify_monitor_checkpoint};
 use olympus_verifier::{record_evidence, revocation_epoch, slh_dsa};
 
@@ -126,6 +128,35 @@ enum Cmd {
         #[arg(long, requires = "anchor")]
         consistency_proof: Option<PathBuf>,
     },
+
+    /// Verify a local copy of the published checkpoint archive offline
+    /// (docs/checkpoint-history.md), and look one checkpoint up in it.
+    #[command(name = "verify-checkpoint-history")]
+    CheckpointHistory(CheckpointHistoryArgs),
+}
+
+#[derive(Parser)]
+struct CheckpointHistoryArgs {
+    /// The archive copy: the directory that holds `checkpoints/`.
+    #[arg(long)]
+    history: PathBuf,
+    /// The signer's SLH-DSA key, 128 lowercase hex, not from the archive.
+    #[arg(long)]
+    pq_public_key: String,
+    /// The checkpoint a shard's first entry must extend, as
+    /// <shard>:<size>:<root>. Without it, the shard's history starts there.
+    #[arg(long, value_parser = parse_position)]
+    start: Vec<Position>,
+    /// The checkpoint to look up, as <shard>:<size>:<root>.
+    #[arg(long, value_parser = parse_position)]
+    checkpoint: Option<Position>,
+    /// Bitcoin headers from a source you trust, never from the archive.
+    #[arg(long)]
+    btc_headers: Option<PathBuf>,
+}
+
+fn parse_position(text: &str) -> Result<Position, String> {
+    Position::parse(text).map_err(str::to_owned)
 }
 
 #[derive(Parser)]
@@ -231,6 +262,7 @@ fn main() -> ExitCode {
             document.as_deref(),
             checkpoint.as_deref(),
         ),
+        Cmd::CheckpointHistory(args) => run_checkpoint_history(&args),
         Cmd::MonitorCheckpoint {
             entry,
             pq_public_key,
@@ -265,6 +297,107 @@ fn main() -> ExitCode {
                     ExitCode::from(1)
                 }
             }
+        }
+    }
+}
+
+/// Exit codes: 0 the history holds and every question asked was answered yes,
+/// 1 something in it is wrong, 2 bad arguments, 3 the history holds but the
+/// checkpoint is not in it or its time could not be checked.
+fn run_checkpoint_history(args: &CheckpointHistoryArgs) -> ExitCode {
+    if monitor_hex::<{ slh_dsa::PUBLIC_KEY_LEN }>(&args.pq_public_key, "--pq-public-key").is_err() {
+        eprintln!("--pq-public-key must be 128 lowercase hexadecimal characters");
+        return ExitCode::from(2);
+    }
+    let headers = args.btc_headers.as_deref().map(|path| {
+        read_bounded_utf8(path, MAX_HEADERS_BYTES).and_then(|json| TrustedHeaders::parse(&json))
+    });
+    let headers = match headers.transpose() {
+        Ok(headers) => headers,
+        Err(reason) => {
+            eprintln!("--btc-headers: {reason}");
+            return ExitCode::from(2);
+        }
+    };
+    let entries =
+        match checkpoint_history::read_history(&args.history, &args.pq_public_key, &args.start) {
+            Ok(entries) => entries,
+            Err(reason) => {
+                println!("INVALID: {reason}");
+                return ExitCode::from(1);
+            }
+        };
+    let mut mismatch = false;
+    for entry in &entries {
+        println!("{}", describe(entry));
+        if let Some(headers) = &headers {
+            let verdict = headers.check(&entry.bitcoin);
+            println!("  time: {}", describe_time(&verdict));
+            mismatch |= matches!(verdict, TimeVerdict::Mismatch(_));
+        }
+    }
+    if mismatch {
+        println!("INVALID: a receipt does not match the Bitcoin headers you gave");
+        return ExitCode::from(1);
+    }
+    println!("HISTORY VALID: {} entries", entries.len());
+    let Some(wanted) = &args.checkpoint else {
+        return ExitCode::SUCCESS;
+    };
+    match checkpoint_history::find(&entries, wanted) {
+        Lookup::Conflict(entry) => {
+            println!(
+                "CONFLICT: entry {} has another root at this size",
+                entry.sequence
+            );
+            ExitCode::from(1)
+        }
+        Lookup::NotPublished => {
+            println!("NOT PUBLISHED: this history does not hold the checkpoint");
+            ExitCode::from(3)
+        }
+        Lookup::Published(entry) => {
+            println!("PUBLISHED: entry {}", entry.sequence);
+            match headers.map(|headers| headers.check(&entry.bitcoin)) {
+                None => ExitCode::SUCCESS,
+                Some(TimeVerdict::Verified(block)) => {
+                    println!(
+                        "TIME VERIFIED: {}",
+                        describe_time(&TimeVerdict::Verified(block))
+                    );
+                    ExitCode::SUCCESS
+                }
+                Some(verdict) => {
+                    println!("TIME UNCHECKED: {}", describe_time(&verdict));
+                    ExitCode::from(3)
+                }
+            }
+        }
+    }
+}
+
+fn describe(entry: &Entry) -> String {
+    format!(
+        "entry {}: shard {} size {} root {} (signed at Unix time {}, by the signer's own clock)",
+        entry.sequence,
+        entry.position.shard,
+        entry.position.size,
+        hex::encode(entry.position.root),
+        entry.signed_at_unix
+    )
+}
+
+fn describe_time(verdict: &TimeVerdict) -> String {
+    match verdict {
+        TimeVerdict::Verified(block) => format!(
+            "existed when Bitcoin block {} was mined, about Unix time {}",
+            block.height, block.time
+        ),
+        TimeVerdict::NotCovered(heights) => {
+            format!("your headers hold none of the blocks it names: {heights:?}")
+        }
+        TimeVerdict::Mismatch(height) => {
+            format!("does not match your header for Bitcoin block {height}")
         }
     }
 }

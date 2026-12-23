@@ -152,6 +152,7 @@ A: See [../SECURITY.md](../SECURITY.md) for coordinated disclosure.
 | [threat-model.md](threat-model.md)                 | Auditors, security         | 20 min | Adversaries and mitigations                                  |
 | [governance.md](governance.md)                     | Contributors, maintainers  | 10 min | Decision-making and roles                                    |
 | [court-evidence.md](court-evidence.md)             | Lawyers, judges, experts   | 30 min | Verification for litigation                                  |
+| [checkpoint-history.md](checkpoint-history.md)     | Verifier authors           | 10 min | Published checkpoints and Bitcoin time, checked offline      |
 | [federation.md](federation.md)                     | Operators                  | 20 min | Multi-node setup on Tor                                      |
 | [sbt-deployment.md](sbt-deployment.md)             | Operators                  | 15 min | Credential issuance                                          |
 | [key-rotation.md](key-rotation.md)                 | Operators                  | 15 min | Rotating signing keys and secrets                            |
