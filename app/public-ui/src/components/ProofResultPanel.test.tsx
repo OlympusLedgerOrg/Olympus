@@ -78,20 +78,36 @@ afterEach(() => {
 describe("<ProofResultPanel>", () => {
   it("renders the verified verdict with the server's VERIFIED status", () => {
     render(<ProofResultPanel verdict={makeVerdict()} />);
-    // The "BOOT_ART // GODMODE_BUILD" kicker tags the panel.
-    expect(screen.getByText(/BOOT_ART/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /matches the record committed May 28, 2026/ }),
+    ).toBeInTheDocument();
+    // VALID is never shown without the checkpoint it rests on.
+    expect(screen.getByText("VALID").parentElement).toHaveTextContent(
+      "VALID anchored to checkpoint root-bb",
+    );
     expect(screen.getByText("SERVER_STATUS")).toBeInTheDocument();
     expect(screen.getByText("VERIFIED")).toBeInTheDocument();
   });
 
-  it("renders the unknown verdict as NOT_IN_LEDGER, distinct from pending", () => {
-    render(<ProofResultPanel verdict={makeVerdict({ verdict: "unknown" })} />);
-    expect(screen.getByText(/NOT_IN_LEDGER/)).toBeInTheDocument();
+  it("draws a match with no named checkpoint as unanchored, not as a pass", () => {
+    const { container } = render(
+      <ProofResultPanel verdict={makeVerdict({ raw: { ...BASE_RAW, snapshot_root: null } })} />,
+    );
+    expect(screen.queryByText("VALID")).not.toBeInTheDocument();
+    expect(screen.getByText("UNANCHORED").parentElement).toHaveTextContent("no checkpoint named");
+    expect(container.querySelector('[data-verdict="granted"]')).toBeNull();
   });
 
-  it("renders the failed verdict path with the PROOF_FAILED badge", () => {
+  it("renders the unknown verdict as NOT FOUND, distinct from pending", () => {
+    render(<ProofResultPanel verdict={makeVerdict({ verdict: "unknown" })} />);
+    expect(screen.getByText("NOT FOUND")).toBeInTheDocument();
+  });
+
+  it("renders the failed verdict path as INVALID with its reason", () => {
     render(<ProofResultPanel verdict={makeVerdict({ verdict: "failed" })} />);
-    expect(screen.getByText("PROOF_FAILED")).toBeInTheDocument();
+    expect(screen.getByText("INVALID", { selector: "strong" }).parentElement).toHaveTextContent(
+      "evidence contradicts its checkpoint",
+    );
   });
 
   it("renders the core proof fields from verdict.raw", () => {
@@ -127,7 +143,7 @@ describe("<ProofResultPanel>", () => {
 
   it("shows INVALID for a failed verdict and UNKNOWN otherwise", () => {
     const { unmount } = render(<ProofResultPanel verdict={makeVerdict({ verdict: "failed" })} />);
-    expect(screen.getByText("INVALID")).toBeInTheDocument();
+    expect(screen.getByText("INVALID", { selector: ".proof-merkle-badge" })).toBeInTheDocument();
     unmount();
     render(<ProofResultPanel verdict={makeVerdict({ verdict: "unknown" })} />);
     expect(screen.getByText("UNKNOWN")).toBeInTheDocument();
@@ -231,10 +247,15 @@ describe("<ProofResultPanel>", () => {
     expect(await screen.findByText(/network timeout/)).toBeInTheDocument();
   });
 
-  it("renders the pending verdict as COMMITTED_PENDING_CHECKPOINT", () => {
-    render(<ProofResultPanel verdict={makeVerdict({ verdict: "pending" })} />);
-    expect(screen.getByText(/COMMITTED_PENDING_CHECKPOINT/)).toBeInTheDocument();
-    expect(screen.getByText(/COMMITTED_AWAITING_CHECKPOINT/)).toBeInTheDocument();
+  it("renders the pending verdict as unsigned, never as valid", () => {
+    render(
+      <ProofResultPanel
+        verdict={makeVerdict({ verdict: "pending", raw: { ...BASE_RAW, status: "pending" } })}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: /recorded, but not signed yet/ })).toBeVisible();
+    expect(screen.getByText(/no signed checkpoint covers it yet/)).toBeInTheDocument();
+    expect(screen.queryByText("VALID")).not.toBeInTheDocument();
   });
 
   it("renders checkpointing-disabled pending loudly with no cadence promise", () => {
@@ -251,8 +272,9 @@ describe("<ProofResultPanel>", () => {
         })}
       />,
     );
-    expect(screen.getByText(/CHECKPOINT PRODUCTION DISABLED/)).toBeInTheDocument();
-    expect(screen.getByText(/CHECKPOINTING_DISABLED/)).toBeInTheDocument();
+    expect(screen.getByText(/This node is not producing checkpoints/)).toHaveTextContent(
+      "no key provisioned",
+    );
     expect(screen.queryByText(/Next checkpoint attempt/)).not.toBeInTheDocument();
   });
 

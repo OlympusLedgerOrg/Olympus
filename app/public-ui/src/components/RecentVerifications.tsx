@@ -1,13 +1,25 @@
 import { useEffect, useState } from "react";
 import { clearRecentVerifications, getRecentVerifications } from "../lib/storage";
-import type { RecentVerificationEntry, Verdict } from "../lib/types";
+import type { RecentVerificationEntry } from "../lib/types";
+import { shortRoot } from "../lib/verdictCopy";
 
-const verdictColor: Record<Verdict, string> = {
-  pending: "var(--warn)",
-  verified: "#00FF41",
-  failed: "#ff0055",
-  unknown: "#f59e0b",
-};
+const SHOWN = 6;
+
+/** A stored verdict is what was said then. VALID needs the anchor it was said under. */
+function chip(entry: RecentVerificationEntry): { word: string; tone: string; basis: string } {
+  switch (entry.verdict) {
+    case "verified":
+      return entry.anchor
+        ? { word: "VALID", tone: "ok", basis: `checkpoint ${shortRoot(entry.anchor)}` }
+        : { word: "CHECK AGAIN", tone: "neutral", basis: "checkpoint not saved" };
+    case "failed":
+      return { word: "INVALID", tone: "err", basis: "failed its check" };
+    case "pending":
+      return { word: "UNANCHORED", tone: "warn", basis: "no signed checkpoint then" };
+    default:
+      return { word: "NOT FOUND", tone: "neutral", basis: "not in this ledger then" };
+  }
+}
 
 interface RecentVerificationsProps {
   onSelect?: (entry: RecentVerificationEntry) => void;
@@ -36,27 +48,12 @@ export default function RecentVerifications({ onSelect }: RecentVerificationsPro
     };
   }, []);
 
+  const failed = entries.filter((e) => e.verdict === "failed").length;
+
   return (
-    <div className="side-panel">
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          borderBottom: "1px solid rgba(0,255,65,0.15)",
-          paddingBottom: "0.5rem",
-          marginBottom: "0.75rem",
-        }}
-      >
-        <div
-          style={{
-            fontSize: "0.58rem",
-            opacity: 0.5,
-            letterSpacing: "0.12em",
-          }}
-        >
-          RECENT_LOGS
-        </div>
+    <section className="side-panel recent-panel" aria-label="Recent activity">
+      <header>
+        <h2>Recent activity</h2>
         {entries.length > 0 && (
           <button
             type="button"
@@ -69,55 +66,49 @@ export default function RecentVerifications({ onSelect }: RecentVerificationsPro
             CLEAR
           </button>
         )}
-      </div>
+      </header>
 
       {entries.length === 0 ? (
-        <div className="empty-state">
-          <div className="empty-state-mark">EMPTY</div>
-          <div>No verification logs in this browser.</div>
-        </div>
+        <p className="recent-empty">No checks saved on this device yet.</p>
       ) : (
-        entries.map((entry) => (
-          <button
-            key={entry.hash + entry.timestamp}
-            type="button"
-            className="recent-row"
-            onClick={() => onSelect?.(entry)}
-          >
-            <span
-              style={{
-                color: verdictColor[entry.verdict],
-                flexShrink: 0,
-                fontSize: "0.58rem",
-              }}
-            >
-              [{entry.verdict.toUpperCase()}]
-            </span>
-            <span
-              style={{
-                color: "rgba(0,255,65,0.68)",
-                fontFamily: "var(--font-terminal)",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-                flex: 1,
-                textAlign: "left",
-              }}
-            >
-              {entry.hash.slice(0, 18)}...
-            </span>
-            <span
-              style={{
-                color: "rgba(0,255,65,0.34)",
-                flexShrink: 0,
-                fontSize: "0.56rem",
-              }}
-            >
-              {relativeTime(entry.timestamp)}
-            </span>
-          </button>
-        ))
+        <>
+          {entries.slice(0, SHOWN).map((entry) => {
+            const { word, tone, basis } = chip(entry);
+            return (
+              <button
+                key={entry.hash + entry.timestamp}
+                type="button"
+                className="recent-row"
+                onClick={() => onSelect?.(entry)}
+              >
+                <span className="recent-what">
+                  <code>{shortRoot(entry.hash)}</code>
+                  <small>
+                    {relativeTime(entry.timestamp)} · {basis}
+                  </small>
+                </span>
+                <span className="ods-pill" data-tone={tone}>
+                  {word}
+                </span>
+              </button>
+            );
+          })}
+          <dl className="recent-totals">
+            <div>
+              <dt>Saved checks</dt>
+              <dd>{entries.length}</dd>
+            </div>
+            <div>
+              <dt>Failed</dt>
+              <dd>{failed}</dd>
+            </div>
+            <div>
+              <dt>Last check</dt>
+              <dd>{relativeTime(entries[0].timestamp)}</dd>
+            </div>
+          </dl>
+        </>
       )}
-    </div>
+    </section>
   );
 }

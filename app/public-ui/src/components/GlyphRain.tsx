@@ -160,10 +160,12 @@ const GlyphRain: FC<GlyphRainProps> = ({ active = true }) => {
         opacity: active ? 0.22 : 0,
         transition: "opacity 1.4s",
         zIndex: 0,
-        maskImage:
+        // Margins only: nothing falls behind the 1100px reading column.
+        maskImage: [
           "linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)",
-        WebkitMaskImage:
-          "linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)",
+          "linear-gradient(to right, black calc(50% - 620px), transparent calc(50% - 550px), transparent calc(50% + 550px), black calc(50% + 620px))",
+        ].join(", "),
+        maskComposite: "intersect",
       }}
     />
   );

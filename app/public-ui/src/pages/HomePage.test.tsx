@@ -122,23 +122,11 @@ vi.mock("../hooks/useWasmStatus", () => ({
 }));
 
 // Mock heavy / animated children so the test isolates the page itself.
-vi.mock("../components/TiltContainer", () => ({
-  default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}));
 vi.mock("../components/FileHasher", () => ({
   default: () => <div data-testid="file-hasher-mock" />,
 }));
 vi.mock("../components/RecentVerifications", () => ({
   default: () => <div data-testid="recent-verifications-mock" />,
-}));
-vi.mock("../components/CommandDeck", () => ({
-  default: ({ activeTab, onSelect }: { activeTab: string; onSelect: (t: string) => void }) => (
-    <div
-      data-testid="command-deck-mock"
-      data-active={activeTab}
-      onClick={() => onSelect("audit")}
-    />
-  ),
 }));
 
 import { getPublicStats } from "../lib/api";
@@ -178,7 +166,7 @@ afterEach(() => {
 });
 
 describe("<HomePage>", () => {
-  it("renders the VERIFY_TRUTH hero, stat cards, and default HASH_LOOKUP tab", async () => {
+  it("opens on the plain-words headline and the verify workspace", async () => {
     mockedGetPublicStats.mockResolvedValue({
       nodes: 3,
       shards: 4,
@@ -188,10 +176,11 @@ describe("<HomePage>", () => {
       uptime_seconds: 3600,
     });
     renderHome();
-    expect(screen.getByText(/VERIFY_TRUTH/)).toBeInTheDocument();
-    // tab list — four role=tab buttons (hash / audit / redaction / redact)
-    expect(screen.getAllByRole("tab")).toHaveLength(4);
-    // Default tab pre-selected is HASH_LOOKUP — HashTab's "BLAKE3 content hash" label renders
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+      "Drop a file. Prove it existed. Prove it was not changed.",
+    );
+    expect(screen.getByRole("region", { name: "Verify a file or hash" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Create a redaction/ })).toBeInTheDocument();
     expect(screen.getByLabelText(/BLAKE3 content hash/i)).toBeInTheDocument();
     await waitFor(() => expect(mockedGetPublicStats).toHaveBeenCalled());
   });
@@ -216,7 +205,7 @@ describe("<HomePage>", () => {
     await waitFor(() => expect(screen.getByText(/API_OFFLINE/)).toBeInTheDocument());
   });
 
-  it("clicking the AUDIT_PROOF tab swaps the panel content + plays a blip", async () => {
+  it("clicking the path evidence card swaps the panel content + plays a blip", async () => {
     mockedGetPublicStats.mockResolvedValue({
       nodes: 0,
       shards: 0,
@@ -226,14 +215,14 @@ describe("<HomePage>", () => {
       uptime_seconds: 0,
     });
     renderHome();
-    await userEvent.click(screen.getByRole("tab", { name: /AUDIT_PROOF/i }));
+    await userEvent.click(screen.getByRole("button", { name: /Audit path evidence/ }));
     // AuditProofTab's drop region renders
     expect(screen.getByRole("region", { name: /Drop proof evidence/i })).toBeInTheDocument();
     expect(mockedPlayGlitchSound).toHaveBeenCalledWith("blip");
     expect(auditHook.reset).toHaveBeenCalled();
   });
 
-  it("clicking the REDACTION tab swaps to the redaction panel", async () => {
+  it("clicking the redaction audit card swaps to the redaction panel", async () => {
     mockedGetPublicStats.mockResolvedValue({
       nodes: 0,
       shards: 0,
@@ -243,7 +232,7 @@ describe("<HomePage>", () => {
       uptime_seconds: 0,
     });
     renderHome();
-    await userEvent.click(screen.getByRole("tab", { name: /REDACTION/i }));
+    await userEvent.click(screen.getByRole("button", { name: /Audit a redaction/ }));
     // The audit drop region disappears, replaced by RedactionTab's content
     expect(screen.queryByRole("region", { name: /Drop proof evidence/i })).not.toBeInTheDocument();
   });
@@ -273,18 +262,5 @@ describe("<HomePage>", () => {
     expect(auditHook.reset).toHaveBeenCalled();
     expect(redactionHook.reset).toHaveBeenCalled();
     expect(redactCreateHook.reset).toHaveBeenCalled();
-  });
-
-  it("shows the READY_FOR_INPUT panel when no verdictResult is set", async () => {
-    mockedGetPublicStats.mockResolvedValue({
-      nodes: 0,
-      shards: 0,
-      proofs: 0,
-      sbts_issued: 0,
-      uptime: "0s",
-      uptime_seconds: 0,
-    });
-    renderHome();
-    expect(screen.getByText(/READY_FOR_INPUT/)).toBeInTheDocument();
   });
 });
