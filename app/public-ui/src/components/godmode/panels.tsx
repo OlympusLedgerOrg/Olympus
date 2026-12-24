@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
+import type { AnchorReceipt } from "../../lib/api";
 import {
   MAX_SHARDS,
+  OTS_SLOW_MS,
   current,
   currentReceipts,
   parseUtc,
@@ -12,8 +15,8 @@ import {
   trustListGrantsNoKey,
   type ConsoleSnapshot,
 } from "../../lib/nodeConsole";
-import { RECEIPT_LABEL, bestReceipt, type Tone } from "./evidence";
-import { age, bytes, count, shortHash } from "./format";
+import { RECEIPT_LABEL, bestReceipt, oldestPending, strongest, type Tone } from "./evidence";
+import { age, bytes, count, elapsed, plural, shortHash } from "./format";
 import { Facts, Panel, Reading } from "./Panel";
 
 interface Props {
@@ -21,7 +24,8 @@ interface Props {
   now: number;
 }
 
-const RECENT_RECEIPTS = 6;
+/** Checkpoints drawn in full; every receipt read is listed under "View details". */
+const RECENT_CHECKPOINTS = 2;
 const KIND: Record<string, string> = {
   ots: "OpenTimestamps",
   rfc3161: "RFC 3161",
@@ -38,11 +42,76 @@ const Hash = ({ hex }: { hex: string }) => <code title={hex}>{shortHash(hex)}</c
 
 const host = (target: string) => (URL.canParse(target) ? new URL(target).host : target);
 
+/** The only shard, as a card beside the evidence path. Also stands in before the list is read. */
+export function ShardPanel({ snapshot, now }: Props) {
+  const feed = snapshot.shards;
+  const only = "data" in feed ? feed.data.at(0) : undefined;
+  return (
+    <Panel
+      title="Shard"
+      size="side"
+      action={
+        only && (
+          <span data-old={feed.state === "stale" || undefined}>
+            <Pill tone={only.active ? "ok" : "neutral"}>{only.active ? "Open" : "Closed"}</Pill>
+          </span>
+        )
+      }
+    >
+      <Reading feed={feed} now={now}>
+        {() =>
+          only ? (
+            <>
+              <p className="gm-shard">{only.shard_id}</p>
+              {only.label && <p className="gm-note">{only.label}</p>}
+            </>
+          ) : (
+            <p className="gm-note">No shard is registered.</p>
+          )
+        }
+      </Reading>
+      {only && <ShardCheckpoint snapshot={snapshot} now={now} shardId={only.shard_id} />}
+    </Panel>
+  );
+}
+
+function ShardCheckpoint({ snapshot, now, shardId }: Props & { shardId: string }) {
+  const receipts = current(snapshot.anchors);
+  return (
+    <Reading feed={snapshot.checkpoints[shardId] ?? { state: "loading" }} now={now}>
+      {(tip) => {
+        if (!tip) return <p className="gm-note">No signed checkpoint yet</p>;
+        const stage = receipts && bestReceipt(tip, currentReceipts(receipts));
+        return (
+          <Facts
+            rows={[
+              ["Records signed", count(Number(tip.size))],
+              ["Newest checkpoint", `Signed ${age(Number(tip.signedAtUnix) * 1000, now)}`],
+              ["Snapshot root", <Hash hex={tip.snapshotRoot} />],
+              [
+                "Timestamp",
+                stage === undefined ? (
+                  "Unknown"
+                ) : stage === null ? (
+                  "No receipt found"
+                ) : (
+                  <Pill tone={RECEIPT_LABEL[stage].tone}>{RECEIPT_LABEL[stage].label}</Pill>
+                ),
+              ],
+            ]}
+          />
+        );
+      }}
+    </Reading>
+  );
+}
+
+/** Every shard as a table row, for a node with more than one. */
 export function ShardsPanel({ snapshot, now }: Props) {
   const receipts = current(snapshot.anchors);
   const newest = receipts && currentReceipts(receipts);
   return (
-    <Panel title="Shards" wide>
+    <Panel title="Shards" size="full">
       <Reading feed={snapshot.shards} now={now}>
         {(shards) => (
           <div className="gm-scroll" tabIndex={0} role="region" aria-label="Shard table">
@@ -123,39 +192,150 @@ export function ShardsPanel({ snapshot, now }: Props) {
   );
 }
 
-export function TimestampsPanel({ snapshot, now }: Props) {
+/** Receipts for one checkpoint, strongest claim first in the heading pill. */
+function CheckpointReceipts({ snapshot, now, receipts }: Props & { receipts: AnchorReceipt[] }) {
+  const id = receipts[0].checkpoint_id;
+  // Only a shard's newest checkpoint is read, so an older one has no root to show.
+  const tip = Object.values(snapshot.checkpoints)
+    .map((feed) => ("data" in feed ? feed.data : null))
+    .find((c) => c && c.checkpointId === id);
+  // Bitcoin status when a calendar holds a receipt; the other services never reach Bitcoin.
+  const calendars = receipts.filter((r) => r.anchor_kind === "ots");
+  const { label, tone } = RECEIPT_LABEL[strongest(calendars.length > 0 ? calendars : receipts)];
   return (
-    <Panel title="Timestamps">
-      <Reading feed={snapshot.anchors} now={now}>
-        {(rows) => {
-          const receipts = currentReceipts(rows);
-          if (receipts.length === 0) {
-            return (
+    <li>
+      <div className="gm-checkpoint">
+        <div>
+          <strong>{tip ? "Checkpoint" : "Earlier checkpoint"}</strong>
+          <small>
+            {tip ? (
+              <>
+                {tip.shardId} · Signed {age(Number(tip.signedAtUnix) * 1000, now)} · Snapshot{" "}
+                <Hash hex={tip.snapshotRoot} />
+              </>
+            ) : (
+              <>
+                Anchored hash <Hash hex={receipts[0].anchored_hash} />
+              </>
+            )}
+          </small>
+        </div>
+        <Pill tone={tone}>{label}</Pill>
+      </div>
+      <ul className="gm-services" aria-label="Timestamp services">
+        {receipts.map((r) => (
+          <li key={r.id} data-tone={RECEIPT_LABEL[receiptStage(r)].tone}>
+            <span>{host(r.target)}</span>
+            <small>
+              {age(parseUtc(r.submitted_at), now)} · {RECEIPT_LABEL[receiptStage(r)].label}
+            </small>
+          </li>
+        ))}
+      </ul>
+    </li>
+  );
+}
+
+/** How long the slowest Bitcoin timestamp has waited, against the point where it is a warning. */
+function PendingWait({ since, now }: { since: number; now: number }) {
+  const waited = Math.max(0, now - since);
+  const over = waited - OTS_SLOW_MS;
+  const scale = Math.max(waited, OTS_SLOW_MS);
+  const percent = (ms: number) => `${((ms / scale) * 100).toFixed(1)}%`;
+  return (
+    <div className="gm-wait" data-tone={over > 0 ? "warn" : "ok"}>
+      <p>
+        <span>{over > 0 ? "Overdue" : "Waiting for Bitcoin"}</span>
+        <strong>
+          {over > 0
+            ? `${elapsed(waited)}, ${elapsed(over)} past the 24 h mark`
+            : `${elapsed(waited)} of 24 h`}
+        </strong>
+      </p>
+      <div className="gm-wait-bar" aria-hidden="true">
+        <span style={{ width: percent(Math.min(waited, OTS_SLOW_MS)) }} />
+        {over > 0 && <span className="gm-wait-over" style={{ width: percent(over) }} />}
+      </div>
+      <p className="gm-note">Calendars usually confirm within hours.</p>
+    </div>
+  );
+}
+
+export function TimestampsPanel({ snapshot, now }: Props) {
+  const feed = snapshot.anchors;
+  const receipts = "data" in feed ? currentReceipts(feed.data) : [];
+  const byCheckpoint = new Map<string, AnchorReceipt[]>();
+  for (const r of receipts) {
+    const id = r.checkpoint_id ?? r.anchored_hash;
+    byCheckpoint.set(id, [...(byCheckpoint.get(id) ?? []), r]);
+  }
+  const groups = [...byCheckpoint.values()];
+  const services = new Set(receipts.map((r) => r.target)).size;
+  const pending = oldestPending(receipts);
+  return (
+    <Panel title="Timestamps" size="middle">
+      <Reading feed={feed} now={now}>
+        {() =>
+          receipts.length === 0 ? (
+            <p className="gm-note">
+              No receipts. Set <code>OLYMPUS_ANCHOR_*</code> to submit checkpoints to a timestamp
+              service.
+            </p>
+          ) : (
+            <>
               <p className="gm-note">
-                No receipts. Set <code>OLYMPUS_ANCHOR_*</code> to submit checkpoints to a timestamp
-                service.
+                {plural(groups.length, "checkpoint")} · {plural(services, "service")}
               </p>
-            );
-          }
-          return (
-            <ul className="gm-list">
-              {receipts.slice(0, RECENT_RECEIPTS).map((r) => {
-                const { label, tone } = RECEIPT_LABEL[receiptStage(r)];
-                return (
-                  <li key={r.id}>
-                    <div>
-                      <strong>{KIND[r.anchor_kind] ?? r.anchor_kind}</strong>
-                      <small>
-                        {host(r.target)}, {age(parseUtc(r.submitted_at), now)}
-                      </small>
-                    </div>
-                    <Pill tone={tone}>{label}</Pill>
-                  </li>
-                );
-              })}
-            </ul>
-          );
-        }}
+              <ul className="gm-groups">
+                {groups.slice(0, RECENT_CHECKPOINTS).map((group) => (
+                  <CheckpointReceipts
+                    key={group[0].id}
+                    snapshot={snapshot}
+                    now={now}
+                    receipts={group}
+                  />
+                ))}
+              </ul>
+              {pending !== null && <PendingWait since={pending} now={now} />}
+              <details className="gm-more-details">
+                <summary>View details</summary>
+                <div
+                  className="gm-scroll"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Timestamp receipts"
+                >
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Service</th>
+                        <th scope="col">Submitted</th>
+                        <th scope="col">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {receipts.map((r) => {
+                        const { label, tone } = RECEIPT_LABEL[receiptStage(r)];
+                        return (
+                          <tr key={r.id}>
+                            <th scope="row">
+                              {KIND[r.anchor_kind] ?? r.anchor_kind}
+                              <small>{host(r.target)}</small>
+                            </th>
+                            <td>{age(parseUtc(r.submitted_at), now)}</td>
+                            <td>
+                              <Pill tone={tone}>{label}</Pill>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            </>
+          )
+        }
       </Reading>
     </Panel>
   );
@@ -171,6 +351,20 @@ function keySource(source: string): { label: string; tone: Tone } {
   if (source === "trust_list") return { label: "Trust list", tone: "ok" };
   return { label: "Not pinned", tone: "warn" };
 }
+
+const KeyRow = ({ name, id, children }: { name: string; id?: string; children: ReactNode }) => (
+  <li>
+    <div>
+      <span>{name}</span>
+      {id && (
+        <small>
+          <Hash hex={id} />
+        </small>
+      )}
+    </div>
+    {children}
+  </li>
+);
 
 export function KeysPanel({ snapshot, now }: Props) {
   return (
@@ -188,28 +382,26 @@ export function KeysPanel({ snapshot, now }: Props) {
       ) : (
         <Reading feed={snapshot.authorities} now={now}>
           {({ entries }) => (
-            <Facts
-              rows={entries.map((k) => {
+            <ul className="gm-list">
+              {entries.map((k) => {
                 const { label, tone } = keySource(k.source);
-                return [
-                  `Checkpoint key ${shortHash(k.keyIdHex)}`,
-                  <Pill tone={tone}>{label}</Pill>,
-                ];
+                return (
+                  <KeyRow key={k.keyIdHex} name="Checkpoint key" id={k.keyIdHex}>
+                    <Pill tone={tone}>{label}</Pill>
+                  </KeyRow>
+                );
               })}
-            />
+            </ul>
           )}
         </Reading>
       )}
       <Reading feed={snapshot.redaction} now={now}>
         {({ slhDsa }) => (
-          <Facts
-            rows={[
-              [
-                slhDsa ? `Redaction key ${shortHash(slhDsa.keyIdHex)}` : "Redaction key",
-                slhDsa ? <Pill tone="ok">Loaded</Pill> : <Pill tone="warn">Not loaded</Pill>,
-              ],
-            ]}
-          />
+          <ul className="gm-list">
+            <KeyRow name="Redaction key" id={slhDsa?.keyIdHex}>
+              {slhDsa ? <Pill tone="ok">Loaded</Pill> : <Pill tone="warn">Not loaded</Pill>}
+            </KeyRow>
+          </ul>
         )}
       </Reading>
       <p className="gm-note">
@@ -241,7 +433,7 @@ export function StoragePanel({ snapshot, now }: Props) {
 
 export function FederationPanel({ snapshot, now }: Props) {
   return (
-    <Panel title="Federation">
+    <Panel title="Federation" size="half">
       <Reading feed={snapshot.federation} now={now}>
         {(f) => (
           <Facts
@@ -293,7 +485,7 @@ export function FederationPanel({ snapshot, now }: Props) {
 export function AccessPanel({ snapshot, now }: Props) {
   const sbts = snapshot.pulses.at(-1)?.sbtsIssued;
   return (
-    <Panel title="Access">
+    <Panel title="Access" size="half">
       <Reading feed={snapshot.accounts} now={now}>
         {({ accounts, admins }) => (
           <Facts

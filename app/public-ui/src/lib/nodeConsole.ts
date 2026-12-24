@@ -52,7 +52,8 @@ export const PULSE_INTERVAL_MS = 10_000;
 export const PULSE_LIMIT = 90;
 /** A heartbeat older than this no longer describes the node. */
 export const PULSE_STALE_MS = 3 * PULSE_INTERVAL_MS;
-const OTS_SLOW_MS = 24 * 3_600_000;
+/** An OpenTimestamps receipt still pending after this raises a warning. */
+export const OTS_SLOW_MS = 24 * 3_600_000;
 
 export const isRefusal = (e: unknown): e is ApiError =>
   e instanceof ApiError && (e.status === 401 || e.status === 403);

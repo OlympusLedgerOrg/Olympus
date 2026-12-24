@@ -4,6 +4,7 @@
 /** The operator console. Renders a snapshot; performs no request and no action. */
 import type { ReactNode } from "react";
 import {
+  PULSE_LIMIT,
   deriveAttention,
   deriveOverall,
   deriveUptime,
@@ -12,14 +13,16 @@ import {
   type Overall,
   type Severity,
 } from "../../lib/nodeConsole";
-import { deriveStages, type Tone } from "./evidence";
-import { age, count, dateTime, duration } from "./format";
+import { deriveProgress, deriveStages, deriveSummary, type Tone } from "./evidence";
+import { age, count, dateTime, duration, millis, plural, shortHash } from "./format";
 import Heartbeat from "./Heartbeat";
 import { Panel } from "./Panel";
+import { probeStats } from "./probes";
 import {
   AccessPanel,
   FederationPanel,
   KeysPanel,
+  ShardPanel,
   ShardsPanel,
   StoragePanel,
   TimestampsPanel,
@@ -32,16 +35,37 @@ const OVERALL: Record<Overall, { label: string; tone: Tone }> = {
   critical: { label: "Critical", tone: "err" },
   unknown: { label: "Status unknown", tone: "neutral" },
 };
+const ATTENTION_ID = "gm-attention";
 const SEVERITY: Record<Severity, { label: string; tone: Tone }> = {
   critical: { label: "Critical", tone: "err" },
   warning: { label: "Warning", tone: "warn" },
   info: { label: "Info", tone: "info" },
 };
-const ATTENTION_ID = "gm-attention";
 
-const plural = (n: number, one: string) => `${count(n)} ${n === 1 ? one : `${one}s`}`;
+/** One headline figure. A missing or old reading says so in place of the figure's note. */
+function Stat({
+  title,
+  figure,
+  note,
+  old = false,
+  className,
+}: {
+  title: string;
+  figure: ReactNode;
+  note?: string;
+  old?: boolean;
+  className?: string;
+}) {
+  return (
+    <div className={className} data-old={old || undefined}>
+      <h2>{title}</h2>
+      <p className="gm-figure">{figure}</p>
+      {note && <p className="gm-note">{note}</p>}
+    </div>
+  );
+}
 
-function UptimeFigure({ snapshot, now }: { snapshot: ConsoleSnapshot; now: number }) {
+function UptimeStat({ snapshot, now }: { snapshot: ConsoleSnapshot; now: number }) {
   const uptime = deriveUptime(snapshot.pulses, now);
   const [figure, note] =
     uptime.state === "live"
@@ -50,11 +74,61 @@ function UptimeFigure({ snapshot, now }: { snapshot: ConsoleSnapshot; now: numbe
         ? ["No signal", `Uptime was last reported ${age(uptime.lastSeenAt, now)}`]
         : ["Unknown", "The server has not reported its uptime"];
   return (
-    <div className="gm-uptime" data-state={uptime.state}>
-      <h2>Node uptime</h2>
-      <p className="gm-figure">{figure}</p>
-      <p className="gm-note">{note}</p>
-    </div>
+    <Stat
+      title="Node uptime"
+      figure={figure}
+      note={note}
+      old={uptime.state !== "live"}
+      className="gm-uptime"
+    />
+  );
+}
+
+function HealthStats({ snapshot, now }: { snapshot: ConsoleSnapshot; now: number }) {
+  const { pulses, smt } = snapshot;
+  const probes = probeStats(pulses);
+  const tree = "data" in smt ? smt.data : null;
+  const treeNote = smt.state === "stale" ? `Last read ${age(smt.at, now)}` : null;
+  const unread = smt.state === "loading" ? "Reading…" : "Not read";
+  return (
+    <section className="gm-stats" aria-label="Node health">
+      <UptimeStat snapshot={snapshot} now={now} />
+      <Stat
+        title="Probes"
+        figure={
+          pulses.length > 0
+            ? `${count(probes.healthy)} / ${count(pulses.length)} healthy`
+            : "None yet"
+        }
+        note={
+          probes.times
+            ? `median ${millis(probes.times.median)} · slowest ${millis(probes.times.slowest)}`
+            : undefined
+        }
+      />
+      <Stat
+        title="Records"
+        figure={tree ? count(tree.leaf_count) : unread}
+        note={treeNote ?? (tree ? `Stored nodes ${count(tree.node_count)}` : undefined)}
+        old={smt.state === "stale"}
+      />
+      <Stat
+        title="Global root"
+        figure={
+          tree ? (
+            tree.root_hex ? (
+              <code title={tree.root_hex}>{shortHash(tree.root_hex)}</code>
+            ) : (
+              "Empty tree"
+            )
+          ) : (
+            unread
+          )
+        }
+        note={treeNote ?? undefined}
+        old={smt.state === "stale"}
+      />
+    </section>
   );
 }
 
@@ -95,9 +169,39 @@ function Finding({ item, full }: { item: Attention; full: boolean }) {
   );
 }
 
+/** The most severe finding when none is critical. */
+function Banner({ item, rest, note }: { item: Attention; rest: number; note: string | null }) {
+  const { label, tone } = SEVERITY[item.severity];
+  return (
+    <div className="gm-banner" data-tone={tone}>
+      <span className="gm-banner-icon" aria-hidden="true" />
+      <div className="gm-banner-text">
+        <p className="gm-kicker">
+          {label}
+          {rest > 0 && (
+            <>
+              {" · "}
+              <a href={`#${ATTENTION_ID}`}>{plural(rest, "more finding")} under Attention</a>
+            </>
+          )}
+        </p>
+        <strong>{item.title}</strong>
+        <p>{item.detail}</p>
+        {item.action && (
+          <p className="gm-next">
+            <span>Next:</span> {item.action}
+          </p>
+        )}
+      </div>
+      {note && <p className="gm-banner-note">{note}</p>}
+    </div>
+  );
+}
+
 /**
- * Above the uptime chart: critical findings in full, then one line for the
- * rest. With nothing to report it is a single line, not an empty card.
+ * Above the readings: critical findings in full, then one line for the rest.
+ * With none critical, the most severe finding is the banner. With nothing to
+ * report it is a single line, not an empty card.
  */
 function Alerts({
   critical,
@@ -129,6 +233,13 @@ function Alerts({
       </section>
     );
   }
+  if (critical.length === 0) {
+    return (
+      <section className="gm-alerts" aria-label="Alerts">
+        <Banner item={others[0]} rest={others.length - 1} note={note} />
+      </section>
+    );
+  }
   const warnings = others.filter((a) => a.severity === "warning").length;
   const notes = others.length - warnings;
   const rest = [
@@ -137,18 +248,15 @@ function Alerts({
   ].filter(Boolean);
   return (
     <section className="gm-alerts" aria-label="Alerts">
-      {critical.length > 0 && (
-        <ul className="gm-critical">
-          {critical.map((a) => (
-            <Finding key={a.id} item={a} full />
-          ))}
-        </ul>
-      )}
+      <ul className="gm-critical">
+        {critical.map((a) => (
+          <Finding key={a.id} item={a} full />
+        ))}
+      </ul>
       {rest.length > 0 && (
         <p className="gm-more" data-tone={warnings > 0 ? "warn" : "info"}>
           <span>
-            {critical.length > 0 ? "Also " : ""}
-            {rest.join(" and ")}.{" "}
+            Also {rest.join(" and ")}.{" "}
             <a href={`#${ATTENTION_ID}`}>
               {others.length === 1 ? "See it" : "See them"} under Attention.
             </a>
@@ -177,16 +285,25 @@ export default function GodmodeConsole({
     snapshot.federation.state === "missing" && snapshot.federation.kind === "absent"
       ? "Federation is not in this build, so it was not checked."
       : null;
+  // Without a critical finding the first of the others is the banner, so it is not repeated.
+  const listed = critical.length > 0 ? others : others.slice(1);
+  const manyShards = "data" in snapshot.shards && snapshot.shards.data.length > 1;
+  const progress = deriveProgress(snapshot, now);
+  const summary = deriveSummary(snapshot);
   const props = { snapshot, now };
   return (
     <div className="gm">
       <header className="gm-head">
-        <div>
+        <div className="gm-title">
           <h1>
             GODMODE <span>{"// OPERATOR"}</span>
           </h1>
           <p>Live view of this node. Read only: nothing here changes the ledger, keys or peers.</p>
+          <p className="gm-summary" data-tone={summary.tone}>
+            {summary.ledger} {summary.bitcoin && <span>{summary.bitcoin}</span>}
+          </p>
         </div>
+        <HealthStats {...props} />
         <div className="gm-actions">
           <p role="status" className="gm-overall" data-tone={overall.tone}>
             {overall.label}
@@ -197,50 +314,59 @@ export default function GodmodeConsole({
 
       <Alerts critical={critical} others={others} overall={overallState} note={federationNote} />
 
-      <section className="gm-panel gm-hero" aria-label="Node health">
-        <UptimeFigure {...props} />
-        <Heartbeat pulses={snapshot.pulses} />
-      </section>
-
-      {others.length > 0 && (
-        <Panel title="Attention" wide id={ATTENTION_ID}>
+      {listed.length > 0 && (
+        <Panel title="Attention" size="full" id={ATTENTION_ID}>
           <ul className="gm-list gm-findings">
-            {others.map((a) => (
+            {listed.map((a) => (
               <Finding key={a.id} item={a} full={false} />
             ))}
           </ul>
-          {federationNote && <p className="gm-note">{federationNote}</p>}
+          {critical.length > 0 && federationNote && <p className="gm-note">{federationNote}</p>}
         </Panel>
       )}
 
-      <Panel title="From record to public evidence" wide>
-        <p className="gm-note">
+      <Panel title="From record to public evidence" size={manyShards ? "full" : "main"}>
+        <p className="gm-note gm-lede">
           Four separate stages. Each one is checked on its own: a signed checkpoint is not a
           timestamp, and a timestamp receipt is not an archive accepting the entry.
         </p>
         <ol className="gm-stages">
           {deriveStages(snapshot).map((stage, i) => (
-            <li key={stage.title} data-tone={stage.tone}>
-              <h3>
-                <span className="gm-step" aria-hidden="true">
-                  {i + 1}
+            <li key={stage.title}>
+              <div className="gm-stage" data-tone={stage.tone}>
+                <h3>
+                  <span className="gm-step" aria-hidden="true">
+                    {i + 1}
+                  </span>
+                  {stage.title}
+                </h3>
+                <p className="gm-meaning">{stage.meaning}</p>
+                <span className="ods-pill" data-tone={stage.tone}>
+                  {stage.label}
                 </span>
-                {stage.title}
-              </h3>
-              <p className="gm-meaning">{stage.meaning}</p>
-              <span className="ods-pill" data-tone={stage.tone}>
-                {stage.label}
-              </span>
-              <p>{stage.note}</p>
+                <p>{stage.note}</p>
+              </div>
+              {/* The rail marks the stage's state; its length measures nothing. */}
+              <div className="gm-progress" data-tone={progress[i].tone}>
+                <span className="gm-rail" aria-hidden="true" />
+                <span>{progress[i].label}</span>
+                <strong>{progress[i].value}</strong>
+                <span className="gm-progress-status">{progress[i].status}</span>
+              </div>
             </li>
           ))}
         </ol>
       </Panel>
 
-      <ShardsPanel {...props} />
+      {manyShards ? <ShardsPanel {...props} /> : <ShardPanel {...props} />}
+      <Panel title={`Response time, last ${PULSE_LIMIT.toString()} probes`} size="chart">
+        <Heartbeat pulses={snapshot.pulses} />
+      </Panel>
       <TimestampsPanel {...props} />
-      <KeysPanel {...props} />
-      <StoragePanel {...props} />
+      <div className="gm-side">
+        <KeysPanel {...props} />
+        <StoragePanel {...props} />
+      </div>
       <FederationPanel {...props} />
       <AccessPanel {...props} />
     </div>

@@ -10,7 +10,7 @@ import {
   type Feed,
 } from "../../lib/nodeConsole";
 
-export type Scenario = "healthy" | "pending" | "attention" | "offline";
+export type Scenario = "healthy" | "pending" | "slow" | "attention" | "offline";
 
 const HOUR = 3_600_000;
 const hex = (seed: string) => seed.repeat(64).slice(0, 64);
@@ -169,6 +169,38 @@ export function buildScenario(scenario: Scenario, now: number): ConsoleSnapshot 
         anchors: ready([]),
         authorities: key("local"),
         accounts: ready({ accounts: 1, admins: 1 }),
+        federation: absent,
+        peers: absent,
+      };
+    case "slow":
+      return {
+        ...healthy,
+        pulses: pulses(now, 150_018),
+        smt: ready({
+          node_count: 73,
+          leaf_count: 1,
+          deep_nodes: 0,
+          max_depth: 72,
+          nodes_bytes: 49_152,
+          leaves_bytes: 16_384,
+          total_bytes: 65_536,
+          root_hex: hex("1ba6b5c4"),
+        }),
+        shards: ready([shard("files", "Default shard")]),
+        checkpoints: { files: ready(checkpoint("files", 1, now - 50 * HOUR)) },
+        anchors: ready([
+          ...["one", "two", "three"].map((n, i) =>
+            receipt(
+              `${(i + 1).toString()}a`,
+              "files",
+              "ots",
+              `https://calendar-${n}.example`,
+              now - 28 * HOUR,
+              "pending",
+            ),
+          ),
+          receipt("4d", "files", "rfc3161", "https://tsa.example/tsr", now - 28 * HOUR),
+        ]),
         federation: absent,
         peers: absent,
       };

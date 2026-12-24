@@ -15,7 +15,7 @@ if (root) {
       <SkinProvider>
         <main
           className="ods-page"
-          style={{ padding: "1.5rem max(1.25rem, calc(50% - 550px)) 4rem" }}
+          style={{ padding: "1.5rem max(1.25rem, calc(50% - 55rem)) 4rem" }}
         >
           <SkinSelector />
           <OperatorPreview />

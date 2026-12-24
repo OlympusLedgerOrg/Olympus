@@ -6,42 +6,54 @@
   --gm-line: 1px solid var(--border-1);
   /* Supporting text: timestamps, notes, chart labels. */
   --gm-muted: var(--fg-2);
+  --gm-radius: var(--radius-lg);
+  --gm-gap: 1.25rem;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 1rem;
-  font-size: 0.8rem;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  gap: var(--gm-gap);
+  color: var(--fg-1);
+  font-family: var(--font-body-public);
+  font-size: 0.86rem;
 }
 .gm > * {
-  grid-column: span 2;
-}
-/* Five small panels: three, then two. */
-.gm > :nth-last-child(-n + 2) {
-  grid-column: span 3;
-}
-.gm > .gm-head,
-.gm > .gm-alerts,
-.gm > .gm-hero,
-.gm > [data-wide] {
   grid-column: 1 / -1;
 }
-.gm h1,
-.gm h2,
-.gm h3,
-.gm p,
-.gm ul,
-.gm ol,
-.gm dl,
-.gm dd {
+.gm > [data-size="main"] {
+  grid-column: span 16;
+}
+.gm > [data-size="side"],
+.gm > .gm-side {
+  grid-column: span 4;
+}
+.gm > [data-size="chart"] {
+  grid-column: span 7;
+}
+.gm > [data-size="middle"] {
+  grid-column: span 9;
+}
+.gm > [data-size="half"] {
+  grid-column: span 10;
+}
+.gm-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gm-gap);
+  min-width: 0;
+}
+.gm-side > :last-child {
+  flex: 1;
+}
+/* No specificity, so any rule below can set a margin again. */
+:where(.gm) :where(h1, h2, h3, p, ul, ol, dl, dd) {
   margin: 0;
   padding: 0;
 }
 .gm h2,
 .gm h3 {
   color: var(--fg-1);
-  font-family: var(--font-section);
-  font-size: 0.95rem;
+  font-family: inherit;
+  font-size: 1rem;
   font-weight: 600;
-  letter-spacing: 0.02em;
 }
 .gm small,
 .gm-note,
@@ -71,12 +83,16 @@
 }
 .gm .ods-pill {
   flex: none;
-  gap: 0.4em;
-  font-size: 0.74rem;
-  letter-spacing: 0.02em;
+  gap: 0.45em;
+  padding: 0.35rem 0.7rem;
+  background: color-mix(in srgb, var(--gm-tone) 14%, transparent);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 .gm .ods-pill[data-tone="neutral"] {
-  border-color: var(--fg-2);
+  border-color: var(--fg-3);
   color: var(--fg-1);
 }
 .gm .ods-pill[data-tone="info"] {
@@ -88,7 +104,8 @@
 .gm .ods-pill[data-tone]::before,
 .gm-overall::before,
 .gm-calm::before,
-.gm-more::before {
+.gm-more::before,
+.gm-banner-icon::before {
   flex: none;
   color: var(--gm-tone);
   font-family: var(--font-proof);
@@ -113,7 +130,8 @@
 .gm .ods-pill[data-tone]::before,
 .gm-overall::before,
 .gm-calm::before,
-.gm-more::before {
+.gm-more::before,
+.gm-banner-icon::before {
   content: var(--gm-icon);
 }
 /* The word beside the icon is what a screen reader should hear. */
@@ -121,7 +139,8 @@
   .gm .ods-pill[data-tone]::before,
   .gm-overall::before,
   .gm-calm::before,
-  .gm-more::before {
+  .gm-more::before,
+  .gm-banner-icon::before {
     content: var(--gm-icon) / "";
   }
 }
@@ -139,44 +158,97 @@
   color: var(--fg-2);
 }
 
-/* GLITCH: the glow belongs to the headline and the clock. Supporting text is
-   brighter and flat, so it stays legible under the scanlines. */
+/* GLITCH: the glow belongs to the headline. Everything read for its content is
+   near-white and flat, so it stays legible under the scanlines; green marks
+   state and structure. */
 html.skin-glitch .gm {
-  --gm-muted: color-mix(in srgb, var(--terminal-green) 55%, #ffffff);
+  --fg-1: color-mix(in srgb, var(--terminal-green) 10%, #ffffff);
+  --fg-2: color-mix(in srgb, var(--terminal-green) 22%, #b3c4b7);
+  --fg-3: color-mix(in srgb, var(--terminal-green) 25%, #75877a);
+  --gm-muted: var(--fg-2);
+  --ok: #4be36f;
+  --link: #a6f5b8;
+  --bg-1: rgba(7, 15, 10, 0.92);
+  --bg-2: rgba(4, 9, 6, 0.8);
+  --border-1: rgba(75, 227, 111, 0.4);
+  --border-2: rgba(75, 227, 111, 0.16);
 }
 .gm :is(p, small, dt, dd, td, th, li, summary, .ods-pill) {
   text-shadow: none;
-}
-.gm-head h1,
-.gm-uptime .gm-figure {
-  text-shadow: var(--text-glow);
 }
 
 /* ── Header ────────────────────────────────────────────────────────────── */
 .gm-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
+  align-items: center;
   justify-content: space-between;
-  gap: 1rem 2rem;
+  gap: 1rem 1.75rem;
 }
 .gm-head h1 {
+  color: var(--accent);
   font-family: var(--font-logo);
-  font-size: clamp(1.8rem, 5vw, 2.9rem);
+  font-size: clamp(1.8rem, 3.4vw, 2.7rem);
   font-weight: 700;
   line-height: 1.1;
+  text-shadow: var(--text-glow);
 }
 .gm-head h1 span {
-  color: var(--gm-muted);
-  font-size: 0.45em;
-  font-weight: 400;
+  font-size: 0.48em;
+  font-weight: 500;
   white-space: nowrap;
 }
-.gm-head p {
+.gm-title > p {
+  max-width: 40rem;
+  margin-top: 0.4rem;
   color: var(--gm-muted);
+  font-family: var(--font-proof);
+  font-size: 0.8rem;
 }
-.gm-head > div > p {
-  margin-top: 0.5rem;
+.gm-title > .gm-summary {
+  color: var(--fg-1);
+  font-family: inherit;
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+.gm-summary > span {
+  color: var(--gm-tone);
+}
+.gm-stats {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.8rem 0;
+}
+.gm-stats > div {
+  padding-inline: 1.1rem;
+  border-left: var(--gm-line);
+}
+.gm-stats > div:first-child {
+  border-left: 0;
+}
+.gm-stats h2 {
+  color: var(--gm-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.gm .gm-figure {
+  margin-block: 0.15rem;
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.gm .gm-uptime .gm-figure {
+  color: var(--ok);
+  font-size: 1.4rem;
+  line-height: 1.25;
+}
+.gm .gm-stats [data-old] .gm-figure {
+  color: var(--gm-muted);
 }
 .gm-actions {
   display: flex;
@@ -184,15 +256,24 @@ html.skin-glitch .gm {
   align-items: center;
   gap: 0.75rem;
 }
-.gm-actions .gm-overall {
+.gm .gm-overall {
   display: flex;
   align-items: center;
   gap: 0.55rem;
-  margin: 0;
-  padding: 0.3rem 0.7rem;
+  padding: 0.45rem 0.9rem;
   border: 1px solid var(--gm-tone);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--gm-tone) 12%, transparent);
   color: var(--fg-1);
-  font-size: 0.95rem;
+  font-weight: 500;
+}
+.gm-actions .ods-btn-ghost {
+  padding-inline: 0.9rem;
+  border-color: var(--border-1);
+  border-radius: var(--radius-md);
+  color: var(--fg-1);
+  font-family: inherit;
+  font-size: 0.8rem;
 }
 .gm [data-tone="ok"] {
   --gm-tone: var(--ok);
@@ -210,7 +291,7 @@ html.skin-glitch .gm {
   --gm-tone: var(--fg-3);
 }
 
-/* ── Alerts, above the uptime chart ────────────────────────────────────── */
+/* ── Alerts, above every panel ────────────────────────────────────── */
 .gm-alerts {
   display: flex;
   flex-direction: column;
@@ -223,7 +304,8 @@ html.skin-glitch .gm {
   gap: 0.6rem;
   padding: 0.55rem 0.9rem;
   border: var(--gm-line);
-  border-left: 3px solid var(--gm-tone);
+  border-left: 4px solid var(--gm-tone);
+  border-radius: var(--gm-radius);
   background: var(--bg-1);
   color: var(--fg-1);
   font-size: 0.85rem;
@@ -235,6 +317,49 @@ html.skin-glitch .gm {
 }
 .gm-calm small {
   margin-top: 0.2rem;
+}
+.gm-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.9rem 1.25rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--gm-tone);
+  border-left-width: 6px;
+  border-radius: var(--gm-radius);
+  background: color-mix(in srgb, var(--gm-tone) 8%, var(--bg-1));
+}
+.gm-banner-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border: 2px solid var(--gm-tone);
+  border-radius: 50%;
+  font-size: 1.2rem;
+}
+.gm-banner-text {
+  flex: 1 1 22rem;
+  min-width: 0;
+  line-height: 1.55;
+}
+.gm-banner-text strong {
+  display: block;
+  font-size: 1.2rem;
+  font-weight: 600;
+}
+.gm .gm-kicker {
+  color: var(--gm-tone);
+  font-weight: 500;
+}
+.gm .gm-kicker a {
+  color: inherit;
+}
+.gm-banner-note {
+  flex: 0 1 17rem;
+  color: var(--gm-muted);
+  line-height: 1.5;
 }
 .gm-critical {
   display: flex;
@@ -250,6 +375,7 @@ html.skin-glitch .gm {
   padding: 1rem 1.2rem;
   border: 1px solid var(--gm-tone);
   border-left-width: 6px;
+  border-radius: var(--gm-radius);
   background: color-mix(in srgb, var(--gm-tone) 10%, var(--bg-1));
 }
 .gm-critical li > div {
@@ -259,7 +385,6 @@ html.skin-glitch .gm {
 .gm-critical strong {
   display: block;
   color: var(--fg-1);
-  font-family: var(--font-section);
   font-size: 1.15rem;
   font-weight: 700;
   line-height: 1.25;
@@ -310,13 +435,28 @@ html.skin-glitch .gm {
 /* ── Panels ────────────────────────────────────────────────────────────── */
 .gm-panel {
   display: flex;
+  position: relative;
   flex-direction: column;
   gap: 0.8rem;
   min-width: 0;
-  padding: 1.1rem 1.2rem;
+  padding: 1.15rem 1.25rem;
   background: var(--bg-1);
   border: var(--gm-line);
-  border-radius: var(--shape-radius);
+  border-radius: var(--gm-radius);
+  scroll-margin-top: 1rem;
+}
+.gm-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 1.6rem;
+}
+.gm .gm-shard {
+  margin-block: 0.2rem;
+  font-size: 1.8rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 .gm-note[data-tone="warn"] {
   padding-left: 0.6rem;
@@ -330,50 +470,94 @@ html.skin-glitch .gm {
   opacity: 0.65;
 }
 
-/* ── Uptime and heartbeat ──────────────────────────────────────────────── */
-.gm-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-  gap: 1.5rem 2.5rem;
-  padding: 1.5rem;
-}
-.gm-uptime {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-.gm-uptime .gm-figure {
-  margin-block: 0.35rem 0.5rem;
-  color: var(--accent);
-  font-size: clamp(2.3rem, 5.4vw, 3.5rem);
-  line-height: 1;
-  text-shadow: var(--text-glow);
-  white-space: nowrap;
-}
-.gm-uptime:not([data-state="live"]) .gm-figure {
-  color: var(--fg-1);
-  text-shadow: none;
-}
+/* ── Heartbeat ─────────────────────────────────────────────────────────── */
 .gm-heartbeat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   min-width: 0;
 }
+.gm-chart {
+  display: grid;
+  flex: 1;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(11rem, 1fr) auto;
+  gap: 0.5rem 0.6rem;
+  color: var(--gm-muted);
+  font-size: 0.78rem;
+}
+.gm-unit {
+  grid-column: 1 / -1;
+}
+.gm-axis {
+  position: relative;
+  min-width: 1.8rem;
+}
+.gm-axis span {
+  position: absolute;
+  right: 0;
+  line-height: 1;
+  transform: translateY(50%);
+}
 .gm-columns {
+  position: relative;
   display: flex;
-  height: 5.5rem;
-  margin-top: 0.7rem;
   border-bottom: var(--gm-line);
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--border-2) 0 1px,
+    transparent 1px calc(25% + 0px)
+  );
+}
+.gm .gm-probe-axis {
+  display: flex;
+  grid-column: 2;
+  justify-content: space-between;
+}
+/* The measured 95th percentile, not a limit anyone set. */
+.gm-p95 {
+  position: absolute;
+  inset-inline: 0;
+  border-top: 1px dashed var(--warn);
+  pointer-events: none;
+}
+.gm-p95 span {
+  position: absolute;
+  right: 0;
+  bottom: 0.2rem;
+  padding-inline: 0.3rem;
+  background: var(--bg-1);
+  color: var(--warn);
+  line-height: 1.2;
+}
+.gm-quantiles {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin-top: 0.7rem;
+  padding-block: 0.7rem;
+  border-block: 1px solid var(--border-2);
+  text-align: center;
+}
+.gm-quantiles > div + div {
+  border-left: 1px solid var(--border-2);
+}
+.gm-quantiles dt {
+  color: var(--gm-muted);
+}
+.gm-quantiles dd {
+  font-weight: 600;
 }
 .gm-slot {
   display: flex;
   flex: 1;
   align-items: end;
   min-width: 0;
-  padding-right: 2px;
+  padding-right: 1px;
 }
 .gm-slot > span {
   width: 100%;
-  border-radius: 2px 2px 0 0;
-  background: var(--accent);
+  border-radius: 1px 1px 0 0;
+  background: var(--ok);
 }
 .gm-slot[data-status="degraded"] > span {
   background: var(--warn);
@@ -390,25 +574,30 @@ html.skin-glitch .gm {
   outline: 1px solid var(--fg-1);
 }
 .gm-heartbeat .gm-readout {
-  margin-top: 0.5rem;
-  color: var(--gm-muted);
-  font-size: 0.8rem;
+  margin-top: 0.6rem;
 }
 .gm-readout strong {
   color: var(--fg-1);
 }
 .gm summary {
   width: fit-content;
-  margin-top: 0.4rem;
   color: var(--link);
-  font-size: 0.8rem;
   text-decoration: underline;
   text-underline-offset: 0.25em;
   cursor: pointer;
 }
-.gm-heartbeat .gm-scroll {
-  max-height: 11rem;
-  margin-top: 0.5rem;
+.gm-more-details > summary::after {
+  content: " →";
+}
+/* Drawn as the panel's corner link; what it opens stays at the panel's foot. */
+.gm-more-details > summary {
+  position: absolute;
+  top: 1.15rem;
+  right: 1.25rem;
+}
+.gm-more-details .gm-scroll {
+  max-height: 14rem;
+  margin-top: 0.7rem;
 }
 
 /* ── Lists, facts and tables ───────────────────────────────────────────── */
@@ -473,48 +662,187 @@ html.skin-glitch .gm {
   text-align: right;
 }
 
-/* ── Evidence path ─────────────────────────────────────────────────────── */
-.gm-stages {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1.25rem;
+/* ── Timestamps ────────────────────────────────────────────────────────── */
+.gm-groups,
+.gm-services {
   list-style: none;
 }
-.gm-stages li {
+.gm-groups > li {
+  margin-top: 0.8rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border-2);
+}
+.gm-checkpoint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+.gm-checkpoint strong {
+  font-weight: 600;
+}
+.gm-services {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+}
+.gm-services li {
+  min-width: 0;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid color-mix(in srgb, var(--gm-tone) 45%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  overflow-wrap: anywhere;
+}
+.gm-wait {
+  margin-top: 1.3rem;
+}
+.gm-wait > p:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.2rem 1rem;
+}
+.gm-wait strong {
+  color: var(--gm-tone);
+  font-weight: 500;
+}
+.gm-wait-bar {
+  display: flex;
+  height: 0.6rem;
+  margin-block: 0.6rem;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--border-2);
+}
+.gm-wait-bar > span {
+  background: var(--ok);
+}
+.gm-wait-bar > .gm-wait-over {
+  border-left: 2px solid var(--fg-1);
+  background: var(--warn);
+}
+
+/* ── Evidence path ─────────────────────────────────────────────────────── */
+.gm-panel:has(> .gm-stages) > header h2 {
+  color: var(--ok);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.gm-lede {
+  max-width: 60rem;
+}
+.gm-stages {
+  --gm-stage-gap: 2rem;
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.25rem var(--gm-stage-gap);
+  list-style: none;
+}
+.gm-stages > li {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.gm-stages > li + li::before {
+  position: absolute;
+  top: 7.5rem;
+  left: calc(var(--gm-stage-gap) / -2 - 0.55rem);
+  width: 0.8rem;
+  height: 0.8rem;
+  border: solid var(--ok);
+  border-width: 2px 2px 0 0;
+  content: "";
+  transform: rotate(45deg);
+}
+.gm-stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 1.1rem 1.15rem;
+  border: var(--gm-line);
+  border-radius: var(--gm-radius);
+  background: var(--bg-2);
+}
+.gm-stage h3 {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.55rem;
-  padding: 0.8rem 0.9rem 0.9rem;
-  border: 1px solid var(--border-2);
-  border-top: 4px solid var(--gm-tone);
-  background: var(--bg-2);
-}
-.gm-stages h3 {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  font-size: 1.02rem;
+  gap: 0.8rem;
+  font-size: 1.25rem;
+  line-height: 1.25;
 }
 .gm-step {
   display: inline-grid;
-  flex: none;
   place-items: center;
-  width: 1.6rem;
-  height: 1.6rem;
-  border: 1px solid var(--fg-1);
-  color: var(--fg-1);
-  font-family: var(--font-proof);
-  font-size: 0.85rem;
+  width: 2.2rem;
+  height: 2.2rem;
+  border: 2px solid var(--ok);
+  border-radius: var(--radius-md);
+  color: var(--ok);
+  font-size: 1.15rem;
 }
 .gm-stages .gm-meaning {
   color: var(--fg-1);
-  font-size: 0.82rem;
+  font-size: 0.92rem;
 }
 .gm-stages .ods-pill {
   max-width: 100%;
   line-height: 1.3;
   white-space: normal;
+}
+.gm-progress {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.15rem 0.75rem;
+}
+.gm-progress > span {
+  color: var(--gm-muted);
+}
+.gm-progress strong {
+  grid-row: 3;
+  font-weight: 500;
+}
+.gm-progress > .gm-progress-status {
+  grid-row: 3;
+  text-align: right;
+}
+.gm-progress[data-tone="warn"] > .gm-progress-status {
+  color: var(--gm-tone);
+}
+.gm-rail {
+  position: relative;
+  grid-column: 1 / -1;
+  height: 0.5rem;
+  margin-bottom: 0.4rem;
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-pill);
+}
+/* The rail runs on into the next stage's. */
+.gm-stages > li:not(:last-child) .gm-rail::before {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  width: var(--gm-stage-gap);
+  border-top: 1px solid var(--border-1);
+  content: "";
+}
+.gm-rail::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--gm-tone);
+  content: "";
+}
+.gm-progress[data-tone="neutral"] .gm-rail::after {
+  inset: 0 auto 0 calc(50% - 0.2rem);
+  width: 0.4rem;
 }
 .gm-links {
   display: flex;
@@ -553,25 +881,58 @@ html.skin-glitch .gm {
   color: var(--accent-contrast);
 }
 
-@media (max-width: 60rem) {
-  .gm > * {
-    grid-column: span 3;
+@media (max-width: 84rem) {
+  .gm > [data-size="main"],
+  .gm > [data-size="side"],
+  .gm > .gm-side {
+    grid-column: 1 / -1;
   }
-  .gm > :nth-last-child(3) {
+  .gm > [data-size="chart"],
+  .gm > [data-size="middle"] {
+    grid-column: span 10;
+  }
+  .gm-side {
+    flex-direction: row;
+  }
+  .gm-side > * {
+    flex: 1;
+  }
+  .gm-stats {
+    order: 1;
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+  .gm-stats > div:first-child {
+    padding-left: 0;
+  }
+}
+@media (max-width: 60rem) {
+  .gm > [data-size] {
     grid-column: 1 / -1;
   }
   .gm-stages {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .gm-stages > li:nth-child(3)::before,
+  .gm-stages > li:nth-child(2) .gm-rail::before {
+    display: none;
+  }
 }
 @media (max-width: 42rem) {
-  .gm > *,
-  .gm > :nth-last-child(-n + 2) {
-    grid-column: 1 / -1;
-  }
-  .gm-hero,
   .gm-stages {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .gm-stages > li + li::before,
+  .gm-stages > li .gm-rail::before {
+    display: none;
+  }
+  .gm-side {
+    flex-direction: column;
+  }
+  .gm-stats > div {
+    flex: 1 1 100%;
+    padding-inline: 0;
+    border-left: 0;
   }
   .gm-why > div {
     grid-template-columns: minmax(0, 1fr);

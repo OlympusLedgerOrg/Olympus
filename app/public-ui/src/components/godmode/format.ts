@@ -3,6 +3,8 @@
 
 export const count = (n: number) => n.toLocaleString("en-US");
 
+export const plural = (n: number, one: string) => `${count(n)} ${n === 1 ? one : `${one}s`}`;
+
 const two = (n: number) => n.toString().padStart(2, "0");
 
 /** `12d 04:31:07`; days only once there is one. */
@@ -19,6 +21,16 @@ export function age(thenMs: number, nowMs: number): string {
   if (s < 3600) return `${Math.floor(s / 60).toString()} min ago`;
   if (s < 86_400) return `${Math.floor(s / 3600).toString()} h ago`;
   return `${Math.floor(s / 86_400).toString()} d ago`;
+}
+
+/** An elapsed time with its second unit, as `1 d 04 h`: one age, not a date. */
+export function elapsed(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  const hours = Math.floor(minutes / 60);
+  if (minutes < 1) return "under 1 min";
+  if (hours < 1) return `${minutes.toString()} min`;
+  if (hours < 24) return `${hours.toString()} h ${two(minutes % 60)} min`;
+  return `${Math.floor(hours / 24).toString()} d ${two(hours % 24)} h`;
 }
 
 export function bytes(n: number): string {
