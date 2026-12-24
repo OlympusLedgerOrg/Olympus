@@ -337,7 +337,7 @@ async fn stage_redaction_requires_listed_page_and_manifest_version() {
                     .public_key_bytes()
                     .try_into()
                     .unwrap();
-                let key_id = olympus_crypto::redaction_v5::redaction_pq_key_id(&public);
+                let key_id = olympus_crypto::redaction::redaction_pq_key_id(&public);
                 olympus_tauri_lib::api::redaction::bundle_v5::verify(&bundle, &[(key_id, public)])
                     .expect("issued V5 verifies under an independently supplied pin");
                 responses.push(issued);

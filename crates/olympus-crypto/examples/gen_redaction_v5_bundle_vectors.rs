@@ -5,7 +5,7 @@
 //! (ADR-0048 step 5):
 //!
 //! ```text
-//! cargo run --release -p olympus-crypto --features redaction-v5 \
+//! cargo run --release -p olympus-crypto --features redaction \
 //!     --example gen_redaction_v5_bundle_vectors \
 //!     > verifiers/test_vectors/redaction_v5_bundle_vectors.json
 //! ```
@@ -16,11 +16,11 @@
 //! then ooxml-word. The issuer key and the hedging randomizer are fixed, so the
 //! output is byte-identical on every run.
 
-use olympus_crypto::redaction_v4::{table_hash_v4, RedactionTableEntryV4};
-use olympus_crypto::redaction_v5::{
+use olympus_crypto::redaction::{
     redaction_pq_key_id, sign_redaction_v5, signing_message_v5, RedactionPqPublicKey,
     REDACTION_PQ_SUITE,
 };
+use olympus_crypto::redaction::{table_hash_v4, RedactionTableEntryV4};
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 use serde_json::{json, Value};
 
@@ -150,7 +150,7 @@ fn main() {
             signed under the V5 payload domain with an SLH-DSA-SHA2-256s issuer key. The key uses FIPS 205 \
             slh_keygen_internal(seed, seed + 1, seed + 2) with each byte repeated 32 times; \
             signatures are hedged with randomizer_hex. Regenerate with `cargo run --release \
-            -p olympus-crypto --features redaction-v5 --example gen_redaction_v5_bundle_vectors`.",
+            -p olympus-crypto --features redaction --example gen_redaction_v5_bundle_vectors`.",
         "suite": REDACTION_PQ_SUITE,
         "issuer_seed": ISSUER_SEED,
         "issuer_public_key_hex": hex::encode(public),

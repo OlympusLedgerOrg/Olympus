@@ -53,7 +53,6 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403464656662663063613839613032643434383839386235643339306363316163626364313630306431363362646436356462326139356532326161323666313600000009746578742d6c696e6500000005000000053132333435b5975c7368ff1d440372f35059a7cb91f7ec5276e0b89cbfabca7c1830829ea0",
       "table_hash": "b5975c7368ff1d440372f35059a7cb91f7ec5276e0b89cbfabca7c1830829ea0"
     },
     {
@@ -104,7 +103,6 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403464656662663063613839613032643434383839386235643339306363316163626364313630306431363362646436356462326139356532326161323666313600000009746578742d6c696e65000000050000000531323334358a9c3616d6f2a84e93437819f099499913c90e97251790a60b134020c44fc046",
       "table_hash": "8a9c3616d6f2a84e93437819f099499913c90e97251790a60b134020c44fc046"
     },
     {
@@ -160,7 +158,6 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403464656662663063613839613032643434383839386235643339306363316163626364313630306431363362646436356462326139356532326161323666313600000009746578742d6c696e65000000050000000531323334350405acabca56956bcab4703f834e18b603ddc85579e8baf2176305453cb1e4fa",
       "table_hash": "0405acabca56956bcab4703f834e18b603ddc85579e8baf2176305453cb1e4fa"
     }
   ],
@@ -187,10 +184,9 @@
       "note": "two parent nodes posing as a 2-segment document under a 4-segment root"
     }
   ],
-  "description": "ADR-0048 step 7 BLAKE3 redaction commitment and V4 bundle encoders (olympus_crypto::redaction_v4). content = BLAKE3(content_domain || lp(u32be(segment_id)) || lp(bytes)); blinding = BLAKE3.keyed(BLAKE3.derive_key(blind_context, blind_secret), lp(blinding_format) || lp(shard_id) || lp(content_hash) || lp(u32be(segment_id))); C = BLAKE3(commit_domain || lp(content) || lp(blinding)); leaf = BLAKE3(leaf_domain || C); node = BLAKE3(node_domain || left || right). The fold pads to 2^ceil(log2 N) with 32 zero bytes, 2 <= N <= 65536, and root = BLAKE3(root_domain || u32be(N) || top node). count_forgeries are leaf sets that must not fold to their anchored_root. A revealed row carries bytes and blinding, a hidden row its leaf; a verifier recomputes every revealed leaf and folds to original_root. table_hash = BLAKE3(table_domain || per row u32be(id) || u8(redacted) || u64be(offset) || u64be(length) || lp(label) || lp(value_hex)), where value_hex is the blinding (revealed) or leaf (hidden). signing_message = bundle_domain || lp(original_root_hex) || lp(format) || u32be(count) || lp(recipient_id) || table_hash. nullifier = BLAKE3(nullifier_domain || root || table_hash || lp(recipient_id)). lp is a u32be length prefix.",
+  "description": "ADR-0048 step 7 BLAKE3 redaction commitment and segment table (olympus_crypto::redaction). content = BLAKE3(content_domain || lp(u32be(segment_id)) || lp(bytes)); blinding = BLAKE3.keyed(BLAKE3.derive_key(blind_context, blind_secret), lp(blinding_format) || lp(shard_id) || lp(content_hash) || lp(u32be(segment_id))); C = BLAKE3(commit_domain || lp(content) || lp(blinding)); leaf = BLAKE3(leaf_domain || C); node = BLAKE3(node_domain || left || right). The fold pads to 2^ceil(log2 N) with 32 zero bytes, 2 <= N <= 65536, and root = BLAKE3(root_domain || u32be(N) || top node). count_forgeries are leaf sets that must not fold to their anchored_root. A revealed row carries bytes and blinding, a hidden row its leaf; a verifier recomputes every revealed leaf and folds to original_root. table_hash = BLAKE3(table_domain || per row u32be(id) || u8(redacted) || u64be(offset) || u64be(length) || lp(label) || lp(value_hex)), where value_hex is the blinding (revealed) or leaf (hidden). nullifier = BLAKE3(nullifier_domain || root || table_hash || lp(recipient_id)). lp is a u32be length prefix.",
   "domains": {
     "blind_context": "OLY:REDACT:BLIND:V2",
-    "bundle": "OLY:REDACTION_BUNDLE:V4",
     "commit": "OLY:REDACT:COMMIT:V1",
     "content": "OLY:REDACT:CONTENT:V1",
     "leaf": "OLY:REDACT:LEAF:V1",
@@ -274,7 +270,7 @@
       "root": "f1502fa5090d7a234b2d5112b044e9fd8d022f66ea4c8452820efad61c15eb8a"
     }
   ],
-  "generator": "cargo run -p olympus-crypto --example gen_redaction_v4_vectors --features redaction-v4",
+  "generator": "cargo run -p olympus-crypto --example gen_redaction_commitment_vectors --features redaction",
   "max_segments": 65536,
   "min_segments": 2,
   "negative_bundles": [
@@ -330,7 +326,6 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403464656662663063613839613032643434383839386235643339306363316163626364313630306431363362646436356462326139356532326161323666313600000009746578742d6c696e6500000005000000053132333435b5975c7368ff1d440372f35059a7cb91f7ec5276e0b89cbfabca7c1830829ea0",
       "table_hash": "b5975c7368ff1d440372f35059a7cb91f7ec5276e0b89cbfabca7c1830829ea0"
     },
     {
@@ -385,7 +380,6 @@
           "segment_id": 9
         }
       ],
-      "signing_message_hex": "4f4c593a524544414354494f4e5f42554e444c453a5634000000403464656662663063613839613032643434383839386235643339306363316163626364313630306431363362646436356462326139356532326161323666313600000009746578742d6c696e6500000005000000053132333435b5975c7368ff1d440372f35059a7cb91f7ec5276e0b89cbfabca7c1830829ea0",
       "table_hash": "b5975c7368ff1d440372f35059a7cb91f7ec5276e0b89cbfabca7c1830829ea0"
     }
   ],

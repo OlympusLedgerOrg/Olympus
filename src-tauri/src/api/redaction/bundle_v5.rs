@@ -6,7 +6,7 @@
 //!
 //! The table rules, the table hash and the nullifier live in
 //! [`super::table`]; the payload domain is `OLY:REDACTION_BUNDLE:V5`. The byte layout of the payload, the key ID and
-//! the signed digest lives in `olympus_crypto::redaction_v5`:
+//! the signed digest lives in `olympus_crypto::redaction`:
 //!
 //! ```text
 //! payload = OLY:REDACTION_BUNDLE:V5 || lp(original_root_hex) || lp(format)
@@ -22,8 +22,8 @@
 //!
 //! The direct and staged redaction endpoints both issue this format.
 
-use olympus_crypto::redaction_v4::redaction_nullifier;
-use olympus_crypto::redaction_v5::{
+use olympus_crypto::redaction::redaction_nullifier;
+use olympus_crypto::redaction::{
     sign_redaction_v5, signing_message_v5, verify_redaction_v5, RedactionPqPublicKey,
     RedactionPqSignature, RedactionPqVerificationError, REDACTION_PQ_SUITE,
 };

@@ -9,19 +9,18 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
-const r = require("./redaction_v4.js");
+const r = require("./redaction_commitment.js");
 
 const v = JSON.parse(
-  fs.readFileSync(path.join(__dirname, "../test_vectors/redaction_v4_vectors.json"), "utf8"),
+  fs.readFileSync(
+    path.join(__dirname, "../test_vectors/redaction_commitment_vectors.json"),
+    "utf8",
+  ),
 );
 const hx = (u) => Buffer.from(u).toString("hex");
 const bytes = (h) => Uint8Array.from(Buffer.from(h, "hex"));
 
-// The vectors still list the retired Ed25519 V4 bundle domain; nothing here
-// encodes a V4 payload any more.
-const { bundle: retiredV4Bundle, ...domains } = v.domains;
-assert.strictEqual(retiredV4Bundle, "OLY:REDACTION_BUNDLE:V4");
-assert.deepStrictEqual(domains, r.DOMAINS);
+assert.deepStrictEqual(v.domains, r.DOMAINS);
 assert.strictEqual(v.min_segments, r.MIN_SEGMENTS);
 assert.strictEqual(v.max_segments, r.MAX_SEGMENTS);
 
@@ -92,6 +91,6 @@ for (const b of v.negative_bundles) {
 }
 
 console.log(
-  `redaction v4 vectors: ${v.openings.length} openings, ${v.folds.length} folds, ` +
+  `redaction commitment vectors: ${v.openings.length} openings, ${v.folds.length} folds, ` +
     `${v.bundles.length} bundles, ${v.negative_bundles.length} negatives ok`,
 );

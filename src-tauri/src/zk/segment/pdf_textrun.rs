@@ -1314,7 +1314,7 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
+    use olympus_crypto::redaction::{commitment, content_digest, leaf as v4_leaf};
 
     const SECRET: BlindInput<'static> = BlindInput {
         secret: &[0x5au8; 32],
@@ -2189,7 +2189,7 @@ mod tests {
     #[test]
     fn one_pdf_at_two_granularities_shares_no_blinding() {
         use crate::zk::segment::{segment_document_with, RedactionGranularity};
-        use olympus_crypto::redaction_v4::revealed_leaf;
+        use olympus_crypto::redaction::revealed_leaf;
 
         let pdf = build_text_pdf(b"BT /F1 12 Tf 72 720 Td (Dear Smith hello) Tj ET");
         let content_hash = blake3::hash(&pdf);

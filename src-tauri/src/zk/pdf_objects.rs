@@ -2,7 +2,7 @@
 //!
 //! Parses a traditional-xref PDF's cross-reference table, extracts every
 //! indirect object's raw bytes, computes one **hiding** BLAKE3 leaf per object
-//! (`olympus_crypto::redaction_v4::leaf_for_segment`, a blinded commitment,
+//! (`olympus_crypto::redaction::leaf_for_segment`, a blinded commitment,
 //! ADR-0048 step 7), and folds the leaves into the ADR-0030 variable-depth
 //! BLAKE3 Merkle commitment the V4 signed-Merkle bundle proves over. The root
 //! replaces the 16-chunk root as the ledger leaf. Per-object blinding is derived
@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, HashSet};
 use olympus_crypto::container::pdf as container_pdf;
 use olympus_crypto::container::pdf::EmittedObject;
 #[cfg(test)]
-use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
+use olympus_crypto::redaction::{commitment, content_digest, leaf as v4_leaf};
 use thiserror::Error;
 
 use crate::zk::segment::{variable_depth_fold_root, variable_geometry, MAX_REDACTION_SEGMENTS};
@@ -1869,7 +1869,7 @@ mod tests {
     }
 
     /// The (objects → leaves → root) pipeline uses the shared
-    /// `olympus_crypto::redaction_v4` hiding-leaf primitive and folds (ADR-0030 §1
+    /// `olympus_crypto::redaction` hiding-leaf primitive and folds (ADR-0030 §1
     /// variable-depth) to the manifest root.
     #[test]
     fn leaves_match_shared_primitive_and_root_folds() {

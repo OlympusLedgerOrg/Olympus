@@ -1,25 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The committed `redaction_v4_vectors.json` must match the crate. A failure
+//! The committed `redaction_commitment_vectors.json` must match the crate. A failure
 //! here means either the commitment changed (regenerate the vectors in the
 //! same PR and update every reader) or the file was edited by hand.
 
-#![cfg(feature = "redaction-v4")]
+#![cfg(feature = "redaction")]
 
-use olympus_crypto::redaction_v4::{
+use olympus_crypto::redaction::{
     commitment, content_digest, derive_blinding, fold_root, leaf, redaction_nullifier,
-    revealed_leaf, signing_message_v4, table_hash_v4, tree_depth, BlindingScope, Hash32,
-    RedactionTableEntryV4, MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS,
-    REDACTION_BUNDLE_V4_PREFIX, REDACTION_NULLIFIER_V1_PREFIX, REDACTION_TABLE_V4_PREFIX,
-    REDACT_BLIND_CONTEXT, REDACT_COMMIT_DOMAIN, REDACT_CONTENT_DOMAIN, REDACT_LEAF_DOMAIN,
-    REDACT_NODE_DOMAIN, REDACT_ROOT_DOMAIN,
+    revealed_leaf, table_hash_v4, tree_depth, BlindingScope, Hash32, RedactionTableEntryV4,
+    MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS, REDACTION_NULLIFIER_V1_PREFIX,
+    REDACTION_TABLE_V4_PREFIX, REDACT_BLIND_CONTEXT, REDACT_COMMIT_DOMAIN, REDACT_CONTENT_DOMAIN,
+    REDACT_LEAF_DOMAIN, REDACT_NODE_DOMAIN, REDACT_ROOT_DOMAIN,
 };
 use serde_json::Value;
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!(
-        "../../../verifiers/test_vectors/redaction_v4_vectors.json"
+        "../../../verifiers/test_vectors/redaction_commitment_vectors.json"
     ))
     .unwrap()
 }
@@ -45,7 +44,6 @@ fn domains_and_bounds_match() {
         ("node", REDACT_NODE_DOMAIN),
         ("root", REDACT_ROOT_DOMAIN),
         ("table", REDACTION_TABLE_V4_PREFIX),
-        ("bundle", REDACTION_BUNDLE_V4_PREFIX),
         ("nullifier", REDACTION_NULLIFIER_V1_PREFIX),
     ] {
         assert_eq!(d[key].as_str().unwrap().as_bytes(), want, "{key}");
@@ -150,15 +148,6 @@ fn bundles_verify() {
         assert_eq!(hex::encode(root), root_hex, "{note}");
         assert_eq!(table, h32(&b["table_hash"]), "{note}");
         let recipient = b["recipient_id"].as_str().unwrap();
-        let count = b["segments"].as_array().unwrap().len() as u32;
-        let msg = signing_message_v4(
-            root_hex,
-            b["format"].as_str().unwrap(),
-            count,
-            recipient,
-            &table,
-        );
-        assert_eq!(msg, hex_bytes(&b["signing_message_hex"]), "{note}");
         assert_eq!(
             redaction_nullifier(&root, &table, recipient),
             h32(&b["nullifier"]),

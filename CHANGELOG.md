@@ -384,6 +384,21 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Changed
 
+- **`olympus-crypto` 0.15.0 drops version suffixes from single-version
+  modules (breaking).** `redaction_v4` and `redaction_v5` become one
+  `redaction` module behind one `redaction` feature (formerly `redaction-v4`
+  and `redaction-v5`), and `trust_wire_v2` and `persistence_challenge_v2`
+  become `trust_wire` and `persistence_challenge`. Item names and every byte
+  tag are unchanged, including `OLY:REDACTION:TABLE:V4` and the `_v5`
+  signing functions, because the tags are what the signatures bind. The
+  Ed25519 V4 bundle encoder `signing_message_v4` is removed; its payload
+  domain stays pinned as `REDACTION_BUNDLE_V4_PREFIX` so nothing reuses it.
+  The shared vectors `redaction_v4_vectors.json` are now
+  `redaction_commitment_vectors.json`, without the retired V4 payload, and
+  the JavaScript reference module `redaction_v4.js` is now
+  `redaction_commitment.js`. The version bump rebuilds the canonicalization
+  guest, whose image ID moves from `055138b1…1d9f` to IMAGE_ID_PLACEHOLDER;
+  receipts for the old image must be re-proven. See ADR-0040.
 - **Rust SMT proof verification requires an expected root (breaking).**
   `olympus_crypto::smt::verify_existence_proof`, `verify_nonexistence_proof`
   and `verify_proof` (`olympus-crypto` 0.14.0) take `&[u8; 32]` instead of

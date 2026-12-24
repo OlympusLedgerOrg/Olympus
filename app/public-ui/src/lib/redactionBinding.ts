@@ -3,8 +3,8 @@
  *
  * Browser-pure port of the authoritative JavaScript reference
  * `verifiers/javascript/test_redaction.js` (`verifyBundle` + helpers), which is
- * in turn a port of the canonical Rust `olympus_crypto::redaction_v4` and
- * `redaction_v5` encoders the producer uses. This module lets the in-app
+ * in turn a port of the canonical Rust `olympus_crypto::redaction` encoders
+ * the producer uses. This module lets the in-app
  * auditor (and the read-only Tor public_router web auditor, where Tauri IPC
  * isn't available) verify a delivered redacted artifact against a bundle and
  * the issuer's key, with NO server round-trip:
@@ -49,11 +49,11 @@ import { blake3 } from "@noble/hashes/blake3.js";
 import { slh_dsa_sha2_256s } from "@noble/post-quantum/slh-dsa.js";
 import { utf8 } from "./bytes";
 
-// ── Domain tags (mirror olympus_crypto::redaction_v4) ────────────────────────
+// ── Domain tags (mirror olympus_crypto::redaction) ────────────────────────
 const NULLIFIER_V1_PREFIX = "OLY:REDACTION:NULLIFIER:V1";
 
 // ADR-0048 step 7: the BLAKE3 commitment a bundle folds over (mirror
-// olympus_crypto::redaction_v4). The table tag's `:V4` is part of every V5
+// olympus_crypto::redaction). The table tag's `:V4` is part of every V5
 // bundle's signed bytes and must not change.
 const CONTENT_DOMAIN = "OLY:REDACT:CONTENT:V1";
 const COMMIT_DOMAIN = "OLY:REDACT:COMMIT:V1";
@@ -63,7 +63,7 @@ const ROOT_DOMAIN = "OLY:REDACT:ROOT:V1";
 const TABLE_PREFIX = "OLY:REDACTION:TABLE:V4";
 
 // ADR-0048 step 5: the bundle payload, signed with SLH-DSA-SHA2-256s (mirror
-// olympus_crypto::redaction_v5).
+// olympus_crypto::redaction).
 const BUNDLE_V5_PREFIX = "OLY:REDACTION_BUNDLE:V5";
 const REDACTION_PQ_KEY_DOMAIN = "OLY:REDACTION:PQ:KEY:V1";
 const REDACTION_PQ_DOMAIN = "OLY:REDACTION:PQ:V1";
@@ -250,7 +250,7 @@ export function validHex32(s: unknown): boolean {
   return typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 }
 
-// ── crypto core (mirrors olympus_crypto::redaction_v4) ───────────────────────
+// ── crypto core (mirrors olympus_crypto::redaction) ───────────────────────
 
 /**
  * The leaf a verifier recomputes for a revealed segment:

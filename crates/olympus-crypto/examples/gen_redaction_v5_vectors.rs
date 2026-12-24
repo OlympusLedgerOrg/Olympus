@@ -5,7 +5,7 @@
 //! (ADR-0048 step 5):
 //!
 //! ```text
-//! cargo run --release -p olympus-crypto --features redaction-v5 \
+//! cargo run --release -p olympus-crypto --features redaction \
 //!     --example gen_redaction_v5_vectors > verifiers/test_vectors/redaction_v5_pq_vectors.json
 //! ```
 //!
@@ -13,10 +13,10 @@
 //! fixed hedging randomizer, so the output is byte-identical on every run.
 
 use olympus_crypto::length_prefixed;
-use olympus_crypto::redaction_v4::{
+use olympus_crypto::redaction::{
     fold_root, leaf_for_segment, table_hash_v4, BlindingScope, RedactionTableEntryV4,
 };
-use olympus_crypto::redaction_v5::{
+use olympus_crypto::redaction::{
     redaction_pq_digest, redaction_pq_key_id, sign_redaction_v5, signing_message_v5,
     RedactionPqPublicKey, REDACTION_BUNDLE_V5_PREFIX, REDACTION_PQ_DOMAIN_V1,
     REDACTION_PQ_KEY_DOMAIN_V1, REDACTION_PQ_SUITE,
@@ -60,7 +60,7 @@ fn main() {
 
     let blindings: Vec<String> = (0..lines.len() as u32)
         .map(|i| {
-            hex::encode(*olympus_crypto::redaction_v4::derive_blinding(
+            hex::encode(*olympus_crypto::redaction::derive_blinding(
                 &blind_secret,
                 &scope,
                 i,
@@ -130,7 +130,7 @@ fn main() {
         "description": "ADR-0048 step 5 V5 redaction bundle payload and its SLH-DSA-SHA2-256s \
             issuer signature. The key uses FIPS 205 slh_keygen_internal(seed, seed + 1, seed + 2) \
             with each byte repeated 32 times; the signature is hedged with randomizer_hex. \
-            Regenerate with `cargo run --release -p olympus-crypto --features redaction-v5 \
+            Regenerate with `cargo run --release -p olympus-crypto --features redaction \
             --example gen_redaction_v5_vectors`.",
         "suite": REDACTION_PQ_SUITE,
         "context": String::from_utf8_lossy(REDACTION_PQ_DOMAIN_V1),

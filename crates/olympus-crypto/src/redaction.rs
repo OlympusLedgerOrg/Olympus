@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! ADR-0048 step 7: the BLAKE3 redaction commitment and the V4 signed-Merkle
-//! bundle encoders.
+//! The redaction commitment (ADR-0048 step 7) and the V5 bundle payload with
+//! its post-quantum issuer signature (ADR-0048 step 5).
 //!
 //! This replaces the Pedersen-on-Baby-Jubjub leaf and the Poseidon fold in
 //! `crate::redaction` (ADR-0025/0026/0030 V3). The segmenters, the segment
@@ -51,10 +51,39 @@
 //! openings never leaving in a bundle. Binding rests on BLAKE3 collision
 //! resistance (~85-bit generic quantum bound). The commitment is not additive:
 //! nothing may rely on adding two commitments together.
+//!
+//! # The V5 bundle
+//!
+//! A bundle signs the segment table ([`table_hash_v4`]) and the nullifier
+//! under the V5 payload domain with an SLH-DSA-SHA2-256s issuer key:
+//!
+//! ```text
+//! payload = "OLY:REDACTION_BUNDLE:V5" || lp(original_root_hex) || lp(format)
+//!           || u32be(segment_count) || lp(recipient_id) || table_hash
+//! key_id  = BLAKE3("OLY:REDACTION:PQ:KEY:V1" || public_key)
+//! digest  = BLAKE3("OLY:REDACTION:PQ:V1" || lp(key_id) || BLAKE3(payload))
+//! ```
+//!
+//! The issuer signs `digest` with the hedged FIPS 205 variant, using
+//! `OLY:REDACTION:PQ:V1` as the context too. The digest binds the signer's
+//! key ID, so a signature cannot be presented under another key. A verifier
+//! supplies the public key from its own pinned set and never trusts one
+//! carried in a bundle.
+//!
+//! The segment table keeps the `OLY:REDACTION:TABLE:V4` tag it was introduced
+//! with: every V5 bundle signs it, so it does not change. The Ed25519-signed V4
+//! bundle is retired; its payload domain stays pinned
+//! ([`REDACTION_BUNDLE_V4_PREFIX`]) so nothing reuses it.
 
 use zeroize::Zeroizing;
 
 use crate::length_prefixed as lp;
+use crate::signature_envelope::{
+    SlhDsaSigningError, SlhDsaSigningKey, SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN,
+    SLH_DSA_SHA2_256S_SIGNATURE_LEN,
+};
+use slh_dsa::{Sha2_256s, Signature, VerifyingKey};
+use thiserror::Error;
 
 /// Content-digest domain.
 pub const REDACT_CONTENT_DOMAIN: &[u8] = b"OLY:REDACT:CONTENT:V1";
@@ -70,9 +99,11 @@ pub const REDACT_LEAF_DOMAIN: &[u8] = b"OLY:REDACT:LEAF:V1";
 pub const REDACT_NODE_DOMAIN: &[u8] = b"OLY:REDACT:NODE:V1";
 /// Fold root domain: binds the segment count over the top node.
 pub const REDACT_ROOT_DOMAIN: &[u8] = b"OLY:REDACT:ROOT:V1";
-/// Signed V4 bundle payload domain.
+/// Retired: the payload domain of the Ed25519-signed V4 bundle. Nothing signs
+/// or verifies under it; it stays pinned so no new statement reuses it.
 pub const REDACTION_BUNDLE_V4_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V4";
-/// V4 segment-table digest domain.
+/// Segment-table digest domain. Its `:V4` is part of every V5 bundle's signed
+/// bytes.
 pub const REDACTION_TABLE_V4_PREFIX: &[u8] = b"OLY:REDACTION:TABLE:V4";
 /// Bundle nullifier domain. Its inputs are raw 32-byte values, so it carries
 /// over from V3 unchanged.
@@ -227,7 +258,7 @@ pub fn fold_root(leaves: &[Hash32]) -> Result<Hash32, RedactionFoldError> {
     Ok(root(n as u32, &level[0]))
 }
 
-/// One row of the V4 signed segment table. `value_hex` is the segment's
+/// One row of the signed segment table. `value_hex` is the segment's
 /// lower-hex leaf when `redacted`, and its lower-hex blinding when revealed.
 /// `label` is the UTF-8 part name for `ooxml-part` and the part leaves of
 /// `ooxml-word`, and empty otherwise.
@@ -260,28 +291,10 @@ pub fn table_hash_v4(entries: &[RedactionTableEntryV4]) -> Hash32 {
     *h.finalize().as_bytes()
 }
 
-/// The signed V4 payload: `"OLY:REDACTION_BUNDLE:V4" || lp(original_root_hex)
+/// The bundle payload layout under `prefix`: `prefix || lp(original_root_hex)
 /// || lp(format) || u32be(segment_count) || lp(recipient_id) || table_hash`.
 /// `table_hash` is the fixed-width final field and carries no length prefix.
-pub fn signing_message_v4(
-    original_root_hex: &str,
-    format: &str,
-    segment_count: u32,
-    recipient_id: &str,
-    table_hash: &Hash32,
-) -> Vec<u8> {
-    signing_message_with_prefix(
-        REDACTION_BUNDLE_V4_PREFIX,
-        original_root_hex,
-        format,
-        segment_count,
-        recipient_id,
-        table_hash,
-    )
-}
-
-/// The V4 payload layout under `prefix`. V5 reuses it with its own domain.
-pub(crate) fn signing_message_with_prefix(
+fn signing_message_with_prefix(
     prefix: &[u8],
     original_root_hex: &str,
     format: &str,
@@ -316,9 +329,123 @@ pub fn redaction_nullifier(
     *h.finalize().as_bytes()
 }
 
+// ── The V5 bundle (ADR-0048 step 5) ──────────────────────────────────────────
+
+/// Domain of the signed V5 payload.
+pub const REDACTION_BUNDLE_V5_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V5";
+/// Stable wire name of the only suite V5 accepts.
+pub const REDACTION_PQ_SUITE: &str = "slh-dsa-sha2-256s";
+/// Key-ID domain of a redaction issuer key.
+pub const REDACTION_PQ_KEY_DOMAIN_V1: &[u8] = b"OLY:REDACTION:PQ:KEY:V1";
+/// Digest domain and FIPS 205 context of a V5 issuer signature.
+pub const REDACTION_PQ_DOMAIN_V1: &[u8] = b"OLY:REDACTION:PQ:V1";
+
+/// An SLH-DSA-SHA2-256s redaction issuer public key.
+pub type RedactionPqPublicKey = [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN];
+
+/// A V5 issuer signature and the key ID that names its signer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedactionPqSignature {
+    pub key_id: [u8; 32],
+    pub signature: Vec<u8>,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum RedactionPqVerificationError {
+    #[error("invalid SLH-DSA-SHA2-256s redaction issuer public key")]
+    MalformedPublicKey,
+    #[error("redaction key ID does not match the pinned SLH-DSA key")]
+    KeyIdMismatch,
+    #[error("invalid SLH-DSA-SHA2-256s redaction signature encoding")]
+    MalformedSignature,
+    #[error("SLH-DSA-SHA2-256s redaction signature verification failed")]
+    InvalidSignature,
+}
+
+/// The signed V5 payload: the bundle payload layout under
+/// `OLY:REDACTION_BUNDLE:V5`.
+pub fn signing_message_v5(
+    original_root_hex: &str,
+    format: &str,
+    segment_count: u32,
+    recipient_id: &str,
+    table_hash: &Hash32,
+) -> Vec<u8> {
+    signing_message_with_prefix(
+        REDACTION_BUNDLE_V5_PREFIX,
+        original_root_hex,
+        format,
+        segment_count,
+        recipient_id,
+        table_hash,
+    )
+}
+
+/// `BLAKE3("OLY:REDACTION:PQ:KEY:V1" || public_key)`.
+pub fn redaction_pq_key_id(public_key: &RedactionPqPublicKey) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(REDACTION_PQ_KEY_DOMAIN_V1);
+    hasher.update(public_key);
+    *hasher.finalize().as_bytes()
+}
+
+/// `BLAKE3("OLY:REDACTION:PQ:V1" || lp(key_id) || BLAKE3(payload))`: the
+/// 32 bytes the issuer signs.
+pub fn redaction_pq_digest(key_id: &[u8; 32], payload: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(REDACTION_PQ_DOMAIN_V1);
+    hasher.update(&lp(key_id));
+    hasher.update(blake3::hash(payload).as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// Sign a V5 payload with the hedged FIPS 205 variant. Supply fresh OS
+/// randomness for each call.
+pub fn sign_redaction_v5(
+    key: &SlhDsaSigningKey,
+    payload: &[u8],
+    randomizer: &[u8; 32],
+) -> Result<RedactionPqSignature, SlhDsaSigningError> {
+    let public_key: RedactionPqPublicKey = key
+        .public_key_bytes()
+        .try_into()
+        .map_err(|_| SlhDsaSigningError)?;
+    let key_id = redaction_pq_key_id(&public_key);
+    let digest = redaction_pq_digest(&key_id, payload);
+    let signature = key.sign_hedged(&digest, REDACTION_PQ_DOMAIN_V1, randomizer)?;
+    Ok(RedactionPqSignature { key_id, signature })
+}
+
+/// Verify a V5 signature over `payload` against the caller's pinned key.
+pub fn verify_redaction_v5(
+    trusted_public_key: &[u8],
+    payload: &[u8],
+    signed: &RedactionPqSignature,
+) -> Result<(), RedactionPqVerificationError> {
+    use RedactionPqVerificationError::*;
+
+    let trusted_public_key: &RedactionPqPublicKey = trusted_public_key
+        .try_into()
+        .map_err(|_| MalformedPublicKey)?;
+    if redaction_pq_key_id(trusted_public_key) != signed.key_id {
+        return Err(KeyIdMismatch);
+    }
+    if signed.signature.len() != SLH_DSA_SHA2_256S_SIGNATURE_LEN {
+        return Err(MalformedSignature);
+    }
+    let key = VerifyingKey::<Sha2_256s>::try_from(trusted_public_key.as_slice())
+        .map_err(|_| MalformedPublicKey)?;
+    let signature = Signature::<Sha2_256s>::try_from(signed.signature.as_slice())
+        .map_err(|_| MalformedSignature)?;
+    let digest = redaction_pq_digest(&signed.key_id, payload);
+    key.try_verify_with_context(&digest, REDACTION_PQ_DOMAIN_V1, &signature)
+        .map_err(|_| InvalidSignature)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn by_hand(parts: &[&[u8]]) -> Hash32 {
         let mut h = blake3::Hasher::new();
@@ -604,8 +731,8 @@ mod tests {
         let t = table_hash_v4(&rows);
         assert_eq!(t, *blake3::hash(&body).as_bytes());
 
-        let msg = signing_message_v4("ff", "text-line", 2, "42", &t);
-        let mut want = REDACTION_BUNDLE_V4_PREFIX.to_vec();
+        let msg = signing_message_v5("ff", "text-line", 2, "42", &t);
+        let mut want = REDACTION_BUNDLE_V5_PREFIX.to_vec();
         want.extend_from_slice(&lp(b"ff"));
         want.extend_from_slice(&lp(b"text-line"));
         want.extend_from_slice(&2u32.to_be_bytes());
@@ -626,7 +753,7 @@ mod tests {
 
     #[test]
     fn domains_are_distinct() {
-        let all: [&[u8]; 9] = [
+        let all: [&[u8]; 12] = [
             REDACT_CONTENT_DOMAIN,
             REDACT_BLIND_CONTEXT.as_bytes(),
             REDACT_COMMIT_DOMAIN,
@@ -636,11 +763,135 @@ mod tests {
             REDACTION_BUNDLE_V4_PREFIX,
             REDACTION_TABLE_V4_PREFIX,
             REDACTION_NULLIFIER_V1_PREFIX,
+            REDACTION_BUNDLE_V5_PREFIX,
+            REDACTION_PQ_KEY_DOMAIN_V1,
+            REDACTION_PQ_DOMAIN_V1,
         ];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);
             }
         }
+    }
+
+    fn vector() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../verifiers/test_vectors/redaction_v5_pq_vectors.json"
+        ))
+        .unwrap()
+    }
+
+    fn bytes(value: &Value) -> Vec<u8> {
+        hex::decode(value.as_str().unwrap()).unwrap()
+    }
+
+    fn digest32(value: &Value) -> [u8; 32] {
+        bytes(value).try_into().unwrap()
+    }
+
+    fn key(seed: u8) -> SlhDsaSigningKey {
+        SlhDsaSigningKey::from_seeds(&[seed; 32], &[seed + 1; 32], &[seed + 2; 32])
+    }
+
+    #[test]
+    fn digest_matches_its_written_layout() {
+        let key_id = [0x44; 32];
+        let payload = b"payload";
+        let mut expect = Vec::new();
+        expect.extend_from_slice(REDACTION_PQ_DOMAIN_V1);
+        expect.extend_from_slice(&[0, 0, 0, 32]);
+        expect.extend_from_slice(&key_id);
+        expect.extend_from_slice(blake3::hash(payload).as_bytes());
+        assert_eq!(
+            redaction_pq_digest(&key_id, payload),
+            *blake3::hash(&expect).as_bytes()
+        );
+    }
+
+    #[test]
+    fn shared_vector_verifies_and_every_bound_field_is_bound() {
+        let v = vector();
+        assert_eq!(v["suite"], REDACTION_PQ_SUITE);
+        let issuer = key(v["issuer_seed"].as_u64().unwrap() as u8);
+        let pinned = bytes(&v["issuer_public_key_hex"]);
+        assert_eq!(pinned, issuer.public_key_bytes());
+        let key_id = digest32(&v["issuer_key_id_hex"]);
+        assert_eq!(
+            redaction_pq_key_id(&pinned.clone().try_into().unwrap()),
+            key_id
+        );
+
+        let table_hash = digest32(&v["table_hash_hex"]);
+        let payload = signing_message_v5(
+            v["original_root_hex"].as_str().unwrap(),
+            v["format"].as_str().unwrap(),
+            v["segment_count"].as_u64().unwrap() as u32,
+            v["recipient_id"].as_str().unwrap(),
+            &table_hash,
+        );
+        assert_eq!(payload, bytes(&v["payload_hex"]));
+        assert_eq!(
+            redaction_pq_digest(&key_id, &payload),
+            digest32(&v["digest_hex"])
+        );
+
+        let signed = RedactionPqSignature {
+            key_id,
+            signature: bytes(&v["signature_hex"]),
+        };
+        let randomizer = digest32(&v["randomizer_hex"]);
+        assert_eq!(
+            sign_redaction_v5(&issuer, &payload, &randomizer).unwrap(),
+            signed,
+            "signing is deterministic for a fixed randomizer"
+        );
+        verify_redaction_v5(&pinned, &payload, &signed).unwrap();
+
+        let mut other_payload = payload.clone();
+        *other_payload.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            verify_redaction_v5(&pinned, &other_payload, &signed),
+            Err(RedactionPqVerificationError::InvalidSignature)
+        );
+        let other = key(v["issuer_seed"].as_u64().unwrap() as u8 + 40);
+        assert_eq!(
+            verify_redaction_v5(&other.public_key_bytes(), &payload, &signed),
+            Err(RedactionPqVerificationError::KeyIdMismatch)
+        );
+        let mut bad_sig = signed.clone();
+        bad_sig.signature[100] ^= 1;
+        assert_eq!(
+            verify_redaction_v5(&pinned, &payload, &bad_sig),
+            Err(RedactionPqVerificationError::InvalidSignature)
+        );
+        bad_sig.signature.pop();
+        assert_eq!(
+            verify_redaction_v5(&pinned, &payload, &bad_sig),
+            Err(RedactionPqVerificationError::MalformedSignature)
+        );
+        assert_eq!(
+            verify_redaction_v5(&pinned[1..], &payload, &signed),
+            Err(RedactionPqVerificationError::MalformedPublicKey)
+        );
+    }
+
+    #[test]
+    fn a_retired_v4_payload_does_not_verify_as_v5() {
+        let issuer = key(7);
+        let table_hash = [0x33; 32];
+        let v4 = signing_message_with_prefix(
+            REDACTION_BUNDLE_V4_PREFIX,
+            "ab",
+            "text-line",
+            3,
+            "r",
+            &table_hash,
+        );
+        let v5 = signing_message_v5("ab", "text-line", 3, "r", &table_hash);
+        let signed = sign_redaction_v5(&issuer, &v4, &[0x5a; 32]).unwrap();
+        assert_eq!(
+            verify_redaction_v5(&issuer.public_key_bytes(), &v5, &signed),
+            Err(RedactionPqVerificationError::InvalidSignature)
+        );
     }
 }

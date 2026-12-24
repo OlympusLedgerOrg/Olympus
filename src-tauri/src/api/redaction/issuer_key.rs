@@ -68,7 +68,7 @@ pub struct IssuerPqKey {
 impl IssuerPqKey {
     fn new(key_id: &[u8; 32], public_key: &[u8]) -> Self {
         Self {
-            suite: olympus_crypto::redaction_v5::REDACTION_PQ_SUITE,
+            suite: olympus_crypto::redaction::REDACTION_PQ_SUITE,
             key_id_hex: hex::encode(key_id),
             public_key_hex: hex::encode(public_key),
         }
@@ -174,7 +174,7 @@ mod tests {
 
     #[tokio::test]
     async fn serves_the_slh_dsa_key_and_its_pin() {
-        use olympus_crypto::redaction_v5::redaction_pq_key_id;
+        use olympus_crypto::redaction::redaction_pq_key_id;
         use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 
         let mut state = AppState::new(None);

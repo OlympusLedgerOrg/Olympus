@@ -1,6 +1,6 @@
 {
   "context": "OLY:REDACTION:PQ:V1",
-  "description": "ADR-0048 step 5 V5 redaction bundle payload and its SLH-DSA-SHA2-256s issuer signature. The key uses FIPS 205 slh_keygen_internal(seed, seed + 1, seed + 2) with each byte repeated 32 times; the signature is hedged with randomizer_hex. Regenerate with `cargo run --release -p olympus-crypto --features redaction-v5 --example gen_redaction_v5_vectors`.",
+  "description": "ADR-0048 step 5 V5 redaction bundle payload and its SLH-DSA-SHA2-256s issuer signature. The key uses FIPS 205 slh_keygen_internal(seed, seed + 1, seed + 2) with each byte repeated 32 times; the signature is hedged with randomizer_hex. Regenerate with `cargo run --release -p olympus-crypto --features redaction --example gen_redaction_v5_vectors`.",
   "digest_hex": "36d23aefd2ce5daba6cb6be8abae1bfc905102d934d6bc0a47f3081f548fd6f2",
   "digest_preimage_hex": "4f4c593a524544414354494f4e3a50513a563100000020d9898f05ae81b7a56a76cc043ff68dd2e102046954e201a7acae4b8cf4e12ef8ee1540a15375cbc9fbca62f69b6aaa62779490c8ef95d1b721a8fc6200039e7c",
   "format": "text-line",

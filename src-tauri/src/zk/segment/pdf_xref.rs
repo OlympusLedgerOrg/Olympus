@@ -22,7 +22,7 @@ use olympus_crypto::container::pdf as container_pdf;
 use olympus_crypto::container::pdf::EmittedObject;
 
 #[cfg(test)]
-use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
+use olympus_crypto::redaction::{commitment, content_digest, leaf as v4_leaf};
 
 use crate::zk::segment::{
     variable_depth_fold_root, variable_geometry, BlindInput, Segment, SegmentError, SegmentFormat,

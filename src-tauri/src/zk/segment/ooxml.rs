@@ -36,7 +36,7 @@ use std::io::{Cursor, Read};
 use olympus_crypto::container::ooxml as container_ooxml;
 use olympus_crypto::length_prefixed as lp;
 #[cfg(test)]
-use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
+use olympus_crypto::redaction::{commitment, content_digest, leaf as v4_leaf};
 use zeroize::Zeroizing;
 
 use crate::zk::segment::{

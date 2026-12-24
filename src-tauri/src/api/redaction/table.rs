@@ -7,7 +7,7 @@
 //! Leaves, the fold root and revealed blindings are raw 32-byte BLAKE3 outputs
 //! rendered as lowercase 64-hex. Values are signed as those canonical text
 //! renderings, and malleability is closed by the reject rules below. The byte
-//! layout lives in `olympus_crypto::redaction_v4`; the `:V4` domain tag below
+//! layout lives in `olympus_crypto::redaction`; the `:V4` domain tag below
 //! is that table's own name and is part of every V5 bundle's signed bytes, so
 //! it must not change:
 //!
@@ -25,7 +25,7 @@
 //! it any more.
 
 use num_bigint::BigUint;
-use olympus_crypto::redaction_v4::{redaction_nullifier, table_hash_v4, RedactionTableEntryV4};
+use olympus_crypto::redaction::{redaction_nullifier, table_hash_v4, RedactionTableEntryV4};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -212,7 +212,7 @@ pub(super) fn validate_table(
 
 // ── Encodings ────────────────────────────────────────────────────────────────
 //
-// The byte layout is the single source of truth in `olympus_crypto::redaction_v4`
+// The byte layout is the single source of truth in `olympus_crypto::redaction`
 // (the producer and both offline verifiers consume the identical encoders); this
 // module only maps the wire `TableSegment` onto `RedactionTableEntryV4`.
 
